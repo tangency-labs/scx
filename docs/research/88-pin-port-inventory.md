@@ -88576,6 +88576,36 @@ run's own spine).
 Check lines: sampled: none new. retries: none. slow-downs: none (table above). pin-shape: none.
 solidcore bugs: none new.
 
+## PF3114 pick warnings slice 1 as built (12-12)
+
+Brett's 12-12 pick-warnings ruling (with the 12-10 selection intent rule, 07 §12): a multi-pick feature
+whose one pick no geometry honours builds the rest and names that pick, instead of refusing the whole
+feature or dropping it silently. Built: `scx_brep::op::WarningKind::PickNotHonoured { why: NotHonoured }`,
+the warning's entity being the pick (an operand id), always reported (no strict option), never on an
+invalid body; 07 §12 rule 4 rewritten to say so. First site, scx-blend `blend_with`
+(`unhonoured_setbacks`): a `SetBack` whose vertex is no end of its edge (PF3034) was never read by any
+corner and dropped silently; it is now taken out of the options up front and named by
+`NotHonoured::SetbackOffItsEdge { vertex }` on its edge. Decided from the input before anything is
+built: not a retry. The pin refuses that case (SolidCraft's `a_setback_off_the_rounded_corner_is_refused`);
+scx differs on purpose under the ruling, and the swap-time note asks SolidCraft to re-expect it to a
+build plus a visible notice.
+
+Tests (scx-blend `sc::b5::setback`): `a_setback_off_the_rounded_corner_builds_the_rounds_and_names_each_setback`
+replaces the ignored PF3034 repro `a_setback_off_the_rounded_corner_is_refused` (removed on purpose: it
+asserted the refusal the ruling replaces; what it proved, that the setback was not honoured, is asserted
+by the new test's warnings and volume), with one warning per setback, volume equal to the blend without
+setbacks, Full clean; `a_setback_off_its_edge_leaves_the_honoured_ones_as_they_build` (an honoured setback
+beside an unhonoured one builds as alone, one warning).
+
+The audit of the other refusal and drop sites (scx-blend, scx-offset, scx-local) is in the coordinator's
+notes (pick-warn-1 audit); the further sites are follow-up rows.
+
+- retries: none (the setbacks are filtered from the input before the blend; nothing is built twice).
+- slow-downs: one id lookup per asked setback before the blend. Op alone (probe run less load-only run),
+  instructions:u, best of 3, one pinned core, test binary with debug assertions off, the PF3034 case: main
+  1235637be3 40.824M (built, setbacks unread), branch 40.838M (+0.03%). The pin refuses the case (not measured).
+- sampled: none. solidcore bugs: `setback-off-its-edge-refused` (differs on purpose, by ruling).
+  pin-shape: none.
 
 ## PF2899 as built (12-12, area-near-balls-1-1): a circle off its sphere's meridian past the tolerance takes it at its certified gap
 
