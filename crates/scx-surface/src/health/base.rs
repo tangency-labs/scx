@@ -89,13 +89,23 @@ fn inward(t: f64, t1: f64) -> Approach {
     }
 }
 
+/// Whether the partials `su` and `sv` at a corner make it flat (test 1's corner test): both
+/// longer than the section tolerance and parallel within half a degree, so the surface has no
+/// normal there. A maker that knows a corner's partials before it builds (a Coons or Gordon
+/// patch's are its sides' tangents there) reads the same test.
+#[must_use]
+pub fn partials_flat(su: Vec3, sv: Vec3) -> bool {
+    su.length() > XSECT
+        && sv.length() > XSECT
+        && su.is_parallel_to(sv, FLAT_CORNER_DEG.to_radians())
+}
+
 /// Test 1, `GetFlatCorners`: the first natural corner whose partials are both non-zero and
 /// parallel within half a degree, corners in the pin's order `(u0, v0)`, `(u0, v1)`,
 /// `(u1, v0)`, `(u1, v1)`.
 pub(super) fn flat_corner(s: &NurbsSurface<3>) -> Option<Flaw> {
     let (u0, u1) = ends(s, ParamAxis::U);
     let (v0, v1) = ends(s, ParamAxis::V);
-    let angle = FLAT_CORNER_DEG.to_radians();
     [(false, false), (false, true), (true, false), (true, true)]
         .into_iter()
         .find(|&(at_u1, at_v1)| {
@@ -103,7 +113,7 @@ pub(super) fn flat_corner(s: &NurbsSurface<3>) -> Option<Flaw> {
             let Some([su, sv]) = partials_from(s, [u, v], [inward(u, u1), inward(v, v1)]) else {
                 return false;
             };
-            su.length() > XSECT && sv.length() > XSECT && su.is_parallel_to(sv, angle)
+            partials_flat(su, sv)
         })
         .map(|(u_max, v_max)| Flaw::FlatCorner { u_max, v_max })
 }
@@ -131,15 +141,13 @@ pub fn flat_corners(s: &Surface) -> Vec<Point3> {
     let (Some((u0, u1)), Some((v0, v1))) = (natural_ends(dom.u), natural_ends(dom.v)) else {
         return Vec::new();
     };
-    let angle = FLAT_CORNER_DEG.to_radians();
     [(u0, v0), (u0, v1), (u1, v0), (u1, v1)]
         .into_iter()
         .filter_map(|(u, v)| {
             let uv = Point2::new(u, v);
             let jet = s.jet::<1>(uv, [inward(u, u1), inward(v, v1)]);
             let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
-            let flat = su.length() > XSECT && sv.length() > XSECT && su.is_parallel_to(sv, angle);
-            flat.then(|| s.point(uv))
+            partials_flat(su, sv).then(|| s.point(uv))
         })
         .collect()
 }

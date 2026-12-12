@@ -92906,3 +92906,41 @@ refused at once for its size; scx test profile, debug assertions on; pin release
 Check lines: retries: none. sampled: none. slow-downs: the read above on each marched edge,
 not measured on its own. pin-shape: none. solidcore bugs: none (the pin refuses as scx now does;
 the round may be buildable as the ball's triangle, but neither kernel builds it).
+
+## PF3065 and PF3066 as built (12-06, area-boundary-surf-1): a boundary network's flat corners, and a reversed side's knots
+
+**Rows.** SolidCraft batch B11 (PF3018), `kernel-solidcore/src/boundary_network.rs`.
+- PF3065: `scx_surfacing::bridge::boundary_surface` of coplanar curves whose corners are tangent (a circle of four quarter arcs; the stadium) built the right area on the plane, but as a Coons patch with flat corners: the Full check reported `SurfaceFlaw::FlatCorner` (and `FaceFolds` for the stadium).
+- PF3066: the patch between a 270-degree arc at two heights and the lines at its ends lay on the cylinder, but the Full check reported a `Crease` at u = 1/3 and `InnerPoles` on both arc edges there.
+
+**PF3065: SolidCraft's rule (#23407, `flat_loop`).** SolidCraft builds the network's patch, reads its flat corners from SMLib (`face_flat_corners`), and then picks one of two answers. Where the network is only its boundary and every curve is one sketch's, it builds the plane region inside the loop (`patch_region`). Otherwise it refuses, naming the two curves and the corner. The pin's own `solidcore_ops::network::boundary_surface` builds the fitted surface either way; the SMLib check refuses it.
+
+**Change (scx idiom: decided before building).** A Coons or Gordon patch's partials at a corner are its two sides' tangents there. So the flat corner is found from the sides before any surface is built (`bridge::flat_corner`), by the surface check's own test: `scx_surface::partials_flat`, factored out of the health check's test 1 so both read one predicate. For a network with such a corner, `bridge::flat_loop` does one of two things:
+- at most two curves each way, every non-point side within the zone of one plane (`plane_of`): the region they bound (`scx_planar::region_of_curves`) as a plane sheet (`scx_make::sheet`). Every edge is exact (arcs as arcs).
+- otherwise: the new refusal `BridgeError::FlatCorner { u, v, at }`. A planar loop that bounds no region gives `BridgeError::Region`.
+The analogue of SolidCraft's "one sketch's curves" is the proved plane, since scx curves carry no sketch. Networks without a flat corner are unchanged.
+
+**PF3066: the cause.** `scx_make::patch::coons` reversed the top and left working curves (already on [0, 1]) and mapped them back onto [0, 1]. With the loop's own reversal and the first `unit` map, a knot was rounded twice. The top arc's 1/3 came back as 0.33333333333333337 against the bottom's 0.3333333333333333. The compatible pair then held both knots, with a span of no length between them, and the check read that span as a crease and an inner pole. The 180-degree case was clean only because 1/2 is exact. Fix: `Side::back` reverses the rail (exact negation) and puts it on [0, 1] once, as every other side is. `coons` and `iso_fill`'s Coons start (`iso.rs`, the same pattern) read it.
+
+**Tests** (`scx-surfacing/tests/sc_b11_surfaces.rs`). Un-ignored: `a_circle_of_four_tangent_arcs_is_its_flat_disc`, `a_stadium_is_its_flat_face`, `arcs_past_a_quarter_turn_build_on_their_circle`. Ported from SolidCraft:
+- `a_three_sided_loop_with_a_tangent_corner_is_its_flat_face`
+- `a_circle_with_a_curve_inside_is_refused_at_a_corner`
+- `a_loop_out_of_plane_with_tangent_corners_is_refused_at_a_corner`
+
+Not ported: `a_network_patch_with_flat_corners_measures_its_own_area`. It tests SolidCraft's mesher on the patch that is no longer made. No test removed.
+
+**Costs.** instructions:u on one pinned core, best of 3, one `boundary_surface` call per process minus the load-only run. scx is a release example (debug assertions off), main and branch measured on the same host and tree. The pin is `solidcore_ops::network::boundary_surface` in a release probe on the same host, with SolidCraft's tolerances (cross 0.01, fit 1e-4); its figure includes its session start.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| disc (four tangent arcs) | 0.760M, flat-corner patch | 0.522M, plane | 49.78M, fitted (SMLib refuses it) |
+| stadium | 0.909M, flat-corner patch | 0.531M, plane | 39.08M, fitted (SMLib refuses it) |
+| 180-degree patch | 0.909M | 0.932M (+2.5%) | 41.73M |
+| 270-degree patch | 1.425M, creased | 1.154M, clean | 56.80M |
+
+Check lines:
+- sampled: none.
+- retries: none. The flat corner is decided from the sides before any surface is built; no patch is built and then replaced.
+- slow-downs: every unheld network now pays the corner test (16 one-sided jets at most). Each reversed Coons side also pays one more standard-form pass on its rail. Together that is +2.5% on the 180-degree patch (0.909M to 0.932M), measured.
+- solidcore bugs: none. The pin builds a fitted surface; its flat corners are refused by SolidCraft's SMLib check, not by the pin's op.
+- pin-shape: none.
