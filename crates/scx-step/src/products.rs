@@ -552,7 +552,8 @@ pub(crate) fn operator(o: &Operator) -> Option<Affine> {
     )?;
     // Where nothing is left of `axis2` (or of +Y) the standard derives no Y; the pin's reader
     // (solidcore-step read.rs `operator_axes`) takes `Z` x `X`, so the item is placed.
-    let y = square(o.axis2.map_or(Vec3::new(0.0, 1.0, 0.0), vec), &[z, x]).unwrap_or_else(|| z.cross(x));
+    let y = square(o.axis2.map_or(Vec3::new(0.0, 1.0, 0.0), vec), &[z, x])
+        .unwrap_or_else(|| z.cross(x));
     let s = o.scale.unwrap_or(1.0);
     let (sx, sy, sz) = (s, o.scale2.unwrap_or(s), o.scale3.unwrap_or(s));
     if ![sx, sy, sz].iter().all(|v| v.is_finite() && *v != 0.0) {
