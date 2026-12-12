@@ -31,6 +31,7 @@
 //! gives, a stretch's kind is read at one point, a touch is told from a start by steps, and the
 //! strip beside what is found is not searched.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
@@ -512,10 +513,10 @@ impl Pair<'_> {
         if lines.len() != traced.branches.len() {
             return Err(Cut::Undecided);
         }
-        let curves: Vec<(&Curve, Extent1d)> = stretches
+        let mut curves: Vec<(CurveBoxes<'_>, Extent1d)> = stretches
             .iter()
-            .map(|s| (&s.curve, s.over))
-            .chain(lines.iter().map(|(c, over)| (c, *over)))
+            .map(|s| (CurveBoxes::new(&s.curve), s.over))
+            .chain(lines.iter().map(|(c, over)| (CurveBoxes::new(c), *over)))
             .collect();
         // The stretch of a curve that last met a pair, by the curve's index: the pairs are cut
         // depth first, so the next pair is most often a part of that one, near the same
@@ -528,14 +529,14 @@ impl Pair<'_> {
                 return Ok(true);
             }
             if let Some((k, (lo, hi))) = last
-                && let Some(&(c, _)) = curves.get(k)
+                && let Some((c, _)) = curves.get_mut(k)
                 && let Some(over) = Extent1d::new(lo, hi)
                 && runs_near(c, over, &at, tol, budget, stop)?.is_some()
             {
                 return Ok(true);
             }
-            for (k, &(c, over)) in curves.iter().enumerate() {
-                if let Some(near) = runs_near(c, over, &at, tol, budget, stop)? {
+            for (k, (c, over)) in curves.iter_mut().enumerate() {
+                if let Some(near) = runs_near(c, *over, &at, tol, budget, stop)? {
                     last = Some((k, near));
                     return Ok(true);
                 }
@@ -850,6 +851,41 @@ pub(super) fn on_branch(
     Ok(false)
 }
 
+/// A curve's boxes over the ranges [`runs_near`] halves it into, each worked out once and
+/// kept (row PF3239): the search of the rest asks every curve against hundreds of pairs, and
+/// each time halved the same ranges again (`rod_into_thread`: 11140 boxes asked, 300 distinct).
+/// A box is a function of the curve and the range's bits alone, so the one kept is the one
+/// made again, bit for bit, and what is decided with it is unchanged.
+pub(super) struct CurveBoxes<'c> {
+    curve: &'c Curve,
+    kept: BTreeMap<(u64, u64), Option<Extent3d>>,
+}
+
+impl<'c> CurveBoxes<'c> {
+    /// No box of `curve` kept yet.
+    pub(super) const fn new(curve: &'c Curve) -> Self {
+        Self {
+            curve,
+            kept: BTreeMap::new(),
+        }
+    }
+
+    /// The box of the curve over `[a, b]` (`None` where its enclosure is not finite).
+    fn over(&mut self, a: f64, b: f64) -> Option<Extent3d> {
+        let curve = self.curve;
+        *self
+            .kept
+            .entry((a.to_bits(), b.to_bits()))
+            .or_insert_with(|| {
+                let p = curve.enclose_over(a, b);
+                Extent3d::hull([
+                    Point3::new(p.x.lo, p.y.lo, p.z.lo),
+                    Point3::new(p.x.hi, p.y.hi, p.z.hi),
+                ])
+            })
+    }
+}
+
 /// Whether `curve` over `over` comes within `tol` of `region`, by its boxes, halved until one
 /// near it is no larger than the region.
 ///
@@ -867,17 +903,19 @@ pub(super) fn runs_through(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, SsiError> {
-    Ok(runs_near(curve, over, region, tol, budget, stop)?.is_some())
+    let mut boxes = CurveBoxes::new(curve);
+    Ok(runs_near(&mut boxes, over, region, tol, budget, stop)?.is_some())
 }
 
 /// [`runs_through`], with the ends of the stretch of `over` whose box came within `tol` of
-/// `region` (`None`: the curve does not).
+/// `region` (`None`: the curve does not), and the curve's boxes kept in `boxes` for the next
+/// region.
 ///
 /// # Errors
 ///
 /// As [`runs_through`].
 pub(super) fn runs_near(
-    curve: &Curve,
+    boxes: &mut CurveBoxes<'_>,
     over: Extent1d,
     region: &Extent3d,
     tol: f64,
@@ -889,11 +927,7 @@ pub(super) fn runs_near(
     while let Some((a, b)) = stack.pop() {
         budget.charge(1)?;
         stop.check()?;
-        let p = curve.enclose_over(a, b);
-        let Some(bbox) = Extent3d::hull([
-            Point3::new(p.x.lo, p.y.lo, p.z.lo),
-            Point3::new(p.x.hi, p.y.hi, p.z.hi),
-        ]) else {
+        let Some(bbox) = boxes.over(a, b) else {
             return Ok(Some((a, b)));
         };
         if bbox.are_disjoint(region, tol) {
