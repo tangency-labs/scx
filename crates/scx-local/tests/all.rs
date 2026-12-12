@@ -29,6 +29,7 @@ mod round_on_curved;
 mod round_walls;
 mod sc_b11_matched_face;
 mod sc_b21_delete;
+mod sc_b22_delete;
 mod sc_b23_extend;
 mod sc_b23_trim;
 mod sc_b23_untrim;
