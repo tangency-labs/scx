@@ -336,3 +336,80 @@ pub fn rel(a: f64, b: f64) -> f64 {
 }
 
 pub mod b5;
+
+pub fn common(a: &Brep, b: &Brep) -> Brep {
+    with_cx(|cx| boolean(a, b, BooleanOp::Intersect, cx).unwrap().body)
+}
+
+/// The point on the three planes `(n, d)`, `n . p = d`, by Cramer's rule.
+fn meet(planes: [(Vec3, f64); 3]) -> Point3 {
+    let [(a, da), (b, db), (c, dc)] = planes;
+    let det = a.dot(b.cross(c));
+    let p = (b.cross(c) * da + c.cross(a) * db + a.cross(b) * dc) * (1.0 / det);
+    Point3::new(p.x, p.y, p.z)
+}
+
+/// A vertex chamfer cut's tool as a body: the tetrahedron of its four half-spaces, each
+/// face's ring turned so its normal is the half-space's outward one.
+pub fn vertex_cut_tool(c: &scx_blend::VertexCut) -> Brep {
+    let planes: Vec<(Vec3, f64)> = c.tool.iter().map(|(n, d)| (**n, *d)).collect();
+    // corner j lies on every plane but j
+    let corners: Vec<Point3> = (0..4)
+        .map(|j| {
+            let o: Vec<(Vec3, f64)> = (0..4).filter(|&i| i != j).map(|i| planes[i]).collect();
+            meet([o[0], o[1], o[2]])
+        })
+        .collect();
+    let rings: Vec<Vec<usize>> = (0..4)
+        .map(|i| {
+            let mut r: Vec<usize> = (0..4).filter(|&j| j != i).collect();
+            let n = (corners[r[1]] - corners[r[0]]).cross(corners[r[2]] - corners[r[0]]);
+            if n.dot(planes[i].0) < 0.0 {
+                r.swap(1, 2);
+            }
+            r
+        })
+        .collect();
+    with_cx(|cx| scx_make::polyhedron(&corners, &rings, cx).unwrap().body)
+}
+
+/// Where `p` lies against `b`: inside the solid, outside it, or on its boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Where {
+    Inside,
+    Outside,
+    On,
+}
+
+pub fn classify(b: &Brep, p: [f64; 3]) -> Where {
+    match scx_bodyq::classify_point(b, p3(p), &mut Budget::unlimited(), &Stop::new()).unwrap() {
+        scx_bodyq::PointClass::On(_) => Where::On,
+        scx_bodyq::PointClass::In(r) if r == b.outside().id() => Where::Outside,
+        _ => Where::Inside,
+    }
+}
+
+/// The arc of radius `r` about `c` from the angle `start` turning by `sweep` (radians,
+/// counter-clockwise when positive): SolidCraft's `Seg2::Arc`.
+pub fn arc(c: [f64; 2], r: f64, start: f64, sweep: f64) -> Segment {
+    let at = |a: f64| p2(c[0] + r * fmath::cos(a), c[1] + r * fmath::sin(a));
+    let sense = if sweep > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    Segment::arc(p2(c[0], c[1]), at(start), at(start + sweep), sense)
+}
+
+/// The straight segment from `a` to `b`: SolidCraft's `Seg2::Line`.
+pub fn line(a: [f64; 2], b: [f64; 2]) -> Segment {
+    Segment::line(p2(a[0], a[1]), p2(b[0], b[1]))
+}
+
+/// The points of `b`'s mesh at chord `chord`: each lies on one of its faces.
+pub fn mesh_points(b: &Brep, chord: f64) -> Vec<Point3> {
+    let spec = scx_tess::TessSpec::new(mm(chord), b.resolution()).unwrap();
+    scx_tess::tessellate(b, &spec, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .positions
+}
