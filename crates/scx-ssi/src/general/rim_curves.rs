@@ -42,7 +42,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::math::EFF_ZERO_SQRT;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Aim, Surface, point_curve_gap};
@@ -53,7 +53,10 @@ use super::net::{Net, up};
 use super::pieces::PiecePair;
 use super::region::Region;
 use super::rim_point::{Class, classify};
-use super::rims::{Cut, Kind, RimPoint, Stretch, StretchEnd, normal, on_stretch, ordered, rims};
+use super::rims::{
+    ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, normal,
+    on_stretch, ordered, rims, rims_on, sides_touch,
+};
 use super::shared::{line_on, slope};
 use super::traced::{
     Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
@@ -65,6 +68,9 @@ use crate::error::SsiError;
 /// Where `s[0]` over `e[0]` meets `s[1]` over `e[1]`, from their sides first (module docs).
 /// `None` where this gives no answer. Either order of the operands gives the same bits.
 ///
+/// `kept` is what [`rim_stretch`] read of the same pair, so the sides are not searched twice
+/// (row PF3007); `None` reads them here.
+///
 /// # Errors
 ///
 /// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set.
@@ -73,29 +79,132 @@ pub(super) fn trace(
     [ae, be]: [&Extent2d; 2],
     acc: [Accuracy; 2],
     res: Resolution,
+    kept: Option<Sides>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Traced, Owed)>, SsiError> {
-    // A closed-form surface is worked as its exact image over its extent, whose sides are
-    // the iso curves the pin's surface gives as its boundary curves; the image's rounding is
-    // added to what is found on it ([`widened`]).
-    let images = [(a, ae), (b, be)].map(|(s, e)| image(s, e));
-    let [a, b] = [(a, &images[0]), (b, &images[1])].map(|(s, i)| i.as_ref().map_or(s, |(n, _)| n));
-    let swap = key(b, be) < key(a, ae);
-    let order = usize::from(swap);
-    let pair = Pair {
-        s: ordered(order, [a, b]),
-        e: ordered(order, [ae, be]),
-        acc: ordered(order, acc),
-        res,
-        tol: coincident(res, acc[0], acc[1]).mm(),
-        swap,
+    let tol = coincident(res, acc[0], acc[1]).mm();
+    let Sides { images, found } = kept.unwrap_or_else(|| Sides::imaged([a, b], [ae, be]));
+    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol);
+    let found = match found {
+        Found::Read(found) => found,
+        Found::Unread => pair.rims(budget, stop)?,
     };
-    match pair.answer(budget, stop) {
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    match pair.answer(found, budget, stop) {
         Ok((t, owed)) => Ok(Some((widened(t, images.map(|i| i.map(|(_, d)| d))), owed))),
         Err(Cut::Undecided) => Ok(None),
         Err(Cut::End(e)) => Err(e),
     }
+}
+
+/// The along reading's answer (`Ok`), or the touch's point where it gives none (`Err`).
+pub(super) type Reading = Result<(Traced, Owed), Point3>;
+
+/// What [`rim_stretch`] read of a pair that holds no rim stretch, kept for [`trace`]: the
+/// closed forms' images, and the sides where they were searched.
+pub(super) struct Sides {
+    images: [Option<(Surface, f64)>; 2],
+    found: Found,
+}
+
+/// Whether the sides were searched ([`rims`]), and what that found (`None`: not both NURBS,
+/// or a side undecided).
+enum Found {
+    Unread,
+    Read(Option<Rims>),
+}
+
+impl Sides {
+    /// The closed forms' images of `s` over `e`, with the sides not searched yet.
+    fn imaged([a, b]: [&Surface; 2], [ae, be]: [&Extent2d; 2]) -> Self {
+        Self {
+            images: [(a, ae), (b, be)].map(|(s, e)| image(s, e)),
+            found: Found::Unread,
+        }
+    }
+}
+
+/// Whether `s[0]` over `e[0]` and `s[1]` over `e[1]` hold a rim stretch (row PF3007): a side
+/// of one patch that lies along the other within the pair's coincidence and along a side of
+/// the other too (two rims within the coincidence), along which the surfaces cross, and at
+/// some point of which they touch: their normals parallel by the pin's limit
+/// ([`are_parallel`](super::rims::are_parallel)) at a station, or their crossing turned over
+/// between two stations ([`Pair::touching`]). The general survey and march trace such a pair
+/// as crossing curves through the near-node the touch becomes once the rims stand a little
+/// apart (a rod moved across a thread's rim by `1e-13..1e-9`), with bounds of millimetres;
+/// the stretch is the curve there, and the pair is answered by the along reading instead,
+/// decided before the survey runs. Two walls that cross along a shared rim at a small angle
+/// all along it (a coil's wall and its start face extruded, sweeps case 561) touch nowhere,
+/// and the survey answers them.
+///
+/// A certified test comes first ([`sides_touch`]): where no piece of a side of one patch has
+/// a box within the coincidence of a piece of a side of the other with normal cones that may
+/// hold parallel normals, the pair holds no rim stretch and its sides are not searched.
+///
+/// `Err` where the pair holds no rim stretch, or where the sides could not all be decided
+/// (the general method then answers it, as without this step), with what was read for
+/// [`trace`]; `Ok` with the along reading's answer, or with the touch's point where that
+/// gives none.
+///
+/// The touch is read at stations along the stretch, and the stretch is a sampled range
+/// ([`rims`]): the route is sampled, and so is the answer (`Owed::BoundaryCurve`).
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set.
+pub(super) fn rim_stretch(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    acc: [Accuracy; 2],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<Reading, Sides>, SsiError> {
+    // A closed-form surface is worked as its exact image over its extent, whose sides are
+    // the iso curves the pin's surface gives as its boundary curves; the image's rounding is
+    // added to what is found on it ([`widened`]).
+    let tol = coincident(res, acc[0], acc[1]).mm();
+    let mut sides = Sides::imaged([a, b], [ae, be]);
+    let pair = Pair::of([a, b], &sides.images, [ae, be], acc, res, tol);
+    let Some(on) = sides_touch(pair.s, pair.e, tol, budget, stop)? else {
+        return Ok(Err(sides));
+    };
+    // Only the sides `sides_touch` leaves in may hold a rim stretch with a touch (a side left
+    // out is proved in no pair that holds one): they are searched first, and where they hold
+    // none the pair holds none; the rest are read by `trace` if it is reached. Where they
+    // hold one, every side is read, as the along reading needs.
+    // perf: the sides' search runs here, before the survey, on the sides `sides_touch` leaves
+    // in, rim stretch or not; a pair that holds one searches those sides again with the rest
+    // (row PF3007: run along a shared rim whose normals the cones cannot part, as a G1 or G2
+    // join's, such pairs pay the search and then the survey as on main; a G2 round's rim on
+    // its face about 2x main in pf1793, the slanted rods about 1.3x).
+    let some = pair.rims_on(on, budget, stop)?;
+    if some.as_ref().and_then(|f| pair.touching(f)).is_none() {
+        if on == ALL_SIDES {
+            sides.found = Found::Read(some);
+        }
+        return Ok(Err(sides));
+    }
+    let found = if on == ALL_SIDES {
+        some
+    } else {
+        pair.rims(budget, stop)?
+    };
+    let Some(at) = found.as_ref().and_then(|f| pair.touching(f)) else {
+        sides.found = Found::Read(found);
+        return Ok(Err(sides));
+    };
+    let Some(found) = found else {
+        return Ok(Ok(Err(at)));
+    };
+    Ok(Ok(match pair.answer(found, budget, stop) {
+        Ok((t, owed)) => Ok((widened(t, sides.images.map(|i| i.map(|(_, d)| d))), owed)),
+        Err(Cut::Undecided) => Err(at),
+        Err(Cut::End(e)) => return Err(e),
+    }))
 }
 
 /// A closed-form surface over `e` as its exact NURBS image in the same uv
@@ -165,6 +274,11 @@ pub(super) fn edge_crossings_last(starts: &mut [RimPoint]) {
     starts.sort_by_key(|p| p.on_both);
 }
 
+/// The stations along a stretch at which [`Pair::touching`] reads the normals: its ends and
+/// this many parts between (a choice of the sampling, as the pin reads a stretch's kind at
+/// its fixed fractions).
+const TOUCH_AT: u16 = 64;
+
 /// The two patches in the one order they are worked in; `swap` when it is not the caller's.
 struct Pair<'s> {
     s: [&'s Surface; 2],
@@ -176,18 +290,116 @@ struct Pair<'s> {
     swap: bool,
 }
 
+impl<'s> Pair<'s> {
+    /// `s[0]` over `e[0]` and `s[1]` over `e[1]`, each as its image where it has one, in the
+    /// order they are worked in.
+    fn of(
+        [a, b]: [&'s Surface; 2],
+        images: &'s [Option<(Surface, f64)>; 2],
+        [ae, be]: [&'s Extent2d; 2],
+        acc: [Accuracy; 2],
+        res: Resolution,
+        tol: f64,
+    ) -> Self {
+        let [a, b] =
+            [(a, &images[0]), (b, &images[1])].map(|(s, i)| i.as_ref().map_or(s, |(n, _)| n));
+        let swap = key(b, be) < key(a, ae);
+        let order = usize::from(swap);
+        Pair {
+            s: ordered(order, [a, b]),
+            e: ordered(order, [ae, be]),
+            acc: ordered(order, acc),
+            res,
+            tol,
+            swap,
+        }
+    }
+}
+
 impl Pair<'_> {
+    /// The sides' search ([`rims`]); `None` where it gives nothing or left a side undecided.
+    fn rims(&self, budget: &mut Budget, stop: &Stop) -> Result<Option<Rims>, SsiError> {
+        Ok(rims(
+            self.s,
+            self.e,
+            self.res,
+            Length::from_mm(self.tol),
+            budget,
+            stop,
+        )?
+        .filter(|r| r.undecided.is_empty()))
+    }
+
+    /// [`Pair::rims`] on the sides `on` only ([`rims_on`]).
+    fn rims_on(
+        &self,
+        on: SideSet,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Rims>, SsiError> {
+        Ok(rims_on(
+            self.s,
+            self.e,
+            on,
+            self.res,
+            Length::from_mm(self.tol),
+            budget,
+            stop,
+        )?
+        .filter(|r| r.undecided.is_empty()))
+    }
+
     /// `pair`, given in this order, in the caller's, or the other way about.
     fn turned<T>(&self, pair: [T; 2]) -> [T; 2] {
         ordered(usize::from(self.swap), pair)
     }
 
-    fn answer(&self, budget: &mut Budget, stop: &Stop) -> Result<(Traced, Owed), Cut> {
+    /// Where `found` holds a rim stretch ([`rim_stretch`]): the first station ([`TOUCH_AT`])
+    /// of a crossing stretch on a side of the other patch too (its point there, and at the
+    /// stretch's middle, on the other extent's boundary: two rims within the coincidence) at
+    /// which the surfaces touch: their normals parallel by the pin's limit
+    /// ([`are_parallel`]), or their crossing turned over since the station before (the
+    /// normals' cross product, which lies along the stretch, reversed: parallel normals
+    /// between), as a point of the stretch.
+    fn touching(&self, found: &Rims) -> Option<Point3> {
+        let [a, b] = self.s;
+        let on_rim = |s: &Stretch, t: f64| {
+            let other = 1 - s.on.0;
+            let (Some(pc), Some(e)) = (s.pcurves.get(other), self.e.get(other)) else {
+                return false;
+            };
+            e.is_point_on_boundary(pc.point(t), EFF_ZERO_SQRT * e.max_dimension())
+                .0
+        };
+        found
+            .stretches
+            .iter()
+            .filter(|s| s.kind == Kind::Crossing && on_rim(s, s.over.mid()))
+            .find_map(|s| {
+                let [pa, pb] = &s.pcurves;
+                let mut before: Option<Vec3> = None;
+                (0..=TOUCH_AT).find_map(|i| {
+                    let t = s.over.evaluate(f64::from(i) / f64::from(TOUCH_AT));
+                    let normals = normal(a, pa.point(t)).zip(normal(b, pb.point(t)));
+                    let Some((na, nb)) = normals.filter(|_| on_rim(s, t)) else {
+                        before = None;
+                        return None;
+                    };
+                    let cross = na.cross(nb);
+                    let over = before.is_some_and(|c| c.dot(cross) < 0.0);
+                    before = Some(cross);
+                    (are_parallel(na, nb) || over).then(|| s.curve.point(t))
+                })
+            })
+    }
+
+    fn answer(
+        &self,
+        mut found: Rims,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Traced, Owed), Cut> {
         let tol = self.tol;
-        let mut found = rims(self.s, self.e, self.res, Length::from_mm(tol), budget, stop)
-            .map_err(Cut::End)?
-            .filter(|r| r.undecided.is_empty())
-            .ok_or(Cut::Undecided)?;
         // Every stretch is left out of the search; those round a shared region are no curves.
         let beside = found.stretches.clone();
         let region = Region::of(self.s, self.e, &found.stretches, self.res, budget, stop)?;

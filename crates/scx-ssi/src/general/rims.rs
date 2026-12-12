@@ -37,6 +37,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, CurveError, Line2, Meeting};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -45,7 +46,7 @@ use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Collapse, NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Contact, CurveSurfaceHit, GapError, PcurveAim, PcurveFit, PcurveFitError, Short, Surface,
@@ -151,6 +152,387 @@ pub(super) struct Rims {
     pub(super) undecided: Vec<(usize, Side)>,
 }
 
+/// How many times [`sides_touch`] halves a pair of side pieces before it leaves the pair
+/// undecided (a choice of the search: a side's piece is then 1/256 of it).
+const TOUCH_SPLITS: u32 = 8;
+
+/// The pieces a side is read in by [`sides_touch`]'s runs: `2^TOUCH_SPLITS`.
+const TOUCH_PIECES: usize = 1 << TOUCH_SPLITS;
+
+/// The fewest of a side's [`TOUCH_PIECES`] in a row that hold a range longer than 1/100 of
+/// the side ([`is_long`]): such a range, `2.56` pieces long, meets at least three.
+const LONG_RUN: usize = 3;
+
+/// Which sides of each patch, in [`SIDES`]' order, are true.
+pub(super) type SideSet = [[bool; 4]; 2];
+
+/// Every side of both patches.
+pub(super) const ALL_SIDES: SideSet = [[true; 4]; 2];
+
+/// The sides of `s[0]` over `e[0]` and of `s[1]` over `e[1]` that may hold a rim stretch
+/// with a touch on it (row PF3007, `rim_curves::rim_stretch`), in pairs, one side of each
+/// patch: a range of one side, longer than 1/100 of it ([`is_long`], the pin's stretch),
+/// within `tol` of the other's side, on which pieces may hold normals parallel by the pin's
+/// limit ([`are_parallel`]), either way round, and pieces may hold normals that are not.
+/// Certified the other way: a side left out is in no such pair, and `None` proves the
+/// patches hold no such range.
+///
+/// Each side is read as a strip `EFF_ZERO_SQRT` of its extent's largest dimension wide, the
+/// reach within which a point is on the extent's boundary. A pair of strip pieces whose
+/// boxes ([`Surface::box_over`]) are within `tol` meets; its normal cones
+/// ([`Surface::normal_cone_over`]) prove it a crossing (normals apart), parallel (within the
+/// limit), or neither, and then it is halved along the side, [`TOUCH_SPLITS`] times at most,
+/// past which it is taken as both (but at a singular corner, [`toward_corners`]). The
+/// pieces of each side that meet the other side are marked in [`TOUCH_PIECES`]; a meeting
+/// pair counts only where its piece lies in a row of [`LONG_RUN`] marked pieces of its side
+/// (or the other's piece of the other side): a side that meets the other only at points (two
+/// rims crossing, a shared corner) holds no stretch. A side that is a point (a pole,
+/// [`is_point`]) holds none either ([`rims`] reads none on it), so its pieces count no run of
+/// their own: a pole on the other patch's side meets that side in a run of its own length.
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set.
+pub(super) fn sides_touch(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<SideSet>, SsiError> {
+    let strips = |e: &Extent2d| {
+        let w = EFF_ZERO_SQRT * e.max_dimension();
+        let (u, v) = (e.x_interval(), e.y_interval());
+        let (u0, u1, v0, v1) = (u.min(), u.max(), v.min(), v.max());
+        SIDES.map(|side| match side {
+            Side::ULow => Extent2d::from_bounds(u0, v0, (u0 + w).min(u1), v1),
+            Side::UHigh => Extent2d::from_bounds((u1 - w).max(u0), v0, u1, v1),
+            Side::VLow => Extent2d::from_bounds(u0, v0, u1, (v0 + w).min(v1)),
+            Side::VHigh => Extent2d::from_bounds(u0, (v1 - w).max(v0), u1, v1),
+        })
+    };
+    let ([a, b], [ae, be]) = (s, e);
+    // The largest angle between parallel normals by the pin's limit: `|cos| > 1 - SAME`.
+    let parallel = fmath::acos(1.0 - SAME);
+    // A side that is a point holds no stretch ([`rims`] reads none on it): its pieces mark
+    // no run of their own.
+    let points = [point_sides(a, ae), point_sides(b, be)];
+    // The sides of each patch, in [`SIDES`]' order, in a pair of sides that may hold one.
+    let mut found = [[false; 4]; 2];
+    for (i, (x0, xp)) in strips(ae).into_iter().zip(points[0]).enumerate() {
+        let Some(x0) = x0 else { continue };
+        for (j, (y0, yp)) in strips(be).into_iter().zip(points[1]).enumerate() {
+            let Some(y0) = y0 else { continue };
+            // Both sides already to be searched: nothing this pair says changes that.
+            let known = found[0].get(i).is_some_and(|&f| f) && found[1].get(j).is_some_and(|&f| f);
+            if (xp && yp) || known {
+                continue;
+            }
+            // Which pieces of each side meet the other side, and each meeting pair's pieces
+            // with what its normals may be: (parallel, crossing).
+            let mut marks = [[false; TOUCH_PIECES]; 2];
+            let mut meets: Vec<Meet> = Vec::new();
+            // Each piece's pieces of its side ([`TOUCH_PIECES`], `[first, past the last]`),
+            // kept exactly as the strips are halved along their sides.
+            let along = [along_x(&x0), along_x(&y0)];
+            let whole = [0, TOUCH_PIECES];
+            let mut stack: Vec<(Extent2d, Extent2d, u32, Pieces)> =
+                vec![(x0, y0, 0, [whole, whole])];
+            while let Some((x, y, depth, at)) = stack.pop() {
+                stop.check()?;
+                budget.charge(1)?;
+                if let (Some(p), Some(q)) = (a.box_over(x), b.box_over(y))
+                    && p.are_disjoint(&q, tol)
+                {
+                    continue;
+                }
+                let cones = [a.normal_cone_over(x), b.normal_cone_over(y)];
+                let decided = cones[0].zip(cones[1]).and_then(|((n, h), (m, k))| {
+                    // The axes' angle, either way round, against the cones' half angles and
+                    // the limit, with the rounding of the angle's reading.
+                    let apart = fmath::atan2(n.cross(m).length(), n.dot(m).abs());
+                    let round = gamma(8);
+                    if apart > (h + k + parallel) * (1.0 + round) {
+                        Some(false)
+                    } else if (apart + h + k) * (1.0 + round) < parallel * (1.0 - round) {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                });
+                let may = match decided {
+                    Some(p) => (p, !p),
+                    None if depth >= TOUCH_SPLITS => {
+                        match toward_corners(
+                            [a, b],
+                            [ae, be],
+                            [x, y],
+                            along,
+                            cones.map(|c| c.is_none()),
+                            tol,
+                        ) {
+                            AtCorner::Split([xs, ys]) => {
+                                // Within one piece of each side: the pieces stay.
+                                for &p in &xs {
+                                    for &q in &ys {
+                                        stack.push((p, q, depth + 1, at));
+                                    }
+                                }
+                                continue;
+                            }
+                            // A touch confined to a piece shorter than a stretch: no touch
+                            // on a stretch here. A neighbouring piece that may hold parallel
+                            // normals counts on its own, so the corner's touch is set aside
+                            // only where every neighbour is decided no touch.
+                            AtCorner::Confined => (false, true),
+                            AtCorner::Undecided => (true, true),
+                        }
+                    }
+                    None => {
+                        let [xa, ya] = at;
+                        for (p, pa) in halves_along(x, along[0]).into_iter().zip(split(xa)) {
+                            for (q, qa) in halves_along(y, along[1]).into_iter().zip(split(ya)) {
+                                stack.push((p, q, depth + 1, [pa, qa]));
+                            }
+                        }
+                        continue;
+                    }
+                };
+                for (m, [lo, hi]) in marks.iter_mut().zip(at) {
+                    m.iter_mut().take(hi).skip(lo).for_each(|k| *k = true);
+                }
+                meets.push((at, may));
+            }
+            let long = |m: &[bool; TOUCH_PIECES], [lo, hi]: [usize; 2]| {
+                let before = m.iter().take(lo).rev().take_while(|&&k| k).count();
+                let after = m.iter().skip(hi).take_while(|&&k| k).count();
+                before + (hi - lo) + after >= LONG_RUN
+            };
+            let (mut parallel_at, mut crossing) = (false, false);
+            for &([pa, pb], (p, c)) in &meets {
+                if (!xp && long(&marks[0], pa)) || (!yp && long(&marks[1], pb)) {
+                    parallel_at |= p;
+                    crossing |= c;
+                }
+            }
+            if parallel_at
+                && crossing
+                && let [fa, fb] = &mut found
+                && let (Some(x), Some(y)) = (fa.get_mut(i), fb.get_mut(j))
+            {
+                *x = true;
+                *y = true;
+            }
+        }
+    }
+    Ok(found.iter().flatten().any(|&f| f).then_some(found))
+}
+
+/// A pair of side pieces' pieces of their sides ([`TOUCH_PIECES`]), each `[first, past the
+/// last]`.
+type Pieces = [[usize; 2]; 2];
+
+/// A meeting pair of side pieces: each one's pieces, and whether its normals may be parallel
+/// and may cross.
+type Meet = (Pieces, (bool, bool));
+
+/// Whether `strip` (a side's) runs along `u`: its longer dimension.
+fn along_x(strip: &Extent2d) -> bool {
+    let (lo, hi) = (strip.min(), strip.max());
+    hi.x - lo.x >= hi.y - lo.y
+}
+
+/// The pieces `[first, past the last]` halved, as [`halves_along`] halves their extent; one
+/// piece stays whole in both halves.
+const fn split([lo, hi]: [usize; 2]) -> [[usize; 2]; 2] {
+    if hi - lo < 2 {
+        [[lo, hi], [lo, hi]]
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        [[lo, mid], [mid, hi]]
+    }
+}
+
+/// `r` halved along `u` where `along_u`, else along `v` (a side's strip, along the side),
+/// the lower half first.
+fn halves_along(r: Extent2d, along_u: bool) -> [Extent2d; 2] {
+    let (lo, hi) = (r.min(), r.max());
+    let mid = r.mid();
+    let split = if along_u {
+        [
+            Extent2d::from_bounds(lo.x, lo.y, mid.x, hi.y),
+            Extent2d::from_bounds(mid.x, lo.y, hi.x, hi.y),
+        ]
+    } else {
+        [
+            Extent2d::from_bounds(lo.x, lo.y, hi.x, mid.y),
+            Extent2d::from_bounds(lo.x, mid.y, hi.x, hi.y),
+        ]
+    };
+    split.map(|h| h.unwrap_or(r))
+}
+
+/// What [`toward_corners`] makes of a pair of side pieces past [`sides_touch`]'s halvings.
+enum AtCorner {
+    /// The pieces to work on next: a piece at or near a singular corner split, the other
+    /// kept whole.
+    Split([Vec<Extent2d>; 2]),
+    /// A piece holds a singular corner within the coincidence of the other piece: a touch
+    /// here is confined to that piece, shorter than [`is_long`]'s length.
+    Confined,
+    /// Neither: the pair may hold anything.
+    Undecided,
+}
+
+/// How close to a singular corner, in its own lengths along the side, an undecided piece is
+/// halved past [`TOUCH_SPLITS`] ([`toward_corners`]): a piece that ends within this many of
+/// its lengths of the corner is halved, so the pieces stop at a quarter of their distance
+/// from it (a choice of the search, as [`TOUCH_SPLITS`] is). The normal turns across a piece
+/// about as much as the piece's length over that distance where it vanishes at the corner.
+const NEAR_CORNER: f64 = 4.0;
+
+/// Past [`sides_touch`]'s halvings, a pair of side pieces `p` (of `s[0]` over `e[0]` and
+/// `s[1]` over `e[1]`, each side running along `u` where `along_u`) still undecided, where
+/// `coneless` marks each piece that has no normal cone (row PF3007, the 12-12 singular-corner
+/// and weld-corner rulings). A singular corner is a corner of a piece's extent on its side
+/// whose normal may vanish ([`Surface::normal_over`] of the corner holds zero).
+///
+/// - A piece that holds its singular corner is decided by the corner's own certified box
+///   ([`Surface::box_over`]) against the other piece's: apart by more than `tol`, it is
+///   split, the corner's half apart from the other piece once it is small enough; within,
+///   a touch of the pair is confined to this piece (`Confined`), one of [`TOUCH_PIECES`] or
+///   less, shorter than the pin's stretch ([`is_long`]), so it holds no stretch there; where
+///   every neighbouring piece is decided no touch, the pair holds none.
+/// - A piece that ends within [`NEAR_CORNER`] of its lengths of its singular corner is
+///   split: near the corner the normal turns fast, and its cone shrinks only as the piece
+///   does against its distance from the corner.
+/// - Otherwise a piece with a cone is kept whole, and a piece without one leaves the pair
+///   `Undecided`, as does a pair nothing splits or a piece that no longer halves in
+///   floating point.
+fn toward_corners(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    p: [Extent2d; 2],
+    along_u: [bool; 2],
+    coneless: [bool; 2],
+    tol: f64,
+) -> AtCorner {
+    /// One piece: split, its corner within the coincidence, kept whole, or undecided.
+    enum Piece {
+        Split(Vec<Extent2d>),
+        Corner,
+        Whole,
+        Undecided,
+    }
+    let piece = |k: usize, other: Option<Extent3d>| {
+        let (Some(s), Some(e), Some(&x), Some(&along_u), Some(&coneless)) = (
+            s.get(k),
+            e.get(k),
+            p.get(k),
+            along_u.get(k),
+            coneless.get(k),
+        ) else {
+            return Piece::Undecided;
+        };
+        let otherwise = if coneless {
+            Piece::Undecided
+        } else {
+            Piece::Whole
+        };
+        // The piece's range along its side, and each end of the extent on that side.
+        let (lo, hi) = (e.min(), e.max());
+        let (xl, xh) = (x.min(), x.max());
+        let (run, ends, across) = if along_u {
+            ((xl.x, xh.x), (lo.x, hi.x), (xl.y + xh.y) * 0.5)
+        } else {
+            ((xl.y, xh.y), (lo.y, hi.y), (xl.x + xh.x) * 0.5)
+        };
+        // The side the piece lies on: the extent's own coordinate nearest the piece.
+        let held = |a: f64, b: f64| {
+            if (across - a).abs() <= (across - b).abs() {
+                a
+            } else {
+                b
+            }
+        };
+        let on = if along_u {
+            held(lo.y, hi.y)
+        } else {
+            held(lo.x, hi.x)
+        };
+        let singular = [ends.0, ends.1].into_iter().find_map(|t| {
+            let (u, v) = if along_u { (t, on) } else { (on, t) };
+            let c = Extent2d::from_bounds(u, v, u, v)?;
+            s.normal_over(c)
+                .is_some_and(|n| {
+                    [n.x, n.y, n.z]
+                        .into_iter()
+                        .all(|c| c.lo <= 0.0 && c.hi >= 0.0)
+                })
+                .then_some((t, c))
+        });
+        let Some((t, corner)) = singular else {
+            return otherwise;
+        };
+        let len = run.1 - run.0;
+        let holds = run.0 <= t && t <= run.1;
+        if holds {
+            // The corner's distance to the other piece, against the coincidence.
+            let (Some(at), Some(other)) = (s.box_over(corner), other) else {
+                return otherwise;
+            };
+            if !at.are_disjoint(&other, tol) {
+                return Piece::Corner;
+            }
+        } else {
+            let far = (run.0 - t).abs().min((run.1 - t).abs());
+            if far >= NEAR_CORNER * len {
+                return otherwise;
+            }
+        }
+        let split = halves_along(x, along_u);
+        if split.contains(&x) {
+            otherwise
+        } else {
+            Piece::Split(split.to_vec())
+        }
+    };
+    let [sa, sb] = s;
+    let [pa, pb] = p;
+    let xs = piece(0, sb.box_over(pb));
+    let ys = piece(1, sa.box_over(pa));
+    match (xs, ys) {
+        // A touch is confined to the corner's piece whatever the other piece holds.
+        (Piece::Corner, _) | (_, Piece::Corner) => AtCorner::Confined,
+        (Piece::Split(xs), Piece::Split(ys)) => AtCorner::Split([xs, ys]),
+        (Piece::Split(xs), Piece::Whole) => AtCorner::Split([xs, vec![pb]]),
+        (Piece::Whole, Piece::Split(ys)) => AtCorner::Split([vec![pa], ys]),
+        _ => AtCorner::Undecided,
+    }
+}
+
+/// Whether a side whose control points' box is `hull` is a point (a pole): [`rims`] reads
+/// no stretch and no point on such a side. The box is point-sized to `EFF_ZERO` scaled by
+/// its distance from the origin, as the pin's `is_ncrv_degenerate` reads it (a box's
+/// largest coordinate alone would miss every pole away from the origin).
+fn is_point(hull: &Extent3d) -> bool {
+    hull.is_point_sized(EFF_ZERO * (1.0 + hull.max_dimension()))
+}
+
+/// Which of the sides of `s` over `e`, in [`SIDES`]' order, are points ([`is_point`], as
+/// [`rims`] reads them); none of a surface that is not NURBS.
+fn point_sides(s: &Surface, e: &Extent2d) -> [bool; 4] {
+    let Surface::Nurbs(n) = s else {
+        return [false; 4];
+    };
+    let patch = Patch { s, n, e: *e };
+    SIDES.map(|side| {
+        patch
+            .side_line(side)
+            .is_some_and(|(_, hull)| is_point(&hull))
+    })
+}
+
 /// The sides of `s[0]` over `e[0]` and of `s[1]` over `e[1]`, each against the other patch
 /// (module docs). `None` unless both surfaces are NURBS.
 ///
@@ -160,6 +542,24 @@ pub(super) struct Rims {
 pub(super) fn rims(
     s: [&Surface; 2],
     e: [&Extent2d; 2],
+    res: Resolution,
+    tol: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Rims>, SsiError> {
+    rims_on(s, e, ALL_SIDES, res, tol, budget, stop)
+}
+
+/// [`rims`] on the sides `on` only, in the same order: the stretches and points of those
+/// sides (a stretch of one whose middle lies on a stretch of a side left out is kept).
+///
+/// # Errors
+///
+/// As [`rims`].
+pub(super) fn rims_on(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    on: SideSet,
     res: Resolution,
     tol: Length,
     budget: &mut Budget,
@@ -193,8 +593,8 @@ pub(super) fn rims(
         },
     ];
     let [pa, pb] = &patches;
-    for (k, this, other) in [(0, pa, pb), (1, pb, pa)] {
-        for side in SIDES {
+    for ((k, this, other), on) in [(0, pa, pb), (1, pb, pa)].into_iter().zip(on) {
+        for (side, _) in SIDES.into_iter().zip(on).filter(|&(_, on)| on) {
             match w.side(k, side, this, other) {
                 Ok(true) => {}
                 Ok(false) | Err(Cut::Undecided) => w.out.undecided.push((k, side)),
@@ -276,6 +676,15 @@ struct Patch<'s> {
 }
 
 impl Patch<'_> {
+    /// Side `side`'s iso line over the side's range, with the box of its control points
+    /// (which holds the line); `None` where either cannot be had.
+    fn side_line(&self, side: Side) -> Option<(NurbsCurve<3>, Extent3d)> {
+        let (axis, at, ivl) = self.held(side);
+        let line = self.n.iso(axis, at).ok()?.trimmed(ivl).ok()?;
+        let hull = Extent3d::hull(line.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)))?;
+        Some((line, hull))
+    }
+
     /// The parameter a side holds, its value there, and the range of the other one.
     const fn held(&self, side: Side) -> (ParamAxis, f64, Extent1d) {
         let e = &self.e;
@@ -391,15 +800,8 @@ impl Work<'_> {
         other: &'r Patch<'r>,
     ) -> Result<Option<Rim<'r>>, Cut> {
         let (axis, at, ivl) = this.held(side);
-        let line = this
-            .n
-            .iso(axis, at)
-            .map_err(|_| Cut::Undecided)?
-            .trimmed(ivl)
-            .map_err(|_| Cut::Undecided)?;
-        let hull = Extent3d::hull(line.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)))
-            .ok_or(Cut::Undecided)?;
-        if hull.max_dimension() <= EFF_ZERO {
+        let (line, hull) = this.side_line(side).ok_or(Cut::Undecided)?;
+        if is_point(&hull) {
             return Ok(None);
         }
         let there = other.s.box_over(other.e).ok_or(Cut::Undecided)?;
@@ -423,8 +825,16 @@ impl Work<'_> {
     fn search(&mut self, rim: &Rim, over: Extent1d, stretches: bool) -> Result<bool, Cut> {
         let ivl = rim.ivl;
         let other = rim.other;
+        // A straight side is searched as the line it is, by the same parameter
+        // ([`Curve::as_line`]), as the pin hands a line to its line intersector: a line along
+        // a straight side of the other patch is then decided from that side's control points
+        // before any search (PF1856), where the search, given the same side as a NURBS curve,
+        // cut it to pieces near tangency and left it undecided after seconds (row PF3007,
+        // pf87's block edge on the loft's top side). The rim keeps its NURBS curve for every
+        // other step.
+        let line = rim.curve.as_line().map(Curve::Line);
         let (hits, _) = intersect_curve_ranged(
-            &rim.curve,
+            line.as_ref().unwrap_or(&rim.curve),
             &over,
             other.s,
             &other.e,
