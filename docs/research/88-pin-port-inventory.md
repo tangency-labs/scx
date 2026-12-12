@@ -90574,7 +90574,7 @@ they meet. The answer no longer depends on which operand comes first. At 1e-5 an
 union is one solid of 10 faces with the summed volume, as the pin builds (16.004310265120832,
 10 faces). At 1e-4 the pin cuts the chord (11 faces); scx fuses the cap, since it lies at most
 7e-6 off the face (Brett's 12-10 ruling (a)). At 1e-3 (above the resolution) both cut it; scx's
-short rim arc at the chord's ends keeps an edge of four fins, as on main (PF3238).
+short rim arc at the chord's ends keeps an edge of four fins, as on main (PF3241).
 
 **PF3230.** scx-bodyq `past_end` placed its probe rings exactly one coincidence off the faces
 it must miss. Rounding put the ring's top 9.9999999996e-6 under the collar's top (one place)

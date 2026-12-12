@@ -126,7 +126,7 @@ fn a_pin_end_tilted_under_the_resolution_joins_the_face() {
 /// Past the resolution the cap crosses the face: the chord is cut, the cap's half above
 /// the face goes, and the union is one solid. Near the chord's ends a short arc of the rim
 /// (7e-5 long at 1e-3) lies within the resolution of the face and keeps an edge of four
-/// fins, valid only under `Contacts::Radial` (PF3238, as on main before PF3191).
+/// fins, valid only under `Contacts::Radial` (PF3241, as on main before PF3191).
 #[test]
 fn a_pin_end_tilted_past_the_resolution_crosses_the_face() {
     let t = 1e-3;
