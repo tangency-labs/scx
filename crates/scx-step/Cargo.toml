@@ -37,6 +37,8 @@ scx-hlr = { path = "../scx-hlr" }
 # SP3 (74 §64): the writer's tests make bodies with the constructors and read the file back.
 scx-make = { path = "../scx-make" }
 scx-boolean = { path = "../scx-boolean" }
+# A round written and read back (SolidCraft's #3212 test, PF3018).
+scx-blend = { path = "../scx-blend" }
 # The tight box of a read body (the pin's disc-with-a-flat test).
 scx-bodyq = { path = "../scx-bodyq" }
 # SolidCraft's STEP-import tests (PF3018 B19): bodies read from STEP mesh, and take a round.
