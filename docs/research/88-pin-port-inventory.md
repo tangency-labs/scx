@@ -90860,6 +90860,16 @@ repair's own test). slow-downs: +0.7% on the tube case against main's refusal; t
 on closing patches, not measured alone. pin-shape: none. solidcore bugs: none. Ledger: no pin
 function (the pin's entry is SolidCraft's adapter `patch_edges_across`, not in the ledger).
 
+## gear-spline port slice 1 as built (12-06, area-gear-spline-1-1): PF3227, PF3228, PF3229
+
+The pin's shaft-spline rebuild (SolidCraft `doc/src/eval_shaft_spline.rs` `cut_shaft`, `cut_bore`, `move_round_face`, `grow_stretch`, `own_chamfer`, `chamfer_tool`; `feature-shaft-spline/src/ops/round_face.rs` probe answers) ported into `scx_gears::shaft_spline` over scx-bodyq's existing `round_face` readings.
+
+- **Ends read off the part** (`scx_gears::round_end::Reading`): the pin's probe answer (a ring or disc extruded over its stretch, intersected with a copy of the part, its exact box in the seat's frame). An end that cannot be read is shut, as the pin's. The reading's `end` comes from `tight_body_box`, an outer box that encloses a plane end by the edges' tolerance (1.00001 for a 1 mm chamfer); a tool stopping there leaves a 1e-5 sliver (`imprint_loops` defect). `exact_end` takes the height of the part's own plane face square to the axis where it lies within two coincidences inside the reading (the pin reads exact bounds).
+- **PF3229** (blind bore): the plug starts on the face's own end where something stands past it (`near.open` false), from `-(run_out + margin)` past an open end; it runs out through an open far end where the teeth run the whole face. 39302.316 / 37112.543 exact from the bottom and the mouth.
+- **PF3227** (resize; FE4's `size_mismatch` refusal removed, the `SizeMismatch` cause with it): turned down by one ring over the whole face (on past open ends by `run_past`); built up by `scx_offset::offset_faces` (`Join::Extend`) of the faces on the round face over the seat's stretch (`scx_bodyq::band_faces`, new; `whole_band` now shares its cylinder test), so holes, keyways and flats stay open; where a larger part stands next to an end within the growth (`stands_over`), the face grows on its own stretch (`grow_block` intersect, offset, union with the rest). A plain chamfer on an end is built up square and cut again at its own size.
+- **PF3228**: the spline's own end chamfer (shaft) and entry chamfer (bore) are cut before the spaces, on each open end the teeth run out of: `scx_teeth::section::{chamfer_section, chamfer_plane}` revolved a full turn from the plan's seam angle. `Unbuilt::Chamfer` removed; a section that reaches the axis or leaves no corner is `SplineCause::Chamfer(ChamferRefusal)`.
+- Not ported here (still refused or out of the rows): a bore wider than the hub's tips stays `BoreTooWide` (the pin fills it with a sleeve or moves the bore's face in: a follow-up row); the cutter's rounded ends stay `Unbuilt::Cutter`; the pin's KeptChange cache (app-level rebuild cache) is not needed.
+- pin-shape: the pin moves the one face at the stored pick; scx moves every face on the round face's cylinder over the seat's stretch (a split band moves whole). Same result on every test body.
 ## PF3192 as built (12-06, area-pole-trim-1): a section's pcurve on a net ends at a pole on the curve's limit
 
 A plane tilted through one pole of a NURBS net (the unit ball's NURBS twin less the half-space
