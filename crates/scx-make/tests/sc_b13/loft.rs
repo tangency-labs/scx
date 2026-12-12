@@ -14,13 +14,13 @@ use scx_make::loft::{Loft, Section, loft, loft_capped_loops, loft_centerline};
 use scx_make::{PatchSide, Path, Piece, Span};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector3d::UnitVec3;
+use scx_num::vector3d::{UnitVec3, Vec3};
 use scx_planar::Segment;
 use scx_surface::Surface;
 
 use super::{
-    arc3, bbox, block, circle, clean, cylinder, doc, frame, mm, op, p2, p3, region, rel, solids,
-    v3, volume, with_cx,
+    arc3, bbox, block, circle, clean, cylinder, doc, frame, mm, op, p2, p3, poly, region, rel,
+    solids, v3, volume, with_cx,
 };
 
 fn lofted(sections: &[Section]) -> Brep {
@@ -158,7 +158,7 @@ fn circles_on_one_plane_lofted_along_a_half_circle_make_half_a_torus() {
     };
     let sections = [section(20.0), section(-20.0)];
     assert!(with_cx(|cx| loft(&sections, &Loft::new(), cx)).is_err());
-    let z = UnitVec3::checked(scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let z = UnitVec3::checked(Vec3::new(0.0, 0.0, 1.0)).unwrap();
     let arc = |from: [f64; 3]| Piece::Arc {
         centre: p3(0.0, 0.0, 0.0),
         axis: z,
@@ -183,10 +183,9 @@ fn circles_on_one_plane_lofted_along_a_half_circle_make_half_a_torus() {
 /// SolidCraft `a_loft_between_sections_sharing_an_edge_on_their_planes_common_line_is_a_wedge`
 /// (`crates/engine/tests/unit/loft_sheet_tests.rs`, T-156): two 20 x 10 rectangles on planes 45
 /// degrees apart that share a long side on the planes' common line (the x axis) loft to the
-/// ruled wedge `20 * 1/2 * 10 * 10 * sin 45`, or are refused by name (SolidCraft's bare "SMLib
-/// failed (status 1001)" was the bug).
+/// ruled wedge `20 * 1/2 * 10 * 10 * sin 45` (SolidCraft accepts a refusal by name too; its bare
+/// "SMLib failed (status 1001)" was the bug, `bug:loft-wall-of-no-area-on-a-shared-side`).
 #[test]
-#[ignore = "PF3059: scx returns Defect EdgeTooShort, not the wedge or a named refusal"]
 fn a_loft_between_sections_sharing_an_edge_on_their_planes_common_line_is_a_wedge() {
     let rect = |f: Frame| Section::new(f, super::rect([0.0, 0.0], [20.0, 10.0]));
     let a = rect(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
@@ -196,20 +195,107 @@ fn a_loft_between_sections_sharing_an_edge_on_their_planes_common_line_is_a_wedg
         [0.0, -FRAC_1_SQRT_2, FRAC_1_SQRT_2],
         [1.0, 0.0, 0.0],
     ));
-    match with_cx(|cx| loft(&[a, b], &Loft::new(), cx)) {
-        Ok(m) => {
-            clean(&m.body, "wedge");
-            let want = 20.0 * 0.5 * 10.0 * 10.0 * FRAC_1_SQRT_2;
-            assert!(rel(volume(&m.body), want) < 1e-9, "{}", volume(&m.body));
-        }
-        Err(e) => assert!(
-            matches!(
-                e,
-                scx_make::MakeError::Loft(scx_make::loft::LoftError::Refused(_))
-            ),
-            "{e:?}"
+    // PF3059: built, the shared side's wall collapsed onto the edge the caps share.
+    let m = with_cx(|cx| loft(&[a, b], &Loft::new(), cx)).unwrap();
+    clean(&m.body, "wedge");
+    let want = 20.0 * 0.5 * 10.0 * 10.0 * FRAC_1_SQRT_2;
+    assert!(rel(volume(&m.body), want) < 1e-9, "{}", volume(&m.body));
+    // Two caps and three walls: the collapsed wall has no face, nor sources.
+    assert_eq!(m.faces.walls.len(), 3);
+    assert!(m.faces.sources.iter().all(|s| s.len() == 3));
+}
+
+/// XY turned `angle` about the x axis (PF3059).
+fn tilted(angle: f64) -> Frame {
+    frame([0.0; 3], [0.0, -angle.sin(), angle.cos()], [1.0, 0.0, 0.0])
+}
+
+/// PF3059: the wedge of the test above, made through the skin: two half discs of radius 10 on
+/// the diameter from the origin to (20, 0), on XY and on XY turned 45 degrees about X, share the
+/// diameter. Its wall collapses to the edge the caps share and the arc's wall meets it at the
+/// two ends. The rulings join points of one `x`, so each cross-section across x is the triangle
+/// of sides `h = sqrt(100 - (x - 10)^2)` 45 degrees apart: the volume is
+/// `1/2 sin 45 * integral of h^2 dx = 1/2 sin 45 * 4000 / 3`.
+#[test]
+fn a_loft_between_half_discs_sharing_their_diameter_is_a_wedge_of_the_skin() {
+    let half = |f: Frame| {
+        Section::new(
+            f,
+            vec![
+                Segment::line(p2(0.0, 0.0), p2(20.0, 0.0)),
+                arc3([20.0, 0.0], [10.0, 10.0], [0.0, 0.0]),
+            ],
+        )
+    };
+    let m = with_cx(|cx| {
+        loft(
+            &[half(super::xy()), half(tilted(PI / 4.0))],
+            &Loft::new(),
+            cx,
+        )
+    });
+    let m = m.unwrap();
+    // The arc's wall only: the diameter's has no face, nor sources.
+    assert_eq!(m.faces.walls.len(), 1);
+    assert!(
+        m.faces.sources.iter().all(|s| s == &[vec![1]]),
+        "{:?}",
+        m.faces.sources
+    );
+    let b = m.body;
+    clean(&b, "half disc wedge");
+    let want = 0.5 * FRAC_1_SQRT_2 * 4000.0 / 3.0;
+    assert!(rel(volume(&b), want) < 1e-9, "{} vs {want}", volume(&b));
+}
+
+/// PF3059: two triangles that share one corner only: (0, 0, 0), (10, 0, 0), (0, 10, 0) and the
+/// same turned 45 degrees about the line through the origin along the far side, so that the
+/// far sides stay parallel and every wall is flat. The walls from the shared corner are
+/// triangles; the body is the polyhedron on the five corners, its volume by the divergence
+/// theorem from the shared corner (only the far side's wall is off it).
+#[test]
+fn a_loft_between_triangles_sharing_one_corner_is_the_polyhedron_on_them() {
+    let axis = Vec3::new(-FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.0);
+    let (c, s) = (FRAC_1_SQRT_2, FRAC_1_SQRT_2);
+    // Rodrigues: p turned by 45 degrees about `axis` through the origin.
+    let turn = |p: Vec3| p * c + axis.cross(p) * s + axis * (axis.dot(p) * (1.0 - c));
+    let tri = poly(&[[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]]);
+    let x = turn(Vec3::new(1.0, 0.0, 0.0));
+    let z = turn(Vec3::new(0.0, 0.0, 1.0));
+    let b = lofted(&[
+        Section::new(super::xy(), tri.clone()),
+        Section::new(frame([0.0; 3], z.to_array(), x.to_array()), tri),
+    ]);
+    clean(&b, "corner-sharing triangles");
+    let (a1, a2) = (Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 10.0, 0.0));
+    let (b1, b2) = (turn(a1), turn(a2));
+    let det = |p: Vec3, q: Vec3, r: Vec3| p.dot(q.cross(r));
+    let want = ((det(a1, a2, b2) + det(a1, b2, b1)) / 6.0).abs();
+    assert!(rel(volume(&b), want) < 1e-9, "{} vs {want}", volume(&b));
+}
+
+/// PF3059: a 20 x 10 rectangle on XY and a 15 x 10 one on XY turned 45 degrees about X, both
+/// from the origin along x: they share the side from the origin to (15, 0, 0) only, and the
+/// ruled wall between their sides on the x axis has no area (it runs along the line from
+/// (15, 0, 0) on to (20, 0, 0) and back). That wall is no face of a solid: refused by name.
+/// The pin builds it with that wall as a face of no area, which its own check fails
+/// (`bug:loft-wall-of-no-area-on-a-shared-side`); the solid between them, 618.71843353823 by
+/// the divergence theorem over the ruled walls, needs the caps' sides split where the shorter
+/// one ends.
+#[test]
+fn a_loft_between_rectangles_sharing_part_of_a_side_is_refused_by_name() {
+    let a = Section::new(super::xy(), super::rect([0.0, 0.0], [20.0, 10.0]));
+    let b = Section::new(tilted(PI / 4.0), super::rect([0.0, 0.0], [15.0, 10.0]));
+    let e = with_cx(|cx| loft(&[a, b], &Loft::new(), cx)).err();
+    assert!(
+        matches!(
+            e,
+            Some(scx_make::MakeError::Loft(
+                scx_make::loft::LoftError::Refused(_)
+            ))
         ),
-    }
+        "{e:?}"
+    );
 }
 
 /// `sections` circles of radius `radius` centred on an arc of radius `path` about Z turning

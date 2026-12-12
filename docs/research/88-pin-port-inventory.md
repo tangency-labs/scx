@@ -92359,3 +92359,26 @@ steep rims); MatchedFill now recorded. pin-shape: none. solidcore bugs: none.
   slow-downs: V3d +9.3% over lone-bend-2 (the union order); the new up-front check is one reach per curved
   segment per reached bend. solidcore bugs: none. pin-shape: none. Ledger: no pin function (SolidCraft's
   `swept_run`).
+## PF3059 as built (12-12, loft-wedge-1): a loft whose sections share a side is the wedge
+
+SolidCraft's T-156 (`a_loft_between_sections_sharing_an_edge_on_their_planes_common_line_is_a_wedge`): two 20 x 10 rectangles on XY and on XY turned 45 degrees about X, sharing their long side on the x axis. main returned `Defect(Finish(Geometry(EdgeTooShort)))`: the shared side's wall was written as a face of zero-length rulings. The pin fails too (`Status(1001)`, `bug:loft-wall-of-no-area-on-a-shared-side`), so this is beyond the pin, as the row asks; no pin function is ported (mapping lines: none).
+
+- `loft::flat` (two polygons, every wall flat, the polyhedron): a corner the two sections share is one corner of the body. A wall between two shared corners collapses onto the edge the caps share and has no face; a wall with one shared corner is the triangle on its other three. The polyhedron's own checks (closed, each directed edge once, no coincident corners) still decide the body.
+- The skin (`Plan::body`, `Flat::Solid`): `grid::met_columns` finds the joints where every section passes through one point (as the sheet's PF946 `met_inside`, which now calls the shared `grid::met_at`; it reads the whole line across only where its two ends meet within the zone). They become one vertex each (`Points::inner`). A wall whose net has every line across within the zone of one point (`Wall::collapsed`) has no face: its rows are one edge, which both caps use, a line where it is straight. `Cells::gone` names those columns, and `LoftFaces::walls`/`sources` leave them out (walls and sources stay index-aligned with each other). A wall collapsed in some bands of its column only, or a wall with no area that touches a shared corner, is `LoftRefusal::Folded` before the body is made.
+- Shared side of different lengths (20 x 10 and 15 x 10): the wall on the x axis has no area (it runs from (15, 0, 0) on to (20, 0, 0) and back): refused `Folded`. The pin builds it with that zero-area face, and its own check fails it (tests 3 and 4, zero-area loop). The true solid (618.71843353823, divergence theorem) needs the caps' sides split where the shorter one ends: a post-parity row (requested).
+- Tests (`sc_b13::loft`): the T-156 test un-ignored and made strict (built, Full clean, volume to 1e-9, 3 walls and 3 sources a section); `a_loft_between_half_discs_sharing_their_diameter_is_a_wedge_of_the_skin` (skin route, one wall left, `1/2 sin 45 * 4000/3`); `a_loft_between_triangles_sharing_one_corner_is_the_polyhedron_on_them` (vertex share only, closed-form volume; main refused `Polyhedron(Coincident)`, the pin builds it, 166.666666666667); `a_loft_between_rectangles_sharing_part_of_a_side_is_refused_by_name`. No tests removed. scx-make's `loft` (340) and `sheet` (119) filters and the lib `loft` tests (64) pass.
+- Costs, instructions:u, op only (run minus load-only run, best of 3, one core). scx: test profile (debug assertions on); pin: release probe of `solidcore_ops::sweep::loft(.., 1, true)`.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| wedge (T-156) | 574,770 (Defect) | 570,851 (built) | 3,112,739 (Status 1001) |
+| half discs | 569,440 (Defect) | 1,315,881 (built) | 13,429,367 (Status 1001) |
+| triangles, one corner | 176,726 (refused Coincident) | 513,553 (built) | 45,669,959 (built) |
+| 20 x 10 to 15 x 10 | 585,160 (Defect) | 252,417 (refused Folded) | 3,546,827,175 (built, check fails) |
+| frustum, two squares (unchanged) | 1,045,057 | 1,049,185 (+0.39%) | 9,359,094 |
+| two circles (unchanged) | 4,678,484 | 4,682,010 (+0.08%) | 89,866,295 |
+| circle to square (unchanged) | 3,668,149 | 3,681,704 (+0.37%) | not measured (not in the pin probe) |
+
+- retries: none. sampled: none. pin-shape: none.
+- slow-downs: every solid skin loft evaluates the skin at both ends of each column line (two points a column; one iso only where they meet), and the flat route compares each pair of corners once: +0.08% to +0.39% on the three unchanged lofts above. Not run: case-cost (per gate batch, by the coordinator).
+- solidcore bugs: `loft-wall-of-no-area-on-a-shared-side` (new).

@@ -78,7 +78,7 @@ use scx_surface::{creased_at, net_turns_back};
 use super::connect::SectionPoint;
 use super::draft::DraftEnd;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
+use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid, met_columns};
 use super::leave::{self, Leave};
 use super::nurbs;
 use super::rails::Crossing;
@@ -749,12 +749,21 @@ impl Plan {
             return Err(LoftError::Defect(LoftDefect::Matching).into());
         };
         let dom = skin.domain();
-        let cuts = self.cuts(skin);
+        let mut cuts = self.cuts(skin);
         let refined = refined_across(skin, &cuts.us)?;
         let skin = refined.as_ref().unwrap_or(skin);
         let mut asm = Assembly::new(&doc)?;
         let vs = self.bands(dom.y_min(), dom.y_max());
-        let Cells { faces: walls, rows } = Grid {
+        // The corners the sections share (PF3059): a solid's walls meet there at one vertex.
+        let inner = match (flat, self.apex) {
+            (Flat::Solid(zone), None) => met_columns(skin, &cuts.us, true, zone)?,
+            _ => Vec::new(),
+        };
+        let Cells {
+            faces: walls,
+            rows,
+            gone,
+        } = Grid {
             skin,
             us: &cuts.us,
             vs: &vs,
@@ -764,11 +773,17 @@ impl Plan {
             points: Points {
                 rows: [None, self.apex],
                 columns: [None, None],
-                inner: Vec::new(),
+                inner,
             },
             flat,
         }
         .write(&mut asm)?;
+        // A collapsed wall has no face, and is left out of the sources too.
+        let mut k = 0;
+        cuts.of.retain(|_| {
+            k += 1;
+            !gone.contains(&(k - 1))
+        });
         let cap = |p: &Placed, out: Vec3| Cap {
             origin: p.origin,
             out,
