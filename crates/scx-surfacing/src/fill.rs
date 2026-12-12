@@ -31,8 +31,9 @@
 //! ([`scx_repair::patch_loop`]).
 //!
 //! G3 and G4 take the pin's general fill whatever the loop ([`scx_make::iso_fill`], row
-//! PF3029), each face beside the loop read as its height jet to the order asked; a loop its
-//! layouts do not take is refused by name.
+//! PF3029), each face beside the loop read as its height jet to the order asked and held
+//! best-effort, as tightly as the finest space allows; what it reached is reported in
+//! [`scx_repair::Hole::iso`] (sampled); a loop its layouts do not take is refused by name.
 //!
 //! What the pin's general fill does beyond that is refused by name as unsupported, the work
 //! Open in 88 PT32 as built: points to pass through on a loop that
@@ -76,9 +77,10 @@ pub enum Continuity {
     G1,
     /// Curvature.
     G2,
-    /// The curvature's rate of change.
+    /// The curvature's rate of change, held best-effort at the fill's stations and reported
+    /// in [`scx_repair::Hole::iso`] (sampled), not refused on a miss.
     G3,
-    /// That rate's.
+    /// That rate's, held and reported as [`Continuity::G3`].
     G4,
 }
 

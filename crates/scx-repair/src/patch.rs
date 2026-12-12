@@ -81,7 +81,10 @@
 //! read as its height jet to the order asked (`scx_forms::fill::linkage::surface_jet`, the
 //! pin's `Beside::across`), the fill holding it by its linkage rows. A loop its layouts do not
 //! take is refused ([`scx_make::PatchUnsupported::IsoLayout`]), and a fill that misses the
-//! angle ([`scx_make::PatchUnsupported::IsoShort`]), as the pin refuses both.
+//! angle ([`scx_make::PatchUnsupported::IsoShort`]), as the pin refuses both. The orders
+//! past the tangent planes are held best-effort, as tightly as the fill's finest space allows,
+//! not refused on a miss (as the pin): what they reached is reported in [`Hole::iso`] (the
+//! pin's `PatchReport`), sampled at the stations (`Owed::IsoOrderJump`).
 //!
 //! **Through points** ([`patch_loop`]'s `points`, row PF1797, the pin's general fill's
 //! `PatchSpec::points`): with any point the loop is filled by the same matched fill at the
@@ -160,9 +163,9 @@ use scx_brep::{
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
-    CurvatureJump, InnerJoin, IsoLayout, IsoSpec, MatchedAcross, MatchedSpec, MatchedStation,
-    Neighbour, PatchError, PatchSide, Tangency, coons, fill_matched, iso_fill, n_sided,
-    n_sided_tangent, stands_as_height_field,
+    CurvatureJump, InnerJoin, IsoAchieved, IsoLayout, IsoSpec, MatchedAcross, MatchedSpec,
+    MatchedStation, Neighbour, PatchError, PatchSide, Tangency, coons, fill_matched, iso_fill,
+    n_sided, n_sided_tangent, stands_as_height_field,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -230,6 +233,14 @@ pub struct Hole {
     /// height field, or through points), what it achieved at its stations and points (sampled,
     /// [`Owed::MatchedFill`](scx_num::cert::Owed::MatchedFill)); `None` otherwise.
     pub matched: Option<Matched>,
+    /// Filled by the isoparametric fill ([`Fill::Iso`]), what it reached at its stations: the
+    /// pin's `PatchReport` for its general fill (`jumps`, `normal_excess_deg`). Measured, not
+    /// proved: `jumps[k]` for k = 2 up to the order asked ([`Continuity::order`]; zero past
+    /// it) and `normal_excess` are read at the fill's stations, and past G2 the fill does not
+    /// refuse a miss, so the patch's faces owe their proof
+    /// ([`Owed::IsoOrderJump`](scx_num::cert::Owed::IsoOrderJump), G3 and G4). An Ok on a G3
+    /// or G4 request is not itself the claim: these figures are. `None` for other fills.
+    pub iso: Option<IsoAchieved>,
 }
 
 /// What a [`Fill::Matched`] achieved at its stations, and what it was held to. Sampled: the
@@ -274,10 +285,13 @@ pub enum Continuity {
     /// The pin's matched fill: one height field G1 and G2 to each neighbour at its stations,
     /// clear of the loop's corners, within stated tolerances; else refused.
     G2,
-    /// The curvature's rate of change too: the pin's general fill holding each neighbour's
-    /// height jet to order three at its stations (row PF3029).
+    /// The curvature's rate of change too: the pin's general fill, each neighbour's height
+    /// jet to order three held best-effort at its stations, as tightly as the finest space
+    /// allows, and reported in [`Hole::iso`] (sampled, `Owed::IsoOrderJump`); only the
+    /// tangent planes refuse a miss (row PF3029).
     G3,
-    /// That rate's own rate too: the general fill to order four (row PF3029).
+    /// That rate's own rate too: the general fill to order four, held and reported as
+    /// [`Continuity::G3`] (row PF3029).
     G4,
 }
 
@@ -855,6 +869,7 @@ fn patch(
             inner,
             jumps: p.jumps,
             matched: p.matched,
+            iso: p.iso,
         });
     }
     Ok(Patched {
@@ -924,10 +939,13 @@ struct Placed {
     raised: Vec<Raise>,
     /// A matched fill's figures.
     matched: Option<Matched>,
+    /// An isoparametric fill's figures.
+    iso: Option<IsoAchieved>,
     /// What the patch's faces owe beyond its fill's own: on a plain G0 loop off a plane (not
     /// Coons), [`Owed::HeightFieldRoute`] for the sampled route decision, and
     /// [`Owed::PinRetry`] where the n-sided patch was made after the height field refused
-    /// (the pin's `patch_loop` fallback to its general fill, RD88).
+    /// (the pin's `patch_loop` fallback to its general fill, RD88); on an isoparametric fill
+    /// asked G3 or G4, [`Owed::IsoOrderJump`] for its seams' order-k jumps.
     owed: Vec<Owed>,
 }
 
@@ -1180,6 +1198,7 @@ fn place(
             jumps: Vec::new(),
             raised: Vec::new(),
             matched: None,
+            iso: None,
             owed: Vec::new(),
         });
     }
@@ -1304,6 +1323,7 @@ fn place(
         jumps,
         raised: Vec::new(),
         matched: None,
+        iso: None,
         owed,
     })
 }
@@ -1710,6 +1730,17 @@ fn place_matched(
             iso_fill(&patch_sides, &mut piece_stations, &spec, cx)
         })
         .map_err(|e| failed(e, edges.clone()))?;
+        // What the fill reached at its stations, the pin's `PatchReport` for this route
+        // (`jumps`, `normal_excess_deg`). Past G2 nothing else bounds the orders asked: the
+        // fill holds them as tightly as its finest space allows and does not refuse a miss
+        // (the pin's `fill_iso.rs:1461`), so the faces owe the order-k jumps' proof.
+        // sampled: G3 and G4's order-k seam jumps are read at the stations (Owed::IsoOrderJump)
+        let achieved = made.faces.achieved;
+        let owed = if past_g2 {
+            vec![Owed::IsoOrderJump]
+        } else {
+            Vec::new()
+        };
         // One patch is joined by its corners; the others by their pieces, each run's in its
         // order.
         let by_run = (layout != IsoLayout::One).then(|| {
@@ -1741,7 +1772,8 @@ fn place_matched(
             jumps: Vec::new(),
             raised: Vec::new(),
             matched: None,
-            owed: Vec::new(),
+            iso: Some(achieved),
+            owed,
         }));
     }
     // The largest curvature beside the loop, at the first round's stations (G2 only).
@@ -1911,6 +1943,7 @@ fn place_matched(
             spans: fill.spans,
             stations: fill.stations,
         }),
+        iso: None,
         owed: Vec::new(),
     }))
 }
@@ -2053,6 +2086,7 @@ fn place_on(
         jumps: Vec::new(),
         raised,
         matched: None,
+        iso: None,
         owed: Vec::new(),
     })
 }

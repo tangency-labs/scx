@@ -92794,3 +92794,40 @@ sampled: none new. solidcore bugs: none. pin-shape: none. Ledger: no pin functio
 - sampled: none new (the iso fill's station reading is as PF1848). retries: none.
   solidcore bugs: none. pin-shape: none. slow-downs: G3 2.19x the pin, G4 1.27x (new work
   where main refused).
+
+## PF3029 review fix as built (12-06, fill-order-2): the G3/G4 record
+
+- **Why.** fillorder-review-1 (FIX narrow): a G3 or G4 patch returned Ok and recorded nothing
+  of what it reached; `place_matched`'s iso branch dropped `made.faces.achieved`. The orders
+  past the tangent planes are held best-effort (as tightly as the finest space allows) and a
+  miss is not refused, as the pin's `iso_fill` (`fill_iso.rs:1461`), so an Ok is not a claim.
+  Ruling 12-12 "PF3029 iso G3/G4 record".
+- **Record.** `scx_repair::Hole::iso: Option<scx_make::IsoAchieved>`: every `Fill::Iso` hole
+  carries its fill's `IsoAchieved` (`jumps[2..=order]`, zero past the order asked;
+  `normal_excess`, and the other station figures), the pin's `PatchReport` for its general fill
+  (`jumps`, `normal_excess_deg`). One type, no copy: the fill's own figures. `None` for every
+  other fill (the matched fill reports `Hole::matched`).
+- **Owed.** New `Owed::IsoOrderJump` (191), pin method `crates/geom/src/fill_iso.rs::measure`
+  (`Achieved::jumps`); proof owed: a certified bound on each seam's order-k jump over the whole
+  seam. Carried by fill-gap-2's `Placed::owed` on the patch's faces, so it reaches the result's
+  records and sampled warnings. Owed only on G3 and G4 iso fills, as ruled; the G2 iso fill
+  (PF1848) keeps its precedent (no tag): open for the coordinator whether its `jumps[2]` owes
+  the same.
+- **Docs.** `Continuity::G3`/`G4` (scx-repair and scx-surfacing) now say "held best-effort at
+  the stations and reported in `Hole::iso` (sampled)", not "holding"; the module docs say the
+  same.
+- **Rebase.** On main f34f36c3bb (fill-gap-2, PF3247/3248): `'general` reads
+  `if plain || !(crowned || past_g2 || g0_points || ...)`.
+- **Test.** `sc_corner_fill::a_corner_of_three_rounds_patched_g3_holds_the_curvature_change_a_g2_patch_does_not`
+  now also asserts: G3 and G4 carry `Hole::iso` with `jumps[k]` finite for k <= order and 0
+  past it, `jumps[3] <= 3.4e-4`, G4 `jumps[4] <= 2.1e-3` (the review probe's seam readings),
+  `normal_excess` within the 0.05 degree tolerance, and the solid owes `IsoOrderJump`; the G2
+  (matched) patch has no `iso` and owes no `IsoOrderJump`.
+- **G2 cylinder end.** fillorder-review-1 saw the cylinder end at G2 refused `StandsAlong` by
+  scx's matched route where the pin builds it by its general fill (7448.834; the PF1704 route).
+  No row found covering it (scx-coord text search: StandsAlong, cylinder end, G2 on; pin-fix-rows).
+- sampled: `Owed::IsoOrderJump` (new, 191) at `place_matched`'s iso branch, on G3/G4 fills; the
+  three-round corner (G3, G4) lands on it; no proof tried (a seam enclosure of two height jets
+  is a slice of its own). retries: none. slow-downs: none added (one `Copy` of the fill's
+  figures and one `Vec` of one tag per G3/G4 hole); not measured. solidcore bugs: none.
+  pin-shape: none.

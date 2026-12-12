@@ -320,6 +320,44 @@ fn a_corner_of_three_rounds_patched_g3_holds_the_curvature_change_a_g2_patch_doe
             assert!(s[0] < 0.05, "{g}: the tangent planes meet: {s:?}");
             assert!(s[1] < 1e-3, "{g}: the curvature meets: {s:?}");
         }
+        // The record (fillorder-review-1): a G3 or G4 patch carries what its fill reached at
+        // its stations, the pin's `PatchReport` (`jumps`, `normal_excess_deg`), and its faces
+        // owe the order-k jumps' proof; an Ok alone claims nothing. The G2 patch is the
+        // matched fill's, reported in `matched`.
+        let owes_jump = scx_brep::op::sampled_warnings(solid).iter().any(|w| {
+            w.kind
+                == scx_brep::op::WarningKind::Sampled {
+                    owed: scx_num::cert::Owed::IsoOrderJump,
+                }
+        });
+        if g == fill::Continuity::G2 {
+            assert!(p.hole.iso.is_none(), "{g}: {:?}", p.hole.iso);
+            assert!(!owes_jump, "{g}: no iso fill, no order-k debt");
+        } else {
+            let iso = p.hole.iso.unwrap_or_else(|| panic!("{g}: no record"));
+            eprintln!("{g}: reached {iso:?}");
+            assert_eq!(p.hole.fill, Fill::Iso, "{g}");
+            assert!(owes_jump, "{g}: the order-k jumps owe their proof");
+            let order = if g == fill::Continuity::G3 { 3 } else { 4 };
+            // Asked to `order`: read from 2 up to it, nothing past it. Within the seams'
+            // readings off the faces (fillorder-review-1's probe: G3 H3 at most 3.4e-4, G4 H4
+            // at most 2.1e-3).
+            for (k, &j) in iso.jumps.iter().enumerate().skip(2) {
+                assert!(j.is_finite() && j >= 0.0, "{g}: jumps[{k}] {j}");
+                if k > order {
+                    assert_eq!(j, 0.0, "{g}: jumps[{k}] past the order asked");
+                }
+            }
+            assert!(iso.jumps[2] < 1e-3, "{g}: {iso:?}");
+            assert!(iso.jumps[3] <= 3.4e-4, "{g}: {iso:?}");
+            if order == 4 {
+                assert!(iso.jumps[4] <= 2.1e-3, "{g}: {iso:?}");
+            }
+            assert!(
+                iso.normal_excess <= 0.05f64.to_radians(),
+                "{g}: the angle held: {iso:?}"
+            );
+        }
         volumes.push(vol(solid));
         read.push(seams);
     }
