@@ -470,6 +470,9 @@ pub(super) fn kept_to(t: Ivl, kept: Option<Ivl>) -> Ivl {
     }
 }
 
+/// The relative rounding of a parameter at a net box's edge ([`NetPad`]).
+const EDGE_SLACK: f64 = 8.0 * f64::EPSILON;
+
 /// A procedural surface read through its net (the pin's `eval_offset_on_net` and
 /// approximate-net lift): at a `uv` inside `box_`, the surface is within `bound` of the
 /// net, so `|S(p) - C|` is within `bound` of `|N(p) - C|` (the triangle inequality). A
@@ -478,24 +481,51 @@ pub(super) fn kept_to(t: Ivl, kept: Option<Ivl>) -> Ivl {
 /// parameter there ([`EDGE_SLACK`] of the edge's magnitude, at least 1) is read on the edge:
 /// a pcurve along a face's edge (the generator of a revolution at `u = 0`) is enclosed a
 /// rounding past it, and is on it.
-/// The relative rounding of a parameter at a net box's edge ([`NetPad`]).
-const EDGE_SLACK: f64 = 8.0 * f64::EPSILON;
-
+///
+/// Along a direction in which the surface and its net share a period (`periods`: a closed
+/// profile's `v`), a `uv` past the box is a box point moved by whole periods, where both
+/// surfaces take the same points: the bound holds there too, so that direction keeps no
+/// edge (PF3075: a plane's section round a coil's wire crosses the wire's seam, and its
+/// pcurve, unwrapped, runs a little below `v = 0`). The net is read there by whole periods
+/// already ([`partials`]).
 #[derive(Clone, Copy)]
 pub(super) struct NetPad {
     pub(super) bound: f64,
     pub(super) box_: Extent2d,
+    pub(super) periods: [Option<f64>; 2],
 }
 
 impl NetPad {
-    /// Whether the enclosure `(u, v)` lies in the box, within the rounding at its edges.
+    /// The pad of `p` read through its net: its bound over the net's box, and the periods
+    /// the definition and the net share.
+    pub(super) fn of(p: &crate::Procedural) -> Self {
+        let net = p.net();
+        let own = p.domain();
+        let shared =
+            |axis: ParamAxis, period: Option<f64>| period.filter(|&q| net.period(axis) == Some(q));
+        Self {
+            bound: p.bound(),
+            box_: net.domain(),
+            periods: [
+                shared(ParamAxis::U, own.u.period()),
+                shared(ParamAxis::V, own.v.period()),
+            ],
+        }
+    }
+
+    /// Whether the enclosure `(u, v)` lies in the box, within the rounding at its edges, or
+    /// anywhere along a shared period.
     pub(super) fn holds(&self, u: Ivl, v: Ivl) -> bool {
         let (lo, hi) = (self.box_.min(), self.box_.max());
-        let within = |x: Ivl, a: f64, b: f64| {
+        let within = |x: Ivl, a: f64, b: f64, period: Option<f64>| {
+            if period.is_some() {
+                return x.lo.is_finite() && x.hi.is_finite();
+            }
             let slack = |e: f64| EDGE_SLACK * e.abs().max(1.0);
             a - slack(a) <= x.lo && x.hi <= b + slack(b)
         };
-        within(u, lo.x, hi.x) && within(v, lo.y, hi.y)
+        let [pu, pv] = self.periods;
+        within(u, lo.x, hi.x, pu) && within(v, lo.y, hi.y, pv)
     }
 }
 

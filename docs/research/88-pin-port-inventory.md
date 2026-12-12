@@ -92814,3 +92814,43 @@ refused at once for its size; scx test profile, debug assertions on; pin release
 Check lines: retries: none. sampled: none. slow-downs: the read above on each marched edge,
 not measured on its own. pin-shape: none. solidcore bugs: none (the pin refuses as scx now does;
 the round may be buildable as the ball's triangle, but neither kernel builds it).
+## PF3074 + PF3075 as built (12-06, area-helix-full-1): screw walls are clean at their recorded bound; a coil splits across its wire's seam
+
+**PF3074 (test only).** The row's "Full check rejects (PcurveOffEdge)" was the testkit
+`violations` walk at its default 1e-7, not the Full check. On every circle screwed by
+`sweep_helix` (on the axial plane, 5 mm off it either way, across the axis, and the 5e-7
+case) the only use that walk flags is a helical path on its wall: the net row through the
+profile vertex, which the wall records within the net's certified bound of its definition
+(4.77e-6, under `approx` = 5e-6; PF2389). `scx_check::check(Scope::Full)` finds nothing on
+any of them (`list` empty; `undecided` holds the procedural-plane pairs it cannot intersect,
+as for every screw). `scx-make`'s screw tests already read screw bodies at `approx`. The
+tests now use `screw_clean` (Full `list` empty, class Solid, testkit at `approx`); `clean`
+stays at 1e-7 for exact edges. The 5e-7 plane is within the document zone (1e-5), so
+`scx_make::screw` takes the axis as in the plane and builds the union of the turns; the test
+allows that body, and its volume is the union's to 1e-6. Un-ignored:
+`a_screw_section_is_refused_only_where_it_folds`,
+`a_section_plane_5e7_off_the_axis_judged_like_solidcore_refuses_overlapping_turns`.
+
+**PF3075 (cause and fix).** The coil (r1 wire at 20, pitch 4, 6 turns) cut by the block
+above z = 12.5 was refused `Unsupported(Pcurve { operand 0, face 0 })` (the row's
+`Nurbs { Imprint }` was the same failure reported through `on_rim` before main moved). The
+section of the plane round the wire crosses the wire's seam (`v = 0` of the closed circle
+profile), so its fitted pcurve, unwrapped, runs to `v = -0.0038`. A procedural wall's gap is
+read through its net, padded by the net's bound inside the net's box (`gap::nurbs::NetPad`);
+outside the box the gap was unbounded, so every span of every fit was unproven and the fit
+ended `Missed`. The net and the definition are both periodic in `v` with period 1: a `uv`
+past the box is a box point moved by whole periods, where both take the same points, so the
+bound holds there too (the net is already read by whole periods, `gap::nurbs::partials`).
+`NetPad` now carries the periods the definition and its net share (`NetPad::of`), and
+`NetPad::holds` keeps no edge along them. Nothing else changes: no tolerance, no aim, no
+route.
+
+The pin (one call per process, release probe on the current pin) splits the same coil:
+intersect 1135.0057, subtract 1233.6994, sum 2368.7051 = pi * 2 pi 20 * 6 (2368.7051).
+
+Tests: `scx-paths` `sc_b14::the_halves_of_a_split_smlib_coil_measure_as_the_whole`
+(un-ignored: whole, halves clean, halves sum within 1e-3); `scx-surface`
+`gap::tests::a_pcurve_a_period_past_a_closed_wall_net_is_bounded_as_inside` (a pcurve a whole
+period below a closed screw wall's net box bounds as the same pcurve inside it). No pin test
+to port (the pin's test is SolidCraft's `display_plan_tests.rs`, restated in `sc_b14`). No
+test removed.
