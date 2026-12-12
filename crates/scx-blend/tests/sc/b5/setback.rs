@@ -598,3 +598,105 @@ fn a_setback_against_a_law_along_a_chain_is_named() {
         full_clean(&out.done.body, "setback against a chain law");
     }
 }
+
+/// A setback naming no vertex is asked at both ends of its edge (pickwarn-review-2, row
+/// PF3126). The box's edge along x at (30, 40, 20) rounded 5 alone, set back 8 with no
+/// vertex: its round only ends at both (0, 40, 20) and (60, 40, 20), so no geometry honours it
+/// and each end is named (before: built as the plain round, unnamed). With the three edges at
+/// (60, 40, 20) rounded and set back there, the same no-vertex setback on x is honoured at
+/// that corner and named only at x's other end, where its round only ends: the body is the
+/// corner set back with x's setback naming (60, 40, 20).
+#[test]
+fn a_setback_naming_no_vertex_is_named_at_each_end_its_round_only_ends() {
+    let b = box_60();
+    let corner = vertex_at(&b, p3(60.0, 40.0, 20.0));
+    let far = vertex_at(&b, p3(0.0, 40.0, 20.0));
+    let edges = edges_at(&b, &corner_edges());
+    let x = edges[0];
+    let at = |edge, vertex| SetBack {
+        edge,
+        vertex,
+        distance: mm(8.0),
+    };
+    let opts = |setbacks| BlendOptions {
+        setbacks,
+        ..BlendOptions::default()
+    };
+    // x alone: both ends named, the plain round built
+    let asks = [round_ask(vec![x], 5.0)];
+    let out = with_cx(|cx| scx_blend::blend_with(&b, &asks, &opts(vec![at(x, None)]), cx))
+        .unwrap_or_else(|e| panic!("x alone: {e:?}"));
+    let mut named = not_honoured(&out);
+    named.sort_by_key(|(_, why)| match why {
+        NotHonoured::SetbackAtRoundEnd { vertex } => Some(*vertex),
+        _ => None,
+    });
+    let mut want = [
+        (
+            Entity::Edge(x),
+            NotHonoured::SetbackAtRoundEnd { vertex: corner },
+        ),
+        (
+            Entity::Edge(x),
+            NotHonoured::SetbackAtRoundEnd { vertex: far },
+        ),
+    ];
+    want.sort_by_key(|(_, why)| match why {
+        NotHonoured::SetbackAtRoundEnd { vertex } => Some(*vertex),
+        _ => None,
+    });
+    assert_eq!(named, want);
+    let plain = with_cx(|cx| scx_blend::blend(&b, &asks, cx)).unwrap();
+    let (v, w) = (vol(&out.done.body), vol(&plain.done.body));
+    assert!((v - w).abs() <= 1e-9 * w, "x alone: {v} vs {w}");
+    full_clean(&out.done.body, "x alone");
+    // the three rounded: x's setback honoured at the corner, named at its far end only
+    let asks = [round_ask(edges.clone(), 5.0)];
+    let with = |x_at| {
+        let mut s = vec![at(x, x_at)];
+        s.extend(edges[1..].iter().map(|&e| at(e, Some(corner))));
+        with_cx(|cx| scx_blend::blend_with(&b, &asks, &opts(s), cx))
+            .unwrap_or_else(|e| panic!("three, x at {x_at:?}: {e:?}"))
+    };
+    let out = with(None);
+    assert_eq!(
+        not_honoured(&out),
+        [(
+            Entity::Edge(x),
+            NotHonoured::SetbackAtRoundEnd { vertex: far }
+        )]
+    );
+    let named_corner = with(Some(corner));
+    assert!(not_honoured(&named_corner).is_empty());
+    let (v, w) = (vol(&out.done.body), vol(&named_corner.done.body));
+    assert!((v - w).abs() <= 1e-9 * w, "three: {v} vs {w}");
+    full_clean(&out.done.body, "three");
+}
+
+/// A crossing found after an ask is left out names the caller's ask (pickwarn-review-2 FIX 1,
+/// row PF3132): the thin-walled box of `hollow.rs`, its bottom outer edge at (0, -32, 0)
+/// rounded 1 asked twice, then its top edge at (0, 32, 42) rounded 7, which breaks through
+/// the 2 mm wall. The second R1 is one pick with the first and is left out; the breaking
+/// round still names ask 2, as the caller numbered it (before: ask 1).
+#[test]
+fn a_crossing_after_an_ask_left_out_names_the_callers_ask() {
+    let b = super::cut(
+        &block([-52.0, -32.0, 0.0], [52.0, 32.0, 42.0]),
+        &block([-50.0, -30.0, -1.0], [50.0, 30.0, 40.0]),
+    );
+    let [bottom, top] = [p3(0.0, -32.0, 0.0), p3(0.0, 32.0, 42.0)].map(|q| super::edge_at(&b, q));
+    let asks = [
+        round_ask(vec![bottom], 1.0),
+        round_ask(vec![bottom], 1.0),
+        round_ask(vec![top], 7.0),
+    ];
+    let e = with_cx(|cx| scx_blend::blend(&b, &asks, cx)).unwrap_err();
+    let InsertError::BreaksThrough(t) = &e else {
+        panic!("{e:?}")
+    };
+    assert_eq!(
+        t.by(),
+        scx_blend::Breaker::Round { edge: top, ask: 2 },
+        "{e:?}"
+    );
+}

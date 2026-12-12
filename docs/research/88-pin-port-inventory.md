@@ -89681,6 +89681,7 @@ on the ball: 2.467G (2.732G less 0.265G load).
 
 Check lines: sampled: none. retries: none. slow-downs: none measured (constant work per moved
 arc). pin-shape: none. solidcore bugs: none.
+
 ## PF3126 PF3127 PF3129 PF3132 pick warnings slice 2 as built (12-12, area-pick-warn-2)
 
 Follow-ups of the pick-warn-1 audit under Brett's 12-12 pick-warnings ruling (07 §12 rules 4 and 5).
@@ -89780,3 +89781,37 @@ profile with debug assertions off; the pin's release probe (`solidcore_ops::blen
   with a setback on z. The repeat scan's law edge-set comparison: +0.003M on a refused law repeat. replace: one
   map of the asked faces (not measured; no geometry).
 - sampled: none. solidcore bugs: `edge-picked-twice-refused` amended (laws, indices, replace). pin-shape: none.
+
+## PF3126 PF3132 pick warnings slice 4 as built (12-12, area-pick-warn-4)
+
+Fixes from the read-only review of slice 3 (pickwarn-review-2, verdict FIX):
+
+- PF3132 indices, carried refusals: `OnePickEach::error_as_given` now also maps `InsertError::BreaksThrough`'s
+  `Breaker::Round { ask }` (built from `MadeFace::ask` before the remap; `BreaksThrough::ask_as`) and recurses
+  into `EndFaces.cause` and the `rolled` boxes of `RailsCross`, `MixedRounds` and `MixedOfFourEdges`.
+  `Swallowed`'s `Alone` is left as is: it is the refusal of a one-edge request, its asks its own. No other
+  public error carries an ask index (grep of scx-blend's error types). Repro N6: the thin-walled box of
+  `hollow.rs`, [R1 bottom (0, -32, 0), the same, R7 top (0, 32, 42)] now names ask 2 (before: ask 1). Tests
+  `sc::b5::setback::a_crossing_after_an_ask_left_out_names_the_callers_ask`, unit
+  `insert::tests::a_carried_refusal_names_the_ask_as_given`.
+- PF3126, no-vertex setbacks: `unhonoured_setbacks` returned early on a blended edge's setback with no vertex,
+  so one on a round that only ends was built as the plain round, unnamed. Both ends are now read: one
+  `SetbackAtRoundEnd { vertex }` per end where the round only ends, and the setback left out only where both
+  ends are such (the other end's corner reads it as before). Repro C5b: box 60, R5 on the top back x edge,
+  setback 8 with no vertex: built F7 as before, now with both ends named. With the three edges at
+  (60, 40, 20) rounded and set back there, the same no-vertex setback on x is honoured at the corner and named
+  at x's far end only; the body is the one with x's setback naming (60, 40, 20). Test
+  `sc::b5::setback::a_setback_naming_no_vertex_is_named_at_each_end_its_round_only_ends`.
+
+Costs: op alone (probe run less input-only run), instructions:u, best of 3, one pinned core, scx test profile
+(debug assertions on). Main is a4e53f8142, slice 3 is its rebased tip.
+
+| case | main | slice 3 | branch | pin |
+|---|---|---|---|---|
+| C5b round x, setback with no vertex | built 12.061M (unnamed) | built 12.066M (unnamed) | built 12.232M (+1.4%, named) | not expressible (the pin's setback names a vertex; at a round end it refuses `CornerRefused`) |
+| N6 thin [R1 bot, R1 bot, R7 top] | refused Twice 0.918M | refused BreaksThrough 39.722M (ask 1) | refused BreaksThrough 39.721M (ask 2) | refused `Error::Argument` (repeat), not measured |
+
+- retries: none. The mapping and the reading of both ends decide up front; the blend runs once.
+- slow-downs: a setback naming no vertex on a blended edge now plans the asks once before the blend (`// perf:`
+  at the site): +0.166M (+1.4%) on C5b. The index mapping walks the refusal once (not measurable).
+- sampled: none. solidcore bugs: `setback-at-round-end-refused` amended (no-vertex form). pin-shape: none.

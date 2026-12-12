@@ -3205,7 +3205,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: a setback sets back a corner where blended edges meet; where the round only ends there is no corner, so no geometry honours it, and the blend without it is the request less that setback.
 - solidcore (ba1011fe0d): refused (`CornerRefused` for a round, "a chamfer's corners are bevelled: they take no setback" for a chamfer).
 - scx: from `PF1372` to `PF3126` refused as the pin (`SetbackWhy::AtEnd`); now the blend built as without the setback (same volume, Full clean), the setback named by `WarningKind::PickNotHonoured { why: NotHonoured::SetbackAtRoundEnd }` on its edge (07 §12 rule 4).
-- Evidence: research 88, "PF3126 PF3127 PF3132 pick warnings slice 2 as built".
+- A setback naming no vertex (scx's `SetBack { vertex: None }`, both ends of its edge; the pin's setback always names a vertex) is named at each end where its round only ends, and left out only where the round only ends at both; before pick-warn-4 it was built as the plain round and not named (`sc::b5::setback::a_setback_naming_no_vertex_is_named_at_each_end_its_round_only_ends`).
+- Evidence: research 88, "PF3126 PF3127 PF3132 pick warnings slice 2 as built" and "slice 4 as built".
 - Seen: current pin.
 
 ### `edge-picked-twice-refused`

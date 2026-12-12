@@ -1534,25 +1534,34 @@ impl OnePickEach {
         made
     }
 
-    /// `e` with the ask it names the index the caller gave it.
-    fn error_as_given(&self, e: InsertError) -> InsertError {
-        let p = match e {
-            InsertError::Plan(p) => p,
-            e => return e,
-        };
-        InsertError::Plan(match p {
-            PlanError::NoEdges { ask } => PlanError::NoEdges {
-                ask: self.given_of(ask),
-            },
-            PlanError::SweptNotRound { ask } => PlanError::SweptNotRound {
-                ask: self.given_of(ask),
-            },
-            PlanError::Trace { ask, cause } => PlanError::Trace {
-                ask: self.given_of(ask),
-                cause,
-            },
-            p => p,
-        })
+    /// `e` with each ask it names the index the caller gave it, the refusals it carries
+    /// (an [`InsertError::EndFaces`] pass's cause, a corner's Roll-over refusal) included.
+    fn error_as_given(&self, mut e: InsertError) -> InsertError {
+        self.as_given(&mut e);
+        e
+    }
+
+    /// [`Self::error_as_given`] in place.
+    fn as_given(&self, e: &mut InsertError) {
+        match e {
+            InsertError::Plan(
+                PlanError::NoEdges { ask }
+                | PlanError::SweptNotRound { ask }
+                | PlanError::Trace { ask, .. },
+            ) => *ask = self.given_of(*ask),
+            InsertError::BreaksThrough(b) => b.ask_as(|ask| self.given_of(ask)),
+            InsertError::EndFaces { cause, .. } => self.as_given(cause),
+            InsertError::RailsCross { rolled, .. }
+            | InsertError::MixedRounds { rolled, .. }
+            | InsertError::MixedOfFourEdges { rolled, .. } => {
+                if let Some(rolled) = rolled {
+                    self.as_given(rolled);
+                }
+            }
+            // `Swallowed`'s `Alone` is the refusal of a request of that one edge, its asks
+            // its own; the rest name edges, vertices and chains, not asks
+            _ => {}
+        }
     }
 
     /// Kept ask `ask`'s index in the asks given.
@@ -1629,12 +1638,15 @@ fn one_pick_each(asks: &[BlendAsk]) -> Option<OnePickEach> {
 ///   ([`NotHonoured::SetbackAtRoundEnd`], row `PF3126`): there is no corner to set back. The
 ///   pin refuses the blend (`arguments_are_checked_before_the_kernel`, `PF1372`); scx builds
 ///   the rest under the 12-12 pick-warnings ruling (docs/12 `setback-at-round-end-refused`).
+///   A setback naming no vertex is asked at both ends: one warning for each end where the
+///   round only ends, and the setback left out only where the round only ends at both (the
+///   other end's corner reads it as before).
 /// - A setback along an edge no ask blends ([`NotHonoured::SetbackOnEdgeNotBlended`], row
 ///   `PF3127`), unless it is the sharp edge of a planned turn at the vertex it names (either
 ///   end where it names none), which the turn's fill reads (row `PF933`).
 ///
-/// The plan is read only where a setback names a vertex of a blended edge or an edge no ask
-/// names.
+/// The plan is read only where some setback's vertex is an end of its edge (or it names
+/// none).
 ///
 /// # Errors
 ///
@@ -1667,14 +1679,14 @@ fn unhonoured_setbacks(
     }
     let blended = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
     let off = |s: &crate::SetBack, ends: &[VertexId; 2]| s.vertex.filter(|v| !ends.contains(v));
-    // perf: one plan of `asks` before the blend, only where a setback names a vertex of a
-    // blended edge or names an edge no ask blends (rows `PF3126`, `PF3127`); the blend plans
-    // again on its own body
+    // perf: one plan of `asks` before the blend, only where a setback lies on its edge's ends
+    // (rows `PF3126`, `PF3127`; a setback naming no vertex of a blended edge since
+    // pickwarn-review-2); the blend plans again on its own body
     let planned = opts
         .setbacks
         .iter()
         .zip(&ends)
-        .any(|(s, ends)| off(s, ends).is_none() && (!blended(s.edge) || s.vertex.is_some()));
+        .any(|(s, ends)| off(s, ends).is_none());
     // a law along a chain of edges (or of several pieces) is planned on its edges cut at its
     // breaks, as the blend plans it (`crate::law_split`): uncut, its plan refuses
     // (`SizeError::LawNotOnEdge`). The cut keeps each asked edge's id on its first piece;
@@ -1712,17 +1724,35 @@ fn unhonoured_setbacks(
     } else {
         None
     };
-    let why = |s: &crate::SetBack, ends: &[VertexId; 2]| -> Option<NotHonoured> {
+    // each setback's causes, and whether no geometry honours any of it (the setback is left
+    // out of the blend): a setback naming no vertex is asked at both ends of its edge, so it is
+    // named at each end where its round only ends, and left out only where both are such
+    let why = |s: &crate::SetBack, ends: &[VertexId; 2]| -> (Vec<NotHonoured>, bool) {
         if let Some(vertex) = off(s, ends) {
-            return Some(NotHonoured::SetbackOffItsEdge { vertex });
+            return (vec![NotHonoured::SetbackOffItsEdge { vertex }], true);
         }
-        let plan = plan.as_ref()?;
+        let Some(plan) = plan.as_ref() else {
+            return (Vec::new(), false);
+        };
         if blended(s.edge) {
-            let vertex = s.vertex?;
-            let c = plan.corner(vertex)?;
-            (matches!(c.kind(), CornerKind::End(_))
-                && c.blended().iter().any(|e| asked_as(e) == s.edge))
-            .then_some(NotHonoured::SetbackAtRoundEnd { vertex })
+            let round_ends = |v: &VertexId| {
+                plan.corner(*v).is_some_and(|c| {
+                    matches!(c.kind(), CornerKind::End(_))
+                        && c.blended().iter().any(|e| asked_as(e) == s.edge)
+                })
+            };
+            let at: Vec<VertexId> = match s.vertex {
+                Some(v) => vec![v],
+                None if ends[0] == ends[1] => vec![ends[0]],
+                None => ends.to_vec(),
+            };
+            let whys: Vec<NotHonoured> = at
+                .iter()
+                .filter(|v| round_ends(v))
+                .map(|&vertex| NotHonoured::SetbackAtRoundEnd { vertex })
+                .collect();
+            let none_read = whys.len() == at.len();
+            (whys, none_read)
         } else {
             let read = |v: &VertexId| {
                 plan.corner(*v)
@@ -1732,10 +1762,15 @@ fn unhonoured_setbacks(
                 Some(v) => read(&v),
                 None => ends.iter().any(read),
             };
-            (!read).then_some(NotHonoured::SetbackOnEdgeNotBlended { vertex: s.vertex })
+            if read {
+                (Vec::new(), false)
+            } else {
+                let why = NotHonoured::SetbackOnEdgeNotBlended { vertex: s.vertex };
+                (vec![why], true)
+            }
         }
     };
-    let whys: Vec<Option<NotHonoured>> = opts
+    let whys: Vec<(Vec<NotHonoured>, bool)> = opts
         .setbacks
         .iter()
         .zip(&ends)
@@ -1745,8 +1780,8 @@ fn unhonoured_setbacks(
         .setbacks
         .iter()
         .zip(&whys)
-        .filter_map(|(s, why)| {
-            why.map(|why| Warning {
+        .flat_map(|(s, (whys, _))| {
+            whys.iter().map(|&why| Warning {
                 entity: Entity::Edge(s.edge),
                 kind: WarningKind::PickNotHonoured { why },
             })
@@ -1760,7 +1795,7 @@ fn unhonoured_setbacks(
         .setbacks
         .iter()
         .zip(&whys)
-        .filter(|(_, why)| why.is_none())
+        .filter(|(_, (_, left_out))| !left_out)
         .map(|(s, _)| *s)
         .collect();
     Ok((Some(kept), warnings))
@@ -17273,6 +17308,62 @@ fn loop_order(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// pickwarn-review-2 FIX 1 (row PF3132): an ask left out renumbers the asks kept, and a
+    /// refusal carried inside another (an end-faces pass's cause, a corner's Roll-over
+    /// refusal) names the ask as given too, however deep.
+    #[test]
+    fn a_carried_refusal_names_the_ask_as_given() {
+        use super::{InsertError, OnePickEach, PlanError};
+        use scx_brep::{EdgeId, VertexId};
+        let once = OnePickEach {
+            asks: Vec::new(),
+            given: vec![0, 2],
+        };
+        let (vertex, edges) = (
+            VertexId::from_raw(0),
+            [EdgeId::from_raw(1), EdgeId::from_raw(2)],
+        );
+        let no_edges = |ask| Box::new(InsertError::Plan(PlanError::NoEdges { ask }));
+        let rolled = InsertError::RailsCross {
+            vertex,
+            edges,
+            rolled: Some(Box::new(InsertError::EndFaces {
+                vertex,
+                cause: no_edges(1),
+            })),
+        };
+        let InsertError::RailsCross {
+            rolled: Some(rolled),
+            ..
+        } = once.error_as_given(rolled)
+        else {
+            panic!("not RailsCross");
+        };
+        let InsertError::EndFaces { cause, .. } = *rolled else {
+            panic!("{rolled:?}");
+        };
+        assert_eq!(*cause, InsertError::Plan(PlanError::NoEdges { ask: 2 }));
+        for e in [
+            InsertError::MixedRounds {
+                vertex,
+                edges,
+                rolled: Some(no_edges(1)),
+            },
+            InsertError::MixedOfFourEdges {
+                vertex,
+                edges,
+                rolled: Some(no_edges(1)),
+            },
+        ] {
+            let (InsertError::MixedRounds { rolled, .. }
+            | InsertError::MixedOfFourEdges { rolled, .. }) = once.error_as_given(e)
+            else {
+                unreachable!()
+            };
+            assert_eq!(rolled, Some(no_edges(2)));
+        }
+    }
 
     /// Row PF2639 (SolidCraft's sliver rim, face 24): a roll-on piece's crossing end and
     /// join end, 1.70 mm apart, each with its run's bound there (1e-6 and 1e-11), stay two
