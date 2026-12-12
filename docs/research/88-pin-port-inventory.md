@@ -89256,3 +89256,101 @@ sampled: none. solidcore bugs: none. pin-shape: none (no pin counterpart).
   none.
 - Not changed here: scx-local `identify` route 1 and `motion.rs` read `stored_supports` for every section (the same
   chord caveat, predating PF3022), left as they are.
+
+## SD361 enclosure memo slice 1 as built (12-06, enclosure-memo-1): each NURBS surface keeps its pieces' middle sums
+
+**What the pin does.** `geom::nurbs_enclosure::partials_over_piece_memo` takes the homogeneous
+point derivatives at a piece's middle (`middle_derivatives`) from a `MiddleMemo` keyed by the spans
+and the middle's bits, and keeps them there otherwise (#24608); the memo is a net's
+(`query::curve_surface_gap::NetSurface`) or a thread's, across the line solves on one net
+(`certified_line::shared_memo`, the last eight nets, keyed by every word of the net). Cap `1 << 11`
+tables, emptied when full.
+
+**What scx does now.** `NurbsSurface` holds `Middles` (`OnceLock<Arc<Middles>>`, made on first use,
+shared by a clone as the patch tree and the hulls are). `NurbsSurface::homogeneous` reads the table
+before any point is subtracted from it, or sums it (`NurbsSurface::sums`, the old body) and keeps it.
+Every enclosure goes through it: `partials_over_piece`, `partials_over`, `partials_over_continued`,
+`partials_over_copies` and `expansion`, so every caller (SSI solves, rim traces, survey edges, march
+certificates, line hits, gap bounds) shares one memo per surface, where the pin threads a memo
+through two call sites. No thread-local or global state: the memo is the surface's, behind an
+uncontended lock (`try_lock`; a held lock sums afresh and keeps nothing). The key is everything the
+sums read besides the net: the spans, the middle's bits, the orders summed in each direction (`N`
+along a one-point direction), which directions are one point wide (that sets the direction summed
+first, so the bits) and whether a polynomial surface sums its weight (`About::Middle`). A surface's
+net never changes after it is built, and a clone shares its net. So a table read from the memo is
+the one the sums would write, bit for bit. The point subtracted (`About::Point`, `About::Middle`) is
+applied after, as before. The pin's cap and policy: `1 << 11` tables per surface, emptied when
+full. The tables sit in one buffer with a `HashMap` of starts (a first `BTreeMap` of boxed tables
+cost 3.7% more on the spindle refusal, all in node moves and allocation). Nothing iterates the map.
+
+**Repeat rate (step 1, side-channel instrumentation, not committed).** On `rod_into_thread` seam 0,
+rod united into the thread: 124,394 middle sums (`homogeneous`, from `expansion` and `piece`), 37,446
+distinct (3.3x). With the pin's cap per surface, 49% are read from the memo (64% with no cap; 50 to
+53% for LRU or two generations at caps 1024 to 8192, so the pin's policy stays). The Taylor sums and
+quotient (`taylor`): 308,952 calls on 82,147 distinct boxes (3.8x), of which `Expansion::partials_over`
+is 251,706 calls on 55,080 boxes (4.6x), mostly `scx_surface::patch::Near::jet1` from
+`scx_ssi` `rim_curves::trace` and `Survey::edges` solves. Those are not memoised here (the pin does
+not; a follow-up below).
+
+**Results: the same bits.** Every case below gives the same `scx_record::encode` bytes (FNV-1a hash
+compared) on main and branch; the refusals give the same error. New unit tests:
+`the_memo_of_middles_gives_the_fresh_enclosure_bit_for_bit` (every form and order, ten boxes with
+point and knot-crossing ones, `About::Origin`/`Point`/`Middle`, polynomial and rational, near and
+far, filled memo and a clone's shared memo, against a surface with an empty memo, bit for bit: the
+pin's `the_memo_gives_the_fresh_enclosure_bit_for_bit`) and `the_memo_of_middles_stays_within_its_cap`.
+The scx-boolean, scx-offset and scx-nurbs-surface test programs pass.
+
+**Measured** (instructions:u, one pinned core of the main box, release probes, op only: the probe
+running the op minus the probe building the bodies only, 7 runs each, min / median; base = main
+87f1211431, head = this branch, both built in one tree; peak RSS of the op run). scx's counts vary
+run to run by up to 1.1G on one binary (single thread; the results are the same each run): min and
+median are both given. The pin: `enclosure-memo-1-pinprobe` (`screw_sweep_with`, `extrude`,
+`boolean`), best of 3, op only; the pin's probe has no aslant-rod seam, so seam 1 (the rod aslant) is
+compared with the pin's seam 0.
+
+| case | pin | scx main min / med | scx branch min / med | branch vs main (min) | branch / pin (min) | peak RSS MB main / branch |
+|---|---|---|---|---|---|---|
+| seam 0 rod u thread | 2.198 | 14.635 / 14.696 | 12.535 / 12.629 | -14.3% | 5.7 | 22 / 26 |
+| seam 0 thread - rod | 2.544 | 14.713 / 15.259 | 12.671 / 13.176 | -13.9% | 5.0 | 21 / 26 |
+| seam 0 rod - thread | 2.181 | 14.711 / 14.729 | 12.621 / 12.624 | -14.2% | 5.8 | 22 / 26 |
+| seam 0 rod n thread | 2.263 | 14.181 / 14.667 | 12.145 / 12.594 | -14.4% | 5.4 | 22 / 26 |
+| seam 1 rod u thread | (2.198) | 14.962 / 15.507 | 12.951 / 13.394 | -13.4% | 5.9 | 21 / 26 |
+| seam 1 thread - rod | (2.544) | 15.462 / 15.993 | 13.929 / 13.968 | -9.9% | 5.5 | 21 / 26 |
+| seam 1 rod - thread | (2.181) | 14.961 / 14.962 | 12.945 / 12.954 | -13.5% | 5.9 | 21 / 26 |
+| seam 1 rod n thread | (2.263) | 14.956 / 15.520 | 12.940 / 12.943 | -13.5% | 5.7 | 21 / 27 |
+| seam 2 (top) rod u thread | 1.946 | 14.034 / 14.527 | 12.132 / 12.577 | -13.6% | 6.2 | 22 / 26 |
+| seam 2 thread - rod | 2.201 | 14.543 / 15.069 | 12.634 / 13.119 | -13.1% | 5.7 | 21 / 26 |
+| seam 2 rod - thread | 1.855 | 14.023 / 14.025 | 12.119 / 12.587 | -13.6% | 6.5 | 21 / 26 |
+| seam 2 rod n thread | n/m | 14.021 / 14.021 | 12.120 / 12.122 | -13.6% | | 22 / 26 |
+| seam 3 (x 5.1) rod u thread | 2.284 | 14.296 / 14.299 | 14.108 / 14.647 | -1.3% | 6.2 | 40 / 44 |
+| seam 3 thread - rod | 2.456 | 14.749 / 15.308 | 14.643 / 15.203 | -0.7% | 6.0 | 41 / 45 |
+| seam 3 rod - thread | 2.271 | 14.287 / 14.289 | 14.100 / 14.609 | -1.3% | 6.2 | 40 / 44 |
+| seam 3 rod n thread | n/m | 14.284 / 14.790 | 14.096 / 14.553 | -1.3% | | 41 / 44 |
+| block u cylinder (no NURBS) | n/m | 0.003 / 0.005 | 0.003 / 0.005 | 0 | | 10 / 13 |
+| sphere - block | n/m | 0.009 / 0.012 | 0.009 / 0.009 | 0 | | 10 / 14 |
+| spindle shell wall 2 (refused, `WallTooThin`) | refuses | 0.340 / 0.341 | 0.339 / 0.339 | -0.3% | | 14 / 18 |
+| spindle shell wall 0.5 (refused) | refuses | 1.878 / 1.884 | 1.867 / 1.873 | -0.6% | | 13 / 20 |
+
+(G instructions; n/m: not measured. The pin's intersect variants were not in its probe for seams
+2 and 3.) Peak RSS grows by about 4 to 5 MB on these cases (the tables, up to 2048 per surface, 576
+bytes each for the thread's biquadratic net, 1152 for the spindle's degree 5 by 2), but the same
+binary's peak RSS varies by about 3 MB from run to run (block u cylinder, which encloses no NURBS:
+10.5 MB here, 13.1 MB in an earlier run), so the figures are rough.
+
+**Where the rest goes.** After the memo, rod_into_thread is still 5.0 to 6.5x the pin. The Taylor
+sums and quotient over boxes asked again (3.8x repeats, above) are the next lever: a memo of an
+enclosure's result by box would read the same bits, but it is beyond the pin, so it is a follow-up
+row (asked of the coordinator). Seam 3's cases gain only 1%: its work lies elsewhere (not profiled
+here).
+
+**Ledger.** `MiddleMemo::clone`, `middle_derivatives`, `partials_over_piece_memo`, `over_box_memo`,
+`nurbs_partials_over_box_about_memo` -> ported (`Middles`, `NurbsSurface::sums`,
+`NurbsSurface::homogeneous`); `certified_line::shared_memo`, `<NetMemo as Clone>::clone`,
+`LineNet::partials` -> replaced by the surface's `Middles` (no thread-local memo: a line solved
+against a face again reads the middles the last solve on that surface kept).
+
+Check lines: sampled: none. retries: none (a held lock sums afresh: the same bits, not a retry).
+slow-downs: none measured (table above; the memo's lookup and copy on a miss add work, under the
+noise on the refusals and on block u cylinder and sphere - block); peak RSS about +4 to 5 MB, rough.
+pin-shape: none (the pin's memo is a net's or a thread's; here it is the surface's, used by every
+enclosure). solidcore bugs: none.
