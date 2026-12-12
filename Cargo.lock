@@ -706,6 +706,7 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
+ "scx-offset",
  "scx-planar",
  "scx-stitch",
  "scx-surface",
