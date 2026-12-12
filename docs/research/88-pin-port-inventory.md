@@ -92986,3 +92986,41 @@ is gone" (amends 12-10 (c)).
 - retries: none. slow-downs: the rises above, the build run on past the guard for an answer main refused.
   sampled: none. solidcore bugs: two entries retired, two updated. pin-shape: none.
 
+## PF3319 thin-res-3 as built (12-12): clause (b) built, thin-review-2 fixed (WIP slice 1)
+
+Brett 12-12, open list item 4: sub-resolution geometry whose removal leaves the remainder touching itself is built
+valid with a warning, never refused. Coordinator 12-12 (to thin-res-3): a wall pinched at a tangent section is the
+four-fin edge D5 already builds for surfaces tangent within rounding (one solid, `Contacts::Radial`; the pin's answer,
+same counts at eps -1e-9 and +1e-9), named `FeatureRemoved` (`Opened`) on the pair's pieces beside the pinch and
+recorded at area x zone; a film-proved body split is built as the solids either side, apart, with the film's record.
+
+- **thin-review-2 fixes (first commit).** (1) `dipped_corner` returns the lump's depth, the lying piece's ends'
+  heights under the face's plane with rounding (a line on a plane is affine; an edge that is not a line is
+  unbounded), and the caller refuses at or past the zone. (2) A sheet that removes a lump or a body whole
+  (`sheets_held`, an empty result included) must be proved under the zone (`Sheet::proved`: a film's bound, else
+  the dropped piece's own corners over the other face's plane, `guard::piece_within_plane`, else `pair_depth`);
+  else refused. `within_plane` and the piece reader share `plane_off`, which also reads a straight NURBS edge
+  (`Curve::as_line`). (3) A lying edge inside its coincident partner reads `pair_depth` too. (4) `selected` skips a
+  lost pair only when all its pieces are named, and names the rest. (5) "no ruling" text corrected.
+  - strip_cubes re-expected: the straight-NURBS variant is refused (its lone pieces carry no proved bound);
+    everything else unchanged. **Open:** at d = 1e-5 (the zone itself) the wedge is still gone; the reviewer asks
+    for a refusal there. Not traced on this slice (which reading proves it under the zone).
+- **Pinch (clause (b), tangent section).** `thin_at_contacts`: a lost wall whose solid is kept elsewhere, at a
+  tangent section, is pinched (`Thin::pinched`) where its depth plus its spread along the section is under the zone.
+  The spread is bounded only for two cylinders along a line section (length x sine between the axes); any other pair
+  or curve stays refused. The build names the pair's kept pieces and records area (the smaller face's) x zone.
+  `parallel_holes_a_hair_less_than_tangent_cut_as_touching`: eps -1e-9 builds the one solid of the holes touching
+  (four-fin edge), volume as the closed form, named and recorded (was refused); the 4 pin rows
+  (pt-233acf00, 601b3b67, ade27c58, d3bc42d0) should now build (not re-blessed on this slice).
+- **Body split (clause (b)).** `sheets_held`: a wall sheet beside two or more solids, proved under the zone, is
+  built as those solids apart (refused before). thin_at_the_zone: bridge, cantilever, split bore, notched end and
+  across now build 2 solids, Full clean, contract `Contacts::Refused` clean, volume within 1e-9 of the closed form,
+  the film recorded; tilted_film's slot through the plate under a tilted top (t 2e-6..8e-6) builds the two halves,
+  the film's loss within its record.
+- **Still refused (WIP):** `pinched_corner` (a lying convex edge's wall: no proved depth along the edge yet), lying
+  edges' pinches, `weld.rs` / `classify.rs:385` weld refusals (rig `booleans/3437-revolved-ring-and-extruded-profile`
+  #2), lens collapse (`build/lens.rs`).
+- retries: none. slow-downs: one corner read per face across each dropped piece (`// perf:` in build.rs), one
+  proved-bound read per dropped piece's pair in `guard::sheets`, a spread read per tangent section; the pinch and
+  split cases build where main refused. Not measured on this slice. sampled: none. solidcore bugs: the strip-cube
+  retirement tightened. pin-shape: none.

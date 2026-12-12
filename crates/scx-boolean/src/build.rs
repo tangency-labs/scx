@@ -777,14 +777,20 @@ fn selected(
     // zone (the ruling's (d)). A pair all of whose pieces a film or lens above named is
     // recorded there already; one with a piece not yet named (a face in two pairs, one a
     // film's) is recorded here, its unnamed pieces named.
+    // PF3319 (Brett 12-12, ruling (b)): each pair whose wall the guard proved under the
+    // resolution along a tangent section is built pinched to an edge of four fins (D5); the
+    // pair's kept pieces beside the pinch are named and the result records it as the lost
+    // pairs are, area at most the smaller face's, bound that times the zone.
     let zone = ops.a.resolution().zone().mm();
-    for faces in &thin.lost {
+    let lost = thin.lost.iter().map(|f| (f, false));
+    let pinched = thin.pinched.iter().map(|f| (f, true));
+    for (faces, pinch) in lost.chain(pinched) {
         let named = |p: &FaceId| warnings.iter().any(|w| w.entity == Entity::Face(*p));
         let pieces: Vec<FaceId> = [Side::A, Side::B]
             .into_iter()
             .zip(*faces)
             .flat_map(|key| m.pieces.get(&key).into_iter().flatten().copied())
-            .filter(|p| !kept.contains_key(p))
+            .filter(|p| kept.contains_key(p) == pinch)
             .collect();
         if !pieces.is_empty() && pieces.iter().all(named) {
             continue;

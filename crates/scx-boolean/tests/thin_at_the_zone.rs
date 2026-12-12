@@ -445,10 +445,11 @@ fn a_film_of_both_operands_between_coincident_walls_is_gone() {
 ///   a tube of film. The tube is gone (PF3173, Brett 12-12; refused until then): the plate
 ///   with a radius 3 hole, Full clean, named and recorded.
 /// - A tube less a ring over z 1 to 2 whose inner wall is the bore's `e` wider or `delta` off
-///   axis: the film is all that joins the tube's two ends. Dropping it would split one solid
-///   in two: refused.
+///   axis: the film is all that joins the tube's two ends. It is gone all the same (PF3319,
+///   Brett 12-12 ruling (b); refused until then): the tube's two ends, two solids apart,
+///   Full clean, the film recorded.
 #[test]
-fn a_film_the_results_connectivity_hangs_on_is_refused_and_one_of_its_own_gone() {
+fn a_film_the_results_connectivity_hangs_on_is_gone_and_one_of_its_own_too() {
     let plate = run(
         &boxed([-10.0, -10.0, 0.0], [20.0, 20.0, 2.5]),
         &cyl([0.0, 0.0, -1.0], 1.5, 5.0),
@@ -486,13 +487,19 @@ fn a_film_the_results_connectivity_hangs_on_is_refused_and_one_of_its_own_gone()
             BooleanOp::Subtract,
         )
         .unwrap();
-        let got = run(&tube, &ring, BooleanOp::Subtract);
-        assert!(
-            thinner(&got),
-            "bridge {delta} {e}: {:?}",
-            got.map(|b| b.faces().count())
-        );
+        let tag = format!("bridge {delta} {e}");
+        let want = 2.0 * PI * (9.0 - 2.25);
+        let film = crescent(1.5, e, delta);
+        rebuilt(&tube, &ring, BooleanOp::Subtract, 2, want, film, &tag);
     }
+}
+
+/// The notch the notched end loses: the box x 0 to 5, y -0.2 to 0.2 over the tube's wall
+/// (radius 1.5 to 3) from z 2.2 to its top at 3, `0.8 int (sqrt(9 - y^2) - sqrt(2.25 - y^2))`
+/// over y, with `int sqrt(r^2 - y^2) dy = h sqrt(r^2 - h^2) + r^2 asin(h / r)` over `[-h, h]`.
+fn notch_volume() -> f64 {
+    let half = |r: f64| 0.2 * (r * r - 0.04).sqrt() + r * r * (0.2 / r).asin();
+    0.8 * (half(3.0) - half(1.5))
 }
 
 /// The four film offsets the connectivity tests below read: `e` wider, or `δ` off axis.
@@ -514,20 +521,22 @@ fn pilot_plate() -> Brep {
 }
 
 /// A dropped film's neighbours are the result's solid regions across its outline (PF2784).
-/// A film with two solids beside it is a bridge, refused; one with none is a piece of its
-/// own, gone (PF3173, Brett 12-12; refused under the 12-10 ruling's (c) until then).
+/// A film with two solids beside it is a bridge, gone, the solids either side built apart
+/// (PF3319, Brett 12-12 ruling (b)); one with none is a piece of its own, gone (PF3173,
+/// Brett 12-12); both refused under the 12-10 ruling's (c) until then.
 ///
 /// - A plate whose hole steps from radius 1.5 below z 1.5 to radius 1 above, less everything
 ///   above z 0.5 outside the lower hole's wall (`e` wider, `δ` off axis): the ring above the
-///   step is held to the slab only by the film (exact 1 solid).
+///   step is held to the slab only by the film (exact 1 solid): the slab and the ring, 2.
 /// - The pilot plate less a cup (floor z 0.4 to 0.5) whose inner wall is the hole's: the film
 ///   above the floor is a tube of its own (exact 2 solids), gone: the slab under the floor
 ///   with its pilot hole, Full clean, the tube (z 0.5 to 2.5) named and recorded.
 /// - A tube whose bore is split in two faces at z 1.5, less a ring over z 1 to 2 a hair wider
-///   than the bore: the film is all that joins its two ends (exact 1 solid).
-/// - The same tube with a notch cut through its upper end: still one bridge.
+///   than the bore: the film is all that joins its two ends (exact 1 solid): its two ends.
+/// - The same tube with a notch cut through its upper end: still one bridge, the notched end
+///   apart.
 #[test]
-fn a_film_that_bridges_is_refused_and_one_of_its_own_gone_however_its_faces_lie() {
+fn a_film_that_bridges_or_stands_alone_is_gone_however_its_faces_lie() {
     let stepped = run(
         &boxed([-10.0, -10.0, 0.0], [20.0, 20.0, 2.5]),
         &cyl([0.0, 0.0, -1.0], 1.5, 2.5),
@@ -584,17 +593,19 @@ fn a_film_that_bridges_is_refused_and_one_of_its_own_gone_however_its_faces_lie(
         let want = 20.0 * 20.0 * 0.4 - PI * 2.25 * 0.4;
         let film = 2.0 * crescent(1.5, e, delta);
         rebuilt(&pilot, &cup, BooleanOp::Subtract, 1, want, film, &tag);
-        for (name, a, b) in [
-            ("cantilever", &stepped, &above),
-            ("split bore", &split, &ring),
-            ("notched end", &tube, &notched),
+        // The slab under z 0.5 with its radius 1.5 hole, and the ring above the step
+        // (radius 1 to the cutter's wall, a disc of radius 1.5 + e however far off axis).
+        let slab = (400.0 - PI * 2.25) * 0.5;
+        let ring_above = PI * ((1.5 + e) * (1.5 + e) - 1.0);
+        let ends = 2.0 * PI * (9.0 - 2.25);
+        let film = crescent(1.5, e, delta);
+        for (name, a, b, want) in [
+            ("cantilever", &stepped, &above, slab + ring_above),
+            ("split bore", &split, &ring, ends),
+            ("notched end", &tube, &notched, ends - notch_volume()),
         ] {
-            let got = run(a, b, BooleanOp::Subtract);
-            assert!(
-                thinner(&got),
-                "{name} {delta} {e}: {:?}",
-                got.map(|b| solids(&b))
-            );
+            let tag = format!("{name} {delta} {e}");
+            rebuilt(a, b, BooleanOp::Subtract, 2, want, film, &tag);
         }
     }
 }
@@ -603,11 +614,12 @@ fn a_film_that_bridges_is_refused_and_one_of_its_own_gone_however_its_faces_lie(
 /// plate with a square through hole less a frame whose inner walls are the hole's `t` out
 /// (the film a square tube of its own, exact 2 solids: gone, PF3173, leaving the plate's
 /// rim, Full clean, the tube named and recorded), and a plate less a block across it whose
-/// top is `t` under the plate's (the film all that joins the two halves, exact 1: refused).
+/// top is `t` under the plate's (the film all that joins the two halves, exact 1: gone, the
+/// halves apart, PF3319).
 /// A pocket whose top is `t` under, inside the plate's rim, leaves the film a skin of the
 /// one solid: built.
 #[test]
-fn a_planar_film_left_alone_is_gone_and_bridging_two_halves_refused() {
+fn a_planar_film_left_alone_is_gone_and_bridging_two_halves_gone_too() {
     let plate = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 5.0]);
     let holed = run(
         &plate,
@@ -637,8 +649,18 @@ fn a_planar_film_left_alone_is_gone_and_bridging_two_halves_refused() {
             &tag,
         );
         let across = boxed([3.0, -1.0, -1.0], [4.0, 12.0, 6.0 - t]);
-        let got = run(&plate, &across, BooleanOp::Subtract);
-        assert!(thinner(&got), "across {t}: {:?}", got.map(|b| solids(&b)));
+        // The film over the slot is all that joins the two halves: gone, the halves apart
+        // (PF3319, Brett 12-12 ruling (b)).
+        let tag = format!("across {t}");
+        rebuilt(
+            &plate,
+            &across,
+            BooleanOp::Subtract,
+            2,
+            300.0,
+            40.0 * t,
+            &tag,
+        );
         let pocket = boxed([3.0, 3.0, -1.0], [4.0, 4.0, 6.0 - t]);
         let got = run(&plate, &pocket, BooleanOp::Subtract).unwrap();
         assert_eq!(solids(&got), 1, "pocket {t}");

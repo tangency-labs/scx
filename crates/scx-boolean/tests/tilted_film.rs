@@ -218,25 +218,26 @@ fn solids(b: &Brep) -> usize {
     b.regions().filter(|r| r.is_solid()).count()
 }
 
-/// Brett's sub-resolution ruling (c): the film over a slot through the plate is the only
-/// bridge between its two halves. The tilted top is read as a strip with the plate's top
-/// (`PF2751`) and the film between them dropped; that splits the body (2 solids where the
-/// exact one is 1), so it is refused `ThinnerThanResolution`; it was built in two (`PF2748`,
-/// tr-review-2's F3b tilted). Open at one end, the slot leaves the plate one piece around it
-/// and the film a skin of it: built, the film recorded (`PF2783`) with a bound covering the
-/// volume it took.
+/// The film over a slot through the plate is the only bridge between its two halves. The
+/// tilted top is read as a strip with the plate's top (`PF2751`) and the film between them
+/// dropped; that splits the body (2 solids where the exact one is 1). Refused
+/// `ThinnerThanResolution` under the 12-10 ruling's (c); built in two since Brett's 12-12
+/// ruling (b) (PF3319): the halves apart, each valid, the film proved under the zone by its
+/// corners and recorded with a bound covering the volume it took (`4 x 10` times the mean
+/// thickness). Open at one end, the slot leaves the plate one piece around it and the film a
+/// skin of it: built, the film recorded (`PF2783`) with a bound covering the volume it took.
 #[test]
-fn a_tilted_film_that_alone_joins_two_halves_is_refused() {
+fn a_tilted_film_that_alone_joins_two_halves_is_gone_the_halves_apart() {
     for t in [[2e-6, 8e-6], [8e-6, 2e-6], [5e-6, 5.5e-6]] {
-        let got = cut(&through(t), [-1.0, 11.0]).map(|(b, _)| solids(&b));
+        let (apart, bound) =
+            cut(&through(t), [-1.0, 11.0]).unwrap_or_else(|e| panic!("{t:?}: {e:?}"));
+        assert_eq!(solids(&apart), 2, "{t:?}");
+        // 4 x 12 x 5 opened through the plate's 10; the exact body keeps the film.
+        let exact = 200.0 - 40.0 * 0.5 * (t[0] + t[1]);
         assert!(
-            matches!(
-                got,
-                Err(BooleanError::Refused(
-                    BooleanRefusal::ThinnerThanResolution { .. }
-                ))
-            ),
-            "{t:?}: {got:?}"
+            bound > 0.0 && (lost(&apart) - exact).abs() <= bound,
+            "{t:?}: lost {}, bound {bound}",
+            lost(&apart)
         );
         let (open, bound) =
             cut(&through(t), [3.0, 11.0]).unwrap_or_else(|e| panic!("{t:?}: {e:?}"));

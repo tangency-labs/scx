@@ -213,6 +213,32 @@ pub(crate) fn thin_at_contacts(
     let mut thin = Thin::default();
     let zone = ops.a.resolution().zone().mm();
     let solid_kept = kept;
+    // PF3319: how much a tangent section's wall may thicken along it past its middle, per
+    // pair: two cylinders' surfaces along a line section part by at most the line's length
+    // times the sine between their axes more than at its middle (none for parallel axes, the
+    // parallel holes); unbounded for any other pair or curve, which stays refused.
+    let mut spread: BTreeMap<[FaceId; 2], f64> = BTreeMap::new();
+    for sec in ff.sections.iter().filter(|s| s.contact == Contact::Tangent) {
+        let axes = ops.a.face(sec.faces[0]).zip(ops.b.face(sec.faces[1]));
+        let more = match (&sec.curve, axes.map(|(a, b)| (a.surface(), b.surface()))) {
+            (scx_curve::Curve::Line(_), Some((Surface::Cylinder(ca), Surface::Cylinder(cb)))) => {
+                let sine = ca
+                    .frame()
+                    .z()
+                    .as_vec()
+                    .cross(cb.frame().z().as_vec())
+                    .length();
+                let length = sec
+                    .curve
+                    .point(sec.t.min())
+                    .distance(sec.curve.point(sec.t.max()));
+                length * (sine + NORMAL_ROUNDING)
+            }
+            _ => f64::INFINITY,
+        };
+        let e = spread.entry(sec.faces).or_insert(0.0);
+        *e = e.max(more);
+    }
     for (faces, at, asked) in touches.chain(tangents).chain(lying).chain(coincident) {
         stop.check()?;
         let film = films.get(&faces).copied().unwrap_or(0.0);
@@ -240,8 +266,22 @@ pub(crate) fn thin_at_contacts(
                 } else {
                     depth
                 };
-                if depth >= zone || (!matches!(asked, Asked::Point) && solid_kept(kind)) {
+                if depth >= zone {
                     return Err(thinner(faces));
+                }
+                // PF3319 (Brett 12-12, ruling (b): build valid, warn): a wall kept elsewhere,
+                // pinched at a tangent section and proved under the resolution all along it, is
+                // built as the four-fin edge D5 builds for surfaces tangent within rounding
+                // (the pin's answer to the parallel holes a hair apart), named and recorded.
+                // A lying edge's wall, or a section whose wall is not bounded along it, stays
+                // refused.
+                if !matches!(asked, Asked::Point) && solid_kept(kind) {
+                    let along = spread.get(&faces).copied().unwrap_or(f64::INFINITY);
+                    if !matches!(asked, Asked::Section) || depth + along >= zone {
+                        return Err(thinner(faces));
+                    }
+                    thin.pinch(faces);
+                    continue;
                 }
                 thin.lose(faces);
             }
@@ -1056,9 +1096,21 @@ pub(crate) struct Thin {
     pub(crate) gaps: BTreeSet<[FaceId; 2]>,
     pub(crate) lone: BTreeSet<[FaceId; 2]>,
     pub(crate) lost: Vec<[FaceId; 2]>,
+    /// Each pair (`a`'s face, then `b`'s) at whose tangent section a wall kept elsewhere,
+    /// proved thinner than the resolution along it, is pinched to an edge of four fins: built
+    /// so (D5), its pieces named and the result recording it (Brett 12-12 ruling (b),
+    /// PF3319).
+    pub(crate) pinched: Vec<[FaceId; 2]>,
 }
 
 impl Thin {
+    /// A wall pinched at `faces`, recorded once (PF3319).
+    fn pinch(&mut self, faces: [FaceId; 2]) {
+        if !self.pinched.contains(&faces) {
+            self.pinched.push(faces);
+        }
+    }
+
     /// A solid lost at `faces`, recorded once (PF3173).
     fn lose(&mut self, faces: [FaceId; 2]) {
         if !self.lost.contains(&faces) {
@@ -1299,9 +1351,9 @@ pub(crate) fn welds_held(
 /// answers) and a void shell closed are the answer, named where the build left them out,
 /// where the sheet is proved under the zone ([`Sheet::proved`]; ruling (e): nothing at or
 /// above the resolution is removed, and a recorded accuracy does not widen it,
-/// thin-review-2); an unproved one is refused. A body split by a wall's opening stays
-/// refused `ThinnerThanResolution` here (Brett 12-12 ruling (b): to be built, PF3319). A lone
-/// piece's sheet
+/// thin-review-2); an unproved one is refused. So is a body split by a wall's opening:
+/// built as the solids either side where the sheet is proved, else refused
+/// `ThinnerThanResolution` (PF3319, Brett 12-12 ruling (b)). A lone piece's sheet
 /// ([`Sheet::lone`], `PF2867`) beside two solids stays as built (the pin's grooved-target
 /// wedge cuts, #22878/#21931, keep a groove sliver on the wedge's plane, the cut two
 /// leftovers).
@@ -1341,10 +1393,12 @@ pub(crate) fn sheets_held(
                 }
             }
         }
-        // A lump removed whole needs its sheet proved under the zone; a split (two or more)
-        // is refused, but for a lone piece's sheet, which stays as built.
-        let removes = regions.is_empty() && !sheet.proved;
-        if removes || (regions.len() > 1 && !sheet.lone) {
+        // A lump removed whole, or a body split in two or more (PF3319, Brett 12-12 ruling
+        // (b): the bridge is gone, the solids either side built apart, each valid, the
+        // film's record naming it), needs its sheet proved under the zone; a lone piece's
+        // sheet beside two solids stays as built.
+        let removes = regions.is_empty() || (regions.len() > 1 && !sheet.lone);
+        if removes && !sheet.proved {
             return Err(refused());
         }
     }
