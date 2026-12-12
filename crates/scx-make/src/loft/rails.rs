@@ -78,6 +78,10 @@ use crate::error::MakeError;
 use crate::sweep::rail::{Rail, crossing_at};
 use crate::sweep::{RailFit, apply, rail_map};
 
+mod side_planes;
+
+use side_planes::{SidePlane, kept_map, side_planes};
+
 /// The most rails a loft takes (the pin's `MAX_RAILS`).
 pub const MAX_RAILS: usize = 16;
 
@@ -430,6 +434,8 @@ pub(super) struct Railed<'a> {
     /// Whether the wires are closed loops (`u` round `[0, pieces]`) or open curves.
     closed: bool,
     size: f64,
+    /// The planes the stations keep ([`side_planes`]): none for three or more rails.
+    planes: Vec<SidePlane>,
     res: f64,
     /// The rails held through a section's point past the resolution.
     held: Vec<RailHeld>,
@@ -584,6 +590,15 @@ impl<'a> Railed<'a> {
             }
         }
         let size = Point3::from_array(lo).distance(Point3::from_array(hi));
+        let planes = if rails.len() <= 2 {
+            let rail_points: Vec<Vec<Point3>> = rails
+                .iter()
+                .map(|r| r.points().iter().map(|&p| Point3::from_array(p)).collect())
+                .collect();
+            side_planes(&columns(curves), &rail_points, size)
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             rails,
             crossed,
@@ -595,6 +610,7 @@ impl<'a> Railed<'a> {
             pieces,
             closed,
             size,
+            planes,
             res,
             held,
         })
@@ -749,7 +765,7 @@ impl Guides for Railed<'_> {
                 .map(|(&u, &q)| Ok((point_at(&p.row, u)?, q)))
                 .collect::<Result<_, LoftError>>()?;
         let (middle, dir) = self.middle(&p.row, p.v, span)?;
-        let map = station_map(&pairs, middle, dir, self.fit, self.size, span)?;
+        let map = station_map(&pairs, &self.planes, middle, dir, self.fit, self.size, span)?;
         let moved: Vec<Point3> = points_of(&p.row)
             .into_iter()
             .map(|x| map.apply(x))
@@ -879,10 +895,82 @@ impl Affine {
     }
 }
 
+/// The columns of the sections' control points between their corners: `columns[k][s]` holds
+/// the control points of section `s` that shape its `k`-th run between two knots of full
+/// multiplicity (the pieces a section's curves join at a corner, a wall's `[j, j + 1]` among
+/// them; [`side_planes`]'s columns, the pin's paired section curves).
+fn columns(curves: &CompatibleCurves<3>) -> Vec<Vec<Vec<Point3>>> {
+    let p = curves.degree();
+    let knots = curves.knot_vector().knots();
+    let n = curves.knot_vector().point_count();
+    let (Some(&lo), Some(&hi)) = (knots.get(p), knots.get(n)) else {
+        return Vec::new();
+    };
+    // the breaks: the domain's ends and every inner knot repeated at least `p` times
+    let mut breaks = vec![lo];
+    for &k in knots.get(p + 1..n).unwrap_or(&[]) {
+        let times = knots.iter().filter(|&&x| x == k).count();
+        if times >= p && breaks.last().is_some_and(|&b| b < k) {
+            breaks.push(k);
+        }
+    }
+    if breaks.last().is_some_and(|&b| b < hi) {
+        breaks.push(hi);
+    }
+    let count = curves.count();
+    breaks
+        .windows(2)
+        .filter_map(|w| match *w {
+            [a, b] => Some((a, b)),
+            _ => None,
+        })
+        .map(|(a, b)| {
+            // the control points whose support `[t_i, t_{i + p + 1}]` overlaps `(a, b)`
+            let shaping: Vec<usize> = (0..n)
+                .filter(|&i| {
+                    knots.get(i).is_some_and(|&t| t < b)
+                        && knots.get(i + p + 1).is_some_and(|&t| t > a)
+                })
+                .collect();
+            (0..count)
+                .map(|s| {
+                    shaping
+                        .iter()
+                        .filter_map(|&i| curves.points().get(s * n + i))
+                        .map(|&q| Point3::from_array(q))
+                        .collect()
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// The move putting a station's guided points on the rails (`pairs`: each guided point with
-/// its rail's point), one or two, about the station's `middle`, the loft's unit direction
-/// there `dir`, `size` the loft's size (the pin's `station_map`; [module](self) docs).
+/// its rail's point), one or two, the station's `middle`, the loft's unit direction there
+/// `dir`, `size` the loft's size ([module](self) docs). With `planes` (the planes the loft
+/// keeps, [`side_planes`]) the station is sized along and across them instead of turned where
+/// the geometry lets the sizes keep them ([`kept_map`], decided before it builds a move); else,
+/// and always first for its refusals, it is turned ([`turn_map`]). SolidCraft PR #29456, after
+/// the pin.
 fn station_map(
+    pairs: &[(Point3, Point3)],
+    planes: &[SidePlane],
+    middle: Point3,
+    dir: Vec3,
+    fit: RailFit,
+    size: f64,
+    span: usize,
+) -> Result<Affine, LoftError> {
+    let turn = turn_map(pairs, middle, dir, fit, size, span)?;
+    // perf: a kept station differs from the turned one, so the guided loop's certificate does
+    // different work: +10% on SolidCraft's half nose (PF3014, 88 "PF3014 as built").
+    Ok(kept_map(pairs, planes, middle, dir, fit, size).unwrap_or(turn))
+}
+
+/// The station turned about the loft's direction `dir` and sized about its `middle` (one rail)
+/// or with the line between the rails (two), leaning along `dir` (the pin's `station_map`, its
+/// `turn_map` after #29456; [module](self) docs).
+fn turn_map(
     pairs: &[(Point3, Point3)],
     middle: Point3,
     dir: Vec3,
