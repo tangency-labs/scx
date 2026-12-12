@@ -25,8 +25,11 @@
 )]
 
 use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
-use scx_brep::op::PlainCx;
+use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
+use scx_check::Scope;
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -93,6 +96,58 @@ fn a_hole_tilted_a_hair_at_a_blocks_side_is_refused_as_the_touch_is() {
             ),
             "t {t:e} pivot {pivot}: {:?}",
             got.map(|d| d.body.regions().filter(|g| g.is_solid()).count())
+        );
+    }
+}
+
+/// PF3258, PF3259: tilted 1e-6 or more about the bottom's pivot (z = -1), the tangent ruling
+/// stands `t (z + 1)` past the side or short of it: 1e-6 at the bottom, 1.1e-5 at the top for
+/// `t = 1e-6`, so the top is past the zone. That is real geometry (clause (e)), not the
+/// touch, and the cut builds the exact body, Full clean: two posts apart leaning in, one body
+/// with its wall leaning away. Before, leaning in, the bottom edge read its dip of 1e-6 into
+/// the hole as one touch while the side's section was the exact conic, pinching the posts at
+/// one vertex (`VertexNotManifold`); leaning away, the side was read as one tangent line over
+/// the whole height though it stands 1.1e-5 off at the top (`Defect(LooseSection)`). The
+/// volumes are the pin's (ba1011fe0d, the same cut; at 1e-6 into the side its body fails its
+/// own check, `bug:tilted-touch-cut-fails-check`, its volume agrees).
+#[test]
+fn a_hole_tilted_past_the_zone_at_a_blocks_side_builds_the_exact_body() {
+    let plate = plate();
+    for (t, solids, pin) in [
+        (1e-6, 2, 601.839_020_356_559),
+        (2e-6, 2, 601.837_163_106_175),
+        (-1e-6, 1, 601.842_738_846_887),
+        (-2e-6, 1, 601.844_598_836_162),
+    ] {
+        let got = boolean(
+            &plate,
+            &tilted_disc(t, -1.0),
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap_or_else(|e| panic!("t {t:e}: {e:?}"));
+        let b = &got.body;
+        assert_eq!(
+            b.regions().filter(|g| g.is_solid()).count(),
+            solids,
+            "t {t:e}: solids"
+        );
+        assert!(b.removed().is_empty(), "t {t:e}: nothing opened");
+        let r =
+            scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full).unwrap();
+        assert!(r.is_clean(), "t {t:e}: {:?}", r.list);
+        let v = scx_mass::volume(
+            b,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        assert!(
+            (v - pin).abs() <= 1e-10 * pin,
+            "t {t:e}: volume {v} vs the pin's {pin}"
         );
     }
 }

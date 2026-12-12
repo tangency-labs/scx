@@ -6015,6 +6015,28 @@ pub(crate) fn proved_crossings(
     inside.then_some(ts)
 }
 
+/// The crossings of the line edge `e` over `interval` with the cylinder `k` where the edge's
+/// point at `at` lies between them and they are farther apart than `reach`: the middles of the
+/// closed-form roots' enclosures ([`line_cylinder_roots`]), both inside `interval`. `None`
+/// where the roots do not part by more than the reach, or either is not inside. The caller
+/// decides whether a shallow dip is a crossing pair or the touch strip (PF3258).
+// perf: one closed-form root pair per tangent hit of a line on a cylinder.
+pub(crate) fn proved_cylinder_crossings(
+    l: &scx_curve::Line,
+    interval: Extent1d,
+    k: &scx_surface::Cylinder,
+    at: f64,
+    reach: f64,
+) -> Option<[f64; 2]> {
+    let (c, z, r) = (k.frame().origin(), k.frame().z().as_vec(), k.radius().mm());
+    let [lo, hi] = line_cylinder_roots(l.origin(), l.direction(), c, z, r)?;
+    let ts = [lo.mid(), hi.mid()];
+    let apart = (hi.lo - lo.hi) * l.direction().length() > reach;
+    let inside =
+        lo.hi < at && at < hi.lo && ts.iter().all(|&t| interval.min() < t && t < interval.max());
+    (apart && inside).then_some(ts)
+}
+
 /// The two roots of a line `o + t d` crossing the sphere of centre `c` and radius `r`, each
 /// enclosed with outward rounding, in order; `None` where the enclosures are not finite or do
 /// not part (a tangent line, or one too near tangent for the rounding to tell its crossings

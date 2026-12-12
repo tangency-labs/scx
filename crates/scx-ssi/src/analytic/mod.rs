@@ -183,7 +183,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Closed, Plane, Surface};
+use scx_surface::{Closed, Cylinder, Plane, Surface};
 
 /// The sine of the angle within which a crossing is a tangent: `sin 2deg` (the pin's
 /// `deg2rad(2.0)` with `is_perpendicular_to`), for the extrusion routes' crossings.
@@ -598,6 +598,22 @@ pub fn opened(
         }
         _ => None,
     }
+}
+
+/// Whether the plane section reads `plane` over `pe` as touching the cylinder `k` over `ke`
+/// along one tangent line within `tol` (the depth rule: the plane within `tol` of the
+/// cylinder's generator over the whole height where both faces lie), as [`intersect`] does for
+/// the pair. A line edge in such a plane that dips into the cylinder by less than the
+/// tolerance touches it there (the touch strip); elsewhere it crosses it.
+#[must_use]
+pub fn plane_touches_cylinder(
+    k: &Cylinder,
+    ke: &Extent2d,
+    plane: &Plane,
+    pe: &Extent2d,
+    tol: Length,
+) -> bool {
+    section::cylinder_touch(k, ke, plane, pe, tol.mm())
 }
 
 /// The section of `s` over `se` by `plane` over `pe` (module docs), within `tol`'s zone:
