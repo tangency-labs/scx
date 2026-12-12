@@ -1414,6 +1414,45 @@ fn a_chain_along_a_free_form_path_is_one_sheet() {
     near(area, 20.0, 1e-12, "exact mitred band");
 }
 
+/// PF3058: a chain of lines in a plane that holds the path's start tangent, on the line where
+/// that plane meets the plane square to the path, is the same points drawn square
+/// (`scx_make::square_chain`, as the exact sweep takes it, kc-make8): along a free-form path
+/// it sweeps the sheet the square drawing sweeps (main refused it `Refusal::Placement`, the
+/// plane holding the tangent). Along a straight span and up a bent one, the two drawings give
+/// the same band.
+#[test]
+fn a_line_in_a_plane_holding_the_path_s_tangent_sweeps_as_drawn_square() {
+    let straight = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 1.0),
+            p3(0.0, 0.0, 7.0),
+            p3(0.0, 0.0, 10.0),
+        ])
+        .unwrap(),
+    ]);
+    let bent = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 3.0),
+            p3(0.0, 2.0, 6.0),
+            p3(0.0, 4.0, 9.0),
+        ])
+        .unwrap(),
+    ]);
+    let square = plane(Point3::ORIGIN, Vec3::Z);
+    // the plane through x and the start's tangent z: the line along x lies where it meets
+    // the square plane
+    let holding = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+    for (path, what) in [(&straight, "straight"), (&bent, "bent")] {
+        let (drawn, basis, area) = sheet_of(&strip(1.0), &holding, path);
+        let (_, _, want) = sheet_of(&strip(1.0), &square, path);
+        assert_eq!(basis, SAMPLED, "{what}");
+        assert_eq!(drawn.faces().count(), 1, "{what}");
+        near(area, want, 1e-12, what);
+    }
+}
+
 /// KC-18 item 4: a chain by shape laws along one smooth run, as SolidCraft's
 /// `sweep_sheet_with` takes a `SweepControl`: a line 2 long scaled to 2 at the end of a path
 /// 10 long sweeps a trapezoid of area 30, along a straight span on the skin (Sampled) and up a

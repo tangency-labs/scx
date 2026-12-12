@@ -89014,3 +89014,54 @@ main 12.805G, before 12.847G, after 12.847G. The fix adds no measurable work ove
 check, so there is no pin figure. Removed: none. retries: none. slow-downs: none new.
 sampled: none. solidcore bugs: none. pin-shape: none (no pin counterpart).
 
+
+## PF3058 as built (12-06): a radial line swept round a closed wavy spline
+
+SolidCraft's `a_single_face_sheet_that_crosses_the_body_splits_it` (#18891, PF3018 B9) sweeps
+the line `(15, 0)-(25, 0)` of the plane `z = 9` round the closed Catmull-Rom spline through
+`(20, 0, 9)`, `(d, d, 4)`, `(0, 20, 9)`, ... and splits the cube `18..22 x -2..2 x 7..11` by
+it. scx refused the sweep `Refusal::Placement { tilt: 1.414 }`: the plane holds the path's
+start tangent (`y`), and the free-form route carries a profile not square to the path only
+along a smooth open path (PF2693).
+
+How the pin carries it: SolidCraft's `swept_sheet` hands the chain's 3D curves to SMLib's
+sweep (`Brep::sweep` -> `prepare_curve_sweep` -> `create_sweep_scale`), which places the
+curves as drawn in the start frame and carries them by the frame chain, its closing turn
+spread evenly (`create_b_vectors_closing`, #18117). A curve has no plane there, so a line
+lying in a plane that holds the tangent is no special case to it.
+
+Here: a chain of lines in a plane holding the start tangent, on the line where that plane
+meets the plane square to the path, is the same points drawn square. `scx_make` already
+redraws such a chain for the exact sweep (kc-make8, `placed::squared`); that rule is now
+`scx_make::square_chain`, taking the path's start `(at, t)`, and `squared` reads the start
+off a path of lines and arcs and calls it. `scx_paths::path_sweep::swept` calls it for a chain
+by the plain frame, decided up front, after `re_origin_chain`. The chain is then a square
+profile, carried round the closed path as any square profile is (frame spread to close,
+`close`, one `loft_sheet`). One implementation of the rule; nothing new in the skin.
+
+Not done: an oblique profile (one whose plane does not hold its own line, e.g. a circle or arc
+tilted from the path) round a closed path still refuses `Placement`. Porting it needs the
+lean rule (`Walk::lean`) and the self-clearance proof (`scx_make::Stretches`) to take the
+spread closing turn (`omega` about the tangent: a point `w` crosses its carried plane at
+`a + Omega . (w x n)`, `|.| <= (kappa + |omega| sqrt(1 - a^2)) |w|`) and the seam's two
+neighbouring stretches; suggested as a P row.
+
+Truth (`crates/scx-paths/tests/sc_b9_wavy.rs`, un-ignored): one face; split front/back one
+region each, Full-clean solids; under the wall 30.587077587 (scx) vs 30.5870775 by an
+independent quadrature (rotation-minimising frame by double reflection over 480 000 steps of
+the exact centripetal spans, 20-point Gauss-Legendre in `x` and `y` split at the seam; 40 000
+steps 30.5870761, 160 000 30.5870774); the pin's split gives 30.587084918 / 33.412915082
+(its skin 7.4e-6 off). New test `a_line_in_a_plane_holding_the_path_s_tangent_sweeps_as_drawn_square`
+(scx-paths path_sweep): along a straight and a bent span the line drawn in the plane through
+`x` and the tangent sweeps the same band as drawn square (main: `Placement`).
+
+Cost (instructions:u, one P-core, best of 3, release builds, op = sweep run minus load-only
+run, one call per process): main refuses at 38.0M; branch builds at 4426.5M; the pin's
+`sweep_sheet_point_path_with` 583.8M. Branch is 7.58x the pin. The time is the free-form
+skin's existing arc-length walk (`Walk::at` -> `SpaceBezier::param_along`: 60 bisection steps
+of `length_between`, each splitting the span with allocations; ~75% of the op), the same for
+any closed free-form path; this slice adds only `square_chain` (a few vector products). SD
+row suggested (a cached or Newton arc-length inverse). Removed: none. retries: none.
+slow-downs: the case now builds at 7.58x the pin (above). sampled: none new (the skin is
+`Owed::PathSkin` as before). solidcore bugs: none (the pin's 7.4e-6 is within its skin's
+sampling). pin-shape: none.
