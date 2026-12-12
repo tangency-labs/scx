@@ -3209,17 +3209,17 @@ impl NetFeet {
         let breaks = rail_breaks(traced.knots(), over, place, same);
         let mut nodes: Vec<FootNode> = breaks
             .iter()
-            .map(|&t| {
+            .map(|b| {
                 let mut n = FootNode {
-                    t,
+                    t: b.t,
                     x: [0.0; 4],
                     below: [0.0; 4],
                     above: [0.0; 4],
                 };
-                let p = rail.point(t);
+                let p = rail.point(b.t);
                 put(&mut n.x, Vec2::new(p.x, p.y));
-                put(&mut n.below, rail.jet::<1>(t, Approach::Below).d[0]);
-                put(&mut n.above, rail.jet::<1>(t, Approach::Above).d[0]);
+                put(&mut n.below, rail.jet::<1>(b.below, Approach::Below).d[0]);
+                put(&mut n.above, rail.jet::<1>(b.above, Approach::Above).d[0]);
                 n
             })
             .collect();
@@ -3239,7 +3239,9 @@ impl NetFeet {
             solved
                 .iter()
                 .filter(|n| {
-                    over.min() < n.t && n.t < over.max() && !breaks.iter().any(|&b| one_place(n, b))
+                    over.min() < n.t
+                        && n.t < over.max()
+                        && !breaks.iter().any(|b| one_place(n, b.t))
                 })
                 .copied(),
         );
@@ -3273,32 +3275,74 @@ impl NetFeet {
     }
 }
 
+/// One node of a rail's pcurve read off the traced rail ([`rail_breaks`]): its parameter, and
+/// the parameters each side's derivative is read at. A node that stands for knots at one place
+/// reads its derivative before it at the first of them and after it at the last, so neither
+/// side is read on the hair-wide span between them (PF3142: a trace joined at its seed left
+/// knots `7.5e-15` apart, and that span's derivative, `0.88` against the rail's `0.89`, bent
+/// the Hermite `8e-6` off the rail in `u`, `2.4e-4` on the wall).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RailBreak {
+    t: f64,
+    below: f64,
+    above: f64,
+}
+
+impl RailBreak {
+    const fn at(t: f64) -> Self {
+        Self {
+            t,
+            below: t,
+            above: t,
+        }
+    }
+}
+
 /// The traced rail's own nodes of a rail's pcurve on a net's stations ([`NetFeet::rail`]):
 /// `over`'s ends and the rail's knots `knots` inside `over`, in order, less any knot at one
 /// place (`same`, on the places `place` reads) with an end of `over` or with the knot kept
-/// before it: the end or that knot stands for it. Two nodes at one place, read a hair apart,
-/// make a span no control point could shape (a hairpin); an edge's interval may end a
-/// rounding away from the trace's own knot there (6.5e-12 on `pt-859a93d35e74df8c`'s rails).
+/// before it: the end or that knot stands for it, its derivative on that side read past the
+/// knot it stands for ([`RailBreak`]). Two nodes at one place, read a hair apart, make a span
+/// no control point could shape (a hairpin); an edge's interval may end a rounding away from
+/// the trace's own knot there (6.5e-12 on `pt-859a93d35e74df8c`'s rails).
 fn rail_breaks(
     knots: &[f64],
     over: Extent1d,
     place: impl Fn(f64) -> Point2,
     same: impl Fn(Point2, Point2) -> bool,
-) -> Vec<f64> {
+) -> Vec<RailBreak> {
     let end = place(over.max());
-    let mut breaks = vec![over.min()];
+    let mut breaks = vec![RailBreak::at(over.min())];
     let mut last = place(over.min());
+    // the first of the last knots inside `over` at the end's place: the end's derivative
+    // before it is read there
+    let mut end_below: Option<f64> = None;
     for &k in knots {
-        if over.min() < k && k < over.max() && breaks.last().is_some_and(|&b| b < k) {
-            let at = place(k);
-            if !same(at, last) && !same(at, end) {
-                breaks.push(k);
-                last = at;
-            }
+        if !(over.min() < k && k < over.max()) {
+            continue;
+        }
+        let Some(b) = breaks.last_mut() else {
+            continue;
+        };
+        if k <= b.above {
+            continue;
+        }
+        let at = place(k);
+        if same(at, last) {
+            b.above = k;
+        } else if same(at, end) {
+            end_below.get_or_insert(k);
+        } else {
+            breaks.push(RailBreak::at(k));
+            last = at;
+            end_below = None;
         }
     }
-    if breaks.last().is_some_and(|&b| b < over.max()) {
-        breaks.push(over.max());
+    if breaks.last().is_some_and(|b| b.t < over.max()) {
+        breaks.push(RailBreak {
+            below: end_below.unwrap_or_else(|| over.max()),
+            ..RailBreak::at(over.max())
+        });
     }
     breaks
 }
@@ -8414,9 +8458,12 @@ mod tests {
     /// A rail's pcurve on a net's stations keeps one node per place (row PF2940): a traced
     /// knot a rounding past the edge's end, or within the zone of the knot before it, is
     /// that node, so no span of the Hermite is a hairpin (`pt-859a93d35e74df8c`'s
-    /// `TrimShape` Sharp at a 6.5e-12 span); knots apart past the zone all stay.
+    /// `TrimShape` Sharp at a 6.5e-12 span); knots apart past the zone all stay. A node that
+    /// stands for several knots reads its derivative before it at the first and after it at
+    /// the last, never on the hair-wide span between them (row PF3142).
     #[test]
     fn a_rails_nodes_a_hair_apart_are_one() {
+        use super::RailBreak;
         let place = |t: f64| super::Point2::new(t, 0.0);
         let same = |p: super::Point2, q: super::Point2| (p - q).length() <= 1e-5;
         let over = Extent1d::new(0.0, 10.0).unwrap();
@@ -8430,14 +8477,21 @@ mod tests {
             10.0 - 1e-11,
             11.0,
         ];
+        let at = RailBreak::at;
+        let node = |t: f64, below: f64, above: f64| RailBreak { t, below, above };
         assert_eq!(
             super::rail_breaks(&knots, over, place, same),
-            [0.0, 3.0, 5.0, 10.0]
+            [
+                node(0.0, 0.0, 6.5e-12),
+                node(3.0, 3.0, 3.0 + 1e-9),
+                at(5.0),
+                node(10.0, 10.0 - 1e-11, 10.0)
+            ]
         );
         let apart = [1.0, 2.0];
         assert_eq!(
             super::rail_breaks(&apart, over, place, same),
-            [0.0, 1.0, 2.0, 10.0]
+            [at(0.0), at(1.0), at(2.0), at(10.0)]
         );
     }
 }

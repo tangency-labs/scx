@@ -89404,3 +89404,35 @@ slow-downs: none measured (table above; the memo's lookup and copy on a miss add
 noise on the refusals and on block u cylinder and sphere - block); peak RSS about +4 to 5 MB, rough.
 pin-shape: none (the pin's memo is a net's or a thread's; here it is the surface's, used by every
 enclosure). solidcore bugs: none.
+
+## area-pcurve-off-1 slice 1 as built (PF3142, 12-06): rail through hairline knots
+
+A second round (r4, edge 7, Defer, MitreFirst) laid after a first round (r5, edge 1) on the
+spline-wall slab failed Full with PcurveOffEdge on edge 16 (the second round's rail on the
+spline wall), gap about 2.4e-4. The edge curve lies on the wall (within 2.5e-7), but its
+pcurve, the `NetFeet::rail` Hermite (PF2940), was off by 8e-6 in u around t = 1.5. The traced
+rail had two knots 7.5e-15 apart at its seed. `rail_breaks` merged them into one node but
+took that node's Above derivative from the hairline span between them (0.8824 against 0.8857
+past it). `rail_breaks` now returns `RailBreak { t, below, above }`. A merged node keeps its
+first knot as the place and reads its Below derivative before the merged knots and its Above
+derivative past them, the same at a node merged into the end. Under Defer the 64-station
+`sampled_gap` on the support missed the bump. That is the pin's sampled method and is
+unchanged. Prove was already Full-clean on main.
+
+Test: `round_on_earlier_round` (scx-blend, data `round_on_earlier_round.txt`, the 6.4 KB
+first-round body). It checks Defer and Prove: both rounds Full-clean, 8/18/12 after the
+second round, and the volumes. On main the Defer test fails with PcurveOffEdge on edge 16
+face 2. The unit test for nodes a hair apart now expects the below/above reads.
+
+Volumes: the slab is 12000. scx gives 11525.316988 after the first round and 11221.519859
+after the second (Prove). An independent integral that continues the wall's spline past its
+last knot by its last polynomial piece gives 11525.316992 / 11221.519867. Continuing it by
+the end tangent gives 11525.292192 / 11221.486912, and the pin's first round (11525.292191)
+matches that. The 0.025 difference (2.2e-6 relative) comes from how the support surface is
+extended, not from an error. The pin cannot read the second-round body, so there is no pin
+figure for it.
+
+Cost: same count of jet reads per node as before, so no added work. Not measured by
+instruction count. Removed: none. retries: none. slow-downs: none. sampled: none new (the
+Defer support check is the pin's 64-station sample, unchanged). solidcore bugs: none.
+pin-shape: none.
