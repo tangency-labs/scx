@@ -3825,6 +3825,15 @@ fn run<R: Reach>(
                 stations: Vec::new(),
             }));
         }
+        // a ball as wide as a face by its definition that the closed form did not build
+        // stands still on it: its contact there is a whole circle, so the march has no
+        // station of the edge's; refused before the march, as the pin refuses it (row
+        // `PF3263`; the pin's `ball_zone_state` is `Unclassified`, its trace `NoRoom`)
+        if let Some(k) = collapsed_face(&tracer, seeds, at.offsets)
+            && let Some(&face) = reading.faces.get(k)
+        {
+            return Err(TraceError::StandsStill { edge: e, face });
+        }
     }
     // a march is not started at a join: chamfers that another way builds trace from there
     // as far as a station that is not proved (research 88, `PF901` group 14). Row PF1906:
@@ -6017,13 +6026,19 @@ fn wider_than_a_face(
 /// here any section: a chamfer as wide as a corner round, solidcraft#2719). [`contact`]
 /// reads no station there, decided.
 fn collapses_on_a_face(tracer: &Tracer<'_>, seeds: [Point2; 2], offsets: [f64; 2]) -> bool {
+    collapsed_face(tracer, seeds, offsets).is_some()
+}
+
+/// The support ([`collapses_on_a_face`]) on whose face the ball's centre stands still, the
+/// first where both do.
+fn collapsed_face(tracer: &Tracer<'_>, seeds: [Point2; 2], offsets: [f64; 2]) -> Option<usize> {
     tracer
         .blend
         .supports()
         .iter()
         .zip(seeds)
         .zip(offsets)
-        .any(|((s, uv), r)| {
+        .position(|((s, uv), r)| {
             let surface = s.surface();
             let Some(n) = surface.normal(uv, ABOVE) else {
                 return false;

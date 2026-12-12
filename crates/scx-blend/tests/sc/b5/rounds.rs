@@ -566,13 +566,32 @@ fn a_foot_round_wider_than_a_narrow_concave_round_on_its_chain_is_refused_naming
 }
 
 /// [`a_foot_round_wider_than_a_narrow_concave_round_on_its_chain_is_refused_naming_it`] at 2,
-/// the narrow round's own size: the pin refuses it as too large.
+/// the narrow round's own size: the pin refuses it as too large, naming no size. On the foot's
+/// 0.1-long piece between the bar's spindle face and a concave corner round of 2 the ball's
+/// centre is on the corner round's axis: it stands still there, touching the round along a
+/// whole circle, and is refused by name before the march (row PF3263), naming no size.
 #[test]
-#[ignore = "PF3263: the round of 2 stops undecided at a station on the foot's short piece on the bar's face"]
 fn a_foot_round_as_wide_as_the_narrow_concave_round_on_its_chain_is_refused() {
+    use scx_blend::{PlanError, TraceError};
     let body = stem_on_bar();
     let foot = chain(&body, &[p3(-0.850_162, -15.484_851, 19.318_505)]);
-    foot_round_refused(&body, &foot, 2.0);
+    match blend(&body, &[round_ask(foot.clone(), 2.0)]) {
+        Err(InsertError::Plan(PlanError::Trace {
+            cause: TraceError::StandsStill { edge, face },
+            ..
+        })) => {
+            assert!(foot.contains(&edge), "{edge:?} is the foot's");
+            let round = body.face(face).expect("the face named");
+            match round.surface() {
+                Surface::Cylinder(c) => assert!(
+                    (c.radius().mm() - 2.0).abs() <= 1e-12,
+                    "a corner round of 2: {c:?}"
+                ),
+                other => panic!("a corner round: {other:?}"),
+            }
+        }
+        other => panic!("refused as a ball standing still: {other:?}"),
+    }
 }
 
 /// A round of `r` on the foot of [`stem_on_bar`] refused as too large, naming a size under the
