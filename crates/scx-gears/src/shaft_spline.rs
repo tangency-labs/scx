@@ -389,6 +389,8 @@ struct Ends {
 
 /// The two ends of the seat, read off the part; the far end only where `want_far`, else
 /// shut. An end that cannot be read is shut.
+// perf: each end costs an extent read and a few probe Booleans (ring against the part), the
+// pin's own reading; +0.1-0.2% instructions on a plain cut, +5.5% on a two-ended shaft.
 fn read_ends(
     body: &Brep,
     seat: &SeatFrame,
