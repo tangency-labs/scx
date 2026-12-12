@@ -98,7 +98,7 @@ fn small_radius(
 ) -> Result<SmallRadius, PropertyError> {
     let check = ShapeCheck {
         curve: Arc::new(c.clone()),
-        tangent_ends: [false; 2],
+        ends: [crate::EndSupport::Free; 2],
         res,
     };
     match check.run(budget, stop)? {
@@ -250,7 +250,7 @@ fn passes_radius(
 ) -> Result<bool, PropertyError> {
     let check = ShapeCheck {
         curve: Arc::new(c.clone()),
-        tangent_ends: [false; 2],
+        ends: [crate::EndSupport::Free; 2],
         res,
     };
     Ok(match check.run(budget, stop)? {
@@ -331,7 +331,7 @@ mod tests {
     fn passes(c: &NurbsCurve<3>) -> bool {
         let check = ShapeCheck {
             curve: Arc::new(c.clone()),
-            tangent_ends: [false; 2],
+            ends: [crate::EndSupport::Free; 2],
             res: Resolution::DEFAULT,
         };
         check.run(&mut Budget::unlimited(), &Stop::new()).unwrap() == ShapeVerdict::Passes

@@ -137,6 +137,9 @@ struct Leg<'a> {
     sense: Ivl,
     /// The fin's spread (see the module doc).
     spread: f64,
+    /// Whether the use runs along a stalled side of its surface, whose normal is read as
+    /// the limit across it ([`leg_normal`]).
+    stalled: bool,
     /// The lower bound of the normal's length at the middle, found when first asked.
     middle: OnceCell<f64>,
 }
@@ -217,19 +220,32 @@ impl<'a> Edgewise<'a> {
             };
             let surface = u.face().surface();
             let uv = pc.point(s);
-            let n = surface.normal(uv, [Approach::Above; 2])?;
             let sense = u.sense().sign();
+            // A use along a stalled side (PF3223, `scx_surface::Stall`): its exact limit
+            // normal, read over pieces as `sigma (S_uu x S_v)` ([`leg_normal`]). Its
+            // curvature is unbounded at the side, so its spread is the turn of its normal
+            // within the reach ([`Surface::stalled_turn`]).
+            let (n, stalled) = match surface.normal(uv, [Approach::Above; 2]) {
+                Some(n) => (n, false),
+                None => (surface.stalled_normal(uv)?, true),
+            };
             let d = (n.as_vec().cross(tan) * sense).normalized()?.as_vec();
-            let k = surface
-                .normal_curvature(uv, [Approach::Above; 2], d)?
-                .largest;
+            let spread = if stalled {
+                surface.stalled_turn(uv, rho)? + 0.5 * TIED
+            } else {
+                let k = surface
+                    .normal_curvature(uv, [Approach::Above; 2], d)?
+                    .largest;
+                2.0 * k * rho + 0.5 * TIED
+            };
             dirs.push(d);
             legs.push(Leg {
                 fin,
                 surface,
                 pc,
                 sense: Ivl::from(sense),
-                spread: 2.0 * k * rho + 0.5 * TIED,
+                spread,
+                stalled,
                 middle: OnceCell::new(),
             });
         }
@@ -984,7 +1000,11 @@ const fn open(a: f64, b: f64, why: Why) -> Verdict {
 fn leg_normal(leg: &Leg<'_>, a: f64, b: f64) -> Option<Vec3<Ivl>> {
     let uv = leg.pc.enclose_over(a, b);
     let bx = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi)?;
-    leg.surface.normal_over(one_period(leg.surface, bx))
+    let bx = one_period(leg.surface, bx);
+    if leg.stalled {
+        return leg.surface.stalled_normal_over(bx);
+    }
+    leg.surface.normal_over(bx)
 }
 
 /// Whether `leg`'s face normal `N = S_u x S_v` is continuous over its use's uv box over

@@ -845,16 +845,37 @@ fn leavings_where(
         };
         let surface = u.face().surface();
         let uv = pc.point(s);
-        let n = surface.normal(uv, [Approach::Above; 2])?;
-        let d = (n.as_vec().cross(tan) * u.sense().sign())
-            .normalized()?
-            .as_vec();
-        let bend = surface.normal_curvature(uv, [Approach::Above; 2], d)?;
         // The sector after the fin: the front of a forward use, the back of a reversed one.
         let side = match u.sense() {
             Sense::Forward => FaceSide::Front,
             Sense::Reversed => FaceSide::Back,
         };
+        let solid = u.face().shell(side).region().is_solid();
+        let Some(n) = surface.normal(uv, [Approach::Above; 2]) else {
+            // A use along a stalled side (`S_u` zero along the whole line, a collapsed
+            // handle's wall, PF3223): the face leaves along its exact limit normal
+            // (`scx_surface::Stall`). Its bend is unbounded there (the wall's curvature
+            // grows as the inverse root of the distance), so the bend is unknown: a tie
+            // reads as tied, never as parted or ordered by bends. Its spread is the turn of
+            // its normal within the reach ([`scx_surface::Surface::stalled_turn`]).
+            let n = surface.stalled_normal(uv)?;
+            let spread = surface.stalled_turn(uv, rho)? + 0.5 * TIED;
+            let d = (n.as_vec().cross(tan) * u.sense().sign())
+                .normalized()?
+                .as_vec();
+            fins.push(Leaving {
+                d,
+                bend: 0.0,
+                slack: f64::INFINITY,
+                spread,
+                solid,
+            });
+            continue;
+        };
+        let d = (n.as_vec().cross(tan) * u.sense().sign())
+            .normalized()?
+            .as_vec();
+        let bend = surface.normal_curvature(uv, [Approach::Above; 2], d)?;
         let k = bend.largest;
         fins.push(Leaving {
             d,
@@ -863,7 +884,7 @@ fn leavings_where(
             // doubled for the change of curvature the jet does not bound.
             slack: 4.0 * k * k * rho + CURVATURE_SLACK * k.max(bend.along.abs()),
             spread: 2.0 * k * rho + 0.5 * TIED,
-            solid: u.face().shell(side).region().is_solid(),
+            solid,
         });
     }
     Some((tan, fins))
