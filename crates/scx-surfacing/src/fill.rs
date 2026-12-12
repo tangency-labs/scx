@@ -75,7 +75,8 @@ pub enum Continuity {
     G0,
     /// Tangent planes.
     G1,
-    /// Curvature.
+    /// Curvature. The matched fill's, or, where the general fill takes the loop (a crown, or
+    /// points), its `jumps[2]` read at the stations (sampled, `Owed::IsoOrderJump`).
     G2,
     /// The curvature's rate of change, held best-effort at the fill's stations and reported
     /// in [`scx_repair::Hole::iso`] (sampled), not refused on a miss.
