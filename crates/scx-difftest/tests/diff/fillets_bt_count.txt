@@ -74,7 +74,7 @@
 19949-fillet-stem-foot-over-narrow-corner-rounds-r8#5 built - pin=built -
 19949-fillet-stem-foot-over-narrow-corner-rounds-r8#8 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 8 off it at the edge: an offset below 2.000000000001385 fits)
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#5 built - pin=built -
-20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8 failed - pin=built blend_trim
+20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8 built sampled pin=built owed=TraceAtSeam
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#5 built - pin=built -
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 unsupported - pin=refused plan_trace trace_station (along the edge: the station at t = 0.08503505705593914 is not proved (residual 0.0052369099507352255))
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#5 refused - pin=refused blend_breaks_through
@@ -171,7 +171,7 @@
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2#6 built - pin=built -
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2#9 setback - pin=refused NotPlanar
 24512-fillet-ear-nose-chain-runs-into-a-ring-rim-past-a-sloped-cone-r2#7 setback - pin=refused NotPlanar
-24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9 built sampled pin=built owed=FoldUnproved
+24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9 built - pin=built -
 24642-shell-of-a-stadium-base-with-only-the-rim-round-r2#9 built - pin=built -
 3245-fillet-box-edge-at-eight-body-tolerances-r0-00007999992#3 built truth pin=built -
 3245-fillet-box-edge-at-the-apps-smallest-round-r0-000056569#3 built truth pin=built -
