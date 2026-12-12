@@ -90099,3 +90099,133 @@ and halved); every deferred fit pays 4 samples per edge-curve knot span inside e
 to be deferred, each round (`// perf:` at the site); Prove unchanged. sampled: none new (the
 Defer statement is the pin's sampled method, as before). pin-shape: none. solidcore bugs: none
 (the pin's refusal is an unsupported case).
+
+## PF3167 as built (12-12)
+
+A frustum of radii 10 and 5, 10 or 12 high, meshed under a smallest angle (0.35 rad or 25
+degrees) at chords 0.001 and 0.01 was refused `Defect(Refinement)` on its cone face since
+PF2851 (23cf15cff9), still so after PF1101. Cause, traced per round: the first run's shaping
+asks the seam (one 11.2 mm segment) halved; in the next run the chord loop of `refine` holds
+the face in `uv` before shaping, and the seam's middle lies between two of the cone's rows
+(`cone_rows`, laid a radius ratio of 1.25 apart, 2.7 mm here, right for the chord alone). The
+node is fanned to many points of each row by triangles over several steps in `u`, which sag
+past the chord; each round's centroids make the next ones, a front running round the face
+about 0.015 of a turn a round, and the 32 rounds run out. Before PF2851 the rounds were
+flipped in space from the first, which hid it.
+
+Fix (`curved::lattice`): a cone face with rows of its own that is shaped lays `cylinder_rows`
+instead (about isometric, each row's step the one its wider rim allows), the triangulation
+shaping ends near; a seam node there is joined to its neighbours only. Cones without rows
+(rims within the ratio, apexes), cylinders, other surfaces and every unshaped mesh are
+unchanged. Rows through the seam's nodes (the pin's lines on its boundary's own nodes) were
+tried first: they mesh 0.35 rad, but every seam halving adds a full row round the face, and
+at 25 degrees the seam is halved every round, so the face grew to 251k points (Points limit,
+unshaped). Not taken.
+
+| case (frustum 10 to 5) | before PF2851 (544a692d91) | main | branch | pin |
+|---|---|---|---|---|
+| h10 chord 0.001, 0.35 rad | 41,976 tris, 27.09G | refused, 0.90G | 33,142 tris, 4.50G | 18,722 tris, 2.08G op |
+| h12 chord 0.01, 0.35 rad | 5,156 tris, 2.56G | refused, 0.23G | 3,928 tris, 0.40G | 4,674 tris, 0.56G op |
+| h10 chord 0.001, 25 deg | 51,030 tris unshaped (0.219 rad), 50.12G | refused, 0.92G | 33,532 tris, 4.56G | 20,460 tris, 4.94G op |
+| h12 chord 0.01, 25 deg | 6,232 tris, 4.54G | refused, 0.24G | 3,998 tris, 0.48G | 5,130 tris, 0.63G op |
+
+scx: instructions:u of the whole test process (one `plan`), test profile with debug
+assertions, best of 3, one pinned core, server lane; pin: release probe, op only (mesh less
+load), best of 3. Every branch mesh is fully shaped (smallest corner 0.3503-0.4447 rad).
+The finer 0.35 rad case is 2.16x the pin (with debug assertions on; scx's mesh has 1.8x the
+pin's triangles, the isometric rows at the wider rim over the whole face); the others are
+under the pin.
+
+Test: `curved::a_frustum_shaped_to_a_smallest_angle_meshes_within_the_chord` (both heights,
+both angles: every check of the module, no face unmeshed or unshaped, no corner under the
+angle, no more triangles than before the regression). scx-tess's tests all pass.
+
+SolidCraft's test 699 (a railed loft between rounded rectangles, "4 face(s) don't mesh") was
+not checked here: its faces are NURBS, not cones, so this fix may not reach it.
+
+Check lines: sampled: none. retries: none. slow-downs: the finer 0.35 rad case 2.16x the pin
+(was refused on main). pin-shape: none. solidcore bugs: none.
+## PF3168 as built (12-06, area-march-hang-2-1): certify's refinement cannot repeat a cut that adds no vertex
+
+Report: union #94 (FinRootFairingJoin, a NURBS-NURBS fairing union) of SolidCraft's aircraft
+design spun in `March::certify` at gate 753, 99.4% self time there, with an unlimited budget.
+At gate 736 it built.
+
+Replay: the operands captured at gate 731 (step 1 and step 2 of the union) build on all three
+trees, with no certify loop reaching 64 passes: 736 26/29 faces (146 s each), 753 26/29
+(101-103 s), main 26/29 (109-112 s). The hang is in the operands SolidCraft hands scx at 753,
+which differ from those captures; fresh captures are asked for. The cause is not confirmed.
+
+What can make the loop endless: `certify` ends only on a pass with no cut. Three arms of the
+knot cut set `cut` without adding a vertex: an end within the resolution of the cut is put on
+the line (`set_coord`, either end), and an end already on another knot line is re-solved on
+both lines (`on_both_lines`, PF2521, which moves the two free coordinates). Where something
+moves that end off the line again (the re-solve of a neighbouring span's cut, two knots of one
+family closer than the resolution, the closed branch's first/last copy), the same span is cut
+in every pass with no new vertex, and the budget is charged only per span tested.
+
+Guard: `Span::snapped`, one bit per end and line family (2 ends x 2 surfaces x 2 axes). A cut
+of that kind is taken once per bit (`Span::snap`); a second one is a failed cut, as when the
+corrector finds no vertex on the line: `knots` cleared and the span split instead (bounded by
+`MAX_DEPTH` and the resolution). A cut that adds a vertex makes spans with clean bits
+(`Span::fresh`). Each pass also charges one budget unit. No tolerance changed, no retry.
+
+Test: `march::certify::tests::a_span_takes_a_cut_without_a_vertex_once_per_end_and_line_family`
+(the bookkeeping: eight distinct cuts taken, each only once, fresh spans clean). A certify run
+driven into the loop needs the 753 operands (two-face extract to follow with them).
+
+Costs on the 731 captures (instructions:u, one pinned core, dev profile probe, one call per
+process): step 1 main 1274.78G, branch 1269.83G; step 2 main 1256.41G, branch 1251.57G (the
+main binary is a4e53f8142, the branch's base aebe9fd07d; scx-ssi is the same in both, so the
+-0.4% is from other crates; the guard's own work is a bit test per no-vertex cut). Same faces
+(26, 29). The pin: not run on these operands (no pin record of them); PF2824 has the pin at
+276 s on the union.
+
+Checks: scx-ssi whole program 624/624; clippy -p scx-ssi -D warnings; t_rig
+`SCX_RIG_ONLY=booleans/` as blessed.
+
+Check lines: sampled: none. retries: none (a failed cut's split is the existing route).
+slow-downs: one budget unit per pass. pin-shape: none. solidcore bugs: none.
+## PF3166 as built (12-06, area-pole-edge-1): a traced cycle meets a net's pole only between where it arrives and leaves
+
+SolidCraft's weld tack (gist753 item 18) cuts an ellipsoid made from a unit ball by a reflected
+affine: a NURBS net whose poles are collapsed sides, both on the cutting plane z = 0, with the
+seam in that plane too. Since PF2813 (a joint along a net's collapsed side is at a pole) the
+Boolean refused it, Defect(Loops), from the pcurve writer's PoleNeedsEdge. Bisected to merge
+08fd48961b, commit 669e90ac87.
+
+Cause: the north pole's collapsed edge was already in both traced cycles (`pole_use`), but on a
+NURBS face the trace hands the writer each boundary piece's own pcurve, the pole's included:
+its whole collapsed line, the face's while it was whole. A cut ending at the pole splits that
+line, so the cycle arriving there by the cut jumped along the side to the given line's start.
+
+- scx-boolean `imprint` (the trace branch of a face's pieces): a pole a live cut ends at gets
+  no given pcurve; the writer places its use from the uses either side. A pole no cut reaches
+  keeps its own pcurve, as before.
+- scx-brep `pcurve::place_items`: a collapsed use whose pole line has no period in the loop
+  as placed (a closed net, `net_pole` Some, written in a traced cycle whose seam is not placed
+  as a period) now takes `open_pole`'s certified step along the side, as a net's open pole
+  already did, instead of a point. Other surfaces and periodic loops are unchanged (open_pole
+  is NURBS-only and declines a period).
+
+Results (volumes against the closed form; pin release probe the same within 1e-11 relative):
+one side (SolidCraft's cut, box [-50,0]x[-30,30]x[-8,0]) 2494.243569842682, Full-clean, as
+gate 729; both sides 1678.825743310930, Full undecided (SsiRefused Unresolved, net face vs
+plane z = 0), 729 undecided too (another pair); half dome (box below z = 0) 1654.830698187217,
+Full undecided (SsiRefused Unresolved, net vs plane, size 10: the whole pair), 729 clean.
+No violation anywhere. Main refuses all three. The undecided pair is the check's SSI survey on
+a net whose singular corners (the poles) lie on the plane, the PF3007 singular-corner family
+in scx-ssi; a follow-up row is asked for.
+
+Test: `scx-boolean nurbs::a_reflected_ellipsoid_cut_through_its_net_poles_gives_them_edges`.
+No pin PR tests to port (a regression of scx's own PF2813).
+
+Costs (instructions:u, one pinned core, best of 3; scx test profile with debug
+assertions, op = run less load-only 3.9M; pin release probe, one call per process, op = run
+less load 1322.7M): one side scx 2141.6M, pin 1162.7M (1.84x); half dome scx 4037.7M, pin
+154.2M (26.2x). Main refuses both, so no main figure for a build. The work this change adds is
+one certified collapsed-line test per pole use placed (`NurbsSurface::collapsed`); the half
+dome's cost is not from it (not bisected; 729 not measured).
+
+Check lines: sampled: none. retries: none. slow-downs: half dome 26.2x the pin, one side
+1.84x (test profile), cause not found, SD row asked for. pin-shape: none. solidcore bugs: none.

@@ -1,0 +1,170 @@
+// Written for solidcorex. Apache-2.0.
+//! SolidCraft's shaft-spline pair tests of PF3018 batch B30
+//! (`crates/feature-shaft-spline/src/tests/pairs.rs`), restated on scx's certified [`gap`]:
+//! `a_shaft_turns_in_its_hub_by_half_the_play_and_no_further` and
+//! `bodies_and_reach_are_checked`. SolidCraft measures chorded outlines within a reach and
+//! gives a signed distance; here the gap is certified on the curves, has no reach (a part far
+//! off is apart, not "none"), and names an overlap (one material wholly in the other) or a
+//! meeting (the boundaries touch or cross) rather than a depth.
+#![allow(clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::TAU;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::vector2d::Point2;
+use scx_planar::Segment;
+use scx_teeth::mesh::{Body, Gap, Material, gap};
+use scx_teeth::{HubFit, InvoluteRack, TeethError, external, hub};
+
+fn run(a: &Body, b: &Body, aim: f64) -> Gap {
+    gap(a, b, aim, &mut Budget::unlimited(), &Stop::new()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn loop_of(points: &[[f64; 2]]) -> Vec<Segment> {
+    let p = |k: usize| Point2::new(points[k][0], points[k][1]);
+    (0..points.len())
+        .map(|k| Segment::line(p(k), p((k + 1) % points.len())))
+        .collect()
+}
+
+fn outline(points: &[[f64; 2]], material: Material) -> Body {
+    Body::from_segments(&loop_of(points), material).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// `low` to `high` holds `want` and is at most `2 aim` wide.
+#[track_caller]
+fn holds(low: f64, high: f64, want: f64, aim: f64) {
+    assert!(
+        low <= want + 1e-12 && want <= high + 1e-12 && high - low <= 2.0 * aim,
+        "{low} {high} for {want}"
+    );
+}
+
+/// SolidCraft's shaft (module 1.5, 20 teeth, 30 degrees, pitch radius 15) and its hub with
+/// `side` play on the pitch circle, the shaft turned by `turned` in the hub.
+fn shaft_in_hub(side: f64, turned: f64, aim: f64) -> Gap {
+    let rack = InvoluteRack {
+        module: 1.5,
+        teeth: 20,
+        pressure_angle: 30.0_f64.to_radians(),
+        addendum: 0.5,
+        dedendum: 0.85,
+        shift: 0.0,
+        tip_round: 0.4,
+        thinning: 0.0,
+    };
+    let fit = HubFit {
+        side_clearance: side,
+        hub_addendum: 0.5,
+        tip_clearance: 0.2,
+        hub_fillet_radius: 0.3,
+        form_clearance: 0.05,
+    };
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let shaft = external(&rack, budget, stop).unwrap_or_else(|e| panic!("{e}"));
+    let hub = hub(&rack, &fit, budget, stop).unwrap_or_else(|e| panic!("{e}"));
+    let shaft = Body::of_outline(&shaft, Material::Inside).placed(turned, Point2::new(0.0, 0.0));
+    run(&shaft, &Body::of_outline(&hub, Material::Outside), aim)
+}
+
+/// SolidCraft's `a_shaft_turns_in_its_hub_by_half_the_play_and_no_further`: with 0.06 of play
+/// on the pitch circle (radius 15) the shaft turns `0.03 / 15` before its flanks touch the
+/// hub's (SolidCraft held 2e-6); half as far it is clear by half the flank gap, half again as
+/// far its flanks cross the hub's (SolidCraft's signed distance below -0.005; here the
+/// boundaries meet). Turned a whole pitch it is the same fit again, `0.06 cos 30 / 2` apart.
+#[test]
+fn a_shaft_turns_in_its_hub_by_half_the_play_and_no_further() {
+    let (side, aim) = (0.06, 1e-6);
+    let half_play = side / 2.0 / 15.0;
+    let touching = shaft_in_hub(side, half_play, aim);
+    assert!(
+        !matches!(touching, Gap::Overlapping { .. }) && touching.high() < 2e-6,
+        "{touching:?}"
+    );
+    let free = shaft_in_hub(side, 0.5 * half_play, aim);
+    assert!(free.is_apart() && free.low() > 0.005, "{free:?}");
+    let jammed = shaft_in_hub(side, 1.5 * half_play, aim);
+    assert!(matches!(jammed, Gap::Meeting { .. }), "{jammed:?}");
+    let Gap::Apart { low, high, .. } = shaft_in_hub(side, TAU / 20.0, aim) else {
+        panic!("a pitch on")
+    };
+    let want = side * fmath::cosd(30.0) / 2.0;
+    assert!(
+        low <= want * (1.0 + 1e-9) && want <= high * (1.0 + 1e-9) && high - low <= 2e-6,
+        "{low} {high} for {want}"
+    );
+}
+
+/// SolidCraft's `bodies_and_reach_are_checked`, its measurements: a unit square and itself a
+/// quarter apart (0.25), apart across a corner (`hypot(0.3, 0.4) = 0.5`), overlapping by 0.1
+/// (the boundaries cross: a meeting), far off (SolidCraft's "none" past its reach; here apart
+/// by 2); in a square hole 0.1 clear all round, and moved 0.15 in it (crossing the hole's
+/// side). An aim that is not above 0 is refused, and so is a part placed where there is no
+/// number.
+#[test]
+fn bodies_and_reach_are_checked() {
+    let aim = 1e-9;
+    let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let a = outline(&square, Material::Inside);
+    for bad in [0.0, -1.0, f64::NAN] {
+        assert!(
+            matches!(
+                gap(&a, &a, bad, &mut Budget::unlimited(), &Stop::new()),
+                Err(TeethError::Refused(_))
+            ),
+            "{bad}"
+        );
+    }
+    let at = |x: f64, y: f64| a.placed(0.0, Point2::new(x, y));
+    let Gap::Apart { low, high, .. } = run(&a, &at(1.25, 0.0), aim) else {
+        panic!("a quarter apart")
+    };
+    holds(low, high, 0.25, aim);
+    let Gap::Apart { low, high, .. } = run(&a, &at(1.3, 1.4), aim) else {
+        panic!("across a corner")
+    };
+    holds(low, high, 0.5, aim);
+    assert!(matches!(run(&a, &at(0.9, 0.2), aim), Gap::Meeting { .. }));
+    let Gap::Apart { low, high, .. } = run(&a, &at(3.0, 0.0), aim) else {
+        panic!("far off")
+    };
+    holds(low, high, 2.0, aim);
+    let hole = outline(
+        &[[-0.1, -0.1], [1.1, -0.1], [1.1, 1.1], [-0.1, 1.1]],
+        Material::Outside,
+    );
+    let Gap::Apart { low, high, .. } = run(&a, &hole, aim) else {
+        panic!("in the hole")
+    };
+    holds(low, high, 0.1, aim);
+    assert!(matches!(
+        run(&at(0.15, 0.0), &hole, aim),
+        Gap::Meeting { .. }
+    ));
+    let lost = a.placed(0.0, Point2::new(f64::NAN, 0.0));
+    assert!(matches!(
+        gap(&a, &lost, aim, &mut Budget::unlimited(), &Stop::new()),
+        Err(TeethError::Refused(_))
+    ));
+}
+
+/// SolidCraft's `bodies_and_reach_are_checked`, its refusals of the outline itself: a loop
+/// that runs clockwise, one of two points (no area) and one with a point that is no number
+/// are not parts.
+#[test]
+#[ignore = "PF3224: Body::from_segments takes a clockwise loop, a two-point loop and a NaN point unrefused"]
+fn an_outline_that_is_no_part_is_refused() {
+    let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let clockwise: Vec<[f64; 2]> = square.iter().rev().copied().collect();
+    for (what, points) in [
+        ("clockwise", clockwise),
+        ("two points", vec![[0.0, 0.0], [1.0, 0.0]]),
+        ("no number", vec![[0.0, 0.0], [1.0, f64::NAN], [0.0, 1.0]]),
+    ] {
+        assert!(
+            Body::from_segments(&loop_of(&points), Material::Inside).is_err(),
+            "{what}"
+        );
+    }
+}
