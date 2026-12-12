@@ -91966,3 +91966,63 @@ No test removed.
 - Built cases are untouched (the new code runs only on a `TooLarge` refusal).
 
 Check lines: sampled: none. retries: none (the verification build always ends in the refusal; it only decides whether the size is named, as the pin's #27797 build does; declared here and at the site). slow-downs: every one-size `TooLarge` refusal pays one blend more, the pin's own (refusal 22.16M -> 40.19M here; the site has a `// perf:` comment). pin-shape: none. solidcore bugs: `cross-shell-crossing-unchecked`.
+
+
+## PF3247 + PF3248 as built (12-06, area-fill-gap-1): the plain G0 fill is the loop's height field; corners within the vertex's reach
+
+PF3248. SolidCraft's `concave_rims_fill_with_one_face` dart (corners (-10,0) (15,-12) (3,0)
+(15,12) on the cut cup) was filled by the n-sided patch about the mean of its sides' middles,
+(5.75, 0), which lies outside the dart: the patch folded over the reflex corner, Full-clean but
+2.8 over the volume its top bounds. The pin's `patch_edges` (SolidCraft kernel `fill::patch_loop`
+with crown 0) fills every loop off a plane by its height field over the loop's plane
+(`fill::fill_loop`), and its general fill only where the loop bounds none. scx-repair's `place`
+now does the same for a plain G0 loop (no points, no crown, so `patch_holes` and `patch_loop`
+alike): a plane where the loop is certified on one; a convex quadrilateral by the Coons patch,
+as before; any other loop that stands as a height field over its plane
+(`stands_as_height_field`, decided before any fill) by the matched fill at G0, which is the
+pin's `fill_loop` (`Fill::Matched`, one face); the n-sided patch only where the loop stands as
+none (where the pin takes its general fill). Results against the pin's own run of SolidCraft's
+tests (release, the same cup): dart 1625.9885 against the pin's 1625.9888; arrow 1448.9595 /
+1448.9595; plus 4037.3803 / 4037.3794; regular 3, 5, 6, 7, 8 sides 5599.4646, 10502.7728,
+11629.5236, 12169.8310, 12593.0043 against 5599.4627, 10502.7658, 11629.5165, 12169.8095,
+12593.0080. The height field is the least-bending surface on the rim, no membrane: on the
+heptagon and the octagon it dips below the bowl (by 7.6 and 35.8), as the pin's does (-7.66,
+-35.76 above the cylinder in its own print). The convex square keeps the Coons patch: 8682.997
+against the pin's height field 8735.269 (follow-up: the pin's route there too, with the Coons
+patch's dip; not in this slice).
+
+PF3247. SolidCraft's `imported_edges_whose_vertices_are_off_their_curves_fill`: every vertex
+2e-5 off its curves, recorded to 1e-4 (Basis::Stated). The pentagon now takes the height field
+and builds (10502.7668 in the pin). The Coons and n-sided routes join their sheet at the hole's
+corners; `corner_vertices` matched a sheet corner (a curve end) to a hole vertex within the zone,
+so a vertex stated to 1e-4 but 2e-5 off was no corner and the draft refused (`Defect(Draft)`).
+It now matches within the vertex's reach (`scx_brep::need::reach`: its recorded accuracy, at
+least the zone, finish's rule), so nothing changes for a vertex that records none. Shown on the
+convex square (Coons), which failed `Defect(Draft)` with the zone match.
+
+Tests: scx-surfacing `sc_b32_fill` `a_concave_dart_rim_fills_and_closes_the_cup` and
+`imported_edges_whose_vertices_are_off_their_curves_fill` (pentagon, height field; square, Coons)
+un-ignored. Changed: scx-repair `tp_kernel_fill` expects the height field (one face) for every rim
+but the convex square, and its lower volume bound for the height field is the polygon at the
+rim's floor (10) instead of the bowl (the field is no membrane; its volume is held to the
+integrated height of its top in `sc_b32_fill`); scx-surfacing `fill`
+`the_ball_corner_at_g0_g1_and_g2` expects the height field at G0. No pin PR tests (SolidCraft
+tests, ported in B32). Whole scx-repair and scx-surfacing test programs pass (333).
+
+Costs (instructions:u, one pinned core, best of 3; scx release build of a probe test on the same
+cup, op = run less cup-only; pin release probe of SolidCraft's kernel `patch_edges`, one call per
+process, op = run less cup-only; the pin returns the sheet, scx closes the cup and proves it):
+- dart: main 233.7M (wrong result), branch 378.4M (1.62x main), pin 28.5M (13.3x).
+- imported pentagon: main 4.6M (refused), branch 363.9M (built), pin 20.2M (18.0x).
+- pentagon: main 244.4M, branch 364.0M (1.49x), pin 35.0M (10.4x).
+- heptagon: main 344.2M, branch 687.8M (2.00x), pin 123.2M (5.6x).
+The rise is the matched fill's placement tail (certified pcurve gaps on its net, the joins, the
+exit proof), SD161's ("every matched patch pays it").
+
+Check lines: sampled: the matched fill's checks are read at its stations (`Owed::MatchedFill`,
+existing site in `patch`), now owed on plain G0 height fields too (the dart, the regular rims
+but the square, the imported pentagon, the ball corner at G0). retries: none (the route is
+decided from the loop before any fill; `place_matched` returning None is that decision).
+slow-downs: dart 1.62x, pentagon 1.49x, heptagon 2.00x main (SD161); a loop that stands as no
+height field now reads its stations once for that test before the n-sided patch (not measured:
+no such case in the tests above). pin-shape: none. solidcore bugs: none.

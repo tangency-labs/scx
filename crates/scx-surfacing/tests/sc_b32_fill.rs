@@ -8,7 +8,8 @@
 //! height above the cylinder integrated over the polygon, the heights read by rays down onto
 //! the patched body (midpoint sums on a 32 and a 64 grid, the bound twice their difference
 //! plus SolidCraft's own margins); the hole is the rim's own edges; refusals are named. The
-//! pin's fill of such a rim is one face; scx's is the n-sided patch, a face per side.
+//! pin's fill of such a rim is one face, its height field over the rim's plane; scx's too,
+//! but for a convex square, which takes the Coons patch (row PF3248).
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -251,35 +252,49 @@ fn concave_rims_fill_and_close_the_cup() {
     }
 }
 
-/// SolidCraft's `concave_rims_fill_with_one_face`, its dart.
+/// SolidCraft's `concave_rims_fill_with_one_face`, its dart: the n-sided patch about its
+/// middles' mean folded over the reflex corner (the mean lies outside the rim), Full-clean
+/// but 2.8 over the volume its top bounds (row PF3248); the rim stands as a height field over
+/// its plane and is that field, one face, as the pin's `patch_edges` fills it.
 #[test]
-#[ignore = "PF3248: the dart's patched cup is Full-clean but 2.8 over the volume its top bounds"]
 fn a_concave_dart_rim_fills_and_closes_the_cup() {
     let corners = [[-10.0, 0.0], [15.0, -12.0], [3.0, 0.0], [15.0, 12.0]];
     let (solid, open, rim) = cup(&corners);
-    check_volume("dart", &solid, &patch(&open, &rim), &corners);
+    let p = patch(&open, &rim);
+    assert_eq!(
+        (p.hole.fill, p.hole.faces.len()),
+        (Fill::Matched, 1),
+        "the height field"
+    );
+    check_volume("dart", &solid, &p, &corners);
 }
 
 /// SolidCraft's `imported_edges_whose_vertices_are_off_their_curves_fill`: the cup's vertices
-/// moved 2e-5 off their curves, each recorded to 1e-4 as a file states it, fill as before.
+/// moved 2e-5 off their curves, each recorded to 1e-4 as a file states it, fill as before
+/// (row PF3247): the pentagon by its height field, and the convex square, which takes the
+/// Coons patch, joined at the hole's corners within each vertex's recorded reach (it
+/// refused `Defect(Draft)` when its corners were matched within the zone).
 #[test]
-#[ignore = "PF3247: the fill of a rim with vertices off their curves fails with a Draft defect"]
 fn imported_edges_whose_vertices_are_off_their_curves_fill() {
-    let corners = regular(5, 0.3);
-    let (solid, open, rim) = cup(&corners);
-    let doc = Document::default();
-    let mut d = open.edit();
-    let ids: Vec<_> = open.vertices().map(scx_brep::Vertex::id).collect();
-    for v in ids {
-        let r = d.vertex_mut(v).unwrap();
-        r.point.x += 2e-5;
-        r.accuracy = Some(Arc::new(Recorded {
-            acc: Accuracy::new(mm(1e-4)).unwrap(),
-            basis: Basis::Stated,
-        }));
+    for (n, fill) in [(5, Fill::Matched), (4, Fill::Coons)] {
+        let corners = regular(n, 0.3);
+        let (solid, open, rim) = cup(&corners);
+        let doc = Document::default();
+        let mut d = open.edit();
+        let ids: Vec<_> = open.vertices().map(scx_brep::Vertex::id).collect();
+        for v in ids {
+            let r = d.vertex_mut(v).unwrap();
+            r.point.x += 2e-5;
+            r.accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(mm(1e-4)).unwrap(),
+                basis: Basis::Stated,
+            }));
+        }
+        let moved = d.finish(&doc).unwrap().0;
+        let p = patch(&moved, &rim);
+        assert_eq!(p.hole.fill, fill, "{n} sides");
+        check_volume(&format!("imported {n}"), &solid, &p, &corners);
     }
-    let moved = d.finish(&doc).unwrap().0;
-    check_volume("imported", &solid, &patch(&moved, &rim), &corners);
 }
 
 /// SolidCraft's `open_partial_or_hostile_picks_are_refused`, with the hostile points of

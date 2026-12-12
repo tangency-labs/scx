@@ -7,8 +7,8 @@
 //! The truth held is what any membrane across the rim must satisfy:
 //!
 //! - one hole, patched on exactly the rim's edges, of the kind the rim names (four convex
-//!   corners are Coons, one face; any other rim is n-sided, a sheet of one four-sided face
-//!   per side round a centre, MK11's design);
+//!   corners are Coons, one face; any other rim stands as a height field over its plane and
+//!   is that field, one face, as the pin's `patch_edges` fills it, row PF3248);
 //! - the patched body is one closed solid that passes `scx-check`;
 //! - its volume is at least the cut prism's (the bowl is convex, so a membrane over the rim
 //!   lies on or above it) and at most the polygon over the highest rim point. A Coons patch
@@ -220,11 +220,12 @@ fn check_fill(name: &str, corners: &[[f64; 2]]) {
         (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
     });
     let convex = turns.clone().all(|t| t > 0.0) || turns.clone().all(|t| t < 0.0);
-    let (fill, faces) = if n == 4 && convex {
-        (Fill::Coons, 1)
+    let fill = if n == 4 && convex {
+        Fill::Coons
     } else {
-        (Fill::NSided, n)
+        Fill::Matched
     };
+    let faces = 1;
     assert_eq!((h.edges.len(), h.faces.len()), (n, faces), "{name}");
     assert_eq!(h.fill, fill, "{name}: the rim is not flat");
     assert!(open_edges(s).is_empty(), "{name}");
@@ -239,10 +240,19 @@ fn check_fill(name: &str, corners: &[[f64; 2]]) {
         .fold(f64::MIN, f64::max)
         .max(15.4);
     let high = low + polygon_area(corners) * (top - 10.0);
-    let slack = if fill == Fill::Coons { 1e-5 } else { 1e-6 };
+    // The height field is the least-bending surface on the rim (the pin's `fill_loop`), no
+    // membrane either: on the heptagon it dips below the bowl by 6e-4 of the volume. Its
+    // floor is the polygon at the rim's lowest height (10); its volume is held to the
+    // integrated height of its top in scx-surfacing's `sc_b32_fill`.
+    let floor = match fill {
+        Fill::Coons => low - 1e-5 * low,
+        Fill::Matched => polygon_area(corners) * 10.0,
+        _ => low - 1e-6 * low,
+    };
+    eprintln!("{name}: {got} against the bowl's {low}");
     assert!(
-        got >= low - slack * low && got <= high,
-        "{name}: {got} not within [{low}, {high}]"
+        got >= floor && got <= high,
+        "{name}: {got} not within [{floor}, {high}]"
     );
 }
 
