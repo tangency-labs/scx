@@ -89681,3 +89681,82 @@ on the ball: 2.467G (2.732G less 0.265G load).
 
 Check lines: sampled: none. retries: none. slow-downs: none measured (constant work per moved
 arc). pin-shape: none. solidcore bugs: none.
+
+## SD361 enclosure memo slice 2 as built (12-12, area-memo-2-1, PF3155): each box's enclosure kept by the surface
+
+**First: `revolve n block` did not change with the memo.** Slice 1's table had main giving an
+empty body (faces 0) and the branch the half vase (faces 2) on the revolved Bezier profile
+intersected with the block `x` in `[0, 100]`. Re-run on scx main 0a740b6a83 (EM1 merged): faces
+2, the same `scx_record::encode` bytes as slice 1's branch (FNV-1a `078f3b53ce9cc38d`). Re-run on
+the same main with the memo's reads turned off (`Middles::read` always `false`, a local build,
+not committed; it stands for EM1's merge parent 079a41bc7c, from which main differs only by EM1
+and a Cargo-only commit): faces 2, the same bytes. So the memo changes no answer here; slice 1's
+"main" binary was built at 87f1211431, and one of the 44 main commits between it and the merge
+parent (not bisected) turned the empty body into the half vase, which is the truth (the block
+keeps the half of the vase on `x >= 0`).
+
+**What is new.** `Middles` (now `Middles<D>`) keeps, beside the middles' sums, each box's
+enclosure: the jet that `NurbsSurface::taylor` and the quotient give for a box, keyed by
+`BoxKey` (the spans, the middle's bits, which directions are one point wide there, the box's
+bits, the order `N`, and the point taken about as asked: origin, a point's bits, or the middle).
+`NurbsSurface::piece` (every `partials_over*` form) and `Expansion::partials_over` read it first
+and keep what they compute; an expansion over a box and `partials_over_piece` over the same box
+are the same sums, bit for bit, and share a key. A kept jet is rebuilt with the slots past `N` at
+0, as `taylor` and `quotient` leave them, so the jet is equal in every field (a first build that
+left them as the point failed three enclosure tests: caught, fixed). Errors (`WeightsNotPositive`)
+are not kept. Both maps hash with `scx_num::hash::FixedState` (the one fixed hash; the middles'
+map moved from the default hasher too). Beyond the pin: the pin keeps only the middles.
+
+**The bound.** `BOXES_CAP = 1 << 16` enclosures per surface, emptied when full (the pin's policy;
+the middles keep the pin's `1 << 11`). Measured on rod u thread with a side-channel counter (local
+build, not committed), box reads / asks: seam 0 189,452 / 308,952 at `1 << 11`, 194,048 at
+`1 << 13`, 226,880 at `1 << 16` and with no bound; seam 3 4,086 / 71,408 at `1 << 11` (the memo
+emptied before a box is asked again; it then cost 1% more than main), 4,091 at `1 << 13`, 34,698
+at `1 << 16` and with no bound. A memory bound, not a tolerance; for review.
+
+**Results: the same bits.** Every case below gives the same encoded bytes on main and branch.
+Tests: `the_memo_of_middles_gives_the_fresh_enclosure_bit_for_bit` now compares against a
+surface whose memo is emptied before each form (slice 1's "fresh" surface kept boxes between
+forms), adds an expansion over the grown box, and checks the box memo fills;
+`the_memo_of_middles_stays_within_its_cap` runs past `BOXES_CAP` and checks both halves stay
+within their caps. scx-nurbs-surface's test program passes (359).
+
+**Measured** (instructions:u, one pinned core of the main box, atom + core summed, release
+probes, op only: the probe running the op minus the probe building the bodies only, 3 runs each,
+min; main = 0a740b6a83, branch = this slice, built in one tree; peak RSS of the u-thread op run).
+The pin: slice 1's `enclosure-memo-1-pinprobe` figures on the same pin (ba1011fe0d; its probe
+source is gone, not re-run).
+
+| case | pin | scx main | scx branch | branch vs main | branch / pin | peak RSS MB main / branch |
+|---|---|---|---|---|---|---|
+| seam 0 rod u thread | 2.198 | 12.160 | 10.251 | -15.7% | 4.7 | 23 / 57 |
+| seam 0 thread - rod | 2.544 | 12.673 | 10.788 | -14.9% | 4.2 | |
+| seam 0 rod - thread | 2.181 | 12.553 | 10.248 | -18.4% | 4.7 | |
+| seam 0 rod n thread | 2.263 | 12.153 | 10.244 | -15.7% | 4.5 | |
+| seam 1 rod u thread | (2.198) | 12.956 | 11.044 | -14.8% | 5.0 | 25 / 53 |
+| seam 1 thread - rod | (2.544) | 13.916 | 11.530 | -17.1% | 4.5 | |
+| seam 1 rod - thread | (2.181) | 12.950 | 11.038 | -14.8% | 5.1 | |
+| seam 1 rod n thread | (2.263) | 12.945 | 11.033 | -14.8% | 4.9 | |
+| seam 2 rod u thread | 1.946 | 12.134 | 10.293 | -15.2% | 5.3 | 24 / 53 |
+| seam 2 thread - rod | 2.201 | 12.638 | 10.797 | -14.6% | 4.9 | |
+| seam 2 rod - thread | 1.855 | 12.127 | 10.287 | -15.2% | 5.5 | |
+| seam 2 rod n thread | n/m | 12.123 | 10.281 | -15.2% | | |
+| seam 3 rod u thread | 2.284 | 14.110 | 13.032 | -7.6% | 5.7 | 43 / 57 |
+| seam 3 thread - rod | 2.456 | 14.639 | 13.583 | -7.2% | 5.5 | |
+| seam 3 rod - thread | 2.271 | 14.103 | 13.025 | -7.6% | 5.7 | |
+| seam 3 rod n thread | n/m | 14.098 | 13.021 | -7.6% | | |
+| block u cylinder | n/m | 0.0029 | 0.0029 | 0 | | |
+| sphere - block | n/m | 0.0090 | 0.0090 | 0 | | |
+| revolve n block | n/m | 0.0764 | 0.0763 | -0.1% | | |
+
+(G instructions; seam 1 is compared with the pin's seam 0, as in slice 1.) The spindle shell
+refusals of slice 1 were not re-run (their probe needs scx-offset; not measured).
+
+**Where the rest goes.** Still 4.2 to 5.7x the pin, so PF3155's target (under 2x) is not met by
+the enclosures: the work left is elsewhere in the face-face intersections, not profiled on this
+slice (a next slice should profile seam 0 on this tip before memoising more).
+
+Check lines: sampled: none. retries: none (a held lock computes afresh: the same bits, not a
+retry). slow-downs: none in instructions; peak RSS +28 to +34 MB on seams 0 to 2 and +13 MB on
+seam 3 (the kept jets). pin-shape: none (beyond the pin). solidcore bugs: none. Ledger: no pin
+function (beyond the pin).
