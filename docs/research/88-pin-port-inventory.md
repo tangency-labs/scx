@@ -90264,6 +90264,52 @@ dome's cost is not from it (not bisected; 729 not measured).
 Check lines: sampled: none. retries: none. slow-downs: half dome 26.2x the pin, one side
 1.84x (test profile), cause not found, SD row asked for. pin-shape: none. solidcore bugs: none.
 
+## PF3190 as built (12-12)
+
+SolidCraft's test 699 (`shell_regressions::a_shell_of_a_railed_loft_between_rounded_rectangles_builds`)
+checks that every face of the shell meshes at a hundredth of the body (1 mm, chord alone) and
+found "4 face(s) don't mesh". Not PF3167's cause (cones) and not an angle: the shell's four corner
+faces (11, 13, 15, 17, the inward offsets of the quarter rounds) were refused
+`Defect(Refinement)` at every chord and angle under `Proofs::Prove` (chord 1, 0.17, 0.01, 0.001;
+chord alone, 20 degrees, 0.35 rad, and a smallest angle of 0.35 rad or 25 degrees); `Proofs::Defer`
+meshed them. The loft itself meshes.
+
+Cause, traced per triangle: each corner face's net carries its own margin past the rounded
+corner, joined at `u = 2` by a triple knot, a C0 line (slope jump 4.48) that stays a crease of the
+face's grid. The edge to the next wall runs along that line, but its pcurve is one cubic fitted
+within the zone, wandering 3e-8 across `u = 2` (the face's box reaches 3e-7 past it). The crease's
+stretches inside the face then lie between the edge's samples at `u = 2 +- 3e-8`: every triangle
+there is a sliver whose three corners are one line to the body, read `fold` (its normal against
+the surface's) whatever centroid is added, for all 32 rounds.
+
+Fix (`grid::Grid::constrain`): a boundary point whose foot on a crease is its own place in space
+to the resolution zone is moved onto the crease, as one within `SNAP` (rounding) already was. Its
+3D place is unchanged, so the mesh moves by nothing; the edge then runs on the crease and no
+stretch of it lies inside the face. Pole points are left (one place all along their line). Faces
+whose boundary stays clear of their creases by more than the zone are unchanged.
+
+| case (op alone, instructions:u, best of 3, pinned core) | main | branch | pin |
+|---|---|---|---|
+| scx shell of the railed loft, chord 1 | 4 faces refused, 2.395G | all 19 faces, 2124 tris, 1.126G | 0.146G (its own shell's plan at chord 1, 19 faces) |
+| pin's railed loft (scx record), chord 1 | 4.5481G | 4.5475G | not run |
+
+scx: test profile (debug assertions on), the plan run less the load-only run, server lane. Pin:
+SolidCraft on the pin, release, one `mesh_plan` at chord 0.999 after one at chord 1, less the run
+with the first alone (its shell's own coarse check may already hold the chord-1 plan). The branch
+is under main on the refused case and level on a case that meshed. The built case is 7.7x the
+pin (debug assertions on); that is the proved-bound NURBS route's cost on these faces, not this
+change (level on the loft), and is not addressed here.
+
+Test: `railed_loft_shell.rs` (scx-offset): both shells now also mesh whole under `Proofs::Prove`
+at chord 1 chord alone, chord 1 at a smallest angle of 0.35 rad, and chord 0.01 at that angle
+(`meshes_whole`). Fails on main (4 faces unmeshed). scx-tess's tests, the tess difftests
+(`t_mesh`, `t_tess_bodies`) and the two railed loft shell tests pass.
+
+Check lines: sampled: none. retries: none (a point moved onto the crease up front, nothing
+tried again). slow-downs: none measured (pin's loft 4.5481G to 4.5475G); one surface evaluation per
+boundary point and crease added in `constrain`; the built shell 7.7x the pin (pre-existing route
+cost). pin-shape: none (beyond the pin: the pin meshes differently). solidcore bugs: none.
+Ledger: no pin function.
 ## PF3170 + PF3171 as built (12-06, area-elbow-1-1): the R 40 elbow, and what an Equal chamfer holds on a varying wedge
 
 **PF3170 (R 40 elbow refused `MixedOfFourEdges`): a test-helper fault, not a kernel gap.** `mitre_elbow::elbow_of` made
