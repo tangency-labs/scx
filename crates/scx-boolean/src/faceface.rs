@@ -353,6 +353,9 @@ pub(crate) struct FaceFace {
     /// their opened mouth instead (PF2786, [`crate::mouth`]): an edge of one lying on the
     /// other there lies inside the mouth and is no contact.
     pub(crate) opened: BTreeSet<[FaceId; 2]>,
+    /// The face pairs at an exact line touch whose wall the mouth would open, kept at their
+    /// tangent answer for the touch to be read (PF3057, [`crate::mouth::sole_links`]).
+    pub(crate) touching: BTreeSet<[FaceId; 2]>,
 }
 
 impl FaceFace {
@@ -4033,9 +4036,10 @@ fn pairs(
         if let Some(pinch) = found.pinch {
             let reach = Accuracy::new(Length::from_mm(ops.coincidence(pa_acc, pb_acc)))
                 .ok_or_else(unbounded)?;
-            let (answer, opened) = crate::mouth::open(
+            let (answer, mouth) = crate::mouth::open(
                 ops,
                 pinch,
+                found.links.as_ref(),
                 [face_a, face_b],
                 [&ua, &ub],
                 reach,
@@ -4044,8 +4048,10 @@ fn pairs(
                 stop,
             )?;
             closed = answer;
-            if opened {
+            if mouth == crate::mouth::Answer::Opened {
                 out.opened.insert([fa, fb]);
+            } else if mouth == crate::mouth::Answer::Touching {
+                out.touching.insert([fa, fb]);
             } else if pinch.unites()
                 && let Closed::Solved(answer) = closed
             {

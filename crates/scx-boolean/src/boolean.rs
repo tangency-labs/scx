@@ -401,15 +401,26 @@ pub(crate) fn meet(
     given.judge_edges(ops, &found, budget, stop)?;
     found.tangent = given.tangent_pairs();
     found.pinch = pinch;
-    let mut ff = match face_face_sampled(ops, &mut found, budget, stop) {
-        Ok(ff) => ff,
-        Err(e) => return Err(found.after_feet(e)),
-    };
-    crate::mouth::drop_lying(ops, &mut ff);
-    given.judge_faces(&ff)?;
-    let imprinted =
-        imprint(ops, &found, &ff, doc, proofs, budget, stop).map_err(|e| ff.after_feet(e))?;
-    let classes = classify(ops, &ff, &imprinted, budget, stop).map_err(|e| ff.after_feet(e))?;
+    let (mut ff, mut imprinted, mut classes) =
+        stages_4_to_6(ops, &given, &mut found, doc, proofs, budget, stop)?;
+    // PF3057: an exact line touch whose wall the mouth would open is kept at its tangent
+    // answer on this pass (`ff.touching`). Its line is read on this arrangement: where it is
+    // the sole link between the material either side (two posts meeting along it), it stays
+    // the edge of four fins; every other is opened, stages 4 to 6 again with it.
+    // perf: stages 4 to 6 twice, only where an exact line touch's wall is opened: a hole
+    // tangent to a wall's end 12.24M to 14.23M instructions, a rod touching a block's top
+    // from inside 14.01M to 14.79M (pin 97.7M, 115.7M; 88, PF3057). A sole link builds on
+    // the first pass (the split refusals' 13-20M to 5.8-7.1M).
+    if let Some(pinch) = pinch
+        && !ff.touching.is_empty()
+    {
+        let links = crate::mouth::sole_links(ops, &ff, &imprinted, &classes, pinch)?;
+        if links != ff.touching {
+            found.links = Some(links);
+            (ff, imprinted, classes) =
+                stages_4_to_6(ops, &given, &mut found, doc, proofs, budget, stop)?;
+        }
+    }
     let met = Meet {
         imprinted,
         classes,
@@ -417,6 +428,28 @@ pub(crate) fn meet(
         asked: found.pairs.clone(),
     };
     Ok((met, found))
+}
+
+/// Stages 4 to 6 over `ops`, after stages 1 to 3 found `found`.
+fn stages_4_to_6(
+    ops: Operands<'_>,
+    given: &Given,
+    found: &mut Interference,
+    doc: Document,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(FaceFace, Imprint, Classes), BooleanError> {
+    let mut ff = match face_face_sampled(ops, found, budget, stop) {
+        Ok(ff) => ff,
+        Err(e) => return Err(found.after_feet(e)),
+    };
+    crate::mouth::drop_lying(ops, &mut ff);
+    given.judge_faces(&ff)?;
+    let imprinted =
+        imprint(ops, found, &ff, doc, proofs, budget, stop).map_err(|e| ff.after_feet(e))?;
+    let classes = classify(ops, &ff, &imprinted, budget, stop).map_err(|e| ff.after_feet(e))?;
+    Ok((ff, imprinted, classes))
 }
 
 /// Where the operands meet: stages 1 to 3, with what they read of the faces.
@@ -447,6 +480,11 @@ pub(crate) struct Interference {
     /// contact ([`crate::mouth`], PF2786); `None` for a caller that reads the meet for no one
     /// selection.
     pub(crate) pinch: Option<crate::mouth::Pinch>,
+    /// Where stage 4 is asked again after an exact line touch was read (PF3057): the
+    /// touches whose line is the sole link between the material either side, kept at
+    /// their tangent answer, every other opened. `None` on the first ask, which keeps
+    /// every such touch at its tangent answer ([`FaceFace::touching`]).
+    pub(crate) links: Option<BTreeSet<[FaceId; 2]>>,
 }
 
 impl Interference {
@@ -545,5 +583,6 @@ pub(crate) fn interfere_pairs(
         readings: found.readings,
         tangent: Vec::new(),
         pinch: None,
+        links: None,
     })
 }

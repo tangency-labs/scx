@@ -23,7 +23,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, Tool, boolean, split_faces};
+use scx_boolean::{BooleanError, BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, RegionId};
 use scx_num::budget::{Budget, Stop};
@@ -322,26 +322,29 @@ fn a_row_of_touching_holes_through_a_stepped_plate_cuts_exactly() {
 }
 
 #[test]
-fn a_disc_cut_tangent_to_the_back_of_a_stepped_block_is_refused_as_a_split() {
+fn a_disc_cut_tangent_to_the_back_of_a_stepped_block_leaves_two_posts_at_an_edge_of_four_fins() {
     // A block 31 x 29 x 10 with a step 25 x 9 on its back raised to 20; a disc of 25 at
     // (18.5, 4) tangent to the back side y = 29 from inside is cut through: two posts meeting
-    // only along the tangent line. The pin builds them at an edge of four fins. Opening the
-    // back face along that line (PF2887) leaves two posts that share nothing, a body split,
-    // so the cut is refused by name (Brett's sub-resolution ruling (c), 12-10); scx before
-    // PF2887 built the two posts apart, the split not seen.
+    // only along the tangent line, the pin's edge of four fins (`PF3057`, ruling B of 12-12).
+    // Changed on purpose: PF2887 refused it `ThinnerThanResolution` as a split (opening the
+    // back face along the line left two posts sharing nothing), and scx before PF2887 built
+    // the posts apart. Each column at x keeps 25 - sqrt(625 - (x - 18.5)^2) of depth, 20 high
+    // for x < 25 and 10 beyond.
     let block = rect_prism(0.0, 0.0, 31.0, 29.0, 0.0, 10.0);
     let back = rect_prism(0.0, 20.0, 25.0, 29.0, 10.0, 20.0);
     let stepped = op(&block, &back, BooleanOp::Union);
     let tool = disc_prism(18.5, 4.0, 25.0, -1.0, 21.0);
-    let got = try_op(&stepped, &tool, BooleanOp::Subtract);
-    assert!(
-        matches!(
-            got,
-            Err(BooleanError::Refused(
-                BooleanRefusal::ThinnerThanResolution { .. }
-            ))
-        ),
-        "{got:?}"
+    let res = op(&stepped, &tool, BooleanOp::Subtract);
+    assert_eq!(solid_regions(&res), 2);
+    assert_eq!(res.edges().filter(|e| e.fins().len() == 4).count(), 1);
+    assert!(res.removed().is_empty());
+    let f = |u: f64| u / 2.0 * (625.0 - u * u).sqrt() + 312.5 * (u / 25.0).asin();
+    let kept = |a: f64, b: f64| 25.0 * (b - a) - (f(b - 18.5) - f(a - 18.5));
+    near(
+        volume(&res),
+        20.0 * kept(0.0, 25.0) + 10.0 * kept(25.0, 31.0),
+        1e-6,
+        "posts",
     );
 }
 
