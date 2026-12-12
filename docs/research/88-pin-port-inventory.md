@@ -92359,3 +92359,17 @@ steep rims); MatchedFill now recorded. pin-shape: none. solidcore bugs: none.
   slow-downs: V3d +9.3% over lone-bend-2 (the union order); the new up-front check is one reach per curved
   segment per reached bend. solidcore bugs: none. pin-shape: none. Ledger: no pin function (SolidCraft's
   `swept_run`).
+
+## PF3064 notched half torus rims as built (12-06, torus-rim-1)
+
+**Row.** SolidCraft's notched half torus (`engine/src/tests.rs::a_notched_half_torus_rounds_its_flat_face_loops`, #18565, fixed in the pin by #19190): a torus R 30 r 8 cut at `z = 0`, a 1.9 notch cut 4 deep into the outer rim, its wall crossing the torus's seam 4.7e-6 from the rim's corner. Rounding the flat face's two rims 0.8 (inner rim and outer arc; then with the notch's arc too) refused `Loop` on the torus face.
+
+**The pin.** With SolidCraft's fix set (the `fillet_exact_round_classes` fix decides it; without it the pin refuses `NoRoom`), both pick sets build. Volumes: two picks 18885.392334473680, three picks 18885.024122443810 (SolidCraft's mesh reads 18885.45 and 18885.04). Probe: `torusrim1-pinprobe`, the scx test's construction with `make_torus`, `make_box`, `make_cylinder`.
+
+**Cause.** The outer rail crosses the torus's seam beside the notch's corner, so `Insert::reend_across_seams` re-ends the seam at the rail and `carry_seam` moves the loop's run from the seam's use leaving the rail's end `q` to the use back at `q`. That run was read by its joins. The seam's far end still sat on the inner rim's old vertex, because the inner round had not re-ended it yet, while the use after it was already the inner rail (a closed rail from its own vertex). The join check failed and the round refused `Loop`.
+
+**Change.** `carry_seam` ends the run at the first use back at `q` and no longer reads the joins inside it. Wherever the joins held this is the same run as before. The function is otherwise unchanged and still refuses where no use comes back to `q`, or where no rail piece ends at `q`. Both pick sets build, Full clean, Solid, within 1e-9 relative of the pin's volumes, under the closed form of the rounded half torus with no notch, by less than the notch's cylinder.
+
+**Tests.** `sc_b11_notched_torus::a_notched_half_torus_rounds_its_flat_face_loops` is no longer ignored. It now also checks the pin's two volumes at 1e-9 relative. The pin test `a_notched_half_torus_rounds_its_flat_face_loops` is that test. The pin PR #19190's own test (`both_flat_face_loops_of_a_notched_half_torus_round`, a boss joined at the seam and a 0.7 notch at +y) is not ported in this slice; it is listed in coord/test-gaps.md. No test removed.
+
+Check lines: retries: none. sampled: none. slow-downs: none on cases that built before (same run); the two notched cases now build instead of refusing (costs in the slice report). pin-shape: none. solidcore bugs: none.
