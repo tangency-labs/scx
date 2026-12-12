@@ -116,7 +116,11 @@
 //! in the enclosure of the second partial across over the piece (the same sign on either
 //! side, `s^2 >= 0`). That is the form above with `s^2 / 2 >= 0` in place of `s`, so every
 //! rule below reads such a piece's second partial as its `alpha` unchanged, and its bound
-//! `k |alpha|` is the point's distance from `S_a(x, c_a)` as before.
+//! `k |alpha|` is the point's distance from `S_a(x, c_a)` as before. The form needs the
+//! first partial across continuous over the band: a knot across of multiplicity at least the
+//! degree strictly between the side and the band's far side (a G1 spline imported as one
+//! NURBS, C0 in its parameter) breaks it, and such a band is not read as stalled
+//! ([`Surface::stall_reaches`], stall-review-1 F1); its pair is asked whole.
 //!
 //! **Short edges** (row `PF1503`). A face's box side can run past the shared edge (a wall
 //! whose top side is the round's edge and, beyond its end, another edge on the same line).
@@ -2061,10 +2065,14 @@ fn proved(
         } else {
             ParamAxis::V
         };
-        let stalled = surface
-            .stalls()
-            .iter()
-            .any(|st| st.across == axis && st.at == band.side && st.above != band.high);
+        // Only out to a far side with no C0 knot across between (`Surface::stall_reaches`):
+        // past one the second-order form does not hold, and the pair is asked whole.
+        let stalled = surface.stalls().into_iter().any(|st| {
+            st.across == axis
+                && st.at == band.side
+                && st.above != band.high
+                && surface.stall_reaches(st, band.far())
+        });
         let along_of = |t0: f64, t1: f64| {
             let p = pcurve.enclose_over(t0, t1);
             if band.across == 0 { p.y } else { p.x }

@@ -163,12 +163,53 @@ impl Surface {
             };
             if s.above { lo == s.at } else { hi == s.at }
         })?;
+        let far = match (s.across, s.above) {
+            (ParamAxis::U, true) => uv.max().x,
+            (ParamAxis::U, false) => uv.min().x,
+            (ParamAxis::V, true) => uv.max().y,
+            (ParamAxis::V, false) => uv.min().y,
+        };
+        if !self.stall_reaches(s, far) {
+            return None;
+        }
         let j = self.swept_jet_over(uv)?;
         let n = match s.across {
             ParamAxis::U => j.suu.cross(j.sv),
             ParamAxis::V => j.su.cross(j.svv),
         };
         Some(n * Ivl::from(s.sigma()))
+    }
+}
+
+impl Surface {
+    /// Whether Taylor's form at the stalled side `stall` holds out to `far` across it (module
+    /// doc, "The limit normal"): no knot of the across axis strictly between `stall.at` and
+    /// `far` has multiplicity at least the degree, so `S_u` is continuous there and
+    /// `S_u(u0 + h, v) = h M` with `M` in the hull of `S_uu` (row `PF3223`, stall-review-1 F1).
+    /// Past a knot of multiplicity `p` (a C0 parameterisation, legal G1 geometry: a font
+    /// spline imported as one NURBS) `S_u` jumps, and the true point carries a first-order
+    /// term no hull of `S_uu` holds; a C1 knot (multiplicity `p - 1`) is fine, the integral
+    /// form still holds with the hull. Read on the net's knots across, or an extrusion's NURBS
+    /// generator's; `false` for every other kind (none stalls).
+    #[must_use]
+    pub fn stall_reaches(&self, stall: Stall, far: f64) -> bool {
+        let (lo, hi) = (stall.at.min(far), stall.at.max(far));
+        let smooth = |kv: &scx_nurbs::KnotVector| {
+            let p = kv.degree();
+            kv.breakpoints()
+                .all(|(k, times)| !(lo < k && k < hi && times >= p))
+        };
+        match (self, stall.across) {
+            (Self::Nurbs(n), axis) => smooth(n.knot_vector(axis)),
+            (Self::Procedural(p), ParamAxis::U) => match p.definition() {
+                Definition::Extrusion(e) => match e.generator() {
+                    Generator::Nurbs(g) => smooth(g.knot_vector()),
+                    _ => false,
+                },
+                _ => false,
+            },
+            _ => false,
+        }
     }
 }
 
@@ -339,6 +380,69 @@ mod tests {
                 s.stalled_turn(uv, 1e-6)
                     .is_some_and(|w| w > 0.0 && w < 1e-2)
             );
+        }
+    }
+
+    /// A ruled net and an extrusion on the cubic spline `pts` over `knots` (rows along u).
+    fn on_spline(pts: &[[f64; 3]], knots: &[f64]) -> [Surface; 2] {
+        let mut net = Vec::new();
+        for p in pts {
+            net.extend([*p, [p[0], p[1], 3.0]]);
+        }
+        let kv = || KnotVector::new(3, knots.to_vec()).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let wall = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(kv(), v, Net::new(pts.len(), 2, net).unwrap(), None).unwrap(),
+        ));
+        let g = Curve::Nurbs(Arc::new(NurbsCurve::new(kv(), pts.to_vec(), None).unwrap()));
+        let ext = |a, b| Extent1d::new(a, b).unwrap();
+        let e = Extrusion::new(&g, ext(0.0, 1.0), Vec3::new(0.0, 0.0, 3.0), ext(0.0, 1.0)).unwrap();
+        [
+            wall,
+            Surface::Procedural(Arc::new(Procedural::new(e).unwrap())),
+        ]
+    }
+
+    /// stall-review-1 F1: a wall stalled at `u = 0` whose spline has a knot of multiplicity
+    /// the degree at `u = 0.01` (G1 there, C0 in its parameter: slow, then fast). Taylor's
+    /// second-order form holds only up to that knot, so a band or box past it is not read as
+    /// stalled; a C1 knot (multiplicity `p - 1`) does not stop it.
+    #[test]
+    fn a_stall_is_read_only_up_to_a_c0_knot_across() {
+        let (d, q) = (0.01, 1e-5);
+        let pts = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [q, 0.0, 0.0],
+            [2.0 * q, 0.0, 0.0],
+            [0.03, 0.0, 0.0],
+            [0.06, 0.02, 0.0],
+            [0.06, 0.1, 0.0],
+        ];
+        let c0 = [0.0, 0.0, 0.0, 0.0, d, d, d, 1.0, 1.0, 1.0, 1.0];
+        let low = Stall {
+            across: ParamAxis::U,
+            at: 0.0,
+            above: true,
+        };
+        let band = |w: f64| Extent2d::from_bounds(0.0, 0.0, w, 1.0).unwrap();
+        for s in on_spline(&pts, &c0) {
+            assert_eq!(s.stalls(), vec![low]);
+            assert!(s.stall_reaches(low, 0.005));
+            // The knot itself is not strictly inside: up to it the form holds.
+            assert!(s.stall_reaches(low, d));
+            assert!(!s.stall_reaches(low, 0.2));
+            assert!(s.stalled_normal_over(band(0.005)).is_some());
+            assert!(s.stalled_normal_over(band(0.2)).is_none());
+        }
+        // The same start with a C1 knot at `d` (one point fewer): read across it.
+        let c1 = [0.0, 0.0, 0.0, 0.0, d, d, 1.0, 1.0, 1.0, 1.0];
+        let mut fewer = pts.to_vec();
+        fewer.remove(3);
+        for s in on_spline(&fewer, &c1) {
+            assert_eq!(s.stalls(), vec![low]);
+            assert!(s.stall_reaches(low, 0.2));
+            assert!(s.stalled_normal_over(band(0.2)).is_some());
         }
     }
 
