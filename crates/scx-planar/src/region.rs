@@ -586,7 +586,14 @@ impl Region {
 
     /// Where `p` lies: [`Place::Boundary`] unless it is proved more than the resolution
     /// from every segment, then by winding number.
+    ///
+    /// # Errors
+    /// [`PlanarError::PointNotFinite`] for a point with an infinite or NaN coordinate;
+    /// [`PlanarError::Undecided`] where the winding number is not decided.
     pub fn classify(&self, p: Point2) -> Result<Place, PlanarError> {
+        if !(p.x.is_finite() && p.y.is_finite()) {
+            return Err(PlanarError::PointNotFinite);
+        }
         let ip = IP::exact(p);
         let res = Iv::exact(self.resolution.zone().mm());
         let all = core::iter::once(&self.outer).chain(&self.holes);

@@ -90264,6 +90264,16 @@ dome's cost is not from it (not bisected; 729 not measured).
 Check lines: sampled: none. retries: none. slow-downs: half dome 26.2x the pin, one side
 1.84x (test profile), cause not found, SD row asked for. pin-shape: none. solidcore bugs: none.
 
+## PF3224 + PF3225 as built (12-06)
+
+Input refusals found by SolidCraft tests (PF3018 B30); no pin op for the first, the pin's `region_place` for the second.
+
+- `scx_teeth::mesh::Body::from_segments` refuses by name: `TeethRefusal::OutlineNotFinite` (a coordinate that is infinite or NaN, checked on the shapes after the segment-kind check), `OutlineNoArea` (`scx_planar::loop_orientation` cannot prove the signed area nonzero: a two-point loop, an empty loop) and `OutlineClockwise`. Orientation reuses scx-planar's certified signed area (one implementation).
+- `scx_planar::Region::classify` refuses a point with an infinite or NaN coordinate: new `PlanarError::PointNotFinite` (kind Refused; `NotFinite` names a segment, so it could not carry a point).
+- Tests: `scx-teeth` `sc_b30_pairs::an_outline_that_is_no_part_is_refused` (clockwise, two points, NaN, infinity, empty) and `scx-planar` `sc_b30_place::a_point_at_infinity_is_refused` (inf, -inf, NaN in each axis), both un-ignored.
+- Not fixed, listed: `Body::placed` / `Body::turned` take a non-finite angle or axis and build (`gap` refuses it later, tested); `Body::from_segments` does not check the loop closes or is simple; `scx_planar::tidy::near` answers `Ok(false)` for a non-finite point or tolerance instead of refusing.
+
+Check lines: sampled: none. retries: none. slow-downs: none (input checks only; one finiteness scan and one orientation per `from_segments`, one `is_finite` pair per `classify`). pin-shape: none. solidcore bugs: none.
 ## PF3221 as built (12-06, tube-lid-1): a patch that leaves open edges returns the sheet
 
 **Cause.** `scx_surfacing::fill::patch_edges` ran the solid contract (`exit_since`) on every
