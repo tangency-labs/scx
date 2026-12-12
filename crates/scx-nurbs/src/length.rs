@@ -31,6 +31,16 @@
 //! direction to the `asin` of that over its length; the chord to `2 sqrt3` times an end's
 //! rounding and `gamma_4` of itself. The sums to `gamma_(n + 1)` of themselves.
 //!
+//! **The piece's own rounding** (PF2990, not the pin's). A point blossomed on a short piece
+//! carries the span's rounding, `gamma_(9p + 3) M`, however short the piece, so a bracket of a
+//! short sub-range floored at the span's size. The differences the cone and the speed take,
+//! `p (q_(i+1) - q_i)`, are instead blossomed from the span's derivative points, `p (h_(s+1) -
+//! h_s) / (t_(s+p) - t_s)`, each within `gamma_7` of `p (|h_s| + |h_(s+1)|) / dt` (`R`, the
+//! points within `gamma_3` of themselves), on the piece times `b - a`: within `gamma_(9p + 3)
+//! R (b - a)`, the piece's share of the span. The chord is taken the same way where that is
+//! narrower, `(h_b - h_a) / w_b - h_a (w_b - w_a) / (w_a w_b)` with the differences the
+//! derivative points' sums, each term's rounding carried through the weights' (`w >= w_min`).
+//!
 //! **Against the pin.** The pin returned a bracket wider than asked with its refusal beside it
 //! (`Reached`); here [`LengthBracket::short`] names why it is wider ([`Short`]), and the caller
 //! decides. A curve of degree 0 is refused ([`LengthError::Degree`]), as there.
@@ -62,6 +72,10 @@ use crate::NurbsCurve;
 /// The most pieces a bracket is halved into before it is returned as it stands (the pin's
 /// `length_bound::MAX_PIECES`, `1 << 16`).
 pub const MAX_PIECES: usize = 1 << 16;
+
+/// The least difference [`Span::piece`] takes from the derivative, `2^-450`: its squares,
+/// and their products with the weights, stay normal.
+const TINY: f64 = 3.439_552_567_074_349_4e-136;
 
 /// How often the pieces' total is summed afresh, in halvings (the pin's 64: a running sum of
 /// widths that start infinite cannot be kept).
@@ -191,6 +205,15 @@ pub(crate) struct Span {
     pub(crate) rounding_w: f64,
     /// The least weight blossomed on the span, less its rounding.
     pub(crate) w_min: f64,
+    /// The derivative's homogeneous B-spline points on the span, `p (h_(s+1) - h_s) /
+    /// (t_(s+p) - t_s)` (degree `p - 1`, knots `t_1 ..= t_(2p-2)` of `knots`).
+    deriv: Vec<H>,
+    /// The rounding of a blossomed derivative point, of its point and of its weight, per unit
+    /// of the piece's parameter: a piece `[a, b]` takes `(b - a)` times it (PF2990).
+    rounding_d: (f64, f64),
+    /// Whether its pieces may take the derivative's points: the range asked on it is short
+    /// enough that their rounding is well below the points' ([`Span::for_part`]).
+    fine: bool,
     /// Per coefficient of the hodograph's numerator, its terms `(i, j, factor)`: of
     /// `A' W`, `dh_i w_j` (`lam`), and of `A W'`, `h_i dw_j` (`mu`), the binomials normalised.
     cone: Vec<(Terms, Terms)>,
@@ -237,6 +260,41 @@ struct Piece {
     /// The part of the width halving narrows, `c / cos phi - c` (infinite without an upper
     /// bound); the rest is rounding.
     geometric: f64,
+}
+
+/// The blossom `b(a, .., a, b, .., b)` of the degree-`p` points over `knots` (`2p` of them),
+/// homogeneous, `a` taken `first` times, in `d` (de Boor's algorithm, one parameter per level).
+fn blossom(
+    points: &[H],
+    knots: &[f64],
+    p: usize,
+    (first, a, b): (usize, f64, f64),
+    d: &mut Vec<H>,
+) -> H {
+    d.clear();
+    d.extend_from_slice(points);
+    for r in 1..=p {
+        let ur = if r <= first { a } else { b };
+        for i in (r..=p).rev() {
+            let (Some(&lo), Some(&hi)) = (knots.get(i - 1), knots.get(i + p - r)) else {
+                continue;
+            };
+            let alpha = if hi > lo { (ur - lo) / (hi - lo) } else { 0.0 };
+            let (Some(&x), Some(&y)) = (d.get(i - 1), d.get(i)) else {
+                continue;
+            };
+            if let Some(slot) = d.get_mut(i) {
+                *slot = H {
+                    x: x.x * (1.0 - alpha) + y.x * alpha,
+                    w: x.w * (1.0 - alpha) + y.w * alpha,
+                };
+            }
+        }
+    }
+    d.get(p).copied().unwrap_or(H {
+        x: Vec3::ZERO,
+        w: 1.0,
+    })
 }
 
 /// The binomial coefficient, each step an integer and so exact.
@@ -294,6 +352,31 @@ impl Span {
         if !(w_min.is_finite() && w_min > 0.0) {
             return None;
         }
+        // the derivative's points: each a rounded difference over a knot difference, from points
+        // within `gamma_3` of their own size, so within `gamma_7` of `p (|h_s| + |h_(s+1)|) / dt`
+        let pf = p as f64;
+        let mut deriv = Vec::with_capacity(p);
+        let (mut reach_x, mut reach_w) = (0.0_f64, 0.0_f64);
+        for (s, w) in points.windows(2).enumerate() {
+            let [h0, h1] = w else { continue };
+            let dt = local.get(s + p)? - local.get(s)?;
+            if !(dt.is_finite() && dt > 0.0) {
+                return None;
+            }
+            let k = pf / dt;
+            deriv.push(H {
+                x: (h1.x - h0.x) * k,
+                w: (h1.w - h0.w) * k,
+            });
+            reach_x = reach_x.max((h0.x.length() + h1.x.length()) * k);
+            reach_w = reach_w.max((h0.w + h1.w) * k);
+        }
+        // the blossom's `p - 1` levels and the product with `b - a`
+        let g_d = gamma(9 * p + 3);
+        let rounding_d = (g_d * reach_x, g_d * reach_w);
+        if !(rounding_d.0.is_finite() && rounding_d.1.is_finite()) {
+            return None;
+        }
         let n = 2 * p - 1;
         let cone = (0..=n)
             .map(|kk| {
@@ -324,38 +407,26 @@ impl Span {
             rounding,
             rounding_w,
             w_min,
+            deriv,
+            rounding_d,
+            fine: false,
         })
     }
 
+    /// The span for the part `[lo, hi]` of the range asked: its pieces take the derivative's
+    /// points where the part is short enough that their rounding over it is under a 64th of
+    /// the points' (PF2990). A part as long as its span keeps the points' rounding and their
+    /// floor: halving it to the derivative's would only reach the piece cap at many times the
+    /// cost (the cubic over its domain asked no width, 0.54G to 2.5G).
+    fn for_part(mut self, lo: f64, hi: f64) -> Self {
+        self.fine = 64.0 * self.rounding_d.0 * (hi - lo) < 2.0 * self.p as f64 * self.rounding;
+        self
+    }
+
     /// The blossom `b(a, .., a, b, .., b)` on this span, homogeneous, `a` taken `first`
-    /// times, in `d` (de Boor's algorithm, one parameter per level).
+    /// times, in `d`.
     fn blossom(&self, first: usize, a: f64, b: f64, d: &mut Vec<H>) -> H {
-        let p = self.p;
-        d.clear();
-        d.extend_from_slice(&self.points);
-        for r in 1..=p {
-            let ur = if r <= first { a } else { b };
-            for i in (r..=p).rev() {
-                let (Some(&lo), Some(&hi)) = (self.knots.get(i - 1), self.knots.get(i + p - r))
-                else {
-                    continue;
-                };
-                let alpha = if hi > lo { (ur - lo) / (hi - lo) } else { 0.0 };
-                let (Some(&x), Some(&y)) = (d.get(i - 1), d.get(i)) else {
-                    continue;
-                };
-                if let Some(slot) = d.get_mut(i) {
-                    *slot = H {
-                        x: x.x * (1.0 - alpha) + y.x * alpha,
-                        w: x.w * (1.0 - alpha) + y.w * alpha,
-                    };
-                }
-            }
-        }
-        d.get(p).copied().unwrap_or(H {
-            x: Vec3::ZERO,
-            w: 1.0,
-        })
+        blossom(&self.points, &self.knots, self.p, (first, a, b), d)
     }
 
     /// The homogeneous Bezier points of the curve on `[a, b]` within this span: point `i` is
@@ -367,13 +438,71 @@ impl Span {
             .collect()
     }
 
+    /// The Bezier points of the curve's homogeneous derivative in the piece's own parameter on
+    /// `[a, b]`, `p (q_(i+1) - q_i)` for its Bezier points `q`: `b - a` times the derivative's
+    /// blossoms (PF2990), so their rounding is the piece's, not the span's.
+    fn hodograph(&self, a: f64, b: f64) -> (Vec<Vec3>, Vec<f64>) {
+        let q = self.p - 1;
+        let knots = self.knots.get(1..2 * q + 1).unwrap_or(&[]);
+        let ba = b - a;
+        let mut d = Vec::with_capacity(self.p);
+        (0..self.p)
+            .map(|i| {
+                let h = blossom(&self.deriv, knots, q, (q - i, a, b), &mut d);
+                (h.x * ba, h.w * ba)
+            })
+            .unzip()
+    }
+
     /// The bracket of the piece `[a, b]` (module docs). `None` for a piece outside the span,
     /// where the rounding bound does not hold.
+    ///
+    /// Its differences are first taken from its points; on a span asked over a short part
+    /// ([`Span::for_part`]), where the span's rounding is then more than a sixteenth of the
+    /// part halving narrows and the derivative's points would round less, they are taken again
+    /// from those (PF2990) and the narrower bracket kept: a piece far above its floor pays for
+    /// one, a short piece's for both.
     #[allow(clippy::cast_precision_loss)] // a degree
     fn piece(&self, a: f64, b: f64) -> Option<Piece> {
         if !(self.start <= a && a < b && b <= self.end) {
             return None;
         }
+        let pts = self.bezier(a, b);
+        let first = self.piece_on(a, b, &pts, None)?;
+        let rounding = (first.upper - first.lower) - first.geometric;
+        let from_points = 2.0 * self.p as f64 * self.rounding;
+        if !(self.fine
+            && rounding > first.geometric / 16.0
+            && self.rounding_d.0 * (b - a) < from_points)
+        {
+            return Some(first);
+        }
+        let (dh, dw) = self.hodograph(a, b);
+        // the squares of the point's differences (the chord's and the cone's lengths) must not
+        // underflow: below `2^-450`, times the least weight, the pass is not taken
+        let reach = dh.iter().fold(0.0_f64, |m, v| m.max(v.max_dimension()));
+        let w_least = pts.iter().fold(f64::INFINITY, |m, h| m.min(h.w));
+        if reach * w_least.min(1.0) < TINY || reach.is_nan() {
+            return Some(first);
+        }
+        let again = self.piece_on(a, b, &pts, Some((dh, dw)))?;
+        Some(if again.upper - again.lower < first.upper - first.lower {
+            again
+        } else {
+            first
+        })
+    }
+
+    /// [`Span::piece`] on the piece's Bezier points `pts`, its differences from the points
+    /// (`None`) or the derivative's ([`Span::hodograph`]).
+    #[allow(clippy::cast_precision_loss)] // a degree
+    fn piece_on(
+        &self,
+        a: f64,
+        b: f64,
+        pts: &[H],
+        hodograph: Option<(Vec<Vec3>, Vec<f64>)>,
+    ) -> Option<Piece> {
         let open = |lower: f64| Piece {
             a,
             b,
@@ -381,40 +510,72 @@ impl Span {
             upper: f64::INFINITY,
             geometric: f64::INFINITY,
         };
-        let pts = self.bezier(a, b);
         let (&h0, &h1) = (pts.first()?, pts.last()?);
-        let (e, ew, wl) = (self.rounding, self.rounding_w, self.w_min);
+        let (e, ew) = (self.rounding, self.rounding_w);
+        // the least weight on the piece: its Bezier weights' least less their rounding, the
+        // weight a convex combination of them, where that is above the span's (PF2990)
+        let wl = self
+            .w_min
+            .max(pts.iter().fold(f64::INFINITY, |m, h| m.min(h.w)) - ew);
         let size = pts.iter().fold(0.0_f64, |m, h| m.max(h.x.length() / h.w));
         let e_point = (e + size * ew) / wl + gamma(2) * size;
-        let chord = h1.x * (1.0 / h1.w) - h0.x * (1.0 / h0.w);
-        let c = chord.length();
-        let slack = 2.0 * 3.0_f64.sqrt() * e_point + gamma(4) * c;
-        let lower = (c - slack).max(0.0);
-        // the hodograph's numerator `A' W - A W'`, degree `2p - 1`, in Bernstein form with the
-        // binomials normalised (each coefficient a combination of weight 1)
+        // the chord two ways, each with its rounding, the narrower kept: from the ends (the
+        // span's rounding), and as the derivative's sum (the piece's, PF2990),
+        // `(h_b - h_a) / w_b - h_a (w_b - w_a) / (w_a w_b)`, `h_b - h_a` the sum of `dh / p`
         let p = self.p;
         let pf = p as f64;
         let n = 2 * p - 1;
-        let dh: Vec<Vec3> = pts
-            .windows(2)
-            .map(|w| match w {
-                [x, y] => (y.x - x.x) * pf,
-                _ => Vec3::ZERO,
-            })
-            .collect();
-        let dw: Vec<f64> = pts
-            .windows(2)
-            .map(|w| match w {
-                [x, y] => (y.w - x.w) * pf,
-                _ => 0.0,
-            })
-            .collect();
+        let ends = h1.x * (1.0 / h1.w) - h0.x * (1.0 / h0.w);
+        let ends_slack = 2.0 * 3.0_f64.sqrt() * e_point;
+        let summed = hodograph.is_some();
+        let ((dh, dw), (e_dx, e_dw)) = match hodograph {
+            Some(d) => (
+                d,
+                (self.rounding_d.0 * (b - a), self.rounding_d.1 * (b - a)),
+            ),
+            // each difference of two points, each within the span's rounding
+            None => (
+                pts.windows(2)
+                    .map(|w| match w {
+                        [x, y] => ((y.x - x.x) * pf, (y.w - x.w) * pf),
+                        _ => (Vec3::ZERO, 0.0),
+                    })
+                    .unzip(),
+                (2.0 * pf * e, 2.0 * pf * ew),
+            ),
+        };
+        let (chord, slack) = match summed.then(|| {
+            let g_sum = gamma(p + 1);
+            let sh = dh.iter().fold(0.0, |m, v| m + v.length()) / pf;
+            let sw = dw.iter().fold(0.0, |m, v| m + v.abs()) / pf;
+            let dx = dh.iter().fold(Vec3::ZERO, |m, v| m + *v) * (1.0 / pf);
+            let dwt = dw.iter().sum::<f64>() / pf;
+            let (e_sx, e_sw) = (e_dx + g_sum * sh, e_dw + g_sum * sw);
+            let h0l = h0.x.length();
+            let w_hi = pts.iter().fold(0.0_f64, |m, h| m.max(h.w)) + ew;
+            let summed_chord = dx * (1.0 / h1.w) - h0.x * (dwt / (h0.w * h1.w));
+            let summed_slack = 3.0_f64.sqrt()
+                * ((e_sx / wl + sh * ew / (wl * wl))
+                    + (e * sw + h0l * e_sw) / (wl * wl)
+                    + h0l * sw * ew * (2.0 * w_hi + ew) / (wl * wl * wl * wl)
+                    + gamma(6) * (sh / wl + h0l * sw / (wl * wl)));
+            (summed_chord, summed_slack)
+        }) {
+            Some((chord, slack)) if slack.is_finite() && slack < ends_slack => (chord, slack),
+            _ => (ends, ends_slack),
+        };
+        let c = chord.length();
+        let slack = slack + gamma(4) * c;
+        let lower = (c - slack).max(0.0);
         let dh_max = dh.iter().fold(0.0_f64, |m, v| m.max(v.length()));
         let dw_max = dw.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
         let h_max = pts.iter().fold(0.0_f64, |m, h| m.max(h.x.length()));
         let w_max = pts.iter().fold(0.0_f64, |m, h| m.max(h.w));
-        // the inputs' rounding carried into a coefficient
-        let input = pf * ((2.0 * e * w_max + dh_max * ew) + (e * dw_max + h_max * 2.0 * ew));
+        // the inputs' rounding carried into a coefficient, a norm of per-coordinate bounds: the
+        // derivative's points at the piece's rounding, the points and weights at the span's
+        let input = 3.0_f64.sqrt()
+            * ((e_dx * w_max + dh_max * ew) + (e * dw_max + h_max * e_dw))
+            * (1.0 + gamma(4));
         // per coefficient: its length and its rounding
         let mut coeffs: Vec<(Vec3, f64, f64)> = Vec::with_capacity(n + 1);
         let g_cone = gamma(4 * p + 8);
@@ -632,7 +793,7 @@ fn spans_of(c: &NurbsCurve<3>, range: Extent1d) -> Result<Vec<(Span, f64, f64)>,
         }
         let mid = 0.5 * (lo + hi);
         let span = Span::of(c, mid).ok_or(LengthError::Span { at: mid })?;
-        parts.push((span, lo, hi));
+        parts.push((span.for_part(lo, hi), lo, hi));
     }
     Ok(parts)
 }
@@ -727,19 +888,28 @@ pub fn at_most_by_halving<S: Pieces>(
     let mut pieces = h.queue.len();
     let mut halvings = 0_usize;
     let most = most.min(MAX_PIECES);
+    // the pieces' answer, `None` where their bracket holds the limit
+    let settled = |h: &Halving<S>| {
+        h.bracket().and_then(|(lower, upper)| {
+            if upper <= limit {
+                Some(true)
+            } else if lower > limit {
+                Some(false)
+            } else {
+                None
+            }
+        })
+    };
     loop {
         if halvings.is_multiple_of(SUM_EVERY)
-            && let Some((lower, upper)) = h.bracket()
+            && let Some(answer) = settled(&h)
         {
-            if upper <= limit {
-                return Ok(Some(true));
-            }
-            if lower > limit {
-                return Ok(Some(false));
-            }
+            return Ok(Some(answer));
         }
+        // at the cap or the floor, the bracket as it stands, summed once more (PF2991: it was
+        // left unread between sums, a hyperbola's two pieces settling it unasked)
         if pieces >= most {
-            return Ok(None);
+            return Ok(settled(&h));
         }
         match h.halve()? {
             Some(true) => {
@@ -747,7 +917,7 @@ pub fn at_most_by_halving<S: Pieces>(
                 halvings += 1;
             }
             Some(false) => {}
-            None => return Ok(None),
+            None => return Ok(settled(&h)),
         }
     }
 }
