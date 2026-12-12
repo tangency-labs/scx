@@ -159,7 +159,7 @@ fn a_square_tube_scaled_round_a_bend_has_its_closed_form_volume() {
     assert_eq!(procedural_faces(b), 8);
     assert_eq!(made.faces.walls.len(), 1);
     assert_eq!(made.faces.walls[0].len(), 2);
-    assert!(made.faces.start.is_some() && made.faces.end.is_some());
+    assert!(made.faces.start.len() == 1 && made.faces.end.len() == 1);
     assert_near(measure(b).volume, 109_440.0 * PI / 81.0, "volume");
 }
 

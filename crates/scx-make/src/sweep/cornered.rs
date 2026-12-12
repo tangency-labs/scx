@@ -376,8 +376,10 @@ fn runs(c: &Cuts) -> Vec<Run> {
 pub(super) struct Part {
     pub(super) body: Brep,
     pub(super) walls: Vec<PieceWalls>,
-    pub(super) start: Option<FaceId>,
-    pub(super) end: Option<FaceId>,
+    /// Every face of the sweep's start cap the part holds ([`SweepFaces::start`]).
+    pub(super) start: Vec<FaceId>,
+    /// Every face of the sweep's end cap the part holds ([`SweepFaces::end`]).
+    pub(super) end: Vec<FaceId>,
     /// Walls that may be buried in another part (a bend's side, module `bent`): `None`
     /// where the part has no face for the segment or a union buried it.
     pub(super) loose: Vec<LooseWalls>,
@@ -1004,14 +1006,14 @@ fn swept(
             at_corners,
             walls: carried(walls, &map)?,
             start: if run.entry.is_none() {
-                made.faces.start.and_then(map)
+                made.faces.start.iter().filter_map(|&f| map(f)).collect()
             } else {
-                None
+                Vec::new()
             },
             end: if run.exit.is_none() {
-                made.faces.end.and_then(map)
+                made.faces.end.iter().filter_map(|&f| map(f)).collect()
             } else {
-                None
+                Vec::new()
             },
             body,
         });
@@ -1080,8 +1082,8 @@ fn swept(
                         .collect(),
                     body,
                     walls: Vec::new(),
-                    start: None,
-                    end: None,
+                    start: Vec::new(),
+                    end: Vec::new(),
                     loose: Vec::new(),
                 }
             }));
@@ -1108,8 +1110,14 @@ fn swept(
         .iter()
         .filter_map(|r| Some((r.entry?.corner, *r.pieces.first()?)))
         .collect();
-    let caps = [whole.start, whole.end];
-    let corners = corner_faces(&whole.body, &whole.at_corners, caps, &walls, &leaving_piece)?;
+    let caps: Vec<FaceId> = whole.start.iter().chain(&whole.end).copied().collect();
+    let corners = corner_faces(
+        &whole.body,
+        &whole.at_corners,
+        &caps,
+        &walls,
+        &leaving_piece,
+    )?;
     Ok(Made {
         body: whole.body,
         faces: SweepFaces {
@@ -1164,7 +1172,7 @@ fn on_mitre(body: &Brep, face: FaceId, cuts: &[Mitre]) -> Result<usize, MakeErro
 fn corner_faces(
     body: &Brep,
     at: &[AtCorner],
-    caps: [Option<FaceId>; 2],
+    caps: &[FaceId],
     walls: &[Vec<Vec<Wall>>],
     leaving_piece: &BTreeMap<usize, usize>,
 ) -> Result<Vec<CornerFaces>, MakeError> {
@@ -1173,7 +1181,7 @@ fn corner_faces(
         .flatten()
         .flatten()
         .flat_map(faces_of)
-        .chain(caps.into_iter().flatten())
+        .chain(caps.iter().copied())
         .collect();
     let mut by: BTreeMap<usize, CornerFaces> = BTreeMap::new();
     let mut seen: Vec<FaceId> = Vec::new();
@@ -1314,11 +1322,27 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
     Ok(Part {
         body: done.done.body,
         walls,
-        start: None,
-        end: None,
+        start: Vec::new(),
+        end: Vec::new(),
         loose: Vec::new(),
         at_corners,
     })
+}
+
+/// Every face a union of `a` and `b` made of the cap faces `a` (its left operand) and `b`
+/// hold, each once, in order.
+fn capped(a: &[FaceId], b: &[FaceId], changes: &Changes) -> Vec<FaceId> {
+    let mut out: Vec<FaceId> = Vec::new();
+    let made = a
+        .iter()
+        .flat_map(|&f| kept_all(changes, f))
+        .chain(b.iter().flat_map(|&g| taken_all(changes, g)));
+    for f in made {
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
 }
 
 /// `a` and `b` united, their walls and caps carried.
@@ -1345,15 +1369,10 @@ pub(super) fn unite(a: Part, b: Part, cx: &mut Cx<'_>) -> Result<Part, MakeError
         walls,
         loose,
         at_corners,
-        // the start cap is the first run's, the end cap the last's: one side holds each
-        start: match a.start {
-            Some(f) => left(f),
-            None => b.start.and_then(right),
-        },
-        end: match b.end {
-            Some(g) => right(g),
-            None => a.end.and_then(left),
-        },
+        // every face of each cap either holds, once (a bend's two sides' caps may merge
+        // into one face across the axis)
+        start: capped(&a.start, &b.start, changes),
+        end: capped(&a.end, &b.end, changes),
         body: done.body,
     })
 }

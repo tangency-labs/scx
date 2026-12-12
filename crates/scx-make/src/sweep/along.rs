@@ -369,8 +369,8 @@ pub(super) fn build(
         return Ok(Made {
             body: asm.finish()?,
             faces: SweepFaces {
-                start: None,
-                end: None,
+                start: Vec::new(),
+                end: Vec::new(),
                 walls,
                 corners: Vec::new(),
                 basis: None,
@@ -404,8 +404,8 @@ pub(super) fn build(
     Ok(Made {
         body: asm.finish()?,
         faces: SweepFaces {
-            start: Some(start),
-            end: Some(end_cap),
+            start: vec![start],
+            end: vec![end_cap],
             walls,
             corners: Vec::new(),
             basis: None,
@@ -571,8 +571,8 @@ pub(super) fn build_runs(
     Ok(Made {
         body: asm.finish()?,
         faces: SweepFaces {
-            start: Some(start),
-            end: Some(end_cap),
+            start: vec![start],
+            end: vec![end_cap],
             walls,
             corners: Vec::new(),
             basis: None,

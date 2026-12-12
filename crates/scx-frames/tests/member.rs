@@ -479,7 +479,7 @@ fn made(m: &Member) -> Brep {
             "a new body: no changes to an input"
         );
         assert!(framed.done.report.is_clean());
-        assert!(framed.faces.start.is_some() && framed.faces.end.is_some());
+        assert!(framed.faces.start.len() == 1 && framed.faces.end.len() == 1);
         scx_check::contract(&framed.done.body, cx, Contacts::Refused).unwrap();
         framed.done.body
     })

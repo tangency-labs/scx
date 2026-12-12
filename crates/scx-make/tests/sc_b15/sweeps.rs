@@ -349,7 +349,10 @@ fn a_sweep_twists_scales_and_follows_rails_through_stations() {
         .flat_map(|p| wall_faces(&p[0]))
         .collect();
     assert_eq!(all.len(), 4);
-    all.extend([m.faces.start.unwrap(), m.faces.end.unwrap()]);
+    all.extend([
+        *m.faces.start.first().unwrap(),
+        *m.faces.end.first().unwrap(),
+    ]);
     distinct(&all);
     let disc = region(super::circle([0.0, 0.0], 5.0), vec![]);
     let frustum = 30.0 / 3.0 * PI * (25.0 + 100.0 + 50.0);
@@ -412,7 +415,7 @@ fn a_sweep_round_a_corner_meets_in_a_mitre_and_names_every_wall() {
     .unwrap();
     solid(&m.body);
     close(volume(&m.body), 2800.0, 1e-12, "mitred bar");
-    assert!(m.faces.start.is_some() && m.faces.end.is_some());
+    assert!(m.faces.start.len() == 1 && m.faces.end.len() == 1);
     for (leg, p) in m.faces.walls.iter().enumerate() {
         assert_eq!(wall_faces(&p[0]).len(), 4, "leg {leg}");
     }
@@ -1101,7 +1104,7 @@ fn sweeps_along_paths_name_a_wall_per_segment_per_piece() {
     )
     .unwrap();
     solid(&m.body);
-    assert!(m.faces.start.is_some() && m.faces.end.is_some());
+    assert!(m.faces.start.len() == 1 && m.faces.end.len() == 1);
     for k in 0..4 {
         assert_eq!(faces_of(&m.faces.walls, 0, k), 2, "segment {k}");
     }

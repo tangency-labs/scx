@@ -159,7 +159,7 @@ fn a_diverging_rail_scales_as_its_distance() {
     // the stations
     let f = &made.faces;
     assert_eq!(f.basis, SKIN);
-    assert!(f.start.is_some() && f.end.is_some());
+    assert!(f.start.len() == 1 && f.end.len() == 1);
     assert_eq!(f.walls.len(), 1);
     assert_eq!(f.walls[0].len(), 1);
     assert_eq!(f.walls[0][0].len(), 4);
@@ -255,7 +255,8 @@ fn a_square_with_a_hole_along_a_helix_keeps_its_hole() {
         let Wall::Face(id) = *w else { panic!("{w:?}") };
         assert!(ids.contains(&id), "{id:?}");
     }
-    assert!(ids.contains(&f.start.unwrap()) && ids.contains(&f.end.unwrap()));
+    assert!(f.start.len() == 1 && f.end.len() == 1);
+    assert!(f.start.iter().chain(&f.end).all(|g| ids.contains(g)));
 }
 
 /// A square reaching past a tight helix's centre of curvature (radius 2 rising 1 per

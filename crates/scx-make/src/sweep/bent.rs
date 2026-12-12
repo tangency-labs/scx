@@ -16,10 +16,10 @@
 //! Taken only where it is decided whole up front ([`takes`]): an open path of lines and
 //! arcs, each such bend next to no other such bend, joined smoothly (no corner) to the
 //! pieces either side it has; else the walls refuse the bend as before. A bend at an end of
-//! the path has no stretch there: the near side's cap names the sweep's. A lone bend
-//! (PF3238) is its two sides alone; turned at most half way they meet only along the axis, so
-//! the result is two solids touching there (the swept point set), each with its own caps,
-//! the near side's named. A profile
+//! the path has no stretch there: what is left of both sides' caps there is the sweep's cap
+//! ([`SweepFaces::start`], [`SweepFaces::end`]). A lone bend (PF3238) is its two sides alone;
+//! turned at most half way they meet only along the axis, so the result is two solids
+//! touching there (the swept point set), each with its own caps, all named. A profile
 //! segment the axis cuts names both its walls ([`Wall::Split`], the side nearer the path
 //! first) where both are faces of the result; a segment lying on the axis sweeps nothing
 //! ([`Wall::OnAxis`]); one whose faces all lie inside the stretches is [`Wall::Buried`]
@@ -315,16 +315,20 @@ fn sides(
             out.push(Part {
                 body: made.body,
                 walls: Vec::new(),
-                // at an end of the path the sweep's cap is named by the near side's: the far
-                // side's lies inside the stretch beside it, or, round a lone bend turned at most
-                // half way, is a cap of its own solid, which meets the near side's only along
-                // the axis (PF3238)
-                start: if near && bend.piece == 0 {
-                    made.faces.start
+                // at an end of the path both sides' caps there are the sweep's: the unions keep
+                // what is left of each (none where a stretch buries it, one face where the two
+                // merge across the axis, one each round a lone bend turned at most half way,
+                // whose sides meet only along the axis: PF3238)
+                start: if bend.piece == 0 {
+                    made.faces.start.into_iter().collect()
                 } else {
-                    None
+                    Vec::new()
                 },
-                end: if near && last { made.faces.end } else { None },
+                end: if last {
+                    made.faces.end.into_iter().collect()
+                } else {
+                    Vec::new()
+                },
                 loose: vec![(bend.piece, walls)],
                 at_corners: Vec::new(),
             });
@@ -505,8 +509,8 @@ pub(super) fn plain(
                     .enumerate()
                     .map(|(k, w)| (k + i, w))
                     .collect(),
-                start: if i == 0 { made.faces.start } else { None },
-                end: if j == n { made.faces.end } else { None },
+                start: if i == 0 { made.faces.start } else { Vec::new() },
+                end: if j == n { made.faces.end } else { Vec::new() },
                 loose: Vec::new(),
                 at_corners: Vec::new(),
             });

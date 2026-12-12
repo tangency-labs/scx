@@ -21,7 +21,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
-use scx_brep::{Brep, Document, EdgeShape, FaceSide};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_make::{
     LawFault, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Wall, sweep,
@@ -302,7 +302,7 @@ fn straight_circle_is_a_cylinder() {
     assert_closed(&b, 2, 2);
     assert_eq!(kinds(&b, &f.walls[0][0]), ["cylinder"]);
     assert_mass(&b, tube(4.0 * PI, 4.0 * PI, 10.0, true), "rod");
-    assert!(f.start.is_some() && f.end.is_some());
+    assert!(f.start.len() == 1 && f.end.len() == 1);
 }
 
 #[test]
@@ -571,7 +571,7 @@ fn closed_square_frame() {
         Point3::ORIGIN,
     ]);
     let (b, f) = make(&[square(2.0)], &pieces);
-    assert!(f.start.is_none() && f.end.is_none());
+    assert!(f.start.is_empty() && f.end.is_empty());
     assert_eq!(b.faces().len(), 16);
     assert_closed(&b, 0, 2);
     assert_mass(&b, tube(4.0, 8.0, 40.0, false), "picture frame");
@@ -618,7 +618,7 @@ fn whole_turn_is_a_torus() {
         angle: TAU,
     }];
     let (b, f) = make(&[vec![circle([0.0, 0.0], 2.0, true)]], &pieces);
-    assert!(f.start.is_none());
+    assert!(f.start.is_empty());
     assert_eq!(kinds(&b, &f.walls[0][0]), ["torus"]);
     assert_closed(&b, 0, 2);
     assert_mass(&b, tube(4.0 * PI, 4.0 * PI, 10.0 * TAU, false), "torus");
@@ -664,7 +664,7 @@ fn a_profile_past_a_bends_axis_sweeps_the_bend_by_sides() {
     let bad = violations(&b.edit(), Tolerance::default());
     assert!(bad.is_empty(), "{bad:?}");
     assert_eq!(faces.walls.len(), 3);
-    assert!(faces.start.is_some() && faces.end.is_some());
+    assert!(faces.start.len() == 1 && faces.end.len() == 1);
     let bend = faces.walls.get(1).and_then(|l| l.first()).unwrap();
     assert!(
         matches!(
@@ -681,7 +681,8 @@ fn a_profile_past_a_bends_axis_sweeps_the_bend_by_sides() {
 /// square's first moment about it `6 x (25 / 2 + 1 / 2) = 78` (Pappus, side by side), so
 /// `39 pi`; both sides keep their faces, so the two segments the axis cuts are split and the
 /// one past it is a face. The quarters meet only along the axis: two solids touching there,
-/// the swept point set; the caps named are the near side's. With a stretch of 10 after it or before it, the side past the axis
+/// the swept point set; each end's cap is both quarters' faces there, one in each solid
+/// (PF3238 ruling: every cap face is named). With a stretch of 10 after it or before it, the side past the axis
 /// lies inside that stretch as before: `6 (60 + 25 pi / 4)`. Each sweep has both its caps.
 #[test]
 fn a_profile_past_the_axis_of_a_bend_at_an_end_of_the_path_sweeps_by_sides() {
@@ -692,7 +693,13 @@ fn a_profile_past_the_axis_of_a_bend_at_an_end_of_the_path_sweeps_by_sides() {
     assert_eq!(b.shells().len(), 3);
     let bad = violations(&b.edit(), Tolerance::default());
     assert!(bad.is_empty(), "{bad:?}");
-    assert!(faces.start.is_some() && faces.end.is_some());
+    // each end's cap: one face on each side of the axis, planes of the body, all distinct
+    assert!(faces.start.len() == 2 && faces.end.len() == 2, "{faces:?}");
+    let caps: Vec<FaceId> = faces.start.iter().chain(&faces.end).copied().collect();
+    for (k, &f) in caps.iter().enumerate() {
+        assert!(matches!(b.face(f).unwrap().surface(), Surface::Plane(_)));
+        assert!(!caps[..k].contains(&f));
+    }
     let walls = faces.walls.first().and_then(|l| l.first()).unwrap();
     assert!(
         matches!(
@@ -716,7 +723,7 @@ fn a_profile_past_the_axis_of_a_bend_at_an_end_of_the_path_sweeps_by_sides() {
         assert_volume(&b, 6.0 * (60.0 + 6.25 * PI), what);
         let bad = violations(&b.edit(), Tolerance::default());
         assert!(bad.is_empty(), "{what}: {bad:?}");
-        assert!(faces.start.is_some() && faces.end.is_some(), "{what}");
+        assert!(faces.start.len() == 1 && faces.end.len() == 1, "{what}");
         let bend = faces.walls.get(at).and_then(|l| l.first()).unwrap();
         assert!(
             matches!(
@@ -895,7 +902,7 @@ fn a_corner_on_an_arc_is_mitred_by_its_runs() {
     let bad = violations(&b.edit(), Tolerance::default());
     assert!(bad.is_empty(), "{bad:?}");
     assert_eq!(faces.walls.len(), 2);
-    assert!(faces.start.is_some() && faces.end.is_some());
+    assert!(faces.start.len() == 1 && faces.end.len() == 1);
 }
 
 /// SolidCraft's `non_coplanar_arc_corner_trims_cleanly_along_corner_axis`: up `+y` to the
@@ -981,7 +988,7 @@ fn a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs() {
     assert_volume(&m.body, want, "closed D");
     let bad = violations(&m.body.edit(), Tolerance::default());
     assert!(bad.is_empty(), "{bad:?}");
-    assert!(m.faces.start.is_none() && m.faces.end.is_none());
+    assert!(m.faces.start.is_empty() && m.faces.end.is_empty());
 }
 
 /// The plain sweep of the triangle with corners `(-22, 0)`, `(-18, 0)` and `(-22, 4)` in
@@ -1316,7 +1323,7 @@ fn a_bar_round_a_rounded_square_clear_of_its_bends_is_the_frame_between_them() {
     // Inside the path is +x at the start.
     let bar = polygon(&[[-1.0, -1.0], [2.0, -1.0], [2.0, 1.0], [-1.0, 1.0]]);
     let (b, f) = make(&[bar], &pieces);
-    assert!(f.start.is_none() && f.end.is_none());
+    assert!(f.start.is_empty() && f.end.is_empty());
     assert_closed(&b, 0, 2);
     let (outer, inner) = (
         rounded_square_area(42.0, 4.0),
@@ -1433,7 +1440,7 @@ fn assert_volume(b: &Brep, want: f64, what: &str) {
 fn a_closed_sweep_whose_inner_edge_lies_on_the_corner_centres_is_a_solid() {
     let length = rounded_rectangle_length(40.0, 20.0, 2.0);
     let (b, f) = make(&[across(2.0, 1.0)], &rounded_rectangle(40.0, 20.0, 2.0));
-    assert!(f.start.is_none() && f.end.is_none());
+    assert!(f.start.is_empty() && f.end.is_empty());
     assert_closed(&b, 0, 2);
     assert_eq!(b.faces().len(), 32);
     assert_eq!(kinds(&b, &f.walls[0][0]), ["plane"; 4]);

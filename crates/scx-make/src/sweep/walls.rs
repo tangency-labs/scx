@@ -103,11 +103,14 @@ type Turns = BTreeMap<(usize, usize), (Point3, Option<f64>)>;
 /// The faces of a [`sweep`](crate::sweep), by role.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SweepFaces {
-    /// The cap at the path's start, its front facing back along the path; none for a closed
-    /// path.
-    pub start: Option<FaceId>,
-    /// The cap at the path's end, its front facing on along it; none for a closed path.
-    pub end: Option<FaceId>,
+    /// Every face of the cap at the path's start, its front facing back along the path;
+    /// empty for a closed path. One face, except where the sweep is several solids (a lone
+    /// bend the profile reaches past, swept by its two sides, module `bent`: each side's cap)
+    /// or a union splits the cap (PF3238).
+    pub start: Vec<FaceId>,
+    /// Every face of the cap at the path's end, its front facing on along it, as `start`;
+    /// empty for a closed path.
+    pub end: Vec<FaceId>,
     /// The walls, `[piece][loop][segment]`: each path piece's in order (the pieces of a run
     /// of collinear lines all name the run's one wall); loop 0 is the
     /// profile's outer loop and loop `1 + k` hole `k`, each segment at its index as given to
@@ -341,8 +344,8 @@ pub(super) fn built(
         return Ok(Made {
             body: asm.finish()?,
             faces: SweepFaces {
-                start: Some(made.start),
-                end: Some(made.end),
+                start: vec![made.start],
+                end: vec![made.end],
                 walls: joined.spread(vec![walls]),
                 corners: Vec::new(),
                 basis: None,
@@ -356,9 +359,9 @@ pub(super) fn built(
     let mut build = Build::new(&plan, asm);
     let walls = joined.spread(build.walls()?);
     let (start, end) = if plan.closed || matches!(profile, Profile::Chain(_)) {
-        (None, None)
+        (Vec::new(), Vec::new())
     } else {
-        (Some(build.cap(false)?), Some(build.cap(true)?))
+        (vec![build.cap(false)?], vec![build.cap(true)?])
     };
     Ok(Made {
         body: build.asm.finish()?,
