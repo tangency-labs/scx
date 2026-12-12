@@ -494,7 +494,7 @@ impl Map<'_> {
             PlanarError::Undecided { in_loop } => PlanarError::Undecided {
                 in_loop: self.in_loop(in_loop),
             },
-            PlanarError::Pinched { .. } => e,
+            PlanarError::Pinched { .. } | PlanarError::PointNotFinite => e,
         }
     }
 }

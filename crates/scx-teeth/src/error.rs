@@ -272,6 +272,13 @@ pub enum TeethRefusal {
     TrochoidInterference,
     /// An axis has no direction: it is the zero vector, or a coordinate is not finite.
     NoAxis,
+    /// An outline given as segments has a coordinate that is not finite.
+    OutlineNotFinite,
+    /// An outline given as segments encloses no area: its signed area is not proved above
+    /// or below zero (a loop of two points, a loop that doubles back on itself).
+    OutlineNoArea,
+    /// An outline given as segments runs clockwise: a part's outline is counter-clockwise.
+    OutlineClockwise,
 }
 
 impl fmt::Display for Quantity {
@@ -392,6 +399,11 @@ impl fmt::Display for TeethRefusal {
                 f.write_str("the tips meet as the pinion's tooth leaves the internal gear")
             }
             Self::NoAxis => f.write_str("the axis has no direction"),
+            Self::OutlineNotFinite => {
+                f.write_str("the outline has a coordinate that is not finite")
+            }
+            Self::OutlineNoArea => f.write_str("the outline encloses no area"),
+            Self::OutlineClockwise => f.write_str("the outline runs clockwise"),
         }
     }
 }
