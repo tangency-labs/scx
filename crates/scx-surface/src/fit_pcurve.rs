@@ -87,7 +87,7 @@ use scx_nurbs::fit::{
     SpanCertificate, fit_within_by, fit_within_most_by,
 };
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 
 use crate::common::Axes;
 use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, pcurve_edge_gap};
@@ -1412,6 +1412,77 @@ impl<'a> InverseSource<'a> {
         self.alike(uv, k, None)
     }
 
+    /// The side of the net, a pole, that the curve's end `t` lies on, where the end's foot
+    /// `uv` has an iso line along `k` that is one point within `tol` ([`Self::end_foot`]):
+    /// the side along `k` at the end of the other coordinate nearest `uv`'s, where that
+    /// whole side is one point within `tol` and the curve's point is within `tol` of it.
+    /// `None` for an iso line one point only inside the face (no side there to read a limit
+    /// on): the end keeps the pin's straightening ([`Held`]).
+    fn pole_side(&self, t: f64, uv: Point2, k: usize) -> Option<(Boundary, Point2)> {
+        let across = self.domain.get(1 - k)?;
+        let own = coord([uv.x, uv.y], 1 - k);
+        let at_min = own - across.min() <= across.max() - own;
+        let (side, x) = match (k, at_min) {
+            (0, true) => (Boundary::VMin, across.min()),
+            (0, false) => (Boundary::VMax, across.max()),
+            (_, true) => (Boundary::UMin, across.min()),
+            (_, false) => (Boundary::UMax, across.max()),
+        };
+        let on = if k == 0 {
+            Point2::new(uv.x, x)
+        } else {
+            Point2::new(x, uv.y)
+        };
+        let pole = self.net.boundary_collapsed(side, self.tol).unwrap_or(false)
+            && self.surface.point(on).distance(self.curve.point(t)) <= self.tol;
+        pole.then_some((side, on))
+    }
+
+    /// The end `t` on the pole `side` ([`Self::pole_side`]) with its coordinate along the
+    /// side the curve's limit there: the iso line that leaves the pole along the curve's
+    /// tangent into the interval (`toward` [`Approach::Above`] at the start,
+    /// [`Approach::Below`] at the end), [`NurbsSurface::pole_param_toward`], ties going to
+    /// the one nearest `near`'s (the walk's next sample: a closed side's two copies of one
+    /// meridian). The NURBS face's form of the chart's limit ([`limit_u`], the pin's
+    /// `pole_singular_parameter`); the pin's straightening of the end to the next sample's
+    /// coordinate is first order off the curve's own (PF3192: 6e-3 in `u` on a ball's net at
+    /// a section's pole end, and the fit wobbled into a Full `TrimShape` there).
+    ///
+    /// # Errors
+    ///
+    /// [`PcurveFitError::PoleTangent`] where no iso line leaves the pole along the curve
+    /// (no limit), as on the chart.
+    fn pole_limit(
+        &self,
+        t: f64,
+        (side, on): (Boundary, Point2),
+        toward: Approach,
+        near: Point2,
+    ) -> Result<Point2, PcurveFitError> {
+        let d = self.curve.jet::<1>(t, toward).d[0];
+        let sign = if matches!(toward, Approach::Below) {
+            -1.0
+        } else {
+            1.0
+        };
+        let k = usize::from(matches!(side, Boundary::UMin | Boundary::UMax));
+        let param = self
+            .net
+            .pole_param_toward(
+                side,
+                [sign * d.x, sign * d.y, sign * d.z],
+                coord([near.x, near.y], k),
+                self.tol,
+            )
+            .map_err(|_| PcurveFitError::PoleTangent { at: t })?
+            .param;
+        Ok(if k == 0 {
+            Point2::new(param, on.y)
+        } else {
+            Point2::new(on.x, param)
+        })
+    }
+
     /// Whether the iso line through `uv` along `k` is one point within `tol` over a whole
     /// knot span beside `uv`'s own `k` (either side): a pole over part of the line's range
     /// only (PF2868: a rational corner patch whose side `v = 1` is one point for the first
@@ -1548,7 +1619,10 @@ impl<'a> InverseSource<'a> {
                     from: lo,
                     to: t1,
                 });
-                let first = self.holding(lo, first, Some(next));
+                let first = match self.pole_side(lo, first, k) {
+                    Some(side) => self.pole_limit(lo, side, Approach::Above, next)?,
+                    None => self.holding(lo, first, Some(next)),
+                };
                 next = self.foot(t1, Some(first))?;
                 first
             }
@@ -1568,7 +1642,10 @@ impl<'a> InverseSource<'a> {
                             from: hi,
                             to: tn,
                         });
-                        self.holding(hi, b, Some(a))
+                        match self.pole_side(hi, b, k) {
+                            Some(side) => self.pole_limit(hi, side, Approach::Below, a)?,
+                            None => self.holding(hi, b, Some(a)),
+                        }
                     }
                     None => b,
                 }
