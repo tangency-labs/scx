@@ -60,7 +60,9 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{NetProof, Surface};
 
-use crate::breaks::{Dir, Extent, base_v, bracket, crossings, curve_joins, surface_breaks};
+use crate::breaks::{
+    Dir, Extent, Lines, base_v, bracket, crossings, curve_joins, net_lines, surface_breaks,
+};
 use crate::closed;
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 use crate::face::{self as face_mass, fail};
@@ -85,7 +87,7 @@ pub const CELL_BUDGET: usize = 1 << 17;
 /// The splits a cell may take.
 const MAX_DEPTH: u32 = 60;
 /// The patches a cell over a break line may meet before it is enclosed as the whole line.
-const MAX_PATCHES: usize = 64;
+pub(crate) const MAX_PATCHES: usize = 64;
 /// The samples a piece is read at to find its crossings of the break lines.
 const SAMPLES: u32 = 16;
 
@@ -776,50 +778,12 @@ fn column_spans(s: &Surface, base: f64, v: Ivl, level: Option<f64>) -> Vec<(End,
 /// domain's edge is as smooth as inside it, and a face reaching that edge has every cell's
 /// rounded range straddle it, so counting it would leave those cells unbounded.
 fn rough(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
-    let mut lines = surface_breaks(s, dir, lo, hi);
-    if let Some(n) = patch::net_of(s) {
-        let knots = n.knots(match dir {
-            Dir::U => ParamAxis::U,
-            Dir::V => ParamAxis::V,
-        });
-        if let (Some(&first), Some(&last)) = (knots.first(), knots.last()) {
-            lines.retain(|&k| first < k && k < last);
-            // A closed net's other copies have the same inner knots, a whole period over
-            // (PF826): a box on one is cut there as on the net's own.
-            let d = patch::copies(
-                s,
-                match dir {
-                    Dir::U => ParamAxis::U,
-                    Dir::V => ParamAxis::V,
-                },
-            );
-            if let ParamDomain::Periodic { period, base, .. } = d
-                && (hi - lo) / period < MAX_PATCHES as f64
-            {
-                let (m0, m1) = (
-                    ((lo - base) / period).floor(),
-                    ((hi - base) / period).floor(),
-                );
-                if m0.is_finite() && m1.is_finite() {
-                    let mut m = m0;
-                    while m <= m1 {
-                        if m != 0.0 {
-                            let at = m * period;
-                            lines.extend(
-                                knots.iter().map(|&k| k + at).filter(|&x| {
-                                    first + at < x && x < last + at && lo < x && x < hi
-                                }),
-                            );
-                        }
-                        m += 1.0;
-                    }
-                    lines.sort_by(f64::total_cmp);
-                    lines.dedup();
-                }
-            }
-        }
+    if patch::net_of(s).is_some() {
+        // A closed net's other copies have the same inner knots, a whole period over
+        // (PF826): a box on one is cut there as on the net's own.
+        return net_lines(s, dir, (lo, hi), Lines::Inner);
     }
-    lines
+    surface_breaks(s, dir, lo, hi)
 }
 
 /// [`rough`] along `u`, for tests elsewhere in the crate.

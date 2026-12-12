@@ -2092,6 +2092,80 @@ fn block(lo: [f64; 2], hi: [f64; 2]) -> Brep {
     go("extrude", &extrude(&profile, 10.0), &[]).unwrap()
 }
 
+/// `f` over `[a, b]` by the tanh-sinh rule (step 1/64, out to 6): exact to the rounding for a
+/// function analytic inside with algebraic singularities at the ends.
+fn tanh_sinh(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+    let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
+    let step = 1.0 / 64.0;
+    let mut sum = 0.0;
+    for k in -384..=384 {
+        let t = f64::from(k) * step;
+        let s = FRAC_PI_2 * scx_num::fmath::sinh(t);
+        let x = mid + half * scx_num::fmath::tanh(s);
+        if x <= a || x >= b {
+            continue;
+        }
+        sum += FRAC_PI_2 * scx_num::fmath::cosh(t)
+            / (scx_num::fmath::cosh(s) * scx_num::fmath::cosh(s))
+            * f(x);
+    }
+    sum * half * step
+}
+
+/// PF3133: a coil cut by a plane `x = c` through its tube. The face of the tube about the
+/// profile's seam (the outer equator `v = 0`, where the plane's section touches it at either
+/// end) runs below the net's first knot in `v`, and its integrals ran across the copy of the
+/// net's knot at `v = -1/4` there unsplit: the inner rule's cuts changed with the trim, and
+/// the outer rule gave up (`StepControl`). The breaks are now taken on each copy of a closed
+/// net, as the enclosure takes them (PF826).
+///
+/// Truth: the screw motion of a point `(rho, zeta)` of the profile disc sweeps `rho dA
+/// dtheta`, and its `x` is `rho cos theta`; over whole turns `T` the part with `x >= c` is
+/// `T int 2 rho acos(c / rho) 2 sqrt(r^2 - (rho - R)^2) d rho` over `rho` in
+/// `[max(c, R - r), R + r]`, read by the tanh-sinh rule. The coils are moved up `r + 0.1`,
+/// clear of the block's floor. Main measured the first coil's part 1.6e-9 off (14.62519028
+/// against 14.62519025), and gave up on others.
+#[test]
+fn a_coil_cut_by_a_plane_through_its_tube_measures() {
+    for (big_r, r, pitch, turns, c) in [
+        (5.0, 0.8, 4.0, 2.0, 4.6_f64),
+        (2.5, 0.3, 1.5, 4.0, 2.35),
+        (1.0, 0.9, 2.0, 2.0, 0.55),
+    ] {
+        let tube = go(
+            "transform",
+            &format!(
+                r#"{{"matrix": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, {:?}, 1]]}}"#,
+                r + 0.1
+            ),
+            &[&coil(big_r, r, pitch, turns)],
+        )
+        .unwrap();
+        let lo = c.max(big_r - r);
+        let inside = turns
+            * tanh_sinh(
+                |rho| {
+                    let d = rho - big_r;
+                    4.0 * rho * scx_num::fmath::acos(c / rho) * (r * r - d * d).max(0.0).sqrt()
+                },
+                lo,
+                big_r + r,
+            );
+        let block_volume = (30.0 - c) * 60.0 * 10.0;
+        let at = format!("R {big_r} r {r} pitch {pitch} turns {turns} x = {c}");
+        for (op, want) in [("intersect", inside), ("subtract", block_volume - inside)] {
+            let cube = block([c, -30.0], [30.0, 30.0]);
+            let b = go("boolean", &format!(r#"{{"op": "{op}"}}"#), &[&cube, &tube])
+                .unwrap_or_else(|e| panic!("{at} {op}: {e:?}"));
+            let v = volume(&b);
+            assert!(
+                (v - want).abs() <= 1e-9 * want,
+                "{at} {op}: {v} against {want}"
+            );
+        }
+    }
+}
+
 /// PF3016 (gate 748, SolidCraft's coil cut): a block with a face on a plane through the
 /// coil's axis (x = 0, y = 0 or both) less the coil, and the two's common part; and a block
 /// round the whole coil. The plane cuts the tube in its profile circle, a closed section from
