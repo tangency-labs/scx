@@ -5455,6 +5455,17 @@ pub(crate) fn mitre(
         }
         return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
+    // a cylinder round and a spindle band on one plane support, their side rails leaving at
+    // one point (row `PF3164`, the pin's #17511): the band's face is its net (row
+    // `PF1080b`) but its round is the spindle torus's apple, so the turn is `BL54d`'s
+    if crate::turn::cylinder_and_spindle(all, [a, b])?
+        && plane_shared(body, all, [a, b])?
+        && let Ok([xa, xb]) = crate::turn::side_ends(body, v, all, [a, b])
+        && (xa - xb).length() <= reach
+    {
+        return crate::turn::plane_mitre(body, all, v, [a, b], reach, res, budget, stop)
+            .map(|()| None);
+    }
     // an analytic chamfer and a net: met on the analytic one's surface where their side
     // rails leave at one point (SolidCraft #19691), else stepped where they share no
     // support or their rails reach the sharp edge apart (rows `PF528`, `PF962`)
