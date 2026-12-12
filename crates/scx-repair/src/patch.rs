@@ -142,7 +142,9 @@ use scx_brep::op::PlainCx;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
-use scx_brep::op::{Cx, Done, Outcome, Raise, Report, Skipped, Warning, WarningKind};
+use scx_brep::op::{
+    Cx, Done, Outcome, Raise, Report, Skipped, Warning, WarningKind, record_owed, sampled_warnings,
+};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Given,
     LoopRecord, Origin, RegionId, ShellRecord, UseGeom, VertexId,
@@ -731,6 +733,16 @@ fn patch(
             holes: Vec::new(),
         });
     };
+    // The notes below are recorded on the result (`record_owed`), the pin's retry first so
+    // that it takes a free edge before the sampled debts.
+    let mark = cx.scratch.owed_mark();
+    for (_, _, p) in &placed {
+        for &o in &p.owed {
+            for &f in &p.faces {
+                cx.scratch.owe(o, Some(Entity::Face(f)));
+            }
+        }
+    }
     // sampled: the matched fill's checks are read at its stations (Owed::MatchedFill)
     for (_, _, p) in &placed {
         if p.fill == Fill::Matched {
@@ -782,6 +794,14 @@ fn patch(
         .chain(warnings)
         .collect();
     let raised: Vec<Raise> = own_raised.into_iter().chain(raised).collect();
+    let mut result = result;
+    let mut warnings = warnings;
+    if let Some(w) = record_owed(&mut result, cx.scratch, mark) {
+        warnings.extend(w);
+        warnings.extend(sampled_warnings(&result));
+        warnings.sort();
+        warnings.dedup();
+    }
     let mut holes = Vec::with_capacity(placed.len());
     for (item, edges, p) in placed {
         let at = budget.used();
@@ -876,6 +896,11 @@ struct Placed {
     raised: Vec<Raise>,
     /// A matched fill's figures.
     matched: Option<Matched>,
+    /// What the patch's faces owe beyond its fill's own: on a plain G0 loop off a plane (not
+    /// Coons), [`Owed::HeightFieldRoute`] for the sampled route decision, and
+    /// [`Owed::PinRetry`] where the n-sided patch was made after the height field refused
+    /// (the pin's `patch_loop` fallback to its general fill, RD88).
+    owed: Vec<Owed>,
 }
 
 /// Why one hole was not placed.
@@ -1127,6 +1152,7 @@ fn place(
             jumps: Vec::new(),
             raised: Vec::new(),
             matched: None,
+            owed: Vec::new(),
         });
     }
     // The plain crown (G0, no points): the pin's crowned height field (`fill::fill_loop`'s
@@ -1162,9 +1188,18 @@ fn place(
     // Any other plain G0 loop (no points, no crown: both taken above) that stands as a height
     // field over its plane is that field, the pin's `fill::fill_loop` (row PF3248); the
     // n-sided patch below only where it does not, decided before any fill.
-    if plain
-        && four.is_none()
-        && let Some(placed) = place_matched(
+    // Owed::PinRetry, the pin's own retry (`kernel::fill::patch_loop`): a loop that passes the height-field
+    // test but whose field misses the loop at every grid (MatchShort, a steep rim), or is
+    // found no height field at a denser round (NotHeightField), takes the n-sided patch, the
+    // stand-in for the pin's `general_fill` (`Err(SplineError::Unsupported(_)) if crown ==
+    // 0.0`), owing Owed::PinRetry on its faces (RD88, removal PF3278). Nothing is drafted before the fill
+    // refuses, so the patch starts from the same draft.
+    // sampled: the route (height field or n-sided patch) is the height-field test's answer at
+    // its stations (Owed::HeightFieldRoute), owed by either patch.
+    let mut owed = Vec::new();
+    if plain && four.is_none() {
+        owed.push(Owed::HeightFieldRoute);
+        match place_matched(
             body,
             t,
             runs,
@@ -1174,9 +1209,22 @@ fn place(
             doc,
             budget,
             stop,
-        )?
-    {
-        return Ok(placed);
+        ) {
+            Ok(Some(mut placed)) => {
+                placed.owed = owed;
+                return Ok(placed);
+            }
+            Ok(None) => {}
+            Err(Fail::Item(PatchCause::Patch {
+                cause:
+                    PatchError::Unsupported(
+                        scx_make::PatchUnsupported::MatchShort { .. }
+                        | scx_make::PatchUnsupported::NotHeightField,
+                    ),
+                ..
+            })) => owed.insert(0, Owed::PinRetry),
+            Err(e) => return Err(e),
+        }
     }
     let made = if let Some(four) = four {
         PlainCx::metered(budget, &doc, stop, |cx| coons(four, cx))
@@ -1228,6 +1276,7 @@ fn place(
         jumps,
         raised: Vec::new(),
         matched: None,
+        owed,
     })
 }
 
@@ -1655,6 +1704,7 @@ fn place_matched(
             jumps: Vec::new(),
             raised: Vec::new(),
             matched: None,
+            owed: Vec::new(),
         }));
     }
     // The largest curvature beside the loop, at the first round's stations (G2 only).
@@ -1824,6 +1874,7 @@ fn place_matched(
             spans: fill.spans,
             stations: fill.stations,
         }),
+        owed: Vec::new(),
     }))
 }
 
@@ -1965,6 +2016,7 @@ fn place_on(
         jumps: Vec::new(),
         raised,
         matched: None,
+        owed: Vec::new(),
     })
 }
 

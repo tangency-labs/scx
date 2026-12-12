@@ -249,7 +249,6 @@ fn check_fill(name: &str, corners: &[[f64; 2]]) {
         Fill::Matched => polygon_area(corners) * 10.0,
         _ => low - 1e-6 * low,
     };
-    eprintln!("{name}: {got} against the bowl's {low}");
     assert!(
         got >= floor && got <= high,
         "{name}: {got} not within [{floor}, {high}]"
