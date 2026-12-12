@@ -91816,3 +91816,39 @@ Slow-downs: the notch at 19.9 now builds by the two-pass route main already take
 cost is that route's, unchanged by this row (suggested SD row). FF20 + TF5 builds at 0.54x the
 pin's one-after-the-other. Retries: none (the route is chosen from the plan before anything is
 built). Sampled: none. Pin-shape: none.
+
+## PF3185 review fix as built (12-06, r20-fix-1): the far edge counts only along the whole rail
+
+Review r20-review-1 (verdict FIX, narrow): PF3185's clause in `rest::rests` read a used-up face
+as off wherever its own far edge was asked, also where that edge runs beside only part of the
+rail. On the 50 x 50 x 20 block less a notch `x < 10, z > nz` (N10, N15) the front face is
+L-shaped and used up at R in [20 - zone, 20], and the tall part's top front edge (TFhi, `x`
+10..50) lies along the rail; asking it moved main's below-H route to the past-H one, which
+refused `PastSideEdge` (N15 TFhi5 / TFhi8, N10 TFhi8) or built the one-after-the-other body
+(N10 TFhi3 / TFhi5, N15 TFhi3) where main built `A ∩ B`.
+
+Fix: in `meets_asked` the face's own edge at a far vertex counts only where it covers the rail,
+`(at_end == of_face) || (of_face && !at_end && covers())`, with `covers` true when the edge's end
+points, read along `d` from the middle, reach `min(from, to) + zone` and `max(from, to) - zone`.
+Two dot products per asked far edge of a used-up face.
+
+Results (scx, Full-clean): all 12 notched cases (N10 / N15, TFhi 3 / 5 / 8, R 20 - 1e-6 and 20)
+build `A ∩ B` (scx Boolean of the single rounds, equal to 1e-11) and equal main's values;
+N15 FF20 + TFhi5 43022.554195. The pin refuses these joint asks (`NoRoom`) and refuses one after
+the other too. The plain-block PF3185 cases are unchanged (FF20 + TF5 45271.506899, = closed form
+and the pin's one-after-the-other build). PF3187 is untouched.
+
+Test: short_edge_mitre
+`a_stepped_front_upper_edge_with_the_floor_round_at_the_height_builds_a_and_b` (12 cases);
+the PF3185 and PF3187 tests unchanged.
+
+Cost, op-only instructions:u, best of 3 (scx: test profile, debug assertions on, one pinned
+core; pin: release probe, one pinned core, other host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| plain FF20 + TF5 | 66.69M (refuses BandsCross) | 96.21M (builds) | joint 31.54M (refuses NoRoom); one after the other 179.6M (builds) |
+| N15 FF20 + TFhi5 | 183.58M (builds) | 183.64M (builds, +0.03%) | joint 202.91M (refuses NoRoom) |
+
+Check lines: retries: none. sampled: none. slow-downs: two dot products per asked far edge of a
+used-up face (+0.03% on N15 FF20 + TFhi5). pin-shape: none. solidcore bugs: none.

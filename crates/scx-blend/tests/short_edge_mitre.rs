@@ -578,26 +578,10 @@ fn a_floor_round_as_high_as_the_block_with_the_top_front_round_goes_first() {
 /// the reflex vertex at (10, 0, 10)), its floor's front edge rounded at `r` and the notch's
 /// inner edge at 2, two asks in one call (row `PF3187`): the body checked Full-clean.
 fn notched_front_and_inner(r: f64) -> Brep {
-    let frame =
-        |o: Point3| Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let body = notched(10.0);
     let doc = Document::default();
-    let notch = made::block(
-        &frame(Point3::new(-1.0, -1.0, 10.0)),
-        [11.0, 52.0, 11.0].map(mm),
-        &doc,
-    )
-    .unwrap()
-    .body;
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = scx_boolean::boolean(
-        &block(L50, H20),
-        &notch,
-        scx_boolean::BooleanOp::Subtract,
-        &mut cx,
-    )
-    .unwrap()
-    .body;
     let ask = |at: Point3, r: f64| BlendAsk {
         edges: vec![edge_at(&body, at)],
         size: Size::Radius(mm(r)),
@@ -634,6 +618,92 @@ fn a_floor_round_leaving_a_notched_front_goes_before_the_notch_round() {
         assert!(
             (v - pin).abs() < 1e-6,
             "r {r}: {v} != the pin's one after the other {pin}"
+        );
+    }
+}
+
+/// The 50 x 50 x 20 block less a notch `x < 10, z > nz` through the depth: its front face
+/// L-shaped, the tall part's top front edge running `x` 10..50 at the height.
+fn notched(nz: f64) -> Brep {
+    let frame = Frame::new(
+        Point3::new(-1.0, -1.0, nz),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let doc = Document::default();
+    let notch = made::block(&frame, [11.0, 52.0, H20 + 1.0 - nz].map(mm), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_boolean::boolean(
+        &block(L50, H20),
+        &notch,
+        scx_boolean::BooleanOp::Subtract,
+        &mut cx,
+    )
+    .unwrap()
+    .body
+}
+
+/// [`notched`]'s block with its floor front edge rounded at `r` and the tall part's top front
+/// edge at `t` (row `PF3185`'s stepped front), two asks in one call: the body checked
+/// Full-clean.
+fn notched_rounds(nz: f64, r: f64, t: f64) -> Brep {
+    let body = notched(nz);
+    let ask = |at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let asks = [
+        ask(Point3::new(0.5 * L50, 0.0, 0.0), r),
+        ask(Point3::new(30.0, 0.0, H20), t),
+    ];
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(&body, &asks, &mut cx)
+        .unwrap_or_else(|e| panic!("nz {nz} r {r} t {t}: {e:?}"))
+        .done
+        .body;
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        found.list.is_empty(),
+        "nz {nz} r {r} t {t}: {:?}",
+        found.list
+    );
+    out
+}
+
+/// Row `PF3185`'s narrowing (review r20-review-1): on the notched block the front face is
+/// L-shaped and, at the height, used up, and the tall part's top front edge, its own far
+/// edge, is asked; but that edge runs over only part of the rail (`x` 10..50), so the face
+/// keeps the rest beside it and is not read as off. The joint ask builds the two single
+/// rounds' `A ∩ B` (by scx Boolean, equal to 1e-11), as before `PF3185`, where reading it off
+/// refused `PastSideEdge` (fits 4.0 / 6.67) or built the one-after-the-other body. The pin
+/// refuses these joint asks (`NoRoom`), and one after the other too.
+#[test]
+fn a_stepped_front_upper_edge_with_the_floor_round_at_the_height_builds_a_and_b() {
+    for (nz, t, r, a_and_b) in [
+        (10.0, 3.0, H20 - 1e-6, 40_722.181_793),
+        (10.0, 3.0, H20, 40_722.181_390),
+        (10.0, 5.0, H20 - 1e-6, 40_598.815_065),
+        (10.0, 5.0, H20, 40_598.814_668),
+        (10.0, 8.0, H20 - 1e-6, 40_310.347_450),
+        (10.0, 8.0, H20, 40_310.347_065),
+        (15.0, 3.0, H20 - 1e-6, 43_145.921_335),
+        (15.0, 3.0, H20, 43_145.920_917),
+        (15.0, 5.0, H20 - 1e-6, 43_022.554_607),
+        (15.0, 5.0, H20, 43_022.554_195),
+        (15.0, 8.0, H20 - 1e-6, 42_734.086_993),
+        (15.0, 8.0, H20, 42_734.086_592),
+    ] {
+        let v = volume_of(&notched_rounds(nz, r, t));
+        assert!(
+            (v - a_and_b).abs() < 1e-6,
+            "nz {nz} t {t} r {r}: {v} != A and B {a_and_b}"
         );
     }
 }
