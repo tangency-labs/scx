@@ -10,9 +10,12 @@
 use std::collections::BTreeSet;
 
 use scx_boolean::BooleanOp;
+use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
+use scx_check::{Class, Finding, Scope};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
 use super::{
@@ -316,7 +319,7 @@ fn bodies_apart_joined_keep_their_faces() {
     );
 }
 
-/// Two cubes united, `b` touching `a` (0..10 cubed) only at its edge or vertex: two solids,
+/// Two cubes united, `b` touching `a` (0..10 cubed) only along its edge: two solids,
 /// 12 faces, volume 2000, Full-clean, each face from one operand face on its geometry.
 /// (SolidCraft also counts 24 edges, the shared edge one copy per cube; scx keeps the edge
 /// once with four uses, which its Full check accepts.)
@@ -344,12 +347,44 @@ fn cubes_touching_along_an_edge_unite_into_two_solids() {
 }
 
 /// `cubes_touching_along_an_edge_or_at_a_vertex_unite_into_two_solids`, its vertex case:
-/// cubes sharing a vertex. scx keeps the one vertex both cubes' faces meet at, which the Full
-/// check finds `VertexNotManifold`.
+/// cubes sharing a vertex. Two solids, 12 faces, volume 2000, each face from one operand
+/// face on its geometry. scx keeps the one vertex both cubes' faces meet at (a vertex contact
+/// keeps one shared vertex and two outer shells, 04 D5/BO7), so its Full check lists exactly
+/// one `VertexNotManifold { pieces: 2 }` there and nothing else; SolidCraft's check passes
+/// it, since solidcore has no vertex-manifold test and splits the vertex into one copy per
+/// cube. Neither is wrong about the solid: docs/12 `check-passes-non-manifold-vertex`
+/// (PF3050, closed as a recorded difference). The pin's two coincident vertices would fail
+/// scx's own Full check instead (vertex clearance, shells touching where no record holds it).
 #[test]
-#[ignore = "PF3050: the union of cubes touching at a vertex keeps one non-manifold vertex"]
 fn cubes_touching_at_a_vertex_unite_into_two_solids() {
-    touching_cubes_unite_into_two_solids("vertex", &boxed([10.0; 3], [20.0; 3]));
+    let a = boxed([0.0; 3], [10.0; 3]);
+    let b = boxed([10.0; 3], [20.0; 3]);
+    let t = traced(&a, &b, BooleanOp::Union);
+    let body = t.body();
+    assert_eq!(solids(body), 2);
+    assert_eq!(body.faces().count(), 12);
+    let v = volume(body);
+    assert!((v - 2000.0).abs() < 1e-6 * 2000.0, "{v}");
+    let corner = body
+        .vertices()
+        .find(|v| v.point() == Point3::new(10.0, 10.0, 10.0))
+        .expect("the shared corner")
+        .id();
+    let doc = Document::default();
+    let r = scx_check::check(body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert_eq!(r.class, Class::Solid, "{r:?}");
+    assert_eq!(
+        r.list,
+        [Finding::VertexNotManifold {
+            vertex: corner,
+            pieces: 2
+        }],
+        "{r:?}"
+    );
+    assert!(r.undecided.is_empty(), "{r:?}");
+    t.verified(&[&a, &b]);
+    let faces = t.faces(&[&a, &b]);
+    assert!(faces.iter().all(|(_, _, o)| o.len() == 1), "{faces:?}");
 }
 
 /// `a_cut_leaving_pieces_along_a_line_gives_two_solids`: two opposite quarters of a slab cut
