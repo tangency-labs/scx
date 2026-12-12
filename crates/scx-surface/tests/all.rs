@@ -53,6 +53,7 @@ mod ruled_strip;
 mod same_revolution;
 mod sc_b12_geodesic;
 mod sc_b31_datum;
+mod sc_b32_axis;
 mod seam_moved_extrusion;
 mod second_partials;
 mod skinned;

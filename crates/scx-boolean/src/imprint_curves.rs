@@ -373,6 +373,7 @@ pub(crate) fn imprint_kept(
         readings: crate::reading::Readings::default(),
         tangent: Vec::new(),
         pinch: None,
+        links: None,
     };
     let ff = FaceFace {
         sections: kept

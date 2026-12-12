@@ -193,9 +193,8 @@ fn trough() -> Brep {
 }
 
 /// The cradle the pin builds: the block [0, 218] x [0, 90] x [0, 60] less the trough, two
-/// solids meeting along x = 109, z = 0 at an edge of four fins. The block less the trough in
-/// one cut is refused (below), so each half is cut on its own and the halves joined along
-/// that line.
+/// solids meeting along x = 109, z = 0 at an edge of four fins, each half cut on its own and
+/// the halves joined along that line (the one cut builds the same, below).
 fn cradle() -> Brep {
     let half = |x: f64| {
         go(
@@ -216,26 +215,41 @@ fn cradle() -> Brep {
     cradle
 }
 
-/// PF2887: the block less the trough in one cut. The trough touches the bottom along the
-/// whole of x = 109; opening the bottom there leaves two solids that share nothing, a body
-/// split, so the cut is refused by name (Brett's sub-resolution ruling (c), 12-10). The pin
-/// builds the two solids meeting at an edge of four fins, as [`cradle`] does; scx before
-/// PF2887 opened the bottom and built the two solids apart: the wall recorded `Opened`, the split not seen.
+/// PF2887, `PF3057`: the block less the trough in one cut. The trough touches the bottom
+/// exactly along the whole of x = 109, the sole link between the two halves: the cut is the
+/// cradle, two solids meeting at an edge of four fins (the pin's answer, ruling B of 12-12),
+/// of the block less the trough's segment below z = 60 over its 90,
+/// `218 90 60 - 90 (100^2 acos 0.4 - 40 sqrt(100^2 - 40^2))`, proved, nothing opened.
+/// Changed on purpose: PF2887 refused it `ThinnerThanResolution` as a split (opening the
+/// bottom there left two solids sharing nothing), and scx before PF2887 built them apart.
 #[test]
-fn a_trough_touching_the_bottom_along_its_length_is_refused_as_a_split() {
-    let got = run(
+fn a_trough_touching_the_bottom_along_its_length_cuts_the_cradle_at_an_edge_of_four_fins() {
+    let cut = go(
         &blk([0.0; 3], [218.0, 90.0, 60.0]),
         &trough(),
         BooleanOp::Subtract,
+        "one cut",
     );
+    assert_eq!(solids(&cut), 2, "one cut");
+    assert_eq!(
+        cut.edges().filter(|e| e.fins().len() == 4).count(),
+        1,
+        "one cut: one edge of four fins"
+    );
+    assert!(cut.removed().is_empty(), "one cut: nothing opened");
+    proved(&cut, "one cut");
+    let segment =
+        100.0_f64.powi(2) * 0.4_f64.acos() - 40.0 * (100.0_f64.powi(2) - 40.0_f64.powi(2)).sqrt();
+    let want = 218.0 * 90.0 * 60.0 - 90.0 * segment;
+    let v = volume(&cut);
     assert!(
-        matches!(
-            got,
-            Err(BooleanError::Refused(
-                scx_boolean::BooleanRefusal::ThinnerThanResolution { .. }
-            ))
-        ),
-        "{got:?}"
+        (v - want).abs() <= 1e-9 * want,
+        "one cut: {v} against {want}"
+    );
+    let halves = volume(&cradle());
+    assert!(
+        (v - halves).abs() <= 1e-9 * want,
+        "one cut: {v} against the halves' {halves}"
     );
 }
 

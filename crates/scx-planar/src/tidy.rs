@@ -23,9 +23,11 @@
 //! | `meet_at_shared_ends(&mut [Piece], gap)` | [`meet_at_shared_ends`] returning the pieces |
 //! | `near`: a conic within the sag of 256 chords, an ellipse of 1024, a spline never | [`near`]: decided on every kind, by bisecting the parameter under a speed bound or halving a hyperbola inside its control triangle, charged to a budget |
 
+use core::fmt;
 use std::f64::consts::{PI, TAU};
 
 use scx_num::budget::{Budget, Exhausted};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 
@@ -255,6 +257,58 @@ fn speed_bound(piece: &Segment) -> Option<f64> {
     }
 }
 
+/// Why [`near`] gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum NearError {
+    /// The point has an infinite or NaN coordinate: it is near nothing, and not known to be
+    /// far from anything.
+    PointNotFinite,
+    /// The tolerance is infinite or NaN.
+    ToleranceNotFinite,
+    /// The budget ran out before the answer was decided.
+    Exhausted(Exhausted),
+}
+
+impl NearError {
+    /// The cause's kind: the caller's input is at fault, or the budget was short.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::PointNotFinite | Self::ToleranceNotFinite => ErrorKind::Refused,
+            Self::Exhausted(e) => e.kind(),
+        }
+    }
+
+    /// A stable name for the cause.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::PointNotFinite => "PointNotFinite",
+            Self::ToleranceNotFinite => "ToleranceNotFinite",
+            Self::Exhausted(_) => "Exhausted",
+        }
+    }
+}
+
+impl fmt::Display for NearError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PointNotFinite => f.write_str("the point has a non-finite coordinate"),
+            Self::ToleranceNotFinite => f.write_str("the tolerance is not finite"),
+            Self::Exhausted(e) => e.fmt(f),
+        }
+    }
+}
+
+impl core::error::Error for NearError {}
+
+impl From<Exhausted> for NearError {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
 /// Whether `p` lies within `tol` of `piece`.
 ///
 /// A line, an arc and a circle are decided exactly ([`Segment::distance_to`], the radial
@@ -270,15 +324,23 @@ fn speed_bound(piece: &Segment) -> Option<f64> {
 ///
 /// # Errors
 ///
-/// [`Exhausted`] when the budget runs out before it decides.
-pub fn near(piece: &Segment, p: Point2, tol: f64, budget: &mut Budget) -> Result<bool, Exhausted> {
+/// [`NearError::PointNotFinite`] for a point with an infinite or NaN coordinate,
+/// [`NearError::ToleranceNotFinite`] for an infinite or NaN tolerance (checked at entry, before
+/// any work is charged); [`NearError::Exhausted`] when the budget runs out before it decides.
+pub fn near(piece: &Segment, p: Point2, tol: f64, budget: &mut Budget) -> Result<bool, NearError> {
+    if !(p.x.is_finite() && p.y.is_finite()) {
+        return Err(NearError::PointNotFinite);
+    }
+    if !tol.is_finite() {
+        return Err(NearError::ToleranceNotFinite);
+    }
     match *piece {
         Segment::Conic {
             start,
             apex,
             end,
             weight,
-        } => return near_conic(p, [start, apex, end], weight, tol, budget),
+        } => return Ok(near_conic(p, [start, apex, end], weight, tol, budget)?),
         Segment::Circle { centre, radius, .. } => {
             return Ok((p.distance(centre) - radius).abs() <= tol);
         }
@@ -458,6 +520,45 @@ mod tests {
         );
         assert!(!near(&h, v(1.0, -1.0), 1e-3, &mut budget).unwrap());
         let mut none = Budget::new(0);
-        assert!(near(&e, v(9.0, 9.0), 1e-6, &mut none).is_err());
+        assert!(matches!(
+            near(&e, v(9.0, 9.0), 1e-6, &mut none),
+            Err(NearError::Exhausted(_))
+        ));
+    }
+
+    /// A point or a tolerance that is infinite or NaN is refused by name, on every kind of
+    /// piece and before any work is charged (a spent budget still names the input).
+    #[test]
+    fn near_refuses_a_point_or_tolerance_that_is_not_finite() {
+        let h = Segment::rational(v(0.0, 0.0), v(1.0, 1.0), v(2.0, 0.0), 2.0).unwrap();
+        let pieces = [
+            Segment::line(v(0.0, 0.0), v(1.0, 0.0)),
+            Segment::circle(v(0.0, 0.0), 1.0, Sense::Forward),
+            Segment::arc(v(0.0, 0.0), at(0.0), at(1.0), Sense::Forward),
+            Segment::cubic(v(0.0, 0.0), v(1.0, 1.0), v(2.0, 1.0), v(3.0, 0.0)),
+            quarter(0.0),
+            h,
+        ];
+        let mut spent = Budget::new(0);
+        for piece in &pieces {
+            for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                for p in [v(bad, 0.0), v(0.0, bad)] {
+                    assert_eq!(
+                        near(piece, p, 1e-6, &mut spent),
+                        Err(NearError::PointNotFinite),
+                        "{piece:?} {p:?}"
+                    );
+                }
+                assert_eq!(
+                    near(piece, v(0.5, 0.0), bad, &mut spent),
+                    Err(NearError::ToleranceNotFinite),
+                    "{piece:?} {bad}"
+                );
+            }
+            assert_eq!(NearError::PointNotFinite.kind(), ErrorKind::Refused);
+        }
+        // a finite point and tolerance still decide
+        let mut budget = Budget::unlimited();
+        assert_eq!(near(&pieces[0], v(0.5, 0.0), 1e-9, &mut budget), Ok(true));
     }
 }

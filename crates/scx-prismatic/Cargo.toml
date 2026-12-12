@@ -13,13 +13,13 @@ scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-check = { path = "../scx-check" }
+scx-curve = { path = "../scx-curve" }
 scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
 scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
 
 [dev-dependencies]
-scx-curve = { path = "../scx-curve" }
 scx-mass = { path = "../scx-mass" }
 scx-surface = { path = "../scx-surface" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
