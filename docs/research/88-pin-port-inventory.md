@@ -89354,3 +89354,57 @@ slow-downs: none measured (table above; the memo's lookup and copy on a miss add
 noise on the refusals and on block u cylinder and sphere - block); peak RSS about +4 to 5 MB, rough.
 pin-shape: none (the pin's memo is a net's or a thread's; here it is the surface's, used by every
 enclosure). solidcore bugs: none.
+## coil-mass-1 as built (PF3133, PF3136, 12-06)
+
+**PF3133 (scx-mass).** A coil cut by a plane `x = c` through its tube has a tube face about the
+profile's seam (the outer equator, `v = 0`; the plane's section touches it at both ends), whose
+pcurves run below the net's first knot in `v` (PF3016 keeps such feet a period off). The face's
+integrals took their break lines (`surface_breaks`) and cell lines (`cell_lines`) on the net's own
+knots only, so an inner integral ran across the copy of the knot at `v = -1/4` unsplit. Its rule's
+cuts changed with the trim, `G` jumped by about 4e-7 of itself at points of the trim (probe: a
+depth-48 piece 5e-16 wide whose rules still differ by 1e-22), and the outer rule gave up
+(`Defect(StepControl)`, all 18 coil-review-1 results) or, where it did not, measured the part
+1.6e-9 off (14.625190276530546 against 14.625190253170842, the first test coil). The cause is in
+`crates/scx-mass/src/breaks.rs` `surface_breaks` / `cell_lines`; the enclosure's `rough` already
+took the copies (PF826). Now one helper, `breaks::net_lines`, gives a closed net's knot lines on
+every copy a whole period over that meets the range (each meeting end knot once); `surface_breaks`,
+`cell_lines` and the enclosure's `rough` all use it. A range on the net's own knots gets the same
+lines as before (unit test). Not a retry: the lines are chosen up front from the surface.
+
+Truth: the screw motion sweeps `rho dA dtheta` and `x = rho cos theta`, so over whole turns the part
+`x >= c` is `T int 2 rho acos(c / rho) 2 sqrt(r^2 - (rho - R)^2) d rho` (tanh-sinh). All three test
+coils (R 5 r 0.8 pitch 4 two turns x = 4.6; R 2.5 r 0.3 pitch 1.5 four turns x = 2.35; R 1 r 0.9
+pitch 2 two turns x = 0.55), intersect and subtract, are within 1e-9 (the first 1.6e-15). The pin
+builds and measures each: 14.625190253163009, 1.7664159370400474, 10.013411380844628 (off by its
+sweep tolerance).
+
+Costs, the volume op alone (instructions:u, best of 3, one core, release-like test build with
+debug assertions off; pin: run minus the run without volume; scx: the same in a probe test):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| R5 x 4.6 intersect | 9,180M (1.6e-9 off) | 510.9M | 836.2M (0.61x) |
+| R5 x 4.6 subtract | 9,175.5M (off) | 505.6M | 519.5M (0.97x) |
+| R2.5 x 2.35 intersect | 4,156.8M StepControl | 887.1M | 1,131.6M (0.78x) |
+| R2.5 x 2.35 subtract | 4,147.7M StepControl | 878.3M | 708.5M (1.24x) |
+
+The 9 `mass_unsupported` results near `x = R + r` (coil-review-1) are not fixed: the boolean's
+shell placement asks `volume_sign` of a sub-millimetre lens (each turn's cap past `x = R + r -
+1e-3`, about 1e-5 mm^3), and `sign_of` settles at an enclosure about +-3e-3 wide on every coil
+(R 4: +-3.2e-3; R 10: +-6.9e-2), hundreds of times the lens. It fails only on lenses at turn
+`k >= 1` (u = 2 pi k); the 0.75-turn coil's lens at u = 0 builds (1.4788e-6). Left for a new row.
+
+**PF3136 (scx-check).** `corner::edge_bound`'s seam disc guard asked for `seam + 2 band`, but a
+face read within `fg` of its pole factor's surface rests its term on a segment up to
+`2 band + 2 fg` long (`face_term`). The guard is now per face, `clear_of_seam(seam, inner, band,
+fg)` with `segment(band, fg)`, the same helper the path asks use: a face whose segment may enter
+the disc gives no term. Never looser than before; with `fg = 0` the same. Test
+`a_pole_face_s_gap_keeps_its_band_segment_out_of_the_seam_disc`. Cost not measured: one comparison
+per face per `edge_bound` call.
+
+Tests added: scx-mass `patch::tests::a_range_past_a_closed_net_s_ends_breaks_on_its_copies_knots`;
+scx-rig `a_coil_cut_by_a_plane_through_its_tube_measures`; scx-check (above). Removed: scx-mass
+`breaks::tests::knots_inside_are_distinct` (it tested the private `inside`, now folded into
+`net_lines`; the new patch test covers its case: distinct knots strictly inside). retries: none.
+slow-downs: none (the measured volume op costs 4.7-18x less than main on these cases); not
+measured: PF3136 (one comparison). sampled: none. solidcore bugs: none. pin-shape: none.
