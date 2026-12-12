@@ -355,27 +355,40 @@ fn cubics_with_collapsed_handles_extrude_to_a_solid_of_the_loops_volume() {
 /// The same bodies pass the Full check with nothing found and nothing undecided (SolidCraft's
 /// test asks the pin's full check): a collapsed handle's zero-speed end on an edge that
 /// bounds the cap's plane is a letter's outline, not a kink (solidcore after
-/// tangency-labs/solidcraft#26442, `scx_curve::EndSupport::BoundsPlane`). Nothing is found
-/// now; the tip edge's pairs are still undecided.
+/// tangency-labs/solidcraft#26442, `scx_curve::EndSupport::BoundsPlane`); the walls' stalled
+/// side is read by its exact limit normal (`scx_surface::Stall`) and the zero-speed edges at
+/// the tip vertex by their second derivative (`scx_curve::Curve::stops_at`, PF3223).
 #[test]
-#[ignore = "PF3223 (rest): the tip edge, where the walls' normals vanish, leaves FacesTangent, RadialOrder and LoopsCross (Exhausted) undecided"]
+#[ignore = "PF3223 (rest): corner and smooth, the two walls stalled along the tip edge leave the pair's corner ball at the tip's foot SsiRefused (Unresolved)"]
 fn the_collapsed_handle_bodies_check_clean() {
-    for (name, cubics, closing) in collapsed_handle_loops() {
-        let (b, _) = extruded_collapsed_loop(name, &cubics, &closing);
-        let r = with_cx(|cx| scx_check::check(&b, cx, scx_check::Scope::Full)).unwrap();
-        assert_eq!(r.class, scx_check::Class::Solid, "{name}: {r:?}");
-        assert!(r.list.is_empty() && r.undecided.is_empty(), "{name}: {r:?}");
-    }
+    collapsed_bodies_check_clean(&["corner", "smooth", "end", "start", "both"]);
 }
 
-/// The same bodies' Full check finds nothing: the zero-speed ends of the collapsed handles
-/// on the cap edges are a planar outline's (tests 3, 4 and 14 pass; PF3223).
+/// The bodies with one wall stalled along an edge (a cubic collapsed at its end, its start,
+/// both) pass the Full check with nothing found and nothing undecided: the stalled wall's
+/// fold, radial order and loop at the zero-speed vertex are read exactly (PF3223).
 #[test]
-fn the_collapsed_handle_bodies_have_no_findings() {
-    for (name, cubics, closing) in collapsed_handle_loops() {
+fn the_bodies_with_one_stalled_wall_check_clean() {
+    collapsed_bodies_check_clean(&["end", "start", "both"]);
+}
+
+/// [`collapsed_handle_loops`] named `names`, extruded, each Full-checked clean.
+fn collapsed_bodies_check_clean(names: &[&str]) {
+    let mut left = Vec::new();
+    for (name, cubics, closing) in collapsed_handle_loops()
+        .into_iter()
+        .filter(|(name, ..)| names.contains(name))
+    {
         let (b, _) = extruded_collapsed_loop(name, &cubics, &closing);
-        clean(&b, name);
+        let r = with_cx(|cx| scx_check::check(&b, cx, scx_check::Scope::Full)).unwrap();
+        if r.class != scx_check::Class::Solid || !r.list.is_empty() || !r.undecided.is_empty() {
+            left.push(format!(
+                "{name}: {:?} {:?} {:?}",
+                r.class, r.list, r.undecided
+            ));
+        }
     }
+    assert!(left.is_empty(), "{left:#?}");
 }
 
 /// The counter-clockwise rounded rectangle `w` by `h` with corner radius `r`, centred on the

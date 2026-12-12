@@ -34,7 +34,7 @@
 //! A stretch counts only at an end that is a vertex of the trim's edge at which the edge's
 //! faces are tangent ([`tangent_end`], the rest of the fork's `sm_IsZeroSpeedTangentEnd`), or
 //! (solidcore after tangency-labs/solidcraft#26442) of an edge bounding a plane where the trim
-//! stops exactly ([`bounds_plane`], [`exact_zero_leg`]: a letter's collapsed handle on a cap):
+//! stops exactly ([`bounds_plane`], [`scx_curve::exact_zero_leg`]: a letter's collapsed handle on a cap):
 //! elsewhere coincident end control points are a kink, and the reading stands.
 //!
 //! The work charged is one unit per reading; the bound runs only on a trim with a reading
@@ -223,7 +223,7 @@ struct Fault {
 /// [`stretch`]): the trim's end is the edge's end, and the faces of the edge's uses are
 /// tangent there ([`faces_tangent`]), or (solidcore after tangency-labs/solidcraft#26442) the
 /// edge bounds a plane ([`bounds_plane`]) and the trim stops there exactly
-/// ([`exact_zero_leg`]). Either way the stretch is then certified on the surface
+/// ([`scx_curve::exact_zero_leg`]). Either way the stretch is then certified on the surface
 /// ([`certify_stretch`]), the solidcore fix's `stretch_clears_on_surface`.
 fn tangent_end(u: Use<'_>, trim: &NurbsCurve<2>, interval: Extent1d, end: usize) -> bool {
     let dom = trim.domain();
@@ -235,27 +235,7 @@ fn tangent_end(u: Use<'_>, trim: &NurbsCurve<2>, interval: Extent1d, end: usize)
     };
     (edge_end - param).abs() <= near
         && (faces_tangent(u.edge(), edge_end)
-            || (bounds_plane(u.edge()) && exact_zero_leg(trim.points(), end)))
-}
-
-/// Whether the control points `points` stop exactly at end `end` (0: the start, 1: the end):
-/// the end leg zero (the two end points the same point) and the next leg not, so the speed
-/// vanishes there and the limit tangent is that next leg's direction, with no threshold read
-/// (the planar rule of [`scx_curve::EndSupport::BoundsPlane`]).
-fn exact_zero_leg<P: PartialEq>(points: &[P], end: usize) -> bool {
-    let n = points.len();
-    if n < 3 {
-        return false;
-    }
-    let (i, j, k) = if end == 0 {
-        (0, 1, 2)
-    } else {
-        (n - 1, n - 2, n - 3)
-    };
-    match (points.get(i), points.get(j), points.get(k)) {
-        (Some(e), Some(x), Some(y)) => e == x && x != y,
-        _ => false,
-    }
+            || (bounds_plane(u.edge()) && scx_curve::exact_zero_leg(trim.points(), end)))
 }
 
 /// Whether the faces of the uses of `edge` are tangent at the edge's parameter `t`

@@ -93,7 +93,7 @@ pub use cubic::{
     CubicCheck, CubicError, CubicPiece, CubicStanding, CubicTest, Undecided, check_cubic,
     cubic_chord_bound, cubic_pieces, cubic_standing,
 };
-pub use curve::{Curve, Curve2};
+pub use curve::{Curve, Curve2, exact_zero_leg};
 pub use deform::{DeformError, Deformed, EndTangent, EndTarget};
 pub use edit::ParamShift;
 pub use error::{CurveError, Degenerate, Part, SemiAxis, Unsupported};
