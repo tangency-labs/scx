@@ -2,6 +2,8 @@
 //! The entity plan of a body: its shells and their faces as entity ids, read from the exchange
 //! without building geometry. SP2 to SP4 fill each face with its surface, loops and edges.
 
+use std::collections::BTreeSet;
+
 use scx_p21::error::EntityCause;
 use scx_p21::product::BodyKind;
 use scx_p21::{Exchange, Instance, P21Error, Param};
@@ -42,7 +44,8 @@ pub struct FacePlan {
 /// One shell of a body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShellPlan {
-    /// The `CLOSED_SHELL` or `OPEN_SHELL` (the shell an oriented shell wraps).
+    /// The `CLOSED_SHELL` or `OPEN_SHELL` (the shell an oriented shell wraps); for a face
+    /// read on its own ([`Unlisted::Face`]), the face.
     pub entity: u64,
     /// Its role in the body.
     pub role: ShellRole,
@@ -274,5 +277,106 @@ pub(crate) fn body(
             Ok((SolidOrSheet::Sheet, shells))
         }
         _ => Err(wrong(e, id, "a body this crate reads")),
+    }
+}
+
+/// What an item of the file's unlisted topology is read as ([`unlisted`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unlisted {
+    /// A solid or surface model, read as wherever a representation lists it.
+    Body(BodyKind),
+    /// A shell no solid, model or other shell lists: a sheet of that one shell.
+    Shell,
+    /// A face no shell lists: a sheet of that one face.
+    Face,
+}
+
+/// The shells a file may hold outside any solid or surface model.
+const SHELL_ITEMS: [&str; 4] = [
+    "CLOSED_SHELL",
+    "OPEN_SHELL",
+    "ORIENTED_CLOSED_SHELL",
+    "ORIENTED_OPEN_SHELL",
+];
+/// The faces a file may hold outside any shell.
+const FACE_ITEMS: [&str; 4] = ["ADVANCED_FACE", "FACE_SURFACE", "FACE", "ORIENTED_FACE"];
+/// How deep a parameter's lists are searched for references: the pin's bound in
+/// `solidcore_step::topology::roots`.
+const REFER_DEPTH: usize = 64;
+
+/// The topology a file holds outside any representation, as bodies to read (a file of bare
+/// geometry, or one whose topology no shape representation lists): every solid or surface
+/// model no other entity refers to, then every shell no solid, model or other shell lists,
+/// then every face no shell lists (each a one-face sheet), in id order within each. A
+/// presentation's reference (a style, a layer, an invisibility) does not count: a styled loose
+/// shell is still unlisted. The pin's `solidcore_step::topology::roots`.
+pub(crate) fn unlisted(ex: &Exchange) -> Vec<(u64, Unlisted)> {
+    fn refer(p: &Param, out: &mut BTreeSet<u64>, depth: usize) {
+        match p {
+            Param::Ref(id) => {
+                out.insert(*id);
+            }
+            Param::List(items) if depth < REFER_DEPTH => {
+                for q in items {
+                    refer(q, out, depth + 1);
+                }
+            }
+            Param::Typed { value, .. } if depth < REFER_DEPTH => refer(value, out, depth + 1),
+            _ => {}
+        }
+    }
+    let presentation = |name: &str| {
+        name.ends_with("STYLED_ITEM")
+            || matches!(name, "PRESENTATION_LAYER_ASSIGNMENT" | "INVISIBILITY")
+    };
+    let mut referenced = BTreeSet::new();
+    for (_, e) in ex.instances() {
+        for r in e.records().iter().filter(|r| !presentation(&r.name)) {
+            for p in &r.params {
+                refer(p, &mut referenced, 0);
+            }
+        }
+    }
+    let kind = |name: &str| {
+        scx_p21::product::body_kind(name)
+            .map(Unlisted::Body)
+            .or_else(|| SHELL_ITEMS.contains(&name).then_some(Unlisted::Shell))
+            .or_else(|| FACE_ITEMS.contains(&name).then_some(Unlisted::Face))
+    };
+    let mut out: Vec<(u64, Unlisted)> = ex
+        .instances()
+        .filter(|(id, _)| !referenced.contains(id))
+        .filter_map(|(id, e)| kind(e.name()).map(|k| (id, k)))
+        .collect();
+    let rank = |k: &Unlisted| match k {
+        Unlisted::Body(_) => 0,
+        Unlisted::Shell => 1,
+        Unlisted::Face => 2,
+    };
+    out.sort_by_key(|(id, k)| (rank(k), *id));
+    out.dedup_by_key(|(id, _)| *id);
+    out
+}
+
+/// An unlisted item's kind and shells ([`unlisted`]): a solid or model as [`body`] reads it,
+/// a shell or face on its own as a sheet of it.
+pub(crate) fn unlisted_body(
+    ex: &Exchange,
+    id: u64,
+    kind: Unlisted,
+) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
+    match kind {
+        Unlisted::Body(k) => body(ex, id, k),
+        Unlisted::Shell => Ok((SolidOrSheet::Sheet, vec![shell(ex, id, ShellRole::Sheet)?])),
+        Unlisted::Face => Ok((
+            SolidOrSheet::Sheet,
+            vec![ShellPlan {
+                entity: id,
+                role: ShellRole::Sheet,
+                closed: false,
+                reversed: false,
+                faces: vec![face(ex, id)?],
+            }],
+        )),
     }
 }

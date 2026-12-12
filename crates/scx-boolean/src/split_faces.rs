@@ -66,7 +66,7 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Draft, EdgeShape, Entity, FaceId, Operand, Origin};
-use scx_curve::circle_gap::{conic_terms, distance_range};
+use scx_curve::circle_gap::{conic_terms, distance_range, same_circle};
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Recorded};
@@ -706,21 +706,6 @@ fn one_line(c: &Cut, a: &scx_curve::Line, d: &Cut, b: &scx_curve::Line, zone: f6
     })
 }
 
-/// Whether circles `a` and `b` are one circle to within `zone`: the same centre and radius,
-/// and planes whose tilt moves the rim no more than it.
-fn one_circle(a: &scx_curve::Circle, b: &scx_curve::Circle, zone: f64) -> bool {
-    let (ra, rb) = (a.radius().mm(), b.radius().mm());
-    let tilt = a
-        .frame()
-        .z()
-        .as_vec()
-        .cross(b.frame().z().as_vec())
-        .length();
-    a.frame().origin().distance(b.frame().origin()) <= zone
-        && (ra - rb).abs() <= zone
-        && tilt * ra.max(rb) <= zone
-}
-
 /// Where two circles in their own planes touch: each tangent, within `zone`, to the line
 /// where their planes meet, at one point of it, within `zone`; `None` where they cross, miss
 /// or are one circle. Two circles meet only on that line, and a circle tangent to it meets it
@@ -853,7 +838,7 @@ fn crossed(
                     _ => None,
                 };
                 let one = match (frame, &c.curve, &d.curve) {
-                    (None, Curve::Circle(a), Curve::Circle(b)) => one_circle(a, b, zone),
+                    (None, Curve::Circle(a), Curve::Circle(b)) => same_circle(a, b, zone),
                     (None, Curve::Line(a), Curve::Line(b)) => one_line(c, a, d, b, zone),
                     _ => false,
                 };

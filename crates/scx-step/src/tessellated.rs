@@ -164,7 +164,7 @@ pub fn is_name(name: &str) -> bool {
         && !name.ends_with("REPRESENTATION")
 }
 
-fn is_item(e: &Instance) -> bool {
+pub(crate) fn is_item(e: &Instance) -> bool {
     e.records().iter().any(|r| is_name(&r.name))
 }
 

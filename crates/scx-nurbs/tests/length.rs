@@ -337,8 +337,8 @@ fn a_bracket_past_the_piece_cap_says_so() {
 
 /// The cone frustum's top arc (the pin's #14434 case): a rational quadratic quarter circle
 /// of radius `10 - 6 tan 30` at z = 6 over `[1, 1.25]`, its homogeneous points as dumped.
-/// A bracket a thousandth of its corner's tolerance wide is certified, and its floor is the
-/// pin's floor law's prediction within the law's own spread.
+/// A bracket a thousandth of its corner's tolerance wide is certified, and its floor is at
+/// most the pin's floor law's prediction, within the law's own spread above.
 #[test]
 fn the_cone_frustum_arc_floor_follows_the_floor_law() {
     let s = FRAC_1_SQRT_2;
@@ -366,9 +366,11 @@ fn the_cone_frustum_arc_floor_follows_the_floor_law() {
     let at = arc.length_bracket(ivl, 0.0).unwrap();
     assert_eq!(at.short, Some(Short::Floor));
     let predicted = 9.672_260_325_999_105e-8 * (21.0_f64 / 375.0).powf(2.0 / 3.0);
+    // PF2990: the piece's own least weight and each input rounding counted once put the floor
+    // a fifth under the law's (0.79 of it); the law's spread is kept above
     let ratio = at.width() / predicted;
     assert!(
-        (0.84..=1.19).contains(&ratio),
+        (0.7..=1.19).contains(&ratio),
         "floor {:e}, predicted {predicted:e}",
         at.width()
     );

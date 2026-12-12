@@ -87595,6 +87595,46 @@ Check lines: sampled: none. retries: none. slow-downs: none measured (the knot-l
 knots per centred piece, before its four enclosures); rand 0 union 1.56x the pin, as declared for subres-weld-4.
 pin-shape: none. solidcore bugs: none new.
 
+
+## PF2990 as built (12-06, area-length-param-1): a NURBS piece's bracket at the piece's own rounding
+
+A piece of a knot span took its Bezier points by blossoming on the piece (PF2982), each point within the span's rounding, `gamma_(9p + 3)` times the span's size, however short the piece; the chord, the cone's coefficients (differences of those points) and the speed bound carried that rounding, over the span's least weight (squared for the speed). So a short sub-range floored at the span's rounding (length-review-1 note 1: 178 of the reviewer's 400 NURBS cases `Short::Floor` at a millionth of the length, the worst bracket `[0, 1.2e8]` for a length of `3.7e-9`).
+
+- `Span::of` keeps the derivative's B-spline points, `p (h_(s+1) - h_s) / (t_(s+p) - t_s)`, with their rounding per unit parameter, `gamma_(9p + 3) R`, `R` the largest `p (|h_s| + |h_(s+1)|) / dt` (`rounding_d`). `Span::hodograph` blossoms them on `[a, b]` times `b - a`: the differences the cone and speed take, within the piece's share of the span's rounding.
+- `Span::piece` takes the differences from the points first; on a span asked over a short part (`Span::for_part`: the derivative's rounding over the part under a 64th of the points'), where the rounding is more than a sixteenth of the part halving narrows and the derivative's would round less, again from the derivative (`Span::piece_on`), the chord then also as their sum (`(h_b - h_a) / w_b - h_a (w_b - w_a) / (w_a w_b)`, the narrower of it and the ends), and keeps the narrower bracket. A piece far above its floor pays for one pass. A part as long as its span keeps the points' floor: with the derivative everywhere the cubic over its domain asked no width ran to the piece cap, 0.54G to 2.5G, for a bracket 12 times narrower.
+- The derivative pass is not taken where the differences fall below `2^-450` (times the least weight): their squares would underflow and the lengths read 0 (a line's `[-1e-300, 0]` was bracketed below its length in a first build; `extend_by.rs` `a_vanishing_mirrored_length` caught it).
+- A piece's least weight is its Bezier weights' least less their rounding (the weight on it a convex combination of them) where that is above the span's.
+- The coefficients' input rounding is the norm of the per-coordinate bounds (`sqrt 3`), each term once: the pin's `p (...)` factor also multiplied the weight and point terms, which carry no `p`.
+- `blossom` is a free function over any points and knots (the derivative's too); module docs gain "The piece's own rounding".
+- Reviewer corpus (length-review-1-work, 400 NURBS cases, 50-digit truths, widths 0 and a millionth): 0 misses before and after; at a millionth, met 196 -> 379, `Floor` 178 -> 21 (whole domains or spans with weights near 1e-9, within 4e-5), `Cap` 26 -> 0; asked no width, `Cap` 48 -> 19.
+- Tests: `conic_length.rs` `rational_far` (a cubic at 1e4 with weights 2e-9 and 5e-9) over `[0.3, 0.3000001]` and `[0.5, 0.5 + 3e-13]`, strict, at width 0 and met at a millionth; before, `[0, 1.4e13]` at the cap and `[0, 1.2e8]` at its floor.
+- Costs, op only (one `length_bracket` per process), instructions:u on one core, best of 9, release, same host; the pin's `length_bound` (refusals as it gives them):
+
+| case | pin | scx main | scx branch |
+|---|---|---|---|
+| `rational_far` [0.5, 0.5 + 3e-13], a millionth | 19.5M, refused (floor inf) | 0.088M, `[0, 1.2e8]` Floor | 0.033M, met, 1 piece |
+| `rational_far` [0.3, 0.3000001], a millionth | 1,136M, refused (cap) | 1,061M, `[0, 1.4e13]` Cap | 0.034M, met, 1 piece |
+| cubic over [0, 1], a millionth | 25.2M | 12.15M | 12.57M (1.03x) |
+| same, 1e-8 | 212M | 131.9M | 127.8M |
+| same, no width (to its floor) | 1,123M | 539M | 537M |
+
+- Callers asking a width: the scx-repair (hold, snap, cusps), scx-blend (corner) and scx-boolean (removed) Floor refusals, counted over their tests (3272 passed, 0 failed), are 0 on main and 0 on the branch.
+
+- Tests changed: `crates/scx-nurbs/tests/length.rs` `the_cone_frustum_arc_floor_follows_the_floor_law` now holds the floor at 0.7 to 1.19 of the pin's law (was 0.84): the piece's own least weight and the inputs' rounding counted once put it at 0.79, a lower floor, kept on purpose.
+
+retries: none. slow-downs: none past 1.03x (the cubic at a millionth). sampled: none. pin-shape: none. solidcore bugs: none (the pin's restriction floors at its own inserted knots' rounding and refuses; PF2982 recorded it).
+
+## PF2991 as built (12-06, area-length-param-1): a hyperbola's length past |t| 355
+
+`Conic::Hyperbola`'s piece squared `sinh t` and `cosh t` for the speed and multiplied them for the end dot products, so past `|t|` near 355 they overflowed and the bracket was refused (`LengthError::Span`; length-review-1 note 2: 444 of 3124 hyperbola brackets).
+
+- `|T(t)| = cosh t sqrt(a^2 tanh^2 t + b^2)`, `tanh` as `sinh / cosh` rounded outward; at an end the dot product over `cosh t cosh m`, `a^2 tanh t tanh m + b^2`, and the cross product `ab sinh h` over the same, so `tan phi` per end is their ratio. The piece's common code takes each end's cross and dot (`ends`), the widest `tan phi` of the two: for the ellipse and parabola the same numbers as before (one cross product over the least dot).
+- Reviewer corpus: 444 refusals -> 0, 0 misses of 3568 brackets; every millionth met.
+- Tests: `conic_lengths.txt` gains the hyperbola 1 by 5 over [600, 600.5], 2 by 0.5 over [-700, -699.99] and 3 by 2 over [-2, 400], strict (50-digit quadrature), widths 0 and a millionth.
+- `at_most_by_halving` at its floor or cap sums the pieces once more and reads them, not `None` unread (the pin's `spline_at_most` the same; docs/12 `length-at-most-unread-at-its-floor`): the hyperbola 3 by 2 over [-2, 400] holds a millionth-wide bracket after one halving, at its floor, and was left unsettled.
+- Cost: the hyperbola 1 by 5 over [-2, 3] at a millionth, 1.32M -> 1.44M (1.09x: three divisions per end); the pin has no hyperbola record (its hyperbolas are B-splines).
+
+retries: none. slow-downs: 1.09x on an ordinary hyperbola bracket. sampled: none. pin-shape: none. solidcore bugs: `length-at-most-unread-at-its-floor`.
 ## PF2999 as built (12-06, area-contact-tangent-1): a rod lying on a plate
 
 SolidCraft's tangent repro (it replaces its own distance settle with `contact` / `faces_contact`): a cylinder of radius r
@@ -88193,6 +88233,18 @@ no feature removed (blocks 2e-5 apart, and a plain block): removed == 0.
 
 - retries: none. slow-downs: none (one sum over the body's removed list). sampled: none.
   solidcore bugs: none. pin-shape: none (the pin has no removed-feature record to report).
+
+## PF3005 slice 1 as built (12-06, area-rim-join-1): one closed-form "two circles are one" test
+
+rule2-review-1 A2 asks the rim join to replace the private one-circle tests rather than add another. This slice does that part only; the join itself is not built (see Open).
+
+- **The one test** (`scx-curve` `circle_gap`): `one_circle(a, ta, b, tb, reach)` (each piece within `reach` of the other's circle by `arc_gap`, the certified closed form already shared by the boolean and the checker, PF1179), `same_circle(a, b, reach)` (whole circles) and `whole_gap(a, b)` (`arc_gap` over a whole turn). Either sense: a bound on the point sets.
+- **Callers moved onto it** (their private bounds deleted): `scx-boolean` `contact.rs` band search skip (was a wrapper over `arc_gap`, now the shared `one_circle`); `split_faces.rs` circles off a plane (was centre, radius and tilt each within the zone, not their sum: two circles each term under the zone could be up to three zones apart; now the certified distance); `build.rs` edge join (was `circle_gap`, a sum bound whose tilt term compared the frames' raw normals although its doc spoke of senses; now `same_circle` plus the frames' normals on one side, as before. Signing the normals by sense, as the doc said, joined more pieces on the rod/thread union and cost it +7.3% (16.146G to 17.330G instructions:u, test profile); left as it was, open); `scx-blend` `touch.rs` (sum bound, twice the tilt) and `closed.rs` `circle_gap` (a one-way closed form to rounding, not an interval bound; now `whole_gap`).
+- **Not moved**: `scx-blend` `closed.rs` `circle_gap` is a one-way closed form exact for coaxial circles (`hypot(dz, dr)`), tighter there than `arc_gap` (2.115 against 2.062 for radii 10 and 10.5 two apart: `arc_gap` does not use that the height is constant), and is not a one-circle test; `scx-planar` `boolean.rs` `one_circle` reads 2D arcs (centre and radius in the sketch plane, no `Circle`), where centre distance plus radius difference is the exact in-plane bound; `scx-boolean` `faceface.rs` `circles_apart` is an order-keeping map bound for arc runs (`circles_run_along`), a different claim from "one circle".
+- **Behaviour**: the shared bound is certified and is the distance to rounding for coplanar circles (the rims here); the old sums were up to 2x looser (blend tilt) or not a bound (split_faces' per-term test). Pairs between the two bars change answer; the blend unit test now places each "other" circle exactly `k` reaches off at its farthest (its diagonal case was `hypot(0.5, 0.5) k`, under the reach at `k = 1.001`).
+- Tests: `scx-curve` `circle_gap::tests::arcs_of_one_circle_are_one_circle_and_others_are_not` (moved from `scx-boolean` `contact.rs` `band_tests`, same cases, plus `same_circle`), `coplanar_rims_moved_by_d_are_one_circle_within_d` (the rod/thread rims of `rod_into_thread`, moved 1e-13..3e-6 three ways); `scx-blend` `two_circles_are_one_only_within_the_reach` re-placed as above. No test removed.
+- Open (A2 proper, not built): the stage-2 whole-edge join of two operands' rims and its handing to the SSI as the `along` input (J6). On main the coplanar rims of the rod and thread are already one edge downstream where they cross (the two crescents between them are lenses, collapsed by `build/lens.rs`, PF2204), and on non-planar faces by `split_faces` above; the remaining rod failures in rod-nudge-2's sweep are the SSI's (PF3007/PF3008, scx-ssi, live) and the wedge (PF3006). Feeding a joined rim to the SSI needs an `along` input in rim-stretch-1's files.
+- Cost (instructions:u, P-core counter, one pinned core, test profile, whole test process `rod_into_thread::a_rod_run_into_a_threads_first_part_unites`, best of 3): main f110db41d4 16,145,658,266; branch 16,145,793,316 (+0.00%). The rn2 sweep's SEAMS[0] rows at d = 0, y 1e-9, x 1e-8 and x -1e-13 give the same answers on main and branch (faces 5/3/4 at y 1e-9 as unmoved; x 1e-8 u/rt WideEdge x2, tr ThinnerThanResolution on both). Pin: not run (no pin-side change; this slice is a cleanup).
 ## PF3014 as built (12-06, area-loft-rails-1): a side a rail runs in keeps its plane (SolidCraft #29456, after the pin)
 
 SolidCraft's report (gate 748 triage item 9): a half nose lofted along two rails overshoots its
@@ -88241,3 +88293,218 @@ SolidCraft PR #29456; the pin (ba1011fe0d) has the overshoot too.
   (new, four radius pairs). The pin has no unequal-radius test of its own. No tests removed.
 - sampled: none. retries: none. slow-downs: none (two refusals now build, under the pin;
   one cheaper check skipped under a turn). solidcore bugs: none. pin-shape: none.
+## PF3017 as built (12-12): STEP topology no representation lists
+
+SolidCraft gate 748 item 14 (case 2): a file whose one `OPEN_SHELL` no representation lists read
+as no bodies (`ImportWarning::NoBodies`); the pin reads it. The pin's route (kernel-solidcore
+`step_in` `with_selection_mode`, the `UNLISTED` representation, and solidcore-step
+`topology::roots`): when nothing is planned from the file's representations, the file's unlisted
+topology is read in the file's one geometric representation context, if it has exactly one.
+
+Ported to `scx_step::read` in one path, decided up front: a file that lists no body (nor a
+tessellated item) in any representation is read from `skeleton::unlisted`, the pin's `roots`
+(solids and surface models no entity refers to, then shells no solid, model or shell lists,
+then faces no shell lists, id order within each; a style, layer or invisibility reference does
+not count). A solid or model is planned as when listed; a shell on its own is a sheet of that
+shell; a face on its own a sheet of that face (`skeleton::unlisted_body`, the pin's
+`item_shells`/`shell_faces` branches for a shell or face item). The bodies carry
+`ImportedBody::representation == None` (was `u64`; the pin's sentinel `u64::MAX` is not
+ported), and so do `AssumedUnits` and `ImportWarning::SeveralUncertainties` for them.
+
+Differs from the pin by name, not by result: with several 3D contexts the pin reads in default
+units (millimetres, no stated uncertainty); scx refuses `StepError::UnlistedContext { contexts }`
+(`unlisted_context`), since which context the numbers are in is not said. With none, the pin
+takes its defaults; scx reads only with `ReadOptions::assume_units` (reported in
+`ImportReport::assumed`), else the same refusal with no contexts. With one context that names
+no units, scx refuses `StepError::UnlistedNoUnits { context, missing }` (`unlisted_no_units`),
+the unlisted parallel of a listed representation's `NoUnits` (after step-review-1).
+
+**Tests** (scx-step `tests/analytic.rs`):
+- `an_open_shell_no_representation_lists_is_a_sheet_of_it`: the triage cases 1-3; case 2
+  reads as one sheet with no representation, builds Full-clean with area 100 and the same
+  counts as case 1 (listed in a surface model).
+- `a_face_no_shell_lists_is_a_one_face_sheet`: ported from the pin's test of that name
+  (`FACE_SURFACE` triangle of `POLY_LOOP` bound, area 31.5), plain and styled on a layer.
+- `a_solid_no_representation_lists_is_read_unless_a_body_is_listed`: a bare
+  `MANIFOLD_SOLID_BREP` reads as a solid (volume 6000, Full-clean); a stray face beside a
+  listed solid stays out (the pin reads unlisted topology only when nothing is planned).
+- `unlisted_topology_needs_the_files_one_context`: two contexts refuse by name; none refuses
+  unless units are assumed, and then the assumption is reported.
+- `synthetic.rs`: three assertions re-typed to `Some(50)` for the `Option` fields.
+
+**Measured** (instructions:u, one pinned core, release (debug assertions off), import = parse,
+read and build of the file's bodies, op = import run minus file-load run, best of 3; scx base
+7018aa75c1; the pin's `step_import_unchecked` on the same files):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 1: one-face `OPEN_SHELL` in a surface model | 584,142 (built) | 583,213 (built, -0.2%) | 5,889,510 |
+| 2: the same shell, listed by no representation | 247,851 (no bodies) | 587,908 (built) | 5,945,070 |
+
+Case 2 now builds at about the cost of case 1 (0.10x the pin). The unlisted scan runs only for
+a file that lists no body; a file that lists one pays one pass over its representations' items.
+
+- retries: none. slow-downs: none (case 2 goes from no bodies to built; case 1 unchanged).
+- sampled: none. solidcore bugs: none. pin-shape: none (the pin's `u64::MAX` representation
+  sentinel is replaced by `representation: None`).
+
+### PF3017 after step-review-1 (12-12)
+
+step-review-1 (coord verdict FIX) found two faults; both fixed, plus its optional point:
+- **Loose tessellated representation read twice.** `lists_any` looked only at the
+  representations the products reach, while `tessellated::tessellated` reads every
+  representation's tessellated items, as the pin plans them in its `loose` pass. A bare
+  `FACE_SURFACE` beside a `TESSELLATED_SHAPE_REPRESENTATION` no product uses read as one body and
+  one mesh; the pin reads the mesh only. Now the unlisted read also needs no representation
+  entity at all (`scx_p21::product::representation_params`, the pin's `representation`) to list
+  a body (`body_kind`, the pin's `is_solid_item`) or a tessellated item
+  (`read::any_representation_lists_a_body`). That whole-file scan runs only when the products'
+  representations list nothing, so a listed file pays nothing more.
+- **One context without units refused as "no context".** It now refuses
+  `UnlistedNoUnits { context, missing }`, naming the context and what it lacks.
+- **2D context beside the 3D one** (optional): only 3D contexts count
+  (`GEOMETRIC_REPRESENTATION_CONTEXT` dimension 3, or a dimension that is not an integer, so the
+  read never guesses past one). The pin counts every context and reads such a file in default
+  units; scx reads it in the 3D context's units, which are the only ones the topology can be in.
+  Same result where the 3D context is in millimetres, more correct otherwise.
+
+Tests (scx-step `tests/analytic.rs`): `a_loose_tessellated_representation_keeps_unlisted_topology_out`
+(the review's probe B: no bodies, one mesh #101 of #102; without the mesh the face reads),
+`unlisted_topology_in_a_context_without_units_names_the_context` (probe A: `UnlistedNoUnits
+{ context: 2 }`, length and angle missing; assumed units read it),
+`a_2d_context_beside_the_3d_one_does_not_hide_its_units` (probe D: one sheet, area 31.5,
+Full-clean, no assumption).
+
+- retries: none. slow-downs: none on files that list a body (the new scan is behind
+  `!lists_any`); a file that lists nothing pays one more pass over its instances (not measured
+  separately; it is linear and smaller than `skeleton::unlisted`'s own pass).
+- sampled: none. solidcore bugs: none (the 2D-context difference is the pin reading in default
+  units when one 3D context states them; recorded here, not a pin bug of consequence on the
+  corpus). pin-shape: none.
+## PF2475 as built (12-12, middle-enclose-2): closed without a new form
+
+- The case PF2475 was for no longer needs it. On main (d4a96b1259) the shell drop's tangency proof on the holed block
+  (PF2414) already decides: round 27 against its neighbour across edge 67 is NotTangent, angle [2.6726e-8, 2.7089e-8]
+  rad at t -0.953125, past TANGENT_ANGLE 1e-8; every other edge proves Tangent. The tighter About::Middle form
+  (net entries less the piece's middle before the sums) narrows that bracket to [2.69078e-8, 2.69081e-8] and gives the
+  same answer, so the holed block's next step is PF3022 (the drop allows the fitted net's angular fit), not PF2475.
+- The six pin_tests_fillets cases the row names pass on main.
+- Bisect of the form's regressions by where it runs (debug switch, branch area-middle-enclose-2-1, not for merge):
+  - order 2 at a point breaks scx-rig a_twisted_strip_joins_and_meets_its_turned_copy (OE1 found the fillet cases
+    there too);
+  - box (wide) enclosures of order <= 1 break scx-check valid_twins_are_clean (Prism Full work 1959 > bound 1931);
+  - the form restricted to order <= 1 at a point passes the rig strip, the Prism twin, the two chamfered-K g1
+    replays tried, and pin_tests_fillets_progress without the leave.rs slight-crossing change; it moves no case.
+- Test: holed_block_reblend now asserts the edge-67 NotTangent answer (in (1e-8, 3e-8)), so PF3022 moves it on purpose;
+  its comment no longer says the proof does not decide.
+- retries: none. slow-downs: none (test-only). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3002 rule 1 as built (12-06, area-rod-nudge-3): an edge's overlap on a face is bridged over gaps below the resolution, recorded
+
+Stage 2's bridging (`scx-boolean/src/contact.rs` `ef`, PF2989) now grows the face's box by the coincidence (the larger
+of the recorded accuracies and the contact tolerance, the resolution) plus the rounding of copies, not by the rounding
+of copies alone. That follows Brett's 12-10 sub-resolution ruling: (a) two places closer than the resolution are one
+place, and (e) nothing at or above the resolution is closed. Each gap between two overlap pieces of one wide run is
+measured: the edge's normal distance from the face's surface (the foot sought over the whole surface, not inside
+the exact box; corrected by rod-nudge-4), at the gap's quarter points (`Basis::Measured`, sampled). The gap is bridged only where that distance is below the coincidence by more than the
+rounding of copies, so a strip at exactly the resolution stays. A bridged span carries its largest gap
+(`Span::bridged`). The imprint maps it to the edge's draft pieces over the span (`Imprint::bridged`). The build
+raises each piece's recorded accuracy to the gap, `Measured`, with a `Raise` and an `AccuracyRaised` warning
+(`build::record_bridged`), as `record_film` does for ruling (d).
+
+No pin function is ported: the pin answers this case through SMLib's coincidence tolerance. Mapping: none (scx's
+own stage 2).
+
+Pocket (`api_cases` `a_pocket_tangent_to_a_bore_just_past_its_axis_cuts`, #17098, shortfall `s` of the pocket's top
+under the end face): at 1e-9, 1e-7, 1.524e-6 and 9.9e-6 main ended in `Defect(LooseSpan)` (edge 18, the bore's end
+circle, read on the pocket's top in two pieces split where it grazes the pocket's tangent side); the branch builds
+one solid (its shell and the outside's: the two shells the rod-nudge-2 sweep saw are right), Full clean, volume the
+strip-dropped one (truth less `taken / 2 * s`, the pin's to its digits), the gap (1e-9 at s = 1e-9) recorded
+`Measured` on the edges meeting the gap's point (the bore circle's pieces over the span are gone with the strip), with
+`AccuracyRaised` warnings. At exactly 1e-5 the strip stays (ruling (e)) and the cut still ends in
+`Defect(LooseSpan)` as on main: the stage-2 reach still reads the circle as lying on the top (within the contact,
+not proved past it) though the gap is not bridged. Kept as the ignored strict test
+`a_pocket_the_resolution_short_of_the_end_face_keeps_the_strip_whole`; the non-strict test runs it.
+
+Tests changed on purpose: the pocket test's truth at 1.524e-6 kept the strip (the exact boxes' volume); it now
+expects the strip-dropped volume, as the 12-10 ruling makes the strip absent; what the old truth proved (the exact
+cut) is not a valid answer under the ruling. The strict twin `..._whole` was ignored (LooseSpan) and now runs over the
+four sub-resolution shortfalls. None removed.
+
+Rod sweep (rod-nudge-2's 480 cases, `rod_into_thread`, seams x axes x moves x ops), branch against main 2af3ff192b's
+table: B/Bd/R/T 193/125/153/9 -> 196/123/152/9, identical to the rule-1 prototype case by case. Moved: SEAMS[3] x
+-1e-13 u/rt/tr UvGap -> clean; built-with-findings -> refused Nurbs/Imprint on SEAMS[2] x -1e-11 u/tr, x -3e-6 rt and
+SEAMS[3] y -3e-6 rt; refused -> built-with-findings on SEAMS[2] x -1e-10 rt, -1e-9 u/rt and SEAMS[3] y +1e-5 u/tr. No
+built volume off the moved quadrature by more than 1e-8.
+
+Cost, instructions:u, one pinned core, best of 3, op alone (op run less operands-only run), scx test binaries
+with debug assertions off, the pin's release probe; one host:
+
+| case | main 9e40a961d7 | branch | pin ba1011fe0d |
+|---|---|---|---|
+| pocket s 1.524e-6, subtract | 4.26M (Defect) | 15.44M | 2300.24M |
+| rod SEAMS[0] unmoved, union | 15733.31M | 15732.98M | 2509.45M |
+| rod SEAMS[3] x -1e-13, union | 9719.22M (UvGap) | 17233.48M | 2481.46M |
+
+The pocket is 0.0067x the pin. The rod union is 6.3x the pin on main and branch alike (pre-existing). SEAMS[3] x
+-1e-13 costs 1.77x main: main's answer left a uv gap; the branch builds it clean at about the unmoved case's cost
+(6.9x the pin, as the unmoved union's 6.3x).
+
+Check lines: retries: none (the bridged read is the PF2989 read over a wider box, decided up front where the exact
+read gave more than one overlap; an unbridged gap is not read again). slow-downs: one more read over a wider box and
+three surface feet per gap, only where the exact read gave several overlaps (as before); SEAMS[3] x -1e-13 union
+9719M -> 17233M (1.77x main, was a gapped answer); pocket 4.26M -> 15.44M (was a Defect). sampled: the gap is a
+`Basis::Measured` record (sampled at the quarter points), not an Owed site. pin-shape: none. solidcore bugs:
+`pin-moved-rod-wrong-body` (new).
+## PF3002 rule 1 review fixes as built (12-06, area-rod-nudge-4): a dropped strip is always recorded
+
+bridge-review-1 (notes) F1: with the pocket of #17098 moved into the bore by `dl` on one or both sides (1e-6, 1e-7)
+and its top `s` = 1e-7 short of the end face, the cut built one solid, Full clean, at the strip-dropped volume, but
+recorded nothing: `build::record_bridged`'s fallback (the bridged edge's pieces gone with the strip) took only draft
+edges with an end vertex within the zone of the gap's point, and the result's vertices there, where the moved wall
+meets the bore, lie `sqrt(2 r dl)` away (3e-3 at 1e-6). Fix: the fallback takes the draft edges whose curve passes
+within the zone of the point (`geom::passes_within`: the point's foot on the edge's piece, a NURBS edge skipped by
+its control hull; the moved wall's top edge passes `dl` from it), and a bridged span that still maps to no edge is a
+build defect, never a silent success. A span whose pieces only met or overlapped (gap 0), or whose largest gap is within
+the rounding of copies, closed nothing and records nothing: the first CI run showed rule 1 recording such spans (the
+coplanar discs' rims at d = 1e-9, gap 0, whose edge the union merged away; pin_fix_pf44's sliver boss, gap 3.7e-15),
+which the new defect then refused.
+
+Count files re-blessed on purpose: `booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8` built
+truth+pin -> built sampled owed=BridgeGap, `pin_tests/pt-5c47f82412f417a2#0` built -> built owed=BridgeGap (the basis
+change, same bodies); eight pin_tests refused `thinner_than_resolution` -> built (pin=built; the progress run's body check passes,
+no new failing body): pt-31242ea64ff0495b, pt-44f247c1df3cfae3, pt-7a1b27de0c286f56, pt-82f01eb71c8c1354, pt-95205ef04bac362b,
+pt-9ebf1bde16a6b20f, pt-c122474237bb9552, pt-de706a0f0a35c7b1 (main's file still listed them refused; rule 1's bridging
+reaches them, as CI does not fail on a better outcome).
+
+Bridge choice owes `Owed::BridgeGap` (189, coordinator ruling 12-12): the gap is the edge's normal distance from the
+face's surface (the foot sought over the whole surface, not inside the face's exact box as rule 1's section and the
+`contact.rs` comment said; both corrected), measured at the gap's three quarter points. Between them the gap is bounded
+only by the wide read (the box grown by coincidence and rounding through the least chord speed, which on a cone or
+sphere can let the 3D growth exceed it by the speed ratio). So the bridge-or-not choice is a branch pick from samples,
+and the record on the bridged edges is now `Basis::Sampled { owed: BridgeGap }` (was `Measured`), with the same
+`Raise` and `AccuracyRaised` warning. Owed: a certified sup of the distance over the gap (closed form for line/circle
+vs plane/cylinder, Lipschitz otherwise); tier-L certify row to be numbered by the coordinator.
+
+Tests: `api_cases` `a_pocket_moved_into_the_bore_on_one_side_records_the_dropped_strip` and
+`..._on_both_sides_...` (two gaps on the bore's end edge), `dl` 1e-6 and 1e-7, `s` 1e-7, strict: one solid, Full
+clean, volume the strip-dropped truth (closed form with the bore's section clipped at the moved sides), a raised record
+`Sampled { BridgeGap }` below the resolution on each raised edge with its warning. The pocket tests now assert
+`Sampled { BridgeGap }` instead of `Measured` (on purpose: the basis changed). None removed.
+
+Cost, instructions:u, op alone (op run less operands-only run), best of 3, one pinned core; scx test binaries with
+debug assertions off on one host, the pin's release probe on another (instruction counts, not times):
+
+| case | main 8b4496b713 | rule 1 fac2b37131 | branch | pin ba1011fe0d |
+|---|---|---|---|---|
+| pocket s 1.524e-6 | 5.00M (Defect) | 17.95M | 16.16M | 2547.87M |
+| s 1e-7, one side in 1e-6 | 5.10M (Defect) | 17.36M (unrecorded) | 17.37M | 2752.27M |
+| s 1e-7, both sides in 1e-6 | 5.04M (Defect) | 15.39M (unrecorded) | 17.32M | 3028.53M |
+
+- retries: none (the fallback to edges passing the gap's point is taken where the bridged edge's own pieces are gone,
+  decided from the draft, not after a failure; no work is repeated).
+- slow-downs: one foot of the gap's point on each draft edge, only for a bridged span whose edge the build left
+  nowhere (`// perf:` at the site): both-sides repro 15.39M -> 17.32M (+12.5% over rule 1); the other two within noise.
+  All are 0.006x the pin or less.
+- sampled: `scx-boolean/src/build.rs` `record_bridged`, `Owed::BridgeGap`, on every bridged span (the pocket's four
+  sub-resolution shortfalls, the moved-side repros, rod sweep cases rule 1 bridges). solidcore bugs: none new.
+  pin-shape: none.

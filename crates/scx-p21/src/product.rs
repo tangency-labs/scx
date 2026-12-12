@@ -478,7 +478,9 @@ fn representation_of(id: u64, e: &Instance) -> Result<&[Param]> {
     })
 }
 
-fn body_kind(name: &str) -> Option<BodyKind> {
+/// The kind of body an entity type names, if it is one a representation lists as a body.
+#[must_use]
+pub fn body_kind(name: &str) -> Option<BodyKind> {
     match name {
         "MANIFOLD_SOLID_BREP" => Some(BodyKind::ManifoldSolidBrep),
         "BREP_WITH_VOIDS" => Some(BodyKind::BrepWithVoids),

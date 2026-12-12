@@ -55,8 +55,9 @@ pub struct Raise {
 /// Units the caller assumed for one representation because its context names none.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AssumedUnits {
-    /// The representation (entity id).
-    pub representation: u64,
+    /// The representation (entity id); `None` for the file's unlisted topology, read in the
+    /// file's one context ([`ImportedBody::representation`](crate::ImportedBody)).
+    pub representation: Option<u64>,
     /// The units its bodies were read in.
     pub units: Units,
     /// Which of the two the file did not name, so the caller's were used.
@@ -91,12 +92,14 @@ pub enum ImportWarning {
     /// The file's schema is not fully known (an unknown AP242 edition, an unknown or missing
     /// schema). It is read as far as it goes.
     Protocol(Doubt),
-    /// The file lists no body that this crate reads or skips.
+    /// The file lists no body that this crate reads or skips, and holds none outside every
+    /// representation.
     NoBodies,
     /// A context lists several different uncertainties; the largest was taken.
     SeveralUncertainties {
-        /// The representation (entity id) whose context it is.
-        representation: u64,
+        /// The representation (entity id) whose context it is; `None` for the file's unlisted
+        /// topology ([`ImportedBody::representation`](crate::ImportedBody)).
+        representation: Option<u64>,
     },
 }
 

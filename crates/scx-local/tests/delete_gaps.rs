@@ -939,3 +939,98 @@ fn a_keyway_through_a_nurbs_shaft_seamed_on_its_own_seam_deleted_gives_the_shaft
         assert_eq!(done.body.faces().count(), 3, "u0 {u0}");
     }
 }
+
+/// The shaft of radius `r` (40 long) less the block past `x = d`: a flat along its length.
+fn flatted_shaft(r: f64, d: f64) -> Brep {
+    minus(
+        &cylinder_at([0.0; 3], r, 40.0),
+        &block_at([d, -r - 1.0, -1.0], [r + 3.0 - d, 2.0 * r + 2.0, 42.0]),
+    )
+}
+
+/// SolidCraft's `deleting_a_chamfer_on_a_shaft_flat_gives_the_flatted_shaft` (`crates/
+/// kernel-solidcore/src/delete_face.rs`, PF3018 batch B1), its bevel sketched (a block cut
+/// off along the plane `x + z = d + 39` where SolidCraft chamfers the flat's top edge by 1):
+/// deleting the bevel gives the flatted shaft back, its volume and faces, its top rim closing
+/// the long way round past the flat's corners (its middle on the material's side of the
+/// flat). At radius 9.8 the pin's rim form ran on another parameter than its circle.
+#[test]
+fn deleting_a_bevel_on_a_shaft_flat_gives_the_flatted_shaft() {
+    for r in [10.0, 9.8] {
+        let d = 0.8 * r;
+        let flatted = flatted_shaft(r, d);
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let (n, along) = (Vec3::new(s, 0.0, s), Vec3::new(s, 0.0, -s));
+        let mid = Point3::new(d - 0.5, -r - 1.0, 39.5);
+        let at = mid - along * 10.0;
+        let f = Frame::new(at, Vec3::new(0.0, 1.0, 0.0), n).unwrap();
+        let wedge = scx_make::block(
+            &f,
+            [10.0, 20.0, 2.0 * r + 2.0].map(mm),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        let bevelled = minus(&flatted, &wedge);
+        assert_eq!(bevelled.faces().count(), flatted.faces().count() + 1, "{r}");
+        let bevel = faces_in(&bevelled, [d - 1.0, -r, 39.0], [d, r, 40.0]);
+        assert_eq!(bevel.len(), 1, "{r}: {bevel:?}");
+        let back = healed(&bevelled, &bevel, vol(&flatted));
+        assert_eq!(back.body.faces().count(), flatted.faces().count(), "{r}");
+        let mut rims = 0;
+        for e in back.body.edges() {
+            if let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() {
+                let m = curve.point(interval.mid());
+                if (fmath::hypot(m.x, m.y) - r).abs() < 1e-6 && (m.z - 40.0).abs() < 1e-6 {
+                    rims += 1;
+                    assert!(m.x < d - 1e-6, "{r}: {m:?}");
+                }
+            }
+        }
+        assert!(rims > 0, "{r}: no top rim");
+    }
+}
+
+/// SolidCraft's `two_flats_at_different_angles_on_one_cylinder_are_refused` (`crates/
+/// kernel-solidcore/src/delete_face.rs`, PF3018 batch B1): the r 10 shaft flatted at `x = 8`
+/// along its length, its side split at `z = 20`, and the upper half flatted deeper, at
+/// `x = 6`: two cylinder faces, two flats whose rulings stand at different angles. The pin
+/// refuses deleting both (the upper half cannot keep the lower half's seam ruling); scx
+/// refuses it too, at the junction of the two halves' closings.
+#[test]
+fn two_flats_at_different_angles_on_one_cylinder_are_refused() {
+    let flatted = flatted_shaft(10.0, 8.0);
+    let side: Vec<FaceId> = flatted
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(side.len(), 1, "{side:?}");
+    let plane = scx_surface::Surface::Plane(scx_surface::Plane::new(frame_at([0.0, 0.0, 20.0])));
+    let split = with_cx(|cx| {
+        scx_boolean::split_faces(&flatted, &side, &[scx_boolean::Tool::Surface(&plane)], cx)
+    })
+    .unwrap()
+    .body;
+    let both = minus(&split, &block_at([6.0, -11.0, 20.0], [7.0, 22.0, 21.0]));
+    let halves = both
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .count();
+    assert_eq!(halves, 2, "one face for each half of the shaft");
+    let flats: Vec<FaceId> = both
+        .faces()
+        .filter(|f| match f.surface() {
+            scx_surface::Surface::Plane(p) => p.frame().z().x.abs() > 0.5,
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(flats.len(), 2, "{flats:?}");
+    // scx names the vertex where the two halves' closings meet (a junction it does not build).
+    let err = delete(&both, &flats).expect_err("refused");
+    assert!(
+        matches!(err, LocalError::Unsupported(_)) && format!("{err:?}").contains("Junction"),
+        "{err:?}"
+    );
+}

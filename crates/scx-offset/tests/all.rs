@@ -99,6 +99,7 @@ mod shell_tight_corner;
 mod shell_turning_crease;
 mod shell_under_g2_corner;
 mod slant_cut_round;
+mod split_pocket;
 mod swept_bar_shell;
 mod thicken_closed;
 mod thicken_closed_crease;

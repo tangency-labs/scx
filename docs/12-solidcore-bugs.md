@@ -3140,3 +3140,25 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: every kind but the line and the circle bisects its own `Curve::length_bracket` in its own parameter (`scx_nurbs::arc_length::parameter_by_brackets`); every case lands within its bound less the point's rounding. Tests: `crates/scx-curve/tests/conic_length.rs` `the_parameter_at_a_length_holds_the_exact_parameter`.
 - Evidence: research 88, "PF2985 as built".
 - Seen: current pin.
+
+### `length-at-most-unread-at-its-floor`
+
+**solidcore's proof that a length is at most a limit gives up at its floor or its piece cap without reading the bracket it holds there.**
+
+- Input: `Curve::proved_length_at_most` (scx `Curve::length_at_most`) where the halving reaches its floor or cap between the sums it takes every 64 halvings; the hyperbola 3 by 2 over `[-2, 400]` in `crates/scx-curve/tests/data/conic_lengths.txt`, limits a millionth either side of its length.
+- Truth: the length, 50-digit mpmath quadrature (`conic_lengths.py`), `9.413138349862835e173`.
+- solidcore (ba1011fe0d): `spline_at_most` sums at halving 0, halves, and returns `None` at the floor; its pieces then held `[9.4131383498628e173, 9.4131383498629e173]`, which settles both limits. scx before PF2991 the same (`at_most_by_halving`).
+- scx: at the floor and at the cap the bracket is summed once more and read (`Some(true)` / `Some(false)` where it settles the limit). Tests: `crates/scx-curve/tests/conic_length.rs` `every_curve_s_length_is_proved_either_side_of_its_exact_length`.
+- Evidence: research 88, "PF2991 as built".
+- Seen: current pin.
+
+### `pin-moved-rod-wrong-body`
+
+**A rod moved 1e-6 to 1e-5 off a round thread's start rim gets a wrong body from solidcore with no error: the union drops the thread, or a 3.3e-2 piece; the rod less the thread comes out empty.**
+
+- Input: PF1685's rod into a round thread's first part (`crates/scx-make/tests/rod_into_thread.rs`: thread circle 0.4 about (5.5, 0.5) swept half a turn about y at pitch 2, the rod's end circle on the thread's start rim), the rod moved `d` along one axis (across the rim's touch, or along the screw axis), `|d|` in 1e-6, 3e-6, 1e-5, both signs, the thread's seam at each of the test's `SEAMS`; union, rod less thread, thread less rod.
+- Truth: the moved rod's volumes by the test's own Gauss-Kronrod quadrature (`overlap_at(d)`, the rod's centre moved; `overlap()` at d = 0 checked to 5.6e-17). Each answer is within the rod's move of the unmoved one (a few 1e-5 at most).
+- solidcore (ba1011fe0d, probe through solidcore_ops, one run per case): several cases build a body far off the truth, check(All) passing it or flagging only a few failures: the union 8.2 under it, the thread left out (x -1e-6 and +-1e-5 at the first two seams, x -3e-6 and +1e-5 at the third, x -3e-6 at the fourth); the union 3.3e-2 under it (y +1e-5 at the third seam, x -1e-6 and +1e-5 at the fourth); rod less thread `empty` (x +-3e-6 and y +3e-6, +1e-5 at the first two seams; y +1e-5 at the third; x -1e-6 at the fourth). (The probe seams the rod on its own frame, so the first two seams are one pin case.) Elsewhere in the band Status(1001) refusals and `EmptyRefuted`. Below 1e-6 every pin body is within its known 9.0e-7 overlap shortfall.
+- scx: no built body off the truth (every built volume within 1e-8 of the moved quadrature); the band is refused by name, or built with uv gaps and full-check findings, as recorded on PF3002 (rule 2 is the fix being designed). Tests: `crates/scx-make/tests/rod_into_thread.rs` (unmoved and 1e-14 moves).
+- Evidence: research 88, "PF3002 rule 1 as built"; the sweep tables in the coordinator's PF3002 notes (rod-nudge-2).
+- Seen: current pin.

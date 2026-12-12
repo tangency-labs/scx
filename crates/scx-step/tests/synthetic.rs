@@ -116,7 +116,7 @@ fn reads_a_solid_under_each_protocol() {
             (b.entity, b.name.as_str(), b.kind),
             (40, "Cube", SolidOrSheet::Solid)
         );
-        assert_eq!(b.representation, 50);
+        assert_eq!(b.representation, Some(50));
         assert_eq!(b.shells.len(), 1);
         let s = &b.shells[0];
         assert_eq!(
@@ -195,7 +195,9 @@ fn several_uncertainties_take_the_largest_and_say_so() {
     );
     assert_eq!(
         got.report.warnings,
-        vec![ImportWarning::SeveralUncertainties { representation: 50 }]
+        vec![ImportWarning::SeveralUncertainties {
+            representation: Some(50)
+        }]
     );
 }
 
@@ -275,7 +277,7 @@ fn missing_units_are_read_only_when_assumed_and_the_assumption_is_recorded() {
     // The uncertainty has no unit: it is in the (file's) length unit.
     assert_eq!(c.uncertainty, Uncertainty::Stated(0.5 * 25.4));
     assert_eq!(got.report.assumed.len(), 1);
-    assert_eq!(got.report.assumed[0].representation, 50);
+    assert_eq!(got.report.assumed[0].representation, Some(50));
     assert_eq!(got.report.assumed[0].which, c.assumed);
 
     // No context: both assumed, and an unitless uncertainty cannot exist.
@@ -498,4 +500,121 @@ fn reading_twice_gives_the_same_result() {
     let a = read(&ex, &ReadOptions::default()).unwrap();
     let b = read(&ex, &ReadOptions::default()).unwrap();
     assert_eq!(a, b);
+}
+
+/// One 10 x 10 face at `z = 0` (`#45`) in the shell `#46` of kind `shell`, then `rest`, a
+/// millimetre context `#60` and the file's end: SolidCraft's surface-model file.
+fn square_sheet(shell: &str, rest: &str) -> String {
+    let mut t = String::from(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('t','',(''),(''),'','hand','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;\n",
+    );
+    let corners = [(0, 0), (10, 0), (10, 10), (0, 10)];
+    for (i, (x, y)) in corners.iter().enumerate() {
+        t += &format!(
+            "#{}=CARTESIAN_POINT('',({x}.,{y}.,0.));\n#{}=VERTEX_POINT('',#{});\n",
+            1 + i,
+            5 + i,
+            1 + i
+        );
+    }
+    let mut oes = Vec::new();
+    for i in 0..4 {
+        let (a, b) = (corners[i], corners[(i + 1) % 4]);
+        t += &format!(
+            "#{}=DIRECTION('',({}.,{}.,0.));\n#{}=VECTOR('',#{},1.);\n",
+            10 + 2 * i,
+            (b.0 - a.0) / 10,
+            (b.1 - a.1) / 10,
+            11 + 2 * i,
+            10 + 2 * i
+        );
+        t += &format!("#{}=LINE('',#{},#{});\n", 20 + i, 1 + i, 11 + 2 * i);
+        t += &format!(
+            "#{}=EDGE_CURVE('',#{},#{},#{},.T.);\n",
+            25 + i,
+            5 + i,
+            5 + (i + 1) % 4,
+            20 + i
+        );
+        t += &format!("#{}=ORIENTED_EDGE('',*,*,#{},.T.);\n", 30 + i, 25 + i);
+        oes.push(format!("#{}", 30 + i));
+    }
+    t += &format!(
+        "#35=EDGE_LOOP('',({}));\n#36=FACE_OUTER_BOUND('',#35,.T.);\n",
+        oes.join(",")
+    );
+    t +=
+        "#40=DIRECTION('',(0.,0.,1.));\n#41=AXIS2_PLACEMENT_3D('',#1,#40,$);\n#42=PLANE('',#41);\n";
+    t += &format!("#45=ADVANCED_FACE('',(#36),#42,.T.);\n#46={shell}('',(#45));\n{rest}");
+    t += "#60=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#61))\
+          GLOBAL_UNIT_ASSIGNED_CONTEXT((#62,#63))REPRESENTATION_CONTEXT('',''));\n\
+          #61=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#62,'','');\n\
+          #62=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+          #63=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n";
+    t += "ENDSEC;\nEND-ISO-10303-21;\n";
+    t
+}
+
+/// The silkscreen model of [`square_sheet`]: a surface model listing the shell.
+const SILK: &str = "#47=SHELL_BASED_SURFACE_MODEL('Silk',(#46));\n\
+                    #50=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#47),#60);\n";
+
+/// The one body `text` imports, a sheet of one face of area 100: whether the import has no
+/// warnings and the body's check no findings.
+fn one_square(text: &str, what: &str) -> (bool, bool) {
+    let ex = parse(text).unwrap().exchange;
+    let doc = scx_brep::Document::default();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let got = scx_step::import(&ex, &ReadOptions::default(), &mut plain.cx(&doc))
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    assert!(got.unbuilt.is_empty(), "{what}: {:?}", got.unbuilt);
+    assert_eq!(got.built.len(), 1, "{what}: {:?}", got.read.report);
+    let b = &got.built[0];
+    assert_eq!(b.body.faces().count(), 1, "{what}");
+    let a = scx_mass::area(
+        &b.body,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut scx_num::budget::Budget::unlimited(),
+        &scx_num::budget::Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((a - 100.0).abs() < 1e-9, "{what}: area {a}");
+    assert_eq!(b.kind, SolidOrSheet::Sheet, "{what}");
+    (
+        got.read.report.warnings.is_empty(),
+        b.findings.list.is_empty() && b.notes.is_empty(),
+    )
+}
+
+/// SolidCraft's `a_declared_surface_model_is_no_open_body_defect` (`crates/kernel-solidcore/
+/// src/step_in/tests.rs`, PF3018 batch B1): a part the file declares a surface (a surface model
+/// of one open shell of one planar face, as PCB exports write silkscreen) is open by
+/// definition: it comes in as a sheet with nothing noted.
+#[test]
+fn a_declared_surface_model_is_no_open_body_defect() {
+    let (warned, clean) = one_square(&square_sheet("OPEN_SHELL", SILK), "listed open shell");
+    assert!(warned && clean);
+}
+
+/// The case of SolidCraft's `a_declared_surface_model_is_no_open_body_defect` whose one face
+/// is in a CLOSED_SHELL: a shell the file calls closed that does not close is read (a sheet
+/// of the one face) and noted, as the pin notes it (`OpenBody`).
+#[test]
+#[ignore = "PF3026: a CLOSED_SHELL that does not close is read as a sheet with nothing noted"]
+fn a_closed_shell_that_does_not_close_is_noted() {
+    let (warned, clean) = one_square(&square_sheet("CLOSED_SHELL", SILK), "closed shell");
+    assert!(!(warned && clean), "nothing noted");
+}
+
+/// The case of SolidCraft's `a_declared_surface_model_is_no_open_body_defect` whose shell no
+/// representation lists: a surface on its own, read as one (the pin reads topology roots no
+/// representation lists in the file's one context).
+#[test]
+#[ignore = "PF3017: an OPEN_SHELL no representation lists is read as no bodies"]
+fn an_unlisted_open_shell_is_a_surface_of_its_own() {
+    let (warned, clean) = one_square(&square_sheet("OPEN_SHELL", ""), "unlisted open shell");
+    assert!(warned && clean);
 }

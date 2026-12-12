@@ -175,6 +175,25 @@ impl W {
 
     /// The shape representation of `items`, with its context; its id.
     fn rep(&mut self, items: &[u64], uncertainty: f64, inch: bool) -> u64 {
+        let c = self.context(uncertainty, inch);
+        self.add(format!(
+            "ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{c})",
+            list(items)
+        ))
+    }
+
+    /// The file with `contexts` contexts as [`W::file`]'s and no representation: its
+    /// topology is listed by none (PF3017).
+    fn unlisted(mut self, contexts: usize) -> Exchange {
+        for _ in 0..contexts {
+            self.context(1e-7, false);
+        }
+        exchange(&self.s)
+    }
+
+    /// A geometric representation context in millimetres (or inches when `inch`) and radians
+    /// with the given uncertainty; its id.
+    fn context(&mut self, uncertainty: f64, inch: bool) -> u64 {
         let mm = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
         let l = if inch {
             let m = self.add(format!(
@@ -192,13 +211,9 @@ impl W {
             "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{l},'distance_accuracy_value','')",
             real(uncertainty)
         ));
-        let c = self.add(format!(
+        self.add(format!(
             "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{u}))\
              GLOBAL_UNIT_ASSIGNED_CONTEXT((#{l},#{a}))REPRESENTATION_CONTEXT('',''))"
-        ));
-        self.add(format!(
-            "ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{c})",
-            list(items)
         ))
     }
 }
@@ -4486,4 +4501,264 @@ fn a_shell_in_pieces_not_touching_along_a_line_is_refused_as_not_connected() {
             r.map(|b| counts(&b))
         );
     }
+}
+
+/// The body's Full check finds nothing and decides everything.
+#[track_caller]
+fn full_clean(b: &Built) {
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let full = scx_check::check(&b.body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        full.list.is_empty() && full.undecided.is_empty(),
+        "{full:?}"
+    );
+}
+
+/// A `size` x `size` square face on z = 0 from the origin, facing +z: its id.
+fn square_face(w: &mut W, size: f64) -> u64 {
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [size, 0.0, 0.0],
+        [size, size, 0.0],
+        [0.0, size, 0.0],
+    ];
+    let vs: Vec<(u64, V)> = corners.iter().map(|c| (w.vertex(*c), *c)).collect();
+    let oes: Vec<u64> = (0..4)
+        .map(|i| {
+            let e = w.line_edge(vs[i], vs[(i + 1) % 4], true);
+            w.oe(e, true)
+        })
+        .collect();
+    let bound = w.bound(&oes, true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    w.face(&[bound], plane, true)
+}
+
+/// PF3017 (SolidCraft gate 748 item 14, case 2): an `OPEN_SHELL` that no representation lists
+/// is read in the file's one context as a sheet of that shell, as the pin reads the file's
+/// unlisted topology (kernel-solidcore `step_in` `UNLISTED`, solidcore-step
+/// `topology::roots`). Listed by a surface model it reads the same (case 1), and so does a
+/// `CLOSED_SHELL` there (case 3).
+#[test]
+fn an_open_shell_no_representation_lists_is_a_sheet_of_it() {
+    let sheet = |shell: &str, listed: bool| {
+        let mut w = W::default();
+        let face = square_face(&mut w, 10.0);
+        let s = w.add(format!("{shell}('',(#{face}))"));
+        if listed {
+            let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('Silk',(#{s}))"));
+            w.file(&[model])
+        } else {
+            w.unlisted(1)
+        }
+    };
+    let ex = sheet("OPEN_SHELL", false);
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    assert_eq!(r.bodies.len(), 1, "{:?}", r.report);
+    assert!(r.report.warnings.is_empty(), "{:?}", r.report.warnings);
+    let body = &r.bodies[0];
+    assert_eq!(
+        (body.kind, body.representation),
+        (SolidOrSheet::Sheet, None)
+    );
+    assert_eq!(body.shells.len(), 1);
+    assert_eq!(
+        (body.shells[0].faces.len(), body.shells[0].closed),
+        (1, false)
+    );
+    let unlisted = built(&ex);
+    full_clean(&unlisted);
+    near(sheet_area(&unlisted), 100.0);
+    let listed = built(&sheet("OPEN_SHELL", true));
+    full_clean(&listed);
+    assert_eq!(counts(&unlisted), counts(&listed));
+    let closed = read(&sheet("CLOSED_SHELL", true), &ReadOptions::default()).unwrap();
+    assert_eq!(closed.bodies.len(), 1);
+    assert!(closed.bodies[0].representation.is_some());
+}
+
+/// A face no shell lists (a file of a bare face) is a one-face sheet; styled and on a layer it
+/// is still one, since a presentation's reference is not the topology's. Ported from the pin's
+/// `a_face_no_shell_lists_is_a_one_face_sheet` (kernel-solidcore `step_in` tests): its
+/// `FACE_SURFACE` triangle of `POLY_LOOP` bound, area 31.5.
+#[test]
+fn a_face_no_shell_lists_is_a_one_face_sheet() {
+    let text = |extra: &str| {
+        format!(
+            "#1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+             #20=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));\n\
+             #2=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#20)) \
+             REPRESENTATION_CONTEXT('model','3D'));\n\
+             #3=CARTESIAN_POINT('',(0.,0.,0.));\n#4=CARTESIAN_POINT('',(9.,0.,0.));\n\
+             #5=CARTESIAN_POINT('',(0.,7.,0.));\n#6=POLY_LOOP('',(#3,#4,#5));\n\
+             #7=FACE_OUTER_BOUND('',#6,.T.);\n#8=DIRECTION('',(0.,0.,1.));\n\
+             #9=DIRECTION('',(1.,0.,0.));\n#10=AXIS2_PLACEMENT_3D('',#3,#8,#9);\n\
+             #11=PLANE('',#10);\n#12=FACE_SURFACE('',(#7),#11,.T.);\n{extra}"
+        )
+    };
+    for extra in [
+        "",
+        "#13=PRESENTATION_STYLE_ASSIGNMENT(());\n#14=STYLED_ITEM('',(#13),#12);\n\
+         #15=PRESENTATION_LAYER_ASSIGNMENT('1','',(#12));\n",
+    ] {
+        let ex = exchange(&text(extra));
+        let r = read(&ex, &ReadOptions::default()).unwrap();
+        assert_eq!(r.bodies.len(), 1, "{extra}: {:?}", r.report);
+        assert_eq!(r.bodies[0].shells[0].entity, 12);
+        let b = built(&ex);
+        assert_eq!((b.kind, b.body.faces().len()), (SolidOrSheet::Sheet, 1));
+        full_clean(&b);
+        near(sheet_area(&b), 31.5);
+    }
+}
+
+/// A solid no representation lists is read as a solid, in the file's one context; one
+/// listed body anywhere in the file and the unlisted topology is not read (the pin reads it
+/// only when nothing is planned).
+#[test]
+fn a_solid_no_representation_lists_is_read_unless_a_body_is_listed() {
+    let solid = |w: &mut W| {
+        let none = &mut |_: &mut W, _: f64| Vec::new();
+        let faces = box_faces(w, [0.0; 3], [10.0, 20.0, 30.0], BoxStyle::default(), none);
+        let shell = closed_shell(w, &faces);
+        w.add(format!("MANIFOLD_SOLID_BREP('cube',#{shell})"))
+    };
+    let mut w = W::default();
+    let id = solid(&mut w);
+    let ex = w.unlisted(1);
+    let s = built(&ex);
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    full_clean(&s);
+    near(vol(&s), 6000.0);
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    assert_eq!((r.bodies[0].entity, r.bodies[0].representation), (id, None));
+
+    // A stray face beside a listed solid stays out.
+    let mut w = W::default();
+    let id = solid(&mut w);
+    square_face(&mut w, 5.0);
+    let r = read(&w.file(&[id]), &ReadOptions::default()).unwrap();
+    assert_eq!(r.bodies.len(), 1);
+    assert_eq!(r.bodies[0].entity, id);
+    assert!(r.bodies[0].representation.is_some());
+}
+
+/// Unlisted topology is read in the file's one geometric representation context: with
+/// several, which units it is in is not said and the read refuses by name; with none, only
+/// assumed units read it, and the assumption is reported.
+#[test]
+fn unlisted_topology_needs_the_files_one_context() {
+    let file = |contexts: usize| {
+        let mut w = W::default();
+        let face = square_face(&mut w, 10.0);
+        w.add(format!("OPEN_SHELL('',(#{face}))"));
+        w.unlisted(contexts)
+    };
+    let e = read(&file(2), &ReadOptions::default()).unwrap_err();
+    assert!(
+        matches!(&e, scx_step::StepError::UnlistedContext { contexts } if contexts.len() == 2),
+        "{e:?}"
+    );
+    assert_eq!(
+        (e.name(), e.kind()),
+        ("unlisted_context", scx_num::error::ErrorKind::Refused)
+    );
+    let e = read(&file(0), &ReadOptions::default()).unwrap_err();
+    assert_eq!(e, scx_step::StepError::UnlistedContext { contexts: vec![] });
+    let mm = scx_p21::units::Units::default();
+    let r = read(&file(0), &ReadOptions::default().assuming_units(mm)).unwrap();
+    assert_eq!(r.bodies.len(), 1);
+    assert_eq!(r.report.assumed.len(), 1);
+    assert_eq!(r.report.assumed[0].representation, None);
+}
+
+/// The bare `FACE_SURFACE` triangle of the pin's `a_face_no_shell_lists_is_a_one_face_sheet`
+/// (#3-#12), with `context` before it.
+fn bare_triangle(context: &str) -> String {
+    format!(
+        "{context}#3=CARTESIAN_POINT('',(0.,0.,0.));\n#4=CARTESIAN_POINT('',(9.,0.,0.));\n\
+         #5=CARTESIAN_POINT('',(0.,7.,0.));\n#6=POLY_LOOP('',(#3,#4,#5));\n\
+         #7=FACE_OUTER_BOUND('',#6,.T.);\n#8=DIRECTION('',(0.,0.,1.));\n\
+         #9=DIRECTION('',(1.,0.,0.));\n#10=AXIS2_PLACEMENT_3D('',#3,#8,#9);\n\
+         #11=PLANE('',#10);\n#12=FACE_SURFACE('',(#7),#11,.T.);\n"
+    )
+}
+
+/// A millimetre and radian 3D context, #2 (with its units #1 and #20).
+const MM_CONTEXT: &str = "#1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+    #20=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));\n\
+    #2=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#20)) \
+    REPRESENTATION_CONTEXT('model','3D'));\n";
+
+/// A tessellated item listed by a representation no product uses is still a listed item (the
+/// pin plans it in its `loose` pass, and `tessellated` reads it), so the file's unlisted face
+/// beside it is not read: one mesh, not a mesh and a sheet (step-review-1 FIX 1).
+#[test]
+fn a_loose_tessellated_representation_keeps_unlisted_topology_out() {
+    let mesh = "#100=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));\n\
+                #101=TRIANGULATED_FACE('',#100,0,(),$,(),((1,2,3)));\n\
+                #102=TESSELLATED_SHAPE_REPRESENTATION('',(#101),#2);\n";
+    let ex = exchange(&format!("{}{mesh}", bare_triangle(MM_CONTEXT)));
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    assert!(
+        r.bodies.is_empty(),
+        "{:?}",
+        r.bodies.iter().map(|b| b.entity).collect::<Vec<_>>()
+    );
+    let tess =
+        scx_step::tessellated::tessellated(&ex, &ReadOptions::default(), &Document::default());
+    assert_eq!(tess.len(), 1);
+    assert_eq!((tess[0].entity, tess[0].representation), (101, 102));
+    // Without the mesh the face is read.
+    let r = read(
+        &exchange(&bare_triangle(MM_CONTEXT)),
+        &ReadOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(r.bodies.len(), 1);
+}
+
+/// Unlisted topology in a file whose one context names no units is refused naming that
+/// context and what it lacks, not as a file with no context (step-review-1 FIX 2); assumed
+/// units read it.
+#[test]
+fn unlisted_topology_in_a_context_without_units_names_the_context() {
+    let t = bare_triangle(
+        "#2=(GEOMETRIC_REPRESENTATION_CONTEXT(3) REPRESENTATION_CONTEXT('model','3D'));\n",
+    );
+    let e = read(&exchange(&t), &ReadOptions::default()).unwrap_err();
+    assert!(
+        matches!(
+            &e,
+            scx_step::StepError::UnlistedNoUnits { context: 2, missing }
+                if missing.length && missing.angle
+        ),
+        "{e:?}"
+    );
+    assert_eq!(
+        (e.name(), e.kind()),
+        ("unlisted_no_units", scx_num::error::ErrorKind::Refused)
+    );
+    assert!(e.to_string().contains("context #2 names no"), "{e}");
+    let mm = scx_p21::units::Units::default();
+    let r = read(&exchange(&t), &ReadOptions::default().assuming_units(mm)).unwrap();
+    assert_eq!(r.bodies.len(), 1);
+    assert_eq!(r.report.assumed[0].representation, None);
+}
+
+/// A 2D draughting context beside the one 3D context holds no topology: unlisted topology is
+/// read in the 3D one (its millimetres), not refused as a file of two contexts.
+#[test]
+fn a_2d_context_beside_the_3d_one_does_not_hide_its_units() {
+    let draw = "#30=(GEOMETRIC_REPRESENTATION_CONTEXT(2) REPRESENTATION_CONTEXT('draw','2D'));\n";
+    let ex = exchange(&format!("{}{draw}", bare_triangle(MM_CONTEXT)));
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    assert_eq!(r.bodies.len(), 1);
+    assert!(r.report.assumed.is_empty());
+    let b = built(&ex);
+    full_clean(&b);
+    near(sheet_area(&b), 31.5);
 }
