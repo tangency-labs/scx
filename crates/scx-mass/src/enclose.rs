@@ -776,7 +776,9 @@ fn column_spans(s: &Surface, base: f64, v: Ivl, level: Option<f64>) -> Vec<(End,
 /// continued past its end is the circle at other angles) and a NURBS surface's inner knots.
 /// A NURBS surface's end knots are not lines: its end span's formula continued past the
 /// domain's edge is as smooth as inside it, and a face reaching that edge has every cell's
-/// rounded range straddle it, so counting it would leave those cells unbounded.
+/// rounded range straddle it, so counting it would leave those cells unbounded. A closed
+/// net's cuts are, where a box runs past one by more than a rounding: past it lies the next
+/// copy's first span, not the end span continued (coil-sign-2).
 fn rough(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
     if patch::net_of(s).is_some() {
         // A closed net's other copies have the same inner knots, a whole period over
@@ -2560,7 +2562,7 @@ fn net_pad(faces: &[(Face<'_>, f64)]) -> Result<f64, MassError> {
             return Err(refused());
         };
         let net = p.net();
-        let box_ = region_box(net, f.uv_box());
+        let box_ = region_box(f.surface(), net, f.uv_box());
         let jet = net
             .partials_over_copies::<1>(box_, About::Middle)
             .map_err(|_| refused())?;
@@ -2587,12 +2589,19 @@ fn net_pad(faces: &[(Face<'_>, f64)]) -> Result<f64, MassError> {
 }
 
 /// The uv box [`net_pad`] reads a procedural face's net over: the face's uv box (an
-/// enclosure of its region), on a direction with no period kept to the net's domain (a box
-/// past it by a rounding reads the domain's end); along a direction with a period it may lie
-/// copies over or across the cut, which [`NurbsSurface::partials_over_copies`] reads on the
-/// domain. The whole domain where the face has no box, or its box misses the domain along a
-/// direction with no period.
-fn region_box(net: &NurbsSurface<3>, uv: Option<Extent2d>) -> [Ivl; 2] {
+/// enclosure of its region), taken direction by direction.
+/// - Along a direction where the face's surface is closed with the net one period of it
+///   ([`patch::copies`], as the integrand reads the net): the box as it lies, copies over or
+///   across the cut, which [`NurbsSurface::partials_over_copies`] reads on the domain, when the
+///   net itself has that period and the box is under a period wide; else the whole domain
+///   (one period). The integrand reads such a direction copy for copy whether or not the net
+///   was proved to close there ([`NurbsSurface::with_period`]), so the period is decided by
+///   the surface, not the net (coil-sign-2).
+/// - Along any other direction: the box kept to the net's domain, where it leaves it by at
+///   most a rounding; the whole domain where it leaves it by more.
+///
+/// The whole domain where the face has no box. Never wider than the whole domain.
+fn region_box(surface: &Surface, net: &NurbsSurface<3>, uv: Option<Extent2d>) -> [Ivl; 2] {
     let d = net.domain();
     let whole = [
         Ivl::new(d.x_min(), d.x_max()),
@@ -2615,15 +2624,21 @@ fn region_box(net: &NurbsSurface<3>, uv: Option<Extent2d>) -> [Ivl; 2] {
         if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
             return whole;
         }
-        if net.period(axis).is_some() {
-            *own = Ivl::new(lo, hi);
-        } else {
-            let (lo, hi) = (lo.max(own.lo), hi.min(own.hi));
-            if lo > hi {
-                return whole;
+        if let ParamDomain::Periodic { period, .. } = patch::copies(surface, axis) {
+            if net.period(axis).is_some() && hi - lo < period {
+                *own = Ivl::new(lo, hi);
             }
-            *own = Ivl::new(lo, hi);
+            continue;
         }
+        let near = scx_num::consts::EPS_REL * (lo.abs().max(hi.abs()) + (own.hi - own.lo));
+        if lo < own.lo - near || own.hi + near < hi {
+            return whole;
+        }
+        let (lo, hi) = (lo.max(own.lo), hi.min(own.hi));
+        if lo > hi {
+            return whole;
+        }
+        *own = Ivl::new(lo, hi);
     }
     out
 }
@@ -3832,7 +3847,8 @@ mod tests {
     /// PF3163: the net is read over the face's own uv box, not the whole domain. Along a
     /// direction with a period the box is kept as it lies (copies over, or across the cut:
     /// [`NurbsSurface::partials_over_copies`] reads it on the domain); along one without, it
-    /// is kept to the domain, and a box that misses the domain, or no box, reads the whole.
+    /// is kept to the domain, and a box that leaves the domain by more than a rounding, or no
+    /// box, reads the whole; a box a period wide or wider reads one period (coil-sign-2).
     #[test]
     fn a_net_pad_reads_the_face_s_own_box() {
         use scx_nurbs::KnotVector;
@@ -3851,16 +3867,27 @@ mod tests {
             .unwrap()
             .with_period(ParamAxis::U)
             .unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(net.clone()));
         let whole = [Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0)];
         let ivls = |b: [Ivl; 2]| [b[0].lo, b[0].hi, b[1].lo, b[1].hi];
-        assert_eq!(ivls(region_box(&net, None)), ivls(whole));
+        assert_eq!(ivls(region_box(&s, &net, None)), ivls(whole));
         let on = |a: f64, b: f64, c: f64, d: f64| Extent2d::from_bounds(a, b, c, d);
         // a period over and across the cut in u; past the domain's end in v by a rounding
-        let b = region_box(&net, on(1.9, 0.4, 2.1, 1.0 + 1e-15));
+        let b = region_box(&s, &net, on(1.9, 0.4, 2.1, 1.0 + 1e-15));
         assert_eq!(ivls(b), [1.9, 2.1, 0.4, 1.0]);
         assert!(net.partials_over_copies::<1>(b, About::Middle).is_ok());
-        // missing the domain in v: the whole domain
-        assert_eq!(ivls(region_box(&net, on(0.1, 1.5, 0.2, 1.6))), ivls(whole));
+        // missing the domain in v, or leaving it by more than a rounding: the whole domain
+        assert_eq!(
+            ivls(region_box(&s, &net, on(0.1, 1.5, 0.2, 1.6))),
+            ivls(whole)
+        );
+        assert_eq!(
+            ivls(region_box(&s, &net, on(0.1, 0.5, 0.2, 1.01))),
+            ivls(whole)
+        );
+        // coil-sign-2: a box a period wide or wider in u reads one period, never more
+        let b = region_box(&s, &net, on(-0.2, 0.4, 0.8, 0.6));
+        assert_eq!(ivls(b), [0.0, 1.0, 0.4, 0.6]);
     }
 
     /// No procedural face: no pad.
