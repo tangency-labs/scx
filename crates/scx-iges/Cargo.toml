@@ -20,6 +20,12 @@ scx-step = { path = "../scx-step" }
 scx-make = { path = "../scx-make" }
 scx-mass = { path = "../scx-mass" }
 scx-planar = { path = "../scx-planar" }
+# SolidCraft's IGES tests (PF3018 B17) round trip a plate cut by a hole or a drill point and
+# a plate with a rounded edge, and box a revolved cap.
+scx-blend = { path = "../scx-blend" }
+scx-bodyq = { path = "../scx-bodyq" }
+scx-boolean = { path = "../scx-boolean" }
+scx-surface = { path = "../scx-surface" }
 
 [lints]
 workspace = true
