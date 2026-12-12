@@ -160,6 +160,16 @@ impl Measured {
     fn mm(self) -> f64 {
         self.acc.length().mm()
     }
+
+    /// The deviation of the curve moved by at most `d` mm: grown by `d` (rounded up).
+    fn grown(self, d: f64) -> Self {
+        if d == 0.0 {
+            return self;
+        }
+        let acc = Accuracy::new(Length::from_mm(scx_num::interval::round_up(self.mm() + d)))
+            .unwrap_or(self.acc);
+        Self { acc, ..self }
+    }
 }
 
 /// The refusal of a traced branch the samples did not pass, at its start.
@@ -220,17 +230,24 @@ impl Stated {
         }
     }
 
-    /// The bounds of the curve moved by at most `d` (mm) anywhere: each grows by `d`, the
-    /// claim kept (PF2118's moved end control point).
+    /// The bounds of the curve moved by at most `d` (mm) anywhere, its pcurves left where
+    /// they were: each grows by `d` (rounded up), the claim kept. The pcurves' residuals grow
+    /// too: a point of the moved curve is within `d` of the curve's point at the same
+    /// parameter, which was within the residual of the pcurve's image (PF2118's moved end
+    /// control point, PF3055's shut and joined loops). Unchanged for `d` zero.
     fn moved(self, d: f64) -> Self {
-        let d = Length::from_mm(d);
+        if d == 0.0 {
+            return self;
+        }
+        let up = |x: f64| scx_num::interval::round_up(x + d);
+        let l = |x: Length| Length::from_mm(up(x.mm()));
         Self {
             curve: match self.curve {
-                CurveBound::ToIntersection(l) => CurveBound::ToIntersection(l + d),
-                CurveBound::ToSurfaces(l) => CurveBound::ToSurfaces(l + d),
+                CurveBound::ToIntersection(x) => CurveBound::ToIntersection(l(x)),
+                CurveBound::ToSurfaces(x) => CurveBound::ToSurfaces(l(x)),
             },
-            on_surface: self.on_surface.map(|o| o + d.mm()),
-            definitions: self.definitions.map(|x| x + d.mm()),
+            on_surface: self.on_surface.map(up),
+            definitions: self.definitions.map(up),
         }
     }
 }
@@ -3196,6 +3213,7 @@ impl Found {
                 past_speck(&mut arcs, i, j, a_is)?;
                 continue;
             }
+            let g = joint_gap(&a.curve, &b.curve);
             let Some(curve) = joined(&a.curve, &b.curve) else {
                 continue;
             };
@@ -3215,8 +3233,8 @@ impl Found {
             let merged = Arc3 {
                 curve,
                 pcurves,
-                stated: a.stated.max(b.stated),
-                defs: joined_defs(a.defs.as_ref(), b.defs.as_ref()),
+                stated: a.stated.max(b.stated).moved(g),
+                defs: joined_defs(a.defs.as_ref(), b.defs.as_ref()).map(|x| moved_defs(&x, g)),
                 contact: a.contact,
                 ends: if closed {
                     [None, None]
@@ -3229,7 +3247,7 @@ impl Found {
                     [a.rims[0], b.rims[1]]
                 },
                 closed,
-                sampled: worse(a.sampled, b.sampled),
+                sampled: worse(a.sampled, b.sampled).map(|m| m.grown(g)),
             };
             let (lo, hi) = (i.min(j), i.max(j));
             arcs.remove(hi);
@@ -3257,6 +3275,7 @@ impl Found {
                 past_speck(&mut arcs, i, j, a_is)?;
                 continue;
             }
+            let g = joint_gap(&a.curve, &b.curve);
             let Some(curve) = joined(&a.curve, &b.curve) else {
                 break;
             };
@@ -3274,8 +3293,8 @@ impl Found {
             let merged = Arc3 {
                 curve,
                 pcurves,
-                stated: a.stated.max(b.stated),
-                defs: joined_defs(a.defs.as_ref(), b.defs.as_ref()),
+                stated: a.stated.max(b.stated).moved(g),
+                defs: joined_defs(a.defs.as_ref(), b.defs.as_ref()).map(|x| moved_defs(&x, g)),
                 contact: a.contact,
                 ends: if closed {
                     [None, None]
@@ -3288,7 +3307,7 @@ impl Found {
                     [a.rims[0], b.rims[1]]
                 },
                 closed,
-                sampled: worse(a.sampled, b.sampled),
+                sampled: worse(a.sampled, b.sampled).map(|m| m.grown(g)),
             };
             let (lo, hi) = (i.min(j), i.max(j));
             arcs.remove(hi);
@@ -3313,6 +3332,13 @@ impl Found {
             {
                 a.ends = [None, None];
                 a.closed = true;
+            }
+        }
+        // A loop closed by its ends meeting within `tol` (at a node, across rims, or both) is
+        // closed to the bit, as [`loop_of`] closes one, and states the move (PF3055).
+        for a in &mut arcs {
+            if a.closed {
+                shut(a);
             }
         }
         // A closed curve's pcurve is kept only where it closes in uv too: on a NURBS face
@@ -3368,6 +3394,12 @@ fn joined_defs(a: Option<&Definitions>, b: Option<&Definitions>) -> Option<Defin
     a.zip(b).map(|(a, b)| a.joined(b))
 }
 
+/// The [`Definitions`] of an arc whose curve moved by at most `d` (mm), its pcurves left
+/// where they were ([`Definitions::moved`]); unchanged for `d` zero, as [`Stated::moved`].
+fn moved_defs(x: &Definitions, d: f64) -> Definitions {
+    if d == 0.0 { x.clone() } else { x.moved(d) }
+}
+
 /// A traced arc while seam and pole splits are joined: its curve, contact, the seam or
 /// pole node at each end (`None` for a rim, a crossing or a closed loop) and whether it
 /// is a closed loop.
@@ -3387,6 +3419,65 @@ struct Arc3 {
     closed: bool,
     /// Its sampled deviation where it was taken by the sampled span test (`Found::sampled`).
     sampled: Option<Measured>,
+}
+
+/// How far [`joined`] moves `b`'s start onto `a`'s end, in mm, rounded up: the joint is `a`'s
+/// last control point, and `b`'s first is dropped for it, so `b` moves by at most this (a
+/// point of the curve is a convex combination of its control points). Zero where they are
+/// one point (a node's ends are its point to the bit, but for a refit's solved ends, row
+/// PF3055).
+fn joint_gap(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> f64 {
+    match (a.points().last(), b.points().first()) {
+        (Some(&p), Some(&q)) if p != q => scx_num::interval::round_up(dist(p, q)),
+        _ => 0.0,
+    }
+}
+
+/// The loop `a` (its ends within `tol`, not to the bit) closed to the bit: one end control
+/// point moved onto the other, the one whose leg (to its neighbour) is the longer, so the
+/// move turns the curve's end tangent least (it turns a leg of length `l` by at most
+/// `gap / l`). Moved at its first, the last span of a loop closed past a refit's solved end
+/// turned 4 degrees over a 1.3e-5 piece once the loop was turned to start at a vertex there
+/// ([`turned`] keeps the head's start at the tail's end), and the check read a kink
+/// (row PF3055, a ball 2e-4 inside a roll's face). The curve moves by at most the gap, which
+/// its bounds state. Left as it is where its points are too few or the curve cannot be
+/// rebuilt.
+fn shut(a: &mut Arc3) {
+    let pts = a.curve.points();
+    let (Some(&first), Some(&last), Some(&second), Some(&before)) = (
+        pts.first(),
+        pts.last(),
+        pts.get(1),
+        pts.len().checked_sub(2).and_then(|i| pts.get(i)),
+    ) else {
+        return;
+    };
+    let gap = dist(first, last);
+    if first == last || gap.is_nan() {
+        return;
+    }
+    let mut moved = pts.to_vec();
+    let at_end = dist(before, last) >= dist(first, second);
+    let slot = if at_end {
+        moved.last_mut()
+    } else {
+        moved.first_mut()
+    };
+    if let Some(x) = slot {
+        *x = if at_end { first } else { last };
+    }
+    let weights = a.curve.weights().map(<[f64]>::to_vec);
+    let Some(curve) = KnotVector::new(a.curve.degree(), a.curve.knots().to_vec())
+        .ok()
+        .and_then(|kv| NurbsCurve::new(kv, moved, weights).ok())
+    else {
+        return;
+    };
+    let gap = scx_num::interval::round_up(gap);
+    a.curve = curve;
+    a.stated = a.stated.moved(gap);
+    a.defs = a.defs.take().map(|x| moved_defs(&x, gap));
+    a.sampled = a.sampled.map(|m| m.grown(gap));
 }
 
 /// Where one of two arcs met end to start (`a`'s end at `b`'s start, at a seam node or
@@ -7821,7 +7912,10 @@ mod speck_tests {
     use scx_ssi::analytic::Contact;
     use scx_ssi::general::CurveBound;
 
-    use super::{Arc3, Stated, past_speck, speck_of, with_end};
+    use scx_num::vector3d::Point3;
+    use scx_ssi::general::Definitions;
+
+    use super::{Arc3, Stated, past_speck, shut, speck_of, with_end};
 
     const TOL: f64 = 1e-6;
 
@@ -7940,6 +8034,72 @@ mod speck_tests {
             .fold(0.0, f64::max);
         assert!(worst <= grew + 1e-15, "{worst} past {grew}");
         assert!(worst >= moved * (1.0 - 1e-9), "the end moved {worst}");
+    }
+
+    /// A certified loop closed by [`shut`] across a real gap (5e-6, as `seam_hair`'s loop once
+    /// shut) moves its 3D curve and leaves its pcurves where they were, so every record of the
+    /// curve grows by the move: the pcurve residual `|S(p(t)) - C(t)|` (the edge's
+    /// `PcurveOnSurface`, here on the plane z = 0, `S(u, v) = (u, v, 0)`), the PF2656
+    /// definitions and the distance bound. Before this fix the residuals stayed
+    /// at 1e-9 while the moved curve stood 5e-6 off its pcurves' images (PF3055).
+    #[test]
+    fn a_loop_shut_across_a_gap_states_the_move_in_its_pcurve_records() {
+        let gap = 5e-6;
+        let pts = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.5, 0.0],
+            [gap, 0.0, 0.0],
+        ];
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0, 1.0, 1.0];
+        let kv = || KnotVector::new(3, knots.clone()).unwrap();
+        let curve = NurbsCurve::new(kv(), pts.to_vec(), None).unwrap();
+        let flat = NurbsCurve::new(kv(), pts.iter().map(|p| [p[0], p[1]]).collect(), None);
+        let flat = flat.unwrap();
+        let before = curve.clone();
+        let mut a = arc(curve, [0, 0], 1e-9);
+        a.pcurves = [Some(flat.clone()), Some(flat.clone())];
+        a.stated.definitions = Some(1e-9);
+        let lo = Point3::new(-1e-9, -1e-9, -1e-9);
+        let hi = Point3::new(1.0 + 1e-9, 1.0 + 1e-9, 1e-9);
+        a.defs = Definitions::of(vec![(lo, hi, Length::from_mm(1e-9))]);
+        a.closed = true;
+        shut(&mut a);
+        // Closed to the bit, at its first point (the longer leg, 1 against 0.5).
+        assert_eq!(a.curve.points().first(), a.curve.points().last());
+        assert_eq!(a.curve.points().first(), Some(&[gap, 0.0, 0.0]));
+        let d = before.domain();
+        let ts = (0..=400).map(|k| d.min() + (d.max() - d.min()) * f64::from(k) / 400.0);
+        let (mut worst, mut moved) = (0.0_f64, 0.0_f64);
+        for t in ts {
+            let c = a.curve.point(t, Approach::Above).unwrap();
+            let [u, v] = flat.point(t, Approach::Above).unwrap();
+            let off = Point3::new(u, v, 0.0).distance(Point3::new(c[0], c[1], c[2]));
+            worst = worst.max(off);
+            let b = before.point(t, Approach::Above).unwrap();
+            moved =
+                moved.max(Point3::new(b[0], b[1], b[2]).distance(Point3::new(c[0], c[1], c[2])));
+            let defs = a.defs.as_ref().unwrap();
+            let inside = defs.pieces.iter().any(|(l, h, _)| {
+                (l.x..=h.x).contains(&c[0])
+                    && (l.y..=h.y).contains(&c[1])
+                    && (l.z..=h.z).contains(&c[2])
+            });
+            assert!(inside, "{c:?} outside every definitions box");
+        }
+        assert!(
+            worst > 1e-9 * 100.0,
+            "the move left the pcurve images: {worst}"
+        );
+        for o in a.stated.on_surface {
+            assert!(worst <= o, "residual {worst} past the record {o}");
+        }
+        let grown = 1e-9 + gap;
+        assert!(moved <= gap && a.stated.curve.to_surfaces().mm() >= grown);
+        assert!(a.stated.definitions.is_some_and(|x| x >= grown));
+        assert!(a.defs.as_ref().is_some_and(|x| x.within.mm() >= grown));
     }
 
     /// A move [`with_end`] cannot make answers `None`, which [`past_speck`] refuses

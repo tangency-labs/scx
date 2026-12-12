@@ -162,9 +162,29 @@ impl Surface {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, SurfaceError> {
+        Ok(self
+            .normal_unproved_in(uv, outside, budget, stop)?
+            .is_none())
+    }
+
+    /// The first piece of [`Surface::normal_proved_over`]'s search that still has no cone
+    /// after [`ANGLE_SPLITS`] splits: where the normal is not proved nonzero over `uv` (row
+    /// PF3139, to name it); `None` where it is proved at every point but the pieces `outside`
+    /// proves need none. A `uv` not finite is its own piece.
+    ///
+    /// # Errors
+    ///
+    /// As [`Surface::normal_proved_over`].
+    pub fn normal_unproved_in(
+        &self,
+        uv: Extent2d,
+        outside: &mut dyn FnMut(Extent2d) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Extent2d>, SurfaceError> {
         let (lo, hi) = (uv.min(), uv.max());
         if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
-            return Ok(false);
+            return Ok(Some(uv));
         }
         let rescaled = match self {
             Self::Nurbs(n) => rescale(n),
@@ -193,11 +213,11 @@ impl Surface {
                 continue;
             }
             if depth >= ANGLE_SPLITS {
-                return Ok(false);
+                return Ok(Some(r));
             }
             stack.extend(splits(r, split_v).into_iter().map(|q| (q, depth + 1)));
         }
-        Ok(true)
+        Ok(None)
     }
 
     /// A cone proved to hold the normal ([`Surface::normal`]'s sense) at every point over
