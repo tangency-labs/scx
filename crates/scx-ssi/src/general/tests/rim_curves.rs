@@ -31,9 +31,17 @@ const ACC: [Accuracy; 2] = [Accuracy::ZERO; 2];
 
 fn ask(a: &Patch, b: &Patch) -> Option<Traced> {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    trace([&a.0, &b.0], [&a.1, &b.1], ACC, res(), &mut budget, &stop)
-        .unwrap()
-        .map(|(t, _)| t)
+    trace(
+        [&a.0, &b.0],
+        [&a.1, &b.1],
+        ACC,
+        res(),
+        None,
+        &mut budget,
+        &stop,
+    )
+    .unwrap()
+    .map(|(t, _)| t)
 }
 
 /// `check` of the step's answer, in place and turned and in both orders. The two orders have
@@ -607,7 +615,12 @@ fn both(a: &Patch, b: &Patch) -> (Result<Traced, SsiError>, Result<Sampled, SsiE
     )
 }
 
-/// A pair `intersect` answers has that answer to the bit and owes nothing, at the same cost.
+/// A pair `intersect` answers has that answer to the bit and owes nothing. Its cost is the
+/// same but for the sampled call's test for a rim stretch (row PF3007,
+/// `rims::sides_touch`): each side of one patch against each side of the other, 16 pieces
+/// pairs, every one proved apart at once (by its boxes or its normal cones), so the sides are
+/// not searched: a declared cost (row PF3007's slow-down; rim-stretch-1's side reading took
+/// the wall and floor from 181 to 241).
 #[test]
 fn a_proved_answer_is_kept() {
     let f = &frames()[1];
@@ -625,7 +638,7 @@ fn a_proved_answer_is_kept() {
         let (s, owed) =
             intersect_sampled(&a.0, &a.1, &b.0, &b.1, ACC, res(), within, &mut q, &stop).unwrap();
         assert_eq!((t, None), (s, owed));
-        assert_eq!(p.used(), q.used());
+        assert_eq!(q.used(), p.used() + 16);
     }
 }
 
