@@ -24,6 +24,8 @@ use scx_check::{Finding, Findings, Scope};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::units::{Accuracy, Length};
+use scx_num::vector3d::Vec3;
+use scx_surface::Surface;
 
 use crate::gaps_since::{bump_use, finish, nurbs_cavity};
 
@@ -152,46 +154,70 @@ fn a_deferred_use_wider_than_its_edge_reach_is_proved() {
     assert_eq!(defer.spent.work, prove.spent.work);
 }
 
+/// The face's surface moved `off` along its normal: every edge of the face stands `off` from
+/// it, and every use's image `off` from its edge.
+fn shift_face(d: &mut Draft, f: FaceId, off: f64) {
+    let rec = d.face_mut(f).unwrap();
+    let Surface::Nurbs(n) = &rec.surface else {
+        panic!("a NURBS face")
+    };
+    let net = n.points();
+    let cols = net.rows().next().unwrap().len();
+    let rows = net.points().len() / cols;
+    let p = |i: usize, j: usize| {
+        let q = net.points()[i * cols + j];
+        Vec3::new(q[0], q[1], q[2])
+    };
+    let normal = (p(0, cols - 1) - p(0, 0)).cross(p(rows - 1, 0) - p(0, 0));
+    let s = normal * (off / normal.length());
+    let pts = net
+        .points()
+        .iter()
+        .map(|m| [m[0] + s.x, m[1] + s.y, m[2] + s.z])
+        .collect();
+    let moved = n
+        .with_points(scx_nurbs_surface::Net::new(rows, cols, pts).unwrap())
+        .unwrap();
+    rec.surface = Surface::Nurbs(Arc::new(moved));
+}
+
 #[test]
-fn a_deferred_edge_record_settles_a_face_its_use_leaves_open() {
-    // The use states five zones (`Stated`) and its pcurve stands two zones off at a knot: the
-    // use is clean, but its lift leaves the face's question open past the edge's reach. The
-    // edge's own record, `Deferred` at a quarter of the zone, settles it under Defer; under
-    // Prove the curve's gap from the face is searched.
+fn a_deferred_edge_record_never_settles_a_face() {
+    // defer-review-1: the edge stands three zones off its face. Its use states five zones
+    // (`Stated`, as every use of the moved face does) and is clean within them, so its lift leaves the face's question open past
+    // the edge's reach. The edge's own record is `Deferred { OffsetFit }` at zero, as
+    // `Brep::owe` places a face-level deferral on a free edge: it says nothing of the edge's
+    // distance from its faces, so the face is searched in both modes and the fault found.
     let base = nurbs_cavity();
     let z = zone(&base);
     let mut d = base.into_draft();
     let f = first_face(&d);
-    let e = bump_use(&mut d, f, 2.0 * z);
-    d.face_mut(f).unwrap().loops[0].uses[0].bound = Some(Arc::new(Recorded {
-        acc: Accuracy::new(Length::from_mm(5.0 * z)).unwrap(),
-        basis: Basis::Stated,
-    }));
-    d.edge_mut(e).unwrap().accuracy = deferred(z / 4.0, Owed::PcurveEdgeGap);
+    shift_face(&mut d, f, 3.0 * z);
+    // Every use of the moved face states five zones, so the body finishes.
+    let rec = d.face_mut(f).unwrap();
+    let e = rec.loops[0].uses[0].edge;
+    for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+        u.bound = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(5.0 * z)).unwrap(),
+            basis: Basis::Stated,
+        }));
+    }
+    d.edge_mut(e).unwrap().accuracy = deferred(0.0, Owed::OffsetFit);
     let b = finish(d);
-    let (prove, defer) = (
-        checked(&b, Proofs::Prove, Scope::Feature),
-        checked(&b, Proofs::Defer, Scope::Feature),
-    );
-    assert!(prove.is_proved(), "{prove:?}");
-    same_verdicts(&prove, &defer);
-    assert_eq!(
-        defer.unchecked,
-        vec![(Entity::Edge(e), Owed::PcurveEdgeGap)]
-    );
-    assert!(
-        defer.spent.work < prove.spent.work,
-        "{} vs {}",
-        defer.spent.work,
-        prove.spent.work
-    );
-    // An edge record with every face settled through its uses is not listed.
-    let base = nurbs_cavity();
-    let mut d = base.into_draft();
-    let e = d.edges().next().unwrap().id();
-    d.edge_mut(e).unwrap().accuracy = deferred(z / 4.0, Owed::PcurveEdgeGap);
-    let b = finish(d);
-    let defer = checked(&b, Proofs::Defer, Scope::Feature);
-    same_verdicts(&checked(&b, Proofs::Prove, Scope::Feature), &defer);
-    assert!(defer.is_proved(), "{:?}", defer.unchecked);
+    let off_face = |x: &Findings| {
+        x.list.iter().any(
+            |y| matches!(y, Finding::EdgeOffFace { edge, face, .. } if *edge == e && *face == f),
+        )
+    };
+    for scope in [Scope::Feature, Scope::Full] {
+        let (prove, defer) = (
+            checked(&b, Proofs::Prove, scope),
+            checked(&b, Proofs::Defer, scope),
+        );
+        assert!(off_face(&prove), "{:?}", prove.list);
+        same_verdicts(&prove, &defer);
+        assert!(off_face(&defer) && !defer.is_clean());
+        assert!(defer.unchecked.is_empty(), "{:?}", defer.unchecked);
+        assert_eq!(defer.spent.work, prove.spent.work);
+    }
 }

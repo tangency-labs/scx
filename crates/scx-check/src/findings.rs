@@ -880,8 +880,12 @@ pub struct Findings {
 }
 
 impl Findings {
-    /// Whether nothing was found and nothing is undecided. A body with [`Findings::unchecked`]
-    /// entries may be clean so; [`Findings::is_proved`] asks for every gap proved too.
+    /// Whether nothing was found and nothing is undecided, among what the check proved. Under
+    /// [`Proofs::Defer`](scx_num::cert::Proofs::Defer) it does not exclude a defect under a use
+    /// listed in [`Findings::unchecked`]: that use's gap was taken as its record states, so a
+    /// fault the operation's own sampler missed there (defer-review-1 measured 100+ zones) is
+    /// reported clean. A caller that needs the body proved (an export, a reader of another's
+    /// body) asks [`Findings::is_proved`], or checks again under Prove.
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.list.is_empty() && self.undecided.is_empty()

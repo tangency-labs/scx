@@ -1022,7 +1022,12 @@ fn keeps_contract(body: &Brep, input: &Brep, cx: &mut Cx) -> Result<(), String> 
             .map(|_| ())
             .map_err(|e| format!("{e:?}"));
     }
-    match scx_check::check(body, cx, scx_check::Scope::Full) {
+    // The sheet's Full check runs under Prove whatever the operation's proofs, so the dual-mode
+    // gate proves every gap a Defer build recorded Deferred instead of taking it as stated
+    // (row PF3242: a Defer check is clean only among what it checked).
+    let settings = cx.settings.with_proofs(scx_brep::op::Proofs::Prove);
+    let mut prove = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
+    match scx_check::check(body, &mut prove, scx_check::Scope::Full) {
         Ok(f) if f.class == scx_check::Class::Sheet && f.is_clean() => Ok(()),
         Ok(f) if f.class == scx_check::Class::Sheet => Err(format!(
             "sheet findings {:?} undecided {:?}",

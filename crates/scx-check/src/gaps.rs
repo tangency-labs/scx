@@ -42,9 +42,12 @@
 //! `unchecked_faces`): the operation skipped that same refinement-only proof, and proving it
 //! here would pay it back. The use is screened first ([`scx_surface::pcurve_seen_gap`]): an
 //! image seen farther than the stated accuracy is proved as under Prove, so a gross fault keeps
-//! its certified finding. The route is chosen before any proof runs. Where every use of an
-//! edge is answered clean, an edge recorded [`Basis::Deferred`] settles its faces the same
-//! way. Every other question, and every other basis, is proved in both modes.
+//! its certified finding. The route is chosen before any proof runs. An edge's own record is
+//! never taken so, whatever its basis: a [`Basis::Deferred`] edge record may carry a face- or
+//! body-level deferral (`Brep::owe` places one on the first free edge, at accuracy zero) that
+//! says nothing of the edge's distance from its faces, so the face question is proved as under
+//! Prove (defer-review-1). Every other question, and every other basis, is proved in both
+//! modes.
 //!
 //! **Budget** (74 R6): each edge in id order gets an equal share of what is left; what it
 //! does not spend passes on. An edge whose share runs out lists what it reached.
@@ -86,7 +89,7 @@ pub(crate) struct Found {
     /// the face pairs' alone.
     pub(crate) touches: Vec<VanishingTouch>,
     /// The edges whose gap was taken from a [`Basis::Deferred`] record unproved
-    /// ([`DeferredRecords::TakeStated`]), with the proof each owes: one entry per use or edge
+    /// ([`DeferredRecords::TakeStated`]), with the proof each owes: one entry per use
     /// record so taken.
     pub(crate) unchecked: Vec<(EdgeId, Owed)>,
 }
@@ -532,7 +535,6 @@ fn edge_gaps(
     }
     // The uses, and through them the faces; a seam's two uses share their face's answer.
     let mut faces: Vec<(FaceId, Option<f64>)> = Vec::new();
-    let mut uses_clean = true;
     for u in edge.uses() {
         let surface = u.face().surface();
         let rb = reach(u.bound(), res);
@@ -551,7 +553,6 @@ fn edge_gaps(
                 None => use_gap(surface, u, curve, interval, rb, re, budget, stop)?,
             }
         };
-        uses_clean &= matches!(p, Verdict::Clean(_));
         use_verdict(id, u.fin(), rb, p, out);
         let face = u.face().id();
         let best = p.upper();
@@ -561,21 +562,8 @@ fn edge_gaps(
         }
     }
     let by_record = certified(edge.accuracy(), on_faces, re, scope).is_some();
-    // An edge recorded Deferred states its distance from its faces within `re` (its reach is
-    // at least its accuracy): taken for a face no use settled, where the uses left no fault
-    // to look into, and listed once it settles one.
-    let edge_stated = match deferred {
-        DeferredRecords::TakeStated if uses_clean => {
-            edge.accuracy().and_then(|r| r.basis.deferred())
-        }
-        _ => None,
-    };
     for (face, through_use) in faces {
         if by_record || through_use.is_some_and(|b| b <= re) {
-            continue;
-        }
-        if let Some(owed) = edge_stated {
-            out.unchecked.push((id, owed));
             continue;
         }
         let Some(surface) = edge
