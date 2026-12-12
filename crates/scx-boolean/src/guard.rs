@@ -5,12 +5,15 @@
 //!   tangentially within coincidence (a touch point, or a tangent section), stage 4 reads them
 //!   as touching. Their exact surfaces may still cross there: two balls overlapping by 1e-6
 //!   under a 1e-5 resolution have a lens between them that is in both. When the selection
-//!   makes that sliver solid and both cells beside it void (an intersection's lens), the
-//!   result would drop a whole solid as if it were not there: refused with
-//!   [`BooleanRefusal::ThinnerThanResolution`]. A sliver that joins solid on one side (a union's
+//!   makes that sliver solid and both cells beside it void (an intersection's lens), and no
+//!   kept face bounds a solid of its kind, the sliver, where proved thinner than the
+//!   resolution, is gone (Brett, 12-12, `PF3173`): the result is built without it and records
+//!   it, named by a warning with its area times the zone ([`Thin::lost`]). One not proved
+//!   under the resolution stays refused [`BooleanRefusal::ThinnerThanResolution`] (ruling
+//!   (e)). A sliver that joins solid on one side (a union's
 //!   neck, a subtraction's dimple) is within the resolution of the result and passes; so does
 //!   a void sliver (a gap closed within the resolution). At a tangent section the sliver is
-//!   refused even where its solid is kept elsewhere: a wall between two voids, thinner than
+//!   refused where its solid is kept elsewhere (ruling (b), open): a wall between two voids, thinner than
 //!   the resolution along the line, is closed there into an edge of four fins, a body
 //!   touching itself where the exact one is a manifold wall (a tube bored a micron from its
 //!   wall, brep-bench `tangent/bore-a-micron-from-the-wall`, research 88 `PF506`). Surfaces
@@ -18,15 +21,15 @@
 //!   patch are asked the same at points of the patch (`MR1q`, 74 §106): a cube less a copy of
 //!   itself raised by less than the resolution would otherwise lose the slab between them, and
 //!   a cube in common with the half-space above a plane a millionth steep through its top's
-//!   middle the wedge between them (research 88 `BB1`). Where one of them is a net read as the
+//!   middle the wedge between them (research 88 `BB1`): gone, as above, where the pair's film
+//!   is proved under the resolution. Where one of them is a net read as the
 //!   plane or cylinder it is ([`crate::reading`]), a film no thicker than the net is proved
 //!   within of that is the net's own error, not a solid, and passes (`PF907b`). A convex
 //!   edge stage 4 reads as lying on a face it stands off by less than the resolution, with
 //!   such a wall between, is refused the same way (`PF2740`, [`pinched_corner`]).
-//!   A wall or gap the build drops between a coincident pair must leave the exact result's
-//!   connectivity as it was, read on the built body (`PF2784`, Brett's sub-resolution ruling
-//!   (c)): a wall's neighbours across its outline one solid, a gap's at least one void
-//!   ([`sheets`], [`sheets_held`]).
+//!   A wall the build drops between a coincident pair must not split the result, read on the
+//!   built body (`PF2784`, [`sheets`], [`sheets_held`]); a lump removed or a void closed is
+//!   gone (Brett 12-12, `PF3173`).
 //! - **A body enclosing no volume** ([`encloses_volume`]). Every solid region of a built
 //!   result must enclose a certified volume above the resolution's cube; a region whose
 //!   enclosure cannot leave zero, or stays below it, is
@@ -71,7 +74,9 @@ const NORMAL_ROUNDING: f64 = 1e-9;
 /// surface's foot of the contact point). Where `|s|` is above rounding the cells below, between
 /// and above the two surfaces are read off the faces' sides; a solid cell between two void
 /// ones, of a kind no kept face bounds (`kept` says whether one does), is a solid the result
-/// loses; at a tangent section, of any kind, a wall the result pinches to an edge (`PF506`). A component of the same kind kept elsewhere hides a lost one (two separate
+/// loses, gone where proved under the resolution ([`Thin::lost`], `PF3173`); at a tangent
+/// section or a lying edge, of a kind kept elsewhere, a wall the result pinches to an edge
+/// (`PF506`), refused. A component of the same kind kept elsewhere hides a lost one (two separate
 /// overlaps, one thin at a touch): not caught.
 ///
 /// Its work is two foot points per tangent contact, and per asked point of a coincident pair
@@ -82,7 +87,8 @@ const NORMAL_ROUNDING: f64 = 1e-9;
 ///
 /// # Errors
 ///
-/// [`BooleanRefusal::ThinnerThanResolution`] as above; the feet's errors.
+/// [`BooleanRefusal::ThinnerThanResolution`] for a pinched wall, or a lost solid not proved
+/// thinner than the resolution; the feet's errors.
 pub(crate) fn thin_at_contacts(
     ops: Operands<'_>,
     ff: &FaceFace,
@@ -205,10 +211,12 @@ pub(crate) fn thin_at_contacts(
     let films: BTreeMap<[FaceId; 2], f64> =
         ff.coincident.iter().map(|c| (c.faces, c.film)).collect();
     let mut thin = Thin::default();
+    let zone = ops.a.resolution().zone().mm();
+    let solid_kept = kept;
     for (faces, at, asked) in touches.chain(tangents).chain(lying).chain(coincident) {
         stop.check()?;
         let film = films.get(&faces).copied().unwrap_or(0.0);
-        let kept = |m| matches!(asked, Asked::Point) && kept(m);
+        let kept = |m| matches!(asked, Asked::Point) && solid_kept(m);
         // An edge lying inside the face of the other side it is a coincident pair with
         // (PF2684): what stands between them is the pair's film.
         let pair = matches!(asked, Asked::Lying(_, None)) && paired.contains(&faces);
@@ -216,11 +224,26 @@ pub(crate) fn thin_at_contacts(
             ops, faces, at, asked, pair, film, rule, labels, &kept, budget, stop,
         )? {
             Reading::Clear => {}
-            Reading::Lost => {
-                return Err(BooleanError::Refused(
-                    BooleanRefusal::ThinnerThanResolution { faces },
-                ));
+            // PF3173 (Brett 12-12): a solid of a kind no kept face bounds, proved thinner than
+            // the resolution, is gone: the result is built without it and records it. At a
+            // tangent section or a lying edge whose solid is kept elsewhere it is a wall
+            // pinched to an edge of four fins (`PF506`, ruling (b), open), and one not proved
+            // under the resolution may be at or past it (ruling (e)): both stay refused.
+            Reading::Lost { kind, depth } => {
+                // A coincident pair's solid lies between the faces wherever they overlap, not
+                // only where asked: its depth is the pair's proved film bound (none proved:
+                // not shown under the resolution, refused).
+                let depth = if matches!(asked, Asked::Point) && paired.contains(&faces) {
+                    pair_depth(ops, faces)
+                } else {
+                    depth
+                };
+                if depth >= zone || (!matches!(asked, Asked::Point) && solid_kept(kind)) {
+                    return Err(thinner(faces));
+                }
+                thin.lose(faces);
             }
+            Reading::Pinched => return Err(thinner(faces)),
             Reading::Film { owner, bound } => thin.film(faces, owner, bound),
         }
     }
@@ -236,16 +259,10 @@ pub(crate) fn thin_at_contacts(
         match pinched_corner(ops, ff, l, rule, labels, budget, stop)? {
             None => {}
             Some((faces, Reading::Film { owner, bound })) => thin.film(faces, owner, bound),
-            Some((faces, _)) => {
-                return Err(BooleanError::Refused(
-                    BooleanRefusal::ThinnerThanResolution { faces },
-                ));
-            }
+            Some((faces, _)) => return Err(thinner(faces)),
         }
         if let Some(faces) = dipped_corner(ops, ff, l, rule, labels, budget, stop)? {
-            return Err(BooleanError::Refused(
-                BooleanRefusal::ThinnerThanResolution { faces },
-            ));
+            thin.lose(faces);
         }
     }
     Ok(thin)
@@ -273,7 +290,7 @@ pub(crate) fn thin_at_contacts(
 /// the face; else a foot on the face and on each face beside the edge, and a convexity
 /// reading where the edge stands off past rounding.
 ///
-/// The pair (`a`'s face, then `b`'s) with [`Reading::Lost`] for a pinched wall, or with
+/// The pair (`a`'s face, then `b`'s) with [`Reading::Pinched`] for a pinched wall, or with
 /// [`Reading::Film`] where a face beside the edge lies under the resolution of the face over
 /// its whole extent (Brett's sub-resolution ruling (a), (e)): the film between them is
 /// dropped as a coincident pair's is, held to the result's connectivity ((c),
@@ -434,7 +451,43 @@ fn pinched_corner(
         .iter()
         .max_by(|p, q| p.0.total_cmp(&q.0))
         .map_or(f0, |&(_, f)| f);
-    Ok(Some((pair(nearest), Reading::Lost)))
+    Ok(Some((pair(nearest), Reading::Pinched)))
+}
+
+/// The most a solid between the coincident pair `faces` (`a`'s face, then `b`'s) can be
+/// thick: their proved film bound ([`film_bound`]), infinite where none is proved. The solid
+/// lies where the two faces overlap, so inside each face: the bound of `b`'s face off `a`'s
+/// surface and that of `a`'s face off `b`'s both hold, and the smaller is taken (a plane a
+/// millionth steep under a small cube's top stands far off it at its own far corners, but
+/// not over the top, research 88 `BB1`). A planar face is bounded over the image of its uv
+/// box, a parallelogram in its plane holding the face (an affine map); any other over its
+/// box, which its records grow (a plane's heights over that would count the growth as film).
+fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2]) -> f64 {
+    let (Some(face_a), Some(face_b)) = (ops.a.face(fa), ops.b.face(fb)) else {
+        return f64::INFINITY;
+    };
+    let within = |face: scx_brep::Face<'_>| match face.surface() {
+        Surface::Plane(_) => face.uv_box().and_then(|b| {
+            let (lo, hi) = (b.min(), b.max());
+            scx_num::extent3d::Extent3d::hull(
+                [(lo.x, lo.y), (lo.x, hi.y), (hi.x, lo.y), (hi.x, hi.y)]
+                    .map(|(u, v)| face.surface().point(Point2::new(u, v))),
+            )
+        }),
+        _ => face.bounding_box(),
+    };
+    let off = |on: scx_brep::Face<'_>, of: scx_brep::Face<'_>| {
+        within(of)
+            .and_then(|x| film_bound(on.surface(), of.surface(), &x))
+            .map_or(f64::INFINITY, |f| f.bound)
+    };
+    off(face_a, face_b).min(off(face_b, face_a))
+}
+
+/// The refusal of a wall pinched to an edge of four fins, or of a solid not proved thinner
+/// than the resolution, at `faces` (`a`'s face, then `b`'s).
+fn thinner(faces: [FaceId; 2]) -> BooleanError {
+    BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces })
 }
 
 /// Whether a convex edge lying on a planar face of the other side (inside it, or along its
@@ -444,10 +497,10 @@ fn pinched_corner(
 /// faces' planes under the face's, a lump no thicker than the edge's depth, which the zone
 /// bounds, and where
 /// the selection makes it solid with both cells beside it void (the operands' own sides of
-/// it, an intersection's) the build answers empty there, a lump removed whole. Refused as
-/// [`Reading::Lost`], Brett's sub-resolution ruling (c) (the strip cubes below the collapse
-/// offsets, the corner of the turned cube 1e-7 to 5e-7 inside the other's face: the pin
-/// answers empty, docs/12 `sub-resolution-lump-refused-where-the-pin-empties`).
+/// it, an intersection's) the build answers empty there, a lump removed whole: gone, as
+/// the pin answers (Brett 12-12, `PF3173`; the strip cubes below the collapse offsets, the
+/// corner of the turned cube 1e-7 to 5e-7 inside the other's face), recorded by the build
+/// ([`Thin::lost`]).
 ///
 /// An edge beside a face that is the face's coincident partner, on the face within
 /// rounding, not convex, with a face beside it falling away from the face (its material
@@ -898,10 +951,12 @@ fn lost_sliver(
     if s.abs() <= film + feet_rounding([face_a, face_b], at) {
         return Ok(Reading::Clear);
     }
-    Ok(if lost(s, toward) {
-        Reading::Lost
-    } else {
-        Reading::Clear
+    Ok(match lost_as(s, toward) {
+        Some(kind) => Reading::Lost {
+            kind,
+            depth: s.abs() + feet_rounding([face_a, face_b], at),
+        },
+        None => Reading::Clear,
     })
 }
 
@@ -910,8 +965,13 @@ fn lost_sliver(
 enum Reading {
     /// No sliver lost.
     Clear,
-    /// A solid sliver lost, or a wall pinched to an edge.
-    Lost,
+    /// A solid sliver of cell `kind` lost, `depth` thick where read (`|s|` and the feet's
+    /// rounding): gone where its kind is kept nowhere and it is under the resolution, else a
+    /// wall pinched to an edge (PF3173).
+    Lost { kind: Membership, depth: f64 },
+    /// A wall pinched to an edge of four fins at a convex edge lying on a face
+    /// ([`pinched_corner`]).
+    Pinched,
     /// The film between a coincident pair, or between a planar face and the plane a convex
     /// edge of its operand lies on ([`pinched_corner`]), of one operand's material alone
     /// (`owner`'s), proved no thicker than `bound` over the whole of the pair: built as the
@@ -927,15 +987,26 @@ enum Reading {
 /// lone pieces alone (`lone`: a piece lying on a face of the other side, no coincident pair
 /// or strip, PF2783's reading) are held only against a lump or shell removed whole
 /// (`PF2867`).
+/// `lost` holds each pair (`a`'s face, then `b`'s) at which a solid proved thinner than the
+/// resolution, of a kind no kept face bounds, was read lost, in the order read: gone, built
+/// without and recorded by the build (Brett 12-12, PF3173).
 #[derive(Debug, Default)]
 pub(crate) struct Thin {
     pub(crate) films: Vec<Film>,
     pub(crate) walls: BTreeSet<[FaceId; 2]>,
     pub(crate) gaps: BTreeSet<[FaceId; 2]>,
     pub(crate) lone: BTreeSet<[FaceId; 2]>,
+    pub(crate) lost: Vec<[FaceId; 2]>,
 }
 
 impl Thin {
+    /// A solid lost at `faces`, recorded once (PF3173).
+    fn lose(&mut self, faces: [FaceId; 2]) {
+        if !self.lost.contains(&faces) {
+            self.lost.push(faces);
+        }
+    }
+
     /// The film between `faces`, of `owner`'s material, no thicker than `bound`: a wall whose
     /// dropped pieces are held to the result's connectivity, recorded at the largest bound
     /// read on the pair.
@@ -1130,19 +1201,20 @@ pub(crate) fn welds_held(
     Ok(())
 }
 
-/// Whether dropping the `sheets` leaves the exact result's connectivity as it was, read on
-/// the built `body` (PF2784, Brett's sub-resolution ruling (c)), `live` mapping a kept face
-/// to the face of `body` it became. A wall's neighbours are the solid regions of the result
-/// beside it, across its outline: one, and it was a skin of that solid; none, and it was a
-/// lump of its own, removed; two or more, and it was the only bridge between them, the body
-/// split. A gap's are the void regions beside it: none, and it was a void shell of its own,
-/// closed. Each refused `ThinnerThanResolution` on one of its pairs. A gap that joined two
-/// solids is closed, as the ruling's (a) has it. An empty result with a wall dropped (the
-/// strip cubes' wedge, intersected: the pin answers empty) is a lump removed whole: refused
-/// as well (`PF2748`, coordinator 12-10; docs/12
-/// `sub-resolution-lump-refused-where-the-pin-empties`). A sheet of lone pieces alone
-/// ([`Sheet::lone`]) is refused only where it was a lump or a void shell of its own (the
-/// strip cubes with straight NURBS edges, whose wedge's pieces are read as lone, `PF2867`).
+/// Whether dropping the `sheets` leaves the result one where it was one, read on the built
+/// `body` (PF2784), `live` mapping a kept face to the face of `body` it became. A wall's
+/// neighbours are the solid regions of the result beside it, across its outline: one, and it
+/// was a skin of that solid; none, and it was a lump of its own, removed; two or more, and it
+/// was the only bridge between them, the body split. A gap's are the void regions beside it:
+/// none, and it was a void shell of its own, closed. By Brett's 12-12 ruling (PF3173,
+/// amending the 12-10 ruling's (c)) geometry thinner than the resolution is gone: a lump or a
+/// whole body removed (an empty result: the strip cubes' wedge, intersected, as the pin
+/// answers) and a void shell closed are the answer, named where the build left them out. A
+/// body split by a wall's opening stays refused `ThinnerThanResolution`: the untilted touch
+/// it matches builds four fins if kept (ruling (b), open), and a tilted one built Full not
+/// clean (PF3189). A lone piece's sheet ([`Sheet::lone`], `PF2867`) is never held: beside
+/// two solids it stays as built (the pin's grooved-target wedge cuts, #22878/#21931, keep a
+/// groove sliver on the wedge's plane, the cut two leftovers).
 ///
 /// A face beside a sheet that a later stage collapsed as a lens or a strip is read as the
 /// face across that took its place (`live`), one of its own shell, so with the same regions
@@ -1157,16 +1229,11 @@ pub(crate) fn sheets_held(
     live: impl Fn(FaceId) -> FaceId,
     sheets: &[Sheet],
 ) -> Result<(), BooleanError> {
-    let empty = body.faces().next().is_none();
-    for sheet in sheets {
-        if empty {
-            if sheet.wall {
-                return Err(BooleanError::Refused(
-                    BooleanRefusal::ThinnerThanResolution { faces: sheet.faces },
-                ));
-            }
-            continue;
-        }
+    // An empty result splits nothing: every sheet in it went with the rest.
+    if body.faces().next().is_none() {
+        return Ok(());
+    }
+    for sheet in sheets.iter().filter(|s| s.wall && !s.lone) {
         let refused =
             || BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces: sheet.faces });
         let mut regions = BTreeSet::new();
@@ -1174,22 +1241,12 @@ pub(crate) fn sheets_held(
             let face = body.face(live(f)).ok_or_else(refused)?;
             for s in [scx_brep::FaceSide::Front, scx_brep::FaceSide::Back] {
                 let region = face.shell(s).region();
-                if region.is_solid() == sheet.wall {
+                if region.is_solid() {
                     regions.insert(region.id());
                 }
             }
         }
-        // A lone piece's sheet (`PF2867`) is held against a lump or shell removed whole
-        // only: one beside two solids stays as built (the pin's grooved-target wedge cuts,
-        // #22878/#21931, keep a groove sliver on the wedge's plane, the cut two leftovers).
-        let held = if sheet.lone {
-            !regions.is_empty()
-        } else if sheet.wall {
-            regions.len() == 1
-        } else {
-            !regions.is_empty()
-        };
-        if !held {
+        if regions.len() > 1 {
             return Err(refused());
         }
     }
@@ -1206,7 +1263,7 @@ struct FilmBound {
 }
 
 /// The largest distance from any point of `b`'s surface inside `within` to `a`'s surface,
-/// with rounding, where the two are cylinders or planes; `None` for any other pair, whose
+/// with rounding, where the two are cylinders, balls or planes; `None` for any other pair, whose
 /// film is not bounded here.
 ///
 /// Two cylinders (axes `LA`, `LB`, radii `rA`, `rB`): a point `q` of `b`'s at `rB` from `LB`
@@ -1248,6 +1305,15 @@ fn film_bound(a: &Surface, b: &Surface, within: &scx_num::extent3d::Extent3d) ->
                 rounding,
             })
         }
+        // Two balls (centres `cA`, `cB`): a point of `b`'s is `rB` from `cB`, so within
+        // `rB + |cA cB|` of `cA` and at least `rB - |cA cB|`: off `a`'s by at most
+        // `|rA - rB| + |cA cB|` (PF3173).
+        (Surface::Sphere(sa), Surface::Sphere(sb)) => Some(FilmBound {
+            bound: (sa.radius().mm() - sb.radius().mm()).abs()
+                + sa.frame().origin().distance(sb.frame().origin())
+                + rounding,
+            rounding,
+        }),
         (Surface::Plane(pa), Surface::Plane(_)) => {
             let (o, n) = (pa.frame().origin(), pa.frame().z().as_vec());
             let (lo, hi) = height(o, n);

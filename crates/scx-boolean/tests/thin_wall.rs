@@ -5,14 +5,20 @@
 //! A cylinder of radius 5 and height 10 less a coaxial one of radius `5 - w`, and a cone of
 //! base radius 5 to its apex at height 10 less one of base radius `5 - w` to the same apex,
 //! under the default 1e-5 resolution. Each wall above the resolution is built and holds its
-//! closed forms; a wall below it is refused by name, never built thin or empty.
+//! closed forms. A wall below it does not exist (Brett 12-12, PF3173: "sub-resolution
+//! geometry is gone"): the result is empty, named by a removal warning and recorded with a
+//! bound covering the wall's closed-form volume, never built thin or returned empty unnamed.
+//! The cone's wall is not yet proved under the resolution (the guard bounds a coincident
+//! pair's film for planes, cylinders and balls only), so it stays refused by name (the
+//! 12-10 ruling's (e): what is not shown under the resolution is not removed), an open site
+//! of PF3173.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::disallowed_methods)]
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_num::budget::{Budget, Stop};
@@ -52,6 +58,16 @@ fn cone_r(r: f64, doc: Document) -> Brep {
 }
 
 fn run(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Result<Brep, BooleanError> {
+    run_done(a, b, op, doc).map(|d| d.body)
+}
+
+/// The result with its report; a non-empty body held to the contract.
+fn run_done(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    doc: Document,
+) -> Result<Done<NoItems>, BooleanError> {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = boolean(a, b, op, &mut cx)?;
@@ -59,7 +75,7 @@ fn run(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Result<Brep, Boolean
         scx_check::contract(&done.body, &mut cx, Contacts::Refused)
             .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
     }
-    Ok(done.body)
+    Ok(done)
 }
 
 fn measure(b: &Brep) -> (f64, f64) {
@@ -145,22 +161,21 @@ fn cones_hollowed_to_walls_above_the_resolution_hold_their_closed_forms() {
 }
 
 #[test]
-fn walls_well_below_the_resolution_are_refused_by_name() {
+fn a_cylinder_wall_well_below_the_resolution_is_gone_and_a_cone_wall_refused() {
     let doc = doc();
     let r = 5.0 - 1e-6;
-    for (what, a, b) in [
-        ("cylinder", cyl(5.0, doc), cyl(r, doc)),
-        ("cone", cone_r(5.0, doc), cone_r(r, doc)),
-    ] {
-        let got = run(&a, &b, BooleanOp::Subtract, doc);
-        assert!(
-            matches!(
-                got,
-                Err(BooleanError::Refused(
-                    BooleanRefusal::ThinnerThanResolution { .. } | BooleanRefusal::ThinWall { .. }
-                ))
-            ),
-            "{what}: {got:?}"
-        );
-    }
+    let got = run_done(&cyl(5.0, doc), &cyl(r, doc), BooleanOp::Subtract, doc)
+        .unwrap_or_else(|e| panic!("cylinder: {e:?}"));
+    crate::x::gone(&got, bored(r).0, "cylinder");
+    // The cones' film has no bound yet: refused, not removed.
+    let got = run(&cone_r(5.0, doc), &cone_r(r, doc), BooleanOp::Subtract, doc);
+    assert!(
+        matches!(
+            got,
+            Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { .. }
+            ))
+        ),
+        "cone: {got:?}"
+    );
 }

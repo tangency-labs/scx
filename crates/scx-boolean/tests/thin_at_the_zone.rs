@@ -19,10 +19,13 @@
 //!   no wall. It is built as the walls exactly on one another build, to `2 δ` times the film's
 //!   area. Past the zone the film is a real wall and is built as one. Before this it was
 //!   refused `ThinnerThanResolution` from 4.6e-10 to 5e-6.
-//! - **Connectivity** (PF2784, Brett's sub-resolution ruling (c)): a wall the build drops
-//!   between a coincident pair must have exactly one solid of the result beside it across its
-//!   outline (none: a lump removed; two: a body split), and a gap it closes at least one void
-//!   (none: a void shell removed). Cylinders and planes, both orders, faces split or not.
+//! - **Connectivity** (PF2784; Brett's 12-12 ruling, PF3173, "sub-resolution geometry is
+//!   gone"): a wall the build drops between a coincident pair must not leave two solids of
+//!   the result beside it across its outline (a body split, still refused). A film that is a
+//!   lump of its own (no solid beside it) and a gap that is a void shell of its own are gone:
+//!   the rest is built, Full-check clean, at its closed form, and the result names the
+//!   removal and records a bound covering the film's or gap's closed-form volume. Cylinders
+//!   and planes, both orders, faces split or not.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
@@ -93,8 +96,11 @@ fn run_raised(
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = boolean(a, b, op, &mut cx)?;
-    scx_check::contract(&done.body, &mut cx, contacts)
-        .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
+    // An empty result has no body to hold to the contract ([`crate::x::gone`] checks it).
+    if done.body.faces().next().is_some() {
+        scx_check::contract(&done.body, &mut cx, contacts)
+            .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
+    }
     let raised = done
         .report
         .raised
@@ -153,6 +159,51 @@ fn done(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
     scx_check::contract(&done.body, &mut cx, Contacts::Refused)
         .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
     done
+}
+
+/// `a op b` with its report, an empty result unchecked by the contract.
+fn done_or_empty(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Done<NoItems>, BooleanError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, op, &mut cx)
+}
+
+/// `a op b` built without a piece thinner than the resolution (PF3173): Full-check clean,
+/// held to the contract as a manifold, `solid` solid regions of volume `want` (the closed
+/// form of the rest, to 1e-9), the removal named and recorded with a bound no less than
+/// `lost`, the removed piece's closed form.
+fn rebuilt(a: &Brep, b: &Brep, op: BooleanOp, solid: usize, want: f64, lost: f64, tag: &str) {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+    let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        found.is_clean(),
+        "{tag}: {:?} {:?}",
+        found.list,
+        found.undecided
+    );
+    scx_check::contract(&done.body, &mut cx, Contacts::Refused)
+        .unwrap_or_else(|e| panic!("{tag}: contract {e:?}"));
+    assert_eq!(solids(&done.body), solid, "{tag}: solids");
+    let v = volume(&done.body);
+    assert!((v - want).abs() <= 1e-9 * want, "{tag}: {v} against {want}");
+    crate::x::removal_recorded(&done, lost, tag);
+}
+
+/// The area inside a radius `inner` circle `delta` off a radius `r` circle's centre and
+/// outside that circle, for `inner` at least `r` (`e = inner - r` wider): an annulus where
+/// `delta` is 0, else, for `e` 0, the crescent `2 r delta` (exact to `delta³ / r`, which
+/// over-reads it, so a bound held to it is held to more than the truth).
+fn crescent(r: f64, e: f64, delta: f64) -> f64 {
+    if delta == 0.0 {
+        PI * ((r + e) * (r + e) - r * r)
+    } else {
+        assert!(e == 0.0, "crescent of a wider, offset circle");
+        2.0 * r * delta
+    }
 }
 
 /// Whether `done` opened one wall within the zone (PF2786): one `Opened` record, its bound
@@ -333,11 +384,12 @@ fn a_counterbores_film_is_read_over_the_whole_pair_wherever_its_seam_lies() {
     }
 }
 
-/// A film that is the whole of its component is not dropped: a rod less a taller rod a hair
-/// narrower leaves a tube thinner than the resolution, refused whether or not the rod's body
-/// holds another solid elsewhere (review of PF2684).
+/// A film that is the whole of its component is gone (PF3173, Brett 12-12; refused from the
+/// review of PF2684 until then): a rod less a taller rod a hair narrower leaves a tube
+/// thinner than the resolution. Alone the result is empty; with a box elsewhere in the rod's
+/// body it is the box. Either way the tube is named and recorded.
 #[test]
-fn a_film_that_is_its_whole_component_is_refused_whatever_else_is_kept() {
+fn a_film_that_is_its_whole_component_is_gone_whatever_else_is_kept() {
     let rod = cyl([0.0, 0.0, 0.0], 1.5, 2.0);
     let with_box = run(
         &rod,
@@ -347,23 +399,29 @@ fn a_film_that_is_its_whole_component_is_refused_whatever_else_is_kept() {
     .unwrap();
     for (e, delta) in [(1e-6, 0.0), (5e-6, 0.0), (0.0, 5e-6), (2e-6, 1e-6)] {
         let core = cyl([delta, 0.0, -1.0], 1.5 - e, 4.0);
-        for (name, a) in [("alone", &rod), ("with a box", &with_box)] {
-            let got = run(a, &core, BooleanOp::Subtract);
-            assert!(
-                thinner(&got),
-                "{name} {e} {delta}: {:?}",
-                got.map(|b| b.faces().count())
-            );
-        }
+        // The tube: the rod's disc less the core's (inside it where `delta` is under `e`),
+        // else the crescent, 2 high.
+        let tube = 2.0
+            * if delta < e {
+                PI * (1.5 * 1.5 - (1.5 - e) * (1.5 - e))
+            } else {
+                crescent(1.5 - e, e, delta)
+            };
+        let tag = format!("alone {e} {delta}");
+        let got = done_or_empty(&rod, &core, BooleanOp::Subtract)
+            .unwrap_or_else(|err| panic!("{tag}: {err:?}"));
+        crate::x::gone(&got, tube, &tag);
+        let tag = format!("with a box {e} {delta}");
+        rebuilt(&with_box, &core, BooleanOp::Subtract, 1, 8.0, tube, &tag);
     }
 }
 
 /// What the counterbore's excuse does not reach: a film of both operands' material between
-/// the same coincident walls (the ring less a rod filling its bore, `δ` off axis: their common
-/// part is the crescent alone) is a thin lens, refused (docs/12 `thin-lens-intersection-empty`);
-/// so is a wall thinner than the zone along a line that is no coincident pair (PF506, above).
+/// the same coincident walls (the ring in common with a rod filling its bore, `δ` off axis:
+/// their common part is the crescent alone) is a thin lens, gone (PF3173): empty, named,
+/// recorded over the crescent's closed form, 2 high.
 #[test]
-fn a_film_of_both_operands_between_coincident_walls_is_still_refused() {
+fn a_film_of_both_operands_between_coincident_walls_is_gone() {
     let ring = run(
         &cyl([0.0, 0.0, 1.5], 3.0, 2.0),
         &cyl([0.0, 0.0, 1.0], 1.5, 3.0),
@@ -372,27 +430,25 @@ fn a_film_of_both_operands_between_coincident_walls_is_still_refused() {
     .unwrap();
     for delta in [4.6e-10, 1e-7, 1e-6, 5e-6] {
         let rod = cyl([delta, 0.0, 0.0], 1.5, 5.0);
-        let got = run(&ring, &rod, BooleanOp::Intersect);
-        assert!(
-            thinner(&got),
-            "{delta}: {:?}",
-            got.map(|b| b.faces().count())
-        );
+        let tag = format!("{delta}");
+        let got = done_or_empty(&ring, &rod, BooleanOp::Intersect)
+            .unwrap_or_else(|err| panic!("{tag}: {err:?}"));
+        crate::x::gone(&got, 2.0 * crescent(1.5, 0.0, delta), &tag);
     }
 }
 
 /// A film the result's connectivity hangs on is not dropped (review of PF2684): read on the
-/// result, a dropped film must leave its material's pieces as connected as the exact result
-/// has them.
+/// result, a dropped film must not split a solid of the exact result.
 ///
 /// - A plate with a pilot hole, less a ring through the whole plate whose inner wall is the
 ///   hole's `e` wider or `delta` off axis: the exact result is the plate and, apart from it,
-///   a tube of film. Dropping it would lose a solid: refused.
+///   a tube of film. The tube is gone (PF3173, Brett 12-12; refused until then): the plate
+///   with a radius 3 hole, Full clean, named and recorded.
 /// - A tube less a ring over z 1 to 2 whose inner wall is the bore's `e` wider or `delta` off
 ///   axis: the film is all that joins the tube's two ends. Dropping it would split one solid
 ///   in two: refused.
 #[test]
-fn a_film_the_results_connectivity_hangs_on_is_refused() {
+fn a_film_the_results_connectivity_hangs_on_is_refused_and_one_of_its_own_gone() {
     let plate = run(
         &boxed([-10.0, -10.0, 0.0], [20.0, 20.0, 2.5]),
         &cyl([0.0, 0.0, -1.0], 1.5, 5.0),
@@ -412,12 +468,10 @@ fn a_film_the_results_connectivity_hangs_on_is_refused() {
             BooleanOp::Subtract,
         )
         .unwrap();
-        let got = run(&plate, &ring, BooleanOp::Subtract);
-        assert!(
-            thinner(&got),
-            "through ring {delta} {e}: {:?}",
-            got.map(|b| b.faces().count())
-        );
+        let tag = format!("through ring {delta} {e}");
+        let want = 20.0 * 20.0 * 2.5 - PI * 9.0 * 2.5;
+        let film = 2.5 * crescent(1.5, e, delta);
+        rebuilt(&plate, &ring, BooleanOp::Subtract, 1, want, film, &tag);
     }
     let tube = run(
         &cyl([0.0, 0.0, 0.0], 3.0, 3.0),
@@ -459,20 +513,21 @@ fn pilot_plate() -> Brep {
     .unwrap()
 }
 
-/// A dropped film's neighbours are the result's solid regions across its outline (PF2784,
-/// Brett's sub-resolution ruling (c)). Each of these has a film whose neighbours are not one
-/// solid, so dropping it would change the exact result's connectivity: refused.
+/// A dropped film's neighbours are the result's solid regions across its outline (PF2784).
+/// A film with two solids beside it is a bridge, refused; one with none is a piece of its
+/// own, gone (PF3173, Brett 12-12; refused under the 12-10 ruling's (c) until then).
 ///
 /// - A plate whose hole steps from radius 1.5 below z 1.5 to radius 1 above, less everything
 ///   above z 0.5 outside the lower hole's wall (`e` wider, `δ` off axis): the ring above the
 ///   step is held to the slab only by the film (exact 1 solid).
 /// - The pilot plate less a cup (floor z 0.4 to 0.5) whose inner wall is the hole's: the film
-///   above the floor is a tube of its own (exact 2 solids).
+///   above the floor is a tube of its own (exact 2 solids), gone: the slab under the floor
+///   with its pilot hole, Full clean, the tube (z 0.5 to 2.5) named and recorded.
 /// - A tube whose bore is split in two faces at z 1.5, less a ring over z 1 to 2 a hair wider
 ///   than the bore: the film is all that joins its two ends (exact 1 solid).
 /// - The same tube with a notch cut through its upper end: still one bridge.
 #[test]
-fn a_film_that_holds_bridges_or_is_its_own_piece_is_refused_however_its_faces_lie() {
+fn a_film_that_bridges_is_refused_and_one_of_its_own_gone_however_its_faces_lie() {
     let stepped = run(
         &boxed([-10.0, -10.0, 0.0], [20.0, 20.0, 2.5]),
         &cyl([0.0, 0.0, -1.0], 1.5, 2.5),
@@ -525,9 +580,12 @@ fn a_film_that_holds_bridges_or_is_its_own_piece_is_refused_however_its_faces_li
         )
         .unwrap();
         let notched = run(&ring, &notch, BooleanOp::Union).unwrap();
+        let tag = format!("tube of film {delta} {e}");
+        let want = 20.0 * 20.0 * 0.4 - PI * 2.25 * 0.4;
+        let film = 2.0 * crescent(1.5, e, delta);
+        rebuilt(&pilot, &cup, BooleanOp::Subtract, 1, want, film, &tag);
         for (name, a, b) in [
             ("cantilever", &stepped, &above),
-            ("tube of film", &pilot, &cup),
             ("split bore", &split, &ring),
             ("notched end", &tube, &notched),
         ] {
@@ -543,12 +601,13 @@ fn a_film_that_holds_bridges_or_is_its_own_piece_is_refused_however_its_faces_li
 
 /// The same between planes, which main built wrong with nothing recorded (PF2748's F3): a
 /// plate with a square through hole less a frame whose inner walls are the hole's `t` out
-/// (the film a square tube of its own, exact 2 solids), and a plate less a block across it
-/// whose top is `t` under the plate's (the film all that joins the two halves, exact 1).
+/// (the film a square tube of its own, exact 2 solids: gone, PF3173, leaving the plate's
+/// rim, Full clean, the tube named and recorded), and a plate less a block across it whose
+/// top is `t` under the plate's (the film all that joins the two halves, exact 1: refused).
 /// A pocket whose top is `t` under, inside the plate's rim, leaves the film a skin of the
 /// one solid: built.
 #[test]
-fn a_planar_film_left_alone_or_bridging_two_halves_is_refused() {
+fn a_planar_film_left_alone_is_gone_and_bridging_two_halves_refused() {
     let plate = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 5.0]);
     let holed = run(
         &plate,
@@ -566,8 +625,17 @@ fn a_planar_film_left_alone_or_bridging_two_halves_is_refused() {
             BooleanOp::Subtract,
         )
         .unwrap();
-        let got = run(&holed, &frame, BooleanOp::Subtract);
-        assert!(thinner(&got), "frame {t}: {:?}", got.map(|b| solids(&b)));
+        let tag = format!("frame {t}");
+        let film = ((4.0 + 2.0 * t) * (4.0 + 2.0 * t) - 16.0) * 5.0;
+        rebuilt(
+            &holed,
+            &frame,
+            BooleanOp::Subtract,
+            1,
+            500.0 - 320.0,
+            film,
+            &tag,
+        );
         let across = boxed([3.0, -1.0, -1.0], [4.0, 12.0, 6.0 - t]);
         let got = run(&plate, &across, BooleanOp::Subtract);
         assert!(thinner(&got), "across {t}: {:?}", got.map(|b| solids(&b)));
@@ -638,11 +706,12 @@ fn films_that_change_no_connectivity_are_dropped() {
 }
 
 /// A gap thinner than the resolution between two solids is closed (Brett's sub-resolution
-/// ruling (a): two blocks a hair apart unite as one), but not where it is a void shell of its
-/// own (ruling (c)): a box with a cubic cavity, united with a block filling the cavity but
-/// for a slab `g` under its top, would lose the cavity. Refused. Past the zone it is kept.
+/// ruling (a): two blocks a hair apart unite as one), and so is one that is a void shell of
+/// its own (PF3173, Brett 12-12; refused under the 12-10 ruling's (c) until then): a box with
+/// a cubic cavity, united with a block filling the cavity but for a slab `g` under its top,
+/// is the full cube, Full clean, the slab named and recorded. Past the zone it is kept.
 #[test]
-fn a_gap_closed_is_refused_where_it_was_a_void_shell_of_its_own() {
+fn a_gap_closed_is_gone_where_it_was_a_void_shell_of_its_own() {
     let box_ = boxed([0.0, 0.0, 0.0], [10.0, 5.0, 5.0]);
     for g in [1e-6, 5e-6] {
         let next = boxed([0.0, 5.0 + g, 0.0], [10.0, 5.0, 5.0]);
@@ -657,8 +726,8 @@ fn a_gap_closed_is_refused_where_it_was_a_void_shell_of_its_own() {
     .unwrap();
     for g in [1e-6, 5e-6] {
         let lid = boxed([2.0, 2.0, 2.0], [6.0, 6.0, 6.0 - g]);
-        let got = run(&hollow, &lid, BooleanOp::Union);
-        assert!(thinner(&got), "{g}: {:?}", got.map(|b| b.regions().count()));
+        let tag = format!("void shell {g}");
+        rebuilt(&hollow, &lid, BooleanOp::Union, 1, 1000.0, 36.0 * g, &tag);
     }
     let lid = boxed([2.0, 2.0, 2.0], [6.0, 6.0, 6.0 - 2e-5]);
     let got = run(&hollow, &lid, BooleanOp::Union).unwrap();

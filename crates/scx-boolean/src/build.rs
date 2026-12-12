@@ -752,6 +752,49 @@ fn selected(
             bound: lens.area * ops.a.resolution().zone().mm(),
         });
     }
+    // PF3173 (Brett 12-12, sub-resolution geometry is gone): each pair at which the guard
+    // read a solid lost, thinner than the resolution with no kept face of its kind, is left
+    // out of the result. Its pieces no film or lens above named already are named
+    // (Removal::Opened: a solid between two voids), and the result records it: the solid
+    // lies between the pair's two faces, so its area is at most the smaller face's (each
+    // bounded over its uv box, [`crate::removed::area_over`]) and its volume that times the
+    // zone (the ruling's (d)). A pair whose pieces a film or lens above named is recorded
+    // there already.
+    let zone = ops.a.resolution().zone().mm();
+    for faces in &thin.lost {
+        let pieces: Vec<FaceId> = [Side::A, Side::B]
+            .into_iter()
+            .zip(*faces)
+            .flat_map(|key| m.pieces.get(&key).into_iter().flatten().copied())
+            .filter(|p| !kept.contains_key(p))
+            .collect();
+        if pieces
+            .iter()
+            .any(|&p| warnings.iter().any(|w| w.entity == Entity::Face(p)))
+        {
+            continue;
+        }
+        let area = [ops.a.face(faces[0]), ops.b.face(faces[1])]
+            .into_iter()
+            .map(|f| {
+                f.and_then(|f| f.uv_box().map(|b| (f, b)))
+                    .map_or(f64::INFINITY, |(f, b)| {
+                        crate::removed::area_over(f.surface(), b)
+                    })
+            })
+            .fold(f64::INFINITY, f64::min);
+        warnings.extend(pieces.into_iter().map(|p| Warning {
+            entity: Entity::Face(p),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Opened,
+            },
+        }));
+        m.draft.note_removed(Removed {
+            how: Removal::Opened,
+            area,
+            bound: area * zone,
+        });
+    }
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
             .into_iter()
