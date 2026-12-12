@@ -151,3 +151,59 @@ fn a_hole_tilted_past_the_zone_at_a_blocks_side_builds_the_exact_body() {
         );
     }
 }
+
+/// PF3288: a block 6 x 4 x 10 less a disc of radius 1 about (3, 3), tangent to the side
+/// y = 4 at the bottom (pivot z = 0) and leaning away from it, 2e-5 off at the top (1.5e-5
+/// at a tilt of 1.5e-6). Tilted, the disc's horizontal section is an ellipse a hair wider than
+/// the disc, so at the bottom the side dips about 2e-12 into the hole: a chord of 2e-6, under
+/// the tolerance, the same place as the touch. The side's section with the hole is then no
+/// section (it misses past the tolerance at the top), and the cut builds one body with its
+/// wall, Full clean, at the pin's volume (ba1011fe0d builds it valid). Before, that bottom
+/// end, a hair inside the radius, sent the pair to the half-widths, which read one tangent
+/// line over the whole height, past the tolerance at the top: `Defect(LooseSection)`.
+#[test]
+fn a_small_hole_tangent_at_a_blocks_bottom_edge_leaning_away_builds_its_wall() {
+    let plate = block(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        [6.0, 4.0, 10.0].map(Length::from_mm),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    for (t, pin) in [(-2e-6, 208.584_073_464_039), (-1.5e-6, 208.584_073_464_067)] {
+        let disc = cylinder(
+            &frame([3.0, 3.0 - t, -1.0], [0.0, t, 1.0]),
+            Length::from_mm(1.0),
+            Length::from_mm(12.0 * (1.0 + t * t).sqrt()),
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        let got = boolean(
+            &plate,
+            &disc,
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap_or_else(|e| panic!("t {t:e}: {e:?}"));
+        let b = &got.body;
+        assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "t {t:e}");
+        assert!(b.removed().is_empty(), "t {t:e}: nothing opened");
+        let r =
+            scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full).unwrap();
+        assert!(r.is_clean(), "t {t:e}: {:?}", r.list);
+        let v = scx_mass::volume(
+            b,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        assert!(
+            (v - pin).abs() <= 1e-10 * pin,
+            "t {t:e}: volume {v} vs the pin's {pin}"
+        );
+    }
+}

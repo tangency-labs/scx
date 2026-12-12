@@ -92824,6 +92824,85 @@ over the base: `SEAMS[1] +1e-8` 6.22G vs 3.68G (1.69x), carried from rod-rim-1. 
 (1.03x). `-1e-10` was not re-measured (rod-rim-1: 1.8x, it reaches stage 4). Each touch found also costs one
 curve jet.
 sampled: none new. solidcore bugs: none. pin-shape: none. Ledger: no pin function (scx march).
+## PF3288 as built (12-06, area-tilt-touch-2-1): a plane-cylinder end judged by its chord, the gate at the pair's reach
+
+**Before.** tilt-review-1's pivot-0 residuals. A hole tangent to a block's side at the bottom
+(pivot z = 0) and leaning away from it read the side as one tangent line over the whole
+height, past the tolerance at the top: r 1 at t -2e-6 (and -1.5e-6), `Defect(LooseSection)`.
+Tilted, the disc's horizontal section is an ellipse a hair wider than the disc, so the side
+dips 2e-12 into the hole at the bottom: `|delta| < r` there, so PF3259's "both ends miss"
+test (`|delta| > r`) failed and the pair fell to the half-widths, which read the tangent line.
+
+**Fix** (`scx-ssi` `section::cylinder`). An end counts as missing when it misses the cylinder
+or dips into it by a chord no wider than the tolerance (`half(delta) <= tol`, the
+half-widths' own measure, no new constant), both ends on one side of the axis (the same-sign
+check, so the depth is linear between them), and one past the tolerance (else `thin`). That
+gives no section. The chord is continuous through tangency, so an end within rounding of
+tangent reads alike on both sides. The brief's form, depth `s (r - |delta|) <= tol`, was
+built first and dropped: a hole whose bottom pokes 6e-6 out of the side and whose top is
+1.4e-5 inside (pivot 3, t -2e-6) cuts a mouth 0.01 wide. Main builds that exact, and the depth
+form read it as no section: Full clean, but no mouth, volume short by 2.8e-10 (r25), 1.8e-11
+(r10), 1.6e-10 (r1), with no warning. The chord form leaves that case as main has it.
+
+**Gate** (`scx-boolean` `contact::ef`). `analytic::plane_touches_cylinder` is now
+`plane_crosses_cylinder`: true for a transversal curve or no closed form, false for a tangent
+line or no section. Under the old name a no-section reading counted as crossing, so an edge in
+such a plane would have met the cylinder at two crossings the section does not have. The
+tolerance is the pair's reach as stage 4 reads it, `coincidence(pair_accuracy)` of the plane
+face and the cylinder face (or their own accuracies where stage 2 has not reached the plane
+face), not the edge's reach (tilt-review-1 gap (a)). The gate runs once per edge-face pair
+with a tangent hit, not once per hit. Gap (b) (the raw `found`, before clipping) is unchanged.
+
+**Results.** tilt-review-1's 67 variants plus 39 band variants (one end poking past the side
+by under the zone, the other inside past it; r 25, 10 and 1): 106 in all, against main 9e6d7bb3.
+None is worse. Two change:
+
+| case | main | branch | pin ba1011fe0d |
+|---|---|---|---|
+| r1 t -2e-6 pivot 0 | Defect(LooseSection) | 1 solid, 7 faces, Full clean, 208.58407346403922 (closed form 208.584073464040) | 208.584073464039, valid |
+| r1 t -1.5e-6 pivot 0 | Defect(LooseSection) | 1 solid, Full clean, 208.5840734640667 | 208.584073464067, valid |
+
+Left, all the same as on main:
+- r10 t -1e-6 pivot 0, `Defect(LooseSection)`. Not the knife edge. The far end stands 9.99999e-6
+  off, within the tolerance 1.00000001e-5, so the depth rule's tangent line is right (`thin`),
+  and the wall is thinner than the resolution everywhere. The mouth opens (PF2786), and its line's
+  bottom end lands at the pivot on the block's bottom edge (15.49999, 29, 0), where `edge_end`
+  finds no point (faceface.rs, the open-end branch after `seam_sliver`). The r25 twin refuses
+  `ThinnerThanResolution` through `seam_sliver`.
+- r1 pivot 0 at t 1e-6, -1e-6, 2e-6 (and 1.5e-6, 3e-6): `Defect(Trace)` on the block's side face
+  y = 4. The imprint walk (`walked_cycles`) finds no cycle with the mouth's two cuts live and no
+  pinch. This is the same family: the mouth's lines meet at the pivot on the face's edge. The pin
+  refuses the into tilts (`Status(1001)`) and builds the away one valid.
+- r25 t -1e-6 pivot 0: `ThinnerThanResolution`, as before.
+Follow-up row (for the coordinator to number): a mouth whose pinch is at the pivot on the
+block's edge (wall width 0 at the face's edge) must end its lines at a point there, or the
+whole wall goes per the 12-12 sub-resolution ruling.
+
+**Tests.** `scx-ssi` `tangent::cylinder_under_a_plane_tangent_within_rounding_at_one_end_misses_it`:
+the near end moved +-4 ulps about tangency, or dipping 2e-13 (chord 6e-7), gives `Empty` both
+ways round; dipping 0.5 TOL (chord 2e-3) gives a section. `scx-boolean`
+`tilted_touch_split::a_small_hole_tangent_at_a_blocks_bottom_edge_leaning_away_builds_its_wall`:
+t -2e-6 and -1.5e-6 build 1 solid, nothing opened, Full clean, at the pin's volume to 1e-10.
+None removed. No pin test (a review case).
+
+**Cost** (instructions:u per op, 20 ops less none, best of 3, one core, one host, scx release;
+the pin release on another host, one call per process less load):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| r1 t -2e-6 pivot 0 | 0.647 M Defect(LooseSection) | 3.790 M built | 705.0 M built |
+| r1 t -1.5e-6 pivot 0 | 0.649 M Defect(LooseSection) | 3.780 M built | 103.5 M built |
+| exact touch (r25, t 0) | 5.530 M | 5.529 M (-0.03%) | 84.7 M |
+| r25 t 1e-6 pivot -1 | 9.167 M | 9.169 M (+0.02%) | 3232.1 M |
+| r25 t -1e-6 pivot -1 | 3.964 M | 3.964 M (+0.01%) | 264.1 M |
+| r10 t -1e-6 pivot 0 (refused) | 0.375 M | 0.372 M (-0.7%) | not run |
+| r1 t 1e-6 pivot 0 (refused) | 1.844 M | 1.847 M (+0.21%) | not run (Status(1001)) |
+
+Check lines: sampled: none. retries: none (the route is picked up front from the end chords
+and the face sections, with no Err-driven fallback). slow-downs: none measured over 0.21%. The
+gate now computes `pair_accuracy` per plane face of the edge, once per edge-face pair with a
+tangent hit. pin-shape: none. solidcore bugs: none new (the pin refuses the r1 into tilts,
+Status(1001)). Ledger: no pin function (scx's own section and contact reading).
 
 ## PF3293 (glyph-handle-6) as built (2026-12-06)
 
