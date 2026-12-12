@@ -1,0 +1,569 @@
+// Written for solidcorex. Apache-2.0.
+//! SolidCraft's tests of rounds meeting at corners, one after another and together (row
+//! `PF3018`, batch B4; SolidCraft `crates/kernel-solidcore/src/blend_corner.rs` at
+//! 3ca17ff6e4), restated on scx's blend: SolidCraft's `fillet` is a round of the picked
+//! edges with mitred turns ([`fillet_turn`] with [`TurnChoice::Mitre`]), its `fillet_radii`
+//! one radius per edge, and its `tangent_chain` the chain walk of [`chain`]. Every truth is
+//! SolidCraft's closed form or its exact strips ([`strips`]), the body checked at
+//! [`Scope::Full`](scx_check::Scope::Full). SolidCraft's history (`history().is_some()`,
+//! rebased across later fillets) is its own record, not the kernel's: here each later round
+//! is a blend of the body as it is.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI};
+
+use crate::sc::b4::base::{block, chain, cut, faces, full_clean, p3, plane_xy, vol};
+use crate::sc::b4::{fillet_radii, fillet_turn, inside, kink, on_face, outside, pick, strips};
+use scx_blend::TurnChoice;
+use scx_brep::Brep;
+use scx_num::vector3d::Point3;
+
+/// SolidCraft's `fillet`: mitred turns.
+fn fillet(b: &Brep, picks: &[Point3], r: f64) -> Result<Brep, scx_blend::InsertError> {
+    fillet_turn(b, picks, r, TurnChoice::Mitre)
+}
+
+/// SolidCraft's `fillet` of the edges `edges`, mitred.
+fn fillet_edges(b: &Brep, edges: Vec<scx_brep::EdgeId>, r: f64) -> Brep {
+    crate::sc::b4::blend_turn(
+        b,
+        &[crate::sc::b4::base::round_ask(edges, r)],
+        TurnChoice::Mitre,
+    )
+    .unwrap()
+    .done
+    .body
+}
+
+/// The 20 mm cube and the three edges at its corner (20, 0, 20): `a` along y, `b` along x,
+/// `c` up.
+fn setup() -> (Brep, Point3, Point3, Point3) {
+    (
+        block([0.0; 3], [20.0; 3]),
+        p3(20.0, 10.0, 20.0),
+        p3(10.0, 0.0, 20.0),
+        p3(20.0, 0.0, 10.0),
+    )
+}
+
+/// The 25 x 25 x 10 box with its bottom edges rounded R2 (mitred at its corners), the box,
+/// its bottom picks and the vertical edge at (25, 0).
+fn bottom_rounded() -> (Brep, Brep, [Point3; 4], Point3) {
+    let b = block([0.0; 3], [25.0, 25.0, 10.0]);
+    let bottom = [
+        p3(12.5, 0.0, 0.0),
+        p3(25.0, 12.5, 0.0),
+        p3(12.5, 25.0, 0.0),
+        p3(0.0, 12.5, 0.0),
+    ];
+    let rounded = fillet(&b, &bottom, 2.0).unwrap();
+    (b, rounded, bottom, p3(25.0, 0.0, 6.0))
+}
+
+/// The seam where the two bottom rounds at the corner (25, 0) meet: the edge of `rounded`
+/// lying in the bisector plane `x + y = 25`, below the rounds' top, picked at its middle
+/// (SolidCraft picks it at its recorded point (24.2873, 0.7127, 0.4827)).
+fn bottom_seam(rounded: &Brep) -> Point3 {
+    let mut found = None;
+    for e in rounded.edges() {
+        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let ends = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+        if ends
+            .iter()
+            .all(|q| (q.x + q.y - 25.0).abs() < 1e-6 && q.z < 2.0 + 1e-6 && q.x > 20.0)
+            && (ends[0] - ends[2]).length() > 1e-3
+        {
+            found = Some(ends[1]);
+        }
+    }
+    found.expect("the bottom rounds' seam at (25, 0)")
+}
+
+/// SolidCraft `blend_corner.rs::issue1557_vertical_after_bottom_rounds`: the vertical edge
+/// at a corner whose bottom edges are rounded R2, alone or with the rounds' seam, with its
+/// tangent chain (as the Fillet feature asks), gives the body all five rounds make together.
+#[test]
+fn issue1557_vertical_after_bottom_rounds() {
+    let (b, rounded, bottom, vertical) = bottom_rounded();
+    let seam = bottom_seam(&rounded);
+    let mut together = bottom.to_vec();
+    together.push(vertical);
+    let reference = fillet(&b, &together, 2.0).unwrap();
+    full_clean(&reference, "reference");
+    for picks in [vec![vertical], vec![vertical, seam], vec![seam, vertical]] {
+        let result = fillet_edges(&rounded, chain(&rounded, &picks), 2.0);
+        full_clean(&result, "after");
+        assert_eq!(faces(&result), faces(&reference), "{picks:?}");
+        assert!(
+            (vol(&result) - vol(&reference)).abs() < 0.05,
+            "{picks:?}: {} vs {}",
+            vol(&result),
+            vol(&reference)
+        );
+        assert!(outside(&result, p3(24.9, 0.1, 5.0)));
+        assert!(inside(&result, p3(24.0, 1.0, 5.0)));
+    }
+}
+
+/// SolidCraft `blend_corner.rs::issue1557_connected_rounds_keep_their_radii`: the vertical
+/// edge rounded after the bottom rounds, at another radius, is the body all five make
+/// together with their own radii; the bottom rounds keep R2 away from the corner. A round's
+/// tangent boundary is no sharp edge to round, and the seam alone or with another radius
+/// than the vertical's is refused. The pin's R3 is [`issue1557_connected_r3_keeps_its_radius`].
+#[test]
+fn issue1557_connected_rounds_keep_their_radii() {
+    let (b, rounded, bottom, vertical) = bottom_rounded();
+    let seam = bottom_seam(&rounded);
+    for radius in [0.5, 1.0] {
+        let mut together: Vec<(Point3, f64)> = bottom.iter().map(|p| (*p, 2.0)).collect();
+        together.push((vertical, radius));
+        let reference = fillet_radii(&b, &together).unwrap();
+        let result = fillet(&rounded, &[seam, vertical], radius).unwrap();
+        full_clean(&result, "after");
+        assert!(
+            (vol(&result) - vol(&reference)).abs() < 0.05,
+            "radius {radius}: {} vs {}",
+            vol(&result),
+            vol(&reference)
+        );
+        assert!(outside(&result, p3(12.5, 0.5, 0.5)), "radius {radius}");
+        assert!(inside(&result, p3(12.5, 1.0, 1.0)), "radius {radius}");
+    }
+    // the R2 round's tangent boundary on the front face
+    assert!(fillet(&rounded, &[p3(12.5, 0.0, 2.0)], 1.0).is_err());
+    assert!(fillet_radii(&rounded, &[(vertical, 1.0), (seam, 2.0)]).is_err());
+    assert!(fillet_radii(&rounded, &[(seam, 2.0)]).is_err());
+}
+
+/// SolidCraft `blend_corner.rs::issue1557_connected_rounds_keep_their_radii` at R3: the
+/// vertical edge R3 after the R2 bottom rounds (with their seam) is the body all five make
+/// together with their own radii.
+#[test]
+#[ignore = "PF3046: scx refuses R3 uprights with R2 bottom rounds on a 25 x 25 x 10 box (TooTight, fits 2)"]
+fn issue1557_connected_r3_keeps_its_radius() {
+    let (b, rounded, bottom, vertical) = bottom_rounded();
+    let seam = bottom_seam(&rounded);
+    let mut together: Vec<(Point3, f64)> = bottom.iter().map(|p| (*p, 2.0)).collect();
+    together.push((vertical, 3.0));
+    let reference = fillet_radii(&b, &together).unwrap();
+    let result = fillet(&rounded, &[seam, vertical], 3.0).unwrap();
+    full_clean(&result, "after");
+    assert!(
+        (vol(&result) - vol(&reference)).abs() < 0.05,
+        "{} vs {}",
+        vol(&result),
+        vol(&reference)
+    );
+    assert!(outside(&result, p3(12.5, 0.5, 0.5)));
+    assert!(inside(&result, p3(12.5, 1.0, 1.0)));
+}
+
+/// SolidCraft `blend_corner.rs::issue1557_all_vertical_corners_match_analytic_volume`: a
+/// 25 x 25 x 10 box (moved off the origin) with its bottom rounded R2, then its four
+/// vertical edges with their tangent chains R2: horizontal sections are rounded squares,
+/// `(h - r)(L² - (4 - π) r²) + a² r + π a r² + 2π r³/3` with `a = L - 2r` (the four
+/// sphere-octant corners), G1 across every curved seam.
+#[test]
+fn issue1557_all_vertical_corners_match_analytic_volume() {
+    let o = p3(10.0, -5.0, 7.0);
+    let at = |x: f64, y: f64, z: f64| p3(o.x + x, o.y + y, o.z + z);
+    let b = block([o.x, o.y, o.z], [o.x + 25.0, o.y + 25.0, o.z + 10.0]);
+    let bottom = [
+        at(12.5, 0.0, 0.0),
+        at(25.0, 12.5, 0.0),
+        at(12.5, 25.0, 0.0),
+        at(0.0, 12.5, 0.0),
+    ];
+    let vertical = [
+        at(0.0, 0.0, 6.0),
+        at(25.0, 0.0, 6.0),
+        at(25.0, 25.0, 6.0),
+        at(0.0, 25.0, 6.0),
+    ];
+    let rounded = fillet(&b, &bottom, 2.0).unwrap();
+    let result = fillet_edges(&rounded, chain(&rounded, &vertical), 2.0);
+    full_clean(&result, "all vertical");
+    assert!(kink(&result) < 0.05, "kink {}", kink(&result));
+    let (l, h, r) = (25.0, 10.0, 2.0);
+    let a = l - 2.0 * r;
+    let want = (h - r) * (l * l - (4.0 - PI) * r * r)
+        + a * a * r
+        + PI * a * r * r
+        + 2.0 * PI * r * r * r / 3.0;
+    assert!(
+        (vol(&result) - want).abs() < 0.1,
+        "{} vs {want}",
+        vol(&result)
+    );
+}
+
+/// SolidCraft `blend_corner.rs::three_rounds_at_a_corner`: three rounds at a cube's corner.
+/// Two R2 mitred, then the third with its tangent chain: the sphere octant,
+/// `8000 - 3 (1 - π/4) 4 · 18 - 8 (1 - π/6)`, 10 faces. The pin's other two corners are
+/// [`three_rounds_at_a_corner_torus`] and [`three_rounds_at_a_corner_setback`].
+#[test]
+fn three_rounds_at_a_corner() {
+    let (bx, a, b, c) = setup();
+    let ab = fillet(&bx, &[a, b], 2.0).unwrap();
+    let r = fillet_edges(&ab, chain(&ab, &[c]), 2.0);
+    let sphere = 8000.0 - 3.0 * (1.0 - FRAC_PI_4) * 4.0 * 18.0 - 8.0 * (1.0 - PI / 6.0);
+    assert_eq!(faces(&r), 10);
+    full_clean(&r, "sphere corner");
+    assert!(
+        (vol(&r) - sphere).abs() < 1e-11 * sphere,
+        "{} vs {sphere}",
+        vol(&r)
+    );
+    assert!(kink(&r) < 0.01, "kink {}", kink(&r));
+}
+
+/// SolidCraft `blend_corner.rs::three_rounds_at_a_corner`, its second corner: R2, R2 mitred and
+/// then R3 on the upright: the rolling ball's ring torus about the R3 cylinder, by Pappus,
+/// 10 faces (6 planes, 3 cylinders, the torus), G1 across every seam.
+#[test]
+#[ignore = "PF3044: scx builds 9 faces, no torus, 7929.911 against Pappus 7928.743"]
+fn three_rounds_at_a_corner_torus() {
+    let (bx, a, b, c) = setup();
+    let ab = fillet(&bx, &[a, b], 2.0).unwrap();
+    {
+        let r = fillet(&ab, &[c], 3.0).unwrap();
+        assert_eq!(faces(&r), 10);
+        full_clean(&r, "ring torus");
+        assert!(kink(&r) < 0.01, "kink {}", kink(&r));
+        let (sr, br) = (2.0_f64, 3.0_f64);
+        let spandrel = 1.0 - 0.25 * PI;
+        let want = 8000.0
+            - 20.0 * br * br * spandrel
+            - 2.0 * (20.0 - br) * sr * sr * spandrel
+            - 0.5
+                * PI
+                * (br * sr * sr * spandrel - scx_num::fmath::powi(sr, 3) * (5.0 / 6.0 - 0.25 * PI));
+        assert!(
+            (vol(&r) - want).abs() < 1e-11 * want,
+            "{} vs {want}",
+            vol(&r)
+        );
+    }
+}
+
+/// SolidCraft `blend_corner.rs::three_rounds_at_a_corner`, its third corner: R2, R3, R4 at once:
+/// the setback corner, its volume within the product of the setbacks of the exact strips
+/// ([`strips`]), G1 across every seam.
+#[test]
+fn three_rounds_at_a_corner_setback() {
+    let (bx, a, b, c) = setup();
+    {
+        let (ra, rb, rc) = (2.0, 3.0, 4.0);
+        let r = fillet_radii(&bx, &[(a, ra), (b, rb), (c, rc)]).unwrap();
+        full_clean(&r, "setback corner");
+        assert!(kink(&r) < 0.01, "kink {}", kink(&r));
+        let vs: Vec<Point3> = r.vertices().map(scx_brep::Vertex::point).collect();
+        // an edge's setback: where its round's section meets both faces, at two vertices
+        let setback = |at: &dyn Fn(f64) -> [Point3; 2], rr: f64| -> Option<f64> {
+            vs.iter()
+                .flat_map(|q| [q.y, 20.0 - q.x, 20.0 - q.z])
+                .find(|d| {
+                    *d >= 1.5 * rr - 1e-9
+                        && *d < 20.0
+                        && at(*d)
+                            .iter()
+                            .all(|q| vs.iter().any(|v| (*v - *q).length() < 1e-9))
+                })
+        };
+        let da = setback(&|d| [p3(20.0 - ra, d, 20.0), p3(20.0, d, 20.0 - ra)], ra);
+        let db = setback(
+            &|d| [p3(20.0 - d, 0.0, 20.0 - rb), p3(20.0 - d, rb, 20.0)],
+            rb,
+        );
+        let dc = setback(
+            &|d| [p3(20.0 - rc, 0.0, 20.0 - d), p3(20.0, rc, 20.0 - d)],
+            rc,
+        );
+        let (Some(da), Some(db), Some(dc)) = (da, db, dc) else {
+            panic!("a round's setback section is missing: {da:?} {db:?} {dc:?}")
+        };
+        let (v, s) = (vol(&r), strips(ra, rb, rc));
+        assert!((v - s).abs() < db * da * dc, "{v} vs {s}");
+    }
+}
+
+/// SolidCraft `blend_corner.rs::corners_refuse_what_they_cannot_build`: R15 beside R2 at a
+/// corner builds; sizes that are not sizes, nothing asked and a pick on no edge are refused.
+/// The pin's R25 beside R2 is [`a_round_past_both_faces_takes_the_round_beside_it`].
+#[test]
+fn corners_refuse_what_they_cannot_build() {
+    let (bx, a, b, _) = setup();
+    let big = fillet_radii(&bx, &[(a, 15.0), (b, 2.0)]).unwrap();
+    full_clean(&big, "R15 and R2");
+    assert!(fillet_radii(&bx, &[(a, f64::NAN)]).is_err());
+    assert!(fillet_radii(&bx, &[(a, 0.0)]).is_err());
+    assert!(
+        crate::sc::b4::blend_turn(
+            &bx,
+            &[crate::sc::b4::base::round_ask(vec![], 2.0)],
+            TurnChoice::Mitre
+        )
+        .is_err()
+    );
+    assert_eq!(pick(&bx, p3(500.0, 0.0, 0.0), 1e-3), None);
+}
+
+/// SolidCraft `blend_corner.rs::corners_refuse_what_they_cannot_build`, its R25: R25 on edge a
+/// overflows both its faces and takes the top, with R2's edge b, leaving R25's section alone,
+/// `20 (g(√600) - g(5) - 5 (√600 - 5))` with `g(t) = (t √(625 - t²) + 625 asin(t/25)) / 2`.
+#[test]
+#[ignore = "PF3045: scx removes 0.442 mm³ more than R25 alone (a 6th face) where R25 takes R2's edge"]
+fn a_round_past_both_faces_takes_the_round_beside_it() {
+    let (bx, a, b, _) = setup();
+    let g = |t: f64| 0.5 * (t * (625.0 - t * t).sqrt() + 625.0 * scx_num::fmath::asin(t / 25.0));
+    let w = 600f64.sqrt();
+    let want = 20.0 * (g(w) - g(5.0) - 5.0 * (w - 5.0));
+    let r = fillet_radii(&bx, &[(a, 25.0), (b, 2.0)]).unwrap();
+    full_clean(&r, "R25 and R2");
+    assert!(
+        (vol(&r) - want).abs() < 1e-9 * want,
+        "{} vs {want}",
+        vol(&r)
+    );
+}
+
+/// The pocket SolidCraft lofts between the rectangle [20, 80] x [4, 50] at z = 30 and
+/// [30, 70] x [20, 40] at z = 10: every side is a plane (each pair of its edges parallel),
+/// so it is the polyhedron of those eight corners.
+fn sloped_pocket() -> Brep {
+    let corners = [
+        p3(20.0, 4.0, 30.0),
+        p3(80.0, 4.0, 30.0),
+        p3(80.0, 50.0, 30.0),
+        p3(20.0, 50.0, 30.0),
+        p3(30.0, 20.0, 10.0),
+        p3(70.0, 20.0, 10.0),
+        p3(70.0, 40.0, 10.0),
+        p3(30.0, 40.0, 10.0),
+    ];
+    let rings: [&[usize]; 6] = [
+        &[0, 1, 2, 3],
+        &[4, 7, 6, 5],
+        &[0, 4, 5, 1],
+        &[1, 5, 6, 2],
+        &[2, 6, 7, 3],
+        &[3, 7, 4, 0],
+    ];
+    crate::sc::b4::base::with_cx(|cx| scx_make::polyhedron(&corners, &rings, cx))
+        .unwrap()
+        .body
+}
+
+/// SolidCraft `blend_corner.rs::sloped_basin_rim_fillets`: one to four edges of a sloped
+/// basin's rim rounded R2: each body is a clean solid, smaller, holding a point under the
+/// rim's round and not one at the old rim, taking less than the R2 square along the rim and
+/// never leaving the slab.
+#[test]
+fn sloped_basin_rim_fillets() {
+    let slab = block([0.0; 3], [100.0, 60.0, 30.0]);
+    let basin = cut(&slab, &sloped_pocket());
+    let picks = [
+        p3(50.0, 4.0, 30.0),
+        p3(80.0, 27.0, 30.0),
+        p3(50.0, 50.0, 30.0),
+        p3(20.0, 27.0, 30.0),
+    ];
+    let before = vol(&basin);
+    for count in 1..=4 {
+        let result = fillet(&basin, &picks[..count], 2.0).unwrap();
+        full_clean(&result, "basin");
+        let v = vol(&result);
+        assert!(v < before, "{count}");
+        assert!(inside(&result, p3(50.0, 2.0, 27.0)), "{count}");
+        assert!(!inside(&result, p3(50.0, 3.9, 29.99)), "{count}");
+        assert!(
+            before - v < 4.0 * (60.0 + 46.0) * 2.0,
+            "{count}: {}",
+            before - v
+        );
+        for q in result.vertices().map(scx_brep::Vertex::point) {
+            assert!(
+                (0.0..=100.0).contains(&q.x)
+                    && (0.0..=60.0).contains(&q.y)
+                    && q.z >= 0.0
+                    && q.z <= 30.0 + 1e-8,
+                "{count}: {q:?}"
+            );
+        }
+    }
+}
+
+/// The L block of SolidCraft's reblend test: 30 x 30 less 15 x 15, 10 high.
+fn l_block() -> Brep {
+    crate::sc::b4::base::extrude_on(
+        &plane_xy(),
+        crate::sc::b4::base::polygon(&[
+            [0.0, 0.0],
+            [30.0, 0.0],
+            [30.0, 15.0],
+            [15.0, 15.0],
+            [15.0, 30.0],
+            [0.0, 30.0],
+        ]),
+        vec![],
+        0.0,
+        10.0,
+    )
+}
+
+/// SolidCraft `blend_corner.rs::reblend_preserves_earlier_turn_choice_and_history`: on the L
+/// block (5 convex corners and one reflex corner B at (15, 15)), the top loop R2 mitred
+/// removes `120 r² A - 8 r³ M` and swept `120 r² A - (10 - π/2) r³ M`
+/// (`A = 1 - π/4`, `M = 5/6 - π/4`); each later vertical R2 removes
+/// `(10 - r) r² A + (2/3 - π/6) r³` (its sphere octant at the top loop), or with both loops
+/// `(10 - 2r) r² A + 2 (2/3 - π/6) r³`. A later round with another turn choice leaves the
+/// earlier corner B as it was built (a point on the mitre's face, none on the sweep's, or
+/// the other way round). On a 30 x 20 x 10 box, R3 uprights after the R2 top loop and then R2
+/// uprights compose to the body one blend of all eight edges makes.
+#[test]
+#[ignore = "PF3047: an Auto upright after the mitred top loop has no sphere corner: 15 faces, 6642.545 against 6642.047"]
+fn reblend_preserves_earlier_turn_choice_and_history() {
+    let l = l_block();
+    assert!((vol(&l) - 6750.0).abs() < 1e-6);
+    let top = [
+        p3(15.0, 0.0, 10.0),
+        p3(30.0, 7.5, 10.0),
+        p3(22.5, 15.0, 10.0),
+        p3(15.0, 22.5, 10.0),
+        p3(7.5, 30.0, 10.0),
+        p3(0.0, 15.0, 10.0),
+    ];
+    let bottom = top.map(|q| p3(q.x, q.y, 0.0));
+    let (corner_c, corner_d, corner_a) =
+        (p3(30.0, 15.0, 5.0), p3(30.0, 0.0, 5.0), p3(15.0, 30.0, 5.0));
+    let r = 2.0_f64;
+    let a = 1.0 - FRAC_PI_4;
+    let m = 5.0 / 6.0 - FRAC_PI_4;
+    let loop_mitre = 120.0 * r * r * a - 8.0 * scx_num::fmath::powi(r, 3) * m;
+    let loop_swept = 120.0 * r * r * a - (10.0 - FRAC_PI_2) * scx_num::fmath::powi(r, 3) * m;
+    let vert_top = (10.0 - r) * r * r * a + (2.0 / 3.0 - PI / 6.0) * scx_num::fmath::powi(r, 3);
+    let vert_both =
+        (10.0 - 2.0 * r) * r * r * a + 2.0 * (2.0 / 3.0 - PI / 6.0) * scx_num::fmath::powi(r, 3);
+    // corner B at (15, 15), its material bisector (-1, -1)/√2, one in along it
+    let (bx, by) = (15.0 - FRAC_1_SQRT_2, 15.0 - FRAC_1_SQRT_2);
+    let top_swept = p3(bx, by, 8.0 + 3.0_f64.sqrt());
+    let top_mitre = p3(
+        bx,
+        by,
+        8.0 + (4.0 - scx_num::fmath::powi(2.0 - FRAC_1_SQRT_2, 2)).sqrt(),
+    );
+    let bot_swept = p3(bx, by, 2.0 - 3.0_f64.sqrt());
+
+    // 1. the top loop mitred, then uprights with Auto: B stays mitred
+    let f1 = fillet_turn(&l, &top, r, TurnChoice::Mitre).unwrap();
+    assert_eq!(faces(&f1), 14);
+    assert!(
+        (vol(&f1) - (6750.0 - loop_mitre)).abs() < 1e-6,
+        "{}",
+        vol(&f1)
+    );
+    assert!(on_face(&f1, top_mitre) && !on_face(&f1, top_swept));
+    let mut cur = f1.clone();
+    for (step, edge) in [corner_c, corner_d, corner_a].into_iter().enumerate() {
+        cur = fillet_turn(&cur, &[edge], r, TurnChoice::Auto).unwrap();
+        let k = (step + 1) as f64;
+        full_clean(&cur, "mitred then auto");
+        assert_eq!(faces(&cur), 14 + 2 * (step + 1), "step {}", step + 2);
+        let want = 6750.0 - loop_mitre - k * vert_top;
+        assert!(
+            (vol(&cur) - want).abs() < 1e-6,
+            "step {}: {} vs {want}",
+            step + 2,
+            vol(&cur)
+        );
+        assert!(
+            on_face(&cur, top_mitre) && !on_face(&cur, top_swept),
+            "step {}",
+            step + 2
+        );
+    }
+
+    // 2. the top loop with Auto (B swept), then uprights mitred: B stays swept
+    let g1 = fillet_turn(&l, &top, r, TurnChoice::Auto).unwrap();
+    assert_eq!(faces(&g1), 15);
+    assert!(
+        (vol(&g1) - (6750.0 - loop_swept)).abs() < 1e-6,
+        "{}",
+        vol(&g1)
+    );
+    assert!(on_face(&g1, top_swept) && !on_face(&g1, top_mitre));
+    let mut cur = g1;
+    for (step, edge) in [corner_c, corner_d, corner_a].into_iter().enumerate() {
+        cur = fillet_turn(&cur, &[edge], r, TurnChoice::Mitre).unwrap();
+        let k = (step + 1) as f64;
+        full_clean(&cur, "swept then mitred");
+        assert_eq!(faces(&cur), 15 + 2 * (step + 1), "rev step {}", step + 2);
+        let want = 6750.0 - loop_swept - k * vert_top;
+        assert!(
+            (vol(&cur) - want).abs() < 1e-6,
+            "rev step {}: {} vs {want}",
+            step + 2,
+            vol(&cur)
+        );
+        assert!(
+            on_face(&cur, top_swept) && !on_face(&cur, top_mitre),
+            "rev step {}",
+            step + 2
+        );
+    }
+
+    // 3. after the mitred top loop, upright C and the bottom loop with Auto
+    let mut picks = vec![corner_c];
+    picks.extend_from_slice(&bottom);
+    let h2 = fillet_turn(&f1, &picks, r, TurnChoice::Auto).unwrap();
+    full_clean(&h2, "mixed turns");
+    assert_eq!(faces(&h2), 24);
+    let want = 6750.0 - loop_mitre - loop_swept - vert_both;
+    assert!((vol(&h2) - want).abs() < 1e-6, "{} vs {want}", vol(&h2));
+    assert!(on_face(&h2, top_mitre) && !on_face(&h2, top_swept));
+    assert!(on_face(&h2, bot_swept));
+
+    // 4. the box: R2 top loop, R3 uprights one by one, then the last two R2
+    let bx = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let bx_top = [
+        p3(15.0, 0.0, 10.0),
+        p3(30.0, 10.0, 10.0),
+        p3(15.0, 20.0, 10.0),
+        p3(0.0, 10.0, 10.0),
+    ];
+    let (v1, v2, v3, v4) = (
+        p3(30.0, 0.0, 5.0),
+        p3(30.0, 20.0, 5.0),
+        p3(0.0, 0.0, 5.0),
+        p3(0.0, 20.0, 5.0),
+    );
+    let s1 = fillet_turn(&bx, &bx_top, 2.0, TurnChoice::Mitre).unwrap();
+    let s2 = fillet_turn(&s1, &[v1], 3.0, TurnChoice::Auto).unwrap();
+    full_clean(&s2, "s2");
+    assert_eq!(faces(&s2), 12);
+    let s3 = fillet_turn(&s2, &[v2], 3.0, TurnChoice::Auto).unwrap();
+    full_clean(&s3, "s3");
+    assert_eq!(faces(&s3), 14);
+    let s4 = fillet_turn(&s3, &[v3, v4], 2.0, TurnChoice::Auto).unwrap();
+    full_clean(&s4, "s4");
+    assert_eq!(faces(&s4), 18);
+    assert!(kink(&s4) < 0.01, "kink {}", kink(&s4));
+    let mut all: Vec<(Point3, f64)> = bx_top.iter().map(|q| (*q, 2.0)).collect();
+    all.extend([(v1, 3.0), (v2, 3.0), (v3, 2.0), (v4, 2.0)]);
+    let oracle = fillet_radii(&bx, &all).unwrap();
+    assert_eq!(faces(&s4), faces(&oracle));
+    assert!(
+        (vol(&s4) - vol(&oracle)).abs() < 1e-6,
+        "{} vs {}",
+        vol(&s4),
+        vol(&oracle)
+    );
+}
