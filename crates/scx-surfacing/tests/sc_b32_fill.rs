@@ -253,7 +253,7 @@ fn concave_rims_fill_and_close_the_cup() {
 
 /// SolidCraft's `concave_rims_fill_with_one_face`, its dart.
 #[test]
-#[ignore = "PF3237: the dart's patched cup is Full-clean but 2.8 over the volume its top bounds"]
+#[ignore = "PF3248: the dart's patched cup is Full-clean but 2.8 over the volume its top bounds"]
 fn a_concave_dart_rim_fills_and_closes_the_cup() {
     let corners = [[-10.0, 0.0], [15.0, -12.0], [3.0, 0.0], [15.0, 12.0]];
     let (solid, open, rim) = cup(&corners);
@@ -263,7 +263,7 @@ fn a_concave_dart_rim_fills_and_closes_the_cup() {
 /// SolidCraft's `imported_edges_whose_vertices_are_off_their_curves_fill`: the cup's vertices
 /// moved 2e-5 off their curves, each recorded to 1e-4 as a file states it, fill as before.
 #[test]
-#[ignore = "PF3236: the fill of a rim with vertices off their curves fails with a Draft defect"]
+#[ignore = "PF3247: the fill of a rim with vertices off their curves fails with a Draft defect"]
 fn imported_edges_whose_vertices_are_off_their_curves_fill() {
     let corners = regular(5, 0.3);
     let (solid, open, rim) = cup(&corners);
