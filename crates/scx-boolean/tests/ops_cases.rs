@@ -18,10 +18,10 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean, boolean_all};
+use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean, boolean_all};
 use scx_brep::Brep;
 use scx_brep::Document;
-use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings};
 use scx_check::{Contacts, ContractError};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -81,12 +81,17 @@ fn ball(c: [f64; 3], r: f64, turn: f64) -> Brep {
 }
 
 fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, BooleanError> {
+    done(a, b, op).map(|d| d.body)
+}
+
+/// `a op b` with its report.
+fn done(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Done<NoItems>, BooleanError> {
     let doc = Document::default();
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    boolean(a, b, op, &mut cx).map(|d| d.body)
+    boolean(a, b, op, &mut cx)
 }
 
 fn go(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
@@ -663,9 +668,10 @@ fn lens_area(r: f64, d: f64) -> f64 {
 /// less the lens they share (nothing shared up to eps = 0), in either order, up to the contact
 /// tolerance (1e-5) and past the walls' crossing (2e-5). Between the two (1.5e-5) the cut may be
 /// refused but is never a valid solid of another volume. At eps = -1e-9 the holes stand a wall
-/// of 1e-9 apart, thinner than the resolution: the second cut is refused as
-/// `ThinnerThanResolution` (PF506), never pinched to an edge of four fins. The two cylinders
-/// unite to two solids touching along the line.
+/// of 1e-9 apart, thinner than the resolution: the wall is gone and the cut is the one solid
+/// of the holes touching, pinched to an edge of four fins (D5, the pin's answer), the pinch
+/// named and recorded (PF3319, Brett 12-12 ruling (b); refused `ThinnerThanResolution`,
+/// PF506, until then). The two cylinders unite to two solids touching along the line.
 fn parallel_holes_a_hair_less_than_tangent_cut_as_touching_cases(strict: bool) {
     let plate = || blk([0.0; 3], [20.0, 20.0, 10.0]);
     let hole = |y: f64| cyl([10.0, y, -1.0], 2.5, 12.0);
@@ -688,12 +694,14 @@ fn parallel_holes_a_hair_less_than_tangent_cut_as_touching_cases(strict: bool) {
             let label = format!("eps {eps}, holes {y1} {y2}");
             if eps < 0.0 {
                 let first = go(&plate(), &hole(y1), BooleanOp::Subtract);
-                match run(&first, &hole(y2), BooleanOp::Subtract) {
-                    Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
-                        ..
-                    })) => {}
-                    other => panic!("{label}: {other:?}"),
-                }
+                let got = done(&first, &hole(y2), BooleanOp::Subtract)
+                    .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+                one_solid_of(&got.body, want, &label);
+                assert!(
+                    got.body.edges().any(|e| e.fins().len() == 4),
+                    "{label}: no edge of four fins"
+                );
+                crate::x::removal_recorded(&got, 0.0, &label);
                 continue;
             }
             if let Some(c) = cut_twice(&label, &hole(y1), &hole(y2)) {

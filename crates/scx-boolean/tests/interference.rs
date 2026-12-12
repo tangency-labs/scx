@@ -561,8 +561,10 @@ fn a_screw_off_its_hole_within_its_bands_is_built_in_both_orders() {
 /// A plain shank and a screw off the hole by half a zone to one zone (1e-5, PF670 R1): the walls
 /// never part by more than the zone, so they are one coincident wall and the plate with either
 /// tool is built flush, the plate less the tool and their union in both orders, each within the
-/// wall's area times the zone of the crescent's closed form and passing its contract; the
-/// common part is refused as thinner than the resolution. The tool's wall below the plate ends
+/// wall's area times the zone of the crescent's closed form and passing its contract. The
+/// common part, the crescent, is gone under the zone (Brett 12-12, PF3173): empty, named and
+/// recorded over its closed form; at one zone it is not proved under the resolution and stays
+/// refused as thinner than it (the 12-10 ruling's (e)). The tool's wall below the plate ends
 /// at the hole's rim, whose seam vertex stands up to a zone off the tool's seam: that piece
 /// covers the stretch between them twice, one place on the wall (0.86 to 1 zones were refused
 /// `FaceWraps` when the stretch was read a quarter round, where the wall's `u` steps longer).
@@ -592,7 +594,13 @@ fn a_screw_off_its_hole_within_the_zone_is_built_flush_in_both_orders() {
                 let doc = Document::default();
                 let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                let common = boolean(a, b, BooleanOp::Intersect, &mut cx).map(|_| ());
+                let common = boolean(a, b, BooleanOp::Intersect, &mut cx);
+                if d < 1e-5 {
+                    let done = common.unwrap_or_else(|e| panic!("{d} {x} common: {e:?}"));
+                    crate::x::gone(&done, want, &format!("{d} {x} common"));
+                    continue;
+                }
+                let common = common.map(|_| ());
                 assert!(
                     matches!(
                         common,

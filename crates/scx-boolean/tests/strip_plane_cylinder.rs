@@ -20,9 +20,10 @@
 //! The closed forms: the cap is the circular segment beyond the chord, `R^2 acos(c / R) - c
 //! sqrt(R^2 - c^2)`, times the block's 6 height; the union, each difference and the common
 //! part follow from the two volumes. A cap under the coincidence is thinner than the
-//! resolution: scx may refuse the common part and the differences as thin, typed (docs/12
-//! `thin-lens-intersection-empty`), but a built body must be the closed form and the union,
-//! which does not form the cap's cell, must always build.
+//! resolution: the common part, the cap alone, is gone (Brett 12-12, PF3173): empty, named and
+//! recorded over the cap's closed form. scx may refuse the differences as thin, typed, but a
+//! built body must be the closed form and the union, which does not form the cap's cell, must
+//! always build.
 
 #![allow(
     clippy::unwrap_used,
@@ -33,8 +34,8 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::{RelAccuracy, volume};
@@ -88,13 +89,17 @@ fn run(
     b: &Brep,
     op: BooleanOp,
     contacts: Contacts,
-) -> Result<Result<Brep, String>, BooleanError> {
+) -> Result<Result<Done<NoItems>, String>, BooleanError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = boolean(a, b, op, &mut cx)?.body;
-    Ok(scx_check::contract(&body, &mut cx, contacts)
-        .map(|_| body)
+    let done = boolean(a, b, op, &mut cx)?;
+    // An empty result has no body to hold to the contract ([`crate::x::gone`] checks it).
+    if done.body.faces().next().is_none() {
+        return Ok(Ok(done));
+    }
+    Ok(scx_check::contract(&done.body, &mut cx, contacts)
+        .map(|_| done)
         .map_err(|e| format!("{e:?}")))
 }
 
@@ -146,7 +151,15 @@ fn a_block_face_crossing_a_cylinder_at_a_small_angle_beside_its_seam() {
                 let tag = format!("alpha {alpha:e} r {r} seam {seam:e} {what}");
                 match run(a, b, op, contacts) {
                     Ok(Err(e)) => bad.push(format!("{tag}: contract {e}")),
-                    Ok(Ok(body)) => {
+                    Ok(Ok(done)) if done.body.faces().next().is_none() => {
+                        // Only the thin cap alone may be gone.
+                        if !thin || op != BooleanOp::Intersect {
+                            bad.push(format!("{tag}: empty"));
+                        }
+                        crate::x::gone(&done, want, &tag);
+                    }
+                    Ok(Ok(done)) => {
+                        let body = done.body;
                         built += 1;
                         let got = vol(&body);
                         println!("{tag}: built {got} (want {want})");

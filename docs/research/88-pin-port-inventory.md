@@ -93069,6 +93069,96 @@ refused at once for its size; scx test profile, debug assertions on; pin release
 Check lines: retries: none. sampled: none. slow-downs: the read above on each marched edge,
 not measured on its own. pin-shape: none. solidcore bugs: none (the pin refuses as scx now does;
 the round may be buildable as the ball's triangle, but neither kernel builds it).
+## PF3173 thin-res-2 as built (12-12): sub-resolution solids are gone, the old tests re-expected
+
+Follows thin-res-1's guard change (a solid proved under the resolution that no kept face of its kind bounds is left
+out, its pieces named `FeatureRemoved` (`Opened`) and recorded at area x zone). Brett 12-12, "sub-resolution geometry
+is gone" (amends 12-10 (c)).
+
+- **Two-way film bound.** `guard::pair_depth` bounded a coincident pair's film by `b`'s face off `a`'s surface only;
+  a plane a millionth steep over a 40 mm face read past the zone and refused. The solid lies inside both faces where
+  they overlap, so both bounds hold and the smaller is taken. The wedge a millionth steep is now gone.
+- **Pin-first cap (PF3268).** The near-touch cap (block and pin, cap at d 0, tilt 1e-5, 1e-4, 1.4e-4) is now gone in
+  both orders, empty, named and recorded over `pi r^3 sin t`
+  (`thin_intersect::a_pin_cap_tilted_a_hair_at_a_face_intersects_to_nothing` runs both). The pin-first refusal is
+  gone on the branch; not bisected, most likely the two-way bound above.
+- **Tests re-expected** (each to empty + `FeatureRemoved` + a record bound covering the closed form, or to a kept
+  body; shared checks in `tests/x/mod.rs`, `crate::x::gone`, `removal_recorded`; an empty result skips
+  `scx_check::contract`):
+  - `thin_lens`: lens both orders, lens a million out, cube less itself raised (`s^2 t`), wedge a millionth steep.
+  - `strip_cubes`: the strip, below-collapse, corner-dipped, imported-accuracy and NURBS-edge intersections, and
+    the pocketed cubes' wedge, gone over the wedge's closed form; unions unchanged.
+  - `thin_at_the_zone`: the four rebuilt bodies (through ring 1000 - 22.5 pi, tube of film 160 - 0.9 pi, frame 180,
+    void shell 1000) are Full-check clean and within 1e-9 of the closed form, the film recorded; the bridging films
+    (bridge, cantilever, split bore, notched end, across) stay refused (body split).
+  - `boxes_a_hair_apart`: the differences of c9bc, dbdf, b2a6, fc7e are gone over the slab where it is under the
+    zone; a slab at the zone itself (c9bc b - a, 1e-5 to the float) stays refused.
+  - `pin_in_hole`, `seam_hair` (crescent), `touch_lenses`, `close_balls`, `interference` (screw below 1e-5),
+    `strip_plane_cylinder` (the cap under the coincidence): the thin common part gone over its closed form.
+  - `thin_wall`: the cylinder wall is gone; the cone wall stays refused: `film_bound` has no cone-cone bound, so
+    the film is not proved under the resolution (12-10 (e)). Row asked for.
+- **Still refused on this commit:** clause (b) sites, four-fin pinch, pinched corner, welds, lens collapse, body
+  split (Brett ruled 12-12: build valid with a warning; PF3319, "PF3319 thin-res-3 as built"); the seam sliver of
+  #25023 (`seam_hair`, PF1115).
+- **docs/12:** `boxes-a-hair-apart-difference-empty` and `sub-resolution-lump-refused-where-the-pin-empties`
+  retired to "Looked at and not bugs"; `thin-lens-intersection-empty` and `slanted-rods-hair-overlap-sm-err`
+  updated (scx empty and named).
+- **Count files: nothing moved.** The booleans pin tests re-blessed with no line changed: the 8
+  `thinner_than_resolution` pin=built rows are 4 of `a_notch_whose_wall_passes_a_torus_s_seam_within_the_tolerance_is_cut`
+  (pt-15d8cd4e, 5edef9bf, 60e1c85b, e7612953: the seam sliver of faceface `seam_sliver`, PF1115, not a lost solid:
+  the pin builds a face no wider than the coincidence) and 4 of `parallel_holes_a_hair_less_than_tangent_cut_as_touching`
+  (pt-233acf00, 601b3b67, ade27c58, d3bc42d0: the holes 1e-9 apart, a wall kept on both sides pinched to four
+  fins, clause (b)). Rig `booleans/3437-revolved-ring-and-extruded-profile` #2 stays refused: the refusal comes
+  from `weld.rs` (no guard or classify site fires, probe), a weld, clause (b). scx-make `thread_both_hands` and
+  `revolve_sheet_tp`: 13/13 pass unchanged. The whole scx-boolean program: 1171/1171.
+- **Cost** (instructions:u, test profile with debug assertions on, main box, each module's tests run alone; main
+  8c12abc0c4 vs branch; module totals, so they include what each version's tests check): thin_lens 120.3G -> 98.9G,
+  strip_cubes 1.68G -> 1.25G, thin_at_the_zone 31.1G -> 30.2G, boxes_a_hair_apart 0.54G -> 0.47G, seam_hair
+  28.4G -> 22.0G; up: pin_in_hole 8.9G -> 10.7G, touch_lenses 6.2G -> 7.5G, close_balls 260.0G -> 277.0G,
+  thin_wall 2.32G -> 2.43G, strip_plane_cylinder 17.2G -> 22.6G (the gone answer builds the result where main
+  refused at the guard). The pin-first cap test is new (0.065G). The pin: not run (these are scx test bodies; the
+  pin's own tests of the same cases are not cost-probed).
+- retries: none. slow-downs: the rises above, the build run on past the guard for an answer main refused.
+  sampled: none. solidcore bugs: two entries retired, two updated. pin-shape: none.
+
+## PF3319 thin-res-3 as built (12-12): clause (b) built, thin-review-2 fixed (WIP slice 1)
+
+Brett 12-12, open list item 4: sub-resolution geometry whose removal leaves the remainder touching itself is built
+valid with a warning, never refused. Coordinator 12-12 (to thin-res-3): a wall pinched at a tangent section is the
+four-fin edge D5 already builds for surfaces tangent within rounding (one solid, `Contacts::Radial`; the pin's answer,
+same counts at eps -1e-9 and +1e-9), named `FeatureRemoved` (`Opened`) on the pair's pieces beside the pinch and
+recorded at area x zone; a film-proved body split is built as the solids either side, apart, with the film's record.
+
+- **thin-review-2 fixes (first commit).** (1) `dipped_corner` returns the lump's depth, the lying piece's ends'
+  heights under the face's plane with rounding (a line on a plane is affine; an edge that is not a line is
+  unbounded), and the caller refuses at or past the zone. (2) A sheet that removes a lump or a body whole
+  (`sheets_held`, an empty result included) must be proved under the zone (`Sheet::proved`: a film's bound, else
+  the dropped piece's own corners over the other face's plane, `guard::piece_within_plane`, else `pair_depth`);
+  else refused. `within_plane` and the piece reader share `plane_off`, which also reads a straight NURBS edge
+  (`Curve::as_line`). (3) A lying edge inside its coincident partner reads `pair_depth` too. (4) `selected` skips a
+  lost pair only when all its pieces are named, and names the rest. (5) "no ruling" text corrected.
+  - strip_cubes re-expected: the straight-NURBS variant is refused (its lone pieces carry no proved bound);
+    everything else unchanged. **Open:** at d = 1e-5 (the zone itself) the wedge is still gone; the reviewer asks
+    for a refusal there. Not traced on this slice (which reading proves it under the zone).
+- **Pinch (clause (b), tangent section).** `thin_at_contacts`: a lost wall whose solid is kept elsewhere, at a
+  tangent section, is pinched (`Thin::pinched`) where its depth plus its spread along the section is under the zone.
+  The spread is bounded only for two cylinders along a line section (length x sine between the axes); any other pair
+  or curve stays refused. The build names the pair's kept pieces and records area (the smaller face's) x zone.
+  `parallel_holes_a_hair_less_than_tangent_cut_as_touching`: eps -1e-9 builds the one solid of the holes touching
+  (four-fin edge), volume as the closed form, named and recorded (was refused); the 4 pin rows
+  (pt-233acf00, 601b3b67, ade27c58, d3bc42d0) should now build (not re-blessed on this slice).
+- **Body split (clause (b)).** `sheets_held`: a wall sheet beside two or more solids, proved under the zone, is
+  built as those solids apart (refused before). thin_at_the_zone: bridge, cantilever, split bore, notched end and
+  across now build 2 solids, Full clean, contract `Contacts::Refused` clean, volume within 1e-9 of the closed form,
+  the film recorded; tilted_film's slot through the plate under a tilted top (t 2e-6..8e-6) builds the two halves,
+  the film's loss within its record.
+- **Still refused (WIP):** `pinched_corner` (a lying convex edge's wall: no proved depth along the edge yet), lying
+  edges' pinches, `weld.rs` / `classify.rs:385` weld refusals (rig `booleans/3437-revolved-ring-and-extruded-profile`
+  #2), lens collapse (`build/lens.rs`).
+- retries: none. slow-downs: one corner read per face across each dropped piece (`// perf:` in build.rs), one
+  proved-bound read per dropped piece's pair in `guard::sheets`, a spread read per tangent section; the pinch and
+  split cases build where main refused. Not measured on this slice. sampled: none. solidcore bugs: the strip-cube
+  retirement tightened. pin-shape: none.
 
 ## PF3065 and PF3066 as built (12-06, area-boundary-surf-1): a boundary network's flat corners, and a reversed side's knots
 
