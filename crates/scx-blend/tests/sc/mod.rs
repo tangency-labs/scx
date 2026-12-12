@@ -33,6 +33,7 @@ use scx_planar::{Region, Segment, Sense};
 use scx_surface::blend::Section;
 
 pub mod b3;
+pub mod b4;
 
 pub use scx_blend::Chamfer;
 
