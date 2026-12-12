@@ -88575,3 +88575,62 @@ run's own spine).
 
 Check lines: sampled: none new. retries: none. slow-downs: none (table above). pin-shape: none.
 solidcore bugs: none new.
+
+
+## PF2899 as built (12-12, area-near-balls-1-1): a circle off its sphere's meridian past the tolerance takes it at its certified gap
+
+Two r5 balls, centres 5.623e-6 apart along (1,1,1)/sqrt3 (and (1,-1,1)/sqrt3), refused every
+Boolean with `no_exact_pcurve` on main. The SSI reads the balls as one surface within the
+tolerance (`coaxial::spheres`), and the imprint writes A's seam on B. The seam stands within the
+tolerance (`approx`, 5e-6) of B at every sample (4.6e-6), so it is not `NotOnSurface`; its
+nearest exact form, B's meridian at the same parameter, stands the centres' distance off it
+(5.623e-6), past the tolerance and past `NEAR` (1e-6) of the radius, so the exact writer has no
+form (`NoClosedForm`). The writer went straight to the fit, which ran into B's pole (the seam
+passes 4.6e-6 from B's axis) and halved to subnormal spans with no finite bound
+(`FitCause::Missed`, 37.6G instructions before the refusal). From 1e-6 to 9.9e-6 along and square
+to the axes, and at 7e-6 and 8e-6 aslant, the same pair built: below 5e-6 the exact writer's near
+meridian holds at the tolerance; past about 6.1e-6 the seam is `NotOnSurface` and the projection
+writer's form is taken. 5.623e-6 aslant fell between the two.
+
+- `scx-brep` `pcurve.rs`, the fitting writer: a circle whose exact form is `NoClosedForm` is asked
+  of the projection writer (`Fitter::projected`) before the fit, as a curve off the surface is
+  (PF46). Any other curve's projection has no form the exact writer did not try, so only circles.
+- `Fitter::projected`: where `pcurve_of_projection` reads a circle's form `Inexact` against the
+  feet (its last step, the near form for a circle the chart cannot carry), that near form
+  (`scx_surface::near_form` at the sum) is taken, accepted only on its certified gap within the
+  edge's reach plus the zone, as every projected form is. The meridian's gap here is
+  5.623e-6 (bracket 5.6229995e-6..5.6230005e-6 against the sum 2e-5).
+- Result: union and intersection one ball (1 face), contract-clean and Full-clean, volume the
+  ball's (the closed-form lens differs by the sub-resolution crescent `pi R^2 d - pi d^3/12`,
+  4.4e-4); the difference refused `ThinnerThanResolution`, as at every other sub-resolution
+  distance. The pin: union and intersection one ball, valid; difference none (empty). The
+  difference's refusal against the pin's empty result is the existing sub-resolution behaviour,
+  not changed here.
+
+**Tests.** `scx-boolean` `close_balls::balls_a_hair_apart_aslant_build_as_one_ball`: both aslant
+directions, all three ops. No pin test (a sweep case from PF2882). Pre-existing scx-brep pcurve
+tests (43) pass.
+
+**Measured** (instructions:u, op alone = op run minus balls-only run, best of 3, one pinned core,
+main box; scx: test profile, debug assertions on, base f110db41d4 vs this branch, both binaries
+from one tree; pin: release probe, one call per process):
+
+| case (5.623e-6 along (1,1,1)/sqrt3) | main | branch | pin |
+|---|---|---|---|
+| union | 37,646,789,382 (refused) | 28,749,036 | 4.117e9 |
+| intersect | 37,646,789,421 (refused) | 28,774,882 | 4.122e9 |
+| subtract | 37,646,789,336 (refused) | 26,715,513 (refused, ThinnerThanResolution) | 3.638e9 (empty) |
+
+- retries: one shape to rule on. `Fitter::projected` takes the near form when
+  `pcurve_of_projection` returns `Inexact` for a circle: the same near form the projection
+  reads last, accepted on its certified gap instead of on the feet. Not the pin's retry and no
+  Owed tag; declared for the coordinator's ruling. The writer's ladder (exact, projected, fit)
+  is PF46's; the cause list it routes to `projected` widens by circles with `NoClosedForm`.
+- slow-downs: a circle with no closed form now asks `pcurve_of_projection` (9 samples and their
+  feet) before a fit; the near form is made a second time where `Inexact` (`// perf:` at the
+  site). Not measured on cases other than these; case-cost per gate batch.
+- sampled: none. solidcore bugs: none. pin-shape: none.
+- Left (not this row): (0.6,0.8,0) at 5.623e-6 refuses `imprint_loops` (A's seam passes within
+  the tolerance of B's axis inside its interval: `CrossesPole` from the writer, mapped to a
+  defect; the pin builds one ball); 1.2e-5 along x `Defect(Build)` and aslant `LooseSpan` (the pin
+  builds aslant as one ball, valid); PF2898 (1.778e-5 along x) not started.
