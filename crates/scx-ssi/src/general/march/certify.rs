@@ -374,7 +374,42 @@ struct Span {
     turns: bool,
     /// Its parent was stuck beside a node (`Verdict::Split::stuck`): split once already.
     stuck: bool,
+    /// The knot cuts that put an end of this span on a line without a vertex of their own
+    /// (the end within the resolution of the cut is put on the line, or re-solved on both
+    /// lines), one bit per end and line family ([`Span::snap`]).
+    snapped: u8,
     proved: Option<Proved>,
+}
+
+impl Span {
+    /// The span whose end `end` (0 its start, 1 its end) a knot cut put on a line of surface
+    /// `k` across `axis` without a vertex of its own, to be tested again; `None` where a cut
+    /// of this span already put that end on a line of that family. Such a cut adds no vertex,
+    /// so only this bound keeps the refinement finite (PF3168): an end put on the line stays
+    /// on it unless something moves it off again, and where something does (the end re-solved
+    /// on both lines and moved off, or the line's two sides putting it back and forth), the
+    /// same span would be cut there in every pass and the loop never end. Each end lies on at
+    /// most one line of each of the four families once put there, so a span takes at most
+    /// eight such cuts; the next one is a failed cut, as when the corrector finds no vertex
+    /// on the line: the span is split instead (`knots` cleared).
+    fn snap(self, end: usize, k: usize, axis: usize) -> Option<Self> {
+        let bit = 1_u8 << (4 * end + 2 * k + axis);
+        (self.snapped & bit == 0).then_some(Self {
+            snapped: self.snapped | bit,
+            proved: None,
+            ..self
+        })
+    }
+
+    /// The span a cut with a vertex of its own made: its ends are new, so none was put on a
+    /// line yet.
+    fn fresh(self) -> Self {
+        Self {
+            snapped: 0,
+            proved: None,
+            ..self
+        }
+    }
 }
 
 impl March<'_, '_> {
@@ -393,6 +428,7 @@ impl March<'_, '_> {
                 knots: true,
                 turns: true,
                 stuck: false,
+                snapped: 0,
                 proved: None,
             };
             vs.len().saturating_sub(1)
@@ -404,6 +440,9 @@ impl March<'_, '_> {
             v.limited = None;
         }
         loop {
+            // One unit per pass as well as per span tested (PF3168): a pass whose cuts add no
+            // vertex still costs, so a budget always ends the refinement.
+            self.budget.charge(1)?;
             let moved = self.sided(&mut vs, closed);
             let limited = self.limit(&mut vs, &spans, closed, &mut uncut);
             for i in moved.into_iter().chain(limited) {
@@ -520,6 +559,12 @@ impl March<'_, '_> {
                         match m {
                             Some(_) if joined.is_some() => {
                                 if let Some((first, w)) = joined {
+                                    let Some(next) = s.snap(usize::from(!first), k, axis) else {
+                                        // A second such cut of this end in this family
+                                        // did not hold: the cut failed (`Span::snap`).
+                                        out_s.push(Span { knots: false, ..*s });
+                                        continue;
+                                    };
                                     if first {
                                         if let Some(l) = out_v.last_mut() {
                                             *l = w;
@@ -535,15 +580,15 @@ impl March<'_, '_> {
                                             n.proved = None;
                                         }
                                     }
+                                    out_s.push(next);
                                 }
-                                out_s.push(Span { proved: None, ..*s });
                             }
                             Some(m)
                                 if (beside(i, &a) && (m.p - a.p).length() <= self.res)
                                     || (beside(i + 1, &b) && (b.p - m.p).length() <= self.res) =>
                             {
                                 out_v.push(m);
-                                out_s.extend([Span { proved: None, ..*s }; 2]);
+                                out_s.extend([s.fresh(); 2]);
                                 reopen(
                                     &mut out_v, &mut out_s, ja, &mut vs, &mut spans, i, closed,
                                     &uncut,
@@ -555,6 +600,12 @@ impl March<'_, '_> {
                             // parameter is put there and the spans it ends are proved again,
                             // never a span of no length (research 80 `OF3n`).
                             Some(m) if (m.p - a.p).length() <= self.res => {
+                                let Some(next) = s.snap(0, k, axis) else {
+                                    // A second such cut of this end in this family
+                                    // did not hold: the cut failed (`Span::snap`).
+                                    out_s.push(Span { knots: false, ..*s });
+                                    continue;
+                                };
                                 if let Some(l) = out_v.last_mut() {
                                     if inner(i, &a) {
                                         *l = m;
@@ -574,9 +625,15 @@ impl March<'_, '_> {
                                         l.proved = None;
                                     }
                                 }
-                                out_s.push(Span { proved: None, ..*s });
+                                out_s.push(next);
                             }
                             Some(m) if (b.p - m.p).length() <= self.res => {
+                                let Some(next) = s.snap(1, k, axis) else {
+                                    // A second such cut of this end in this family
+                                    // did not hold: the cut failed (`Span::snap`).
+                                    out_s.push(Span { knots: false, ..*s });
+                                    continue;
+                                };
                                 let swap = inner(i + 1, &b);
                                 if let Some(n) = vs.get_mut(i + 1) {
                                     if swap {
@@ -597,11 +654,11 @@ impl March<'_, '_> {
                                         f.proved = None;
                                     }
                                 }
-                                out_s.push(Span { proved: None, ..*s });
+                                out_s.push(next);
                             }
                             Some(m) => {
                                 out_v.push(m);
-                                out_s.extend([Span { proved: None, ..*s }; 2]);
+                                out_s.extend([s.fresh(); 2]);
                                 reopen(
                                     &mut out_v, &mut out_s, ja, &mut vs, &mut spans, i, closed,
                                     &uncut,
@@ -614,7 +671,7 @@ impl March<'_, '_> {
                         cut = true;
                         if let Some(m) = self.turn_vert(&a, &b_in, k, axis)? {
                             out_v.push(m);
-                            out_s.extend([Span { proved: None, ..*s }; 2]);
+                            out_s.extend([s.fresh(); 2]);
                             reopen(
                                 &mut out_v, &mut out_s, ja, &mut vs, &mut spans, i, closed, &uncut,
                             );
@@ -634,8 +691,7 @@ impl March<'_, '_> {
                         let deeper = Span {
                             depth: s.depth + 1,
                             stuck,
-                            proved: None,
-                            ..*s
+                            ..s.fresh()
                         };
                         let short = (b.p - a.p).length() <= self.res || s.depth >= MAX_DEPTH;
                         let m = if short {
@@ -2357,6 +2413,7 @@ mod tests {
             knots: false,
             turns: false,
             stuck: false,
+            snapped: 0,
             proved: None,
         };
         let mut uncut = Vec::new();
@@ -2405,6 +2462,7 @@ mod tests {
             knots: false,
             turns: false,
             stuck: false,
+            snapped: 0,
             proved: None,
         };
         let mut uncut = Vec::new();
@@ -2974,6 +3032,7 @@ mod tests {
             knots: false,
             turns: false,
             stuck: false,
+            snapped: 0,
             proved: None,
         };
         let len = (v1.p - v0.p).length();
@@ -3078,5 +3137,41 @@ mod tests {
             "{:?} against {before:?}",
             w.s20
         );
+    }
+
+    /// PF3168: a knot cut that puts an end on a line without a vertex of its own (the
+    /// snap and both-lines arms) is taken once per end and line family of a span; the next
+    /// is a failed cut, so the same span cannot be cut there in every pass. A cut that adds
+    /// a vertex makes spans with new ends, which may be snapped again.
+    #[test]
+    fn a_span_takes_a_cut_without_a_vertex_once_per_end_and_line_family() {
+        let s = Span {
+            depth: 3,
+            knots: true,
+            turns: true,
+            stuck: false,
+            snapped: 0,
+            proved: None,
+        };
+        let mut cur = s;
+        let mut taken = 0;
+        for end in 0..2 {
+            for k in 0..2 {
+                for axis in 0..2 {
+                    let next = cur.snap(end, k, axis);
+                    assert!(next.is_some(), "end {end} k {k} axis {axis} taken once");
+                    if let Some(n) = next {
+                        assert!(n.proved.is_none() && n.knots && n.depth == 3);
+                        assert!(n.snap(end, k, axis).is_none(), "and only once");
+                        cur = n;
+                        taken += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(taken, 8);
+        assert!((0..2).all(|e| (0..2).all(|k| (0..2).all(|x| cur.snap(e, k, x).is_none()))));
+        let fresh = cur.fresh();
+        assert!(fresh.snap(0, 1, 0).is_some() && fresh.depth == 3 && fresh.knots);
     }
 }
