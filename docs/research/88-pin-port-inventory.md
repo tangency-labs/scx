@@ -90265,6 +90265,173 @@ Check lines: sampled: none. retries: none. slow-downs: half dome 26.2x the pin, 
 1.84x (test profile), cause not found, SD row asked for. pin-shape: none. solidcore bugs: none.
 
 
+## PF3220 hole-gap-1 as built (12-06): a hole's run-on stops at the material its datum sits in
+
+`scx_prismatic::hole` carried its tool back behind the datum plane across the body's whole box,
+so on a body with an air gap behind the datum it drilled the material across the gap (SolidCraft's
+`plates_sketch_normal_into_the_gap_drills_the_plate_it_touches`: 678.58 removed against the closed
+form 207.35; `sketch_floating_in_the_gap_touching_neither_still_drills_down`: 785.40 against
+314.16). The pin has no hole feature; the rule follows SolidCraft's `hole_run_on` (#10695): only
+the material the datum sits in is the hole's to cut behind the datum plane.
+
+**The rule** (`hole.rs` module doc). Where the body's faces' certified ranges along the axis
+reach no more than the resolution zone behind the datum plane, the run-on reaches across the box
+as before (no Boolean). Otherwise the body is met with the run-on's column (the first wall's
+cylinder over the box's reach behind the plane) in one Intersect, and the lumps are read: those
+holding the datum's origin (in or on their boundary) are the entry, drilled; all others are kept.
+No kept lump: the box's reach, as before. Else the run-on ends halfway between the entry's top
+and the kept lumps' lowest point, both from the faces' certified ranges
+(`scx_bodyq::face_range_along`, now shared with `scx_boolean`'s interference, which had the same
+code privately). With no entry lump and kept material within two zones of the plane (a wall
+standing on the entry face beside the hole), the tool starts on the datum plane. Kept material
+at or below the entry's top is `CutCause::RunOnBlocked` (refused); SolidCraft cuts such material
+out of its tools instead (not built). New causes: `CutCause::RunOnBlocked`, `CutCause::Query`.
+
+**Not done, against SolidCraft.** (a) An entry lump that re-enters within the column (material
+connected to the entry around the axis, as a wall joining two plates inside the column) is
+drilled whole; SolidCraft reads `entry_lump_reentry` (Sampled) and keeps the upper part.
+(b) SolidCraft also requires the body to lie just ahead of the entry point (the hole enters
+material there); here a datum on a face pointing out of the material still takes the lump behind
+it as its entry, as main did. (c) Kept material below the entry's top is refused, not cut out of
+the tool. (d) The countersink's tool starts at the datum plane (no run-on), as on main.
+
+**Tests.** `sc_b25_hole.rs`: the two PF3220 tests un-ignored; added
+`plates_sketch_normal_away_from_the_gap_drills_the_plate_it_touches` (SolidCraft's, same file),
+`a_wall_standing_on_the_entry_face_beside_the_hole_is_left`,
+`a_datum_inside_the_plate_runs_on_to_its_face_and_no_further`,
+`material_no_plane_parts_from_the_entry_is_refused`. No tests removed. scx-prismatic's 85 tests
+pass; scx-boolean's interference tests (24) pass.
+
+**Cost** (instructions:u, whole test process, best of 3, one core, test profile; main
+977f45afa5 vs branch). The pin has no hole feature, so there is no pin figure.
+
+| test | main | branch | ratio |
+|---|---|---|---|
+| cuts a_simple_hole_removes_a_cylinder | 191.17M | 191.43M | 1.0013 |
+| cuts a_counterbore_is_two_cylinders | 445.30M | 445.54M | 1.0005 |
+| cuts a_countersink_is_a_frustum_over_a_cylinder | 458.83M | 458.83M | 1.0000 |
+| cuts a_slanted_hole_removes_an_oblique_cylinder | 120.60M | 128.69M | 1.0670 |
+| cuts a_hole_along_a_cylinders_axis_leaves_a_tube | 258.21M | 258.50M | 1.0011 |
+| pattern a_row_of_holes_removes_n_cylinders_and_n_times_the_faces | 349.11M | 349.65M | 1.0015 |
+| pattern a_circle_of_holes_fills_the_turn | 510.21M | 511.10M | 1.0017 |
+| sc_b25 a_hole_measures_its_depth_from_the_entry_face_by_default | 43.08M | 43.17M | 1.0021 |
+| sc_b25 two_separate_bodies_sketch_touching_one_drills_it_not_the_far_one | 45.26M | 45.34M | 1.0017 |
+| sc_b25 plates_sketch_normal_into_the_gap (main: wrong result) | 128.88M | 96.30M | 0.747 |
+| sc_b25 sketch_floating_in_the_gap (main: wrong result) | 94.72M | 62.91M | 0.664 |
+
+The slanted hole's tilted entry face rises behind the datum plane, so it pays the column
+Intersect: +8.09M over its two hole calls, about 4.0M per hole (op-only not separated). Holes whose
+body lies wholly ahead of the datum pay one range read per face (+0.05% to +0.2% of the test).
+
+Check lines: sampled: none (the ranges are certified; the origin's classification is exact
+within coincidence). retries: none. slow-downs: one Intersect per hole whose body reaches behind
+its datum plane (`// perf:` at `hole.rs::run_on`), +6.7% on the slanted-hole test; +0.05% to
++0.2% elsewhere. pin-shape: none (no pin hole). solidcore bugs: none.
+
+## PF3220 hole-gap-2 as built (12-06): the run-on's prefilter reads the column, and a drilled axis
+
+Fixes after holegap-review-1 (FIX) on hole-gap-1, same row.
+
+**Prefilter (perf).** hole-gap-1 decided whether to meet the body with the run-on's column from
+every face's range behind the datum plane, so any body rising behind the plane anywhere (a step's
+wall, bosses on a plate) paid the Intersect. Now a face counts only if it rises past the zone
+behind the plane *and* its ranges along the frame's x and y meet the first wall's `[-r, r]`
+(SolidCraft's `boxes_apart`). The face's stored box (`scx_bodyq::box_along`, now public) is read
+first; the certified `face_range_along` only where the box does not decide (a box miss implies a
+range miss, so the answer is the same). Sound: material in the column above the zone exits, along
+the axis's direction, through a face inside the column's box. Material in the column no higher
+than the zone, beside a face rising elsewhere, no longer triggers the Intersect (sub-resolution).
+
+**Drilled axis (correctness, coordinator ruling: correct body over SolidCraft parity where a
+geometric rule separates the cases).** Where the origin is in no lump of body ∩ column, the
+classification is repeated against the body; if the origin is in the body's air, a lump with a
+face on the datum plane (its certified range along the axis within the zone) whose outline holds
+the origin (`scx_bodyq::point_within_face_outline`: the origin is in one of that face's openings)
+is the entry. Exact (an outline test, no sampling). A12 (datum inside the slab on a Ø3 pilot's
+axis) now 212.058 = closed form (was 106.029). A datum on the floor of a narrower pocket sits *on*
+the body, so the pocket's ring is still kept, as A19's slot walls are (new probe A24, 392.699 =
+`pi 25 5`).
+
+**Not done (e).** A hole on a tilted or curved face centred on a narrower hole already drilled
+there (A13 counterbore 353.240 vs 424.115; A13b 161.771 vs 169.646): the origin is in the pilot's
+air and the face's rise above the datum plane does not close round it, so it reads as a wall
+beside the hole and stays. No exact rule tells the entry face's own rise there from a wall
+standing beside the hole (both are material rising from the datum plane on one side of the axis,
+not touching it); pinned by a test, caveat in the module doc.
+
+**Probes** (holegap-review-1's 27, plus A12c datum in a blind pilot and A24 pocket floor), all on
+this tip: every one equals the review's branch column except A12 (now the closed form); A12c =
+closed form `pi 9 10 - pi 2.25 7`.
+
+**Tests** (`sc_b25_hole.rs`): added
+`a_datum_on_a_drilled_holes_axis_runs_on_through_the_material_round_it` (A12, closed form),
+`a_hole_at_a_narrower_pockets_floor_leaves_the_pockets_wall` (A24),
+`a_hole_on_a_slope_centred_on_a_drilled_hole_keeps_the_slopes_rise` (pins Not done (e) at
+161.771). The 2 PF3220 tests and hole-gap-1's 4 unchanged and passing. No tests removed.
+scx-prismatic 93 tests pass.
+
+**Cost** (instructions:u, best of 3, one core, server lane, test profile; op = probe process less
+the body-only baseline, per hole of 3; main 0cbc99e024, hole-gap-1 d20b0881c1 rebased, this tip).
+The pin has no hole feature, so there is no pin figure.
+
+| case | main | hole-gap-1 | hole-gap-2 |
+|---|---|---|---|
+| A20 step floor, far from the wall (per hole) | 9.261M | 11.376M (+22.8%) | 9.289M (+0.30%) |
+| plate with 24 bosses, hole between them (per hole) | 67.278M | 76.340M (+13.5%) | 67.355M (+0.11%) |
+| cuts a_slanted_hole_removes_an_oblique_cylinder (whole test) | 120.60M | 128.69M | 128.63M (+6.66%) |
+
+The slanted hole's tilted entry face rises inside its column, so it still pays the Intersect
+(about 4.0M per hole). The drilled-axis rule adds one point classification on the body and an
+outline read per lump face on the datum plane, only where the origin is in no lump and kept
+material is within two zones of the plane (A12, A13, A24 shapes); not measured separately.
+
+Check lines: sampled: none (box and range reads are enclosures; the outline test is exact within
+the zone). retries: none (the second classification is against the body, chosen up front for an
+origin in no lump, not a retry of a failed read). slow-downs: +0.30% step floor, +0.11% bossed
+plate, +6.66% slanted test (unchanged from hole-gap-1); the drilled-axis reads, not measured.
+pin-shape: none (no pin hole). solidcore bugs: none.
+
+## PF3220 hole-gap-3 as built (12-12): the enclosing entry must reach the first wall
+
+Fix after holegap-review-2 (FIX, narrow), same row, on hole-gap-2. Only the enclosing-entry rule
+changes. A lump counts as enclosing the datum's origin only if its face on the datum plane holds
+the origin in an opening *and* that face's outer loop is the column's cap: every edge a circle of
+the first wall's radius about the axis (within the zone; `hole.rs::reaches_wall`). The face then
+reaches the first wall all round, so the datum "would sit in material but for a narrower hole".
+A tube or boss standing on the plane that stops short of the wall is beside the hole and kept.
+`scx-curve` moves from dev-dependency to dependency of scx-prismatic (the edge curve is read).
+
+Probe table of holegap-review-2 (volume removed; main = 54edc9ddfd, tip = hole-gap-2 64f742aebb,
+new = this commit; main and tip values are the review's, new is rerun):
+
+| probe | main | tip | new | note |
+|---|---|---|---|---|
+| A12 / E6 | 212.058 | 212.058 | 212.058 | closed form, unchanged |
+| A12c | 233.263 | 233.263 | 233.263 | closed form, unchanged |
+| E1a / E1b | 694.292 / 537.212 | same | same | ring filled to the wall, unchanged |
+| E2a | 298.451 | 235.619 | 235.619 | tube kept, unchanged |
+| E2b | 277.246 | 277.246 | 214.414 | tube was drilled on tip; now E2a's rule |
+| E3 | 287.246 | ERR run_on_blocked | 214.414 | refusal gone, as hole-gap-1 |
+| E3n | 308.451 | 235.619 | 235.619 | unchanged |
+| E4 | 2230.531 | 2230.531 | 2230.531 | unchanged |
+| E5 / E5b | 212.058 / 212.059 | same | same | unchanged |
+
+Every other probe of the table equals the review's tip column.
+
+**Tests** (`sc_b25_hole.rs`): added
+`a_tube_on_the_datum_that_stops_short_of_the_first_wall_is_kept` (E2a, E2b and E3, each at its
+closed form, the tube standing, the plate drilled; E3 is the refusal that must not return). The
+hole-gap-2 tests are unchanged and pass (13 in the file). No tests removed.
+
+**Cost** (instructions:u, best of 5, one core, server lane, test profile; per hole of 3; main
+54edc9ddfd vs this tip; the pin has no hole feature). Step floor: 10.25M vs 10.24M. Plate with 24
+bosses: 77.3M-78.7M vs 78.2M; the body-only baseline alone is bimodal (543M or 567M), larger than
+the difference, so no change is measurable. The new test runs only where the origin is in no lump
+and kept material is within two zones of the plane; neither cost case reaches it. Where it runs
+it adds one outer-loop read per datum-plane face holding the origin (not measured separately).
+
+Check lines: sampled: none. retries: none. slow-downs: none beyond hole-gap-2's. pin-shape: none
+(no pin hole). solidcore bugs: none.
 ## PF3176 as built (12-06, r25-corner-1): a run-out crossing taken at the trace's stop on the edge
 
 **Case.** The 50 x 50 x 20 block with its floor's front edge rounded at R and, at 5 each, its

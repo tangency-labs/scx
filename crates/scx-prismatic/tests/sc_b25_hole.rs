@@ -7,7 +7,10 @@
 //!   `plates_sketch_normal_into_the_gap_drills_the_plate_it_touches`,
 //!   `sketch_floating_in_the_gap_touching_neither_still_drills_down` and
 //!   `two_separate_bodies_sketch_touching_one_drills_it_not_the_far_one`
-//!   (`crates/engine/tests/unit/hole_face_tests.rs`);
+//!   (`crates/engine/tests/unit/hole_face_tests.rs`), with
+//!   `plates_sketch_normal_away_from_the_gap_drills_the_plate_it_touches` from the same file
+//!   and the run-on cases PF3220 adds (a wall beside the hole, a datum inside the plate, and
+//!   material no plane can part from the entry);
 //! - `extrude_to_a_slanted_face_in_another_moved_component`
 //!   (`crates/engine/src/tests/component_frames.rs`).
 //!
@@ -37,7 +40,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_prismatic::{Depth, Hole, Shape, UpTo, extrude_to_next, hole};
+use scx_prismatic::{CutCause, Depth, FeatureError, Hole, Shape, UpTo, extrude_to_next, hole};
 
 fn doc() -> Document {
     Document::default()
@@ -153,7 +156,6 @@ fn a_hole_measures_its_depth_from_the_entry_face_by_default() {
 /// takes the counterbore and the Ø4 through the rest of the 6 thick plate, `pi 25 2 + pi 4 4`,
 /// and leaves the upper plate across the gap whole.
 #[test]
-#[ignore = "PF3220: the hole's tool, carried back behind its datum across the body's box, drills the upper plate across the gap"]
 fn plates_sketch_normal_into_the_gap_drills_the_plate_it_touches() {
     let part = slotted_part();
     let h = Hole {
@@ -180,7 +182,6 @@ fn plates_sketch_normal_into_the_gap_drills_the_plate_it_touches() {
 /// in the gap (z = 10) drills down into the lower plate, its depth 4 counted from the face it
 /// enters (z = 6): a Ø10 hole takes `pi 25 4` and leaves the upper plate whole.
 #[test]
-#[ignore = "PF3220: the hole's tool, carried back behind its datum across the body's box, drills the upper plate across the gap"]
 fn sketch_floating_in_the_gap_touching_neither_still_drills_down() {
     let part = slotted_part();
     let h = Hole {
@@ -192,6 +193,274 @@ fn sketch_floating_in_the_gap_touching_neither_still_drills_down() {
     sound("floating", &b);
     near(vol(&part) - vol(&b), PI * 25.0 * 4.0, "removed");
     assert!(!solid_at(&b, [20.0, 20.0, 4.0]) && solid_at(&b, [20.0, 20.0, 16.0]));
+}
+
+/// SolidCraft's `plates_sketch_normal_away_from_the_gap_drills_the_plate_it_touches`: with the
+/// slot from z = 8 to 14, a Ø10 hole 7 deep drilled up (+z) from the upper plate's lower face
+/// (z = 14) goes through that 6 thick plate (`pi 25 6`) and leaves the lower plate across the
+/// gap whole.
+#[test]
+fn plates_sketch_normal_away_from_the_gap_drills_the_plate_it_touches() {
+    let slot = cuboid([5.0, -1.0, 8.0], [40.0, 42.0, 6.0]);
+    let part = run(|cx| {
+        boolean(
+            &cuboid([0.0; 3], [40.0, 40.0, 20.0]),
+            &slot,
+            BooleanOp::Subtract,
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let h = Hole {
+        at: frame([20.0, 20.0, 14.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        shape: Shape::Simple { diameter: 10.0 },
+        depth: Depth::Blind(7.0),
+    };
+    let b = drilled(&part, &h);
+    sound("up", &b);
+    near(vol(&part) - vol(&b), PI * 25.0 * 6.0, "removed");
+    assert!(!solid_at(&b, [20.0, 20.0, 17.0]) && solid_at(&b, [20.0, 20.0, 4.0]));
+}
+
+/// PF3220: a Ø10 hole 4 deep drilled down from the slot's floor at (7, 20), its run-on column
+/// over the wall (x < 5) that stands on that floor: the wall and the upper plate on it are not
+/// the hole's, so the tool starts on the floor and takes `pi 25 4` from the lower plate only.
+#[test]
+fn a_wall_standing_on_the_entry_face_beside_the_hole_is_left() {
+    let part = slotted_part();
+    let h = Hole {
+        at: down(7.0, 20.0, 6.0),
+        shape: Shape::Simple { diameter: 10.0 },
+        depth: Depth::Blind(4.0),
+    };
+    let b = drilled(&part, &h);
+    sound("beside the wall", &b);
+    near(vol(&part) - vol(&b), PI * 25.0 * 4.0, "removed");
+    assert!(!solid_at(&b, [7.0, 20.0, 4.0]) && solid_at(&b, [7.0, 20.0, 1.0]));
+    assert!(solid_at(&b, [3.0, 20.0, 10.0]) && solid_at(&b, [7.0, 20.0, 17.0]));
+}
+
+/// PF3220: a Ø4 hole 2 deep from a datum inside the lower plate (z = 3): the run-on carries
+/// its wall up to the plate's top face (z = 6), `pi 4 (3 + 2)` in all, and stops short of the
+/// upper plate across the gap.
+#[test]
+fn a_datum_inside_the_plate_runs_on_to_its_face_and_no_further() {
+    let part = slotted_part();
+    let h = Hole {
+        at: down(20.0, 20.0, 3.0),
+        shape: Shape::Simple { diameter: 4.0 },
+        depth: Depth::Blind(2.0),
+    };
+    let b = drilled(&part, &h);
+    sound("inside", &b);
+    near(vol(&part) - vol(&b), PI * 4.0 * 5.0, "removed");
+    assert!(!solid_at(&b, [20.0, 20.0, 4.0]) && solid_at(&b, [20.0, 20.0, 0.5]));
+    assert!(solid_at(&b, [20.0, 20.0, 17.0]), "the upper plate is whole");
+}
+
+/// PF3220: a datum inside a step's low part (z = 3, the step 10 high at x < 20 and 4 high
+/// beyond), with a separate block (z = 6 to 8) floating over the low part inside the run-on's
+/// column: the entry material behind the datum rises to z = 10 at the step, above the floating
+/// block's floor, so no plane across the axis parts them. Refused, not drilled.
+#[test]
+fn material_no_plane_parts_from_the_entry_is_refused() {
+    let tall = cuboid([0.0; 3], [20.0, 40.0, 10.0]);
+    let low = cuboid([20.0, 0.0, 0.0], [20.0, 40.0, 4.0]);
+    let float = cuboid([22.0, 10.0, 6.0], [8.0, 20.0, 2.0]);
+    let step = run(|cx| boolean(&tall, &low, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let body = run(|cx| boolean(&step, &float, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let h = Hole {
+        at: down(21.0, 20.0, 3.0),
+        shape: Shape::Simple { diameter: 10.0 },
+        depth: Depth::Blind(2.0),
+    };
+    let e = run(|cx| hole(&body, &h, cx)).expect_err("refused");
+    assert!(
+        matches!(
+            e,
+            FeatureError::Op {
+                cause: CutCause::RunOnBlocked,
+                ..
+            }
+        ),
+        "{e}"
+    );
+}
+
+/// A Ø3 hole through the 40 x 30 x 20 slab at (20, 15): a pilot already drilled on the axis
+/// of the holes below.
+fn piloted(body: &Brep, top: f64) -> Brep {
+    let pilot = Hole {
+        at: down(20.0, 15.0, top),
+        shape: Shape::Simple { diameter: 3.0 },
+        depth: Depth::Through,
+    };
+    drilled(body, &pilot)
+}
+
+/// PF3220 (hole-gap-2): a Ø6 hole 5 deep from a datum inside the slab (z = 15) on the axis of
+/// a Ø3 pilot already through it. The origin is in the pilot's air, and the slab above the
+/// datum closes round it on the datum plane, so that ring is the datum's material: the wall
+/// runs on to the top face, `pi (9 - 2.25) 10` in all, as without the pilot.
+#[test]
+fn a_datum_on_a_drilled_holes_axis_runs_on_through_the_material_round_it() {
+    let slab = piloted(&cuboid([0.0; 3], [40.0, 30.0, 20.0]), 20.0);
+    let h = Hole {
+        at: down(20.0, 15.0, 15.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(5.0),
+    };
+    let b = drilled(&slab, &h);
+    sound("piloted", &b);
+    near(vol(&slab) - vol(&b), PI * (9.0 - 2.25) * 10.0, "removed");
+    assert!(!solid_at(&b, [22.5, 15.0, 18.0]) && !solid_at(&b, [22.5, 15.0, 12.0]));
+    assert!(solid_at(&b, [22.5, 15.0, 9.0]));
+}
+
+/// PF3220 (hole-gap-2): a Ø10 hole 5 deep at the floor (z = 14) of a Ø6 pocket 6 deep. The
+/// origin is on the pocket's floor, on the body, not in its air, so the pocket's wall round
+/// the axis is beside the hole, as a slot's walls are: the hole takes `pi 25 5` below the
+/// floor and leaves the ring between Ø6 and Ø10 above it.
+#[test]
+fn a_hole_at_a_narrower_pockets_floor_leaves_the_pockets_wall() {
+    let pocket = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(6.0),
+    };
+    let body = drilled(&cuboid([0.0; 3], [40.0, 30.0, 20.0]), &pocket);
+    let h = Hole {
+        at: down(20.0, 15.0, 14.0),
+        shape: Shape::Simple { diameter: 10.0 },
+        depth: Depth::Blind(5.0),
+    };
+    let b = drilled(&body, &h);
+    sound("pocket", &b);
+    near(vol(&body) - vol(&b), PI * 25.0 * 5.0, "removed");
+    assert!(!solid_at(&b, [24.0, 15.0, 12.0]) && solid_at(&b, [24.0, 15.0, 17.0]));
+}
+
+/// PF3220 "Not done (e)" (hole-gap-2), pinned: a Ø6 hole 8 deep, down from the slope
+/// `z = 30 - x / 2` at (20, 15, 20), centred on a Ø3 pilot already through it. The origin is
+/// in the pilot's air and the slope's rise above the datum plane (x < 20) does not close round
+/// it, so it reads as a wall beside the hole and is kept: the crescent between Ø3 and Ø6 above
+/// z = 20 stands, and 161.771 is removed against the closed form `pi (9 - 2.25) 8`
+/// (169.646). Without the pilot the rise is drilled (the origin is on the slope).
+#[test]
+fn a_hole_on_a_slope_centred_on_a_drilled_hole_keeps_the_slopes_rise() {
+    let p = |u: f64, v: f64| Point2::new(u, v);
+    let pts = [(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (0.0, 30.0)];
+    let segs = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::line(p(a.0, a.1), p(b.0, b.1)))
+        .collect();
+    let r = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    let at = frame([0.0, 30.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(30.0));
+    let slope = extrude(&r, &at, span, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let body = piloted(&slope, 30.0);
+    let h = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(8.0),
+    };
+    let b = drilled(&body, &h);
+    sound("slope", &b);
+    let removed = vol(&body) - vol(&b);
+    assert!(removed < PI * (9.0 - 2.25) * 8.0 - 1.0, "removed {removed}");
+    near(removed, 161.771_003_293_848, "removed, as built");
+    assert!(solid_at(&b, [17.5, 15.0, 20.5]), "the slope's rise stands");
+    assert!(!solid_at(&b, [22.5, 15.0, 15.0]));
+}
+
+/// A cylinder of radius `r` and height `h` from `(x, y, z)` up.
+fn tube_cyl(x: f64, y: f64, z: f64, r: f64, h: f64) -> Brep {
+    let at = frame([x, y, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    run(|cx| scx_make::cylinder(&at, Length::from_mm(r), Length::from_mm(h), cx))
+        .unwrap()
+        .body
+}
+
+fn combine(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    run(|cx| boolean(a, b, op, cx)).unwrap().body
+}
+
+/// A 40 x 30 x 10 plate with a Ø5 tube (bore Ø3, blind at the plate top) standing at (20, 15)
+/// from z = 10 to 15; with `pilot`, a Ø3 hole also drilled up from below the plate on the
+/// same axis (material ahead of a datum at the plate top, none behind it); with `post`, a
+/// post beside the tube, inside a Ø10 column, standing on the plate.
+fn tube_on_plate(pilot: bool, post: bool) -> Brep {
+    let plate = cuboid([0.0; 3], [40.0, 30.0, 10.0]);
+    let tube = combine(
+        &plate,
+        &tube_cyl(20.0, 15.0, 9.0, 2.5, 6.0),
+        BooleanOp::Union,
+    );
+    let mut b = combine(
+        &tube,
+        &tube_cyl(20.0, 15.0, 10.0, 1.5, 6.0),
+        BooleanOp::Subtract,
+    );
+    if pilot {
+        b = combine(
+            &b,
+            &tube_cyl(20.0, 15.0, -1.0, 1.5, 12.0),
+            BooleanOp::Subtract,
+        );
+    }
+    if post {
+        b = combine(
+            &b,
+            &cuboid([23.5, 14.0, 9.0], [1.0, 2.0, 6.0]),
+            BooleanOp::Union,
+        );
+    }
+    b
+}
+
+/// PF3220 (hole-gap-3, review 2 E2a, E2b, E3): a Ø10 hole 3 deep from a datum at the plate's
+/// top, on the axis of a Ø5 tube standing there. The tube's ring (Ø3 to Ø5) on the datum plane
+/// stops short of the first wall (Ø10), so it is not the material the datum would sit in: it
+/// is beside the hole and stays. That holds without a pilot below the datum (E2a, `pi 25 3`
+/// taken from the plate), with one (E2b, `pi (25 - 2.25) 3`: the pilot's share is already
+/// gone), and with a post standing beside the tube (E3, which an entry rule that took the
+/// tube as the entry refused as `RunOnBlocked`).
+#[test]
+fn a_tube_on_the_datum_that_stops_short_of_the_first_wall_is_kept() {
+    let h = Hole {
+        at: down(20.0, 15.0, 10.0),
+        shape: Shape::Simple { diameter: 10.0 },
+        depth: Depth::Blind(3.0),
+    };
+    let plain = tube_on_plate(false, false);
+    let b = drilled(&plain, &h);
+    sound("E2a", &b);
+    near(vol(&plain) - vol(&b), PI * 25.0 * 3.0, "E2a removed");
+    assert!(solid_at(&b, [20.0, 17.0, 12.0]), "E2a: the tube stands");
+
+    for (name, post) in [("E2b", false), ("E3", true)] {
+        let body = tube_on_plate(true, post);
+        let b = drilled(&body, &h);
+        sound(name, &b);
+        near(
+            vol(&body) - vol(&b),
+            PI * (25.0 - 2.25) * 3.0,
+            &format!("{name} removed"),
+        );
+        assert!(solid_at(&b, [20.0, 17.0, 12.0]), "{name}: the tube stands");
+        assert!(
+            !solid_at(&b, [22.0, 18.5, 8.0]),
+            "{name}: the plate is drilled"
+        );
+    }
 }
 
 /// SolidCraft's `two_separate_bodies_sketch_touching_one_drills_it_not_the_far_one`: two

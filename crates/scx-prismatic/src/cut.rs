@@ -8,6 +8,7 @@
 //! only says how far a tool must reach to start outside it and (for "through") to end
 //! outside it.
 
+use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::Brep;
 use scx_brep::op::Cx;
@@ -91,14 +92,25 @@ pub enum CutCause {
     /// The tool does not meet the body: the cut would remove nothing. [`ErrorKind::Refused`]
     /// (a feature that silently changes nothing hides a misplaced frame).
     Misses,
+    /// A hole's run-on: material that is not the hole's (it does not hold the datum's
+    /// origin) lies behind the datum plane no higher than the entry material's top, so no
+    /// plane across the axis parts them ([`hole`](crate::hole)'s module, PF3220).
+    /// [`ErrorKind::Refused`].
+    RunOnBlocked,
+    /// A query reading a hole's run-on failed, with its own cause.
+    Query(BodyqError),
 }
 
 impl Caused for CutCause {
     fn kind(&self) -> ErrorKind {
         match self {
-            Self::Size { .. } | Self::Order(_) | Self::Frame | Self::Unbounded | Self::Misses => {
-                ErrorKind::Refused
-            }
+            Self::Size { .. }
+            | Self::Order(_)
+            | Self::Frame
+            | Self::Unbounded
+            | Self::Misses
+            | Self::RunOnBlocked => ErrorKind::Refused,
+            Self::Query(e) => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
         }
@@ -114,6 +126,8 @@ impl Caused for CutCause {
             Self::Make(e) => e.name(),
             Self::Boolean(e) => e.name(),
             Self::Misses => "misses",
+            Self::RunOnBlocked => "run_on_blocked",
+            Self::Query(e) => e.name(),
         }
     }
 }
