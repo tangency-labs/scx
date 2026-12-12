@@ -90263,3 +90263,79 @@ dome's cost is not from it (not bisected; 729 not measured).
 
 Check lines: sampled: none. retries: none. slow-downs: half dome 26.2x the pin, one side
 1.84x (test profile), cause not found, SD row asked for. pin-shape: none. solidcore bugs: none.
+
+
+## PF3176 as built (12-06, r25-corner-1): a run-out crossing taken at the trace's stop on the edge
+
+**Case.** The 50 x 50 x 20 block with its floor's front edge rounded at R and, at 5 each, its
+floor's left edge and its front-left upright, one ask each in one call. At R = 25 main built
+a Full-clean body of 43225.051578, 71.2 over the single rounds' `A ∩ B ∩ C` (43153.844851).
+The front and left floor rounds alone show it, against 43165.883404. The band is a
+rounding wide (R 25 - 1e-13 and 25 + 1e-14 were wrong too), and it scales with the small
+round: 36.5 at 4 beside R20, 123 at 6 beside R30 (R = 5 r each).
+
+**Cause.** At R = 5 r the left round's rail on the left face leaves the face exactly where
+the trace's march stops (its reach, WR-609, 15 for r = 5), at (0, 10, 5) on the front
+round's arc: the trace ends `RunsOut` there with the side `g` zero. `runout::crossing_owing`
+then scans `g` from the mirror of that stop about the vertex, (0, 40, 5). The arc is a circle
+symmetric about the vertex, so the mirror is a root as well, and the scan took it by the sign
+of a rounding: the left round ran on to y = 40.
+
+**Change.** `crossing_owing` first inverts the trace's stop onto the edge `e_k`: within the
+resolution plus the edge's accuracy and inside its interval, the rail crosses there. This is
+the trace's grazing rule (ruling 12-08), and the pin's `calc_rail_int_edgeuse` likewise solves
+from guesses on the edge itself. It costs one inversion per crossing.
+
+**Results** (truth: `floor_corner_by_parts` in `short_edge_mitre.rs`, the block less each
+round's section plus what both take, and scx Boolean of the single rounds):
+
+| case, R | main | branch | truth / A ∩ B (∩ C) | pin |
+|---|---|---|---|---|
+| front + left floor, 25 - 1e-6 | 43165.883912 | same | same | 43165.883912 |
+| front + left floor, 25 | about 71 over (Full-clean) | 43165.883404 | 43165.883404 | 43165.883404 |
+| front + left floor, 25 + 1e-6 | 43165.882896 | same | same | 43165.882896 |
+| three edges, 25 - 1e-6 | 43153.845356 | same | same | |
+| three edges, 25 | 43225.051578 (Full-clean) | 43153.844851 | 43153.844851 | 43165.883404, upright dropped |
+| three edges, 25 + 1e-6 | 43153.844345 | same | same | |
+| small 4, R20 / small 6, R30 | 36.5 / 123 over | 45568.496542 / 40403.718341 | same | |
+
+The pin drops the upright at three edges, as docs/12 already records for R21 to R25 (PF2689).
+
+**Costs** (instructions:u, best of 3, op alone; scx test build with debug assertions off,
+pin release, one call per process): front + left floor R25: main 125.6M, branch 120.6M, pin
+845.3M. Three edges R25: main 187.1M, branch 178.4M, pin 872.8M.
+
+Check lines: sampled: none. retries: none. slow-downs: none (one inversion per run-out
+crossing; the cases measured are cheaper). pin-shape: none. solidcore bugs: none new. Ledger:
+`FilletBrep::calc_rail_int_edgeuse` note.
+
+## PF3177 as built (12-06, r25-corner-1): the three-edge corner a zone short of the height
+
+**Case.** The same three-edge corner at R from 2e-5 to 1e-5 short of 20: main refused at
+finish with `Geometry(LoopOrientation)` on the front face, a loop of area 0.
+
+**Cause.** The floor round leaves the front face a strip from z = R to 20. Its far side
+(x = 50) is shorter than the reach and collapses (`Insert::reend`, row BL33), and
+`Insert::consume`'s unfold merges the long sides. What is left is the short side at x = 5, the
+upright round's rail, closed on one vertex. That edge still bounds the upright round's piece
+above the floor round's rail, which is as narrow (2e-5). Taking both away needs a coincidence
+decision between that piece's two rails, and here their certified distance straddles the reach
+(`OneCurve`). A continuous build therefore needs the band's narrow pieces consumed together,
+which is new design.
+
+**Change.** `Insert::consume` refuses such a face by name (`Consumed`, `loops: 1`), using
+`Insert::closed_within_reach` (one vertex, and the curve's box diagonal within the reach). Main
+built no body there. The pin refuses the whole band `NoRoom` (19.99997 to 19.99999, and per
+PF3151 1e-4 short to 1e-5 past). Either side keeps its build: 45387.888858 at 20 - 3e-5 (as
+before) and 45483.584254 = `A ∩ B ∩ C` at 20 - 1e-5. The jump between them is the zone
+reading the 12-12 ruling accepts.
+
+**Costs** at 19.99998 (a refusal in each): main 41.8M, branch 34.6M, pin 44.3M.
+
+**Open.** Suggested row: build the band's corner by consuming the front strip and the upright
+round's narrow piece together, continuous with 20 - 1e-5. PF3185, PF3186 and PF3187 do not
+move: the run-out change acts only where a trace stopped on its edge, and the refusal only
+where `consume` leaves a face with a single closed edge.
+
+Check lines: sampled: none. retries: none. slow-downs: none. pin-shape: none. solidcore bugs:
+none. Ledger: no pin function (the pin refuses before any such face).

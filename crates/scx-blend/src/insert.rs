@@ -749,7 +749,9 @@ pub enum InsertError {
     /// A support the blend consumes (its rails meet the edge across, row `BL33`) whose
     /// strip between two coincident edges has more loops in it, or a face with a loop in the
     /// strip a blend takes off it (a hole's mouth, row `PF677`): the rounds would swallow what
-    /// those loops bound.
+    /// those loops bound. Also a support whose collapse leaves it one edge closed on one
+    /// vertex and no longer than the reach (row `PF3177`): its short side, still another
+    /// face's edge, which would take the support's place.
     Consumed {
         /// The support.
         face: FaceId,
@@ -15483,6 +15485,19 @@ impl Insert<'_> {
                         break;
                     }
                 }
+                // row PF3177: a face whose collapse left it one loop of one edge closed on one
+                // vertex within the reach (a strip's short side, its two ends made one) has no
+                // width, but that edge still bounds the faces beside it (the upright's round,
+                // as narrow): the front face of a 50 x 50 x 20 block a zone or two above its
+                // floor round's rail, beside the upright's round. Main left the face a loop of
+                // no area (`LoopOrientation` at check); the pin refuses the band (`NoRoom`).
+                // Owed: the band's corner, the narrow pieces consumed together.
+                if let [l] = rec.loops.as_slice()
+                    && let [u] = l.uses.as_slice()
+                    && self.closed_within_reach(u.edge)
+                {
+                    strip = true;
+                }
                 if strip {
                     return Err(InsertError::Consumed {
                         face,
@@ -15506,6 +15521,23 @@ impl Insert<'_> {
             self.cover_ends(v);
         }
         Ok(())
+    }
+
+    /// Whether edge `x` starts and ends at one vertex and its curve, over its interval, lies
+    /// in a box whose diagonal is no longer than the reach: a collapsed side, not a whole
+    /// circle.
+    fn closed_within_reach(&self, x: EdgeId) -> bool {
+        let Some(e) = self.draft.edge(x) else {
+            return false;
+        };
+        let [a, b] = e.ends();
+        let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+            return false;
+        };
+        let bx = curve.enclose_over(interval.min(), interval.max());
+        let w = |i: scx_num::interval::Ivl| i.hi - i.lo;
+        let (dx, dy, dz) = (w(bx.x), w(bx.y), w(bx.z));
+        a == b && (dx * dx + dy * dy + dz * dz).sqrt() <= self.reach
     }
 
     /// Raises vertex `v`'s recorded accuracy to the widest certified gap between it and an
