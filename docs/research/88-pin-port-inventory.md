@@ -88774,3 +88774,29 @@ two lines whose directions share a bin have no through-pole bound.
 Removed: none. retries: none. slow-downs: as above (`// perf:` at the read). sampled: none.
 solidcore bugs: none. pin-shape: none (no pin counterpart).
 
+
+
+## cone-segment-4 as built (PF2998, 12-06): after cone-review-1
+
+Review cone-review-1 found the band term sound but for one gap: a pole face's face-gap part
+was not scaled by the path factor. The band point and trim point are face points within `fg`
+of `M` at equal parameters, so the mean-value segment between `M`'s points is up to
+`band + t + 2 fg` long and its height change, read on the path, is up to `k G` times that.
+Both lift closures of `edge_bound` now take `t + (band + t) k G + 2 fg (1 + k G)` (was
+`2 fg (1 + G)`), and ask the path for `2 band + 2 fg` (`2 wide + 2 fg` over the gap pieces).
+The term is one helper, `corner::face_term`, for both closures. On every case met `fg` is
+about 0 or `k` within rounding of 1, so no verdict moves.
+
+Test: `a_pole_face_s_gap_is_read_on_the_path` (scx-check): on the quarter-turn fan, a cone
+that spans a turn with the fan takes the through-pole factor (`k > sqrt 2`); with
+`fg = 2e-4`, `G = sqrt 8`, the argument's worst case `t + k G (band + t + 2 fg) + 2 fg` is
+within the term, and the unscaled form falls short of it. scx-check corner/loft_tip tests
+(59), scx-offset pf87_shells (7) and t_rig on 4431 pass; 4431#6 lands as before (rig warned).
+
+Cost (instructions:u, one pinned core, best of 3, test profile, debug assertions on):
+booleans/4431#6 rig run main 92.553G, before the fix 93.039G, after 92.994G; loft_tip test
+main 12.805G, before 12.847G, after 12.847G. The fix adds no measurable work over slice 1
+(the branch's +0.48% / +0.33% over main is slice 1's wider pole read). The pin has no such
+check, so there is no pin figure. Removed: none. retries: none. slow-downs: none new.
+sampled: none. solidcore bugs: none. pin-shape: none (no pin counterpart).
+
