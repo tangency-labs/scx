@@ -160,6 +160,16 @@ impl Measured {
     fn mm(self) -> f64 {
         self.acc.length().mm()
     }
+
+    /// The deviation of the curve moved by at most `d` mm: grown by `d` (rounded up).
+    fn grown(self, d: f64) -> Self {
+        if d == 0.0 {
+            return self;
+        }
+        let acc = Accuracy::new(Length::from_mm(scx_num::interval::round_up(self.mm() + d)))
+            .unwrap_or(self.acc);
+        Self { acc, ..self }
+    }
 }
 
 /// The refusal of a traced branch the samples did not pass, at its start.
@@ -206,6 +216,22 @@ impl Stated {
                 OnSurface::Exact => 0.0,
             }),
             definitions: c.definitions.as_ref().map(|d| d.within.mm()),
+        }
+    }
+
+    /// The bounds of the curve moved by at most `d` mm: its distance bound grown by `d`
+    /// (rounded up). The pcurves' residuals on their surfaces are their own.
+    fn grown(self, d: f64) -> Self {
+        if d == 0.0 {
+            return self;
+        }
+        let up = |x: Length| Length::from_mm(scx_num::interval::round_up(x.mm() + d));
+        Self {
+            curve: match self.curve {
+                CurveBound::ToIntersection(x) => CurveBound::ToIntersection(up(x)),
+                CurveBound::ToSurfaces(x) => CurveBound::ToSurfaces(up(x)),
+            },
+            ..self
         }
     }
 
@@ -3215,7 +3241,7 @@ impl Found {
             let merged = Arc3 {
                 curve,
                 pcurves,
-                stated: a.stated.max(b.stated),
+                stated: a.stated.max(b.stated).grown(joint_gap(&a.curve, &b.curve)),
                 defs: joined_defs(a.defs.as_ref(), b.defs.as_ref()),
                 contact: a.contact,
                 ends: if closed {
@@ -3229,7 +3255,8 @@ impl Found {
                     [a.rims[0], b.rims[1]]
                 },
                 closed,
-                sampled: worse(a.sampled, b.sampled),
+                sampled: worse(a.sampled, b.sampled)
+                    .map(|m| m.grown(joint_gap(&a.curve, &b.curve))),
             };
             let (lo, hi) = (i.min(j), i.max(j));
             arcs.remove(hi);
@@ -3274,7 +3301,7 @@ impl Found {
             let merged = Arc3 {
                 curve,
                 pcurves,
-                stated: a.stated.max(b.stated),
+                stated: a.stated.max(b.stated).grown(joint_gap(&a.curve, &b.curve)),
                 defs: joined_defs(a.defs.as_ref(), b.defs.as_ref()),
                 contact: a.contact,
                 ends: if closed {
@@ -3288,7 +3315,8 @@ impl Found {
                     [a.rims[0], b.rims[1]]
                 },
                 closed,
-                sampled: worse(a.sampled, b.sampled),
+                sampled: worse(a.sampled, b.sampled)
+                    .map(|m| m.grown(joint_gap(&a.curve, &b.curve))),
             };
             let (lo, hi) = (i.min(j), i.max(j));
             arcs.remove(hi);
@@ -3313,6 +3341,13 @@ impl Found {
             {
                 a.ends = [None, None];
                 a.closed = true;
+            }
+        }
+        // A loop closed by its ends meeting within `tol` (at a node, across rims, or both) is
+        // closed to the bit, as [`loop_of`] closes one, and states the move (PF3055).
+        for a in &mut arcs {
+            if a.closed {
+                shut(a);
             }
         }
         // A closed curve's pcurve is kept only where it closes in uv too: on a NURBS face
@@ -3387,6 +3422,64 @@ struct Arc3 {
     closed: bool,
     /// Its sampled deviation where it was taken by the sampled span test (`Found::sampled`).
     sampled: Option<Measured>,
+}
+
+/// How far [`joined`] moves `b`'s start onto `a`'s end, in mm, rounded up: the joint is `a`'s
+/// last control point, and `b`'s first is dropped for it, so `b` moves by at most this (a
+/// point of the curve is a convex combination of its control points). Zero where they are
+/// one point (a node's ends are its point to the bit, but for a refit's solved ends, row
+/// PF3055).
+fn joint_gap(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> f64 {
+    match (a.points().last(), b.points().first()) {
+        (Some(&p), Some(&q)) if p != q => scx_num::interval::round_up(dist(p, q)),
+        _ => 0.0,
+    }
+}
+
+/// The loop `a` (its ends within `tol`, not to the bit) closed to the bit: one end control
+/// point moved onto the other, the one whose leg (to its neighbour) is the longer, so the
+/// move turns the curve's end tangent least (it turns a leg of length `l` by at most
+/// `gap / l`). Moved at its first, the last span of a loop closed past a refit's solved end
+/// turned 4 degrees over a 1.3e-5 piece once the loop was turned to start at a vertex there
+/// ([`turned`] keeps the head's start at the tail's end), and the check read a kink
+/// (row PF3055, a ball 2e-4 inside a roll's face). The curve moves by at most the gap, which
+/// its bounds state. Left as it is where its points are too few or the curve cannot be
+/// rebuilt.
+fn shut(a: &mut Arc3) {
+    let pts = a.curve.points();
+    let (Some(&first), Some(&last), Some(&second), Some(&before)) = (
+        pts.first(),
+        pts.last(),
+        pts.get(1),
+        pts.len().checked_sub(2).and_then(|i| pts.get(i)),
+    ) else {
+        return;
+    };
+    let gap = dist(first, last);
+    if first == last || gap.is_nan() {
+        return;
+    }
+    let mut moved = pts.to_vec();
+    let at_end = dist(before, last) >= dist(first, second);
+    let slot = if at_end {
+        moved.last_mut()
+    } else {
+        moved.first_mut()
+    };
+    if let Some(x) = slot {
+        *x = if at_end { first } else { last };
+    }
+    let weights = a.curve.weights().map(<[f64]>::to_vec);
+    let Some(curve) = KnotVector::new(a.curve.degree(), a.curve.knots().to_vec())
+        .ok()
+        .and_then(|kv| NurbsCurve::new(kv, moved, weights).ok())
+    else {
+        return;
+    };
+    let gap = scx_num::interval::round_up(gap);
+    a.curve = curve;
+    a.stated = a.stated.grown(gap);
+    a.sampled = a.sampled.map(|m| m.grown(gap));
 }
 
 /// Where one of two arcs met end to start (`a`'s end at `b`'s start, at a seam node or
