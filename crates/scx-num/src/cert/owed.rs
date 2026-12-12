@@ -117,4 +117,5 @@ owed_kinds! {
     PartedSampled = 188, "parted_sampled", "none";
     BridgeGap = 189, "bridge_gap", "none";
     HeightFieldRoute = 190, "height_field_route", "crates/geom/src/fill.rs::check_projectable";
+    IsoOrderJump = 191, "iso_order_jump", "crates/geom/src/fill_iso.rs::measure";
 }

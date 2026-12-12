@@ -368,20 +368,40 @@ fn what_has_no_fill_yet_is_unsupported_by_name() {
     };
     unsupported(
         PatchSpec {
-            continuity: Continuity::G3,
-            ..PatchSpec::default()
-        },
-        FillCause::Order {
-            continuity: Continuity::G3,
-        },
-    );
-    unsupported(
-        PatchSpec {
             edges: vec![(at[0], Continuity::G2)],
             ..PatchSpec::default()
         },
         FillCause::MixedOrders,
     );
+}
+
+/// Row PF3029: G3 and G4 take the pin's general fill, which no patch of the box's top meets:
+/// the walls meet at right angles at its corners, and holding the walls' jets to order three
+/// or four leaves the normal turned past the angle tolerance between them. Refused as the pin
+/// refuses it (`IsoShort`, the pin's "normals within 1.8474°" at G3 and "6.3302°" at G4).
+#[test]
+fn a_box_less_its_top_patched_g3_and_g4_is_refused_as_the_pin_refuses_it() {
+    let (b, at) = open_box();
+    for (g, pin_deg) in [(Continuity::G3, 1.8474), (Continuity::G4, 6.3302)] {
+        let spec = PatchSpec {
+            continuity: g,
+            ..PatchSpec::default()
+        };
+        let (stage, c) = cause(with_cx(|cx| patch_edges(&b, &at, &spec, cx)));
+        assert_eq!(stage, Stage::Make, "{g}");
+        let FillCause::Patch(RepairError::Cause(RepairCause::Patch(PatchCause::Patch {
+            cause:
+                scx_make::PatchError::Unsupported(scx_make::PatchUnsupported::IsoShort {
+                    angle, ..
+                }),
+            ..
+        }))) = c
+        else {
+            panic!("{g}: {c:?}")
+        };
+        eprintln!("{g}: angle {} deg, the pin's {pin_deg}", angle.to_degrees());
+        assert!((angle.to_degrees() - pin_deg).abs() < 1e-3, "{g}: {angle}");
+    }
 }
 
 #[test]
