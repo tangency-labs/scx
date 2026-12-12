@@ -91843,3 +91843,56 @@ Check lines: sampled: none. retries: none (the verification build always ends in
 - sampled: none. retries: none. slow-downs: none on cases built before; the newly built cases cost above (from
   a cheap refusal). solidcore bugs: none (solidcore refuses; SolidCraft builds; scx builds the truth). pin-shape:
   none. Ledger: no pin function (the entry is SolidCraft's `swept_run`, not in the ledger).
+
+## PF3238 caps and PF3254 as built (12-06, lone-bend-2): every cap face named; two reached bends in a row
+
+- **Caps (PF3238 ruling 12-12).** `scx_make::SweepFaces::start`/`end` are now `Vec<FaceId>`: every face of the
+  cap at each end (empty for a closed path or an open chain). A lone bend the profile reaches past, turned at
+  most half way, is two solids touching along the axis; each end's cap is now one face of each (the near
+  side's and the far side's quarter), both named. A bend at an end of the path offers both sides' caps there;
+  the unions keep what is left of each (`cornered::unite` carries every face made of a cap, `kept_all` /
+  `taken_all`, each once), one face where the two merge across the axis. Every other sweep names one face per
+  cap as before (`ends::carried`, the cornered runs and `skin` map their one face as before). Callers in scx
+  read the list; `scx_fates::Roles::swept` still takes one face per cap role (`Option<FaceId>`), so its test
+  takes the one face explicitly. Swap-time note in coord/swap-time-solidcraft.md.
+- **PF3254 (SolidCraft's `smlib_sweeps::swept_run`).** `sweep::bent::takes` drops the "no reached bend next to
+  another" rule: each reached bend needs only smooth joints (no corner) to the pieces either side it has.
+  `bent::plain` now groups as `swept_run` does: each stretch, then the sides of every bend after it up to the
+  next stretch; sides of bends before the first stretch (`lead`) join the first stretch, or are the whole
+  sweep; in each group the stretch first, then the sides nearer the path, then the far sides (ranks 0/1/2,
+  stable sort); then the groups join neighbours first as before. One difference from `swept_run`: reached
+  bends in a row that share their circle exactly and turn the same way (`bent::coaxial`, the identical-circle
+  rule of `join_circle_arcs`) turn as one bend, each side revolved once through the whole turn and each piece
+  naming the run's walls (as collinear lines name their run's one wall). Unioned quarter by quarter, the
+  circle of `refuses_a_tight_arc` round two quarters about one axis failed in the Boolean (`CornerJoin`,
+  SsiPair Unresolved at the axis, where the two sides' continuing surfaces meet); one revolve is exact and
+  needs no union. Still refused `TightArc`: a closed path, a
+  corner beside a reached bend, a helix, a shaped frame. Exact: the cut and the revolves are as KC-1, the
+  swept point set is the union of every side's revolve; no tolerance changed.
+- **Pin.** solidcore refuses: `sweep_placed` (`SweepFrame::Follow`) on the 6 x 6 square round two quarter bends
+  of radius 2 about one axis returns `Status(1025)`, on the S (second quarter turning back about an axis 4 on)
+  `SectionPastCorner { piece: 0, reach: 3, radius: 2 }` (pin probe 12-12). SolidCraft's app layer builds them
+  (`swept_run`); not run here.
+- **Tests.** New scx-make `sweep::two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides`: two quarters about
+  one axis `78 pi` (equal to one half turn, also built), after a stretch of 10 `6 (60 + 25 pi / 2)`, an S
+  `75 pi` (each far quarter disc inside the other bend's
+  near quarter disc: `a^2 + (4 + b)^2 <= 25`); Full-clean (testkit `violations`), caps present, four walls on
+  each bend; a U (a stretch of 10 each side of the half turn) overlaps itself and the second stretch buries a
+  wall of the first whole: refused `CornerWallLost { piece: 0 }` (was `TightArc`; the point set would be
+  `6 (100 + 25 pi / 2)`, row asked). Changed on purpose: `sweep::refuses_a_tight_arc`'s two-bend case now builds (`pi (pi r^2 d + 2
+  past)`, twice the quarter's moment) and its refusal check moved to a corner after the bend;
+  `sweep_profiles::a_bend_refuses_a_profile_that_reaches_its_axis_whatever_its_turn` keeps the reach
+  threshold with a corner after the bend (under refused `TightArc`, over not), and asserts both build without
+  the corner (two quarters and one). The walls do not show the threshold: a square at turn 0 cuts only
+  segments square to the axis, whose two sides merge into one plane face. The lone-bend test asserts two plane
+  cap faces at each end. No test removed.
+- **Cost** (instructions:u, one pinned core, best of 3, op alone: run with the sweep minus run without; scx test
+  profile, debug assertions on; the pin's probe release). Base is lone-bend-1 (03c073821, as main for these
+  cases). Lone quarter, 6 x 6 square, radius 2: base 12.21 M, branch 12.23 M (+0.1%, the cap lists), pin 2.03 M
+  (refused 1025). Two quarters about one axis: base 0.052 M (refused `TightArc`), branch 16.50 M (built, one
+  revolve a side), pin 2.07 M (refused 1025). S: base 0.052 M (refused), branch 112.48 M (built: three unions of
+  sides on different axes), pin 0.18 M (refused `SectionPastCorner`). SolidCraft's `swept_run` not measured.
+- sampled: none. retries: none (the coaxial run is decided up front from the path, no fallback). slow-downs:
+  the cap lists (+0.1% on the lone bend); the newly built cases above, from cheap refusals. solidcore bugs:
+  none (solidcore refuses; scx builds the truth). pin-shape: none. Ledger: no pin function (SolidCraft's
+  `swept_run`).
