@@ -91782,6 +91782,79 @@ the short-arc refusal slow-down (SD380).
   none. pin-shape: none. solidcore bugs: none (the pin's Mitre refusal of V3a/V3 is a pin limit,
   not a wrong answer).
 
+## PF3258 + PF3259 as built (12-06, area-tilt-touch-1): a hole tilted 1e-6 at a block's side builds the exact body
+
+**Before.** PF3189's block 31 x 29 x 10 less the disc of radius 25 about (18.5, 4), tilted `t`
+about x at the bottom's pivot (z = -1), cut through. On main the exact touch builds two posts
+at an edge of four fins, Full clean (PF3057). Tilts up to 9e-7 and the disc moved 5e-6 either
+way open a mouth and refuse `ThinnerThanResolution` (PF3189; thin-res-1's sites). At
+`t = 1e-6` the mouth rule (PF2937: lean over the half height `>=` half the zone) gives no
+mouth. Leaning into the side, the cut built two posts with one Full finding,
+`VertexNotManifold`. Leaning away, it failed `Defect(LooseSection)`.
+
+**Ruling** (coordinator, 12-12, for review; asked by tilt-touch-1). The brief read these
+tilts as lying within the zone of the touch. They do not wholly: the tangent ruling stands
+`t (z + 1)` off the side, 1e-6 at the bottom and 1.1e-5 at the top, so the top millimetre
+is past the zone. That is real geometry (clause (e)), and the cut builds the exact body,
+Full clean, as PF2938 does past its quarter zone. The mouth is unchanged.
+
+**Causes and fixes.**
+- Away (PF3259), `scx-ssi` `section::cylinder`. With the plane along the axis within the
+  tolerance over the height, a pair whose ends both miss the cylinder, one by more than the
+  tolerance (so not `thin`), fell through to the half-width test. There every half-width is
+  0, and "the miss within the tolerance" at the middle read one tangent line over the whole
+  height, 1.1e-5 off the plane at the top. Both ends missing means the plane misses
+  everywhere (the miss is linear in `v`), so there is now no section. This is exact, and the
+  depth rule's tangent still needs the whole generator within the tolerance (`thin`).
+- Into (PF3258), `scx-boolean` `contact::ef`. The side's section with the hole is the exact
+  conic, which crosses the bottom edge y = 29, z = 0 at x = 18.5 +- 0.00707. The edge dips
+  1e-6 into the hole, so the curve-surface intersector read it as one touch at x = 18.5.
+  Both conic branches ended there, a vertex 0.007 off both, which the posts shared. PF2234's
+  rule (a line edge proved to cross a sphere twice, its crossings farther apart than the
+  reach, meets it at both) now covers a cylinder (`faceface::proved_cylinder_crossings`,
+  closed-form roots in intervals). It applies only where the edge's faces are all planes and
+  none reads the touch against the cylinder by the depth rule
+  (`scx_ssi::analytic::plane_touches_cylinder`, the same `section::cylinder` decision stage 4
+  makes; one implementation). Without that gate, a pocket a hair into a bore (the touch
+  strip, `api_cases::a_pocket_*`) broke.
+
+**Results** (scx and pin ba1011fe0d volumes agree to 1e-12 relative):
+
+| t (pivot -1) | main | branch | pin |
+|---|---|---|---|
+| 1e-6 into | 2 posts, VertexNotManifold, 601.83902033 | 2 posts, Full clean, 601.839020356558 | 601.839020356559, fails own check (`bug:tilted-touch-cut-fails-check`) |
+| -1e-6 away | Defect(LooseSection) | 1 solid, 7 faces, Full clean, 601.842738846885 | 601.842738846887, 8 faces, valid |
+| 2e-6 into | 2 posts, clean | same | 601.837163106175, valid |
+| -2e-6 away | 1 solid, clean | same | 601.844598836162, valid |
+
+Unchanged: the exact touch (four fins), tilts to 9e-7 and the disc moved 5e-6 (refused
+`ThinnerThanResolution`, thin-res-1's), and pivot-5 tilts of 1e-6 (refused the same way).
+
+**Tests.** `tilted_touch_split::a_hole_tilted_past_the_zone_at_a_blocks_side_builds_the_exact_body`
+covers `t` = +-1e-6 and +-2e-6: solid count, nothing opened, Full clean, the pin's volume to
+1e-10. `scx-ssi` `tangent::cylinder_under_a_plane_that_leans_off_it_past_the_tolerance_misses_it`
+gives `Empty` for both orders. None removed or re-expected. No pin test (linemeet-review-1's
+case).
+
+**Cost** (instructions:u per op, 20 ops less none, best of 3, one core, one host; scx release
+build, debug assertions off; the pin release, one call per process less load):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 1e-6 into | 14.59 M built (Full not clean) | 9.45 M built, clean (-35%) | 3175.5 M built, check fails |
+| -1e-6 away | 1.03 M Defect(LooseSection) | 4.14 M built, clean | 258.5 M built |
+| exact touch | 5.777 M built, four fins | 5.786 M (+0.16%) | not run here (84.7 M in PF3189's table) |
+
+The touch pays the new gate: its bottom and top edges' tangent hits on the hole now take the
+closed-form roots, and one plane section per plane face of the edge (`plane_touches_cylinder`).
+
+Check lines: sampled: none (the roots are interval-enclosed closed forms; the gate is the
+depth rule's own decision). retries: none (the route is picked up front from the face
+sections, with no Err-driven fallback). slow-downs: +0.16% on the exact touch (the gate
+above). It runs only for a tangent hit of a line edge on a cylinder whose roots part by more
+than the reach. pin-shape: none. solidcore bugs: `tilted-touch-cut-fails-check` (existing;
+the pin fails its own check at 1e-6 into the side too). Ledger: no pin function (scx's own
+section and contact reading).
 ## PF3242 as built (12-12, fast-check-2): the check under Proofs::Defer takes Deferred gap records as stated
 
 Ruled 12-12 (coordinator, fast-check-1 D1). A check of an operation's own result (`Scope::Feature`, `Scope::Full`; `check`, `check_proved`, `check_since`, `check_edit`) in a cx under `Proofs::Defer` takes a use recorded `Basis::Deferred` with its accuracy within `min(rb, re)` as stated, `[0, acc]`, and lists `(Entity::Edge, owed)` in the new `Findings::unchecked` (the pin's `unchecked_faces`), sorted and deduplicated. `Findings::is_clean` is unchanged (no findings, nothing undecided); the new `Findings::is_proved` also asks for `unchecked` empty, for readers that need proof (export). A screen picks the route up front: `scx_surface::pcurve_seen_gap` (16 points a span, at most 512 spans; moved from scx-brep's private `seen_gap`, which now calls it: one sampler) and a use seen farther than its stated accuracy, or one the screen cannot read, is proved exactly as under Prove, so a fault keeps its certified `PcurveOffEdge`. (As first built, an edge recorded `Deferred` also settled a face no use settled; dropped in review, see "PF3242 review fixes" below.) Not changed: `gaps()`/`edge_gaps()` (the heal readers), `Scope::Import`/`Stitched`, every non-Deferred basis, every other stage (structure, clearance, tubes, radial, health, fold, loops, trims, curves, ratio limit) and every check under Prove. D2 (trusting Certified under Defer) not built, as ruled.
