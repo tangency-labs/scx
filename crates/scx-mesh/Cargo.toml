@@ -29,6 +29,8 @@ scx-surface = { path = "../scx-surface" }
 scx-tess = { path = "../scx-tess" }
 
 [dev-dependencies]
+# Points classified against a faceted body (SolidCraft's mesh-body tests, PF3018 B27).
+scx-bodyq = { path = "../scx-bodyq" }
 # The bodies the distance proof's tests measure (a block, a cylinder, an extruded L whose
 # region scx-planar builds).
 scx-planar = { path = "../scx-planar" }

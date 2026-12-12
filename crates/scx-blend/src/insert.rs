@@ -15415,6 +15415,19 @@ impl Insert<'_> {
                 });
                 hit.push(f);
             }
+            // row PF3151: a collapsed edge's ends are one point only where they still stand
+            // within the reach; an end re-ended since (a rib's end past the edge's other end)
+            // is not one vertex with the other, and merging them would leave a vertex as wide
+            // as the gap
+            if a != b {
+                let at = |v: VertexId| self.draft.vertex(v).map(scx_brep::Vertex::point);
+                if !at(a)
+                    .zip(at(b))
+                    .is_some_and(|(pa, pb)| (pa - pb).length() <= self.reach)
+                {
+                    return Err(InsertError::Trim { edge: x, vertex: a });
+                }
+            }
             self.draft.remove_edge(x);
             turns.push(a);
             if a != b {

@@ -34,6 +34,8 @@ scx-blend = { path = "../scx-blend" }
 scx-mass = { path = "../scx-mass" }
 # SolidCraft's blend between two cylinders, shelled (row PF3018, batch B11).
 scx-offset = { path = "../scx-offset" }
+# The mesh of a stadium patch (row PF3018, batch B26).
+scx-tess = { path = "../scx-tess" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]

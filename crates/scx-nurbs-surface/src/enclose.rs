@@ -46,7 +46,7 @@
 //! | none: a span index is trusted, a box is not checked | [`EnclosureCause::NotAPiece`], [`EnclosureCause::BoxNotFinite`] |
 //! | `SectionNotProved(FaceWeightPositive)` | [`EnclosureCause::WeightsNotPositive`], `Unsupported` (a smaller box may prove them) |
 //! | `ders_basis`'s `p!/(p-k)!` as a double | the same double while it is exact (below 2^53, every degree the pin allows), an outward interval past it |
-//! | `MiddleMemo`, `partials_over_piece_memo`, `over_box_memo` (a net's memo, a thread's `SHARED_MEMOS` across solves) | `Middles`, held by the surface and used by every enclosure: the same bits (SD361) |
+//! | `MiddleMemo`, `partials_over_piece_memo`, `over_box_memo` (a net's memo, a thread's `SHARED_MEMOS` across solves) | `Middles`, held by the surface and used by every enclosure: the same bits (SD361); it keeps each box's enclosure too, beyond the pin (SD361 slice 2) |
 //!
 //! The scratch the tables need is sized by the degrees (research 66 §4.1, `OpenNURBS`'s one
 //! buffer): on the stack up to degree 7 each way in three dimensions, on the heap past it.
@@ -54,6 +54,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_nurbs::{Approach, KnotVector, MAX_ORDER, NurbsError};
@@ -303,14 +304,22 @@ impl<const D: usize> NurbsSurface<D> {
         uv: [Ivl; 2],
         about: About<D>,
     ) -> Result<SurfaceJet<[Ivl; D], N>> {
+        let at = uv.map(Ivl::mid);
+        let key = BoxKey::new::<N>(span, at, point_at(uv, at), uv, about);
+        let middles = self.middles();
+        if let Some(kept) = middles.enclosure::<N>(&key) {
+            return Ok(kept);
+        }
         let (p, q) = (
             self.knot_vector(ParamAxis::U).degree(),
             self.knot_vector(ParamAxis::V).degree(),
         );
         let lay = Layout::new(p, q, D);
-        scratch(lay.total, |buf| {
+        let jet = scratch(lay.total, |buf| {
             self.piece_in::<N>(span, uv, about, lay, buf)
-        })
+        })?;
+        middles.keep_enclosure(key, &jet);
+        Ok(jet)
     }
 
     /// The expansion of the piece on the spans `span` at the middle `m` of the box `uv`
@@ -352,6 +361,8 @@ impl<const D: usize> NurbsSurface<D> {
         Ok(Expansion {
             surface: self,
             lay,
+            span,
+            about,
             at,
             flat,
             hm,
@@ -765,6 +776,10 @@ impl<const D: usize> NurbsSurface<D> {
 pub struct Expansion<'s, const D: usize, const N: usize> {
     surface: &'s NurbsSurface<D>,
     lay: Layout,
+    /// The piece's spans.
+    span: [usize; 2],
+    /// The point taken about, as asked.
+    about: About<D>,
     /// `m`.
     at: [f64; 2],
     /// The directions the expansion is one point wide in.
@@ -838,8 +853,13 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
                 }));
             }
         }
+        let key = BoxKey::new::<N>(self.span, self.at, self.flat, uv, self.about);
+        let middles = self.surface.middles();
+        if let Some(kept) = middles.enclosure::<N>(&key) {
+            return Ok(kept);
+        }
         let lay = self.lay;
-        scratch(lay.work + lay.p + lay.q + 2, |buf| {
+        let jet = scratch(lay.work + lay.p + lay.q + 2, |buf| {
             let (work, pows) = buf.split_at_mut(lay.work);
             self.surface.taylor::<N>(
                 lay,
@@ -851,7 +871,9 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
                 work,
                 pows,
             )
-        })
+        })?;
+        middles.keep_enclosure(key, &jet);
+        Ok(jet)
     }
 }
 
@@ -870,21 +892,83 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
 /// weight, and each of these is in the key. So an enclosure is the same with the memo or
 /// without it, and what is decided with it is unchanged.
 ///
-/// Past [`MIDDLES_CAP`] tables the memo is emptied and starts again (the pin's policy and
-/// bound); nothing iterates the map, so its order reaches no result. The map sits behind an uncontended lock so the surface stays `Sync`; a held lock
-/// sums afresh and keeps nothing.
+/// It holds as well the enclosures themselves, by box (SD361 slice 2, beyond the pin, which
+/// keeps only the middles): the Taylor sums and the quotient over a box read the table at the
+/// middle and the box's bits alone, so a box asked again (a solve's box enclosed again by a
+/// later pass, about the same middle) reads the jet it gave before, bit for bit ([`BoxKey`]).
+///
+/// Past [`MIDDLES_CAP`] tables, or [`BOXES_CAP`] enclosures, that half of the memo is emptied
+/// and starts again (the pin's policy, and its bound for the middles); nothing iterates the
+/// maps, so their order reaches no result (and their hash is the fixed one, `FixedState`).
+/// The maps sit behind an uncontended lock so the surface stays `Sync`; a held lock sums
+/// afresh and keeps nothing.
 #[derive(Debug, Default)]
-pub(crate) struct Middles {
-    held: Mutex<Held>,
+pub(crate) struct Middles<const D: usize> {
+    held: Mutex<Held<D>>,
 }
 
 /// The tables a [`Middles`] holds: each key's start in one buffer, every table of a surface
 /// the same length (its degrees' and dimension's), so keeping one moves no other and
-/// emptying the memo keeps the buffer.
+/// emptying the memo keeps the buffer; and the enclosures likewise, each `D` intervals for
+/// each partial of its order ([`BoxKey`]).
 #[derive(Debug, Default)]
-struct Held {
-    at: HashMap<MiddleKey, usize>,
+struct Held<const D: usize> {
+    at: HashMap<MiddleKey, usize, FixedState>,
     tables: Vec<Ivl>,
+    boxes: HashMap<BoxKey<D>, usize, FixedState>,
+    jets: Vec<Ivl>,
+}
+
+/// What [`NurbsSurface::taylor`] and the quotient read besides the net, for one box: the
+/// middle's key's parts (the spans, the middle's bits, which directions are one point wide
+/// there; the orders follow from these and `N`), the box's bits, the order `N` and the point
+/// taken about, as asked (a [`About::Middle`] point is the surface's at the middle, so it
+/// follows from the rest). [`NurbsSurface::partials_over_piece`] over a box and
+/// [`Expansion::partials_over`] over a box about the same middle are the same sums, bit for
+/// bit, so they share a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BoxKey<const D: usize> {
+    /// The piece's spans, u then v.
+    span: [usize; 2],
+    /// The middle's bits, u then v.
+    at: [u64; 2],
+    /// The directions one point wide at the middle.
+    flat: [bool; 2],
+    /// The box's bits: u's ends, then v's.
+    uv: [u64; 4],
+    /// The highest order enclosed, `N`.
+    order: usize,
+    /// The point taken about: 0 the origin, 1 a point (`o`'s bits), 2 the middle.
+    about: (u8, [u64; D]),
+}
+
+impl<const D: usize> BoxKey<D> {
+    fn new<const N: usize>(
+        span: [usize; 2],
+        at: [f64; 2],
+        flat: [bool; 2],
+        [u, v]: [Ivl; 2],
+        about: About<D>,
+    ) -> Self {
+        let about = match about {
+            About::Origin => (0, [0; D]),
+            About::Point(o) => (1, o.map(f64::to_bits)),
+            About::Middle => (2, [0; D]),
+        };
+        Self {
+            span,
+            at: at.map(f64::to_bits),
+            flat,
+            uv: [u.lo, u.hi, v.lo, v.hi].map(f64::to_bits),
+            order: N,
+            about,
+        }
+    }
+}
+
+/// The partials of a jet of order `N`, `a + b <= N`, `(N + 1)(N + 2) / 2` of them.
+const fn partials(n: usize) -> usize {
+    (n + 1) * (n + 2) / 2
 }
 
 /// What [`NurbsSurface::sums`] reads besides the net ([`Middles`]).
@@ -906,7 +990,15 @@ struct MiddleKey {
 /// biquadratic piece's table in three dimensions is 576 bytes, a bicubic one's 1 KiB).
 const MIDDLES_CAP: usize = 1 << 11;
 
-impl Middles {
+/// The most enclosures a [`Middles`] holds (SD361 slice 2, beyond the pin, so not the pin's
+/// cap): a bound on memory, not a tolerance. Measured on `rod_into_thread`: a box is asked
+/// again mostly after many others, so the pin's `1 << 11` emptied the memo before the second
+/// ask on seam 3 (6% of asks read, against 49% with no bound) and cost more than it saved;
+/// `1 << 16` reads as many as no bound on seams 0 and 3 (73% and 49%), about 30 MB at most
+/// per surface for the biquadratic thread wall's jets to order 2.
+const BOXES_CAP: usize = 1 << 16;
+
+impl<const D: usize> Middles<D> {
     /// Copies the table kept for `key` into `hm`; `false` when none is kept (or the lock is
     /// held), and `hm` is untouched.
     fn read(&self, key: &MiddleKey, hm: &mut [Ivl]) -> bool {
@@ -936,6 +1028,46 @@ impl Middles {
             let at = held.tables.len();
             held.tables.extend_from_slice(hm);
             held.at.insert(key, at);
+        }
+    }
+
+    /// The enclosure kept for `key`, a box's of order `N`; `None` when none is kept (or the
+    /// lock is held).
+    fn enclosure<const N: usize>(&self, key: &BoxKey<D>) -> Option<SurfaceJet<[Ivl; D], N>> {
+        let held = self.held.try_lock().ok()?;
+        let at = *held.boxes.get(key)?;
+        let kept = held.jets.get(at..at + partials(N) * D)?;
+        // Laid out a by a, each b from 0 ([`Middles::keep_enclosure`]). The slots past `N`
+        // are 0, as [`NurbsSurface::taylor`] and [`quotient`] leave them, so the jet is the
+        // one kept in every bit it holds.
+        let mut jet: SurfaceJet<[Ivl; D], N> = SurfaceJet::from_fn(|_, _| [IZ; D]);
+        let mut k = 0;
+        for a in 0..=N {
+            for b in 0..=N - a {
+                if let Some(x) = jet.get_mut(a, b) {
+                    *x = core::array::from_fn(|e| get(kept, k + e));
+                }
+                k += D;
+            }
+        }
+        Some(jet)
+    }
+
+    /// Keeps `jet` for `key`, the enclosures emptied first when they number [`BOXES_CAP`].
+    fn keep_enclosure<const N: usize>(&self, key: BoxKey<D>, jet: &SurfaceJet<[Ivl; D], N>) {
+        if let Ok(mut held) = self.held.try_lock() {
+            if held.boxes.len() >= BOXES_CAP {
+                held.boxes.clear();
+                held.jets.clear();
+            }
+            let at = held.jets.len();
+            for a in 0..=N {
+                for b in 0..=N - a {
+                    let x = jet.get(a, b).unwrap_or([IZ; D]);
+                    held.jets.extend_from_slice(&x);
+                }
+            }
+            held.boxes.insert(key, at);
         }
     }
 }

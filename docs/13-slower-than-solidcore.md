@@ -40,6 +40,20 @@ and `Survey::edges` solves, whose Krawczyk tests enclose the NURBS net of the sc
 quotient over a box asked again (3.8x repeats, 309k calls on 82k boxes on seam 0) by a memo of the
 result by box, beyond the pin; seam 3's profile, not yet taken.
 
+Slice 2 (12-12, `area-memo-2-1`, PF3155, against scx main 0a740b6a83, same probes and pin): the
+surface's memo keeps each box's enclosure too (beyond the pin), the same bits. 15 to 16% off seams
+0 to 2 and 8% off seam 3 against main, peak RSS +13 to +34 MB:
+
+| case | pin op | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| seam 0, rod u thread | 2.20e9 | 12.16e9 | 10.25e9 | 4.7 |
+| seam 0, thread - rod | 2.54e9 | 12.67e9 | 10.79e9 | 4.2 |
+| seam 2, rod - thread | 1.86e9 | 12.13e9 | 10.29e9 | 5.5 |
+| seam 3, rod u thread | 2.28e9 | 14.11e9 | 13.03e9 | 5.7 |
+
+Still 4.2 to 5.7x the pin: the target of 2x needs work outside the enclosures (not profiled on this
+slice).
+
 **Follow-up:** SD361 stays open (coordinator).
 
 ### An arc of a flattish ellipse asked a loose length width (SD355, PF2976, scx-curve, 2026-12-11)

@@ -14,9 +14,12 @@
 //! height with the upright at its corner): the other round stands on the face too, and their
 //! corner, a mitre, has no room on a face of no width (the upright's rail there would have
 //! none). The round is read as off the face, as just past that size, so the two build the
-//! same body on either side of it (the two single rounds' `A ∩ B`). A face that runs on past the rail's ends along the edge is
-//! not used up, however narrow across (row `PF989`: an L-shaped face, the wall's front above
-//! the base's).
+//! same body on either side of it (the two single rounds' `A ∩ B`). So too where an asked
+//! edge off the face ends at one of the face's far vertices (row `PF3151`: the block's floor
+//! front edge at its height with the left face's top edge): that round ends on the face, and
+//! its end there has no room either. A face that runs on past the rail's ends along the edge
+//! is not used up, however narrow across (row `PF989`: an L-shaped face, the wall's front
+//! above the base's).
 //!
 //! A rail that touches a curved edge of its face where the edge bends into the face (row
 //! `PF1891`: a fin whose far side is a cylinder, rounded at exactly its thickness) is read
@@ -96,16 +99,24 @@ pub(super) fn rests(
                     })
             })
         });
-        // row PF2782: another asked edge of the face at one of this edge's vertices
+        // row PF2782: another asked edge of the face at one of this edge's vertices; row
+        // PF3151: or an asked edge off the face at one of the face's other vertices, whose
+        // round ends on the face
         let ends = edge.ends();
         let meets_asked = || {
             f.uses().any(|u| {
-                let x = u.record().edge;
-                x != tracer.edge
-                    && rims.is_asked(x)
-                    && body
-                        .edge(x)
-                        .is_some_and(|o| o.ends().iter().any(|v| ends.contains(v)))
+                let Some(e) = body.edge(u.record().edge) else {
+                    return false;
+                };
+                e.ends().iter().filter_map(|v| body.vertex(*v)).any(|v| {
+                    v.edges().any(|o| {
+                        let x = o.id();
+                        // of the face at this edge's vertex, or off the face at another
+                        x != tracer.edge
+                            && rims.is_asked(x)
+                            && (ends.contains(&v.id()) == f.uses().any(|w| w.record().edge == x))
+                    })
+                })
             })
         };
         if used_up && !meets_asked() {
