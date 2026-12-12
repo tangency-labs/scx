@@ -88634,3 +88634,64 @@ from one tree; pin: release probe, one call per process):
   the tolerance of B's axis inside its interval: `CrossesPole` from the writer, mapped to a
   defect; the pin builds one ball); 1.2e-5 along x `Defect(Build)` and aslant `LooseSpan` (the pin
   builds aslant as one ball, valid); PF2898 (1.778e-5 along x) not started.
+
+## PF2899 after near-review-1 (12-12, area-near-balls-2-1): the near circle picked from the cause up front
+
+near-review-1 (verdict FIX) found the first build's `Err(Inexact) if Circle => near_form` arm in
+`Fitter::projected` reached past PF2899: PF46's `NotOnSurface` path calls `projected` too, and
+there the `Inexact` can come from the chart form (the near form never tried). Its function-level
+repro: a 45 degree cone of radius 1 and a coaxial circle of radius `1 + d` at the reference
+height, `d` 9e-6 and 1.4e-5 at resolution 5e-6. On main that circle is `NotOnSurface` and goes
+projection -> none -> fit; the first build took the cone's parallel instead, recording the
+radial `d` (1.4e-5, over the edge's reach) where the normal distance is `d cos 45`.
+
+- `scx-brep` `pcurve.rs`, the fitting writer: the form to certify is picked from the exact
+  writer's cause up front. `NotOnSurface`: `Fitter::projected` (PF46, as on main). `NoClosedForm`
+  on a circle: the new `Fitter::near`, which takes `scx_surface::near_form` at D10's sum (the
+  edge's reach plus the zone) directly. Anything else, or no form certified within the sum: the
+  fit, as on main.
+- `Fitter::projected` is as on main (`pcurve_of_projection(..).ok()?`); its certification is now
+  `Fitter::certified`, shared with `near` (one implementation; behaviour unchanged). The second
+  `near_form` build and its `// perf:` note are gone, and no `Err` is caught to pick a method.
+
+**Tests.** `scx-brep` `pcurve::a_circle_off_a_cone_is_not_taken_for_its_parallel`: the
+reviewer's repro through `Draft::fitted_loops`; the use is fitted (`fits > 0`, not the parallel's
+exact form), its bound at least the normal distance and below the radial `d`. On the first
+build it fails. `close_balls::balls_a_hair_apart_aslant_build_as_one_ball` still passes.
+
+**Probes** (scx-boolean test profile, debug assertions on, server lane; main d50df61062, the first
+build 5a98a82377 and this branch, three binaries from one tree; 198 lines): r5 ball pairs along
+x, -x, y, z, (1,1,1), (1,-1,1), (-1,-1,-1) at d 1e-6..2e-5 (7 values); a ball of radius 5 on the
+tube circle of a torus (20, 5), offset along x, y and (1,1,1) by 1e-6..1.2e-5; a ball inscribed in
+a 45 degree cone (radius 20, apex at 20), radius off by 0, 3e-6, 9e-6, 1.3e-5, and 4e-6 off
+axis. All three ops each.
+- This branch and the first build agree on every line: the near circle is reached in every
+  PF2899 case from `NoClosedForm`, not only through the chart's `Inexact`.
+- Main to this branch, as near-review-1 found: balls (1,1,1), (1,-1,1) at 5.623e-6 and 6e-6, and
+  (-1,-1,-1) at 6e-6: union and intersection one ball, contract- and Full-clean, the ball's
+  volume; subtract `ThinnerThanResolution` (all `no_exact_pcurve` on main). Torus y 5e-6: union
+  built (one face, Full-clean, 9869.604401089364; the pin 9869.604401089357), intersect
+  `Defect(Build)` (PF3109, unchanged by this fix), subtract `ThinnerThanResolution`. Balls +-x
+  1.2e-5: `Defect(Build)` / `Defect(Trace)` -> `Defect(Loops)` (cheaper, near-review-1's table).
+- Cone cases identical on main and branch (3e-6, 9e-6 and off-axis refuse `imprint_loops`; 0
+  and 1.3e-5 build). PF3109 is not changed by this fix.
+
+**Measured** (instructions:u, op alone = op run minus balls-only run, best of 3, pinned core,
+summing every PMU line, server lane; scx test profile with debug assertions on; pin release
+probe, one call per process), 5.623e-6 along (1,1,1)/sqrt3:
+
+| op | main | first build | this branch | pin |
+|---|---|---|---|---|
+| union | 37,605,081,347 (refused) | 32,292,580 | 32,391,934 | 4,219,635,639 |
+| intersect | 37,604,683,906 (refused) | 30,857,030 | 30,686,357 | 4,230,912,720 |
+| subtract | 38,951,148,731 (refused) | 30,207,916 (refused) | 30,199,486 (refused, ThinnerThanResolution) | 3,739,102,578 (empty) |
+
+The branch skips the projection the first build asked before the near form; the difference is
+within the runs' noise (+0.3%, -0.6%, -0.03%).
+
+- retries: none. The route is picked from the cause before any form is built; no `Err` is
+  caught to choose a method (near-review-1 point 5). A near form not certified within the sum
+  goes to the fit, as PF46's projected form does on main.
+- slow-downs: none measured (above); the second `near_form` build and its `// perf:` note are
+  gone. A `NoClosedForm` circle now builds `near_form` (closed form, no feet) before a fit.
+- sampled: none. solidcore bugs: none. pin-shape: none.
