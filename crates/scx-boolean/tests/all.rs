@@ -46,6 +46,7 @@ mod lumps;
 mod mass_memo;
 mod merge;
 mod near_records;
+mod near_touch_tilt;
 mod nodal_mass;
 mod nurbs;
 mod operand_edges;

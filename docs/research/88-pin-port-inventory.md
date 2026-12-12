@@ -90558,3 +90558,51 @@ Check lines: sampled: none. retries: none (one decision from the result's open e
 repair's own test). slow-downs: +0.7% on the tube case against main's refusal; the open-edge scan
 on closing patches, not measured alone. pin-shape: none. solidcore bugs: none. Ledger: no pin
 function (the pin's entry is SolidCraft's adapter `patch_edges_across`, not in the ledger).
+## near-touch-1 (PF3191, PF3230) as built (12-06)
+
+**PF3191.** The block `[-2,2]^2 x [0,1]` united with a pin (r 0.07, h 0.14) hanging from
+its bottom face, the pin's axis tilted `t` about x: for `t` 1e-5, 3e-5 and 1e-4 main gave
+`Defect(Build)` (pinch `link`: a sector between a material and a void shell). The second pin
+of the original probe (touching the first along a line) does not matter; the block and the
+tilted pin alone fail. Cause: scx-ssi `analytic::section::plane_plane` read two planes as one
+place only from the first face's uv-box corners. Those of the block's face stand up to
+`2 sin t` off the cap's plane, so stage 4 cut a crossing chord through the cap, and the two
+sub-resolution wedges between cap and face became a lens shell the build could not link.
+Fix: the other face's corners are also read against the first plane. The gap is affine, so if
+either face's extent lies within `tol` of the other's plane, the faces are one place wherever
+they meet. The answer no longer depends on which operand comes first. At 1e-5 and 3e-5 the
+union is one solid of 10 faces with the summed volume, as the pin builds (16.004310265120832,
+10 faces). At 1e-4 the pin cuts the chord (11 faces); scx fuses the cap, since it lies at most
+7e-6 off the face (Brett's 12-10 ruling (a)). At 1e-3 (above the resolution) both cut it; scx's
+short rim arc at the chord's ends keeps an edge of four fins, as on main (PF3238).
+
+**PF3230.** scx-bodyq `past_end` placed its probe rings exactly one coincidence off the faces
+it must miss. Rounding put the ring's top 9.9999999996e-6 under the collar's top (one place)
+while its hole stood 1e-5 off the shaft (two). The corner chained 1.41e-5 diagonally, the
+collar's top kept an edge of one fin and the Boolean gave `Defect(Build)`. The pin's
+Boolean also fails that exact ring (status 1001); its own probe is different. Ruled 12-12
+(coordinator, for review): the probes of `past_end`, `stands_over` and `beside_clear` stand off
+`STAND_OFF` = 2 coincidences, clear of the resolution's edge (clause (f)). `RIDGE`/`BESIDE`
+multiples stay at one. The SolidCraft test `past_end_reads_a_shoulder_below_and_a_free_end_above`
+is un-ignored and passes. The Boolean defect on the exact 1x ring is PF3237.
+
+Tests: scx-boolean `near_touch_tilt` (3: tilts under the resolution in both orders, 1e-3
+past it, the two-pin case); scx-make `sc_b29_threads::past_end_reads_a_shoulder_below_and_a_free_end_above`
+un-ignored. No pin PR tests (not a pin port). Checks run: scx-ssi + scx-bodyq programs
+(1290 pass), t_rig (10 pass, no line worse).
+
+Costs (instructions:u, one pinned core, best of 3, op = run less load-only; scx release
+probe; pin release probe, one call per process):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| block U pin tilted 1e-5 | 3.07M Defect(Build) | 2.43M built | 276.7M built |
+| block U pin tilted 3e-5 | Defect(Build) | 2.43M built | 278.6M built |
+| block+pin U tilted pin 1e-5 | 8.13M Defect(Build) | 8.16M built | 766.7M built |
+| block+pin U tilted pin 3e-5 | Defect(Build) | 8.17M built | 759.8M built |
+| collared shaft ∩ probe ring at 2 coincidences | (ring at 1: Defect) | 3.68M built | 714.7M built |
+
+The change adds four dot products per plane-plane pair that the first face's corners do not
+settle. Check lines: sampled: none. retries: none. slow-downs: none. pin-shape: none.
+solidcore bugs: none (the pin's status 1001 on the exact 1x ring is PF3237's refusal, not
+a wrong answer).

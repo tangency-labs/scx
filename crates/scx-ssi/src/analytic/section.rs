@@ -281,10 +281,18 @@ fn plane_plane(
     let c = n.dot(fs.origin() - p0);
     let f = |u: f64, v: f64| a * u + b * v + c;
     let fc = corners_of(se).map(|(u, v)| f(u, v));
+    // The other face's corners off this plane: the gap is affine, so the corners of either
+    // extent bound it over that face, and the faces share only what lies over both. A small
+    // face within `tol` of a large one's plane is one place with it wherever they meet, read
+    // from whichever face is the small one, so the answer does not hang on the order of the
+    // operands (PF3191: a pin's end tilted 1e-5 rad against a block's face).
+    let (nk, k0) = (*fs.z(), fs.origin());
+    let fo = corners_of(pe).map(|(u, v)| nk.dot(plane.point(Point2::new(u, v)) - k0));
     // Within `tol` is the same place; at it, not (Brett's 12-10 sub-resolution ruling,
     // clause (e): nothing at or above the resolution is removed, PF2788). Two planes exactly
     // `tol` apart are two planes, apart.
-    if fc.iter().all(|x| x.abs() < tol) {
+    let within = |c: &[f64; 4]| c.iter().all(|x| x.abs() < tol);
+    if within(&fc) || within(&fo) {
         return Some(match super::overlap::planes(k, se, plane, pe, tol) {
             Some(o) => PlanePlane::Coincident(o),
             None => PlanePlane::Other,

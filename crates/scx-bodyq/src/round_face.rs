@@ -18,7 +18,7 @@
 //!
 //! | pin (`teeth::round_face`, ops `round_face`) | here |
 //! |---|---|
-//! | `clear_of(r) = 1e-6 (1 + r)` | the [`Near`]'s coincidence |
+//! | `clear_of(r) = 1e-6 (1 + r)` | [`STAND_OFF`] times the [`Near`]'s coincidence (PF3230) |
 //! | `same_size(r) = max(1e-3 r, 1e-3)` | `max(SAME_SIZE r, coincidence)` |
 //! | `10 clear`, `1000 clear` | `RIDGE`, `BESIDE` times the coincidence |
 //! | `Unread` probes read as "shut" or "not out", an unreadable extent as `None` | [`Unsupported(Probe)`](BodyqUnsupported::Probe): never taken as nothing standing there |
@@ -49,6 +49,13 @@ pub const RIDGE: f64 = 10.0;
 pub const BESIDE: f64 = 1e3;
 /// Two slopes along a chamfer tie when within this fraction of its length.
 pub const SLOPE_TIE: f64 = 1e-3;
+/// A probe stands off the face's end and its cylinder by this many coincidences. One
+/// coincidence puts the probe's faces on the resolution's edge, where rounding takes them
+/// either way: a ring 1e-5 off a collar's top came 9.9999999996e-6 under it (one place)
+/// while 1e-5 off the shaft beside it (two), and the Boolean could not build the corner
+/// they chain (PF3230). Two stand clear of that edge, as places up to about twice the
+/// resolution apart are read as one merge (Brett's sub-resolution ruling 12-10, (f)).
+pub const STAND_OFF: f64 = 2.0;
 
 /// How far a body reaches in a seat's frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -364,6 +371,11 @@ fn same_size(radius: f64, near: &Near) -> f64 {
     (SAME_SIZE * radius).max(near.coincidence().mm())
 }
 
+/// How far a probe stands off the faces it must not meet ([`STAND_OFF`]).
+fn stand_off(near: &Near) -> f64 {
+    STAND_OFF * near.coincidence().mm()
+}
+
 /// What lies past the seat's free end of a round face of radius `radius` (a `bore`'s wall,
 /// else the outside of a shaft), on a body whose extent in the seat's frame is `body`;
 /// `reach` is the radius the cuts reach (the bottoms of a shaft's tooth spaces, of a hub's in
@@ -406,7 +418,7 @@ pub fn past_end(
             ..shut
         });
     }
-    let clear = near.coincidence().mm();
+    let (coincidence, clear) = (near.coincidence().mm(), stand_off(near));
     let mut reader = Reader { seat, probe, clear };
     let far = radius + body.across + 1.0;
     // Anything in the way: a shoulder larger than the shaft, a bore that narrows.
@@ -439,7 +451,7 @@ pub fn past_end(
         through,
         ..shut
     };
-    let ridge = RIDGE * clear;
+    let ridge = RIDGE * coincidence;
     // The slope of a straight chamfer is told from a round by where it is at two places.
     let near_to = |a: f64, b: f64| (a - b).abs() <= SLOPE_TIE * zone + ridge;
     if bore {
@@ -471,7 +483,7 @@ pub fn past_end(
             ..open
         });
     }
-    let thin = (0.05 * zone).min(BESIDE * clear).max(clear);
+    let thin = (0.05 * zone).min(BESIDE * coincidence).max(clear);
     let beside = reader.radius_in(far, -(thin + clear), -clear)?;
     if beside < radius - ridge {
         // Smaller from the very end on: a neck.
@@ -530,7 +542,7 @@ pub fn stands_over(
 ) -> Result<f64, BodyqError> {
     radius_of(radius)?;
     finite(above)?;
-    let clear = near.coincidence().mm();
+    let clear = stand_off(near);
     if to.partial_cmp(&from) != Some(core::cmp::Ordering::Greater) || body.across <= above + clear {
         return Ok(above);
     }
@@ -558,10 +570,15 @@ pub fn beside_clear(
 ) -> Result<bool, BodyqError> {
     radius_of(radius)?;
     radius_of(within)?;
-    let clear = near.coincidence().mm();
+    let clear = stand_off(near);
     let mut reader = Reader { seat, probe, clear };
     Ok(matches!(
-        reader.met(0.0, within, -(BESIDE * clear + clear), -clear)?,
+        reader.met(
+            0.0,
+            within,
+            -(BESIDE * near.coincidence().mm() + clear),
+            -clear
+        )?,
         Met::Nothing
     ))
 }
