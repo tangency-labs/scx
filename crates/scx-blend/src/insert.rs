@@ -102,7 +102,7 @@ use scx_surface::{
     curve_curve_gap, is_projection, pcurve_of, spline_pcurve, vertex_curve_gap,
 };
 
-use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind};
+use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind, TakenWhole};
 use crate::crease::CreaseError;
 use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::geom::chain_faces;
@@ -840,7 +840,8 @@ pub enum InsertError {
     TooLarge {
         /// An edge of the ask that limits: for a corner, the chamfer's.
         edge: EdgeId,
-        /// The largest size that builds, in mm.
+        /// The largest size that builds, in mm; 0 where none is named: the blend of one
+        /// size was built at its fit and refused ([`blend_with`], the pin's #27797).
         fits: f64,
         /// Where the bound is, where the fit names it: the face a rail runs off or the
         /// bands meet on (the pin's `FaceFit` and `BandFit`, #24997).
@@ -1314,10 +1315,15 @@ impl fmt::Display for InsertError {
                 ),
                 None => write!(f, "{} breaks through the wall behind it", b.by()),
             },
-            Self::TooLarge { fits, .. } => write!(
+            Self::TooLarge { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the size asked along the edge is too large; it builds up to {fits} mm \
                  (rows BL42, BL43)"
+            ),
+            Self::TooLarge { .. } => write!(
+                f,
+                "the size asked along the edge is too large; no size shown to build is named \
+                 (rows BL42, BL43, PF3038)"
             ),
             Self::TooSmall { fits, .. } => write!(
                 f,
@@ -1475,7 +1481,87 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Loop`], [`InsertError::Side`], [`InsertError::Finish`],
 ///   [`InsertError::Full`], [`InsertError::Lineage`]) when the faces cannot be stitched in.
 /// - [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+///
+/// A blend of one size refused as [`InsertError::TooLarge`] names its fit only where the
+/// blend builds at it: the fit is built once, every ask at it, and where that build is
+/// refused the refusal names no size (`fits` 0), never one not shown to build (the pin's
+/// `blend_impl`, #27797; [`fit_named_if_built`]).
 pub fn blend_with(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    match blend_given(body, asks, opts, cx) {
+        Err(refused @ InsertError::TooLarge { .. }) => {
+            Err(fit_named_if_built(body, asks, opts, refused, cx))
+        }
+        made => made,
+    }
+}
+
+/// The pin's `blend_impl` around a refusal as too large (#27797): where every ask is of
+/// one size, a radius, a chord width or an equal chamfer's distance (the sizes a fit is
+/// named in), and `refused` names a fit under it, the blend is built once with every ask at
+/// that fit (the same options). Where it builds, `refused` stands; where it is refused,
+/// `refused` names no size (`fits` 0), keeping its edge and site. Any other refusal is
+/// `refused` as it is. A stop or an exhausted budget of the build is the answer.
+///
+/// Not a retry: the answer is always the refusal; the build only decides whether the size
+/// it names is shown to build (the pin's own build, "one blend more for a refusal, never a
+/// search").
+// perf: one blend more on a sized refusal of one size (the pin's same build, #27797),
+// measured in the PF3038 slice report.
+fn fit_named_if_built(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    refused: InsertError,
+    cx: &mut Cx<'_>,
+) -> InsertError {
+    let InsertError::TooLarge { edge, fits, site } = refused else {
+        return refused;
+    };
+    // the ask's size and the fit's word: a radius, a chord width or a distance
+    let one = |s: &crate::Size| match s {
+        crate::Size::Radius(l) => Some((0, l.mm())),
+        crate::Size::ChordWidth(l) => Some((1, l.mm())),
+        crate::Size::Chamfer(crate::Chamfer::Equal(l)) => Some((2, l.mm())),
+        _ => None,
+    };
+    let first = asks.first().and_then(|a| one(&a.size));
+    let Some((_, asked)) = first.filter(|_| asks.iter().all(|a| one(&a.size) == first)) else {
+        return refused;
+    };
+    if !(fits.is_finite() && fits > 0.0 && fits < asked) {
+        return refused;
+    }
+    let at = Length::from_mm(fits);
+    let each: Vec<BlendAsk> = asks
+        .iter()
+        .map(|a| BlendAsk {
+            size: match a.size {
+                crate::Size::Radius(_) => crate::Size::Radius(at),
+                crate::Size::ChordWidth(_) => crate::Size::ChordWidth(at),
+                _ => crate::Size::Chamfer(crate::Chamfer::Equal(at)),
+            },
+            ..a.clone()
+        })
+        .collect();
+    match blend_given(body, &each, opts, cx) {
+        Ok(_) => refused,
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => e,
+        Err(_) => InsertError::TooLarge {
+            edge,
+            fits: 0.0,
+            site,
+        },
+    }
+}
+
+/// [`blend_with`] without naming a refused fit only where it builds: the passes inside a
+/// blend (a Roll-over's first pass) read their refusals as the blend makes them.
+pub(crate) fn blend_given(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -5244,19 +5330,55 @@ fn overflow_first(
     // an ask goes first when a chain off its face holds one of its edges: a chain links
     // asks of one size and section that run on into each other (row `PF1299`, #10843: a
     // plate's top outline asked one edge per ask is one chain, named by its first ask)
-    let lead_of = |i: usize| {
-        plan.overflows().iter().any(|o| match *o {
-            Overflow::Off { chain, .. } => plan.chains().get(chain).is_some_and(|c| {
-                c.ask() == i
-                    || asks.get(i).is_some_and(|a| {
-                        c.chain()
-                            .links()
-                            .iter()
-                            .any(|l| a.edges.contains(&l.edge()))
-                    })
-            }),
-            _ => false,
+    // row PF3187: where a convex chain's rail leaves its face across a sharp edge and the plan
+    // also holds concave chains, none with a vertex in common with a convex one, the convex
+    // chains go first, together. The crease trim that ends such a rail takes the rounds as
+    // regions of one bend only (a mix is refused, `RollWhy::Concave`); the concave rounds,
+    // apart from them, round what they leave, as the two build one after the other in either
+    // order (a notched block's floor front edge just short of its height, with the notch's
+    // inner edge)
+    let ends_of = |c: &crate::plan::Planned| -> Vec<VertexId> {
+        c.chain()
+            .links()
+            .iter()
+            .filter_map(|l| body.edge(l.edge()))
+            .flat_map(|e| e.ends().to_vec())
+            .collect()
+    };
+    let (concave, convex): (Vec<&crate::plan::Planned>, Vec<&crate::plan::Planned>) = plan
+        .chains()
+        .iter()
+        .partition(|c| c.bend() == Bend::Concave);
+    let apart = || {
+        let held: Vec<VertexId> = concave.iter().flat_map(|c| ends_of(c)).collect();
+        convex
+            .iter()
+            .all(|c| ends_of(c).iter().all(|v| !held.contains(v)))
+    };
+    let convex_first = !concave.is_empty()
+        && plan.overflows().iter().any(|o| {
+            matches!(o, Overflow::Leaves { chain, leave, .. }
+                if !leave.smooth()
+                    && plan.chains().get(*chain).is_some_and(|c| c.bend() == Bend::Convex))
         })
+        && apart();
+    let holds = |c: &crate::plan::Planned, i: usize| {
+        c.ask() == i
+            || asks.get(i).is_some_and(|a| {
+                c.chain()
+                    .links()
+                    .iter()
+                    .any(|l| a.edges.contains(&l.edge()))
+            })
+    };
+    let lead_of = |i: usize| {
+        (convex_first && convex.iter().any(|c| holds(c, i)))
+            || plan.overflows().iter().any(|o| match *o {
+                Overflow::Off { chain, .. } => {
+                    plan.chains().get(chain).is_some_and(|c| holds(c, i))
+                }
+                _ => false,
+            })
     };
     let mut first: Vec<bool> = (0..asks.len()).map(lead_of).collect();
     if !first.contains(&true) || !first.contains(&false) {
@@ -5328,6 +5450,9 @@ fn overflow_first(
             places.push(i);
         }
     }
+    // each asked edge the lead took away whole, named by a warning (row PF3045)
+    let lead_edges: Vec<EdgeId> = lead_asks.iter().flat_map(|a| a.edges.clone()).collect();
+    let taken = taken_whole(body, &first.done, &lead_edges, &swallowed);
     // each made face named by its ask in `asks` and the chain of `plan` that ask has
     let chain_of = |ask: usize| plan.chains().iter().position(|c| c.ask() == ask);
     let named = |mut m: MadeFace, places: &[usize]| {
@@ -5371,7 +5496,84 @@ fn overflow_first(
     if swallowed.is_empty() {
         return Ok(Some(built));
     }
-    carry_swallowed(body, plan, asks, opts, &swallowed, built, cx).map(Some)
+    settle_swallowed(body, plan, asks, opts, &swallowed, taken, built, cx).map(Some)
+}
+
+/// Row `PF3045` (the owner's 12-12 ruling on a picked edge another round removes: each edge
+/// rounded alone, the results intersected; warn where a round contributes nothing): the
+/// asked edges `swallowed` (each with its ask's place in `asks`) that an earlier pass of this
+/// blend took away whole, settled into `built`, the passes' blend of `body`, as
+/// [`BlendOptions::taken_whole`] says. Carried ([`TakenWhole::Carry`], [`carry_swallowed`]),
+/// a pick is named by its warning of `taken` ([`taken_whole`]) only where its round alone
+/// left no face in the result: it takes nothing from what the passes built, or only what
+/// is thinner than the resolution (removed by the Boolean, which names it). Left out
+/// ([`TakenWhole::Drop`], the pin's body), every one is named.
+///
+/// # Errors
+///
+/// [`carry_swallowed`]'s, under [`TakenWhole::Carry`].
+#[allow(clippy::too_many_arguments)]
+fn settle_swallowed(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    swallowed: &[(usize, EdgeId)],
+    taken: Vec<Warning>,
+    built: Blended,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let (mut out, named) = match opts.taken_whole {
+        TakenWhole::Carry => {
+            let (out, empty) = carry_swallowed(body, plan, asks, opts, swallowed, built, cx)?;
+            let named: Vec<Warning> = taken
+                .into_iter()
+                .filter(|w| matches!(w.entity, Entity::Edge(e) if empty.contains(&e)))
+                .collect();
+            (out, named)
+        }
+        TakenWhole::Drop => (built, taken),
+    };
+    let warnings = &mut out.done.report.warnings;
+    warnings.extend(named);
+    warnings.sort();
+    warnings.dedup();
+    Ok(out)
+}
+
+/// Row `PF3045`: a warning for each asked edge of `swallowed` (with its ask's place) that the
+/// lead pass `first` of `body` took away whole, [`NotHonoured::TakenByRound`] naming the
+/// first of `lead` (the lead's asked edges, in ask order) that shares with it a face of
+/// `body` the lead took away whole.
+fn taken_whole(
+    body: &Brep,
+    first: &Done<NoItems>,
+    lead: &[EdgeId],
+    swallowed: &[(usize, EdgeId)],
+) -> Vec<Warning> {
+    let faces_of = |e: EdgeId| -> Vec<FaceId> {
+        body.edge(e)
+            .map_or_default(|x| x.fins().map(|f| f.face).collect())
+    };
+    swallowed
+        .iter()
+        .map(|&(_, edge)| {
+            let gone: Vec<FaceId> = faces_of(edge)
+                .into_iter()
+                .filter(|&f| first.body.face(f).is_none())
+                .collect();
+            let by = lead
+                .iter()
+                .copied()
+                .find(|&l| faces_of(l).iter().any(|f| gone.contains(f)));
+            Warning {
+                entity: Entity::Edge(edge),
+                kind: WarningKind::PickNotHonoured {
+                    why: NotHonoured::TakenByRound { by },
+                },
+            }
+        })
+        .collect()
 }
 
 /// Row `PF2798` (docs/07 §12, the owner's selection-intent ruling, which generalises
@@ -5387,6 +5589,8 @@ fn overflow_first(
 /// `body`, which `∩ alone` would cut away and `− (body − alone)` keeps: the region is
 /// first built and then taken away (two Booleans). The carried round's faces are named by
 /// its ask and that ask's chain in `plan`; the faces the passes made are carried through.
+///
+/// Also gives the swallowed edges whose round left no face in the result (row `PF3045`).
 ///
 /// Not a retry: the passes' body is kept, and each carried round is added work decided by
 /// what the passes took away. The route (one Boolean or two) is chosen up front from the
@@ -5408,7 +5612,9 @@ fn carry_swallowed(
     swallowed: &[(usize, EdgeId)],
     built: Blended,
     cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
+) -> Result<(Blended, Vec<EdgeId>), InsertError> {
+    // the swallowed edges whose round left no face in the result (row PF3045)
+    let mut empty = Vec::new();
     let refuse = |edge: EdgeId, why: SwallowedWhy| InsertError::Swallowed {
         edge,
         cause: Box::new(why),
@@ -5613,6 +5819,9 @@ fn carry_swallowed(
         };
         let mapped = crate::keep_features::operand_origins(cut.changes.clone(), of_tool);
         crate::keep_features::carry_made(&mut made, &mut fills, &mapped, &cut.body);
+        if carried.is_empty() {
+            empty.push(edge);
+        }
         made.extend(carried);
         fills.extend(carried_fills);
         changes = changes.then(mapped, &cut.body, |o| o);
@@ -5620,7 +5829,10 @@ fn carry_swallowed(
     }
     made.sort_by_key(|m| m.chain);
     let report = reported(&at, work);
-    Ok(Blended::new(Done::new(at, changes, report), made, fills))
+    Ok((
+        Blended::new(Done::new(at, changes, report), made, fills),
+        empty,
+    ))
 }
 
 /// What a first pass `done` left of the edge `e` of the body it was run on: the edge itself
@@ -5714,6 +5926,9 @@ fn saddle_first(
             places.push(i);
         }
     }
+    // each asked edge the odd rounds took away whole, named by a warning (row PF3045)
+    let lead_edges: Vec<EdgeId> = lead.iter().flat_map(|a| a.edges.clone()).collect();
+    let taken = taken_whole(body, &first.done, &lead_edges, &swallowed);
     // the arcs the first pass left, each joining the pieces of one corner's pair along the
     // pair's shared face (the pin's `prepare_second_pass` and `find_arc_chain`)
     let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
@@ -5800,7 +6015,7 @@ fn saddle_first(
     if swallowed.is_empty() {
         return Ok(Some(built));
     }
-    carry_swallowed(body, plan, asks, opts, &swallowed, built, cx).map(Some)
+    settle_swallowed(body, plan, asks, opts, &swallowed, taken, built, cx).map(Some)
 }
 
 /// The edges of `at` (a saddle's first pass) that join the pieces `pieces` of a saddle

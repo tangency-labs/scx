@@ -17,9 +17,12 @@
 //! same body on either side of it (the two single rounds' `A ∩ B`). So too where an asked
 //! edge off the face ends at one of the face's far vertices (row `PF3151`: the block's floor
 //! front edge at its height with the left face's top edge): that round ends on the face, and
-//! its end there has no room either. A face that runs on past the rail's ends along the edge
-//! is not used up, however narrow across (row `PF989`: an L-shaped face, the wall's front
-//! above the base's).
+//! its end there has no room either; and where the face's own far edge is asked along the
+//! rail's whole length (row `PF3185`: the floor front edge at the height with the top front
+//! edge), whose round has no face to stand on. A far edge over only part of the rail (the
+//! upper edge of a stepped front) leaves the rest of the face beside it, and does not count.
+//! A face that runs on past the rail's ends along the edge is not used up, however narrow
+//! across (row `PF989`: an L-shaped face, the wall's front above the base's).
 //!
 //! A rail that touches a curved edge of its face where the edge bends into the face (row
 //! `PF1891`: a fin whose far side is a cylinder, rounded at exactly its thickness) is read
@@ -101,7 +104,7 @@ pub(super) fn rests(
         });
         // row PF2782: another asked edge of the face at one of this edge's vertices; row
         // PF3151: or an asked edge off the face at one of the face's other vertices, whose
-        // round ends on the face
+        // round ends on the face; row PF3185: or the face's own edge there (its far edge)
         let ends = edge.ends();
         let meets_asked = || {
             f.uses().any(|u| {
@@ -111,10 +114,22 @@ pub(super) fn rests(
                 e.ends().iter().filter_map(|v| body.vertex(*v)).any(|v| {
                     v.edges().any(|o| {
                         let x = o.id();
-                        // of the face at this edge's vertex, or off the face at another
+                        let at_end = ends.contains(&v.id());
+                        let of_face = f.uses().any(|w| w.record().edge == x);
+                        // row PF3185: the face's own far edge counts only where it runs the
+                        // rail's whole length (its ends, read along the rail, reach both of
+                        // the rail's within the zone), so the rail rests on it all along; a
+                        // far edge over part of the rail (a stepped face's upper edge) does not
+                        let covers = || {
+                            let [p, q] =
+                                [o.start(), o.end()].map(|w| (w.point() - middle.p).dot(d));
+                            p.min(q) <= from.min(to) + zone && p.max(q) >= from.max(to) - zone
+                        };
+                        // of the face at this edge's vertex, or off the face at another, or
+                        // the face's own far edge along the whole rail
                         x != tracer.edge
                             && rims.is_asked(x)
-                            && (ends.contains(&v.id()) == f.uses().any(|w| w.record().edge == x))
+                            && (at_end == of_face || (of_face && !at_end && covers()))
                     })
                 })
             })

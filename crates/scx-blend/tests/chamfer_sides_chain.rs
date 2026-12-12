@@ -267,7 +267,9 @@ fn the_notchs_side_edges_alone_build() {
 
 /// Two notches side by side, 1.22 apart round the drum: their facing side edges share the
 /// drum but not their walls (two faces), so the pair is still checked, and blends of 1 are
-/// refused as too large, a size under 1 named.
+/// refused as too large. Each fit found is built once (row `PF3038`, the pin's #27797): the
+/// round's (0.627) builds and is named; the chamfer's (0.665) is refused there too (the bands
+/// cross), so no size is named.
 #[test]
 fn facing_sides_of_two_notches_are_still_checked() {
     let c = cylinder(Point3::new(0.0, 0.0, 0.0), 20.0, 60.0);
@@ -284,19 +286,29 @@ fn facing_sides_of_two_notches_are_still_checked() {
         edge_near(&b, Point3::new(-x, y, 50.0)),
         edge_near(&b, Point3::new(x, y, 50.0)),
     ];
-    for (size, section) in [
-        (Size::Chamfer(Chamfer::Equal(mm(1.0))), Section::Chord),
-        (Size::Radius(mm(1.0)), Section::Circle),
+    for (size, section, named) in [
+        (
+            Size::Chamfer(Chamfer::Equal(mm(1.0))),
+            Section::Chord,
+            false,
+        ),
+        (Size::Radius(mm(1.0)), Section::Circle, true),
     ] {
-        let ask = BlendAsk {
+        let ask = |size: Size| BlendAsk {
             edges: pair.clone(),
-            size: size.clone(),
+            size,
             section,
         };
-        match with_cx(|cx| blend(&b, &[ask], cx)) {
+        match with_cx(|cx| blend(&b, &[ask(size.clone())], cx)) {
             Err(InsertError::TooLarge { edge, fits, .. }) => {
                 assert!(pair.contains(&edge), "{size:?}: {edge:?}");
-                assert!(fits > 0.0 && fits < 1.0, "{size:?}: {fits}");
+                if named {
+                    assert!(fits > 0.0 && fits < 1.0, "{size:?}: {fits}");
+                    with_cx(|cx| blend(&b, &[ask(Size::Radius(mm(fits)))], cx))
+                        .unwrap_or_else(|e| panic!("{size:?} at {fits}: {e}"));
+                } else {
+                    assert!(fits == 0.0, "{size:?}: {fits}");
+                }
             }
             other => panic!("{size:?}: {:?}", other.map(|g| vol(&g.done.body))),
         }

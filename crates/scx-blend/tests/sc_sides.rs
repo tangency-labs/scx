@@ -366,15 +366,22 @@ fn a_corner_chamfer_beside_a_separate_circular_tube_builds() {
 }
 
 /// SolidCraft `blend.rs::a_corner_chamfer_beside_a_separate_circular_tube_builds` (the size
-/// named): 85 is refused naming a distance under it that builds. The chamfer's plane
-/// `x + y = d` reaches the circular tube (centre (35, 35), r 15) from `d = 70 - 15√2`
-/// (48.79), so the distance named is under that.
+/// named, row `PF3038`): 85 is refused as too large, its fit (79.99, the rails leaving the
+/// walls) built once as the pin does (#27797) and refused, so no size is named. The
+/// chamfer's plane `x + y = d` meets the circular tube (centre (35, 35), r 15) from
+/// `d = 70 - 15√2` (48.79): 79.99 breaks through it, and 48 builds. The pin builds 79.99
+/// and names it (its check misses the crossing between the two shells, docs/12
+/// `cross-shell-crossing-unchecked`).
 #[test]
-#[ignore = "PF3038: the chamfer refused at 85 names 79.99, which breaks through the circular tube"]
-fn a_corner_chamfer_beside_a_separate_circular_tube_names_a_distance_that_builds() {
+fn a_corner_chamfer_beside_a_separate_circular_tube_names_no_size_that_breaks_through() {
     let body = square_and_circular_tubes();
     let e = edge_at(&body, p3(0.0, 0.0, 5.0));
     let fits = too_large(blend(&body, &[chamfer_ask(vec![e], 85.0)]), "85");
-    assert!(fits < 70.0 - 15.0 * core::f64::consts::SQRT_2, "{fits}");
-    blend(&body, &[chamfer_ask(vec![e], fits)]).unwrap_or_else(|x| panic!("{fits}: {x}"));
+    assert!(fits == 0.0, "{fits}");
+    let through = blend(&body, &[chamfer_ask(vec![e], 79.99)]);
+    assert!(
+        matches!(through, Err(InsertError::BreaksThrough(_))),
+        "79.99: {through:?}"
+    );
+    blend(&body, &[chamfer_ask(vec![e], 48.0)]).unwrap_or_else(|x| panic!("48: {x}"));
 }

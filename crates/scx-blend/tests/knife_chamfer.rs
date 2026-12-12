@@ -227,13 +227,22 @@ fn a_chamfer_wider_than_the_part_names_where_it_keeps_nothing() {
 
 /// The pin's `the_limit_holds_with_the_wall_split_along_its_length`: the wall split along
 /// its length into two faces of one cylinder, the edge between them a line along the axis;
-/// the limit is still `TIP² / R`.
+/// the limit is still read, and 200 is refused as too large on the knife edge. The limit less
+/// the margin is built once and is refused there (the rail rolls over onto the split's other
+/// face), so no size is named (row `PF3038`, the pin's #27797). The pin's test reads the
+/// limit alone, `TIP² / R`.
 #[test]
 fn the_limit_holds_with_the_wall_split_along_its_length() {
     let b = part(true);
     let refused = chamfer_with(&b, Size::Chamfer(Chamfer::Equal(Length::from_mm(200.0))))
         .expect_err("refused");
-    assert_named(&refused, knife(&b), KEEPS_NOTHING - MARGIN);
+    assert_named(&refused, knife(&b), 0.0);
+    let named = KEEPS_NOTHING - MARGIN;
+    let at = chamfer_with(&b, Size::Chamfer(Chamfer::Equal(Length::from_mm(named))));
+    assert!(
+        matches!(at, Err(InsertError::Unrolled { .. })),
+        "{named}: {at:?}"
+    );
 }
 
 /// The pin's `a_knife_edge_the_limit_is_not_read_off_names_its_faces_bound`: a spherical

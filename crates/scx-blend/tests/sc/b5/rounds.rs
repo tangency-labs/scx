@@ -464,6 +464,36 @@ fn bulged_bar() -> Brep {
         .body
 }
 
+/// PF3036: the bulged bar's face is a lemon of a spindle torus (the whole turn of its arc, a
+/// procedural revolution), read through the torus's closed-form normal field: each rim where
+/// it meets an end disc is a crease of acos(30 / 92.5) (the arc's normal at (17.5, 30) about
+/// (-70, 0) against the disc's), not smooth, and convex; the seam across the face is smooth.
+#[test]
+fn the_bulged_bar_s_rims_are_read_on_its_spindle_face() {
+    use scx_bodyq::{Convexity, Tangency, convex_mid, tangent_all_along};
+    let bar = bulged_bar();
+    let smooth = 0.5f64.to_radians();
+    let want = fmath::acos(30.0 / 92.5);
+    for x in [-30.0, 30.0] {
+        // off the seam (the generator at y 0 above the axis)
+        let rim = super::edge_at(&bar, p3(x, 17.5, 3.0));
+        match tangent_all_along(&bar, rim, smooth, &mut Budget::unlimited(), &Stop::new()) {
+            Ok(Tangency::NotTangent { angle, .. }) => {
+                assert!(
+                    angle.lo - 1e-9 <= want && want <= angle.hi + 1e-9,
+                    "rim at x {x}: {angle:?} against {want}"
+                );
+            }
+            other => panic!("rim at x {x}: {other:?}"),
+        }
+        assert_eq!(
+            convex_mid(&bar, rim, smooth).unwrap(),
+            Convexity::Convex,
+            "rim at x {x}"
+        );
+    }
+}
+
 /// The stem of [`a_foot_round_wider_than_a_narrow_concave_round_on_its_chain_is_refused_naming_it`]
 /// joined into the bulged bar, its six upright corners rounded 2.
 fn stem_on_bar() -> Brep {
@@ -516,11 +546,11 @@ fn stem_on_bar() -> Brep {
 /// `tests.rs::a_foot_round_wider_than_a_narrow_concave_round_on_its_chain_is_refused_naming_it`.
 /// A stem whose outline has three slight inward kinks (where its arcs meet) joined into the
 /// bulged bar, its six upright corners rounded 2: at the kinks those rounds are concave faces a
-/// fraction of a millimetre wide. A ball of 8 or of 5 (or of 2 itself) does not roll inside a
-/// concave round of 2, so the round of the stem's foot is refused as too large; any size scx
-/// names instead is under 2 and builds.
+/// fraction of a millimetre wide. A ball of 8 or of 5 does not roll inside a concave round of 2,
+/// so the round of the stem's foot is refused as too large; any size scx names instead is under
+/// 2 and builds. The foot's chain runs across the bar's spindle face (PF3036). A round of 2
+/// itself is the next test.
 #[test]
-#[ignore = "PF3036: the foot's tangent chain stops at two meetings on the bar's spline face, undecided"]
 fn a_foot_round_wider_than_a_narrow_concave_round_on_its_chain_is_refused_naming_it() {
     let body = stem_on_bar();
     // SolidCraft's pick (-0.85, -15.48, 19.32) is 0.005 off the foot; its nearest point.
@@ -530,26 +560,41 @@ fn a_foot_round_wider_than_a_narrow_concave_round_on_its_chain_is_refused_naming
         14,
         "the foot: six sides, six corner rounds and the bar's seam twice"
     );
-    for r in [8.0, 5.0, 2.0] {
-        let ask = round_ask(foot.clone(), r);
-        match blend(&body, &[ask]) {
-            Err(InsertError::TooLarge { fits, .. }) if fits > 0.0 => {
-                assert!(
-                    fits < 2.0,
-                    "r {r}: names {fits}, not under the narrow round's 2"
-                );
-                let made = blend(&body, &[round_ask(foot.clone(), fits)]).unwrap_or_else(|e| {
-                    panic!("r {r}: the size named, {fits}, does not build: {e:?}")
-                });
-                full_clean(&made, "the size named");
-            }
-            Err(e) => assert_eq!(
-                e.kind(),
-                ErrorKind::Refused,
-                "r {r}: refused, not failed: {e:?}"
-            ),
-            Ok(_) => panic!("r {r}: a foot round wider than the narrow concave round built"),
+    for r in [8.0, 5.0] {
+        foot_round_refused(&body, &foot, r);
+    }
+}
+
+/// [`a_foot_round_wider_than_a_narrow_concave_round_on_its_chain_is_refused_naming_it`] at 2,
+/// the narrow round's own size: the pin refuses it as too large.
+#[test]
+#[ignore = "PF3263: the round of 2 stops undecided at a station on the foot's short piece on the bar's face"]
+fn a_foot_round_as_wide_as_the_narrow_concave_round_on_its_chain_is_refused() {
+    let body = stem_on_bar();
+    let foot = chain(&body, &[p3(-0.850_162, -15.484_851, 19.318_505)]);
+    foot_round_refused(&body, &foot, 2.0);
+}
+
+/// A round of `r` on the foot of [`stem_on_bar`] refused as too large, naming a size under the
+/// narrow round's 2 that builds, or refused outright.
+fn foot_round_refused(body: &Brep, foot: &[scx_brep::EdgeId], r: f64) {
+    let ask = round_ask(foot.to_vec(), r);
+    match blend(body, &[ask]) {
+        Err(InsertError::TooLarge { fits, .. }) if fits > 0.0 => {
+            assert!(
+                fits < 2.0,
+                "r {r}: names {fits}, not under the narrow round's 2"
+            );
+            let made = blend(body, &[round_ask(foot.to_vec(), fits)])
+                .unwrap_or_else(|e| panic!("r {r}: the size named, {fits}, does not build: {e:?}"));
+            full_clean(&made, "the size named");
         }
+        Err(e) => assert_eq!(
+            e.kind(),
+            ErrorKind::Refused,
+            "r {r}: refused, not failed: {e:?}"
+        ),
+        Ok(_) => panic!("r {r}: a foot round wider than the narrow concave round built"),
     }
 }
 
