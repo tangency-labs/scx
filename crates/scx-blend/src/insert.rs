@@ -3434,12 +3434,15 @@ fn blend_turned(
                 Err(stopped) => stopped,
             })
         }
+        // a ball off the face it keeps where no asked edge rolls over (an L bracket's inside
+        // bend past both its sharp-edged faces, PF3037): the pin's `RailLeavesFace`, named by
+        // every edge's fit on its faces (`note_fit_on_its_faces`); a rolled one as above
         Err(
             e @ InsertError::Unrolled {
                 why: RollWhy::OffFace { .. },
                 ..
             },
-        ) => Err(match faces_fit(body, asks, cx, FitScope::Rolled) {
+        ) => Err(match faces_fit(body, asks, cx, FitScope::OffKept) {
             Ok(Some(refused)) => refused,
             Ok(None) => e,
             Err(stopped) => stopped,
@@ -3814,20 +3817,31 @@ fn faces_fit(
 ) -> Result<Option<InsertError>, InsertError> {
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
+    // every edge's least, and the least of the edges whose rails roll over
     let mut least = LeastFit::default();
+    let mut rolled = LeastFit::default();
+    let mut any_rolled = false;
     for ask in asks {
         for &e in &ask.edges {
-            let fit = edge_fit(body, e, ask, tolerance, scope, &mut budget, cx.stop)?;
-            let Some((fit, own, site)) = fit else {
+            let bound = edge_bound(body, e, ask, tolerance, scope, &mut budget, cx.stop)?;
+            any_rolled |= bound.rolled;
+            let Some((fit, own, site)) = bound.fit else {
                 continue;
             };
             let Some(edge) = body.edge(e) else {
                 continue;
             };
-            least.offer(e, own, fit, crate::chain::accuracy(body, edge), site);
+            let accuracy = crate::chain::accuracy(body, edge);
+            least.offer(e, own, fit, accuracy, site);
+            if bound.rolled {
+                rolled.offer(e, own, fit, accuracy, site);
+            }
         }
     }
-    Ok(least.refusal())
+    Ok(match scope {
+        FitScope::OffKept if any_rolled => rolled.refusal(),
+        _ => least.refusal(),
+    })
 }
 
 /// The pin's `refuse_rolled_ends_unbuilt` (T-4583): rounds of several whose rail rolls over a
@@ -4106,8 +4120,12 @@ fn folds_past_fit(
 enum FitScope {
     /// Every rail of every asked edge (the pin's `note_fit_on_its_faces`).
     All,
-    /// Only edges whose rails roll over onto the face beyond (`refuse_rollover_past_its_fit`).
-    Rolled,
+    /// After a ball refused off the face it keeps ([`RollWhy::OffFace`]): where some asked
+    /// edge's rail rolls over onto the face beyond, only such edges
+    /// (`refuse_rollover_past_its_fit`); where none does, every edge, as the pin names the fit
+    /// of its `RailLeavesFace` (`note_fit_on_its_faces`, PF3037: an L bracket's inside bend
+    /// past both its sharp-edged faces).
+    OffKept,
     /// Only the rails on `face` (the pin's `note_fit_on_face`, `largest_size_on_its_faces`
     /// with `only`), after the ball of edge `folds` was refused off `face` because the face
     /// beyond folds ([`RollWhy::Folds`]): that edge's rail on `face` did not roll over, so its
@@ -4152,8 +4170,8 @@ pub(crate) fn room_on_asked_faces(
 
 /// [`faces_fit`] of one edge of `ask`: the bound and the ask's own size, both in the ask's
 /// [`Size::scale`], and where the bound is; `None` for a law, an edge that does not read, or
-/// no bound, and with [`FitScope::Rolled`] for an edge whose rails do not roll over. `tolerance` is
-/// the trace's, which decides the roll-over and matches a rolled ball's contact.
+/// no bound. `tolerance` is the trace's, which decides the roll-over and matches a rolled
+/// ball's contact.
 #[allow(clippy::too_many_arguments)] // each read
 fn edge_fit(
     body: &Brep,
@@ -4164,11 +4182,34 @@ fn edge_fit(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, f64, FitSite)>, InsertError> {
+    edge_bound(body, e, ask, tolerance, scope, budget, stop).map(|b| b.fit)
+}
+
+/// [`edge_fit`]'s bound, and whether a rail of the edge rolls over onto the face beyond.
+#[derive(Default)]
+struct EdgeBound {
+    /// The bound, the ask's own size and the bound's site.
+    fit: Option<(f64, f64, FitSite)>,
+    /// A rail of the edge rolls over ([`crate::tangent_roll::decide`]).
+    rolled: bool,
+}
+
+/// [`edge_fit`] with whether the edge rolls over ([`EdgeBound`]).
+#[allow(clippy::too_many_arguments)] // each read
+fn edge_bound(
+    body: &Brep,
+    e: EdgeId,
+    ask: &BlendAsk,
+    tolerance: Length,
+    scope: FitScope,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<EdgeBound, InsertError> {
     use crate::Size;
     use crate::fit::FitKind;
     let own = ask.size.scale().mm();
     let Some((mut ball, m)) = edge_ball(body, e, own, budget, stop)? else {
-        return Ok(None);
+        return Ok(EdgeBound::default());
     };
     // what is sized, the blend's own size of that kind, its offsets' ratio, and the factor
     // that names a fit in the ask's own size
@@ -4182,14 +4223,14 @@ fn edge_fit(
         }
         Size::Chamfer(_) => {
             let Some(wedge) = m.wedge else {
-                return Ok(None);
+                return Ok(EdgeBound::default());
             };
             let Ok(at) = ask.size.at_wedge(e, ball.faces, wedge, ask.section) else {
-                return Ok(None);
+                return Ok(EdgeBound::default());
             };
             let [o0, o1] = at.offsets;
             if !(o0 > 0.0 && o1 > 0.0) {
-                return Ok(None);
+                return Ok(EdgeBound::default());
             }
             if (o1 - o0).abs() <= scx_num::math::EFF_ZERO * (1.0 + o0) {
                 // offsets that are one roll the ball of that offset (the pin's `rolls_a_ball`
@@ -4203,7 +4244,7 @@ fn edge_fit(
                 (FitKind::Scale, 1.0, at.offsets, own)
             }
         }
-        Size::Law(_) => return Ok(None),
+        Size::Law(_) => return Ok(EdgeBound::default()),
     };
     // the sides that roll over onto the face beyond, as the plan decided them: the ball
     // rolls on that face, on the side of it the ball is on of the face rolled off, turned
@@ -4225,7 +4266,7 @@ fn edge_fit(
             Ok(d) => d,
             Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
             Err(PlanError::Stopped) => return Err(InsertError::Stopped),
-            Err(_) => return Ok(None),
+            Err(_) => return Ok(EdgeBound::default()),
         },
     };
     let mut off = [None; 2];
@@ -4265,12 +4306,9 @@ fn edge_fit(
             .edge(e)
             .map_or(0.0, |edge| crate::chain::accuracy(body, edge)),
     });
-    if matches!(scope, FitScope::Rolled) && rolled.is_none() {
-        return Ok(None);
-    }
     let only = match scope {
         FitScope::OnFace { face, .. } => Some(face),
-        FitScope::All | FitScope::Rolled | FitScope::Asked => None,
+        FitScope::All | FitScope::OffKept | FitScope::Asked => None,
     };
     let Some((fit, site)) = crate::fit::largest_size_on_its_faces(
         body,
@@ -4285,9 +4323,15 @@ fn edge_fit(
         stop,
     )?
     else {
-        return Ok(None);
+        return Ok(EdgeBound {
+            fit: None,
+            rolled: rolled.is_some(),
+        });
     };
-    Ok(Some((fit * named, own, site)))
+    Ok(EdgeBound {
+        fit: Some((fit * named, own, site)),
+        rolled: rolled.is_some(),
+    })
 }
 
 /// The ball a blend of size `own` (mm, the knife-edge rule's scale) rolls on edge `e`, with

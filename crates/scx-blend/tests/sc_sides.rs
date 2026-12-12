@@ -272,14 +272,17 @@ fn an_l_bracket_inside_bend_past_both_faces_is_refused() {
 }
 
 /// SolidCraft `blend.rs::an_l_bracket_inside_bend_past_both_faces_is_refused` (the size
-/// named): the refusal at 36 names a radius from 34.9 (the pin's, SMLib's step) to 35 (the
-/// faces' 35, the truth).
+/// named): the refusal at 36 names a radius from 34.9 (the pin's, SMLib's step; it names
+/// 34.99) to 35 (the faces' 35, the truth): here the faces' fit (no edge rolls over, the
+/// pin's `RailLeavesFace`, PF3037), 35 less the pin's fit margin (1000 of the edge's
+/// accuracies): 34.99, the pin's figure, and a round of it builds.
 #[test]
-#[ignore = "PF3037: the round past both faces is refused as an overflow not built, naming no radius"]
 fn an_l_bracket_inside_bend_past_both_faces_names_the_radius_that_fits() {
     let (bracket, e) = l_bracket();
     let fits = too_large(blend(&bracket, &[round_ask(vec![e], 36.0)]), "36");
-    assert!((34.9 - 1e-9..=35.0 + 1e-9).contains(&fits), "{fits}");
+    assert!((fits - 34.99).abs() < 1e-9, "{fits}");
+    let at = blend(&bracket, &[round_ask(vec![e], fits)]).unwrap();
+    full_clean(&at, "at the fit");
 }
 
 /// SolidCraft `blend.rs::chamfer_1_5_by_45_on_an_edge_meeting_a_widened_recess_floor_builds`

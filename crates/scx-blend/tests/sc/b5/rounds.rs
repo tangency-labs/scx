@@ -194,7 +194,6 @@ fn overlapping_rounds_are_refused() {
 /// notch's 0.12 mm of rim and plus its three edges' 0.24 mm, each at A per length; the corners
 /// make up the rest (within 1 %).
 #[test]
-#[ignore = "PF3030: the notched pin's rim round fails CornerSolve (Trim) at the notch"]
 fn a_small_round_on_a_long_pin_is_not_refused_as_crossed() {
     let pin = cylinder([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.5, 1000.0);
     let notch = block([-0.06, 0.44, 999.5], [0.06, 0.56, 1000.0]);
@@ -669,4 +668,29 @@ fn distant_cylindrical_lugs_leave_run_on_column_clear() {
         inside(class(&engulfed, far)),
         "the engulfed column is in material"
     );
+}
+
+/// [`a_small_round_on_a_long_pin_is_not_refused_as_crossed`]'s notch: its side edges are
+/// 0.0564 long, more than the radius, but the rim round's rail on the top crosses theirs
+/// 0.06 back from the rim, past the notch's inner corners. Auto refuses the swept turn there
+/// up front (`SweptRefusal::ShortRound`, PF3030) and mitres every corner, as SolidCraft's
+/// mitred `fillet` and the pin do (14 faces): the same body as every turn mitred.
+#[test]
+fn a_notch_side_shorter_than_the_rims_reach_is_mitred_by_auto() {
+    let pin = cylinder([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.5, 1000.0);
+    let notch = block([-0.06, 0.44, 999.5], [0.06, 0.56, 1000.0]);
+    let boss = cylinder([0.0, 0.0, 1000.0], [0.0, 0.0, 1.0], 0.05, 0.4);
+    let p = union(&cut(&pin, &notch), &boss);
+    let y = (0.5f64 * 0.5 - 0.06 * 0.06).sqrt();
+    let picks = [
+        p3(0.0, -0.5, 1000.0),
+        p3(0.0, 0.44, 1000.0),
+        p3(-0.06, (0.44 + y) / 2.0, 1000.0),
+        p3(0.06, (0.44 + y) / 2.0, 1000.0),
+    ];
+    let auto = fillet(&p, &picks, 0.05).unwrap();
+    let mitred = crate::sc::b4::fillet_turn(&p, &picks, 0.05, TurnChoice::Mitre).unwrap();
+    full_clean(&mitred, "mitred pin");
+    assert_eq!(auto.faces().count(), 14);
+    assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits());
 }

@@ -13,9 +13,7 @@
 
 use core::f64::consts::{FRAC_PI_4, PI};
 
-use scx_blend::{
-    BlendAsk, Blended, Chamfer, CornerKind, EndKind, InsertError, RollWhy, Size, blend,
-};
+use scx_blend::{BlendAsk, Blended, Chamfer, CornerKind, EndKind, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -458,41 +456,22 @@ fn the_stepped_bar_overflows_as_the_pin_builds() {
 }
 
 /// The pin's WR-631: the concave round of 8 at the step's foot (7, 5) runs past the step's
-/// rim and past the wall's top, and the pin refuses it (`ConcaveOverflow`, "adds material").
-/// The ball rolled on the step's rim against the wall has its foot on the wall's plane at
-/// y = 5 + sqrt 39, above the wall's top (y = 10): off the wall, so no ball of 8 touches the
-/// wall and the rim there, and the round is refused by name (`RollWhy::OffFace`, the wall).
-/// Built, it was a lip standing above the top face (volume 1813.72).
+/// rim and past the wall's top. The ball rolled on the step's rim against the wall has its
+/// foot on the wall's plane at y = 5 + sqrt 39, above the wall's top (y = 10): off the wall,
+/// so no ball of 8 touches the wall and the rim there (`scx_blend::RollWhy::OffFace`, the wall). No
+/// asked edge rolls over a smooth edge, so the refusal names the faces' fit, as the pin's
+/// `RailLeavesFace` does (PF3037): the floor's 3 less the fit margin, 2.99 (the pin's figure,
+/// read on the pin 12-12). Built, it was a lip standing above the top face (volume 1813.72).
 #[test]
 fn a_concave_round_past_both_rims_is_refused() {
     let body = stepped_bar();
-    let wall = face_on_plane_x(&body, 7.0);
     let got = round(&body, swept(&body, 7.0, 5.0), 8.0);
     match got {
-        Err(InsertError::Unrolled { why, .. }) => {
-            assert_eq!(why, RollWhy::OffFace { face: wall });
-            assert!(why.refuses());
+        Err(InsertError::TooLarge { fits, .. }) => {
+            assert!((fits - 2.99).abs() < 1e-9, "{fits}");
         }
         other => panic!("{:?}", other.map(|b| vol(&b.done.body))),
     }
-}
-
-/// The face of a prism on the plane `x = c`.
-fn face_on_plane_x(body: &Brep, c: f64) -> scx_brep::FaceId {
-    let on: Vec<scx_brep::FaceId> = body
-        .faces()
-        .filter(|f| match f.surface() {
-            scx_surface::Surface::Plane(p) => {
-                let n: Vec3 = p.frame().z().into();
-                n.cross(Vec3::new(1.0, 0.0, 0.0)).length() < 1e-12
-                    && (p.frame().origin().x - c).abs() < 1e-12
-            }
-            _ => false,
-        })
-        .map(scx_brep::Face::id)
-        .collect();
-    assert_eq!(on.len(), 1, "faces on x = {c}: {on:?}");
-    on[0]
 }
 
 /// An L bar ((0,0) (10,0) (10,10) (7,10) (7,5) (0,5) swept 20) plus a wall box over
