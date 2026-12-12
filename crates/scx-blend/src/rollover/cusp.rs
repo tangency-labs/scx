@@ -158,7 +158,7 @@ pub(crate) fn roll(
         })
         .filter(|a| !a.edges.is_empty())
         .collect();
-    let first = match crate::blend_with(body, &lead, opts, cx) {
+    let first = match crate::insert::blend_given(body, &lead, opts, cx) {
         Ok(first) => first,
         Err(e) if passes_on(&e) => return Err(e),
         Err(e) => return Ok(Rolled::Refused(Some(Box::new(e)))),

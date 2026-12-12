@@ -840,7 +840,8 @@ pub enum InsertError {
     TooLarge {
         /// An edge of the ask that limits: for a corner, the chamfer's.
         edge: EdgeId,
-        /// The largest size that builds, in mm.
+        /// The largest size that builds, in mm; 0 where none is named: the blend of one
+        /// size was built at its fit and refused ([`blend_with`], the pin's #27797).
         fits: f64,
         /// Where the bound is, where the fit names it: the face a rail runs off or the
         /// bands meet on (the pin's `FaceFit` and `BandFit`, #24997).
@@ -1314,10 +1315,15 @@ impl fmt::Display for InsertError {
                 ),
                 None => write!(f, "{} breaks through the wall behind it", b.by()),
             },
-            Self::TooLarge { fits, .. } => write!(
+            Self::TooLarge { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the size asked along the edge is too large; it builds up to {fits} mm \
                  (rows BL42, BL43)"
+            ),
+            Self::TooLarge { .. } => write!(
+                f,
+                "the size asked along the edge is too large; no size shown to build is named \
+                 (rows BL42, BL43, PF3038)"
             ),
             Self::TooSmall { fits, .. } => write!(
                 f,
@@ -1475,7 +1481,87 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Loop`], [`InsertError::Side`], [`InsertError::Finish`],
 ///   [`InsertError::Full`], [`InsertError::Lineage`]) when the faces cannot be stitched in.
 /// - [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+///
+/// A blend of one size refused as [`InsertError::TooLarge`] names its fit only where the
+/// blend builds at it: the fit is built once, every ask at it, and where that build is
+/// refused the refusal names no size (`fits` 0), never one not shown to build (the pin's
+/// `blend_impl`, #27797; [`fit_named_if_built`]).
 pub fn blend_with(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    match blend_given(body, asks, opts, cx) {
+        Err(refused @ InsertError::TooLarge { .. }) => {
+            Err(fit_named_if_built(body, asks, opts, refused, cx))
+        }
+        made => made,
+    }
+}
+
+/// The pin's `blend_impl` around a refusal as too large (#27797): where every ask is of
+/// one size, a radius, a chord width or an equal chamfer's distance (the sizes a fit is
+/// named in), and `refused` names a fit under it, the blend is built once with every ask at
+/// that fit (the same options). Where it builds, `refused` stands; where it is refused,
+/// `refused` names no size (`fits` 0), keeping its edge and site. Any other refusal is
+/// `refused` as it is. A stop or an exhausted budget of the build is the answer.
+///
+/// Not a retry: the answer is always the refusal; the build only decides whether the size
+/// it names is shown to build (the pin's own build, "one blend more for a refusal, never a
+/// search").
+// perf: one blend more on a sized refusal of one size (the pin's same build, #27797),
+// measured in the PF3038 slice report.
+fn fit_named_if_built(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    refused: InsertError,
+    cx: &mut Cx<'_>,
+) -> InsertError {
+    let InsertError::TooLarge { edge, fits, site } = refused else {
+        return refused;
+    };
+    // the ask's size and the fit's word: a radius, a chord width or a distance
+    let one = |s: &crate::Size| match s {
+        crate::Size::Radius(l) => Some((0, l.mm())),
+        crate::Size::ChordWidth(l) => Some((1, l.mm())),
+        crate::Size::Chamfer(crate::Chamfer::Equal(l)) => Some((2, l.mm())),
+        _ => None,
+    };
+    let first = asks.first().and_then(|a| one(&a.size));
+    let Some((_, asked)) = first.filter(|_| asks.iter().all(|a| one(&a.size) == first)) else {
+        return refused;
+    };
+    if !(fits.is_finite() && fits > 0.0 && fits < asked) {
+        return refused;
+    }
+    let at = Length::from_mm(fits);
+    let each: Vec<BlendAsk> = asks
+        .iter()
+        .map(|a| BlendAsk {
+            size: match a.size {
+                crate::Size::Radius(_) => crate::Size::Radius(at),
+                crate::Size::ChordWidth(_) => crate::Size::ChordWidth(at),
+                _ => crate::Size::Chamfer(crate::Chamfer::Equal(at)),
+            },
+            ..a.clone()
+        })
+        .collect();
+    match blend_given(body, &each, opts, cx) {
+        Ok(_) => refused,
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => e,
+        Err(_) => InsertError::TooLarge {
+            edge,
+            fits: 0.0,
+            site,
+        },
+    }
+}
+
+/// [`blend_with`] without naming a refused fit only where it builds: the passes inside a
+/// blend (a Roll-over's first pass) read their refusals as the blend makes them.
+pub(crate) fn blend_given(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
