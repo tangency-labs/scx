@@ -121,6 +121,7 @@ mod sc_b16_revolve;
 mod sc_b22_meet;
 mod sc_b25_lumps;
 mod sc_b25_make;
+mod sc_b26;
 mod sc_b9_curves;
 mod sc_b9_make;
 mod sc_join_bezier;
