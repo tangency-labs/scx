@@ -483,7 +483,9 @@ fn a_hair_of_gap_is_found_whatever_its_size_and_crossing_and_touching_are_named(
     }
 }
 
-/// A part placed where there is no number is refused whichever way the parts are asked.
+/// A part placed where there is no number is refused at the placing (PF3235; `gap` named it
+/// before); one placed at a finite place too far to measure is built, and the measurement
+/// refuses it whichever way the parts are asked.
 #[test]
 fn parts_not_at_a_finite_place_are_refused_by_the_measurement() {
     let square = bar(-1.0, -1.0, 1.0, 1.0);
@@ -493,9 +495,14 @@ fn parts_not_at_a_finite_place_are_refused_by_the_measurement() {
         (0.0, Point2::new(f64::NAN, 0.0)),
         (0.0, Point2::new(0.0, f64::INFINITY)),
         (0.0, Point2::new(f64::NEG_INFINITY, 0.0)),
-        (0.3, Point2::new(f64::MAX, f64::MAX)),
     ] {
-        let lost = square.placed(angle, axis);
+        assert!(
+            matches!(square.placed(angle, axis), Err(TeethError::Refused(_))),
+            "{angle} {axis:?}"
+        );
+    }
+    for (angle, axis) in [(0.3, Point2::new(f64::MAX, f64::MAX))] {
+        let lost = square.placed(angle, axis).unwrap_or_else(|e| panic!("{e}"));
         for aim in [0.5, 1e-9] {
             let there = gap(&square, &lost, aim, &mut Budget::unlimited(), &Stop::new());
             let back = gap(&lost, &square, aim, &mut Budget::unlimited(), &Stop::new());

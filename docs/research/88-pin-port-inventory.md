@@ -90265,6 +90265,140 @@ Check lines: sampled: none. retries: none. slow-downs: half dome 26.2x the pin, 
 1.84x (test profile), cause not found, SD row asked for. pin-shape: none. solidcore bugs: none.
 
 
+## PF3057 + PF3084 as built (12-06, area-line-meet-2): an exact line touch that is the sole link stays four fins
+
+Rows PF3057 and PF3084 (tier S), ruling B of 12-12. A plane and a cylinder that touch exactly
+along a line, where the wall between them is the only thing joining the material on its two
+sides, gave `ThinnerThanResolution`. PF2887 opened the wall, and the sheet guard then refused the
+split. Examples: a disc tangent to a block's back from inside, cut through it; a trough touching a
+block's bottom along its whole length; SolidCraft #10702's hole touching a plate's side. The pin
+and SolidCraft keep two solids sharing the line. That is also the truth: the wall has no
+thickness there, so the two pieces meet only along the line. scx now builds the same D5 form:
+two shells sharing one edge of four fins, nothing opened, exact volume, Full clean.
+
+- **Decided before any mouth is cut** (`mouth::open`, `mouth::sole_links`, `boolean::meet`). On
+  stage 4's first ask, a wall the mouth would open at an exact line touch
+  (`mouth::exact_line_touch`) keeps its tangent answer. The axis must stand the radius off the
+  plane within the feet's rounding at both ends of the cylinder face's extent; the distance is
+  affine along the axis, so this covers the whole line. Such pairs are listed in
+  `FaceFace::touching`. Stages 5 and 6 run on that four-fin arrangement. `sole_links` then reads
+  it: the pieces the selection keeps (`Labels::sides` against the pinch's solid cells) are joined
+  across every draft edge except the touch lines. Where a line then parts them, they are also
+  joined across each of its material sectors: in the line's radial order (`pinch::radial_order`,
+  the build's own rule, read without moving the fins), two kept fins with material between them
+  bound one piece of material. This makes the parts pieces of material, not shells: two closed
+  voids inside one solid that meet along the line (F1 below) are one part. A line whose kept
+  pieces still lie in two or more parts is a sole link. A touch line is any edge between a piece of the pair's plane face and
+  a piece of its cylinder face, so a line that lies on the cylinder's seam is found too.
+- Where every touch is a sole link, the first pass is the answer. Otherwise
+  `Interference::links` names the sole links, and stages 4 to 6 run again: the named pairs keep
+  their tangent answer and the others open as before. This is not a retry. Nothing fails or is
+  refused; the route comes from the four-fin arrangement before any mouth is built.
+- Every touch line is left out at once. Three lines that together part three pieces all stay four
+  fins (a hole touching a wall's end, top and bottom). Read one at a time, the end line would be
+  opened and the corners would lose a 0.02 mm strip. Keeping all three is the exact result and the
+  pin's answer. Judging the lines together is ruled accepted (rulings.md, 12-12 "ruling B as
+  built"): two lines that only together part the material (a disc tangent to two sides, the
+  corner held only by the two lines; a hole tangent to top and bottom) both stay four fins,
+  exact, order-free and Full clean, an extension of ruling B from the single wall.
+- Not changed: a touch within the resolution that is not exact (a hair short, a tilt) still opens
+  as on main. Such an opening that splits the body is refused for a hair short (ruling (c)), but
+  a plate hole tilted 1e-7 rad builds the split through its opened mouth, two regions, Full not
+  clean, on main too (PF3189, not this row). A union's crevice (PF2957) and a ball's point are not
+  read. Where the wall is not the sole link, an exact touch opens as before (PF2786/PF2887).
+
+**Tests**:
+- Un-ignored:
+  - `sc_b9_bores::stepped_cuts_touching_along_a_line_keep_their_posts` (PF3057): now also checks
+    2 shells, one four-fin edge and nothing removed.
+  - `sc_b12_pinch::cut_leaving_pieces_meeting_along_a_line_gives_separate_shells` (PF3084):
+    diamond 4 shells, disc 2 shells, Full clean, closed forms.
+- New:
+  - `sc_b12_pinch::a_hole_touching_a_side_from_inside_leaves_two_pieces` (SolidCraft #10702,
+    closed form, 2 shells, one four-fin edge).
+  - `sc_b12_pinch::a_hole_touching_a_walls_end_top_and_bottom_leaves_three_pieces_at_edges_of_four_fins`
+    (`400 - 50 pi`, 3 shells, 3 four-fin edges; one line on the seam).
+- Changed on purpose, refusal -> build:
+  - `tp_kernel_contact::a_disc_cut_tangent_to_the_back_of_a_stepped_block_is_refused_as_a_split`
+    -> `..._leaves_two_posts_at_an_edge_of_four_fins` (2 solids, one four-fin edge, nothing
+    removed, closed-form volume).
+  - `pf48_49::a_trough_touching_the_bottom_along_its_length_is_refused_as_a_split` ->
+    `..._cuts_the_cradle_at_an_edge_of_four_fins` (2 solids, one four-fin edge, proved, closed
+    form `218 90 60 - 90 (100^2 acos 0.4 - 40 sqrt 8400)`, equal to the halves-built cradle).
+- The 150 thin_at_the_zone, line_join, drum, ops_cases, radial_tie, tangent, mouth and pinch
+  tests pass unchanged.
+
+**Cost**: instructions:u, Boolean op only (op run less operand-only run), release build (no
+debug assertions), one pinned P-core, best of 3, same host. Main is `0a740b6a83`; the pin is
+`ba1011fe0d`.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| stepped block less disc r25 (PF3057) | 15.00M refused | 7.04M built, 2 shells | 95.37M |
+| block 31x29 less disc r25 (PF3084) | 13.12M refused | 5.99M built | 84.01M |
+| plate 40x30 less hole r20 (#10702) | 14.05M refused | 7.05M built | 189.29M |
+| cradle: block less trough r100 | 19.93M refused | 5.78M built | 86.38M |
+| wall 20x2 less hole r4 tangent to its end (opens) | 12.24M | 14.23M (+16.3%) | 97.69M |
+| block less rod r2 touching its top (opens) | 14.01M | 14.79M (+5.5%) | 115.74M |
+
+The opened exact touches pay stages 4 to 6 on the four-fin arrangement first. There is a
+`// perf:` note in `boolean::meet`. Touches that are not exact, and everything with no pinch, do
+no added work.
+
+Check lines:
+- mapping: none (no pin function; scx's own mouth route).
+- retries: none. The second pass follows from the first pass's arrangement, not from a refusal.
+- slow-downs: the two opened rows above (+16.3%, +5.5%); case-cost not run (coordinator, per
+  batch).
+- sampled: none.
+- solidcore bugs: none. docs/12 `sub-resolution-wall-pinched-to-four-fins` now says the exact
+  sole-link touch is built as solidcore builds it.
+- pin-shape: none.
+
+### F1 fix (12-06, area-line-meet-3, linemeet-review-1): parts are material, not shells
+
+linemeet-review-1 found that `sole_links` joined kept pieces only across edges, so its parts were
+shells. Two closed voids inside one solid that meet along a full-width exact line were two parts,
+and the line was named and kept as four fins. The material round them is one solid joined all
+round, so ruling B opens the wall, as main does. The two cases:
+- p22: a block 40x40x20 less a cavity x 10..20, y 10..30, z 5..15, less a closed rod r 2 along
+  y from (22, 10, 10), 20 long, touching the cavity's side x = 20 along its whole width;
+- p23: a block 40x40x20 less a box void x 10..20, y 10..30, z 5..10, less a closed rod r 2
+  along y from (15, 10, 12), 20 long, lying on the void's top along its whole width.
+
+Fix: where the edge joins leave a line parting the pieces, `sole_links` also reads the line's
+radial order (`pinch::radial_order`, a read-only form of the build's `order_fins`, one rule:
+`Draft::radial_order` in scx-brep, which `order_fins` now calls) and joins each pair of kept fins
+with material between them. A material sector is one piece of material, so the cavity's and the
+rod's pieces join through it. Between two solids each material sector lies between one solid's
+own fins, so every sole link stays named (posts, cradle, #10702, holder, p01, p14, p20 unchanged).
+Bends that tie refuse `NonManifold` as the build would at that edge.
+
+Tests: new `thin_at_the_zone::two_closed_voids_meeting_along_a_full_width_line_open_the_wall_between_them`
+(p22, p23: opened, bound covers the rod's `80 pi`, one solid, no four-fin edge, contract under
+`Contacts::Refused`); it fails on line-meet-2 at the contract. Whole scx-boolean suite 1155 pass.
+SolidCraft holder (PF3052) still 2 solids, one four-fin edge, V 24908.949746355.
+
+Cost: instructions:u, Boolean op only (N=1 less N=0 in one test binary), debug assertions off, one
+pinned core, best of 3, same host. Pin: release probe, op run less load-only run, one call per
+process.
+
+| case | main | line-meet-2 | branch | pin |
+|---|---|---|---|---|
+| p22 rod touching a cavity's side (opens) | 19.12M | 5.42M four fins (wrong) | 20.40M (+6.7%) | 222.96M |
+| p23 rod on a void's top (opens) | 21.64M | 5.45M four fins (wrong) | 22.90M (+5.8%) | 225.08M |
+| plate #10702 (sole link) | 15.11M refused | 7.81M | 7.82M (+0.1%) | 618.79M |
+| wall less hole tangent to its end (opens) | 13.06M | 15.20M | 15.20M (+16.4%) | 172.95M |
+| block less rod touching its top (opens) | 10.89M | 11.35M | 11.35M (+4.1%) | 216.01M |
+
+The radial order is read only where a line parts the pieces across edges (named so far), so
+touches already joined elsewhere pay nothing more; p22/p23 pay stages 4 to 6 twice as every
+opened exact touch does (`// perf:` in `boolean::meet`, `mouth::sole_links`).
+
+Check lines: retries none; slow-downs as the table (opened exact touches +4 to +16% over main,
+from line-meet-2's second pass; the radial order +0.1% on a sole link); sampled none; solidcore
+bugs none (the pin builds p22/p23 at the exact volume, its form not read; ruling B opens them as main
+does); pin-shape none; mapping none (no pin function).
 ## PF3220 hole-gap-1 as built (12-06): a hole's run-on stops at the material its datum sits in
 
 `scx_prismatic::hole` carried its tool back behind the datum plane across the body's whole box,
@@ -90736,3 +90870,89 @@ The pin's shaft-spline rebuild (SolidCraft `doc/src/eval_shaft_spline.rs` `cut_s
 - **PF3228**: the spline's own end chamfer (shaft) and entry chamfer (bore) are cut before the spaces, on each open end the teeth run out of: `scx_teeth::section::{chamfer_section, chamfer_plane}` revolved a full turn from the plan's seam angle. `Unbuilt::Chamfer` removed; a section that reaches the axis or leaves no corner is `SplineCause::Chamfer(ChamferRefusal)`.
 - Not ported here (still refused or out of the rows): a bore wider than the hub's tips stays `BoreTooWide` (the pin fills it with a sleeve or moves the bore's face in: a follow-up row); the cutter's rounded ends stay `Unbuilt::Cutter`; the pin's KeptChange cache (app-level rebuild cache) is not needed.
 - pin-shape: the pin moves the one face at the stored pick; scx moves every face on the round face's cylinder over the seat's stretch (a split band moves whole). Same result on every test body.
+## PF3192 as built (12-06, area-pole-trim-1): a section's pcurve on a net ends at a pole on the curve's limit
+
+A plane tilted through one pole of a NURBS net (the unit ball's NURBS twin less the half-space
+y + z >= 1; SolidCraft's reflected weld-tack ellipsoid cut by planes through one pole) built
+at its closed-form volume since PF3166, with one Full violation: `TrimShape { Sharp, Sampled }`
+on the section edge's pcurve on the net, near its end at the pole (twin 6.57e-5 against 7.22e-5;
+weld 1.43e-5 against 7.47e-5). pole-review-1 found the cause in the traced pcurve, not in the
+pole segment PF3166 writes.
+
+Which side was wrong: the pcurve. The section's true pcurve is smooth at the pole (on the
+twin, u = atan2(y, x) / 2pi along a curve leaving the pole along +x: u -> 0 linearly). The fit
+on a NURBS face (`fit_pcurve::InverseSource::walk`) gave an end on a collapsed side the next
+dense sample's coordinate along the side (`Held`, PF2312's form of the pin's
+`straighten_pole`), 1/63 of the curve in: u = 0.0062 at the pole where the limit is 0. That
+is first order off the curve, and the least-squares fit through it oscillated (control points
+u = 0.0062, -0.0045, 0.0021, -0.0003, ... over the last 3e-3 of v), which the check reads,
+correctly, as a sharp turn its image bound cannot clear. The check's tangent-end allowance is
+not involved (the end has no zero-speed stretch) and stays as it is.
+
+The fix (scx-surface `fit_pcurve`): where an end's foot lies on a side of the net that is one
+point within the fit's tol (`NurbsSurface::boundary_collapsed`) and the curve's point is
+within tol of it (`InverseSource::pole_side`), the end takes the curve's limit there: the
+parameter along the side whose iso line leaves the pole along the curve's tangent into the
+interval (`NurbsSurface::pole_param_toward`, ties to the walk's next sample's copy;
+`InverseSource::pole_limit`). This is the NURBS face's form of the chart's `limit_u` (an
+analytic sphere's end on its pole already took the azimuth of the tangent), and of the pin's
+traced pole ends (`StepBackFromSingularity` with `pole_singular_parameter`); the pin
+straightens a span (`near_pole_polygon` / `straighten_pole`) only where its Hermite polygon
+leaves the domain. No limit (no iso line leaves along the curve) is `PcurveFitError::PoleTangent`,
+as on the chart. `Held` still covers the walk's step at the end (feet in the band where the
+side is one point within tol take their warm start's coordinate) and an iso line collapsed
+within tol away from a side (PF2216, PF2312, PF2868 keep their routes; their tests pass).
+
+Results (volume against the closed form; Full):
+- twin, y + z >= 1/sqrt2 through the north pole: 3.945596326625854 -> Full-clean (was one
+  TrimShape violation). Pin release probe: 3.945596326626421 (closed form 3.945596326625848).
+- weld ellipsoid, x + z through +x pole: no violation (was TrimShape 1.43e-5); its undecided
+  RadialOrder Exhausted stays (it had 1 before).
+- weld, steep (x + 0.2 z) through +x: no violation (was TrimShape 9.24e-5); undecided as before.
+- seam-up ellipsoid, x + y through +x: no violation (was TrimShape 5.97e-5); undecided as before.
+The fitted pcurve on the twin drops from 65 control points with graded knots at both ends to
+a plain fit (first control point (1.8e-10, 1), then (0.0082, 0.967)).
+
+Test: `scx-boolean nurbs::a_plane_tilted_through_a_net_pole_ends_its_pcurve_at_the_curves_limit`
+(twin Full-clean; three ellipsoid cuts with no violation; volumes to 1e-9). No pin PR tests to
+port (an scx fit defect). The PF3166 test is unchanged: its half dome's undecided is PF3188.
+
+Costs (instructions:u, one pinned core, best of 3, op = run less load-only; scx release
+build of the scx-boolean test program, the Boolean alone; pin release probe, one call per
+process, op = run less load 145.9M):
+- twin T2: main 345.5M, branch 218.7M (0.63x main), pin 127.3M (branch 1.72x the pin, main was
+  2.71x). The fit is cheaper: no graded knots at the pole ends.
+- weld, x + z through +x: main 4717.5M, branch 4644.3M (0.98x). Pin not measured (time box;
+  the weld's map is a reflection, which the pin probe would build by a negative scale).
+The work added is one `boundary_collapsed` and one `pole_param_toward` per fit end whose foot
+is on a collapsed iso line.
+
+Check lines: sampled: none. retries: none (`pole_side` reads `boundary_collapsed`'s error as
+"not a pole" and keeps the Held route, decided before the fit; `pole_limit`'s error is a
+refusal, PoleTangent). slow-downs: none measured (both cases cheaper). pin-shape: none.
+solidcore bugs: none.
+
+## PF3235 as built (12-12, bad-input-2): bad input refused by name at entry
+
+Follows PF3224 + PF3225, which listed these three gaps. No pin op for any of them.
+
+- `scx_teeth::mesh::Body::placed` and `Body::turned` now return `Result<Self, TeethError>`: `TeethRefusal::AngleNotFinite` for an infinite or NaN angle, `TeethRefusal::AxisNotFinite` for a placed axis point with an infinite or NaN coordinate (the angle is named first). The axis of `placed` is a position, so the origin is valid: there is no zero-axis refusal to make. `gap` still refuses a finite place too far to measure (`MAX, MAX`). Callers (`Pair::gap_at`, `gap_with_hub_turned`, `master_spline`) propagate with `?`.
+- `Body::from_segments` also refuses a loop that does not close or is not simple, by reading `scx_planar::Polycurve::new` at `Resolution::DEFAULT` (the crossing and touching tests are scx-planar's, no second copy): `OutlineOpen` (the last segment ends beyond the resolution from the first's start, or a joint misses), `OutlineNotSimple` (`Crossing` or `Touching`), `OutlineInvalid(PlanarError)` for any other fault the planar check names (coordinate out of range, a whole circle with others). Segments no longer than the resolution (a repeated point, SolidCraft's `a_corner_at_a_repeated_point...`) are left out of that check with `scx_planar::without_short`, and stay in the part. A loop of net zero area (two points, a bow tie with equal lobes) is still `OutlineNoArea`, named first.
+- `scx_planar::tidy::near` returns `Result<bool, NearError>`: `PointNotFinite`, `ToleranceNotFinite` (both before any budget is charged) and `Exhausted`. It answered `Ok(false)` for these before. No caller outside the module's tests.
+- Tests: `sc_b30_pairs::a_part_turned_or_placed_by_what_is_not_a_number_is_refused`, `sc_b30_pairs::an_outline_that_is_open_or_not_simple_is_refused`, `tidy::tests::near_refuses_a_point_or_tolerance_that_is_not_finite` (every piece kind, spent budget still names the input). Changed: `pair::parts_not_at_a_finite_place_are_refused_by_the_measurement` (the five non-finite places now refuse at `placed`; the finite far place still refuses in `gap`), `sc_b30_pairs` bodies test (its NaN `placed` then `gap` check moved to the new test).
+
+Check lines: sampled: none. retries: none. slow-downs: none (added scans: two `is_finite` checks per `placed`/`turned`; per `from_segments` one `without_short` pass and one `Polycurve::new`, which is box-tree `O(n log n)` pair tests, once per part build; `near` two `is_finite` checks). pin-shape: none. solidcore bugs: none.
+
+## PF3169 as built (12-12, foot-within-1): geom's `foot_within` reads the BL33 rule
+
+`Ctx::foot_within` (scx-blend `geom.rs`, used by `across_end_seams` to decide whether the rails' end lies on a side edge
+or on the steps' edges beyond it) still required the foot inside the edge's interval. PF3145 had moved the three
+on-edge tests of `insert.rs` to `Curve::foot_within(interval, q, inv).distance <= reach` (a foot past an end is the
+nearer end's); geom now does the same, through one free function `within_reach` (testable without a `Ctx`). A point at
+an edge's end is on the edge whichever way its foot's angle rounds; a point past an end beyond reach stays off. An
+inversion that reads no foot is still "not on it"; budget and stop still pass through.
+- Tests: `geom::tests::a_point_past_an_edges_end_within_reach_is_on_the_edge` (a line over `[0, 1]`: a point
+  `0.5 reach` past either end is on it, which the old inside-the-interval test read as off; `2 reach` past is off).
+- Flips: 0. The whole scx-blend program (2315 tests) passes unchanged; `t_rig` (10 tests, `rig_corpus_progress` gate included) passes with no line moved.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
+- slow-downs: one `foot_within` call (two curve evaluations) only for a foot outside the interval; none for an inside one.

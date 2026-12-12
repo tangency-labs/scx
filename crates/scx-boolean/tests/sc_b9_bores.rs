@@ -306,9 +306,9 @@ fn stepped_cuts_touching_along_a_line_keep_their_pieces() {
 /// disc of radius 25 about `(18.5, 4)` tangent to the back side from inside: two posts meeting
 /// only along the line `x = 18.5, y = 29`. Each column at `x` keeps
 /// `25 - sqrt(625 - (x - 18.5)^2)` of depth (the disc covers `y <= 0` there), 20 high for
-/// `x < 25` and 10 beyond: the closed form of that integral. Full-clean.
+/// `x < 25` and 10 beyond: the closed form of that integral. Full-clean: two solids sharing
+/// the line, one edge of four fins (`PF3057`, ruling B of 12-12; the pin's answer).
 #[test]
-#[ignore = "PF3057: the cut refuses ThinnerThanResolution where the pin keeps two posts"]
 fn stepped_cuts_touching_along_a_line_keep_their_posts() {
     let block0 = cuboid([0.0; 3], [31.0, 29.0, 10.0]);
     let back = cuboid([0.0, 20.0, 10.0], [25.0, 29.0, 20.0]);
@@ -318,7 +318,13 @@ fn stepped_cuts_touching_along_a_line_keep_their_posts() {
     let kept = |a: f64, b: f64| 25.0 * (b - a) - (arc_area(b - 18.5) - arc_area(a - 18.5));
     let want = 20.0 * kept(0.0, 25.0) + 10.0 * kept(25.0, 31.0);
     within(volume(&res), want, 1e-7, "posts");
-    clean_solid(&res, "posts");
+    assert_eq!(clean_solid(&res, "posts"), 2, "posts: shells");
+    assert_eq!(
+        res.edges().filter(|e| e.fins().len() == 4).count(),
+        1,
+        "posts: one edge of four fins"
+    );
+    assert!(res.removed().is_empty(), "posts: nothing opened");
 }
 
 // ---------------------------------------------------------------------------------------

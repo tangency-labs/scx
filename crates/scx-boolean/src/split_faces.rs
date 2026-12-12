@@ -351,6 +351,7 @@ pub fn split_faces(
         readings: crate::reading::Readings::default(),
         tangent: Vec::new(),
         pinch: None,
+        links: None,
     };
     let ff = FaceFace {
         sections: cuts
