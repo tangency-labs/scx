@@ -77,6 +77,7 @@ mod run_along;
 mod same_body;
 mod sc;
 mod sc_b8;
+mod sc_b9_bores;
 mod sc_cuts;
 mod sc_sheet_cuts;
 mod seam_hair;
