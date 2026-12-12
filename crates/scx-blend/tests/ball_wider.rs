@@ -3,7 +3,7 @@
 //! `ball_wider_than_a_face_along_the_edge`, `narrower_than_the_ball_by_definition`,
 //! `BlendQuadric::narrower_than_a_ball`): no section is found, and the round is refused as
 //! `TooTight`, naming the face's radius (a torus's tube's) as the size that fits, read from
-//! the face's definition. A ball as wide as the face is judged elsewhere (`closed::still`);
+//! the face's definition, only where the round builds at it (row PF3315; none here does). A ball as wide as the face is judged elsewhere (`closed::still`);
 //! a narrower ball that finds no section is refused as before. The pin has no test of its
 //! own for this; these bodies are scx's (a bowl and a ring trough with their floors filled
 //! flat), the concave circle where the floor meets the wall rounded.
@@ -123,7 +123,7 @@ fn trough(tube: f64) -> (Brep, EdgeId) {
     (b, e)
 }
 
-/// The refusal's offset and the size it names.
+/// The refusal's offset and the size it names (0: none).
 fn too_tight(got: Result<Blended, InsertError>) -> (f64, f64) {
     match got {
         Err(InsertError::Plan(PlanError::Trace {
@@ -136,13 +136,16 @@ fn too_tight(got: Result<Blended, InsertError>) -> (f64, f64) {
 }
 
 #[test]
-fn a_ball_wider_than_a_bowl_is_refused_naming_the_bowl_s_radius() {
+fn a_ball_wider_than_a_bowl_is_refused_naming_no_size() {
     let (b, e) = bowl(4.0);
     assert!(run(&b, e, 1.0).is_ok());
+    // the bowl's radius, 4, is the largest offset the wall takes, but a ball of 4 is the bowl
+    // itself and never meets the floor: it does not build, so no size is named (row PF3315)
+    assert!(run(&b, e, 4.0).is_err(), "a ball as wide as the bowl");
     for r in [4.5, 6.0] {
         let (offset, fits) = too_tight(run(&b, e, r));
         assert!((offset - r).abs() <= 1e-12, "{r}: {offset}");
-        assert!((fits - 4.0).abs() <= 1e-12, "{r}: {fits}");
+        assert_eq!(fits, 0.0, "{r}: names no size");
     }
     // narrower than the bowl, and still no section (the floor holds it off the wall's
     // centre): not this refusal
@@ -160,12 +163,15 @@ fn a_ball_wider_than_a_bowl_is_refused_naming_the_bowl_s_radius() {
 }
 
 #[test]
-fn a_ball_wider_than_a_trough_s_tube_is_refused_naming_the_tube() {
+fn a_ball_wider_than_a_trough_s_tube_is_refused_naming_no_size() {
     let (b, e) = trough(2.0);
     assert!(run(&b, e, 0.5).is_ok());
+    // a ball of the tube's 2 is the tube itself and never meets the floor: it does not
+    // build, so no size is named (row PF3315)
+    assert!(run(&b, e, 2.0).is_err(), "a ball as wide as the tube");
     let (offset, fits) = too_tight(run(&b, e, 2.5));
     assert!((offset - 2.5).abs() <= 1e-12, "{offset}");
-    assert!((fits - 2.0).abs() <= 1e-12, "{fits}");
+    assert_eq!(fits, 0.0, "names no size");
 }
 
 /// A plate (top at z = 0) with a blind bore of radius `big` about the z axis, its floor at
@@ -188,12 +194,15 @@ fn bore(big: f64) -> (Brep, EdgeId) {
 /// A cylinder is judged as the pin judges it (its `Cone` kind, `BlendQuadric`'s `Cylinder`):
 /// a ball wider than the bore it rolls inside is refused naming the bore's radius.
 #[test]
-fn a_ball_wider_than_a_bore_is_refused_naming_the_bore_s_radius() {
+fn a_ball_wider_than_a_bore_is_refused_naming_no_size() {
     let (b, e) = bore(3.0);
     assert!(run(&b, e, 1.0).is_ok());
+    // a ball of the bore's 3 stands on the axis, touching the wall along a whole circle and
+    // the floor at its centre only: it is not built, so no size is named (row PF3315)
+    assert!(run(&b, e, 3.0).is_err(), "a ball as wide as the bore");
     for r in [3.5, 5.0] {
         let (offset, fits) = too_tight(run(&b, e, r));
         assert!((offset - r).abs() <= 1e-12, "{r}: {offset}");
-        assert!((fits - 3.0).abs() <= 1e-12, "{r}: {fits}");
+        assert_eq!(fits, 0.0, "{r}: names no size");
     }
 }
