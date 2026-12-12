@@ -21,7 +21,7 @@ use scx_surface::{Contact, Surface};
 
 use super::super::loops::Side;
 use super::super::rims::{
-    Bends, Kind, Rims, Stretch, are_parallel, is_even, is_long, is_near, normal, rims, sides_touch,
+    Bends, Kind, Rims, Stretch, are_parallel, is_long, is_near, normal, rims, sides_touch,
 };
 use super::{frame, mm, tpipe};
 use crate::SsiError;
@@ -420,12 +420,6 @@ fn the_limits_of_a_stretch() {
     let over = |len: f64| Extent1d::new(50.0, 50.0 + len).unwrap();
     assert!(is_long(&over(1.001), &side));
     assert!(!is_long(&over(0.999), &side));
-
-    assert!(is_even(1e-7, 1.001e-9) && is_even(1.001e-9, 1e-7));
-    assert!(!is_even(1e-7, 0.999e-9) && !is_even(0.999e-9, 1e-7));
-    // Each distance is read as at least 1e-12.
-    assert!(is_even(0.0, 0.999e-10) && is_even(0.999e-10, 0.0) && is_even(0.0, 0.0));
-    assert!(!is_even(0.0, 1.001e-10) && !is_even(1.001e-10, 0.0));
 
     assert!(is_near(0.999 * TOL, TOL) && is_near(TOL, TOL));
     assert!(!is_near(1.001 * TOL, TOL));

@@ -93183,3 +93183,53 @@ profile, hell-f20-3's figure on the same code). Pin load-only runs spread 6.81-7
 
 retries: none (no code). slow-downs: none (no code). sampled: none. solidcore bugs: none.
 pin-shape: none. Tests: 1 added (runs), 2 ignored under PF3165; none removed.
+
+## PF3006 (wedge-open-3) as built (12-06), WIP: a rim range its pcurves prove within the coincidence is a stretch
+
+**Change.** `scx_ssi` `rims::Work::one_stretch` no longer drops a long side range whose ends' distances from the
+other patch differ by more than 100x (the pin's `size_ratio` in `find_boundary_start_points_under`, p3.rs, ported as
+`is_even`, with scx's `leaves_tangent` exception). Every stretch kept already has a pcurve on each patch whose
+certified gap (`pcurve_edge_gap`, `Work::reach`) is within the coincidence at every parameter: that is the proof the
+whole range, ends included, lies on the other patch, so the ratio is not read (coordinator ruling 12-12 "PF3006";
+docs/12 `solidcore-ratio-drops-proven-stretch`). `is_even` and `leaves_tangent` are removed. The ranged search's own
+flag cannot carry the proof here: on the band's pairs (cylinder image against the screw net) its Overlap is the
+sampled `coincident_drop` answer (flag true, `Owed::CoincidentRange`).
+
+**Band** (wedge-open-2's 144 cases: |d| 1e-7, 1e-6, 3e-6, both signs, x and y, SEAMS[0..3], u/rt/tr; test profile;
+B clean / Bd built with findings / R refused). Main 0ac6962282 vs branch:
+
+| band | axis | main | branch |
+|---|---|---|---|
+| 1e-7 | x | 0/8/16 | 0/3/21 |
+| 1e-7 | y | 15/0/9 | 24/0/0 |
+| 1e-6..3e-6 | x | 0/30/18 | 0/15/33 |
+| 1e-6..3e-6 | y | 2/13/33 | 4/5/39 |
+
+Per case: R->B 11 (y+1e-7 seams 0, 1, 3, all ops; y-1e-6 seam 1 tr/u), B->B 17, R->Bd 1, Bd->Bd 22, R->R 64, **Bd->R 29**
+(x +-1e-7..3e-6 and y-3e-6 bodies that built with Full findings or uv violations now refuse `SsiPair Unresolved`).
+No clean build is lost. rod-rim-2's 160-case census (dx 0..1e-7, SEAMS[0..3], 4 ops): k0 dx 1e-9 refused -> clean (4);
+no clean build lost; Bd -> R 15 (k0 dx 1e-7, 1e-8; k3 dx 1e-10 (with uv violations), 1e-7, 1e-8). The y+-1e-7
+clean bodies read 1.15e-10..1.18e-10 under the moved quadrature: the wedge between rim and section, dropped by
+reading the rim as the section, with no `Brep::removed` record yet (see Left).
+
+**Why the new refusals** (trace, seam 0 y+1e-6, and x+1e-7): `rims` now gives the two stretches of the rod's end rim
+(cut at x = 5.9), `rim_stretch` finds the touch, and the along reading (`Pair::answer`) marches from four starts
+(the section crossing the rod's seam at z = -1.73e-5 = -17|d|, and two on the far caps). The march stalls
+(`Stalled` at (5.9, 0.5000003, -5.0e-6), step 4.9e-7) as the wedge's section runs up into the touch at x = 5.9,
+where the walls are tangent; `along_exit` (PF3008) does not take it (the section stands up to 1.7e-5 from the rim,
+past `NEAR`). This is wedge-open-1/2's step 2: end the wedge's section at the touch side and take the stretch as
+the section there, recording the dropped strip as removed.
+
+**Left (PF3006 not done):** (1) the wedge opening in the along reading (end the section where it enters the
+stretch's coincidence strip, read by wall separation, not point distance); (2) a `Brep::removed` record + warning for
+the dropped wedge (area = rim length x along-wall width, bound area x zone) on every body that drops one, including
+the y+-1e-7 clean ones above; (3) the 29 + 15 Bd -> R cases, which (1) should turn into builds.
+
+Tests: `rod_into_thread::a_rod_moved_up_along_the_rim_reads_its_proven_stretch` (y+1e-7, SEAMS 0, 1, 3, u/rt/tr: clean,
+Full empty, volume within 1e-9). Removed: the four `is_even` assertions in `scx-ssi` `general::tests::rims::the_limits_of_a_stretch`
+(they proved the pin's ratio limits 100x / EFF_ZERO floor; the rule is gone on purpose).
+sampled: none new (stretches stay under their existing tags). solidcore bugs: `solidcore-ratio-drops-proven-stretch`
+(differs on purpose). pin-shape: none. retries: none. slow-downs: uneven ranges now go on to the pcurve fit and its
+gap (were dropped after two feet); not measured in instructions (wall time on the band's y-1e-7 cases, clean on both,
+is lower on the branch, 430-660 ms vs 600-880 ms, test profile, 6-way parallel).
+Ledger: p3.rs `find_boundary_start_points_under` stays as it is (the size_ratio line is a recorded difference).

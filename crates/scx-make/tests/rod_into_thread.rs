@@ -335,6 +335,42 @@ fn a_rod_seamed_aslant_moved_across_the_rim_ends_its_sections_at_the_touches() {
     }
 }
 
+/// PF3006: the rod moved `1e-7` along `y` ([`SEAMS`]' first, second and fourth), so that its end
+/// rim and the thread's start rim stand at most that far apart: they touch where the walls
+/// touch, and part by `1e-7` at the far side. The rim is within the coincidence of the other
+/// wall over its whole length, which its pcurves' gap proves, but its ends' distances differ by
+/// far more than the pin's factor of 100 (`size_ratio`), so it was no stretch and the survey
+/// refused the pair `Unresolved` at the touch. Read as the stretch it is (docs/12
+/// `solidcore-ratio-drops-proven-stretch`), each answer builds clean with no Full finding, at
+/// the moved rod's volume less the wedge between the rim and the walls' true section, `1.2e-10`
+/// (thinner than the resolution).
+#[test]
+fn a_rod_moved_up_along_the_rim_reads_its_proven_stretch() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    let dy = 1e-7;
+    let common = overlap_at([0.0, dy]);
+    for k in [0, 1, 3] {
+        for (op, a_is_thread, truth) in [
+            (BooleanOp::Union, true, thread + rod - common),
+            (BooleanOp::Subtract, false, rod - common),
+            (BooleanOp::Subtract, true, thread - common),
+        ] {
+            let got = run_nudged(op, a_is_thread, SEAMS[k], [0.0, dy]);
+            clean(&got);
+            let doc = Document::default();
+            let mut cx = PlainCx::new();
+            let full = scx_check::check(&got, &mut cx.cx(&doc), scx_check::Scope::Full)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            assert!(full.list.is_empty(), "seams {k} {op:?}: {:?}", full.list);
+            let v = volume(&got);
+            assert!(
+                (v - truth).abs() <= 1e-9,
+                "seams {k} {op:?} thread first {a_is_thread}: {v} vs {truth}"
+            );
+        }
+    }
+}
+
 /// The rod's and the thread's common volume by quadrature, apart from the kernel: for each
 /// `(x, z)` the rod holds `y` within `sqrt(0.16 - (x - 5.5)^2)` of `0.5`, the thread (the
 /// point turned back by its angle `t = atan2(-z, x)` about the y axis, risen `t / pi` at
