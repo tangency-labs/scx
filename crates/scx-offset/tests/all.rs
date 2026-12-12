@@ -85,6 +85,7 @@ mod sc_b12;
 mod sc_b17_shell;
 mod sc_b21_offset;
 mod sc_b24_draft;
+mod sc_b25_mass;
 mod sc_blend_record_shell;
 mod sc_hollowed_rim;
 mod shell_corner_lobes;

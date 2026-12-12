@@ -50,3 +50,16 @@ from formulas, and dedicated to the public domain (CC0, their FILE_DESCRIPTION s
 washer.step and cylinder_placed.step are copied unchanged from the same repository and commit,
 directory tests/step-conformance/, written by that suite's generator from formulas. Copyright (c)
 2026 SolidCraft contributors, licensed MIT OR Apache-2.0.
+
+synthetic-step/*.step (ten files) are copied unchanged from https://github.com/tangency-labs/solidcraft,
+directory tests/synthetic-step/step/, at commit 3ca17ff6e4 (SolidCraft's test
+synthetic_parts_read_back_their_formula_truth). Each is written entity by entity from formulas
+by SolidCraft's tools/synthetic-step/generate.py (its FILE_DESCRIPTION says so); none comes from
+another program. The closed-form truth the test checks is transcribed from that directory's
+truth.json, written by the same generator. Copyright (c) 2026 SolidCraft contributors, licensed
+MIT OR Apache-2.0.
+
+tiny_knot_span_block.step is copied unchanged from the same repository and commit, file
+tests/kernel-cases/import/3098-bspline-edges-over-tiny-knot-span/input.step (kernel case 3098). It
+is written by hand, entity by entity (its FILE_DESCRIPTION says so); none comes from another
+program. Same copyright and licence.

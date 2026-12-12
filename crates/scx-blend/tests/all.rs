@@ -220,6 +220,7 @@ mod sc;
 mod sc_b11_notched_torus;
 mod sc_b21_delete;
 mod sc_b22_delete;
+mod sc_b25_sample;
 mod sc_blend_fit;
 mod sc_chain;
 mod sc_chamfer_sides;

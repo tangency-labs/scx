@@ -89436,3 +89436,6 @@ Cost: same count of jet reads per node as before, so no added work. Not measured
 instruction count. Removed: none. retries: none. slow-downs: none. sampled: none new (the
 Defer support check is the pin's 64-station sample, unchanged). solidcore bugs: none.
 pin-shape: none.
+## PF3206 step-axis-1 as built (12-06)
+
+`scx_step` `products.rs::operator`: where `axis2` (or +Y) leaves no Y after being made square to `axis3` and `axis1`, Y is `Z` x `X`, as the pin's `solidcore-step` `read.rs::operator_axes` takes it (the standard's `second_proj_axis` derives none). An operator with `axis1` along +Y and no `axis2` now places the item (a quarter turn about Z). Test: `sc_b18_step.rs` `a_mapped_item_placed_by_an_operator_without_axis2_with_axis1_along_y` (was ignored, PF3206). docs/12 entry `step-operator-axis1-without-axis2`. Retries: none. Slow-downs: none (a cross product on a path that used to return `None`). Sampled: none. Pin-shape: none.
