@@ -718,7 +718,7 @@ pt-6c4d2a25c66ee95b#0 built MISSED pin=refused owed=PinRetry
 pt-6c560c83b33050e3#0 built sampled pin=built owed=RibTrace
 pt-6c59e27128ef5c82#0 built - pin=built -
 pt-6c649488bc94c76e#0 built - pin=built -
-pt-6c84c8dc9aeaf586#0 refused - pin=refused BL16: blend_unrolled OffFace
+pt-6c84c8dc9aeaf586#0 refused - pin=refused blend_too_large
 pt-6d18d88aae43f1b6#0 built - pin=built -
 pt-6d530d9364573fab#0 built - pin=refused -
 pt-6d5b56a63948f424#0 built - pin=built -
