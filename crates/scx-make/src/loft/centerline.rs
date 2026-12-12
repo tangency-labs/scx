@@ -311,6 +311,8 @@ pub fn loft_centerline_sheet(
                 end: None,
                 walls,
                 sources: cuts.sources(&s.plan.sources),
+                // A sheet's walls never collapse (Flat::Skin).
+                collapsed: Vec::new(),
                 certificate: s.certificate,
             },
         })
@@ -337,6 +339,7 @@ fn loft_centerline_within(
             start: faces.start,
             end: faces.end,
             walls: faces.walls,
+            collapsed: faces.collapsed,
             sources: faces.cuts.sources(&s.plan.sources),
             certificate: s.certificate,
         },
