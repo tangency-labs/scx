@@ -227,7 +227,7 @@ fn a_step_with_roles_round_trips_every_kind_of_role() {
     .unwrap();
     let f = &m.faces;
     // A maker's own roles.
-    let real = Roles::walls(&f.walls, Some(f.start), Some(f.end)).unwrap();
+    let real = Roles::walls(&f.walls, &[f.start], &[f.end]).unwrap();
     let mut h = History::default();
     h.push(Step::new(Changes::made(&m.body)).with_roles(real.clone()))
         .unwrap();
