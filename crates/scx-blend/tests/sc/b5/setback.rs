@@ -6,7 +6,8 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BlendOptions, FillError, InsertError, SetBack};
-use scx_brep::{Brep, VertexId};
+use scx_brep::op::{NotHonoured, WarningKind};
+use scx_brep::{Brep, Entity, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 
@@ -104,14 +105,113 @@ fn a_corner_set_back_8_blends_through_a_larger_patch() {
 
 /// `fillet_setback_tests.rs::a_setback_off_the_rounded_corner_is_refused`, its corner where no
 /// edge is rounded: the setbacks name the box's far corner (0, 0, 0), an end of none of the
-/// rounded edges. SolidCraft refuses it; scx builds, dropping the setbacks (PF3034). (SolidCraft's
-/// setback point at no vertex is its pick's: scx's setback names a vertex.)
+/// rounded edges. SolidCraft (and the pin) refuse it; no geometry honours it, so scx builds the
+/// rounds and names each setback by a `PickNotHonoured` warning on its edge (PF3034, the 12-12
+/// pick-warnings ruling, PF3114), never a silent drop. The body is the corner without the
+/// setbacks: the same volume, Full clean. (SolidCraft's setback point at no vertex is its
+/// pick's: scx's setback names a vertex.)
 #[test]
-#[ignore = "PF3034: a setback naming a vertex its edge does not end at is dropped, not refused"]
-fn a_setback_off_the_rounded_corner_is_refused() {
+fn a_setback_off_the_rounded_corner_builds_the_rounds_and_names_each_setback() {
     let b = box_60();
-    let r = fillet_setback(&b, &corner_edges(), 5.0, p3(0.0, 0.0, 0.0), 8.0);
-    assert!(r.is_err(), "a setback at a corner no round reaches built");
+    let edges = edges_at(&b, &corner_edges());
+    let far = vertex_at(&b, p3(0.0, 0.0, 0.0));
+    let opts = BlendOptions {
+        setbacks: edges
+            .iter()
+            .map(|&edge| SetBack {
+                edge,
+                vertex: Some(far),
+                distance: mm(8.0),
+            })
+            .collect(),
+        ..BlendOptions::default()
+    };
+    let out = with_cx(|cx| scx_blend::blend_with(&b, &[round_ask(edges.clone(), 5.0)], &opts, cx))
+        .unwrap_or_else(|e| panic!("setbacks off the corner: {e:?}"))
+        .done;
+    let named: Vec<Entity> = out
+        .report
+        .warnings
+        .iter()
+        .filter(|w| {
+            w.kind
+                == WarningKind::PickNotHonoured {
+                    why: NotHonoured::SetbackOffItsEdge { vertex: far },
+                }
+        })
+        .map(|w| w.entity)
+        .collect();
+    let mut want: Vec<Entity> = edges.iter().map(|&e| Entity::Edge(e)).collect();
+    want.sort();
+    assert_eq!(named, want, "{:?}", out.report.warnings);
+    let plain = with_cx(|cx| scx_blend::blend(&b, &[round_ask(edges, 5.0)], cx))
+        .unwrap()
+        .done;
+    assert!(
+        !plain
+            .report
+            .warnings
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::PickNotHonoured { .. })),
+        "no setback asked, none named"
+    );
+    let (v, w) = (vol(&out.body), vol(&plain.body));
+    assert!((v - w).abs() <= 1e-9 * w, "{v} vs {w} without the setbacks");
+    full_clean(&out.body, "setbacks off the corner");
+}
+
+/// A setback off its edge beside one that is honoured: the honoured one sets its corner back
+/// as alone, the other is named (PF3114). The 60 x 40 x 20 box's corner (60, 40, 20) set back
+/// 8 along its three edges, plus a fourth setback on one of them at the far corner.
+#[test]
+fn a_setback_off_its_edge_leaves_the_honoured_ones_as_they_build() {
+    let b = box_60();
+    let edges = edges_at(&b, &corner_edges());
+    let (near, far) = (
+        vertex_at(&b, p3(60.0, 40.0, 20.0)),
+        vertex_at(&b, p3(0.0, 0.0, 0.0)),
+    );
+    let set = |vertex| -> Vec<SetBack> {
+        edges
+            .iter()
+            .map(|&edge| SetBack {
+                edge,
+                vertex: Some(vertex),
+                distance: mm(8.0),
+            })
+            .collect()
+    };
+    let run = |setbacks: Vec<SetBack>| {
+        let opts = BlendOptions {
+            setbacks,
+            ..BlendOptions::default()
+        };
+        with_cx(|cx| scx_blend::blend_with(&b, &[round_ask(edges.clone(), 5.0)], &opts, cx))
+            .unwrap()
+            .done
+    };
+    let honoured = run(set(near));
+    let mut both = set(near);
+    both.push(SetBack {
+        edge: edges[0],
+        vertex: Some(far),
+        distance: mm(8.0),
+    });
+    let out = run(both);
+    let named: Vec<Entity> = out
+        .report
+        .warnings
+        .iter()
+        .filter(|w| matches!(w.kind, WarningKind::PickNotHonoured { .. }))
+        .map(|w| w.entity)
+        .collect();
+    assert_eq!(named, [Entity::Edge(edges[0])]);
+    let (v, w) = (vol(&out.body), vol(&honoured.body));
+    assert!(
+        (v - w).abs() <= 1e-9 * w,
+        "{v} vs {w} with the honoured setbacks alone"
+    );
+    assert_eq!(out.body.faces().count(), honoured.body.faces().count());
 }
 
 /// The same SolidCraft test, its setback as long as an edge there (the 20 mm upright): refused.

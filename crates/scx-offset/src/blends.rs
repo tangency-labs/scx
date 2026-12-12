@@ -269,9 +269,14 @@ fn found(
     if let Some(&left) = linked.iter().find(|l| out.iter().all(|c| c.face != **l)) {
         return Err(unsupported(left, BlendWhy::Chain));
     }
-    // Blends that meet each other are carried as one only as a chain of rounds.
+    // Under an offset, blends that meet each other are carried as one only as a chain of
+    // rounds. Under a turn each is made again at its own size on the turned body, the asks in
+    // one blend that meets them as it meets rounds asked apart, as the pin's `collect` takes
+    // each blend beside a moved face alone and puts each back at its own size (row `PF2807`:
+    // #26102's bracket with root rounds of unequal radii, the body turned first and rounded
+    // after).
     let faces: BTreeSet<FaceId> = out.iter().map(|c| c.face).collect();
-    for c in &out {
+    for c in out.iter().filter(|_| moves == Moves::Offset) {
         let Some(face) = body.face(c.face) else {
             continue;
         };

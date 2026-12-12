@@ -5361,6 +5361,7 @@ fn stretch(
         ranged: false,
         // Both of its ends are points: nothing is read by a window's end.
         read: reach,
+        bridged: None,
     }))
 }
 
@@ -5516,6 +5517,7 @@ fn crossing_runs(
                             t: over,
                             ranged: false,
                             read: reach,
+                            bridged: None,
                         });
                     }
                 }
@@ -6708,6 +6710,7 @@ fn edge_end(
                             t,
                             ranged: false,
                             read: reach,
+                            bridged: None,
                         })
                         .collect(),
                 }));

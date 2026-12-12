@@ -78,6 +78,8 @@ mod relations;
 mod removed_carried;
 mod repin_shells;
 mod ruled_extension;
+mod sc_blend_record_shell;
+mod sc_hollowed_rim;
 mod shell_corner_lobes;
 mod shell_cut_ball;
 mod shell_drilled_tip;

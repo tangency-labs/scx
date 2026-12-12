@@ -132,6 +132,11 @@ pub(crate) struct Imprint {
     /// refused (`build::splice`'s chain: seams kept, the run-on, slits), to record owing
     /// [`Owed::ScxRetry`] (PF1251), one edge per face as a pair's.
     pub(crate) spliced_late: Vec<Vec<EdgeId>>,
+    /// Each stage-2 span bridged across a gap ([`Span::bridged`](crate::contact::Span::bridged),
+    /// PF3002): the draft pieces of its edge over the span, the gap, and the edge's point
+    /// there. The result records the gap as a sampled accuracy owing `BridgeGap`, with a
+    /// warning (12-10 sub-resolution ruling (d), [`crate::build`]).
+    pub(crate) bridged: Vec<(Vec<EdgeId>, f64, Point3)>,
     /// The caller's proofs (`cx.settings.proofs`), for the pcurve writer (PF2481): under
     /// [`Proofs::Defer`] a fit or given trim seen well within its aim is not proved.
     pub(crate) proofs: Proofs,
@@ -314,7 +319,24 @@ pub(crate) fn imprint(
         .collect();
     retried.sort_unstable();
     retried.dedup();
+    // The pieces of a bridged span's edge over the span.
+    let bridged = found
+        .spans
+        .iter()
+        .filter_map(|span| {
+            let (gap, at) = span.bridged?;
+            let pieces = b.edges.get(&(span.side, span.edge)).into_iter().flatten();
+            let over = pieces
+                .filter(|p| {
+                    p.t.is_none_or(|t| t.min() <= span.t.max() && span.t.min() <= t.max())
+                })
+                .map(|p| p.edge)
+                .collect();
+            Some((over, gap, at))
+        })
+        .collect();
     Ok(Imprint {
+        bridged,
         sampled,
         runs,
         retried,

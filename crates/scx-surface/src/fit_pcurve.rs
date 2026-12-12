@@ -1236,11 +1236,43 @@ impl<'a> InverseSource<'a> {
         }
         let uv = near.map_or(uv, |near| self.seam_nearest(uv, near));
         // A procedural face's net holds its bound inside its box only: a foot past the box
-        // (a curve along the box's edge, a rounding off it) is taken on the edge.
+        // (a curve along the box's edge, a rounding off it) is taken on the edge. In a
+        // coordinate in which the net records a period, only where the edge is a foot too
+        // (under half a period off, its point within `tol` of the curve's): otherwise the
+        // foot was moved by whole periods to the walk's copy as the curve runs on across the
+        // seam, the same point of the net, and is kept (PF3016: a section round a coil's tube,
+        // walked down from the seam, was held on the seam at every sample and jumped half a
+        // turn).
+        // perf: one surface point, only where a periodic coordinate is past the box.
         Ok(if matches!(self.surface, Surface::Procedural(_)) {
-            Point2::new(
+            let edge = Point2::new(
                 uv.x.clamp(self.domain[0].min(), self.domain[0].max()),
                 uv.y.clamp(self.domain[1].min(), self.domain[1].max()),
+            );
+            let carried = |axis: ParamAxis, x: f64, at: f64| {
+                let on_edge = || {
+                    let e = if axis == ParamAxis::U {
+                        Point2::new(at, uv.y)
+                    } else {
+                        Point2::new(uv.x, at)
+                    };
+                    self.surface.point(e).distance(q) <= self.tol
+                };
+                x != at
+                    && n.period(axis)
+                        .is_some_and(|p| 2.0 * (x - at).abs() >= p || !on_edge())
+            };
+            Point2::new(
+                if carried(ParamAxis::U, uv.x, edge.x) {
+                    uv.x
+                } else {
+                    edge.x
+                },
+                if carried(ParamAxis::V, uv.y, edge.y) {
+                    uv.y
+                } else {
+                    edge.y
+                },
             )
         } else {
             uv
