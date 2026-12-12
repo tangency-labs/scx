@@ -91782,6 +91782,65 @@ the short-arc refusal slow-down (SD380).
   none. pin-shape: none. solidcore bugs: none (the pin's Mitre refusal of V3a/V3 is a pin limit,
   not a wrong answer).
 
+## PF3242 as built (12-12, fast-check-2): the check under Proofs::Defer takes Deferred gap records as stated
+
+Ruled 12-12 (coordinator, fast-check-1 D1). A check of an operation's own result (`Scope::Feature`, `Scope::Full`; `check`, `check_proved`, `check_since`, `check_edit`) in a cx under `Proofs::Defer` takes a use recorded `Basis::Deferred` with its accuracy within `min(rb, re)` as stated, `[0, acc]`, and lists `(Entity::Edge, owed)` in the new `Findings::unchecked` (the pin's `unchecked_faces`), sorted and deduplicated. `Findings::is_clean` is unchanged (no findings, nothing undecided); the new `Findings::is_proved` also asks for `unchecked` empty, for readers that need proof (export). A screen picks the route up front: `scx_surface::pcurve_seen_gap` (16 points a span, at most 512 spans; moved from scx-brep's private `seen_gap`, which now calls it: one sampler) and a use seen farther than its stated accuracy, or one the screen cannot read, is proved exactly as under Prove, so a fault keeps its certified `PcurveOffEdge`. (As first built, an edge recorded `Deferred` also settled a face no use settled; dropped in review, see "PF3242 review fixes" below.) Not changed: `gaps()`/`edge_gaps()` (the heal readers), `Scope::Import`/`Stitched`, every non-Deferred basis, every other stage (structure, clearance, tubes, radial, health, fold, loops, trims, curves, ratio limit) and every check under Prove. D2 (trusting Certified under Defer) not built, as ruled.
+
+Files: scx-check `gaps.rs` (`DeferredRecords`, `stated_deferred`, `edge_gaps`, `Found::unchecked`), `findings.rs` (`Findings::unchecked`, `is_proved`, `checked`); scx-surface `gap.rs` (`pcurve_seen_gap`); scx-brep `pcurve.rs` (`given_bound` uses it).
+
+Tests (scx-check `tests/gaps_deferred.rs`, NURBS cavity of `gaps_since`, both modes): a Deferred use within reach is unchecked under Defer in Feature, Full and `check_edit`, same findings as Prove, less work, `is_proved` false; proved under Import; the same use with its pcurve bumped ten zones is proved and found (`PcurveOffEdge`) in both modes, nothing unchecked; a Deferred use past `re` is proved (same work as Prove); a Deferred edge record settles a face its Stated 5-zone use leaves open (removed in review, replaced by `a_deferred_edge_record_never_settles_a_face`, below). No other test removed.
+
+retries: none (the screen chooses the route before any proof; no Err-driven fallback; the diff has no new `or_else`/`ok()`/`unwrap_or`).
+slow-downs: the screen's 16 point evaluations a span on each Deferred use read under Defer (`// perf:` at `stated_deferred`); measured below, net saving on every case but rail (Defer check 3.10 -> 3.05 G, its rise is on Certified records, untouched). Prove: unchanged (control column).
+sampled: none new (the screen decides no finding; a taken record keeps its own Deferred owed and is reported in `unchecked`).
+pin-shape: none.
+solidcore bugs: none.
+SolidCraft API: `scx_check::Findings` gains `unchecked: Vec<(Entity, Owed)>` and `is_proved()` (non_exhaustive struct; no literal construction outside scx-check). SolidCraft's per-feature validation under Certify Geometry off should surface `unchecked` as its unchecked set (warning, as the pin), and export should ask `is_proved()`.
+
+Measured 12-12 (instructions:u, G, one pinned P-core, hybrid counters summed, dev profile with debug assertions off; scx main 65acb6ed17 + measuring hooks vs this branch + the same hooks, never merged). Rig rows: `t_rig` replay of the case with the check as SolidCraft's per-feature validation (`check_edit(result, first operand, cx, Feature)` in the driver's proofs); check = run with the check minus the run without. Loft-shell rows (p1212..notch): the fast-check-1 shell probe, check = stage `feature` minus stage `op`. Op columns from the branch binary (the op is the same code on both sides). Verdicts: no findings and 0 undecided on every case, both sides, both modes; Prove work units identical to main on every case (control).
+
+| case | op Prove | op Defer | main Prove chk | branch Prove chk | main Defer chk | branch Defer chk | Defer chk cut | op saving | branch Defer chk rise / op saving |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| s1525 | 9.87 | 3.36 | 0.29 | 0.29 | 0.43 | 0.29 | 32% | 6.50 | -0.1% |
+| s566 | 56.00 | 50.07 | 4.62 | 4.62 | 4.96 | 1.42 | 71% | 5.93 | -53.9% |
+| v4567 | 77.77 | 54.85 | 2.48 | 2.49 | 5.38 | 5.40 | -0% | 22.91 | 12.7% |
+| r3669 | 11.42 | 11.18 | 0.22 | 0.22 | 0.22 | 0.09 | 60% | 0.24 | -55.3% |
+| r16806 | 70.27 | 40.76 | 2.13 | 2.13 | 2.21 | 0.99 | 55% | 29.51 | -3.9% |
+| b3604 | 22.56 | 14.69 | 2.22 | 2.21 | 2.37 | 0.94 | 60% | 7.87 | -16.2% |
+| f4143 | 21.39 | 7.13 | 1.63 | 1.64 | 0.53 | 0.45 | 16% | 14.26 | -8.3% |
+| b002 | 30.70 | 27.32 | 13.08 | 13.08 | 13.51 | 12.29 | 9% | 3.38 | -23.4% |
+| boss | 34.51 | 3.23 | 2.29 | 2.29 | 0.51 | 0.51 | -1% | 31.28 | -5.7% |
+| f1207 | 32.93 | 13.03 | 1.98 | 1.99 | 0.90 | 0.86 | 4% | 19.90 | -5.7% |
+| p1212 | 23.80 | 18.84 | 1.07 | 1.07 | 1.14 | 0.35 | 69% | 4.95 | -14.4% |
+| p1224 | 10.66 | 9.54 | 1.06 | 1.06 | 1.17 | 0.71 | 39% | 1.12 | -30.6% |
+| star14 | 23.83 | 21.79 | 0.92 | 0.93 | 0.95 | 0.36 | 62% | 2.04 | -28.0% |
+| l3495 | 55.47 | 28.60 | 4.21 | 4.21 | 4.21 | 2.72 | 36% | 26.86 | -5.6% |
+| rail | 124.77 | 106.58 | 2.42 | 2.39 | 3.10 | 3.05 | 1% | 18.18 | 3.6% |
+| notch | 155.08 | 112.85 | 6.56 | 6.56 | 7.16 | 3.77 | 47% | 42.24 | -6.6% |
+
+Unchecked entries under Defer: s1525 8, s566 28, v4567 1, r3669 12, r16806 21, b3604 12, f4143 3, b002 188, boss 0, f1207 1, p1212 36, p1224 36, star14 40, l3495 12, rail 0, notch 112. f1207 under `min(rb, re)`: 0.90 -> 0.86 G (v1's `rb` bound raised it to 1.16). No change on v4567, rail and boss (their Defer rise is on Certified uses against deferred surface fits, or no Deferred uses at all, as fast-check-1 found); v4567 +0.02 G and boss +0.00 G are the screen's cost on the one/no use it reads. Pin (quoted from check-scope-1209 / loft-shell-profile-1209, older bodies, not re-run): pin `CheckLevel::All` p1212 0.212, p1224 0.451, star14 0.232, l3495 0.222, rail 1.255, notch 1.285; so the Defer check is still 1.6-12x the pin's (PF2822 matter, both modes).
+
+### PF3242 review fixes (12-12, fast-check-3; defer-review-1 FIX, option (a))
+
+- **Edge-record path dropped.** `edge_gaps` under `DeferredRecords::TakeStated` no longer takes an edge's own `Basis::Deferred` record as settling a face: such a record may carry a face- or body-level deferral (`Brep::owe` / `op::settle` place one on the first free edge, `owing(note, None)` at accuracy zero, e.g. scx-offset join's `Owed::OffsetFit` / `FitWithin`; blend rails' `BlendNet`) that says nothing of the edge's distance from its faces, and "every use clean" bounds that distance only by rb, not re. Edge records are proved in both modes, as main; only Deferred use records take the D1 rule.
+- **Test removed on purpose:** `gaps_deferred::a_deferred_edge_record_settles_a_face_its_use_leaves_open` (it proved the dropped path: a Deferred edge record settling a face its 5-zone Stated use left open, and not being listed where uses settle every face). **Added:** `a_deferred_edge_record_never_settles_a_face`: the face's surface moved 3 zones along its normal, its uses Stated at 5 zones (clean), the edge recorded `Deferred { OffsetFit }` at 0 -> `EdgeOffFace` on (edge, face) in Prove and Defer, Feature and Full, same findings, nothing unchecked, equal work. It fails on the first build (same_verdicts) and passes now.
+- `Findings::is_clean` doc: under Defer it does not exclude a defect under a use in `unchecked` (defer-review-1 measured 100+ zones reported clean); readers needing proof ask `is_proved` or re-check under Prove.
+- scx-difftest: `t_fillets::keeps_contract`'s sheet check now runs in a Prove cx built from the driver's (same doc, scratch, stop, trace; budget kept), so the dual-mode gate proves what a Defer build deferred; `proofs.rs` module doc corrected (it said the check proves a deferred use itself).
+- Swap-time line added (Findings::unchecked, is_proved, export, Full under a Defer open).
+
+Re-measured 12-12 (instructions:u, G, one pinned core, 20-core non-hybrid host, dev profile with debug assertions off, each tree + the same never-merged measuring hooks; one run each). Defer check = Defer run with the check minus the Defer run without (op from the branch binary). main 527983e013; first build 47f179b7a0 (the fast-check-2 code rebased); this branch fa8faecea3 (same code as the tip, before its rebase on 57d3463509). Verdicts: no findings, 0 undecided on every case and side.
+
+| case | op Defer | main Defer chk | first build Defer chk | branch Defer chk | cut vs main | branch - first build |
+|---|---:|---:|---:|---:|---:|---:|
+| p1212 | 18.83 | 1.15 | 0.35 | 0.35 | 69% | -0.000 |
+| l3495 | 28.60 | 4.21 | 2.71 | 2.72 | 36% | +0.009 |
+| notch | 112.80 | 7.22 | 3.79 | 3.79 | 47% | +0.005 |
+| s566 | 50.07 | 4.96 | 1.42 | 1.41 | 72% | -0.014 |
+| v4567 | 54.77 | 5.49 | 5.48 | 5.48 | 0% | +0.002 |
+| b002 | 27.56 | 13.49 | 12.25 | 12.25 | 9% | +0.005 |
+
+The edge-record path saved nothing measurable on these cases (within +-0.014 G, run noise); the whole D1 saving is the use path. Feature check work units equal between first build and branch on the loft shells (p1212 17109, l3495 100591, notch 197273). Pin (quoted above, not re-run): pin All p1212 0.212, l3495 0.222, notch 1.285.
+retries: none. slow-downs: none new (the path removed only proves what main proves). sampled: none. pin-shape: none. solidcore bugs: none.
 
 ## PF3045 as built (12-06, area-swallow-pick-1): a picked edge another round of the blend takes whole is carried, and named where it adds nothing
 

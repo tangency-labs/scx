@@ -5,8 +5,10 @@
 //! call does. The progress tests compare against the same count files either way, so a run
 //! under `defer` that passes has the same outcome, topology, verdicts and refusals as under
 //! Prove, each value within its closed form's tolerance: refinement-only proofs, never a
-//! decision. CI's `fast` job runs them so. The check is the caller's and is not touched: a Full
-//! check proves a deferred use itself.
+//! decision. CI's `fast` job runs them so. The checks the drivers judge a result by run under Prove
+//! whatever the operation's proofs (`checks::checked`, t_fillets' `keeps_contract`): a check in
+//! a Defer cx takes a use recorded `Basis::Deferred` as stated and lists it in
+//! `Findings::unchecked` (row PF3242), so it would not prove what the Defer build skipped.
 
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
