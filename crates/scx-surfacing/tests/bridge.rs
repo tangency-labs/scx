@@ -2719,3 +2719,268 @@ fn a_face_held_near_its_fold_passes_the_import_check() {
         assert!(found.list.is_empty(), "case {i}: {found:?}");
     }
 }
+
+// ---- SolidCraft's blends between closed rims (row `PF3018`, batch B4; SolidCraft
+// `crates/kernel-solidcore/src/bridge_tests.rs` at 3ca17ff6e4). SolidCraft opens its tubes at
+// the rim (`unstitch`); scx's side reads the wall the blend leaves along, so the tubes here are
+// solid cylinders. ----
+
+/// The solid cylinder of radius `r` standing `h` high on `(0, 0, z0)`, its seam along `seam`.
+fn tube(z0: f64, r: f64, h: f64, seam: Vec3) -> Brep {
+    scx_make::cylinder(
+        &Frame::new(p(0.0, 0.0, z0), v(0.0, 0.0, 1.0), seam).unwrap(),
+        Length::from_mm(r),
+        Length::from_mm(h),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// The edges of `b` lying in the plane `z = h` (a cylinder's rim there).
+fn circle_rim(b: &Brep, h: f64) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => (0..=4).all(|i| {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 4.0;
+                (curve.point(t).z - h).abs() < 1e-9
+            }),
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// A closed side along `chain`, its stations starting at `seam`.
+fn rim_side<'a>(
+    body: &'a Brep,
+    chain: &'a [EdgeId],
+    order: EndOrder,
+    seam: Option<Point3>,
+) -> ChainSide<'a> {
+    ChainSide {
+        body,
+        chain,
+        order,
+        align: None,
+        seam,
+    }
+}
+
+/// The angle between two vectors, in degrees.
+fn angle_deg(a: Vec3, b: Vec3) -> f64 {
+    scx_num::fmath::acos((a.dot(b) / (a.length() * b.length())).clamp(-1.0, 1.0)).to_degrees()
+}
+
+/// How far a blend between two coaxial rims turns round the axis: the most, over 33 of its
+/// stations, of the angle between where a section starts and where it ends.
+fn worst_turn(out: &Bridged) -> f64 {
+    (0..=32)
+        .map(|i| {
+            let w = f64::from(i) / 32.0;
+            let (a, b) = (at(out, 0.0, w), at(out, 1.0, w));
+            angle_deg(v(a.x, a.y, 0.0), v(b.x, b.y, 0.0))
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The first partials `(S_u, S_v)` of a bridge's surface at `(u, w)`, read from inside.
+fn partials(out: &Bridged, u: f64, w: f64) -> (Vec3, Vec3) {
+    let side = [
+        if u >= 1.0 {
+            Approach::Below
+        } else {
+            Approach::Above
+        },
+        if w >= 1.0 {
+            Approach::Below
+        } else {
+            Approach::Above
+        },
+    ];
+    let jet = out.surface.jet::<1>([u, w], side).unwrap();
+    let [a, b] = [jet.get(1, 0).unwrap(), jet.get(0, 1).unwrap()];
+    (v(a[0], a[1], a[2]), v(b[0], b[1], b[2]))
+}
+
+/// SolidCraft `bridge_tests.rs::a_blend_between_closed_rims_lines_their_seams_up`: two coaxial
+/// R10 tubes 10 apart, the upper one turned a quarter round (its rim's seam 90° from the
+/// lower's): the blend between them at G0, G1 and G2 is the cylinder wall between, every
+/// ruling straight up the axis, none turning round it, its boundary on the rims.
+#[test]
+fn a_blend_between_closed_rims_lines_their_seams_up() {
+    let low = tube(0.0, 10.0, 30.0, v(1.0, 0.0, 0.0));
+    let high = tube(40.0, 10.0, 30.0, v(0.0, 1.0, 0.0));
+    let (rl, rh) = (circle_rim(&low, 30.0), circle_rim(&high, 40.0));
+    for order in [EndOrder::G0, EndOrder::G1, EndOrder::G2] {
+        let out = blend_between(
+            &rim_side(&low, &rl, order, None),
+            &rim_side(&high, &rh, order, None),
+            [0.0, 0.0],
+            65,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        assert!(out.closed);
+        assert!(out.blend.through < 1e-4, "{order:?}: {}", out.blend.through);
+        let turn = worst_turn(&out.blend);
+        assert!(
+            turn < 0.1,
+            "{order:?}: the blend turns {turn}° round the axis"
+        );
+        for i in 0..17 {
+            for j in 0..9 {
+                let q = at(&out.blend, f64::from(j) / 8.0, f64::from(i) / 16.0);
+                assert!(
+                    (v(q.x, q.y, 0.0).length() - 10.0).abs() < 1e-5,
+                    "{order:?}: off the wall at {q:?}"
+                );
+            }
+        }
+    }
+}
+
+/// SolidCraft `bridge_tests.rs::a_picked_seam_sets_where_a_closed_blend_starts`: the same rims,
+/// seams aligned: unpicked, no turn; the upper chain told to start a quarter round from where
+/// the lower one starts, the blend turns a quarter round the axis; seam points that are not
+/// numbers are refused.
+#[test]
+fn a_picked_seam_sets_where_a_closed_blend_starts() {
+    let low = tube(0.0, 10.0, 30.0, v(1.0, 0.0, 0.0));
+    let high = tube(40.0, 10.0, 30.0, v(1.0, 0.0, 0.0));
+    let (rl, rh) = (circle_rim(&low, 30.0), circle_rim(&high, 40.0));
+    let between = |a: Option<Point3>, b: Option<Point3>| {
+        blend_between(
+            &rim_side(&low, &rl, EndOrder::G1, a),
+            &rim_side(&high, &rh, EndOrder::G1, b),
+            [0.0, 0.0],
+            65,
+            &mut PlainCx::new().cx(&doc()),
+        )
+    };
+    let free = between(None, None).unwrap();
+    assert!(
+        worst_turn(&free.blend) < 0.1,
+        "unpicked: {}°",
+        worst_turn(&free.blend)
+    );
+    let first = at(&free.blend, 0.0, 0.0);
+    let quarter = p(-first.y, first.x, 40.0);
+    let turned = between(Some(p(first.x, first.y, 30.0)), Some(quarter)).unwrap();
+    let turn = worst_turn(&turned.blend);
+    assert!((turn - 90.0).abs() < 0.1, "a quarter round: {turn}°");
+    assert_eq!(
+        between(Some(p(f64::NAN, 0.0, 30.0)), Some(quarter)).unwrap_err(),
+        BridgeError::AlignSeam
+    );
+}
+
+/// The two boxes of SolidCraft's `a_blend_leaves_each_face_square_to_its_rim`, 40 long and 10
+/// apart in y, the second 5 higher and 3 along x, and their facing top edges.
+fn offset_boxes() -> (Brep, Brep) {
+    let bx = |o: Point3| {
+        block(
+            &Frame::new(o, v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap(),
+            [40.0, 10.0, 10.0].map(Length::from_mm),
+            &doc(),
+        )
+        .unwrap()
+        .body
+    };
+    (bx(p(0.0, 0.0, 0.0)), bx(p(3.0, 20.0, 5.0)))
+}
+
+/// The most, over the G1 blend's boundaries, of the angle its sections leave at off square to
+/// the rims (in the top faces), each side aligned towards `align`.
+fn off_square(a: &Brep, b: &Brep, align: [Option<Point3>; 2]) -> f64 {
+    let (ea, eb) = (
+        edge_at(a, p(20.0, 10.0, 10.0)),
+        edge_at(b, p(23.0, 20.0, 15.0)),
+    );
+    let mut sa = side(a, &ea, EndOrder::G1);
+    let mut sb = side(b, &eb, EndOrder::G1);
+    (sa.align, sb.align) = (align[0], align[1]);
+    let out = blend_between(&sa, &sb, [0.0, 0.0], 9, &mut PlainCx::new().cx(&doc())).unwrap();
+    let mut worst = 0.0f64;
+    for i in 0..=16 {
+        let w = f64::from(i) / 16.0;
+        for u in [0.0, 1.0] {
+            let (su, _) = partials(&out.blend, u, w);
+            worst = worst.max(angle_deg(v(0.0, su.y, su.z), su));
+        }
+    }
+    worst
+}
+
+/// SolidCraft `bridge_tests.rs::a_blend_leaves_each_face_square_to_its_rim`: unaligned, each
+/// side of the G1 blend between the offset boxes' rims leaves its top face square to its rim,
+/// so the blend's ends run on from the boxes' side faces without a corner. Its aligned half is
+/// [`a_blend_aligned_along_the_chord_leaves_along_it`].
+#[test]
+#[ignore = "PF3048: scx's unaligned blend leaves 16.70° off square (towards the other rim's middle)"]
+fn a_blend_leaves_each_face_square_to_its_rim() {
+    let (a, b) = offset_boxes();
+    let square = off_square(&a, &b, [None, None]);
+    assert!(square < 1e-6, "{square}° off square");
+}
+
+/// SolidCraft `bridge_tests.rs::a_blend_leaves_each_face_square_to_its_rim`, aligned: along the
+/// chord between the rims' middles, (3, 10, 5), each side leaves along the chord's run in its
+/// face, atan(3/10) off square.
+#[test]
+fn a_blend_aligned_along_the_chord_leaves_along_it() {
+    let (a, b) = offset_boxes();
+    let chord = v(3.0, 10.0, 5.0);
+    let along = off_square(
+        &a,
+        &b,
+        [
+            Some(p(20.0, 10.0, 10.0) + chord),
+            Some(p(23.0, 20.0, 15.0) - chord),
+        ],
+    );
+    let asked = (3f64 / 10.0).atan().to_degrees();
+    assert!(
+        (along - asked).abs() < 1e-6,
+        "{along}° off square, {asked}° asked"
+    );
+}
+
+/// SolidCraft `bridge_tests.rs::a_blend_between_closed_rims_has_no_crease_along_its_seam`: the
+/// solid of solidcore#3458's script, an R15 cylinder's bottom rim (z = 40) blended to an R25
+/// one's top rim (z = 0) with crown (3, 2.43), at G0, G1 and G2: round the closed rims the
+/// face's two sides of its seam are one point (within rounding) and one tangent plane (the sine of the angle
+/// between their normals under 1e-10).
+#[test]
+#[ignore = "PF3049: scx's closed ring blend creases 1.33e-3 rad along its seam"]
+fn a_blend_between_closed_rims_has_no_crease_along_its_seam() {
+    let high = tube(40.0, 15.0, 20.0, v(1.0, 0.0, 0.0));
+    let low = tube(-20.0, 25.0, 20.0, v(1.0, 0.0, 0.0));
+    let (rh, rl) = (circle_rim(&high, 40.0), circle_rim(&low, 0.0));
+    for order in [EndOrder::G0, EndOrder::G1, EndOrder::G2] {
+        let out = blend_between(
+            &rim_side(&high, &rh, order, None),
+            &rim_side(&low, &rl, order, None),
+            [3.0, 2.43],
+            41,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        for k in 0..=8 {
+            let u = f64::from(k) / 8.0;
+            // the pin's two sides are one control row, bit for bit; here within rounding
+            let gap = at(&out.blend, u, 0.0).distance(at(&out.blend, u, 1.0));
+            assert!(gap < 1e-12, "{order:?}: the seam opens by {gap} at u = {u}");
+            let normal = |w: f64| {
+                let (su, sv) = partials(&out.blend, u, w);
+                let n = su.cross(sv);
+                n * (1.0 / n.length())
+            };
+            let crease = normal(0.0).cross(normal(1.0)).length();
+            assert!(
+                crease < 1e-10,
+                "{order:?}: the seam bends by {crease} rad at u = {u}"
+            );
+        }
+    }
+}
