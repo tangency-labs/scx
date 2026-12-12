@@ -1241,15 +1241,17 @@ const LEAST_GROWTH: f64 = 2.0;
 /// [`LEAST_GROWTH`].
 const GROWTH_SAMPLES: usize = 8;
 
-/// The most growth [`domain_growth`] gives, in cells of [`near_cells`]'s finest size: past
-/// it the ball is left open on the domain path (row `PF2944`). A choice of method, as
-/// [`LEAST_GROWTH`]: eight times the chart box's side (a cell is `2^-7` of it), twice the
+/// The most growth [`domain_growth`] gives, in cells of [`near_cells`]'s finest size (the
+/// longer side of a cell, rows `PF3031`, `PF3033`): past it the ball is left open on the
+/// domain path (row `PF2944`). A choice of method, as [`LEAST_GROWTH`]: eight times the chart
+/// box's longer side (a cell is `2^-7` of it), twice the
 /// most any ball over the scx-check and scx-offset tests asked on 12-11 (512 cells, one ball);
 /// a ball past it is only left open, never decided.
 const MOST_GROWTH: f64 = 1024.0;
 
 /// How far [`graph_domain`] grows the face's cells, in cells of [`near_cells`]'s finest size
-/// (each `cell` wide in `u` and `v`), chosen once from the geometry before anything is proved
+/// (each `cell` wide in `u` and `v`; counted in the longer of the two sides), chosen once from
+/// the geometry before anything is proved
 /// (row `PF2923`): the polygon's boundary must map off `K`, and `K`, a convex hull, reaches
 /// past the image of a face whose trim or domain end bends away from it (1207's V15: the
 /// strip's end `v = 1` bends off the face, and `K` holds a lens up to 0.14 wide past it).
@@ -1258,7 +1260,13 @@ const MOST_GROWTH: f64 = 1024.0;
 /// `sigma` is about how far in uv `q` must move for its image to leave `K`. `sigma` is the
 /// least singular value of `P`'s Jacobian at one point, the middle of `U0`'s box: an
 /// estimate of how much `P` stretches near there, not a bound on its stretch over `U`
-/// (review chart-review-5 N3). The growth is the largest such distance, in cells, plus
+/// (review chart-review-5 N3). Being the least singular value, it bounds the stretch along
+/// `u` and along `v` alike from below, so one uv distance moves `q` far enough along either
+/// axis (rows `PF3031`, `PF3033`: on a face whose cells are far longer one way, a torus round
+/// beside a notch at 1e-7 by 1e-4 in uv or a fill patch's corner 15 times longer in `u`, the
+/// distance counted in the shorter side and grown in cells of each side grew `U` past where
+/// the face's continuation is a graph, or past [`MOST_GROWTH`], and the corner's ball was
+/// left open). The growth is the largest such distance, in cells of the longer side, plus
 /// [`LEAST_GROWTH`] so the boundary clears `K` (the least growth alone where the Jacobian
 /// is not read or is singular; a point whose `P` is not read adds nothing). A choice of
 /// method, not a bound: too little leaves the boundary's image on `K` and `covers` fails;
@@ -1320,7 +1328,7 @@ fn domain_growth(
             .fold(f64::INFINITY, f64::min);
         most = most.max(to_edge);
     }
-    let growth = most / sigma / cell.0.min(cell.1);
+    let growth = most / sigma / cell.0.max(cell.1);
     if !growth.is_finite() {
         return Some(LEAST_GROWTH);
     }
@@ -1656,7 +1664,13 @@ fn graph_domain(
             .chain(std::iter::once(foot)),
     );
     let growth = growth(&u0, cell)?;
-    let (gu, gv) = (growth * cell.0, growth * cell.1);
+    // The distance [`domain_growth`] chose, one uv length on both axes, and the least growth
+    // in each axis's own cells (rows `PF3031`, `PF3033`).
+    // perf: on long cells the domain now holds where it did not, so more balls are proved
+    // and their holes cut; rig booleans/4431 +1.61% (92.95e9 -> 94.45e9 instructions),
+    // docs/research/88 "check-undecided-1 slice 1".
+    let along = (growth - LEAST_GROWTH).max(0.0) * cell.0.max(cell.1);
+    let (gu, gv) = (along + LEAST_GROWTH * cell.0, along + LEAST_GROWTH * cell.1);
     let grow = |c: Extent2d| {
         Extent2d::from_bounds(
             c.x_min() - gu,
@@ -6484,6 +6498,44 @@ mod tests {
         let cells = [(cell, plane.box_over(cell))];
         let foot = Point2::new(0.0, 0.0);
         assert!(graph_domain(bx, &cells, foot, |_, _| Some(LEAST_GROWTH), covers_k).is_none());
+        let chosen = |u: &[Point2], c| domain_growth(&plane, u, &k, c, v, frame);
+        assert!(graph_domain(bx, &cells, foot, chosen, covers_k).is_some());
+    }
+
+    /// Rows `PF3031`, `PF3033`: on cells 20 times shorter in `v` than in `u`, the growth is
+    /// counted in the longer side (the same 102 cells as on square cells of that side), not
+    /// in the shorter one, where it would ask past [`MOST_GROWTH`] (2002 cells) and leave the
+    /// ball open; the domain grown by it leaves `K`, and grows `v` by the same uv distance.
+    #[test]
+    fn a_domain_growth_on_long_cells_is_counted_in_the_longer_side() {
+        use scx_num::frame::Frame;
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let plane = Surface::Plane(scx_surface::Plane::new(f));
+        let frame = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];
+        let v = Point3::new(0.0, 0.0, 0.0);
+        let (Some(cell), Some(about), Some(bx)) = (
+            Extent2d::from_bounds(0.0, 0.0, 0.5, 0.5),
+            Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0),
+            Extent2d::from_bounds(0.0, 0.0, 1.28, 0.064),
+        ) else {
+            panic!("boxes")
+        };
+        let k = corners_of(about).to_vec();
+        let u0 = corners_of(cell).to_vec();
+        let step = 1.28 / f64::from(1_u32 << NEAR_CELL_HALVINGS);
+        let growth = domain_growth(&plane, &u0, &k, (step, step / 20.0), v, frame);
+        assert!(
+            growth.is_some_and(|g| (g - 102.0).abs() < 1e-6),
+            "{growth:?}"
+        );
+        let covers_k = |u: &[Point2]| covers(&plane, u, &k, v, frame);
+        let cells = [(cell, plane.box_over(cell))];
+        let foot = Point2::new(0.0, 0.0);
         let chosen = |u: &[Point2], c| domain_growth(&plane, u, &k, c, v, frame);
         assert!(graph_domain(bx, &cells, foot, chosen, covers_k).is_some());
     }
