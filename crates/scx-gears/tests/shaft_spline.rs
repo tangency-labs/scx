@@ -178,12 +178,24 @@ fn a_size_left_out_is_the_shafts_own_and_is_said() {
     );
 }
 
+/// A spline smaller or larger than the shaft (PF3227): the shaft is turned down or built up
+/// to the spline's major diameter first, so the body is a shaft of that radius cut as one of
+/// its own size.
 #[test]
-fn another_size_than_the_shafts_is_refused() {
-    let n = numbers(Some(17.0), 12.0);
-    let e = run(|cx| shaft_spline(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
-        .unwrap_err();
-    assert_eq!(e.name(), "size_mismatch");
+fn another_size_than_the_shafts_turns_or_builds_the_shaft_to_it() {
+    for major in [17.0, 22.0] {
+        let n = numbers(Some(major), 12.0);
+        let (f, fit) =
+            run(|cx| shaft_spline(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
+                .unwrap();
+        assert_eq!(fit, Fit::Exact);
+        let r = major / 2.0;
+        near(
+            volume(f.body.body()),
+            PI * R * R * (H - 12.0) + area(&n, false) * 12.0 + PI * (r * r - R * R) * (H - 12.0),
+            &format!("{major}"),
+        );
+    }
 }
 
 #[test]

@@ -21,8 +21,15 @@
 //! the plane's, the quadric face's end rim (a rod lying in a block), or the plane face's own
 //! rim (a hole whose flat end touches a bore). The edge's stretch between the lines lies
 //! within the zone of the other face and bounds the opening there (PF2887). An opening that
-//! leaves solids sharing nothing (a trough touching a block's bottom along its whole length)
-//! splits the body, and is refused by the guard (clause (c), PF2784).
+//! leaves solids sharing nothing splits the body, and is refused by the guard (clause (c),
+//! PF2784), but for an exact line touch whose line is the sole link between the material
+//! either side (a trough touching a block's bottom along its whole length, a disc tangent to
+//! a block's side from inside, cut through it: two posts meeting only along the line). That
+//! wall is no wall: the exact result is two solids sharing the line, the edge of four fins
+//! (D5, the pin's answer), kept as the tangent answer ([`sole_links`], `PF3057`; ruling B of
+//! 12-12). Stage 4 keeps every exact touch it would open at its tangent answer on a first
+//! pass; the line is read on that arrangement before any mouth is cut, and only the touches
+//! that are no sole link are opened, stages 4 to 6 again.
 //!
 //! A union's crevice is the wall's twin (PF2957, Brett's Q4-A 12-11): where a cylinder lies
 //! along a plane within the zone, each solid on its own side, the cell between them is a void
@@ -47,8 +54,10 @@ use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_surface::{Closed, Surface};
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::cells::{Faces, Labels, Membership, Rule};
-use crate::classify::material_back;
+use crate::classify::{Classes, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, surface_foot};
@@ -385,9 +394,29 @@ pub(crate) fn pinches(
     Ok(false)
 }
 
+/// A draft piece's operand face, by side.
+type Owner = (Side, FaceId);
+
+/// How [`open`] answered a pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// Its closed form, as given.
+    Given,
+    /// Its opened mouth.
+    Opened,
+    /// Its closed form, the tangent line of an exact touch whose wall the mouth would open,
+    /// kept for the line to be read ([`sole_links`], `PF3057`).
+    Touching,
+}
+
 /// `answer`, the closed form for `faces` (`a`'s, then `b`'s) over the windows `uv`, or the
 /// pair's opened mouth where its tangent contact pinches a wall between two voids under
-/// `pinch` (module docs), with whether it was opened.
+/// `pinch` (module docs), with how it was answered.
+///
+/// A wall at an exact line touch ([`exact_line_touch`]) keeps its tangent answer, as
+/// [`Answer::Touching`], where `links` is `None` (stage 4's first ask) or names the pair (its
+/// line the sole link between the material either side, [`sole_links`]); it is opened where
+/// `links` does not name it.
 ///
 /// Its work is nothing for an answer with no tangent contact or a pair of other kinds; else a
 /// foot on each surface, and the mouth's closed form where the wall is pinched.
@@ -398,22 +427,23 @@ pub(crate) fn pinches(
 pub(crate) fn open(
     ops: Operands<'_>,
     pinch: Pinch,
+    links: Option<&BTreeSet<[FaceId; 2]>>,
     faces: [Face<'_>; 2],
     uv: [&Extent2d; 2],
     reach: Accuracy,
     answer: Closed<Intersection>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Closed<Intersection>, bool), BooleanError> {
+) -> Result<(Closed<Intersection>, Answer), BooleanError> {
     let [fa, fb] = faces;
     if !plane_and_quadric(fa.surface(), fb.surface()) {
-        return Ok((answer, false));
+        return Ok((answer, Answer::Given));
     }
     let Some(at) = tangent_at(&answer) else {
-        return Ok((answer, false));
+        return Ok((answer, Answer::Given));
     };
     let Some(kind) = pinched_at(ops, pinch, faces, at, budget, stop)? else {
-        return Ok((answer, false));
+        return Ok((answer, Answer::Given));
     };
     // perf: only a pinched pair pays: the mouth's curves are cut, imprinted and proved as
     // any crossing's (a ball in a box less a hair, 7.0M to 14.5M instructions; the box less
@@ -431,10 +461,186 @@ pub(crate) fn open(
                 && too_narrow(&mouth, reach.length().mm(), ops.a.resolution().zone().mm()))
                 && mouth_on_faces(faces, &mouth, reach.length().mm(), budget, stop)? =>
         {
-            Ok((mouth, true))
+            let pair = [fa.id(), fb.id()];
+            if kind == Pinched::Wall
+                && links.is_none_or(|l| l.contains(&pair))
+                && exact_line_touch(faces)
+            {
+                Ok((answer, Answer::Touching))
+            } else {
+                Ok((mouth, Answer::Opened))
+            }
         }
-        _ => Ok((answer, false)),
+        _ => Ok((answer, Answer::Given)),
     }
+}
+
+/// Whether `faces` (`a`'s, then `b`'s), a plane and a cylinder, touch exactly along a line:
+/// the cylinder's axis stands its radius off the plane within rounding at both ends of the
+/// cylinder face's extent along it (`PF3057`). The axis's distance from the plane is affine
+/// along it, so the two ends hold for every height between. A cylinder that stands off or
+/// dips in by more than rounding anywhere (a hole whose rim comes a hair short of a wall's
+/// end, a rod tilted a hair) is no exact touch; a sphere touches at a point only.
+///
+/// Its work is the cylinder face's box and two plane distances.
+fn exact_line_touch(faces: [Face<'_>; 2]) -> bool {
+    let [a, b] = faces;
+    let (plane, (cylinder, face)) = match (a.surface(), b.surface()) {
+        (Surface::Plane(p), Surface::Cylinder(c)) => (p, (c, b)),
+        (Surface::Cylinder(c), Surface::Plane(p)) => (p, (c, a)),
+        _ => return false,
+    };
+    let Some(bx) = face.bounding_box() else {
+        return false;
+    };
+    let (o, z) = (cylinder.frame().origin(), cylinder.frame().z().as_vec());
+    let (lo, hi) = bx
+        .corners()
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            let t = (*p - o).dot(z);
+            (lo.min(t), hi.max(t))
+        });
+    let (p0, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let r = cylinder.radius().mm();
+    [lo, hi].into_iter().all(|t| {
+        let at = o + z * t;
+        ((at - p0).dot(n).abs() - r).abs() <= crate::guard::feet_rounding(faces, at)
+    })
+}
+
+/// The pairs of `ff.touching` (exact line touches kept at their tangent answer, [`open`])
+/// whose line is the sole link between the material either side of it, read on the first
+/// pass's arrangement `m`, `cls` (`PF3057`, ruling B of 12-12). The pieces the selection
+/// `pinch` keeps (a solid cell on one side, a void on the other, as [`Labels::sides`] reads
+/// each) are joined across every edge but the touches' lines, and across each line's
+/// material sectors (two fins with material between them bound one piece of material, so
+/// two voids inside one solid meeting along the line are one part, F1 of linemeet-review-1);
+/// a line whose kept pieces then lie in two or more parts was the only thing joining them (a
+/// disc tangent to a block's side from inside, cut through it, leaves two posts meeting only
+/// along that line, each material sector between one post's fins). Its wall is
+/// no wall of the result: the two solids share the line, the edge of four fins (D5). A line
+/// with the material joined round it elsewhere (a hole at a wall's end) is not named, and its
+/// wall is opened (PF2786).
+///
+/// Every touch line is left out at once, so two lines that only together part the material
+/// (a ring touched at two places) are each named. A piece a coincident pair's copy stands for
+/// is not joined (its copy is), which reads no more joins than the build keeps.
+///
+/// Its work is one pass over the draft's faces and their uses, and where a line parts the
+/// pieces across edges, the radial order of each touch line's fins.
+///
+/// # Errors
+///
+/// [`BooleanError::Defect`] for a piece whose operand face is missing;
+/// [`crate::pinch::radial_order`]'s errors at a touch line (as the build's own order there).
+pub(crate) fn sole_links(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    m: &crate::imprint::Imprint,
+    cls: &Classes,
+    pinch: Pinch,
+) -> Result<BTreeSet<[FaceId; 2]>, BooleanError> {
+    // Each draft edge's pieces, with their operand faces; a touch's line is the edges between
+    // a piece of its `a` face and one of its `b` face (a section's edge, or the cylinder's
+    // seam where it lies on the line).
+    let mut fins: BTreeMap<scx_brep::EdgeId, Vec<(FaceId, Owner)>> = BTreeMap::new();
+    for (&f, &owner) in &cls.owner {
+        for u in m.draft.face(f).into_iter().flat_map(Face::uses) {
+            fins.entry(u.record().edge).or_default().push((f, owner));
+        }
+    }
+    let lines: BTreeMap<scx_brep::EdgeId, [FaceId; 2]> = fins
+        .iter()
+        .filter_map(|(&e, on)| {
+            let has = |o: Owner| on.iter().any(|&(_, w)| w == o);
+            ff.touching
+                .iter()
+                .find(|&&[fa, fb]| has((Side::A, fa)) && has((Side::B, fb)))
+                .map(|&pair| (e, pair))
+        })
+        .collect();
+    // Each kept piece, with its material side (0 its front, 1 its back).
+    let mut kept: BTreeMap<FaceId, usize> = BTreeMap::new();
+    for (&f, &(side, of)) in &cls.owner {
+        let Some(&c) = cls.class.get(&f) else {
+            continue;
+        };
+        let back = material_back(ops.of(side), of)?;
+        if let Some([front, behind]) = Labels::PLAIN.sides(ops, side, of, c, back)?
+            && pinch.solid(front) != pinch.solid(behind)
+        {
+            kept.insert(f, usize::from(pinch.solid(behind)));
+        }
+    }
+    let at: BTreeMap<scx_brep::EdgeId, Vec<FaceId>> = fins
+        .into_iter()
+        .map(|(e, on)| {
+            let mine = on
+                .into_iter()
+                .map(|(f, _)| f)
+                .filter(|f| kept.contains_key(f));
+            (e, mine.collect())
+        })
+        .collect();
+    let mut parts = crate::classify::Joins::new(kept.keys().copied());
+    for (e, faces) in &at {
+        if lines.contains_key(e) {
+            continue;
+        }
+        if let Some((&first, rest)) = faces.split_first() {
+            for &g in rest {
+                parts.join(first, g);
+            }
+        }
+    }
+    let parted = |parts: &mut crate::classify::Joins| -> BTreeSet<[FaceId; 2]> {
+        let mut named = BTreeSet::new();
+        for (e, &pair) in &lines {
+            let roots: BTreeSet<FaceId> = at
+                .get(e)
+                .into_iter()
+                .flatten()
+                .map(|&f| parts.root(f))
+                .collect();
+            if roots.len() > 1 {
+                named.insert(pair);
+            }
+        }
+        named
+    };
+    let named = parted(&mut parts);
+    if named.is_empty() {
+        return Ok(named);
+    }
+    // The parts so far are pieces joined across edges: shells, not material. Two closed
+    // voids inside one solid that meet along a line (a rod touching a cavity's face along
+    // its whole width) are two parts, though the material round them is one. A sector of
+    // space between two kept fins at a line that is material on both is one piece of it:
+    // the two faces bound one material, so join them (`PF3057` F1, linemeet-review-1).
+    // A line between two solids leaves a material sector on each side of it, each between
+    // the fins of one solid, and still parts them.
+    // perf: the radial order of each touch line's fins, only where a line parts the
+    // pieces.
+    let zone = ops.a.resolution().zone().mm();
+    for &e in lines.keys() {
+        let mine: Vec<scx_brep::Fin> = crate::pinch::radial_order(&m.draft, e, zone)?
+            .into_iter()
+            .filter(|fin| kept.contains_key(&fin.face))
+            .collect();
+        for (i, fin) in mine.iter().enumerate() {
+            let Some(next) = mine.get((i + 1) % mine.len()) else {
+                continue;
+            };
+            let material = |f: FaceId, side: usize| kept.get(&f) == Some(&side);
+            if material(fin.face, crate::pinch::after(fin.sense))
+                && material(next.face, 1 - crate::pinch::after(next.sense))
+            {
+                parts.join(fin.face, next.face);
+            }
+        }
+    }
+    Ok(parted(&mut parts))
 }
 
 /// Drops from `ff` each edge stage 4 read as lying on a face of the other side where that

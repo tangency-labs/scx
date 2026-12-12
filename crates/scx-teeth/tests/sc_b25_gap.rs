@@ -138,10 +138,19 @@ fn a_part_lying_in_the_material_of_the_other_overlaps() {
         low <= 0.1 && 0.1 <= high && high - low <= 2.0 * aim,
         "{low} {high}"
     );
-    let crossing = run(&peg.placed(0.0, Point2::new(1.5, 0.0)), &hole, aim);
+    let crossing = run(
+        &peg.placed(0.0, Point2::new(1.5, 0.0))
+            .unwrap_or_else(|e| panic!("{e}")),
+        &hole,
+        aim,
+    );
     assert!(matches!(crossing, Gap::Meeting { .. }), "{crossing:?}");
     for offset in [2.3, 2.5] {
-        let beside = run(&peg.placed(0.0, Point2::new(offset, 0.0)), &hole, aim);
+        let beside = run(
+            &peg.placed(0.0, Point2::new(offset, 0.0)).unwrap(),
+            &hole,
+            aim,
+        );
         let Gap::Overlapping { low, high, .. } = beside else {
             panic!("{offset}: {beside:?}")
         };
