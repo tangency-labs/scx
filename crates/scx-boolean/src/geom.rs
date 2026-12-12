@@ -138,6 +138,22 @@ impl<'a> Operands<'a> {
             .fold(0.0, |m: f64, x| m.max(x.abs()))
     }
 
+    /// The tolerance the closed form reads two faces at ([`Self::closed_form`]): the
+    /// resolution joined with the pair's coincidence reach for accuracies `p` and `q`.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::closed_form`]'s: a reach that is no accuracy (PF1657).
+    pub(crate) fn closed_form_tol(
+        self,
+        p: Option<Accuracy>,
+        q: Option<Accuracy>,
+    ) -> Result<f64, BooleanError> {
+        let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
+            .ok_or_else(crate::imprint::unbounded)?;
+        Ok(scx_num::units::coincident(self.a.resolution(), reach, reach).mm())
+    }
+
     /// Where two faces' surfaces `a` over `ae` and `b` over `be` meet in closed form
     /// ([`analytic::intersect`]), read at the pair's coincidence reach ([`Self::coincidence`]
     /// of accuracies `p` and `q`, PF1179): the intersector's tolerance is the largest of the
