@@ -90922,6 +90922,17 @@ Check lines: sampled: none. retries: none (`pole_side` reads `boundary_collapsed
 refusal, PoleTangent). slow-downs: none measured (both cases cheaper). pin-shape: none.
 solidcore bugs: none.
 
+## PF3235 as built (12-12, bad-input-2): bad input refused by name at entry
+
+Follows PF3224 + PF3225, which listed these three gaps. No pin op for any of them.
+
+- `scx_teeth::mesh::Body::placed` and `Body::turned` now return `Result<Self, TeethError>`: `TeethRefusal::AngleNotFinite` for an infinite or NaN angle, `TeethRefusal::AxisNotFinite` for a placed axis point with an infinite or NaN coordinate (the angle is named first). The axis of `placed` is a position, so the origin is valid: there is no zero-axis refusal to make. `gap` still refuses a finite place too far to measure (`MAX, MAX`). Callers (`Pair::gap_at`, `gap_with_hub_turned`, `master_spline`) propagate with `?`.
+- `Body::from_segments` also refuses a loop that does not close or is not simple, by reading `scx_planar::Polycurve::new` at `Resolution::DEFAULT` (the crossing and touching tests are scx-planar's, no second copy): `OutlineOpen` (the last segment ends beyond the resolution from the first's start, or a joint misses), `OutlineNotSimple` (`Crossing` or `Touching`), `OutlineInvalid(PlanarError)` for any other fault the planar check names (coordinate out of range, a whole circle with others). Segments no longer than the resolution (a repeated point, SolidCraft's `a_corner_at_a_repeated_point...`) are left out of that check with `scx_planar::without_short`, and stay in the part. A loop of net zero area (two points, a bow tie with equal lobes) is still `OutlineNoArea`, named first.
+- `scx_planar::tidy::near` returns `Result<bool, NearError>`: `PointNotFinite`, `ToleranceNotFinite` (both before any budget is charged) and `Exhausted`. It answered `Ok(false)` for these before. No caller outside the module's tests.
+- Tests: `sc_b30_pairs::a_part_turned_or_placed_by_what_is_not_a_number_is_refused`, `sc_b30_pairs::an_outline_that_is_open_or_not_simple_is_refused`, `tidy::tests::near_refuses_a_point_or_tolerance_that_is_not_finite` (every piece kind, spent budget still names the input). Changed: `pair::parts_not_at_a_finite_place_are_refused_by_the_measurement` (the five non-finite places now refuse at `placed`; the finite far place still refuses in `gap`), `sc_b30_pairs` bodies test (its NaN `placed` then `gap` check moved to the new test).
+
+Check lines: sampled: none. retries: none. slow-downs: none (added scans: two `is_finite` checks per `placed`/`turned`; per `from_segments` one `without_short` pass and one `Polycurve::new`, which is box-tree `O(n log n)` pair tests, once per part build; `near` two `is_finite` checks). pin-shape: none. solidcore bugs: none.
+
 ## PF3169 as built (12-12, foot-within-1): geom's `foot_within` reads the BL33 rule
 
 `Ctx::foot_within` (scx-blend `geom.rs`, used by `across_end_seams` to decide whether the rails' end lies on a side edge

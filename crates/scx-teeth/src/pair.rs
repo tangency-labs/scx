@@ -117,8 +117,8 @@ impl Pair {
         let turn = within(Quantity::Turn, turn, -1e6, 1e6)?;
         let (angle, axis) = self.second_at(turn);
         gap(
-            &self.first.body.placed(turn, self.first.axis),
-            &self.second.body.placed(angle, axis),
+            &self.first.body.placed(turn, self.first.axis)?,
+            &self.second.body.placed(angle, axis)?,
             aim,
             budget,
             stop,
@@ -139,11 +139,11 @@ impl Pair {
     ) -> Result<Gap, TeethError> {
         let extra = within(Quantity::Turn, extra, -1e6, 1e6)?;
         gap(
-            &self.first.body.placed(0.0, self.first.axis),
+            &self.first.body.placed(0.0, self.first.axis)?,
             &self
                 .second
                 .body
-                .placed(self.second_start + extra, self.second.axis),
+                .placed(self.second_start + extra, self.second.axis)?,
             aim,
             budget,
             stop,
