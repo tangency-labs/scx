@@ -2532,11 +2532,14 @@ fn refuse_procedural(faces: &[(Face<'_>, f64)], nets: Nets) -> Result<(), MassEr
 
 /// How far the volume of the weighted faces read with their procedural faces' nets may be
 /// from the volume with the definitions (io4, ruled 12-05): for each procedural face that
-/// is not exactly its net, its weight times a bound on its net's area times
-/// [`Procedural::bound`](scx_surface::Procedural::bound). Every point of such a net is within
-/// the bound of the definition over the whole domain, so the region between the two holds
-/// at most that volume. The area bound is the domain's area times the largest `|S_u|` and
-/// `|S_v|` over it, enclosed piece by piece. Zero for a set with no procedural face.
+/// is not exactly its net, its weight times a bound on the area of its region on the net
+/// times [`Procedural::bound`](scx_surface::Procedural::bound). Every point of such a net is
+/// within the bound of the definition over the whole domain, so the region between the
+/// face's part of the net and its part of the definition holds at most that volume. The
+/// area bound is the area of the face's uv box ([`region_box`]) times the largest `|S_u|`
+/// and `|S_v|` over it, enclosed copy for copy on the net. It was the whole domain's
+/// (PF3163): a coil's lens of 1.5e-6 cut off one turn's tube carried the pad of the whole
+/// two-turn tube, 6.6e-3, and its sign never showed. Zero for a set with no procedural face.
 ///
 /// # Errors
 ///
@@ -2557,13 +2560,9 @@ fn net_pad(faces: &[(Face<'_>, f64)]) -> Result<f64, MassError> {
             return Err(refused());
         };
         let net = p.net();
-        let d = net.domain();
-        let box_ = [
-            Ivl::new(d.x_min(), d.x_max()),
-            Ivl::new(d.y_min(), d.y_max()),
-        ];
+        let box_ = region_box(net, f.uv_box());
         let jet = net
-            .partials_over::<1>(box_, 0, About::Middle)
+            .partials_over_copies::<1>(box_, About::Middle)
             .map_err(|_| refused())?;
         let size = |v: Option<[Ivl; 3]>| -> Option<f64> {
             let v = v?;
@@ -2577,7 +2576,7 @@ fn net_pad(faces: &[(Face<'_>, f64)]) -> Result<f64, MassError> {
         let (Some(su), Some(sv)) = (su, sv) else {
             return Err(refused());
         };
-        let span = round_up(round_up(d.x_max() - d.x_min()) * round_up(d.y_max() - d.y_min()));
+        let span = round_up(round_up(box_[0].hi - box_[0].lo) * round_up(box_[1].hi - box_[1].lo));
         let area = round_up(round_up(span * su) * sv);
         pad = round_up(pad + round_up(round_up(w.abs() * area) * bound));
         if !pad.is_finite() {
@@ -2585,6 +2584,48 @@ fn net_pad(faces: &[(Face<'_>, f64)]) -> Result<f64, MassError> {
         }
     }
     Ok(pad)
+}
+
+/// The uv box [`net_pad`] reads a procedural face's net over: the face's uv box (an
+/// enclosure of its region), on a direction with no period kept to the net's domain (a box
+/// past it by a rounding reads the domain's end); along a direction with a period it may lie
+/// copies over or across the cut, which [`NurbsSurface::partials_over_copies`] reads on the
+/// domain. The whole domain where the face has no box, or its box misses the domain along a
+/// direction with no period.
+fn region_box(net: &NurbsSurface<3>, uv: Option<Extent2d>) -> [Ivl; 2] {
+    let d = net.domain();
+    let whole = [
+        Ivl::new(d.x_min(), d.x_max()),
+        Ivl::new(d.y_min(), d.y_max()),
+    ];
+    let Some(uv) = uv else {
+        return whole;
+    };
+    let mut out = whole;
+    for (k, (axis, (lo, hi))) in [
+        (ParamAxis::U, (uv.x_min(), uv.x_max())),
+        (ParamAxis::V, (uv.y_min(), uv.y_max())),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Some(own) = out.get_mut(k) else {
+            continue;
+        };
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+            return whole;
+        }
+        if net.period(axis).is_some() {
+            *own = Ivl::new(lo, hi);
+        } else {
+            let (lo, hi) = (lo.max(own.lo), hi.min(own.hi));
+            if lo > hi {
+                return whole;
+            }
+            *own = Ivl::new(lo, hi);
+        }
+    }
+    out
 }
 
 /// `v` widened by `pad` both ways.
@@ -3786,6 +3827,40 @@ mod tests {
         let far = padded(Ivl::new(1.0, 2.0), 5e-12);
         assert!(far.lo > 0.0 && far.lo <= 1.0 - 5e-12 && far.hi >= 2.0 + 5e-12);
         assert_eq!(padded(near, 0.0), near);
+    }
+
+    /// PF3163: the net is read over the face's own uv box, not the whole domain. Along a
+    /// direction with a period the box is kept as it lies (copies over, or across the cut:
+    /// [`NurbsSurface::partials_over_copies`] reads it on the domain); along one without, it
+    /// is kept to the domain, and a box that misses the domain, or no box, reads the whole.
+    #[test]
+    fn a_net_pad_reads_the_face_s_own_box() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        // a square tube, closed in u (the last column is the first), open in v
+        let ring = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+        let mut pts = Vec::new();
+        for [x, y] in ring {
+            for z in [0.0, 2.0] {
+                pts.push([x, y, z]);
+            }
+        }
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(ku, kv, Net::new(5, 2, pts).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap();
+        let whole = [Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0)];
+        let ivls = |b: [Ivl; 2]| [b[0].lo, b[0].hi, b[1].lo, b[1].hi];
+        assert_eq!(ivls(region_box(&net, None)), ivls(whole));
+        let on = |a: f64, b: f64, c: f64, d: f64| Extent2d::from_bounds(a, b, c, d);
+        // a period over and across the cut in u; past the domain's end in v by a rounding
+        let b = region_box(&net, on(1.9, 0.4, 2.1, 1.0 + 1e-15));
+        assert_eq!(ivls(b), [1.9, 2.1, 0.4, 1.0]);
+        assert!(net.partials_over_copies::<1>(b, About::Middle).is_ok());
+        // missing the domain in v: the whole domain
+        assert_eq!(ivls(region_box(&net, on(0.1, 1.5, 0.2, 1.6))), ivls(whole));
     }
 
     /// No procedural face: no pad.

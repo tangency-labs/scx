@@ -2125,12 +2125,21 @@ fn tanh_sinh(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
 /// `[max(c, R - r), R + r]`, read by the tanh-sinh rule. The coils are moved up `r + 0.1`,
 /// clear of the block's floor. Main measured the first coil's part 1.6e-9 off (14.62519028
 /// against 14.62519025), and gave up on others.
+///
+/// PF3163: a plane `x = R + r - 1e-3` cuts a lens of about 5e-6 off each turn. The
+/// placement's volume sign of a lens padded it by its net's distance from the sweep over
+/// the whole tube's area (6.6e-3 on the first such coil), so the sign never showed
+/// (`SignUndecided`); the pad now reads the lens face's own uv box.
 #[test]
 fn a_coil_cut_by_a_plane_through_its_tube_measures() {
     for (big_r, r, pitch, turns, c) in [
         (5.0, 0.8, 4.0, 2.0, 4.6_f64),
         (2.5, 0.3, 1.5, 4.0, 2.35),
         (1.0, 0.9, 2.0, 2.0, 0.55),
+        // PF3163: x = R + r - 1e-3 cuts a lens of about 5e-6 off each turn's tube
+        (4.0, 0.5, 4.0, 2.0, 4.499),
+        (5.0, 0.8, 4.0, 2.0, 5.799),
+        (2.5, 0.3, 1.5, 4.0, 2.799),
     ] {
         let tube = go(
             "transform",
