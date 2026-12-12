@@ -112,6 +112,7 @@ mod revolve_sheet_tp;
 mod rod_into_thread;
 mod round;
 mod sc_perforated;
+mod sc_section_blend;
 mod screw;
 mod screw_axis;
 mod screw_boolean;

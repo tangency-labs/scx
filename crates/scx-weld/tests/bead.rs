@@ -501,6 +501,46 @@ fn hostile_sizes_are_refused() {
     }
 }
 
+/// SolidCraft's `kernel-solidcore/src/foot_blend.rs::a_chord_foot_blend_in_a_corner_is_the_prism_under_its_chord`
+/// (row `PF3018` batch B5): a 2 mm wall standing on a 20 x 10 x 2 plate as one body (here the
+/// L prism, the same solid as SolidCraft's union), 3 mm legs and no sagitta along the inside
+/// corner make the prism under the chord, half of 3 x 3 over the 10 mm corner, 45 mm³; a leg
+/// of zero is refused.
+#[test]
+fn a_chord_foot_blend_in_a_corner_is_the_prism_under_its_chord() {
+    let outer = vec![
+        line(p(0.0, 0.0), p(20.0, 0.0)),
+        line(p(20.0, 0.0), p(20.0, 2.0)),
+        line(p(20.0, 2.0), p(2.0, 2.0)),
+        line(p(2.0, 2.0), p(2.0, 12.0)),
+        line(p(2.0, 12.0), p(0.0, 12.0)),
+        line(p(0.0, 12.0), p(0.0, 0.0)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+    let ell = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::ZERO, mm(10.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let joint = |l: Legs| Joint {
+        edge: edge_at(&ell, 2.0, 2.0),
+        legs: l,
+        along: None,
+        across: None,
+    };
+    let b = run(&ell, joint(legs(3.0, 3.0)), Crown::Flat).unwrap();
+    assert_solid(&b.done.body);
+    close(volume(&b.done.body), 45.0, 1e-9);
+    assert!(matches!(
+        run(&ell, joint(legs(0.0, 3.0)), Crown::Flat),
+        Err(BeadError::Refused(_))
+    ));
+}
+
 #[test]
 fn along_off_the_edge_is_refused() {
     let c = corner(FRAC_PI_2);
