@@ -93234,3 +93234,54 @@ retries: none (the scope and the swept refusal are decided before any build). sl
 bracket's refusal 2.18 M -> 10.52 M (named fit); `mitred_past` per swept turn, not measured.
 pin-shape: none.
 solidcore bugs: none.
+
+## PF3037 + PF3030 review fixes as built (12-06, blend-pick-2)
+
+pick-review-1 (FIX narrow) on blend-pick-1's slice.
+
+**`faces_fit` under `FitScope::OffKept` sizes lazily.** blend-pick-1's `edge_bound` ran
+`largest_size_on_its_faces` for every asked edge and kept two leasts, so with rolled and
+non-rolled edges mixed every non-rolled edge's search was wasted (the answer is the rolled
+edges' least, main's). Now `edge_sizing` reads an edge up to the search (`EdgeSizing`: the ball
+on the faces it rolls on, the kind, the rolled sides) and `EdgeSizing::fit` runs the search.
+Under `OffKept` an edge that does not roll is remembered unsized; only if no asked edge rolled
+are the remembered edges sized. On the rolled path the searches are main's again; on the
+no-roll path (the bracket, the stepped bar) the work is blend-pick-1's, with no second read of
+the ball. One `LeastFit`, no second least.
+
+**`mitred_past`: the far corner must be a mitre, and no bare constant.** (a) `classify` is split:
+`turn` holds the turn's own refusals (up to the rounds' far ends) and returns the shared face
+and radius; `classify` adds the far-end checks (`short_round`, `mitred_past`). `mitred_past`
+now returns `None` where the far vertex's corner is itself a swept turn (`sweeps`: `turn` and
+`short_round` pass it), whose trim stays on its own section; `sweeps` does not read that
+corner's far ends, so the check does not recurse. A far corner asked Mitre per edge that would
+otherwise sweep is read as a swept turn there (`classify` has only the `auto` flag, not the
+per-edge rules): that errs toward main's answer, never a wrong build. (b) The line case's
+`k.abs() > 1e-12` (k = d . mo) is now `k.abs() * length > tol`: the rails are read to within
+the approximation tolerance, so the crossing is placed to within `tol / |k|` along the edge;
+rails parallel within the tolerance over the edge's length have no crossing on it that the
+reading decides (the same form as `classify`'s square-within-tol-over-radius). A collinear
+far round (a split edge) now never reads a crossing out of rounding.
+
+**Tests.** New `run_out::a_rolled_rail_among_plain_rounds_names_its_own_fit` (the PF1143
+prism's rolled left bottom edge asked with two edges that do not roll: the refusal names the
+rolled edge's 1.8359 alone). Nothing removed. The existing PF3037/PF3030 tests pass unchanged.
+
+**Cost** (instructions:u, op alone, best of 3 on one P-core, scx test profile with debug
+assertions off, one host; main = main's scx-blend src, branch = blend-pick-1's tip):
+| case | main | blend-pick-1 | this |
+|---|---|---|---|
+| L bracket at 36 (refused; no edge rolls) | 2.00 M | 12.13 M | 12.13 M |
+| stepped bar concave 8 (refused; no edge rolls) | 2.00 M | 11.32 M | 11.32 M |
+| arm and boss at 38 (refused; the one edge rolls) | 62.31 M | 62.30 M | 62.30 M |
+| arm and boss at 38 + two edges at 1 (refused; mixed) | 92.42 M | 94.67 M | 92.41 M |
+| notched pin r 0.05 (main refused, built here) | 120.0 M | 490.28 M | 490.28 M |
+The mixed refusal is back to main's cost (the wasted searches were 2.26 M, 2.4 %); `sweeps`
+adds nothing measurable on the notched pin. The no-roll refusals keep blend-pick-1's cost
+(they name the fit now; pin 176.2 M on the bracket). Pin on the notched pin: 7163.5 M
+(blend-pick-1's figure).
+
+**Fillets count files re-blessed** (separate commit): 22 stale lines on main, all equal or better (three unsupported -> built where the pin refuses, 20176 #8 failed -> built, eighteen lose their sampled tag); none moved by this row.
+
+Check lines: sampled: none. retries: none. slow-downs: none new (the no-roll refusals' named
+fit as declared in blend-pick-1's section). pin-shape: none. solidcore bugs: none.
