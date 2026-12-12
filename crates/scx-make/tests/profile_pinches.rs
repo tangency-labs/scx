@@ -675,7 +675,7 @@ fn a_pinched_profile_sweeps_along_a_straight_line_as_its_extrusion() {
                 }
                 Err(e) => failed.push(format!("{case}: {e}")),
             }
-            if m.faces.walls.len() != along.len() || m.faces.start.is_none() {
+            if m.faces.walls.len() != along.len() || m.faces.start.is_empty() {
                 failed.push(format!("{case}: faces {:?}", m.faces));
             }
         }
@@ -839,7 +839,7 @@ fn a_pinched_profile_by_laws_along_a_smooth_path_keeps_its_holes() {
                 }
                 Err(e) => failed.push(format!("{case}: {e}")),
             }
-            if m.faces.start.is_none() || m.faces.end.is_none() {
+            if m.faces.start.is_empty() || m.faces.end.is_empty() {
                 failed.push(format!("{case}: faces {:?}", m.faces));
             }
         }

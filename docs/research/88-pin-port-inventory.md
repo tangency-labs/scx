@@ -91782,6 +91782,158 @@ the short-arc refusal slow-down (SD380).
   none. pin-shape: none. solidcore bugs: none (the pin's Mitre refusal of V3a/V3 is a pin limit,
   not a wrong answer).
 
+## PF3067 as built (12-06, area-tube-bridge-1): the blend between offset tubes builds at G1, G2 and G3
+
+SolidCraft's `bridge_tests.rs::a_blend_between_offset_tubes_reads_stations_on_the_walls_seams` (PF3018 B11): the top rim
+(z 30) of an open tube r10 about z blended to the bottom rim (z 50) of a tube r6 about (8, 0), 41 stations. scx refused it
+`Frames(Defect "no outgoing span is consistent")` when the row was filed. It builds on main since PF3048: the unaligned
+side now leaves across the rim (`scx_make::section_frames_across`), square to the chain in the wall, so the leave
+direction is the wall's axis to rounding and `frame_at`'s outgoing side settles at once; the frame along the direction
+towards the other rim's middle (the old `Along` reading) is what flipped sides there. No code change in this slice: the
+ignored test is un-ignored.
+
+- Tests: `sc_b11_surfaces.rs::a_blend_between_offset_tubes_reads_stations_on_the_walls_seams` un-ignored (G1, G2, G3; both
+  rims within 1e-3 at every station). Pin test ported (that test). The pin's one-sided `gap < 1e-3` reads the whole
+  boundary row; scx reads the stations, which the blend passes through (`Between::through`): coverage between the
+  stations is PF3068's question (the boundary gap).
+- Pin (`kernel-solidcore` `blend_between`, release probe, instructions:u, one P-core, op = run minus load-only run): builds
+  at G1/G2/G3 with boundary gap 1.137e-4; 89.27M / 90.26M / 90.39M.
+- scx (test profile, debug assertions on, the test minus an empty run): 55.99M for all three orders together
+  (both tubes built, 2 x 41 frames, three blends), about 0.21x the pin's three ops.
+
+Check lines: sampled: none. retries: none. slow-downs: none (no code change). pin-shape: none. solidcore bugs: none.
+## PF3258 + PF3259 as built (12-06, area-tilt-touch-1): a hole tilted 1e-6 at a block's side builds the exact body
+
+**Before.** PF3189's block 31 x 29 x 10 less the disc of radius 25 about (18.5, 4), tilted `t`
+about x at the bottom's pivot (z = -1), cut through. On main the exact touch builds two posts
+at an edge of four fins, Full clean (PF3057). Tilts up to 9e-7 and the disc moved 5e-6 either
+way open a mouth and refuse `ThinnerThanResolution` (PF3189; thin-res-1's sites). At
+`t = 1e-6` the mouth rule (PF2937: lean over the half height `>=` half the zone) gives no
+mouth. Leaning into the side, the cut built two posts with one Full finding,
+`VertexNotManifold`. Leaning away, it failed `Defect(LooseSection)`.
+
+**Ruling** (coordinator, 12-12, for review; asked by tilt-touch-1). The brief read these
+tilts as lying within the zone of the touch. They do not wholly: the tangent ruling stands
+`t (z + 1)` off the side, 1e-6 at the bottom and 1.1e-5 at the top, so the top millimetre
+is past the zone. That is real geometry (clause (e)), and the cut builds the exact body,
+Full clean, as PF2938 does past its quarter zone. The mouth is unchanged.
+
+**Causes and fixes.**
+- Away (PF3259), `scx-ssi` `section::cylinder`. With the plane along the axis within the
+  tolerance over the height, a pair whose ends both miss the cylinder, one by more than the
+  tolerance (so not `thin`), fell through to the half-width test. There every half-width is
+  0, and "the miss within the tolerance" at the middle read one tangent line over the whole
+  height, 1.1e-5 off the plane at the top. Both ends missing means the plane misses
+  everywhere (the miss is linear in `v`), so there is now no section. This is exact, and the
+  depth rule's tangent still needs the whole generator within the tolerance (`thin`).
+- Into (PF3258), `scx-boolean` `contact::ef`. The side's section with the hole is the exact
+  conic, which crosses the bottom edge y = 29, z = 0 at x = 18.5 +- 0.00707. The edge dips
+  1e-6 into the hole, so the curve-surface intersector read it as one touch at x = 18.5.
+  Both conic branches ended there, a vertex 0.007 off both, which the posts shared. PF2234's
+  rule (a line edge proved to cross a sphere twice, its crossings farther apart than the
+  reach, meets it at both) now covers a cylinder (`faceface::proved_cylinder_crossings`,
+  closed-form roots in intervals). It applies only where the edge's faces are all planes and
+  none reads the touch against the cylinder by the depth rule
+  (`scx_ssi::analytic::plane_touches_cylinder`, the same `section::cylinder` decision stage 4
+  makes; one implementation). Without that gate, a pocket a hair into a bore (the touch
+  strip, `api_cases::a_pocket_*`) broke.
+
+**Results** (scx and pin ba1011fe0d volumes agree to 1e-12 relative):
+
+| t (pivot -1) | main | branch | pin |
+|---|---|---|---|
+| 1e-6 into | 2 posts, VertexNotManifold, 601.83902033 | 2 posts, Full clean, 601.839020356558 | 601.839020356559, fails own check (`bug:tilted-touch-cut-fails-check`) |
+| -1e-6 away | Defect(LooseSection) | 1 solid, 7 faces, Full clean, 601.842738846885 | 601.842738846887, 8 faces, valid |
+| 2e-6 into | 2 posts, clean | same | 601.837163106175, valid |
+| -2e-6 away | 1 solid, clean | same | 601.844598836162, valid |
+
+Unchanged: the exact touch (four fins), tilts to 9e-7 and the disc moved 5e-6 (refused
+`ThinnerThanResolution`, thin-res-1's), and pivot-5 tilts of 1e-6 (refused the same way).
+
+**Tests.** `tilted_touch_split::a_hole_tilted_past_the_zone_at_a_blocks_side_builds_the_exact_body`
+covers `t` = +-1e-6 and +-2e-6: solid count, nothing opened, Full clean, the pin's volume to
+1e-10. `scx-ssi` `tangent::cylinder_under_a_plane_that_leans_off_it_past_the_tolerance_misses_it`
+gives `Empty` for both orders. None removed or re-expected. No pin test (linemeet-review-1's
+case).
+
+**Cost** (instructions:u per op, 20 ops less none, best of 3, one core, one host; scx release
+build, debug assertions off; the pin release, one call per process less load):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 1e-6 into | 14.59 M built (Full not clean) | 9.45 M built, clean (-35%) | 3175.5 M built, check fails |
+| -1e-6 away | 1.03 M Defect(LooseSection) | 4.14 M built, clean | 258.5 M built |
+| exact touch | 5.777 M built, four fins | 5.786 M (+0.16%) | not run here (84.7 M in PF3189's table) |
+
+The touch pays the new gate: its bottom and top edges' tangent hits on the hole now take the
+closed-form roots, and one plane section per plane face of the edge (`plane_touches_cylinder`).
+
+Check lines: sampled: none (the roots are interval-enclosed closed forms; the gate is the
+depth rule's own decision). retries: none (the route is picked up front from the face
+sections, with no Err-driven fallback). slow-downs: +0.16% on the exact touch (the gate
+above). It runs only for a tangent hit of a line edge on a cylinder whose roots part by more
+than the reach. pin-shape: none. solidcore bugs: `tilted-touch-cut-fails-check` (existing;
+the pin fails its own check at 1e-6 into the side too). Ledger: no pin function (scx's own
+section and contact reading).
+## PF3242 as built (12-12, fast-check-2): the check under Proofs::Defer takes Deferred gap records as stated
+
+Ruled 12-12 (coordinator, fast-check-1 D1). A check of an operation's own result (`Scope::Feature`, `Scope::Full`; `check`, `check_proved`, `check_since`, `check_edit`) in a cx under `Proofs::Defer` takes a use recorded `Basis::Deferred` with its accuracy within `min(rb, re)` as stated, `[0, acc]`, and lists `(Entity::Edge, owed)` in the new `Findings::unchecked` (the pin's `unchecked_faces`), sorted and deduplicated. `Findings::is_clean` is unchanged (no findings, nothing undecided); the new `Findings::is_proved` also asks for `unchecked` empty, for readers that need proof (export). A screen picks the route up front: `scx_surface::pcurve_seen_gap` (16 points a span, at most 512 spans; moved from scx-brep's private `seen_gap`, which now calls it: one sampler) and a use seen farther than its stated accuracy, or one the screen cannot read, is proved exactly as under Prove, so a fault keeps its certified `PcurveOffEdge`. (As first built, an edge recorded `Deferred` also settled a face no use settled; dropped in review, see "PF3242 review fixes" below.) Not changed: `gaps()`/`edge_gaps()` (the heal readers), `Scope::Import`/`Stitched`, every non-Deferred basis, every other stage (structure, clearance, tubes, radial, health, fold, loops, trims, curves, ratio limit) and every check under Prove. D2 (trusting Certified under Defer) not built, as ruled.
+
+Files: scx-check `gaps.rs` (`DeferredRecords`, `stated_deferred`, `edge_gaps`, `Found::unchecked`), `findings.rs` (`Findings::unchecked`, `is_proved`, `checked`); scx-surface `gap.rs` (`pcurve_seen_gap`); scx-brep `pcurve.rs` (`given_bound` uses it).
+
+Tests (scx-check `tests/gaps_deferred.rs`, NURBS cavity of `gaps_since`, both modes): a Deferred use within reach is unchecked under Defer in Feature, Full and `check_edit`, same findings as Prove, less work, `is_proved` false; proved under Import; the same use with its pcurve bumped ten zones is proved and found (`PcurveOffEdge`) in both modes, nothing unchecked; a Deferred use past `re` is proved (same work as Prove); a Deferred edge record settles a face its Stated 5-zone use leaves open (removed in review, replaced by `a_deferred_edge_record_never_settles_a_face`, below). No other test removed.
+
+retries: none (the screen chooses the route before any proof; no Err-driven fallback; the diff has no new `or_else`/`ok()`/`unwrap_or`).
+slow-downs: the screen's 16 point evaluations a span on each Deferred use read under Defer (`// perf:` at `stated_deferred`); measured below, net saving on every case but rail (Defer check 3.10 -> 3.05 G, its rise is on Certified records, untouched). Prove: unchanged (control column).
+sampled: none new (the screen decides no finding; a taken record keeps its own Deferred owed and is reported in `unchecked`).
+pin-shape: none.
+solidcore bugs: none.
+SolidCraft API: `scx_check::Findings` gains `unchecked: Vec<(Entity, Owed)>` and `is_proved()` (non_exhaustive struct; no literal construction outside scx-check). SolidCraft's per-feature validation under Certify Geometry off should surface `unchecked` as its unchecked set (warning, as the pin), and export should ask `is_proved()`.
+
+Measured 12-12 (instructions:u, G, one pinned P-core, hybrid counters summed, dev profile with debug assertions off; scx main 65acb6ed17 + measuring hooks vs this branch + the same hooks, never merged). Rig rows: `t_rig` replay of the case with the check as SolidCraft's per-feature validation (`check_edit(result, first operand, cx, Feature)` in the driver's proofs); check = run with the check minus the run without. Loft-shell rows (p1212..notch): the fast-check-1 shell probe, check = stage `feature` minus stage `op`. Op columns from the branch binary (the op is the same code on both sides). Verdicts: no findings and 0 undecided on every case, both sides, both modes; Prove work units identical to main on every case (control).
+
+| case | op Prove | op Defer | main Prove chk | branch Prove chk | main Defer chk | branch Defer chk | Defer chk cut | op saving | branch Defer chk rise / op saving |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| s1525 | 9.87 | 3.36 | 0.29 | 0.29 | 0.43 | 0.29 | 32% | 6.50 | -0.1% |
+| s566 | 56.00 | 50.07 | 4.62 | 4.62 | 4.96 | 1.42 | 71% | 5.93 | -53.9% |
+| v4567 | 77.77 | 54.85 | 2.48 | 2.49 | 5.38 | 5.40 | -0% | 22.91 | 12.7% |
+| r3669 | 11.42 | 11.18 | 0.22 | 0.22 | 0.22 | 0.09 | 60% | 0.24 | -55.3% |
+| r16806 | 70.27 | 40.76 | 2.13 | 2.13 | 2.21 | 0.99 | 55% | 29.51 | -3.9% |
+| b3604 | 22.56 | 14.69 | 2.22 | 2.21 | 2.37 | 0.94 | 60% | 7.87 | -16.2% |
+| f4143 | 21.39 | 7.13 | 1.63 | 1.64 | 0.53 | 0.45 | 16% | 14.26 | -8.3% |
+| b002 | 30.70 | 27.32 | 13.08 | 13.08 | 13.51 | 12.29 | 9% | 3.38 | -23.4% |
+| boss | 34.51 | 3.23 | 2.29 | 2.29 | 0.51 | 0.51 | -1% | 31.28 | -5.7% |
+| f1207 | 32.93 | 13.03 | 1.98 | 1.99 | 0.90 | 0.86 | 4% | 19.90 | -5.7% |
+| p1212 | 23.80 | 18.84 | 1.07 | 1.07 | 1.14 | 0.35 | 69% | 4.95 | -14.4% |
+| p1224 | 10.66 | 9.54 | 1.06 | 1.06 | 1.17 | 0.71 | 39% | 1.12 | -30.6% |
+| star14 | 23.83 | 21.79 | 0.92 | 0.93 | 0.95 | 0.36 | 62% | 2.04 | -28.0% |
+| l3495 | 55.47 | 28.60 | 4.21 | 4.21 | 4.21 | 2.72 | 36% | 26.86 | -5.6% |
+| rail | 124.77 | 106.58 | 2.42 | 2.39 | 3.10 | 3.05 | 1% | 18.18 | 3.6% |
+| notch | 155.08 | 112.85 | 6.56 | 6.56 | 7.16 | 3.77 | 47% | 42.24 | -6.6% |
+
+Unchecked entries under Defer: s1525 8, s566 28, v4567 1, r3669 12, r16806 21, b3604 12, f4143 3, b002 188, boss 0, f1207 1, p1212 36, p1224 36, star14 40, l3495 12, rail 0, notch 112. f1207 under `min(rb, re)`: 0.90 -> 0.86 G (v1's `rb` bound raised it to 1.16). No change on v4567, rail and boss (their Defer rise is on Certified uses against deferred surface fits, or no Deferred uses at all, as fast-check-1 found); v4567 +0.02 G and boss +0.00 G are the screen's cost on the one/no use it reads. Pin (quoted from check-scope-1209 / loft-shell-profile-1209, older bodies, not re-run): pin `CheckLevel::All` p1212 0.212, p1224 0.451, star14 0.232, l3495 0.222, rail 1.255, notch 1.285; so the Defer check is still 1.6-12x the pin's (PF2822 matter, both modes).
+
+### PF3242 review fixes (12-12, fast-check-3; defer-review-1 FIX, option (a))
+
+- **Edge-record path dropped.** `edge_gaps` under `DeferredRecords::TakeStated` no longer takes an edge's own `Basis::Deferred` record as settling a face: such a record may carry a face- or body-level deferral (`Brep::owe` / `op::settle` place one on the first free edge, `owing(note, None)` at accuracy zero, e.g. scx-offset join's `Owed::OffsetFit` / `FitWithin`; blend rails' `BlendNet`) that says nothing of the edge's distance from its faces, and "every use clean" bounds that distance only by rb, not re. Edge records are proved in both modes, as main; only Deferred use records take the D1 rule.
+- **Test removed on purpose:** `gaps_deferred::a_deferred_edge_record_settles_a_face_its_use_leaves_open` (it proved the dropped path: a Deferred edge record settling a face its 5-zone Stated use left open, and not being listed where uses settle every face). **Added:** `a_deferred_edge_record_never_settles_a_face`: the face's surface moved 3 zones along its normal, its uses Stated at 5 zones (clean), the edge recorded `Deferred { OffsetFit }` at 0 -> `EdgeOffFace` on (edge, face) in Prove and Defer, Feature and Full, same findings, nothing unchecked, equal work. It fails on the first build (same_verdicts) and passes now.
+- `Findings::is_clean` doc: under Defer it does not exclude a defect under a use in `unchecked` (defer-review-1 measured 100+ zones reported clean); readers needing proof ask `is_proved` or re-check under Prove.
+- scx-difftest: `t_fillets::keeps_contract`'s sheet check now runs in a Prove cx built from the driver's (same doc, scratch, stop, trace; budget kept), so the dual-mode gate proves what a Defer build deferred; `proofs.rs` module doc corrected (it said the check proves a deferred use itself).
+- Swap-time line added (Findings::unchecked, is_proved, export, Full under a Defer open).
+
+Re-measured 12-12 (instructions:u, G, one pinned core, 20-core non-hybrid host, dev profile with debug assertions off, each tree + the same never-merged measuring hooks; one run each). Defer check = Defer run with the check minus the Defer run without (op from the branch binary). main 527983e013; first build 47f179b7a0 (the fast-check-2 code rebased); this branch fa8faecea3 (same code as the tip, before its rebase on 57d3463509). Verdicts: no findings, 0 undecided on every case and side.
+
+| case | op Defer | main Defer chk | first build Defer chk | branch Defer chk | cut vs main | branch - first build |
+|---|---:|---:|---:|---:|---:|---:|
+| p1212 | 18.83 | 1.15 | 0.35 | 0.35 | 69% | -0.000 |
+| l3495 | 28.60 | 4.21 | 2.71 | 2.72 | 36% | +0.009 |
+| notch | 112.80 | 7.22 | 3.79 | 3.79 | 47% | +0.005 |
+| s566 | 50.07 | 4.96 | 1.42 | 1.41 | 72% | -0.014 |
+| v4567 | 54.77 | 5.49 | 5.48 | 5.48 | 0% | +0.002 |
+| b002 | 27.56 | 13.49 | 12.25 | 12.25 | 9% | +0.005 |
+
+The edge-record path saved nothing measurable on these cases (within +-0.014 G, run noise); the whole D1 saving is the use path. Feature check work units equal between first build and branch on the loft shells (p1212 17109, l3495 100591, notch 197273). Pin (quoted above, not re-run): pin All p1212 0.212, l3495 0.222, notch 1.285.
+retries: none. slow-downs: none new (the path removed only proves what main proves). sampled: none. pin-shape: none. solidcore bugs: none.
 
 ## PF3045 as built (12-06, area-swallow-pick-1): a picked edge another round of the blend takes whole is carried, and named where it adds nothing
 
@@ -92073,3 +92225,137 @@ short side steep 1.77x main (the refused matched fill's work before the fallback
 slice before. sampled: `Owed::HeightFieldRoute` (new, 190) at `place` on every plain G0
 off-plane non-Coons patch (the dart, regular 3, 5-8 rims, arrow, plus, imported pentagon, both
 steep rims); MatchedFill now recorded. pin-shape: none. solidcore bugs: none.
+
+## PF3238 as built (12-06, lone-bend-1): a profile past the axis of a bend at an end of the path, or alone
+
+- **What.** `sweep::bent::takes` (KC-1, the by-sides route) no longer needs a stretch on both sides of a reached
+  bend: a bend at the path's start or end, or a lone bend (a path of one arc piece), is swept by its two sides
+  too. Each side's revolve gives its caps where the bend ends the path; the union of the two sides merges them
+  across the axis (`MergeFaces::AcrossOperandEdges`), so `SweepFaces::start`/`end` stay one face each. A bend with
+  no stretch before it starts the group with its own near side. Still refused `TightArc` as before: a closed
+  path, a corner beside the bend, two reached bends in a row (SolidCraft's `swept_run` builds those too; not
+  ported here), a helix, any shaped (twisted/scaled) frame. Exact: the cut and the revolves are as KC-1, no
+  tolerance changed.
+- **Pin.** SolidCraft's `smlib_sweeps::swept_run` (the app layer of the pin) builds it: sides of bends with no
+  stretch go in `lead`, alone when there is no stretch at all. solidcore itself refuses: `solidcore_ops::sweep::
+  sweep_placed` with `SweepFrame::Follow` on the disc case and on the 6 x 6 square round a lone radius-2 quarter
+  bend returns `Status(1025)` (SMLib's axis-inside-face), checked with a pin probe on 12-12.
+- **Tests.** Un-ignored scx-make `sc_b33_make::a_profile_reaching_far_from_where_it_starts_is_swept_whole_round_a_bend`
+  (Simpson truth, 1e-6). New `sweep::a_profile_past_the_axis_of_a_bend_at_an_end_of_the_path_sweeps_by_sides`
+  (lone bend `39 pi`, walls `[Split, Face, Split, Face]`; bend then stretch and stretch then bend
+  `6 (60 + 25 pi / 4)`, walls `[Face, Buried, Face, Face]`; caps present). Changed on purpose (each case now
+  builds): `sweep::a_profile_past_a_bends_axis_sweeps_the_bend_by_sides` lost its lone-bend refusal check (moved,
+  as a build, to the new test); `sweep::refuses_a_tight_arc` now builds the crossing circle round one bend
+  (closed-form volume, circular-segment moment) and keeps the refusal on two quarter bends in a row;
+  `sweep_profiles::a_bend_refuses_a_profile_that_reaches_its_axis_whatever_its_turn` keeps its over/under reach
+  check on a half turn of two quarter bends and asserts one quarter bend under the reach builds; scx-frames
+  `member::a_member_refuses_tight_bends_and_an_empty_budget`: the member ending on the bend now builds,
+  `4 (40 + 3.0625 pi)` (its `TightArc` check removed on purpose: the case is no longer refused; refusal coverage
+  stays in scx-make). No other test removed.
+- **Cost** (instructions:u, one pinned core, best of 3, op alone: run with the sweep minus run without; scx from
+  the test profile, debug assertions on; the pin's probe release). Disc case (b33): main 0.033 M (refused
+  `TightArc`), branch 148.4 M (built), pin (solidcore `sweep_placed`) 4.74 M (refused 1025). Lone 6 x 6 square, bend
+  radius 2: main 0.040 M, branch 12.2 M, pin 2.03 M (refused). SolidCraft's app-side build (`swept_run`) not
+  measured (its crate is not on the build server). No change for any path `takes` took or refused before except
+  bends at a path end (now built): the rule is the same reach check, run once.
+- sampled: none. retries: none. slow-downs: none on cases built before; the newly built cases cost above (from
+  a cheap refusal). solidcore bugs: none (solidcore refuses; SolidCraft builds; scx builds the truth). pin-shape:
+  none. Ledger: no pin function (the entry is SolidCraft's `swept_run`, not in the ledger).
+
+## PF3238 caps and PF3254 as built (12-06, lone-bend-2): every cap face named; two reached bends in a row
+
+- **Caps (PF3238 ruling 12-12).** `scx_make::SweepFaces::start`/`end` are now `Vec<FaceId>`: every face of the
+  cap at each end (empty for a closed path or an open chain). A lone bend the profile reaches past, turned at
+  most half way, is two solids touching along the axis; each end's cap is now one face of each (the near
+  side's and the far side's quarter), both named. A bend at an end of the path offers both sides' caps there;
+  the unions keep what is left of each (`cornered::unite` carries every face made of a cap, `kept_all` /
+  `taken_all`, each once), one face where the two merge across the axis. Every other sweep names one face per
+  cap as before (`ends::carried`, the cornered runs and `skin` map their one face as before). Callers in scx
+  read the list; `scx_fates::Roles::swept` still takes one face per cap role (`Option<FaceId>`), so its test
+  takes the one face explicitly. Swap-time note in coord/swap-time-solidcraft.md.
+- **PF3254 (SolidCraft's `smlib_sweeps::swept_run`).** `sweep::bent::takes` drops the "no reached bend next to
+  another" rule: each reached bend needs only smooth joints (no corner) to the pieces either side it has.
+  `bent::plain` now groups as `swept_run` does: each stretch, then the sides of every bend after it up to the
+  next stretch; sides of bends before the first stretch (`lead`) join the first stretch, or are the whole
+  sweep; in each group the stretch first, then the sides nearer the path, then the far sides (ranks 0/1/2,
+  stable sort); then the groups join neighbours first as before. One difference from `swept_run`: reached
+  bends in a row that share their circle exactly and turn the same way (`bent::coaxial`, the identical-circle
+  rule of `join_circle_arcs`) turn as one bend, each side revolved once through the whole turn and each piece
+  naming the run's walls (as collinear lines name their run's one wall). Unioned quarter by quarter, the
+  circle of `refuses_a_tight_arc` round two quarters about one axis failed in the Boolean (`CornerJoin`,
+  SsiPair Unresolved at the axis, where the two sides' continuing surfaces meet); one revolve is exact and
+  needs no union. Still refused `TightArc`: a closed path, a
+  corner beside a reached bend, a helix, a shaped frame. Exact: the cut and the revolves are as KC-1, the
+  swept point set is the union of every side's revolve; no tolerance changed.
+- **Pin.** solidcore refuses: `sweep_placed` (`SweepFrame::Follow`) on the 6 x 6 square round two quarter bends
+  of radius 2 about one axis returns `Status(1025)`, on the S (second quarter turning back about an axis 4 on)
+  `SectionPastCorner { piece: 0, reach: 3, radius: 2 }` (pin probe 12-12). SolidCraft's app layer builds them
+  (`swept_run`); not run here.
+- **Tests.** New scx-make `sweep::two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides`: two quarters about
+  one axis `78 pi` (equal to one half turn, also built), after a stretch of 10 `6 (60 + 25 pi / 2)`, an S
+  `75 pi` (each far quarter disc inside the other bend's
+  near quarter disc: `a^2 + (4 + b)^2 <= 25`); Full-clean (testkit `violations`), caps present, four walls on
+  each bend; a U (a stretch of 10 each side of the half turn) overlaps itself and the second stretch buries a
+  wall of the first whole: refused `CornerWallLost { piece: 0 }` (was `TightArc`; the point set would be
+  `6 (100 + 25 pi / 2)`, row asked). Changed on purpose: `sweep::refuses_a_tight_arc`'s two-bend case now builds (`pi (pi r^2 d + 2
+  past)`, twice the quarter's moment) and its refusal check moved to a corner after the bend;
+  `sweep_profiles::a_bend_refuses_a_profile_that_reaches_its_axis_whatever_its_turn` keeps the reach
+  threshold with a corner after the bend (under refused `TightArc`, over not), and asserts both build without
+  the corner (two quarters and one). The walls do not show the threshold: a square at turn 0 cuts only
+  segments square to the axis, whose two sides merge into one plane face. The lone-bend test asserts two plane
+  cap faces at each end. No test removed.
+- **Cost** (instructions:u, one pinned core, best of 3, op alone: run with the sweep minus run without; scx test
+  profile, debug assertions on; the pin's probe release). Base is lone-bend-1 (03c073821, as main for these
+  cases). Lone quarter, 6 x 6 square, radius 2: base 12.21 M, branch 12.23 M (+0.1%, the cap lists), pin 2.03 M
+  (refused 1025). Two quarters about one axis: base 0.052 M (refused `TightArc`), branch 16.50 M (built, one
+  revolve a side), pin 2.07 M (refused 1025). S: base 0.052 M (refused), branch 112.48 M (built: three unions of
+  sides on different axes), pin 0.18 M (refused `SectionPastCorner`). SolidCraft's `swept_run` not measured.
+- sampled: none. retries: none (the coaxial run is decided up front from the path, no fallback). slow-downs:
+  the cap lists (+0.1% on the lone bend); the newly built cases above, from cheap refusals. solidcore bugs:
+  none (solidcore refuses; scx builds the truth). pin-shape: none. Ledger: no pin function (SolidCraft's
+  `swept_run`).
+
+## PF3238/PF3254 review fixes as built (12-06, lone-bend-3): bend-review-1
+
+- **Split caps.** `sweep::cornered::kept_all` pushed a left-operand face `f` only when no other piece was
+  found, so a cap the union split lost the piece that kept `f`'s id. It now names `f` while it is live (not
+  removed, not absorbed), the survivor it merged into, every piece of `split_of(f)` and the new faces whose
+  origin it is, each once. The same map carries `at_corners` (PF1706). Unit test
+  `sweep::cornered::tests::a_split_left_face_names_every_piece`: a 10 x 4 x 4 block united with a 2 x 6 x 2 bar
+  through its bottom, `split_of(bottom) = kept_all = capped`.
+- **One face as both caps (V3d).** Two quarters about centres 1e-12 apart take the union route; the near
+  sides were united first, and their caps (start and end on one plane, meeting along the axis) merged across
+  the operand edge into one face named as both caps. `bent::plain` now unites the parts of a group as the
+  stretch, then each bend's sides in path order, near side first, so a bend's far side parts the plane before
+  the next near side joins. Start `[3]` and end `[14]` (was `[3, 11]` for both), every face on the cap plane
+  named. The rest of the scx-make sweep tests (454) are unchanged. Coaxial stays exact equality (no ruling to
+  widen it).
+- **Non-clean builds.** Checked with scx's Full check (`scx_check::Scope::Full`) and the testkit oracle:
+  - V8, the disc S of equal radii: the check leaves the pair of spindle walls undecided where the bends meet
+    (SsiRefused, Unresolved at the axis). With unequal radii the union refuses `CornerJoin`. Not a narrow fix:
+    a non-line profile segment crossing the axis of either of two reached bends in a row (no stretch between)
+    is now refused `TightArc` at the first bend, decided before anything is swept (main's and the pin's answer;
+    cause row PF3280).
+  - V5c (the disc three quarters round, also as one 3/4 arc) and V9b (the square round two quarters a 1e-3
+    stretch apart): Full clean, nothing undecided, volume exact. Only the testkit oracle flags them
+    (PcurveOffEdge / UvGap at its fixed 1e-7): pcurves lift at most 1.7e-6 (the disc's spindle wall) and 5e-7
+    (the strip) off their edges, inside the 1e-5 resolution zone. The disc round a 3/4 arc between two
+    stretches, main's KC-1 route, gets the same oracle findings. Kept as builds; the tests assert Full.
+    (Open for the coordinator: if the oracle's fixed 1e-7 is the bar, these need a scope refusal. A 1e-3
+    stretch has no rule-based cut-off: 1e-2 is oracle-clean, 1e-4 flags UvGap.)
+- **Tests.** New in scx-make `sweep.rs`: `two_quarters_off_one_axis_name_distinct_whole_caps` (78 pi, Full and
+  oracle clean, one face per cap, every cap-plane face named), `a_disc_round_two_bends_in_a_row_is_refused`
+  (equal and unequal radii, `TightArc { piece: 0 }`), and
+  `a_disc_three_quarters_round_and_two_quarters_a_step_apart_are_clean`: disc `3 pi / 2 (18 pi + past) +
+  pi / 2 past` (three quarters and one arc), strip `6 (25 pi / 2 + 6 L + pi / 2 - 2 strip(L))`; Full clean, caps
+  distinct. `assert_full` added to the PF3238/PF3254 tests and `refuses_a_tight_arc`'s builds. No test removed.
+- **Cost** (instructions:u, op only, best of 3, one core, test profile, one host). Lone 6 x 6 square, radius 2:
+  main 0.041 M (refused), lone-bend-2 12.24 M, branch 12.24 M (unchanged); pin 2.03 M (refused 1025, from
+  lone-bend-1). V3d: main 0.051 M (refused), lone-bend-2 49.23 M, branch 53.80 M (+9.3%, the union order: the far
+  side meets the next near side face to face); pin not run (its coaxial sibling refuses 1025 at 2.07 M). Disc S:
+  main 0.045 M (refused), lone-bend-2 18,029 M (built, not Full clean), branch 0.021 M (refused, below main);
+  pin not run.
+- sampled: none. retries: none (the refusal and the order are decided up front from the path and profile).
+  slow-downs: V3d +9.3% over lone-bend-2 (the union order); the new up-front check is one reach per curved
+  segment per reached bend. solidcore bugs: none. pin-shape: none. Ledger: no pin function (SolidCraft's
+  `swept_run`).

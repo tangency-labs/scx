@@ -27,7 +27,7 @@ use scx_check::Contacts;
 use scx_frames::{
     Axes, Cut, End, Ends, FramesError, Member, Turn, VERTICAL_SINE, Which, member, order, reversed,
 };
-use scx_make::{FrameError, MakeError, Path, Piece, Refusal};
+use scx_make::{FrameError, Path, Piece};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
@@ -479,7 +479,7 @@ fn made(m: &Member) -> Brep {
             "a new body: no changes to an input"
         );
         assert!(framed.done.report.is_clean());
-        assert!(framed.faces.start.is_some() && framed.faces.end.is_some());
+        assert!(framed.faces.start.len() == 1 && framed.faces.end.len() == 1);
         scx_check::contract(&framed.done.body, cx, Contacts::Refused).unwrap();
         framed.done.body
     })
@@ -521,12 +521,16 @@ fn a_member_refuses_tight_bends_and_an_empty_budget() {
     let want = 4.0 * (67.75 + 3.0625 * PI);
     let got = volume(&made.done.body);
     assert!((got - want).abs() <= 1e-9 * want, "{got} {want}");
-    // Ending on the bend, the sweep's bend clearance refusal.
+    // Ending on the bend, the same without the second leg (PF3238): the bend's two sides
+    // close the sweep, the far side's quarter disc inside the first leg.
     let m = laid(&bent(10.0, 1.5, 7.0)[..2], rect(4.0, 4.0), SQUARE).unwrap();
-    match with_cx(u64::MAX, |cx| member(&m, cx)) {
-        Err(FramesError::Make(MakeError::Refused(Refusal::TightArc { piece: 1, .. }))) => {}
-        other => panic!("{other:?}"),
-    }
+    let made = with_cx(u64::MAX, |cx| member(&m, cx)).unwrap();
+    let want = 4.0 * (40.0 + 3.0625 * PI);
+    let got = volume(&made.done.body);
+    assert!(
+        (got - want).abs() <= 1e-9 * want,
+        "ending on the bend: {got} {want}"
+    );
     // Work: 3 pieces × 4 segments + 2 caps = 14 units, charged before the sweep.
     let m = laid(&bent(10.0, 5.0, 7.0), rect(2.0, 2.0), SQUARE).unwrap();
     assert!(matches!(

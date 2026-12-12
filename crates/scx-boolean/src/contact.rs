@@ -2252,7 +2252,37 @@ fn ef(
     // reach (the closed-form roots), is inside the ball between them. The intersector reads a
     // dip shallower than the reach as one touch at the nearest approach; the edge meets the
     // face at its two crossings instead, each placed as any crossing.
-    // perf: one closed-form root pair per tangent hit of a line on a sphere.
+    // PF3258: the same for a cylinder, where the edge's faces are planes none of which the
+    // plane section reads as touching the cylinder (`plane_touches_cylinder`, the depth rule
+    // over the face's whole height): there the face's section with the cylinder crosses the
+    // edge at the two roots, and the edge must meet it there (a hole tilted 1e-6 into a
+    // block's side, 1e-6 past it at the bottom and 1.1e-5 at the top: the side's section is the
+    // exact conic, but the bottom edge read one touch, the posts pinched at one vertex). Where
+    // a face does read the touch (a pocket a hair into a bore, the touch strip), the touch
+    // stands.
+    // perf: one closed-form root pair per tangent hit of a line on a sphere; for a cylinder,
+    // the root pair and one plane section per plane face of the edge.
+    let cylinder_crossings = |t: f64| -> Option<[f64; 2]> {
+        let (Curve::Line(l), Surface::Cylinder(k)) = (curve, fc.surface()) else {
+            return None;
+        };
+        let ts = crate::faceface::proved_cylinder_crossings(l, *interval, k, t, reach)?;
+        let crossed = ed.fins().all(|fin| {
+            ops.of(side)
+                .face(fin.face)
+                .is_some_and(|g| match (g.surface(), g.uv_box()) {
+                    (Surface::Plane(p), Some(pe)) => !scx_ssi::analytic::plane_touches_cylinder(
+                        k,
+                        &uv_box,
+                        p,
+                        &pe,
+                        Length::from_mm(reach),
+                    ),
+                    _ => false,
+                })
+        });
+        crossed.then_some(ts)
+    };
     let hits: Vec<CurveSurfaceHit> = hits
         .into_iter()
         .flat_map(|h| match h {
@@ -2261,15 +2291,17 @@ fn ef(
                 contact: HitContact::Tangent,
                 ..
             } if let Some(ts) =
-                crate::faceface::proved_crossings(curve, *interval, fc.surface(), t, reach) =>
+                crate::faceface::proved_crossings(curve, *interval, fc.surface(), t, reach)
+                    .or_else(|| cylinder_crossings(t)) =>
             {
                 ts.into_iter()
                     .filter_map(|t| {
                         let point = curve.point(t);
-                        let Surface::Sphere(k) = fc.surface() else {
-                            return None;
+                        let uv = match fc.surface() {
+                            Surface::Sphere(k) => k.invert(point, Some(&over)).foot().at,
+                            Surface::Cylinder(k) => k.invert(point, Some(&over)).foot().at,
+                            _ => return None,
                         };
-                        let uv = k.invert(point, Some(&over)).foot().at;
                         Some(CurveSurfaceHit::Point {
                             t,
                             uv,

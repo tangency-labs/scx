@@ -9,13 +9,19 @@
 //! it to the bend, is cut along the axis, and each side is revolved about the axis on its
 //! own ([`revolve`]: the side on the path's side and the side past the axis, which wraps
 //! round the axis the other way). The stretches between such bends sweep as before
-//! ([`super::ends::plain`]). Each stretch joins the sides of the bend after it, the side
-//! nearer the path first (the sides meet each other only along the axis, the stretch face
-//! to face), then the stretches join neighbours first ([`super::cornered::unite`]).
+//! ([`super::ends::plain`]). Each stretch joins the sides of the bends after it (up to the
+//! next stretch), the sides nearer the path first (the sides of one bend meet each other only
+//! along its axis, the stretch and the next bend's sides face to face); the sides of bends
+//! the path starts with join the first stretch the same way. Then the stretches join
+//! neighbours first ([`super::cornered::unite`]). The order is SolidCraft's `swept_run`.
 //!
 //! Taken only where it is decided whole up front ([`takes`]): an open path of lines and
-//! arcs, each such bend between two pieces that are not such bends, joined to both
-//! smoothly (no corner either side); else the walls refuse the bend as before. A profile
+//! arcs, each such bend joined smoothly (no corner) to the pieces either side it has, which
+//! may be such bends too (PF3254); else the walls refuse the bend as before. A bend at an end of
+//! the path has no stretch there: what is left of both sides' caps there is the sweep's cap
+//! ([`SweepFaces::start`], [`SweepFaces::end`]). A lone bend (PF3238) is its two sides alone;
+//! turned at most half way they meet only along the axis, so the result is two solids
+//! touching there (the swept point set), each with its own caps, all named. A profile
 //! segment the axis cuts names both its walls ([`Wall::Split`], the side nearer the path
 //! first) where both are faces of the result; a segment lying on the axis sweeps nothing
 //! ([`Wall::OnAxis`]); one whose faces all lie inside the stretches is [`Wall::Buried`]
@@ -63,6 +69,29 @@ struct Bend {
     piece: usize,
     radius: f64,
     reach: f64,
+    /// The direction in the profile's plane from the path toward the axis, and the band
+    /// about the axis within which the profile is not taken past it.
+    toward: (f64, f64),
+    near: f64,
+}
+
+impl Bend {
+    /// Whether a segment of `profile` other than a line runs from one side of the axis to
+    /// the other (by more than the band each way): a side's wall then is a spindle piece
+    /// of a surface of revolution.
+    fn cuts_a_curve(&self, profile: &Region, zone: f64) -> bool {
+        let (dx, dy) = self.toward;
+        core::iter::once(profile.outer())
+            .chain(profile.holes())
+            .flat_map(scx_planar::Loop::segments)
+            .filter(|g| !matches!(g, Segment::Line { .. }))
+            .any(|g| {
+                let one = core::slice::from_ref(g);
+                let most = reach(one, (dx, dy), zone);
+                let least = -reach(one, (-dx, -dy), zone);
+                least < self.radius - self.near && most > self.radius + self.near
+            })
+    }
 }
 
 /// For each piece of `path`, whether it is an arc whose axis the profile, carried there by
@@ -104,6 +133,8 @@ fn reached(
             piece: i,
             radius,
             reach: inward,
+            toward: (u.dot(ex), u.dot(ey)),
+            near,
         }));
     }
     Ok(out)
@@ -130,30 +161,66 @@ pub(super) fn takes(
         return Ok(false);
     }
     let n = pieces.len();
-    Ok(bends.iter().enumerate().all(|(i, b)| {
-        b.is_none()
-            || (i > 0
-                && i + 1 < n
-                && bends.get(i - 1).is_some_and(Option::is_none)
-                && bends.get(i + 1).is_some_and(Option::is_none)
-                && pieces.get(i).is_some_and(|(_, c)| !c)
-                && pieces.get(i + 1).is_some_and(|(_, c)| !c))
-    }))
+    // no corner at either end of a bend: a bend at an end of the path has no stretch on that
+    // side, its sides' caps are the sweep's (PF3238, a lone bend both); two bends in a row
+    // meet side to side (PF3254)
+    let smooth = |k: usize| pieces.get(k).is_some_and(|(_, c)| !c);
+    Ok(bends
+        .iter()
+        .enumerate()
+        .all(|(i, b)| b.is_none() || ((i == 0 || smooth(i)) && (i + 1 == n || smooth(i + 1)))))
 }
 
-/// The two sides of a bend revolved: each part's body and its walls for the bend's piece,
-/// [`Wall::OnAxis`] where that side has none of a segment.
+/// Whether arc pieces `a` and `b`, one after the other, share their circle exactly and turn
+/// the same way about it: one turn about one axis (as profile arcs join only on an identical
+/// circle, [`crate::join_circle_arcs`]).
+fn coaxial(a: Option<&(Piece, f64)>, b: Option<&(Piece, f64)>) -> bool {
+    match (a, b) {
+        (
+            Some(&(
+                Piece::Arc {
+                    centre: c0,
+                    axis: k0,
+                    angle: t0,
+                    ..
+                },
+                _,
+            )),
+            Some(&(
+                Piece::Arc {
+                    centre: c1,
+                    axis: k1,
+                    angle: t1,
+                    ..
+                },
+                _,
+            )),
+        ) => {
+            let (k0, k1) = (k0.as_vec() * t0.signum(), k1.as_vec() * t1.signum());
+            c0 == c1 && k0 == k1
+        }
+        _ => false,
+    }
+}
+
+/// The two sides of a bend revolved, through piece `through` (the bend's own, or the last of
+/// the bends after it about its axis, [`coaxial`], turned with it as one): each part's body
+/// and its walls for each of those pieces, [`Wall::OnAxis`] where that side has none of a
+/// segment, ranked 1 on the side nearer the path, 2 past the axis.
+#[allow(clippy::too_many_arguments)]
 fn sides(
     profile: &Region,
     joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     bend: &Bend,
+    through: usize,
     basis: &mut Option<Basis>,
     cx: &mut Cx<'_>,
-) -> Result<Vec<Part>, MakeError> {
+) -> Result<Vec<(u8, Part)>, MakeError> {
     let res = cx.doc.resolution();
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
+    let last = through + 1 == joints.len();
     let Some(&(
         Piece::Arc {
             centre,
@@ -166,11 +233,21 @@ fn sides(
     else {
         return Err(MakeError::Defect(Defect::Interval));
     };
-    let (k, turn) = if angle < 0.0 {
+    let (k, _) = if angle < 0.0 {
         (axis.as_vec() * -1.0, -angle)
     } else {
         (axis.as_vec(), angle)
     };
+    // the run's whole turn: its pieces turn one way about one axis
+    let turn: f64 = joints
+        .get(bend.piece..=through)
+        .unwrap_or_default()
+        .iter()
+        .map(|(p, _)| match *p {
+            Piece::Arc { angle, .. } => angle.abs(),
+            _ => 0.0,
+        })
+        .sum();
     let tight = || {
         MakeError::Refused(Refusal::TightArc {
             piece: bend.piece,
@@ -231,7 +308,8 @@ fn sides(
     let far = 4.0 * (size + bend.radius) + 1.0;
     let mut out = Vec::new();
     for sign in [-1.0, 1.0] {
-        let corners = if sign < 0.0 {
+        let near = sign < 0.0;
+        let corners = if near {
             [(-far, -far), (0.0, -far), (0.0, far), (-far, far)]
         } else {
             [(0.0, -far), (far, -far), (far, far), (0.0, far)]
@@ -304,14 +382,29 @@ fn sides(
                     }
                 }
             }
-            out.push(Part {
-                body: made.body,
-                walls: Vec::new(),
-                start: None,
-                end: None,
-                loose: vec![(bend.piece, walls)],
-                at_corners: Vec::new(),
-            });
+            out.push((
+                if near { 1 } else { 2 },
+                Part {
+                    body: made.body,
+                    walls: Vec::new(),
+                    // at an end of the path both sides' caps there are the sweep's: the unions keep
+                    // what is left of each (none where a stretch buries it, one face where the two
+                    // merge across the axis, one each round a lone bend turned at most half way,
+                    // whose sides meet only along the axis: PF3238)
+                    start: if bend.piece == 0 {
+                        made.faces.start.into_iter().collect()
+                    } else {
+                        Vec::new()
+                    },
+                    end: if last {
+                        made.faces.end.into_iter().collect()
+                    } else {
+                        Vec::new()
+                    },
+                    loose: (bend.piece..=through).map(|k| (k, walls.clone())).collect(),
+                    at_corners: Vec::new(),
+                },
+            ));
         }
     }
     Ok(out)
@@ -436,6 +529,54 @@ fn merged(sides: &[Vec<Vec<Option<Wall>>>]) -> Option<Vec<Vec<Wall>>> {
         .collect()
 }
 
+/// The pieces after `i` the reached bend there turns with as one ([`coaxial`]): the last
+/// piece of its run.
+fn run_through(bends: &[Option<Bend>], joints: &[(Piece, f64)], i: usize) -> usize {
+    let mut through = i;
+    while bends.get(through + 1).is_some_and(Option::is_some)
+        && coaxial(joints.get(through), joints.get(through + 1))
+    {
+        through += 1;
+    }
+    through
+}
+
+/// [`Refusal::TightArc`] at the first of two runs of reached bends that follow each other
+/// with no stretch between (PF3254) where a profile segment other than a line crosses either
+/// one's axis ([`Bend::cuts_a_curve`]), decided before anything is swept. Their sides' walls
+/// are then spindle pieces that touch each other tangentially where the runs meet, which
+/// the union and the check do not yet decide (bend-review-1 V8, the disc S: the check's
+/// surface pair is undecided there; with unequal radii the union refuses `CornerJoin`): the
+/// pin's answer and main's (row PF3280).
+fn refuse_curves_round_bends_in_a_row(
+    profile: &Region,
+    bends: &[Option<Bend>],
+    joints: &[(Piece, f64)],
+    zone: f64,
+) -> Result<(), MakeError> {
+    let mut i = 0;
+    let mut before: Option<&Bend> = None;
+    while i < bends.len() {
+        let Some(Some(bend)) = bends.get(i) else {
+            before = None;
+            i += 1;
+            continue;
+        };
+        if let Some(b) = before
+            && (b.cuts_a_curve(profile, zone) || bend.cuts_a_curve(profile, zone))
+        {
+            return Err(MakeError::Refused(Refusal::TightArc {
+                piece: b.piece,
+                radius: b.radius,
+                reach: b.reach,
+            }));
+        }
+        before = Some(bend);
+        i = run_through(bends, joints, i) + 1;
+    }
+    Ok(())
+}
+
 /// The plain sweep of `profile`, placed in `plane`, along `path`, a path [`takes`] takes.
 ///
 /// # Errors
@@ -457,30 +598,48 @@ pub(super) fn plain(
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let n = joints.len();
     let (x, z) = (plane.x().as_vec(), plane.z().as_vec());
-    let mut groups: Vec<Part> = Vec::new();
+    // each stretch, then the sides of the bends after it; the sides of bends before the first
+    // stretch lead (SolidCraft's `swept_run`), each part ranked: 0 a stretch, 1 a bend's side
+    // nearer the path, 2 its other side
+    refuse_curves_round_bends_in_a_row(profile, &bends, &joints, zone)?;
+    let mut groups: Vec<Vec<(u8, Part)>> = Vec::new();
+    let mut lead: Vec<(u8, Part)> = Vec::new();
     let mut basis = None;
     let mut i = 0;
     while i < n {
+        if let Some(Some(bend)) = bends.get(i) {
+            // the reached bends after it about its axis turn with it as one: their sides
+            // continue each other's surfaces, no union between them
+            let through = run_through(&bends, &joints, i);
+            let parts = sides(profile, joins, plane, path, bend, through, &mut basis, cx)?;
+            match groups.last_mut() {
+                Some(g) => g.extend(parts),
+                None => lead.extend(parts),
+            }
+            i = through + 1;
+            continue;
+        }
         let j = i + bends.iter().skip(i).take_while(|b| b.is_none()).count();
-        if j > i {
-            let pieces: Vec<Piece> = joints
-                .get(i..j)
-                .unwrap_or_default()
-                .iter()
-                .map(|(p, _)| *p)
-                .collect();
-            let sub = path.alike(&pieces, res)?;
-            let f = joints.get(i).map_or(0.0, |(_, f)| *f);
-            let st = station(path, f)?;
-            let pose = if i == 0 {
-                *plane
-            } else {
-                Frame::new(st.at, st.turn.apply(z), st.turn.apply(x))
-                    .ok_or(MakeError::Defect(Defect::PlaneFrame))?
-            };
-            let made = super::ends::plain(profile, joins, &pose, &sub, cx)
-                .map_err(|e| super::walls::renamed(e, |k| k + i))?;
-            groups.push(Part {
+        let pieces: Vec<Piece> = joints
+            .get(i..j)
+            .unwrap_or_default()
+            .iter()
+            .map(|(p, _)| *p)
+            .collect();
+        let sub = path.alike(&pieces, res)?;
+        let f = joints.get(i).map_or(0.0, |(_, f)| *f);
+        let st = station(path, f)?;
+        let pose = if i == 0 {
+            *plane
+        } else {
+            Frame::new(st.at, st.turn.apply(z), st.turn.apply(x))
+                .ok_or(MakeError::Defect(Defect::PlaneFrame))?
+        };
+        let made = super::ends::plain(profile, joins, &pose, &sub, cx)
+            .map_err(|e| super::walls::renamed(e, |k| k + i))?;
+        groups.push(vec![(
+            0,
+            Part {
                 body: made.body,
                 walls: made
                     .faces
@@ -489,24 +648,39 @@ pub(super) fn plain(
                     .enumerate()
                     .map(|(k, w)| (k + i, w))
                     .collect(),
-                start: if i == 0 { made.faces.start } else { None },
-                end: if j == n { made.faces.end } else { None },
+                start: if i == 0 { made.faces.start } else { Vec::new() },
+                end: if j == n { made.faces.end } else { Vec::new() },
                 loose: Vec::new(),
                 at_corners: Vec::new(),
-            });
-        }
-        if let Some(Some(bend)) = bends.get(j) {
-            let parts = sides(profile, joins, plane, path, bend, &mut basis, cx)?;
-            let Some(mut acc) = groups.pop() else {
-                return Err(MakeError::Defect(Defect::Interval));
-            };
-            for p in parts {
-                acc = unite(acc, p, cx)?;
-            }
-            groups.push(acc);
-        }
-        i = j + 1;
+            },
+        )]);
+        i = j;
     }
+    // the sides of bends the path starts with join the first stretch, or are the whole sweep
+    match groups.first_mut() {
+        Some(g) => g.append(&mut lead),
+        None => groups.push(lead),
+    }
+    // in each group the stretch first, then each bend's sides in path order, the side nearer
+    // the path first: each part joins what it meets face to face (a bend's two sides meet only
+    // along its axis). A bend's far side joins before the next bend's near side, so where the
+    // sweep's two caps lie in one plane (a half turn as two runs) the two near sides' caps,
+    // which meet along the axis, are parted by the far sides first and never merge into one
+    // face named as both caps (bend-review-1 V3d)
+    let mut groups = groups
+        .into_iter()
+        .map(|mut group| {
+            group.sort_by_key(|(rank, _)| *rank > 0);
+            let mut acc: Option<Part> = None;
+            for (_, p) in group {
+                acc = Some(match acc {
+                    Some(a) => unite(a, p, cx)?,
+                    None => p,
+                });
+            }
+            acc.ok_or(MakeError::Defect(Defect::Interval))
+        })
+        .collect::<Result<Vec<Part>, MakeError>>()?;
     while groups.len() > 1 {
         let mut next = Vec::with_capacity(groups.len().div_ceil(2));
         let mut it = groups.into_iter();

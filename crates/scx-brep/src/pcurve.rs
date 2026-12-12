@@ -70,8 +70,8 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, Definition, GapError, GapRoute, PcurveAim, PcurveError, PcurveFitError, Pole,
     Short, Standing, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_gap_route,
-    pcurve_of_projection, pcurve_standing, ruling_past_apex, spline_off_plane, spline_pcurve,
-    standing_of,
+    pcurve_of_projection, pcurve_seen_gap, pcurve_standing, ruling_past_apex, spline_off_plane,
+    spline_pcurve, standing_of,
 };
 
 use crate::check::jumps;
@@ -2161,7 +2161,7 @@ fn certified(gap: Length) -> Option<Arc<Recorded>> {
 /// own reach but inside that tube is taken, with its certified gap as its bound.
 ///
 /// Under [`Proofs::Defer`] (the fitting writer's, [`Draft::fitted_loops`]) a trim whose curve is
-/// seen at most `s` from it ([`seen_gap`]), with `2 s` within that same tube, states `2 s` recorded
+/// seen at most `s` from it ([`pcurve_seen_gap`]), with `2 s` within that same tube, states `2 s` recorded
 /// `Deferred { PcurveEdgeGap }` and skips the search, as the pin's Certify Geometry off mode
 /// leaves twice the sampled distance (`sampled_trim_raise_distance`, #27716). A trim seen
 /// nearer the tube, or off it, is searched as under Prove, so a `PastReach` refusal is
@@ -2181,7 +2181,7 @@ fn given_bound(
     }
     let tube = re + face;
     if matches!(proofs, Proofs::Defer)
-        && let Some(seen) = seen_gap(surface, &g.pcurve, curve, interval)
+        && let Some(seen) = pcurve_seen_gap(surface, &g.pcurve, curve, &interval).map(Length::mm)
         && 2.0 * seen <= tube
     {
         return Ok(Accuracy::new(Length::from_mm(2.0 * seen)).map(|acc| {
@@ -2199,48 +2199,6 @@ fn given_bound(
             standing_off(g.edge, surface, &g.pcurve, curve, interval, zone, tube).map(certified)
         }
     }
-}
-
-/// Samples [`seen_gap`] takes in each span between the knots of the curve and its pcurve, as
-/// the fit's span certificate does (`EdgeGap::seen`).
-const SEEN_PER_SPAN: u32 = 16;
-
-/// Spans [`seen_gap`] reads at most; past it the trim is searched (proved).
-const SEEN_SPANS: usize = 512;
-
-/// The largest same-parameter distance `|S(p(t)) - C(t)|` seen at [`SEEN_PER_SPAN`] points
-/// inside each span of `interval` between the knots of `curve` and `pc` (the pin's
-/// `sampled_trim_gap` measures a trim the same way). A distance the trim is known to reach,
-/// never a bound. `None` for a distance not finite or more than [`SEEN_SPANS`] spans.
-fn seen_gap(surface: &Surface, pc: &Curve2, curve: &Curve, interval: Extent1d) -> Option<f64> {
-    let (lo, hi) = (interval.min(), interval.max());
-    let mut breaks = vec![lo, hi];
-    if let Curve::Nurbs(n) = curve {
-        breaks.extend(n.knots().iter().copied());
-    }
-    if let Curve2::Nurbs(n) = pc {
-        breaks.extend(n.knots().iter().copied());
-    }
-    breaks.retain(|&k| k >= lo && k <= hi);
-    breaks.sort_by(f64::total_cmp);
-    breaks.dedup();
-    if breaks.len() > SEEN_SPANS + 1 {
-        return None;
-    }
-    let mut most = 0.0_f64;
-    for w in breaks.windows(2) {
-        let &[a, b] = w else { continue };
-        for i in 1..=SEEN_PER_SPAN {
-            let s = (f64::from(i) - 0.5) / f64::from(SEEN_PER_SPAN);
-            let t = a * (1.0 - s) + b * s;
-            let d = (surface.point(pc.point(t)) - curve.point(t)).length();
-            if !d.is_finite() {
-                return None;
-            }
-            most = most.max(d);
-        }
-    }
-    Some(most)
 }
 
 /// The largest gap `|S(p(t)) - C(t)|` that [`pcurve_of`]'s pcurve leaves on `surface` for a
