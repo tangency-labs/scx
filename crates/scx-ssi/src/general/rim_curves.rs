@@ -44,11 +44,11 @@ use scx_num::extent3d::Extent3d;
 use scx_num::math::EFF_ZERO_SQRT;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::NurbsCurve;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Aim, Surface, point_curve_gap};
 
-use super::loops::{Seed, Site, Survey};
+use super::loops::{Seed, Side, Site, Survey};
 use super::march::{Along, march};
 use super::net::{Net, up};
 use super::pieces::PiecePair;
@@ -61,7 +61,7 @@ use super::rims::{
 use super::shared::{line_on, slope};
 use super::traced::{
     Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
-    Touch, Traced,
+    Strip, Touch, Traced,
 };
 use super::{key, settled};
 use crate::error::SsiError;
@@ -466,6 +466,7 @@ impl Pair<'_> {
         }
         out.touches = kept;
         for s in &found.stretches {
+            out.strips.extend(self.strip(s));
             let cuts = self.cuts(s, &out.nodes, budget, stop)?;
             for (piece, ends) in pieces(s, &cuts).ok_or(Cut::Undecided)? {
                 out.branches
@@ -761,6 +762,86 @@ impl Pair<'_> {
                 away: None,
                 definitions: None,
             },
+        })
+    }
+
+    /// The sliver a crossing stretch stands in for ([`Strip`], row PF3006), where its walls
+    /// stand apart at the side at some station ([`TOUCH_AT`]) by more than the rounding of the
+    /// distance's own computation (no other cutoff); `None` where they meet on the side at
+    /// every station, and for a stretch along which they do not cross.
+    ///
+    /// The surfaces cross beside the side, not on it: the side's distance `d` from the other
+    /// surface, over the rate at which the walls close as one goes across the side into its
+    /// own patch (the other surface's normal along the patch's derivative across the side), is
+    /// how far into the patch they cross, at most the patch's own width there. The bound is
+    /// the side's length (by chords between the stations) times the widest station's width.
+    /// Read at stations and to first order: sampled, `Owed::RimStripWidth`.
+    fn strip(&self, s: &Stretch) -> Option<Strip> {
+        if s.kind != Kind::Crossing {
+            return None;
+        }
+        let (own, side) = s.on;
+        let other = 1 - own;
+        let (Some(so), Some(sx), Some(e), Some(po), Some(px)) = (
+            self.s.get(own),
+            self.s.get(other),
+            self.e.get(own),
+            s.pcurves.get(own),
+            s.pcurves.get(other),
+        ) else {
+            return None;
+        };
+        // Across the side: the held parameter's derivative, and the patch's span of it.
+        let (across, span) = match side {
+            Side::ULow | Side::UHigh => ((1, 0), e.x_interval().length()),
+            Side::VLow | Side::VHigh => ((0, 1), e.y_interval().length()),
+        };
+        let (mut width, mut apart, mut length) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let mut before: Option<Point3> = None;
+        for i in 0..=TOUCH_AT {
+            let t = s.over.evaluate(f64::from(i) / f64::from(TOUCH_AT));
+            let p = s.curve.point(t);
+            if let Some(q) = before {
+                length += (p - q).length();
+            }
+            before = Some(p);
+            let (uo, ux) = (po.point(t), px.point(t));
+            let Some(n) = normal(sx, ux) else {
+                continue;
+            };
+            // A distance within the rounding of its own computation is no distance: there the
+            // ratio below is rounding over rounding (at a touch, where the walls close at no
+            // rate, it reads the whole patch).
+            let q = sx.point(ux);
+            let d = (p - q).dot(n).abs();
+            let rounding = gamma(8) * (p.to_vec().length() + q.to_vec().length());
+            if d <= rounding {
+                continue;
+            }
+            apart = apart.max(d);
+            let Some(dir) = so
+                .jet::<1>(uo, [Approach::Above; 2])
+                .get(across.0, across.1)
+            else {
+                continue;
+            };
+            let reach = dir.length() * span;
+            let rate = dir.dot(n).abs() / dir.length();
+            let w = if rate > 0.0 {
+                (d / rate).min(reach)
+            } else {
+                reach
+            };
+            width = width.max(if w.is_nan() { reach } else { w });
+        }
+        if apart <= 0.0 || width.is_nan() || width <= 0.0 {
+            return None;
+        }
+        let mid = s.over.mid();
+        let [pa, pb] = &s.pcurves;
+        Some(Strip {
+            area: length * width,
+            uv: self.turned([pa.point(mid), pb.point(mid)]),
         })
     }
 

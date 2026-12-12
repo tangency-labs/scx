@@ -356,6 +356,10 @@ pub(crate) struct FaceFace {
     /// The face pairs at an exact line touch whose wall the mouth would open, kept at their
     /// tangent answer for the touch to be read (PF3057, [`crate::mouth::sole_links`]).
     pub(crate) touching: BTreeSet<[FaceId; 2]>,
+    /// The slivers thinner than the resolution a traced section along a face's side stands in
+    /// for, with the face pair it was traced on (PF3006, [`general::Strip`]): the build
+    /// records each it leaves out as removed.
+    pub(crate) strips: Vec<([FaceId; 2], general::Strip)>,
 }
 
 impl FaceFace {
@@ -4232,6 +4236,13 @@ fn pairs(
                 // The tracing's own retry (PF1216, `Owed::ScxRetry`), owed by the result
                 // built from the answer as a sampled answer's proof is.
                 out.sampled.extend(traced.owed.map(|owed| ([fa, fb], owed)));
+                // PF3006: a sliver left out is read at stations (`Owed::RimStripWidth`), owed
+                // by the result built from the answer.
+                if !traced.strips.is_empty() {
+                    out.sampled.push(([fa, fb], Owed::RimStripWidth));
+                }
+                out.strips
+                    .extend(traced.strips.iter().map(|&t| ([fa, fb], t)));
                 if read {
                     out.nets.insert([fa, fb], gaps);
                 }

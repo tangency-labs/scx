@@ -78,7 +78,7 @@ pub use pieces::{Candidates, Piece, PiecePair};
 pub use sampled::{SPAN_SAMPLES, Taken, refit, sampled_deviation};
 pub use traced::{
     Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface, Rim,
-    SharedRegion, Touch, Traced,
+    SharedRegion, Strip, Touch, Traced,
 };
 pub use zeros::{
     Interrupted, RimSide, Stall, StallWhy, ZeroChain, ZeroRim, ZeroTrace, trace_zeros,
@@ -889,6 +889,7 @@ fn settled(
             touches,
             coincident: Vec::new(),
             owed: m.owed,
+            strips: Vec::new(),
         },
         searched,
     ))

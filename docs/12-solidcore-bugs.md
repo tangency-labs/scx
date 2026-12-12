@@ -3252,3 +3252,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: refused with `LoftRefusal::StationFolds` before the warp. main built it with volume 0 and a clean Full check, the upper stations inside out. Two other cases match the pin. The front wall's two diagonals cross on the wall itself: that loft is the box (16000), built by both. Straight rails from opposite corners through the axis are refused by both, as rails in line.
 - Evidence: research 88, "PF3317 (rail-cross-1) as built".
 - Seen: pin ba1011fe0d.
+
+### `solidcore-ratio-drops-proven-stretch`
+
+**Differs on purpose (row `PF3006`, coordinator ruling 12-12), not a pin bug in its own reading: the pin drops a side range that lies within the coincidence of the other patch when its two ends' distances differ by more than 100x; scx keeps a range the search proves within the coincidence over its whole length.**
+
+- Input: the rod run into a thread's first part, the rod moved by `|d|` = 1e-7..3e-6 along y (scx's `rod_into_thread` band). The rod's end rim and the thread's start rim lie within `|d|` of each other over their whole length, touching at one point (distance 1.2e-12) and `|d|` apart at the far end.
+- Truth: the whole rim lies within the coincidence (1e-5) of the other wall, both ends included: it is one place, and the section of the walls there is the rim (Brett 12-10 (a): within the coincidence is the same place).
+- solidcore (ba1011fe0d): `find_boundary_start_points_under` (`p3.rs`) skips the range, `size_ratio > 100 || < 0.01`: the distances are read at its wider approximation tolerance, where a range of uneven ends may run off the patch.
+- scx: where `intersect_curve_ranged` proves the range (not from stations), the ratio is not read and the range is a stretch (`scx_ssi` `rims::Work::one_stretch`); a range answered from stations keeps the pin's rule.
+- Evidence: research 88, "PF3006 (wedge-open-3) as built".
+- Seen: current pin.

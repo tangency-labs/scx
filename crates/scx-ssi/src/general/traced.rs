@@ -48,6 +48,27 @@ pub struct Traced {
     /// lies within its exact band (row PF2450).
     /// A caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
     pub owed: Option<Owed>,
+    /// The strips thinner than the resolution that a branch along a patch's side stands in
+    /// for (row PF3006): where a side lies along the other patch within the coincidence and
+    /// the surfaces cross beside it, not on it, the side is the curve and the sliver between
+    /// it and their crossing is left out. A caller that builds from the answer records each
+    /// as removed.
+    pub strips: Vec<Strip>,
+}
+
+/// A sliver between a patch's side, taken as the curve, and the surfaces' crossing beside it
+/// ([`Traced::strips`]): an upper bound on its area on the side's own patch, and a point of
+/// it. Its two walls stand at most the coincidence apart.
+///
+/// The area is sampled (`Owed::RimStripWidth`): the side's length by chords, and the width,
+/// at stations along the side, as the walls' distance at the side over the rate at which
+/// they close across it, at most the patch's own width there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strip {
+    /// The bound on its area, mm².
+    pub area: f64,
+    /// A point of the side beside it, its uv on the first surface, then on the second.
+    pub uv: [Point2; 2],
 }
 
 /// A region where two surfaces are one, by what bounds it.
@@ -124,6 +145,14 @@ impl Traced {
                 .map(SharedRegion::turned)
                 .collect(),
             owed: self.owed,
+            strips: self
+                .strips
+                .into_iter()
+                .map(|t| Strip {
+                    uv: swap(t.uv),
+                    ..t
+                })
+                .collect(),
         })
     }
 }
