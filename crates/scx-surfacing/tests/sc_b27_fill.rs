@@ -142,7 +142,7 @@ fn patch(open: &Brep, rim: &[Point3], crown: f64) -> Patch {
 /// height-field face; scx's is the n-sided patch, a face per side, the same hole closed.)
 fn patched_area(p: &Patch) -> f64 {
     assert!(!p.hole.faces.is_empty());
-    let b = p.featured.body.body();
+    let b = p.body.solid().unwrap().body.body();
     p.hole.faces.iter().map(|&f| area_of(b, f)).sum()
 }
 
@@ -187,12 +187,12 @@ fn a_crowned_patch_fills_its_middle_and_keeps_its_edges() {
     let (open, rim) = cup(&regular(5, 0.3));
     let plain = patch(&open, &rim, 0.0);
     let pa = patched_area(&plain);
-    let base = height_over(plain.featured.body.body(), 0.0, 0.0);
+    let base = height_over(plain.body.solid().unwrap().body.body(), 0.0, 0.0);
     let mut bumps = Vec::new();
     for crown in [0.1, -0.1] {
         let full = patch(&open, &rim, crown);
         let a = patched_area(&full);
-        let b = full.featured.body.body();
+        let b = full.body.solid().unwrap().body.body();
         assert!(
             full.hole
                 .faces
@@ -288,7 +288,9 @@ fn the_fill_does_not_depend_on_pick_order_or_where_the_body_is() {
         "{area_a} vs {area_b}"
     );
     assert!(
-        (body_area(a.featured.body.body()) - body_area(b.featured.body.body())).abs()
+        (body_area(a.body.solid().unwrap().body.body())
+            - body_area(b.body.solid().unwrap().body.body()))
+        .abs()
             < area_a * 1e-9
     );
 

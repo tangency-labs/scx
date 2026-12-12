@@ -87,7 +87,7 @@ fn a_spline_edge_bulging_out_of_plane_is_never_given_a_flat_face() {
         Fill::Plane,
         "a plane would miss the bulge"
     );
-    let body: &Brep = patched.featured.body.body();
+    let body: &Brep = patched.body.solid().unwrap().body.body();
     let report = scx_check::check(body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert!(report.list.is_empty(), "{report:?}");
 }
