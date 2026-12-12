@@ -8,7 +8,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::certificate::SpanBound;
 
-use super::{BlendError, BlendRefusal, EndOrder, SectionFrame, section_blend};
+use super::{
+    BlendError, BlendRefusal, EndOrder, SectionFrame, section_blend, section_blend_closed,
+};
 
 type Arr = [f64; 3];
 
@@ -605,4 +607,86 @@ fn interior_joints_are_c3_from_four_sections_and_c2_at_three() {
             }
         }
     }
+}
+
+/// A ring of `n` stations of the circle of radius `r` at height `z`, closed (the first again
+/// last), each leaving along `leave` and bending by `bend` of its outward radial direction.
+fn ring(r: f64, z: f64, n: u32, leave: Arr, bend: f64) -> Vec<SectionFrame> {
+    let mut out: Vec<SectionFrame> = circle(r, z, n)
+        .into_iter()
+        .map(|f| SectionFrame {
+            leave: v3(leave),
+            bend: v3([f.p.x / r * bend, f.p.y / r * bend, 0.0]),
+            ..f
+        })
+        .collect();
+    out.push(out[0]);
+    out
+}
+
+/// The pin's `bridge_round` between closed chains (#3458): round two rings of radius 15 and 25
+/// (the pin's script's rims, G1 and G2 ends with a crown), the closed blend's sides of its
+/// seam `v = 0 = 1` are one point and carry the same first and second derivatives along the
+/// rings (to rounding) at every `u`, so the face runs on across the seam without a crease; it
+/// still passes through every station. The same rings blended open leave and return at
+/// different slopes. A section that does not end where it starts is refused by name.
+#[test]
+fn a_closed_blend_runs_on_across_its_seam() {
+    for order in [EndOrder::G0, EndOrder::G1, EndOrder::G2] {
+        let sections = [
+            ring(15.0, 40.0, 40, [0.0, 0.0, -1.0], -1.0 / 15.0),
+            ring(25.0, 0.0, 40, [0.0, 0.0, 1.0], -1.0 / 25.0),
+        ];
+        let b = section_blend_closed(&sections, [order; 2], [3.0, 2.43]).unwrap();
+        for (s, u) in sections.iter().zip([0.0, 1.0]) {
+            for (f, k) in s.iter().zip(0u32..) {
+                let q = at(&b, u, f64::from(k) / 40.0);
+                assert!(
+                    close(q, [f.p.x, f.p.y, f.p.z], 1e-12),
+                    "{order:?} {u} {k}: {q:?}"
+                );
+            }
+        }
+        let crease = |b: &super::Blended, u: f64| {
+            let n = |v: f64| {
+                let (su, sv) = (partial::<1>(b, u, v, 1, 0), partial::<1>(b, u, v, 0, 1));
+                let c = v3(su).cross(v3(sv));
+                c * (1.0 / c.length())
+            };
+            n(0.0).cross(n(1.0)).length()
+        };
+        for k in 0..=8 {
+            let u = f64::from(k) / 8.0;
+            assert_eq!(at(&b, u, 0.0), at(&b, u, 1.0), "{order:?}: opens at {u}");
+            for j in 1..=2 {
+                let (s, e) = (
+                    partial::<2>(&b, u, 0.0, 0, j),
+                    partial::<2>(&b, u, 1.0, 0, j),
+                );
+                assert!(close(s, e, 1e-11), "{order:?} u {u} d{j}: {s:?} vs {e:?}");
+            }
+            assert!(
+                crease(&b, u) < 1e-10,
+                "{order:?}: creases {} at {u}",
+                crease(&b, u)
+            );
+        }
+        let open = section_blend(&sections, [order; 2], [3.0, 2.43]).unwrap();
+        assert!(
+            crease(&open, 0.5) > 1e-6,
+            "{order:?}: open {}",
+            crease(&open, 0.5)
+        );
+    }
+    let mut torn = ring(15.0, 40.0, 40, [0.0, 0.0, -1.0], 0.0);
+    torn.pop();
+    let whole = ring(25.0, 0.0, 39, [0.0, 0.0, 1.0], 0.0);
+    assert_eq!(
+        refusal(section_blend_closed(
+            &[whole, torn],
+            [EndOrder::G1; 2],
+            [0.0; 2]
+        )),
+        BlendRefusal::NotClosed { section: 1 }
+    );
 }

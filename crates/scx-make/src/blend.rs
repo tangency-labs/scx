@@ -183,6 +183,11 @@ pub enum BlendRefusal {
         /// The station.
         station: usize,
     },
+    /// A section of a closed blend whose last station is not its first: it is no ring.
+    NotClosed {
+        /// The section.
+        section: usize,
+    },
 }
 
 /// Why no blend was made.
@@ -229,6 +234,7 @@ impl BlendError {
             Self::Refused(BlendRefusal::NoDirection { .. }) => "blend_no_direction",
             Self::Refused(BlendRefusal::Meet { .. }) => "blend_meet",
             Self::Refused(BlendRefusal::Derivative { .. }) => "blend_derivative",
+            Self::Refused(BlendRefusal::NotClosed { .. }) => "blend_not_closed",
             Self::Station(_) => "blend_station_fit",
             Self::Curves(_) => "blend_curves",
             Self::Net(_) => "blend_net",
@@ -272,6 +278,10 @@ impl fmt::Display for BlendError {
                 BlendRefusal::Derivative { end, station } => write!(
                     f,
                     "end {end} holds a derivative at station {station} that is not finite"
+                ),
+                BlendRefusal::NotClosed { section } => write!(
+                    f,
+                    "section {section} of a closed blend does not end where it starts"
                 ),
             },
             Self::Station(_) => f.write_str("a section's stations could not be fitted"),
@@ -486,12 +496,51 @@ fn end_data(
     Ok(EndData { d })
 }
 
-/// The control column of the curve through `data` at `t` on `knots`: the derivative control
-/// column of that derivative along `v`.
-fn polygon(knots: &KnotVector, data: &[Arr], t: &[f64]) -> Result<Vec<Arr>, BlendError> {
-    fit::interpolate_on(knots, data, t, &End::Point, &End::Point)
-        .map(|s| s.points().to_vec())
-        .map_err(BlendError::Station)
+/// How the stations run along `v`: from one end of a section to the other, or round a ring
+/// whose last station is its first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Along {
+    Open,
+    Closed,
+}
+
+impl Along {
+    /// The curve through `data` at `t` along `v`, of `degree`: the averaged-knot fit of an
+    /// open run, or round a ring the periodic cubic through every station but the last (which
+    /// is the first again), its derivatives equal at its two ends (the pin's
+    /// `bridge_round`, `CurveN::interpolate_closed`, #3458). The knots depend on `t` only, so
+    /// every column of one blend shares them.
+    fn fit(self, data: &[Arr], t: &[f64], degree: usize) -> Result<fit::Spline<3>, FitError> {
+        match self {
+            Self::Open => fit::interpolate(data, t, degree, &End::Point, &End::Point),
+            Self::Closed => fit::interpolate_periodic(
+                data.get(..data.len().saturating_sub(1)).unwrap_or_default(),
+                t,
+                degree,
+            ),
+        }
+    }
+
+    /// The control column of the curve through `data` at `t` on `knots` (the derivative
+    /// control column of that derivative along `v`).
+    fn polygon(self, knots: &KnotVector, data: &[Arr], t: &[f64]) -> Result<Vec<Arr>, BlendError> {
+        match self {
+            Self::Open => fit::interpolate_on(knots, data, t, &End::Point, &End::Point)
+                .map(|s| s.points().to_vec())
+                .map_err(BlendError::Station),
+            Self::Closed => {
+                let s = self
+                    .fit(data, t, knots.degree())
+                    .map_err(BlendError::Station)?;
+                if s.knot_vector() != knots {
+                    return Err(BlendError::Defect {
+                        why: "a ring's column fitted on other knots",
+                    });
+                }
+                Ok(s.points().to_vec())
+            }
+        }
+    }
 }
 
 /// The blend through `sections` (each a list of stations), holding `orders` at the first and
@@ -506,6 +555,36 @@ pub fn section_blend(
     sections: &[Vec<SectionFrame>],
     orders: [EndOrder; 2],
     crown: [f64; 2],
+) -> Result<Blended, BlendError> {
+    blend_along(sections, orders, crown, Along::Open)
+}
+
+/// [`section_blend`] round closed sections (the pin's `bridge_round` between closed chains):
+/// each section's last station is its first again, and along `v` every section and every
+/// derivative an end holds is the periodic cubic through its stations, so the surface runs on
+/// across its seam `v = 0 = 1` as smoothly as across each inner knot: the same point and the
+/// same derivatives along the stations on both sides, no crease (an open fit leaves and
+/// returns at different slopes, 1.2e-3 rad between rims of radius 15 and 25 in the pin's
+/// #3458).
+///
+/// # Errors
+///
+/// As [`section_blend`], with [`BlendRefusal::NotClosed`] for a section whose last station is
+/// not exactly its first, and the periodic fit's refusals
+/// ([`scx_nurbs::fit::interpolate_periodic`]: at most its points) as context frames.
+pub fn section_blend_closed(
+    sections: &[Vec<SectionFrame>],
+    orders: [EndOrder; 2],
+    crown: [f64; 2],
+) -> Result<Blended, BlendError> {
+    blend_along(sections, orders, crown, Along::Closed)
+}
+
+fn blend_along(
+    sections: &[Vec<SectionFrame>],
+    orders: [EndOrder; 2],
+    crown: [f64; 2],
+    along: Along,
 ) -> Result<Blended, BlendError> {
     let run = sections.len();
     let Some(first) = sections.first().filter(|_| run >= 2) else {
@@ -544,6 +623,13 @@ pub fn section_blend(
             }
         }
     }
+    if along == Along::Closed {
+        for (section, s) in sections.iter().enumerate() {
+            if s.first().map(|f| f.p) != s.last().map(|f| f.p) {
+                return Err(BlendError::Refused(BlendRefusal::NotClosed { section }));
+            }
+        }
+    }
     for (section, w) in sections.windows(2).enumerate() {
         if let [a, b] = w {
             for (station, (x, y)) in a.iter().zip(b).enumerate() {
@@ -564,12 +650,17 @@ pub fn section_blend(
         (step, st, su)
     };
     // every section's curve through its stations, on one knot vector
-    let degree_v = 3.min(samples - 1);
+    // round a ring the pin's closed cubic (odd, as the periodic fit needs)
+    let degree_v = match along {
+        Along::Open => 3.min(samples - 1),
+        Along::Closed => 3,
+    };
     let mut curves: Vec<NurbsCurve<3>> = Vec::with_capacity(run);
     let mut knots = None;
     for s in sections {
         let pts: Vec<Arr> = s.iter().map(|f| parr(f.p)).collect();
-        let spline = fit::interpolate(&pts, &stations_t, degree_v, &End::Point, &End::Point)
+        let spline = along
+            .fit(&pts, &stations_t, degree_v)
             .map_err(BlendError::Station)?;
         if knots.is_none() {
             knots = Some(spline.knot_vector().clone());
@@ -626,9 +717,9 @@ pub fn section_blend(
     let mut shapes: Vec<Shape> = Vec::with_capacity(run);
     for (i, &c) in conditions.iter().enumerate() {
         let d = if i == 0 {
-            end_columns(&knots, &stations_t, c, &start_data)?
+            end_columns(along, &knots, &stations_t, c, &start_data)?
         } else if i + 1 == run {
-            end_columns(&knots, &stations_t, c, &end_data)?
+            end_columns(along, &knots, &stations_t, c, &end_data)?
         } else {
             interior_columns(&columns, i, step, c)?
         };
@@ -687,6 +778,7 @@ struct Shape {
 /// An end's derivative columns: the derivatives `data` holds at the stations, each as the
 /// control column of the curve through them on `knots` (only those the `conditions` hold).
 fn end_columns(
+    along: Along,
     knots: &KnotVector,
     t: &[f64],
     conditions: usize,
@@ -695,7 +787,7 @@ fn end_columns(
     let mut out: [Vec<Arr>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for (k, (slot, d)) in out.iter_mut().zip(&data.d).enumerate() {
         if conditions > k + 1 {
-            *slot = polygon(knots, d, t)?;
+            *slot = along.polygon(knots, d, t)?;
         }
     }
     Ok(out)

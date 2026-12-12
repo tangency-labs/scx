@@ -77,7 +77,9 @@ mod torus;
 mod wedge;
 
 pub use arc_runs::{ArcRun, join_circle_arcs, join_circle_runs};
-pub use blend::{BlendError, BlendRefusal, Blended, EndOrder, SectionFrame, section_blend};
+pub use blend::{
+    BlendError, BlendRefusal, Blended, EndOrder, SectionFrame, section_blend, section_blend_closed,
+};
 pub use blended_revolve::{BlendedFault, BlendedRevolveFaces, blended_revolve};
 pub use block::{BlockFaces, block};
 pub use cavity::{CavityFaces, CavityFault, block_with_cavity};
@@ -129,7 +131,7 @@ pub use sheet_blend::{
     BlendSide, Contact, EdgeBlend, Fillet, FilletCrossing, FilletSheets, Round, Seam, SeamGap,
     SectionBlendDefinition, SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, SheetSide,
     blend_edges, fillet_crossing, fillet_sheets, open_section_turns, point_frames, section_frames,
-    section_frames_outward,
+    section_frames_across, section_frames_outward,
 };
 pub use sheet_side::{SideError, face_by_profile, turned_about_y};
 pub use sphere::{SphereFaces, sphere};
