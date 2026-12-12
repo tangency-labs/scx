@@ -329,6 +329,26 @@ pub enum LoftRefusal {
         /// Between which sections.
         span: usize,
     },
+    /// Three or more rails cross between sections, so a station's points on them, taken in the
+    /// order the station reaches them, fold it: two sides of their polygon meet where the
+    /// station's own do not, or it turns the other way (inside out). Warped through them the
+    /// station would fold, a wrong body (`PF3317`).
+    StationFolds {
+        /// Between which sections.
+        span: usize,
+        /// The station's place across the span, 0 to 1.
+        at: f64,
+        /// The rails leading the two sides that meet, or twice the rail at the corner that
+        /// turns the other way.
+        rails: [usize; 2],
+    },
+    /// A rail of a loft to a point ends farther from the apex than both the resolution and the
+    /// loft's tolerance; within the tolerance it is held through the apex
+    /// ([`RailHeld`](super::RailHeld), its `section` the sections' count).
+    OffApex {
+        /// Which rail.
+        rail: usize,
+    },
     /// Three or more rails too close at a station for the warp's solve.
     RailsTooClose {
         /// Between which sections.
@@ -711,6 +731,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::Shrinks { .. }) => "loft_station_shrinks",
             Self::Refused(LoftRefusal::RailsInLine { .. }) => "loft_rails_in_line",
             Self::Refused(LoftRefusal::RailsTooClose { .. }) => "loft_rails_too_close",
+            Self::Refused(LoftRefusal::StationFolds { .. }) => "loft_station_folds",
+            Self::Refused(LoftRefusal::OffApex { .. }) => "loft_rail_off_apex",
             Self::Refused(LoftRefusal::Turning { .. }) => "loft_sections_turn",
             Self::Refused(LoftRefusal::NotConvex { .. }) => "loft_hull_not_convex",
             Self::Refused(LoftRefusal::NotParallel) => "loft_hull_not_parallel",
@@ -962,6 +984,24 @@ impl fmt::Display for LoftError {
                     "the rails lie along one line at a station on span {span}"
                 )
             }
+            Self::Refused(LoftRefusal::StationFolds { span, at, rails }) => {
+                let [a, b] = rails;
+                if a == b {
+                    write!(
+                        f,
+                        "the rails cross on span {span}: the station {at} of the way across turns inside out at rail {a}"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "the rails cross on span {span}: the station {at} of the way across folds between rails {a} and {b}"
+                    )
+                }
+            }
+            Self::Refused(LoftRefusal::OffApex { rail }) => write!(
+                f,
+                "rail {rail} does not end at the apex: it misses it by more than the loft's tolerance"
+            ),
             Self::Refused(LoftRefusal::RailsTooClose { span }) => write!(
                 f,
                 "the rails are too close at a station on span {span} to warp it through them"

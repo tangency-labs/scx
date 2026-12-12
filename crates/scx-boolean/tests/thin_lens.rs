@@ -2,25 +2,26 @@
 //! Two balls of radius 5 overlapping by 1e-6 (brep-bench `tangent/thin-lens`, CO8, 74 §77).
 //!
 //! Under the default 1e-5 resolution the balls meet within coincidence at a touch, and their
-//! common lens is 1e-6 thick: no body of that resolution holds it, so the intersection is
-//! refused as thinner than the resolution, never returned empty as the pin does
-//! (`bug:thin-lens-intersection-empty`). A union or a subtraction
+//! common lens is 1e-6 thick: thinner than the resolution, it does not exist (Brett 12-12,
+//! PF3173), so the intersection is empty, as the pin answers, but named by a removal warning
+//! and recorded with a bound covering the lens's closed-form volume. A union or a subtraction
 //! there differs from the truth by less than the resolution and is built. Under a 1e-7
 //! resolution the lens is built and holds its closed forms.
 //!
 //! The empty answers stay answers: `A - A`, disjoint `A ∩ B` and a cut that takes all.
 //!
-//! `MR1q` (74 §106): the same lens a million out is refused as in place, and a cube less a
-//! copy of itself raised by less than the resolution (stage 4 reads the faces coincident) is
-//! refused rather than returned empty.
+//! `MR1q` (74 §106): the same lens a million out is read as in place (gone, named and
+//! recorded), and a cube less a copy of itself raised by less than the resolution (stage 4
+//! reads the faces coincident) is empty, named and recorded the same way, not returned empty
+//! unnamed.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
-use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, WarningKind};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
+use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_num::budget::{Budget, Stop};
@@ -49,15 +50,25 @@ fn ball(c: [f64; 3], doc: Document) -> Brep {
 }
 
 fn run(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Result<Brep, BooleanError> {
+    run_done(a, b, op, doc).map(|d| d.body)
+}
+
+/// The result with its report; a non-empty body held to the contract (an empty answer has
+/// none to check: [`crate::x::gone`] checks it instead).
+fn run_done(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    doc: Document,
+) -> Result<Done<NoItems>, BooleanError> {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = boolean(a, b, op, &mut cx)?;
-    // The contract asks for a body: an empty answer has none to check.
     if done.body.faces().next().is_some() {
         scx_check::contract(&done.body, &mut cx, Contacts::Refused)
             .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
     }
-    Ok(done.body)
+    Ok(done)
 }
 
 fn measure(b: &Brep) -> (f64, f64) {
@@ -101,29 +112,17 @@ fn lens(d: f64) -> (f64, f64) {
 }
 
 #[test]
-fn a_lens_thinner_than_the_resolution_is_refused_not_emptied() {
+fn a_lens_thinner_than_the_resolution_is_gone_named_and_recorded() {
     let doc = doc(1e-5);
     let d = 9.999_999;
     let a = ball([0.0; 3], doc);
     let b = ball([d, 0.0, 0.0], doc);
-    let got = run(&a, &b, BooleanOp::Intersect, doc);
-    assert!(
-        matches!(
-            got,
-            Err(BooleanError::Refused(
-                BooleanRefusal::ThinnerThanResolution { .. }
-            ))
-        ),
-        "{got:?}"
-    );
-    assert_eq!(
-        got.unwrap_err().name(),
-        "thinner_than_resolution",
-        "the stable name"
-    );
-    // The same in the other order.
-    let got = run(&b, &a, BooleanOp::Intersect, doc);
-    assert!(got.is_err(), "{got:?}");
+    let (lv, _) = lens(d);
+    // Both orders: empty, named, the record's bound covering the lens.
+    for (x, y, what) in [(&a, &b, "a b"), (&b, &a, "b a")] {
+        let got = run_done(x, y, BooleanOp::Intersect, doc).unwrap();
+        crate::x::gone(&got, lv, what);
+    }
     // A union or a subtraction differs from its truth by less than the resolution.
     let ball_v = 4.0 / 3.0 * PI * R * R * R;
     let ball_a = 4.0 * PI * R * R;
@@ -226,27 +225,20 @@ fn a_wall_thinned_to_the_resolution_at_a_touch_is_kept() {
 }
 
 #[test]
-fn a_lens_a_million_out_is_refused_as_in_place() {
+fn a_lens_a_million_out_is_read_as_in_place() {
     // MR1q (74 §106): the guard read the feet's offset against `1e-12` times the distance
-    // from the origin, so a million out the 1e-6 lens was "rounding" and came back empty.
+    // from the origin, so a million out the 1e-6 lens was "rounding" and came back empty
+    // unnamed. Read as in place, it is gone, named and recorded (PF3173).
     let doc = doc(1e-5);
     let d = 9.999_999;
     let o = [1.0e6, -1.0e6, 1.0e6];
     let a = ball(o, doc);
     let b = ball([o[0] + d, o[1], o[2]], doc);
-    let got = run(&a, &b, BooleanOp::Intersect, doc);
-    assert!(
-        matches!(
-            got,
-            Err(BooleanError::Refused(
-                BooleanRefusal::ThinnerThanResolution { .. }
-            ))
-        ),
-        "{got:?}"
-    );
+    let (lv, _) = lens(d);
+    let got = run_done(&a, &b, BooleanOp::Intersect, doc).unwrap();
+    crate::x::gone(&got, lv, "a million out");
     // The union is still built, within its far rounding of the closed form.
     let ball_v = 4.0 / 3.0 * PI * R * R * R;
-    let (lv, _) = lens(d);
     let (v, _) = measure(&run(&a, &b, BooleanOp::Union, doc).unwrap());
     close(v, 2.0 * ball_v - lv, 1e-6, "far union volume");
 }
@@ -262,24 +254,17 @@ fn cube_and_raised(s: f64, t: f64, doc: Document) -> (Brep, Brep) {
 }
 
 #[test]
-fn a_cube_less_itself_raised_within_the_resolution_is_refused() {
+fn a_cube_less_itself_raised_within_the_resolution_is_gone_and_named() {
     // MR1q (74 §106): brep-bench `small-cube-raised-a-hundredth-cut` at 0.3 its size. The
     // copy's bottom stands 4.5e-6 over the cube's, within the 1e-5 resolution, so stage 4
-    // finds the two coincident; the slab between them is all the cut keeps, and no body of
-    // that resolution holds it. It was returned empty; it is refused by name.
+    // finds the two coincident; the slab between them is all the cut keeps, thinner than
+    // the resolution. It was returned empty unnamed, then refused by name; since PF3173
+    // (Brett 12-12) it is gone: empty, named, the record covering the slab `s² t`.
     let (s, t) = (4.5e-4, 4.5e-6);
     let doc = doc(1e-5);
     let (a, b) = cube_and_raised(s, t, doc);
-    let got = run(&a, &b, BooleanOp::Subtract, doc);
-    assert!(
-        matches!(
-            got,
-            Err(BooleanError::Refused(
-                BooleanRefusal::ThinnerThanResolution { .. }
-            ))
-        ),
-        "{got:?}"
-    );
+    let got = run_done(&a, &b, BooleanOp::Subtract, doc).unwrap();
+    crate::x::gone(&got, s * s * t, "cube less itself raised");
     // The common part and the union join the slab to solid on one side: built, each face
     // within the resolution of the truth, so the volume within the zone times the area.
     let zone = 1e-5;
@@ -325,7 +310,7 @@ fn doc_fine() -> Document {
 /// The cube `[-5, 5]² × [-10, 0]` in common with a block standing on the plane
 /// `z = k·y` (normal `(0, -k, 1)`, the block's `x` along `x`): the wedge between the plane
 /// and the cube's top over `y < 0`.
-fn wedge(k: f64, doc: Document) -> Result<Brep, BooleanError> {
+fn wedge_done(k: f64, doc: Document) -> Result<Done<NoItems>, BooleanError> {
     let cube = block(
         &at([-5.0, -5.0, -10.0]),
         [
@@ -349,7 +334,11 @@ fn wedge(k: f64, doc: Document) -> Result<Brep, BooleanError> {
         Length::from_mm(20.0),
     ];
     let above = block(&frame, size, &doc).unwrap().body;
-    run(&cube, &above, BooleanOp::Intersect, doc)
+    run_done(&cube, &above, BooleanOp::Intersect, doc)
+}
+
+fn wedge(k: f64, doc: Document) -> Result<Brep, BooleanError> {
+    wedge_done(k, doc).map(|d| d.body)
 }
 
 /// The wedge's volume `∫₋₅⁰ 10·(−k·y) dy = 125k` and area: the top's half `50`, the plane's
@@ -362,22 +351,17 @@ fn wedge_truth(k: f64) -> (f64, f64) {
 }
 
 #[test]
-fn a_wedge_a_millionth_steep_is_refused_not_emptied() {
+fn a_wedge_a_millionth_steep_is_gone_named_and_recorded() {
     // Research 88 `BB1` (brep-bench `tangent/wedge-a-millionth-steep`): at slope 1e-6 the
     // plane stands within the 1e-5 resolution of the cube's top at every corner, so stage 4
     // finds the two coincident; the wedge, 5e-6 at its thickest, is all the common part
     // keeps. Asked only at the piece's centroid (on the planes' crossing line) the guard saw
-    // no gap and the result came back empty; it is refused by name.
-    let got = wedge(1e-6, doc(1e-5));
-    assert!(
-        matches!(
-            got,
-            Err(BooleanError::Refused(
-                BooleanRefusal::ThinnerThanResolution { .. }
-            ))
-        ),
-        "{got:?}"
-    );
+    // no gap and the result came back empty unnamed; it was then refused by name. Since
+    // PF3173 (Brett 12-12) it is gone: empty, named, the record covering its `125 k`. Its
+    // film is bounded over the cube's top, where the two faces overlap, not over the far
+    // corners of the 40 mm plane, which stand 2e-5 off.
+    let got = wedge_done(1e-6, doc(1e-5)).unwrap();
+    crate::x::gone(&got, wedge_truth(1e-6).0, "wedge 1e-6");
     // Steep enough that the corners stand apart, the planes cross and the wedge is built.
     // Under a resolution below its thickness the millionth-steep wedge is a body too.
     for (k, res) in [(4e-6, 1e-5), (1e-2, 1e-5), (1e-6, 1e-7)] {

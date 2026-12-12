@@ -529,13 +529,27 @@ impl<'a> Railed<'a> {
                 });
             }
             // On to the apex (a loft to a point): the rail ends there, guiding the point it
-            // guided at the section before, and the loft's direction runs on.
-            if let (Some(apex), Some(last)) = (plan.apex, per.last().copied()) {
+            // guided at the section before, and the loft's direction runs on. An end off the
+            // apex is met as a section is: within the resolution it meets it, within the
+            // tolerance it is held through it (the apex counted as the wire after the last
+            // section), past both refused by name.
+            if let (Some(apex), Some(last), Some(c)) =
+                (plan.apex, per.last().copied(), rails.get(rail))
+            {
+                let t = c.domain().max();
+                let end = point_at(c, t)?;
+                let d = end.distance(apex);
+                let sections = plan.placed.len();
+                held.extend(
+                    reach
+                        .meet(rail, sections, d)
+                        .map_err(|_| LoftError::Refused(LoftRefusal::OffApex { rail }))?,
+                );
                 per.push(Anchor {
-                    t: rails.get(rail).map_or(last.t, |c| c.domain().max()),
+                    t,
                     u: last.u,
                     on: apex,
-                    nudge: Vec3::ZERO,
+                    nudge: apex - end,
                 });
             }
             anchors.push(per);
@@ -765,7 +779,7 @@ impl Guides for Railed<'_> {
     ) -> Result<NurbsCurve<3>, LoftError> {
         let p = self.placing(span, f)?;
         if p.targets.len() >= 3 {
-            return warp_station(&p.row, &p.us, &p.targets, p.normal, self.size, span);
+            return warp_station(&p.row, &p.us, &p.targets, p.normal, self.size, (span, f));
         }
         let pairs: Vec<(Point3, Point3)> =
             p.us.iter()

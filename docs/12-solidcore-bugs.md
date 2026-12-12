@@ -45,10 +45,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`near-parallel-boxes-union-and-intersection-swapped`](#near-parallel-boxes-union-and-intersection-swapped): two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.
 - [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
-- [`boxes-a-hair-apart-difference-empty`](#boxes-a-hair-apart-difference-empty): the difference of two boxes whose faces lie up to 1e-5 apart comes back empty, losing a slab as thick as the resolution.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
 - [`near-touch-union-two-lumps`](#near-touch-union-two-lumps): the union of two balls that barely overlap comes back as two separate balls.
-- [`sub-resolution-lump-refused-where-the-pin-empties`](#sub-resolution-lump-refused-where-the-pin-empties): the intersection of two cubes that share only a wedge thinner than the resolution comes back empty (scx refuses it on purpose).
 - [`step-operator-axis1-without-axis2`](#step-operator-axis1-without-axis2): a STEP transformation operator with `axis1` along +Y and no `axis2` is indeterminate in the standard; scx takes the pin's `axis3` x `axis1` so the item is placed.
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
 - [`round-just-past-a-split-leaves-gaps`](#round-just-past-a-split-leaves-gaps): a round whose contact is just past a split of its cylinder gives a body that fails solidcore's own check.
@@ -590,18 +588,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-boolean/tests/crossed_cylinders.rs`, `equal_cylinders_whose_axes_just_miss`; research 88, "PF943 as built".
 - Seen: current pin.
 
-### `boxes-a-hair-apart-difference-empty`
-
-**The difference of two boxes whose faces lie up to 1e-5 apart comes back empty, losing a slab as thick as the resolution.**
-
-- Input: two axis-aligned boxes. In `near-coincident-boxes-c9bc03df1c67d591` (brep-conformance), a is at the origin with size (2.0683647993048684, 6.27166055122219, 5.314753654122437), and b is at (1e-7, 1e-7, 2e-7) with size (2.0683746993048686, 6.27166040122219, 5.314753454222437). In `-dbdf7af7224bb68e`, a has size (1.9031915264055976, 9.951704303429239, 3.3088075536634225), and b is at (-1e-10, 2e-7, -1e-9) with size (1.9031815265055976, 9.951704053429237, 3.3088073546634225).
-- Truth: the boxes' overlap, from their intervals. For c9bc, a - b is 7.6e-6 mm³ and b - a is 3.333e-4 mm³, a slab 1e-5 thick on b's far x face. For dbdf, a - b is 3.346e-4 mm³, a slab 1e-5 thick, and b - a is 2.2e-8 mm³.
-- solidcore: both differences, in both cases, come back empty with no error, so the slab is lost. Its union and its common each return the first operand, the same body for both operations (c9bc: 68.943419771742 with a first, 68.943745519751 with b first). These are within the resolution times the area (1.1e-3), so they are right to the stated accuracy.
-- scx: the union and the common in either order build one box within 7.6e-6 of the truth, with a clean check. The differences are refused, `ThinnerThanResolution`: a solid thinner than the resolution would be lost (research 74 §106 `MR1q`, research 88 `BB1`).
-- Also: `-b2a6bedeadac7d2e` (b at (1e-6, 5e-8, -1e-7); a - b is 1.647e-4 mm³, b - a is 2.0e-6 mm³) and `-fc7ea200423beafb` (b at (-1e-8, -1e-8, 0); a - b is 2.274e-4 mm³, b - a is 5.1e-7 mm³). solidcore returns empty differences there too, and the first operand for the union and the common. scx builds the union and the common of each in either order within the resolution over the area of the truth, Full-check clean, and refuses the differences (`ThinnerThanResolution`) as above (research 88, "PF1019 as built", "PF1574 as built", "PF1019 remainder").
-- Evidence: `crates/scx-boolean/tests/boxes_a_hair_apart.rs`, `blocks_a_hair_apart_unite_and_meet_within_the_resolution` and `blocks_apart_by_the_resolution_itself`; research 88, "PF941 slice 1 as built" and "PF941 slice 2".
-- Seen: current pin.
-
 ### `thin-lens-intersection-empty`
 
 **The intersection of two balls that barely overlap comes back empty.**
@@ -609,10 +595,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: two balls of radius 5 overlapping by 1e-6.
 - Truth: a lens of volume 7.853981e-12 and area 3.141593e-5 (closed form).
 - solidcore: an empty result, reported as success.
-- scx: refuses (`ThinnerThanResolution`).
-- Evidence: `crates/scx-boolean/tests/thin_lens.rs`; research 74 §75.3 and §77.
+- scx: empty too, but named: a `FeatureRemoved` warning and a removal record whose bound covers the lens (Brett 12-12, "sub-resolution geometry is gone", PF3173). The pin's fault left is only that it says nothing.
+- Evidence: `crates/scx-boolean/tests/thin_lens.rs`; research 74 §75.3 and §77; research 88, "PF3173 thin-res-2 as built".
 - Same class (PF1115, 12-05): the #25023 notch (a torus of radii 1.8 and 0.6 less an r 0.07 notch whose wall crosses the seam meridian at d = 1e-6 and 5e-6, the meridian 8.93e-6 off the wall between its crossings). solidcore builds the sliver beside the seam, no wider than the coincidence. scx refuses (`ThinnerThanResolution`). Evidence: `crates/scx-boolean/tests/seam_hair.rs`.
-- Same class (PF2681, 12-06): a radius 3 pin through a radius 3 hole in a 5 deep plate, its axis 1e-7 to 1e-5 off the hole's. The truth is a crescent at most that wide, `5 (pi r^2 - lens)`, 3e-6 to 3e-4 mm³. solidcore returns an empty common part. scx refuses (`ThinnerThanResolution`). `scx_boolean::interference` answers Touch below the zone. Evidence: `crates/scx-boolean/tests/pin_in_hole.rs`.
+- Same class (PF2681, 12-06): a radius 3 pin through a radius 3 hole in a 5 deep plate, its axis 1e-7 to 1e-5 off the hole's. The truth is a crescent at most that wide, `5 (pi r^2 - lens)`, 3e-6 to 3e-4 mm³. solidcore returns an empty common part. scx returns it empty too, named and recorded over the crescent (PF3173), and still refuses at the zone itself. `scx_boolean::interference` answers Touch below the zone. Evidence: `crates/scx-boolean/tests/pin_in_hole.rs`.
 - Seen: earlier pin; current pin for PF2681.
 
 ### `near-touch-union-two-lumps`
@@ -2888,6 +2874,8 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 
 ## Looked at and not bugs
 
+- `boxes-a-hair-apart-difference-empty` (retired 12-12): solidcore's empty difference of two boxes a hair apart (brep-conformance `near-coincident-boxes-` c9bc, dbdf, b2a6, fc7e) loses a slab thinner than the resolution, and under Brett's 12-12 ruling that slab is gone: scx answers empty too, named and recorded over the slab's closed form. solidcore only fails to say so. A slab at the resolution itself (c9bc's b - a, 1e-5) stays refused (`crates/scx-boolean/tests/boxes_a_hair_apart.rs`; research 88, "PF3173 thin-res-2 as built").
+- `sub-resolution-lump-refused-where-the-pin-empties` (retired 12-12): solidcore's empty intersection of the WR-614 strip cubes, a wedge no thicker than `d` (1.2e-6 to 1e-5), is right under the 12-12 ruling wherever the wedge is under the resolution; scx answers empty, named and recorded over the wedge, where its pieces' offset is proved under the zone (a recorded accuracy does not widen the resolution; thin-review-2), and refuses `ThinnerThanResolution` where it is not (the variant with straight NURBS edges, whose pieces are read as lone pieces). Open: at `d` = 1e-5, the zone itself, scx still answers empty; a refusal is owed there, as for the boxes' slab at the zone (`crates/scx-boolean/tests/strip_cubes.rs`; research 88, "PF3173 thin-res-2 as built", "PF3319 thin-res-3 as built").
 - `crossing-rounds-mitred`: solidcore mitres two neighbouring rounds whose rails cross past their edges' free ends (#23105, SolidCraft #22798: 59677.6979 on all four top edges of the sphere-trimmed block at radius 2), and that is right: it is the block less both rounds' removal regions, the closed form. scx refused them until PF1597; it now builds them in turns as solidcore does, at the closed form (`crates/scx-blend/tests/pin_move_pm1_3cbd.rs`; research 88, "blend-split-d port slice 1 as built").
 - `12342-round-wall-and-ledge-edges-r5-refused`: solidcore's 9242.426134804868 is right. The case's closed form and a separate integration both agree. scx builds it since PF899b, at the same volume (research 88, "PF899b as built").
 - `3850-hole-through-wall-after-cross-cut`: solidcore's 32502.304465986 is right. The truth recorded with the case, 32502.3067, was 2.2e-3 too high.
@@ -3123,26 +3111,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: research 88, "PF2675 as built".
 - Seen: current pin.
 
-### `sub-resolution-lump-refused-where-the-pin-empties`
-
-**An intersection whose exact answer is a lump thinner than the resolution everywhere is answered empty by solidcore; scx refuses it (a behaviour difference on purpose).**
-
-- Input: the strip cubes of the pin's WR-614 tests (`coincident_strip`): a 4 mm cube A (or 12 wide), and a 4 mm cube B turned atan(0.1) about z whose face crosses A's face y = 20 and stays within `d` of it across a strip, `d` from 1.2e-6 to 1e-5; also the imported-accuracy variant (edges 1e-5, vertices 1.5e-5), and A less a pocket beside the crossing. Their intersection.
-- Truth: the wedge the two cubes share, `0.5 (d / 0.1 + 0.1 d) d h` (h the overlap height, 4 for the plain cubes), a solid thinner than `d` at every point.
-- solidcore (pin tests `wr_614_strip_union_is_one_solid_and_intersection_empty_across_offsets`, `wr_614_wider_box_union_is_one_solid_and_intersection_empty_across_offsets`, `wr_614_wider_box_with_a_hole_or_notch_keeps_exit_crossing`, `wr_614_imported_tolerances_union_and_intersection_at_5e6`): empty.
-- scx: refused `ThinnerThanResolution`. Brett's sub-resolution ruling (12-10, clause (c)): no whole lump is removed; a result that would drop one stays refused by name (coordinator 12-10). The strip the build drops is held to the result's connectivity, and an empty result with a wall dropped is a lump removed whole (PF2748). Tests: `crates/scx-boolean/tests/strip_cubes.rs`, `a_strip_union_is_one_solid_and_its_intersection_refused_across_offsets`, `a_wider_box_union_keeps_the_exit_crossing_across_offsets`, `a_wider_box_with_a_hole_or_notch_keeps_the_exit_crossing`, `imported_accuracies_union_to_one_solid_and_refuse_the_intersection`. The unions and differences are unchanged.
-- Also refused (PF2867): the same cubes with every edge a straight degree-1 NURBS curve (`strip_cubes_with_nurbs_straight_edges_union_to_one_solid_and_refuse_the_intersection`, d 2e-6 to 9.99e-6), whose wedge's pieces are read as lone pieces lying on the other cube's faces: a lone piece's film is held against a lump or shell removed whole (not against a split, which would refuse the pin's grooved-target wedge cuts); and below the collapse offsets (`below_the_collapse_offsets_the_union_is_two_touching_solids_and_the_intersection_refused`, d 1e-7 to 5e-7), where B's corner edge is read as lying on A's face y = 20 and dipping `d` through it with both its faces rising to it: the wedge is a lump of both cubes no thicker than `d`, which an intersection drops whole.
-- Evidence: research 88, "PF2748 as built", "PF2867 as built".
-- Seen: current pin.
-
 ### `slanted-rods-hair-overlap-sm-err`
 
 **Two rods crossing at a slant, a hair into each other, fail with `SM_ERR` in solidcore instead of answering.**
 
 - Input: a rod of radius 3 along x and a rod of radius 2 at an angle to it, its axis 3 + 2 - `h` off the first's, `h` 1e-6 or 5e-6; their intersection.
-- Truth: a lens a hair thick, `h` deep at most, thinner than the resolution everywhere: refused `ThinnerThanResolution` (ruling (c), PF2748), or recorded when a second lump keeps the solid.
+- Truth: a lens a hair thick, `h` deep at most, thinner than the resolution everywhere: gone, the result empty, named and recorded over the lens (Brett 12-12, PF3173).
 - solidcore (ba1011fe0d, probe): at 30 degrees, `Status(1001)` (`SM_ERR`) at 1e-6 and 5e-6; at 60 and 90 degrees, `SM_ERR` at 5e-6. At 0 and 90 degrees with 1e-6 it answers empty.
-- scx: refuses `ThinnerThanResolution` at 10, 30, 45, 60 and 90 degrees, both depths; with a second lump the lens is recorded. Tests: `crates/scx-boolean/tests/touch_lenses.rs`, `a_lens_alone_is_refused_at_any_crossing_or_from_the_hole`, `a_lens_left_out_between_cylinders_crossed_at_a_slant_is_recorded`.
+- scx: empty, named and recorded at 10, 30, 45, 60 and 90 degrees, both depths; with a second lump the lens is recorded too. Tests: `crates/scx-boolean/tests/touch_lenses.rs`, `a_lens_alone_is_gone_at_any_crossing_or_from_the_hole`, `a_lens_left_out_between_cylinders_crossed_at_a_slant_is_recorded`.
 - Evidence: research 88, "PF2874, PF2875 as built".
 - Seen: current pin.
 
@@ -3264,4 +3240,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (ba1011fe0d): its full check fails tests 3, 13 and 14 on four of the five bodies (the straight cubic with both handles collapsed passes). Fixed later in solidcore (tangency-labs/solidcraft#26442): a zero-speed end at a vertex of an edge that bounds a plane is accepted whatever the faces' angle.
 - scx: follows the later fix exactly (no threshold: the end leg zero and the next not, `scx_curve::EndSupport::BoundsPlane`), and reads the walls' stalled side by its exact limit normal (`scx_surface::Stall`) and the zero-speed edges at the tip vertex by their second derivative (`Curve::stops_at`): all five bodies check clean.
 - Evidence: research 88, "PF3223 (glyph-handle-2) as built" and "PF3223 (glyph-handle-3) as built".
+- Seen: pin ba1011fe0d.
+
+### `loft-rails-crossing-fold`
+
+**A pin bug: rails that cross between two sections fold the warped stations, and the pin builds the folded loft as a solid.**
+
+- Input: two squares of half-side 10 at z = 0 and 40, four rails, two straight up the corners (10, -10) and (-10, 10) and two quadratics from the other two corners bowing past the axis to the opposite side at z = 20 and back to their own corners (scx's `loft_rails::rails_that_cross_between_sections_refuse_the_folded_station`, row `PF3317`).
+- Truth: the two bowed rails are mirror images through the axis, so they meet on it at one height. A wall through all four rails has to pass that point twice, and the stations between the crossings run round the four rails the other way. No valid solid has these rails on its wall, so the loft should be refused.
+- solidcore (ba1011fe0d, probe of `solidcore_ops::sweep::railed::loft_rails`, tolerance 1e-3): built, volume 6158.4.
+- scx: refused with `LoftRefusal::StationFolds` before the warp. main built it with volume 0 and a clean Full check, the upper stations inside out. Two other cases match the pin. The front wall's two diagonals cross on the wall itself: that loft is the box (16000), built by both. Straight rails from opposite corners through the axis are refused by both, as rails in line.
+- Evidence: research 88, "PF3317 (rail-cross-1) as built".
 - Seen: pin ba1011fe0d.

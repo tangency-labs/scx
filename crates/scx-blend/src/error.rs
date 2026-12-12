@@ -107,7 +107,9 @@ pub enum TraceError {
         face: FaceId,
         /// The centre's offset off the face, millimetres.
         offset: f64,
-        /// The largest offset the face takes there (`1 / k`), millimetres.
+        /// The largest offset the face takes there (`1 / k`), millimetres; 0 where none is
+        /// named: the blend was built at it and refused (`insert::blend_with`, the pin's
+        /// #27797, row `PF3315`).
         fits: f64,
         /// Where the face's curvature was read in `f64` at stations (the pin's focal test),
         /// what is owed ([`Owed::BallNotEnclosed`]); `None` where the face's radius is its
@@ -562,10 +564,15 @@ impl fmt::Display for TraceError {
             Self::StartsOutside { .. } => {
                 write!(f, "the first foot on the face at the edge is outside it")
             }
-            Self::TooTight { offset, fits, .. } => write!(
+            Self::TooTight { offset, fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the face curves tighter than the offset {offset} off it at the edge: \
                  an offset below {fits} fits"
+            ),
+            Self::TooTight { offset, .. } => write!(
+                f,
+                "the face curves tighter than the offset {offset} off it at the edge; \
+                 no size shown to build is named"
             ),
             Self::BallFolds { radius, fits, .. } => {
                 write!(

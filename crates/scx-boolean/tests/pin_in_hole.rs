@@ -8,10 +8,12 @@
 //!
 //! - **Whether they interfere** is [`interference`]'s question: below the zone the walls are
 //!   one wall and the bodies touch; from one zone on they overlap.
-//! - **The common part** thinner than the resolution is refused (`ThinnerThanResolution`,
-//!   docs/12 `thin-lens-intersection-empty`): the crescent is real, so the empty answer the pin
-//!   gives is not proved. At one zone the crescent is one zone wide and still refused; from
-//!   twice the zone it is built.
+//! - **The common part** thinner than the resolution is gone (Brett 12-12, PF3173: "if the
+//!   geometry being generated is less than the document resolution, it should not exist"):
+//!   empty, as the pin answers, but named by a removal warning and recorded with a bound
+//!   covering the crescent's closed form. At one zone the crescent is one zone wide, not
+//!   proved under the resolution (the 12-10 ruling's (e)), and still refused
+//!   `ThinnerThanResolution`; from twice the zone it is built.
 //! - **The rest and the union** are built at every offset, within the walls' area times the
 //!   zone of the closed form. At one zone the hole's rim circle lies a zone, to the float, off
 //!   the pin's wall: it was refused `Pcurve` for all three operations until its gap search was
@@ -22,8 +24,10 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, Interference, boolean, interference};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_boolean::{
+    BooleanError, BooleanOp, BooleanRefusal, Interference, NoItems, boolean, interference,
+};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
@@ -64,6 +68,11 @@ fn pin(e: f64) -> Brep {
 }
 
 fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, BooleanError> {
+    run_done(a, b, op).map(|d| d.body)
+}
+
+/// The result with its report; a non-empty body held to the contract.
+fn run_done(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Done<NoItems>, BooleanError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -72,7 +81,7 @@ fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, BooleanError> {
         scx_check::contract(&done.body, &mut cx, Contacts::Refused)
             .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
     }
-    Ok(done.body)
+    Ok(done)
 }
 
 fn plate() -> Brep {
@@ -194,7 +203,7 @@ fn a_pin_a_hair_off_its_hole_touches_it_below_the_zone_and_overlaps_from_it() {
 
 /// The same with SolidCraft's chamfered pin (PF2681, gate 722): the contact search cannot
 /// decide the interiors past the chamfer, so the intersection does, and its crescent below the
-/// zone is refused `ThinnerThanResolution`, which is no material. In line, the pin's wall
+/// zone is gone (PF3173), which is no material. In line, the pin's wall
 /// closes its loop in the chart 6.7e-16 off where it starts, within the coincidence.
 #[test]
 fn a_chamfered_pin_a_hair_off_its_hole_touches_it_below_the_zone_and_overlaps_from_it() {
@@ -202,7 +211,7 @@ fn a_chamfered_pin_a_hair_off_its_hole_touches_it_below_the_zone_and_overlaps_fr
 }
 
 #[test]
-fn a_pin_a_hair_off_its_hole_meets_it_in_the_crescent_or_is_refused() {
+fn a_pin_a_hair_off_its_hole_meets_it_in_the_crescent_or_loses_it() {
     let plate = plate();
     let (plate_v, _) = measure(&plate);
     let pin_v = PI * R * R * 9.0;
@@ -221,9 +230,18 @@ fn a_pin_a_hair_off_its_hole_meets_it_in_the_crescent_or_is_refused() {
                 "{e} {op:?}: {v} against {want}"
             );
         }
-        let got = run(&plate, &pin(e), BooleanOp::Intersect);
+        let got = run_done(&plate, &pin(e), BooleanOp::Intersect);
         match e {
-            0.0 => assert_eq!(got.unwrap().faces().count(), 0, "a pin in its own hole"),
+            0.0 => {
+                let got = got.unwrap();
+                assert_eq!(got.body.faces().count(), 0, "a pin in its own hole");
+                assert_eq!(crate::x::removed_named(&got), 0, "a pin in its own hole");
+            }
+            // Under the zone the crescent is gone, named and recorded (PF3173).
+            e if e < ZONE => {
+                let got = got.unwrap_or_else(|x| panic!("{e}: {x:?}"));
+                crate::x::gone(&got, common, &format!("{e}"));
+            }
             e if e <= ZONE => assert!(
                 matches!(
                     got,
@@ -232,10 +250,10 @@ fn a_pin_a_hair_off_its_hole_meets_it_in_the_crescent_or_is_refused() {
                     ))
                 ),
                 "{e}: {:?}",
-                got.map(|b| b.faces().count())
+                got.map(|b| b.body.faces().count())
             ),
             e => {
-                let (v, a) = measure(&got.unwrap());
+                let (v, a) = measure(&got.unwrap().body);
                 // Twice the zone: the crescent's tips, past where it is a zone wide, are one
                 // place with the walls (3 sqrt 3 e r of 2 e r: the pin's 6 faces keep them).
                 let tol = if e < 1e-4 { band(a) } else { 1e-6 * common };
