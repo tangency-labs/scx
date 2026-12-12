@@ -233,7 +233,7 @@ pub use pick::{RayPicked, pick};
 pub use pick_at::{Picked, pick_at};
 pub use pick_points::{PickRule, PointPicks, Tie, pick_by_points};
 pub use project::{OnFace, STEPS, project_curve_onto_body};
-pub use range_along::face_range_along;
+pub use range_along::{box_along, face_range_along};
 pub use rays::RAYS;
 pub use reach::Near;
 pub use reads::{

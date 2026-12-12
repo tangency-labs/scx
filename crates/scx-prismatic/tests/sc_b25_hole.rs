@@ -292,6 +292,95 @@ fn material_no_plane_parts_from_the_entry_is_refused() {
     );
 }
 
+/// A Ø3 hole through the 40 x 30 x 20 slab at (20, 15): a pilot already drilled on the axis
+/// of the holes below.
+fn piloted(body: &Brep, top: f64) -> Brep {
+    let pilot = Hole {
+        at: down(20.0, 15.0, top),
+        shape: Shape::Simple { diameter: 3.0 },
+        depth: Depth::Through,
+    };
+    drilled(body, &pilot)
+}
+
+/// PF3220 (hole-gap-2): a Ø6 hole 5 deep from a datum inside the slab (z = 15) on the axis of
+/// a Ø3 pilot already through it. The origin is in the pilot's air, and the slab above the
+/// datum closes round it on the datum plane, so that ring is the datum's material: the wall
+/// runs on to the top face, `pi (9 - 2.25) 10` in all, as without the pilot.
+#[test]
+fn a_datum_on_a_drilled_holes_axis_runs_on_through_the_material_round_it() {
+    let slab = piloted(&cuboid([0.0; 3], [40.0, 30.0, 20.0]), 20.0);
+    let h = Hole {
+        at: down(20.0, 15.0, 15.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(5.0),
+    };
+    let b = drilled(&slab, &h);
+    sound("piloted", &b);
+    near(vol(&slab) - vol(&b), PI * (9.0 - 2.25) * 10.0, "removed");
+    assert!(!solid_at(&b, [22.5, 15.0, 18.0]) && !solid_at(&b, [22.5, 15.0, 12.0]));
+    assert!(solid_at(&b, [22.5, 15.0, 9.0]));
+}
+
+/// PF3220 (hole-gap-2): a Ø10 hole 5 deep at the floor (z = 14) of a Ø6 pocket 6 deep. The
+/// origin is on the pocket's floor, on the body, not in its air, so the pocket's wall round
+/// the axis is beside the hole, as a slot's walls are: the hole takes `pi 25 5` below the
+/// floor and leaves the ring between Ø6 and Ø10 above it.
+#[test]
+fn a_hole_at_a_narrower_pockets_floor_leaves_the_pockets_wall() {
+    let pocket = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(6.0),
+    };
+    let body = drilled(&cuboid([0.0; 3], [40.0, 30.0, 20.0]), &pocket);
+    let h = Hole {
+        at: down(20.0, 15.0, 14.0),
+        shape: Shape::Simple { diameter: 10.0 },
+        depth: Depth::Blind(5.0),
+    };
+    let b = drilled(&body, &h);
+    sound("pocket", &b);
+    near(vol(&body) - vol(&b), PI * 25.0 * 5.0, "removed");
+    assert!(!solid_at(&b, [24.0, 15.0, 12.0]) && solid_at(&b, [24.0, 15.0, 17.0]));
+}
+
+/// PF3220 "Not done (e)" (hole-gap-2), pinned: a Ø6 hole 8 deep, down from the slope
+/// `z = 30 - x / 2` at (20, 15, 20), centred on a Ø3 pilot already through it. The origin is
+/// in the pilot's air and the slope's rise above the datum plane (x < 20) does not close round
+/// it, so it reads as a wall beside the hole and is kept: the crescent between Ø3 and Ø6 above
+/// z = 20 stands, and 161.771 is removed against the closed form `pi (9 - 2.25) 8`
+/// (169.646). Without the pilot the rise is drilled (the origin is on the slope).
+#[test]
+fn a_hole_on_a_slope_centred_on_a_drilled_hole_keeps_the_slopes_rise() {
+    let p = |u: f64, v: f64| Point2::new(u, v);
+    let pts = [(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (0.0, 30.0)];
+    let segs = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::line(p(a.0, a.1), p(b.0, b.1)))
+        .collect();
+    let r = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    let at = frame([0.0, 30.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(30.0));
+    let slope = extrude(&r, &at, span, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let body = piloted(&slope, 30.0);
+    let h = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(8.0),
+    };
+    let b = drilled(&body, &h);
+    sound("slope", &b);
+    let removed = vol(&body) - vol(&b);
+    assert!(removed < PI * (9.0 - 2.25) * 8.0 - 1.0, "removed {removed}");
+    near(removed, 161.771_003_293_848, "removed, as built");
+    assert!(solid_at(&b, [17.5, 15.0, 20.5]), "the slope's rise stands");
+    assert!(!solid_at(&b, [22.5, 15.0, 15.0]));
+}
+
 /// SolidCraft's `two_separate_bodies_sketch_touching_one_drills_it_not_the_far_one`: two
 /// 40 x 40 x 6 boxes, the lower from z = 0 and the upper from z = 14. A Ø10 hole 9 deep down
 /// from the lower one's top face drills through it (`pi 25 6`); the upper body is not drilled.

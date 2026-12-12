@@ -90150,3 +90150,66 @@ Check lines: sampled: none (the ranges are certified; the origin's classificatio
 within coincidence). retries: none. slow-downs: one Intersect per hole whose body reaches behind
 its datum plane (`// perf:` at `hole.rs::run_on`), +6.7% on the slanted-hole test; +0.05% to
 +0.2% elsewhere. pin-shape: none (no pin hole). solidcore bugs: none.
+
+## PF3220 hole-gap-2 as built (12-06): the run-on's prefilter reads the column, and a drilled axis
+
+Fixes after holegap-review-1 (FIX) on hole-gap-1, same row.
+
+**Prefilter (perf).** hole-gap-1 decided whether to meet the body with the run-on's column from
+every face's range behind the datum plane, so any body rising behind the plane anywhere (a step's
+wall, bosses on a plate) paid the Intersect. Now a face counts only if it rises past the zone
+behind the plane *and* its ranges along the frame's x and y meet the first wall's `[-r, r]`
+(SolidCraft's `boxes_apart`). The face's stored box (`scx_bodyq::box_along`, now public) is read
+first; the certified `face_range_along` only where the box does not decide (a box miss implies a
+range miss, so the answer is the same). Sound: material in the column above the zone exits, along
+the axis's direction, through a face inside the column's box. Material in the column no higher
+than the zone, beside a face rising elsewhere, no longer triggers the Intersect (sub-resolution).
+
+**Drilled axis (correctness, coordinator ruling: correct body over SolidCraft parity where a
+geometric rule separates the cases).** Where the origin is in no lump of body ∩ column, the
+classification is repeated against the body; if the origin is in the body's air, a lump with a
+face on the datum plane (its certified range along the axis within the zone) whose outline holds
+the origin (`scx_bodyq::point_within_face_outline`: the origin is in one of that face's openings)
+is the entry. Exact (an outline test, no sampling). A12 (datum inside the slab on a Ø3 pilot's
+axis) now 212.058 = closed form (was 106.029). A datum on the floor of a narrower pocket sits *on*
+the body, so the pocket's ring is still kept, as A19's slot walls are (new probe A24, 392.699 =
+`pi 25 5`).
+
+**Not done (e).** A hole on a tilted or curved face centred on a narrower hole already drilled
+there (A13 counterbore 353.240 vs 424.115; A13b 161.771 vs 169.646): the origin is in the pilot's
+air and the face's rise above the datum plane does not close round it, so it reads as a wall
+beside the hole and stays. No exact rule tells the entry face's own rise there from a wall
+standing beside the hole (both are material rising from the datum plane on one side of the axis,
+not touching it); pinned by a test, caveat in the module doc.
+
+**Probes** (holegap-review-1's 27, plus A12c datum in a blind pilot and A24 pocket floor), all on
+this tip: every one equals the review's branch column except A12 (now the closed form); A12c =
+closed form `pi 9 10 - pi 2.25 7`.
+
+**Tests** (`sc_b25_hole.rs`): added
+`a_datum_on_a_drilled_holes_axis_runs_on_through_the_material_round_it` (A12, closed form),
+`a_hole_at_a_narrower_pockets_floor_leaves_the_pockets_wall` (A24),
+`a_hole_on_a_slope_centred_on_a_drilled_hole_keeps_the_slopes_rise` (pins Not done (e) at
+161.771). The 2 PF3220 tests and hole-gap-1's 4 unchanged and passing. No tests removed.
+scx-prismatic 93 tests pass.
+
+**Cost** (instructions:u, best of 3, one core, server lane, test profile; op = probe process less
+the body-only baseline, per hole of 3; main 0cbc99e024, hole-gap-1 d20b0881c1 rebased, this tip).
+The pin has no hole feature, so there is no pin figure.
+
+| case | main | hole-gap-1 | hole-gap-2 |
+|---|---|---|---|
+| A20 step floor, far from the wall (per hole) | 9.261M | 11.376M (+22.8%) | 9.289M (+0.30%) |
+| plate with 24 bosses, hole between them (per hole) | 67.278M | 76.340M (+13.5%) | 67.355M (+0.11%) |
+| cuts a_slanted_hole_removes_an_oblique_cylinder (whole test) | 120.60M | 128.69M | 128.63M (+6.66%) |
+
+The slanted hole's tilted entry face rises inside its column, so it still pays the Intersect
+(about 4.0M per hole). The drilled-axis rule adds one point classification on the body and an
+outline read per lump face on the datum plane, only where the origin is in no lump and kept
+material is within two zones of the plane (A12, A13, A24 shapes); not measured separately.
+
+Check lines: sampled: none (box and range reads are enclosures; the outline test is exact within
+the zone). retries: none (the second classification is against the body, chosen up front for an
+origin in no lump, not a retry of a failed read). slow-downs: +0.30% step floor, +0.11% bossed
+plate, +6.66% slanted test (unchanged from hole-gap-1); the drilled-axis reads, not measured.
+pin-shape: none (no pin hole). solidcore bugs: none.

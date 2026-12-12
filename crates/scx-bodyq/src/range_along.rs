@@ -35,8 +35,10 @@ pub fn face_range_along(face: Face<'_>, d: Vec3) -> Result<Ivl, BodyqError> {
     Ok(r)
 }
 
-/// The range of `bx` along `d`, rounded outward.
-fn box_along(bx: Extent3d, d: Vec3) -> Ivl {
+/// The range of `bx` along `d`, rounded outward: the cheap first read where a face's box
+/// (`Face::bounding_box`, stored) already decides, before [`face_range_along`].
+#[must_use]
+pub fn box_along(bx: Extent3d, d: Vec3) -> Ivl {
     let (lo, hi) = (bx.min(), bx.max());
     let part = |c: f64, a: f64, b: f64| Ivl::from(c) * Ivl::new(a, b);
     part(d.x, lo.x, hi.x) + part(d.y, lo.y, hi.y) + part(d.z, lo.z, hi.z)
