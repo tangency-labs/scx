@@ -69,6 +69,29 @@ struct Bend {
     piece: usize,
     radius: f64,
     reach: f64,
+    /// The direction in the profile's plane from the path toward the axis, and the band
+    /// about the axis within which the profile is not taken past it.
+    toward: (f64, f64),
+    near: f64,
+}
+
+impl Bend {
+    /// Whether a segment of `profile` other than a line runs from one side of the axis to
+    /// the other (by more than the band each way): a side's wall then is a spindle piece
+    /// of a surface of revolution.
+    fn cuts_a_curve(&self, profile: &Region, zone: f64) -> bool {
+        let (dx, dy) = self.toward;
+        core::iter::once(profile.outer())
+            .chain(profile.holes())
+            .flat_map(scx_planar::Loop::segments)
+            .filter(|g| !matches!(g, Segment::Line { .. }))
+            .any(|g| {
+                let one = core::slice::from_ref(g);
+                let most = reach(one, (dx, dy), zone);
+                let least = -reach(one, (-dx, -dy), zone);
+                least < self.radius - self.near && most > self.radius + self.near
+            })
+    }
 }
 
 /// For each piece of `path`, whether it is an arc whose axis the profile, carried there by
@@ -110,6 +133,8 @@ fn reached(
             piece: i,
             radius,
             reach: inward,
+            toward: (u.dot(ex), u.dot(ey)),
+            near,
         }));
     }
     Ok(out)
@@ -504,6 +529,54 @@ fn merged(sides: &[Vec<Vec<Option<Wall>>>]) -> Option<Vec<Vec<Wall>>> {
         .collect()
 }
 
+/// The pieces after `i` the reached bend there turns with as one ([`coaxial`]): the last
+/// piece of its run.
+fn run_through(bends: &[Option<Bend>], joints: &[(Piece, f64)], i: usize) -> usize {
+    let mut through = i;
+    while bends.get(through + 1).is_some_and(Option::is_some)
+        && coaxial(joints.get(through), joints.get(through + 1))
+    {
+        through += 1;
+    }
+    through
+}
+
+/// [`Refusal::TightArc`] at the first of two runs of reached bends that follow each other
+/// with no stretch between (PF3254) where a profile segment other than a line crosses either
+/// one's axis ([`Bend::cuts_a_curve`]), decided before anything is swept. Their sides' walls
+/// are then spindle pieces that touch each other tangentially where the runs meet, which
+/// the union and the check do not yet decide (bend-review-1 V8, the disc S: the check's
+/// surface pair is undecided there; with unequal radii the union refuses `CornerJoin`): the
+/// pin's answer and main's (row PF3280).
+fn refuse_curves_round_bends_in_a_row(
+    profile: &Region,
+    bends: &[Option<Bend>],
+    joints: &[(Piece, f64)],
+    zone: f64,
+) -> Result<(), MakeError> {
+    let mut i = 0;
+    let mut before: Option<&Bend> = None;
+    while i < bends.len() {
+        let Some(Some(bend)) = bends.get(i) else {
+            before = None;
+            i += 1;
+            continue;
+        };
+        if let Some(b) = before
+            && (b.cuts_a_curve(profile, zone) || bend.cuts_a_curve(profile, zone))
+        {
+            return Err(MakeError::Refused(Refusal::TightArc {
+                piece: b.piece,
+                radius: b.radius,
+                reach: b.reach,
+            }));
+        }
+        before = Some(bend);
+        i = run_through(bends, joints, i) + 1;
+    }
+    Ok(())
+}
+
 /// The plain sweep of `profile`, placed in `plane`, along `path`, a path [`takes`] takes.
 ///
 /// # Errors
@@ -528,6 +601,7 @@ pub(super) fn plain(
     // each stretch, then the sides of the bends after it; the sides of bends before the first
     // stretch lead (SolidCraft's `swept_run`), each part ranked: 0 a stretch, 1 a bend's side
     // nearer the path, 2 its other side
+    refuse_curves_round_bends_in_a_row(profile, &bends, &joints, zone)?;
     let mut groups: Vec<Vec<(u8, Part)>> = Vec::new();
     let mut lead: Vec<(u8, Part)> = Vec::new();
     let mut basis = None;
@@ -536,12 +610,7 @@ pub(super) fn plain(
         if let Some(Some(bend)) = bends.get(i) {
             // the reached bends after it about its axis turn with it as one: their sides
             // continue each other's surfaces, no union between them
-            let mut through = i;
-            while bends.get(through + 1).is_some_and(Option::is_some)
-                && coaxial(joints.get(through), joints.get(through + 1))
-            {
-                through += 1;
-            }
+            let through = run_through(&bends, &joints, i);
             let parts = sides(profile, joins, plane, path, bend, through, &mut basis, cx)?;
             match groups.last_mut() {
                 Some(g) => g.extend(parts),
@@ -592,12 +661,16 @@ pub(super) fn plain(
         Some(g) => g.append(&mut lead),
         None => groups.push(lead),
     }
-    // in each group the stretch first, then the sides nearer the path, then the others: each
-    // part joins what it meets face to face (a bend's two sides meet only along its axis)
+    // in each group the stretch first, then each bend's sides in path order, the side nearer
+    // the path first: each part joins what it meets face to face (a bend's two sides meet only
+    // along its axis). A bend's far side joins before the next bend's near side, so where the
+    // sweep's two caps lie in one plane (a half turn as two runs) the two near sides' caps,
+    // which meet along the axis, are parted by the far sides first and never merge into one
+    // face named as both caps (bend-review-1 V3d)
     let mut groups = groups
         .into_iter()
         .map(|mut group| {
-            group.sort_by_key(|(rank, _)| *rank);
+            group.sort_by_key(|(rank, _)| *rank > 0);
             let mut acc: Option<Part> = None;
             for (_, p) in group {
                 acc = Some(match acc {

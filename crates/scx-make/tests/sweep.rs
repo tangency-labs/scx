@@ -689,6 +689,7 @@ fn a_profile_past_a_bends_axis_sweeps_the_bend_by_sides() {
 fn a_profile_past_the_axis_of_a_bend_at_an_end_of_the_path_sweeps_by_sides() {
     let (b, faces) = make(&[square(6.0)], &bent(0.0, 2.0, 0.0)[1..]);
     assert_volume(&b, 39.0 * PI, "lone bend");
+    assert_full(&b, "lone bend");
     // the two sides' quarters meet only along the axis: two solids (and the outside)
     assert_eq!(b.regions().len(), 3);
     assert_eq!(b.shells().len(), 3);
@@ -722,6 +723,7 @@ fn a_profile_past_the_axis_of_a_bend_at_an_end_of_the_path_sweeps_by_sides() {
     ] {
         let (b, faces) = make(&[square(6.0)], pieces);
         assert_volume(&b, 6.0 * (60.0 + 6.25 * PI), what);
+        assert_full(&b, what);
         let bad = violations(&b.edit(), Tolerance::default());
         assert!(bad.is_empty(), "{what}: {bad:?}");
         assert!(faces.start.len() == 1 && faces.end.len() == 1, "{what}");
@@ -808,6 +810,7 @@ fn two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides() {
     ] {
         let (b, faces) = make(&[square(6.0)], pieces);
         assert_volume(&b, want, what);
+        assert_full(&b, what);
         let bad = violations(&b.edit(), Tolerance::default());
         assert!(bad.is_empty(), "{what}: {bad:?}");
         assert!(!faces.start.is_empty() && !faces.end.is_empty(), "{what}");
@@ -846,6 +849,7 @@ fn refuses_a_tight_arc() {
         FRAC_PI_2 * (PI * r * r * d + 2.0 * past),
         "circle by sides",
     );
+    assert_full(&b, "circle by sides");
     // Two such bends one after the other sweep by sides too (PF3254): a half turn, twice
     // the quarter's moment.
     let half = [
@@ -863,6 +867,7 @@ fn refuses_a_tight_arc() {
         PI * (PI * r * r * d + 2.0 * past),
         "circle round two bends",
     );
+    assert_full(&b, "circle round two bends");
     // A corner beside the bend is not swept by sides: refused at the bend.
     let cornered = [pieces[1], line(p3(2.0, 0.0, 2.0), p3(2.0, 0.0, 12.0))];
     let e = refusal(&[vec![circle([0.5, 0.0], 2.0, true)]], &plain(), &cornered);
@@ -1848,4 +1853,165 @@ fn a_profile_by_laws_drawn_part_way_is_carried_back_to_the_start() {
             want.volume
         );
     }
+}
+
+/// scx's Full check finds nothing and leaves nothing undecided.
+fn assert_full(b: &Brep, what: &str) {
+    let found =
+        scx_check::check(b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+    assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+}
+
+/// Both caps named, each a set of plane faces of the body, no face in both.
+fn assert_caps(b: &Brep, faces: &SweepFaces, what: &str) {
+    assert!(
+        !faces.start.is_empty() && !faces.end.is_empty(),
+        "{what}: {faces:?}"
+    );
+    for f in faces.start.iter().chain(&faces.end) {
+        assert!(
+            matches!(b.face(*f).unwrap().surface(), Surface::Plane(_)),
+            "{what}"
+        );
+    }
+    assert!(
+        faces.start.iter().all(|f| !faces.end.contains(f)),
+        "{what}: {faces:?}"
+    );
+}
+
+/// bend-review-1 V3d: the two quarters of [`two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides`]
+/// with the second's centre `1e-12` off the first's (not coaxial, so the two runs' sides are
+/// united). The half turn is `78 pi` as before; the sweep's caps both lie on `z = 0`, the start's
+/// left of the far half discs and the end's right of them. The two near sides' caps meet along
+/// the axis; each bend's far side joins before the next bend's near side, so they are parted
+/// first and never merge into one face named as both caps: each cap is one face, and every
+/// face on that plane is one of them.
+#[test]
+fn two_quarters_off_one_axis_name_distinct_whole_caps() {
+    let y = unit(0.0, 1.0, 0.0);
+    let pieces = [
+        Piece::Arc {
+            centre: p3(2.0, 0.0, 0.0),
+            axis: y,
+            start: Point3::ORIGIN,
+            angle: FRAC_PI_2,
+        },
+        Piece::Arc {
+            centre: p3(2.0, 0.0, 1e-12),
+            axis: y,
+            start: p3(2.0, 0.0, 2.0),
+            angle: FRAC_PI_2,
+        },
+    ];
+    let (b, faces) = make(&[square(6.0)], &pieces);
+    assert_volume(&b, 78.0 * PI, "two quarters 1e-12 apart");
+    assert_full(&b, "two quarters 1e-12 apart");
+    let bad = violations(&b.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_caps(&b, &faces, "two quarters 1e-12 apart");
+    assert!(faces.start.len() == 1 && faces.end.len() == 1, "{faces:?}");
+    for f in b.faces() {
+        if let Surface::Plane(pl) = f.surface() {
+            let o = pl.frame().origin();
+            if pl.frame().z().as_vec().z.abs() > 0.5 && o.z.abs() < 1e-9 {
+                assert!(
+                    faces.start.contains(&f.id()) || faces.end.contains(&f.id()),
+                    "{:?}",
+                    f.id()
+                );
+            }
+        }
+    }
+}
+
+/// bend-review-1 V8: a disc crossing the axes of two bends in a row (an S, equal or unequal
+/// radii) is refused at the first bend as before (row PF3280): its sides' spindle walls touch
+/// where the bends meet, which the union (unequal) and the check (equal) do not yet decide.
+#[test]
+fn a_disc_round_two_bends_in_a_row_is_refused() {
+    let first = Piece::Arc {
+        centre: p3(2.0, 0.0, 0.0),
+        axis: unit(0.0, 1.0, 0.0),
+        start: Point3::ORIGIN,
+        angle: FRAC_PI_2,
+    };
+    for at in [4.0, 4.5] {
+        let s = [
+            first,
+            Piece::Arc {
+                centre: p3(2.0, 0.0, at),
+                axis: unit(0.0, -1.0, 0.0),
+                start: p3(2.0, 0.0, 2.0),
+                angle: FRAC_PI_2,
+            },
+        ];
+        let e = refusal(&[vec![circle([0.0, 0.0], 3.0, true)]], &plain(), &s);
+        assert!(
+            matches!(e, MakeError::Refused(Refusal::TightArc { piece: 0, .. })),
+            "{at}: {e:?}"
+        );
+    }
+}
+
+/// bend-review-1 V5c and V9b, built by sides and clean by scx's Full check:
+/// - the disc of radius 3 three quarters round an axis 2 from its centre, as three quarters
+///   about one axis or as one arc: the near side's first moment about the axis is the disc's,
+///   `9 pi x 2`, plus the far segment's ([`refuses_a_tight_arc`]); the far side turns the
+///   other way round inside the near side's turn except for its last quarter, so
+///   `3 pi / 2 (18 pi + past) + pi / 2 past`;
+/// - the 6 x 6 square round two quarters with a stretch of `1e-3` between: six times the area
+///   in the `xz` plane, two near quarter discs of radius 5 and the strip `5 L` above, below the
+///   two far quarter discs of radius 1 overlapping but for the strip `L`, less twice the
+///   quarter disc's strip of width `L`.
+///
+/// Their pcurves lift up to 1.7e-6 (the disc) and 5e-7 (the strip) off their edges, inside
+/// the resolution zone, which the testkit oracle's fixed 1e-7 flags (as it does for the disc
+/// round a 3/4 arc between stretches, the route main takes).
+#[test]
+fn a_disc_three_quarters_round_and_two_quarters_a_step_apart_are_clean() {
+    let y = unit(0.0, 1.0, 0.0);
+    let c = p3(2.0, 0.0, 0.0);
+    let quarter = |centre: Point3, start: Point3| Piece::Arc {
+        centre,
+        axis: y,
+        start,
+        angle: FRAC_PI_2,
+    };
+    let (d, r): (f64, f64) = (2.0, 3.0);
+    let h = (r * r - d * d).sqrt();
+    let segment = r * r * fmath::acos(d / r) - d * h;
+    let past = 2.0 / 3.0 * h * h * h - d * segment;
+    let want = 1.5 * PI * (PI * r * r * d + past) + FRAC_PI_2 * past;
+    let disc = [vec![circle([0.0, 0.0], 3.0, true)]];
+    let three = [
+        quarter(c, Point3::ORIGIN),
+        quarter(c, p3(2.0, 0.0, 2.0)),
+        quarter(c, p3(4.0, 0.0, 0.0)),
+    ];
+    let one = [Piece::Arc {
+        centre: c,
+        axis: y,
+        start: Point3::ORIGIN,
+        angle: 1.5 * PI,
+    }];
+    for (pieces, what) in [(&three[..], "three quarters"), (&one[..], "one 3/4 arc")] {
+        let (b, faces) = make(&disc, pieces);
+        assert_volume(&b, want, what);
+        assert_full(&b, what);
+        assert_caps(&b, &faces, what);
+    }
+    let l = 1e-3_f64;
+    let strip = 0.5 * (l * (1.0 - l * l).sqrt() + fmath::asin(l));
+    let area = 12.5 * PI + 5.0 * l + FRAC_PI_2 - 2.0 * strip + l;
+    let step = [
+        quarter(c, Point3::ORIGIN),
+        line(p3(2.0, 0.0, 2.0), p3(2.0 + l, 0.0, 2.0)),
+        quarter(p3(2.0 + l, 0.0, 0.0), p3(2.0 + l, 0.0, 2.0)),
+    ];
+    let (b, faces) = make(&[square(6.0)], &step);
+    assert_volume(&b, 6.0 * area, "two quarters a step apart");
+    assert_full(&b, "two quarters a step apart");
+    assert_caps(&b, &faces, "two quarters a step apart");
 }

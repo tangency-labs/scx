@@ -409,26 +409,41 @@ fn descended(at: Vec<AtCorner>, map: &impl Fn(FaceId) -> Vec<FaceId>) -> Vec<AtC
         .collect()
 }
 
-/// Every face of a Boolean's left operand's face `f` in its result: `f` where it stays, the
-/// face it merged into, and each piece made of it.
+/// Every face of a Boolean's left operand's face `f` in its result, each once: `f` while it
+/// is live (neither removed nor absorbed; a split keeps `f`'s id on one piece), the face it
+/// merged into, and each piece made of it (`Changes::faces::split_of` and the new faces whose
+/// origin it is).
 fn kept_all(changes: &Changes, f: FaceId) -> Vec<FaceId> {
-    let mut out: Vec<FaceId> = changes
-        .faces
-        .merged
-        .iter()
-        .filter(|m| m.absorbed.contains(&f))
-        .map(|m| m.survivor)
+    let faces = &changes.faces;
+    let absorbed = faces.merged.iter().any(|m| m.absorbed.contains(&f));
+    let live = (!absorbed && !faces.removed.contains(&f)).then_some(f);
+    let made = live
+        .into_iter()
         .chain(
-            changes
-                .faces
+            faces
+                .merged
+                .iter()
+                .filter(|m| m.absorbed.contains(&f))
+                .map(|m| m.survivor),
+        )
+        .chain(
+            faces
+                .split_of(f)
+                .into_iter()
+                .flat_map(|s| s.pieces.iter().copied()),
+        )
+        .chain(
+            faces
                 .created
                 .iter()
                 .filter(|(_, os)| os.contains(Origin::Face(f)))
                 .map(|(id, _)| *id),
-        )
-        .collect();
-    if out.is_empty() && !changes.faces.removed.contains(&f) {
-        out.push(f);
+        );
+    let mut out: Vec<FaceId> = Vec::new();
+    for g in made {
+        if !out.contains(&g) {
+            out.push(g);
+        }
     }
     out
 }
@@ -1375,4 +1390,58 @@ pub(super) fn unite(a: Part, b: Part, cx: &mut Cx<'_>) -> Result<Part, MakeError
         end: capped(&a.end, &b.end, changes),
         body: done.body,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! Where a union puts its left operand's faces ([`kept_all`], [`capped`]).
+
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+
+    fn boxed(at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Made<crate::BlockFaces> {
+        let frame = Frame::new(
+            Point3::new(at[0], at[1], at[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        block(&frame, size.map(Length::from_mm), cx).unwrap()
+    }
+
+    /// A 10 x 4 x 4 block united with a 2 x 6 x 2 bar through the middle of its bottom face
+    /// (bend-review-1): the bottom is split in two, one piece keeping its id; both are the
+    /// bottom's, and a cap held there names both.
+    #[test]
+    fn a_split_left_face_names_every_piece() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let a = boxed([0.0; 3], [10.0, 4.0, 4.0], cx);
+        let b = boxed([4.0, -1.0, -1.0], [2.0, 6.0, 2.0], cx);
+        let done = boolean_with(
+            &a.body,
+            &b.body,
+            BooleanOp::Union,
+            MergeFaces::AcrossOperandEdges,
+            cx,
+        )
+        .unwrap();
+        let bottom = a.faces.bottom;
+        let split = done.changes.faces.split_of(bottom).unwrap();
+        assert_eq!(split.pieces.len(), 2, "{split:?}");
+        assert!(split.pieces.contains(&bottom));
+        assert!(done.body.face(bottom).is_some());
+        let mut got = kept_all(&done.changes, bottom);
+        got.sort();
+        assert_eq!(got, split.pieces);
+        let mut caps = capped(&[bottom], &[], &done.changes);
+        caps.sort();
+        assert_eq!(caps, split.pieces);
+        // a face the union leaves alone is itself
+        assert_eq!(kept_all(&done.changes, a.faces.top), [a.faces.top]);
+    }
 }

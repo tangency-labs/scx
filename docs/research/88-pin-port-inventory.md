@@ -91896,3 +91896,48 @@ Check lines: sampled: none. retries: none (the verification build always ends in
   the cap lists (+0.1% on the lone bend); the newly built cases above, from cheap refusals. solidcore bugs:
   none (solidcore refuses; scx builds the truth). pin-shape: none. Ledger: no pin function (SolidCraft's
   `swept_run`).
+
+## PF3238/PF3254 review fixes as built (12-06, lone-bend-3): bend-review-1
+
+- **Split caps.** `sweep::cornered::kept_all` pushed a left-operand face `f` only when no other piece was
+  found, so a cap the union split lost the piece that kept `f`'s id. It now names `f` while it is live (not
+  removed, not absorbed), the survivor it merged into, every piece of `split_of(f)` and the new faces whose
+  origin it is, each once. The same map carries `at_corners` (PF1706). Unit test
+  `sweep::cornered::tests::a_split_left_face_names_every_piece`: a 10 x 4 x 4 block united with a 2 x 6 x 2 bar
+  through its bottom, `split_of(bottom) = kept_all = capped`.
+- **One face as both caps (V3d).** Two quarters about centres 1e-12 apart take the union route; the near
+  sides were united first, and their caps (start and end on one plane, meeting along the axis) merged across
+  the operand edge into one face named as both caps. `bent::plain` now unites the parts of a group as the
+  stretch, then each bend's sides in path order, near side first, so a bend's far side parts the plane before
+  the next near side joins. Start `[3]` and end `[14]` (was `[3, 11]` for both), every face on the cap plane
+  named. The rest of the scx-make sweep tests (454) are unchanged. Coaxial stays exact equality (no ruling to
+  widen it).
+- **Non-clean builds.** Checked with scx's Full check (`scx_check::Scope::Full`) and the testkit oracle:
+  - V8, the disc S of equal radii: the check leaves the pair of spindle walls undecided where the bends meet
+    (SsiRefused, Unresolved at the axis). With unequal radii the union refuses `CornerJoin`. Not a narrow fix:
+    a non-line profile segment crossing the axis of either of two reached bends in a row (no stretch between)
+    is now refused `TightArc` at the first bend, decided before anything is swept (main's and the pin's answer;
+    cause row PF3280).
+  - V5c (the disc three quarters round, also as one 3/4 arc) and V9b (the square round two quarters a 1e-3
+    stretch apart): Full clean, nothing undecided, volume exact. Only the testkit oracle flags them
+    (PcurveOffEdge / UvGap at its fixed 1e-7): pcurves lift at most 1.7e-6 (the disc's spindle wall) and 5e-7
+    (the strip) off their edges, inside the 1e-5 resolution zone. The disc round a 3/4 arc between two
+    stretches, main's KC-1 route, gets the same oracle findings. Kept as builds; the tests assert Full.
+    (Open for the coordinator: if the oracle's fixed 1e-7 is the bar, these need a scope refusal. A 1e-3
+    stretch has no rule-based cut-off: 1e-2 is oracle-clean, 1e-4 flags UvGap.)
+- **Tests.** New in scx-make `sweep.rs`: `two_quarters_off_one_axis_name_distinct_whole_caps` (78 pi, Full and
+  oracle clean, one face per cap, every cap-plane face named), `a_disc_round_two_bends_in_a_row_is_refused`
+  (equal and unequal radii, `TightArc { piece: 0 }`), and
+  `a_disc_three_quarters_round_and_two_quarters_a_step_apart_are_clean`: disc `3 pi / 2 (18 pi + past) +
+  pi / 2 past` (three quarters and one arc), strip `6 (25 pi / 2 + 6 L + pi / 2 - 2 strip(L))`; Full clean, caps
+  distinct. `assert_full` added to the PF3238/PF3254 tests and `refuses_a_tight_arc`'s builds. No test removed.
+- **Cost** (instructions:u, op only, best of 3, one core, test profile, one host). Lone 6 x 6 square, radius 2:
+  main 0.041 M (refused), lone-bend-2 12.24 M, branch 12.24 M (unchanged); pin 2.03 M (refused 1025, from
+  lone-bend-1). V3d: main 0.051 M (refused), lone-bend-2 49.23 M, branch 53.80 M (+9.3%, the union order: the far
+  side meets the next near side face to face); pin not run (its coaxial sibling refuses 1025 at 2.07 M). Disc S:
+  main 0.045 M (refused), lone-bend-2 18,029 M (built, not Full clean), branch 0.021 M (refused, below main);
+  pin not run.
+- sampled: none. retries: none (the refusal and the order are decided up front from the path and profile).
+  slow-downs: V3d +9.3% over lone-bend-2 (the union order); the new up-front check is one reach per curved
+  segment per reached bend. solidcore bugs: none. pin-shape: none. Ledger: no pin function (SolidCraft's
+  `swept_run`).
