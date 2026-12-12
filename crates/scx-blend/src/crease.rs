@@ -3551,6 +3551,10 @@ fn curved_cap(
     g: FaceId,
     _tol: f64,
 ) -> Check<Cut> {
+    // perf: end_wall is asked first at every curved end, and now builds five cases main ran
+    // on (`cylinder_end_overflow`'s four, `crease_curved_end`'s pin case): their whole tests
+    // cost 5% to 43% more (+0.39G to +2.41G instructions, docs/research/88 PF3039/PF3043
+    // review fixes); SD row to be filed
     if let Some(cut) = end_wall(body, r, v, at, g, None)
         && cut.end_wall.is_some_and(|w| !w.inside)
     {

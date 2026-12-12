@@ -2319,6 +2319,7 @@ pub(crate) fn plane_mitre(
         &curve,
         over,
         None,
+        None,
         reach,
         res,
         budget,
@@ -2330,7 +2331,8 @@ pub(crate) fn plane_mitre(
 /// (from the shared rails' crossing to the side point, either way): each rail trimmed to
 /// its foot of its end of the mitre, within `reach`, its pcurves rebuilt there, and the
 /// rib on both faces: where the mitre is `marched`, on its pcurves there and with its
-/// record, else on its pcurves made here.
+/// record, else on its pcurves made here, exact on both surfaces unless it `stands` off them
+/// within a certified bound, recorded on both uses ([`Rib::stands`]).
 #[allow(clippy::too_many_arguments)]
 fn end_exact(
     body: &Brep,
@@ -2340,6 +2342,7 @@ fn end_exact(
     curve: &Curve,
     over: Extent1d,
     marched: Option<&([Curve2; 2], Arc<Recorded>)>,
+    stands: Option<Length>,
     reach: f64,
     res: Resolution,
     budget: &mut Budget,
@@ -2425,7 +2428,10 @@ fn end_exact(
             },
             // a net face's rib fitted on its net, as [`net_mitre`]'s ([`rib_on_net`])
             None if net => rib_on_net(f, curve, over, res, budget, stop)?,
-            None => crate::corner::rib_on(f, curve, over, res)?,
+            None => Rib {
+                stands,
+                ..crate::corner::rib_on(f, curve, over, res)?
+            },
         };
         if let Some(e) = f.ends.get_mut(at.2) {
             *e = FaceEnd::Rounded {
@@ -2496,6 +2502,14 @@ fn section(
 /// tolerance (the plane is flat, so the line between them is too) and its far end on both
 /// shared rails within `reach`. Decided from the ends before any intersector is asked.
 ///
+/// The line is on both surfaces only within a bound, returned with it for the rib to record
+/// on both its uses (01 §2.1, as a traced rib's [`Rib::stands`]): the plane need not pass
+/// exactly through the apex (in SolidCraft's plate it misses it by about `r k^2`), nor `x` lie
+/// exactly on the cone. A line's distance from a plane is affine along it, so its ends bound
+/// it; a cone is its own image under scaling about its apex, so the line's distance from the
+/// cone at `apex + t (x - apex)` is `t` times `x`'s, at most `max(1, t)` of it over the run. The
+/// bound is the larger end's plane distance plus that, plus the rounding of the readings.
+///
 /// The plane through the apex meets the cone in two generators. Where a plane chamfer meets
 /// a cone chamfer at a near-tangent kink of their edges (row PF3039, SolidCraft's stepped
 /// plate with a 1e-4 rad kink), they are nearly one, the plane tangent to the cone along a
@@ -2517,7 +2531,7 @@ fn on_generator(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Curve, Extent1d)>, CornerError> {
+) -> Result<Option<(Curve, Extent1d, Length)>, CornerError> {
     let plane = f.iter().find_map(|g| match &g.surface {
         Surface::Plane(p) => Some(p),
         _ => None,
@@ -2538,7 +2552,11 @@ fn on_generator(
     let tc = (c - apex).dot(d) / d.dot(d);
     let end = line.point(tc);
     let tol = res.approx().mm();
-    if !(tc > 0.0 && plane.closest(x).distance() <= tol && plane.closest(end).distance() <= tol) {
+    let off_plane = plane
+        .closest(x)
+        .distance()
+        .max(plane.closest(end).distance());
+    if !(tc > 0.0 && off_plane <= tol) {
         return Ok(None);
     }
     for rail in shared {
@@ -2550,7 +2568,13 @@ fn on_generator(
     let Some(over) = Extent1d::new(tc.min(1.0), tc.max(1.0)).filter(|o| o.length() > 0.0) else {
         return Ok(None);
     };
-    Ok(Some((Curve::Line(line), over)))
+    let off_cone = over.max() * cone.closest(x).distance();
+    let size = [apex, x, end]
+        .iter()
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0, |m: f64, v| m.max(v.abs()));
+    let stands = Length::from_mm(off_plane + off_cone) + scx_num::tol::rounding_of_copies(size);
+    Ok(Some((Curve::Line(line), over, stands)))
 }
 
 /// Whether the run `over` of `curve`, in the plane of the chamfer face `f` and between its
@@ -2716,15 +2740,17 @@ pub(crate) fn exact_mitre(
     // two chamfers: a plane through a cone's apex on the generator through the side point
     // ([`on_generator`], decided from the ends, refusing nothing: no retry), else their
     // closed-form section
+    // closed forms on both surfaces, exact, except the generator, within its returned bound
     let found = if chamfers {
         match on_generator([fa, fb], [a0, b0], [x, c], reach, res, budget, stop)? {
-            Some(g) => Some(g),
-            None => section([fa, fb], [x, c], reach, res, budget, stop)?,
+            Some((curve, over, stands)) => Some((curve, over, Some(stands))),
+            None => section([fa, fb], [x, c], reach, res, budget, stop)?
+                .map(|(curve, over)| (curve, over, None)),
         }
     } else {
         None
     };
-    if let Some((curve, over)) = found {
+    if let Some((curve, over, stands)) = found {
         return end_exact(
             body,
             all,
@@ -2733,6 +2759,7 @@ pub(crate) fn exact_mitre(
             &curve,
             over,
             None,
+            stands,
             reach,
             res,
             budget,
@@ -2752,6 +2779,7 @@ pub(crate) fn exact_mitre(
             &curve,
             over,
             None,
+            None,
             reach,
             res,
             budget,
@@ -2768,6 +2796,7 @@ pub(crate) fn exact_mitre(
         &m.curve,
         m.over,
         Some(&(m.on, sampled)),
+        None,
         reach,
         res,
         budget,
@@ -5388,7 +5417,7 @@ mod generator_tests {
         ]
     }
 
-    fn generator(f: &[BlendFace; 2], ends: [Point3; 2]) -> Option<(Curve, Extent1d)> {
+    fn generator(f: &[BlendFace; 2], ends: [Point3; 2]) -> Option<(Curve, Extent1d, Length)> {
         on_generator(
             [&f[0], &f[1]],
             [&f[0].rails[0], &f[1].rails[0]],
@@ -5411,7 +5440,7 @@ mod generator_tests {
         let f = pair(0.0);
         let x = on_cone(-1.0e-4, 0.0);
         let c = Point3::new(3.5, -3.0e-5, 0.5);
-        let (curve, over) = generator(&f, [x, c]).unwrap();
+        let (curve, over, stands) = generator(&f, [x, c]).unwrap();
         let Curve::Line(_) = curve else {
             panic!("{curve:?}")
         };
@@ -5420,6 +5449,19 @@ mod generator_tests {
         let top = on_cone(-1.0e-4, 0.5);
         // the crossing read square onto the generator: within its own offset of the top rail
         assert!(ends.iter().any(|p| (*p - top).length() < 1e-7), "{ends:?}");
+        // the side point's generator stands off the tangent plane by `rho (1e-4)^2 / 2 sqrt 2`,
+        // 1.06e-8 at the wall and 1.24e-8 at the top: recorded, and every point of the run
+        // within it of both surfaces
+        let s = stands.mm();
+        assert!(s > 1.2e-8 && s <= Resolution::DEFAULT.approx().mm(), "{s}");
+        let (Surface::Plane(plane), Surface::Cone(cone)) = (&f[0].surface, &f[1].surface) else {
+            panic!("not a plane and a cone");
+        };
+        for k in 0..=8 {
+            let p = curve.point(over.min() + over.length() * f64::from(k) / 8.0);
+            let d = [plane.closest(p).distance(), cone.closest(p).distance()];
+            assert!(d.iter().all(|d| *d <= s), "{d:?} {s}");
+        }
     }
 
     /// A plane through the apex at a real angle to the cone meets it in two generators, at
@@ -5432,7 +5474,9 @@ mod generator_tests {
         let f = pair(t);
         let a = -2.0 * fmath::atan(core::f64::consts::SQRT_2 * fmath::tan(t));
         let (x, c) = (on_cone(a, 0.0), on_cone(a, 0.5));
-        let (curve, over) = generator(&f, [x, c]).unwrap();
+        let (curve, over, stands) = generator(&f, [x, c]).unwrap();
+        // on both, up to rounding
+        assert!(stands.mm() < 1e-12, "{stands:?}");
         let ends = [over.min(), over.max()].map(|t| curve.point(t));
         assert!(ends.iter().any(|p| (*p - x).length() < 1e-12), "{ends:?}");
         assert!(ends.iter().any(|p| (*p - c).length() < 1e-9), "{ends:?}");

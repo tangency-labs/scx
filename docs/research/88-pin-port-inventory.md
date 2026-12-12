@@ -92374,7 +92374,8 @@ run within a hair of each other there, so their crossing is placed only to about
 them. Now `turn::on_generator` takes, before the section, a plane chamfer and a cone chamfer
 whose plane holds the cone's generator through the side point (both ends of it on the plane within
 `res.approx()`, and its far end on both shared rails within the reach): the mitre is that
-generator, exact (a line through the apex and a cone point lies on the cone). This is decided from
+generator, on both surfaces within a certified bound that both its uses record (the plane misses
+the apex by about `r k^2` here, so the generator is not exact; see the review fixes below). This is decided from
 the ends and refuses nothing, so it is no retry. The pin builds the same case by a Turn, since 1e-4 is
 more than its `behind_deg` of 4e-5. Its trace fix (126d7d83ed: `surface_plane_curve` domain
 widening, with an `ignore_status` fallback) is not ported. scx needs no trace here.
@@ -92427,3 +92428,86 @@ plane holds the side point's generator, two rail feet. At a curved end face, one
 Check lines: sampled: none. retries: none. `on_generator` and the end-wall route are decided
 from geometry before the section or the run-on, and neither refuses. slow-downs: none (pocket -x
 unchanged; the others were refused). pin-shape: none. solidcore bugs: none.
+
+### PF3039/PF3043 review fixes (12-06)
+
+Review chamfer-review-1 (F1, F2) and the coordinator's ruling "PF3039 generator rib".
+
+**F1, the generator's bound.** `turn::on_generator` now returns, with the line, a certified
+bound on its distance from both surfaces: the larger of its two ends' plane distances (a line's
+distance from a plane is affine along it), plus `max(1, t)` times the side point's distance from
+the cone (a cone is its own image under scaling about its apex, so the distance at
+`apex + t (x - apex)` is `t` times `x`'s), plus `rounding_of_copies` of the points' largest
+coordinate. `end_exact` takes it as `stands: Option<Length>` beside `marched`, and the rib
+carries it in `Rib::stands`, so `Insert` records it on both uses, as a traced rib's is. The
+section and the other closed forms pass `None` (exact). The kinked plate's four generator
+mitres now record bounds on both uses, within `res.approx()`.
+
+Tests: `turn::generator_tests::a_plane_chamfer_at_a_near_tangent_kink_meets_the_cone_chamfer_on_a_generator`
+asserts the bound (1.2e-8 < s <= approx, the generator standing `rho k^2 / 2 sqrt 2` off the
+tangent plane) and that nine points of the run lie within it of both surfaces; the second unit
+test asserts a bound under 1e-12 where the line lies on both. `sc_ends::stepped_plate_outline_chamfers_through_a_near_tangent_kink`
+now also reads the explicit chamfer's body: exactly four line edges on cone faces carry a use
+bound, each in (0, approx], the same on both uses. Removed: none.
+
+**F2, the kink sweep** (`stepped_plate(978, 978, k)`, chained, 26 edges; volume removed less
+`stepped_run`'s closed form; pin: removed volume, release probe):
+
+| k | main | branch | pin removed | branch removed |
+|---|---|---|---|---|
+| 1e-4 | refused Untraced | 6.48e-11 | 65.937651589 | 65.937651589138 |
+| 3e-4 | refused Untraced | 4.71e-11 | 65.937587230 | 65.937587229939 |
+| 1e-3 | refused Untraced | 7.40e-11 | 65.937362141 | 65.937362141052 |
+| 2e-3 | 7.50e-11 (march) | 2.35e-10 | 65.937041039 | 65.937041039266 |
+| 3e-3 | 1.95e-10 | 7.59e-10 | 65.936720470 | 65.936720471054 |
+| 4e-3 | 4.49e-10 | 1.80e-9 | 65.936400435 | 65.936400436029 |
+| 5e-3 | 8.34e-10 | 3.52e-9 | 65.936080931 | 65.936080933829 |
+| 6e-3 | 1.45e-9 | 1.45e-9 (same) | 65.935761959 | 65.935761959434 |
+
+With the bound recorded, the generator's excess over main's error at k 2e-3..5e-3 is about a
+quarter of the unrecorded figures in the review (e.g. 3.5e-9 against 2.4e-8 at 5e-3), at most
+2.8e-9 mm^3 from the pin's volume. Accepted per the ruling.
+
+**PF3043's route in existing tests (item 3 of the review).** `curved_cap`'s `end_wall` now
+builds five existing tests that main built by `run_on`, at their closed forms:
+`cylinder_end_overflow::{an_overflow_past_a_cylindrical_end_is_cut_by_the_cylinder_continued,
+an_overflow_of_a_cliff_past_a_cylindrical_end_is_cut_by_the_cylinder_continued,
+an_overflow_past_a_conical_end_is_cut_by_the_cone_continued,
+an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued}` and
+`crease_curved_end::a_crease_trimmed_round_ends_on_its_curved_end_face_as_the_pin`.
+A torus groove in place of the bores (major 8 or 6, minor 3, centred on the bore axes at
+z = 0, both pocket edges picked) takes `end_wall` and then refuses `Unrolled { .., Crowded }`
+where main refused `Cap`. The pin builds both (removed 7.572301624 and 8.397341812, valid): a
+parity gap that predates this branch (main refuses too), a PF row to be filed.
+
+**Costs** (instructions:u, one pinned core, best of 3; scx test program built with
+`-C debug-assertions=off`; pin release probe, one call per process; all on one host. Op =
+run less load-only. The five route tests are whole tests, main and branch: their setup is
+identical, so the difference is the ops'.)
+
+| case | main | branch | pin |
+|---|---|---|---|
+| kink 1e-4, op | 2214.0M refused | 2409.8M | 9054.4M |
+| kink 3e-4, op | 2232.8M refused | 2429.1M | 6378.7M |
+| kink 1e-3, op | 2225.3M refused | 2422.1M | 6519.8M |
+| kink 2e-3, op | 2441.6M | 2424.8M | 6733.9M |
+| kink 3e-3, op | 606.2M | 589.0M | 4874.3M |
+| kink 4e-3, op | 592.7M | 589.4M | 4809.6M |
+| kink 5e-3, op | 592.5M | 589.6M | 5449.3M |
+| kink 6e-3, op | 593.2M | 593.2M | 4868.3M |
+| torus 8/3 both, op | 282.2M refused | 39.7M refused | 4045.0M built |
+| torus 6/3 both, op | 260.3M refused | 32.1M refused | 4698.3M built |
+| cylindrical end (test) | 14300.1M | 15063.5M (+5.3%) | not measured |
+| cliff, cylindrical end (test) | 893.5M | 1280.9M (+43.4%) | not measured |
+| conical end (test) | 14320.3M | 15112.5M (+5.5%) | not measured |
+| toroidal end (test) | 23709.3M | 26120.4M (+10.2%) | not measured |
+| crease, curved end (test) | 977.6M | 1379.7M (+41.1%) | not measured |
+
+Every kink case is at most 0.36x the pin; the torus refusals cost less than main's (0.14x and
+0.12x). The five route tests are slower: `end_wall` and its cut replace the run-on there (a
+`// perf:` comment at `curved_cap`; SD row to be filed). Their pin bodies were not built in the
+probe (not measured).
+
+Check lines: sampled: none. retries: none (the generator and end-wall routes are chosen from
+geometry before the section or the run-on). slow-downs: the five route tests above, +5.3% to
++43.4% of the whole test; none elsewhere measured. pin-shape: none. solidcore bugs: none.

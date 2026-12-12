@@ -644,4 +644,40 @@ fn stepped_plate_outline_chamfers_after_step_moves_and_near_tangent_turns() {
 fn stepped_plate_outline_chamfers_through_a_near_tangent_kink() {
     let (kinked, all, perim) = stepped_plate(978.0, 978.0, 1.0e-4);
     stepped_run(&kinked, &all, perim, "kinked", 2e-3);
+    // each mitre on a cone chamfer's generator (row PF3039) stands off the plane by about
+    // r k^2, so both its uses record the bound, within the resolution's approximation
+    let approx = scx_brep::Document::default().resolution().approx().mm();
+    let explicit = chamfer(&kinked, &all, 0.5).unwrap();
+    let mut found = 0;
+    for f in explicit.faces() {
+        if !matches!(f.surface(), scx_surface::Surface::Cone(_)) {
+            continue;
+        }
+        for u in f.loops().flat_map(scx_brep::Loop::uses) {
+            let e = explicit.edge(u.record().edge).unwrap();
+            let EdgeShape::Curve {
+                curve: scx_curve::Curve::Line(_),
+                ..
+            } = e.shape()
+            else {
+                continue;
+            };
+            // a tangent end's rib is a generator too, exact
+            let Some(bound) = u.bound() else {
+                continue;
+            };
+            let b = bound.acc.length().mm();
+            assert!(b > 0.0 && b <= approx, "{b}");
+            // the plane's use too
+            let uses: Vec<_> = explicit
+                .faces()
+                .flat_map(|g| g.loops().flat_map(scx_brep::Loop::uses).collect::<Vec<_>>())
+                .filter(|v| v.record().edge == u.record().edge)
+                .collect();
+            assert_eq!(uses.len(), 2);
+            assert!(uses.iter().all(|v| v.bound() == Some(bound)), "{uses:?}");
+            found += 1;
+        }
+    }
+    assert_eq!(found, 4, "the generator mitres' cone uses");
 }
