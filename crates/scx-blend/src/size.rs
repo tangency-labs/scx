@@ -25,14 +25,20 @@
 //! sines), with `a + θ < π` ([`SizeError::AngleTooLarge`]). Equal setbacks `d` are a ball's
 //! chord: the radius `d tan(a/2)` twice.
 //!
-//! The wedge is read at the edge's middle. Where the supports have an analytic class (two
-//! planes, a plane square to a cylinder's or cone's axis, coaxial pairs: the definition's
-//! `exact()`) it is the same all along, and so are the setbacks: the middle's offsets are the
-//! chamfer, and its closed form stays. Elsewhere the wedge varies, and a chamfer of
-//! distances (equal or two) holds its setbacks at every station instead
-//! ([`DefSize::Setbacks`], the 80 `BL17c` write-up): each foot lies its distance back from
-//! the edge along its support's tangent plane, square to the spine, read in the plane of the
-//! two feet's normals. A distance and angle is converted at the middle: by the wedge where
+//! The wedge is read once for the chain, as the pin reads it: at its planar anchor where it
+//! has one, else the narrowest at its edges' middles (80 "`BL54` as built"). Where the supports have an
+//! analytic class (two planes, a plane square to a cylinder's or cone's axis, coaxial pairs:
+//! the definition's `exact()`) it is the same all along, and so are the setbacks: the
+//! middle's offsets are the chamfer, and its closed form stays. Elsewhere the wedge varies,
+//! and the chamfer still keeps those offsets, the pin's fixed-offset chamfer: its setbacks are
+//! the asked ones only where the wedge is the one read, and follow the wedge elsewhere (a
+//! mitred elbow's half, row `PF3171`: 2.5 at its middle, falling to nothing at the tangent
+//! points, where no chord of a ball holds a setback). Only in the pin's stationwise case (the
+//! chain's planar wedges conflict and the setbacks are equal, 80 "`BL54c` as built") does a
+//! chamfer of distances hold its setbacks at every station ([`DefSize::Setbacks`], the 80
+//! `BL17c` write-up): each foot lies its distance back from the edge along its support's
+//! tangent plane, square to the spine, read in the plane of the two feet's normals. A
+//! distance and angle is converted at the middle: by the wedge where
 //! both supports' sections square to the edge are lines, and beside a curved face by the
 //! true chamfer's feet, its line ending on that face (row `BL30`, `crate::angle`).
 //!
@@ -607,7 +613,7 @@ impl Size {
     }
 
     /// A chamfer's setbacks in the trace's support order, `faces`, to be held at every
-    /// station ([`DefSize::Setbacks`]; module docs), else `None`: a radius, a chord width,
+    /// station where the trace holds them ([`DefSize::Setbacks`]; module docs), else `None`: a radius, a chord width,
     /// a law, or a distance and angle (whose second setback follows the wedge).
     ///
     /// # Errors
