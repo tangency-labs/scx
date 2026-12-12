@@ -13925,15 +13925,14 @@ impl Insert<'_> {
             }) else {
                 continue;
             };
-            // the run from the seam's use leaving `q` to the use back at `q`
-            let mut len = 1;
-            while span(s0 + len - 1).is_some_and(|[_, b]| b != q) {
-                if len >= n || span(s0 + len).map(|[a, _]| a) != span(s0 + len - 1).map(|[_, b]| b)
-                {
-                    return Err(bad);
-                }
-                len += 1;
-            }
+            // the run from the seam's use leaving `q` to the first use back at `q`. Its joins
+            // are not read: another rail crossing the seam at its far end may not have
+            // re-ended it yet, so the seam's far end can still be the old vertex there while
+            // the use after it starts on that rail (PF3064, a notched half torus's rims)
+            let Some(len) = (0..n).find(|&k| span(s0 + k).is_none_or(|[_, b]| b == q)) else {
+                return Err(bad);
+            };
+            let len = len + 1;
             let run: Vec<usize> = (s0..s0 + len).map(|k| k % n).collect();
             let Some(p) =
                 (0..n).find(|k| !run.contains(k) && span(*k).is_some_and(|[_, b]| b == q))
