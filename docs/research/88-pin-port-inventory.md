@@ -93503,3 +93503,76 @@ is named, the pin's own #27797 build). sampled: none. slow-downs: one blend more
   - empty run: 2.132M -> 2.134M.
   The pin's `loft_rails` op on the bulging case takes 233.3M (release, op only). scx's op alone was not isolated, and this slice does not change the scx/pin ratio.
 - retries: none. sampled: none. pin-shape: none.
+
+## PF3332 as built (12-06)
+
+Branch `area-hell-f20-6`, for PF3165 (hell.sc F20). hell-f20-5 left two steps: (1) the peg's
+run on past its turned joint (concave round then front round) built "a face 1.98 off its
+envelope", so (2) the lift at turned joints could not ship.
+
+**(1) The peg's run on is on its envelope; the oracle read it against the wrong supports.**
+- With the lift and no bound, the peg rows build the pin's face count (10 faces), and the
+  run on's rails stay inside their own faces at every station (hell-f20-4's probe: the front
+  plane and the first round's net, residues 1e-13). The volumes match the independent
+  quadrature (`the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc`, 1e-5) before and after.
+- The failure came from the difftest's forward check (`t_fillets/forward.rs`). A closing face
+  is read against the pair of cylinders/cones "around" it (every face at its vertices) whose
+  offsets best fit its middle row. The joined face's vertices now touch two of the peg's own
+  cylinders, which are not its supports (it runs between a plane and a net), and the check took
+  that best pair even though it does not hold the face's middle at all (1.98 off at r 2, rails
+  0.69 off). That is a pair of the wrong faces, not a face off its envelope.
+- Fix: where the best pair does not hold the face's middle within the zone, the face is read
+  against the faces its rails lie on (`footed`: the ball tangent to the body's own two faces),
+  as a face with no cylinder/cone pair around it already was (PF840's peg rounds). The check
+  is not looser: a face that passed before passes unchanged (its best pair held its middle),
+  and a face that falls through is still checked, row by row, against its real supports. Both
+  peg rows pass `footed` within the zone.
+- So no kernel change for (1): the roll-on piece is not built at the peg's turned joint, the
+  two rounds meet in one section on the first round's edge's centre curve run on past the
+  joint, as the pin's rolled side (`join::rolled_sides`) joins them. PF842 (the roll-on piece
+  joined to the next run at a *smooth* joint, the front-first peg rows) stays open.
+
+**(2) The lift.** hell-f20-3's trace change is carried whole (`Run::folds` / `LinkAsk::route`,
+`LinkAsk::crossed`, the third trace of the link across at a turned joint whose crossing
+`crossing_ball` proves and whose link runs on its centre curve, `run`'s `past` with lims where
+crossed), without the half-reach bound (ruled 12-12: not the pin's; the pin has no distance rule).
+- Fires in `fillets_corpus_progress` on the two peg rows only (2.02 mm past at r 2, 1.33 mm at
+  r 1.5); hell.sc F20 at V78/V79 (0.16 mm).
+- hell.sc F20 (chamfer 5): +3 faces, +6 edges, +3 vertices, Full clean, volume within 1e-9
+  of the pin's (the rib at the crossing, not the pin's vertex plane).
+- Peg rows `report-peg-concave-round-then-front-round-r2#3`,
+  `report-peg-concave-round-r3-then-front-round-r1-5#3`: (11, 26, 16) -> (10, 23, 14); the
+  pin's (10, 22, 14). The one edge left is the same one every peg row carries (the front-first
+  rows: scx 11, 26, 16 with the roll-on piece's 1 face, 3 edges, 2 vertices; pin 10, 22, 14),
+  not part of this joint; open. Count files unchanged (both rows stay `built sampled`,
+  `owed=VanishingNet`); nothing to bless.
+- F21 (`f21_rounds_the_chamfers_inner_rim_as_the_pin`) still refuses `JoinUncrossed { edge
+  130, vertex 89 }` on the lifted F20 (hell-f20-3's finding): link 130's rail 1 ends
+  `Boundary` 0.104 mm short of link 128's Join plane, where the pin solves that end's ball on
+  its supports extended (WR-609). Stays ignored; PF3165 open for F21.
+- Round r1 of the same rim is not Full clean on main or branch (hell-f20-4's sweep: SsiRefused
+  undecided, the lift not reached): not a regression.
+
+**Tests.** `hell_rim_chamfer::f20_chamfers_the_rim_in_three_faces_as_the_pin` un-ignored.
+Removed on purpose: `hell_rim_chamfer::f20_chamfers_the_rim_with_a_roll_on_piece_at_each_turned_joint`
+(it pinned main's five-face F20, the roll-on piece at V78/V79, which the lift replaces by the
+pin's three faces; the three-face test asserts the same Full clean and pin volume).
+`the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc`: the concave-first rows now expect
+(10, 23, 14), the front-first rows (11, 26, 16) as before.
+
+**Cost** (instructions:u, one pinned core, test profile, op alone = one call less the
+load-only run, best of 2-3, spread under 0.01%; the pin's from "PF840b as built", release).
+
+| Case | main | branch | pin | branch / pin |
+|---|---|---|---|---|
+| `report-peg-concave-round-then-front-round-r2#3` | 6.571G | 11.805G (+80%) | 2.510G | 4.7x (main 2.6x) |
+| `report-peg-concave-round-r3-then-front-round-r1-5#3` | 5.835G | 10.183G (+75%) | 4.272G | 2.4x (main 1.4x) |
+| hell.sc F20 chamfer 5 (hell-f20-3, same code on that path) | 19.74G | 25.46G (+29%) | 20.70G | 1.23x |
+
+The rise is the third trace of the link across past each turned joint (`// perf:` at the site
+in `trace_links`): the whole link is traced again with its centre curve run on. Declared; an
+SD row is asked of the coordinator. Not tried: tracing only the run-on leg past the join
+(as `past_end` does) and splicing it to the second trace.
+
+retries: none. slow-downs: the three rows above (declared, SD row asked). sampled: none new.
+solidcore bugs: none. pin-shape: none.

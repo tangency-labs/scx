@@ -223,6 +223,11 @@ pub struct Run {
     radial: [bool; 2],
     /// The spine parameters its net takes an exact station at ([`Run::stations`]).
     stations: Vec<f64>,
+    /// The route [`planes_may_fold`] chose for it, where its trace decided one: whether the
+    /// planes may fold (the centre curve's route) and whether an edge march so chosen owes
+    /// the proof. A trace of the same link again (moved ends, [`trace_links`]) keeps it
+    /// (row `PF3165`).
+    folds: Option<(bool, bool)>,
 }
 
 impl Run {
@@ -1260,6 +1265,8 @@ fn trace_links(
         to,
         across,
         plain: joins.map(|j| j.is_some_and(|v| chain.plain_at(v))),
+        route: None,
+        crossed: [false; 2],
         stop,
     };
     // per link, its end on the section of the link before across a sharp side edge by the
@@ -1275,6 +1282,11 @@ fn trace_links(
         }
         ends
     };
+    let across_of_edge =
+        |e: EdgeId, joins: [Option<VertexId>; 2]| match links.iter().position(|l| l.edge() == e) {
+            Some(k) => links.get(k).map_or([false; 2], |l| across_of(k, l, joins)),
+            None => [false; 2],
+        };
     // per link, its run and how it was asked, in chain order once every link is traced
     let mut slots: Vec<Option<(Run, LinkAsked)>> = vec![None; n];
     // row PF101: links whose start at a join waits for the link across it ([`Begun::Waits`]),
@@ -1467,6 +1479,9 @@ fn trace_links(
     }
     // per link, the ends moved on the two spines joined (row `PF2333`, [`LinkAsk::spined`])
     let mut spined = vec![[false; 2]; runs.len()];
+    // per link, the ends past a turned joint whose crossing is proved (row PF3165,
+    // [`LinkAsk::crossed`])
+    let mut crossed = vec![[false; 2]; runs.len()];
     // a smooth joint where one link's rail crosses the seam onto the other's face before the
     // join (rows `PF1006`, `PF1017`): the link runs to its crossing and the other to the
     // section that holds its ball there, one section both reach (the pin's Join), and no
@@ -1529,18 +1544,61 @@ fn trace_links(
             // a link on its centre curve (a radial end elsewhere, row PF2811) holds the
             // section on its own spine, marched on past this join ([`rolls_onto`])
             let centred_to = (on_radial(jt, 0) || on_radial(jt, 1)) && !on_radial(jt, te);
-            if turned && on.is_none() && !centred_to {
+            // row PF3165: a link on its centre curve (not the edge's own spine) whose join the
+            // crossing link's rail is proved to cross past (hell.sc F20: the c1 links' rails
+            // onto F6, turned 0.33 and 3.4 degrees at V78/V79) is traced again with its centre
+            // curve marched on past that join ([`LinkAsk::crossed`]), and holds the section
+            // there on that spine, the pin's one Join section of the two blends
+            // (`join::rolled_sides`); only where the crossing is proved, above
+            let past_crossing =
+                turned && on.is_none() && !centred_to && to.blend().spine().single() != Some(&own);
+            if turned && on.is_none() && !centred_to && !past_crossing {
                 break;
             }
-            let held = match &on {
-                Some(spine) => closed::still::held_along(body, to, te, c, spine)?,
-                None => closed::still::held(body, to, te, c)?,
+            // perf: a third trace of the link across, only at a turned joint whose crossing is
+            // proved and whose link runs on its centre curve (row PF3165)
+            let run_on = match asked.get(jt) {
+                Some((m, first, joins, beside, on, on_beside)) if past_crossing => {
+                    let mut cr = crossed.get(jt).copied().unwrap_or([false; 2]);
+                    if let Some(end) = cr.get_mut(te) {
+                        *end = true;
+                    }
+                    let ask = LinkAsk {
+                        on_beside: *on_beside,
+                        route: to.folds,
+                        crossed: cr,
+                        ..ask_of(
+                            to.edge(),
+                            *m,
+                            *joins,
+                            *beside,
+                            across_of_edge(to.edge(), *joins),
+                        )
+                    };
+                    Some(ask.run_from::<Whole>(*first, true, *on, budget)?)
+                }
+                _ => None,
+            };
+            let held = match (&on, &run_on) {
+                (Some(spine), _) => closed::still::held_along(body, to, te, c, spine)?,
+                // the crossing's section on the centre curve run on past the join, however far
+                // from the vertex (the pin's one Join section, `join::rolled_sides`, has no
+                // distance rule): hell.sc F20 0.16 mm at a 4 mm chamfer, the peg's concave round
+                // then its front round 2.02 mm at a 2 mm round (`t_fillets.rs`), where the run on
+                // rides the front plane and the first round's net inside their faces (row PF3332)
+                (None, Some(r)) => closed::still::held(body, r, te, c)?,
+                (None, None) => closed::still::held(body, to, te, c)?,
             };
             match held {
                 Some(closed::still::Held::At(s)) => {
                     moved.extend([(jf, fe, t), (jt, te, s)]);
                     if on.is_some()
                         && let Some(end) = spined.get_mut(jt).and_then(|x| x.get_mut(te))
+                    {
+                        *end = true;
+                    }
+                    if run_on.is_some()
+                        && let Some(end) = crossed.get_mut(jt).and_then(|x| x.get_mut(te))
                     {
                         *end = true;
                     }
@@ -1559,18 +1617,22 @@ fn trace_links(
             }
         }
     }
-    for (((r, on), (m, first, joins, beside, _, on_beside)), sp) in
-        runs.iter_mut().zip(again).zip(asked).zip(spined)
+    for ((((r, on), (m, first, joins, beside, _, on_beside)), sp), cr) in runs
+        .iter_mut()
+        .zip(again)
+        .zip(asked)
+        .zip(spined)
+        .zip(crossed)
     {
         if let Some(on) = on {
-            let k = links.iter().position(|l| l.edge() == r.edge());
-            let across = match k.and_then(|k| links.get(k).map(|l| (k, l))) {
-                Some((k, l)) => across_of(k, l, joins),
-                None => [false; 2],
-            };
+            let across = across_of_edge(r.edge(), joins);
+            // the route its first trace chose stands (row PF3165): the moved ends were read
+            // on that run's spine
             let ask = LinkAsk {
                 spined: sp,
                 on_beside,
+                route: r.folds,
+                crossed: cr,
                 ..ask_of(r.edge(), m, joins, beside, across)
             };
             *r = ask.run_from::<Whole>(first, true, on, budget)?;
@@ -1937,6 +1999,11 @@ trait Reach {
     fn owing(out: Self::Out, _owed: Owed) -> Self::Out {
         out
     }
+    /// The answer `out` noted with the route [`planes_may_fold`] chose for it (a run's
+    /// `folds`); unchanged where the answer carries no run.
+    fn routed(out: Self::Out, _folds: (bool, bool)) -> Self::Out {
+        out
+    }
     /// Whether the ball is judged along the edge before the trace ([`ball_regular`], the
     /// pin's `refuse_irregular_balls`, row `PF1292`): only a whole run is.
     const JUDGES: bool = false;
@@ -1969,6 +2036,10 @@ impl Reach for Whole {
     }
     fn owing(mut out: Run, owed: Owed) -> Run {
         out.retried = Some(owed);
+        out
+    }
+    fn routed(mut out: Run, folds: (bool, bool)) -> Run {
+        out.folds = Some(folds);
         out
     }
 }
@@ -2056,6 +2127,15 @@ struct LinkAsk<'a, 'b> {
     /// decided for the pair at that joint before any link is traced
     /// ([`radial::joint_sections`]).
     sections: [Option<radial::EndPlane>; 2],
+    /// Row `PF3165`: the route the link's first trace chose ([`Run::folds`]), kept where it is
+    /// traced again to moved ends, so that a parameter read on its first run's spine is
+    /// applied on the same spine. `None` on a first trace.
+    route: Option<(bool, bool)>,
+    /// Row `PF3165`: per end, a joint the chain turns at where the link across's rail is
+    /// proved to cross onto this link's face ([`centre::crossing_ball`]): the centre curve is
+    /// marched on past the join there as at a rolled join ([`rolls_onto`]), so that the
+    /// section holding the crossing's ball past the join is on this link's spine.
+    crossed: [bool; 2],
     stop: &'a Stop,
 }
 
@@ -2095,13 +2175,18 @@ impl LinkAsk<'_, '_> {
             self.past,
             self.neighbours,
             self.centred,
-            self.rolled,
+            [
+                self.rolled[0] || self.crossed[0],
+                self.rolled[1] || self.crossed[1],
+            ],
             [on[0].or(self.to[0]), on[1].or(self.to[1])],
             self.across,
             self.plain,
             self.spined,
             self.on_beside,
             self.sections,
+            self.route,
+            self.crossed,
             budget,
             self.stop,
         )
@@ -2381,6 +2466,8 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
                 // a first-station read keeps the edge's planes (its run never takes the
                 // centre route the radial sections ride)
                 sections: [None; 2],
+                route: None,
+                crossed: [false; 2],
                 stop,
             },
             retried: unfolded.retried,
@@ -3229,6 +3316,8 @@ fn run<R: Reach>(
     spined: [bool; 2],
     on_beside: [bool; 2],
     sections: [Option<radial::EndPlane>; 2],
+    route: Option<(bool, bool)>,
+    crossed: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
@@ -3823,6 +3912,7 @@ fn run<R: Reach>(
                 cones: [None; 2],
                 radial: [false; 2],
                 stations: Vec::new(),
+                folds: None,
             }));
         }
         // a ball as wide as a face by its definition that the closed form did not build
@@ -3993,7 +4083,10 @@ fn run<R: Reach>(
             tracer.blend.supports(),
             reading.uv,
             at.offsets,
-            lims.is_none().then_some(past),
+            // a link joined at both ends runs over its limits on a spine not run on, but past
+            // a turned joint the link across's rail is proved to cross onto its face from, as
+            // past a rolled join (row PF3165, [`LinkAsk::crossed`])
+            (lims.is_none() || crossed.iter().any(|c| *c)).then_some(past),
             planes,
             e,
             tol,
@@ -4075,6 +4168,8 @@ fn run<R: Reach>(
             .zip(&tracer.vanish)
             .any(|(j, v)| j.is_none() && v.is_none());
     let mut fold_unproved = false;
+    // the fold decision taken below, kept on the run ([`Run::folds`], row PF3165)
+    let mut decided = None;
     let traced = match first_at(&tracer, budget) {
         // row PF2362: an end on a radial section (decided for its joint's pair before
         // tracing, [`radial::joint_sections`]) is a centre spine's end, so the run is the
@@ -4145,26 +4240,36 @@ fn run<R: Reach>(
         // reach. Where no centre spine is built, the edge's own march as below.
         Ok(at_first)
             if centre_start && {
-                let (folds, owed) = planes_may_fold(
-                    curve,
-                    moving(&tracer.blend, lims, tol),
-                    centre_distances(
-                        &tracer,
-                        &reading,
+                // a link traced again to moved ends keeps its first trace's route (row
+                // PF3165): its moved ends are parameters of that run's spine. Retraced with
+                // an end moved in, the decision over the new run can differ (hell.sc F20's
+                // link 124: proved to hold over its first run, unsolved at the far end on
+                // the retrace), and a parameter of the edge's spine read on the centre's
+                // is another section
+                let (folds, owed) = match route {
+                    Some(r) => r,
+                    None => planes_may_fold(
                         curve,
-                        &at_first,
-                        [ta.max(lims[0]), tb.min(lims[1])],
+                        moving(&tracer.blend, lims, tol),
+                        centre_distances(
+                            &tracer,
+                            &reading,
+                            curve,
+                            &at_first,
+                            [ta.max(lims[0]), tb.min(lims[1])],
+                            budget,
+                            stop,
+                        )?,
+                        ([ta, tb], at_first.t()),
+                        |t, budget| centre_at(&tracer, &reading, [ta, tb], t, budget, stop),
+                        centre_over_piece(&tracer.blend, &at_first),
+                        tol,
                         budget,
                         stop,
                     )?,
-                    ([ta, tb], at_first.t()),
-                    |t, budget| centre_at(&tracer, &reading, [ta, tb], t, budget, stop),
-                    centre_over_piece(&tracer.blend, &at_first),
-                    tol,
-                    budget,
-                    stop,
-                )?;
+                };
                 fold_unproved = owed;
+                decided = Some((folds, owed));
                 folds
             } =>
         {
@@ -4187,6 +4292,10 @@ fn run<R: Reach>(
             on_centre(None, None, budget).unwrap_or(Err(none))
         }
         Err(err) => Err(err),
+    };
+    let traced = match decided {
+        Some(d) => traced.map(|out| R::routed(out, d)),
+        None => traced,
     };
     // a foot off its face at the first station may lie on a smooth neighbour of that face
     // the whole length of the link (row BL16u, [`neighbour`]); a rail on its support
@@ -5136,6 +5245,7 @@ fn march_run<R: Reach>(
         cones: [None; 2],
         radial: [false; 2],
         stations: Vec::new(),
+        folds: None,
     }))
 }
 

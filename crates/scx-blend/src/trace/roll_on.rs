@@ -671,6 +671,7 @@ fn march_piece(
             cones: [None; 2],
             radial: [false; 2],
             stations: Vec::new(),
+            folds: None,
         },
         whole: free || gone.is_none(),
         left: gone,

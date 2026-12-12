@@ -108,13 +108,10 @@ const PIN_F20_VOLUME: f64 = 106_769.219_587_612;
 /// Row PF3165: the c1 links meet the F6 link at V78/V79, joints that turn past #16627's
 /// bound, and each c1 rail crosses the seam onto F6 before the joint. The pin builds one Join
 /// section of the two blends there (`join::rolled_sides`): three faces, no roll-on piece.
-/// scx builds the crossing as a roll-on piece at each joint (row `BL47b`), five faces, until
-/// the crossing route (rows PF1006/PF1017) holds the crossing's section past a turned joint
-/// on every case the pin joins there: the peg's concave round then its front round
-/// (`t_fillets.rs`) is such a case too (the pin's 10 faces), and its run on past the join
-/// builds a face off its envelope today (row PF842).
+/// scx holds the crossing's section on the F6 link's centre curve run on past each joint
+/// (rows PF1006/PF1017, PF3332), with the fold route its first trace chose (`Run::folds`):
+/// the pin's three faces, Full clean.
 #[test]
-#[ignore = "PF3165: the crossing past a turned joint is not lifted (the peg's run on, PF842)"]
 fn f20_chamfers_the_rim_in_three_faces_as_the_pin() {
     let b = before_f20();
     let (f0, e0, v0) = counts(&b);
@@ -124,22 +121,6 @@ fn f20_chamfers_the_rim_in_three_faces_as_the_pin() {
     assert!(found.is_clean(), "{found:?}");
     // the rib stands at the crossing, not the pin's plane through the vertex: the same
     // surfaces, the volume within the volume's own accuracy of the pin's
-    let v = vol(&body);
-    assert!((v - PIN_F20_VOLUME).abs() <= 1e-9 * PIN_F20_VOLUME, "{v}");
-}
-
-/// Row PF3165, F20 as scx builds it until the crossing past a turned joint is lifted: the
-/// pin's three faces and a roll-on piece at each of V78/V79 (row `BL47b`), five faces, Full
-/// clean, the volume within the volume's own accuracy of the pin's (the same surfaces, cut
-/// at another place).
-#[test]
-fn f20_chamfers_the_rim_with_a_roll_on_piece_at_each_turned_joint() {
-    let b = before_f20();
-    let (f0, e0, v0) = counts(&b);
-    let body = f20(&b);
-    assert_eq!(counts(&body), (f0 + 5, e0 + 12, v0 + 7));
-    let found = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
-    assert!(found.is_clean(), "{found:?}");
     let v = vol(&body);
     assert!((v - PIN_F20_VOLUME).abs() <= 1e-9 * PIN_F20_VOLUME, "{v}");
 }

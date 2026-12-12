@@ -250,7 +250,12 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
                 }
             }
         }
-        let Some((spine, [c1, c2])) = best else {
+        // no pair of the cylinders and cones around it holds the face's middle: its rails lie
+        // on other faces (a plane, a net), so it is read against them, as one with no such
+        // pair around it at all (row PF3332: the peg's front round run on past its turned
+        // joint, a round between the front plane and the first round's net, beside the peg's
+        // own cylinders at its vertices)
+        let Some((spine, [c1, c2])) = best.filter(|_| fit <= zone) else {
             let at = |i: usize, j: usize| at(i, j);
             footed(body, f.id(), &at, (!chord).then_some(r), zone)?;
             continue;

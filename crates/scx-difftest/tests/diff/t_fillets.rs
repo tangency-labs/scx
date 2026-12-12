@@ -1927,30 +1927,41 @@ fn wide_fillets_corpus_transformed() {
 /// on the recorded bodies, whose first round ends in an arc fitted 2e-4 rad off at the joint
 /// (row PF840). The volumes are an independent quadrature's: the peg with its first round,
 /// and the second round's fill or cut integrated in columns, outside scx. Rounded concave
-/// arc first, the front's net is the pin's sampled fit next to its vanishing end.
+/// arc first, the front's net is the pin's sampled fit next to its vanishing end. Concave arc
+/// first, the front round's rail crosses onto the first round before the turned joint at the
+/// arc's end, and the two rounds meet in one section there, on the first round's edge's centre
+/// curve run on past the joint (row PF3332, the pin's `join::rolled_sides`): one face fewer
+/// than with a roll-on piece, the pin's 10 faces. Front first, the roll-on piece stays (row
+/// `BL47b`, PF842).
 #[test]
 fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
     let cs = calls();
-    for (case, truth) in [
+    let (rolled, joined) = ((11, 26, 16), (10, 23, 14));
+    for (case, truth, want) in [
         (
             "report-peg-front-round-then-concave-round-r2",
             9_399.383_265_9,
+            rolled,
         ),
         (
             "report-fillet-edge-tangent-at-one-end-into-cylinder",
             9_399.383_265_9,
+            rolled,
         ),
         (
             "report-peg-front-round-r1-5-then-concave-round-r3",
             9_432.862_229_5,
+            rolled,
         ),
         (
             "report-peg-concave-round-then-front-round-r2",
             9_404.789_811_5,
+            joined,
         ),
         (
             "report-peg-concave-round-r3-then-front-round-r1-5",
             9_440.033_708_5,
+            joined,
         ),
     ] {
         let c = cs.iter().find(|c| c.case == case && c.index == 3).unwrap();
@@ -1968,7 +1979,7 @@ fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
         assert!((v - truth).abs() < 1.0e-5, "{case}: {v}");
         assert_eq!(
             (b.faces().len(), b.edges().len(), b.vertices().count()),
-            (11, 26, 16),
+            want,
             "{case}"
         );
     }
