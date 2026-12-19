@@ -187,16 +187,14 @@ fn poses(far: [f64; 3]) -> [(f64, [f64; 3]); 2] {
 }
 
 /// A block `60k x 40k x 25k` less a through bore of radius `5k` about `(30k, 20k)`, in the pose
-/// `(turn, far)`.
-fn bored_block(k: f64, turn: f64, far: [f64; 3]) -> Brep {
+/// `(turn, far)`. The seam is at angle `seam` from world x.
+fn bored_block(k: f64, turn: f64, far: [f64; 3], seam: f64) -> Brep {
     let (c, s) = (fmath::cos(turn), fmath::sin(turn));
     let placed = |[x, y, z]: [f64; 3]| [c * x - s * y + far[0], s * x + c * y + far[1], z + far[2]];
     let b = block_on(&turned_at(far, turn), [60.0 * k, 40.0 * k, 25.0 * k]);
-    let got = op(
-        &b,
-        &cylinder(placed([30.0 * k, 20.0 * k, 0.0]), 5.0 * k, 25.0 * k),
-        BooleanOp::Subtract,
-    );
+    let frame = turned_at(placed([30.0 * k, 20.0 * k, 0.0]), seam);
+    let bore = with_cx(|cx| scx_make::cylinder(&frame, mm(5.0 * k), mm(25.0 * k), cx)).unwrap();
+    let got = op(&b, &bore.body, BooleanOp::Subtract);
     assert_eq!(counts(&got), [7, 15, 10]);
     got
 }
@@ -210,7 +208,7 @@ fn a_large_bores_wall_moved_sideways_keeps_its_seam() {
     for (turn, far) in poses([1.0e6, -7.0e5, 3.0e5]) {
         let (c, s) = (fmath::cos(turn), fmath::sin(turn));
         for m in [6000.0, 8000.0, 10000.0, 24999.99998] {
-            let b = bored_block(1000.0, turn, far);
+            let b = bored_block(1000.0, turn, far, 0.0);
             let wall = walls(&b, 5000.0);
             let got = match moved(&b, &wall, [-m * c, -m * s, 0.0]) {
                 Ok(got) => got,
@@ -234,31 +232,38 @@ fn a_large_bores_wall_moved_sideways_keeps_its_seam() {
 /// the bore's axis `d = 5 - g` inside the side, the body the block less the part of the bore's
 /// disc inside the block, `25 (25 pi - (25 acos(d / 5) - d h))`, `h = sqrt(25 - d^2)`.
 #[test]
-#[ignore = "PF4590 follow-up (row to come): move refuses LoopsCross (-x) or fails Defect(Pcurves(Winds)) (+x); pin #32203 cut_passing_walls"]
 fn a_bores_wall_moved_through_a_side_leaves_a_slot() {
     let mut wrong = Vec::new();
-    for (turn, far) in poses([1000.0, -700.0, 300.0]) {
+    // Turn the whole part, including the bore. Also keep the original
+    // case where only the plate turns and the seam stays on world +x.
+    let [plain, turned] = poses([1000.0, -700.0, 300.0]);
+    for ((turn, far), seam) in [(plain, 0.0), (turned, turned.0), (turned, 0.0)] {
         let (c, s) = (fmath::cos(turn), fmath::sin(turn));
         for (g, dir) in [(2.0_f64, -1.0), (0.01, -1.0), (2.0, 1.0), (0.01, 1.0)] {
             let d = 5.0 - g;
             let h = (25.0 - d * d).sqrt();
-            let b = bored_block(1.0, turn, far);
+            let b = bored_block(1.0, turn, far, seam);
             let wall = walls(&b, 5.0);
             let dx = dir * (30.0 - d);
             let got = match moved(&b, &wall, [dx * c, dx * s, 0.0]) {
                 Ok(got) => got,
                 Err(e) => {
-                    wrong.push(format!("turn {turn} g {g} dir {dir}: {e:?}"));
+                    wrong.push(format!("turn {turn} seam {seam} g {g} dir {dir}: {e:?}"));
                     continue;
                 }
             };
             let disc = 25.0 * PI - (25.0 * fmath::acos(d / 5.0) - d * h);
             let want = 60.0 * 40.0 * 25.0 - 25.0 * disc;
             let (v, k, n) = (vol(&got), class(&got), counts(&got));
-            let n_want = if dir < 0.0 { [9, 21, 14] } else { [8, 18, 12] };
+            // The seam splits the wall only if its projection towards the
+            // opening falls short of the side. With the whole part turned
+            // this is always so at -x and never at +x. At 30 degrees a
+            // world +x seam reaches only 5 cos(30°) < 4.99 towards +x.
+            let kept = dir * 5.0 * fmath::cos(turn - seam) < d;
+            let n_want = if kept { [9, 21, 14] } else { [8, 18, 12] };
             if k != Class::Solid || rel(v, want) > 1e-9 || n != n_want {
                 wrong.push(format!(
-                    "turn {turn} g {g} dir {dir}: {k:?} {v} vs {want}, {n:?} vs {n_want:?}"
+                    "turn {turn} seam {seam} g {g} dir {dir}: {k:?} {v} vs {want}, {n:?} vs {n_want:?}"
                 ));
             }
         }

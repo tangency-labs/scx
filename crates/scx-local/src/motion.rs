@@ -63,9 +63,16 @@
 //! the same body: a face left under the resolution is gone with a warning and a record, not
 //! refused.
 //!
+//! **Through bores (#32203).** A lateral translation can open one or more
+//! through bores on a common straight side of a convex plate. Both ends
+//! of the plate change at once. Cut the rims and the side together
+//! (module `slots`), keeping any seam that is still in the plate.
+//!
 //! The cost is the tangency proofs of the edges between a moved and an unmoved face when one
 //! of the two is curved (none for planes alone), plus the replacement's own work, which
 //! carry lowers.
+
+mod slots;
 
 use std::collections::BTreeSet;
 
@@ -210,7 +217,8 @@ pub enum MoveUnsupported {
 /// `body` with each of `faces` moved by `by` and the body closed around them (module docs). A
 /// motion that leaves every surface as it was returns the body as it was.
 ///
-/// The work in the report is [`replace_faces`](crate::replace_faces)'.
+/// The work in the report is [`replace_faces`](crate::replace_faces)' or, when opening
+/// through bores directly, the tangency tests' (the cuts are in closed form).
 ///
 /// # Errors
 ///
@@ -422,6 +430,16 @@ fn moved_as_given(
     if !torn.is_empty() {
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
     }
+    if let Motion::Translate(delta) = by
+        && changed.len() == moved.len()
+    {
+        let opened = slots::opened(body, &changed, delta, cx, budget.used());
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        if let Some(done) = opened {
+            return Ok(done);
+        }
+    }
+
     // A rigid motion carries the edges and vertices between the faces it moves (LO3s).
     let carry = map.map(|map| Carry { map, faces: moved });
     let done = replace_carrying(body, &with, carry, cx)?;

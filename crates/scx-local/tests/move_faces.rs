@@ -903,6 +903,44 @@ fn two_holes() -> scx_make::Made<scx_make::ExtrudeFaces> {
     .unwrap()
 }
 
+/// Moving either bore leaves the other one in place. Moving both cuts
+/// three patches from the side. The two rims on each bore have a seam
+/// at +x. Only a seam still inside the plate divides the remaining wall.
+#[test]
+fn through_bores_moved_out_through_a_side_open_on_both_lids() {
+    let m = two_holes();
+    let [a, b] = [m.faces.walls[1][0], m.faces.walls[2][0]];
+    // Area beyond a line 1.5 from the centre of a disc of radius 3.
+    let disc = 9.0 * PI;
+    let cap = disc / 3.0 - 1.5 * (9.0_f64 - 1.5 * 1.5).sqrt();
+    for (walls, by, cut, count) in [
+        (vec![a], t(-13.5, 0.0, 0.0), 2.0 * disc - cap, 10),
+        (vec![b], t(13.5, 0.0, 0.0), 2.0 * disc - cap, 9),
+        (vec![a, b], t(0.0, -13.5, 0.0), 2.0 * (disc - cap), 12),
+        (vec![b, a], t(0.0, 16.5, 0.0), 2.0 * cap, 10),
+    ] {
+        let done = moved(&m.body, &walls, by, 8.0 * (1200.0 - cut));
+        assert!(done.report.is_clean());
+        let body = &done.body;
+        assert_eq!(body.faces().len(), count);
+        let full = with_cx(|cx| scx_check::check(body, cx, scx_check::Scope::Full).unwrap());
+        assert!(full.is_clean() && full.class == Class::Solid);
+        for id in [a, b] {
+            let face = body.face(id).unwrap();
+            if !walls.contains(&id) {
+                assert_eq!(face.record(), m.body.face(id).unwrap().record());
+            }
+        }
+        for f in body.faces().filter(|f| m.body.face(f.id()).is_none()) {
+            let origins = done.changes.faces.origins(f.id()).unwrap();
+            let [scx_brep::Origin::Face(parent)] = origins.as_slice() else {
+                panic!("{origins:?}");
+            };
+            assert!(m.body.face(*parent).is_some());
+        }
+    }
+}
+
 #[test]
 fn holes_widened_until_they_overlap_are_refused_not_double_cut() {
     // Each hole's wall offset 3 into the plate is an r 6 bore; 10 apart, they overlap in a
