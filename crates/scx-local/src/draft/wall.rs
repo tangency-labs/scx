@@ -331,23 +331,37 @@ fn smooth(body: &Brep, [a, b]: [FaceId; 2], d: &Pull, w: Vec3, foot: Point3) -> 
         return false;
     }
     let normal = |id| {
-        let n = match body.face(id)?.surface() {
+        let (n, noise) = match body.face(id)?.surface() {
             Surface::Cylinder(c) => {
                 let z = c.frame().z().as_vec();
                 if z.cross(p).length() > ROUND_OFF {
                     return None;
                 }
                 let q = foot - c.frame().origin();
-                (q - z * q.dot(z)).normalized()?.as_vec() * c.sense().sign()
+                // Each point loses precision on the scale of its coordinates.
+                // Normalizing their radial difference divides that error by
+                // the radius. Only this part of the test depends on position.
+                let scale = foot.max_dimension().max(c.frame().origin().max_dimension());
+                let noise = 4. * f64::EPSILON * scale / c.radius().mm();
+                (
+                    (q - z * q.dot(z)).normalized()?.as_vec() * c.sense().sign(),
+                    noise,
+                )
             }
             Surface::Plane(q) if q.frame().z().as_vec().dot(p).abs() <= ROUND_OFF => {
-                q.frame().z().as_vec()
+                (q.frame().z().as_vec(), 0.)
             }
             _ => return None,
         };
-        Some(n * super::out_sign(body, id).ok()?)
+        Some((n * super::out_sign(body, id).ok()?, noise))
     };
-    matches!((normal(a), normal(b)), (Some(u), Some(v)) if (u - v).length() <= ROUND_OFF)
+    let (Some((u, du)), Some((v, dv))) = (normal(a), normal(b)) else {
+        return false;
+    };
+    // Never open the test past the angular scale at which the dot
+    // product of two unit vectors can resolve a crease.
+    let tol = (ROUND_OFF + du + dv).min(f64::EPSILON.sqrt());
+    (u - v).length() <= tol
 }
 
 /// The common line along drafted faces' agreeing rulings, oriented as

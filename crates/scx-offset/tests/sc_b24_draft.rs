@@ -654,6 +654,27 @@ fn the_rounds_of_a_pocket_draft_with_the_planes_and_cylinders() {
     let want = vol(&pocket) - 50. * perimeter * t - 1000. * PI * t * t / 3.;
     assert!(rel(vol(&result), want) < 1e-10);
     assert_eq!(result.faces().len(), 15);
+
+    // Keep the same tangent junctions on a part placed far from
+    // the origin, where a radius uses the difference of large points.
+    let f = frame([1000.; 3], [1., 2., 3.], [1., 1., -1.]);
+    let doc = scx_brep::Document::default();
+    let mut placed = pocket.edit();
+    placed.transform(&f.to_affine(), &doc).unwrap();
+    let body = placed.finish(&doc).unwrap().0;
+    let ids = faces_at(&pocket, &walls);
+    let plane = Plane::new(
+        scx_num::frame::Frame::new(
+            f.origin() + f.z().as_vec() * 10.,
+            f.z().as_vec(),
+            f.x().as_vec(),
+        )
+        .unwrap(),
+    );
+    let turned = with_cx(|cx| draft_faces(&body, &ids, &plane, f.z(), angle, cx)).unwrap();
+    sound("placed rounded pocket", &turned.body);
+    assert!(rel(vol(&turned.body), want) < 1e-10);
+    assert_eq!(turned.body.faces().len(), 15);
 }
 
 /// Two tangent quarter cylinders on a long extrusion. After rotation the
