@@ -189,11 +189,89 @@ fn has_vertex(b: &Brep, q: Point3, reach: f64) -> bool {
     b.vertices().any(|v| (v.point() - q).length() < reach)
 }
 
+/// The area of the faces of `after` on no surface of `before`'s: the blend's new faces.
+fn new_faces_area(before: &Brep, after: &Brep) -> f64 {
+    after
+        .faces()
+        .filter(|f| before.faces().all(|g| g.surface() != f.surface()))
+        .map(|f| {
+            scx_mass::face_area(
+                f,
+                RelAccuracy::new(1e-8).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        })
+        .sum()
+}
+
+/// The pin's volume change of the cap round on the capped body and on the body without the
+/// sphere: its probe at the pin with every fix on, the volumes after the six notch-bottom rounds
+/// (7487.862102329, 7747.772291073) and after the cap round (7486.767609264, 7744.664129108).
+const PIN_CAP_ROUND: [f64; 2] = [-1.094_493_065, -3.108_161_965];
+
+/// The cap round's volume change (`after` less `before`) against the pin's, within the zone
+/// over the round's new faces, as for a closed form. The volumes themselves differ from the
+/// pin's by more: the pin's six notch-bottom rounds stand 5.05e-4 above their truth
+/// ([`twisted_notch_bottoms_hold_their_screw_section`]).
+fn cap_round_as_the_pin_s(before: &Brep, after: &Brep, pin: f64) {
+    let change = sound_volume(after) - sound_volume(before);
+    let bound = Document::default().resolution().zone().mm() * new_faces_area(before, after);
+    assert!(
+        (change - pin).abs() < bound,
+        "{change} vs {pin} (bound {bound})"
+    );
+}
+
+/// Row `PF5771`: the six notch-bottom rounds r1 of the twisted sweep without the sphere. The
+/// sweep is screw symmetric (each section the profile turned) and its ends are sections, so
+/// its volume is 20 times the area of any section; the rounds are too, so the rounded body's is
+/// 20 times the profile's area (386.874037472) plus six round fills of section area
+/// 0.085758637724, worked out apart from any kernel: the ball's centre a helix through
+/// (0, 10.196078470, 0) at distance 1 from both helicoidal walls (Newton on the walls' exact
+/// distance), the fill's section the region from the notch's bottom vertex out to the tube of
+/// radius 1 about that helix, integrated in polar angle (Gauss-Legendre, 16, 32 and 64 nodes
+/// agree to 1e-15). V 7747.771785963. scx's is within the faces' trims' slivers (each edge's
+/// length times the zone squared) and the volume's own accuracy. The pin's is 5.05e-4 above
+/// (7747.772291073), and the capped body's rounds stand as far above scx's.
+#[test]
+fn twisted_notch_bottoms_hold_their_screw_section() {
+    let b = swept(60.0, Document::default());
+    let b = round(&b, &bottoms(), 1.0).unwrap().done.body;
+    let v = sound_volume(&b);
+    let truth = 20.0 * (386.874_037_471_805_6 + 6.0 * 0.085_758_637_724_252_8);
+    let zone = b.resolution().zone().mm();
+    let slivers: f64 = b
+        .edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let at = |i: u32| {
+                    curve.point(
+                        interval.min() + (interval.max() - interval.min()) * f64::from(i) / 64.0,
+                    )
+                };
+                Some((0..64).map(|i| (at(i + 1) - at(i)).length()).sum::<f64>())
+            }
+            EdgeShape::Collapsed => None,
+        })
+        .sum::<f64>()
+        * zone
+        * zone;
+    let bound = slivers + 1e-12 * truth;
+    assert!(
+        (v - truth).abs() < bound,
+        "V {v} vs {truth} (bound {bound})"
+    );
+}
+
 /// Row `PF5771`: the cap's notch outline (the round over the notch bottom's round and the two
 /// wall edges beside it) rounded r1. The rails on the walls reach the smooth seam onto the
 /// bottom round partway and roll over onto it, as the pin's `ProcessRollOver` does: 41 faces,
-/// the cap round split at the pin's two vertices. Pin V 7486.767610; scx's is 4.7e-4 less
-/// (6e-8 of it), held to 1e-3.
+/// the cap round split at the pin's two vertices, its volume change the pin's
+/// ([`cap_round_as_the_pin_s`]).
 #[test]
 fn twisted_notch_cap_rolls_over_onto_the_round() {
     let b = capped(60.0);
@@ -203,16 +281,14 @@ fn twisted_notch_cap_rolls_over_onto_the_round() {
         .done
         .body;
     assert_eq!(g.faces().count(), 41);
-    let v = sound_volume(&g);
-    assert!((v - 7_486.767_610).abs() < 1e-3, "V {v}");
+    cap_round_as_the_pin_s(&b, &g, PIN_CAP_ROUND[0]);
     for q in [V2, V3] {
         assert!(has_vertex(&g, q, 1e-4), "no vertex at {q:?}");
     }
 }
 
 /// Row `PF5771`: the same chain without the sphere cap (the notch's top a plane): the pin's 29
-/// faces and V 7744.664129; scx's is 4.7e-4 less, as on the capped body (the chain's own round,
-/// not the cap), held to 1e-3.
+/// faces, the cap round's volume change the pin's ([`cap_round_as_the_pin_s`]).
 #[test]
 fn twisted_notch_cap_chain_without_the_sphere() {
     let doc = Document::default();
@@ -223,6 +299,5 @@ fn twisted_notch_cap_chain_without_the_sphere() {
         .done
         .body;
     assert_eq!(g.faces().count(), 29);
-    let v = sound_volume(&g);
-    assert!((v - 7_744.664_129).abs() < 1e-3, "V {v}");
+    cap_round_as_the_pin_s(&b, &g, PIN_CAP_ROUND[1]);
 }

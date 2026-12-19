@@ -392,27 +392,37 @@ fn a_peg_s_concave_arc_rounded_alone_ends_in_ribs_their_pcurves_follow() {
     }
 }
 
-/// Where the Roll-over is tried and refused, the corner's refusal names why: at `r = 10` the
-/// second pass's round runs off its face as a concave chain, which no overflow is built for.
+/// At `r = 10` the front round reaches the bar's foot (the bar is 10 high) and the concave
+/// round the cylinder's top. The cusp still rolls over: the second pass's round, which runs off
+/// its face as a concave chain, is settled on the chains' own faces by the plan across seams
+/// (row `PF5771`; before, that pass was refused `Unrolled`). The pin builds it too: its probe
+/// at the pin with every fix on gives V 8961.163130. scx's volume is 2.2e-3 above it, the
+/// same two-pass route's difference as at r 2 and r 5 (8.5e-5 and 4.9e-4, about 2.1e-5 r^2 at
+/// each size). The bound is the zone over the blends' area, as for a closed form.
 #[test]
-fn a_refused_cusp_says_why_its_roll_over_was() {
+fn the_peg_s_front_edge_and_concave_arc_rounded_together_at_r10_roll_over_at_the_cusp() {
     let body = peg();
     let asks = asks_of(&body, &Size::Radius(mm(10.0)), Section::Circle);
-    let refused = run(&body, &asks).unwrap_err();
-    let InsertError::RailsCross {
-        rolled: Some(why), ..
-    } = &refused
-    else {
-        panic!("{refused:?}")
-    };
-    assert!(matches!(**why, InsertError::Unrolled { .. }), "{why:?}");
-    let (said, why) = (refused.to_string(), why.to_string());
-    assert!(
-        said.ends_with(&format!(
-            "rolling one round over the other was tried first: {why}"
-        )),
-        "{said}"
-    );
+    let out = run(&body, &asks).unwrap();
+    let b = &out.done.body;
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let class = scx_check::check(b, &mut cx, Scope::Full).unwrap().class;
+    assert_eq!(class, Class::Solid);
+    // the blends: every face but the planes and the peg's own cylinder (radius 8)
+    let blends: f64 = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(_) => false,
+            Surface::Cylinder(c) => (c.radius().mm() - 8.0).abs() > 1e-9,
+            _ => true,
+        })
+        .map(area)
+        .sum();
+    let v = vol(b);
+    let bound = doc.resolution().zone().mm() * blends;
+    assert!((v - 8_961.163_130).abs() < bound, "{v} (bound {bound})");
 }
 
 /// How the end face of [`turned_peg`] stands over its height.

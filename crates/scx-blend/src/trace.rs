@@ -4520,7 +4520,7 @@ fn run<R: Reach>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
-    // the faces the trace runs past, kept for the start check before a neighbour swap
+    // the faces the trace runs past, read by the start check before a neighbour swap
     let past_faces = past;
     let (curve, [ta, tb]) = curve_of(body, e)?;
     // the edge's own piece where its interval ends at a joint of the curve (row PF1703)
@@ -5874,8 +5874,13 @@ fn run<R: Reach>(
     // the twisted notch's cap round, its ball on the notch-bottom round over the 60% of the
     // wall's edge next to the join and on the wall past it, where the pin's rail rolls over
     // onto the round partway (`ProcessRollOver`). A route chosen from the geometry at the
-    // first station only, not a retry
-    if joins.iter().any(Option::is_some) {
+    // first station only, not a retry. Only in a trace on the body's faces: a chain the plan
+    // found off its face from the start and traces past it (row BL63c, `traced_past`, the
+    // crease sheet's plan) keeps the swap. There the start on its own faces gives #18823's
+    // slope link a sheet piece rolling onto the round partway, and the split of that sheet by
+    // the part's walls is refused (an unresolved pair of that piece and a plane wall): left
+    // to its own row
+    if past_faces.is_empty() && joins.iter().any(Option::is_some) {
         let (_, [ta, tb]) = curve_of(body, e)?;
         for t in starts([ta, tb], joins, true) {
             if t == ta || t == tb || first == Some(t) {

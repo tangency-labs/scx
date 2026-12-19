@@ -1342,6 +1342,28 @@ impl<'l> Leaver<'_, 'l> {
                 .is_some_and(|s| core::ptr::eq(s.surface(), self.surface))
     }
 
+    /// Row `PF5771`: the spine parameter `t`, held to the rail's own span widened at either
+    /// end by the accuracy of the edges across (`candidates`, the fit of the face's boundary),
+    /// read along the spine there: the outside end of a window whose signs are all decided
+    /// reads the rail just past where the march saw it leave the face by a fitted edge, never
+    /// farther (a crossing found there is of the surface across beyond its edge, or of the
+    /// next link's). `None` where there is no rail, no edge across, or the spine's speed there
+    /// is not finite.
+    fn past_span(&self, t: f64, candidates: &[Candidate<'_>]) -> Option<f64> {
+        let &[a, b] = self.run.rails().get(self.j)?;
+        let [a, b] = [a.min(b), a.max(b)];
+        let acc = candidates.iter().map(|c| c.accuracy).reduce(f64::max)?;
+        let (curve, _) = curve_of(self.body, self.run.edge()).ok()?;
+        let reach = |at: f64, side: Approach| {
+            let dt = acc / curve.jet::<1>(at, side).d[0].length();
+            dt.is_finite().then_some(dt)
+        };
+        Some(t.clamp(
+            a - reach(a, Approach::Above)?,
+            b + reach(b, Approach::Below)?,
+        ))
+    }
+
     /// This leaver on the piece `piece` of the run's blend (a
     /// [`scx_surface::blend::RailJoint`]'s near or far).
     fn on_piece<'b>(&'b self, piece: &'b Blend) -> Option<Leaver<'b, 'l>> {
@@ -1413,16 +1435,11 @@ impl<'l> Leaver<'_, 'l> {
             if g_out.iter().any(Option::is_none) {
                 s_out = self.station(t_out - back * reach, budget)?;
                 g_out = self.signs(forms, &s_out, budget)?;
-            } else {
-                // a station the rail does not reach past its end keeps the outside end
-                match self.station(t_out - back * reach, budget) {
-                    Ok(s) => {
-                        g_out = self.signs(forms, &s, budget)?;
-                        s_out = s;
-                    }
-                    Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-                    Err(_) => {}
-                }
+            } else if let Some(t) = self.past_span(t_out - back * reach, candidates)
+                && t != s_out.t()
+            {
+                s_out = self.station(t, budget)?;
+                g_out = self.signs(forms, &s_out, budget)?;
             }
             reach *= 2.0;
         }
