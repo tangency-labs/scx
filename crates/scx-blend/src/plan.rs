@@ -3035,13 +3035,10 @@ fn plan_body(
             }
         }
     }
-    let rims = crate::closed::Rims::new(body)
-        .standing(analytic.clone())
-        .asked(&order)
-        .rolled(rolled_over.clone())
-        .rolling_to(to_ends)
-        .settling_stalls()
-        .under(proofs);
+    // every chain is built before any is traced, so a trace can read a neighbouring
+    // chain's own ask and measured offsets at a shared vertex (row `PF5799`,
+    // `trace::concave_crossing`)
+    let mut built = Vec::new();
     for &first in &order {
         if placed.contains(&first) {
             continue;
@@ -3083,7 +3080,6 @@ fn plan_body(
         let edges: Vec<EdgeId> = edges.into_iter().collect();
         placed.extend(edges.iter().copied());
         let ask = ask_of.get(&first).copied().unwrap_or(0);
-        let index = chains.len();
         // a loop of two or more edges is closed only where its links close it: a single
         // closed edge is its own loop
         let open = !closed && edges.len() > 1;
@@ -3096,6 +3092,30 @@ fn plan_body(
                 .map_err(|cause| PlanError::trace(ask, cause))?;
             chain = chain.wedged(Some(wedge));
         }
+        built.push((first, edges, chain));
+    }
+    let asked_chains: Vec<crate::closed::AskedChain> = built
+        .iter()
+        .filter_map(|(first, .., chain)| {
+            let a = ask_of.get(first).and_then(|&i| asks.get(i))?;
+            Some(crate::closed::AskedChain {
+                chain: chain.clone(),
+                size: a.size.clone(),
+                section: a.section,
+            })
+        })
+        .collect();
+    let rims = crate::closed::Rims::new(body)
+        .standing(analytic.clone())
+        .asked(&order)
+        .asked_chains(asked_chains)
+        .rolled(rolled_over.clone())
+        .rolling_to(to_ends)
+        .settling_stalls()
+        .under(proofs);
+    for (first, edges, mut chain) in built {
+        let ask = ask_of.get(&first).copied().unwrap_or(0);
+        let index = chains.len();
         let bend = bend_of.get(&first).copied().unwrap_or(Bend::Convex);
         let Some(a) = asks.get(ask) else {
             return Err(PlanError::NoEdges { ask });

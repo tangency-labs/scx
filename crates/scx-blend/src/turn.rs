@@ -1792,10 +1792,16 @@ pub(crate) fn net_side_turn(
         let exact = f.exact.is_some().then(|| f.surface.clone());
         let [r0, r1] = &mut f.rails;
         let (shared, side) = if shared_first { (r0, r1) } else { (r1, r0) };
-        // a shared rail whose crossing lies past its run runs on to it, as the nets were
-        // continued ([`nets_past_crossing`])
+        // a shared rail whose crossing lies past its run runs on to it within its trace, as
+        // the nets were continued ([`nets_past_crossing`]); a crossing past that too is
+        // refused, never built past the trace
         let run_on = if at == a { &a0 } else { &b0 };
         if f.exact.is_none() && !shared.over.contains_value(ts[0], 0.0) {
+            if !run_on.over.contains_value(ts[0], 0.0) {
+                return Err(CornerError::Trace(SsiError::Untraced {
+                    at: run_on.curve.point(ts[0]),
+                }));
+            }
             shared.curve = run_on.curve.clone();
             shared.over = run_on.over;
         }
@@ -1877,10 +1883,16 @@ pub(crate) fn net_side_turn(
 /// [`toward_end`]'s share of the box. A net whose crossing lies within its box, and an
 /// analytic face, keep their box and rail as they are.
 ///
+/// That crossing is an estimate that only sizes the boxes: the mitre's crossing, feet and
+/// gaps are read from the nets after, and decide. Neither box nor rail is continued past its
+/// trace (the net's own domain, the rail curve's): the trace reaches past the crossing up
+/// front (`trace::search_reach`), and where it does not, the corner is refused.
+///
 /// # Errors
 ///
-/// [`CornerError::NotNet`] where a net's continuation fails; those of [`run_on_side`] and
-/// [`crossing`].
+/// [`CornerError::Trace`] ([`SsiError::Untraced`]) where a box or rail past the crossing
+/// would leave its trace; [`CornerError::NotNet`] where a net is not one; those of
+/// [`run_on_side`] and [`crossing`].
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn nets_past_crossing(
     nets: [(&Surface, Extent2d, At); 2],
@@ -1902,7 +1914,11 @@ fn nets_past_crossing(
         runs.push(on);
     }
     let [ra, rb]: [FaceRail; 2] = runs.try_into().map_err(|_| CornerError::Faces)?;
-    let (c, _) = crossing(&ra, &rb, x, budget, stop)?;
+    // the crossing only sizes the boxes and runs below; the mitre's own crossing, feet and
+    // gaps are read from these nets after (`Nets`), and decide
+    let (c, _gap) = crossing(&ra, &rb, x, budget, stop)?;
+    // a net or rail is never continued past its trace here: a crossing past either is refused
+    let untraced = || CornerError::Trace(SsiError::Untraced { at: c });
     let mut out_s = Vec::with_capacity(2);
     let mut out_d = Vec::with_capacity(2);
     let mut out_r = Vec::with_capacity(2);
@@ -1942,6 +1958,15 @@ fn nets_past_crossing(
             d.y_interval(),
         );
         let bad = CornerError::NotNet { edge: f.edge };
+        let Surface::Nurbs(net) = s else {
+            return Err(bad);
+        };
+        let traced = net.domain();
+        if wide.x_interval().min() < traced.x_interval().min()
+            || wide.x_interval().max() > traced.x_interval().max()
+        {
+            return Err(untraced());
+        }
         let ws = widen(s, wide).ok_or(bad)?;
         // the rail's run past the crossing by the same margin, its row's `u` against its
         // spine parameter
@@ -1956,7 +1981,9 @@ fn nets_past_crossing(
             Extent1d::new(r.over.min(), t + margin / dudt)
         }
         .ok_or(CornerError::Shape)?;
-        on.curve = run_curve(&on)?.unwrap_or_else(|| r.curve.clone());
+        if run_curve(&on)?.is_some() {
+            return Err(untraced());
+        }
         out_s.push(ws);
         out_d.push(wide);
         out_r.push(on);

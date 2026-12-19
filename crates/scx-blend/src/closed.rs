@@ -171,6 +171,21 @@ pub(crate) struct Rims<'a> {
     /// The caller's proofs, for the plan's traces (row PF3742, the decision site
     /// `SampledTrace`'s fork in `trace::run`); [`Proofs::Prove`] for rims made outside a plan.
     proofs: Proofs,
+    /// Each asked edge's chain as the plan built it, with that chain's own ask, where the
+    /// plan has given them ([`Rims::asked_chains`]), and the edge's link in it.
+    chains: BTreeMap<EdgeId, (Arc<AskedChain>, usize)>,
+}
+
+/// An asked chain as the plan built it and the ask it was given (row `PF5799`): where a
+/// trace reads a neighbouring chain's own offsets (`trace::concave_crossing`).
+#[derive(Debug)]
+pub(crate) struct AskedChain {
+    /// The chain.
+    pub(crate) chain: crate::Chain,
+    /// Its ask's size.
+    pub(crate) size: crate::Size,
+    /// Its ask's section.
+    pub(crate) section: Section,
 }
 
 /// A face's [`Rim`]: the shared one, or one listed for a face not in the body's list.
@@ -222,7 +237,25 @@ impl<'a> Rims<'a> {
             analytic: BTreeMap::new(),
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
             proofs: Proofs::Prove,
+            chains: BTreeMap::new(),
         }
+    }
+
+    /// These rims with the plan's asked chains and their asks ([`AskedChain`]).
+    pub(crate) fn asked_chains(mut self, chains: Vec<AskedChain>) -> Self {
+        for c in chains {
+            let c = Arc::new(c);
+            for (k, link) in c.chain.links().iter().enumerate() {
+                self.chains.insert(link.edge(), (Arc::clone(&c), k));
+            }
+        }
+        self
+    }
+
+    /// The plan's chain that holds asked edge `e`, with `e`'s link in it; `None` where the
+    /// plan has not given its chains.
+    pub(crate) fn asked_chain(&self, e: EdgeId) -> Option<(&AskedChain, usize)> {
+        self.chains.get(&e).map(|(c, k)| (&**c, *k))
     }
 
     /// These rims for a plan run under the caller's `proofs` (row PF3742): its traces take

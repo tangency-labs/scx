@@ -1440,29 +1440,6 @@ pub(crate) fn split_runs(body: &Brep, chain: &Chain) -> Vec<Vec<usize>> {
     runs
 }
 
-/// The middle ([`run_middle`]) of the split run ([`split_runs`]) that leaves its end vertex
-/// `v` along edge `e`: `e` and the edges that carry its curve on across split vertices
-/// ([`seam_step`]) from its other end, where the wedge of `e`'s chain is read for that run
-/// (row `PF5799`). `None` where an edge or a middle does not read.
-pub(crate) fn run_middle_from(body: &Brep, e: EdgeId, v: VertexId) -> Option<(EdgeId, f64)> {
-    let mut links = Vec::new();
-    let (mut edge, mut at) = (e, v);
-    for _ in 0..64 {
-        let ends = body.edge(edge)?.ends();
-        let forward = ends[0] == at;
-        links.push(Link { edge, forward });
-        let far = if forward { ends[1] } else { ends[0] };
-        match seam_step(body, edge, far, true) {
-            Ok(Some(step)) if step.next != e && links.iter().all(|l| l.edge != step.next) => {
-                (edge, at) = (step.next, far);
-            }
-            _ => break,
-        }
-    }
-    let run: Vec<usize> = (0..links.len()).collect();
-    run_middle(body, &links, &run)
-}
-
 /// The middle of split run `run` (link indices of `links`, in chain order): the edge it lies
 /// on and its parameter there. Where the run's links share one curve, its parameter middle
 /// (the run's span in the curve's own parameter halved), which is the unsplit edge's middle;

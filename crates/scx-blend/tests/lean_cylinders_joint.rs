@@ -303,3 +303,78 @@ fn a_leaning_joint_chamfered_into_the_end_disc_s_rim_corner_is_the_fixed_offset_
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// Row `PF5799`: the joint at `rb` 0.75 with its disc run chamfered 0.05 and its wall run
+/// chamfered 0.02, 0.05 or 0.1, asked as two asks, each in either order and each ask's edges
+/// in either order (so the chains' links, and their fin orders against each other, are
+/// read the other way round): each builds Full-clean in Prove and Sample at seams by `x` and
+/// by `y`, and is the same solid whatever the order. The search past each rim corner reads
+/// the other chain's own offsets: the wall at 0.02 crosses within WR-609's reach (estimate
+/// 0.1417 against 0.1866), 0.05 and 0.1 past it (0.3879, 0.7982), so both sides of the
+/// search's step are built. At 0.05 both asks are the equal chamfer's, the solid
+/// [`a_leaning_joint_chamfered_into_the_end_disc_s_rim_corner_is_the_fixed_offset_body`]
+/// builds.
+#[test]
+fn a_leaning_joint_chamfered_unequally_into_the_rim_corner_is_one_solid_in_any_order() {
+    let mut failed = Vec::new();
+    for wall in [0.02, 0.05, 0.1] {
+        for hint in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)] {
+            let b = joined_with(0.75, hint);
+            let edges = joint(&b, 0.75);
+            let on_disc = |e: &EdgeId| match b.edge(*e).map(scx_brep::Edge::shape) {
+                Some(EdgeShape::Curve { curve, interval }) => {
+                    (curve.point(interval.mid()).x - LA / 2.0).abs() <= 1e-7
+                }
+                _ => false,
+            };
+            let disc: Vec<EdgeId> = edges.iter().copied().filter(on_disc).collect();
+            let rest: Vec<EdgeId> = edges.iter().copied().filter(|e| !on_disc(e)).collect();
+            let ask = |edges: &[EdgeId], d: f64| BlendAsk {
+                edges: edges.to_vec(),
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            };
+            let rev = |v: &[EdgeId]| -> Vec<EdgeId> { v.iter().rev().copied().collect() };
+            let orders = [
+                vec![ask(&disc, 0.05), ask(&rest, wall)],
+                vec![ask(&rev(&rest), wall), ask(&rev(&disc), 0.05)],
+            ];
+            let mut first: Option<(f64, f64)> = None;
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for (k, asks) in orders.iter().enumerate() {
+                    let got = match within(proofs, |cx| blend(&b, asks, cx)) {
+                        Ok(got) => got.done.body,
+                        Err(e) => {
+                            failed.push(format!(
+                                "wall {wall} seam {hint:?} {proofs:?} order {k}: {e:?}"
+                            ));
+                            continue;
+                        }
+                    };
+                    let class = within(proofs, |cx| {
+                        scx_check::check(&got, cx, Scope::Full).unwrap().class
+                    });
+                    if class != Class::Solid {
+                        failed.push(format!(
+                            "wall {wall} seam {hint:?} {proofs:?} order {k}: {class:?}"
+                        ));
+                        continue;
+                    }
+                    let (v, a) = measures(&got);
+                    let (v0, a0) = *first.get_or_insert((v, a));
+                    if !((v - v0).abs() <= BOUND && (a - a0).abs() <= BOUND) {
+                        failed.push(format!(
+                            "wall {wall} seam {hint:?} {proofs:?} order {k}: v {v} a {a} vs {v0} {a0}"
+                        ));
+                    }
+                    if wall == 0.05 && ((v - 22.695_292_361).abs() > BOUND || v.is_nan()) {
+                        failed.push(format!(
+                            "wall 0.05 seam {hint:?} {proofs:?} order {k}: v {v}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
