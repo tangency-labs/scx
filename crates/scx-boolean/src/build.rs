@@ -4060,9 +4060,9 @@ fn vertices(m: &mut Imprint) {
 /// list): where the operands meet (the merged points) and the ends of the edges the merge
 /// took out. An operand's own vertex between two of its edges stays, as the operand had it.
 ///
-/// Keep the same vertex order after a join. Only the joined vertex goes
-/// and at the far end of the edge it took out, the kept edge stands in
-/// its place. One unit of `budget` and a poll of `stop` per pass (PF1443).
+/// The vertex order stays the same after a join. Only the joined vertex
+/// goes. At the far end of the removed edge, the kept edge takes its
+/// place. One unit of `budget` and a poll of `stop` per pass (PF1443).
 fn join_edges(
     ops: Operands<'_>,
     m: &mut Imprint,
