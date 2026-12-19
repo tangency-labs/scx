@@ -11,7 +11,7 @@
 //!   arithmetic (`m = N - n (n . N)` with `m . N` proved positive to [`HINGE_CONDITION`]),
 //!   as is the sign of `((n x N) x n) . p`. Orient the unit hinge direction `a` so that
 //!   `a x n` leans with the pull. A face holding the pull (`|n . p| <= PLANE_ACROSS_PULL`)
-//!   starts from `b = n`. To set a nonzero draft on an already tilted face, start from
+//!   starts from `b = n`. To set the draft on an already tilted face, start from
 //!   the plane through the hinge that holds the pull, `b = unit(p x a)` (#96).
 //!   With `l = a x b` and `sin alpha = l . p`, the new outward normal is
 //!   `b cos phi + l sin phi` where `sin phi = sin theta / sin alpha`. A draft steeper
@@ -423,8 +423,8 @@ pub enum DraftUnsupported {
 
 /// `body` with each of `faces` drafted by `angle` (radians, positive turning the outward
 /// normal toward `pull`) about its trace on `neutral`, and closed around them by
-/// [`replace_faces`] (module docs). Angle 0 gives the body back as it was, after every face
-/// is checked.
+/// [`replace_faces`] (module docs). Angle 0 brings a tilted plane back parallel to the pull.
+/// With no such plane it gives the body back as it was, after every face is checked.
 ///
 /// When the replacement refuses because the faces' new surfaces do not close a gap, and the
 /// body is a right prism whose drafted sides meet over the floor before its top, the sides run
@@ -560,7 +560,7 @@ fn draft_made(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
     let (with, moves, leans, fits) = made;
-    if angle == 0.0 {
+    if angle == 0.0 && !moves.iter().any(|(_, mv)| matches!(mv, Move::Tilted)) {
         let (same, changes) = body
             .edit()
             .finish(cx.doc)
@@ -1017,7 +1017,7 @@ fn plane_draft(
     let across = DraftRefusal::PlaneAcrossPull { face };
     let no_hinge = |why| if tilted { across } else { why };
     if p.dot(big_n).abs() < PULL_ACROSS_PLANE {
-        return Err(no_hinge(DraftRefusal::PullInNeutralPlane { face }));
+        return Err(DraftRefusal::PullInNeutralPlane { face });
     }
     let parallel = no_hinge(DraftRefusal::PlaneParallelToNeutral { face });
     // the hinge proof, in intervals
@@ -1037,10 +1037,6 @@ fn plane_draft(
     let hinge = o + mf * ((d.origin - o).dot(big_n) / mf.dot(big_n));
     if !hinge.is_finite() {
         return Err(parallel);
-    }
-    // A zero draft keeps the face, including in draft_surfaces.
-    if tilted && d.angle == 0.0 {
-        return Ok((Surface::Plane(*plane), Move::Tilted));
     }
     // Keep the actual hinge, but measure from the plane through it holding
     // the pull. The sign proved above gives (p x axis) . n > 0, so its

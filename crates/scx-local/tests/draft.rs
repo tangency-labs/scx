@@ -235,10 +235,16 @@ fn an_already_tilted_side_takes_the_new_angle() {
         );
         body = done.body;
     }
-    let same = scx_local::draft_surfaces(&body, &[side], &floor(), up(), 0.0).unwrap();
-    assert!(
-        matches!(same.as_slice(), [(f, Surface::Plane(p))] if *f == side && *p == plane_of(&body, side))
+    let wall = neutral([0.0; 3], [1.0, 0.0, 0.0]);
+    assert_eq!(
+        refusal(draft(&body, &[side], &wall, up(), 5.0 * DEG)),
+        DraftRefusal::PullInNeutralPlane { face: side }
     );
+    let reset = scx_local::draft_surfaces(&body, &[side], &floor(), up(), 0.0).unwrap();
+    let done = drafted(&body, &[side], &floor(), up(), 0.0, 1000.0);
+    let p = plane_of(&done.body, side);
+    plane_is(&p, Point3::new(10.0, 0.0, 0.0), Vec3::X);
+    assert_eq!(reset, [(side, Surface::Plane(p))]);
 }
 
 /// An oblique neutral plane `0.6 y + 0.8 z = 0`: the hinge is the side's trace on it, the

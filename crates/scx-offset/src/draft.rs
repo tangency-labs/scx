@@ -40,7 +40,7 @@ use scx_local::{Drafted, LocalError};
 use scx_num::cert::Owed;
 use scx_num::units::Length;
 use scx_num::vector3d::UnitVec3;
-use scx_surface::Plane;
+use scx_surface::{Plane, Surface};
 
 use crate::blends::turned_with_blends;
 use crate::blends::{turned_blends, turned_rounds};
@@ -103,9 +103,8 @@ fn drafted(
     let draft = |b: &Brep, cx: &mut Cx<'_>| {
         scx_local::draft_faces(b, faces, neutral, pull, angle, cx).map_err(OffsetError::Local)
     };
-    // A zero angle moves nothing, and input the draft refuses is refused before any blend
-    // comes off.
-    if angle == 0.0 || faces.is_empty() || faces.iter().any(|&f| body.face(f).is_none()) {
+    // Refuse bad input before any blend comes off.
+    if faces.is_empty() || faces.iter().any(|&f| body.face(f).is_none()) {
         return draft(body, cx);
     }
     if let Some(done) = past(body, faces, neutral, pull, angle, cx)? {
@@ -142,9 +141,27 @@ fn pocketed(
     angle: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
-    // Input the draft refuses up front is refused by the draft itself, and a zero angle moves
-    // nothing: no pocket is looked for.
-    let looked = angle != 0.0 && !faces.is_empty() && faces.iter().all(|&f| body.face(f).is_some());
+    // A reset moves only the tilted planes among the validated picks.
+    // Leave the other supports and their blends and pockets alone.
+    let tilted;
+    let faces = if angle == 0.0 {
+        tilted = faces
+            .iter()
+            .copied()
+            .filter(|&id| {
+                matches!(body.face(id).map(scx_brep::Face::surface), Some(Surface::Plane(p))
+                    if p.frame().z().as_vec().dot(pull.as_vec()).abs() > scx_local::PLANE_ACROSS_PULL)
+            })
+            .collect::<Vec<_>>();
+        if tilted.is_empty() {
+            return scx_local::draft_faces(body, faces, neutral, pull, angle, cx)
+                .map_err(OffsetError::Local);
+        }
+        tilted.as_slice()
+    } else {
+        faces
+    };
+    let looked = !faces.is_empty() && faces.iter().all(|&f| body.face(f).is_some());
     let pockets: Vec<Pocket> = if looked {
         closed_pockets(body, faces)
             .into_iter()
