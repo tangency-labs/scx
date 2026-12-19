@@ -395,8 +395,10 @@ enum Gauge<'f> {
     Iso {
         /// The parameter, `0` or `1`.
         axis: usize,
-        /// Its value along the line.
-        at: f64,
+        /// Its value along the line: one value, or the band a nearly iso pcurve's control
+        /// points hold it to ([`iso::iso_band`], row `PF5771`), where the sign is decided
+        /// outside the band only.
+        at: Ivl,
     },
 }
 
@@ -664,7 +666,13 @@ fn leave_read(
                 Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
                 Ok(_) | Err(_) => kinked.push(k),
             }
-            let gauge = [(k, Gauge::Iso { axis, at })];
+            let gauge = [(
+                k,
+                Gauge::Iso {
+                    axis,
+                    at: Ivl::from(at),
+                },
+            )];
             match lv.by_forms(&candidates, &gauge, bracket, end, &mut best, budget, stop) {
                 Ok(_) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {}
                 Err(e) => return Err(e),
@@ -704,7 +712,9 @@ fn leave_read(
         lv.by_forms(&candidates, &forms, bracket, end, &mut best, budget, stop)?;
     }
 
-    // the NURBS faces across, each by its own certified system
+    // the NURBS faces across, each by its own certified system; those it finds no sign
+    // change on (row PF5771)
+    let mut unchanged: Vec<usize> = Vec::new();
     for (k, c) in candidates.iter().enumerate() {
         let across = match &c.across {
             Across::Nurbs(_) if flat.contains(&k) => continue,
@@ -718,10 +728,20 @@ fn leave_read(
                 continue;
             }
             match patch::root(&lv, c, across, bracket, budget, stop) {
+                // a root off the edge's span is of the surface elsewhere; at a smooth seam's
+                // double root it may be the seam's own, held only to the square root of the
+                // system's accuracy (row PF5771: 5e-6 of the rail's parameter short of the
+                // bracket the march found, 2e-5 mm from the pin's vertex): read below as no
+                // sign change is
                 Ok(Some(root)) => {
-                    lv.offer(&mut best, k, c, root, end, budget, stop)?;
+                    let ok = lv.offer(&mut best, k, c, root, end, budget, stop)?;
+                    if !ok {
+                        unchanged.push(k);
+                    }
                 }
-                Ok(None) => {}
+                // no sign change on the face across: a smooth seam's double root may still
+                // be crossed, read below across the edge's fence or iso line (row PF5771)
+                Ok(None) => unchanged.push(k),
                 // a crossing the square system cannot prove (a smooth seam's double root):
                 // read across the edge's fence instead, where it has one ([`fence`]), or as
                 // the support's own iso line where the edge's pcurve is one ([`iso`])
@@ -742,7 +762,15 @@ fn leave_read(
     // its parameter crosses the iso line of either fin, the one at the domain's end it runs to
     for &(k, [a, b]) in &sharp {
         stop.check()?;
-        let gauges = [a, b].map(|(axis, at)| (k, Gauge::Iso { axis, at }));
+        let gauges = [a, b].map(|(axis, at)| {
+            (
+                k,
+                Gauge::Iso {
+                    axis,
+                    at: Ivl::from(at),
+                },
+            )
+        });
         match lv.by_forms(&candidates, &gauges, bracket, end, &mut best, budget, stop) {
             Ok(_) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {}
             Err(e) => return Err(e),
@@ -815,8 +843,16 @@ fn leave_read(
     // support, a line or circle there, so its sign change is the foot crossing the edge
     if best.is_none() && (seams || plane) {
         for (k, c) in candidates.iter().enumerate() {
-            // a flat NURBS face across as its plane is (row PF4778, t2 1218y)
-            if !(matches!(c.across, Across::Analytic(_)) || flat.contains(&k)) {
+            // a flat NURBS face across as its plane is (row PF4778, t2 1218y); and a NURBS
+            // face across whose system found no sign change (row PF5771: the twisted notch's
+            // bottom round, the cap round's rail on the wall reaching its G1 seam onto the
+            // round, where the pin's rail rolls over onto it, `ProcessRollOver`): tangent to
+            // the support along the edge, it meets the rail in a double root as an analytic
+            // face does
+            if !(matches!(c.across, Across::Analytic(_))
+                || flat.contains(&k)
+                || unchanged.contains(&k))
+            {
                 continue;
             }
             // a NURBS extrusion support's ruling has its fence too (row PF1602: the noisy raked
@@ -837,13 +873,31 @@ fn leave_read(
             let mut still = false;
             let gauge = match (&form, seams && joins) {
                 (Some(form), _) => Gauge::Form(form),
-                (None, true) => match iso::iso_or_still(body, face_id, support.surface(), c) {
-                    Some((axis, at)) => {
-                        still = iso::iso(body, face_id, support.surface(), c).is_none();
-                        Gauge::Iso { axis, at }
+                (None, true) => {
+                    match iso::iso_or_still(body, face_id, support.surface(), c, lv.continued()) {
+                        Some((axis, at)) => {
+                            still = iso::iso(body, face_id, support.surface(), c, lv.continued())
+                                .is_none();
+                            Gauge::Iso {
+                                axis,
+                                at: Ivl::from(at),
+                            }
+                        }
+                        // an iso line to its fit's rounding across a smooth seam, read by its
+                        // band (row PF5771)
+                        None => {
+                            match iso::iso_band(body, face_id, support.surface(), c, lv.continued())
+                            {
+                                Some((axis, at))
+                                    if smooth_seam(body, c, &lv, bracket, budget, stop)? =>
+                                {
+                                    Gauge::Iso { axis, at }
+                                }
+                                _ => continue,
+                            }
+                        }
                     }
-                    None => continue,
-                },
+                }
                 (None, false) => continue,
             };
             stop.check()?;
@@ -1159,6 +1213,25 @@ pub(crate) fn near_vertex(c: &Candidate<'_>, point: Point3, reach: f64) -> Optio
         .map(|(v, _)| *v)
 }
 
+/// Row `PF5771`: whether candidate `c`'s edge is a smooth (G1) seam at the scale of the rail's
+/// offsets at the bracket's start ([`crate::chain::tangent`]).
+fn smooth_seam(
+    body: &Brep,
+    c: &Candidate<'_>,
+    lv: &Leaver<'_, '_>,
+    bracket: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let scale = lv.station(bracket[0], budget)?.offsets();
+    let scale = scale[0].abs().max(scale[1].abs());
+    match crate::chain::tangent(body, c.edge, scale, budget, stop) {
+        Ok(t) => Ok(t),
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
+        Err(_) => Ok(false),
+    }
+}
+
 impl<'l> Leaver<'_, 'l> {
     /// Candidate `k`'s crossing (`c`) where the square system cannot prove it
     /// ([`TraceError::Undecided`]: a smooth seam's double root, or a kink too slight for it):
@@ -1183,7 +1256,7 @@ impl<'l> Leaver<'_, 'l> {
         let form = fence::fence(self.surface, c, seams, ruling);
         let iso = match form {
             Some(_) => None,
-            None => iso::iso_or_still(self.body, self.face, self.surface, c),
+            None => iso::iso_or_still(self.body, self.face, self.surface, c, self.continued()),
         };
         // a plane support's spline edge: its fence swept along the plane's normal,
         // crossed by the NURBS system (row PF2631)
@@ -1210,7 +1283,10 @@ impl<'l> Leaver<'_, 'l> {
         };
         let gauge = match (&form, iso) {
             (Some(form), _) => Gauge::Form(form),
-            (None, Some((axis, at))) if seams || !smooth => Gauge::Iso { axis, at },
+            (None, Some((axis, at))) if seams || !smooth => Gauge::Iso {
+                axis,
+                at: Ivl::from(at),
+            },
             // a curved support's smooth seam is read only where `seams` reads
             // them, as a cylinder's ruling and a torus's parallel are: this pass
             // finds no crossing there, as with an analytic face's double root
@@ -1251,6 +1327,19 @@ impl<'l> Leaver<'_, 'l> {
 
     fn blend(&self) -> &Blend {
         self.blend
+    }
+
+    /// Whether the rail's support is its face's sweep carried past the face's domain by its
+    /// definition ([`Run::continued`]): the face's parameters over a wider domain. Only on the
+    /// run's own blend, not a piece past a knot line.
+    fn continued(&self) -> bool {
+        self.run.continued().get(self.j).copied().unwrap_or(false)
+            && self
+                .run
+                .blend()
+                .supports()
+                .get(self.j)
+                .is_some_and(|s| core::ptr::eq(s.surface(), self.surface))
     }
 
     /// This leaver on the piece `piece` of the run's blend (a
@@ -1313,12 +1402,27 @@ impl<'l> Leaver<'_, 'l> {
                 reach = reach.max(self.shallow(candidates, forms, &s_in, &s_out, budget)?);
             }
             s_in = self.station(t_in + back * reach.min(room), budget)?;
-            // the outside end too, while a sign there is unproved: where the rail meets the
-            // surface across at the spine's own end (an end face square to the edge), the
-            // trace's outside parameter holds the crossing within its bound
+            // the outside end too: where a sign there is unproved (the rail meets the surface
+            // across at the spine's own end, an end face square to the edge), the trace's
+            // outside parameter holds the crossing within its bound; and where every sign is
+            // decided and none changed (row PF5771): the march's bracket reads the face's
+            // edge, an intersection fitted within its accuracy, so the rail may leave the face
+            // by that edge a hair before it crosses the surface across (the twisted notch's
+            // wall round, its rail 1.5e-6 mm inside the sphere at the outside end); a crossing
+            // found there is still held to the edge's span and accuracy ([`Self::offer`])
             if g_out.iter().any(Option::is_none) {
                 s_out = self.station(t_out - back * reach, budget)?;
                 g_out = self.signs(forms, &s_out, budget)?;
+            } else {
+                // a station the rail does not reach past its end keeps the outside end
+                match self.station(t_out - back * reach, budget) {
+                    Ok(s) => {
+                        g_out = self.signs(forms, &s, budget)?;
+                        s_out = s;
+                    }
+                    Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                    Err(_) => {}
+                }
             }
             reach *= 2.0;
         }
@@ -1619,7 +1723,7 @@ impl<'l> Leaver<'_, 'l> {
             Gauge::Form(form) => form,
             // the proved box holds the exact foot's parameters
             Gauge::Iso { axis, at } => {
-                let w = if axis == 0 { u } else { v } - Ivl::from(at);
+                let w = if axis == 0 { u } else { v } - at;
                 return Ok(w.is_finite().then_some(w));
             }
         };

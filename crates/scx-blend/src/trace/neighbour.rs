@@ -208,6 +208,13 @@ pub(super) fn on_neighbour(
                 }
                 r
             },
+            continued: {
+                let mut r = tracer.continued;
+                if let Some(x) = r.get_mut(k) {
+                    *x = false;
+                }
+                r
+            },
             sampled: tracer.sampled,
             exits: tracer.exits,
             exit_past_end: None,

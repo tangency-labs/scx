@@ -23,6 +23,7 @@
 
 use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
 use scx_curve::{AngleAxis, Curve2};
+use scx_num::interval::Ivl;
 use scx_surface::Surface;
 
 use super::Candidate;
@@ -35,8 +36,9 @@ pub(super) fn iso(
     face: FaceId,
     support: &Surface,
     c: &Candidate<'_>,
+    continued: bool,
 ) -> Option<(usize, f64)> {
-    iso_read(body, face, support, c, iso_of)
+    iso_read(body, face, (support, continued), c, iso_of)
 }
 
 /// [`iso`], where the pcurve may also be a still angle line ([`iso_or_still_of`]): asked by
@@ -49,15 +51,16 @@ pub(super) fn iso_or_still(
     face: FaceId,
     support: &Surface,
     c: &Candidate<'_>,
+    continued: bool,
 ) -> Option<(usize, f64)> {
-    iso_read(body, face, support, c, iso_or_still_of)
+    iso_read(body, face, (support, continued), c, iso_or_still_of)
 }
 
 /// [`iso`] with the pcurve read by `read`.
 fn iso_read(
     body: &Brep,
     face: FaceId,
-    support: &Surface,
+    support: (&Surface, bool),
     c: &Candidate<'_>,
     read: fn(&Curve2) -> Option<(usize, f64)>,
 ) -> Option<(usize, f64)> {
@@ -74,29 +77,37 @@ pub(crate) fn edge_iso(
     support: &Surface,
     edge: EdgeId,
 ) -> Option<(usize, f64)> {
-    edge_iso_read(body, face, support, edge, iso_of)
+    edge_iso_read(body, face, (support, false), edge, iso_of)
 }
 
 fn edge_iso_read(
     body: &Brep,
     face: FaceId,
-    support: &Surface,
+    support: (&Surface, bool),
     edge: EdgeId,
     read: fn(&Curve2) -> Option<(usize, f64)>,
 ) -> Option<(usize, f64)> {
-    let f = body.face(face)?;
-    let same = match (support, f.surface()) {
+    if !same_parameters(body, face, support) {
+        return None;
+    }
+    edge_pcurve_iso(body, face, edge, read)
+}
+
+/// Whether the support `support` is `face`'s surface in the face's own parameters; with
+/// `continued`, a procedural support is the face's sweep carried past its domain by its
+/// definition (`crate::Run::continued`, row `PF5771`), the same parameters over a wider domain.
+fn same_parameters(body: &Brep, face: FaceId, (support, continued): (&Surface, bool)) -> bool {
+    let Some(f) = body.face(face) else {
+        return false;
+    };
+    match (support, f.surface()) {
         (Surface::Nurbs(net), Surface::Nurbs(own)) => own == net,
         (Surface::Nurbs(net), Surface::Procedural(p)) => p.exact_net().is_some_and(|n| n == &**net),
         // row PF5601: a procedural support read on its own definition (a draft wall with no
         // exact net), the face's own surface: its feet's parameters are the face's
-        (Surface::Procedural(s), Surface::Procedural(own)) => s == own,
+        (Surface::Procedural(s), Surface::Procedural(own)) => continued || s == own,
         _ => false,
-    };
-    if !same {
-        return None;
     }
-    edge_pcurve_iso(body, face, edge, read)
 }
 
 /// The iso line `(axis, value)` that candidate `c`'s edge's pcurve on `face` is, in the
@@ -135,6 +146,70 @@ fn edge_pcurve_iso(
         }
     }
     found
+}
+
+/// Row `PF5771`: [`iso`], where the edge's pcurve on `face` is a NURBS curve whose control
+/// points hold one parameter to a band, not one value (a fit's rounding: the twisted notch's
+/// bottom round, its rail on the screw-symmetric wall a line of constant profile parameter,
+/// recorded as a cubic whose points differ in their last bits). The curve lies in its control
+/// polygon's hull (positive weights), so on the support the edge lies between the iso lines at
+/// the band's ends: the foot crosses the edge only where its parameter is inside the band, and
+/// the gauge's sign is decided outside it. The parameter is the one of narrower band; `None`
+/// where [`iso`] reads no support in the face's own parameters or the pcurve is no NURBS curve.
+pub(super) fn iso_band(
+    body: &Brep,
+    face: FaceId,
+    support: &Surface,
+    c: &Candidate<'_>,
+    continued: bool,
+) -> Option<(usize, Ivl)> {
+    if !same_parameters(body, face, (support, continued)) {
+        return None;
+    }
+    let f = body.face(face)?;
+    let mut found = None;
+    for lp in f.loops() {
+        for u in lp.uses() {
+            if u.edge().id() != c.edge {
+                continue;
+            }
+            // a seam's two uses on one face are not a crossing, as [`pcurve_iso`]
+            if found.is_some() {
+                return None;
+            }
+            let UseGeom::Pcurve { curve, .. } = u.geom() else {
+                return None;
+            };
+            found = Some(band_of(curve)?);
+        }
+    }
+    found
+}
+
+/// The parameter of `curve`'s control points with the narrower hull, and that hull: a NURBS
+/// curve with positive weights lies in it.
+fn band_of(curve: &Curve2) -> Option<(usize, Ivl)> {
+    let Curve2::Nurbs(n) = curve else {
+        return None;
+    };
+    if n.weights().is_some_and(|w| w.iter().any(|&x| !(x > 0.0))) {
+        return None;
+    }
+    let pts = n.points();
+    let hull = |axis: usize| {
+        pts.iter()
+            .filter_map(|q| q.get(axis).copied())
+            .fold(None, |h: Option<Ivl>, x| {
+                Some(h.map_or_else(|| Ivl::from(x), |h| h.hull(Ivl::from(x))))
+            })
+    };
+    let (a, b) = (hull(0)?, hull(1)?);
+    let pick = if a.hi - a.lo <= b.hi - b.lo {
+        (0, a)
+    } else {
+        (1, b)
+    };
+    (pick.1.lo.is_finite() && pick.1.hi.is_finite()).then_some(pick)
 }
 
 /// The parameter and value that `curve` holds constant, where it is a line of constant `u`
@@ -216,5 +291,32 @@ mod tests {
         assert_eq!(iso_or_still_of(&angle(AngleAxis::U, 0.5)), None);
         // the exact reading alone keeps it out
         assert_eq!(iso_of(&angle(AngleAxis::U, 0.0)), None);
+    }
+
+    /// Row `PF5771`: a cubic whose control points hold `v` within its last bits (the twisted
+    /// notch's wall-to-round seam) is read as the band of `v` they span; a slanted one reads
+    /// the narrower hull.
+    #[test]
+    fn a_nearly_iso_cubic_reads_the_band_of_its_control_points() {
+        let knots =
+            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let cubic = |pts: Vec<[f64; 2]>| {
+            Curve2::Nurbs(std::sync::Arc::new(
+                scx_nurbs::NurbsCurve::new(knots.clone(), pts, None).unwrap(),
+            ))
+        };
+        let v = 0.136_452_356_050_144_33;
+        let near = cubic(vec![
+            [0.0, v],
+            [0.1, v - 6e-17],
+            [0.2, v - 8e-16],
+            [0.27, v],
+        ]);
+        assert_eq!(iso_of(&near), None);
+        let (axis, band) = band_of(&near).unwrap();
+        assert_eq!(axis, 1);
+        assert_eq!((band.lo, band.hi), (v - 8e-16, v));
+        let slanted = cubic(vec![[0.0, 0.0], [0.1, 0.4], [0.2, 0.8], [0.3, 1.2]]);
+        assert_eq!(band_of(&slanted).map(|(a, _)| a), Some(0));
     }
 }

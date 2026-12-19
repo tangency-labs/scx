@@ -108,6 +108,7 @@ fn march_past(
         unrolled: [None, None],
         swapped: [None, None],
         ruled: run.ruled,
+        continued: run.continued,
         sampled: run.sampled,
         exits: run.exits,
         exit_past_end: run.exit_past_end,

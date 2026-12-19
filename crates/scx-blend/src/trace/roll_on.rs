@@ -701,6 +701,13 @@ fn march_piece(
             }
             r
         },
+        continued: {
+            let mut r = [false; 2];
+            if let (Some(slot), Some(&was)) = (r.get_mut(keep), run.continued.get(keep)) {
+                *slot = was;
+            }
+            r
+        },
         sampled: run
             .sampled()
             .or_else(|| on_round.then_some(Owed::TraceOnRound)),
@@ -904,6 +911,7 @@ fn march_piece(
             tol,
             swapped: [None; 2],
             ruled: tracer.ruled,
+            continued: tracer.continued,
             stalls: [None; 2],
             handed: [false; 2],
             // a roll-on piece is the roll-on's own (its rails the march past the rollover)

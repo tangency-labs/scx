@@ -163,7 +163,7 @@ impl Leaver<'_, '_> {
             }
             Gauge::Iso { axis, at } => {
                 let uv = f.uv.get(self.j)?;
-                (if axis == 0 { uv.x } else { uv.y }) - at
+                (if axis == 0 { uv.x } else { uv.y }) - at.mid()
             }
         };
         g.is_finite().then_some(g)

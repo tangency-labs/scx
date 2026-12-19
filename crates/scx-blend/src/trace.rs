@@ -225,6 +225,9 @@ pub struct Run {
     /// Per support, whether it is its face's own NURBS surface ruled past its domain (row
     /// `PF1955`, [`Run::ruled`]).
     ruled: [bool; 2],
+    /// Per support, whether it is its face's sweep carried past its domain by its definition
+    /// (row `PF5521`, [`Run::continued`]).
+    continued: [bool; 2],
     /// Per end, where the march stalled after a rail had left its face toward it, at an end
     /// the plan settles by its roll-on to an End (the parameter and the last step,
     /// [`Run::stall`]).
@@ -383,6 +386,14 @@ impl Run {
     #[must_use]
     pub const fn ruled(&self) -> [bool; 2] {
         self.ruled
+    }
+
+    /// Per support, whether it is its face's sweep carried past the face's domain by its
+    /// definition (row `PF5521`, [`scx_surface::extend`]): the same parameters over a wider
+    /// domain, so an edge's pcurve on the face is read on the support as it is (row `PF5771`).
+    #[must_use]
+    pub const fn continued(&self) -> [bool; 2] {
+        self.continued
     }
 
     /// The edge (the spine is its curve, by its own parameter).
@@ -3959,6 +3970,9 @@ struct Tracer<'a> {
     /// Per support, whether it is its face's own surface ruled past its domain
     /// ([`Run::ruled`]).
     ruled: [bool; 2],
+    /// Per support, whether it is its face's sweep carried past its domain
+    /// ([`Run::continued`]).
+    continued: [bool; 2],
     /// At the run's start and end, where its law runs to zero at the edge's own end: the
     /// vertex there. The rails march to it and meet there.
     zeros: [Option<VertexId>; 2],
@@ -4506,6 +4520,8 @@ fn run<R: Reach>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
+    // the faces the trace runs past, kept for the start check before a neighbour swap
+    let past_faces = past;
     let (curve, [ta, tb]) = curve_of(body, e)?;
     // the edge's own piece where its interval ends at a joint of the curve (row PF1703)
     let own = own_piece(curve, [ta, tb]);
@@ -4718,6 +4734,7 @@ fn run<R: Reach>(
     let mut by_period = [false; 2];
     let mut swapped = [None; 2];
     let mut ruled = [false; 2];
+    let mut continued = [false; 2];
     let mut on_round = false;
     for (k, face_id) in reading.faces.iter().enumerate() {
         let face = body
@@ -4864,6 +4881,9 @@ fn run<R: Reach>(
             )?
         {
             surface = x;
+            if let Some(c) = continued.get_mut(k) {
+                *c = true;
+            }
         }
         // a NURBS or offset face the plan read as a quadric stands for it (the pin's
         // `BlendQuadric::from_surface`): the exact class reads that quadric
@@ -4984,6 +5004,7 @@ fn run<R: Reach>(
         unrolled,
         swapped,
         ruled,
+        continued,
         zeros: [None, None],
         runs_out: [false; 2],
         settles: false,
@@ -5245,6 +5266,7 @@ fn run<R: Reach>(
                 tol,
                 swapped: [None; 2],
                 ruled: tracer.ruled,
+                continued: tracer.continued,
                 stalls: [None; 2],
                 handed: [false; 2],
                 rolls_on: [false; 2],
@@ -5845,6 +5867,55 @@ fn run<R: Reach>(
     let on_face = |k: usize| tracer.past.get(k) == Some(&false);
     if !neighbours || !slots.iter().any(|&k| on_face(k)) || curved.is_some() || law.is_some() {
         return traced;
+    }
+    // row PF5771: the swap is for a ball that never touches the face. A chain's link whose
+    // feet are on its own two faces at another station [`started`] tries (a quarter in from
+    // either end, [`starts`]) touches it there, and starts there instead, on its own faces:
+    // the twisted notch's cap round, its ball on the notch-bottom round over the 60% of the
+    // wall's edge next to the join and on the wall past it, where the pin's rail rolls over
+    // onto the round partway (`ProcessRollOver`). A route chosen from the geometry at the
+    // first station only, not a retry
+    if joins.iter().any(Option::is_some) {
+        let (_, [ta, tb]) = curve_of(body, e)?;
+        for t in starts([ta, tb], joins, true) {
+            if t == ta || t == tb || first == Some(t) {
+                continue;
+            }
+            let on_own = run::<FirstStation>(
+                body,
+                rims,
+                e,
+                m,
+                Some(t),
+                false,
+                joins,
+                beside,
+                asked,
+                section,
+                tol,
+                past_faces,
+                false,
+                centred,
+                rolls,
+                on,
+                across,
+                plain,
+                spined,
+                on_beside,
+                sections,
+                route,
+                crossed,
+                whole,
+                crossings,
+                budget,
+                stop,
+            );
+            match on_own {
+                Ok(()) => return traced,
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                Err(_) => {}
+            }
+        }
     }
     let start = neighbour::Start {
         reading: &reading,
@@ -7470,6 +7541,7 @@ fn march_run<R: Reach>(
         tol: tracer.tol,
         swapped: tracer.swapped,
         ruled: tracer.ruled,
+        continued: tracer.continued,
         stalls: [bwd.stall, fwd.stall],
         handed: [bwd.handed, fwd.handed],
         rolls_on: tracer.runs_out,
@@ -13250,6 +13322,7 @@ mod tests {
             past: [false; 2],
             unrolled: [None; 2],
             ruled: [false; 2],
+            continued: [false; 2],
             swapped: [None; 2],
             zeros: [None; 2],
             sampled: None,
@@ -14461,6 +14534,7 @@ mod tests {
             past: [false; 2],
             unrolled: [None; 2],
             ruled: [false; 2],
+            continued: [false; 2],
             swapped: [None; 2],
             zeros: [None; 2],
             runs_out: [false; 2],

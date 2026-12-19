@@ -7320,6 +7320,11 @@ fn across_seams(
         crate::plan::plan_across_seams_after(body, asks, tolerance, &plan, budget, stop, proofs);
     match again {
         Ok(p) if !p.on_neighbours() && !unsettled(&p) && unsettled(&plan) => Ok(p),
+        // row PF5771: a face rolled off in the plan before ([`Overflow::Off`]) that the plan
+        // across seams traces on the chains' own faces, every crossing settled and none off (a
+        // link started where its ball touches its face, its rail rolling over the smooth seam
+        // onto the round partway, the pin's `ProcessRollOver`)
+        Ok(p) if !p.on_neighbours() && !unsettled(&p) && off(&plan) && !off(&p) => Ok(p),
         // row PF4478: an overflow the plan before had too (another chain's leave, which the
         // insert answers as it would on that plan) does not hold the plan across seams back
         Ok(p)
