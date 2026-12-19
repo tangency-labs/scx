@@ -4476,6 +4476,117 @@ impl TightZone<'_, '_> {
     }
 }
 
+/// How far (3D) past its end `v` (`[0, 1]`: its start or end) the rail of edge `e` on a
+/// support runs before it crosses the rail of the other blended edge there (row `PF5799`),
+/// where `v` is the pin's concave corner of that support between the two
+/// ([`crate::corner::concave_turn`]: three edges, two of them asked). The pin then meets
+/// the two blends' whole surfaces (`calc_nx2_vert_fillet_x_fillet`,
+/// `blend/fillet_geom/p4.rs`), its trace run on past the vertex over its supports' domains
+/// continued (`setup_offset_extension`), and their rails on the shared support cross past
+/// `e`'s end, so the trace's own reach is taken past that crossing.
+///
+/// To first order at `v`, in the support's tangent plane: each rail runs along its edge's
+/// tangent, set back from it by its setback there, the foot of its ball at its own offsets
+/// (`e`'s `offsets`; the other's read at the middle of its split run from `v`,
+/// [`crate::chain::run_middle_from`], [`Size::at_wedge`]) in the wedge
+/// between the faces' directions into them at `v`. A chamfer's offsets differ between the
+/// two edges, so its rails cross well past where equal setbacks would put it. `0` where `v`
+/// is no such corner, the crossing is not past `e`'s end, or a reading fails.
+#[allow(clippy::too_many_arguments)]
+fn concave_crossing(
+    body: &Brep,
+    rims: &closed::Rims<'_>,
+    e: EdgeId,
+    (v, end): (VertexId, usize),
+    (asked, section): (&Size, Section),
+    (faces, offsets): ([FaceId; 2], [f64; 2]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> f64 {
+    let Some(vx) = body.vertex(v) else {
+        return 0.0;
+    };
+    let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+    let others: Vec<EdgeId> = edges
+        .iter()
+        .copied()
+        .filter(|&x| x != e && rims.is_asked(x))
+        .collect();
+    let ([_, _, _], [other]) = (edges.as_slice(), others.as_slice()) else {
+        return 0.0;
+    };
+    let other = *other;
+    let (Ok((oc, [o0, o1])), Ok((_, [ta, tb]))) = (curve_of(body, other), curve_of(body, e)) else {
+        return 0.0;
+    };
+    let tv = if end == 0 { ta } else { tb };
+    let Some((on, t)) = crate::chain::run_middle_from(body, other, v) else {
+        return 0.0;
+    };
+    let Ok(mid) = read(body, on, t, budget, stop) else {
+        return 0.0;
+    };
+    let [m0, m1] = mid.into;
+    let Ok(at) = asked.at_wedge(
+        on,
+        mid.faces,
+        fmath::acos(m0.dot(m1).clamp(-1.0, 1.0)),
+        section,
+    ) else {
+        return 0.0;
+    };
+    let other_offsets = at.offsets;
+    for (k, face) in faces.into_iter().enumerate() {
+        let Some(ko) = mid.faces.iter().position(|&f| f == face) else {
+            continue;
+        };
+        let Some(turn) = crate::corner::concave_turn(body, face, v, [e, other], budget, stop)
+        else {
+            continue;
+        };
+        let Some(n) = turn
+            .normal
+            .normalized()
+            .map(scx_num::math::UnitVec3::as_vec)
+        else {
+            continue;
+        };
+        // each edge's setback on the support at `v`: its ball's foot in the wedge between the
+        // faces' directions into them there
+        let mut back = |edge: EdgeId, t: f64, offs: [f64; 2], k: usize| -> Option<f64> {
+            let r = read(body, edge, t, budget, stop).ok()?;
+            let theta = fmath::acos(r.into[0].dot(r.into[1]).clamp(-1.0, 1.0));
+            let (s, c) = (fmath::sin(theta), fmath::cos(theta));
+            let [f0, f1] = offs;
+            let (own, far) = if k == 0 { (f0, f1) } else { (f1, f0) };
+            (s > 0.0).then(|| (far + own * c) / s)
+        };
+        let ov = if (oc.point(o0) - vx.point()).length() <= (oc.point(o1) - vx.point()).length() {
+            o0
+        } else {
+            o1
+        };
+        let (Some(se), Some(so)) = (back(e, tv, offsets, k), back(other, ov, other_offsets, ko))
+        else {
+            continue;
+        };
+        let ((x, a), (_, b)) = (turn.arrive, turn.leave);
+        let (na, nb) = (n.cross(a), n.cross(b));
+        // the arriving rail `s a + d_a na` meets the leaving one (`nb . p = d_b`) at `s`, past
+        // `v` where positive; the leaving rail `s b + d_b nb` meets the arriving one
+        // (`na . p = d_a`) at `s`, past `v` (behind its edge's start) where negative
+        let past = if x == e {
+            (so - se * nb.dot(na)) / nb.dot(a)
+        } else {
+            -(so - se * na.dot(nb)) / na.dot(b)
+        };
+        if past.is_finite() && past > 0.0 {
+            return past;
+        }
+    }
+    0.0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run<R: Reach>(
     body: &Brep,
@@ -5027,15 +5138,39 @@ fn run<R: Reach>(
     // section may stand past its end, and the pin solves that end's ball on the section's
     // plane on its supports, extended by the same reach (WR-609); the run is cut back where
     // its rails cross the plane (`Run::cut_at`)
-    let limit = |join: Option<VertexId>, across: bool, t: f64, dir: f64| match join {
+    // an open end at the pin's concave corner of a support it shares with another blended
+    // edge (row `PF5799`), where the two blends' rails on it cross past WR-609's reach, reaches
+    // that much past the crossing
+    let vertices = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?.ends();
+    let mut to_crossing = [0.0; 2];
+    for (((c, v), join), end) in to_crossing.iter_mut().zip(vertices).zip(joins).zip([0, 1]) {
+        if join.is_none() {
+            *c = concave_crossing(
+                body,
+                rims,
+                e,
+                (v, end),
+                (asked, section),
+                (reading.faces, at.offsets),
+                budget,
+                stop,
+            );
+        }
+    }
+    let limit = |join: Option<VertexId>, across: bool, t: f64, dir: f64, more: f64| match join {
         Some(_) if !across => t,
         _ if still(t) => t,
-        _ => t + dir * closing.map_or_else(|| reach / speed(t), |c| c.min(reach / speed(t))),
+        _ => {
+            // only where the crossing lies past WR-609's own reach
+            // only where the crossing lies past WR-609's own reach
+            let by = if more > reach { reach + more } else { reach } / speed(t);
+            t + dir * closing.map_or(by, |c| c.min(by))
+        }
     };
     let [start_join, end_join] = joins;
     let mut lims = [
-        limit(start_join, across[0], ta, -1.0),
-        limit(end_join, across[1], tb, 1.0),
+        limit(start_join, across[0], ta, -1.0, to_crossing[0]),
+        limit(end_join, across[1], tb, 1.0, to_crossing[1]),
     ];
     // run on past an open end (row `PT10b`), no further than an arc's closing extension,
     // or than the turn an open arc leaves where the runs at its two ends share it (row

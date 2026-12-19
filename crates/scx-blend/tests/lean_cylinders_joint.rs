@@ -228,3 +228,78 @@ fn a_leaning_joint_chamfered_past_the_end_disc_s_rim_is_the_seam_free_body() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// Row `PF5799`: at `rb` 0.75 the joint chamfered 0.05 and 0.1 builds at both rim corners,
+/// in Prove and Sample, and is the same solid wherever `b`'s seam lies. Its corners are the
+/// fixed-offset chamfers' (each run's offsets read once at its middle, row `BL54a`, where both
+/// faces' sections in the plane `y = 0` are lines, so the feet are exactly `d` along them:
+/// offsets `d tan 60` on the disc run, `d tan 75` on `a`'s wall run): the disc chamfer's
+/// side rail on the disc's plane meets the wall chamfer at `x`, and their rails on `b`'s wall
+/// cross at `c` (the pin's `calc_nx2_vert_fillet_x_fillet` vertex and its `FilletXFillet`
+/// edge's other end), solved from those offsets alone (Newton on the two balls' centre
+/// curves). The pin builds this corner by the same route; its
+/// volume moves with `b`'s seam (22.695250, 22.674698, 22.665947 at 0.05 for seams by `x`,
+/// `-x`, `y`) because it reads each piece of a run split by the seam at the piece's middle
+/// (docs/12 `chamfer-wedge-at-link-middle`, fifth input): with the disc run read at its half's
+/// middle, the same solve gives the pin's corner at the seam by `x`,
+/// `x` (3, 0.53192, 1.03763) and `c` (3.05385, 0.50587, 1.12377).
+#[test]
+fn a_leaning_joint_chamfered_into_the_end_disc_s_rim_corner_is_the_fixed_offset_body() {
+    let mut failed = Vec::new();
+    for (d, x, c) in [
+        (
+            0.05,
+            [3.0, 0.532_085_04, 1.036_585_12],
+            [3.054_622_42, 0.505_649_58, 1.123_984_59],
+        ),
+        (
+            0.1,
+            [3.0, 0.630_389_18, 1.053_233_67],
+            [3.119_048_32, 0.585_259_28, 1.259_215_82],
+        ),
+    ] {
+        let mut first: Option<(f64, f64)> = None;
+        for hint in [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+        ] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+                let got = match built(&joined_with(0.75, hint), 0.75, size, Section::Chord, proofs)
+                {
+                    Ok(got) => got,
+                    Err(e) => {
+                        failed.push(format!("d {d} seam {hint:?} {proofs:?}: {e}"));
+                        continue;
+                    }
+                };
+                let (v, a) = measures(&got);
+                let (v0, a0) = *first.get_or_insert((v, a));
+                if !((v - v0).abs() <= BOUND && (a - a0).abs() <= BOUND) {
+                    failed.push(format!(
+                        "d {d} seam {hint:?} {proofs:?}: v {v} a {a} vs the first {v0} {a0}"
+                    ));
+                }
+                // both rim corners, mirrored in `y = 0`
+                for side in [1.0, -1.0] {
+                    for (name, q) in [("x", x), ("c", c)] {
+                        let q = Point3::new(q[0], side * q[1], q[2]);
+                        let near = got
+                            .vertices()
+                            .map(|w| (w.point() - q).length())
+                            .fold(f64::INFINITY, f64::min);
+                        // Sample's corners within its own tolerance
+                        let tol = if proofs == Proofs::Prove { 1e-6 } else { 1e-5 };
+                        if near.is_nan() || near > tol {
+                            failed.push(format!(
+                                "d {d} seam {hint:?} {proofs:?}: no vertex at {name} {q:?} ({near})"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

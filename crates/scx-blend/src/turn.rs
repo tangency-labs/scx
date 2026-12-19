@@ -1639,8 +1639,15 @@ pub(crate) fn net_side_turn(
     // the two nets met whole, continued past their shared rails' crossing (the pin's
     // `calc_nx2_vert_fillet_x_fillet`, `fillet_geom/p4.rs`: the intersection of the two
     // blend surfaces, its end nearer the large side rail's end on the sharp edge, `x`)
-    let ([sa, sb], [da, db], [a0, b0]) =
-        nets_past_crossing([(&sa, da, a), (&sb, db, b)], [a0, b0], [fa, fb], x, gap, budget, stop)?;
+    let ([sa, sb], [da, db], [a0, b0]) = nets_past_crossing(
+        [(&sa, da, a), (&sb, db, b)],
+        [a0, b0],
+        [fa, fb],
+        x,
+        gap,
+        budget,
+        stop,
+    )?;
     let nets = Nets {
         s: [&sa, &sb],
         d: [da, db],
@@ -1912,7 +1919,11 @@ fn nets_past_crossing(
         let (t, _) = rail_foot(&run, c, budget, stop)?;
         let u = run.on_blend.point(t).x;
         let span = d.x_interval();
-        let past = if at.2 == 0 { u < span.min() } else { u > span.max() };
+        let past = if at.2 == 0 {
+            u < span.min()
+        } else {
+            u > span.max()
+        };
         if !past {
             out_s.push(s.clone());
             out_d.push(d);
