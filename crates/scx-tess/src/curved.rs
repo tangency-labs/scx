@@ -2470,6 +2470,92 @@ struct Live {
     boundary: Option<Vec<[u32; 2]>>,
 }
 
+/// Join the two runs of a cylindrical wall in increasing u. Delaunay
+/// can put all three corners on one sloping rim and span many chord
+/// steps. Between the two runs a triangle need only span one step.
+/// Try this only where we would otherwise lay a lattice. The boundary
+/// has already been triangulated. The same boundary with every triangle
+/// positive in the chart covers it once. Every chord is checked as usual.
+fn ruled_strip(s: &Points, reader: &Reader<'_>) -> Option<(Vec<[u32; 3]>, f64)> {
+    let n = s.uv.len();
+    if !matches!(reader.surface, Surface::Cylinder(_))
+        || n < 4
+        || s.rings.as_slice() != [(0, n)]
+        || s.order.len() != n
+        || s.segments.len() != n
+        || !s.guides.is_empty()
+        || !s.apart.is_empty()
+        || !s.creases.is_empty()
+        || !s.across.is_empty()
+        || s.shape.is_some()
+        || !s.fans.is_empty()
+        || !s.strips.is_empty()
+        || s.order.iter().enumerate().any(|(i, &k)| k as usize != i)
+        || s.segments
+            .iter()
+            .enumerate()
+            .any(|(i, &[a, b])| a as usize != i || b as usize != (i + 1) % n)
+    {
+        return None;
+    }
+    let at = |i: usize| s.uv.get(i % n).copied();
+    // perf: join the rims once, starting at the leftmost side. From its
+    // lower end walk forward, from its upper end walk backward.
+    let mut left = None;
+    for i in 0..n {
+        let p = at(i)?;
+        let q = at(i + 1)?;
+        if p.y <= q.y {
+            continue;
+        }
+        if left.is_none_or(|(u, _)| p.x.max(q.x) < u) {
+            left = Some((p.x.max(q.x), i));
+        }
+    }
+    let (_, start) = left?;
+    let mut a = start + 1;
+    let mut b = start + n;
+    let mut result = Vec::with_capacity(n - 2);
+    let mut worst = 0_f64;
+    let mut boundary = None;
+    while a + 1 < b {
+        let lower = at(a)?;
+        let upper = at(b)?;
+        let f = at(a + 1)?;
+        let g = at(b - 1)?;
+        let lo = lower.x < f.x;
+        let hi = upper.x < g.x;
+        let (i, j) = (a % n, b % n);
+        let k = if lo && (!hi || f.x <= g.x) {
+            a += 1;
+            a % n
+        } else if hi {
+            b -= 1;
+            b % n
+        } else {
+            return None;
+        };
+        if !scx_num::predicates::orient2d(lower, at(k)?, upper).is_gt() {
+            return None;
+        }
+        // Two copies of a seam may differ in u but share a mesh point.
+        let (p, q, r) = (s.mesh.get(i)?, s.mesh.get(k)?, s.mesh.get(j)?);
+        if p == q || q == r || r == p {
+            return None;
+        }
+        let t = [i as u32, k as u32, j as u32];
+        let Read::Holds(h) = reader.read(s, t, &mut boundary)? else {
+            return None;
+        };
+        if h.leans {
+            return None;
+        }
+        worst = worst.max(h.sag);
+        result.push(t);
+    }
+    Some((result, worst))
+}
+
 /// Triangulates the gathered points `s` in the plane `chart`, adding the centroid
 /// of every triangle `bound` fails until all pass (each triangle's [`Corners::rim`] marked
 /// where `rims`), then, when `s` is shaped, the points of
@@ -2820,6 +2906,16 @@ pub(crate) fn refine(
             // The first triangulation failing where a lattice was left out: lay it, once,
             // in place of the centroids.
             if let Some(lay) = fallback.take() {
+                if round == 0
+                    && !rims
+                    && cap.is_none()
+                    && let Some((strip, span)) = ruled_strip(s, &reader)
+                {
+                    tris = strip;
+                    worst = span;
+                    leaning.clear();
+                    break;
+                }
                 lay(s);
                 live = None;
                 round += 1;
@@ -5757,6 +5853,53 @@ mod tests {
             s.rings.push((at, s.order.len()));
         }
         s
+    }
+
+    /// Two rims of a unit cylinder, one on the plane z = 4 + y.
+    /// A triangle joining distant points of the top rim misses the chord
+    /// but joining the rims one step at a time holds it without a lattice.
+    #[test]
+    fn sloping_cylinder_strip_holds_the_chord_with_boundary_points_alone() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)
+            .unwrap()
+            .into();
+        let mut rim: Vec<_> = (0..=8).map(|i| [f64::from(i) * 0.2, 0.]).collect();
+        rim.extend((0..=8).rev().map(|i| {
+            let u = f64::from(i) * 0.2;
+            [u, 4. + sin(u)]
+        }));
+        let mut s = gathered(&[rim]);
+        for (p, &uv) in s.at.iter_mut().zip(&s.uv) {
+            *p = surface.point(uv);
+        }
+        s.keep_surface_points();
+        let join = |chord| {
+            let spec =
+                TessSpec::new(Length::from_mm(chord), scx_num::units::Resolution::DEFAULT).unwrap();
+            let rules = Rules::of(&surface, &spec).unwrap();
+            let reader = Reader {
+                bound: &|c| rules.bound(&surface, c),
+                side: &|c, i, j| rules.side_fails(&surface, c, i, j),
+                rims: false,
+                zone: rules.zone,
+                size: 0.,
+                surface: &surface,
+            };
+            let initial = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
+            assert!(
+                initial
+                    .iter()
+                    .any(|&t| matches!(reader.read(&s, t, &mut None), Some(Read::Fails)))
+            );
+            ruled_strip(&s, &reader)
+        };
+        let (tris, sag) = join(0.01).unwrap();
+        assert_eq!(tris.len(), s.uv.len() - 2);
+        let (whole, area) = closed(&s, &tris);
+        assert!(whole && area > 0.);
+        assert!(sag <= 0.01);
+        // Even a single step sags by 1 - cos(0.1), more than 0.004.
+        assert!(join(0.004).is_none());
     }
 
     /// The pin's `closed_boundary`: every boundary segment the side of one triangle for each

@@ -552,8 +552,20 @@ fn the_oblique_four_edge_round_builds_past_the_pins_sizes() {
         }
         let spec = TessSpec::new(Length::from_mm(0.05), Resolution::DEFAULT).unwrap();
         let mesh = tessellate(&out, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        // A cylindrical wall can meet the chord with only boundary vertices,
+        // all on the planes. Also sample the interior of each trimmed round
+        // independently of the triangulation, along and across the wall.
+        let interior = out
+            .faces()
+            .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+            .flat_map(|f| {
+                f.record()
+                    .line_uvs()
+                    .into_iter()
+                    .map(move |uv| f.surface().point(uv))
+            });
         let mut on_round = 0;
-        for q in &mesh.positions {
+        for q in mesh.positions.iter().copied().chain(interior) {
             let x = [q.x, q.y, q.z];
             if planes.iter().any(|&n| slack(x, n).abs() <= 1e-7) {
                 continue;
