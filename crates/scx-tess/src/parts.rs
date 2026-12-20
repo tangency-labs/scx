@@ -289,7 +289,12 @@ impl Parts {
             Some(n) => Some(n),
             None => Notes::of(at, points, made),
         };
-        if let Some(mut notes) = notes {
+        // A saturated counter has lost part or all of this face's
+        // charge. Do not replay a truncated difference on a later
+        // display with a finite budget.
+        if let Some(mut notes) = notes
+            && budget.used() != u64::MAX
+        {
             notes.work = budget.used() - before;
             self.made.push(Made {
                 face,

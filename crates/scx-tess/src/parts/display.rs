@@ -550,6 +550,34 @@ mod tests {
     }
 
     #[test]
+    fn a_saturated_display_must_not_undercharge_the_next_one() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let spec = TessSpec::new(mm(0.01), doc.resolution()).unwrap();
+        let body = cylinder(&Frame::WORLD, mm(3.), mm(8.), &doc).unwrap().body;
+        let stop = Stop::new();
+        let mut fresh = Budget::unlimited();
+        let expected = display_mesh(&body, &spec, &mut fresh, &stop).unwrap();
+        for start in [u64::MAX, u64::MAX - fresh.used() / 2] {
+            let mut cache = DisplayCache::default();
+            let mut full = Budget::unlimited();
+            full.record(start);
+            let first = display_mesh_cached(&body, &spec, &mut cache, &mut full, &stop).unwrap();
+            assert_eq!(first, expected);
+            assert_eq!(full.used(), u64::MAX);
+            for limit in [fresh.used() - 1, fresh.used()] {
+                let mut plain = Budget::new(limit);
+                let mut replay = Budget::new(limit);
+                let want = display_mesh(&body, &spec, &mut plain, &stop);
+                let got = display_mesh_cached(&body, &spec, &mut cache, &mut replay, &stop);
+                assert_eq!(want.is_ok(), limit == fresh.used());
+                assert_eq!(got, want);
+                assert_eq!(replay.used(), plain.used());
+            }
+        }
+    }
+
+    #[test]
     fn cylinder_spacing_and_budget_follow_the_current_display() {
         use scx_num::{frame::Sense, vector2d::Point2};
         use scx_planar::{Region, Segment};
