@@ -121,6 +121,7 @@ use crate::Surface;
 
 mod coarse;
 mod definition;
+mod mitre;
 mod revolve;
 mod ser;
 mod smooth;
@@ -1924,14 +1925,7 @@ fn series_side(
     };
     let sol = station_solved_on(blend, ts, approach, x, lines, &ov, KNOT_ORDER)?;
     let c = exact_controls(blend, layout, &sol, origin, memo).ok()?;
-    if c.len() != layout.controls() {
-        return None;
-    }
-    let world = |h: &Hom<Ivl>| -> Hom<f64> {
-        let [x, y, z, w] = h.map(Ivl::mid);
-        [x + w * origin.x, y + w * origin.y, z + w * origin.z, w]
-    };
-    let e = Enclosed {
+    let enclose = |c: &[Hom<Ser>]| Enclosed {
         origin,
         root: ov.root,
         q: c.iter().map(|h| h.map(|s| s.at(0))).collect(),
@@ -1941,6 +1935,20 @@ fn series_side(
             .map(|h| core::array::from_fn(|j| h.map(|s| s.at(FOURTH + j))))
             .collect(),
     };
+    if c.len() != layout.controls() {
+        return None;
+    }
+    let world = |h: &Hom<Ivl>| -> Hom<f64> {
+        let [x, y, z, w] = h.map(Ivl::mid);
+        [x + w * origin.x, y + w * origin.y, z + w * origin.z, w]
+    };
+    // At a nearly collapsed offset the four-foot system can amplify
+    // rounding in the end derivatives. Keep its proved root and use
+    // the same scalar enclosure as the span on that branch.
+    let mut e = enclose(&c);
+    if proved && let Some(tight) = mitre::over(blend, layout, [(&e, t); 2], ts, origin) {
+        e = enclose(&tight);
+    }
     let q = e.q.iter().map(world).collect();
     let dq = e.dq.iter().map(world).collect();
     Some((
@@ -2567,7 +2575,9 @@ fn certify(
     let x = station_x(&sm);
     let o = sm.centre() - Point3::ORIGIN;
     let ts = Ivl::new(a.t, b.t);
-    let exact = if let Some(c) = closed_controls(blend, layout, [a, b], &sm, ts, allow) {
+    let exact = if let Some(c) = mitre::over(blend, layout, [(ea, a.t), (eb, b.t)], ts, o) {
+        c
+    } else if let Some(c) = closed_controls(blend, layout, [a, b], &sm, ts, allow) {
         c
     } else {
         let sol = match span_solved(blend, [a, b], [ea, eb], x, ts) {

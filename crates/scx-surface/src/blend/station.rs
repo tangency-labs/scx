@@ -772,6 +772,82 @@ pub(super) fn solve_over(
     proved_from(blend, t, start, true).map(|(st, over)| (st, over.unwrap_or(Err(Miss::NoBox))))
 }
 
+// Near a focal radius the two derivatives of the offset almost
+// cancel. Bound their sum at the middle plus its variation, instead
+// of losing that cancellation over the entire foot interval.
+fn offset_tangent(p: &Patch<'_>, sign: f64, radius: Ivl, u: Ivl, v: Ivl) -> Option<Vec3<Ivl>> {
+    let mid = Ivl::from(u.mid());
+    let f = foot(&p.jet(mid, v)?, sign);
+    let j = p.jet4(u, v)?;
+    let lift = |a, b| -> Option<_> {
+        let [x, y, z] = j.get(a, b)?;
+        let [dx, dy, dz] = j.get(a + 1, b)?;
+        let pair = |v, du| D1 {
+            v,
+            du,
+            dv: Ivl::from(0.),
+        };
+        Some(Vec3::new(pair(x, dx), pair(y, dy), pair(z, dz)))
+    };
+    let lifted = Jet {
+        p: lift(0, 0)?,
+        su: lift(1, 0)?,
+        sv: lift(0, 1)?,
+        suu: lift(2, 0)?,
+        suv: lift(1, 1)?,
+        svv: lift(0, 2)?,
+    };
+    let full = foot(&lifted, sign);
+    let dir = f.su + f.mu * radius;
+    let slope = full.su.map(|x| x.du) + full.mu.map(|x| x.du) * radius;
+    Some(dir + slope * (u - mid))
+}
+
+fn tighten_offsets(
+    surfaces: [&Surface; 2],
+    p: [&Patch<'_>; 2],
+    signs: [f64; 2],
+    size: SizeAt<Ivl>,
+    [u, v, s, t]: [Ivl; 4],
+    d: Vec3<Ivl>,
+    val: &mut Value<Ivl>,
+) {
+    let SizeAt::Radii(ra, rb) = size else { return };
+    let [first, _, second, _] = &mut val.columns;
+    let args = [
+        (surfaces[0], p[0], signs[0], ra, u, v, first, true),
+        (surfaces[1], p[1], signs[1], rb, s, t, second, false),
+    ];
+    for (surface, patch, sign, r, u, v, col, leading) in args {
+        let Surface::Cylinder(c) = surface else {
+            continue;
+        };
+        if u.lo == u.hi
+            || sign * c.sense().sign() >= 0.
+            || (r - Ivl::from(c.radius().mm())).mag() > c.radius().mm() * 0.01
+        {
+            continue;
+        }
+        let Some(a) = offset_tangent(patch, sign, r, u, v) else {
+            continue;
+        };
+        let b = if leading {
+            [a.x, a.y, a.z, a.dot(d)]
+        } else {
+            [-a.x, -a.y, -a.z, Ivl::from(0.)]
+        };
+        for (old, new) in col.iter_mut().zip(b) {
+            if new.is_finite() {
+                let lo = old.lo.max(new.lo);
+                let hi = old.hi.min(new.hi);
+                if lo <= hi {
+                    *old = Ivl::new(lo, hi);
+                }
+            }
+        }
+    }
+}
+
 /// [`solve_from`]; where `read_over`, with [`solve_over`]'s answer.
 fn proved_from(
     blend: &Blend,
@@ -811,7 +887,8 @@ fn proved_from(
         }
         let a = foot(&p1.jet(u1, v1)?, signs[0]);
         let b = foot(&p2.jet(u2, v2)?, signs[1]);
-        let v = system(&a, &b, at_t, ci, di);
+        let mut v = system(&a, &b, at_t, ci, di);
+        tighten_offsets(surfaces, [&p1, &p2], signs, at_t, y, di, &mut v);
         value_finite(&v).then_some(v)
     };
     let at_x = over(x.map(Ivl::from));
@@ -845,7 +922,8 @@ fn proved_from(
     let Some((feet, centre, v)) = value_at(blend, t, x, c, d) else {
         return Err(undecided);
     };
-    let Some((boxed, at_root)) = proved_points(&p1, &p2, signs, at_t, ci, di, proof.root) else {
+    let Some((boxed, mut at_root)) = proved_points(&p1, &p2, signs, at_t, ci, di, proof.root)
+    else {
         return Err(undecided);
     };
     let bound = [
@@ -873,6 +951,15 @@ fn proved_from(
     };
     // [`over_met`]'s ending: the system read once more at the root, in piece and finite
     let read = read_over.then(|| {
+        tighten_offsets(
+            surfaces,
+            [&p1, &p2],
+            signs,
+            at_t,
+            proof.root,
+            di,
+            &mut at_root,
+        );
         let [u1, v1, u2, v2] = proof.root;
         if out_of_piece.get().is_some()
             || !in_piece(surfaces[0], h1, u1, v1)
@@ -1346,7 +1433,10 @@ fn system_over_on(
         let (Some(a), Some(b)) = (p1.jet(u1, v1), p2.jet(u2, v2)) else {
             return Ok(None);
         };
-        let v = system(&foot(&a, signs[0]), &foot(&b, signs[1]), held, ci, di);
+        let mut v = system(&foot(&a, signs[0]), &foot(&b, signs[1]), held, ci, di);
+        if ts.lo == ts.hi {
+            tighten_offsets(surfaces, [&p1, &p2], signs, held, y, di, &mut v);
+        }
         Ok(value_finite(&v).then_some(v))
     })
 }

@@ -376,3 +376,68 @@ fn a_blend_faces_jets_are_its_jet_bit_for_bit() {
     }
     assert_eq!(checked, 2 * 13 * 13 * 4 * 3);
 }
+
+// The angle on the intersection of the offsets follows the plane normal
+// to the stored spine. Deliberately perturb its long axis so that using
+// the spine parameter itself would exceed the tolerance.
+#[test]
+fn a_mitred_rim_follows_the_actual_ellipse_normal_planes() {
+    use core::f64::consts::{FRAC_PI_2, PI, SQRT_2};
+    use scx_curve::{AngleWave2, Ellipse};
+    let f = Sense::Forward;
+    let o = Point3::new(4.7, 4.7, 15.3);
+    let first = Frame::new(Point3::new(4.7, 20., 15.3), -Vec3::Y, Vec3::X).unwrap();
+    let second = Frame::new(Point3::new(0., 4.7, 15.3), Vec3::X, Vec3::Y).unwrap();
+    let plane = Frame::new(o, Vec3::X - Vec3::Y, -Vec3::X - Vec3::Y).unwrap();
+    for (r, stretch) in [(2., 1.), (4.69, 1.), (4.6999, 1.), (2., 1.0001)] {
+        let gap = 4.7 - r;
+        let rail = |fr, mean, a| {
+            let s = Cylinder::new(fr, mm(4.7), f).unwrap();
+            let wave = AngleWave2::new(s.arcs(), PI, f, mean, a, 0.).unwrap();
+            Support::new(
+                Arc::new(Surface::Cylinder(s)),
+                Side::Back,
+                Curve2::AngleWave(wave),
+            )
+        };
+        let spine = Ellipse::new(plane, mm(SQRT_2 * gap * stretch), mm(gap), f).unwrap();
+        let b = Blend::new(
+            [rail(first, 15.3, gap), rail(second, 4.7, -gap)],
+            Curve::Ellipse(spine),
+            Size::Constant(mm(r)),
+            Section::Circle,
+        )
+        .unwrap();
+        let n = net(&b, -FRAC_PI_2 + 0.003, 0., 5e-6);
+        assert!(n.spans().len() < 100);
+        for (span, bound) in n.spans().iter().zip(bounds(&n)) {
+            let lo = span.along().min();
+            let hi = span.along().max();
+            assert!(bound <= 5e-6);
+            for k in 0..=8 {
+                let t = lo + (hi - lo) * f64::from(k) / 8.;
+                let (s, c) = fmath::sin_cos(t);
+                let mut angle = t;
+                for _ in 0..5 {
+                    let (sn, cs) = fmath::sin_cos(angle);
+                    let distance = (sn - s) * c - 2. * stretch * (cs - stretch * c) * s;
+                    angle -= distance / (cs * c + 2. * stretch * sn * s);
+                }
+                let (sn, cs) = fmath::sin_cos(angle);
+                let centre = o - Vec3::new(cs, cs, sn) * gap;
+                let a = Vec3::new(-cs, 0., -sn);
+                let b = Vec3::new(0., -cs, -sn);
+                let w = ((1. + sn * sn) * 0.5).sqrt();
+                for j in 0..=8 {
+                    let v = f64::from(j) / 8.;
+                    let u = 1. - v;
+                    let want = centre
+                        + (a * (u * u + u * v / w) + b * (v * v + u * v / w))
+                            * (r / (u * u + 2. * u * v * w + v * v));
+                    let [x, y, z] = n.net().point([t, v], ABOVE).unwrap();
+                    assert!(Point3::new(x, y, z).distance(want) <= bound + 1e-12);
+                }
+            }
+        }
+    }
+}
