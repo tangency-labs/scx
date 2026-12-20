@@ -812,20 +812,28 @@ fn tighten_offsets(
     d: Vec3<Ivl>,
     val: &mut Value<Ivl>,
 ) {
+    // Only the two collapsing inward offsets of a mitre need this
+    // enclosure. Changing a single cylinder's station box can change
+    // the initial step of a plane/cylinder trace and lose its proof.
+    let [Surface::Cylinder(a), Surface::Cylinder(b)] = surfaces else {
+        return;
+    };
     let SizeAt::Radii(ra, rb) = size else { return };
+    if a.radius() != b.radius()
+        || a.frame().z().as_vec().dot(b.frame().z().as_vec()) != 0.
+        || signs[0] * a.sense().sign() >= 0.
+        || signs[1] * b.sense().sign() >= 0.
+    {
+        return;
+    }
     let [first, _, second, _] = &mut val.columns;
     let args = [
-        (surfaces[0], p[0], signs[0], ra, u, v, first, true),
-        (surfaces[1], p[1], signs[1], rb, s, t, second, false),
+        (p[0], signs[0], ra, u, v, first, true),
+        (p[1], signs[1], rb, s, t, second, false),
     ];
-    for (surface, patch, sign, r, u, v, col, leading) in args {
-        let Surface::Cylinder(c) = surface else {
-            continue;
-        };
-        if u.lo == u.hi
-            || sign * c.sense().sign() >= 0.
-            || (r - Ivl::from(c.radius().mm())).mag() > c.radius().mm() * 0.01
-        {
+    let radius = a.radius().mm();
+    for (patch, sign, r, u, v, col, leading) in args {
+        if u.lo == u.hi || (r - Ivl::from(radius)).mag() > radius * 0.01 {
             continue;
         }
         let Some(a) = offset_tangent(patch, sign, r, u, v) else {
