@@ -1139,6 +1139,72 @@ fn parts(n: &BlendNet) -> NetParts {
     }
 }
 
+// Records from the four-foot writer have no certificate tag. In
+// particular the slack for knot removal must survive a round trip.
+#[test]
+fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
+    use super::{Cert, How, Laid, SectionMemo, build, certify_with, knot_with};
+    use core::f64::consts::{PI, SQRT_2};
+    use scx_curve::{AngleWave2, Ellipse};
+
+    let o = Point3::new(4.7, 4.7, 15.3);
+    let f = Sense::Forward;
+    let rail = |base, axis, x, mean, a| {
+        let c = Cylinder::new(Frame::new(base, axis, x).unwrap(), mm(4.7), f).unwrap();
+        let w = AngleWave2::new(c.arcs(), PI, f, mean, a, 0.).unwrap();
+        Support::new(
+            Arc::new(Surface::Cylinder(c)),
+            Side::Back,
+            Curve2::AngleWave(w),
+        )
+    };
+    let plane = Frame::new(o, Vec3::X - Vec3::Y, -Vec3::X - Vec3::Y).unwrap();
+    let spine = Ellipse::new(plane, mm(SQRT_2 * 2.7), mm(2.7), f).unwrap();
+    let b = Blend::new(
+        [
+            rail(o + Vec3::Y * 15.3, -Vec3::Y, Vec3::X, 15.3, 2.7),
+            rail(o - Vec3::X * 4.7, Vec3::X, Vec3::Y, 4.7, -2.7),
+        ],
+        Curve::Ellipse(spine),
+        Size::Constant(mm(2.)),
+        Section::Circle,
+    )
+    .unwrap();
+    let layout = b.layout();
+    let tol = 5e-6;
+    let mut memo = SectionMemo::new();
+    let mut spans = Vec::new();
+    let mut lo = knot_with(&b, layout, -0.08, &mut memo, How::Certified, None).unwrap();
+    for i in 1..=32 {
+        let t = 0.0025 * f64::from(i - 32);
+        let hi = knot_with(&b, layout, t, &mut memo, How::Certified, None).unwrap();
+        let rows = super::coefs(&lo, &hi);
+        let Cert::Within(bound) = certify_with(&b, layout, [&lo, &hi], &rows, tol, &mut memo, None)
+        else {
+            panic!("the stored span needs a four-foot certificate");
+        };
+        spans.push(Laid::of(&lo, &hi, SpanProof::Certified { bound }));
+        lo = hi;
+    }
+    let old = build(
+        &b,
+        run(-0.08, 0.),
+        tol,
+        NetFit::Exact,
+        layout,
+        &spans,
+        Vec::new(),
+        How::Certified,
+    )
+    .unwrap();
+    for reserve in [0., 2.5e-6, 4.9e-6] {
+        let written = old.coarsened(reserve);
+        let read = stored(&written).unwrap();
+        assert_eq!(read.spans(), written.spans());
+        assert_eq!(read.net(), written.net());
+    }
+}
+
 /// `n` as it reads back from a record.
 pub(in crate::blend) fn stored(n: &BlendNet) -> Result<BlendNet, NetError> {
     BlendNet::from_parts(parts(n))

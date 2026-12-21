@@ -5088,16 +5088,7 @@ impl BlendNet {
         if kept != n.joints || !at.iter().flat_map(|a| &a.inside).all(placed) {
             return Err(NetError::Parts(PartsCause::Joint));
         }
-        // Records carry the rows and claims, but no certificate version.
-        // The compatibility check applies only to the immutable stored
-        // rows. Never fit a second surface or mix proofs across a net.
-        let bounds = match n.proved(open, at.as_ref(), false) {
-            Err(e @ NetError::NotProved { .. }) if mitre::frame(&n.blend, n.layout).is_some() => {
-                n.proved(open, at.as_ref(), true).map_err(|_| e)
-            }
-            result => result,
-        }
-        .map_err(|e| match e {
+        let bounds = n.proved(open, at.as_ref()).map_err(|e| match e {
             // a joint with no crossing, cut support or enclosed sections to prove it by
             NetError::Joint { t } => NetError::NotProved {
                 t: [t, t],
@@ -5150,12 +5141,7 @@ impl BlendNet {
     /// The bound of each certified span, proved from the net's stored rows as its build did:
     /// region by region between the joints `at` of the run `open`, with the region's
     /// allowance and what the span owes its joints, their boxes proved again too.
-    fn proved(
-        &self,
-        open: Extent1d,
-        at: Option<&JointsAt>,
-        legacy: bool,
-    ) -> Result<Vec<Option<f64>>, NetError> {
+    fn proved(&self, open: Extent1d, at: Option<&JointsAt>) -> Result<Vec<Option<f64>>, NetError> {
         let claimed = |p: SpanProof| matches!(p, SpanProof::Certified { .. });
         let mut out = vec![None; self.spans.len()];
         if !self.spans.iter().any(|s| claimed(s.proof)) {
@@ -5184,6 +5170,7 @@ impl BlendNet {
         let mut memo = SectionMemo::new();
         // the region and the upper end of the span before, whose knot is the next one's lower
         let mut last: Option<(usize, Knot)> = None;
+        let mut previous = None;
         for (slot, span) in out.iter_mut().zip(self.laid()) {
             if !claimed(span.proof) {
                 continue;
@@ -5197,37 +5184,51 @@ impl BlendNet {
             let Some((blend, run)) = regions.get(k) else {
                 return Err(NetError::Parts(PartsCause::Joint));
             };
-            let frame = if legacy {
-                None
-            } else {
-                mitre::frame(blend, self.layout)
-            };
-            let at_knot = |t: f64, memo: &mut SectionMemo| {
-                knot_with(blend, self.layout, t, memo, How::Certified, frame.as_ref())
-                    .map_err(|_| over(f64::INFINITY))
-            };
-            let lo = match last.take() {
-                Some((r, n)) if r == k && n.t == a => n,
-                _ => at_knot(a, &mut memo)?,
-            };
-            let hi = at_knot(b, &mut memo)?;
+            let frame = mitre::frame(blend, self.layout);
             let allow = self.fit.allowance(self.tolerance, *run, a, b);
-            let bound = match certify_with(
-                blend,
-                self.layout,
-                [&lo, &hi],
-                &span.rows,
-                allow,
-                &mut memo,
-                frame.as_ref(),
-            ) {
-                Cert::Within(bound) => bound,
-                Cert::Over(bound) => return Err(over(bound)),
-                Cert::Failed(_) => return Err(over(f64::INFINITY)),
+            // The record stores the homogeneous rows, not a version of
+            // their certificate. Different proved bounds can change the
+            // slack available to coarsening. Match the original rows per
+            // span, since an edit can keep spans from an earlier writer.
+            // Matching only selects a proof. Always certify the stored rows.
+            let mut verify = |method: Option<&mitre::Mitre>, cache: &mut Option<(usize, Knot)>| {
+                let mut at_knot = |t| {
+                    knot_with(blend, self.layout, t, &mut memo, How::Certified, method)
+                        .map_err(|_| over(f64::INFINITY))
+                };
+                let lo = match cache.take() {
+                    Some((r, n)) if r == k && n.t == a => n,
+                    _ => at_knot(a)?,
+                };
+                let hi = at_knot(b)?;
+                let same = frame.is_none() || span.rows == coefs(&lo, &hi);
+                let proof = certify_with(
+                    blend,
+                    self.layout,
+                    [&lo, &hi],
+                    &span.rows,
+                    allow,
+                    &mut memo,
+                    method,
+                );
+                *cache = Some((k, hi));
+                match proof {
+                    Cert::Within(bound) => Ok((bound, same)),
+                    Cert::Over(bound) => Err(over(bound)),
+                    Cert::Failed(_) => Err(over(f64::INFINITY)),
+                }
+            };
+            let current = verify(frame.as_ref(), &mut last);
+            let bound = match current {
+                Ok((bound, true)) => bound,
+                _ if frame.is_some() => match verify(None, &mut previous) {
+                    Ok((bound, true)) => bound,
+                    old => current.or(old)?.0,
+                },
+                other => other?.0,
             };
             let beside = at.into_iter().flat_map(|j| j.beside(k));
             *slot = Some(with_owed(bound, span.t, beside, &owed));
-            last = Some((k, hi));
         }
         Ok(out)
     }
