@@ -454,6 +454,7 @@ pub(crate) fn staged(
         Labels::PLAIN,
         false,
         MergeFaces::KeepOperandEdges,
+        cx.promotes(),
         *cx.doc,
         &mut budget,
         cx.stop,

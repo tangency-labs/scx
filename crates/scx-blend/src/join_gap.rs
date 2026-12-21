@@ -560,6 +560,12 @@ fn chamfer_offsets(
     Some(Bounded { value, bound })
 }
 
+/// The rounding of an angle `w` read from two unit vectors, as [`crate::chain::measure_chain`]
+/// allows: a [`Spans`] end is moved out by it.
+fn room(w: f64) -> f64 {
+    64.0 * f64::EPSILON / fmath::sin(w)
+}
+
 /// The wedges an equal chamfer's chain may be measured at, per asked size and section
 /// (module docs): the least of the proved narrowest wedges and the most of the proved widest
 /// along every asked edge of that size and section ([`crate::wedge::narrowest_wedge`],
@@ -606,37 +612,72 @@ impl<'a> Spans<'a> {
             return Ok(span);
         }
         let d = d.mm();
-        let mut span: Option<[f64; 2]> = None;
-        let mut bounded = true;
-        for (&e, _) in self
+        let edges: Vec<EdgeId> = self
             .ask_of
             .iter()
             .filter(|(_, i)| self.asks.get(**i).is_some_and(same))
-        {
+            .map(|(&e, _)| e)
+            .collect();
+        // the precision each edge's search takes: the edge's accuracy over twice the size
+        let mut gaps = Vec::with_capacity(edges.len());
+        for &e in &edges {
             let Some(edge) = body.edge(e) else {
                 return Err(TraceError::NoEdge { edge: e });
             };
-            // the precision `narrowest`'s station search takes: the edge's accuracy over twice
-            // the size
-            let gap = crate::chain::accuracy(body, edge) / (2.0 * d);
-            let ends = crate::wedge::narrowest_wedge(body, e, gap, budget).and_then(|lo| {
-                crate::wedge::widest_wedge(body, e, gap, &|_| false, budget).map(|hi| [lo, hi])
-            });
-            match ends {
-                Ok([lo, hi]) => {
-                    let [a, z] = span.unwrap_or([lo, hi]);
-                    span = Some([a.min(lo), z.max(hi)]);
+            gaps.push(crate::chain::accuracy(body, edge) / (2.0 * d));
+        }
+        let unbounded = |x: TraceError| match x {
+            TraceError::Exhausted(_) | TraceError::Stopped => Err(x),
+            _ => Ok(()),
+        };
+        // the widest wedges first: their bounds, and the widest proved at a single parameter
+        let (mut hi, mut seen_hi) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut bounded = true;
+        for (&e, &gap) in edges.iter().zip(&gaps) {
+            match crate::wedge::widest_wedge_seen(body, e, gap, &|_| false, budget) {
+                Ok(w) => {
+                    hi = hi.max(w.bound);
+                    seen_hi = seen_hi.max(w.seen);
                 }
-                Err(x @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(x),
-                Err(_) => {
+                Err(x) => {
+                    unbounded(x)?;
                     bounded = false;
                     break;
                 }
             }
         }
+        // perf: the narrowest wedges' search stops once the wedges proved at single
+        // parameters already set the offsets `d tan(a / 2)` more than twice the body's
+        // intersection tolerance apart (the half spread over it, rounding allowed), with the
+        // bound so far kept clear of the span's own test below: every over-side join then
+        // fails its walls' test on the spread alone (`over_side`: `room` is at most that
+        // tolerance, and the wall gap holds both spreads), as with the bound found to the
+        // gap, and `reach_at` reads only the span's upper end. A wedge with an inner
+        // extreme (a hole's rim over a round) otherwise halves to `MAX_PIECES` on its box
+        // enclosures, which narrow only with the piece (row PF6217).
+        let tol = 2.0 * body.resolution().zone().mm();
+        let enough = |w: crate::wedge::WedgeEnd| {
+            let offset = |a: f64| d * fmath::tan(0.5 * a);
+            let (r_hi, r_lo) = (offset(seen_hi), offset(w.seen));
+            let spread = 0.5 * (r_hi - r_lo) - gamma(8) * r_hi;
+            spread > tol && w.bound - room(w.bound) > 0.0
+        };
+        let mut lo = f64::INFINITY;
+        if bounded {
+            for (&e, &gap) in edges.iter().zip(&gaps) {
+                match crate::wedge::narrowest_wedge(body, e, gap, &enough, budget) {
+                    Ok(w) => lo = lo.min(w.bound),
+                    Err(x) => {
+                        unbounded(x)?;
+                        bounded = false;
+                        break;
+                    }
+                }
+            }
+        }
+        let span = (bounded && lo.is_finite() && hi.is_finite()).then_some([lo, hi]);
         // the rounding of an angle read from two unit vectors, as `measure_chain` allows
-        let span = span.filter(|_| bounded).and_then(|[lo, hi]| {
-            let room = |w: f64| 64.0 * f64::EPSILON / fmath::sin(w);
+        let span = span.and_then(|[lo, hi]| {
             let (lo, hi) = (lo - room(lo), (hi + room(hi)).min(core::f64::consts::PI));
             (lo > 0.0 && lo <= hi).then_some([lo, hi])
         });

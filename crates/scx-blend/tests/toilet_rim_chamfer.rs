@@ -649,3 +649,263 @@ fn a_held_chamfers_net_decided_certified_is_refused_and_a_sampled_one_edits_samp
     let off = rows_off_feet(&edited);
     assert!(off <= tol, "rows {off} off the feet, over {tol}");
 }
+
+/// The round of radius `r` on the toilet's rim, keeping the refusal.
+fn rim_round(r: f64) -> Result<Brep, scx_blend::InsertError> {
+    let (b, rim) = toilet();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(
+        &b,
+        &[BlendAsk {
+            edges: rim,
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }],
+        &BlendOptions::default(),
+        &mut cx,
+    )
+    .map(|done| done.done.body)
+}
+
+/// The case lab's `hole_rim_over_round` at its defaults, the rim rounded 2.3 (row
+/// hole-rim-range-1): the ball rolls between the hole's wall and the top, then the round.
+/// At `y = 25` its centre is `(5 - r, 25, sqrt(75 - 30 r))` (`r` from the wall, `10 - r` from
+/// the round's axis), so two-point contact holds to 2.5, but the regular envelope folds first:
+/// at the leftmost station the centre curve's radius of curvature is `b h / a` (`b = 5 + r`,
+/// `a = 10 - r`, `h = sqrt(75 - 30 r)`), which equals `r` at about 2.3036; at 2.3 it is
+/// 2.322, so 2.3 is the largest of the sweep's sizes the envelope reaches unfolded. Truth: the
+/// divergence theorem with `F = (0, y - 25, 0)` (divergence one), the end planes giving the
+/// unholed rounded block and only the hole's wall and the round's face giving the correction,
+/// each section of the face the arc between the two contact normals about the ball's centre,
+/// Gauss at 24 / 48 / 96 nodes a direction: 23062.731629476 (the same at `r` 0 and 2 gives
+/// 23154.281738245 and 23092.689126413). An independent rolling-ball section integral in radial
+/// planes of the hole agrees to 2e-3 (23062.730680 / .731637 / .733803 at 12 / 16 / 20 nodes).
+#[test]
+fn the_toilet_rim_round_of_2_3_is_built_at_its_truth() {
+    let made = rim_round(2.3).unwrap();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    assert!(report.undecided.is_empty(), "{:?}", report.undecided);
+    let v = vol(&made);
+    assert!((v - TRUTH_ROUND_2_3).abs() < 1e-5, "{v} {TRUTH_ROUND_2_3}");
+    assert_eq!(made.faces().count(), 10);
+}
+
+const TRUTH_ROUND_2_3: f64 = 23_062.731_629_476;
+
+/// Past 2.5 no ball of the size touches both the wall and the round at `y = 25` (its centre's
+/// height there would be `sqrt(75 - 30 r)`, not real): the round is refused as asked, not left
+/// unsupported.
+#[test]
+fn the_toilet_rim_round_past_its_room_is_refused() {
+    let got = rim_round(2.6);
+    let Err(e) = got else {
+        panic!("built");
+    };
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused, "{e:?}");
+}
+
+/// The toilet as the case lab builds it (`hole_rim_over_round`): the hole cut before the
+/// block's top-left edge is rounded, and the hole's top rim (three edges).
+fn toilet_holed_first() -> (Brep, Vec<EdgeId>) {
+    let doc = Document::default();
+    let b = block(
+        &up(Point3::ORIGIN),
+        [mm(50.0), mm(50.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let hole = cylinder(
+        &up(Point3::new(10.0, 25.0, -1.0)),
+        mm(5.0),
+        mm(12.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let holed = boolean(&b, &hole, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let top_edge = edges(&holed, |q| q.x.abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9);
+    assert_eq!(top_edge.len(), 1);
+    let (rounded, _) = blended(
+        &holed,
+        &[BlendAsk {
+            edges: top_edge,
+            size: Size::Radius(mm(10.0)),
+            section: Section::Circle,
+        }],
+    );
+    let rim = edges(&rounded, |q| (off_axis(q) - 5.0).abs() < 1e-7 && q.z > 1.0);
+    (rounded, rim)
+}
+
+/// The held chamfer's faces of `body`: each face's blend surface.
+fn held_faces(body: &Brep) -> Vec<(Surface, scx_surface::BlendSurface)> {
+    body.faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Procedural(p) => match p.definition() {
+                scx_surface::Definition::Blend(b)
+                    if matches!(b.base().blend().size(), scx_surface::blend::Size::Chords(_)) =>
+                {
+                    Some((f.surface().clone(), b.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Row `PF6214` (Brett's case-lab report 4a7dfb07, `hole_rim_over_round`; t2 1221zzPC
+/// ruled A): a chamfer past the wall's whole height on the plane, on the toilet built as the
+/// lab builds it (the hole cut before the round), was built at its truth and then failed its
+/// own check, `SurfaceFlaw` `Folds` on the round link's face (10.05 and 10.1 in both proof
+/// modes, 10.2 to 10.42 under `Sample`). The face was regular; its surface was not, where
+/// the face does not reach: on the round link the section plane tilts with the rim, so the
+/// chamfer's foot on the wall, continued below the bottom, runs back round the hole from the
+/// link's end (to `x - 10 = 0.0076` at d 10.2, about 6.6 degrees along the rim) and turns
+/// there, and the net's control line on the wall doubles back. The bottom (`z = 0`) cuts the
+/// section at `t = (d - 10) / d` (the wall's foot at `z = 10 - d`, the section straight to
+/// the top's at `z = 10`), and each sheet face now carries its blend over that part only:
+/// the net restricted on the same parameters. At each d, in both modes: Full clean at the
+/// truth with 9 faces, each held face over `[(d - 10) / d, 1]` with no fold on its whole
+/// surface, and extended back across the cut to its whole section (which folds at 10.05)
+/// on the same points.
+#[test]
+fn the_toilet_rim_chamfer_cut_first_past_the_wall_height_is_clean() {
+    let (b, rim) = toilet_holed_first();
+    for (d, truth) in [
+        (10.05, 20_723.477_569),
+        (10.1, 20_697.487_174),
+        (10.2, 20_645.426_405),
+        (10.4, 20_541.038_213),
+        (10.42, TRUTH_10_42),
+    ] {
+        for proofs in [scx_num::cert::Proofs::Prove, scx_num::cert::Proofs::Sample] {
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend_with(
+                &b,
+                &[BlendAsk {
+                    edges: rim.clone(),
+                    size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                    section: Section::Chord,
+                }],
+                &BlendOptions::default(),
+                &mut cx,
+            )
+            .unwrap()
+            .done
+            .body;
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+            assert_eq!(report.class, Class::Solid, "{d} {proofs:?} {report:?}");
+            assert!(report.is_clean(), "{d} {proofs:?} {:?}", report.list);
+            let v = vol(&made);
+            assert!((v - truth).abs() < 1e-3, "{d} {proofs:?}: {v} {truth}");
+            assert_eq!(made.faces().count(), 9, "{d} {proofs:?}");
+            let held = held_faces(&made);
+            assert!(!held.is_empty(), "{d} {proofs:?}");
+            let cut = (d - 10.0) / d;
+            let mut folds = false;
+            for (s, b) in held {
+                let across = b.across().expect("restricted to its part");
+                assert!(
+                    (across.min() - cut).abs() < 1e-6 && across.max() == 1.0,
+                    "{d} {proofs:?}: {across:?} vs {cut}"
+                );
+                assert!(
+                    !scx_surface::nurbs_health(b.net())
+                        .flaws
+                        .iter()
+                        .any(|f| matches!(f, scx_surface::Flaw::Folds)),
+                    "{d} {proofs:?}: a held face's surface folds"
+                );
+                // extended back across the cut: the whole section, on the same points
+                let whole =
+                    scx_surface::BlendSurface::placed(b.base().clone(), b.place(), b.flip())
+                        .unwrap();
+                let wd = whole.net().domain();
+                let ws = Surface::Procedural(std::sync::Arc::new(
+                    scx_surface::Procedural::new(scx_surface::Definition::Blend(whole.clone()))
+                        .unwrap(),
+                ));
+                let back = scx_surface::extend(&s, wd).unwrap().surface;
+                let fd = b.net().domain();
+                for i in 0..=8 {
+                    for j in 0..=4 {
+                        let u = wd.x_min() + (wd.x_max() - wd.x_min()) * f64::from(i) / 8.0;
+                        let v = wd.y_min() + (wd.y_max() - wd.y_min()) * f64::from(j) / 4.0;
+                        let uv = scx_num::vector2d::Point2::new(u, v);
+                        let p = back.point(uv);
+                        assert!((p - ws.point(uv)).length() < 1e-9, "{d}: {uv:?}");
+                        if fd.y_min() <= v && v <= fd.y_max() {
+                            assert!((s.point(uv) - p).length() < 1e-9, "{d}: {uv:?}");
+                        }
+                    }
+                }
+                folds |= scx_surface::nurbs_health(whole.net())
+                    .flaws
+                    .iter()
+                    .any(|f| matches!(f, scx_surface::Flaw::Folds));
+            }
+            if d == 10.05 {
+                assert!(folds, "{proofs:?}: no whole section folds at 10.05");
+            }
+        }
+    }
+}
+
+/// [`the_toilet_rim_chamfer_cut_first_past_the_wall_height_is_clean`] short of 10, the
+/// wall's foot above the bottom all round: no face is cut across its section, so each keeps
+/// its whole section. Built at its truth in both modes.
+#[test]
+fn the_toilet_rim_chamfer_cut_first_short_of_the_wall_height_keeps_its_sections() {
+    let (b, rim) = toilet_holed_first();
+    for proofs in [scx_num::cert::Proofs::Prove, scx_num::cert::Proofs::Sample] {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = blend_with(
+            &b,
+            &[BlendAsk {
+                edges: rim.clone(),
+                size: Size::Chamfer(Chamfer::Equal(mm(9.7))),
+                section: Section::Chord,
+            }],
+            &BlendOptions::default(),
+            &mut cx,
+        )
+        .unwrap()
+        .done
+        .body;
+        let v = vol(&made);
+        assert!((v - TRUTH_9_7).abs() < 1e-3, "{proofs:?}: {v} {TRUTH_9_7}");
+        let held = held_faces(&made);
+        assert!(!held.is_empty(), "{proofs:?}");
+        assert!(held.iter().all(|(_, b)| b.across().is_none()), "{proofs:?}");
+    }
+}
+
+/// [`the_toilet_rim_chamfer_cut_first_past_the_wall_height_is_clean`]'s truth at 10.42, the
+/// section integrator of row `PF5366` at 20 / 40 Gauss intervals per quarter and 32 / 64
+/// chords per face section: removed 2623.551901 / 2623.661760, Richardson 2623.698380.
+const TRUTH_10_42: f64 = 20_530.583_381;
+
+/// [`the_toilet_rim_chamfer_cut_first_short_of_the_wall_height_keeps_its_sections`]'s truth,
+/// as [`TRUTH_10_42`]: removed 2250.426569 / 2250.510546, Richardson 2250.538538.
+const TRUTH_9_7: f64 = 20_903.743_223;

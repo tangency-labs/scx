@@ -60,7 +60,7 @@ fn the_fit_names_the_face_and_the_boundary_point_its_rail_reaches() {
     let (ball, _) = crate::insert::edge_ball(&b, e, 3.0, &mut budget, &stop)
         .unwrap()
         .unwrap();
-    let Some(Sized::Fit(fit, site)) = largest_size_on_its_faces(
+    let Some(Sized::Fit(fit, site, _)) = largest_size_on_its_faces(
         Feet::Proved,
         &b,
         e,
@@ -120,7 +120,7 @@ fn only_one_face_sizes_only_the_rail_on_it() {
         )
         .unwrap()
     };
-    let Some(Sized::Fit(fit, site)) = sized(top) else {
+    let Some(Sized::Fit(fit, site, _)) = sized(top) else {
         panic!("no fit");
     };
     assert!((fit - 2.0).abs() < 1e-6, "{fit}");
@@ -196,7 +196,7 @@ fn a_seam_cut_by_a_hole_bounds_nothing() {
     assert!(
         match fit {
             None => true,
-            Some(Sized::Fit(f, _) | Sized::Withheld(f)) => f >= 0.3,
+            Some(Sized::Fit(f, ..) | Sized::Withheld(f)) => f >= 0.3,
         },
         "{fit:?}"
     );
@@ -438,7 +438,7 @@ fn a_fit_whose_sections_fail_names_no_size() {
         )
         .unwrap()
     };
-    let Some(Sized::Fit(fit, _)) = sized(1e-6) else {
+    let Some(Sized::Fit(fit, ..)) = sized(1e-6) else {
         panic!("no fit confirmed");
     };
     assert!((fit - 2.0).abs() < 1e-6, "{fit}");

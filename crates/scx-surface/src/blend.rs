@@ -119,7 +119,10 @@ pub struct Support {
     side: Side,
     rail: Curve2,
     analytic: Option<Arc<Surface>>,
-    lead: Option<Arc<RolledOff>>,
+    /// The faces rolled off ([`Support::led_by`]): one per end a link's spine runs on past
+    /// (row `PF6113`: a rim chamfer over a round's tangent line at both its joints), or the
+    /// roll-on piece's one.
+    leads: Option<Arc<Vec<RolledOff>>>,
 }
 
 /// Row `PF5145` (Brett's ruling D59): where a chamfer held from the edge rolls on past a smooth
@@ -165,7 +168,7 @@ impl Support {
             side,
             rail,
             analytic: None,
-            lead: None,
+            leads: None,
         }
     }
 
@@ -185,7 +188,7 @@ impl Support {
             side,
             rail,
             analytic: Some(analytic),
-            lead: None,
+            leads: None,
         }
     }
 
@@ -198,22 +201,34 @@ impl Support {
             side: self.side,
             rail,
             analytic: self.analytic.clone(),
-            lead: self.lead.clone(),
+            leads: self.leads.clone(),
         }
     }
 
-    /// The same support led from the face rolled off by `lead` (row `PF5145`).
+    /// The same support led from the face rolled off by `lead` too (row `PF5145`): a link
+    /// run on past both its ends is led past each by its own ([`RolledOff::past`], row
+    /// `PF6113`).
     #[must_use]
     pub fn led_by(mut self, lead: RolledOff) -> Self {
-        self.lead = Some(Arc::new(lead));
+        let mut leads = self.leads.as_deref().cloned().unwrap_or_default();
+        leads.push(lead);
+        self.leads = Some(Arc::new(leads));
         self
     }
 
     /// The face rolled off before this support, where a chamfer held from the edge rolled on
-    /// ([`Support::led_by`]).
+    /// ([`Support::led_by`]): the first, where it is led past both its ends.
     #[must_use]
     pub fn lead(&self) -> Option<&RolledOff> {
-        self.lead.as_deref()
+        self.leads.as_deref().and_then(|l| l.first())
+    }
+
+    /// The face rolled off at spine parameter `t` ([`RolledOff::holds`]).
+    #[must_use]
+    pub fn lead_at(&self, t: f64) -> Option<&RolledOff> {
+        self.leads
+            .as_deref()
+            .and_then(|l| l.iter().find(|l| l.holds(t)))
     }
 
     /// The analytic surface this support's surface stands for, where one was given

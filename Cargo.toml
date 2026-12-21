@@ -3,6 +3,11 @@
 resolver = "2"
 members = [
     "crates/scx-num",
+    "crates/scx-field",
+    "crates/scx-field-eval",
+    "crates/scx-field-mesh",
+    "crates/scx-field-gpu",
+    "crates/scx-hybrid",
     "crates/scx-profile",
     "crates/scx-nurbs",
     "crates/scx-algo",
@@ -75,6 +80,11 @@ exclude = ["crates/scx-pin-record", "crates/scx-bench", "crates/scx-lab", "crate
 # scx-difftest is built only when asked for (`-p scx-difftest`).
 default-members = [
     "crates/scx-num",
+    "crates/scx-field",
+    "crates/scx-field-eval",
+    "crates/scx-field-mesh",
+    "crates/scx-field-gpu",
+    "crates/scx-hybrid",
     "crates/scx-profile",
     "crates/scx-nurbs",
     "crates/scx-algo",

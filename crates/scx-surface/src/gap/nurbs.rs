@@ -185,7 +185,7 @@ fn shifted(j: Jet2, o: Ivl) -> Jet2 {
 
 /// `S(u(t), v(t))` and its first two derivatives in `t` over a piece, by the chain rule
 /// from `S`'s partials over the box `(u, v)` lies in.
-fn chain(s: &SurfaceJet<[Ivl; 3], 2>, u: Jet2, v: Jet2) -> Option<[Jet2; 3]> {
+pub(super) fn chain(s: &SurfaceJet<[Ivl; 3], 2>, u: Jet2, v: Jet2) -> Option<[Jet2; 3]> {
     let (s00, s10, s01) = (s.get(0, 0)?, s.get(1, 0)?, s.get(0, 1)?);
     let (s20, s11, s02) = (s.get(2, 0)?, s.get(1, 1)?, s.get(0, 2)?);
     let (uu, uv, vv) = (sq(u.d1), u.d1 * v.d1, sq(v.d1));

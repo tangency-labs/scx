@@ -139,26 +139,12 @@ impl Joint<'_> {
     ) -> Result<Result<(f64, f64), BoundMiss>, BeadError> {
         let law = LegLaw::whole(legs);
         let [a, b] = span;
-        // both sides' toes at the same parameters: a side's pieces are cut by the roots'
-        // distances, the same for both
-        let mut works = Vec::with_capacity(2);
-        for i in 0..2 {
-            let Ok((work, _)) = self.side_pieces(i, law, a, b, budget, cx)? else {
-                return Ok(Err(BoundMiss::NotProved));
-            };
-            works.push(work);
-        }
-        let (Some(one), Some(two)) = (works.first(), works.get(1)) else {
+        // both sides on one partition, their parameters matched
+        let Some(paired) = self.paired_pieces(law, a, b, budget, cx)? else {
             return Ok(Err(BoundMiss::NotProved));
         };
-        if one.len() != two.len() {
-            return Ok(Err(BoundMiss::NotProved));
-        }
-        let mut work: Vec<([[Toe; 2]; 2], usize)> = one
-            .iter()
-            .zip(two)
-            .map(|(&(a1, b1, _), &(a2, b2, _))| ([[a1, a2], [b1, b2]], 0))
-            .collect();
+        let mut work: Vec<([[Toe; 2]; 2], usize)> =
+            paired.into_iter().map(|ends| (ends, 0)).collect();
         let mut parts = Vec::with_capacity(work.len());
         while let Some((ends, depth)) = work.pop() {
             cx.stop.check()?;

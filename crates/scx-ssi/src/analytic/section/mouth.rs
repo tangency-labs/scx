@@ -479,8 +479,8 @@ fn cone(
 }
 
 /// The mouth of two cylinders `a` over `ae` and `b` over `be` whose axes run parallel within
-/// `tol`, touching along a line within `tol` and past `-zone` (side by side, or the smaller
-/// inside the larger), curves in `a`'s order then `b`'s (module docs, PF2995): `None` for any
+/// `tol`, touching along a line: a gap under `zone`, or a lens proved thinner than it (side by
+/// side, or the smaller inside the larger), curves in `a`'s order then `b`'s (module docs, PF2995): `None` for any
 /// other pair.
 ///
 /// The lines lie on the smaller cylinder (`a` for equal radii) where it stands the zone off
@@ -511,8 +511,9 @@ pub(in crate::analytic) fn cylinders(
         r: [r_s, r_l],
         delta,
         c,
+        depth: lens,
         ..
-    } = Parallel::of(&small, &large, tol)?;
+    } = Parallel::of(&small, &large, tol, zone)?;
     if !matches!(delta.partial_cmp(&(0.5 * zone)), Some(Less)) {
         return None;
     }
@@ -526,7 +527,9 @@ pub(in crate::analytic) fn cylinders(
     let inn = d - (r_l - r_s);
     let inside = inn < out;
     let depth = out.min(inn);
-    if !(depth <= tol && depth > -zone) {
+    // A touch: a gap under the zone, or a lens proved thinner than it (`Depth`, the depth
+    // rule `circles` reads by); a lens at the zone or deeper is two crossings, no mouth.
+    if !(depth > -zone && lens.under(depth, r_s + r_l + 2.0 * d, tol)) {
         return None;
     }
     // The larger's circle moved towards the smaller by the zone less the tilt's reach.

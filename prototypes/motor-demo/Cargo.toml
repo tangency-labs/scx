@@ -1,0 +1,19 @@
+# Written for solidcorex.
+[package]
+name = "motor-demo"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+[dependencies]
+scx-num = { path = "../../crates/scx-num" }
+scx-brep = { path = "../../crates/scx-brep" }
+scx-step = { path = "../../crates/scx-step" }
+scx-p21 = { path = "../../crates/scx-p21" }
+scx-tess = { path = "../../crates/scx-tess" }
+scx-field = { path = "../../crates/scx-field" }
+scx-field-eval = { path = "../../crates/scx-field-eval" }
+scx-field-mesh = { path = "../../crates/scx-field-mesh" }
+scx-hybrid = { path = "../../crates/scx-hybrid" }
+scx-surface = { path = "../../crates/scx-surface" }

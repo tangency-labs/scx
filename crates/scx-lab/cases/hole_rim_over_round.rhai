@@ -16,6 +16,26 @@
 // d = 10 (pi/2 - pi/6) = 10 pi / 3 = 10.472 (PF5366): every d up to there is expected to
 // BUILD.
 //
+// How large d may be (hole-rim-range-1, 12-20). A chamfer's foot runs d along each face's
+// section (D59) and the hole's wall is continued below the bottom, so the wall never limits
+// it; the chain on the other side does: top, round, left face (10 - R tall) and its end at
+// the bottom edge, or the top's edge at the front and back faces. Each section has its own
+// room; past it there is no foot, the hole breaks out, and the expected outcome is a refusal
+// of the size. Expected local limits at y = 25: R 10, hx 10: 10 pi / 3 = 10.471976 (the
+// round's lower end); R 8: 8 (pi/2 - asin(3/8)) + 2 = 11.491196; R 6: 6 (pi/2 - asin(1/6))
+// + 4 = 12.420089: a chamfer up to these is expected to build, past them to be refused. At
+// hx 20 the front and back sections have 25 - 5 = 20, so 20 is the slider's common
+// exploration limit; other sections can be longer (at hx 20, R 10, the left one at y = 25
+// runs 5 on the flat top, then along the round, so d 12 puts its foot 7 down the round).
+// A round's ball touches the wall and the chain: at hx = R = 10 its centre at y = 25 is
+// (5 - d, sqrt(75 - 30 d)), so two-point contact holds to d = 2.5 (the ball dips below the
+// bottom past (sqrt(1200) - 30) / 2 = 2.3205), but the regular envelope folds first: the
+// centre curve's radius of curvature there, b h / a (b = 5 + d, a = 10 - d, h = sqrt(75 -
+// 30 d)), equals d at 2.3036 (PF6117). A round is expected to build to 2.3; past 2.3036 the
+// expected outcome is open (a trimmed envelope or a refusal, PF6117). At hx 20 the rounds
+// (round_large) reach 11 at R 4 in both kernels; larger rounds scx builds where the pin
+// refuses are suspect (PF6114).
+//
 // Expected (closed form, distance along each face): d 8: 21698.958397 mm^3; d 9: 21250.603204;
 // d 10: 20749.4388; d 10 pi / 3: 20503.439849 (truths of PF5366, n 40, nr 64). The pin builds d 8 to its own setback law
 // (21705.536770) and refuses d 9 and up; scx builds the truths at d 8 and 9 and refuses d 10
@@ -25,7 +45,9 @@ describe("hole_rim_over_round", "A hole's rim chamfered where it runs over an ea
 
 let R  = param("R", 10.0, #{ min: 4.0, max: 10.0, unit: "mm" });
 let hx = param("hx", 10.0, #{ min: 6.0, max: 20.0, unit: "mm" });
-let d  = param("d", 8.0, #{ min: 0.5, max: 10.5, unit: "mm" });
+// d's cap is a common exploration limit, 20 (the front and back sections at hx 20, derived
+// above); each section's own room is the expected limit, past which the blend is refused.
+let d  = param("d", 8.0, #{ min: 0.5, max: 20.0, unit: "mm" });
 let second = choice("second", "chamfer", ["none", "chamfer", "round"]);
 
 let m = box(frame([-10.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 60.0, 50.0, 20.0);
@@ -46,6 +68,21 @@ if second != "none" {
 sweep("grid", #{ d: [2.0, 4.0, 8.0, 8.6, 9.0, 10.0], hx: [8.0, 10.0, 12.0], second: ["chamfer"] });
 sweep("through", #{ d: [8.5, 8.7, 9.0, 9.5, 9.9, 10.0, 10.2, 10.4, 10.471975511965976] });
 sweep("round", #{ d: [1.0, 2.0, 3.0], second: ["round"] });
+// the round's own limit at the defaults: expected to build to 2.3 (the envelope folds at
+// 2.3036); both kernels refuse from 2.31, though contact holds to 2.5 (PF6117)
+sweep("round_limit", #{ d: [2.2, 2.3, 2.31, 2.33, 2.35, 2.4, 2.45, 2.5, 2.6], second: ["round"] });
+// rounds far larger where the hole is on the top plane: both kernels build to 11 at R 4;
+// scx's builds past the room the pin refuses are suspect (PF6114)
+sweep("round_large", #{ d: [3.0, 5.0, 7.5, 9.0, 11.0, 12.0], hx: [20.0], R: [4.0, 10.0], second: ["round"] });
+// the chamfer at the break-out and past it (10 pi / 3 at R 10), and where R < 10 leaves a left
+// face, the foot passing the round's lower end onto it (R 8: 9.491 down the round, 11.491 to
+// the bottom; R 6: 8.420, 12.420)
+sweep("break_out", #{ d: [10.4, 10.45, 10.47, 10.5, 11.0, 12.0], second: ["chamfer"] });
+sweep("left_face", #{ d: [9.0, 9.4, 9.6, 10.5, 11.4, 11.6], R: [8.0], second: ["chamfer"] });
+sweep("left_face_6", #{ d: [8.0, 8.6, 10.0, 12.0, 12.5], R: [6.0], second: ["chamfer"] });
+// the largest chamfers: hx 20, the hole on the top plane; the front and back feet reach the
+// edges at 20, the left one at y = 25 runs 5 on the top then down the round (PF6119)
+sweep("chamfer_large", #{ d: [10.0, 12.0, 15.0, 19.0, 20.0], hx: [20.0], second: ["chamfer"] });
 
 // The points proposed for pinning: each is pinned only once a person approves its body in
 // the viewer (`scx-lab record`).

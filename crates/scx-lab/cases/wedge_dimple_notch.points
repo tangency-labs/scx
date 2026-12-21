@@ -70,3 +70,66 @@ point curves_chamfer
   pin {"area":1868.7821831589495,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":2807.9324068621704}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point wide_round_1_5
+  note Brett's case-lab report (12-21): the smaller dimple (R 9.2) rounded 1.5: the rounds' rails cross the dimple's rim on the slope: the pin trims them there, 17 faces; scx the same since PF6220.
+  row PF6220
+  mode sample
+  param R 9.2
+  param blend round
+  param edges all
+  param nurbs off
+  param r 1.5
+  pin {"area":1871.324934159112,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2880.1084275018884}
+  expect match
+
+point wide_round_2
+  note Brett's case-lab report (12-21): the smaller dimple (R 9.2) rounded 2: the pin builds 17 faces; scx the same under Sample since PF6220 (whatever the order of the picks, PF6256). Under Prove scx refuses it: wide_round_2_prove (PF6279).
+  row PF6220
+  mode sample
+  param R 9.2
+  param blend round
+  param edges all
+  param nurbs off
+  param r 2.0
+  pin {"area":1865.0992340841865,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194553}
+  expect match
+
+point wide_round_2_prove
+  note wide_round_2 under Prove: scx refuses it at the united rounds' NURBS edge (the side round's torus cut by the ceiling plane, the same torus and plane again in the next region: scx-boolean's coincident faces along a NURBS edge); the pin builds 17 faces.
+  row PF6279
+  mode prove
+  param R 9.2
+  param blend round
+  param edges all
+  param nurbs off
+  param r 2.0
+  pin {"area":1865.0992340841865,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194553}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_crease","node":7,"outcome":"blend_crease","rank":0,"volume":null}
+
+point wide_chamfer_1_5
+  note Brett's case-lab report (12-21): the smaller dimple (R 9.2) chamfered 1.5: scx refuses (blend_corner), the pin builds 15 faces.
+  row PF6220
+  mode sample
+  param R 9.2
+  param blend chamfer
+  param edges all
+  param nurbs off
+  param r 1.5
+  pin {"area":1876.2792820700204,"edges":39,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":2879.636550085809}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_corner","node":7,"outcome":"blend_corner","rank":0,"volume":null}
+
+point wide_chamfer_2
+  note Brett's case-lab report (12-21): the smaller dimple (R 9.2) chamfered 2: scx refuses (blend_corner), the pin builds 15 faces.
+  row PF6220
+  mode sample
+  param R 9.2
+  param blend chamfer
+  param edges all
+  param nurbs off
+  param r 2.0
+  pin {"area":1869.0094595245162,"edges":39,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":2857.404669165269}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_corner","node":7,"outcome":"blend_corner","rank":0,"volume":null}

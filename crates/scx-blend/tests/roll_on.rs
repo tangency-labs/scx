@@ -517,8 +517,13 @@ fn a_turn_under_the_pins_tolerance_runs_on_as_one_chain() {
 /// squared. Nothing stands between the two links past the crossing: the links meet at the
 /// crossing's section, as the pin's Join puts them, however far from the join it is, and no
 /// roll-on piece is built (rows `PF528`, `PF1006`, `PF1017`). The faces, edges and vertices
-/// are the pin's (10/22/14) at every lean, rounds of 1 as chamfers, and the plan reads no
-/// crossing at the join. At a lean of 3e-5 outward the crossing is 3e-6 from the join, inside
+/// are the pin's (10/22/14) at every lean for rounds of 1, and the plan reads no crossing at
+/// the join. The chamfer's round link runs on past its joint (the round's front edge meeting
+/// the top's) to the crossing. Leaning out by 1e-2 and more the held section turns across
+/// the joint's section and the face is split there, a face, three edges and two vertices
+/// more (11/25/16, row `PF6113`, t2 1221zzNF); leaning in, or out by 1e-3 and less, its two
+/// pieces meet there with one normal to within the tolerance across the section, a
+/// representation joint, and nothing splits (t2 1221zzOZ). At a lean of 3e-5 outward the crossing is 3e-6 from the join, inside
 /// the tolerance, and no crossing is read: the front plane cuts the round at the
 /// approximation tolerance, under the bound [`a_turn_under_the_pins_tolerance_runs_on_as_one_chain`]
 /// holds (3.5e-6 off here; the pin is 7.5e-6 off).
@@ -547,7 +552,13 @@ fn a_smooth_crossing_onto_the_next_links_face_meets_at_its_section() {
             .collect();
         assert_eq!(read, [0; 3], "{lean}");
         let (counts, taken) = counted(&body, &ask);
-        assert_eq!(counts, [10, 22, 14], "{lean}");
+        // the round link's face split at its joint where the section turns across it
+        let want = if lean >= 1e-2 {
+            [11, 25, 16]
+        } else {
+            [10, 22, 14]
+        };
+        assert_eq!(counts, want, "{lean}");
         taken
     };
     let square = taken(0.0);
@@ -617,7 +628,9 @@ fn a_wall_leaning_past_the_pins_ten_degrees_leaves_no_run_unsettled() {
 ///   are the top and the front), 9.1e-6 and 1.3e-4 away.
 ///
 /// The built body has its vertex there, within the approximation tolerance its rails are
-/// traced to, is a Full-clean solid, and keeps the 10 faces, every run settled, at every lean
+/// traced to, is a Full-clean solid, and keeps the 10 faces leaning in and 11 leaning out
+/// (the round link's face split at its joint, which the section turns across there: row
+/// PF6113), every run settled, at every lean
 /// under Sample (SolidCraft's default) and at every lean but -5 under Prove (open:
 /// [`a_wall_leaning_past_the_pins_ten_degrees_leaves_no_run_unsettled`]).
 #[test]
@@ -636,7 +649,9 @@ fn a_leaning_walls_rails_meet_on_the_seam_where_one_crosses() {
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
         assert!(found.is_clean(), "{lean} {proofs:?}: {found:?}");
-        assert_eq!(out.faces().count(), 10, "{lean} {proofs:?}");
+        // leaning out, the round link's face split at its joint (row PF6113)
+        let want = if lean > 0.0 { 11 } else { 10 };
+        assert_eq!(out.faces().count(), want, "{lean} {proofs:?}");
         let s = lean / 10.0;
         let meet = match LEANING_OUT_MEET
             .iter()
@@ -810,15 +825,19 @@ fn a_held_chamfers_foot_rolled_off_onto_the_top_stands_its_length_along_in_both_
             let tol = body.resolution().approx().mm();
             let out = inserted_under(&body, &front(&body, &[0, 1, 2]), proofs).unwrap();
             let nets = held_nets(&out);
-            assert_eq!(nets.len(), 1, "{lean} {proofs:?}");
-            let net = &nets[0];
-            let blend = net.blend();
+            // the link's face split at its end's joint (row PF6113): its piece run on past it
+            assert_eq!(nets.len(), 2, "{lean} {proofs:?}");
+            let blend = nets[0].blend();
             let led = (blend.supports().iter())
                 .position(|sp| sp.lead().is_some())
                 .unwrap();
             let Some((joint, false)) = blend.supports()[led].lead().and_then(|l| l.past) else {
                 panic!("{lean} {proofs:?}: no lead past the link's end");
             };
+            let net = nets
+                .iter()
+                .find(|n| n.along().min() < joint)
+                .unwrap_or_else(|| panic!("{lean} {proofs:?}: no piece before {joint}"));
             let t0 = net.spans()[0].along().min();
             assert!(t0 < joint, "{lean} {proofs:?}: {t0} {joint}");
             for k in 0..48 {

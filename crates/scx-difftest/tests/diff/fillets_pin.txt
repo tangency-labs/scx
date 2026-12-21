@@ -1,4 +1,4 @@
-# pin 040be9a5127482adbe824ff0e2f1ffcc74863475 driver d7323f3f575e5a1f
+# pin 784a872481eee3be5b3753a780bad1aa2a809038 driver d7323f3f575e5a1f
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -123,7 +123,7 @@
 24294-round-corners-of-closed-over-pocket%235 a4ef3b6312b83a3a built ok 40def89585d6aac9 ok
 24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc%235 cb26da2e8aa84e90 built ok 40dee6fbc68c356d ok
 24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards%235 e40fd25552aed51c built ok 40a7b18e8fcc7174 ok
-24512-round-end-misses-tangency-by-1e-4-rad%235 0e5dab1d1ce66af6 refused a%20face%20beside%20the%20blend%27s%20edge%20narrows%20to%20a%20point%20at%20%2826.837%2c%2032.308%2c%202.000%29%2c%20where%20the%20edge%20touches%20another%20edge%20of%20that%20face%20tangentially%2c%20so%20no%20blend%20of%20any%20size%20fits%20there
+24512-round-end-misses-tangency-by-1e-4-rad%235 0e5dab1d1ce66af6 built ok 40dda19b24e0813a ok
 24691-chamfer-distance-angle-slot-rim-running-into-post-foot%235 05b2bef7e1f1a600 built ok 40cfb353b3cbcc2d ok
 24691-chamfer-two-distances-slot-rim-running-into-post-foot%235 190f6658f10f7b77 built ok 40cfb353b3cbcc2d ok
 2498-fillet-tiny-end-edges-rounded-rectangle%233 6bdd4c83f1b6c24a built ok 409aec4c090823b6 ok
@@ -148,6 +148,24 @@
 2903-original-rim-chamfer%230 dcf931a6c4bf9e6c built ok 40d537b96f9d0632 ok
 2903-original-rim-round%230 9ddc6353ca801922 built ok 40d53a6fbe968131 ok
 2907-chamfer-two-end-outlines-rounded-top%233 398461ef2f60cacf built ok 40d706c47470ecfc ok
+29970-cone-rim-bore-d20-0-top-only%236 1a64109718373da1 built ok 40e9c8fce2ffa145 ok
+29970-cone-rim-bore-d24-39-foot-then-top%236 df3cd38a1f7d9c40 built ok 40e791ae02c49517 ok
+29970-cone-rim-bore-d24-39-foot-then-top%238 2c636525e87518a0 built ok 40e7851cc4cb12ca ok
+29970-cone-rim-bore-d24-39-top-only%236 dadf12699ecdba18 built ok 40e764c771d9c5e3 ok
+29970-cone-rim-bore-d24-39-top-then-foot%236 dadf12699ecdba18 built ok 40e764c771d9c5e3 ok
+29970-cone-rim-bore-d24-39-top-then-foot%238 aecde4fe1bd93443 built ok 40e7851cc4cb12c9 ok
+29970-cone-rim-bore-d24-3999-top-only%236 5d7660fd735123da built ok 40e76342fa1bdeeb ok
+29970-cone-rim-bore-d24-4-foot-then-top%236 dde036c6918e465b built ok 40e790259e4c2d0d ok
+29970-cone-rim-bore-d24-4-foot-then-top%238 807336744b11d0d1 built ok 40e783946052aac1 ok
+29970-cone-rim-bore-d24-4-top-only%236 328b987a02a43ea3 built ok 40e7633f0d615ddb ok
+29970-cone-rim-bore-d24-4-top-then-foot%236 328b987a02a43ea3 built ok 40e7633f0d615ddb ok
+29970-cone-rim-bore-d24-4-top-then-foot%238 eb62d022ae2293e6 built ok 40e783946052aac1 ok
+29970-cone-rim-bore-d24-4001-top-only%236 0ba3cae67657509c built ok 40e7633b20a5ceec ok
+29970-cone-rim-bore-d24-41-foot-then-top%236 d6636a08fb97f92f built ok 40e78e9d10a65579 ok
+29970-cone-rim-bore-d24-41-foot-then-top%238 983d8b1b6dca3aa5 built ok 40e7820bd2adf10d ok
+29970-cone-rim-bore-d24-41-top-only%236 b4b6f7ec422a69e7 built ok 40e761b67fbca426 ok
+29970-cone-rim-bore-d24-41-top-then-foot%236 b4b6f7ec422a69e7 built ok 40e761b67fbca426 ok
+29970-cone-rim-bore-d24-41-top-then-foot%238 9263c664fbe2b71a built ok 40e7820bd2adf10f ok
 31207-fillet-closed-tangent-chain-pinching-at-a-revolve-boss%232 c72f3d8c66561603 built ok 40d078be4c41eb8d ok
 31367-fillet-closed-tangent-chain-pinching-at-a-three-edge-vertex%232 5a538b1e30244d10 built ok 40b7899a876e3e1d ok
 31466-fillet-round-r0-25-traced-from-where-a-torus-and-a-cone-touch%232 e7cd3caa3920c9da built ok 40f589ba2c91d36e ok
@@ -361,7 +379,7 @@ report-peg-step-front-and-concave-rounds-together-r2%235 34935e57bd232b32 built 
 report-peg-step-front-round-r2%233 92e888ceecd49d54 built ok 40c253cfad2cf953 ok
 report-round-branch-tube-under-flange-ledge%2320 164044bb3d3856e9 built ok 41102576bd7ad370 ok
 report-round-inside-corner-ending-on-coves%2313 9aaa5b62f5b1da0d built ok 40d3a86259bdd0c0 ok
-report-round-wider-than-a-round-the-edge-ends-on%235 62188f9bd0512f12 built ok 40cc2e0196c9601b ok
+report-round-wider-than-a-round-the-edge-ends-on%235 62188f9bd0512f12 built ok 40cc2e0196c96018 ok
 rim-round-chamfer-edge-and-cone-end-r1%230 48670af1448dbf2e built ok 40c946cbd6738ea7 ok
 rim-round-chamfer-edge-capped-at-cone-r1%230 6910f5cfe3114405 built ok 40c947a61a1a3c86 ok
 rim-round-chamfer-edge-into-cone-edge-r1%230 7bb2d8801abfa1b8 built ok 40c945cb8406d39e ok

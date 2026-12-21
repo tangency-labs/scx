@@ -940,6 +940,94 @@ fn a_frustum_rim_rounded_to_its_axis_names_no_sphere_it_does_not_define() {
     }
 }
 
+/// Two rounds end at a spline corner with a collapsed side. The
+/// adjacent cylinder meets it along a planar trim. Disturb only the
+/// interior controls, keeping the shared trim and its tangents.
+#[test]
+fn a_mixed_corner_meets_the_wall_only_at_its_boundary() {
+    use scx_blend::{BlendOptions, TurnChoice, blend_with};
+    use scx_brep::op::PlainCx;
+    use scx_check::{Finding, Undecided};
+    use scx_num::math::Affine;
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = scx_record::read_text(
+        include_str!("data/mixed_landing.txt"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let ask = BlendAsk {
+        edges: vec![EdgeId::from_raw(25), EdgeId::from_raw(12)],
+        size: Size::Radius(mm(0.25)),
+        section: Section::Circle,
+    };
+    let options = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    let body = blend_with(&b, &[ask], &options, cx).unwrap().done.body;
+    let (corner, net) = body
+        .faces()
+        .find_map(|f| match f.surface() {
+            Surface::Nurbs(n) => Some((f.id(), n)),
+            _ => None,
+        })
+        .unwrap();
+    let adjacent = body
+        .face(corner)
+        .unwrap()
+        .uses()
+        .filter(|u| {
+            u.edge()
+                .fins()
+                .any(|g| matches!(body.face(g.face).unwrap().surface(), Surface::Cylinder(_)))
+        })
+        .count();
+    assert_eq!(adjacent, 2);
+    let mut points = net.points().clone();
+    for row in 3..9 {
+        for p in &mut points.row_mut(row).unwrap()[35..45] {
+            p[2] += 0.005;
+        }
+    }
+    let mut draft = body.edit();
+    draft.face_mut(corner).unwrap().surface =
+        Surface::Nurbs(std::sync::Arc::new(net.with_points(points).unwrap()));
+    let pushed = draft.finish(&doc).unwrap().0;
+    for map in [
+        Affine::translation(Vec3::ZERO),
+        Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.51).unwrap(),
+        Affine::reflection(Point3::ORIGIN, Vec3::Y).unwrap(),
+    ] {
+        for (stock, clean) in [(&body, true), (&pushed, false)] {
+            let mut draft = stock.edit();
+            draft.transform(&map, &doc).unwrap();
+            let moved = draft.finish(&doc).unwrap().0;
+            let report = scx_check::faces_cross(&moved, cx).unwrap();
+            // The plane at the pole is a separate pair. Check the
+            // spline against each of its adjacent cylinders here.
+            let pair = |a, b| {
+                let wall = if a == corner {
+                    b
+                } else if b == corner {
+                    a
+                } else {
+                    return false;
+                };
+                matches!(moved.face(wall).unwrap().surface(), Surface::Cylinder(_))
+            };
+            let crossing = report
+                .list
+                .iter()
+                .any(|f| matches!(f, Finding::FacesCross { a, b, .. } if pair(*a,*b)));
+            let undecided = report.undecided.iter().any(|f| matches!(f, Undecided::SsiRefused {a,b,..} | Undecided::FacesCross {a,b,..} | Undecided::FacesTangent {a,b,..} if pair(*a,*b)));
+            assert_eq!(clean, !crossing && !undecided, "{report:?}");
+        }
+    }
+}
+
 /// Synthetic stock from an edge-edit sequence. Union a centred
 /// 21 x 24 x 19 block and a Z cylinder (r 7, h 13, centre -11,3,5).
 /// Turn edges 18 and 8 about Y by -0.045 radians, then scale edges

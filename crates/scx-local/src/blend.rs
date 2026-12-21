@@ -308,6 +308,16 @@ pub fn identify(
         local: BTreeMap::new(),
         tangent: BTreeMap::new(),
     };
+    let result = read_chain(&mut r, face);
+    // Charge proofs even if the chain is incomplete or a proof stopped.
+    r.cx.scratch.note_charged(r.budget.used());
+    result
+}
+
+fn read_chain(
+    r: &mut Reader<'_, '_, '_>,
+    face: FaceId,
+) -> Result<Recognised<FilletChain>, LocalError> {
     let first = r.local(face)?;
     if let Local::Not(why) = first {
         return Ok(Recognised::NotRecognised { why });
@@ -948,9 +958,24 @@ fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
             let Some(across) = body.face(g) else {
                 continue;
             };
-            let k = placed
-                .iter()
-                .position(|s| s.as_ref().is_some_and(|s| on_support(s, across.surface())));
+            // Translating a rim along a ruling leaves the wall stationary.
+            // The placed support then has a different frame on the same
+            // cylinder or plane. Compare over both faces, as for chain joins.
+            let k = placed.iter().position(|s| {
+                s.as_ref().is_some_and(|s| {
+                    let actual = across.surface();
+                    on_support(s, actual)
+                        || (matches!(
+                            (s, actual),
+                            (Surface::Cylinder(_), Surface::Cylinder(_))
+                                | (Surface::Plane(_), Surface::Plane(_))
+                        ) && face.bounding_box().zip(across.bounding_box()).is_some_and(
+                            |(x, y)| {
+                                scx_surface::same_surface(s, actual, &x.union(y), body.resolution())
+                            },
+                        ))
+                })
+            });
             match k.and_then(|k| sides.get_mut(k)) {
                 Some(set) => {
                     set.insert(g);

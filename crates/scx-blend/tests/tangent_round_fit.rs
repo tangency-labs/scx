@@ -8,7 +8,8 @@
 //! at y = 9, past the tangent edge at y = 7, and its ball (larger than the R3 round it would
 //! roll inside) does not roll over onto it: the pin's crease trim refuses it across the
 //! tangent edge (`CreaseAcrossTangentEdge`) and names where its rails stay on the top
-//! (`note_fit_on_face`), 7 less the fit margin (a thousand of the edge's accuracy, 1e-5).
+//! (`note_fit_on_face`), 7: the top used up exactly (row PF6138; the pin names 7 less its fit
+//! margin, a thousand of the edge's accuracy, 1e-5).
 //! Built at a size that fits, the two rounds take `20 (1 - pi/4) (9 + r^2)` off the block.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -30,8 +31,6 @@ use scx_testkit::bodies::made;
 
 /// Where the front round's rail on the top stays on the top: the tangent edge at y = 7.
 const ON_THE_TOP: f64 = 7.0;
-/// The fit margin: a thousand of the front edge's accuracy.
-const MARGIN: f64 = 0.01;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -122,8 +121,8 @@ fn a_round_onto_a_tangent_round_fits_where_its_rail_stays_on_the_top() {
     assert_eq!(*edge, front(&b));
     // the fork's `just_under(fit, 7.0)`, and the closed form
     assert!(
-        (fits - (ON_THE_TOP - MARGIN)).abs() <= 1e-9 * ON_THE_TOP,
-        "fit {fits}, the closed form {ON_THE_TOP} less {MARGIN}"
+        (fits - ON_THE_TOP).abs() <= 1e-9 * ON_THE_TOP,
+        "fit {fits}, the closed form {ON_THE_TOP}"
     );
     // on the top, at the tangent edge y = 7
     let site = site.unwrap();
@@ -142,4 +141,7 @@ fn a_round_onto_a_tangent_round_fits_where_its_rail_stays_on_the_top() {
     // the named size builds, as does one inside it
     assert_builds(*fits);
     assert_builds(6.9);
+    // clean under the full check at the size named (row PF6138, t2 1221zzMO)
+    let at = round(&b, front(&b), *fits).unwrap();
+    crate::sc::sound("at the fit", &at);
 }

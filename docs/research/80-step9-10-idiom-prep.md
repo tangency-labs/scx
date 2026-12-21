@@ -18402,3 +18402,45 @@ The pin moves from SolidCraft da0f968e06 to 040be9a512, whose `solidcore/` is th
 **Tests.** 27 `#[test]` functions added or changed under `solidcore/` (24 added, 3 changed), and 161 in SolidCraft outside it (123 app, 7 mixed, 31 kernel) (coord sc-test-inventory, repin-c21 row, `delta-repin-c21.tsv`).
 
 **No port.** #34954 memoises a sphere span's certificate inside the pin's span-image check; scx's surface intersection has no such step to memoise.
+
+## repin-c22 as built (pin 201c9b5c48, 12-21)
+
+The pin moves from SolidCraft 040be9a512 to 201c9b5c48, whose `solidcore/` is the public mirror at 79abadee2b (tree 07e2b5cd8a). Eleven first-parent PRs touch `solidcore/` in the range.
+
+**Rows.** PF6161 #35150 (a round rolls onto a sharp edge that is neither a line nor a circle: the pin sweeps a pipe along it, a sampled fit), PF6162 #30638 (IGES faces that write one shared edge with different parameters sew: scx-iges matches a shared edge by its middle parameter's point), PF6163 (SolidCraft mixed tests of app PRs). #35296 (an equal-area G2 round's volume read on its definition) is folded into PF4099.
+
+**Re-record and cases.** `scx-pin-record`'s `record --all` against the new pin changes no recorded answer: the 45 `*_pin.txt` files take the new pin and driver header only, and `sync-pin-cases` leaves the cases as they were.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 33 bodies changed (10 ported rows turn partial: #33990 passed_features, #35150 roll_rail_over, carried_rolled, edge_support, finish, onto_edge_roll, edge_pipe_support, #33787 corner, #33583 face_section, #35296 gn_row_terms_over; `edge_interval_maximum` keeps `ported`, its change a cancel poll and the kernel argument only; the rest take a note), 36 new rows `unmapped`, none newly stale.
+
+**Tests.** 38 `#[test]` functions added or changed under `solidcore/` (21 added, 17 changed, the changed ones a new fit or kernel argument only), and 87 in SolidCraft outside it (47 app, 22 mixed, 18 kernel) (coord sc-test-inventory, repin-c22 row, `delta-repin-c22.tsv`).
+
+**No port.** #34385 (a top turned over a boss tangent to its wall meets the tangent line): scx-offset `a_top_turned_over_a_boss_tangent_inside_its_side_keeps_their_vertex` builds the pin's fixture to its closed form. #33743 reads a round's net in f64 before the crease sampler, the same answers faster; scx runs the one sampler (`scx_bodyq::crease_turns`). #35466 changes the pin's trim-tolerance goldens only.
+
+## repin-c23 as built (pin 3be001b3ab, 12-21)
+
+The pin moves from SolidCraft 201c9b5c48 to 3be001b3ab, whose `solidcore/` is the public mirror at 4f54d68098 (tree 8c57b2f866). One first-parent PR touches `solidcore/` in the range: #35311, the welds release.
+
+**Rows.** PF6260 (the per-corner outside-corner pick, mitre changes and `CornerRead`), PF6257 (weld stops W19/W20, `weld_among_along`, a toe over a hole, `MeetRead.points` and the joined angle range) and PF6258 (the SolidCraft weld tests of #35311, the sc-port batch). Ported here: the prism fill's run-out (repin-c23-2, scx-planar `FillOptions::run_out`), and in scx-weld the ruling clearance of an arc against a cylinder where the other face is a plane square to its axis (a blind hole's corner, a bulkhead in a bent channel: `Joint::ruling_clear`) and the long piece (a straight stretch on a plane tried as one piece first: `Joint::long_piece`, `cut_stretch`) (repin-c23-3). The per-corner outside-corner pick and its read-back (`OutsideCorners`, `CornerRead`) are not ported this cycle (PF6260).
+
+**Re-record and cases.** `scx-pin-record`'s `record --all` against the new pin changes no recorded answer: the 45 `*_pin.txt` files take the new pin and driver header only, and `sync-pin-cases` leaves the cases as they were.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 42 bodies changed, 22 of them a profiling scope only (noted speed, naming or layout only); 5 ported rows turn partial, each noting its missing work: fill `build` and `check_input` (the two run-outs and their checks, repin-c23-2), `arc_unproved` (ruling clearance), `side_work` (the long piece) and `prove_work` (its cut) (repin-c23-3); `corner_beads` and `meet_read` were partial already (PF6260 the per-corner pick, mitre changes and `CornerRead`; PF6257 the stops, toe over a hole, joint points and `joined_range`); 105 rows added, 92 of them cad-geom layout (strip, chain, arc fit, path, carried) not needed and 13 unmapped, `cad_geom::chain::even_steps` among them now not needed (an app helper); `angle_range_and` newly stale; `side_edges` stays ported (scx edges own their curves, so the pin's evaluation-curve fix has nothing to fix).
+
+**Tests.** 38 `#[test]` functions under `solidcore/` (29 added, 8 changed, 1 removed; 23 of them cad-geom layout, app-only), and 648 in SolidCraft outside it (341 app, 283 mixed, 24 kernel) (coord sc-test-inventory, repin-c23 row, `delta-repin-c23.tsv`).
+
+**No port.** `cylinder_rim_falls` (the pin decides a rim on a cylinder from its axis, a speed path: an imported I-beam web's holes took minutes piece by piece): scx's edge convexity proves a round hole's rim as any other, and `faces_tell_their_holes_from_bosses_and_ends` takes the pin's round hole and stud lines. The 22 profiling scopes.
+
+## repin-c24 as built (pin 784a872481, 12-21)
+
+The pin moves from SolidCraft 3be001b3ab to 784a872481, whose `solidcore/` is the public mirror at ed5186d873 (tree b013afb310). 27 first-parent PRs touch `solidcore/` in the range (+15154/-352).
+
+**Rows.** PF6304 (S, #33954 midsurface ray pruning), PF6305 (S, #34131 crossing faces check), PF6306 (#30218), PF6307 (#33449), PF6308 (#34981), PF6309 (#33673), PF6310 (#33359), PF6311 (#33068), PF6312 (#35330), PF6313 (#34975), PF6314 (#32974), PF6315 (#30423), PF6316 (#35153), PF6317 (#33562), PF6318 (#34293), PF6319 (#33901), PF6320 (#35498), PF6321 (SolidCraft tests of app PRs, the sc-port batch). App-only: #30541, #33073, #33040, #33455 (cad-geom); doc-only: #32815. Ported here as tests (repin-c24-2): #33888, #34747, #35763.
+
+**Re-record and cases.** `scx-pin-record`'s `record --all` against the new pin: the `*_pin.txt` files take the new pin header; answers changed in `fillets_pin` (24512 round end now built, #34975; 24 new 29970 cone-rim-bore cases, #30423), `fillets_bt_pin` (4047 chamfers at 6 and 9.99 degrees now built), `taper_pin` (`v-notch-splits`: the drafted notch's two parts, #33901), and last-bit volume changes in `booleans_pin`, `booleans_pin_tests_pin` and `fillets_pin_tests_pin`. `sync-pin-cases` adds the 24 #30423 kernel cases and the changed 24512 case.
+
+**PF6315 gap (#30423, 29970 cone rim to bore rim).** Nine of the twelve new cases build to truth on scx. The three bore-tangent d24-4 cases stop where the pin builds every blend call (`built ok` in the new recording): scx's `blend_dropping` call is `unsupported blend_ring`. The first unsupported call per case, as `rig_count.txt` records it: `fillets/29970-cone-rim-bore-d24-4-top-only` #6; `fillets/29970-cone-rim-bore-d24-4-top-then-foot` #6 (its #8 builds on the recorded operand in isolation, but the chain stops at #6); `fillets/29970-cone-rim-bore-d24-4-foot-then-top` #8. The whole-case `rig=pass` suffix is the source rig's result, not scx's. These are gaps owned by PF6315, not agreement: its owner closes it when all three build (each case's whole-case row and the unsupported call rows above turn `built`).
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 76 bodies changed (20 ported rows turn partial, 7 partial, 39 replaced and 7 not-needed rows noted), 131 rows added unmapped, none gone.
+
+**Tests.** 91 `#[test]` functions under `solidcore/` (75 added, 14 changed, 2 removed) and 349 in SolidCraft outside it (264 app, 43 mixed, 42 kernel) (coord sc-test-inventory, repin-c24 row, `delta-repin-c24.tsv`).

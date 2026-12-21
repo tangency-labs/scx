@@ -1,0 +1,439 @@
+points 1
+pin 3be001b3ab
+
+point slit_only
+  note The block and its through slit (e 2, w 3, d 4), no blend: 60*20*10 - 60*3*4 = 11280.
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend none
+  param d 4.0
+  param e 2.0
+  param ends through
+  param g 3.0
+  param nurbs off
+  param s 1.0
+  param w 3.0
+  pin {"area":4456.0,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":11280.0}
+  expect match
+
+point slit_only_nurbs
+  note NURBS twin of slit_only: The block and its through slit (e 2, w 3, d 4), no blend: 60*20*10 - 60*3*4 = 11280.
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend none
+  param d 4.0
+  param e 2.0
+  param ends through
+  param g 3.0
+  param nurbs on
+  param s 1.0
+  param w 3.0
+  pin {"area":4456.0,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":11280.0}
+  expect match
+
+point chamfer_1
+  note The default: through slit, rims chamfered 1 < e = 2: 11280 - 60*(2*1/2) = 11220 (exact).
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends through
+  param g 3.0
+  param nurbs off
+  param s 1.0
+  param w 3.0
+  pin {"area":4383.705627484771,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":11220.0}
+  expect match
+
+point chamfer_1_nurbs
+  note NURBS twin of chamfer_1: The default: through slit, rims chamfered 1 < e = 2: 11280 - 60*(2*1/2) = 11220 (exact).
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends through
+  param g 3.0
+  param nurbs on
+  param s 1.0
+  param w 3.0
+  pin {"area":4383.705627484771,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":11220.0}
+  expect match
+
+point knife_edge
+  note s = e = 2: the chamfer's top foot is the side face's top edge, the wall's top a knife edge: 11280 - 60*(2^2) = 11040 (exact).
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends through
+  param g 3.0
+  param nurbs off
+  param s 2.0
+  param w 3.0
+  pin {"area":4307.411254969542,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":11040.0}
+  expect match
+
+point knife_edge_nurbs
+  note NURBS twin of knife_edge: s = e = 2: the chamfer's top foot is the side face's top edge, the wall's top a knife edge: 11280 - 60*(2^2) = 11040 (exact).
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends through
+  param g 3.0
+  param nurbs on
+  param s 2.0
+  param w 3.0
+  pin {"area":4307.411254969543,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":11040.0}
+  expect match
+
+point run_on
+  note s 3 > e 2: D59's plane runs on and cuts the side face (lowered to z 9); 11280 - 60*(3^2 - (3-2)^2/2) = 10770 (exact).
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends through
+  param g 3.0
+  param nurbs off
+  param s 3.0
+  param w 3.0
+  pin {"area":4143.264068711928,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10770.0}
+  expect match
+
+point run_on_nurbs
+  note NURBS twin of run_on: s 3 > e 2: D59's plane runs on and cuts the side face (lowered to z 9); 11280 - 60*(3^2 - (3-2)^2/2) = 10770 (exact). With geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 3 (PF6003).
+  row PF6003
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends through
+  param g 3.0
+  param nurbs on
+  param s 3.0
+  param w 3.0
+  pin {"area":4143.264068711927,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10770.0}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6003 verdict right=analytic
+  equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both.
+
+point run_on_prove
+  note run_on under Prove: 10770 (exact).
+  mode prove
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends through
+  param g 3.0
+  param nurbs off
+  param s 3.0
+  param w 3.0
+  pin {"area":4143.264068711928,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10770.0}
+  expect match
+
+point run_on_prove_nurbs
+  note NURBS twin of run_on_prove: run_on under Prove: 10770 (exact). With geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 3 (PF6003).
+  row PF6003
+  mode prove
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends through
+  param g 3.0
+  param nurbs on
+  param s 3.0
+  param w 3.0
+  pin {"area":4143.26406871193,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10770.0}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6003 verdict right=analytic
+  equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both.
+
+point blind_only
+  note Blind slit, ends 3 from the end faces, no blend: 12000 - 54*3*4 = 11352.
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend none
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs off
+  param s 1.0
+  param w 3.0
+  pin {"area":4456.0,"edges":24,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":11352.0}
+  expect match
+
+point blind_only_nurbs
+  note NURBS twin of blind_only: Blind slit, ends 3 from the end faces, no blend: 12000 - 54*3*4 = 11352.
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend none
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs on
+  param s 1.0
+  param w 3.0
+  pin {"area":4456.0,"edges":24,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":11352.0}
+  expect match
+
+point blind_chamfer_1
+  note Blind slit chamfered 1, mitred corners: 11352 - int_0^1 ((54+2t)(3+2t) - 162) dt = 33881/3 = 11293.666666667 (exact).
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs off
+  param s 1.0
+  param w 3.0
+  pin {"area":4390.877200360026,"edges":32,"faces":15,"outcome":"valid","rank":4,"vertices":20,"volume":11293.666666666666}
+  expect match
+
+point blind_chamfer_1_nurbs
+  note NURBS twin of blind_chamfer_1: Blind slit chamfered 1, mitred corners: 11352 - int_0^1 ((54+2t)(3+2t) - 162) dt = 33881/3 = 11293.666666667 (exact).
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs on
+  param s 1.0
+  param w 3.0
+  pin {"area":4390.877200360026,"edges":32,"faces":15,"outcome":"valid","rank":4,"vertices":20,"volume":11293.666666666668}
+  expect match
+
+point blind_run_on
+  note Blind, s 2.5 > e 2: the run-on plane cuts the side face, mitred into the end chamfers: 43929/4 = 10982.25 (exact). The pin refuses (BlendFailed, docs/12 pin-slit-rim-chamfer-run-on-refused).
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs off
+  param s 2.5
+  param w 3.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point blind_run_on_nurbs
+  note NURBS twin of blind_run_on: Blind, s 2.5 > e 2: the run-on plane cuts the side face, mitred into the end chamfers: 43929/4 = 10982.25 (exact). The pin refuses (BlendFailed, docs/12 pin-slit-rim-chamfer-run-on-refused). With geometry promotion disabled (PF6194) scx refuses blend_corner at node 3 (PF6289).
+  row PF6289
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs on
+  param s 2.5
+  param w 3.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_corner","node":3,"outcome":"blend_corner","rank":0,"volume":null}
+  twin scx PF6289 verdict right=analytic
+  equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both.
+
+point blind_end_knife
+  note Blind, s = g = 3 > e: the end chamfers' top feet on the end faces' top edges, the side run on: 32498/3 = 10832.666666667 (exact). The pin refuses (BlendFailed, docs/12 pin-slit-rim-chamfer-run-on-refused).
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs off
+  param s 3.0
+  param w 3.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point blind_end_knife_nurbs
+  note NURBS twin of blind_end_knife: Blind, s = g = 3 > e: the end chamfers' top feet on the end faces' top edges, the side run on: 32498/3 = 10832.666666667 (exact). The pin refuses (BlendFailed, docs/12 pin-slit-rim-chamfer-run-on-refused). With geometry promotion disabled (PF6194) scx refuses blend_corner at node 3 (PF6289).
+  row PF6289
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs on
+  param s 3.0
+  param w 3.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_corner","node":3,"outcome":"blend_corner","rank":0,"volume":null}
+  twin scx PF6289 verdict right=analytic
+  equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both.
+
+point blind_run_off
+  note Blind, s 3.5 > g 3 > e 2: the end rims' chamfers run off through the end faces, the side one through the side face: 63997/6 = 10666.166666667 (exact). The pin refuses (BlendFailed, docs/12 pin-slit-rim-chamfer-run-on-refused).
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs off
+  param s 3.5
+  param w 3.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point blind_run_off_nurbs
+  note NURBS twin of blind_run_off: Blind, s 3.5 > g 3 > e 2: the end rims' chamfers run off through the end faces, the side one through the side face: 63997/6 = 10666.166666667 (exact). The pin refuses (BlendFailed, docs/12 pin-slit-rim-chamfer-run-on-refused). With geometry promotion disabled (PF6194) scx refuses blend_corner at node 3 (PF6289).
+  row PF6289
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs on
+  param s 3.5
+  param w 3.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_corner","node":3,"outcome":"blend_corner","rank":0,"volume":null}
+  twin scx PF6289 verdict right=analytic
+  equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both.
+
+point blind_run_off_prove
+  note blind_run_off under Prove: 63997/6 = 10666.166666667 (exact). The pin refuses (BlendFailed, docs/12 pin-slit-rim-chamfer-run-on-refused).
+  mode prove
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs off
+  param s 3.5
+  param w 3.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point blind_run_off_prove_nurbs
+  note NURBS twin of blind_run_off_prove: blind_run_off under Prove: 63997/6 = 10666.166666667 (exact). The pin refuses (BlendFailed, docs/12 pin-slit-rim-chamfer-run-on-refused). With geometry promotion disabled (PF6194) scx refuses blend_corner at node 3 (PF6289).
+  row PF6289
+  mode prove
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs on
+  param s 3.5
+  param w 3.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_corner","node":3,"outcome":"blend_corner","rank":0,"volume":null}
+  twin scx PF6289 verdict right=analytic
+  equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both.
+
+point blind_knife_edge
+  note Blind, s = e = 2: knife edge along the thin wall: 33340/3 = 11113.333333333 (exact). The pin refuses the NURBS twin (docs/12 pin-slit-rim-chamfer-run-on-refused).
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs off
+  param s 2.0
+  param w 3.0
+  pin {"area":4329.068109219034,"edges":33,"faces":15,"outcome":"valid","rank":4,"vertices":20,"volume":11113.333333333332}
+  expect match
+
+point blind_knife_edge_nurbs
+  note NURBS twin of blind_knife_edge: Blind, s = e = 2: knife edge along the thin wall: 33340/3 = 11113.333333333 (exact). The pin refuses the NURBS twin (docs/12 pin-slit-rim-chamfer-run-on-refused). With geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 3 (PF6003).
+  row PF6003
+  mode sample
+  param H 10.0
+  param L 60.0
+  param W 20.0
+  param blend chamfer
+  param d 4.0
+  param e 2.0
+  param ends blind
+  param g 3.0
+  param nurbs on
+  param s 2.0
+  param w 3.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6003 verdict right=analytic
+  twin pin pin-slit-rim-chamfer-run-on-refused verdict right=analytic
+  equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both (exact 33340/3)

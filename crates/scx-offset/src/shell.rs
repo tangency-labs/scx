@@ -188,7 +188,10 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// wall left a cavity whose diameter is under the zone), each open face is named the same way,
 /// [`NotHonoured::ShellCavityGone`] with the face (row `PF3289`, [`cavity_gone`]). With no
 /// face open, one [`WarningKind::CavityGone`] names the solid region where the walls meet,
-/// or the rod's wall (row `PF3289`; the pin refuses the first, `NoRoom`, PF1439).
+/// or the rod's wall (row `PF3289`; the pin refuses the first, `NoRoom`, PF1439). A body of
+/// planes that is no convex solid has its whole extended cavity measured before it is gone
+/// (row PF6299, `crate::terms::plane_pieces`): gone only where an upper bound on its largest
+/// ball, the elbows between its pieces included, is under half the zone (zzRN).
 ///
 /// # Errors
 ///
@@ -199,7 +202,9 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// - [`OffsetError::ContinuationUndefined`] for a wall under a fold's room whose continuation
 ///   past a face is not defined at it; [`OffsetError::WallTooThin`] when the wall does not
 ///   fit, with the room it has (also a rod's wall leaving a cavity whose diameter is from the
-///   zone to two zones, not built);
+///   zone to two zones, not built; a body of planes that is no convex solid, an L prism, whose
+///   extended walls cross by the zone or more, measured whole: row PF6299; with a face open
+///   and a piece meeting later than another, no room is offered until it builds, row PF6302);
 ///   [`OffsetError::NoRoom`] for an inward wall refused otherwise (but for the wall's room
 ///   above, a fold's undefined continuation, a defect or an argument refusal) where the room
 ///   test shows no cavity for it, as the pin refuses `WallLeavesNoRoom` ([`no_room`], row
@@ -810,6 +815,76 @@ pub(crate) fn hollow(
                 },
                 _ => e,
             });
+        }
+        // A body of planes that is no convex solid (an L prism) whose extended offset holds
+        // nothing: the offset is the union of its terms' moved sides (`crate::terms`), so the
+        // whole cavity is measured, every piece of it, before it is declared gone (zzRG 3, row
+        // PF6299; a local wall pair alone cannot decide the shell). Its full signed width is
+        // twice the largest inscribed ball's radius: a piece's ball is a solid's witness, but
+        // a ball may straddle two pieces at an elbow (zzRN), so it is gone only where every
+        // piece is shown to hold no positive ball, or an upper bound covering the elbows is
+        // under half the zone (`crate::reach::union_reach`), as on the convex body's route
+        // above (PF6010); crossing by the zone or more the shell is refused naming the room,
+        // two zones short of the wall at which every piece's walls have met, read from the
+        // supports that move. Where neither is read the refusal stands.
+        Err(OffsetError::NoSolid) if t < 0.0 && join == Join::Extend => {
+            let refused = OffsetError::NoSolid;
+            let source_open: BTreeSet<FaceId> = source
+                .faces()
+                .map(scx_brep::Face::id)
+                .filter(|f| !asks.iter().any(|(g, _)| g == f))
+                .collect();
+            let Some(pieces) = crate::terms::plane_pieces(source, &source_open, t, cx)? else {
+                return Err(refused);
+            };
+            let mut budget = cx.budget();
+            let reach = |at: &[(FaceId, Length)], budget: &mut scx_num::budget::Budget| {
+                crate::reach::union_reach(source, &pieces, at, budget)
+                    .map_err(|_| OffsetError::Exhausted)
+            };
+            return match reach(&asks, &mut budget)? {
+                Some(crate::reach::Reach::Empty { short })
+                    if 2.0 * short < body.resolution().zone().mm() =>
+                {
+                    Ok(cavity_left_out(
+                        body,
+                        &opened,
+                        Entity::Region(pair.region),
+                        NotHonoured::ShellWallsMeet,
+                    ))
+                }
+                Some(crate::reach::Reach::Empty { .. }) => {
+                    let at = crate::reach::union_meets(source, &pieces, &asks, -t, &mut budget)
+                        .map_err(|_| OffsetError::Exhausted)?;
+                    // Row PF6302: with a face open, a piece whose walls meet later than
+                    // another's (an L's wider leg) leaves at the room a cavity the shell does
+                    // not yet build (`Orientation(Inward)`), so no room is offered there until
+                    // it does (zzRN).
+                    let zone = body.resolution().zone().mm();
+                    let at = at
+                        .filter(|&(last, first)| source_open.is_empty() || last - first < zone)
+                        .map(|(last, _)| last);
+                    let Some(room) = at.map(|at| room(at, body)).filter(|r| r.mm() > 0.0) else {
+                        return Err(refused);
+                    };
+                    // The room offered holds a cavity (zzJX 1, as above).
+                    let scale = room.mm() / -t;
+                    let scaled: Vec<(FaceId, Length)> = asks
+                        .iter()
+                        .map(|&(f, d)| (f, Length::from_mm(d.mm() * scale)))
+                        .collect();
+                    match reach(&scaled, &mut budget)? {
+                        Some(crate::reach::Reach::Solid { .. }) => Err(OffsetError::WallTooThin {
+                            face: None,
+                            room,
+                            asked: Length::from_mm(-t),
+                            limit: WallLimit::Room,
+                        }),
+                        _ => Err(refused),
+                    }
+                }
+                _ => Err(refused),
+            };
         }
         Err(e) => return Err(wall(e, thickness, body)),
     };

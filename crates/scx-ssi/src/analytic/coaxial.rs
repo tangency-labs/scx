@@ -27,6 +27,7 @@
 //! falls in two. The torus's tube keeps the contact reading (`revolved_contact_tol`, #15049):
 //! a line no deeper than the tolerance into it is one touch.
 
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -191,7 +192,7 @@ fn cross(a: Vec2, b: Vec2) -> f64 {
 
 /// The meeting of two meridians within `tol`; `None` for an answer between `tol` and
 /// `slack` (module docs).
-fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64) -> Option<Meet> {
+fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64, depth: Depth) -> Option<Meet> {
     match (*m1, *m2) {
         (
             Meridian::Line {
@@ -212,7 +213,7 @@ fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64) -> Option<Meet> {
             line_circle(p, u, apex, c, r, contact, tol, slack)
         }
         (Meridian::Circle { c: c1, r: r1, .. }, Meridian::Circle { c: c2, r: r2, .. }) => {
-            circles(c1, r1, c2, r2, tol, slack).map(|m| match m {
+            circles(c1, r1, c2, r2, tol, slack, depth).map(|m| match m {
                 // Two spheres' meridians are mirror images across the axis: one circle, not
                 // two.
                 Meet::Points(mut found) if found.len() == 2 => {
@@ -227,7 +228,8 @@ fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64) -> Option<Meet> {
 
 /// Whether two meridians are one within `tol` ([`meet`]'s [`Meet::Coincident`]).
 fn one_within(m1: &Meridian, m2: &Meridian, tol: f64) -> bool {
-    matches!(meet(m1, m2, tol, tol), Some(Meet::Coincident))
+    // Only coincidence is asked: no lens is read, so its depth rule is immaterial.
+    matches!(meet(m1, m2, tol, tol, Depth::Reach), Some(Meet::Coincident))
 }
 
 /// Two lines: one over the heights both extents share, or crossing at a point.
@@ -343,9 +345,52 @@ pub(super) fn line_circle(
     (near > slack).then(|| Meet::Points(Vec::new()))
 }
 
+/// How deep a lens between two crossing circles may be and still read as one touch: only
+/// where its depth is proved under the document's zone (the 12-12 point touch-vs-crossing
+/// ruling and its PF3404 clarification; PF6232). A lens at the zone or deeper is a true
+/// crossing (12-10 (e): nothing at or above the resolution is removed), and so is one whose
+/// bound straddles the zone. The search reach the caller's `tol` carries (the zone, the
+/// operands' accuracies and the rounding of their copies) decides only what is apart or one;
+/// past the zone it never makes a crossing a touch (two cylinders overlapping by the zone,
+/// acid-4 stage 4, are one solid).
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Depth {
+    /// Under the document's zone, proved.
+    Zone {
+        /// The document's zone (its resolution).
+        zone: f64,
+        /// How far the circles as given may stand from the surfaces' own cuts: the rounding
+        /// of placing them in the plane, and a snap's move of the meridians.
+        moved: f64,
+    },
+    /// Within the search reach the caller's `tol` carries, as before PF6232: the sloped
+    /// walls of [`parallel_walls`](super::quadric), whose lens tapers to the zone at an end
+    /// of their common extent (a tool's foot on a cone's wall the zone in), where the zone's
+    /// crossing would be a point of no extent the general intersector cannot trace. Its own
+    /// row, with the other `<= tol` depth predicates.
+    Reach,
+}
+
+impl Depth {
+    /// Whether a lens computed `depth` deep, from circles whose radii, centres' distance and
+    /// centres' distances from the plane's origin sum to `scale`, reads as one touch: for
+    /// [`Depth::Zone`] where it is proved thinner than the zone. The depth is `r1 + r2 - d`
+    /// or `d - |r1 - r2|`, `d` the length of the centres' difference: the difference rounds
+    /// each coordinate by a unit in the last place of the centres' sizes, the length by
+    /// three more of `d`, and the sum by two of its terms, all within `gamma(8)` of `scale`.
+    /// `moved` is added whole. For [`Depth::Reach`], where it is within `tol`.
+    pub(super) fn under(self, depth: f64, scale: f64, tol: f64) -> bool {
+        match self {
+            Self::Zone { zone, moved } => depth + gamma(8) * scale + moved < zone,
+            Self::Reach => depth <= tol,
+        }
+    }
+}
+
 /// Two circles in a plane: coincident, apart, a touch, or two crossings on their radical
 /// line (the half-chord by Heron's product of the gaps, after the pin's WR-79). Two meridians
-/// and two parallel cylinders' cross-sections alike.
+/// and two parallel cylinders' cross-sections alike. A gap up to `tol` is a touch; a lens
+/// between crossing circles is one only where `depth` proves it thinner than the zone.
 pub(super) fn circles(
     c1: Point2,
     r1: f64,
@@ -353,6 +398,7 @@ pub(super) fn circles(
     r2: f64,
     tol: f64,
     slack: f64,
+    depth: Depth,
 ) -> Option<Meet> {
     let v = c2 - c1;
     let d = v.length();
@@ -394,12 +440,15 @@ pub(super) fn circles(
             None
         };
     }
-    // Crossing: the lens between them no thicker than the tolerance (`out` across the
-    // overlap, `inn` across the gap of one nearly inside the other) is one touch.
-    if out <= inn && out <= tol {
+    // Crossing: the lens between them (`out` across the overlap, `inn` across the gap of one
+    // nearly inside the other) is one touch only where it is proved thinner than the zone
+    // ([`Depth`]); at the zone or deeper, or where its bound straddles the zone, the two
+    // crossings stand.
+    let scale = r1 + r2 + d + c1.to_vec().length() + c2.to_vec().length();
+    if out <= inn && depth.under(out, scale, tol) {
         return touch(0.5 * (d + r1 - r2));
     }
-    if inn <= tol {
+    if depth.under(inn, scale, tol) {
         return touch(if r1 >= r2 {
             0.5 * (r1 + d + r2)
         } else {
@@ -429,13 +478,17 @@ fn around(a: &Revolution, b: &Revolution) -> Map1 {
 
 /// The overlap of two coincident patches from the pieces of their `v` (`vs`, `along` its
 /// map) and the distances from the axis those keep (`rho`: least and most), the angle
-/// clipped with `slack` (module docs of [`super::overlap`]).
+/// clipped with `slack` (module docs of [`super::overlap`]). `by_pieces` where `rho` bounds
+/// each piece of `v` it is given, tighter as the piece narrows (a sphere's: [`polar`] may
+/// read the pair piece by piece); a `rho` that reads the same bounds for every piece (a
+/// torus's) gains nothing from the pieces.
 fn overlap(
     pair: [(&Surface, &Revolution); 2],
     vs: Option<Vec<Span1>>,
     rho: impl Fn(&[Span1]) -> (f64, f64),
     tol: f64,
     slack: f64,
+    by_pieces: bool,
 ) -> Closed<Intersection> {
     let [(a, ra), (b, rb)] = pair;
     let Some(vs) = vs else {
@@ -444,28 +497,157 @@ fn overlap(
     if vs.is_empty() {
         return Closed::Solved(Intersection::Empty);
     }
-    let (rho_min, rho_max) = rho(&vs);
-    let touch = if rho_max > 0.0 {
-        tol / rho_max
-    } else {
-        f64::INFINITY
+    // The angle's reading over `v` pieces `vs` (`Reading`): the bounds the overlap reads
+    // over all of `v` ([`apart_angle`], a touch within `tol / rho_max`), or the chords
+    // [`polar`] reads piece by piece.
+    let u_spans = |vs: &[Span1], reading: Reading| {
+        let (rho_min, rho_max) = rho(vs);
+        let (touch, apart) = match reading {
+            Reading::Whole => (
+                if rho_max > 0.0 {
+                    tol / rho_max
+                } else {
+                    f64::INFINITY
+                },
+                apart_angle(rho_min, slack),
+            ),
+            Reading::Chord => (chord_angle(tol, rho_max), chord_angle(slack, rho_min)),
+            Reading::Last => (chord_angle(tol, rho_min), chord_angle(slack, rho_min)),
+        };
+        spans(ra.around, rb.around, around(ra, rb), touch, apart)
     };
-    let Some(us) = spans(
-        ra.around,
-        rb.around,
-        around(ra, rb),
-        touch,
-        apart_angle(rho_min, slack),
-    ) else {
-        return Closed::General;
+    let pieces = match u_spans(&vs, Reading::Whole) {
+        Some(us) if us.is_empty() => return Closed::Solved(Intersection::Empty),
+        Some(us) => rectangles(a, b, &us, &vs),
+        None if !by_pieces => return Closed::General,
+        None => match polar(&vs, u_spans) {
+            Some(by_v) if by_v.is_empty() => return Closed::Solved(Intersection::Empty),
+            Some(by_v) => by_v
+                .iter()
+                .map(|(us, v)| rectangles(a, b, us, core::slice::from_ref(v)))
+                .collect::<Option<Vec<_>>>()
+                .map(|p| p.into_iter().flatten().collect()),
+            None => return Closed::General,
+        },
     };
-    if us.is_empty() {
-        return Closed::Solved(Intersection::Empty);
-    }
-    match rectangles(a, b, &us, &vs) {
+    match pieces {
         Some(pieces) => Closed::Solved(Intersection::Coincident(pieces)),
         None => Closed::General,
     }
+}
+
+/// How [`overlap`] reads the angle over a set of `v` pieces.
+#[derive(Clone, Copy)]
+enum Reading {
+    /// Over all of `v`: apart past [`apart_angle`] at the least distance from the axis, a
+    /// touch within `tol / rho_max`.
+    Whole,
+    /// Over one piece of `v` ([`polar`]): by the chords at the piece's least and greatest
+    /// distances from the axis ([`chord_angle`]).
+    Chord,
+    /// Over a piece [`polar`] can halve no further (its ends a rounding apart, so its least
+    /// and greatest distances from the axis are one to the rounding): as [`Reading::Chord`],
+    /// the touch read at its least distance too.
+    Last,
+}
+
+/// The angle whose chord at distance `rho` from the axis is `s`: `2 asin(s / (2 rho))`,
+/// unbounded where `2 rho <= s`. Two points at distances at least `rho` from the axis and
+/// `g` apart in angle (`g` at most a half turn) are at least `2 rho sin(g / 2)` apart (the
+/// square of their distance is at least `2 rho1 rho2 (1 - cos g)`), and two at one height
+/// and distance `rho` exactly that.
+fn chord_angle(s: f64, rho: f64) -> f64 {
+    let x = s / (2.0 * rho);
+    if x < 1.0 {
+        2.0 * fmath::asin(x)
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// The deepest halving of a `v` piece in [`polar`]: past it the piece is undecided. A
+/// sphere's piece reaches its ends a rounding apart first (about 53 halvings of a half
+/// turn).
+const POLAR_DEPTH: u32 = 64;
+
+/// The most pieces [`polar`] reads in all: past it the pair is undecided. A sphere's pair
+/// reads at most two pieces per level about each distance where the chord is the tolerance
+/// (one by each pole), about 220.
+const POLAR_VISITS: u32 = 512;
+
+/// Two coincident patches whose angles do not overlap (no piece of width) and whose `v`
+/// pieces come close to the axis (PF6263: two caps of one sphere either side of its pole),
+/// read piece by piece of `v`. Near the axis the angle alone cannot tell a touch from a gap
+/// over all of `v` ([`Reading::Whole`] is undecided wherever any of `v` reaches the axis), so
+/// each `v` piece is halved until `u_spans` reads it by its chords ([`Reading::Chord`]):
+/// apart (no piece), or within the tolerance (a piece of no width, as `spans` gives over all
+/// of `v` where the arcs are within it there). The chords at one distance tell the two apart
+/// exactly where the pair's slack is its tolerance (one frame), so only the piece holding
+/// the distance where the chord is the tolerance stays undecided, and once its ends are a
+/// rounding apart it is read at its least distance ([`Reading::Last`]): within the
+/// tolerance there, to the rounding of its distances. Only for a `rho` that tightens as the
+/// piece narrows (a sphere's, `overlap`'s `by_pieces`). A pair whose slack is wider (frames
+/// apart by `delta`) can stay undecided there, and any piece still undecided at
+/// [`POLAR_DEPTH`], or past [`POLAR_VISITS`] pieces read in all, leaves the pair undecided:
+/// `None`, the general method's, as before (PF6263 review zzPZ: a torus's `rho`, the same
+/// for every piece, halved both halves to the depth). The pieces within the tolerance, each
+/// with its `u` pieces, neighbours with one reading of `u` joined. perf: at most
+/// [`POLAR_VISITS`] `spans` calls, about 220 where a touch ends inside `v` by each pole.
+fn polar(
+    vs: &[Span1],
+    mut u_spans: impl FnMut(&[Span1], Reading) -> Option<Vec<Span1>>,
+) -> Option<Vec<(Vec<Span1>, Span1)>> {
+    let mut out: Vec<(Vec<Span1>, Span1)> = Vec::new();
+    let mut stack: Vec<(Span1, u32)> = vs.iter().rev().map(|&v| (v, 0)).collect();
+    let mut visits = 0;
+    while let Some((v, depth)) = stack.pop() {
+        visits += 1;
+        if visits > POLAR_VISITS {
+            return None;
+        }
+        let mid = 0.5 * (v.a[0] + v.a[1]);
+        let last = !(v.a[0] < mid && mid < v.a[1]);
+        let one = core::slice::from_ref(&v);
+        // The last piece is read at its least distance: its apart reading is the chord's,
+        // its touch the one the chord cannot tell apart further.
+        let read = u_spans(one, if last { Reading::Last } else { Reading::Chord });
+        match read {
+            Some(us) if us.is_empty() => {}
+            Some(us) => {
+                // Pieces come off the stack in `v` order: a neighbour with the same reading
+                // of `u` extends the last.
+                if let Some((last_us, last_v)) = out.last_mut()
+                    && last_v.a[1] == v.a[0]
+                    && same_spans(last_us, &us)
+                {
+                    last_v.a[1] = v.a[1];
+                    last_v.b[1] = v.b[1];
+                } else {
+                    out.push((us, v));
+                }
+            }
+            None if last || depth >= POLAR_DEPTH => return None,
+            None => {
+                let mid_b = 0.5 * (v.b[0] + v.b[1]);
+                let lo = Span1 {
+                    a: [v.a[0], mid],
+                    b: [v.b[0], mid_b],
+                };
+                let hi = Span1 {
+                    a: [mid, v.a[1]],
+                    b: [mid_b, v.b[1]],
+                };
+                stack.push((hi, depth + 1));
+                stack.push((lo, depth + 1));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Whether two readings of `u` are the same pieces.
+fn same_spans(x: &[Span1], y: &[Span1]) -> bool {
+    x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.a == q.a && p.b == q.b)
 }
 
 /// Two spheres one within the tolerance (centres `d` apart): their overlap when their axes
@@ -509,7 +691,25 @@ fn spheres(
         }
         (lo.max(0.0), hi)
     };
-    overlap([(a, ra), (b, rb)], vs, rho, tol, slack)
+    // The piece-by-piece chord reading ([`polar`]) spends the whole tolerance on the angle
+    // at one distance from the axis: it holds only for one geometric sphere, its axis
+    // exactly common and its radius exactly one, so points of one latitude on the two are
+    // one point. Two spheres a radius or a frame apart within the tolerance keep the whole
+    // reading (PF6263 review zzQN: radii 10 and 10.000009, a millionth of a radian apart
+    // in longitude, are at least 1.109e-5 apart, past the 1e-5 zone, yet the chords alone
+    // read a touch). Nor does it hold across a latitude gap: `spans` pairs two latitude
+    // ranges up to `touch` apart as one zero-width piece, each end clamped to its own
+    // range, and the chords leave that gap out (PF6263 review zzQY: one sphere of radius
+    // 10, latitudes [pi/2 - 2e-6, pi/2] and [0, pi/2 - 2.9e-6], longitudes 0.504 apart, at
+    // least 1.4005e-5 apart, read a touch). So every piece's latitudes must be one on the
+    // two (`b = dir * a`, which halving keeps); else the whole reading decides.
+    let one = delta == 0.0
+        && matches!(rb.form, Form::Sphere { r: rb_r } if rb_r == r)
+        && vs.as_ref().is_some_and(|vs| {
+            vs.iter()
+                .all(|v| v.b[0] == dir * v.a[0] && v.b[1] == dir * v.a[1])
+        });
+    overlap([(a, ra), (b, rb)], vs, rho, tol, slack, one)
 }
 
 /// Two surfaces of revolution on `a`'s axis with one meridian (a cylinder or cone pair, or
@@ -533,7 +733,7 @@ fn revolved(
             };
             let vs = spans(ra.along, rb.along, tube, tol / small, slack / small);
             let rho = |_: &[Span1]| ((big - small).max(0.0), big + small);
-            overlap([(a, ra), (b, rb)], vs, rho, tol, slack)
+            overlap([(a, ra), (b, rb)], vs, rho, tol, slack, false)
         }
         (Form::Cylinder { .. } | Form::Cone { .. }, Form::Cylinder { .. } | Form::Cone { .. }) => {
             let (h, _) = on_axis(&ra.axes, rb.axes.o);
@@ -558,7 +758,7 @@ fn revolved(
                 }
                 (lo, hi)
             };
-            overlap([(a, ra), (b, rb)], vs, rho, tol, slack)
+            overlap([(a, ra), (b, rb)], vs, rho, tol, slack, false)
         }
         _ => Closed::General,
     }
@@ -684,8 +884,9 @@ pub(super) fn coaxial(
     b: &Surface,
     be: &Extent2d,
     tol: Length,
+    zone: f64,
 ) -> Closed<Intersection> {
-    coaxial_lens(a, ae, b, be, tol, ThinLens::Touch)
+    coaxial_lens(a, ae, b, be, tol, zone, ThinLens::Touch)
 }
 
 /// [`coaxial`], a thin lens between two leaning cylinders read as `lens` says
@@ -696,6 +897,7 @@ pub(super) fn coaxial_lens(
     b: &Surface,
     be: &Extent2d,
     tol: Length,
+    zone: f64,
     lens: ThinLens,
 ) -> Closed<Intersection> {
     let tol = tol.mm();
@@ -719,10 +921,23 @@ pub(super) fn coaxial_lens(
         }
     }
     let Some(on) = shared(&ra, &rb, tol) else {
-        return super::quadric::pair((a, ae), b, [&ra, &rb], &Clip::new(pa, pb, tol), tol, lens);
+        return super::quadric::pair(
+            (a, ae),
+            b,
+            [&ra, &rb],
+            &Clip::new(pa, pb, tol),
+            tol,
+            zone,
+            lens,
+        );
     };
     let [ma, mb] = on.meridians;
-    let Some(found) = meet(&ma, &mb, tol, tol + on.delta) else {
+    // The meridians as `shared` places them, the snap moving `b`'s by up to `delta`.
+    let depth = Depth::Zone {
+        zone,
+        moved: on.delta,
+    };
+    let Some(found) = meet(&ma, &mb, tol, tol + on.delta, depth) else {
         return Closed::General;
     };
     let points = match found {
@@ -742,6 +957,7 @@ pub(super) fn coaxial_lens(
                 [&ra, &rb],
                 &Clip::new(pa, pb, tol),
                 tol,
+                zone,
                 lens,
             );
         }
@@ -778,3 +994,45 @@ pub(super) fn coaxial_lens(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod polar_tests {
+    use super::{POLAR_VISITS, Span1, polar};
+
+    /// PF6263 review zzPZ: a reading that never decides (a `rho` the same for every piece,
+    /// as a torus's, with the gap between its chords) leaves the pair undecided after at
+    /// most [`POLAR_VISITS`] pieces, never a touch.
+    #[test]
+    fn a_reading_that_never_decides_is_undecided_on_bounded_work() {
+        let mut calls = 0_u32;
+        let v = Span1 {
+            a: [0.0, 1.0],
+            b: [0.0, 1.0],
+        };
+        let got = polar(&[v], |_, _| {
+            calls += 1;
+            None
+        });
+        assert!(got.is_none());
+        assert!(calls <= POLAR_VISITS, "{calls} reads");
+    }
+
+    /// PF6263 review zzQN: a reading undecided for pieces wider than 1/512 of [0, 1] and
+    /// apart below: a halving tree with more pieces than [`POLAR_VISITS`]. The walk stops
+    /// at exactly [`POLAR_VISITS`] reads and leaves the pair undecided.
+    #[test]
+    fn the_walk_stops_at_its_visit_limit() {
+        let mut calls = 0_u32;
+        let v = Span1 {
+            a: [0.0, 1.0],
+            b: [0.0, 1.0],
+        };
+        let got = polar(&[v], |vs, _| {
+            calls += 1;
+            let [lo, hi] = vs.first().map_or([0.0, 1.0], |p| p.a);
+            (hi - lo <= 1.0 / 512.0).then(Vec::new)
+        });
+        assert!(got.is_none());
+        assert_eq!(calls, POLAR_VISITS);
+    }
+}

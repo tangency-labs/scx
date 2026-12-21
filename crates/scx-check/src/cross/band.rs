@@ -1350,8 +1350,10 @@ fn laid_along<'a>(
         // and the face's points lie a pad further.
         let acc = padded(acc, pad);
         let acc = if acc > zone {
-            image_gap(surface, pcurve, curve, (t0, t1), zone, acc, budget)
-                .map_or(acc, |g| g.min(acc))
+            image_gap(surface, pcurve, curve, (t0, t1), zone, acc, || {
+                budget.charge(1).ok()
+            })
+            .map_or(acc, |g| g.min(acc))
         } else {
             acc
         };
@@ -2085,7 +2087,8 @@ fn levels(d: f64, w: f64, n: usize, k: usize, more: u32) -> Option<u32> {
 /// lies from the edge's point `C(t)` over `[t0, t1]` (module doc, "Measured edges"); `None`
 /// when the budget runs out, an enclosure fails, or the bound is not under `cap`.
 ///
-/// Over a piece `[a, b]` with middle `m`, `|g(t)| <= |g(m)| + (b - a) / 2 sup |g'|` for
+/// Over a piece `[a, b]` with rounded middle `m`,
+/// `|g(t)| <= |g(m)| + max(m-a,b-m) sup |g'|` for
 /// `g = S o p - C` (the mean value theorem), `g' = S_u u' + S_v v' - C'` enclosed over the
 /// piece. A piece is halved until its derivative term is within the larger of the zone and
 /// `|g(m)|`: the bound is then within the zone, or twice the measured gap, of the gap. An
@@ -2097,9 +2100,9 @@ pub(super) fn image_gap(
     span: (f64, f64),
     zone: f64,
     cap: f64,
-    budget: &mut Budget,
+    tick: impl FnMut() -> Option<()>,
 ) -> Option<f64> {
-    gap_by(surface, pcurve, curve, span, cap, budget, |at_m, term| {
+    gap_by(surface, pcurve, curve, span, cap, tick, |at_m, term| {
         term <= zone.max(at_m)
     })
 }
@@ -2116,9 +2119,15 @@ fn image_gap_under(
     budget: &mut Budget,
 ) -> Option<f64> {
     let up = 1.0 + 16.0 * f64::EPSILON;
-    gap_by(surface, pcurve, curve, span, cap, budget, |at_m, term| {
-        (at_m + term) * up < cap
-    })
+    gap_by(
+        surface,
+        pcurve,
+        curve,
+        span,
+        cap,
+        || budget.charge(1).ok(),
+        |at_m, term| (at_m + term) * up < cap,
+    )
 }
 
 /// `x` grown by a procedural net's bound `pad` (module doc, "Procedural nets"), rounded up;
@@ -2224,6 +2233,37 @@ fn fitted(
     (least_of(out[0], out[1]) < allowed).then_some(out)
 }
 
+// Enclose the evaluation itself: translated lines can lose most of
+// their significant bits before the final subtraction.
+fn image_at(s: &Surface, p: &Curve2, m: f64) -> Option<Vec3<Ivl>> {
+    let q = p.point_over(Ivl::from(m));
+    let uv = Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi)?;
+    let form = s.along_form(uv)?;
+    let [x, y, z] = axes();
+    Some(Vec3::new(
+        form.along(x)?.range,
+        form.along(y)?.range,
+        form.along(z)?.range,
+    ))
+}
+
+fn upper_norm(v: Vec3<Ivl>) -> Option<f64> {
+    if !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite() {
+        return None;
+    }
+    let upper = v.norm().hi;
+    upper.is_finite().then_some(upper)
+}
+
+// At a terminal piece the rounded midpoint can be one of the ends.
+fn variation(a: f64, m: f64, b: f64, slope: Vec3<Ivl>) -> Option<f64> {
+    let reach = (Ivl::from(m) - Ivl::from(a))
+        .hi
+        .max((Ivl::from(b) - Ivl::from(m)).hi);
+    let upper = (Ivl::from(reach) * Ivl::from(upper_norm(slope)?)).hi;
+    upper.is_finite().then_some(upper)
+}
+
 /// The pieces' bound behind [`image_gap`] and [`image_gap_under`]: a piece is halved until
 /// `settled` holds for its measured gap and derivative term.
 fn gap_by(
@@ -2232,9 +2272,12 @@ fn gap_by(
     curve: &Curve,
     (t0, t1): (f64, f64),
     cap: f64,
-    budget: &mut Budget,
+    mut tick: impl FnMut() -> Option<()>,
     settled: impl Fn(f64, f64) -> bool,
 ) -> Option<f64> {
+    if !t0.is_finite() || !t1.is_finite() || t1 <= t0 || !cap.is_finite() {
+        return None;
+    }
     let up = 1.0 + 16.0 * f64::EPSILON;
     let mut worst = 0.0f64;
     let mut todo: Vec<(f64, f64)> = (0..FIRST_PIECES)
@@ -2250,21 +2293,20 @@ fn gap_by(
         })
         .collect();
     while let Some((a, b)) = todo.pop() {
-        budget.charge(1).ok()?;
-        let m = 0.5 * (a + b);
-        let (c, s) = (curve.point(m), surface.point(pcurve.point(m)));
-        // The rounding of the two evaluations, far past what they leave.
-        let far = [c.x, c.y, c.z, s.x, s.y, s.z]
-            .iter()
-            .fold(1.0f64, |f, x| f.max(x.abs()));
-        let at_m = (s - c).length() + 64.0 * f64::EPSILON * far;
-        let di = image_tangent(surface, pcurve, a, b)?;
-        let dc = curve.enclose_jet_over(a, b).d[0];
-        let slope = Vec3::new(di.x - dc.x, di.y - dc.y, di.z - dc.z).norm().hi;
-        let term = (Ivl::from(0.5 * (b - a)) * Ivl::from(slope)).hi * up;
-        if !term.is_finite() {
+        tick()?;
+        if !a.is_finite() || !b.is_finite() || b < a {
             return None;
         }
+        // Adjacent initial cuts can round to the same parameter.
+        if a == b {
+            continue;
+        }
+        let m = a.midpoint(b);
+        let at_m =
+            upper_norm(image_at(surface, pcurve, m)? - curve.point_over(Ivl::from(m)).to_vec())?;
+        let di = image_tangent(surface, pcurve, a, b)?;
+        let dc = curve.enclose_jet_over(a, b).d[0];
+        let term = variation(a, m, b, di - dc)?;
         if settled(at_m, term) || m <= a || m >= b {
             worst = worst.max((at_m + term) * up);
             if worst >= cap {
@@ -2428,7 +2470,8 @@ fn hair_under(least: f64, allowed: f64) -> bool {
 /// other"); `None` when the budget runs out, an enclosure fails, or the bound is not under
 /// `cap`.
 ///
-/// Over a piece `[a, b]` with middle `m`, `|g(t)| <= |g(m)| + (b - a) / 2 sup |g'|` for
+/// Over a piece `[a, b]` with rounded middle `m`,
+/// `|g(t)| <= |g(m)| + max(m-a,b-m) sup |g'|` for
 /// `g = S_a o p_a - S_b o p_b` (the mean value theorem), `g'` enclosed over the piece as the
 /// two image tangents' difference. A piece is halved until its derivative term is within
 /// [`ROOM_SHARE`] of the room under `cap` its middle leaves, or until it cannot be halved.
@@ -2442,6 +2485,9 @@ fn images_apart(
     cap: f64,
     budget: &mut Budget,
 ) -> Option<f64> {
+    if !t0.is_finite() || !t1.is_finite() || t1 <= t0 || !cap.is_finite() {
+        return None;
+    }
     let up = 1.0 + 16.0 * f64::EPSILON;
     let mut worst = 0.0f64;
     let mut todo: Vec<(f64, f64)> = (0..FIRST_PIECES)
@@ -2458,22 +2504,19 @@ fn images_apart(
         .collect();
     while let Some((a, b)) = todo.pop() {
         budget.charge(1).ok()?;
-        let m = 0.5 * (a + b);
-        let (x, y) = (sa.point(pa.point(m)), sb.point(pb.point(m)));
-        // The rounding of the two evaluations, far past what they leave.
-        let far = [x.x, x.y, x.z, y.x, y.y, y.z]
-            .iter()
-            .fold(1.0f64, |f, c| f.max(c.abs()));
-        let at_m = (x - y).length() + 64.0 * f64::EPSILON * far;
+        if !a.is_finite() || !b.is_finite() || b < a {
+            return None;
+        }
+        if a == b {
+            continue;
+        }
+        let m = a.midpoint(b);
+        let at_m = upper_norm(image_at(sa, pa, m)? - image_at(sb, pb, m)?)?;
         if at_m >= cap {
             return None;
         }
         let (da, db) = (image_tangent(sa, pa, a, b)?, image_tangent(sb, pb, a, b)?);
-        let slope = Vec3::new(da.x - db.x, da.y - db.y, da.z - db.z).norm().hi;
-        let term = (Ivl::from(0.5 * (b - a)) * Ivl::from(slope)).hi * up;
-        if !term.is_finite() {
-            return None;
-        }
+        let term = variation(a, m, b, da - db)?;
         if term <= ROOM_SHARE * (cap - at_m) || m <= a || m >= b {
             worst = worst.max((at_m + term) * up);
             if worst >= cap {
@@ -3602,6 +3645,67 @@ mod tests {
                 .unwrap_or_else(|_| unreachable!()),
         );
         ([cylinder(14.0), cylinder(14.0 + apart)], pcurve, edge)
+    }
+
+    #[test]
+    fn rounded_midpoints_and_translated_lines_do_not_hide_a_gap() {
+        use scx_num::{
+            frame::{Frame, Sense},
+            units::Length,
+            vector2d::Vec2,
+            vector3d::Point3,
+        };
+        let wall = Surface::Cylinder(
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        let check = |a: f64, b: f64, origin: f64, speed: f64, base: f64, dz: f64, cap: f64| {
+            let uv = Curve2::Line(
+                scx_curve::Line2::new(Point2::new(0., origin), Vec2::new(0., speed))
+                    .unwrap_or_else(|_| unreachable!()),
+            );
+            let line = Curve::Line(
+                scx_curve::Line::new(Point3::new(1., 0., base), Vec3::new(0., 0., dz))
+                    .unwrap_or_else(|_| unreachable!()),
+            );
+            image_gap(&wall, &uv, &line, (a, b), cap, cap, || Some(()))
+        };
+        // Each piece is one ulp wide. On the last, m rounds to its left
+        // endpoint and the actual gap reaches 8 h at the right endpoint.
+        let h = fmath::powi(2., -22);
+        let a = fmath::powi(2., 30) + h;
+        assert!(check(a, a + 8. * h, -a, 1., -2. * a, 2., 7.75 * h).is_none());
+        // (1 + 2^-27)(2^27 - 1) rounds to 2^27 before translation.
+        // The residual at the first parameter is actually -2^-27.
+        let x = fmath::powi(2., 27);
+        let start = x - 1.;
+        assert!(check(start, start + 8. * h, -x, 1. + 1. / x, -start, 1., 0.5 / x).is_none());
+        assert!(check(2., 3., 0., f64::MAX, 0., 1., 1.).is_none());
+    }
+
+    #[test]
+    fn interrupted_measurement_never_certifies_a_partial_gap() {
+        use scx_num::{budget::Stop, frame::Frame, vector2d::Vec2, vector3d::Point3};
+        let surface = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let line = Curve::Line(
+            scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap_or_else(|_| unreachable!()),
+        );
+        let uv = Curve2::Line(
+            scx_curve::Line2::new(Point2::new(0., 0.), Vec2::new(1., 0.))
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let gap = image_gap(&surface, &uv, &line, (0., 1.), 1e-5, 1e-5, || {
+            stop.check().ok()?;
+            budget.charge(1).ok()?;
+            if budget.used() == 2 {
+                stop.set();
+            }
+            Some(())
+        });
+        assert_eq!(budget.used(), 2);
+        assert!(gap.is_none());
     }
 
     /// Two faces recorded at the allowance on their edge (row PF2436): no band at their

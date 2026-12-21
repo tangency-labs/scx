@@ -2082,6 +2082,8 @@ impl At<'_> {
                     side_meet: [None; 2],
                     against: false,
                     plane_group: None,
+                    joints: Vec::new(),
+                    pieces: Vec::new(),
                 },
             )),
         }))
@@ -2413,6 +2415,8 @@ impl At<'_> {
                     side_meet: [None; 2],
                     against: false,
                     plane_group: None,
+                    joints: Vec::new(),
+                    pieces: Vec::new(),
                 },
             )),
         }))

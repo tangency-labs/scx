@@ -120,6 +120,17 @@ fn drafted_pocket(hx: f64, hy: f64, depth: f64, draft: f64) -> Brep {
 /// Both build, adding material (a concave corner), and are mirror images: equal volumes
 /// within twice the body's tolerance (1e-4) over a quarter turn of r along the boss's
 /// height.
+///
+/// Row PF6231: the edge runs down onto the top of the boss's floor round at a vertex where
+/// it continues tangentially into the floor round's short edge on the wall, which turns
+/// into the wall with the floor round's curvature, so the round runs on past the vertex
+/// (the pin's `run_on_leaves_the_part`) and ends on both floor rounds: its rails end on the
+/// floor rounds' top edges, its bottom cut on each floor round meets the other where the
+/// round crosses the floor rounds' crease, 0.4 below the rails' ends (the pin's global
+/// merge). So each round adds one face, three edges (one rail more, the top cut, two bottom
+/// cuts, the short wall edge gone; the crease is re-ended) and two vertices (four rail ends
+/// and the crease's crossing for the edge's two ends and the short edge's other end), and
+/// the volume it adds is the pin's, within the same bound.
 #[test]
 fn a_boss_to_drafted_wall_round_after_the_floor_round_builds_alike_on_both_sides() {
     let (depth, boss_r, t) = (4.0_f64, 4.0_f64, fmath::tan(1.0_f64.to_radians()));
@@ -150,23 +161,30 @@ fn a_boss_to_drafted_wall_round_after_the_floor_round_builds_alike_on_both_sides
     let floored = mitre_first(&base, &[ask(floor, 1.0)]).unwrap();
     sound("the floor round", &floored);
     let before = vol(&floored);
+    let counts = |b: &Brep| [b.faces().count(), b.edges().count(), b.vertices().count()];
+    let floored_counts = counts(&floored);
     // the upright edge where the boss meets the wall, at mid height above the floor round
     let z = (10.0 + floor_z + 1.0) / 2.0;
     let x = 16.0 - (10.0 - z) * t;
     let y = (boss_r * boss_r - (x - 16.0) * (x - 16.0)).sqrt();
-    for r in [0.3, 0.6] {
+    // the volume each round adds in the pin (solidcore at 201c9b5c48, every fix on), the
+    // same for both sides to 2e-12
+    for (r, pin) in [(0.3, 0.054_675_440_097), (0.6, 0.202_410_197_451)] {
         let added = |side: f64| {
             let case = format!("r {r}, y {}", side * y);
             let e = edge_at(&floored, [x, side * y, z]);
             let b = mitre_first(&floored, &[ask(vec![e], r)])
                 .unwrap_or_else(|e| panic!("{case}: {e:?}"));
             sound(&case, &b);
+            let [f, e, v] = floored_counts;
+            assert_eq!(counts(&b), [f + 1, e + 3, v + 2], "{case}");
             vol(&b) - before
         };
         let (plus, minus) = (added(1.0), added(-1.0));
         assert!(plus > 0.0, "r {r}: {plus}");
         let bound = 2.0 * 1e-4 * (PI / 2.0 * r * 4.5);
         assert!((plus - minus).abs() < bound, "r {r}: {plus} {minus}");
+        assert!((plus - pin).abs() < bound, "r {r}: {plus}, the pin's {pin}");
     }
 }
 

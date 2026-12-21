@@ -37,7 +37,7 @@ fn a_new_case_builds_its_block_with_the_hole_its_closed_form_gives() {
         assert!(b.failed.is_none(), "{:?}", b.failed);
         let case = b.case.unwrap_or_else(|e| unreachable!("refused: {e}"));
         let s = b.scene.unwrap_or_else(|e| unreachable!("no scene: {e}"));
-        let r = check(&case, Mode::Prove, Scope::Feature, &Stop::new());
+        let r = check(&case, Mode::Prove, Scope::Feature, &Stop::new(), None).0;
         assert!(r.not_made.is_none(), "{:?}", r.not_made);
         let radius = hole * w / 2.0;
         let truth = 2.0 * w * w - 2.0 * std::f64::consts::PI * radius * radius;
@@ -212,7 +212,7 @@ fn a_saved_case_and_an_export_are_written_where_they_say() {
 #[test]
 fn the_worker_builds_an_edited_script_it_is_handed() {
     use scx_lab_view::job::serve;
-    use scx_lab_view::wire::{Ask, build_text, shown_of};
+    use scx_lab_view::wire::{Ask, build_text, shown_of, unstaged};
     let ask = Ask {
         seq: 9,
         scope: Scope::Feature,
@@ -222,7 +222,8 @@ fn the_worker_builds_an_edited_script_it_is_handed() {
         source: Some(NEW_CASE.to_string()),
     };
     let answer = serve(&build_text(&ask));
-    let (seq, scene, failed) = shown_of(&answer).unwrap_or_else(|| unreachable!("{answer}"));
+    let (seq, scene, failed) =
+        shown_of(unstaged(&answer).1).unwrap_or_else(|| unreachable!("{answer}"));
     assert_eq!(seq, 9);
     assert!(failed.is_none(), "{failed:?}");
     assert!(scene.is_ok_and(|s| !s.faces.is_empty()));

@@ -1,0 +1,14 @@
+[package]
+name = "scx-field"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Portable field graph, query interfaces and analytic fixtures for SCX"
+
+[dependencies]
+scx-num = { path = "../scx-num" }
+
+[lints]
+workspace = true

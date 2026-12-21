@@ -18,6 +18,7 @@ pub mod display;
 pub mod editor;
 pub mod job;
 pub mod link;
+pub mod picker;
 pub mod pin;
 pub mod points;
 pub mod render;
@@ -27,6 +28,7 @@ pub mod sched;
 pub mod server;
 pub mod source;
 pub mod store;
+pub mod thumb;
 pub mod wire;
 
 include!(concat!(env!("OUT_DIR"), "/cases.rs"));

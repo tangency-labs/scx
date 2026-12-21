@@ -625,7 +625,7 @@ fn meets_round(
         })
 }
 
-fn unsupported(face: FaceId, why: BlendWhy) -> OffsetError {
+pub(crate) fn unsupported(face: FaceId, why: BlendWhy) -> OffsetError {
     OffsetError::Unsupported(OffsetUnsupported::Blend { face, why })
 }
 
@@ -920,6 +920,25 @@ fn supports_of(body: &Brep, f: FaceId, blend: &Blend) -> Result<Option<[FaceId; 
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
+    // A translated round stores the original blend and a separate
+    // placement. Compare its supports in the same frame as the body.
+    // The base radius and rail parameters are unchanged by translation.
+    let placed = if let Surface::Procedural(p) = face.surface()
+        && let Definition::Blend(surface) = p.definition()
+        && *surface.place() != scx_num::math::Affine::IDENTITY
+        && *surface.place()
+            == scx_num::math::Affine::translation(surface.place().translation_part())
+    {
+        let [a, b] = blend.supports();
+        let image = |s: &Surface| {
+            s.transformed(surface.place())
+                .map(|(s, _)| s)
+                .map_err(|_| unsupported(f, BlendWhy::Supports))
+        };
+        Some([image(a.surface())?, image(b.surface())?])
+    } else {
+        None
+    };
     let mut on: [BTreeSet<FaceId>; 2] = [BTreeSet::new(), BTreeSet::new()];
     let res = body.resolution();
     let own = face.bounding_box();
@@ -930,12 +949,16 @@ fn supports_of(body: &Brep, f: FaceId, blend: &Blend) -> Result<Option<[FaceId; 
             // Without a box only the same record is the same surface.
             let over = g.bounding_box().zip(own).map(|(a, b)| a.union(b));
             for (k, s) in blend.supports().iter().enumerate() {
+                let surface = placed
+                    .as_ref()
+                    .and_then(|v| v.get(k))
+                    .unwrap_or_else(|| s.surface());
                 // One point set, whatever frame: a support whose face had its seam turned
                 // about its axis (the shell's seam step) is the same cylinder on another
                 // frame, so its round is still this body's.
                 if over.as_ref().map_or_else(
-                    || g.surface() == s.surface(),
-                    |o| same_surface(g.surface(), s.surface(), o, res),
+                    || g.surface() == surface,
+                    |o| same_surface(g.surface(), surface, o, res),
                 ) && let Some(set) = on.get_mut(k)
                 {
                     set.insert(n.face);
@@ -1008,10 +1031,14 @@ fn analytic(
             chain.how(),
             Identified::ByPredicate | Identified::Certified
         ));
-        let rounds = chain
-            .kinds()
-            .iter()
-            .all(|k| matches!(k, RoundKind::Cylinder | RoundKind::Torus));
+        // A circular round over a tight convex corner may be stored as
+        // a revolved blend (the major radius is smaller than the tube).
+        // Only follow it as part of a certified, constant circular chain
+        // on a turning plane. Its rails come from the stored supports.
+        let rounds = chain.kinds().iter().zip(chain.circles()).all(|(k, r)| {
+            matches!(k, RoundKind::Cylinder | RoundKind::Torus)
+                || (moves == Moves::Turned && matches!(k, RoundKind::Blend) && r.is_some())
+        });
         // Under a turn a round of the chain that is asked is a drafted face, never carried:
         // the chain that follows is the rest of it (the pin's `collect` reads each blend beside
         // a moved face alone and skips the moved ones; #26102, the gusset's base root round
@@ -1054,18 +1081,24 @@ fn analytic(
             let mut sides: BTreeSet<FaceId> = BTreeSet::new();
             let mut ends: BTreeSet<FaceId> = BTreeSet::new();
             let mut ring = true;
-            for g in members.iter().filter_map(|g| body.face(*g)) {
+            for (&id, rails) in chain.faces().iter().zip(chain.supports()) {
+                if !members.contains(&id) {
+                    continue;
+                }
+                let Some(g) = body.face(id) else { continue };
                 let mut near: BTreeSet<FaceId> = BTreeSet::new();
                 // the faces along its own sides, across its rulings
                 let mut own: BTreeSet<FaceId> = BTreeSet::new();
+                let stored_rails = matches!(g.surface(), Surface::Procedural(_)).then_some(rails);
                 for u in g.uses() {
                     let ruling = rules(g.surface(), u.edge().shape());
-                    let on = if ruling { &mut sides } else { &mut ends };
                     for n in u.edge().fins().filter(|n| n.face != g.id()) {
                         near.insert(n.face);
-                        on.insert(n.face);
-                        if ruling {
+                        if ruling || stored_rails.is_some_and(|s| s.contains(&n.face)) {
+                            sides.insert(n.face);
                             own.insert(n.face);
+                        } else {
+                            ends.insert(n.face);
                         }
                     }
                 }
@@ -1461,18 +1494,66 @@ fn follow<K>(
     let mark = cx.scratch.owed_mark();
     let gone: Vec<_> = carried.iter().map(|c| c.face).collect();
     let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
-    let mut done = rebuild(body, carried, removed.kind(), cx, step)?;
+    let mut done = rebuild(body, carried, removed.kind(), &[], cx, step)?;
     done.settle(cx.scratch, mark);
     Ok(done)
 }
 
 mod turn;
-pub(crate) use turn::{Turn, prepare_turn};
+pub(crate) use turn::{Turn, heal, prepare_turn};
+
+// When two old round faces share an edge they meet directly. A swept
+// turn would put a new face between them. Recover that choice only at
+// the common end of the corresponding new edges. A newly formed turn
+// or a turn that already had an intervening patch keeps its own policy.
+fn carried_mitres(
+    body: &Brep,
+    moved: &Brep,
+    rounds: &[(EdgeId, FaceId)],
+    bridges: &[FaceId],
+) -> Vec<scx_blend::EdgeTurn> {
+    let mut at = BTreeMap::<VertexId, Vec<(EdgeId, FaceId)>>::new();
+    for &(id, face) in rounds {
+        if let Some(edge) = moved.edge(id) {
+            for vertex in edge.ends() {
+                at.entry(vertex).or_default().push((id, face));
+            }
+        }
+    }
+    // When healing an upright, two previously separate rim segments
+    // now meet across the deleted end patch. Join them with one mitre.
+    let adjacent = |a, b| {
+        body.face(a)
+            .is_some_and(|f| f.uses().any(|u| u.edge().fins().any(|fin| fin.face == b)))
+    };
+    let mut turns = Vec::new();
+    for (vertex, ends) in at {
+        let &[(edge, first), (other, second)] = ends.as_slice() else {
+            continue;
+        };
+        if first != second
+            && edge != other
+            && (adjacent(first, second)
+                || bridges
+                    .iter()
+                    .any(|&patch| adjacent(first, patch) && adjacent(patch, second)))
+        {
+            turns.push(scx_blend::EdgeTurn {
+                edge,
+                vertex: Some(vertex),
+                turn: scx_blend::TurnChoice::Mitre,
+                group: 0,
+            });
+        }
+    }
+    turns
+}
 
 fn rebuild<K>(
     body: &Brep,
     carried: &[Carried],
     removed: Done<K>,
+    bridges: &[FaceId],
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
@@ -1497,6 +1578,7 @@ fn rebuild<K>(
         Some(done) => removed.then(done),
     };
     let mut blend_asks: Vec<BlendAsk> = Vec::with_capacity(carried.len());
+    let mut rounds = Vec::new();
     let mut asks_linked: Vec<bool> = Vec::with_capacity(carried.len());
     // the asks that put back a round read at samples
     let mut asks_sampled: Vec<bool> = Vec::with_capacity(carried.len());
@@ -1627,6 +1709,9 @@ fn rebuild<K>(
                 continue;
             }
         }
+        if matches!(size, AskSize::Radius(_)) && c.section == Section::Circle {
+            rounds.extend(edges.iter().map(|&id| (id, c.face)));
+        }
         // The rounds of a chain are one ask, so that they are mitred where they meet.
         let chained = blend_asks
             .iter_mut()
@@ -1655,6 +1740,7 @@ fn rebuild<K>(
         // it does (row PF3892, `EdgeOverflow::RollPast`)
         let opts = scx_blend::BlendOptions {
             edge_overflow: scx_blend::EdgeOverflow::RollPast,
+            edge_turns: carried_mitres(body, &moved, &rounds, bridges),
             ..scx_blend::BlendOptions::default()
         };
         let made = crate::direct::stage(

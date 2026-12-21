@@ -86,6 +86,10 @@ pub use error::{
     OffsetUnsupported, Part, SheetWhy, ShellWhy, WallContact, WallLimit,
 };
 pub use faces::{FaceOffset, offset_surfaces};
+/// The offset gate's reading of a recorded contact (t2 1221zzQD), for the rig's recorded
+/// controls only.
+#[doc(hidden)]
+pub use join::contact_kept;
 pub use join::{Join, Offset, offset_faces};
 pub use mid_surface::{MidSurface, MidSurfaceError, mid_surface};
 pub use net::{OffsetNet, OffsetNetError, certified_offset_net};

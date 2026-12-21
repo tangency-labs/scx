@@ -9,7 +9,11 @@
 // cube's corners all lie outside the first. An angle typed to 4 decimals (62.7994, off
 // -2.96e-5) keeps 6 crossings exact and misses the other 4 by 2.373e-6 mm.
 //
-// The 20 crossing edges (between faces of the two cubes) are rounded or chamfered.
+// `edges` picks what is rounded or chamfered: `concave` (the default) the 20 crossing edges,
+// between faces of the two cubes, each an inside corner (`between(a, b)`; `concave(body)` picks
+// the same 20); `convex` the other 44, the cubes' own edges (all 24 of them lie on the join
+// whole, 480 mm: no cube edge enters the other cube, each crossed one is split there into
+// 2 or 3), each a 90 degree outside corner; `both` all 64 (PF5994).
 //
 // Expected: the join is 40 faces, 64 edges and 26 vertices (below); its volume is
 // 64000/3 - 8000 sqrt2 = 10019.624834349 at off 0 (the cubes' common part clipped exactly;
@@ -17,17 +21,30 @@
 // 0). The blended volume is continuous in `off`, the off 0 value its reference (the pin
 // refuses every blend here: the corners where 4 rounds meet). scx: the round builds at off 0
 // (180 faces, PF5995); at |off| 1e-6 to 2.96e-5 it is built but its check refuses InnerPoles
-// on the 4 near-miss edges (PF5992); at 1e-4 it is refused (blend_corner_solve) and at 1e-3
-// (blend_unrolled).
+// on the 4 near-miss edges (PF5992); at 1e-4 it builds (PF5999: the join merges each near-miss
+// pair into one vertex off the edges' lines, and the setback sections stand on the lines); at
+// 1e-3 it is refused (blend_unrolled, PF6000).
+// Convex, at off 0, s 1: scx's round builds, nurbs off (220 faces: 40 planes, 44 cylinders,
+// 16 spheres at the cubes' corners, 120 NURBS patches at the crossings; volume 9915.13995, so
+// 104.485 taken off against 100.330 for the two cubes rounded apart, 48 edges' ends at corners:
+// 4.155 more over the 10 crossings, a mean of 0.415 each, of two classes: 8 where the edges'
+// directions meet at |dot| 1/2, 10 (sqrt2 - 1) from each edge's middle, and 2 square
+// crossings at the edges' middles; neither class's share is derived, a local section check per
+// class is owed on PF6111); NURBS on it refuses
+// blend_via_setback; its chamfer refuses blend_corner; the pin refuses both
+// (CornerUnsupported). Both, at off 0, s 1: scx refuses the round (blend_setback_fill, NURBS on
+// blend_via_setback) and the chamfer (blend_corner); the pin refuses them (NotSolidBecause,
+// BlendFailed).
 // Known: PF5992 (a near-miss crossing, off -2.96e-5: the blend built but the check refuses
-// InnerPoles), PF5993 (the inside chamfer: both kernels refuse), PF5994 (all 64 edges: both
-// refuse; not expressible in the lab yet), PF5995 (180 faces for 20 rounds).
+// InnerPoles), PF5993 (the chamfer at the crossings, inside or outside: both kernels refuse),
+// PF5994 (all 64 edges, `edges` both: both refuse), PF5995 (180 faces for 20 rounds).
 
 describe("two_rotated_boxes", "Two cubes, one turned by two composed 45 degree turns so that edges cross edges, joined; the crossing edges blended");
 
 let off   = param("off", 0.0, #{ min: -0.001, max: 0.001, unit: "deg" });
 let s     = param("s", 1.0, #{ min: 0.25, max: 2.0, unit: "mm" });
 let blend = choice("blend", "none", ["none", "round", "chamfer"]);
+let edges = choice("edges", "concave", ["concave", "convex", "both"]);
 
 let r = sqrt(0.5);
 // the axis, normalised
@@ -70,7 +87,16 @@ if off * off <= 1e-8 {
 show(body);
 
 if blend != "none" {
-    let out = if blend == "round" { round(body, between(a, b), s) } else { chamfer(body, between(a, b), s) };
+    // concave: the crossing edges, between the two cubes' faces; convex: the cubes' own
+    // edges; both: every edge
+    let sel = if edges == "concave" {
+        between(a, b)
+    } else if edges == "convex" {
+        convex(body)
+    } else {
+        [convex(body), concave(body)]
+    };
+    let out = if blend == "round" { round(body, sel, s) } else { chamfer(body, sel, s) };
     expect(out, #{ check: "clean" });
     show(out);
 }
@@ -90,3 +116,7 @@ gate(#{ blend: "round", off: -2.96e-5 });
 gate(#{ blend: "round", off: 1e-4 });
 gate(#{ blend: "round", off: 1e-3 });
 gate(#{ blend: "chamfer" });
+gate(#{ blend: "round", edges: "convex" });
+gate(#{ blend: "chamfer", edges: "convex" });
+gate(#{ blend: "round", edges: "both" });
+gate(#{ blend: "chamfer", edges: "both" });

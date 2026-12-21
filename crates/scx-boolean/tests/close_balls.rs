@@ -16,7 +16,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanDefect, BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -100,6 +100,85 @@ fn check(dir: Vec3, d: f64) {
 fn balls_a_little_apart_square_to_their_axes_are_built() {
     for d in [1.778e-5, 3.162e-5, 1e-4, 1e-3, 4e-3, 1e-2, 0.1] {
         check(Vec3::new(1.0, 0.0, 0.0), d);
+    }
+}
+
+/// The pin's #33888 case (solidcore issue 33616): equal balls of radius 5 at resolution
+/// `Z` = 1e-5, the second moved [`HAIR`] (3e-5) along y, square to their axes. Their poles lie
+/// 3e-5 apart, more than twice `Z`, so they are two vertices. The circle the balls meet in
+/// passes about 1.5e-5 from either pole: outside the zone `Z` of each pole, within the section
+/// tolerance `2Z`. The pin gave one ball back unchanged for every operation (the crescent,
+/// a ball less the lens, about 0.00235619449, came back as the whole ball); it now refuses by
+/// name (`IntersectionNotImprinted`), and its test takes the closed form or that refusal.
+fn hair_apart() -> Vec<(BooleanOp, bool, Result<Brep, BooleanError>)> {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let c = Point3::new(0.0, 0.0, R);
+    let mut out = Vec::new();
+    for first_a in [true, false] {
+        for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+            let (a, b) = (ball(c, doc), ball(c + Vec3::new(0.0, HAIR, 0.0), doc));
+            let (a, b) = if first_a { (a, b) } else { (b, a) };
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            out.push((op, first_a, boolean(&a, &b, op, &mut cx).map(|d| d.body)));
+        }
+    }
+    out
+}
+
+/// How far the balls of [`hair_apart`] are apart.
+const HAIR: f64 = 3e-5;
+
+/// `body`, built by `op` on [`hair_apart`]'s balls, is the closed-form lens, union or
+/// crescent within 1e-7: an operand given back (a whole ball) is farther than that from every
+/// answer (by the crescent, 2.4e-3, at least).
+fn is_the_closed_form(op: BooleanOp, first_a: bool, body: &Brep) {
+    let v = scx_mass::volume(
+        body,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let w = want(op, HAIR);
+    assert!(
+        (v - w).abs() <= 1e-7,
+        "{op:?} (first {first_a}): {v} against {w}"
+    );
+}
+
+/// No operation of [`hair_apart`], in either order, gives an operand back: what builds is the
+/// closed form. Today scx builds none of the six: union, intersection and subtraction, each
+/// with either ball first, all stop with `Defect(LooseSpan)`. That is a defect, not an
+/// explained refusal, and the only known exception (PF6322, which builds them); any other
+/// error (another defect, a refusal, unsupported, exhaustion or cancellation) fails here.
+/// [`balls_a_hair_apart_are_built`] holds the six to building; when PF6322 builds them it is
+/// run and the exception goes.
+#[test]
+fn balls_a_hair_apart_never_give_an_operand_back() {
+    for (op, first_a, got) in hair_apart() {
+        match got {
+            Ok(body) => is_the_closed_form(op, first_a, &body),
+            // PF6322: the known defect, until the six are built.
+            Err(BooleanError::Defect(BooleanDefect::LooseSpan { .. })) => {}
+            Err(e) => panic!(
+                "{op:?} (first {first_a}): {} is neither the closed form nor the known PF6322 \
+                 defect (loose_span)",
+                e.name()
+            ),
+        }
+    }
+}
+
+/// PF6322: the six operations of [`hair_apart`] build, each at its closed form.
+#[test]
+#[ignore = "PF6322: all six stop with Defect(LooseSpan); run it and drop the exception when built"]
+fn balls_a_hair_apart_are_built() {
+    for (op, first_a, got) in hair_apart() {
+        let body = got.unwrap_or_else(|e| panic!("{op:?} (first {first_a}): {}", e.name()));
+        is_the_closed_form(op, first_a, &body);
     }
 }
 

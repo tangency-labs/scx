@@ -145,6 +145,14 @@ fn a_converted_union_keeps_its_volume_and_area() {
     assert!(c.exact(), "{c:?}");
     // scx's conversion rewrites surfaces only (module docs of scx_lab::nurbs)
     assert!(c.inputs.iter().all(|i| i.curves_left > 0));
+    // the twin's final operation ran with geometry promotion disabled (PF6194), and says so
+    assert!(!c.promotion, "{c:?}");
+    assert_eq!(
+        c.json()
+            .get("promotion")
+            .and_then(scx_lab::json::Json::text),
+        Some("disabled")
+    );
     // switch off, nothing is converted or said
     assert_eq!(run_mode(&off, Mode::Sample).nurbs, None);
 }

@@ -39,12 +39,13 @@ use scx_num::cert::Owed;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_brep::{EdgeId, FaceId, VertexId};
-use scx_curve::{Circle, Curve};
+use scx_curve::{Circle, Curve, Parabola};
 use scx_make::{Defect, Made, Span};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::EFF_ZERO;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -1567,7 +1568,12 @@ impl Build<'_> {
         let between = [pieces[0].source, pieces[1].source];
         let pts = [self.w.point(ends[0])?, self.w.point(ends[1])?];
         let (cone, plane) = match walls {
-            [Wall::Cone(c), Wall::Plane(p)] | [Wall::Plane(p), Wall::Cone(c)] => (*c, *p),
+            [Wall::Cone(_), Wall::Plane(_)] => {
+                return self.line_circle_seam([pieces[1], pieces[0]], pts, ends, between);
+            }
+            [Wall::Plane(_), Wall::Cone(_)] => {
+                return self.line_circle_seam(pieces, pts, ends, between);
+            }
             [Wall::Cone(c), Wall::Cone(_)] => (*c, self.radical(pieces, pts[0])?),
             _ => return Err(TaperError::Defect(TaperDefect::SeamMissing { between })),
         };
@@ -1600,6 +1606,149 @@ impl Build<'_> {
             }
         }
         Err(TaperError::Defect(TaperDefect::SeamMissing { between }))
+    }
+
+    /// The seam of a joint where a line meets a circle (PF5937), from the joint's own motion.
+    ///
+    /// The line's wall leans by the draft as the cone's generators do, so the plane is
+    /// parallel to a generator and cuts the cone in a parabola. With `n` the line's unit
+    /// normal, `u` along it, `a(h) = a0 + t h` the moving line's distance from the centre
+    /// along `n` (`n·p = c + t h`, [`Build::wall`]) and `rho(h) = R - sigma t h` the moving
+    /// radius ([`moved_circle`]), the joint at height `h` is `centre + a n + s u` with
+    /// `s^2 = rho^2 - a^2 = A + B h`, `A = (R - a0)(R + a0)`, `B = -2 t (sigma R + a0)`
+    /// (`sigma^2 = 1` cancels the `h^2` term). In the wall's plane that is
+    /// `O + s U + (s^2 - A) / B w`, `O` the foot of the centre on the base line, `U` along
+    /// the line and `w = t n + up` the plane's rise: the parabola of focal `|B| / (4 |w|)`,
+    /// its axis along `sign(B) w`, its parameter `s / (2 F)`, `s = sqrt(A + B h)` with the
+    /// sign of the joint's side.
+    ///
+    /// The section of the two walls by the SSI gives the same curve where it is well apart
+    /// from a tangent, but not for a line that leaves the circle near its tangent point (a
+    /// corner of `offset / R` radians): the plane is then within the tolerance of the cone
+    /// over a strip about the tangent generator, which the section takes for the touch, and
+    /// the joint lies off that generator by the offset (PF5937, the tapered stadium). Each
+    /// line-circle joint takes this route, whatever its angle.
+    ///
+    /// The representation is chosen up front, from the numbers, before anything is written:
+    ///
+    /// - the parabola, where its focal is above `EFF_ZERO` (`Parabola::new`'s floor) and it
+    ///   is well conditioned: its stored frame sits at the vertex, `|V|` from the origin, and
+    ///   evaluating `V + F t^2 x + 2 F t y` at the ends (and rounding `t`) is off by at most
+    ///   `4 eps (|V| + 3 F t^2 + 4 F |t|)`, which with the ends' own rounding must be within
+    ///   the zone. A vertex far out (a tiny draft puts it at `R / (2 tan)`, 3.82e12 mm at
+    ///   1.5e-10 degrees on a radius of 20) loses the ends' heights to cancellation;
+    /// - else the chord through the two joints, where the joint stays on one branch (`s0`
+    ///   and `s1` of one sign, so the arc between them is one branch of the parabola) and
+    ///   the chord's distance from that arc, square to it in the wall's plane,
+    ///   `(s1 - s0)^2 / (4 hypot(s1 + s0, 4 F))`, plus the ends' rounding, is within the
+    ///   zone: the same curve at the body's resolution, however far the vertex;
+    /// - else [`TaperUnsupported::Seam`]: the seam's closed form is beyond the precision of
+    ///   either form. Non-finite numbers are refused the same way, before the choice.
+    ///
+    /// The ends' rounding is taken as `16 eps` of the largest coordinate in play (the joints,
+    /// the centre's foot). The bound only chooses the form: the parabola is written only when
+    /// its stored numbers put each end within the zone of its vertex, enclosed in
+    /// double-double ([`stored_reach`]). A stored end certainly further than the zone plus the
+    /// bound is a construction inconsistency ([`TaperDefect::SeamMissing`]); one the
+    /// enclosure cannot place within the zone, short of that, is the precision refusal.
+    fn line_circle_seam(
+        &mut self,
+        [line, circle]: [&PlanPiece; 2],
+        pts: [Point3; 2],
+        ends: [VertexId; 2],
+        between: [SegmentRef; 2],
+    ) -> Result<(EdgeId, Sense), TaperError> {
+        let missing = || TaperError::Defect(TaperDefect::SeamMissing { between });
+        let (
+            PieceCarrier::Line { normal, offset: c },
+            PieceCarrier::Circle {
+                centre,
+                radius,
+                sense,
+            },
+        ) = (line.carrier, circle.carrier)
+        else {
+            return Err(missing());
+        };
+        let t = self.slope;
+        let pl = &self.place;
+        let len = fmath::hypot(normal.x, normal.y);
+        if len.is_nan() || len <= 0.0 {
+            return Err(missing());
+        }
+        let (nx, ny) = (normal.x / len, normal.y / len);
+        let c = c / len;
+        let a0 = c - (nx * centre.x + ny * centre.y);
+        let big_a = (radius - a0) * (radius + a0);
+        let big_b = -2.0 * t * (sense.sign() * radius + a0);
+        let o = pl.at(Point2::new(centre.x + a0 * nx, centre.y + a0 * ny), 0.0);
+        let along = pl.dir(-ny, nx);
+        let w = pl.dir(nx, ny) * t + pl.up();
+        let s = [along.dot(pts[0] - o), along.dot(pts[1] - o)];
+        let wl = w.length();
+        let focal = big_b.abs() / (4.0 * wl);
+        let precision = || TaperError::Unsupported(TaperUnsupported::Seam { between });
+        let ([s0, s1], [p0, p1]) = (s, pts);
+        let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+        if ![a0, big_a, big_b, s0, s1, wl, focal]
+            .iter()
+            .all(|v| v.is_finite())
+            || !finite(o)
+            || !finite(p0)
+            || !finite(p1)
+        {
+            return Err(precision());
+        }
+        let mag = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+        let ends_err = 16.0 * f64::EPSILON * mag(o).max(mag(p0)).max(mag(p1));
+        // the parabola, its stored vertex and each end's parameter (from its height, not its
+        // `s`: along the needle `h` moves with `s^2 / B`)
+        let vertex = o - w * (big_a / big_b);
+        let param = |sk: f64, pk: Point3| {
+            let hk = w.dot(pk - o) / (wl * wl);
+            sk.signum() * (big_a + big_b * hk).max(0.0).sqrt() / (2.0 * focal)
+        };
+        let (tb, tt) = (param(s0, p0), param(s1, p1));
+        let eval_err = |tk: f64| {
+            4.0 * f64::EPSILON
+                * (2.0 * mag(vertex) + 3.0 * focal * tk * tk + 4.0 * focal * tk.abs())
+        };
+        let parabola_err = eval_err(tb).max(eval_err(tt)) + ends_err;
+        let conditioned = focal > EFF_ZERO && parabola_err.is_finite() && parabola_err <= self.tol;
+        if !conditioned {
+            let same_branch = s0 * s1 > 0.0;
+            let sag = (s1 - s0) * (s1 - s0) / (4.0 * fmath::hypot(s1 + s0, 4.0 * focal));
+            if same_branch && sag.is_finite() && sag + 2.0 * ends_err <= self.tol {
+                return self.w.line(ends[0], ends[1]);
+            }
+            return Err(precision());
+        }
+        let axis = w * (big_b.signum() / wl);
+        let frame = Frame::new(vertex, axis.cross(along), axis).ok_or_else(precision)?;
+        let par = Parabola::new(frame, Length::from_mm(focal), Sense::Forward)
+            .map_err(|_| precision())?;
+        // each end's stored point against its vertex, enclosed (not `curve.point`, which
+        // rounds as the estimate does): within the zone, or no edge
+        let reach = [
+            stored_reach(&par, tb, p0, self.tol, parabola_err),
+            stored_reach(&par, tt, p1, self.tol, parabola_err),
+        ];
+        if reach.contains(&Reach::Misses) || tb == tt {
+            return Err(missing());
+        }
+        if reach.contains(&Reach::Unresolved) {
+            return Err(precision());
+        }
+        let curve = Curve::Parabola(par);
+        let interval = Extent1d::new(tb.min(tt), tb.max(tt)).ok_or(Defect::Interval)?;
+        if tb < tt {
+            Ok((self.w.edge(curve, interval, ends)?, Sense::Forward))
+        } else {
+            Ok((
+                self.w.edge(curve, interval, [ends[1], ends[0]])?,
+                Sense::Reversed,
+            ))
+        }
     }
 
     /// The radical plane of two moving circles, through `at`: `2 (c2 - c1)·x + 2 t
@@ -1793,4 +1942,142 @@ fn plane_extent(plane: &Plane, pts: [Point3; 2]) -> Result<Extent2d, TaperError>
     Extent2d::spanning(a, b)
         .and_then(|e| e.expanded(grow))
         .ok_or_else(|| Defect::Interval.into())
+}
+
+/// Where a stored parabola puts an end against its vertex ([`stored_reach`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// certainly within the zone
+    Fits,
+    /// not certainly within it, nor certainly beyond the zone and the rounding budget
+    Unresolved,
+    /// certainly beyond the zone and the budget: the curve is not the joint's
+    Misses,
+}
+
+/// A double-double `a + b`. The renormalisation is a full [`two_sum`](scx_num::eft::two_sum),
+/// not `fast_two_sum`: where the high terms cancel, the low sum may outweigh `s`, and no
+/// ordering of the two is assumed.
+fn dd_add(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let (s, e) = scx_num::eft::two_sum(a.0, b.0);
+    scx_num::eft::two_sum(s, e + a.1 + b.1)
+}
+
+/// A double-double `a * b`, `b` a double, renormalised by `two_sum` as [`dd_add`].
+fn dd_mul(a: (f64, f64), b: f64) -> (f64, f64) {
+    let (p, e) = scx_num::eft::two_prod(a.0, b);
+    scx_num::eft::two_sum(p, e + a.1 * b)
+}
+
+/// How far `par`'s stored point at `t` lies from `p`, enclosed: each coordinate of
+/// `V + F t^2 x + 2 F t y - p` from the stored binary64 frame, focal, `t` and `p` in
+/// double-double (each step off by at most `2^-104` of its magnitude; `16 * 2^-104`, with
+/// `2^-104` as `EPSILON^2`, of the sum of the terms' magnitudes allowed per coordinate, plus
+/// `EPSILON` of the residual for its final rounding to a double), then the distance bounded
+/// both ways. [`Reach::Fits`] when the upper
+/// bound is within `zone`, [`Reach::Misses`] when the lower is beyond `zone + budget`,
+/// [`Reach::Unresolved`] between, or for any non-finite number.
+fn stored_reach(par: &Parabola, t: f64, p: Point3, zone: f64, budget: f64) -> Reach {
+    let fr = par.frame();
+    let (v, x, y) = (fr.origin(), *fr.x(), *fr.y());
+    let f = par.focal().mm();
+    let sy = if par.sense() == Sense::Forward {
+        1.0
+    } else {
+        -1.0
+    };
+    let ft = scx_num::eft::two_prod(f, t);
+    let ft2 = dd_mul(ft, t);
+    let ft1 = (2.0 * sy * ft.0, 2.0 * sy * ft.1);
+    // 2^-104 (EPSILON^2), above a double-double step's relative error
+    let unit = f64::EPSILON * f64::EPSILON;
+    let mut hi = 0.0;
+    let mut lo = 0.0;
+    for (vi, xi, yi, pi) in [
+        (v.x, x.x, y.x, p.x),
+        (v.y, x.y, y.y, p.y),
+        (v.z, x.z, y.z, p.z),
+    ] {
+        let acc = dd_add(dd_add((vi, 0.0), dd_mul(ft2, xi)), dd_mul(ft1, yi));
+        let acc = dd_add(acc, (-pi, 0.0));
+        let r = (acc.0 + acc.1).abs();
+        let err = 16.0 * unit * (vi.abs() + (ft2.0 * xi).abs() + (ft1.0 * yi).abs() + pi.abs())
+            + f64::EPSILON * r;
+        hi += (r + err) * (r + err);
+        lo += (r - err).max(0.0) * (r - err).max(0.0);
+    }
+    let (hi, lo) = (
+        hi.sqrt() * (1.0 + 4.0 * f64::EPSILON),
+        lo.sqrt() * (1.0 - 4.0 * f64::EPSILON),
+    );
+    if !(hi.is_finite() && lo.is_finite() && zone.is_finite() && budget.is_finite()) {
+        Reach::Unresolved
+    } else if hi <= zone {
+        Reach::Fits
+    } else if lo > zone + budget {
+        Reach::Misses
+    } else {
+        Reach::Unresolved
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// PF5937 (t2, 1220zzLZ): the end check certifies, it does not estimate. A parabola of
+    /// focal 1 at the origin, its point at `t = 3`, `(9, 6, 0)`, and a vertex off it along z
+    /// by a known gap, the budget (the conditioning estimate) 0.8 of the zone: 0.6 zone fits,
+    /// 1.4 zone (which `zone + budget` would have passed) is unresolved, 3 zones misses.
+    /// t2's far frame (vertex 3.819718634e12 mm out, focal 2.618e-11) puts the end of
+    /// parameter 381971863420.5488 at height -0.000236 while `Curve::point` says 0: never fits.
+    #[test]
+    fn a_stored_parabola_end_is_placed_within_the_zone_or_refused() {
+        let zone = 1e-5;
+        let fr = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let par = Parabola::new(fr, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let at = |gap: f64| Point3::new(9.0, 6.0, gap * zone);
+        assert_eq!(
+            stored_reach(&par, 3.0, at(0.0), zone, 0.8 * zone),
+            Reach::Fits
+        );
+        assert_eq!(
+            stored_reach(&par, 3.0, at(0.6), zone, 0.8 * zone),
+            Reach::Fits
+        );
+        assert_eq!(
+            stored_reach(&par, 3.0, at(1.4), zone, 0.8 * zone),
+            Reach::Unresolved
+        );
+        assert_eq!(
+            stored_reach(&par, 3.0, at(3.0), zone, 0.8 * zone),
+            Reach::Misses
+        );
+        assert_eq!(
+            stored_reach(&par, 3.0, at(f64::NAN), zone, 0.8 * zone),
+            Reach::Unresolved
+        );
+        let far = Frame::new(
+            Point3::new(0.0, 0.0, 3_819_718_634_205.488_3),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        )
+        .unwrap();
+        let par = Parabola::new(
+            far,
+            Length::from_mm(2.617_993_877_991_494_4e-11),
+            Sense::Forward,
+        )
+        .unwrap();
+        let t = 381_971_863_420.548_8;
+        let end = Point3::new(-20.0, 0.0, 0.0);
+        assert!((Curve::Parabola(par).point(t) - end).length() <= zone);
+        assert_ne!(stored_reach(&par, t, end, zone, 0.0), Reach::Fits);
+    }
 }

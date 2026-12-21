@@ -311,33 +311,30 @@ fn an_ell_shells_round_its_inside_corner() {
         || shelled(&b, &[top], -t).unwrap().body,
         300.0 * 10.0 - (w * w - 100.0) * (10.0 - t),
     );
-    // The faces extend (no round), so the inset L is empty from half an arm (5) on: the
-    // cavity vanishes rather than changing topology, a typed refusal with no body, named by
-    // the room test as the pin names it (`WallLeavesNoRoom`, row PF4924): a witness had to be
-    // more than the wall and five zones in (the top is open), and the deepest point inside is
-    // on the L's medial axis at `(a, a)`, as far from the outer walls as from the inside
-    // corner `(10, 10)`: `a = sqrt(2) (10 - a)`, `a = 10 sqrt(2) / (1 + sqrt(2))` (5.858;
-    // the pin's search reaches 5.857863).
+    // The faces extend (no round), so the inset L is empty from half an arm (5) on: both arms'
+    // walls meet together there. The whole extended cavity is measured (the union of the arms'
+    // moved sides, row PF6299, zzRG): past the meeting by the zone or more the shell is refused
+    // naming the room, two zones short of the meeting thickness 5. Before PF6299 the room test
+    // named it (`NoRoom`, deepest the rounded corner's ball, 10 sqrt(2) / (1 + sqrt(2)) =
+    // 5.858, as the pin's `WallLeavesNoRoom`), which is not the extended walls' room.
+    let zone = doc().resolution().zone().mm();
     let e = shelled(&b, &[top], -6.0).unwrap_err();
-    let OffsetError::NoRoom {
-        wall,
-        needs,
-        deepest: Some(deepest),
+    let OffsetError::WallTooThin {
+        face: None,
+        room,
+        asked,
+        limit: WallLimit::Room,
     } = e
     else {
         panic!("{e:?}");
     };
-    let zone = doc().resolution().zone().mm();
-    let deepest_truth = 10.0 * 2.0_f64.sqrt() / (1.0 + 2.0_f64.sqrt());
-    assert_eq!(wall.mm(), 6.0);
-    assert!(
-        (needs.mm() - (6.0 + 5.0 * zone)).abs() <= 1e-12,
-        "{needs:?}"
-    );
-    let deepest = deepest.mm();
-    assert!(
-        deepest <= deepest_truth + 1e-9 && deepest > deepest_truth - 1e-2,
-        "{deepest} vs {deepest_truth}"
+    assert_eq!(asked.mm(), 6.0);
+    assert!((room.mm() - (5.0 - 2.0 * zone)).abs() <= 1e-12, "{room:?}");
+    // the room offered builds (zzJN Q2): the inset L four zones wide
+    let r = room.mm();
+    held(
+        || shelled(&b, &[top], -r).unwrap().body,
+        300.0 * 10.0 - ((20.0 - 2.0 * r) * (20.0 - 2.0 * r) - 100.0) * (10.0 - r),
     );
 }
 

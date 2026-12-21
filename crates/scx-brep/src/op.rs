@@ -111,6 +111,13 @@ impl<'a> Cx<'a> {
         self.settings.proofs.defers()
     }
 
+    /// Whether this operation may promote general geometry to an analytic form mid-operation
+    /// ([`Settings::promotes`], row `PF6194`): the test a promotion site asks first.
+    #[must_use]
+    pub const fn promotes(&self) -> bool {
+        self.settings.promotes()
+    }
+
     /// Whether this operation takes the pin's sampled decisions at named sites
     /// ([`Proofs::samples`]: under [`Proofs::Sample`] only).
     #[must_use]
@@ -364,6 +371,17 @@ pub struct Settings {
     pub budget: u64,
     /// Whether refinement-only proofs run or are deferred (research 99, fast mode).
     pub proofs: Proofs,
+    /// Whether operations skip **geometry promotion** (row `PF6194`): the mid-operation test
+    /// that general geometry (a NURBS or fitted face, curve or net) is really analytic (a
+    /// plane, a line, an extrusion) and the switch to the analytic route that follows. Off
+    /// (`false`, the default) keeps every such test. On, each site gated so far answers "not
+    /// analytic": the general route runs, or the operation refuses with its own typed error
+    /// where it has none. The audit of the sites is not complete (research 112 lists those
+    /// gated and those still to review), so with it on some operations may still promote.
+    /// Tests on the stored kind (`Surface::Plane`), planes an operation builds from its own
+    /// data, and import or display recognition are not promotion and run either way. The case
+    /// lab requests it on its NURBS twins, so they run the NURBS routes where a site is gated.
+    pub disable_geometry_promotion: bool,
 }
 
 impl Settings {
@@ -374,6 +392,7 @@ impl Settings {
             seed: Rng::DEFAULT_SEED,
             budget: u64::MAX,
             proofs: Proofs::Prove,
+            disable_geometry_promotion: false,
         }
     }
 
@@ -396,6 +415,21 @@ impl Settings {
     pub const fn with_proofs(mut self, proofs: Proofs) -> Self {
         self.proofs = proofs;
         self
+    }
+
+    /// These settings with geometry promotion disabled (`true`) or kept (`false`)
+    /// ([`Settings::disable_geometry_promotion`]).
+    #[must_use]
+    pub const fn with_geometry_promotion_disabled(mut self, disabled: bool) -> Self {
+        self.disable_geometry_promotion = disabled;
+        self
+    }
+
+    /// Whether a promotion site may test general geometry for an analytic form
+    /// ([`Settings::disable_geometry_promotion`] off).
+    #[must_use]
+    pub const fn promotes(&self) -> bool {
+        !self.disable_geometry_promotion
     }
 
     /// A fresh budget of the limit.
@@ -1037,6 +1071,16 @@ impl Trace for NoTrace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum WarningKind {
+    /// The chamfer of a closing groove's two rims ran on round the part and closed on
+    /// itself (row `PF6109`, ruling D95): where the two rims' bevels never meet past the
+    /// groove's tips, each runs on along its own rim's circle, on its side of the walls'
+    /// bisector, until its two ends join at the far side. The entity is the closing rail
+    /// edge on the part's face (the bevel's face where no such edge survives), `at` the
+    /// point where the rail closes.
+    ChamferRanRound {
+        /// Where the rail closes, x, y and z.
+        at: [Mm; 3],
+    },
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
     /// The entity was identified with one of the other operand within coincidence.
@@ -1201,6 +1245,12 @@ pub enum NotHonoured {
     /// zero or less included: no round is left, the edge it rounded is left sharp (row
     /// `PF3512`, the owner's 12-12 sub-resolution ruling; the pin refuses it, `Collapses`).
     RoundCollapses,
+    /// The pick (a lone round asked to keep its face's far edge,
+    /// `EdgeOverflow::KeepEdges`) is rolled past that edge instead: no ball through the edge
+    /// is taken by the outline there (none touches it, or the arc of the one that does would
+    /// reach the round's axis; a spindle torus whose arc stays clear is kept, row `PF6105`),
+    /// so the round rolls past it as under `RollPast` and the edge is gone (row `PF5959`).
+    EdgeRolledPast,
     /// A setback asked along the pick (a blended edge) at `vertex`, where its round runs on
     /// into another round of the same size and section with no corner between them (a join
     /// of one chain, smooth or ending on a cliff): there is no corner to set back (row

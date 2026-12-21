@@ -14,7 +14,10 @@
 //! scx-lab compare-all [DIR]                        every pin under DIR (baselines/)
 //! scx-lab points check CASE.rhai FILE.points       every test point of a case on scx, judged (PF5896)
 //! scx-lab points adopt CASE.rhai FILE.points       rewrite the points of known failures that now
-//!                                                  match the pin, so the fix is recorded
+//!                                                  match the pin, so the fix is recorded (a truth
+//!                                                  point's derived volume and allowance are never
+//!                                                  rewritten; its line reports each kernel's
+//!                                                  distance from the truth, PF6093)
 //! scx-lab notes snapshot DIR --release N --sha SHA --date D [--results RDIR] [--rows FILE]
 //!                                                  [--rows-checked D]
 //!                                                  a publish's snapshot of the cases DIR publishes

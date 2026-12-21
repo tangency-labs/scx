@@ -81,6 +81,7 @@
 //! as soon as the pin has built (the pin runs first): a viewer draws the solidcore view from it
 //! while scx's side and the comparison, nearly all of the time, are still to come.
 
+pub mod loft;
 pub mod points;
 pub mod side;
 pub mod taper;
@@ -269,8 +270,10 @@ pub struct SideBySide {
 /// PF5877): for display only, never in [`SideBySide::json`] or a cache's key.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Timing {
-    /// scx's build, measures and check (at [`SideBySide::check`]'s scope).
-    pub scx: run::Timing,
+    /// scx's build, measures and check (at [`SideBySide::check`]'s scope), where the
+    /// comparison built scx's side itself; `None` where it was handed a body built already
+    /// ([`compare_built`]: those times are the builder's own).
+    pub scx: Option<run::Timing>,
     /// The pin's build, check, measures and record.
     pub pin: side::PinTiming,
     /// The bodies' comparison.
@@ -328,8 +331,72 @@ pub fn compare_case_streamed(
     // the pin runs as the mode does (PF5984): certified for Prove, "Certify geometry" off for Sample
     let pin = side::run_asked(case, asks, mode == Mode::Prove, clock);
     pin_done(&pin);
+    let (report, body, timing) = run::run_mode_timed(case, mode, check, &Stop::new(), clock);
+    let mut s = compare_with_pin(
+        case,
+        Built {
+            report,
+            body,
+            check,
+        },
+        pin,
+        asks,
+        clock,
+    );
+    s.timing.scx = Some(timing);
+    s
+}
+
+/// scx's side of a point as a caller built it (lab-one-build-1, Brett 12-20): the lab's report
+/// of one mode ([`run::Build::report`]) and the shown body it returned, checked at `check`.
+#[derive(Debug, Clone)]
+pub struct Built {
+    /// The report.
+    pub report: ModeReport,
+    /// The shown body, where the report is made.
+    pub body: Option<Brep>,
+    /// The scope the report's check of the shown body ran at.
+    pub check: Scope,
+}
+
+/// The comparison of a point whose scx side was built already (lab-one-build-1, Brett 12-20:
+/// the viewer builds scx's body once, shows it, and hands its report and body here): only the
+/// pin runs, its side handed to `pin_done` as soon as it is in, then the two bodies are
+/// compared. Given the report and body [`compare_case_streamed`] builds, the result is its
+/// result: one comparison, whoever built scx's side ([`SideBySide::timing`]'s `scx` is `None`,
+/// the builder timed it).
+#[must_use]
+pub fn compare_built(
+    case: &Case,
+    scx: Built,
+    asks: Asks,
+    clock: &dyn Fn() -> f64,
+    pin_done: &mut dyn FnMut(&PinRun),
+) -> SideBySide {
+    let pin = side::run_asked(case, asks, scx.report.mode == Mode::Prove, clock);
+    pin_done(&pin);
+    compare_with_pin(case, scx, pin, asks, clock)
+}
+
+/// [`compare_built`] after the pin's run ([`side::run_asked`], `certify` as scx's mode is
+/// Prove): the standing, the bodies compared, scx's check of the pin's body where asked. Apart
+/// so that a caller can hand the pin's body on and take the next pin run while this runs on
+/// (lab-pin-early-2: the viewer's comparing thread).
+#[must_use]
+pub fn compare_with_pin(
+    case: &Case,
+    scx: Built,
+    pin: PinRun,
+    asks: Asks,
+    clock: &dyn Fn() -> f64,
+) -> SideBySide {
+    let Built {
+        report,
+        body: scx_body,
+        check,
+    } = scx;
+    let mode = report.mode;
     let pin_time = pin.timing;
-    let (report, scx_body, scx_time) = run::run_mode_timed(case, mode, check, &Stop::new(), clock);
     let scx_side = Made {
         made: report.outcome.rank > 0,
         valid: scx_shown_valid(&report),
@@ -397,7 +464,7 @@ pub fn compare_case_streamed(
         asks,
         scx_check,
         timing: Timing {
-            scx: scx_time,
+            scx: None,
             pin: pin_time,
             compare: compare_time,
             scx_check_of_pin: scx_check_time,
@@ -644,11 +711,16 @@ impl SideBySide {
             compare,
             scx_check_of_pin,
         } = self.timing;
-        Json::obj()
-            .with("scx_build_s", scx.build)
-            .with("scx_measure_s", scx.measure)
-            .with("scx_check_s", scx.check)
-            .with("pin_build_s", pin.build)
+        // scx's times only where the comparison built scx's side (a body handed to
+        // [`compare_built`] was timed by its builder)
+        let mut j = Json::obj();
+        if let Some(scx) = scx {
+            j = j
+                .with("scx_build_s", scx.build)
+                .with("scx_measure_s", scx.measure)
+                .with("scx_check_s", scx.check);
+        }
+        j.with("pin_build_s", pin.build)
             .with("pin_check_s", pin.check)
             .with("pin_measure_s", pin.measure)
             .with("pin_record_s", pin.record)

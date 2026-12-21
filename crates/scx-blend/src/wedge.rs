@@ -534,15 +534,51 @@ pub(crate) fn widest_wedge(
     clear: &dyn Fn(f64) -> bool,
     budget: &mut Budget,
 ) -> Result<f64, TraceError> {
-    let bound_of = |lo: f64| round_up(fmath::acos(lo.max(-1.0))).min(std::f64::consts::PI);
-    let least = least_key(body, e, 1.0, gap, &|lo| clear(bound_of(lo)), budget)?;
-    Ok(bound_of(least))
+    widest_wedge_seen(body, e, gap, clear, budget).map(|w| w.bound)
 }
 
-/// The narrowest wedge between the faces of edge `e` anywhere along it, proved: a lower bound
+/// A wedge search's answer: `bound`, the bound proved along the whole edge, and `seen`, the
+/// wedge proved at one parameter of it, so the edge's extreme wedge lies between the two.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WedgeEnd {
+    /// The bound along the whole edge (above every wedge for the widest, below for the
+    /// narrowest).
+    pub(crate) bound: f64,
+    /// A wedge the edge has at a single parameter, rounded toward the bound: at most the
+    /// widest (for the widest), at least the narrowest (for the narrowest).
+    pub(crate) seen: f64,
+}
+
+/// [`widest_wedge`] with the widest wedge proved at a single parameter beside it
+/// ([`WedgeEnd`]).
+///
+/// # Errors
+///
+/// As [`widest_wedge`].
+pub(crate) fn widest_wedge_seen(
+    body: &Brep,
+    e: EdgeId,
+    gap: f64,
+    clear: &dyn Fn(f64) -> bool,
+    budget: &mut Budget,
+) -> Result<WedgeEnd, TraceError> {
+    let bound_of = |lo: f64| round_up(fmath::acos(lo.max(-1.0))).min(std::f64::consts::PI);
+    let (least, most) = least_key(body, e, 1.0, gap, &|lo, _| clear(bound_of(lo)), budget)?;
+    Ok(WedgeEnd {
+        bound: bound_of(least),
+        // the least cosine's upper end at one parameter: the widest wedge is at least its
+        // angle
+        seen: round_down(fmath::acos(most.clamp(-1.0, 1.0))).max(0.0),
+    })
+}
+
+/// The narrowest wedge between the faces of edge `e` anywhere along it, proved, with the
+/// narrowest proved at a single parameter beside it ([`WedgeEnd`]): `bound` is a lower bound
 /// on every wedge read along it ([`widest_wedge`]'s search on the cosine's upper ends, the
 /// highest first, halved until within `gap` of the greatest cosine enclosed at a single
-/// parameter or until [`MAX_PIECES`]; rounded down).
+/// parameter, until `enough` holds of the search so far (a [`WedgeEnd`] of the bound so far
+/// and the wedge seen so far: a caller whose answer the remaining precision cannot change
+/// stops there, the bound still a bound) or until [`MAX_PIECES`]; rounded down).
 ///
 /// # Errors
 ///
@@ -552,15 +588,30 @@ pub(crate) fn narrowest_wedge(
     body: &Brep,
     e: EdgeId,
     gap: f64,
+    enough: &dyn Fn(WedgeEnd) -> bool,
     budget: &mut Budget,
-) -> Result<f64, TraceError> {
-    let least = least_key(body, e, -1.0, gap, &|_| false, budget)?;
-    Ok(round_down(fmath::acos((-least).min(1.0))).max(0.0))
+) -> Result<WedgeEnd, TraceError> {
+    let end_of = |lo: f64, most: f64| WedgeEnd {
+        bound: round_down(fmath::acos((-lo).min(1.0))).max(0.0),
+        // the greatest cosine's lower end at one parameter: the narrowest wedge is at most
+        // its angle
+        seen: round_up(fmath::acos((-most).clamp(-1.0, 1.0))).min(std::f64::consts::PI),
+    };
+    let (least, most) = least_key(
+        body,
+        e,
+        -1.0,
+        gap,
+        &|lo, most| enough(end_of(lo, most)),
+        budget,
+    )?;
+    Ok(end_of(least, most))
 }
 
 /// The least of `sign` times the wedge's cosine along edge `e`, enclosed from below (the
 /// search [`widest_wedge`] documents, on the cosine for `sign` 1 and on its negation for
-/// `sign` -1); `clear` of a piece's lower end stops the halving.
+/// `sign` -1); `clear` of a piece's lower end and the least key proved at one parameter so
+/// far stops the halving. Returns the least and that key at one parameter.
 ///
 /// # Errors
 ///
@@ -570,9 +621,9 @@ fn least_key(
     e: EdgeId,
     sign: f64,
     gap: f64,
-    clear: &dyn Fn(f64) -> bool,
+    clear: &dyn Fn(f64, f64) -> bool,
     budget: &mut Budget,
-) -> Result<f64, TraceError> {
+) -> Result<(f64, f64), TraceError> {
     let unbounded = TraceError::WedgeUnbounded { edge: e };
     let sides = Sides::of(body, e)?;
     let [t0, t1] = sides.t;
@@ -599,7 +650,7 @@ fn least_key(
         };
         let m = 0.5 * (piece.a + piece.z);
         // halved while it is past the gap, its bound not yet clear, and its middle splits it
-        let open = most - piece.lo > gap && !clear(piece.lo);
+        let open = most - piece.lo > gap && !clear(piece.lo, most);
         if !(open && piece.a < m && m < piece.z) {
             pieces.push(piece);
             break;
@@ -618,7 +669,7 @@ fn least_key(
     if !(least.is_finite() && least > -1.0) {
         return Err(unbounded);
     }
-    Ok(least)
+    Ok((least, most))
 }
 
 /// An edge's two faces as [`widest_wedge`] and [`narrowest_station`] enclose them: each
@@ -1038,7 +1089,9 @@ mod tests {
         );
         // the proved ends (`narrowest_wedge`, `widest_wedge`): at most the station's and at
         // least the middle's wedge, each within the search's gap of them
-        let lo = super::narrowest_wedge(&body, e, 1e-9, &mut budget).unwrap();
+        let lo = super::narrowest_wedge(&body, e, 1e-9, &|_| false, &mut budget)
+            .unwrap()
+            .bound;
         assert!(lo <= narrowest && narrowest - lo < 1e-4, "{lo} {narrowest}");
         let hi = super::widest_wedge(&body, e, 1e-9, &|_| false, &mut budget).unwrap();
         assert!(
@@ -1128,7 +1181,9 @@ mod tests {
         assert!(whole.hi - whole.lo < 1e-12, "{whole:?}");
         let mut budget = Budget::unlimited();
         let right = 0.5 * core::f64::consts::PI;
-        let lo = super::narrowest_wedge(&body, e, 1e-9, &mut budget).unwrap();
+        let lo = super::narrowest_wedge(&body, e, 1e-9, &|_| false, &mut budget)
+            .unwrap()
+            .bound;
         let hi = super::widest_wedge(&body, e, 1e-9, &|_| false, &mut budget).unwrap();
         assert!(
             (lo - right).abs() < 1e-9 && (hi - right).abs() < 1e-9,

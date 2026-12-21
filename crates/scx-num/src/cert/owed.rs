@@ -193,4 +193,5 @@ owed_kinds! {
     TangentSampled = 68, "tangent_sampled", "crates/kernel-solidcore/src/smooth_edges.rs::join", pending;
     InradiusGrid = 20, "inradius_grid", "cad_geom::profile::max_clearance", pending;
     HelixFit = 70, "helix_fit", "solidcore::primitive::api_curves::create_helix", pending;
+    SectorSampled = 73, "sector_sampled", "solidcore::topology::edgeuse::p2::is_convex_radial_sector", pending;
 }

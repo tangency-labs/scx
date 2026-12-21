@@ -303,8 +303,10 @@ fn crease<'a>(
         // perf: one measured image per such edge side whose recorded accuracy is past the
         // zone, as the bands measure theirs (row PF1483).
         let acc = if acc > zone {
-            super::image_gap(f.surface(), pcurve, curve, (t0, t1), zone, acc, budget)
-                .map_or(acc, |g| g.min(acc))
+            super::image_gap(f.surface(), pcurve, curve, (t0, t1), zone, acc, || {
+                budget.charge(1).ok()
+            })
+            .map_or(acc, |g| g.min(acc))
         } else {
             acc
         };

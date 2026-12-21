@@ -718,15 +718,20 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
     errors
 }
 
-/// The record headers a source file declares: each `Magic::new(*b"....")`'s four letters, on a
-/// line that is not a comment.
+/// Four-byte record headers, including the raw `RECORD_MAGIC` declaration
+/// in layers below scx-record that cannot depend on its Magic type.
 fn magics_in(text: &str) -> Vec<String> {
-    const OPEN: &str = "Magic::new(*b\"";
+    const FORMS: [&str; 3] = [
+        "Magic(*b\"",
+        "Magic::new(*b\"",
+        "const RECORD_MAGIC: [u8; 4] = *b\"",
+    ];
     text.lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .flat_map(|line| {
-            line.match_indices(OPEN)
-                .filter_map(|(i, _)| line.get(i + OPEN.len()..i + OPEN.len() + 4))
+            FORMS
+                .into_iter()
+                .flat_map(move |prefix| line.split(prefix).skip(1).filter_map(|tail| tail.get(..4)))
         })
         .map(str::to_string)
         .collect()
@@ -2242,7 +2247,13 @@ mod tests {
         assert_eq!(magics_in(text), ["SCXF", "SCXG"]);
         let pair = |m: &str, at: &str| (m.to_string(), at.to_string());
         assert_eq!(check_magics(&[pair("SCXF", "a"), pair("SCXG", "b")]), "");
-        let e = check_magics(&[pair("SCXF", "a"), pair("SCXG", "b"), pair("SCXF", "c")]);
+        assert_eq!(
+            magics_in("const BODY: Magic = Magic(*b\"SCXB\");"),
+            ["SCXB"]
+        );
+        let raw = magics_in("const RECORD_MAGIC: [u8; 4] = *b\"SCXF\";");
+        assert_eq!(raw, ["SCXF"]);
+        let e = check_magics(&[pair("SCXF", "a"), pair("SCXG", "b"), pair(&raw[0], "c")]);
         assert_eq!(e, "record header SCXF is declared in a and in c\n");
     }
 

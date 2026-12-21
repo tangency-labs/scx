@@ -551,7 +551,11 @@ fn build(
         let at = |v: VertexId| moved.get(&v).copied().map_or_else(|| point(v), Ok);
         let ivl =
             span_of(work, curve, at(v0)?, at(v1)?)?.ok_or_else(|| refuse(NoClosure::NoMeet))?;
-        cover.push(work.held.curve(curve, ivl.min(), ivl.max())?);
+        // Only the extension can encounter a new face. The old span
+        // can reach a remote shelf well outside the healed region.
+        if let Some(extra) = super::spoke_growth(body, work.held, s, curve, ivl, None)? {
+            cover.push(extra);
+        }
         plan.spokes.insert(s, (curve.clone(), ivl));
     }
     let points = fresh.values().map(|v| v.0).chain(moved.values().copied());

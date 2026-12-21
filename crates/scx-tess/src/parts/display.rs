@@ -19,6 +19,8 @@ use std::sync::Arc;
 pub struct DisplayCache {
     last: Option<Arc<Snapshot>>,
     reused: usize,
+    replayed: usize,
+    available: usize,
     reused_edges: usize,
     grids: Arc<std::collections::BTreeMap<scx_brep::FaceId, crate::grid::SampleGrid>>,
     reused_grids: usize,
@@ -131,12 +133,16 @@ impl DisplayCache {
         {
             return None;
         }
-        // Wire assembly writes each edge's interior in one contiguous run.
-        let [_, first, .., _] = old.edges.get(j)?.points.as_slice() else {
+        // Shared cuts can interrupt the run of wire samples.
+        let [_, interior @ .., _] = old.edges.get(j)?.points.as_slice() else {
             return None;
         };
-        let start = *first as usize;
-        let points = old.positions.get(start..start.checked_add(params.len())?)?;
+        let start = *interior.first()? as usize;
+        let range = start..start.checked_add(params.len())?;
+        if !interior.iter().map(|&i| i as usize).eq(range.clone()) {
+            return None;
+        }
+        let points = old.positions.get(range)?;
         self.reused_edges += 1;
         Some(points.to_vec())
     }
@@ -146,6 +152,30 @@ impl DisplayCache {
     #[must_use]
     pub const fn reused_faces(&self) -> usize {
         self.reused
+    }
+
+    /// Initial point insertions retained inside faces which needed
+    /// meshing, excluding whole faces counted by [`Self::reused_faces`].
+    #[must_use]
+    pub const fn reused_insertions(&self) -> usize {
+        self.replayed
+    }
+
+    pub(crate) fn prepare_interior(&self, face: scx_brep::FaceId, points: &mut Points) {
+        points.interior.allowance = self.available;
+        points.interior.prior = self
+            .last
+            .as_ref()
+            .and_then(|s| s.parts.get(face.index()))
+            .and_then(Option::as_ref)
+            .and_then(|p| p.notes.interior.clone());
+    }
+
+    pub(crate) fn charge_interior(&mut self, points: &Points) {
+        if let Some(data) = &points.interior.made {
+            self.available = self.available.saturating_sub(data.len());
+            self.replayed += data.reused();
+        }
     }
 
     pub(crate) fn begin(
@@ -158,7 +188,16 @@ impl DisplayCache {
         parts: &mut Parts,
     ) {
         self.reused = 0;
-        let Some(old) = self.last.take() else { return };
+        self.replayed = 0;
+        // Bound the additional history independently of the face count.
+        self.available = if spec.min_angle().is_none() && spec.size_field().is_none() {
+            65536
+        } else {
+            0
+        };
+        let Some(old) = self.last.as_ref() else {
+            return;
+        };
         let changed_spec = old.spec != *spec;
         // A changed edge can shift the indices of every later sample.
         // Match a whole line at once, including its curve parameters.
@@ -220,6 +259,7 @@ impl DisplayCache {
             if !f.same_content(prior) || flipped(f) != flipped(prior) {
                 continue;
             }
+            // perf: a part is kept only when every decision its build made comes out the same.
             // Match decisions, not just the final error. Coarsening can
             // remove an interior point even if every old triangle passes.
             if matches!(f.surface(), Surface::Plane(_)) {
@@ -277,6 +317,9 @@ impl DisplayCache {
                     }
                 }) {
                     continue;
+                }
+                if let Some(data) = &part.notes.interior {
+                    self.available = self.available.saturating_sub(data.len());
                 }
                 part.from = wire;
                 *slot = Some(part);
@@ -353,6 +396,35 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_testkit::bodies::made::{block, cylinder};
+
+    #[test]
+    fn an_interrupted_wire_sample_run_is_not_a_slice() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let spec = TessSpec::new(mm(0.01), doc.resolution()).unwrap();
+        let body = cylinder(&Frame::WORLD, mm(3.), mm(8.), &doc).unwrap().body;
+        let mut cache = DisplayCache::default();
+        let stop = Stop::new();
+        display_mesh_cached(&body, &spec, &mut cache, &mut Budget::unlimited(), &stop).unwrap();
+        let saved = cache.last.as_ref().unwrap();
+        let (rank, params) = saved
+            .params
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.len() > 2)
+            .unwrap();
+        let params = params.clone();
+        let edge = body.edges().nth(rank).unwrap();
+        assert!(cache.edge_points(edge, rank, &params).is_some());
+        // Model a shared cut at a different wire index. Parameters and
+        // endpoints are unchanged, but reading through the first index
+        // would now silently substitute a different sample.
+        let saved = Arc::get_mut(cache.last.as_mut().unwrap()).unwrap();
+        let line = saved.edges.get_mut(rank).unwrap();
+        let shared = *line.points.first().unwrap();
+        *line.points.get_mut(2).unwrap() = shared;
+        assert!(cache.edge_points(edge, rank, &params).is_none());
+    }
 
     #[test]
     fn vertex_conflicts_only_affect_their_own_boundaries() {
@@ -550,6 +622,47 @@ mod tests {
     }
 
     #[test]
+    fn moving_one_outline_vertex_reuses_part_of_the_cap() {
+        use scx_num::vector2d::Point2;
+        use scx_planar::{Region, Segment};
+        use scx_testkit::bodies::made::{Span, extrude};
+
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let spec = TessSpec::new(mm(0.01), doc.resolution()).unwrap();
+        let mut cache = DisplayCache::default();
+        let stop = Stop::new();
+        for change in [0., 0.01, -0.01] {
+            let at = |i: i32| {
+                let t = f64::from(i % 600) * std::f64::consts::TAU / 600.;
+                let r = 100.
+                    + if i == 42 {
+                        change
+                    } else if i % 2 == 0 {
+                        1.
+                    } else {
+                        0.
+                    };
+                Point2::new(r * scx_num::fmath::cos(t), r * scx_num::fmath::sin(t))
+            };
+            let outer = (0..600).map(|i| Segment::line(at(i), at(i + 1))).collect();
+            let section = Region::new(outer, vec![], doc.resolution()).unwrap();
+            let b = extrude(&section, &Frame::WORLD, Span::new(mm(0.), mm(10.)), &doc)
+                .unwrap()
+                .body;
+            let mut work = Budget::unlimited();
+            let expected = display_mesh(&b, &spec, &mut work, &stop).unwrap();
+            let mut budget = Budget::new(work.used());
+            let actual = display_mesh_cached(&b, &spec, &mut cache, &mut budget, &stop).unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(budget.used(), work.used());
+            if change != 0. {
+                assert!(cache.reused_insertions() > 0);
+            }
+        }
+    }
+
+    #[test]
     fn cylinder_spacing_and_budget_follow_the_current_display() {
         use scx_num::{frame::Sense, vector2d::Point2};
         use scx_planar::{Region, Segment};
@@ -608,6 +721,9 @@ mod tests {
                         "width {width}, drag {drag}, repeated {repeated}"
                     );
                     assert_eq!(budget.used(), fresh.used());
+                    if !repeated && drag > 0. && spec == &fine {
+                        assert!(cache.reused_insertions() > 0);
+                    }
                     if repeated || drag > 0. {
                         assert!(cache.reused_faces() >= 24);
                         assert!(cache.reused_edges() >= 48);

@@ -481,8 +481,10 @@ const TWO_REFUSED: [&str; 0] = [];
 /// 6e-6 mm^3). Each pair is run with both seams on the touching line (frame x along +x and -x),
 /// one on it (both along +x, the pin's frames), both off it (along +y) and both where SolidCraft's
 /// `rod` puts them (0.6131 rad from +x), in both orders. At
-/// the tolerance itself `36 - eps` rounds to either side of it, within the rounding of copies,
-/// so it is a touch too, as the pin builds it (PF1179; one solid less the lens before, `PF740`).
+/// the zone itself (`36 - eps` 1.0000000003e-5 apart in floats) the lens is a true crossing
+/// (the 12-12 point touch-vs-crossing ruling, PF6232; a touch by PF1179's reach before, and in
+/// the pin, which builds two lumps at the summed volume): one solid less the lens, every seam
+/// placement, both orders.
 #[test]
 fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
     let want = 2.0 * PI * 25.0 * 60.0;
@@ -505,9 +507,22 @@ fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
                 let label = format!("eps {eps} seam {seam} order {order}");
                 if let Some(u) = log.ans(&label, p, q, BooleanOp::Union) {
                     proved(&u, &label);
-                    assert_eq!(solids(&u), 2, "{label}");
                     let v = volume(&u);
-                    assert!(near(v, want), "{label}: {v}, closed form {want}");
+                    if eps < 1e-5 {
+                        assert_eq!(solids(&u), 2, "{label}");
+                        assert!(near(v, want), "{label}: {v}, closed form {want}");
+                    } else {
+                        // The lens of two equal circles `d` apart over the height 60: two
+                        // segments of half-chord `q`, `x = d / 2` from each centre.
+                        let (x, h) = (0.5 * (10.0 - eps), 60.0);
+                        let q = ((5.0 - x) * (5.0 + x)).sqrt();
+                        let lens = 2.0 * (25.0 * scx_num::fmath::atan2(q, x) - x * q) * h;
+                        assert_eq!(solids(&u), 1, "{label}");
+                        assert!(
+                            (v - (want - lens)).abs() <= 0.1 * lens,
+                            "{label}: {v}, lens {lens}"
+                        );
+                    }
                 }
             }
         }
@@ -1837,9 +1852,9 @@ fn two_seams_a_resolution_apart_are_crossed_as_one_in_every_operation() {
     }
 }
 
-/// Two cylinders of radius 3 and height 10 side by side, overlapping by `ov`, united: up to
-/// the tolerance they touch (two solids, the closed form within the tolerance band), beyond
-/// it one solid less their lens.
+/// Two cylinders of radius 3 and height 10 side by side, overlapping by `ov`, united: under
+/// the zone they touch (two solids, the closed form within the tolerance band), from it on
+/// one solid less their lens (PF6232: at the zone, read a touch by the reach before).
 #[test]
 fn cylinders_overlapping_by_about_the_tolerance_unite_in_closed_form_or_are_refused() {
     let r = 3.0;
@@ -1857,7 +1872,8 @@ fn cylinders_overlapping_by_about_the_tolerance_unite_in_closed_form_or_are_refu
         if let Some(u) = log.ans(&label, &a, &b, BooleanOp::Union) {
             proved(&u, &label);
             let v = volume(&u);
-            if ov <= REACH {
+            // A lens under the zone is a touch; at the zone a true crossing (PF6232).
+            if ov < 1e-5 {
                 assert_eq!(solids(&u), 2, "{label}: a touch");
                 let band = REACH * area(&u);
                 assert!(

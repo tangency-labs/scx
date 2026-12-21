@@ -69,7 +69,9 @@
 //! together, `ends` uses the same scale as replacement: one section
 //! and one vertex hit per end rim edge.
 
+mod cap;
 mod ends;
+pub use cap::clip_end;
 
 use std::collections::BTreeSet;
 
@@ -184,6 +186,16 @@ pub enum MoveRefusal {
 pub enum MoveUnsupported {
     /// Not enough work remains to carry all records of a straight extrusion.
     CarryExhausted,
+    /// The chosen straight-extrusion clip could not close its section.
+    ClipSection {
+        /// The moving end.
+        face: FaceId,
+    },
+    /// A tilted section ran out of work.
+    ClipBudget {
+        /// The moving end.
+        face: FaceId,
+    },
     /// A NURBS or procedural face with no bounded box to offset over.
     NurbsOffset {
         /// The face.
@@ -761,6 +773,8 @@ impl scx_brep::Located for MoveUnsupported {
             Self::NurbsOffset { face }
             | Self::OffsetFit { face }
             | Self::OffsetUnproven { face }
+            | Self::ClipSection { face }
+            | Self::ClipBudget { face }
             | Self::SpindleOffset { face } => face.loci(),
             Self::CarryExhausted => Vec::new(),
             Self::TangencyUndecided { edge } => edge.loci(),

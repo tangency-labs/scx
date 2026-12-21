@@ -24,7 +24,7 @@ point arcs_round
   expect match
 
 point arcs_chamfer
-  note The arcs chamfered 1: both build 38 faces and match at the points' tolerance; scx is 0.009 mm3 above the pin (side by side: bodies_differ, a kernel row).
+  note The arcs chamfered 1: both build 38 faces and match at the points' tolerance. scx at the D59 truth 7838.941131 (PF5987, each foot 1 along the sphere); the pin 0.009 below, its feet the chord 1 from the edge (docs/12 chamfer-section-chord-setback).
   mode sample
   param R 15.0
   param blend chamfer

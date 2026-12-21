@@ -524,6 +524,9 @@ pub enum OffsetDefect {
         /// The meet's sampled kind.
         owed: Owed,
     },
+    /// A body query the operation relies on failed on its own body (a draft's scan for the
+    /// features it passes whole).
+    Query(scx_bodyq::BodyqError),
 }
 
 impl fmt::Display for OffsetUnsupported {
@@ -550,6 +553,7 @@ impl fmt::Display for OffsetDefect {
             Self::Lineage(e) => write!(f, "a lineage was refused: {e}"),
             Self::Transform(e) => write!(f, "the sheet could not be moved: {e}"),
             Self::Geometry => f.write_str("a curve or surface of the result could not be made"),
+            Self::Query(e) => write!(f, "a query of the body failed: {e}"),
             Self::NotFinite { owed } => f.write_str(if *owed == Owed::CreaseStations {
                 "a crease met station by station deviates by no finite distance"
             } else {
@@ -1103,6 +1107,7 @@ impl scx_brep::Located for OffsetDefect {
             Self::Pcurve(c0) => c0.loci(),
             Self::Lineage(c0) => c0.loci(),
             Self::Transform(c0) => c0.loci(),
+            Self::Query(c0) => c0.loci(),
             Self::Table(..) | Self::Geometry | Self::NotFinite { .. } => Vec::new(),
         }
     }

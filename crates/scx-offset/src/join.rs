@@ -719,7 +719,7 @@ fn gated(
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
     };
     let refused = if matches!(offsetting, Offsetting::Faces) {
-        let Err(e) = gate(&done.body, cx) else {
+        let Err(e) = gate_keeping_contacts(body, &done.body, cx) else {
             return Ok(Gated::passed(done));
         };
         // A hole grown out through a non-neighbour is the filled body less the
@@ -1562,6 +1562,21 @@ pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     gated_pairs(body, Asked::All, cx)
 }
 
+/// [`gate`] on the faces' offset `body` of `input`, where a crossing the search finds between
+/// two faces is a change of topology unless it is a contact `input` already records between
+/// them, kept as it was ([`contact_kept`], t2 1221zzPK on PF6232). The crossing candidates
+/// are all searched as [`gate`] searches them; only the verdict reconciles them with the
+/// recorded contacts.
+pub(crate) fn gate_keeping_contacts(
+    input: &Brep,
+    body: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    loops_hold(body, |_| Ok(()))?;
+    let met = prior_pairs(body, || Ok(()))?;
+    check_pairs(body, Asked::All, met, Some(input), cx)
+}
+
 /// [`gate`] on a body whose faces `kept` are carried over unchanged (surface and loops) from
 /// an input already known to have no two faces passing through each other: every face's loops
 /// are read, but a pair of two kept faces is not asked whether it crosses, since neither
@@ -1576,7 +1591,7 @@ pub(crate) fn gate_new(
     copied: impl FnOnce() -> BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    loops_hold(body)?;
+    loops_hold(body, |_| Ok(()))?;
     let copied = copied();
     pairs_asked(body, Asked::New(kept, &copied), cx)
 }
@@ -1607,15 +1622,46 @@ enum Asked<'a> {
 
 /// [`gate`], asking the pairs `asked` names.
 fn gated_pairs(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    loops_hold(body)?;
+    loops_hold(body, |_| Ok(()))?;
     pairs_asked(body, asked, cx)
 }
 
+/// Check the result against the construction's remaining allowance.
+/// Charge before reconstructing each planar region, including its holes.
+pub(crate) fn gate_in(
+    body: &Brep,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<(), OffsetError> {
+    let mut charge = |units| {
+        if cx.stop.is_set() {
+            return Err(OffsetError::Stopped);
+        }
+        cx.scratch.note_charged(units);
+        budget.charge(units).map_err(|_| OffsetError::Exhausted)
+    };
+    loops_hold(body, |face| {
+        charge(1)?;
+        if matches!(face.surface(), Surface::Plane(_)) {
+            for ring in face.loops() {
+                charge(u64::try_from(ring.uses().len()).map_err(|_| OffsetError::Exhausted)?)?;
+            }
+        }
+        Ok(())
+    })?;
+    let met = prior_pairs(body, || charge(1))?;
+    cx.metered(budget, |cx| check_pairs(body, Asked::All, met, None, cx))
+}
+
 /// [`gate`]'s first half: every plane face's loops hold.
-fn loops_hold(body: &Brep) -> Result<(), OffsetError> {
+fn loops_hold(
+    body: &Brep,
+    mut visit: impl FnMut(Face<'_>) -> Result<(), OffsetError>,
+) -> Result<(), OffsetError> {
     let changes =
         |faces: Vec<FaceId>| OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces });
     for face in body.faces() {
+        visit(face)?;
         match plane_loops_hold(body, face.id()) {
             Loops::Hold => {}
             Loops::Touch(contact) => {
@@ -1638,11 +1684,22 @@ fn loops_hold(body: &Brep) -> Result<(), OffsetError> {
 /// verdict is marked; the pin has no such gate (it checks the moved body at level 2, which
 /// samples its trims). Prove and Defer, and every other body, ask them proved, as before.
 fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+    let met = prior_pairs(body, || Ok(()))?;
+    check_pairs(body, asked, met, None, cx)
+}
+
+/// [`pairs_asked`] on the pairs `met` leaves to ask, a crossing found between two faces read
+/// against the contacts `input` records where it is given ([`contact_kept`]).
+fn check_pairs(
+    body: &Brep,
+    asked: Asked<'_>,
+    met: BTreeSet<(FaceId, FaceId)>,
+    input: Option<&Brep>,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
     // perf: SD106 (PF1677): with the pairs met at stations left out, #24797 y 45's shells build
     // at 21.5x the pin's op (3170 G against 148 G instructions), most of it this gate's other
     // pairs (a round's offset against a blend part's, about 50 s each).
-    let mut met = met_at_stations(body);
-    met.extend(met_in_closed_form(body));
     let within = |set: &BTreeSet<FaceId>, decided: &mut BTreeSet<(FaceId, FaceId)>| {
         for &a in set {
             decided.extend(set.iter().filter(|&&b| a < b).map(|&b| (a, b)));
@@ -1692,7 +1749,280 @@ fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), Off
             _ => OffsetError::Exhausted,
         })?;
     let found = cx.settle(found, None);
-    faces_verdict(&found.list, &found.undecided)
+    let list: Vec<Finding> = found
+        .list
+        .iter()
+        .filter(|f| match (input, f) {
+            (Some(input), Finding::FacesCross { a, b, witness, .. }) => {
+                !contact_kept(input, body, *a, *b, *witness)
+            }
+            _ => true,
+        })
+        .copied()
+        .collect();
+    faces_verdict(&list, &found.undecided)
+}
+
+/// Whether the crossing of faces `a` and `b` of `result` the gate found at `witness` is a
+/// contact `input` records between them, kept as it was (t2 1221zzPK and 1221zzQD on
+/// PF6232: option B, limited to preserving a recorded contact; 1221zzRA: through vertices
+/// only). A contact made under the
+/// reach that read a lens of two parallel walls as one touch (PF1179, before the zone rule)
+/// is read by the zone rule as two crossings; where the offset leaves it as it was, it is not
+/// a change of topology. It is read from the stored topology, not by a switch of the depth
+/// rule, so a new, deepened, extended or unproved contact keeps the zone rule. Both ways
+/// need the same pair: each face's surface the same as in `input` (a moved pin, an offset
+/// wall, is a new contact), both cylinders whose axes are parallel; then
+/// [`vertex_contact_kept`]: the walls pinch through vertices (the pin's `pinch_at`), no edge
+/// between them. Walls that share an edge stay under the zone rule (t2 1221zzRA): a shared
+/// edge kept as it was does not show that each generator's crossing was covered, as a trim
+/// of one wall alone can change the crossing on the other generator.
+///
+/// Two faces of one body with no recorded contact, or one whose geometry moved, are asked by
+/// the zone rule as any new pair is. A common transport (both faces moved alike) is not read
+/// here: such a pair is asked as new.
+pub fn contact_kept(input: &Brep, result: &Brep, a: FaceId, b: FaceId, witness: Point3) -> bool {
+    let same = |f: FaceId| match (result.face(f), input.face(f)) {
+        (Some(r), Some(i)) => (r.surface() == i.surface()).then(|| r.surface().clone()),
+        _ => None,
+    };
+    let (Some(Surface::Cylinder(ca)), Some(Surface::Cylinder(cb))) = (same(a), same(b)) else {
+        return false;
+    };
+    let (fa, fb) = (ca.frame(), cb.frame());
+    let (za, zb) = (fa.z().as_vec(), fb.z().as_vec());
+    if za.cross(zb).length() > 4.0 * f64::EPSILON {
+        return false;
+    }
+    let walls = Walls {
+        oa: fa.origin(),
+        ob: fb.origin(),
+        za,
+        r1: ca.radius().mm(),
+        r2: cb.radius().mm(),
+    };
+    if walls.d() <= 0.0 {
+        return false;
+    }
+    vertex_contact_kept(input, result, a, b, &walls, witness)
+}
+
+/// Two parallel cylinder walls: their axes' points and common direction, and radii.
+struct Walls {
+    oa: Point3,
+    ob: Point3,
+    za: Vec3,
+    r1: f64,
+    r2: f64,
+}
+
+impl Walls {
+    /// The distance of `p` from the axis through `o`.
+    fn across(&self, p: Point3, o: Point3) -> f64 {
+        let v = p - o;
+        (v - self.za * v.dot(self.za)).length()
+    }
+
+    /// The axes' distance apart.
+    fn d(&self) -> f64 {
+        self.across(self.ob, self.oa)
+    }
+
+    /// The lens's depth: how far the walls pass into each other (or one inside the other).
+    fn depth(&self) -> f64 {
+        let d = self.d();
+        (self.r1 + self.r2 - d).min(d - (self.r1 - self.r2).abs())
+    }
+
+    /// Whether `p` stands within `reach` of both walls.
+    fn on_both(&self, p: Point3, reach: f64) -> bool {
+        (self.across(p, self.oa) - self.r1).abs() <= reach
+            && (self.across(p, self.ob) - self.r2).abs() <= reach
+    }
+
+    /// `p`'s place along the axes.
+    fn along(&self, p: Point3) -> f64 {
+        (p - self.oa).dot(self.za)
+    }
+
+    /// The rounding of reading points as far out as `pts` against the walls.
+    fn err(&self, pts: &[Point3]) -> f64 {
+        let far = [self.oa, self.ob]
+            .iter()
+            .chain(pts)
+            .map(|q| q.to_vec().length())
+            .fold(0.0, f64::max);
+        32.0 * f64::EPSILON * (self.r1 + self.r2 + self.d() + far)
+    }
+}
+
+/// The faces of `body` an edge at `v` has a fin on.
+fn faces_at(body: &Brep, v: VertexId) -> BTreeSet<FaceId> {
+    body.vertex(v).map_or_else(BTreeSet::new, |x| {
+        x.edges().flat_map(|e| e.fins().map(|f| f.face)).collect()
+    })
+}
+
+/// [`contact_kept`] through a pinch at vertices (t2 1221zzQD and 1221zzQS; the pin's
+/// `pinch_at` and `walls_meet`, research 88): the walls share no edge, but `input` records
+/// their contact at two vertices with edges on both walls, one at each end of one continuous
+/// span. It is kept only where all of these hold, each end read under its own input vertex's
+/// recorded accuracy (at least the zone), the original local allowance:
+///
+/// - no edge of `input` between the walls (walls that share an edge stay under the zone
+///   rule; a fresh lens is cut along two);
+/// - one continuous span on each generator: each wall, in `input` and in `result`, a whole
+///   cylinder band between transverse end rims (its edges its seams and circles about its axis
+///   at two levels), so the walls meet along the lens's two generators over one interval, the
+///   bands' common span; a trim any other way is ambiguous and keeps the zone rule;
+/// - the same two ends, ordered, with the same uses per wall: the vertices with edges on both
+///   walls are the same two in `result` as in `input`, the lower end the lower in both, each at
+///   its end of the span within its accuracy, and at each the edges on each wall, wall by
+///   wall, are the same;
+/// - each vertex of `result` (an end the offset moved stands at its foot) within its accuracy
+///   of both walls, and the lens's depth within the lesser;
+/// - no newly exposed interval: each end of `result`'s span against its own end of
+///   `input`'s ([`ends_kept`]; here `[-0.14, -0.07]` in `[-0.14, 0]`); the cross-section is
+///   constant, so no crossing is added past the recorded one;
+/// - `witness` within the lesser accuracy of both walls and within `result`'s span.
+fn vertex_contact_kept(
+    input: &Brep,
+    result: &Brep,
+    a: FaceId,
+    b: FaceId,
+    walls: &Walls,
+    witness: Point3,
+) -> bool {
+    let pinches = |body: &Brep| -> Vec<VertexId> {
+        body.vertices()
+            .map(scx_brep::Vertex::id)
+            .filter(|&v| {
+                let at = faces_at(body, v);
+                at.contains(&a) && at.contains(&b)
+            })
+            .collect()
+    };
+    let common = input
+        .edges()
+        .any(|e| e.fins().any(|f| f.face == a) && e.fins().any(|f| f.face == b));
+    if common {
+        return false;
+    }
+    let ends = pinches(input);
+    let [v0, v1] = ends[..] else {
+        return false;
+    };
+    if pinches(result) != ends {
+        return false;
+    }
+    let span = |body: &Brep| -> Option<(f64, f64)> {
+        let (la, ha) = band(body, a, walls, walls.oa, walls.r1)?;
+        let (lb, hb) = band(body, b, walls, walls.ob, walls.r2)?;
+        Some((la.max(lb), ha.min(hb)))
+    };
+    let (Some(was), Some(now)) = (span(input), span(result)) else {
+        return false;
+    };
+    let uses = |body: &Brep, v: VertexId, f: FaceId| -> BTreeSet<EdgeId> {
+        body.vertex(v).map_or_else(BTreeSet::new, |x| {
+            x.edges()
+                .filter(|e| e.fins().any(|fin| fin.face == f))
+                .map(scx_brep::Edge::id)
+                .collect()
+        })
+    };
+    let zone = input.resolution().zone().mm();
+    // Each end: its place along the axes in `input` and `result`, and its allowance.
+    let mut read = Vec::with_capacity(2);
+    for v in [v0, v1] {
+        let (Some(iv), Some(rv)) = (input.vertex(v), result.vertex(v)) else {
+            return false;
+        };
+        if [a, b]
+            .iter()
+            .any(|&f| uses(input, v, f) != uses(result, v, f))
+        {
+            return false;
+        }
+        let Some(acc) = iv.accuracy().map(|r| r.acc.length().mm().max(zone)) else {
+            return false;
+        };
+        let (old, new) = (iv.point(), rv.point());
+        let allow = acc + walls.err(&[old, new, witness]);
+        if !walls.on_both(new, allow) {
+            return false;
+        }
+        read.push((walls.along(old), walls.along(new), allow));
+    }
+    read.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let [(s0, t0, k0), (s1, t1, k1)] = read[..] else {
+        return false;
+    };
+    // The ends stand at their span's ends, ordered in both bodies.
+    let at_ends = (s0 - was.0).abs() <= k0
+        && (s1 - was.1).abs() <= k1
+        && (t0 - now.0).abs() <= k0
+        && (t1 - now.1).abs() <= k1
+        && t0 < t1;
+    let least = k0.min(k1);
+    at_ends
+        && walls.depth() <= least
+        && ends_kept([(was.0, k0), (was.1, k1)], [now.0, now.1])
+        && walls.on_both(witness, least)
+        && within_ends([(now.0, k0), (now.1, k1)], walls.along(witness))
+}
+
+/// Whether a contact's span `now` along the axes lies within the recorded one, each end
+/// against its own end of `was` widened by that end's own allowance: no interval newly
+/// exposed past either end, and the span ordered (t2 1221zzQS).
+fn ends_kept(was: [(f64, f64); 2], now: [f64; 2]) -> bool {
+    let [(lo, k0), (hi, k1)] = was;
+    lo < hi && now[0] < now[1] && now[0] >= lo - k0 && now[1] <= hi + k1
+}
+
+/// Whether `w` lies within the span `ends`, each end widened by its own allowance.
+fn within_ends(ends: [(f64, f64); 2], w: f64) -> bool {
+    let [(lo, k0), (hi, k1)] = ends;
+    w >= lo - k0 && w <= hi + k1
+}
+
+/// The span along the axes of face `f`, a wall of `walls` about the axis through `o` of radius
+/// `r`, where it is a whole cylinder band between transverse end rims: every edge of it a
+/// seam (both its fins on `f`) or a circle of radius `r` about the axis, square to it, the
+/// circles at two levels. `None` for any other trim.
+fn band(body: &Brep, f: FaceId, walls: &Walls, o: Point3, r: f64) -> Option<(f64, f64)> {
+    let face = body.face(f)?;
+    let mut levels: Vec<f64> = Vec::new();
+    for u in face.uses() {
+        let e = body.edge(u.record().edge)?;
+        if e.fins().all(|fin| fin.face == f) {
+            continue;
+        }
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } = e.shape()
+        else {
+            return None;
+        };
+        let fr = c.frame();
+        let centre = fr.origin();
+        let err = walls.err(&[centre]);
+        if fr.z().as_vec().cross(walls.za).length() > 4.0 * f64::EPSILON
+            || walls.across(centre, o) > err
+            || (c.radius().mm() - r).abs() > err
+        {
+            return None;
+        }
+        let at = walls.along(centre);
+        if !levels.iter().any(|&l| (l - at).abs() <= err) {
+            levels.push(at);
+        }
+    }
+    let [l0, l1] = levels[..] else {
+        return None;
+    };
+    Some((l0.min(l1), l0.max(l1)))
 }
 
 /// The sampled arm of the decision site `GateLiftSampled` (row PF4905): the only way the
@@ -1753,15 +2083,13 @@ fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), Offset
 /// coincidence of each other along the edge, and the crossing search can neither find a
 /// crossing nor settle within the allowance there (#24797 y 45: two pairs undecided after
 /// about 200 s each). Chosen from the body's records before anything is asked.
-fn met_at_stations(body: &Brep) -> BTreeSet<(FaceId, FaceId)> {
-    pairs_of_edges(body, |basis| {
-        matches!(
-            basis,
-            Basis::Sampled {
-                owed: Owed::CreaseStations
-            }
-        )
-    })
+fn met_at_stations(basis: Basis) -> bool {
+    matches!(
+        basis,
+        Basis::Sampled {
+            owed: Owed::CreaseStations
+        }
+    )
 }
 
 /// The pairs of faces of `body` that meet along an edge the replacement cut in closed form
@@ -1778,28 +2106,39 @@ fn met_at_stations(body: &Brep) -> BTreeSet<(FaceId, FaceId)> {
 /// asks no such pair: its gate intersects no two faces across an edge its sections made.
 // perf: PF4280: under Sample the gate's Cylinder x net pairs of a thread's offset were 96% of
 // the op (about 1 s each) once the section was cut in closed form.
-fn met_in_closed_form(body: &Brep) -> BTreeSet<(FaceId, FaceId)> {
-    pairs_of_edges(body, |basis| {
-        matches!(
-            basis,
-            Basis::Decided {
-                owed: Owed::ScrewCylinderSampled
-            }
-        )
-    })
+fn met_in_closed_form(basis: Basis) -> bool {
+    matches!(
+        basis,
+        Basis::Decided {
+            owed: Owed::ScrewCylinderSampled
+        }
+    )
 }
 
-/// The pairs of faces of `body` meeting along an edge whose record's basis `by` picks, each
-/// the lower id first; an edge with one face, or more than two, gives none.
-fn pairs_of_edges(body: &Brep, by: impl Fn(Basis) -> bool) -> BTreeSet<(FaceId, FaceId)> {
-    body.edges()
-        .filter(|e| e.accuracy().is_some_and(|r| by(r.basis)))
-        .filter_map(|e| {
-            let mut faces = e.fins().map(|fin| fin.face);
-            let (a, b) = (faces.next()?, faces.next()?);
-            (faces.next().is_none() && a != b).then(|| (a.min(b), a.max(b)))
-        })
-        .collect()
+/// A single pass finds both kinds of pairs the gate can omit.
+/// Visit even the edges without accuracy records. A seam or an
+/// edge without exactly two incident faces decides no pair.
+fn prior_pairs(
+    body: &Brep,
+    mut visit: impl FnMut() -> Result<(), OffsetError>,
+) -> Result<BTreeSet<(FaceId, FaceId)>, OffsetError> {
+    let mut met = BTreeSet::new();
+    for edge in body.edges() {
+        visit()?;
+        if !edge
+            .accuracy()
+            .is_some_and(|r| met_at_stations(r.basis) || met_in_closed_form(r.basis))
+        {
+            continue;
+        }
+        let mut faces = edge.fins().map(|fin| fin.face);
+        if let (Some(a), Some(b), None) = (faces.next(), faces.next(), faces.next())
+            && a != b
+        {
+            met.insert((a.min(b), a.max(b)));
+        }
+    }
+    Ok(met)
 }
 
 /// What the planar read makes of a face's loops ([`plane_loops_hold`]).
@@ -2145,6 +2484,111 @@ mod tests {
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
+    }
+
+    /// t2 1221zzQS: each end of a kept span is held to its own recorded end and allowance.
+    /// An end extended 3.5e-5 where its own allowance is 3e-5 is newly exposed, though the
+    /// other end allows 4e-5 and a witness stays inside the old overall extent; a span read
+    /// out of order is not one; and a span grown into a gap (`[0, 1]` to `[0, 1.5]`) is
+    /// refused by its own end.
+    #[test]
+    fn each_end_of_a_kept_span_is_held_to_its_own_bound() {
+        let was = [(0.0, 3e-5), (1.0, 4e-5)];
+        assert!(ends_kept(was, [0.0, 1.0]));
+        assert!(ends_kept(was, [-2.9e-5, 1.0]));
+        assert!(!ends_kept(was, [-3.5e-5, 1.0]));
+        assert!(ends_kept(was, [0.0, 1.0 + 3.9e-5]));
+        assert!(!ends_kept(was, [0.0, 1.0 + 4.1e-5]));
+        assert!(!ends_kept(was, [0.5, 0.25]));
+        assert!(!ends_kept([(1.0, 3e-5), (0.0, 4e-5)], [0.25, 0.5]));
+        assert!(within_ends([(0.0, 3e-5), (1.0, 4e-5)], -2.9e-5));
+        assert!(!within_ends([(0.0, 3e-5), (1.0, 4e-5)], -3.5e-5));
+        // A span grown past its own end into a gap.
+        assert!(!ends_kept([(0.0, 0.0), (1.0, 0.0)], [0.0, 1.5]));
+    }
+
+    /// t2 1221zzRA: walls that share an edge stay under the zone rule. Two pins of radius
+    /// 0.07 overlapping by 1e-5 under a block, united at 1e-4 (their walls' touch recorded as
+    /// two line edges): the crossing between their walls is not kept, wherever the witness,
+    /// nor between a pin's wall and the block's side (no recorded contact), nor where a
+    /// result moved one of them.
+    #[test]
+    fn walls_that_share_an_edge_keep_the_zone_rule() {
+        use scx_brep::Document;
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_num::budget::Stop;
+        use scx_num::frame::Frame;
+        use scx_num::units::Resolution;
+        let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-4)).unwrap());
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let at = |o: [f64; 3]| {
+            Frame::new(
+                Point3::new(o[0], o[1], o[2]),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap()
+        };
+        let (r, o) = (0.07, 1e-5);
+        let y = r - o / 2.0;
+        let mm = Length::from_mm;
+        let block = scx_make::block(&at([-2.0, -2.0, 0.0]), [4.0, 4.0, 1.0].map(mm), &mut cx)
+            .unwrap()
+            .body;
+        let pin = |s: f64, cx: &mut Cx<'_>| {
+            scx_make::cylinder(&at([1.5, s * y, -2.0 * r]), mm(r), mm(2.0 * r), cx)
+                .unwrap()
+                .body
+        };
+        let (one, two) = (pin(-1.0, &mut cx), pin(1.0, &mut cx));
+        let union = |a: &Brep, b: &Brep, cx: &mut Cx<'_>| {
+            scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Union, cx)
+                .unwrap()
+                .body
+        };
+        let b = union(&block, &one, &mut cx);
+        let body = union(&b, &two, &mut cx);
+        let walls: Vec<FaceId> = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .map(Face::id)
+            .collect();
+        let [a, c] = walls[..] else {
+            panic!("{walls:?}");
+        };
+        let side = body
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if p.frame().z().as_vec().cross(Vec3::new(1.0, 0.0, 0.0)).length() < 1e-12)
+            })
+            .unwrap()
+            .id();
+        // A point of the lens's crossing: half its chord off the pins' midline, at mid-height.
+        let half = (r * r - y * y).sqrt();
+        let witness = Point3::new(1.5 + half, 0.0, -r);
+        assert!(!contact_kept(&body, &body, a, c, witness));
+        assert!(!contact_kept(&body, &body, a, side, witness));
+        assert!(!contact_kept(&body, &body, side, c, witness));
+        // A witness away from the lens, past the reach: a new intersection.
+        assert!(!contact_kept(
+            &body,
+            &body,
+            a,
+            c,
+            Point3::new(1.5, 0.0, -r + 0.5)
+        ));
+        // The walls of another body (one pin moved 2e-5 deeper) do not keep this one's contact.
+        let deeper = |s: f64, cx: &mut Cx<'_>| {
+            scx_make::cylinder(&at([1.5, s * (y - 1e-5), -2.0 * r]), mm(r), mm(2.0 * r), cx)
+                .unwrap()
+                .body
+        };
+        let d1 = deeper(-1.0, &mut cx);
+        let b2 = union(&block, &d1, &mut cx);
+        let other = union(&b2, &two, &mut cx);
+        assert!(!contact_kept(&body, &other, a, c, witness));
     }
 
     #[test]

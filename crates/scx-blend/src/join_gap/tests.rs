@@ -413,3 +413,98 @@ fn walls_tangent_all_along_the_side_edge_still_join_behind() {
     let got = joins_across(&body, corner, blended, side, &mut spans, &mut budget, &stop);
     assert_eq!(got.unwrap(), Some(Across::Behind));
 }
+
+/// Row PF6217 (Brett's case lab report 4a7dfb07, `hole_rim_over_round`, "takes a lot longer
+/// than I think it should"): a hole of radius 5 at (10, 25) through the block 50 x 50 x 10
+/// whose top edge at x = 0 is rounded 10. The rim's arc on the round meets the hole's wall at
+/// a wedge least at its lowest point, (5, 25, sqrt 75): the round's normal there is 30 degrees
+/// off the vertical, so the wedge is exactly pi/3, an inner extreme; at the joints with the
+/// top's arcs (x = 10) it is pi/2. A box enclosure of the faces' normals narrows only with
+/// the piece, so the narrowest search halved to `MAX_PIECES` (three enclosures per halving,
+/// about 12,000 budget units) before this row. Its offsets d tan(a / 2) already lie 9 (1 -
+/// 1/sqrt 3) / 2 = 1.9 apart at single parameters, far past the body's intersection
+/// tolerance, so no over-side join can hold: the search stops there. The span still holds
+/// both extremes (lo <= pi/3, hi >= pi/2), 112 units spent.
+#[test]
+fn a_hole_rims_span_over_a_round_stops_once_too_wide_to_join() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+    use scx_brep::{Document, EdgeShape};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Point3;
+    use scx_surface::blend::Section;
+
+    let doc = Document::default();
+    let up = |o: Point3| Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let mm = Length::from_mm;
+    let on_edges = |body: &Brep, on: &dyn Fn(Point3) -> bool| -> Vec<EdgeId> {
+        body.edges()
+            .filter(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                (0..=4)
+                    .map(|k| {
+                        interval.min() + (interval.max() - interval.min()) * f64::from(k) / 4.0
+                    })
+                    .all(|t| on(curve.point(t)))
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    let block = scx_make::block(
+        &up(Point3::ORIGIN),
+        [mm(50.0), mm(50.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let top_edge = on_edges(&block, &|q| q.x.abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9);
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let rounded = crate::blend_with(
+        &block,
+        &[BlendAsk {
+            edges: top_edge,
+            size: Size::Radius(mm(10.0)),
+            section: Section::Circle,
+        }],
+        &crate::BlendOptions::default(),
+        &mut cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let hole = scx_make::cylinder(
+        &up(Point3::new(10.0, 25.0, -1.0)),
+        mm(5.0),
+        mm(12.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let body = boolean(&rounded, &hole, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let rim = on_edges(&body, &|q| {
+        (fmath::hypot(q.x - 10.0, q.y - 25.0) - 5.0).abs() < 1e-7 && q.z > 1.0
+    });
+    assert!(
+        rim.len() >= 2,
+        "the rim's arcs on the top and on the round: {rim:?}"
+    );
+    let asks = [BlendAsk {
+        edges: rim.clone(),
+        size: Size::Chamfer(crate::size::Chamfer::Equal(mm(9.0))),
+        section: Section::Chord,
+    }];
+    let ask_of: BTreeMap<EdgeId, usize> = rim.iter().map(|&e| (e, 0)).collect();
+    let mut spans = Spans::new(&asks, &ask_of);
+    let mut budget = Budget::unlimited();
+    let [lo, hi] = spans.of(&body, &asks[0], &mut budget).unwrap().unwrap();
+    let third = std::f64::consts::FRAC_PI_3;
+    assert!(0.0 < lo && lo <= third, "lo {lo}");
+    assert!(hi >= std::f64::consts::FRAC_PI_2, "hi {hi}");
+    assert!(budget.used() < 1000, "spent {}", budget.used());
+}

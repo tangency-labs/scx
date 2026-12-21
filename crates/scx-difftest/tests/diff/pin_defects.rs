@@ -4897,11 +4897,6 @@ pub fn taper() -> Vec<PinDefect7> {
             what: "volume",
             reason: "the pin's ruled-surface fallback for the closed neck gives no solid (NotSolid); scx goes on in stages",
         },
-        PinDefect7 {
-            case: "v-notch-splits",
-            what: "volume",
-            reason: "bug:drafted-notch-split-low-volume: the pin's ruled-surface fallback joins the split parts wrongly, 21.6516 where the truth is 22.4957",
-        },
     ]
 }
 

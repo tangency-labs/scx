@@ -86,7 +86,10 @@ use crate::tag::{SlotKind, Tag};
 ///   and scaled about the path's start tangent, as every carry is). Tag 1, `parallel`, keeps
 ///   its meaning (about the drawn normal) and reads as `Carry::ParallelAboutNormal`; no sweep
 ///   writes it now. Earlier versions wrote no tag 3, so their layout is the same.
-pub const FORMAT_VERSION: u16 = 22;
+/// - 23: a `blend_across` face's `t` range may lie within the section's feet on a side (row
+///   PF6214: a face trimmed across its section, its net restricted to its part). Earlier
+///   versions wrote only ranges past both feet, so their layout and meaning are the same.
+pub const FORMAT_VERSION: u16 = 23;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

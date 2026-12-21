@@ -409,6 +409,27 @@ impl NurbsSurface<3> {
         self.kept_hulls()?.over(self, uv)
     }
 
+    /// Visit the same rectangles as [`Self::hulls_over`] in grid order,
+    /// without assembling another grid. Returning `None` from the visitor
+    /// stops the walk before the next hull is built. Also returns `None`
+    /// for an empty range or a missing hull.
+    pub fn visit_hulls_over(
+        &self,
+        uv: &Extent2d,
+        mut visit: impl FnMut(&Hull) -> Option<()>,
+    ) -> Option<()> {
+        let kept = self.kept_hulls()?;
+        let [us, vs] = &kept.lines;
+        let ru = meeting(us, uv.x_min(), uv.x_max())?;
+        let rv = meeting(vs, uv.y_min(), uv.y_max())?;
+        for iu in ru {
+            for iv in rv.clone() {
+                visit(kept.cell(self, iu, iv)?.as_ref())?;
+            }
+        }
+        Some(())
+    }
+
     /// The Bézier patch at position `at` of the surface's patches in order (`u` span outer,
     /// as [`NurbsSurface::patch_tree`]'s [`patches`](crate::patch_tree::PatchTree::patches)
     /// lists them), blossomed alone on first use ([`patch_at`], bit for bit [`patches`]'s)
@@ -479,6 +500,39 @@ mod tests {
             }
         }
         NurbsSurface::new(k(), k(), Net::new(3, 3, points).unwrap(), None).unwrap()
+    }
+
+    #[test]
+    fn stopped_visit_does_not_build_later_hulls() {
+        let n = four();
+        let uv = n.domain();
+        let mut count = 0;
+        let result = n.visit_hulls_over(&uv, |_| {
+            count += 1;
+            (count < 2).then_some(())
+        });
+        assert!(result.is_none());
+        assert_eq!(count, 2);
+        let built = || {
+            n.kept_hulls()
+                .unwrap()
+                .cells
+                .iter()
+                .filter(|c| c.get().is_some())
+                .count()
+        };
+        assert_eq!(built(), 2);
+        let mut visited = Vec::new();
+        n.visit_hulls_over(&uv, |h| {
+            visited.push(h.range_along(Vec3::X));
+            Some(())
+        })
+        .unwrap();
+        assert_eq!(built(), 4);
+        let all = n.hulls_over(&uv).unwrap();
+        for (i, range) in visited.iter().enumerate() {
+            assert_eq!(Some(*range), all.get(i).map(|h| h.range_along(Vec3::X)));
+        }
     }
 
     /// An index is built once for a key and read again after others (row PF4799); past

@@ -326,13 +326,13 @@ fn an_l_bracket_inside_bend_past_both_faces_is_refused() {
 /// SolidCraft `blend.rs::an_l_bracket_inside_bend_past_both_faces_is_refused` (the size
 /// named): the refusal at 36 names a radius from 34.9 (the pin's, SMLib's step; it names
 /// 34.99) to 35 (the faces' 35, the truth): here the faces' fit (no edge rolls over, the
-/// pin's `RailLeavesFace`, PF3037), 35 less the pin's fit margin (1000 of the edge's
-/// accuracies): 34.99, the pin's figure, and a round of it builds.
+/// pin's `RailLeavesFace`, PF3037): 35, both faces used up exactly (row PF6138: the pin's
+/// fit margin, giving its 34.99, comes off an open bound only), and a round of it builds.
 #[test]
 fn an_l_bracket_inside_bend_past_both_faces_names_the_radius_that_fits() {
     let (bracket, e) = l_bracket();
     let fits = too_large(blend(&bracket, &[round_ask(vec![e], 36.0)]), "36");
-    assert!((fits - 34.99).abs() < 1e-9, "{fits}");
+    assert!((fits - 35.0).abs() < 1e-9, "{fits}");
     let at = blend(&bracket, &[round_ask(vec![e], fits)]).unwrap();
     full_clean(&at, "at the fit");
 }

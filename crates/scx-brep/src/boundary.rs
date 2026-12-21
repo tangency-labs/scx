@@ -1617,6 +1617,72 @@ mod tests {
         )])
     }
 
+    /// The circle of radius 3 about (1000, 1000) as one rational quadratic NURBS of four
+    /// quarter arcs (double interior knots), run in `sense`.
+    fn conic_circle(sense: Sense) -> LoopRecord {
+        let (cx, cy, r) = (1000.0, 1000.0, 3.0);
+        let unit = [
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [-1.0, -1.0],
+            [0.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 0.0],
+        ];
+        let pts: Vec<[f64; 2]> = unit
+            .iter()
+            .map(|p| [cx + r * p[0], cy + r * p[1]])
+            .collect();
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let weights = vec![1.0, h, 1.0, h, 1.0, h, 1.0, h, 1.0];
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let curve = scx_nurbs::NurbsCurve::<2>::new(
+            scx_nurbs::KnotVector::new(2, knots).unwrap(),
+            pts,
+            Some(weights),
+        )
+        .unwrap();
+        LoopRecord::new(vec![EdgeUse::new(
+            EdgeId::from_raw(0),
+            sense,
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(std::sync::Arc::new(curve)),
+                interval: Extent1d::new(0.0, 4.0).unwrap(),
+            },
+        )])
+    }
+
+    /// The pin's `a_circle_of_conic_arcs_decides_with_no_cell` (#34993, repin-c22), as a
+    /// geometry check: a circle of radius 3 far from the origin written as conic arcs (the
+    /// pin decides its area, 9 pi, from its chords and the arcs' control triangles) bounds
+    /// its disc, either way round; a square far from the origin as lines too.
+    #[test]
+    fn a_circle_of_conic_arcs_far_off_bounds_its_disc() {
+        let inside = |f: &FaceRecord, u: f64, v: f64| side(f, u, v);
+        let fwd = face(plane(), vec![conic_circle(Sense::Forward)]);
+        assert_eq!(inside(&fwd, 1000.0, 1000.0), Some(UvSide::Inside));
+        assert_eq!(inside(&fwd, 1002.9, 1000.0), Some(UvSide::Inside));
+        assert_eq!(inside(&fwd, 1003.1, 1000.0), Some(UvSide::Outside));
+        assert_eq!(inside(&fwd, 1002.2, 1002.2), Some(UvSide::Outside));
+        let back = face(plane(), vec![conic_circle(Sense::Reversed)]);
+        assert_eq!(inside(&back, 1000.0, 1000.0), Some(UvSide::Outside));
+        assert_eq!(inside(&back, 1003.1, 1000.0), Some(UvSide::Inside));
+        let square = face(
+            plane(),
+            vec![polygon(&[
+                (997.0, 997.0),
+                (1003.0, 997.0),
+                (1003.0, 1003.0),
+                (997.0, 1003.0),
+            ])],
+        );
+        assert_eq!(inside(&square, 1000.0, 1000.0), Some(UvSide::Inside));
+        assert_eq!(inside(&square, 1003.1, 1000.0), Some(UvSide::Outside));
+    }
+
     #[test]
     fn a_nurbs_loop_of_many_spans_has_its_area_decided() {
         // Over a run of many spans the mean value form sums their turns and cannot tell

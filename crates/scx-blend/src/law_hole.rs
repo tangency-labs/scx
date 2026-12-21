@@ -39,7 +39,7 @@ use scx_brep::{Brep, Document, EdgeId, FaceId};
 use std::sync::Arc;
 
 use scx_curve::{Curve, Line};
-use scx_make::{PatchSide, n_sided_tangent};
+use scx_make::{Neighbour, PatchSide, n_sided_tangent};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
@@ -54,7 +54,9 @@ use crate::fill::{CornerFill, FillError, section_neighbour, spring_side};
 use crate::law_coons::Legs;
 use crate::open_end::{Interpolant, interpolant};
 use crate::plan::{Corner, Plan};
-use crate::setback::{HoleError, SectionForm, SetbackHole, Spring, SpringForm, arc, loop_order};
+use crate::setback::{
+    HoleError, HoleSection, SectionForm, SetbackHole, Spring, SpringForm, arc, loop_order,
+};
 
 /// The hole of the law corner `corner` (module docs): `None` where the corner is not three
 /// linear law rounds (or radii beside a law) between planes with every crossing inside its
@@ -298,7 +300,11 @@ fn rail_rail(
 }
 
 /// No spring on `face`: both rails end at their crossing `x` ([`SpringForm::Point`]).
-fn point_spring(face: FaceId, edges: [EdgeId; 2], x: Point3) -> Result<Spring, HoleError> {
+pub(crate) fn point_spring(
+    face: FaceId,
+    edges: [EdgeId; 2],
+    x: Point3,
+) -> Result<Spring, HoleError> {
     let pinched = HoleError::Pinched { face };
     let line = Line::new(x, Vec3::new(1.0, 0.0, 0.0)).map_err(|_| pinched)?;
     let over = Extent1d::new(0.0, 0.0).ok_or(pinched)?;
@@ -315,8 +321,9 @@ fn point_spring(face: FaceId, edges: [EdgeId; 2], x: Point3) -> Result<Spring, H
     })
 }
 
-/// The law corner's fill ([`law_hole`] filled by [`n_sided_tangent`], module docs): `None`
-/// where the corner is not this module's.
+/// The law corner's fill ([`law_hole`] filled by [`hole_fill`], module docs): `None` where
+/// the corner is not this module's. Each parallel is one rational quadratic span beside its
+/// cone.
 ///
 /// # Errors
 ///
@@ -334,13 +341,7 @@ pub(crate) fn law_fill(
     let Some(hole) = law_hole(body, plan, asks, corner)? else {
         return Ok(None);
     };
-    // the patch's sides in the hole's order, a point spring taking none; for each hole side
-    // (section 2i, spring 2i + 1) its side in the patch
-    let mut sides = Vec::with_capacity(6);
-    let mut neighbours = Vec::with_capacity(6);
-    let mut slot: Vec<Option<usize>> = Vec::with_capacity(6);
-    for (section, spring) in hole.sections.iter().zip(&hole.springs) {
-        slot.push(Some(sides.len()));
+    let side = |section: &HoleSection| {
         // the parallel's arc as one rational quadratic span (the side beside a cone is read
         // one polynomial piece a half, `on_curved`), exactly the circle's points
         let (origin, [p, q]) = match section.form {
@@ -351,18 +352,58 @@ pub(crate) fn law_fill(
             .ok()
             .and_then(|c| crate::mixed::round::to_curve(&c).ok())
             .ok_or(FillError::Hole(HoleError::NoCentre { edge: section.edge }))?;
-        sides.push(PatchSide::new(
-            Curve::Nurbs(Arc::new(one_span)),
-            Extent1d::new(0.0, 1.0)
-                .ok_or(FillError::Hole(HoleError::NoCentre { edge: section.edge }))?,
-        ));
-        neighbours.push(section_neighbour(section)?);
+        Ok((
+            PatchSide::new(
+                Curve::Nurbs(Arc::new(one_span)),
+                Extent1d::new(0.0, 1.0)
+                    .ok_or(FillError::Hole(HoleError::NoCentre { edge: section.edge }))?,
+            ),
+            section_neighbour(section)?,
+        ))
+    };
+    let (fill, g1) = hole_fill(body, hole, side, budget, stop)?;
+    if !g1 {
+        return Err(FillError::LawNotG1 {
+            vertex: corner.vertex(),
+        });
+    }
+    Ok(Some(fill))
+}
+
+/// The pin's n-sided patch of a corner of more than four curves (`create_corner_blend` ->
+/// `corner_blend_n` -> `create_n_sided_patch`) over `hole`: scx-make's n-sided patch made
+/// tangent to its neighbours ([`n_sided_tangent`]), each section the side `side` gives with
+/// its neighbour, each spring on its face's plane ([`spring_side`]), a point spring
+/// ([`SpringForm::Point`]) no side. Also whether every side of the patch is proved tangent
+/// to its neighbour and between its own faces ([`scx_make::G1_ANGLE`]).
+///
+/// # Errors
+///
+/// Those of `side` and [`spring_side`]; [`FillError::Patch`] as [`n_sided_tangent`].
+pub(crate) fn hole_fill(
+    body: &Brep,
+    hole: SetbackHole,
+    side: impl Fn(&HoleSection) -> Result<(PatchSide, Neighbour), FillError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(CornerFill, bool), FillError> {
+    // the patch's sides in the hole's order, a point spring taking none; for each hole side
+    // (section 2i, spring 2i + 1) its side in the patch
+    let n = hole.sections.len();
+    let mut sides = Vec::with_capacity(2 * n);
+    let mut neighbours = Vec::with_capacity(2 * n);
+    let mut slot: Vec<Option<usize>> = Vec::with_capacity(2 * n);
+    for (section, spring) in hole.sections.iter().zip(&hole.springs) {
+        slot.push(Some(sides.len()));
+        let (s, neighbour) = side(section)?;
+        sides.push(s);
+        neighbours.push(neighbour);
         if spring.form == SpringForm::Point {
             slot.push(None);
         } else {
             slot.push(Some(sides.len()));
-            let (side, neighbour) = spring_side(body, spring)?;
-            sides.push(side);
+            let (s, neighbour) = spring_side(body, spring)?;
+            sides.push(s);
             neighbours.push(neighbour);
         }
     }
@@ -370,11 +411,7 @@ pub(crate) fn law_fill(
     let made = PlainCx::metered(budget, &doc, stop, |cx| {
         n_sided_tangent(&sides, &neighbours, cx)
     })?;
-    if !made.faces.is_g1() {
-        return Err(FillError::LawNotG1 {
-            vertex: corner.vertex(),
-        });
-    }
+    let g1 = made.faces.is_g1();
     let t = made.faces;
     let mut rims = Vec::with_capacity(slot.len());
     let mut bounds = Vec::with_capacity(slot.len());
@@ -399,11 +436,14 @@ pub(crate) fn law_fill(
             bounds.push(SpanBound::Bounded(Length::from_mm(0.0)));
         }
     }
-    Ok(Some(CornerFill {
-        hole,
-        sheet: made.body,
-        faces: t.fill.faces,
-        rims,
-        sides: bounds,
-    }))
+    Ok((
+        CornerFill {
+            hole,
+            sheet: made.body,
+            faces: t.fill.faces,
+            rims,
+            sides: bounds,
+        },
+        g1,
+    ))
 }

@@ -4289,7 +4289,9 @@ fn a_dimple_rim_round_across_a_crease_builds_both_side_turns() {
             Ok(v) => v,
             Err(l) => panic!("{proofs:?}: {} {}", l.category(), l.why()),
         };
-        assert_eq!(faces, 9, "{proofs:?}: faces");
+        // the sphere's seam ends at a corner of the rounds' chain (row PF6154), not inside
+        // one round, which it parted before (9 faces)
+        assert_eq!(faces, 8, "{proofs:?}: faces");
         let full = full.unwrap_or_else(|e| panic!("{proofs:?}: Full check: {e:?}"));
         assert_eq!(full, ("solid".to_owned(), 0, 0), "{proofs:?}: Full check");
         let volume = volume.unwrap();

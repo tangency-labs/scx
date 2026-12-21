@@ -22,7 +22,7 @@ use scx_brep::Brep;
 use scx_brep::op::Scratch;
 use scx_mass::{RelAccuracy, face_area};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{atan2, sin};
+use scx_num::fmath::{atan2, hypot, sin};
 use scx_surface::Surface;
 
 use crate::sc_b11::{block, cut, fillet, shelled, solid_shells, sound, sphere, torus, union, vol};
@@ -251,4 +251,96 @@ fn a_chamfered_valley_shelled_keeps_its_wall_a_cone() {
             "{name}"
         );
     }
+}
+
+/// A point of the bottom cap, the ball's face below the lower valley (row PF6241).
+const CAP: [f64; 3] = [0.6, 0.8, -9.949_874_371_066_2];
+/// A point of the torus's face, 0.5 rad above its outer equator, 0.3 rad round the axis.
+const TUBE: [f64; 3] = [
+    17.098_844_683_603_89,
+    5.289_292_487_083_472,
+    4.314_829_847_437_827,
+];
+/// A point of the lower valley's round (radius 2, its centre circle at rho 6.15, z
+/// -10.304247), half-way between its ends in the meridian, 0.3 rad round the axis.
+const ROUND: [f64; 3] = [
+    5.703_093_673_279_27,
+    1.764_173_608_064_579,
+    -8.312_388_268_653_148,
+];
+
+/// PF6241: the part opened at its bottom cap and shelled 2 (1 and 3) inward. Each wall's
+/// offset ends on the open face's surface, the ball of radius 10, where it reaches it: the
+/// tube of minor `9 - t` meets the ball at rho `(100 - (9 - t)^2 + 100) / 20` (7.55 at t 2),
+/// below the equator. The cavity is bounded, round the meridian, by the ball from the axis to
+/// that circle, the tube of minor `9 - t` round its outside to the ridge, and the ball of
+/// radius `10 - t`: the volume is the part less it, Green's theorem round the meridian with
+/// exact arcs (the drop's `expect.py` method). 5 faces: the tube and the top cap, their
+/// offsets, and the rim on the ball. The pin builds the same (`5798.945109` at t 2).
+#[test]
+fn a_torus_and_ball_opened_at_its_bottom_cap_ends_its_walls_on_the_ball() {
+    let b = part();
+    for (t, want) in [
+        (1.0, 3_113.420_613),
+        (2.0, 5_798.945_109),
+        (3.0, 8_087.853_525),
+    ] {
+        let s = shelled(&b, &[CAP], t).unwrap();
+        sound("open at the bottom cap", &s);
+        close(vol(&s), want, "open at the bottom cap");
+        assert_eq!(s.faces().count(), 5, "t {t}");
+        assert_eq!(solid_shells(&s), 1, "t {t}");
+        // the rim: the tube of minor 9 - t meets the ball below the equator
+        let rho = (200.0 - (9.0 - t) * (9.0 - t)) / 20.0;
+        let z = -(100.0 - rho * rho).sqrt();
+        assert!(
+            s.vertices().any(|v| {
+                let p = v.point();
+                (hypot(p.x, p.y) - rho).abs() < 1e-9 && (p.z - z).abs() < 1e-9
+            }),
+            "t {t}: a vertex on the rim at rho {rho}, z {z}"
+        );
+    }
+}
+
+/// PF6241, the user's part (`case_27`, variant `open_botcap`) as plain values: the bottom
+/// valley rounded 2, the top valley chamfered 1, the closed part opened at its bottom cap
+/// and shelled 2, with SolidCraft's Tangent Chain on. The round is tangent to the cap and to
+/// the tube, so the chain opens the cap, the round and the torus: only the top cap and the
+/// chamfer keep walls. The cavity's boundary round the meridian is the opened faces
+/// themselves up to where the chamfer's offset line (through `INNER_LINE`), run on, meets
+/// the tube of minor 9 (rho 17.104433, z 5.525128), then that line and the ball of radius 8:
+/// `1938.584512593` (Green's theorem round the meridian with exact arcs, the chamfer's
+/// setbacks 1 along each face, D59), 5 faces, nothing below z 5.525128. It is the drop's
+/// `1938.584513` (its bbox z 5.5..10): right for the faces opened, no partial shell. The pin
+/// refuses it (`EdgeVanishes`).
+#[test]
+fn the_users_part_opened_at_its_bottom_cap_with_its_tangent_chain() {
+    let whole = crate::sc_b11::chamfer(&fillet(&part(), &[LOW], 2.0), &[HIGH], 1.0);
+    close(vol(&whole), 16_625.157_135, "the chamfered part");
+    let s = shelled(&whole, &[CAP, ROUND, TUBE], 2.0).unwrap();
+    sound("tangent chain", &s);
+    close(vol(&s), 1_938.584_513, "tangent chain");
+    assert_eq!(s.faces().count(), 5);
+    assert_eq!(solid_shells(&s), 1);
+    let low = s
+        .vertices()
+        .map(|v| v.point().z)
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        (low - 5.525_127_649_906_239).abs() < 1e-9,
+        "lowest vertex {low}"
+    );
+}
+
+/// PF6241: the part opened at its bottom cap and its torus keeps only its top cap's wall:
+/// the ball's band between radii 8 and 10 above the tube of minor 9 (which meets the ball of
+/// radius 8 at rho 4.15), `174.903182641`, 3 faces (Green's theorem round the meridian). The
+/// pin builds 2909.286502, valid but wrong (docs/12 `open-tube-shell-keeps-cap-wall-wrong`).
+#[test]
+fn a_torus_and_ball_opened_at_its_cap_and_tube_keeps_the_top_caps_wall() {
+    let s = shelled(&part(), &[CAP, TUBE], 2.0).unwrap();
+    sound("cap and tube open", &s);
+    close(vol(&s), 174.903_182_641, "cap and tube open");
+    assert_eq!(s.faces().count(), 3);
 }

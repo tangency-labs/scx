@@ -36,7 +36,6 @@ use std::f64::consts::TAU;
 
 use scx_brep::{Document, EdgeId, EdgeShape, FaceId, PcurveWriteError, VertexId};
 use scx_curve::Curve;
-use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -46,12 +45,6 @@ use super::{Cut, Route, Ruling, piece};
 use crate::build::{defect, inside};
 use crate::error::BooleanError;
 use crate::imprint::Imprint;
-
-/// Halvings of an edge's interval toward an end on the plane before its stretch there is
-/// given up.
-const HALVINGS: u32 = 24;
-/// Bisection steps for a crossing in an end's stretch.
-const ROOT_STEPS: u32 = 120;
 
 /// The completed seam of the group `faces` (module docs), `zone` the body's resolution.
 pub(super) fn plan(
@@ -164,7 +157,7 @@ fn proved(m: &Imprint, faces: &[FaceId], sh: &Shape, zone: f64) -> Option<Found>
             along.push((e, ends));
             continue;
         }
-        for t in strict(curve, *interval, frame, zone, end_on)? {
+        for t in scx_brep::seam::crossings_off_ends(curve, *interval, frame, zone, end_on)? {
             stops.push(Stop {
                 h: height(curve.point(t)),
                 at: At::Cross { edge: e, t },
@@ -352,103 +345,6 @@ fn normal(m: &Imprint, face: FaceId, p: Point3) -> Option<Vec3> {
     let radial = d - f.z().as_vec() * d.dot(f.z().as_vec());
     let len = radial.length();
     (len > 0.0).then(|| radial * (c.sense().sign() / len))
-}
-
-/// The crossings of `curve` over `over` with the ruling half-plane of `frame` that are not an
-/// end on its plane (`end_on`): [`scx_brep::seam::crossings`] between, and in each end's
-/// stretch proved to cross the plane at most once, the one crossing found where it is farther
-/// than `zone` from the end (nearer, it is the end's vertex). `None` where not proved.
-fn strict(
-    curve: &Curve,
-    over: Extent1d,
-    frame: &Frame,
-    zone: f64,
-    end_on: [bool; 2],
-) -> Option<Vec<f64>> {
-    let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
-    let off = |t: f64| (curve.point(t) - o).dot(y);
-    let (a, b) = (over.min(), over.max());
-    let mid = 0.5 * (a + b);
-    let mut out = Vec::new();
-    let mut lo = a;
-    let mut hi = b;
-    for (k, &on) in end_on.iter().enumerate() {
-        if !on {
-            continue;
-        }
-        let end = if k == 0 { a } else { b };
-        let mut reach = mid;
-        let mut ok = false;
-        for _ in 0..HALVINGS {
-            let iv = if k == 0 {
-                Extent1d::new(end, reach)?
-            } else {
-                Extent1d::new(reach, end)?
-            };
-            if matches!(curve.plane_crossings(iv, o, y), Some(0 | 1)) {
-                ok = true;
-                break;
-            }
-            reach = 0.5 * (end + reach);
-        }
-        if !ok {
-            return None;
-        }
-        let (fe, fr) = (off(end), off(reach));
-        if fr == 0.0 {
-            return None;
-        }
-        // At most one crossing in the stretch, where `off` changes sign.
-        if fe != 0.0 && (fe > 0.0) != (fr > 0.0) {
-            let t = root(off, end, reach);
-            let p = curve.point(t);
-            if p.distance(curve.point(end)) > zone {
-                let s = (p - o).dot(x);
-                if s.abs() <= zone {
-                    return None;
-                }
-                if s > 0.0 {
-                    out.push(t);
-                }
-            }
-        }
-        if k == 0 {
-            lo = reach;
-        } else {
-            hi = reach;
-        }
-    }
-    if lo < hi {
-        let iv = Extent1d::new(lo, hi)?;
-        out.extend(
-            scx_brep::seam::crossings(curve, iv, frame, zone)?
-                .into_iter()
-                .map(|(t, _)| t),
-        );
-    }
-    out.sort_by(f64::total_cmp);
-    Some(out)
-}
-
-/// The root of `f` between `a` and `b`, where `f` changes sign once, by bisection.
-fn root(f: impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> f64 {
-    let above = f(a) > 0.0;
-    for _ in 0..ROOT_STEPS {
-        let m = 0.5 * (a + b);
-        if m == a || m == b {
-            break;
-        }
-        let fm = f(m);
-        if fm == 0.0 {
-            return m;
-        }
-        if (fm > 0.0) == above {
-            a = m;
-        } else {
-            b = m;
-        }
-    }
-    0.5 * (a + b)
 }
 
 /// Splits the crossed edges and adds the pieces, each cutting its face's loop in two.

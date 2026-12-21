@@ -92,7 +92,7 @@ point offset_1e_6
   expect match
 
 point offset_1e_5
-  note Line start 1e-5 off the tangent point: scx's taper fails (SeamMissing), the pin builds.
+  note Line start 1e-5 off the tangent point: both build (PF5937: scx took the needle section for the tangent generator; the seam now follows the joint).
   row PF5937
   mode sample
   param blend none
@@ -108,11 +108,10 @@ point offset_1e_5
   param size 1.0
   param split none
   pin {"area":3929.0608690050854,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568704975822}
-  expect known
-  scx {"area":null,"kind":"defect","name":"SeamMissing","node":0,"outcome":"SeamMissing","rank":0,"volume":null}
+  expect match
 
 point offset_1e_3
-  note Line start 1e-3 off the tangent point: scx's taper fails (SeamMissing), the pin builds (PF5937, PF5640).
+  note Line start 1e-3 off the tangent point: both build, 7.5e-6 mm3 below the tangent stadium (the sliver the line cuts off; PF5937).
   row PF5937
   mode sample
   param blend none
@@ -128,8 +127,7 @@ point offset_1e_3
   param size 1.0
   param split none
   pin {"area":3929.060867493699,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":13358.568697476649}
-  expect known
-  scx {"area":null,"kind":"defect","name":"SeamMissing","node":0,"outcome":"SeamMissing","rank":0,"volume":null}
+  expect match
 
 point above
   note The bosses built from the stadium's top up: the same solid, the coincident cone walls merged.
@@ -150,7 +148,7 @@ point above
   expect match
 
 point round
-  note The stadium top's outline rounded 1: into each boss and back out.
+  note The stadium top's outline rounded 1: into each boss and back out. scx's four ends mirror-alike (PF5989); the pin's not, 9.7e-5 below in all (docs/12 round-into-boss-ends-not-mirror-alike).
   mode sample
   param blend round
   param cones through

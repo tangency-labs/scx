@@ -1,0 +1,76 @@
+# Written for solidcorex. Apache-2.0.
+"""Test admission without a device. Device tests are in check.py."""
+from array import array
+from concurrent.futures import CancelledError
+import unittest
+from unittest.mock import Mock
+
+from host import Budget, Exhausted, Preview, Unsupported
+
+
+class Admission(unittest.TestCase):
+    def setUp(self):
+        self.preview = Preview.__new__(Preview)
+        self.preview.capacity = 2
+        self.preview.work_per_point = 3
+        self.preview.batch = Mock()
+        self.batch = self.preview.batch.return_value
+        self.batch.read.side_effect = [[1., 2.], [3.]]
+        self.points = array("f", [0.] * 12)
+
+    def test_no_allocation_if_refused(self):
+        for limit, used in [(0, 3), (3, 6), (8, 9)]:
+            budget = Budget(limit)
+            with self.assertRaises(Exhausted):
+                self.preview.sample(self.points, budget=budget)
+            self.assertEqual(budget.used, used)
+        self.preview.batch.assert_not_called()
+
+    def test_exact_split_and_subsequent_call(self):
+        budget = Budget(9)
+        self.assertEqual(self.preview.sample(array("f"), budget=budget), array("f"))
+        samples = self.preview.sample(self.points, budget=budget)
+        self.assertEqual(samples.tolist(), [1., 2., 3.])
+        self.assertEqual(budget.used, 9)
+        with self.assertRaises(Exhausted):
+            self.preview.sample(self.points, budget=budget)
+        self.assertEqual(budget.used, 12)
+        self.assertEqual(self.batch.dispatch.call_count, 2)
+
+    def test_pre_cancel_precedes_exhaustion(self):
+        budget = Budget(0)
+        with self.assertRaises(CancelledError):
+            self.preview.sample(self.points, budget=budget, cancelled=lambda: True)
+        self.assertEqual(budget.used, 0)
+        self.preview.batch.assert_not_called()
+
+    def test_cancel_on_readback_keeps_reservation(self):
+        budget = Budget(9)
+        with self.assertRaises(CancelledError):
+            self.preview.sample(self.points, budget=budget, cancelled=lambda: self.batch.read.called)
+        self.assertEqual(budget.used, 9)
+        self.batch.dispatch.assert_called_once()
+
+    def test_invalid_sample_and_device_failure_keep_reservation(self):
+        self.batch.read.side_effect = [[1., float("nan")], RuntimeError("device lost")]
+        budget = Budget(18)
+        for failure in (Unsupported, RuntimeError):
+            with self.assertRaises(failure):
+                self.preview.sample(self.points, budget=budget)
+        self.assertEqual(budget.used, 18)
+        self.assertEqual(self.batch.dispatch.call_count, 2)
+
+    def test_unlimited_saturates(self):
+        budget = Budget(2**64 - 1)
+        budget.used = budget.limit - 1
+        self.preview.sample(self.points, budget=budget)
+        self.assertEqual(budget.used, budget.limit)
+
+    def test_malformed_metadata_fails_before_pipeline_creation(self):
+        for header in ["", "0", "-1", "2049", "3x"]:
+            with self.assertRaises(Unsupported):
+                Preview(None, "// scx-work-per-point: " + header)
+
+
+if __name__ == "__main__":
+    unittest.main()

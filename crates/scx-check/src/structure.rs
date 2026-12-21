@@ -81,7 +81,7 @@ fn collapsed(u: Use<'_>) -> bool {
 
 /// The vertices whose link is not connected, in id order. A vertex with no corner (a wire's
 /// or a lone one) is not examined.
-pub(crate) fn pinched(body: &Brep) -> Vec<Pinch> {
+pub fn pinched(body: &Brep) -> Vec<Pinch> {
     let mut arcs: BTreeMap<VertexId, Vec<(Node, Node)>> = BTreeMap::new();
     for f in body.faces() {
         for lp in f.loops() {

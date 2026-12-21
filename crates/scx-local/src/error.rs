@@ -583,6 +583,8 @@ impl fmt::Display for MoveUnsupported {
                 "a curved face's offset is not proved within the tolerance"
             }
             Self::SpindleOffset { .. } => "a face's offset would be a spindle torus",
+            Self::ClipSection { .. } => "the tilted section could not be closed",
+            Self::ClipBudget { .. } => "the budget ran out before the tilted section closed",
             Self::CarryExhausted => "the budget ran out before the parallel ends could turn",
             Self::TangencyUndecided { .. } => {
                 "the budget ran out before a tangent edge was decided"

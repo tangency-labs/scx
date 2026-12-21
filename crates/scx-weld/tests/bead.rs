@@ -2744,3 +2744,307 @@ fn halves_along_a_span_are_not_built_by_the_toes_yet() {
         "{err:?}"
     );
 }
+
+/// The pin's cup (#35311, SM14): a cylinder of radius 20 and height 40 less a blind hole of
+/// radius 15 from z = 10 up. The joint is the hole's rim on its floor, the circle of radius 15
+/// at z = 10, between the bore (inside a cylinder) and the floor (a plane square to its axis).
+fn cup() -> (Brep, EdgeId, FaceId) {
+    let doc = Document::default();
+    let disc = |r: f64, from: f64, to: f64| {
+        let arc = |a: Point2, b: Point2| Segment::Arc {
+            centre: p(0.0, 0.0),
+            start: a,
+            end: b,
+            sense: Sense::Forward,
+        };
+        let outer = vec![arc(p(r, 0.0), p(-r, 0.0)), arc(p(-r, 0.0), p(r, 0.0))];
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(mm(from), mm(to)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let mut cx = PlainCx::new();
+    let body = scx_boolean::boolean(
+        &disc(20.0, 0.0, 40.0),
+        &disc(15.0, 10.0, 50.0),
+        scx_boolean::BooleanOp::Subtract,
+        &mut cx.cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let joint = body
+        .edges()
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            ) && [e.start().point(), e.end().point()]
+                .iter()
+                .all(|q| (q.z - 10.0).abs() < 1e-9 && (fmath::hypot(q.x, q.y) - 15.0).abs() < 1e-6)
+        })
+        .unwrap_or_else(|| panic!("no rim on the hole's floor"));
+    let floor = joint
+        .uses()
+        .map(scx_brep::Use::face)
+        .find(|f| matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    let joint = joint.id();
+    (body, joint, floor)
+}
+
+/// The bead of legs 3 in the cup's corner turned half about the axis (Pappus; the rim is the
+/// two half circles the discs were drawn with, the joint one of them, its square ends in the
+/// axis's planes): the triangle on the corner `(15, 10)`, the floor's toe `(12, 10)` and the
+/// bore's `(15, 13)`, with the crown's circular segment over the chord added (convex, towards
+/// the axis) or taken away (concave, into the corner).
+fn bore_volume(sagitta: f64) -> f64 {
+    let leg = 3.0;
+    let mut moment = 0.5 * leg * leg * (15.0 - leg / 3.0);
+    if sagitta != 0.0 {
+        let h = sagitta.abs();
+        let chord = leg * 2.0_f64.sqrt();
+        let (r, turn) = arc(chord, h);
+        let segment = 0.5 * r * r * (turn - fmath::sin(turn));
+        let d =
+            4.0 * r * fmath::powi(fmath::sin(0.5 * turn), 3) / (3.0 * (turn - fmath::sin(turn)));
+        let off = d - (r - h);
+        // the chord's middle at r = 13.5; away from the corner is towards the axis
+        let sign = sagitta.signum();
+        moment += sign * segment * (15.0 - 0.5 * leg - sign * off / 2.0_f64.sqrt());
+    }
+    PI * moment
+}
+
+/// #35311 (SM14, the pin's `a_concave_bead_is_refused_where_its_bound_is_not_proved` and
+/// `a_convex_bead_is_refused_where_its_bound_is_not_proved`, their blind-hole halves): an arc
+/// in a blind hole's corner, the bore against its floor square to the axis, is proved clear of
+/// the bore (each station cuts it in two rulings: the arc clear of the near one as of a plane
+/// and short of the far one) and builds; it was refused as not proved (`ArcOnSupport`). The
+/// beads are sound solids of the section turned about the axis.
+#[test]
+fn a_bead_in_a_blind_hole_s_corner_builds() {
+    let (body, edge, floor) = cup();
+    // the joint is half the rim: its ends across the bore
+    let e = body.edge(edge).unwrap();
+    close(e.start().point().distance(e.end().point()), 30.0, 1e-12);
+    for sagitta in [-0.5, 0.0, 0.5] {
+        let crown = match sagitta {
+            s if s < 0.0 => Crown::Concave(mm(-s)),
+            s if s > 0.0 => Crown::Convex(mm(s)),
+            _ => Crown::Flat,
+        };
+        let b = run(&body, rod_joint(edge, floor, legs(3.0, 3.0)), crown)
+            .unwrap_or_else(|e| panic!("{sagitta}: {e:?}"));
+        assert_solid(&b.done.body);
+        // an empirical regression threshold, not a bound the fit gives: the toes are fitted
+        // along the joint to 0.01 mm, which bounds no relative volume; measured 3.5e-7, 3.6e-6
+        // and 1.6e-7 (t2 1221zzPO), so 1e-5 keeps a margin
+        close(volume(&b.done.body), bore_volume(sagitta), 1e-5);
+    }
+}
+
+/// #35311 (SM15, the pin's `a_concave_half_in_a_blind_hole_s_corner_builds`): a crown of two
+/// halves with a concave half builds in the blind hole's corner, whichever half is the concave
+/// one, where it was refused as not proved. A half deeper than its toe allows is refused as
+/// that half's fit, never as not proved, and builds at the fit. scx builds halves on the
+/// planar section only yet (`HalvesAlongToes`).
+#[test]
+#[ignore = "PF4929 #35311 halves along the toes"]
+fn a_concave_half_in_a_blind_hole_s_corner_builds() {
+    let (body, edge, floor) = cup();
+    for halves in [[0.5, -0.5], [-0.5, 0.5]] {
+        let mut at = halves;
+        for _ in 0..3 {
+            let crown = Crown::Halves(at.map(mm));
+            let Err(err) = run(&body, rod_joint(edge, floor, legs(3.0, 3.0)), crown) else {
+                break;
+            };
+            let BeadError::Refused(BeadRefusal::HalfCutsFace { half, fit, .. }) = err else {
+                panic!("{at:?}: {err:?}")
+            };
+            let i = usize::from(half) - 1;
+            assert!(fit.mm() > 0.0 && fit.mm() < at[i].abs(), "{at:?}: {err:?}");
+            at[i] = fit.mm().copysign(at[i]);
+        }
+        let b = run(
+            &body,
+            rod_joint(edge, floor, legs(3.0, 3.0)),
+            Crown::Halves(at.map(mm)),
+        )
+        .unwrap_or_else(|e| panic!("{at:?} from {halves:?}: {e:?}"));
+        assert_solid(&b.done.body);
+    }
+}
+
+/// Until PF4929 builds halves along the toes, the cup's crown of two halves is refused as such,
+/// in both orders, never built wrong or refused as not proved (the live control of the
+/// ignored `a_concave_half_in_a_blind_hole_s_corner_builds`).
+#[test]
+fn halves_in_a_blind_hole_s_corner_are_refused_until_built_along_the_toes() {
+    let (body, edge, floor) = cup();
+    for halves in [[0.5, -0.5], [-0.5, 0.5]] {
+        let err = run(
+            &body,
+            rod_joint(edge, floor, legs(3.0, 3.0)),
+            Crown::Halves(halves.map(mm)),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BeadError::Unsupported(BeadUnsupported::HalvesAlongToes)
+            ),
+            "{halves:?}: {err:?}"
+        );
+    }
+}
+
+/// A cylinder of radius 20 and height 40 less a hole of radius `r` from z = 10 up, its axis
+/// leaning `lean` radians about x and its floor the plane z = 10 (the hole's tool a leaning
+/// rod cut off below z = 10); the floor's rim and the floor.
+fn leaning_cup(r: f64, lean: f64) -> (Brep, EdgeId, FaceId) {
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    let up = |o: [f64; 3], z: Vec3| Frame::new(Point3::new(o[0], o[1], o[2]), z, Vec3::X).unwrap();
+    let rod = |frame: &Frame, r: f64, h: f64, cx: &mut PlainCx| {
+        scx_make::cylinder(frame, mm(r), mm(h), &mut cx.cx(&doc))
+            .unwrap()
+            .body
+    };
+    let cup = rod(&up([0.0; 3], Vec3::Z), 20.0, 40.0, &mut cx);
+    let axis = Vec3::new(0.0, -fmath::sin(lean), fmath::cos(lean));
+    let tool = rod(&up([0.0, 0.0, 5.0], axis), r, 60.0, &mut cx);
+    let above = rod(&up([0.0, 0.0, 10.0], Vec3::Z), 30.0, 60.0, &mut cx);
+    let tool = scx_boolean::boolean(
+        &tool,
+        &above,
+        scx_boolean::BooleanOp::Intersect,
+        &mut cx.cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let body = scx_boolean::boolean(
+        &cup,
+        &tool,
+        scx_boolean::BooleanOp::Subtract,
+        &mut cx.cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let floor = body
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => (p.frame().origin().z - 10.0).abs() < 1e-9,
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let joint = body
+        .edges()
+        .find(|e| {
+            e.uses().any(|u| u.face().id() == floor)
+                && e.uses()
+                    .any(|u| matches!(u.face().surface(), Surface::Cylinder(_)))
+        })
+        .unwrap()
+        .id();
+    (body, joint, floor)
+}
+
+/// The controls of the bore's ruling clearance (t2 1221zzPO): an arc in the corner of a hole
+/// whose axis leans off the floor's normal is not read by the rulings (the station's plane
+/// does not hold the axis) and the arc on the bore is refused as unproved (`ArcOnSupport`), as
+/// before #35311; so is one in a hole too narrow for its chord (legs 1 on the floor and 12 up a
+/// bore of radius 5: the chord past the diameter 10). The upright hole, and the narrow one with
+/// legs 1 and 3, build.
+#[test]
+fn a_bead_in_a_leaning_or_too_narrow_hole_is_not_read_by_the_rulings() {
+    let concave = Crown::Concave(mm(0.2));
+    let (body, edge, floor) = leaning_cup(15.0, 0.1);
+    let err = run(&body, rod_joint(edge, floor, legs(3.0, 3.0)), concave).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BeadError::Unsupported(BeadUnsupported::ArcOnSupport { .. })
+        ),
+        "{err:?}"
+    );
+    let (body, edge, floor) = leaning_cup(15.0, 0.0);
+    run(&body, rod_joint(edge, floor, legs(3.0, 3.0)), concave).unwrap();
+    let (body, edge, floor) = leaning_cup(5.0, 0.0);
+    let err = run(&body, rod_joint(edge, floor, legs(1.0, 12.0)), concave).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BeadError::Unsupported(BeadUnsupported::ArcOnSupport { .. })
+        ),
+        "{err:?}"
+    );
+    run(&body, rod_joint(edge, floor, legs(1.0, 3.0)), concave).unwrap();
+}
+
+/// A straight joint between a plane and a cylinder (t2 1221zzPO's mixed supports): a block's
+/// profile runs along y = 0 to the origin and on round a quarter circle about (20, 0); the
+/// joint is the upright edge at the origin, legs 2 along the plane and the cylinder. The plane's
+/// side tries a whole stretch as one piece and the cylinder's does not; the sagitta's bound
+/// and the toes' going on read both feet on one partition, so a concave and a convex crown
+/// of 0.2 build, to the volumes scx built before the long piece (d1e62c4fcd).
+#[test]
+fn a_crowned_bead_between_a_plane_and_a_cylinder_builds() {
+    let doc = Document::default();
+    let outer = vec![
+        line(p(-20.0, 0.0), p(0.0, 0.0)),
+        Segment::Arc {
+            centre: p(20.0, 0.0),
+            start: p(0.0, 0.0),
+            end: p(20.0, -20.0),
+            sense: Sense::Forward,
+        },
+        line(p(20.0, -20.0), p(30.0, -20.0)),
+        line(p(30.0, -20.0), p(30.0, 10.0)),
+        line(p(30.0, 10.0), p(-20.0, 10.0)),
+        line(p(-20.0, 10.0), p(-20.0, 0.0)),
+    ];
+    let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+    let body = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::ZERO, mm(30.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let edge = body
+        .edges()
+        .find(|e| {
+            [e.start().point(), e.end().point()]
+                .iter()
+                .all(|q| q.x.abs() < 1e-9 && q.y.abs() < 1e-9)
+        })
+        .unwrap();
+    let plane = edge
+        .uses()
+        .map(scx_brep::Use::face)
+        .find(|f| matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    let edge = edge.id();
+    for (crown, want) in [
+        (Crown::Concave(mm(0.2)), 47.287_055_886),
+        (Crown::Convex(mm(0.2)), 70.561_348_235),
+    ] {
+        let b = run(&body, rod_joint(edge, plane, legs(2.0, 2.0)), crown)
+            .unwrap_or_else(|e| panic!("{crown:?}: {e:?}"));
+        assert_solid(&b.done.body);
+        close(volume(&b.done.body), want, 1e-8);
+    }
+}

@@ -1,4 +1,4 @@
-# pin 040be9a5127482adbe824ff0e2f1ffcc74863475 driver d7323f3f575e5a1f
+# pin 784a872481eee3be5b3753a780bad1aa2a809038 driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -192,11 +192,11 @@
 3456-chamfer-the-convex-edge-of-an-l-plate-alone-d1%235 fd8a4ae7f8430129 built ok 40bf310000000001 ok
 4047-chamfer-wall-edge-ending-on-a-cylinder-at-10-01-deg-d1%235 cdda775d61954b4e built ok 40e2af86b55649ae ok
 4047-chamfer-wall-edge-ending-on-a-cylinder-at-12-deg-d1%235 e621891c5854c9e3 built ok 40e2afdb5e846e69 ok
-4047-chamfer-wall-edge-ending-on-a-cylinder-at-6-deg-d1%235 20d3961eb91f4b6d refused the%20body%20is%20not%20a%20closed%20solid%20facing%20out:%20its%20validity%20check%20fails
-4047-chamfer-wall-edge-ending-on-a-cylinder-at-9-99-deg-d1%235 1baf9b0230c1c119 refused the%20body%20is%20not%20a%20closed%20solid%20facing%20out:%20its%20validity%20check%20fails
-4047-fillet-wall-edge-ending-on-a-cylinder-at-6-deg-r1%235 a26186b38d029929 built ok 40e2b07add388f9f ok
+4047-chamfer-wall-edge-ending-on-a-cylinder-at-6-deg-d1%235 20d3961eb91f4b6d built ok 40e2af283c18c98a ok
+4047-chamfer-wall-edge-ending-on-a-cylinder-at-9-99-deg-d1%235 1baf9b0230c1c119 built ok 40e2af8600661b4f ok
+4047-fillet-wall-edge-ending-on-a-cylinder-at-6-deg-r1%235 a26186b38d029929 built ok 40e2b07add388fa0 ok
 431-fillet-sloped-roof-rounded-block-top-loop-r12%236 185e6781c8a50097 built ok 41053d2f6c99cbe1 ok
-9516-fillet-g2-cylinder-rim-full-top-width-r10%233 f7cdeb26043c977d refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20step%20of%20the%20fillet%20executive%20failed%20%28the%20error%20info%20says%20which%29:%20Fillet%20Surface%20Computation%20Failure
+9516-fillet-g2-cylinder-rim-full-top-width-r10%233 f7cdeb26043c977d refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20step%20of%20the%20fillet%20executive%20failed%20%28the%20error%20info%20says%20which%29:%20Fillet%20Surface%20Computation%20Failure%2c%20at%20the%20edge%20at%20%28-0.000%2c%200.000%2c%2010.000%29
 core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35%2311 ebd06635d8c58086 refused the%20blend%20failed%20%28status%201001%29:%20trim_leaks:%20the%20faces%20the%20rails%20enclose%20reach%20past%20the%20rails%20%28the%20trim%20loop%20does%20not%20separate%29:%20the%20faces%20a%20fillet%27s%20rails%20enclose%20on%20the%20body%20reach%20past%20its%20rails%20%28the%20trim%20leaks%29
 core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35%235 ebe39b85dd1a2e85 refused the%20blend%20failed%20%28status%201001%29:%20stage_failed:%20a%20rail%27s%20edge%20of%20the%20fillet%20B-rep%20lies%20between%20two%20faces%2c%20neither%20of%20them%20this%20fillet%27s%20own%2c%20though%20every%20rail%20is%20an%20edge%20of%20its%20own%20fillet%27s%20face
 core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35%238 e48973c3d850e371 refused the%20blend%20failed%20%28status%201001%29:%20stage_failed:%20a%20rail%27s%20edge%20of%20the%20fillet%20B-rep%20lies%20between%20two%20faces%2c%20neither%20of%20them%20this%20fillet%27s%20own%2c%20though%20every%20rail%20is%20an%20edge%20of%20its%20own%20fillet%27s%20face

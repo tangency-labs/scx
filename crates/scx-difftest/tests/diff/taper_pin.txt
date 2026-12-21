@@ -1,4 +1,4 @@
-# pin 040be9a5127482adbe824ff0e2f1ffcc74863475 driver 06d38ff744c22b0f
+# pin 784a872481eee3be5b3753a780bad1aa2a809038 driver 06d38ff744c22b0f
 chamfer-vanishes 971cce27544fa278 2 volume ok 404150c7f2cccab9 faces ok 4018000000000000
 cone-circle-apex a83e99c2dc4d6cac 2 volume ok 4020c152382d7367 faces ok 4000000000000000
 dumbbell-below-the-neck 6a1dc311bfc1b175 2 volume ok 4025ee402bb0cf8a faces ok 402c000000000000
@@ -17,4 +17,4 @@ pyramid-triangle-apex 74942556d2aec776 2 volume ok 4000000000000000 faces ok 401
 rect-6x3-round-out-10 01578693e9731257 2 volume ok 40454ddad2048ba8 faces ok 4024000000000000
 ridge-strip-3x2 838f2e0c4d380028 2 volume ok 4002aaaaaaaaaaaa faces ok 4014000000000000
 rounded-corner-two-events bb1a3ae53bd041b8 1 error err DraftCornerRefused%20%7b%20why:%20WallCloses%2c%20at:%20Some%28%5b9.707106781186548%2c%203.7071067811865475%2c%200.0%5d%29%20%7d
-v-notch-splits d6099bd3e88b3aac 2 volume ok 4035a6ccc163a8e6 faces ok 4022000000000000
+v-notch-splits d6099bd3e88b3aac 2 volume ok 40367ee7d69ac25a faces ok 4024000000000000

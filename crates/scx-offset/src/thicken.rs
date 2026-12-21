@@ -267,14 +267,18 @@ fn metered_thicken(
     // The sheet's NURBS faces that are a plane, cone, cylinder or sphere are read as that
     // surface, every id kept, as the pin's thicken reads its input through
     // `CopyAndAddAnalytics` (row `PF5878`): a bend that is a rational net of a circular arc
-    // is its cylinder, which collapses whole past its radius and is mated across.
-    let read_as =
+    // is its cylinder, which collapses whole past its radius and is mated across. That
+    // reading is geometry promotion (PF6194): with it disabled the sheet is thickened as given.
+    let read_as = if cx.promotes() {
         scx_boolean::with_analytics(sheet_body, cx.doc, cx.settings.proofs, budget, cx.stop)
             .map_err(|e| match e.kind() {
                 ErrorKind::Cancelled => OffsetError::Stopped,
                 ErrorKind::Exhausted => OffsetError::Exhausted,
                 _ => defect(),
-            })?;
+            })?
+    } else {
+        None
+    };
     let sheet_body = read_as.as_ref().unwrap_or(sheet_body);
     let made = thickened(sheet_body, how, budget, nested, cx);
     // The pin tests a closed sheet's room before an inward thicken (`thicken_closed`'s

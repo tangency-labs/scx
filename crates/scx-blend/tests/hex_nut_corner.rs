@@ -240,10 +240,16 @@ fn removed_per_corner(picks: &[[f64; 3]], corners: f64, full: bool) -> (usize, f
 /// 1.8e-3 at each vertex, so the round runs on its centre curve (on the edge's planes the
 /// stations jumped at each vertex: a crease, folds and rail kinks), and the body is Full
 /// clean (removed 0.0262669 against the truth's 0.0262668; 0.0262629 on the edge's planes).
+/// Row PF6150: 25 faces. With the r 1 rounds' ribs C1 cubics, the piece across both seams ends
+/// on the short cylinder/plane link's own station at the join (the one Join section, row
+/// PF5769), its ball that link's, and the two (one pair of supports, a Join between them) form
+/// one net group (row PF2489): the group's joined march now holds, so insert merges them
+/// across their Join rib into one face, where on polyline ribs the joined march declined and
+/// they stayed two (26, the pin probe's count). The removed volume is unchanged to 1e-10.
 #[test]
 fn one_corner_rounds_under_sample() {
     let (faces, removed) = removed_per_corner(&CORNER_EDGES[..3], 1.0, true);
-    assert_eq!(faces, 26);
+    assert_eq!(faces, 25);
     assert!(
         (removed - CORNER_TRUTH).abs() <= CORNER_TRUTH_BOUND,
         "{removed}, truth {CORNER_TRUTH}"

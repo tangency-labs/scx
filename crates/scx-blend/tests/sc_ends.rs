@@ -64,8 +64,13 @@ fn box_and_boss() -> Brep {
 }
 
 /// SolidCraft `blend.rs::a_blend_runs_into_a_cylinder_at_its_end`: the edge (40, 0..8, 0)
-/// ends in the cylinder's wall at y = 8; its round or chamfer of 0.5 takes the section along
-/// the 8, and a little more where it runs on under the wall; one face more.
+/// ends where the boss's cylinder meets the side x = 40, at y = 8. There the cylinder is
+/// tangent to the plane y = 8 all along the sharp vertical junction, and lies past it, so the
+/// round or chamfer of 0.5 ends square on that plane (row PF6133, t2 1221zzNC option a): a
+/// cap face, the section times the 8 exactly, two faces more. SolidCraft's test, and the pin,
+/// run it on under the wall to the cylinder continued inside the box (a little more removed,
+/// one face more): an intended difference, `pin-round-end-follows-nose-cylinder` in docs/12.
+/// Just past the cap the box is kept; just short of it the round took the corner.
 #[test]
 fn a_blend_runs_into_a_cylinder_at_its_end() {
     let body = box_and_boss();
@@ -75,12 +80,27 @@ fn a_blend_runs_into_a_cylinder_at_its_end() {
         let out = round_or_chamfer(&body, &[p3(40.0, 4.0, 0.0)], 0.5, round).unwrap();
         full_clean(&out, &format!("round {round}"));
         let removed = v0 - vol(&out);
+        // the run on under the wall would add 4.754e-5 (round) or 2.1705e-4 (chamfer)
         assert!(
-            removed > area * len * 0.99 && removed < area * (len + 0.02),
+            (removed - area * len).abs() < 1e-7,
             "round {round}: {removed} against {}",
             area * len
         );
-        assert_eq!(faces(&out), faces(&body) + 1, "round {round}");
+        assert_eq!(faces(&out), faces(&body) + 2, "round {round}");
+        let solid = |y: f64| {
+            matches!(
+                scx_bodyq::classify_point(
+                    &out,
+                    p3(39.75, y, 0.03),
+                    &mut scx_num::budget::Budget::unlimited(),
+                    &scx_num::budget::Stop::new()
+                )
+                .unwrap(),
+                scx_bodyq::PointClass::In(r) if r != scx_brep::RegionId::OUTSIDE
+            )
+        };
+        assert!(solid(8.001), "round {round}: past the cap");
+        assert!(!solid(7.999), "round {round}: short of the cap");
     }
 }
 

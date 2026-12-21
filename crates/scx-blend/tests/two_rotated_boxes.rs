@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Two 20 mm cubes, the second turned about (-0.2811, 0.6786, 0.6786) through their centre,
-//! joined, and the 20 edges between them rounded (row PF5992, Brett's `two_rotated_boxes`).
+//! joined, and the 20 edges between them rounded (rows PF5992, PF5999, Brett's
+//! `two_rotated_boxes`).
 //!
 //! At the exact angle acos((sqrt2 - 1/2)/2) edges of one cube cross edges of the other at 10
 //! points. At SolidCraft's rounded 62.7994 deg four of those crossings miss by 2.4e-6 mm, and the
@@ -113,11 +114,24 @@ fn round_in(b: &Brep, r: f64, proofs: Proofs) -> Result<Brep, scx_blend::InsertE
 /// The faces of the exact angle's rounded body (r 1), the reference.
 const EXACT_FACES: usize = 180;
 
-/// The rounded body at `off` degrees from the exact angle: its volume, area and face count, its
-/// full check a solid with no defect, nothing undecided but face pairs whose intersection was
-/// refused (`SsiRefused`, left at the exact angle too; any other kind is new), and, built under
-/// Prove, nothing listed unchecked (a Sample build's sampled decisions are listed, by design).
-fn rounded(off: f64, r: f64, proofs: Proofs) -> (f64, f64, usize) {
+/// A rounded body's measures and what its Full check left open.
+struct Built {
+    vol: f64,
+    area: f64,
+    faces: usize,
+    /// Face pairs whose intersection the check refused (`SsiRefused`, its only undecided kind
+    /// allowed): each a pair the check did not decide.
+    refused: usize,
+    /// Decisions the check made by sampling, not proved (a Sample build lists them).
+    sampled: usize,
+}
+
+/// The rounded body at `off` degrees from the exact angle. Its full check is a solid with no
+/// defect listed; what it leaves open is counted, not asserted away: undecided face pairs whose
+/// intersection was refused (`SsiRefused`, left at the exact angle too; any other undecided
+/// kind is new and fails here), and decisions made by sampling (none under Prove). Such a
+/// report is sound as far as it decides, not a fully decided one (that has both counts 0).
+fn rounded(off: f64, r: f64, proofs: Proofs) -> Built {
     let b = joined(exact_deg() + off);
     let x = round_in(&b, r, proofs).unwrap_or_else(|e| panic!("off {off:e}: {e}"));
     let report = crate::sc::with_cx(|cx| scx_check::check(&x, cx, Scope::Full).unwrap());
@@ -139,19 +153,29 @@ fn rounded(off: f64, r: f64, proofs: Proofs) -> (f64, f64, usize) {
             report.unchecked
         );
     }
-    (vol(&x), area(&x), x.faces().count())
+    Built {
+        vol: vol(&x),
+        area: area(&x),
+        faces: x.faces().count(),
+        refused: report.undecided.len(),
+        sampled: report.unchecked.len(),
+    }
 }
 
-/// The volume at `off` within the continuity tolerance of the exact angle's `(v0, a0)`, and
-/// the reference's faces.
-fn continuous(off: f64, (v0, a0): (f64, f64), (v, f): (f64, usize)) {
+/// The volume at `off` within the continuity tolerance of the exact angle's `at0`, and the
+/// reference's faces. A continuity check, not a proof: the turn moves the cube's points by at
+/// most `10 sqrt 3 |off|`, and the body's area times that bounds the volume's move only if the
+/// rounds' boundary moves no more, which nothing here proves.
+fn continuous(off: f64, at0: &Built, at: &Built) {
     let moved = 10.0 * 3f64.sqrt() * off.abs().to_radians();
     assert!(
-        (v - v0).abs() <= a0 * moved,
-        "off {off:e}: volume {v} against {v0} (bound {})",
-        a0 * moved
+        (at.vol - at0.vol).abs() <= at0.area * moved,
+        "off {off:e}: volume {} against {} (tolerance {})",
+        at.vol,
+        at0.vol,
+        at0.area * moved
     );
-    assert_eq!(f, EXACT_FACES, "off {off:e}: faces");
+    assert_eq!(at.faces, EXACT_FACES, "off {off:e}: faces");
 }
 
 /// Row `PF5992`: the 20 inside rounds at the exact angle (r 1: the reference's 180 faces) and at
@@ -160,13 +184,12 @@ fn continuous(off: f64, (v0, a0): (f64, f64), (v, f): (f64, usize)) {
 /// a volume within the continuity tolerance of its.
 #[test]
 fn solidcraft_s_inside_rounds_at_its_rounded_angle_build_sound() {
-    let (v0, a0, f0) = rounded(0.0, 1.0, Proofs::Sample);
-    assert_eq!(f0, EXACT_FACES, "the exact angle's faces");
+    let at0 = rounded(0.0, 1.0, Proofs::Sample);
+    assert_eq!(at0.faces, EXACT_FACES, "the exact angle's faces");
     let off = 62.7994 - exact_deg();
     for proofs in [Proofs::Sample, Proofs::Prove] {
         let _ = rounded(off, 0.5, proofs);
-        let (v, _, f) = rounded(off, 1.0, proofs);
-        continuous(off, (v0, a0), (v, f));
+        continuous(off, &at0, &rounded(off, 1.0, proofs));
     }
 }
 
@@ -175,23 +198,38 @@ fn solidcraft_s_inside_rounds_at_its_rounded_angle_build_sound() {
 #[test]
 #[ignore = "about 80 s in a debug build (five blends and their Full checks): CI's slow tier"]
 fn the_inside_rounds_near_the_exact_angle_build_sound_and_continuous() {
-    let (v0, a0, _) = rounded(0.0, 1.0, Proofs::Sample);
+    let at0 = rounded(0.0, 1.0, Proofs::Sample);
     for off in [1e-6, -1e-6, 1e-5, -1e-5] {
-        let (v, _, f) = rounded(off, 1.0, Proofs::Sample);
-        continuous(off, (v0, a0), (v, f));
+        continuous(off, &at0, &rounded(off, 1.0, Proofs::Sample));
     }
 }
 
-/// Row `PF5999` (reproducer): at 1e-4 deg either side of the exact angle the crossings miss by
-/// 8e-6 mm, the join merges each pair into one vertex 6.9e-6 mm off its plane, and the setback
-/// corner's rib there leaves the round's cylinder by as much ("the corner ... does not close: a
-/// rib has no closed-form pcurve"). The rounds should build as at the exact angle.
+/// Row `PF5999`: at 1e-4 deg either side of the exact angle the crossings miss by 8e-6 mm and the
+/// join merges each pair into one vertex up to 6.9e-6 mm off the edges' lines. The setback corner
+/// there took its sections' feet and its sharp edges' lines through the vertex, so a section's
+/// arc left its round's cylinder by as much (refused, "a rib has no closed-form pcurve"); they now
+/// stand on the edges' own lines. Each side, on its own against the exact angle's build: the
+/// rounds (r 1) are a solid with no defect listed and the exact angle's 180 faces, and the volume
+/// is within the continuity tolerance of the exact angle's (about 0.09 mm³ at 1e-4 deg: a
+/// continuity check, not a proof). The Full report is not fully decided, here as at the exact
+/// angle: refused face pairs and sampled decisions stay open, counted apart and no more than
+/// there.
 #[test]
-#[ignore = "PF5999: the setback rib at a merged near-miss vertex leaves the round (refused)"]
 fn the_inside_rounds_a_ten_thousandth_of_a_degree_off_build_sound() {
-    let (v0, a0, _) = rounded(0.0, 1.0, Proofs::Sample);
+    let at0 = rounded(0.0, 1.0, Proofs::Sample);
     for off in [1e-4, -1e-4] {
-        let (v, _, f) = rounded(off, 1.0, Proofs::Sample);
-        continuous(off, (v0, a0), (v, f));
+        let at = rounded(off, 1.0, Proofs::Sample);
+        continuous(off, &at0, &at);
+        // what the check leaves open is no more than at the exact angle (there 13 refused
+        // pairs and 3 sampled decisions; here 11 and 3): sound as far as it decides, not a
+        // fully decided report
+        assert!(
+            at.refused <= at0.refused && at.sampled <= at0.sampled,
+            "off {off:e}: open {} refused, {} sampled; the exact angle's {} and {}",
+            at.refused,
+            at.sampled,
+            at0.refused,
+            at0.sampled
+        );
     }
 }

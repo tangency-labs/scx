@@ -1407,8 +1407,8 @@ fn reblend(
 /// the arc's ends are the user's corner at the origin, so they take its Auto, not the blend's
 /// rolling ball (which refused `rolling_ball_unequal_radii` at the arc's end at (3, 0, 0)).
 /// The body is the one the blend-wide Auto builds, ten faces, in which Full finds no defect
-/// and leaves one surface intersection undecided (`SsiRefused`, between the r 3 upright and
-/// the second pass's r 4 round near the corner, as on Auto's body before); its volume lies
+/// and leaves nothing undecided (the spline corner against each adjacent cylinder is decided
+/// along the cylinder's rulings, PR #217; it was `SsiRefused` before); its volume lies
 /// below the block's and above the block less the three straight rounds' sections
 /// ((1 - pi/4) r^2 along each 20 mm edge, the corner counted three times).
 #[test]
@@ -1420,7 +1420,7 @@ fn an_auto_pick_holds_through_the_saddle_passes() {
     let auto = auto.unwrap();
     let got = vol(&picked.done.body);
     assert_eq!(got.to_bits(), vol(&auto.done.body).to_bits());
-    full_no_findings(&picked.done.body, 1, "auto picked under the rolling ball");
+    full_no_findings(&picked.done.body, 0, "auto picked under the rolling ball");
     assert_eq!(picked.done.body.faces().count(), 10);
     let straight = (1.0 - PI / 4.0) * (16.0 * 20.0 * 2.0 + 9.0 * 20.0);
     assert!(got < 8000.0 && got > 8000.0 - straight, "{got}");

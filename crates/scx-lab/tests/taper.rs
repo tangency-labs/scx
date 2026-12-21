@@ -4,7 +4,7 @@
 //! `tapered_stadium` the tapered stadium (with its bosses), by their closed-form volumes.
 
 use scx_lab::case::Value;
-use scx_lab::run::{Mode, ModeReport, run};
+use scx_lab::run::{Mode, ModeReport, run, shown_body};
 use scx_lab::taper::{Piece, Profile};
 use scx_lab::{Point, load};
 use scx_num::fmath;
@@ -245,4 +245,423 @@ fn the_waist_is_the_stadium_without_its_discs() {
         offset: 0.0,
     };
     assert!(touching.pieces().is_none());
+}
+
+/// PF6094 (t2, 1220zzLZ): merged, cones above, halves: circle a's top break is where the
+/// drafted right-hand line meets the top's circle, not `offset` along. With u from
+/// P = (o, -sqrt(R^2 - o^2)) to (L, -R), n its left normal, c = n.P, s0 = u.P and d = H tan:
+/// Q = (c + d) n + s u, s = s0 sqrt(1 - 2 d / (R - c)), x = 0.000955255305 at o = 1e-3 and
+/// 5 degrees. At that offset and at 7.46e-5 and 15 degrees, before Fillet1: the break's
+/// generator runs up the boss from Q, both its ends on Q's generator to 1e-7 mm, and only one
+/// vertex lies within 1e-3 of Q (no stray break beside the joint). After Fillet1 (at 5e-4 in
+/// place of 1e-3, PF6164) the generator, extended down to the round, on Q's to the zone, and
+/// no stray vertex at Q. The face gates met.
+#[test]
+fn the_raised_halves_break_where_the_drafted_line_meets_the_top() {
+    let (r0, l, h): (f64, f64, f64) = (10.0, 30.0, 10.0);
+    for (o, draft) in [(1e-3_f64, 5.0_f64), (0.000_074_612_531_254_136_48, 15.0)] {
+        let d = h * fmath::tan(draft * PI / 180.0);
+        // the line from P = (o, -sqrt(R^2 - o^2)) to (L, -R): its unit u, left normal n
+        let un = |o: f64| {
+            let p = [o, -((r0 - o) * (r0 + o)).sqrt()];
+            let (ux, uy) = (l - p[0], -r0 - p[1]);
+            let ul = fmath::hypot(ux, uy);
+            let u = [ux / ul, uy / ul];
+            (p, u, [-u[1], u[0]])
+        };
+        let c_at = |o: f64| {
+            let (p, _, n) = un(o);
+            n[0] * p[0] + n[1] * p[1]
+        };
+        let s0_at = |o: f64| {
+            let (p, u, _) = un(o);
+            u[0] * p[0] + u[1] * p[1]
+        };
+        let q_at = |o: f64, s: f64| {
+            let (_, u, n) = un(o);
+            let c = c_at(o);
+            [(c + d) * n[0] + s * u[0], (c + d) * n[1] + s * u[1], h]
+        };
+        if o == 1e-3 {
+            let s = s0_at(o) * (1.0 - 2.0 * d / (r0 - c_at(o))).sqrt();
+            let q = q_at(o, s);
+            assert!((q[0] - 0.000_955_255_305).abs() < 1e-12, "{q:?}");
+        }
+        // Fillet1 at o >= 9e-4 (5 degrees) on this body is invalid (FacesCross; before the Q
+        // split a blend_trim defect), and the round's end on the break drifts off it with
+        // the offset (2.6e-6 mm at 7.46e-5 and 15 degrees, 1.01e-5 at 8e-4): a round bug of
+        // its own, PF6164. After Fillet1 the check runs at 5e-4 instead.
+        let rounds = if o == 1e-3 {
+            vec![("none", o), ("on", 5e-4)]
+        } else {
+            vec![("none", o), ("on", o)]
+        };
+        for (fillet1, o) in rounds {
+            let s = s0_at(o) * (1.0 - 2.0 * d / (r0 - c_at(o))).sqrt();
+            let q = q_at(o, s);
+            let point = at(&[
+                ("rise", Value::Num(10.0)),
+                ("offset", Value::Num(o)),
+                ("draft", Value::Num(draft)),
+                ("cones", Value::Text("above".into())),
+                ("discs", Value::Text("halves".into())),
+                ("fillet1", Value::Text(fillet1.into())),
+            ]);
+            let case = load(CASE, &point).unwrap_or_default();
+            let m = sample(CASE, &point);
+            assert!(
+                m.not_made.is_none() && m.unmet.is_empty(),
+                "{o} {fillet1}: {m:?}"
+            );
+            let body = shown_body(&case, Mode::Sample).unwrap();
+            let gap = |v: scx_num::vector3d::Point3| {
+                let e = [v.x - q[0], v.y - q[1], v.z - q[2]];
+                (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt()
+            };
+            let near = body.vertices().filter(|v| gap(v.point()) < 1e-3).count();
+            let angle = |v: scx_num::vector3d::Point3| fmath::atan2(v.y, v.x);
+            let want = fmath::atan2(q[1], q[0]);
+            // the break's generator: the edge from the boss's cap (z = H + rise) down the
+            // cone near Q's angle, both its ends on Q's generator
+            let up = body.edges().find(|e| {
+                let (a, b) = (e.start().point(), e.end().point());
+                let (lo, hi) = if a.z < b.z { (a, b) } else { (b, a) };
+                (hi.z - (h + 10.0)).abs() < 1e-6
+                    && lo.z < h + 1e-3
+                    && (angle(hi) - want).abs() < 1e-3
+                    && fmath::hypot(hi.x, hi.y) < r0
+            });
+            let up = up.unwrap_or_else(|| panic!("{o} {draft} {fillet1}: no break up the boss"));
+            let ends = [up.start().point(), up.end().point()];
+            // before the round to 1e-7 mm; after it the round extends the generator down the
+            // stadium's end cone to its own end, placed to the zone (1e-5 mm)
+            let allow = if fillet1 == "none" { 1e-7 } else { 1e-5 };
+            for e in ends {
+                assert!(
+                    (angle(e) - want).abs() * fmath::hypot(e.x, e.y) < allow,
+                    "{o} {draft} {fillet1}: break end {e:?} off Q's generator ({want})"
+                );
+            }
+            if fillet1 == "none" {
+                // the joint itself: one vertex near Q, at Q, the break's foot
+                assert_eq!(near, 1, "{o} {draft}: vertices near Q");
+                let foot = if ends[0].z < ends[1].z {
+                    ends[0]
+                } else {
+                    ends[1]
+                };
+                assert!(gap(foot) < 1e-7, "{o} {draft}: foot {foot:?}, Q {q:?}");
+            } else {
+                // the round takes the top's corner at Q: no stray vertex left beside it
+                assert!(near <= 1, "{o} {draft}: {near} vertices near Q");
+            }
+        }
+    }
+}
+
+/// PF6164: Fillet1 on the merged body with raised halves, past the 5e-4 control. Target: at
+/// o = 8e-4 and 1e-3 (5 degrees) the rounded body is clean (today 1e-3 is invalid, two
+/// faces crossing, from 9e-4 on) and the break's generator, extended down the end cone to
+/// the round, keeps both ends on Q's generator to the zone (today 1.01e-5 mm off at 8e-4,
+/// before the crossing appears; 2.6e-6 at 7.46e-5 and 15 degrees).
+#[test]
+#[ignore = "PF6164: Fillet1 on raised halves drifts off the break, then crosses faces from o = 9e-4"]
+fn fillet1_on_the_raised_halves_keeps_the_break_on_its_generator_at_any_offset() {
+    let (r0, l, h): (f64, f64, f64) = (10.0, 30.0, 10.0);
+    let d = h * fmath::tan(5.0 * PI / 180.0);
+    for o in [8e-4_f64, 1e-3] {
+        let p = [o, -((r0 - o) * (r0 + o)).sqrt()];
+        let (ux, uy) = (l - p[0], -r0 - p[1]);
+        let ul = fmath::hypot(ux, uy);
+        let u = [ux / ul, uy / ul];
+        let n = [-u[1], u[0]];
+        let c = n[0] * p[0] + n[1] * p[1];
+        let s = (u[0] * p[0] + u[1] * p[1]) * (1.0 - 2.0 * d / (r0 - c)).sqrt();
+        let q = [(c + d) * n[0] + s * u[0], (c + d) * n[1] + s * u[1]];
+        let want = fmath::atan2(q[1], q[0]);
+        let point = at(&[
+            ("rise", Value::Num(10.0)),
+            ("offset", Value::Num(o)),
+            ("cones", Value::Text("above".into())),
+            ("discs", Value::Text("halves".into())),
+            ("fillet1", Value::Text("on".into())),
+        ]);
+        let m = sample(CASE, &point);
+        assert!(m.not_made.is_none() && m.unmet.is_empty(), "{o}: {m:?}");
+        let case = load(CASE, &point).unwrap_or_default();
+        let body = shown_body(&case, Mode::Sample).unwrap();
+        let angle = |v: scx_num::vector3d::Point3| fmath::atan2(v.y, v.x);
+        let up = body
+            .edges()
+            .find(|e| {
+                let (a, b) = (e.start().point(), e.end().point());
+                let hi = if a.z > b.z { a } else { b };
+                (hi.z - (h + 10.0)).abs() < 1e-6
+                    && (angle(hi) - want).abs() < 1e-3
+                    && fmath::hypot(hi.x, hi.y) < r0
+            })
+            .unwrap_or_else(|| panic!("{o}: no break up the boss"));
+        for e in [up.start().point(), up.end().point()] {
+            let off = (angle(e) - want).abs() * fmath::hypot(e.x, e.y);
+            assert!(
+                off < 1e-5,
+                "{o}: break end {e:?} {off} mm off Q's generator"
+            );
+        }
+    }
+}
+
+/// The arc polygon (`cylinder_out_of_nowhere`'s one-face nose): lines closed by a three-point
+/// arc. The D of a 30 x 40 rectangle and a half disc r 10 on its left side, its area
+/// `1200 + 50 pi`, both as given and run backwards; the arc one piece, counter-clockwise on a
+/// bulge (convex) and clockwise on a bite (concave); three points on a line make no region.
+#[test]
+fn an_arc_polygon_closes_its_lines_with_a_three_point_arc() {
+    let script = r#"
+        describe("block", "a D extruded");
+        let turn = choice("turn", "ccw", ["ccw", "cw", "bite"]);
+        let f = frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let p = if turn == "ccw" {
+            arc_polygon([[10.0, 0.0], [40.0, 0.0], [40.0, 40.0], [10.0, 40.0], [10.0, 20.0]], [0.0, 10.0])
+        } else if turn == "cw" {
+            arc_polygon([[10.0, 20.0], [10.0, 40.0], [40.0, 40.0], [40.0, 0.0], [10.0, 0.0]], [0.0, 10.0])
+        } else {
+            arc_polygon([[10.0, 0.0], [40.0, 0.0], [40.0, 40.0], [10.0, 40.0], [10.0, 20.0]], [20.0, 10.0])
+        };
+        let d = tapered(f, p, 2.0, 0.0);
+        expect(d, #{ check: "clean" });
+        show(d);
+    "#;
+    for (turn, area) in [
+        ("ccw", 1200.0 + 50.0 * PI),
+        ("cw", 1200.0 + 50.0 * PI),
+        ("bite", 1200.0 - 50.0 * PI),
+    ] {
+        let m = sample(script, &at(&[("turn", Value::Text(turn.into()))]));
+        volume_near(&m, area * 2.0);
+        assert_eq!(m.surfaces.get("cylinder"), Some(&1), "{turn}: {m:?}");
+    }
+    let d = Profile::ArcPolygon {
+        corners: vec![
+            [10.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 40.0],
+            [10.0, 40.0],
+            [10.0, 20.0],
+        ],
+        through: [0.0, 10.0],
+    };
+    let pieces = d.pieces().unwrap();
+    assert_eq!(pieces.len(), 5);
+    let Some(&Piece::Arc {
+        centre,
+        radius,
+        from,
+        to,
+        clockwise,
+        ..
+    }) = pieces.last()
+    else {
+        panic!("{pieces:?}");
+    };
+    assert!(!clockwise && (to - from - PI).abs() < 1e-12, "{from} {to}");
+    assert!((centre[0] - 10.0).abs() < 1e-12 && (centre[1] - 10.0).abs() < 1e-12);
+    assert!((radius - 10.0).abs() < 1e-12);
+    let straight = Profile::ArcPolygon {
+        corners: vec![[10.0, 0.0], [40.0, 0.0], [40.0, 40.0], [10.0, 40.0]],
+        through: [10.0, 20.0],
+    };
+    assert!(straight.pieces().is_none());
+}
+
+/// The arc polygon's circle does not depend on where the sketch's origin is (t2 zzMQ): the D
+/// translated by (3e7, 3e7) keeps its semicircle, centre and radius; run backwards it is the
+/// same outline; and three points near (1e6, 1e6) give an arc whose ends both lie on the
+/// circle its centre, radius and angles describe (the pin rebuilds the arc from those).
+#[test]
+fn an_arc_polygon_is_the_same_wherever_it_is_drawn() {
+    let arc_of = |p: &Profile| -> ([f64; 2], f64, f64, f64, [f64; 2], [f64; 2]) {
+        let pieces = p.pieces().unwrap();
+        let arcs: Vec<_> = pieces
+            .iter()
+            .filter_map(|q| match *q {
+                Piece::Arc {
+                    centre,
+                    radius,
+                    from,
+                    to,
+                    start,
+                    end,
+                    ..
+                } => Some((centre, radius, from, to, start, end)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(arcs.len(), 1, "{pieces:?}");
+        arcs[0]
+    };
+    let d = |o: f64, reversed: bool| {
+        let mut corners = vec![
+            [10.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 40.0],
+            [10.0, 40.0],
+            [10.0, 20.0],
+        ];
+        let through = [0.0 + o, 10.0 + o];
+        if reversed {
+            // the same outline from the arc's other end: corners backwards, the arc 0 -> 20
+            corners.reverse();
+        }
+        for c in &mut corners {
+            *c = [c[0] + o, c[1] + o];
+        }
+        Profile::ArcPolygon { corners, through }
+    };
+    for o in [0.0, 30_000_000.0] {
+        for reversed in [false, true] {
+            let (centre, radius, from, to, start, end) = arc_of(&d(o, reversed));
+            assert!(
+                (centre[0] - (10.0 + o)).abs() < 1e-6 && (centre[1] - (10.0 + o)).abs() < 1e-6,
+                "{o} {reversed}: {centre:?}"
+            );
+            assert!((radius - 10.0).abs() < 1e-6, "{o} {reversed}: {radius}");
+            assert!(
+                ((to - from).abs() - PI).abs() < 1e-6,
+                "{o} {reversed}: {from} {to}"
+            );
+            for q in [start, end] {
+                let r = fmath::hypot(q[0] - centre[0], q[1] - centre[1]);
+                assert!((r - radius).abs() < 1e-6, "{o} {reversed}: {q:?} {r}");
+            }
+        }
+    }
+    let near = Profile::ArcPolygon {
+        corners: vec![[1_000_001.1, 1_000_000.0], [1_000_001.1, 1_000_002.2]],
+        through: [1_000_000.0, 1_000_001.1],
+    };
+    let (centre, radius, from, to, start, end) = arc_of(&near);
+    // the arc runs from the last corner to the first; the pin's ends, rebuilt from the
+    // centre, radius and angles, are scx's ends to well inside a zone (1e-5)
+    for (t, q) in [(from, start), (to, end)] {
+        let r = fmath::hypot(q[0] - centre[0], q[1] - centre[1]);
+        assert!((r - radius).abs() < 1e-9, "{q:?}: {r} against {radius}");
+        let p = [
+            centre[0] + radius * fmath::cos(t),
+            centre[1] + radius * fmath::sin(t),
+        ];
+        let gap = fmath::hypot(p[0] - q[0], p[1] - q[1]);
+        assert!(gap < 1e-9, "{t}: {p:?} against {q:?}");
+    }
+}
+
+/// Twice the signed area `profile`'s pieces enclose (lines and cubics only): `∮ x dy - y dx`,
+/// on a cubic a polynomial of degree 5 in its parameter, so three Gauss points give it exactly.
+fn twice_area(pieces: &[Piece]) -> f64 {
+    let gauss = [
+        (0.5 - 0.5 * f64::sqrt(0.6), 5.0 / 18.0),
+        (0.5, 8.0 / 18.0),
+        (0.5 + 0.5 * f64::sqrt(0.6), 5.0 / 18.0),
+    ];
+    pieces
+        .iter()
+        .map(|p| match *p {
+            Piece::Line { start: a, end: b } => a[0] * b[1] - b[0] * a[1],
+            Piece::Cubic { start, c1, c2, end } => gauss
+                .iter()
+                .map(|&(s, w)| {
+                    let r = 1.0 - s;
+                    let (b0, b1, b2, b3) = (r * r * r, 3.0 * r * r * s, 3.0 * r * s * s, s * s * s);
+                    let (d0, d1, d2) = (3.0 * r * r, 6.0 * r * s, 3.0 * s * s);
+                    let at = |i: usize| b0 * start[i] + b1 * c1[i] + b2 * c2[i] + b3 * end[i];
+                    let rate = |i: usize| {
+                        d0 * (c1[i] - start[i]) + d1 * (c2[i] - c1[i]) + d2 * (end[i] - c2[i])
+                    };
+                    w * (at(0) * rate(1) - at(1) * rate(0))
+                })
+                .sum(),
+            _ => panic!("{p:?}"),
+        })
+        .sum()
+}
+
+/// The spline polygon (`cylinder_out_of_nowhere`'s fitted-spline nose): lines closed by the
+/// natural cubic spline through the points. Through three points of a half disc r 10 on the
+/// D's left side: one cubic per gap, from the last corner to the first; run backwards the
+/// same outline; the extruded volume is the pieces' own area (Green's theorem) times the
+/// height; no point to pass through makes no region.
+#[test]
+fn a_spline_polygon_closes_its_lines_with_a_fitted_spline() {
+    let script = r#"
+        describe("block", "a spline D extruded");
+        let turn = choice("turn", "ccw", ["ccw", "cw"]);
+        let f = frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let r = sqrt(50.0);
+        let pts = [[10.0 - r, 10.0 + r], [0.0, 10.0], [10.0 - r, 10.0 - r]];
+        let p = if turn == "ccw" {
+            spline_polygon([[10.0, 0.0], [40.0, 0.0], [40.0, 40.0], [10.0, 40.0], [10.0, 20.0]], pts)
+        } else {
+            spline_polygon([[10.0, 20.0], [10.0, 40.0], [40.0, 40.0], [40.0, 0.0], [10.0, 0.0]],
+                           [pts[2], pts[1], pts[0]])
+        };
+        let d = tapered(f, p, 2.0, 0.0);
+        expect(d, #{ check: "clean" });
+        show(d);
+    "#;
+    let r = f64::sqrt(50.0);
+    let pts = vec![[10.0 - r, 10.0 + r], [0.0, 10.0], [10.0 - r, 10.0 - r]];
+    let d = Profile::SplinePolygon {
+        corners: vec![
+            [10.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 40.0],
+            [10.0, 40.0],
+            [10.0, 20.0],
+        ],
+        through: pts.clone(),
+    };
+    let pieces = d.pieces().unwrap();
+    assert_eq!(pieces.len(), 4 + 4, "{pieces:?}");
+    let Some(&Piece::Cubic { start, .. }) = pieces.get(4) else {
+        panic!("{pieces:?}");
+    };
+    let Some(&Piece::Cubic { end, .. }) = pieces.last() else {
+        panic!("{pieces:?}");
+    };
+    assert_eq!((start, end), ([10.0, 20.0], [10.0, 0.0]));
+    let area = twice_area(&pieces) / 2.0;
+    // the independent target (t2 1221zzOJ): the five points have equal chords, so in unit
+    // span coordinates the natural second derivatives solve M0 = M4 = 0,
+    // M(i-1) + 4 Mi + M(i+1) = 6 (P(i-1) - 2 Pi + P(i+1)); x dy integrated about (10, 10) with
+    // the rectangle gives 1354.361548887079 mm2
+    let expected = (15_970.0 + 2_115.0 * f64::sqrt(2.0)) / 14.0;
+    assert!((area - expected).abs() < 1e-9, "area {area}");
+    // sanity only: a little inside the D of the arc polygon (1200 + 50 pi), never equal to it
+    let d_area = 1200.0 + 50.0 * PI;
+    assert!(area < d_area && area > 0.99 * d_area, "area {area}");
+    for turn in ["ccw", "cw"] {
+        let m = sample(script, &at(&[("turn", Value::Text(turn.into()))]));
+        volume_near(&m, area * 2.0);
+    }
+    let backwards = Profile::SplinePolygon {
+        corners: vec![
+            [10.0, 20.0],
+            [10.0, 40.0],
+            [40.0, 40.0],
+            [40.0, 0.0],
+            [10.0, 0.0],
+        ],
+        through: pts.into_iter().rev().collect(),
+    };
+    let back = backwards.pieces().unwrap();
+    let back_area = twice_area(&back) / 2.0;
+    assert!(
+        (back_area - expected).abs() < 1e-9,
+        "reversed area {back_area}"
+    );
+    let bare = Profile::SplinePolygon {
+        corners: vec![[10.0, 0.0], [40.0, 0.0], [40.0, 40.0], [10.0, 40.0]],
+        through: vec![],
+    };
+    assert!(bare.pieces().is_none());
 }

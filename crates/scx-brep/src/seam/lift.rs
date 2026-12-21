@@ -25,7 +25,7 @@ use crate::record::{EdgeShape, EdgeUse, FaceRecord};
 
 /// Whether `c` is a meridian of a surface of revolution about `frame`'s axis: its centre on
 /// the axis and its plane through it, each within `reach`.
-fn meridian(c: &scx_curve::Circle, frame: &Frame, reach: f64) -> bool {
+pub(super) fn meridian(c: &scx_curve::Circle, frame: &Frame, reach: f64) -> bool {
     let z = frame.z().as_vec();
     let w = c.frame().origin() - frame.origin();
     let off = (w - z * w.dot(z)).length();

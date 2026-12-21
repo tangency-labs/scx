@@ -294,7 +294,7 @@ fn held_lengths(
     let [s1, s2] = blend.supports();
     let short = |k: usize, s: &super::Support, uv: Point2| -> Result<(f64, Vec3), usize> {
         let f = s.surface().jet::<0>(uv, ABOVE).get(0, 0).ok_or(k)?;
-        let length = match s.lead().filter(|lead| lead.holds(t)) {
+        let length = match s.lead_at(t) {
             None => section_arc(s.surface(), c, d, c, uv).zip(arc_slope(s.surface(), d, c, uv)),
             Some(lead) => led_arc(lead, s.surface(), c, d, uv),
         };

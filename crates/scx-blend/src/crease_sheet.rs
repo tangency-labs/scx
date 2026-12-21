@@ -87,6 +87,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_stitch::{StitchError, Want};
 use scx_surface::blend::{Blend, NetFit};
+use scx_surface::{Definition, Procedural};
 use scx_surface::{Surface, SurfaceError};
 
 use crate::crease_trim::{Creased, Cut};
@@ -1137,10 +1138,71 @@ pub(crate) fn sheet_trim(
     if made.is_empty() {
         return Ok(None);
     }
+    let Some(done) = within_trim(done, &made, cx)? else {
+        return Ok(None);
+    };
     let Some(done) = recorded_sampled(done, &sheet, &made, cx)? else {
         return Ok(None);
     };
     Ok(Some((done, changes, made, Vec::new())))
+}
+
+/// `body` with each of the trim's faces `made` on its blend over the part of the section its
+/// region holds (row PF6214, [`scx_surface::BlendSurface::over_v`]): a sheet face cut across its section
+/// (the bottom of a wall a chamfer runs past) carries no support past its cut, where the
+/// section run on may fold back on itself (a held foot that turns back under the bottom).
+/// The net is restricted on the same parameters, so the face's pcurves, edges and seam
+/// mates stand as they are; a face whose region spans its section keeps its surface. `None`
+/// where a face's region has no enclosure or the restriction is refused.
+fn within_trim(
+    body: Brep,
+    made: &[MadeFace],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let mut over = Vec::new();
+    for m in made {
+        cx.stop.check()?;
+        let Some(face) = body.face(m.face) else {
+            return Ok(None);
+        };
+        let Surface::Procedural(p) = face.surface() else {
+            continue;
+        };
+        let Definition::Blend(b) = p.definition() else {
+            continue;
+        };
+        let have = b.net().domain().y_interval();
+        let Some(v) = face
+            .uv_enclosure()
+            .and_then(|e| e.y_interval().intersect(have))
+        else {
+            return Ok(None);
+        };
+        if v.min() == have.min() && v.max() == have.max() {
+            continue;
+        }
+        let Ok(s) = b.over_v(v) else {
+            return Ok(None);
+        };
+        let Ok(q) = Procedural::new(Definition::Blend(s)) else {
+            return Ok(None);
+        };
+        over.push((m.face, Surface::Procedural(Arc::new(q))));
+    }
+    if over.is_empty() {
+        return Ok(Some(body));
+    }
+    let mut draft = body.edit();
+    for (f, surface) in over {
+        let Some(rec) = draft.face_mut(f) else {
+            return Ok(None);
+        };
+        rec.surface = surface;
+    }
+    let Ok((out, _)) = draft.finish(cx.doc) else {
+        return Ok(None);
+    };
+    Ok(Some(out))
 }
 
 /// `body` with every edge of the trim's faces `made` recorded sampled where a sheet face of

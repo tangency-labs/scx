@@ -148,8 +148,8 @@ pub use findings::{
     TrimFault, Undecided, VanishingTouch, Why, check, check_edit, check_feature, check_proved,
     check_since, edge_gaps, faces_cross, faces_cross_except, faces_cross_lifted, faces_cross_new,
     faces_cross_pairs, faces_cross_pairs_marched, faces_cross_since, gaps, lifts_by_samples,
-    loops_cross, pairs_since, pairs_taken, radius_failures, shapes, trim_shape, tube_clearance,
-    vertex_clearance,
+    loops_cross, pairs_since, pairs_taken, radius_failures, radius_failures_read, shapes,
+    trim_shape, tube_clearance, vertex_clearance,
 };
 pub use knee::{Knee, reads_knees, true_knee};
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};
@@ -157,7 +157,7 @@ pub use largest_gap::{Along, Gap, GapAt, largest_gap};
 /// in scx-brep beside the proof a contract keeps on a body ([`ContractProof`]).
 pub use scx_brep::Contacts;
 pub use scx_surface::Bracket;
-pub use structure::{Class, Pinch};
+pub use structure::{Class, Pinch, pinched};
 
 /// A body that [`contract`] proved: manifold, closed and outward. Only `contract` builds it.
 #[derive(Debug, Clone)]
@@ -694,7 +694,7 @@ fn structure(
         }
     }
     if contacts == Contacts::Manifold
-        && let Some(p) = structure::pinched(body).first()
+        && let Some(p) = pinched(body).first()
     {
         return broken(Breach::VertexNotManifold {
             vertex: p.vertex,

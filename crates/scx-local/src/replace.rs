@@ -4508,7 +4508,17 @@ impl Work<'_, '_> {
                     continue;
                 }
                 let s = self.surface_of(t)?.clone();
-                match self.hit_contact(c, &s, (old, run.as_ref()), (&prefer, &touching), corners) {
+                let run = run.as_ref().filter(|_| {
+                    !self.new.contains_key(&t)
+                        || !parallel_circle_cut(
+                            c,
+                            body.face(t).map(Face::surface),
+                            &s,
+                            old,
+                            self.tol,
+                        )
+                });
+                match self.hit_contact(c, &s, (old, run), (&prefer, &touching), corners) {
                     Ok(Some((p, HitContact::Crossing))) => {
                         found = Some(p);
                         break 'cands;
@@ -6082,6 +6092,30 @@ pub(crate) fn absent(entity: Entity) -> LocalError {
 
 fn gap(faces: Vec<FaceId>) -> ReplaceRefusal {
     ReplaceRefusal::GapDoesNotClose { faces }
+}
+
+/// Parallel plane cuts of a circle have two branches on opposite sides
+/// of a fixed diameter. At a transverse junction the nearer hit continues
+/// the old branch, even past the trim. Preferring a far hit on the old
+/// arc can put opposite ends of one ruling on different lines. A tangent
+/// start has no preferred branch and keeps the ordinary trim rule.
+fn parallel_circle_cut(
+    c: &Curve,
+    was: Option<&Surface>,
+    now: &Surface,
+    old: Point3,
+    tol: f64,
+) -> bool {
+    let (Curve::Circle(circle), Some(Surface::Plane(from)), Surface::Plane(to)) = (c, was, now)
+    else {
+        return false;
+    };
+    let n = from.frame().z().as_vec();
+    let side = n.cross(circle.frame().z().as_vec());
+    let eps = 64. * f64::EPSILON;
+    n.cross(to.frame().z().as_vec()).length() <= eps
+        && side.length() > eps
+        && (old - circle.frame().origin()).dot(side).abs() > tol * side.length()
 }
 
 /// The sphere face among `faces` where they are one sphere and one cylinder whose axis line

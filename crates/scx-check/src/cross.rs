@@ -87,6 +87,16 @@
 //! where its mirror image, whose band proof the budget's share for the pair cut short, asked
 //! one).
 //!
+//! **Cylinder rulings.** A cylindrical wall and a spline corner may share
+//! a planar curve even where the corner ends at a pole. Bound the heights
+//! above that plane by the wall's boundary and the spline's Bézier hulls.
+//! If height changes along the rulings, a common point reaches the wall's
+//! boundary within the overlap divided by the absolute rate of change.
+//! It can leave through a side edge. Include the image gap both in the
+//! height range and on the way from that boundary to the edge in space.
+//! A parallel ruling or an inconclusive bound leaves the pair undecided
+//! by this test (module `ruling`).
+//!
 //! **Narrow ends** (row `PF1811`, the `narrow` module). A face with a curve edge's pcurve on
 //! each of two opposite sides of its box (a chamfer between its rails) is no wider across,
 //! near an end where the surface collapses, than twice the allowance: every point there lies
@@ -596,6 +606,7 @@ mod corner;
 mod cusp;
 mod fan;
 mod narrow;
+mod ruling;
 mod side;
 mod wedge;
 
@@ -744,7 +755,7 @@ pub(crate) fn run_pairs_lifted(
         };
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        pair(
+        let result = pair(
             body,
             fa,
             fb,
@@ -762,9 +773,10 @@ pub(crate) fn run_pairs_lifted(
             &mut sub,
             stop,
             &mut out,
-        )?;
-        // A share is at most what is left, so this charge fits.
+        );
+        // Also settle work done before a cancellation in this pair.
         budget.record(sub.used().min(share));
+        result?;
     }
     Ok(out)
 }
@@ -1757,6 +1769,13 @@ fn pair<'n, 'b: 'n>(
     // within the allowance of that face's boundary, so no crossing.
     let accs_mm = accs.map(|acc| acc.length().mm());
     let faces = [a, b];
+    match ruling::scan(budget, stop, |share| {
+        ruling::near_trim(a, b, &shared, allowed, share, stop)
+    }) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(reason) => return halt(reason, open, out),
+    }
     let fits = |k: usize, strip, room| {
         let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
             return false;
