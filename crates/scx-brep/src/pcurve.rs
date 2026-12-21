@@ -2545,7 +2545,11 @@ pub fn between_samples(
 /// search does too (`fine + w` is below `reach`), and that is the second search again. A
 /// budget that runs out does so at the same step.
 ///
-/// On an analytic surface a chart pcurve's closed form comes first, and it reads the aim's
+/// A cylinder moved away from its chart has a separate first pass. It reads the same
+/// controls and spans for both aims and charges the same work, even if it cannot prove the
+/// gap. Its bracket is independent of the aim, as for the plane above.
+///
+/// On its own analytic surface a chart pcurve's closed form comes first, and it reads the aim's
 /// reach as the bound under which a span is not halved further (a few halvings at most). A
 /// span halved for `reach` is halved for `fine`, which is smaller, so the pieces it bounds
 /// are a subset of the ones bounded for `fine`, and it fails (a bound not finite) only where

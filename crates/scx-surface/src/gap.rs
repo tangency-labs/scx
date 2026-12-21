@@ -3218,7 +3218,8 @@ fn analytic_gap(
     // A first pass for a pcurve that is the edge's curve through the surface's own chart:
     // a Bernstein bound per span, no search (74 §109); on a plane, also for the projected
     // B-spline that shares the curve's knots (PF1512).
-    if budget.remaining() >= chart::spans_in(curve, (lo, hi))
+    let spans = chart::spans_in(curve, (lo, hi));
+    if budget.remaining() >= spans
         && let Some(g) = chart::self_gap(surface, pcurve, curve, (lo, hi), aim.reach())
             .or_else(|| chart::plane_spline_gap(surface, pcurve, curve, (lo, hi)))
     {
@@ -3237,6 +3238,12 @@ fn analytic_gap(
             })?;
             return Ok(b);
         }
+    }
+    if let Some(upper) =
+        chart::placed_cylinder(surface, pcurve, curve, (lo, hi), spans, budget, stop)
+        && aim.met(Bracket { lower: 0., upper })
+    {
+        return Ok(Bracket { lower: 0., upper });
     }
     // The same spans searched to the aim, where the pass's shapes apply (row PF3790): its
     // Bernstein bounds and the values at the pieces' ends, not the field's interval jets.
@@ -3275,6 +3282,8 @@ pub enum GapRoute {
     /// applies only to a spline pcurve, not to a chart one, does not read it. Where the chart
     /// pcurve's closed form does not meet the aim, its spans are searched on their Bézier
     /// pieces (row PF3790), cut in the same order whatever the aim, as the search's are.
+    /// A cylinder in a changed frame uses the original spans without refinement.
+    /// There the aim tests only the resulting bracket.
     Analytic,
     /// Through a NURBS net (a NURBS surface, or a procedural one read through its net): the
     /// aim's reach chooses the first cuts of a traced edge and a composed bound under the

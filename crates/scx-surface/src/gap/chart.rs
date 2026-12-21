@@ -83,6 +83,15 @@ pub(super) fn self_gap(
     target: f64,
 ) -> Option<SelfGap> {
     let on = OnOwnChart::of(surface, pcurve, curve, (lo, hi))?;
+    bound_spans(&on, (lo, hi), target, || Some(()))
+}
+
+fn bound_spans(
+    on: &OnOwnChart<'_>,
+    (lo, hi): (f64, f64),
+    target: f64,
+    mut step: impl FnMut() -> Option<()>,
+) -> Option<SelfGap> {
     let (knots, p) = (on.c.knots(), on.c.degree());
     let mut upper = 0.0_f64;
     let mut spans = 0_u64;
@@ -95,6 +104,7 @@ pub(super) fn self_gap(
         if !(a < b && b > lo && a < hi) {
             continue;
         }
+        step()?;
         spans += 1;
         let bez = bezier(knots, &on.pts, p, k, (a, b))?;
         scale = on.scale(scale, &bez);
@@ -751,4 +761,114 @@ fn sub(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
 
 fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// A curve can move with its cylinder while its pcurve stays in the original
+/// chart. Write `A = B_new B_old^-1`, with each B the frame's signed columns.
+/// At any common parameter (u,v) the two cylinders have the same local
+/// coordinates, including the same angular period. Thus their points relative
+/// to their origins are related by A. Bound the new gap by the old chart
+/// gap times ||A||, plus the error of this map on the two space curves.
+/// No incidence or rigid motion is inferred from sampled points.
+pub(super) fn placed_cylinder(
+    surface: &Surface,
+    pc: &Curve2,
+    edge: &Curve,
+    range: (f64, f64),
+    spans: u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<f64> {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
+    let (Surface::Cylinder(c), Curve2::OnChart(on), Curve::Nurbs(to)) = (surface, pc, edge) else {
+        return None;
+    };
+    let old = on.chart();
+    let ChartKind::Cylinder { radius } = old.kind() else {
+        return None;
+    };
+    let Curve::Nurbs(from) = on.curve() else {
+        return None;
+    };
+    if on.shift() != ParamShift::NONE
+        || c.radius() != radius
+        || (c.frame() == old.frame() && c.sense() == old.sense())
+        || from.degree() != to.degree()
+        || from.points().len() != to.points().len()
+    {
+        return None;
+    }
+    stop.check().ok()?;
+    // Allow one unit per control for the comparison, plus one per
+    // span for the original chart proof. A failed scan still pays.
+    let controls = u64::try_from(from.points().len()).ok()?;
+    if controls.checked_add(spans)? > budget.remaining() {
+        return None;
+    }
+    budget.charge(controls).ok()?;
+    if from.knots() != to.knots() || from.weights() != to.weights() {
+        return None;
+    }
+    let columns = |f: &Frame, sign: f64| {
+        [f.x().as_vec(), f.y().as_vec(), f.z().as_vec() * sign].map(|v| v.map(Ivl::from))
+    };
+    let [u, v, w] = columns(old.frame(), old.sense().sign());
+    let [a, b, d] = [v.cross(w), w.cross(u), u.cross(v)];
+    let det = u.dot(a);
+    if !det.is_finite() || (det.lo <= 0. && det.hi >= 0.) {
+        return None;
+    }
+    let [x, y, z] = columns(c.frame(), c.sense().sign());
+    let apply = |r: Vec3<Ivl>| (x * a.dot(r) + y * b.dot(r) + z * d.dot(r)) * (Ivl::from(1.) / det);
+    // ||A||^2 is at most the maximum absolute row sum of A^T A.
+    let basis = [Vec3::X, Vec3::Y, Vec3::Z].map(|v| apply(v.map(Ivl::from)));
+    let mut norm = 0f64;
+    for a in basis {
+        let mut row = Ivl::from(0.);
+        for b in basis {
+            let g = a.dot(b);
+            if !g.is_finite() {
+                return None;
+            }
+            row = row + Ivl::from(g.lo.abs().max(g.hi.abs()));
+        }
+        norm = norm.max(row.sqrt().hi);
+    }
+    let origin = |f: &Frame| (f.origin() - Point3::ORIGIN).map(Ivl::from);
+    let (p, q) = (origin(old.frame()), origin(c.frame()));
+    // Equal knots, degree and positive weights make the residual a
+    // convex combination of control residuals. Use the actual stored
+    // homogeneous coordinates for rational curves.
+    let a = from.weighted_points().unwrap_or_else(|| from.points());
+    let b = to.weighted_points().unwrap_or_else(|| to.points());
+    let mut err = 0f64;
+    for (i, (a, b)) in a.iter().zip(b).enumerate() {
+        stop.check().ok()?;
+        let wt = match from.weights() {
+            Some(ws) => *ws.get(i)?,
+            None => 1.,
+        };
+        if wt <= 0. {
+            return None;
+        }
+        let read = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z).map(|d| Ivl::from(d) / Ivl::from(wt));
+        let delta = (read(*b) - q - apply(read(*a) - p)).norm();
+        if !delta.is_finite() {
+            return None;
+        }
+        err = err.max(delta.hi);
+    }
+    let source = Surface::Cylinder(c.placed(*old.frame(), old.sense()));
+    let own = OnOwnChart::of(&source, pc, on.curve(), range)?;
+    // Use the original Bernstein pieces without refinement. An aim
+    // tests only the final bracket, so a tighter and a wider aim pay
+    // the same for this pass even on the way to the field search.
+    let gap = bound_spans(&own, range, f64::INFINITY, || {
+        stop.check().ok()?;
+        budget.charge(1).ok()
+    })?;
+    stop.check().ok()?;
+    let upper = (Ivl::from(norm) * Ivl::from(gap.upper) + Ivl::from(err)).hi;
+    upper.is_finite().then_some(upper)
 }

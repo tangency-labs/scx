@@ -2755,6 +2755,155 @@ mod self_chart {
         }
     }
 
+    #[test]
+    fn a_chart_can_stay_behind_when_its_cylinder_and_space_curve_move() {
+        let start = Frame::WORLD;
+        let end = tilted();
+        let original = cylinder(start, 2.);
+        let span = over(0., 1.);
+        let line = [(2., 0., 0.), (2., 0., 0.3), (2., 0., 0.7), (2., 0., 1.)];
+        let curve = cubic(&start, &line);
+        let pc = Curve2::OnChart(Arc::new(
+            OnChart::new(
+                curve,
+                original.chart().unwrap(),
+                span,
+                [Point2::new(0., 0.), Point2::new(0., 1.)],
+            )
+            .unwrap(),
+        ));
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let surface = Surface::Cylinder(Cylinder::new(end, mm(2.), sense).unwrap());
+            let moved = line.map(|(x, y, z)| (x, y, z * sense.sign()));
+            let edge = cubic(&end, &moved);
+            let mut work = Budget::new(5);
+            let gap = pcurve_edge_gap(
+                &surface,
+                &pc,
+                &edge,
+                &span,
+                Aim::Width(1e-8),
+                &mut work,
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(gap.upper() < 1e-8);
+            assert_eq!(work.used(), 5);
+            let mut short = Budget::new(1);
+            assert!(
+                pcurve_edge_gap(
+                    &surface,
+                    &pc,
+                    &edge,
+                    &span,
+                    Aim::Width(1e-8),
+                    &mut short,
+                    &Stop::new()
+                )
+                .is_err()
+            );
+            // Same ends, but the interior control moved off the wall.
+            let mut wrong = moved;
+            wrong[1].0 += 0.1;
+            let bowed = cubic(&end, &wrong);
+            let mut search = Budget::new(10000);
+            let b = pcurve_edge_gap(
+                &surface,
+                &pc,
+                &bowed,
+                &span,
+                Aim::near(1e-6),
+                &mut search,
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(search.used() > 5);
+            assert!(b.lower() > 1e-6 && b.upper() >= 0.04, "{b:?}");
+            let stop = Stop::new();
+            stop.set();
+            assert!(
+                pcurve_edge_gap(
+                    &surface,
+                    &pc,
+                    &edge,
+                    &span,
+                    Aim::Width(1e-8),
+                    &mut Budget::new(8),
+                    &stop
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn a_moved_chart_preserves_the_rational_basis_and_charges_the_scan() {
+        let start = Frame::WORLD;
+        let end = tilted();
+        let original = Surface::Cylinder(Cylinder::new(start, mm(2.), Sense::Reversed).unwrap());
+        let target = cylinder(end, 2.);
+        let span = over(0., 1.);
+        let curve = |f: &Frame, sign: f64, k: f64, weight: f64, dz: f64| {
+            let knots = KnotVector::new(2, vec![0., 0., 0., k, 1., 1., 1.]).unwrap();
+            let pts = [0., 0.25, 0.75, 1.].map(|z| {
+                let p = at(f, 2., 0., z * sign + dz);
+                [p.x, p.y, p.z]
+            });
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(knots, pts.to_vec(), Some(vec![1., weight, 1., 2.])).unwrap(),
+            ))
+        };
+        let pc = Curve2::OnChart(Arc::new(
+            OnChart::new(
+                curve(&start, -1., 0.5, 0.25, 0.),
+                original.chart().unwrap(),
+                span,
+                [Point2::new(0., 0.), Point2::new(0., 1.)],
+            )
+            .unwrap(),
+        ));
+        // Constant axial displacement: the exact gap is dz up to the
+        // rounding of the controls in the tilted frame.
+        let dz = 1e-6;
+        let moved = curve(&end, 1., 0.5, 0.25, dz);
+        let mut budget = Budget::new(6);
+        let b = pcurve_edge_gap(
+            &target,
+            &pc,
+            &moved,
+            &span,
+            Aim::Width(2. * dz),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(b.upper() >= dz - 1e-14 && b.upper() < dz + 1e-12, "{b:?}");
+        assert_eq!(budget.used(), 6);
+        // A changed knot, weight or parameter can leave both ends
+        // unchanged or nearly so while moving the interior.
+        for (p, c) in [
+            (pc.clone(), curve(&end, 1., 0.6, 0.25, 0.)),
+            (pc.clone(), curve(&end, 1., 0.5, 0.5, 0.)),
+            (
+                pc.reparametrized(scx_curve::ParamShift::try_affine(0.1, 1.).unwrap())
+                    .unwrap(),
+                moved.clone(),
+            ),
+        ] {
+            let b = pcurve_edge_gap(
+                &target,
+                &p,
+                &c,
+                &over(0.2, 0.8),
+                Aim::near(1e-5),
+                &mut Budget::new(10000),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(b.lower() > 1e-5, "{b:?}");
+        }
+    }
+
     /// A one-span cubic whose control points run most of a turn round the axis: the span's
     /// Bernstein form of `rho²` has negative coefficients, so neither the first pass nor the
     /// whole span is bounded, and the search halves it until its pieces are.
