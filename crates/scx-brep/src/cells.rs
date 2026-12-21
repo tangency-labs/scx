@@ -118,8 +118,7 @@ impl FaceCells {
             return Self::default();
         }
         let seed = if let Some(b) = self.boundary.get() {
-            let bx = self.surface_box.get().map(|sb| &*sb.runs);
-            Seed::of_boundary(rec, b, bx, rec).map(Box::new)
+            self.for_edit(rec, b, true, rec).map(Box::new)
         } else {
             self.seed
         };
@@ -138,6 +137,27 @@ impl FaceCells {
         }
     }
 
+    /// Carry an untrimmed surface enclosure only on the same surface.
+    /// A box narrowed by a ruled face's boundary is specific to its
+    /// runs and cannot stand in for the whole rectangle.
+    fn for_edit(
+        &self,
+        old: &FaceRecord,
+        b: &Boundary,
+        same: bool,
+        rec: &FaceRecord,
+    ) -> Option<Seed> {
+        let sb = self.surface_box.get().filter(|_| same);
+        let mut seed = Seed::of_boundary(old, b, sb.map(|s| &*s.runs), rec)?;
+        if let Some(sb) = sb
+            && sb.runs.is_empty()
+            && let Some(pair) = b.uv_box().zip(sb.get())
+        {
+            seed.whole = Some(Box::new(pair));
+        }
+        Some(seed)
+    }
+
     /// The cells of `rec`, a write of `old`'s record: empty, but seeded with what `old`'s
     /// hold of each loop equal to one of `old`'s, so the first reads of `rec` fill the
     /// same bits as from nothing while enclosing only the new loops. Nothing is evaluated
@@ -146,18 +166,15 @@ impl FaceCells {
     pub(crate) fn seeded(old: &FaceRecord, rec: &FaceRecord) -> Self {
         let same = old.surface == rec.surface;
         let seed = if let Some(b) = old.cells.boundary.get() {
-            let bx = old
-                .cells
-                .surface_box
-                .get()
-                .filter(|_| same)
-                .map(|sb| &*sb.runs);
-            Seed::of_boundary(old, b, bx, rec)
+            old.cells.for_edit(old, b, same, rec)
         } else {
-            old.cells
-                .seed
-                .as_deref()
-                .and_then(|s| Seed::of_seed(old, s, same, rec))
+            old.cells.seed.as_deref().and_then(|s| {
+                let mut seed = Seed::of_seed(old, s, same, rec)?;
+                if same {
+                    seed.whole.clone_from(&s.whole);
+                }
+                Some(seed)
+            })
         };
         Self {
             seed: seed.map(Box::new),
@@ -218,7 +235,18 @@ impl SurfaceBox {
 
     /// The box of `rec`, whose boundary is `b`, taking each loop's part that `seed` kept.
     fn fill_from(rec: &FaceRecord, b: &Boundary, seed: Option<&Seed>) -> Self {
-        let Some(whole) = b.uv_box().and_then(|uv| rec.surface.box_over(uv)) else {
+        // perf: a changed inner loop often leaves the same UV box.
+        // Match all four endpoints exactly, including signed zeros.
+        let mapped = |uv: Extent2d| {
+            let bits = |q: Extent2d| [q.min().x, q.min().y, q.max().x, q.max().y].map(f64::to_bits);
+            if let Some(&(was, bx)) = seed.and_then(|s| s.whole.as_deref())
+                && bits(was) == bits(uv)
+            {
+                return Some(bx);
+            }
+            rec.surface.box_over(uv)
+        };
+        let Some(whole) = b.uv_box().and_then(mapped) else {
             return Self {
                 bx: None,
                 runs: Box::default(),

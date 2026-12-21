@@ -192,6 +192,9 @@ pub(crate) struct Seed {
     c: Option<u64>,
     /// By loop of the edited face. Trailing forgotten loops can be omitted.
     loops: Vec<Option<Kept>>,
+    /// The whole UV rectangle mapped on the same surface. A read
+    /// after a trim edit must match all four endpoints before reuse.
+    pub(crate) whole: Option<Box<(Extent2d, Extent3d)>>,
 }
 
 /// One loop's part of a [`Seed`].
@@ -289,10 +292,11 @@ impl Seed {
                 .map(|lp| take(was.loops.iter().position(|l| l == lp)?))
                 .collect()
         };
-        loops
-            .iter()
-            .any(Option::is_some)
-            .then_some(Self { c, loops })
+        loops.iter().any(Option::is_some).then_some(Self {
+            c,
+            loops,
+            whole: None,
+        })
     }
 
     /// Invalidate a loop without disturbing the indices of its neighbours.
@@ -1758,6 +1762,52 @@ mod tests {
         check(&old, &back);
         for (i, k) in back.loops.iter().enumerate() {
             assert_eq!(k.is_some(), i != 1);
+        }
+    }
+
+    #[test]
+    fn curved_boxes_follow_both_the_domain_and_the_surface_across_edits() {
+        use crate::cells::{FaceCell, FaceCells, SurfaceBox};
+        use scx_surface::{Sphere, Torus};
+        let sphere = |r| {
+            Surface::Sphere(Sphere::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let torus = Surface::Torus(
+            Torus::new(
+                Frame::WORLD,
+                Length::from_mm(6.),
+                Length::from_mm(2.),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let border = |u| polygon(&[(0.1, 0.1), (u, 0.1), (u, 0.8), (0.1, 0.8)]);
+        let mapped = |f: &FaceRecord| SurfaceBox::of(f).get().unwrap();
+        let check = |f: &FaceRecord| {
+            let cold = face(f.surface.clone(), f.loops.clone());
+            assert_eq!(format!("{:?}", mapped(f)), format!("{:?}", mapped(&cold)));
+        };
+        for s in [sphere(4.), torus] {
+            let old = face(s.clone(), vec![border(0.45), hole(0.2, 0.2)]);
+            let before = mapped(&old);
+            let mut first = face(s.clone(), vec![border(0.45), hole(0.25, 0.3)]);
+            first.cells = FaceCells::seeded(&old, &first);
+            assert!(first.cells.is_seeded());
+            // A second edit before the first box is read.
+            let mut back = face(s.clone(), vec![border(0.45)]);
+            back.cells = FaceCells::seeded(&first, &back);
+            check(&back);
+            check(&first);
+            assert_eq!(mapped(&back), before);
+            // Same hole, larger trim. The old domain cannot bound it.
+            let mut wider = face(s, vec![border(0.85), hole(0.2, 0.2)]);
+            wider.cells = FaceCells::seeded(&old, &wider);
+            check(&wider);
+            assert_ne!(mapped(&wider), before);
+            let mut other = face(sphere(13.), old.loops.clone());
+            other.cells = FaceCells::seeded(&old, &other);
+            check(&other);
+            assert_ne!(mapped(&other), before);
         }
     }
 
