@@ -663,6 +663,27 @@ mod tests {
     }
 
     #[test]
+    fn replay_filling_the_counter_exactly_keeps_the_known_charges() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let spec = TessSpec::new(mm(0.01), doc.resolution()).unwrap();
+        let body = cylinder(&Frame::WORLD, mm(3.), mm(8.), &doc).unwrap().body;
+        let stop = Stop::new();
+        let mut cache = DisplayCache::default();
+        let mut fresh = Budget::unlimited();
+        let expected = display_mesh_cached(&body, &spec, &mut cache, &mut fresh, &stop).unwrap();
+        let mut exact = Budget::unlimited();
+        exact.record(u64::MAX - fresh.used());
+        let mut finite = Budget::new(fresh.used());
+        for work in [&mut exact, &mut finite] {
+            let got = display_mesh_cached(&body, &spec, &mut cache, work, &stop).unwrap();
+            assert_eq!(got, expected);
+            assert_eq!(work.remaining(), 0);
+            assert_eq!(cache.reused_faces(), body.faces().len());
+        }
+    }
+
+    #[test]
     fn a_saturated_display_must_not_undercharge_the_next_one() {
         let doc = Document::default();
         let mm = Length::from_mm;

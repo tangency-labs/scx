@@ -287,17 +287,18 @@ impl Parts {
         if made.is_err_and(|e| e.ends_run()) {
             return made;
         }
+        // The remaining-work check above makes a replay exact, even
+        // when it fills the counter. Keep its original charge. Only a
+        // fresh face needs a difference, which is ambiguous at MAX.
         let notes = match notes {
             Some(n) => Some(n),
-            None => Notes::of(at, points, made),
+            None if budget.used() == u64::MAX => None,
+            None => Notes::of(at, points, made).map(|mut n| {
+                n.work = budget.used() - before;
+                n
+            }),
         };
-        // A saturated counter has lost part or all of this face's
-        // charge. Do not replay a truncated difference on a later
-        // display with a finite budget.
-        if let Some(mut notes) = notes
-            && budget.used() != u64::MAX
-        {
-            notes.work = budget.used() - before;
+        if let Some(notes) = notes {
             self.made.push(Made {
                 face,
                 at,
