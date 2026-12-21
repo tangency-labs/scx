@@ -1702,6 +1702,33 @@ fn coarse(
     (curve.clone(), pc.clone(), 0.0)
 }
 
+/// Sample the cost of returning to the section plane at both rail
+/// ends. Moving a unit in plane height along a surface coordinate
+/// takes |d| / |d.n| in space. Use the better transverse coordinate
+/// at each end. This is a fit target for a sampled rib, not a proof
+/// of monotonicity or clearance over the face.
+///
+/// If a is the recorded accuracy, allow a each for the patch past
+/// the plane, the rib's reach from it and the trim's gap. Returning
+/// that height to the section and crossing the gap costs at most
+/// (3 k + 1) a in this model. Use the same allocation on every round.
+fn rib_accuracy(round: &Surface, uv: [Point2; 2], n: Vec3, allowance: f64) -> Option<f64> {
+    let mut ratio = 1.0_f64;
+    for at in uv {
+        let j = round.jet::<1>(at, [Approach::Above; 2]);
+        let mut best = f64::INFINITY;
+        for d in [j.get(1, 0)?, j.get(0, 1)?] {
+            let rate = d.dot(n).abs();
+            if rate > 0. {
+                best = best.min(d.length() / rate);
+            }
+        }
+        ratio = ratio.max(best);
+    }
+    let accuracy = allowance / (1. + 3. * ratio);
+    (accuracy > 0. && accuracy.is_finite()).then_some(accuracy)
+}
+
 /// The round `r`'s section between `ends` (on its side rail, then on `T`) by the pin's plane
 /// ([`rib_plane`]): the closed form where the analytic section has one, else the march
 /// between the ends, Sampled ([`Owed::ThreeTwoRib`]).
@@ -1803,22 +1830,23 @@ fn rib(
         }
         Closed::Solved(_) => Err(bad),
         _ => {
-            // The curve and its image on the round are fitted separately.
-            // On a procedural blend their mismatch also consumes the
-            // allowance for following the trimmed surface back to the rib.
-            // Leave room for both fits and the transverse speed ratio.
-            let fit_tol = if matches!(&r.surface, Surface::Procedural(p) if p.exact_shared_net().is_some())
-            {
-                res.approx().mm().min(res.zone().mm() / 32.)
-            } else {
-                res.approx().mm()
-            };
+            let accuracy = rib_accuracy(
+                &r.surface,
+                uv_b,
+                plane.frame().z().as_vec(),
+                tol.min(res.approx().mm()),
+            )
+            .ok_or(bad)?;
+            // One march and two fits. Give the march one share, then
+            // split the actual remaining allowance between the space
+            // curve and the pcurve image, both measured from the march.
+            let march_tol = accuracy / 3.;
             let march = crate::rib_march::between(
                 &r.surface,
                 ps,
                 [None, None],
                 [(ends[0], [uv_b[0], uv_p[0]]), (ends[1], [uv_b[1], uv_p[1]])],
-                fit_tol,
+                march_tol,
                 reach,
                 None,
                 budget,
@@ -1831,8 +1859,13 @@ fn rib(
                 Err(Miss::Declined) => return Err(bad),
             };
             let [on_round, _] = m.on;
+            let fit_tol = (accuracy - m.gap) / 2.;
+            if !fit_tol.is_finite() || fit_tol < 0. {
+                return Err(bad);
+            }
             let (curve, on_round, fit) = coarse(&m.curve, &on_round, m.over, &r.surface, fit_tol);
-            let acc = Accuracy::new(Length::from_mm((m.gap + fit).max(f64::EPSILON))).ok_or(bad)?;
+            let acc =
+                Accuracy::new(Length::from_mm((m.gap + 2. * fit).max(f64::EPSILON))).ok_or(bad)?;
             Ok(Made {
                 curve,
                 over: m.over,
