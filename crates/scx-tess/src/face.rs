@@ -1832,6 +1832,72 @@ struct Along {
     side: [u32; 2],
 }
 
+// Partition directed sides by their start before sorting. The usual
+// row has only a handful of ends, and edge probes visit just that row.
+// Keep full keys even for sparse indices: any overflow shares the last
+// row, so concatenation still gives the original global order.
+struct DirectedSides {
+    starts: Vec<usize>,
+    keys: Vec<u64>,
+}
+
+impl DirectedSides {
+    fn new(vertices: usize, triangles: impl Iterator<Item = [u32; 3]> + Clone) -> Self {
+        let rows = vertices.min(triangles.size_hint().1.unwrap_or(vertices));
+        let mut starts = vec![0usize; rows + 2];
+        for t in triangles.clone() {
+            for p in t {
+                if let Some(end) = starts.get_mut((p as usize).min(rows)) {
+                    *end += 1;
+                }
+            }
+        }
+        let mut total = 0;
+        for end in &mut starts {
+            total += *end;
+            *end = total;
+        }
+        let mut keys = vec![0u64; total];
+        for [a, b, c] in triangles {
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                if let Some(i) = starts.get_mut((p as usize).min(rows)) {
+                    *i -= 1;
+                    if let Some(slot) = keys.get_mut(*i) {
+                        *slot = Self::key(p, q);
+                    }
+                }
+            }
+        }
+        for pair in starts.windows(2) {
+            if let &[a, b] = pair
+                && let Some(s) = keys.get_mut(a..b)
+            {
+                s.sort_unstable();
+            }
+        }
+        Self { starts, keys }
+    }
+    fn key(p: u32, q: u32) -> u64 {
+        u64::from(p) << 32 | u64::from(q)
+    }
+    fn count(&self, p: u32, q: u32, most: usize) -> usize {
+        let i = (p as usize).min(self.starts.len() - 2);
+        let Some(&[a, b]) = self.starts.get(i..i + 2) else {
+            return 0;
+        };
+        let Some(row) = self.keys.get(a..b) else {
+            return 0;
+        };
+        let key = Self::key(p, q);
+        let from = row.partition_point(|s| *s < key);
+        row.iter()
+            .skip(from)
+            .take(most)
+            .take_while(|s| **s == key)
+            .count()
+    }
+}
+
 /// The crack statement, checked: each segment of each edge's polyline is a triangle side
 /// once on each of its listed faces, the two (an edge with two) the opposite way round (the
 /// same way where the faces' fins and sides say they run the same way, a sheet turned over on
@@ -1839,9 +1905,6 @@ struct Along {
 /// not direction.
 fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
     let mut found = Vec::new();
-    // A side as one number, its start the high half: sorted in half the time of a pair.
-    let key = |a: u32, b: u32| u64::from(a) << 32 | u64::from(b);
-    let mut sides: Vec<u64> = Vec::with_capacity(3 * mesh.triangles.len());
     // Only the triangles of `ids`: a face filled leniently ([`PlanStats::lenient`]) has
     // triangles and is not held to its edges.
     // perf: one slot lookup per triangle, where every triangle was counted.
@@ -1852,20 +1915,13 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
             *h = true;
         }
     }
-    for (t, f) in mesh.triangles.iter().zip(&mesh.face_of) {
-        if !held.get(f.index()).copied().unwrap_or(false) {
-            continue;
-        }
-        let [a, b, c] = *t;
-        sides.extend([key(a, b), key(b, c), key(c, a)]);
-    }
-    sides.sort_unstable();
-    // `most` stands for any more.
-    let count = |k: u64, most: usize| {
-        let from = sides.partition_point(|s| *s < k);
-        let here = sides.iter().skip(from).take(most);
-        here.take_while(|s| **s == k).count()
-    };
+    let sides = DirectedSides::new(
+        mesh.positions.len(),
+        mesh.triangles
+            .iter()
+            .zip(&mesh.face_of)
+            .filter_map(|(t, f)| held.get(f.index()).copied().unwrap_or(false).then_some(*t)),
+    );
     let mut pinched = Vec::new();
     for line in &mesh.edges {
         let Some(edge) = body.edge(edge_id(line.edge)) else {
@@ -1896,7 +1952,7 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
                 _ => continue,
             };
             let most = uses.max(2);
-            let (f, r) = (count(key(p, q), most), count(key(q, p), most));
+            let (f, r) = (sides.count(p, q, most), sides.count(q, p, most));
             let ok = match uses {
                 2 if f == 2 && r == 2 && pinch(body, mesh, ids, edge, [p, q]) => {
                     pinched.push(PinchedSide {
@@ -1910,7 +1966,7 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
                 1 => f + r == 1,
                 _ => {
                     f + r == uses || {
-                        let all = |p, q| count(key(p, q), usize::MAX);
+                        let all = |p, q| sides.count(p, q, usize::MAX);
                         shared_uses(body, mesh, ids, [p, q]) == Some(all(p, q) + all(q, p))
                     }
                 }
@@ -1932,7 +1988,7 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
         }
     }
     let mut doubled = Vec::new();
-    for w in sides.windows(2) {
+    for w in sides.keys.windows(2) {
         if let [p, q] = w
             && p == q
         {
@@ -2554,6 +2610,46 @@ mod tests {
 
     use super::*;
     use crate::curved::Beside;
+
+    #[test]
+    fn directed_rows_match_the_full_side_order_and_multiplicities() {
+        let cases = [
+            vec![],
+            vec![[0, 1, 2], [1, 0, 3], [0, 1, 2], [0, 1, 3], [3, 0, 2]],
+            vec![[2, 2, u32::MAX], [u32::MAX, 2, 2], [77, 4, 0]],
+            (0..256).rev().map(|n| [0, n + 1, n + 2]).collect(),
+        ];
+        for tris in cases {
+            let mut sorted = Vec::new();
+            for &[a, b, c] in &tris {
+                sorted.extend([(a, b), (b, c), (c, a)]);
+            }
+            sorted.sort_unstable();
+            let keys: Vec<_> = sorted
+                .iter()
+                .map(|&(p, q)| DirectedSides::key(p, q))
+                .collect();
+            for vertices in [0, 1, 3, 1024] {
+                let sides = DirectedSides::new(vertices, tris.iter().copied());
+                assert_eq!(sides.keys, keys);
+                for (p, q) in [
+                    (0, 1),
+                    (1, 0),
+                    (2, 2),
+                    (0, 128),
+                    (77, 4),
+                    (2, u32::MAX),
+                    (u32::MAX, 2),
+                    (17, 18),
+                ] {
+                    let n = sorted.iter().filter(|&&s| s == (p, q)).count();
+                    for limit in [0, 1, 2, usize::MAX] {
+                        assert_eq!(sides.count(p, q, limit), n.min(limit));
+                    }
+                }
+            }
+        }
+    }
 
     /// A chord of a third face lying on an edge segment (two of its triangles on the segment,
     /// one each way round: PF3640's ball strip over a box corner) is found as [`Along`] that
