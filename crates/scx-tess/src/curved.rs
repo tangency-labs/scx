@@ -2128,11 +2128,33 @@ fn close_sphere_chart(
     budget.charge(count)?;
     let first = mesh.positions.len() as u32;
     let latitude = |k| Arcs::half().parameter(PI * (f64::from(k) / f64::from(nv) - 0.5));
-    for k in 1..nv {
-        stop.check()?;
-        mesh.positions
-            .push(ball.point(Point2::new(start, latitude(k))));
-    }
+    // The cut is a constrained side for the triangulator. Grade
+    // it once as an edge, then use the same samples in reverse on
+    // the second copy. Each inserted point needs two chart vertices.
+    let point = |v| ball.point(Point2::new(start, v));
+    let graded = if rules.ask.is_set() {
+        let ends = (1..nv).map(|k| {
+            let v = latitude(k);
+            (v, point(v))
+        });
+        let (params, points) = crate::edge::grade(point, 0., 1., ends, &rules.ask, budget, stop)?;
+        let extra = params.len() as u64 - u64::from(nv - 1);
+        if s.uv.len() as u64 + count + 2 * extra > u64::from(u32::MAX)
+            || mesh.positions.len() as u64 + params.len() as u64 > u64::from(u32::MAX)
+        {
+            return Err(lost());
+        }
+        budget.charge(extra)?;
+        mesh.positions.extend(points);
+        Some(params)
+    } else {
+        for k in 1..nv {
+            stop.check()?;
+            mesh.positions.push(point(latitude(k)));
+        }
+        None
+    };
+    let segments = graded.as_ref().map_or(nv, |v| v.len() as u32 + 1);
     let from = s.order.len();
     for (pole, v, dir) in [(south, 0., 1.), (north, 1., -1.)] {
         let u = start + v;
@@ -2152,13 +2174,17 @@ fn close_sphere_chart(
             s.order.push(s.uv.len() as u32);
             s.push(Point2::new(x, v), at, index, true);
         }
-        for j in 1..nv {
+        for j in 1..segments {
             stop.check()?;
-            let k = if pole == south { j } else { nv - j };
+            let k = if pole == south { j } else { segments - j };
+            let v = match &graded {
+                Some(params) => *params.get((k - 1) as usize).ok_or_else(lost)?,
+                None => latitude(k),
+            };
             let ix = first + k - 1;
             let at = *mesh.positions.get(ix as usize).ok_or_else(lost)?;
             s.order.push(s.uv.len() as u32);
-            s.push(Point2::new(end, latitude(k)), at, Some(ix), false);
+            s.push(Point2::new(end, v), at, Some(ix), false);
         }
     }
     let ring = s.order.get(from..).ok_or_else(lost)?;

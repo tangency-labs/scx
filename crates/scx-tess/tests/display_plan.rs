@@ -895,3 +895,30 @@ fn a_sphere_without_a_meridian_keeps_a_closed_mesh() {
         }
     }
 }
+
+#[test]
+fn the_virtual_meridian_obeys_the_size_field_on_both_sides() {
+    use scx_tess::{SizeField, tessellate};
+    let doc = Document::default();
+    let made = sphere(&Frame::WORLD, mm(5.), &doc).unwrap();
+    let body = without_meridian(made.body, made.faces.face, doc);
+    let ask = spec(0.1).with_size_field(SizeField::new(|_| Some(mm(0.5))));
+    let mesh = tessellate(&body, &ask, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    // Both copies must form a single path between the two poles.
+    let mut seam = std::collections::BTreeSet::new();
+    for tri in &mesh.triangles {
+        for j in 0..3 {
+            let (a, b) = (tri[j], tri[(j + 1) % 3]);
+            let [p, q] = [a, b].map(|i| mesh.positions[i as usize]);
+            if [p, q]
+                .into_iter()
+                .all(|v| v.y.abs() < 1e-10 && v.x >= -1e-10)
+            {
+                assert!(p.distance(q) <= 0.5 + 1e-12);
+                assert!(seam.insert((a, b)));
+            }
+        }
+    }
+    assert!(!seam.is_empty());
+    assert!(seam.iter().all(|&(a, b)| seam.contains(&(b, a))));
+}

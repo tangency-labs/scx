@@ -518,7 +518,9 @@ pub(crate) fn sample_edge_for(
         }
     }
     if spec.size_field().is_some() {
-        grade(curve, lo, hi, &mut out, &spec.ask(), budget, stop)?;
+        let ends = out.params.iter().copied().zip(out.points.iter().copied());
+        (out.params, out.points) =
+            grade(|t| curve.point(t), lo, hi, ends, &spec.ask(), budget, stop)?;
     }
     Ok(out)
 }
@@ -611,24 +613,24 @@ fn trim(out: &mut EdgeSamples, head: usize, tail: usize, least: u64, zone: f64) 
 /// the size field asks at its chord's middle (the pin's `bisect_at`). Only adds samples, so
 /// the chord, angle and edge-length bounds the counts proved still hold; the counts are
 /// unchanged where the field asks for nothing or no less.
-fn grade(
-    curve: &Curve,
+pub(crate) fn grade(
+    point: impl Fn(f64) -> Point3,
     lo: f64,
     hi: f64,
-    out: &mut EdgeSamples,
+    ends: impl ExactSizeIterator<Item = (f64, Point3)>,
     ask: &Ask,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), TessError> {
+) -> Result<(Vec<f64>, Vec<Point3>), TessError> {
     /// A segment halved this often is a billionth of the edge: the zone floor stops it first.
     const DEPTH: u32 = 40;
-    let mut params = Vec::with_capacity(out.params.len());
-    let mut points = Vec::with_capacity(out.points.len());
-    let mut a = (lo, curve.point(lo));
-    let ends = out.params.iter().copied().zip(out.points.iter().copied());
-    for next in ends.chain([(hi, curve.point(hi))]) {
+    let mut params = Vec::with_capacity(ends.len());
+    let mut points = Vec::with_capacity(ends.len());
+    let mut a = (lo, point(lo));
+    for next in ends.chain([(hi, point(hi))]) {
+        stop.check()?;
         halve(
-            curve,
+            &point,
             ask,
             a,
             next,
@@ -644,15 +646,13 @@ fn grade(
             points.push(next.1);
         }
     }
-    out.params = params;
-    out.points = points;
-    Ok(())
+    Ok((params, points))
 }
 
 /// Pushes the samples strictly between `a` and `b` that [`grade`] asks.
 #[allow(clippy::too_many_arguments)]
 fn halve(
-    curve: &Curve,
+    point: &impl Fn(f64) -> Point3,
     ask: &Ask,
     (ta, pa): (f64, Point3),
     (tb, pb): (f64, Point3),
@@ -668,9 +668,9 @@ fn halve(
     stop.check()?;
     budget.charge(1)?;
     let tm = 0.5 * (ta + tb);
-    let m = (tm, curve.point(tm));
+    let m = (tm, point(tm));
     halve(
-        curve,
+        point,
         ask,
         (ta, pa),
         m,
@@ -683,7 +683,7 @@ fn halve(
     params.push(m.0);
     points.push(m.1);
     halve(
-        curve,
+        point,
         ask,
         m,
         (tb, pb),
