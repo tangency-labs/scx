@@ -1,27 +1,92 @@
 // Written for solidcorex. Apache-2.0.
-//! A circular round between perpendicular cylinders of equal radius.
-//! The two inward offsets meet on two ellipses. Solve the station plane
-//! on one ellipse, retaining the actual (rounded) spine coefficients.
+//! Inward rounds on two meeting, perpendicular, equal cylinder rims.
+//! Use the two normal angles as coordinates. The nominal intersection
+//! is an ellipse. The stored frames need not be exactly orthonormal,
+//! so solve for *two* corrections, including their small difference.
+//! Neither a world axis nor an exact floating-point dot product is used.
 
 use super::{
-    Blend, Circle, Enclosed, Feet, Hom, Ivl, K, Layout, Point3, Section, Ser, Size, Surface, Vec3,
+    Blend, Circle, Feet, Hom, Ivl, K, Layout, Point2, Point3, Section, Ser, Size, Surface, Vec3,
     controls, lifted,
 };
 use scx_num::trig::Trig;
 
-fn coordinate(v: Vec3) -> bool {
-    [Vec3::X, Vec3::Y, Vec3::Z]
-        .into_iter()
-        .any(|e| v == e || v == -e)
+type V = Vec3<Ivl>;
+fn unit(v: V) -> Option<V> {
+    let len = v.dot(v).sqrt();
+    (len.lo > 0.).then(|| v * (Ivl::from(1.) / len))
+}
+fn lift(v: V) -> Vec3<Ser> {
+    v.map(Ser::constant)
+}
+fn series(x: Ivl, dx: f64) -> Ser {
+    Ser::of(core::array::from_fn(|k| match k {
+        0 => x,
+        1 => Ivl::from(dx),
+        _ => Ivl::from(0.),
+    }))
 }
 
-pub(super) fn over(
-    blend: &Blend,
-    layout: Layout,
-    ends: [(&Enclosed, f64); 2],
-    ts: Ivl,
-    o: Vec3,
-) -> Option<Vec<Hom<Ser>>> {
+struct Rim {
+    cylinder: crate::Cylinder,
+    // Orthonormal transverse directions. z is common to the two rims.
+    x: V,
+    z: V,
+    // In these directions the projected cylinder is an ellipse.
+    // G = A A^T for the two projected frame vectors. Store G-I.
+    error: [Ivl; 3],
+    // Axis origin relative to the stored spine centre, projected.
+    shift: [Ivl; 2],
+}
+
+impl Rim {
+    // A supporting point of A times the unit disk in direction n is
+    // G n / sqrt(n.G n). Subtract the nominal n analytically: forming
+    // both terms separately loses the cancellation as r approaches R.
+    fn correction(&self, radius: Ivl, t: Ser, d: Ser) -> [Ser; 2] {
+        let l = Ser::constant;
+        let [a, b, c] = self.error.map(l);
+        let (s, x) = (t + d).sin_cos();
+        let (u, v) = (a * x + b * s, b * x + c * s);
+        let e = x * u + s * v;
+        let one = l(Ivl::from(1.));
+        let w = (one + e).sqrt();
+        let dw = e / (w + one);
+        let k = l(radius) / w;
+        [
+            l(self.shift[0]) + (u - x * dw) * k,
+            l(self.shift[1]) + (v - s * dw) * k,
+        ]
+    }
+
+    // Recover the normal from the certified foot using adj(G) times
+    // its projected radius. A positive dot and |tan(delta)| < width
+    // put its angle on the unique branch in the box.
+    fn on_branch(&self, foot: V, t: f64, width: f64) -> bool {
+        let [a, b, c] = self.error;
+        let (x, y) = (
+            foot.dot(self.x) - self.shift[0],
+            foot.dot(self.z) - self.shift[1],
+        );
+        let one = Ivl::from(1.);
+        let (u, v) = ((one + c) * x - b * y, (one + a) * y - b * x);
+        let (s, c) = Ivl::from(t).sin_cos();
+        (v * c - u * s).mag() < ((u * c + v * s) * Ivl::from(width)).lo
+    }
+}
+
+pub(super) struct Mitre {
+    rims: [Rim; 2],
+    // Dual to the two transverse directions and their common z.
+    basis: [V; 3],
+    origin: V,
+    p: V,
+    q: V,
+    radius: Ivl,
+    r: Ivl,
+}
+
+pub(super) fn frame(blend: &Blend, layout: Layout) -> Option<Mitre> {
     if !matches!(layout, Layout::Arc | Layout::TwoArcs) || blend.touches() {
         return None;
     }
@@ -35,141 +100,233 @@ pub(super) fn over(
     let (Surface::Cylinder(a), Surface::Cylinder(b)) = (first.surface(), second.surface()) else {
         return None;
     };
-    let origin = e.frame().origin();
-    for (s, c) in [(first, a), (second, b)] {
-        let f = c.frame();
-        if s.side().sign() * c.sense().sign() >= 0.
-            || ![f.x(), f.y(), f.z()]
-                .into_iter()
-                .all(|v| coordinate(v.as_vec()))
-        {
-            return None;
-        }
-        let z = f.z().as_vec();
-        if (origin - f.origin()).cross(z) != Vec3::ZERO {
-            return None;
-        }
+    if a.radius() != b.radius() || r.mm() >= a.radius().mm() {
+        return None;
     }
-    let (x, y) = (a.frame().z().as_vec(), b.frame().z().as_vec());
-    let z = x.cross(y);
-    // The four rational quarter arcs rotate by the represented
-    // (1/sqrt(2), 1/sqrt(2)). Include its norm as well as exact unity.
+    let ex = e.frame().x().as_vec();
+    let ey = e.frame().y().as_vec() * e.sense().sign();
+    let orig = lifted::<Ivl>(e.frame().origin() - Point3::ORIGIN);
+    let [za, zb] = [a, b].map(|c| c.frame().z().as_vec());
+    // Recognition only. All departures from the ideal frame, including
+    // the axis locations and the actual ellipse, enter the proof below.
+    let round = 64. * f64::EPSILON;
+    if za.dot(zb).abs() > round {
+        return None;
+    }
+    let sign = |v: V, dir: Vec3| v * Ivl::from(v.dot(lifted(dir)).mid().signum());
+    let z = sign(unit(lifted::<Ivl>(za).cross(lifted(zb)))?, ey);
+    let rim = |c: &crate::Cylinder, side: f64| -> Option<Rim> {
+        if side * c.sense().sign() >= 0. {
+            return None;
+        }
+        let f = c.frame();
+        let x = sign(unit(z.cross(lifted(f.z().as_vec())))?, ex);
+        let delta = lifted::<Ivl>(f.origin() - Point3::ORIGIN) - orig;
+        let shift = [delta.dot(x), delta.dot(z)];
+        let scale = (f.origin() - Point3::ORIGIN).length()
+            + (e.frame().origin() - Point3::ORIGIN).length()
+            + c.radius().mm();
+        if shift.iter().any(|s| s.mag() > round * scale) {
+            return None;
+        }
+        let [u, v] = [f.x(), f.y()].map(|a| lifted::<Ivl>(a.as_vec()));
+        let (i, j, k, l) = (u.dot(x), v.dot(x), u.dot(z), v.dot(z));
+        let one = Ivl::from(1.);
+        let error = [i * i + j * j - one, i * k + j * l, k * k + l * l - one];
+        Some(Rim {
+            cylinder: *c,
+            x,
+            z,
+            error,
+            shift,
+        })
+    };
+    let rims = [rim(a, first.side().sign())?, rim(b, second.side().sign())?];
+    let [x, y] = rims.each_ref().map(|f| f.x);
+    let det = x.dot(y.cross(z));
+    if !(det.lo > 0. || det.hi < 0.) {
+        return None;
+    }
+    let inv = Ivl::from(1.) / det;
+    let basis = [y.cross(z) * inv, z.cross(x) * inv, z];
+    let p = lifted::<Ivl>(ex) * Ivl::from(e.semi_x().mm());
+    let q = lifted::<Ivl>(ey) * Ivl::from(e.semi_y().mm());
+    // Require the spine's major and minor directions to pick this branch.
+    if !(x.dot(lifted(ex)).lo > 0.5 && y.dot(lifted(ex)).lo > 0.5 && z.dot(lifted(ey)).lo > 0.99) {
+        return None;
+    }
+    // Each rational quarter turn uses the same rounded sine and cosine.
     let scale =
         (Ivl::from(2.).sqrt() * Ivl::from(core::f64::consts::FRAC_1_SQRT_2)).hull(Ivl::from(1.));
-    let radius = Ivl::from(a.radius().mm()) * scale;
-    let h = radius - Ivl::from(r.mm());
-    if !coordinate(z) || a.radius() != b.radius() || !(h.lo > 0.) {
-        return None;
-    }
-    let orig = lifted::<Ivl>(origin - Point3::ORIGIN);
-    let ex = e.frame().x().as_vec();
-    let ey = e.frame().y().as_vec();
-    let sign = |dir: Vec3, w: Vec3| lifted::<Ivl>(dir * dir.dot(w).signum());
-    let (x, y, z) = (sign(x, ex), sign(y, ex), sign(z, ey * e.sense().sign()));
-    let u = x + y;
-    let v = z;
-    let p = lifted::<Ivl>(ex) * Ivl::from(e.semi_x().mm());
-    let q = lifted::<Ivl>(ey) * Ivl::from(e.sense().sign() * e.semi_y().mm());
-    // E(phi) = h (u cos(phi) + v sin(phi)) is an exact branch relative
-    // to origin. The first foot has radial coordinates (y,z), the
-    // second (x,z). Check both certified end sections are on this branch
-    // and within 1/8 radian of t (cos(1/8) < 0.999).
-    for (end, t) in ends {
-        let foot = |[i, j, k, w]: Hom<Ivl>| {
-            Vec3::new(i / w, j / w, k / w) + (lifted::<Ivl>(end.origin) - orig)
+    Some(Mitre {
+        rims,
+        basis,
+        origin: orig,
+        p,
+        q,
+        radius: Ivl::from(a.radius().mm()) * scale,
+        r: Ivl::from(r.mm()),
+    })
+}
+
+impl Mitre {
+    // Equal z on both offsets, then the station plane of the stored
+    // spine. Factor out the travel shared by both normals and the spine
+    // with the half-angle identities, even in the derivative recurrence.
+    fn equations(&self, t: Ser, d: [Ser; 2]) -> [Ser; 2] {
+        let h = self.radius - self.r;
+        let [x, y, z] = self.basis;
+        let adjust = |rim: &Rim, angle: Ser| {
+            let half = angle * Ser::constant(Ivl::from(0.5));
+            let (sh, _) = half.sin_cos();
+            let (s, c) = (t + half).sin_cos();
+            let k = (sh + sh) * Ser::constant(h);
+            let [u, v] = rim.correction(self.radius, t, angle);
+            [u - k * s, v + k * c, v]
         };
-        let fa = foot(*end.q.first()?);
-        let fb = foot(*end.q.last()?);
-        let ca = fa.dot(y) / radius;
-        let cb = fb.dot(x) / radius;
-        let sa = fa.dot(z) / radius;
-        let (st, ct) = Ivl::from(t).sin_cos();
-        if !((ca * cb).lo > 0. && (ct * ca + st * sa).lo > 0.999) {
+        // Use the mean and half-difference. Dividing the difference
+        // equation by 2 h cos(mean) removes the vanishing factor
+        // analytically. The angle box cannot reach the pole.
+        let a = adjust(&self.rims[0], d[0] + d[1]);
+        let b = adjust(&self.rims[1], d[0] - d[1]);
+        let (s, c) = t.sin_cos();
+        let df = lift(self.q) * c - lift(self.p) * s;
+        let diff = lift((x + y) * h - self.p) * c
+            + lift(z * h - self.q) * s
+            + lift(x) * a[0]
+            + lift(y) * b[0]
+            + lift(z) * a[1];
+        let (_, along) = (t + d[0]).sin_cos();
+        let (across, _) = d[1].sin_cos();
+        [
+            across + (a[2] - b[2]) / (Ser::constant(h + h) * along),
+            diff.dot(df),
+        ]
+    }
+}
+
+impl Mitre {
+    // Jacobian columns from the two independent first-order seeds.
+    // Invert an interval enclosing every Jacobian in the box. Its
+    // nonsingularity also gives uniqueness by the mean-value theorem.
+    fn inverse(&self, ts: Ivl, box_d: [Ivl; 2]) -> Option<[[Ivl; 2]; 2]> {
+        let t = Ser::constant(ts).to_order(2);
+        let [a, b] = box_d;
+        let col = |u, v| {
+            self.equations(t, [series(a, u).to_order(2), series(b, v).to_order(2)])
+                .map(|s| s.at(1))
+        };
+        let [a, c] = col(1., 0.);
+        let [b, d] = col(0., 1.);
+        let det = a * d - b * c;
+        if !(det.lo > 0. || det.hi < 0.) {
             return None;
         }
+        Some([[d / det, -b / det], [-c / det, a / det]])
     }
-    // g(d,t) = (E(t+d)-F(t)).F'(t), F the stored spine. For every
-    // t in the interval, positive g_d on the whole box and a Newton
-    // image strictly inside prove a unique zero there.
-    let (st, ct) = ts.sin_cos();
-    let df = q * ct - p * st;
-    let (s, c) = (ts + Ivl::new(-0.125, 0.125)).sin_cos();
-    let slope = ((v * c - u * s) * h).dot(df);
-    if !(slope.lo > 0.) {
-        return None;
-    }
-    let (du, dv) = (u * h - p, v * h - q);
-    let mut d0 = -((du * ct + dv * st).dot(df)) / slope;
-    if !(d0.mag() < 0.125) {
-        return None;
-    }
-    // The first enclosure proves the branch but it can be too wide
-    // to store the end itself on a spine with a nonzero correction.
-    // Contract about the midpoint, using the derivative on the current box.
-    if ts.lo == ts.hi {
-        for _ in 0..4 {
-            let at = Ivl::from(d0.mid());
-            let (s, c) = (ts + at).sin_cos();
-            let g = ((u * c + v * s) * h - (p * ct + q * st)).dot(df);
-            let (s, c) = (ts + d0).sin_cos();
-            let derivative = ((v * c - u * s) * h).dot(df);
-            if !(derivative.lo > 0.) {
-                return None;
-            }
-            let next = at - g / derivative;
-            let (lo, hi) = (d0.lo.max(next.lo), d0.hi.min(next.hi));
-            if !(lo <= hi) {
-                return None;
-            }
-            if lo == d0.lo && hi == d0.hi {
-                break;
-            }
-            d0 = Ivl::new(lo, hi);
+
+    pub(super) fn over(
+        &self,
+        layout: Layout,
+        ends: [([Ivl; 4], [f64; 4], f64); 2],
+        ts: Ivl,
+        o: Vec3,
+    ) -> Option<Vec<Hom<Ser>>> {
+        let (_, cost) = ts.sin_cos();
+        let width = 0.125_f64.min(0.25 * cost.lo.max(-cost.hi));
+        if !(width > 0.) {
+            return None;
         }
+        for ([u, v, s, r], [a, b, c, d], t) in ends {
+            for (rim, (i, j, at)) in self
+                .rims
+                .iter()
+                .zip([(u, v, Point2::new(a, b)), (s, r, Point2::new(c, d))])
+            {
+                let p = rim.cylinder.eval(i, j, at);
+                let foot = Vec3::new(p.x, p.y, p.z) - self.origin;
+                if !rim.on_branch(foot, t, width) {
+                    return None;
+                }
+            }
+        }
+        let solve =
+            |m: [[Ivl; 2]; 2], g: [Ser; 2], k| m.map(|[a, b]| -a * g[0].at(k) - b * g[1].at(k));
+        let wide = [Ivl::new(-width, width); 2];
+        let zero = Ivl::from(0.);
+        let rhs = self.equations(
+            Ser::constant(ts).to_order(1),
+            [Ser::constant(zero).to_order(1); 2],
+        );
+        let mut root = solve(self.inverse(ts, wide)?, rhs, 0);
+        // Strict interval Newton inclusion proves existence at every t.
+        if !root.iter().all(|d| d.mag() < width) {
+            return None;
+        }
+        // At a knot, contract about the current midpoint. The first
+        // image proves the branch but may not locate a displaced
+        // station precisely enough to store its endpoint.
+        if ts.lo == ts.hi {
+            for _ in 0..4 {
+                let mid = root.map(|x| Ivl::from(x.mid()));
+                let residual = self.equations(
+                    Ser::constant(ts).to_order(1),
+                    mid.map(|x| Ser::constant(x).to_order(1)),
+                );
+                let step = solve(self.inverse(ts, root)?, residual, 0);
+                let old = root;
+                for ((x, m), d) in root.iter_mut().zip(mid).zip(step) {
+                    let y = m + d;
+                    let (lo, hi) = (x.lo.max(y.lo), x.hi.min(y.hi));
+                    debug_assert!(lo <= hi);
+                    if !(lo <= hi) {
+                        return None;
+                    }
+                    *x = Ivl::new(lo, hi);
+                }
+                if root == old {
+                    break;
+                }
+            }
+        }
+        let inv = self.inverse(ts, root)?;
+        let t = series(ts, 1.);
+        let mut terms = root.map(|d| {
+            let mut a = [zero; K];
+            a[0] = d;
+            a
+        });
+        for k in 1..K {
+            let g = self.equations(t.to_order(k + 1), terms.map(|c| Ser::of(c).to_order(k + 1)));
+            for (row, x) in terms.iter_mut().zip(solve(inv, g, k)) {
+                *row.get_mut(k)? = x;
+            }
+        }
+        let [mean, delta] = terms.map(Ser::of);
+        let (a, b) = (mean + delta, mean - delta);
+        let [x, y, z] = self.basis.map(lift);
+        let (sa, ca) = (t + a).sin_cos();
+        let (sb, cb) = (t + b).sin_cos();
+        let h = Ser::constant(self.radius - self.r);
+        let [ax, az] = self.rims[0].correction(self.radius, t, a);
+        let [bx, _] = self.rims[1].correction(self.radius, t, b);
+        let centre = lift(self.origin - lifted::<Ivl>(o))
+            + x * (ca * h + ax)
+            + y * (cb * h + bx)
+            + z * (sa * h + az);
+        let normals = [
+            -(lift(self.rims[0].x) * ca + z * sa),
+            -(lift(self.rims[1].x) * cb + z * sb),
+        ];
+        let r = Ser::constant(self.r);
+        let feet = Feet {
+            f: normals.map(|m| centre - m * r),
+            c: centre,
+            r,
+            m: normals,
+            vanishes: true,
+            circle: Circle::Great,
+        };
+        controls(layout, &feet, Vec3::ZERO)
     }
-    let (s, c) = (ts + d0).sin_cos();
-    if !(c.lo > 0. || c.hi < 0.) {
-        return None;
-    }
-    let slope = ((v * c - u * s) * h).dot(df);
-    if !(slope.lo > 0.) {
-        return None;
-    }
-    // Solve the implicit series one coefficient at a time. Form the
-    // residual from the coefficient differences and half-angle identities
-    // so the interval for the whole spine does not count its travel twice.
-    let t = Ser::of(core::array::from_fn(|k| match k {
-        0 => ts,
-        1 => Ivl::from(1.),
-        _ => Ivl::from(0.),
-    }));
-    let (st, ct) = t.sin_cos();
-    let lift = |a: Vec3<Ivl>| a.map(Ser::constant);
-    let df = lift(q) * ct - lift(p) * st;
-    let residual = (lift(du) * ct + lift(dv) * st).dot(df);
-    let along = lift(u * h).dot(df);
-    let up = lift(v * h).dot(df);
-    let mut coeff = [Ivl::from(0.); K];
-    coeff[0] = d0;
-    for k in 1..K {
-        let half = Ser::of(coeff).to_order(k + 1) * Ser::constant(Ivl::from(0.5));
-        let (sh, _) = half.sin_cos();
-        let (s, c) = (t + half).sin_cos();
-        let g = residual + (sh + sh) * (c * up - s * along);
-        *coeff.get_mut(k)? = -g.at(k) / slope;
-    }
-    let (s, c) = (t + Ser::of(coeff)).sin_cos();
-    let top = lift(v) * s;
-    let centre = lift(orig - lifted::<Ivl>(o)) + (lift(u) * c + top) * Ser::constant(h);
-    let normals = [y, x].map(|dir| -(lift(dir) * c + top));
-    let r = Ser::constant(Ivl::from(r.mm()));
-    let feet = Feet {
-        f: normals.map(|m| centre - m * r),
-        c: centre,
-        r,
-        m: normals,
-        vanishes: true,
-        circle: Circle::Great,
-    };
-    controls(layout, &feet, Vec3::ZERO)
 }

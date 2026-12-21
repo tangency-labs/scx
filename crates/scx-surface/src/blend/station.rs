@@ -803,37 +803,54 @@ fn offset_tangent(p: &Patch<'_>, sign: f64, radius: Ivl, u: Ivl, v: Ivl) -> Opti
     Some(dir + slope * (u - mid))
 }
 
-fn tighten_offsets(
-    surfaces: [&Surface; 2],
-    p: [&Patch<'_>; 2],
-    signs: [f64; 2],
-    size: SizeAt<Ivl>,
-    [u, v, s, t]: [Ivl; 4],
-    d: Vec3<Ivl>,
-    val: &mut Value<Ivl>,
-) {
-    // Only the two collapsing inward offsets of a mitre need this
-    // enclosure. Changing a single cylinder's station box can change
-    // the initial step of a plane/cylinder trace and lose its proof.
-    let [Surface::Cylinder(a), Surface::Cylinder(b)] = surfaces else {
-        return;
-    };
-    let SizeAt::Radii(ra, rb) = size else { return };
-    if a.radius() != b.radius()
-        || a.frame().z().as_vec().dot(b.frame().z().as_vec()) != 0.
-        || signs[0] * a.sense().sign() >= 0.
-        || signs[1] * b.sense().sign() >= 0.
-    {
-        return;
+// A rail's step is sized from the natural interval Jacobian on a
+// short probe. It must not grow because an individual stationary
+// root can be proved more tightly. Refine only the inclusion test
+// at a point, on a box whose natural Krawczyk image protrudes.
+// A box that already certifies the station keeps exactly its image,
+// including the enclosure used to predict the next rail step.
+fn station_columns(
+    blend: &Blend,
+    ts: Ivl,
+    side: Approach,
+    lines: Lines,
+    x: [f64; 4],
+    inverse: &[[f64; 4]; 4],
+    residual: &[Ivl; 4],
+    y: [Ivl; 4],
+    mut val: Value<Ivl>,
+) -> [[Ivl; 4]; 4] {
+    let supports = blend.supports().each_ref();
+    let surfaces = supports.map(super::Support::surface);
+    if ts.lo != ts.hi || !surfaces.iter().any(|s| matches!(s, Surface::Cylinder(_))) {
+        return val.columns;
     }
+    let SizeAt::Radii(ra, rb) = size_at(blend.size(), ts) else {
+        return val.columns;
+    };
+    let (cm, _) = contraction(inverse, &rows_of(&val.columns));
+    let k = scx_algo::krawczyk::k_operator(&x, inverse, residual, &cm, &y);
+    if k.iter().zip(y).all(|(a, b)| a.lo > b.lo && a.hi < b.hi) {
+        return val.columns;
+    }
+    let [h1, h2] = homes_on(x, lines);
+    let (Some(p1), Some(p2)) = (h1.patch(surfaces[0]), h2.patch(surfaces[1])) else {
+        return val.columns;
+    };
+    let (_, d) = heading_over(blend, ts, side);
+    let signs = supports.map(|s| s.side().sign());
+    let p = [&p1, &p2];
+    let [u, v, s, t] = y;
     let [first, _, second, _] = &mut val.columns;
     let args = [
-        (p[0], signs[0], ra, u, v, first, true),
-        (p[1], signs[1], rb, s, t, second, false),
+        (surfaces[0], p[0], signs[0], ra, u, v, first, true),
+        (surfaces[1], p[1], signs[1], rb, s, t, second, false),
     ];
-    let radius = a.radius().mm();
-    for (patch, sign, r, u, v, col, leading) in args {
-        if u.lo == u.hi || (r - Ivl::from(radius)).mag() > radius * 0.01 {
+    for (surface, patch, sign, r, u, v, col, leading) in args {
+        let Surface::Cylinder(c) = surface else {
+            continue;
+        };
+        if u.lo == u.hi || sign * c.sense().sign() >= 0. {
             continue;
         }
         let Some(a) = offset_tangent(patch, sign, r, u, v) else {
@@ -848,12 +865,14 @@ fn tighten_offsets(
             if new.is_finite() {
                 let lo = old.lo.max(new.lo);
                 let hi = old.hi.min(new.hi);
+                debug_assert!(lo <= hi, "offset tangent enclosures disagree");
                 if lo <= hi {
                     *old = Ivl::new(lo, hi);
                 }
             }
         }
     }
+    val.columns
 }
 
 /// [`solve_from`]; where `read_over`, with [`solve_over`]'s answer.
@@ -895,8 +914,7 @@ fn proved_from(
         }
         let a = foot(&p1.jet(u1, v1)?, signs[0]);
         let b = foot(&p2.jet(u2, v2)?, signs[1]);
-        let mut v = system(&a, &b, at_t, ci, di);
-        tighten_offsets(surfaces, [&p1, &p2], signs, at_t, y, di, &mut v);
+        let v = system(&a, &b, at_t, ci, di);
         value_finite(&v).then_some(v)
     };
     let at_x = over(x.map(Ivl::from));
@@ -916,11 +934,28 @@ fn proved_from(
     let Some(c_inv) = point_columns(at_x.as_ref()).and_then(|j| j.inverse_of_columns()) else {
         return Err(undecided);
     };
+    let Some(Value { f, .. }) = at_x else {
+        return Err(undecided);
+    };
     let Ok(proof) = krawczyk_region(
         x,
         c_inv,
-        |y| Ok::<_, Infallible>(over(y).map(|v| v.f)),
-        |y| Ok(over(y).map(|v| v.columns)),
+        |_| Ok::<_, Infallible>(Some(f)),
+        |y| {
+            Ok(over(y).map(|v| {
+                station_columns(
+                    blend,
+                    Ivl::from(t),
+                    Approach::Above,
+                    OFF_LINES,
+                    x,
+                    &c_inv,
+                    &f,
+                    y,
+                    v,
+                )
+            }))
+        },
     );
     let Some(proof) = proof else {
         return Err(undecided);
@@ -930,8 +965,7 @@ fn proved_from(
     let Some((feet, centre, v)) = value_at(blend, t, x, c, d) else {
         return Err(undecided);
     };
-    let Some((boxed, mut at_root)) = proved_points(&p1, &p2, signs, at_t, ci, di, proof.root)
-    else {
+    let Some((boxed, at_root)) = proved_points(&p1, &p2, signs, at_t, ci, di, proof.root) else {
         return Err(undecided);
     };
     let bound = [
@@ -959,15 +993,6 @@ fn proved_from(
     };
     // [`over_met`]'s ending: the system read once more at the root, in piece and finite
     let read = read_over.then(|| {
-        tighten_offsets(
-            surfaces,
-            [&p1, &p2],
-            signs,
-            at_t,
-            proof.root,
-            di,
-            &mut at_root,
-        );
         let [u1, v1, u2, v2] = proof.root;
         if out_of_piece.get().is_some()
             || !in_piece(surfaces[0], h1, u1, v1)
@@ -1099,16 +1124,21 @@ pub(super) fn over_met_on(
     lines: Lines,
 ) -> Result<Over, Miss> {
     let value = system_over_on(blend, ts, side, x, lines).ok_or(Miss::NoBox)?;
-    let c_inv = point_columns(value(x.map(Ivl::from))?.as_ref())
+    let at_x = value(x.map(Ivl::from))?.ok_or(Miss::NoBox)?;
+    let c_inv = point_columns(Some(&at_x))
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
-    let proof = krawczyk_region(
-        x,
-        c_inv,
-        |y| Ok(value(y)?.map(|v| v.f)),
-        |y| Ok(value(y)?.map(|v| v.columns)),
-    )?
-    .ok_or(Miss::NoBox)?;
+    let proof =
+        krawczyk_region(
+            x,
+            c_inv,
+            |_| Ok(Some(at_x.f)),
+            |y| {
+                Ok(value(y)?
+                    .map(|v| station_columns(blend, ts, side, lines, x, &c_inv, &at_x.f, y, v)))
+            },
+        )?
+        .ok_or(Miss::NoBox)?;
     let columns = value(proof.root)?.ok_or(Miss::NoBox)?.columns;
     Ok(Over {
         root: proof.root,
@@ -1441,10 +1471,7 @@ fn system_over_on(
         let (Some(a), Some(b)) = (p1.jet(u1, v1), p2.jet(u2, v2)) else {
             return Ok(None);
         };
-        let mut v = system(&foot(&a, signs[0]), &foot(&b, signs[1]), held, ci, di);
-        if ts.lo == ts.hi {
-            tighten_offsets(surfaces, [&p1, &p2], signs, held, y, di, &mut v);
-        }
+        let v = system(&foot(&a, signs[0]), &foot(&b, signs[1]), held, ci, di);
         Ok(value_finite(&v).then_some(v))
     })
 }

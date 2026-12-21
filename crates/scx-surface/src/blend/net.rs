@@ -1923,8 +1923,14 @@ fn series_side(
     } else {
         point_over(blend, t, approach, x, lines)?
     };
-    let sol = station_solved_on(blend, ts, approach, x, lines, &ov, KNOT_ORDER)?;
-    let c = exact_controls(blend, layout, &sol, origin, memo).ok()?;
+    // The foot box identifies the branch. Do not differentiate the
+    // near-singular four-foot system to obtain an angle on that branch.
+    let c = if proved && let Some(frame) = mitre::frame(blend, layout) {
+        frame.over(layout, [(ov.root, x, t); 2], ts, origin)?
+    } else {
+        let sol = station_solved_on(blend, ts, approach, x, lines, &ov, KNOT_ORDER)?;
+        exact_controls(blend, layout, &sol, origin, memo).ok()?
+    };
     let enclose = |c: &[Hom<Ser>]| Enclosed {
         origin,
         root: ov.root,
@@ -1942,13 +1948,7 @@ fn series_side(
         let [x, y, z, w] = h.map(Ivl::mid);
         [x + w * origin.x, y + w * origin.y, z + w * origin.z, w]
     };
-    // At a nearly collapsed offset the four-foot system can amplify
-    // rounding in the end derivatives. Keep its proved root and use
-    // the same scalar enclosure as the span on that branch.
-    let mut e = enclose(&c);
-    if proved && let Some(tight) = mitre::over(blend, layout, [(&e, t); 2], ts, origin) {
-        e = enclose(&tight);
-    }
+    let e = enclose(&c);
     let q = e.q.iter().map(world).collect();
     let dq = e.dq.iter().map(world).collect();
     Some((
@@ -2575,7 +2575,10 @@ fn certify(
     let x = station_x(&sm);
     let o = sm.centre() - Point3::ORIGIN;
     let ts = Ivl::new(a.t, b.t);
-    let exact = if let Some(c) = mitre::over(blend, layout, [(ea, a.t), (eb, b.t)], ts, o) {
+    let exact = if let Some(frame) = mitre::frame(blend, layout) {
+        let Some(c) = frame.over(layout, [(ea.root, a.x, a.t), (eb.root, b.x, b.t)], ts, o) else {
+            return Cert::Over(f64::INFINITY);
+        };
         c
     } else if let Some(c) = closed_controls(blend, layout, [a, b], &sm, ts, allow) {
         c
