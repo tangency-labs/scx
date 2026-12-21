@@ -2244,7 +2244,10 @@ pub(crate) fn curved_face(
     // no locks or allocations in the per-triangle path. Sag is nonnegative.
     let passed = AtomicU64::new(0);
     let failed = AtomicU64::new(f64::INFINITY.to_bits());
-    let track = s.spacing.is_some() && pole_read.get().is_none();
+    // A virtual meridian also depends on the pole step, even though
+    // gather never asked for it. Structured spacing alone cannot certify
+    // that the pole rows or meridian keep their counts at another chord.
+    let track = s.spacing.is_some() && pole_read.get().is_none() && !s.pole.contains(&true);
     let holds = |sag: f64| {
         let held = sag <= rules.chord * (1.0 + SLACK);
         if track && sag > 0. {
@@ -2312,9 +2315,7 @@ pub(crate) fn curved_face(
     if let Some(o) = s.over.as_mut() {
         o.basis = rules.cap_basis.as_deref().copied();
     }
-    if pole_read.get().is_none()
-        && let Some(spacing) = s.spacing
-    {
+    if track && let Some(spacing) = s.spacing {
         s.structured = Some(Structured {
             lo,
             hi,

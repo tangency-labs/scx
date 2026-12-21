@@ -810,33 +810,57 @@ fn a_spheres_display_mesh_draws_its_seam_alone() {
     assert_eq!(whole.edges.len(), 3);
 }
 
+fn without_meridian(body: Brep, id: scx_brep::FaceId, doc: Document) -> Brep {
+    use scx_brep::{LoopRecord, UseGeom};
+    use scx_num::vector2d::Point2;
+    let mut draft = body.into_draft();
+    let face = draft.face_mut(id).unwrap();
+    let outer = face.loops.remove(0);
+    let seam = outer.uses[0].edge;
+    for (i, v) in [(1, 0.), (3, 1.)] {
+        let mut pole = outer.uses[i].clone();
+        pole.geom = UseGeom::Point(Point2::new(0., v));
+        face.loops.insert(0, LoopRecord::new(vec![pole]));
+    }
+    draft.remove_edge(seam).unwrap();
+    draft
+        .finish_unoriented(&doc)
+        .map_err(|e| e.cause)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn isolated_poles_follow_the_current_chord() {
+    use scx_tess::{DisplayCache, display_mesh, display_mesh_cached};
+    let doc = Document::default();
+    let made = sphere(&Frame::WORLD, mm(5.), &doc).unwrap();
+    let body = without_meridian(made.body, made.faces.face, doc);
+    let mut cache = DisplayCache::default();
+    let stop = Stop::new();
+    // Cross a meridian count threshold without changing the wires.
+    for chord in [0.1, 0.09793, 0.09793, 0.1] {
+        let ask = spec(chord);
+        let mut budget = Budget::unlimited();
+        let fresh = display_mesh(&body, &ask, &mut budget, &stop).unwrap();
+        let mut cached = Budget::new(budget.used());
+        let got = display_mesh_cached(&body, &ask, &mut cache, &mut cached, &stop).unwrap();
+        assert_eq!(got, fresh);
+        assert_eq!(budget.used(), cached.used());
+    }
+}
+
 /// A spherical recess can lose the meridian at a union. Its rim
 /// still bounds the missing cap and each pole survives on its own.
 #[test]
 fn a_sphere_without_a_meridian_keeps_a_closed_mesh() {
-    use scx_brep::{LoopRecord, UseGeom};
-    use scx_num::vector2d::Point2;
     use scx_tess::{DisplayCache, display_mesh, display_mesh_cached, tessellate};
     use scx_testkit::bodies::made::cut_sphere;
     let doc = Document::default();
     let stop = Stop::new();
     for frame in [Frame::WORLD, at()] {
         let made = cut_sphere(&frame, mm(5.), mm(2.25), &doc).unwrap();
-        let mut draft = made.body.into_draft();
-        let face = draft.face_mut(made.faces.sphere).unwrap();
-        let outer = face.loops.remove(0);
-        let seam = outer.uses[0].edge;
-        for (i, v) in [(1, 0.), (3, 1.)] {
-            let mut pole = outer.uses[i].clone();
-            pole.geom = UseGeom::Point(Point2::new(0., v));
-            face.loops.insert(0, LoopRecord::new(vec![pole]));
-        }
-        draft.remove_edge(seam).unwrap();
-        let b = draft
-            .finish_unoriented(&doc)
-            .map_err(|e| e.cause)
-            .unwrap()
-            .0;
+        let b = without_meridian(made.body, made.faces.sphere, doc);
         let mut cache = DisplayCache::default();
         for chord in [0.1, 0.01, 0.1] {
             let ask = spec(chord);
