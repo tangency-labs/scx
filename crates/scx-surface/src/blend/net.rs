@@ -1836,6 +1836,22 @@ fn knot(
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<Knot, NetError> {
+    let frame = if how.samples() {
+        None
+    } else {
+        mitre::frame(blend, layout)
+    };
+    knot_with(blend, layout, t, memo, how, frame.as_ref())
+}
+
+fn knot_with(
+    blend: &Blend,
+    layout: Layout,
+    t: f64,
+    memo: &mut SectionMemo,
+    how: How,
+    frame: Option<&mitre::Mitre>,
+) -> Result<Knot, NetError> {
     let at_spine = breaks::at_spine_knot(blend.spine(), t);
     let proved = !how.samples();
     let (near, x, origin) = if proved {
@@ -1872,7 +1888,20 @@ fn knot(
     {
         return sampled_knot(blend, layout, t, &near, x, memo, how);
     }
-    let mut side = |a| series_side(blend, layout, t, x, origin, a, lines(a), proved, memo);
+    let mut side = |a| {
+        series_side(
+            blend,
+            layout,
+            t,
+            x,
+            origin,
+            a,
+            lines(a),
+            proved,
+            frame,
+            memo,
+        )
+    };
     if let Some((q, after)) = side(Approach::Above) {
         if !at_spine {
             return Ok(Knot {
@@ -1915,6 +1944,7 @@ fn series_side(
     approach: Approach,
     lines: Lines,
     proved: bool,
+    frame: Option<&mitre::Mitre>,
     memo: &mut SectionMemo,
 ) -> Option<(Vec<Hom<f64>>, Side)> {
     let ts = Ivl::from(t);
@@ -1925,7 +1955,7 @@ fn series_side(
     };
     // The foot box identifies the branch. Do not differentiate the
     // near-singular four-foot system to obtain an angle on that branch.
-    let c = if proved && let Some(frame) = mitre::frame(blend, layout) {
+    let c = if let Some(frame) = frame {
         frame.over(layout, [(ov.root, x, t); 2], ts, origin)?
     } else {
         let sol = station_solved_on(blend, ts, approach, x, lines, &ov, KNOT_ORDER)?;
@@ -2552,6 +2582,19 @@ fn certify(
     allow: f64,
     memo: &mut SectionMemo,
 ) -> Cert {
+    let frame = mitre::frame(blend, layout);
+    certify_with(blend, layout, [a, b], stored, allow, memo, frame.as_ref())
+}
+
+fn certify_with(
+    blend: &Blend,
+    layout: Layout,
+    [a, b]: [&Knot; 2],
+    stored: &[Vec<Hom<f64>>],
+    allow: f64,
+    memo: &mut SectionMemo,
+    frame: Option<&mitre::Mitre>,
+) -> Cert {
     if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
         return Cert::Failed(Undecided::NoSeries);
     }
@@ -2575,7 +2618,7 @@ fn certify(
     let x = station_x(&sm);
     let o = sm.centre() - Point3::ORIGIN;
     let ts = Ivl::new(a.t, b.t);
-    let exact = if let Some(frame) = mitre::frame(blend, layout) {
+    let exact = if let Some(frame) = frame {
         let Some(c) = frame.over(layout, [(ea.root, a.x, a.t), (eb.root, b.x, b.t)], ts, o) else {
             return Cert::Over(f64::INFINITY);
         };
@@ -4923,11 +4966,13 @@ fn span_ends(ku: &[f64], degree: usize) -> Option<Vec<f64>> {
 impl BlendNet {
     /// The net of `parts`, for a record's reader: the same net, to the bit, as the one the
     /// parts were read from. Its form is checked in full, and every span claimed certified is
-    /// proved against the blend by the certificate that proved it when it was built, with the
-    /// same allowance; its bound is that proof's. A span claimed sampled or closing carries
+    /// proved against the blend with the original allowance. A mitre stored before the
+    /// normal-angle certificate can also be verified by the four-foot certificate. No
+    /// control point or knot changes on read. Older readers which only know the latter
+    /// proof may refuse a newer net. A span claimed sampled or closing carries
     /// no proof of the net and stays what it was.
     ///
-    /// Only a bound beside a rail joint may differ from the one built: the joint's box is
+    /// Bounds can differ across certificate versions and beside a rail joint: the joint's box is
     /// proved again from its middle and the bound covers both boxes. The allowance limits a
     /// span's own bound, before its joints' share is added, here as in the build, so that
     /// growth never refuses a net; and the joints stay as stored, so it does not add up.
@@ -5043,7 +5088,16 @@ impl BlendNet {
         if kept != n.joints || !at.iter().flat_map(|a| &a.inside).all(placed) {
             return Err(NetError::Parts(PartsCause::Joint));
         }
-        let bounds = n.proved(open, at.as_ref()).map_err(|e| match e {
+        // Records carry the rows and claims, but no certificate version.
+        // The compatibility check applies only to the immutable stored
+        // rows. Never fit a second surface or mix proofs across a net.
+        let bounds = match n.proved(open, at.as_ref(), false) {
+            Err(e @ NetError::NotProved { .. }) if mitre::frame(&n.blend, n.layout).is_some() => {
+                n.proved(open, at.as_ref(), true).map_err(|_| e)
+            }
+            result => result,
+        }
+        .map_err(|e| match e {
             // a joint with no crossing, cut support or enclosed sections to prove it by
             NetError::Joint { t } => NetError::NotProved {
                 t: [t, t],
@@ -5096,7 +5150,12 @@ impl BlendNet {
     /// The bound of each certified span, proved from the net's stored rows as its build did:
     /// region by region between the joints `at` of the run `open`, with the region's
     /// allowance and what the span owes its joints, their boxes proved again too.
-    fn proved(&self, open: Extent1d, at: Option<&JointsAt>) -> Result<Vec<Option<f64>>, NetError> {
+    fn proved(
+        &self,
+        open: Extent1d,
+        at: Option<&JointsAt>,
+        legacy: bool,
+    ) -> Result<Vec<Option<f64>>, NetError> {
         let claimed = |p: SpanProof| matches!(p, SpanProof::Certified { .. });
         let mut out = vec![None; self.spans.len()];
         if !self.spans.iter().any(|s| claimed(s.proof)) {
@@ -5131,9 +5190,6 @@ impl BlendNet {
             }
             let [a, b] = span.t;
             let over = |bound: f64| NetError::NotProved { t: [a, b], bound };
-            let at_knot = |blend: &Blend, t: f64, memo: &mut SectionMemo| {
-                knot(blend, self.layout, t, memo, How::Certified).map_err(|_| over(f64::INFINITY))
-            };
             let k = regions
                 .iter()
                 .position(|(_, run)| run.min() <= a && b <= run.max())
@@ -5141,13 +5197,30 @@ impl BlendNet {
             let Some((blend, run)) = regions.get(k) else {
                 return Err(NetError::Parts(PartsCause::Joint));
             };
+            let frame = if legacy {
+                None
+            } else {
+                mitre::frame(blend, self.layout)
+            };
+            let at_knot = |t: f64, memo: &mut SectionMemo| {
+                knot_with(blend, self.layout, t, memo, How::Certified, frame.as_ref())
+                    .map_err(|_| over(f64::INFINITY))
+            };
             let lo = match last.take() {
                 Some((r, n)) if r == k && n.t == a => n,
-                _ => at_knot(blend, a, &mut memo)?,
+                _ => at_knot(a, &mut memo)?,
             };
-            let hi = at_knot(blend, b, &mut memo)?;
+            let hi = at_knot(b, &mut memo)?;
             let allow = self.fit.allowance(self.tolerance, *run, a, b);
-            let bound = match certify(blend, self.layout, &lo, &hi, &span.rows, allow, &mut memo) {
+            let bound = match certify_with(
+                blend,
+                self.layout,
+                [&lo, &hi],
+                &span.rows,
+                allow,
+                &mut memo,
+                frame.as_ref(),
+            ) {
                 Cert::Within(bound) => bound,
                 Cert::Over(bound) => return Err(over(bound)),
                 Cert::Failed(_) => return Err(over(f64::INFINITY)),

@@ -384,6 +384,7 @@ fn a_blend_faces_jets_are_its_jet_bit_for_bit() {
 fn a_mitred_rim_follows_the_actual_ellipse_normal_planes() {
     use core::f64::consts::{FRAC_PI_2, PI, SQRT_2};
     use scx_curve::{AngleWave2, Ellipse};
+    use scx_surface::blend::NetParts;
     let f = Sense::Forward;
     let o = Point3::new(4.7, 4.7, 15.3);
     for (z, x) in [
@@ -420,6 +421,19 @@ fn a_mitred_rim_follows_the_actual_ellipse_normal_planes() {
             .unwrap();
             let n = net(&b, -FRAC_PI_2 + 0.003, 0., 5e-6);
             assert!(n.spans().len() < 100);
+            let read = BlendNet::from_parts(NetParts {
+                blend: n.blend().clone(),
+                tolerance: n.tolerance(),
+                fit: n.fit(),
+                joints: n.joints().to_vec(),
+                claims: n.spans().iter().map(|s| s.proof().into()).collect(),
+                net: n.hermite().clone(),
+                revolved: n.revolved_run(),
+                reserve: n.reserve(),
+            })
+            .unwrap();
+            assert_eq!(n.hermite(), read.hermite());
+            assert_eq!(n.bound(), read.bound());
             for (span, bound) in n.spans().iter().zip(bounds(&n)) {
                 let lo = span.along().min();
                 let hi = span.along().max();
