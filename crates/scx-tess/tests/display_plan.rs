@@ -890,7 +890,10 @@ fn a_sphere_without_a_meridian_keeps_a_closed_mesh() {
                 );
                 let h = 2.75;
                 let want = std::f64::consts::PI * (4. * 125. - h * h * (15. - h)) / 3.;
-                assert!((volume - want).abs() < 150. * chord, "{volume} vs {want}");
+                // The volume lost to sag is bounded by the retained
+                // spherical area 2 pi R (2 R - h) times that thickness.
+                let area = 2. * std::f64::consts::PI * 5. * (10. - h);
+                assert!((volume - want).abs() <= area * chord, "{volume} vs {want}");
             }
         }
     }
