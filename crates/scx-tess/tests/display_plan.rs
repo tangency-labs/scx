@@ -809,3 +809,65 @@ fn a_spheres_display_mesh_draws_its_seam_alone() {
         scx_tess::tessellate(&body, &spec(0.016), &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert_eq!(whole.edges.len(), 3);
 }
+
+/// A spherical recess can lose the meridian at a union. Its rim
+/// still bounds the missing cap and each pole survives on its own.
+#[test]
+fn a_sphere_without_a_meridian_keeps_a_closed_mesh() {
+    use scx_brep::{LoopRecord, UseGeom};
+    use scx_num::vector2d::Point2;
+    use scx_tess::{DisplayCache, display_mesh, display_mesh_cached, tessellate};
+    use scx_testkit::bodies::made::cut_sphere;
+    let doc = Document::default();
+    let stop = Stop::new();
+    for frame in [Frame::WORLD, at()] {
+        let made = cut_sphere(&frame, mm(5.), mm(2.25), &doc).unwrap();
+        let mut draft = made.body.into_draft();
+        let face = draft.face_mut(made.faces.sphere).unwrap();
+        let outer = face.loops.remove(0);
+        let seam = outer.uses[0].edge;
+        for (i, v) in [(1, 0.), (3, 1.)] {
+            let mut pole = outer.uses[i].clone();
+            pole.geom = UseGeom::Point(Point2::new(0., v));
+            face.loops.insert(0, LoopRecord::new(vec![pole]));
+        }
+        draft.remove_edge(seam).unwrap();
+        let b = draft
+            .finish_unoriented(&doc)
+            .map_err(|e| e.cause)
+            .unwrap()
+            .0;
+        let mut cache = DisplayCache::default();
+        for chord in [0.1, 0.01, 0.1] {
+            let ask = spec(chord);
+            on_forms("seamless", &display(&b, chord));
+            let fresh = display_mesh(&b, &ask, &mut Budget::unlimited(), &stop).unwrap();
+            let cached =
+                display_mesh_cached(&b, &ask, &mut cache, &mut Budget::unlimited(), &stop).unwrap();
+            assert_eq!(cached, fresh);
+            let mesh = tessellate(&b, &ask, &mut Budget::unlimited(), &stop).unwrap();
+            for (positions, triangles) in [
+                (mesh.positions.as_slice(), mesh.triangles.as_slice()),
+                (fresh.0.positions(), fresh.0.triangles()),
+            ] {
+                let mut sides = std::collections::BTreeMap::new();
+                let mut volume = 0.;
+                for tri in triangles {
+                    let [a, b, c] = tri.map(|i| positions[i as usize] - frame.origin());
+                    volume += a.dot(b.cross(c)) / 6.;
+                    for k in 0..3 {
+                        *sides.entry((tri[k], tri[(k + 1) % 3])).or_insert(0) += 1;
+                    }
+                }
+                assert!(
+                    sides
+                        .iter()
+                        .all(|(&(a, b), &n)| n == 1 && a != b && sides.contains_key(&(b, a)))
+                );
+                let h = 2.75;
+                let want = std::f64::consts::PI * (4. * 125. - h * h * (15. - h)) / 3.;
+                assert!((volume - want).abs() < 150. * chord, "{volume} vs {want}");
+            }
+        }
+    }
+}

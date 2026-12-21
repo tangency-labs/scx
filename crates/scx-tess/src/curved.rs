@@ -2060,6 +2060,117 @@ pub(crate) fn v_range(face: Face<'_>) -> (f64, f64) {
     range
 }
 
+/// A union may erase the meridian of a spherical face, leaving a
+/// separate point loop at each pole. Its other loops then trim holes
+/// out of a whole sphere. Supply a rectangular outer ring in uv only.
+/// The two sides of the cut share the same position indices, so the
+/// cut appears neither as a crack nor as an extra model edge.
+fn close_sphere_chart(
+    mesh: &mut Mesh,
+    face: Face<'_>,
+    rules: &Rules,
+    s: &mut Points,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TessError> {
+    let Surface::Sphere(ball) = face.surface() else {
+        return Ok(());
+    };
+    if face.loops().len() < 2 || s.pole.contains(&true) {
+        return Ok(());
+    }
+    // A one-point loop has no segments. Only the two actual
+    // parallels collapsed to poles can bound the chart this way.
+    let (mut south, mut north) = (None, None);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (i, p) in s.uv.iter().enumerate() {
+        let slot = match p.y {
+            0. => &mut south,
+            1. => &mut north,
+            _ => {
+                lo = lo.min(p.x);
+                hi = hi.max(p.x);
+                continue;
+            }
+        };
+        if s.order.contains(&(i as u32)) || slot.replace(i).is_some() {
+            return Ok(());
+        }
+    }
+    let (Some(south), Some(north)) = (south, north) else {
+        return Ok(());
+    };
+    // Place the cut in a free interval of longitudes. Leave faces
+    // needing a cut through another trim to the ordinary checks.
+    if hi - lo >= 1. {
+        return Ok(());
+    }
+    let start = if lo > 0. && hi < 1. {
+        0.
+    } else {
+        (lo + hi - 1.) * 0.5
+    };
+    let step = rules.pole_step(ball.radius().mm());
+    let nu = steps(TAU / step, face.id())?;
+    let nv = steps(PI / step, face.id())?;
+    let count = 2 * (u64::from(nu) + u64::from(nv));
+    let lost = || {
+        TessError::Refused(TessRefusal::FaceTooFine {
+            face: face_index(face.id()),
+            needed: count as f64,
+        })
+    };
+    if s.uv.len() as u64 + count > u64::from(u32::MAX)
+        || mesh.positions.len() as u64 + u64::from(nv) > u64::from(u32::MAX)
+    {
+        return Err(lost());
+    }
+    budget.charge(count)?;
+    let first = mesh.positions.len() as u32;
+    let latitude = |k| Arcs::half().parameter(PI * (f64::from(k) / f64::from(nv) - 0.5));
+    for k in 1..nv {
+        stop.check()?;
+        mesh.positions
+            .push(ball.point(Point2::new(start, latitude(k))));
+    }
+    let from = s.order.len();
+    for (pole, v, dir) in [(south, 0., 1.), (north, 1., -1.)] {
+        let u = start + v;
+        let end = start + (1. - v);
+        *s.pole.get_mut(pole).ok_or_else(lost)? = true;
+        *s.uv.get_mut(pole).ok_or_else(lost)? = Point2::new(u, v);
+        s.order.push(pole as u32);
+        let at = *s.at.get(pole).ok_or_else(lost)?;
+        let index = *s.mesh.get(pole).ok_or_else(lost)?;
+        for k in 1..=nu {
+            stop.check()?;
+            let x = if k == nu {
+                end
+            } else {
+                u + dir * (f64::from(k) / f64::from(nu))
+            };
+            s.order.push(s.uv.len() as u32);
+            s.push(Point2::new(x, v), at, index, true);
+        }
+        for j in 1..nv {
+            stop.check()?;
+            let k = if pole == south { j } else { nv - j };
+            let ix = first + k - 1;
+            let at = *mesh.positions.get(ix as usize).ok_or_else(lost)?;
+            s.order.push(s.uv.len() as u32);
+            s.push(Point2::new(end, latitude(k)), at, Some(ix), false);
+        }
+    }
+    let ring = s.order.get(from..).ok_or_else(lost)?;
+    s.segments.extend(
+        ring.iter()
+            .zip(ring.iter().cycle().skip(1))
+            .map(|(&a, &b)| [a, b]),
+    );
+    s.rings.push((from, s.order.len()));
+    Ok(())
+}
+
 /// Triangulates the curved `face` onto `mesh` under `rules`.
 pub(crate) fn curved_face(
     mesh: &mut Mesh,
@@ -2088,6 +2199,7 @@ pub(crate) fn curved_face(
         (rules.u.angle(b.x) - rules.u.angle(a.x)).abs() / pole_step
     };
     let chord = gather(mesh, lines, face, s, &pole_steps)?;
+    close_sphere_chart(mesh, face, rules, s, budget, stop)?;
 
     // The box, and the scale that makes `uv` about isometric at its centre.
     let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
