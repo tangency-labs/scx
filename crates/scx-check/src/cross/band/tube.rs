@@ -573,12 +573,13 @@ impl Tube<'_> {
     /// The cross direction at parameter `m` (module doc), scaled so its image is of unit
     /// length; `None` where the surface's first form is singular there. Point evaluation:
     /// any direction would do, the claims about it are proved.
-    fn cross_at(&self, m: f64) -> Option<Vec2> {
-        let at = self.pcurve.point(m);
+    fn cross_at(&self, m: f64, at: Point2) -> Option<Vec2> {
         let pd = self.pcurve.enclose_jet_over(m, m).d[0];
         let pd = Vec2::new(pd.x.mid(), pd.y.mid());
         let uv = Extent2d::from_point(at)?;
-        let [ax, ay, az] = axes().map(|a| self.surface.along(a, uv));
+        // All three axes use the same surface parts and partials.
+        let form = self.surface.along_form(uv)?;
+        let [ax, ay, az] = axes().map(|a| form.along(a));
         let (ax, ay, az) = (ax?, ay?, az?);
         let su = Vec3::new(ax.du.mid(), ay.du.mid(), az.du.mid());
         let sv = Vec3::new(ax.dv.mid(), ay.dv.mid(), az.dv.mid());
@@ -786,10 +787,14 @@ impl Tube<'_> {
             cut: &cut,
             pcurve: self.pcurve,
         };
+        // Nearby outside probes halve many of the same pcurve spans.
+        // Share their enclosures only for this face and cut. Each piece
+        // still checks its own point and pays the same charge.
+        let mut sides = self.face.cell_sides();
         let mut kept: Vec<Option<(Piece, Extent2d)>> = Vec::with_capacity(n);
         for k in 0..n {
             budget.charge(1).map_err(|_| Spent)?;
-            kept.push(self.piece(k, &lapped, &others, &near, far));
+            kept.push(self.piece(k, &lapped, &others, &near, far, &mut sides));
         }
         let first = kept.iter().position(Option::is_some);
         let last = kept.iter().rposition(Option::is_some);
@@ -825,9 +830,12 @@ impl Tube<'_> {
         others: &[Extent2d],
         near: &Near,
         far: &mut f64,
+        sides: &mut scx_brep::CellSides<'_>,
     ) -> Option<(Piece, Extent2d)> {
         let cut = own.cut;
-        let d = self.cross_at(0.5 * (cut(k) + cut(k + 1)))?;
+        let mid = 0.5 * (cut(k) + cut(k + 1));
+        let m = self.pcurve.point(mid);
+        let d = self.cross_at(mid, m)?;
         // The band's width along `d`, cut to the widest share of the face's box.
         let mut w = self.reach;
         if d.x != 0.0 {
@@ -949,15 +957,15 @@ impl Tube<'_> {
             return None;
         }
         // The face's own point test agrees that the far side holds no face point.
-        let m = self.pcurve.point(0.5 * (cut(k) + cut(k + 1)));
         let off = Point2::new(m.x - 0.5 * w * d.x, m.y - 0.5 * w * d.y);
-        if self.face.contains_uv(off) != Some(scx_brep::UvSide::Outside) {
+        if sides.side_of_point(off) != Some(scx_brep::UvSide::Outside) {
             return None;
         }
         // The partial into the band over `H`, and the piece's box in space.
+        let form = self.surface.along_form(h)?;
         let mut across = [Ivl::from(0.0); 3];
         for (a, axis) in across.iter_mut().zip(axes()) {
-            let s = self.surface.along(axis, h)?;
+            let s = form.along(axis)?;
             *a = s.du * Ivl::from(d.x) + s.dv * Ivl::from(d.y);
         }
         let bx = self.surface.box_over(b)?;
