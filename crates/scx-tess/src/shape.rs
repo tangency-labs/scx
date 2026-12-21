@@ -1432,14 +1432,15 @@ fn long_enough(s: &Points, i: u32, j: u32, zone: f64) -> Result<bool, CdtError> 
 }
 
 /// The segment `[i, j]` of `s` as the mesh index pair of its edge's points, where it may be
-/// cut: both ends on an edge, off a pole, longer than [`SHORTEST`] zones in space, and not in a
-/// cusp strip's part narrower than the zone ([`unresolved`]).
+/// cut: both ends on an edge, not both on a pole (a segment of the pole's line; one from the
+/// pole's vertex along an edge is the edge's, PF6108), longer than [`SHORTEST`] zones in
+/// space, and not in a cusp strip's part narrower than the zone ([`unresolved`]).
 pub(crate) fn cuttable(s: &Points, i: u32, j: u32, zone: f64) -> Option<[u32; 2]> {
     if !long_enough(s, i, j, zone).ok()? || unresolved(s, i, j) {
         return None;
     }
     let (i, j) = (i as usize, j as usize);
-    if *s.pole.get(i)? || *s.pole.get(j)? {
+    if *s.pole.get(i)? && *s.pole.get(j)? {
         return None;
     }
     let (a, b) = ((*s.mesh.get(i)?)?, (*s.mesh.get(j)?)?);

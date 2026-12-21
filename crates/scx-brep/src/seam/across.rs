@@ -122,6 +122,87 @@ fn root(f: impl Fn(f64) -> f64, mut a: f64, mut b: f64, above: bool) -> f64 {
     0.5 * (a + b)
 }
 
+/// The crossings of `curve` over `over` with the ruling half-plane of `frame` that are not an
+/// end on its plane (`end_on`): [`crossings`] between, and in each end's stretch proved to
+/// cross the plane at most once, the one crossing found where it is farther than `zone` from
+/// the end (nearer, it is the end's vertex). Sorted parameters; `None` where not proved
+/// (row `PF2691`'s completed seam; row `PF6107`'s trim against a kept seam).
+pub fn crossings_off_ends(
+    curve: &Curve,
+    over: Extent1d,
+    frame: &Frame,
+    zone: f64,
+    end_on: [bool; 2],
+) -> Option<Vec<f64>> {
+    let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
+    let off = |t: f64| (curve.point(t) - o).dot(y);
+    let (a, b) = (over.min(), over.max());
+    let mid = 0.5 * (a + b);
+    let mut out = Vec::new();
+    let mut lo = a;
+    let mut hi = b;
+    for (k, &on) in end_on.iter().enumerate() {
+        if !on {
+            continue;
+        }
+        let end = if k == 0 { a } else { b };
+        let mut reach = mid;
+        let mut ok = false;
+        for _ in 0..HALVINGS {
+            let iv = if k == 0 {
+                Extent1d::new(end, reach)?
+            } else {
+                Extent1d::new(reach, end)?
+            };
+            if matches!(curve.plane_crossings(iv, o, y), Some(0 | 1)) {
+                ok = true;
+                break;
+            }
+            reach = 0.5 * (end + reach);
+        }
+        if !ok {
+            return None;
+        }
+        let (fe, fr) = (off(end), off(reach));
+        if fr == 0.0 {
+            return None;
+        }
+        // At most one crossing in the stretch, where `off` changes sign.
+        if fe != 0.0 && (fe > 0.0) != (fr > 0.0) {
+            let t = if end < reach {
+                root(off, end, reach, fe > 0.0)
+            } else {
+                root(off, reach, end, fr > 0.0)
+            };
+            let p = curve.point(t);
+            if p.distance(curve.point(end)) > zone {
+                let s = (p - o).dot(x);
+                if s.abs() <= zone {
+                    return None;
+                }
+                if s > 0.0 {
+                    out.push(t);
+                }
+            }
+        }
+        if k == 0 {
+            lo = reach;
+        } else {
+            hi = reach;
+        }
+    }
+    if lo < hi {
+        let iv = Extent1d::new(lo, hi)?;
+        out.extend(
+            crossings(curve, iv, frame, zone)?
+                .into_iter()
+                .map(|(t, _)| t),
+        );
+    }
+    out.sort_by(f64::total_cmp);
+    Some(out)
+}
+
 /// The seam's parameter read from a point on it: a cylinder's or cone's ruling (a line), or
 /// a sphere's meridian (a circle about the sphere's centre, its parameter the angle).
 enum Along {

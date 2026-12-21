@@ -330,9 +330,12 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
                 )?,
                 None => points::Owners::new(),
             };
-            let (out, runs) = points::twins(&source, &parsed, &owners, true)?;
+            let (out, runs, held) = points::twins(&source, &parsed, &owners, true)?;
             for r in &runs {
                 println!("added {} (twin gate: {})", r.name, r.json().line());
+            }
+            for h in &held {
+                println!("{h}");
             }
             std::fs::write(file, out.to_text()).map_err(|e| format!("{file}: {e}"))?;
             Ok(true)
@@ -346,9 +349,12 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
                 )?,
                 None => points::Owners::new(),
             };
-            let (out, runs) = points::twins(&source, &parsed, &owners, write)?;
+            let (out, runs, held) = points::twins(&source, &parsed, &owners, write)?;
             for r in &runs {
                 println!("{}", r.json().line());
+            }
+            for h in &held {
+                println!("{h}");
             }
             if write {
                 std::fs::write(file, out.to_text()).map_err(|e| format!("{file}: {e}"))?;

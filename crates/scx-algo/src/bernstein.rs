@@ -639,17 +639,14 @@ impl Bernstein2 {
         }
         #[allow(clippy::cast_precision_loss)] // a degree, at most `MAX_DEGREE`
         let k = self.du as f64;
-        let rows: Vec<&[f64]> = self.rows().collect();
-        let c = rows
-            .windows(2)
-            .flat_map(|w| match *w {
-                [a, b] => a
-                    .iter()
-                    .zip(b.iter())
-                    .map(|(x, y)| k * (y - x))
-                    .collect::<Vec<_>>(),
-                _ => Vec::new(),
-            })
+        // perf: one vector filled in place, no vector per row (row PF6106: a field trace
+        // takes these partials of every square)
+        let w = self.dv + 1;
+        let c = self
+            .c
+            .iter()
+            .zip(self.c.iter().skip(w))
+            .map(|(x, y)| k * (y - x))
             .collect();
         Self {
             du: self.du - 1,
@@ -670,17 +667,14 @@ impl Bernstein2 {
         }
         #[allow(clippy::cast_precision_loss)] // a degree, at most `MAX_DEGREE`
         let k = self.dv as f64;
-        let c = self
-            .rows()
-            .flat_map(|r| {
-                r.windows(2)
-                    .map(|w| match *w {
-                        [x, y] => k * (y - x),
-                        _ => 0.0,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        // perf: one vector filled in place, no vector per row (row PF6106)
+        let mut c = Vec::with_capacity(self.c.len() - (self.du + 1));
+        for r in self.rows() {
+            c.extend(r.windows(2).map(|w| match *w {
+                [x, y] => k * (y - x),
+                _ => 0.0,
+            }));
+        }
         Self {
             du: self.du,
             dv: self.dv - 1,

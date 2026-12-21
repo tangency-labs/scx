@@ -11,7 +11,9 @@
 //!
 //! **The box.** The image is taken over the face's [`uv_box`](scx_brep::Face::uv_box),
 //! intersected with the surface's domain: a bounded direction (a procedural surface's
-//! generator, a cone's apex side) is cut to its ends. A face that goes all round a periodic
+//! generator, a cone's apex side) is cut to its ends. A bounded direction of an analytic
+//! kind (a sphere's latitude) is taken whole, as the pin images a sphere pole to pole
+//! (PF6005, PF6006). A face that goes all round a periodic
 //! direction once has a box a rounding past the turn; its image is taken over the one whole
 //! period from a start of the surface's periods inside that box, so the image closes on
 //! itself as the surface does (PF5451; a second image, taken once the kind has accepted the
@@ -114,7 +116,11 @@ pub fn nurbs_twin(body: &Brep, keep: &[FaceId]) -> Result<Twin, TwinError> {
             kept.push((id, Kept::Nurbs));
             continue;
         }
-        let Some(over) = f.uv_box().and_then(|b| in_domain(s, b)) else {
+        let Some(over) = f
+            .uv_box()
+            .and_then(|b| in_domain(s, b))
+            .map(|b| whole_bounded(s, b))
+        else {
             kept.push((id, Kept::NoBox));
             continue;
         };
@@ -200,6 +206,27 @@ fn cut(d: ParamDomain, x: Extent1d) -> Option<Extent1d> {
         ParamDomain::AtLeast { from, .. } => Extent1d::new(lo.max(from), hi),
         ParamDomain::AtMost { to, .. } => Extent1d::new(lo, hi.min(to)),
     }
+}
+
+/// `over` with each bounded direction of an analytic kind's domain (a sphere's latitude, pole
+/// to pole) taken whole, as the pin's `turn_to_nurbs` converts a sphere to its natural NURB
+/// over its whole domain (`with_nurb`: the surface of revolution's base, latitude -90 to 90),
+/// not over the face (rows PF6005, PF6006). The same point set on the face either way, and the
+/// same uv; past the face the image is the surface itself, so a blend whose support runs past
+/// the face (a chamfer run on to a side edge past its vertex) stays on the sphere as it does
+/// on the analytic face and on the pin's image, not on a continuation of a patch cut to the
+/// face. A procedural surface's image keeps the face's box (its net's generator is cut to its
+/// ends already).
+fn whole_bounded(s: &Surface, over: Extent2d) -> Extent2d {
+    if matches!(s, Surface::Procedural(_)) {
+        return over;
+    }
+    let d = s.domain();
+    let whole = |x: Extent1d, d: ParamDomain| match d {
+        ParamDomain::Bounded(e) => e,
+        _ => x,
+    };
+    Extent2d::from_intervals(whole(over.x_interval(), d.u), whole(over.y_interval(), d.v))
 }
 
 /// `over` with each periodic direction it spans whole (a face that goes all round once,

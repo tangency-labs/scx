@@ -506,17 +506,6 @@ fn the_split_is_trimmed_back_to_the_rail_and_keeps_its_id() {
     }
 }
 
-/// The refusal of the two edges' blend at the step, checked to be the free end's.
-fn refused_at_the_step(part: &Brep, size: Size) -> InsertError {
-    let refused = with_cx(|cx| blend(part, &end_ask(part, size), cx)).unwrap_err();
-    let InsertError::EndFaces { vertex, .. } = &refused else {
-        panic!("{refused:?}");
-    };
-    assert!((part.vertex(*vertex).unwrap().point() - TURN).length() <= 1e-9);
-    assert_eq!(refused.kind(), ErrorKind::Unsupported);
-    refused
-}
-
 /// Row `PF953` (B): from about 0.85 on the rail that rolled on over the split leaves the
 /// cove's lower face too, over its smooth edge with the slanted front. The round is planned
 /// on over the split to the free end, and the end is cut by the chain round the vertex less
@@ -574,7 +563,11 @@ fn a_blend_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
 }
 
 /// Only an edge that splits one surface is taken out. With a front under the step on a
-/// cylinder of another radius, smooth at the step, the same blends are refused. With a plane
+/// cylinder of another radius, smooth at the step, the same blends are not taken out at the
+/// step's edge: they end on the step and the lower front, cut where the round, run on past
+/// its rails' ends (they end apart, the step's edge lying past both), crosses the two faces'
+/// shared edge (row PF6231, the pin's trace past the end): sound solids, the round taking
+/// less than the chamfer of its size. With a plane
 /// front, which makes a crease there, they end on the crease's two faces, the slope's net
 /// rail stopping at the one it meets first (row `PF823`, PF820's end on a net): a sound solid,
 /// a round taking less than the chamfer of its size. The pin's answer on this body was not
@@ -589,9 +582,18 @@ fn an_edge_between_two_surfaces_is_not_taken_for_a_split() {
     let smooth = blocks(low, |low, mid| {
         Segment::arc(wider, low, mid, Sense::Forward)
     });
-    for size in [chamfer(0.5), round(0.5)] {
-        refused_at_the_step(&smooth, size);
-    }
+    let smooth_before = vol(&smooth);
+    let [cut, rounded] = [chamfer(0.5), round(0.5)].map(|size| {
+        let out = with_cx(|cx| blend(&smooth, &end_ask(&smooth, size), cx))
+            .unwrap()
+            .done
+            .body;
+        sound(&out);
+        // one face for each of the two edges
+        assert_eq!(counts(&out)[0], smooth.faces().count() + 2);
+        smooth_before - vol(&out)
+    });
+    assert!(0.0 < rounded && rounded < cut, "{rounded} {cut}");
     let crease = blocks(Point2::new(-6.0, 28.0), Segment::line);
     let before = vol(&crease);
     for d in [0.5, 1.0] {
@@ -1076,11 +1078,20 @@ fn counts(b: &Brep) -> [usize; 3] {
 /// Row `TG89`: the pin's answers (pin ba1011fe0d, probed 12-08 on this part made there: 14
 /// faces, volume 33231.903546780, as here) for the slope's edge alone, chamfered or rounded
 /// 0.5 or 1: every one refused (`TrimLeaks` at 0.5, `TooLarge` of size 0 at 1). scx refuses
-/// them too, at the free end (`EndFaces`, a `Crossing`) and past the end face.
+/// the chamfer of 1 and both rounds, at the free end (`EndFaces`) and past the end face. The
+/// chamfer of 0.5 builds (row PF6231, docs/12 `pin-trimleaks-slope-chamfer`): its end at the
+/// step, run on past its rails' ends as the pin's trace runs it, is cut by the step and the
+/// cove below it, and its other end runs out along the slope's straight edge, a sound solid
+/// one face more.
 #[test]
 fn the_slope_edge_alone_is_refused_as_the_pin() {
     let part = part();
-    for size in [chamfer(0.5), chamfer(1.0), round(0.5), round(1.0)] {
+    let asks = set_ask(&part, &[SLOPE], chamfer(0.5));
+    let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
+    sound(&out);
+    assert_eq!(counts(&out)[0], part.faces().count() + 1);
+    assert!(vol(&out) < vol(&part));
+    for size in [chamfer(1.0), round(0.5), round(1.0)] {
         let asks = set_ask(&part, &[SLOPE], size.clone());
         let err = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
         assert!(

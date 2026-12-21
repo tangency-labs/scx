@@ -100,7 +100,46 @@ pub fn status_text(p: &TestPoint) -> String {
                 .as_ref()
                 .map_or_else(|| a.outcome.clone(), |(_, _, name)| name.clone())
         ),
+        Expect::Truth(t) => format!(
+            "truth {}: the pin {} (docs/12)",
+            t.volume,
+            t.standing(&p.pin)
+        ),
     }
+}
+
+/// A truth point's comparison (PF6093), a line each: the truth and its docs/12 entry, scx's
+/// distance from it (`scx`: its answer as just built under a Full check, where there is one;
+/// else "Full check"), the pin's (recorded), and who is right. `None` for a point of another
+/// expectation.
+#[must_use]
+pub fn truth_lines(p: &TestPoint, scx: Option<&Answer>) -> Option<Vec<String>> {
+    use scx_lab::points::{Expect, TruthRight};
+    let Expect::Truth(t) = &p.expect else {
+        return None;
+    };
+    let mut out = vec![
+        format!(
+            "truth {} mm3 (tol {}), the pin's miss docs/12 {}",
+            t.volume, t.tol, t.bug
+        ),
+        format!(
+            "scx: {}",
+            scx.map_or_else(|| "Full check for it".to_string(), |a| t.standing(a))
+        ),
+        format!("pin: {} (recorded)", t.standing(&p.pin)),
+    ];
+    if let Some(a) = scx {
+        let right = t.right(a, &p.pin);
+        out.push(right.words().to_string());
+        if matches!(right, TruthRight::Pin | TruthRight::Both) {
+            out.push(format!(
+                "the pin reaches the truth: review docs/12 {} (every case it names) before retiring it",
+                t.bug
+            ));
+        }
+    }
+    Some(out)
 }
 
 /// How the picked point stands against what the viewer just built: its report judged as the
@@ -214,5 +253,51 @@ mod tests {
         assert!(bad.list().is_empty());
         assert!(bad.error.is_some_and(|e| e.contains("version")));
         assert_eq!(Points::load(None).error, None);
+    }
+
+    #[test]
+    fn a_truth_point_shows_the_truth_each_kernels_distance_and_who_is_right() {
+        use super::truth_lines;
+        use scx_lab::points::{Answer, Expect};
+        let file = FILE.replace(
+            "  expect match\n",
+            "  expect truth 26.5 tol 0.001 bug chamfer-held-at-feet-short-on-a-round\n",
+        );
+        let points = Points::load(Some(&file));
+        assert_eq!(points.error, None);
+        let p = &points.list()[0];
+        assert!(matches!(p.expect, Expect::Truth(_)));
+        assert_eq!(
+            status_text(p),
+            "truth 26.5: the pin off by +0.500000 (docs/12)"
+        );
+        let built = |v: f64| Answer {
+            volume: Some(v),
+            ..p.pin.clone()
+        };
+        // before a Full check: the truth and the pin's recorded distance
+        assert_eq!(
+            truth_lines(p, None),
+            Some(vec![
+                "truth 26.5 mm3 (tol 0.001), the pin's miss docs/12 \
+                 chamfer-held-at-feet-short-on-a-round"
+                    .to_string(),
+                "scx: Full check for it".to_string(),
+                "pin: off by +0.500000 (recorded)".to_string(),
+            ])
+        );
+        // scx at it: scx is right
+        let at = truth_lines(p, Some(&built(26.5002))).unwrap_or_default();
+        assert_eq!(at[1], "scx: at it (+2.000e-4)");
+        assert_eq!(at[3], "scx is right");
+        assert_eq!(at.len(), 4);
+        // scx off it: neither
+        let off = truth_lines(p, Some(&built(26.0))).unwrap_or_default();
+        assert_eq!(
+            (off[1].as_str(), off[3].as_str()),
+            ("scx: off by -0.500000", "neither is right")
+        );
+        // another expectation has none
+        assert_eq!(truth_lines(&points.list()[1], None), None);
     }
 }

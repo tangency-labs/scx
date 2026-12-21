@@ -629,9 +629,24 @@ impl Joint<'_> {
             }
         }
         let law = LegLaw::whole(self.legs());
-        let Ok((mut work, stations)) = self.side_work(i, law, &solved, budget, cx)? else {
+        let Ok((work, stations)) = self.side_work(i, law, &solved, budget, cx)? else {
             return Ok(None);
         };
+        // the cover's pieces are each stretch's cut (the pin's `strip_cover` cuts its own):
+        // a stretch the side's proof tries whole ([`super::LONG_PIECE`]) is cut here
+        let mut cut = Vec::with_capacity(work.len());
+        for (a, b, depth) in work.into_iter().rev() {
+            if depth != super::LONG_PIECE {
+                cut.push((a, b, depth));
+                continue;
+            }
+            let Ok(pieces) = self.cut_stretch(i, law, a, b, budget, cx)? else {
+                return Ok(None);
+            };
+            cut.extend(pieces);
+        }
+        cut.reverse();
+        let mut work = cut;
         let mut made = stations + work.len();
         if made > STRIP_COVER_PIECES {
             return Ok(None);

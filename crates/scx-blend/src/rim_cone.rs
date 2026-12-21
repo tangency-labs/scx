@@ -820,7 +820,7 @@ fn plan_on(
 /// The one distance of `asks` where every ask is an equal chamfer of it on a chord section
 /// and no setback is asked; `None` otherwise (the pin's `chamfer_by_cone` on `each`, one
 /// distance for every edge).
-fn one_distance(asks: &[BlendAsk], opts: &BlendOptions) -> Option<f64> {
+pub(crate) fn one_distance(asks: &[BlendAsk], opts: &BlendOptions) -> Option<f64> {
     if !opts.setbacks.is_empty() {
         return None;
     }

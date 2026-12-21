@@ -10,8 +10,9 @@
 //! - [`pin`] records an approved body (scx-record's text record) and compares a rebuild
 //!   with it, edge by edge, within the two bodies' resolutions.
 //! - [`points`] reads a case's committed test points (`cases/NAME.points`: whole points of its
-//!   parameter space, each with the pin's recorded answer and what scx is expected to do) and
-//!   judges scx at each (PF5896).
+//!   parameter space, each with the pin's recorded answer and what scx is expected to do:
+//!   match the pin, be ahead of it, build a derived truth the pin misses, or a known failure)
+//!   and judges scx at each (PF5896, truths PF6093).
 //! - [`sweep`] runs a declared grid, records pins and rebuilds them.
 //! - [`nurbs`] reports the NURBS switch's conversions (PF5895).
 //! - [`json`] writes the results: keys sorted, floats shortest, no clock.
@@ -25,6 +26,7 @@ pub mod deviation;
 pub mod edges;
 pub mod gap;
 pub mod json;
+pub mod loft;
 pub mod notes;
 pub mod nurbs;
 pub mod pin;

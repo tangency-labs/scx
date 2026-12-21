@@ -70,7 +70,7 @@
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3#3 built - pin=built -
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3#12 built sampled pin=built owed=RibTangentEnd
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner#3 built - pin=built -
-17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner#12 built sampled pin=built owed=SideFaceTurn
+17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner#12 built sampled pin=built owed=RibTangentEnd
 18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 built sampled pin=built owed=RailBand
 18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 built sampled pin=built owed=RailBand
 18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 built sampled pin=built owed=RailBand
@@ -211,7 +211,7 @@
 851-chamfer-knife-edge-tip-2-box-less-cylinder#3 built truth pin=built -
 851-chamfer-knife-edge-tip-2-sketched#3 built truth pin=built -
 851-chamfer-knife-edge-tip-5#3 built truth pin=built - differs=1e-5
-851-fillet-arc-and-upright#3 built sampled pin=built owed=ScxRetry
+851-fillet-arc-and-upright#3 built sampled pin=built owed=RibTangentEnd
 851-fillet-arc-then-top-front#3 built truth pin=built -
 851-fillet-arc-top-edge-9-5#3 built sampled pin=built owed=NurbsEdgeFoot
 851-fillet-arc-top-edge-full-wall-height#3 built sampled pin=built owed=NurbsEdgeFoot

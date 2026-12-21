@@ -1,0 +1,586 @@
+points 1
+pin 040be9a512
+
+point loft_unsplit
+  note The unsplit loft (4 walls): both kernels 5278.116014, 6 faces 12 edges. The split loft is another solid (PF6127).
+  row PF6127
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 0.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":1783.4561506627178,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5278.116014024603}
+  expect match
+
+point loft_unsplit_nurbs
+  note NURBS twin of loft_unsplit: The unsplit loft (4 walls): both kernels 5278.116014, 6 faces 12 edges. The split loft is another solid (PF6127).
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 0.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":1783.4561506627178,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5278.116014024603}
+  expect match
+
+point near_cusp
+  note Sag 4 (corner angle 2.8 deg): both kernels 21135.135311, the seams ballooning out past (27.9, 27.9, 10) from the +-10 section (PF6128).
+  row PF6128
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs off
+  param sag 4.0
+  param sag_odd -1.0
+  param side 0.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":5603.612502513578,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":21135.135311333932}
+  expect match
+
+point near_cusp_nurbs
+  note NURBS twin of near_cusp: Sag 4 (corner angle 2.8 deg): both kernels 21135.135311, the seams ballooning out past (27.9, 27.9, 10) from the +-10 section (PF6128).
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs on
+  param sag 4.0
+  param sag_odd -1.0
+  param side 0.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":5603.612502513578,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":21135.135311333932}
+  expect match
+
+point near_cusp_seams
+  note Sag 4 with the seams: both refuse (scx blend_too_large, the pin TooLarge).
+  row PF6128
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs off
+  param sag 4.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":1,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+
+point near_cusp_seams_nurbs
+  note NURBS twin of near_cusp_seams: Sag 4 with the seams: both refuse (scx blend_too_large, the pin TooLarge).
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs on
+  param sag 4.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":1,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+
+point seams_top
+  note Seams then the top rim r1: both refuse (scx trace_undecided, the pin CornerUnsupported at the rim).
+  row PF6129
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split on
+  param start 0.0
+  param top 1.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":2,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+
+point seams_top_nurbs
+  note NURBS twin of seams_top: Seams then the top rim r1: both refuse (scx trace_undecided, the pin CornerUnsupported at the rim).
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split on
+  param start 0.0
+  param top 1.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":2,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+
+point rims
+  note Top rim and base outline r1 on the unsplit loft, no seams.
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 1.0
+  param cw no
+  param leave both
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 0.0
+  param split off
+  param start 0.0
+  param top 1.0
+  pin {"area":1757.1177002126965,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":5265.867932894566}
+  expect match
+
+point rims_nurbs
+  note NURBS twin of rims: Top rim and base outline r1 on the unsplit loft, no seams.
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 1.0
+  param cw no
+  param leave both
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 0.0
+  param split off
+  param start 0.0
+  param top 1.0
+  pin {"area":1757.11769383995,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":5265.867928537458}
+  expect match
+
+point loft
+  note The split loft (8 walls). scx 5105.401227, SolidCraft's pin route 5105.367867 (a04dce878a, drop); the lab's pin route lofts the halves of a side as two curves matched by solidcore's match (not joined into one run): 5154.410269. Which correspondence a mid-arc vertex gives is PF6127.
+  row PF6127
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 0.0
+  param split on
+  param start 0.0
+  param top 0.0
+  pin {"area":1782.8037081312784,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":5154.410269068563}
+  expect known
+  scx {"area":1782.1931125282551,"edges":24,"faces":10,"outcome":"clean","rank":4,"vertices":16,"volume":5105.401227435682}
+
+point loft_nurbs
+  note NURBS twin of loft: The split loft (8 walls). scx 5105.401227, SolidCraft's pin route 5105.367867 (a04dce878a, drop); the lab's pin route lofts the halves of a side as two curves matched by solidcore's match (not joined into one run): 5154.410269. Which correspondence a mid-arc vertex gives is PF6127.
+  row PF6127
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 0.0
+  param split on
+  param start 0.0
+  param top 0.0
+  pin {"area":1782.8037081312784,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":5154.410269068563}
+  expect known
+  scx {"area":1782.1931125282551,"edges":24,"faces":10,"outcome":"clean","rank":4,"vertices":16,"volume":5105.401227435682}
+
+point design
+  note Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 rounds on 8 walls: 14 faces, 32 edges); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215111 (the split loft, PF6127).
+  row PF6130
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split on
+  param start 0.0
+  param top 0.0
+  pin {"area":1638.3617663146242,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5033.215110511007}
+  expect known
+  scx {"area":1625.326462440895,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.1910332095395}
+
+point design_nurbs
+  note NURBS twin of design: Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 rounds on 8 walls: 14 faces, 32 edges); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215111 (the split loft, PF6127).
+  row PF6130
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split on
+  param start 0.0
+  param top 0.0
+  pin {"area":1638.3616609536443,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5033.2151105111425}
+  expect known
+  scx {"area":1625.326462440895,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.191033209539}
+
+point seams_unsplit
+  note The simplest gate: unsplit, seams r2, loop from -y. Pin 5168.779839 (as SolidCraft's, drop). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
+  row PF6126
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":1650.4794887499177,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839306992}
+  expect known
+  scx {"area":1650.4802037521135,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739739}
+
+point seams_unsplit_nurbs
+  note NURBS twin of seams_unsplit: The simplest gate: unsplit, seams r2, loop from -y. Pin 5168.779839 (as SolidCraft's, drop). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
+  row PF6126
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":1650.4793943689256,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839307163}
+  expect known
+  scx {"area":1650.4802037521133,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739737}
+
+point seams_from_x
+  note The loop from +x: scx 24 edges against 20 (the 4 extra edges of PF6130).
+  row PF6126
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 1.0
+  param top 0.0
+  pin {"area":1650.4794887499188,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839306993}
+  expect known
+  scx {"area":1650.4802037524553,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739739}
+
+point seams_from_x_nurbs
+  note NURBS twin of seams_from_x: The loop from +x: scx 24 edges against 20 (the 4 extra edges of PF6130).
+  row PF6126
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 1.0
+  param top 0.0
+  pin {"area":1650.4793943689263,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798393071635}
+  expect known
+  scx {"area":1650.4802037524553,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739738}
+
+point seams_from_x_cw
+  note The loop from +x, clockwise: scx's check finds TrimShape faults.
+  row PF6126
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw yes
+  param leave both
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 1.0
+  param top 0.0
+  pin {"area":1650.4794887499188,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839306993}
+  expect known
+  scx {"area":1650.4802037518812,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739739}
+
+point seams_from_x_cw_nurbs
+  note NURBS twin of seams_from_x_cw: The loop from +x, clockwise: scx's check finds TrimShape faults.
+  row PF6126
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw yes
+  param leave both
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 1.0
+  param top 0.0
+  pin {"area":1650.4793943689263,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798393071635}
+  expect known
+  scx {"area":1650.480203751881,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
+
+point seams_from_y_cw
+  note The loop from +y, clockwise: scx 24 edges against 20.
+  row PF6126
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw yes
+  param leave both
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 2.0
+  param top 0.0
+  pin {"area":1650.4794887499183,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839306996}
+  expect known
+  scx {"area":1650.4802037516263,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739735}
+
+point seams_from_y_cw_nurbs
+  note NURBS twin of seams_from_y_cw: The loop from +y, clockwise: scx 24 edges against 20.
+  row PF6126
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw yes
+  param leave both
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 2.0
+  param top 0.0
+  pin {"area":1650.479394368925,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798393071635}
+  expect known
+  scx {"area":1650.4802037516265,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739737}
+
+point seams_from_mx
+  note The loop from -x, clockwise: scx's check finds TrimShape faults.
+  row PF6126
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw yes
+  param leave both
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 3.0
+  param top 0.0
+  pin {"area":1650.479488749918,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839306991}
+  expect known
+  scx {"area":1650.4802037522343,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
+
+point seams_from_mx_nurbs
+  note NURBS twin of seams_from_mx: The loop from -x, clockwise: scx's check finds TrimShape faults.
+  row PF6126
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw yes
+  param leave both
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 3.0
+  param top 0.0
+  pin {"area":1650.4793943689253,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839307161}
+  expect known
+  scx {"area":1650.4802037522343,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
+
+point leave_first
+  note Only the base leaves at its angle: pin 4212.091820 (drop's 4212.091820); scx's check finds eight TrimShape faults.
+  row PF6126
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave first
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":1500.8151502740936,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4212.09182032151}
+  expect known
+  scx {"area":1500.8153277145689,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":4212.091973282039}
+
+point leave_first_nurbs
+  note NURBS twin of leave_first: Only the base leaves at its angle: pin 4212.091820 (drop's 4212.091820); scx's check finds eight TrimShape faults.
+  row PF6126
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave first
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":1500.815057970155,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4212.091820321674}
+  expect known
+  scx {"area":1500.815327714569,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":4212.09197328204}
+
+point seams_base
+  note Seams then the base outline r1: scx refuses (trace_rail), the pin builds 5159.908923.
+  row PF6129
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 1.0
+  param cw no
+  param leave both
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":1632.528404830525,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5159.908923447418}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
+
+point seams_base_nurbs
+  note NURBS twin of seams_base: Seams then the base outline r1: scx refuses (trace_rail), the pin builds 5159.908923.
+  row PF6129
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 1.0
+  param cw no
+  param leave both
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":1632.5283512939138,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5159.908923447416}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
+
+point design_base
+  note The design with the base outline r1: scx refuses (trace_join_uncrossed), the pin builds 5022.586729.
+  row PF6129
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 1.0
+  param cw no
+  param leave both
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split on
+  param start 0.0
+  param top 0.0
+  pin {"area":1616.7372669475312,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.586728852248}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_join_uncrossed","node":2,"outcome":"trace_join_uncrossed","rank":0,"volume":null}
+
+point design_base_nurbs
+  note NURBS twin of design_base: The design with the base outline r1: scx refuses (trace_join_uncrossed), the pin builds 5022.586729.
+  row PF6129
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 1.0
+  param cw no
+  param leave both
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 2.0
+  param split on
+  param start 0.0
+  param top 0.0
+  pin {"area":1616.7372083476664,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.586728852249}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_join_uncrossed","node":2,"outcome":"trace_join_uncrossed","rank":0,"volume":null}

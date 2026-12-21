@@ -62,6 +62,14 @@ scx-rig
 # The key a client's cache of scx bodies is held to: the record format and a digest of every
 # kernel crate's source, so no kernel crate may depend on it.
 scx-epoch
+# Implicit-field prototypes (PR #174): after every kernel crate, so the dependency runs one
+# way (a field crate may use the kernel; no kernel crate may depend on a field crate), and
+# outside the results epoch (scx-epoch `OUTSIDE`): no client body is computed with them.
+scx-field
+scx-field-eval
+scx-field-mesh
+scx-field-gpu
+scx-hybrid
 
 # The feature families: libraries above, none of which may depend on another of them (R2,
 # research 89), so a user takes one family without the others.
@@ -86,6 +94,10 @@ scx-drawing
 # scx-forms-model from scx-forms (PF2556).
 [base]
 scx-num
+scx-field
+scx-field-eval
+scx-field-mesh
+scx-field-gpu
 scx-profile
 scx-nurbs
 scx-nurbs-surface

@@ -240,16 +240,40 @@ fn a_convex_round_larger_than_the_rim_beyond_is_refused_by_name() {
 #[test]
 fn a_convex_round_past_a_strip_wider_than_the_rim_names_the_strip() {
     // the strip (2) is wider than the rim (1): every ball past it folds on the rim too, so
-    // the largest that builds is where the rail stays on the strip, less the fit margin (the
-    // pin's `note_fit_on_face`, wr696's round onto a tangent round); changed on purpose from
-    // the fold refusal, which named no size
+    // the largest that builds is where the rail stays on the strip (the pin's
+    // `note_fit_on_face`, wr696's round onto a tangent round), the strip used up exactly: named
+    // itself (row PF6138; the pin takes its fit margin off); changed on purpose from the fold
+    // refusal, which named no size
     let (got, rim, _) = block(3.0, 1.0, 2.5);
     let err = got.unwrap_err();
     let InsertError::TooLarge { fits, .. } = err else {
         panic!("{err:?}");
     };
-    assert!((fits - (2.0 - 0.01)).abs() < 1e-9, "{fits}");
-    assert!(run(&rim, edge_at(&rim, 0.0, 0.0), fits).is_ok());
+    assert!((fits - 2.0).abs() < 1e-9, "{fits}");
+    let at = run(&rim, edge_at(&rim, 0.0, 0.0), fits).unwrap();
+    crate::sc::sound("at the strip", &at.done.body);
+}
+
+#[test]
+fn a_round_past_a_strip_a_little_narrower_than_the_rim_names_no_size() {
+    // the strip (2) is a little narrower than the rim (2.03): a ball past it rolls inside the
+    // rim up to where (2.03 - r)^2 - (r - 2)^2 vanishes, 2.015, so 2.01 builds and the strip's
+    // width is not the largest that fits. The refusal at 2.5 names no size (the documented
+    // `fit-named-below-a-rollover` exception): the probe past the strip's bound is taken from
+    // the bound itself, not from the size shown (row PF6138, t2 1221zzNE: the tip probed two
+    // margins past, at 2.02, folded and named 2.00)
+    let (got, rim, before) = block(2.0 + 2.03, 2.03, 2.5);
+    let err = got.unwrap_err();
+    let InsertError::Unrolled { overflow, why } = &err else {
+        panic!("{err:?}");
+    };
+    assert!(matches!(**overflow, Overflow::Off { .. }), "{err:?}");
+    assert!(matches!(why, RollWhy::Folds { .. }), "{err:?}");
+    let at = run(&rim, edge_at(&rim, 0.0, 0.0), 2.01).unwrap();
+    crate::sc::sound("past the strip", &at.done.body);
+    let want = before - L * changed(2.0, 2.03, 2.01, false);
+    close(want, 385.423_086_396_441_6);
+    close(vol(&at.done.body), want);
 }
 
 /// `body` with the rim cylinder's seam turned by `by` turns (row `SE1c`): the same point

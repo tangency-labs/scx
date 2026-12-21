@@ -218,32 +218,64 @@ fn the_top_rim_split_by_the_moved_seam_rounds_as_one_chain() {
 /// `chamfer-wedge-at-link-middle`); scx's is the same at every seam.
 const PIN_CHAMFER_1: f64 = 4_348.686_125_992_961;
 
+/// The truth of the cut edges chamfered 1 (row PF6132; ruling D59 under D70 B): at every
+/// station each foot stands 1 along its face's section in the plane square to the edge, the
+/// chamfer the line between them; the two chamfers run on past the top corners and the body
+/// keeps what neither removes (the mitre). Derived (coord derivation `truth.py`, row PF6132):
+/// the body 4379.621811887 less twice the half y >= 0's removal, the top's wedge
+/// `int_S2 sqrt(100 - x^2)` = 4.347829238 and the wall's swept sections
+/// `int (|P'| A - M . T')` with each section's area `A` and first moment `M` integrated
+/// exactly in polar form about the edge's point (its boundaries met in closed form, the feet
+/// walked 1 along each face's section, clipped by the top and the top's wedge), adaptive
+/// Gauss-Kronrod to 1e-10 at each level.
+const TRUTH_CHAMFER_1: f64 = 4_345.196_443;
+
+/// Both kernels' law today (row PF1992's carried bug, docs/12
+/// `equal-chamfer-distance-held-at-one-station`): the sizes become fixed offsets 1 at one wedge,
+/// so at `y = 0` the feet stand `sqrt 120 - 10` = 0.954451 down the wall and `10 asin(1 / 11)`
+/// = 0.910348 round the cut instead of 1 and 1.
+const CARRIED_CHAMFER_1: f64 = 4_348.689_497_966;
+
+/// The post's cut edges, the curve and the straight edge across the top, chamfered 1 with the
+/// post's seam made toward `seam`: the volume, Full clean, the post's bottom and wall, the cut,
+/// the top and the two chamfers.
+fn cut_edges_chamfered(seam: f64, proofs: Proofs) -> f64 {
+    let x = 10.0 - 75f64.sqrt();
+    let body = cut_post(seam, proofs);
+    let mut edges = chain_at(&body, on_curve(3.039, -1.0));
+    edges.extend(chain_at(&body, Point3::new(x, 0.0, 20.0)));
+    assert_eq!(
+        edges.len(),
+        2,
+        "{proofs:?} seam {seam}: the curve and the top line"
+    );
+    let done = chamfer(&body, edges, 1.0, proofs);
+    let b = &done.done.body;
+    full_clean(b, proofs, "chamfer");
+    // the post's bottom and wall, the cut, the top and the two chamfers (as the lab's point
+    // records)
+    assert_eq!(b.faces().count(), 6, "{proofs:?} seam {seam}");
+    vol(b)
+}
+
+/// Today's law (rows PF1992 and PF6132): delete when PF1992 lands (the truth test below then
+/// runs).
 #[test]
 fn the_cut_edges_chamfer_at_both_top_corners() {
-    let x = 10.0 - 75f64.sqrt();
     let mut built = Vec::new();
     for proofs in PROOFS {
         // either side of the seam on the curve's middle, and at 60 degrees, away from the
         // mirror plane
         for seam in [-1.0, 1.0, 60.0] {
-            let body = cut_post(seam, proofs);
-            let mut edges = chain_at(&body, on_curve(3.039, -1.0));
-            edges.extend(chain_at(&body, Point3::new(x, 0.0, 20.0)));
-            assert_eq!(
-                edges.len(),
-                2,
-                "{proofs:?} seam {seam}: the curve and the top line"
-            );
-            let done = chamfer(&body, edges, 1.0, proofs);
-            let b = &done.done.body;
-            full_clean(b, proofs, "chamfer");
-            // the post's bottom and wall, the cut, the top and the two chamfers (as the lab's
-            // point records)
-            assert_eq!(b.faces().count(), 6, "{proofs:?} seam {seam}");
-            built.push((proofs, seam, vol(b)));
+            built.push((proofs, seam, cut_edges_chamfered(seam, proofs)));
         }
     }
     let v0 = built[0].2;
+    // Prove and Sample fit the curve's chamfer apart by 3.2e-5 (4348.689466, 4348.689498)
+    assert!(
+        (v0 - CARRIED_CHAMFER_1).abs() < 1e-4,
+        "{v0}: the fixed offsets' {CARRIED_CHAMFER_1}"
+    );
     for &(proofs, seam, v) in &built {
         assert!(
             (v - v0).abs() <= 1e-6 * v0,
@@ -260,5 +292,23 @@ fn the_cut_edges_chamfer_at_both_top_corners() {
             (3.0e-3..=3.56e-3).contains(&gap),
             "{proofs:?} seam {seam}: {v}, {gap} above the pin's"
         );
+    }
+}
+
+/// Ruling D59 under D70 B (row PF6132): the chamfer holds 1 along each face's section from
+/// the edge at every station, the same body at every seam and in both proof settings, Full
+/// clean. The tolerance is the derivation's spread with room for fitted nets; it rejects the
+/// fixed offsets' 3.49 by far.
+#[test]
+#[ignore = "PF1992: a chamfer keeps its one-wedge offsets until it is held from the edge"]
+fn the_cut_edges_chamfer_holds_its_distance_at_every_station() {
+    for proofs in PROOFS {
+        for seam in [-1.0, 1.0] {
+            let v = cut_edges_chamfered(seam, proofs);
+            assert!(
+                (v - TRUTH_CHAMFER_1).abs() < 1e-4,
+                "{proofs:?} seam {seam}: {v} against the held law's {TRUTH_CHAMFER_1}"
+            );
+        }
     }
 }

@@ -519,15 +519,18 @@ fn the_stepped_bar_overflows_as_the_pin_builds() {
 /// foot on the wall's plane at y = 5 + sqrt 39, above the wall's top (y = 10): off the wall,
 /// so no ball of 8 touches the wall and the rim there (`scx_blend::RollWhy::OffFace`, the wall). No
 /// asked edge rolls over a smooth edge, so the refusal names the faces' fit, as the pin's
-/// `RailLeavesFace` does (PF3037): the floor's 3 less the fit margin, 2.99 (the pin's figure,
-/// read on the pin 12-12). Built, it was a lip standing above the top face (volume 1813.72).
+/// `RailLeavesFace` does (PF3037): the floor's 3, the floor used up exactly (row PF6138; the
+/// pin names 2.99, read on the pin 12-12, its fit margin off), which builds. Built, it was a
+/// lip standing above the top face (volume 1813.72).
 #[test]
 fn a_concave_round_past_both_rims_is_refused() {
     let body = stepped_bar();
     let got = round(&body, swept(&body, 7.0, 5.0), 8.0);
     match got {
         Err(InsertError::TooLarge { fits, .. }) => {
-            assert!((fits - 2.99).abs() < 1e-9, "{fits}");
+            assert!((fits - 3.0).abs() < 1e-9, "{fits}");
+            let at = round(&body, swept(&body, 7.0, 5.0), fits).unwrap();
+            crate::sc::sound("at the fit", &at.done.body);
         }
         other => panic!("{:?}", other.map(|b| vol(&b.done.body))),
     }

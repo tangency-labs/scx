@@ -1154,3 +1154,74 @@ fn polyhedra_shell_and_draft() {
     let want = PI * (25.0 * 5.0 - 16.0 * 4.0);
     assert!(rel(vol(&cup), want) < 1e-9, "cup: {} vs {want}", vol(&cup));
 }
+
+/// A parabola (rho 1/2, weight 1) from `a` to `b` whose tangents meet at `apex`.
+fn parabola(a: [f64; 2], apex: [f64; 2], b: [f64; 2]) -> Segment {
+    Segment::conic(p2(a[0], a[1]), p2(apex[0], apex[1]), p2(b[0], b[1]), 1.0).unwrap()
+}
+
+/// SolidCraft #33787 (#7794, repin-c22): every side wall of an extruded outline of four
+/// parabolas joined tangent drafted 5 degrees about the mid-height plane, each wall a net
+/// beside the next, tangent to it along their edge (the outline of a text glyph). The
+/// parabolas run between the midpoints of a square's sides, 10 from its centre, with its
+/// corners as apexes: each cuts off 2/3 of the triangle of its chord and apex, 50, so the
+/// outline's area is 200 + 4 (100 / 3) = 1000 / 3. A section at height z is the outline offset
+/// by d = -t (z - 1.5), t = tan 5 degrees, of area A0 + P d + pi d^2 (a smooth closed outline);
+/// over the height the first-order term cancels: 3 A0 + pi t^2 3^3 / 12 = 1000.0541048198627,
+/// exact for this smooth outline (the offset stays well inside its least radius of curvature,
+/// 5 sqrt 2). The `5e-3` is SolidCraft's regression allowance.
+#[test]
+fn a_draft_on_every_wall_of_a_tangent_conic_outline_changes_the_volume_by_its_second_order_term() {
+    let outline = vec![
+        parabola([10.0, 0.0], [10.0, 10.0], [0.0, 10.0]),
+        parabola([0.0, 10.0], [-10.0, 10.0], [-10.0, 0.0]),
+        parabola([-10.0, 0.0], [-10.0, -10.0], [0.0, -10.0]),
+        parabola([0.0, -10.0], [10.0, -10.0], [10.0, 0.0]),
+    ];
+    let part = extrude_xy(outline, 0.0, 3.0);
+    let area = 1000.0 / 3.0;
+    assert!(rel(vol(&part), 3.0 * area) < 1e-9, "{}", vol(&part));
+    let picks = [
+        [7.5, 7.5, 1.5],
+        [-7.5, 7.5, 1.5],
+        [-7.5, -7.5, 1.5],
+        [7.5, -7.5, 1.5],
+    ];
+    let d = drafted("glyph", &part, &picks, &level(1.5), 5.0 * DEG);
+    let t = fmath::tan(5.0 * DEG);
+    let want = 3.0 * area + PI * t * t * 27.0 / 12.0;
+    assert!((vol(&d) - want).abs() < 5e-3, "{} vs {want}", vol(&d));
+    assert_eq!((solid_shells(&d), d.faces().len()), (1, 6));
+}
+
+/// SolidCraft #33787 (#7794, repin-c22): two drafted net walls crossing at sharp corners, as
+/// the tip of a glyph's tail: the parabolas from (-10, 0) to (10, 0) with apexes (0, 10) and
+/// (0, -10), extruded 3 and drafted 5 degrees about mid height. The section at height z is
+/// the outline offset by d = -t (z - 1.5), of area A0 + P d + c d^2: the smooth pieces turn
+/// pi between them (adding pi d^2 / 2) and each corner turns pi / 2 (adding d^2 tan(pi / 4)),
+/// so c = pi / 2 + 2. Over the height, the second-order target is 3 A0 + 9 c t^2 / 4 =
+/// 400.06149660803635, A0 = 2 (2 / 3) 100; the moving corners on the curved walls add higher
+/// orders, about 4e-7 here. The `5e-3` is SolidCraft's regression allowance. scx gives
+/// 400.05291 (row `PF6187`).
+#[test]
+#[ignore = "PF6187: the drafted lens of two crossing net walls is 8.6e-3 short of its closed form"]
+fn a_draft_on_two_conic_walls_crossing_at_corners_changes_the_volume_by_its_second_order_term() {
+    let outline = vec![
+        parabola([-10.0, 0.0], [0.0, 10.0], [10.0, 0.0]),
+        parabola([10.0, 0.0], [0.0, -10.0], [-10.0, 0.0]),
+    ];
+    let part = extrude_xy(outline, 0.0, 3.0);
+    let area = 400.0 / 3.0;
+    assert!(rel(vol(&part), 3.0 * area) < 1e-9, "{}", vol(&part));
+    let d = drafted(
+        "lens",
+        &part,
+        &[[0.0, 5.0, 1.5], [0.0, -5.0, 1.5]],
+        &level(1.5),
+        5.0 * DEG,
+    );
+    let t = fmath::tan(5.0 * DEG);
+    let want = 3.0 * area + 2.25 * (0.5 * PI + 2.0) * t * t;
+    assert!((vol(&d) - want).abs() < 5e-3, "{} vs {want}", vol(&d));
+    assert_eq!((solid_shells(&d), d.faces().len()), (1, 4));
+}

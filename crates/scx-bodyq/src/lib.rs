@@ -135,6 +135,7 @@ mod edge_samples;
 mod error;
 mod face_chain;
 mod face_chart;
+mod face_gap;
 mod face_pair;
 mod face_surface;
 mod flush;
@@ -230,6 +231,7 @@ pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_chart::{chart_parameters, rectangular_trim, supports_opposed};
+pub use face_gap::{FaceGap, face_surface_gap};
 pub use face_pair::{
     Apart, CylinderFace, Directions, DraftedPlanes, Facing, FacingCylinders, FacingPlanes,
     OutwardPlane, axial_range_in, cylinder_face, drafted_planes, facing_cylinders, facing_planes,
@@ -240,8 +242,9 @@ pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact
 pub use hidden_join::{Shown, hidden_join};
 pub use iso_line::{IsoGridLine, IsoPiece, MAX_ISO_COUNT, iso_grid, iso_pieces, iso_through};
 pub use joint::{
-    Convexity, FrameMoved, Leaving, Missing, PastCorner, Turn, convex_at, convex_at_param,
-    convex_mid, frame_moved, joint_turn, leaving, past_corner, pose_moved, turn_at,
+    Convexity, FrameMoved, Leaving, Missing, PastCorner, RadialSector, Turn, convex_at,
+    convex_at_param, convex_mid, frame_moved, joint_turn, leaving, past_corner, pose_moved,
+    radial_sector, turn_at,
 };
 pub use measure::{
     AxisSpan, ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, SQUARE_TILT,

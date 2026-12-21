@@ -264,6 +264,43 @@ fn span(ends: &[[f64; 2]; 2]) -> f64 {
     scx_num::fmath::hypot(ends[1][0] - ends[0][0], ends[1][1] - ends[0][1])
 }
 
+/// A profile in a few words.
+fn profile_about(p: &Profile) -> String {
+    match p {
+        Profile::Disc { radius, .. } => format!("disc r {}", num(*radius)),
+        Profile::Stadium { ends, radius, .. } => {
+            format!("stadium r {}, l {}", num(*radius), num(span(ends)))
+        }
+        Profile::Waist { ends, radius, .. } => {
+            format!("waist r {}, l {}", num(*radius), num(span(ends)))
+        }
+        Profile::Polygon(corners) => format!("polygon of {} corners", corners.len()),
+        Profile::ArcPolygon { corners, .. } => format!("arc polygon of {} corners", corners.len()),
+        Profile::SplinePolygon { corners, through } => format!(
+            "spline polygon of {} corners, {} spline points",
+            corners.len(),
+            through.len()
+        ),
+        Profile::Arcs {
+            corners,
+            split,
+            start,
+            cw,
+            ..
+        } => format!(
+            "{} arcs{}{}{}",
+            corners.len(),
+            if *split { ", split" } else { "" },
+            if *start > 0 {
+                format!(", from side {start}")
+            } else {
+                String::new()
+            },
+            if *cw { ", clockwise" } else { "" }
+        ),
+    }
+}
+
 /// Ids as a comma list, or `none`.
 fn list(ids: &[String]) -> String {
     if ids.is_empty() {
@@ -298,21 +335,27 @@ pub fn node_label(case: &Case, i: usize) -> String {
             format!("{kind} {}", num(*size))
         }
         Some(Node::Tapered(t)) => {
-            let profile = match &t.profile {
-                Profile::Disc { radius, .. } => format!("disc r {}", num(*radius)),
-                Profile::Stadium { ends, radius, .. } => {
-                    format!("stadium r {}, l {}", num(*radius), num(span(ends)))
-                }
-                Profile::Waist { ends, radius, .. } => {
-                    format!("waist r {}, l {}", num(*radius), num(span(ends)))
-                }
-                Profile::Polygon(corners) => format!("polygon of {} corners", corners.len()),
-            };
             format!(
-                "tapered {profile}, h {}, draft {}",
+                "tapered {}, h {}, draft {}",
+                profile_about(&t.profile),
                 num(t.height),
                 num(t.draft)
             )
+        }
+        Some(Node::Loft(l)) => {
+            let [a, b] = &l.profiles;
+            let ends = if l.is_free() {
+                String::new()
+            } else {
+                format!(
+                    ", leave {} / {}, strength {} / {}",
+                    num(l.leave[0]),
+                    num(l.leave[1]),
+                    num(l.strength[0]),
+                    num(l.strength[1])
+                )
+            };
+            format!("loft {} to {}{ends}", profile_about(a), profile_about(b))
         }
         None => "unknown".to_string(),
     };

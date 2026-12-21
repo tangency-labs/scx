@@ -963,3 +963,38 @@ fn a_scale_that_rounds_keeps_a_mapped_pcurves_certificate_only_as_unproven() {
     }
     assert!(uses > 0);
 }
+
+#[test]
+fn patch_certificates_include_stationary_edges_with_or_without_adjacency() {
+    for warm in [false, true] {
+        let b = all_certified(&body(Kind::Block, 1, 1), 1.0e-9);
+        let face = b.faces().next().unwrap();
+        let delta = Vec3::new(1., -2., 3.);
+        let ids = face
+            .uses()
+            .flat_map(|u| u.edge().ends())
+            .collect::<std::collections::BTreeSet<_>>();
+        if warm {
+            assert!(b.vertices().all(|v| v.edges().count() == 3));
+        }
+        let mut patch = b.edit();
+        patch
+            .translate_patch(&[face.id()].into(), delta, &doc())
+            .unwrap();
+        let mut whole = b.edit();
+        whole
+            .transform(&Affine::translation(delta), &doc())
+            .unwrap();
+        for v in b.vertices() {
+            let image = patch.vertex(v.id()).unwrap();
+            let moved = whole.vertex(v.id()).unwrap();
+            if ids.contains(&v.id()) {
+                assert_eq!(image.point(), moved.point());
+                assert_eq!(image.accuracy(), moved.accuracy());
+            } else {
+                assert_eq!(image.point(), v.point());
+                assert_eq!(image.accuracy(), v.accuracy());
+            }
+        }
+    }
+}

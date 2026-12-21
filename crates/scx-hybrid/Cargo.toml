@@ -1,0 +1,22 @@
+[package]
+name = "scx-hybrid"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Revisioned closed solids for external field queries"
+
+[dependencies]
+scx-field = { path = "../scx-field" }
+scx-field-eval = { path = "../scx-field-eval" }
+scx-field-mesh = { path = "../scx-field-mesh" }
+scx-num = { path = "../scx-num" }
+scx-bodyq = { path = "../scx-bodyq" }
+scx-brep = { path = "../scx-brep" }
+
+[dev-dependencies]
+scx-make = { path = "../scx-make" }
+
+[lints]
+workspace = true

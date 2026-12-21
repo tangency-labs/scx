@@ -18,7 +18,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::Seg2;
 use scx_planar::fill::{
-    Channel, Contour, FillError, FillFailure, FillInvalid, FillNote, FillOptions, FillSide,
+    Channel, Contour, FillError, FillFailure, FillInvalid, FillNote, FillOptions, FillSide, Filled,
     arc_clearance, close, cut_chain, fill, margin,
 };
 
@@ -44,6 +44,7 @@ fn opts(face: Contour, second: Option<Contour>, depth: Option<f64>) -> FillOptio
         face,
         second_face: second,
         depth,
+        run_out: None,
     }
 }
 
@@ -611,15 +612,15 @@ fn deg_tan(deg: f64) -> f64 {
     deg.to_radians().tan()
 }
 
-fn loop_segs(f: &scx_planar::fill::Filled) -> &[scx_planar::Segment] {
+fn loop_segs(f: &Filled) -> &[scx_planar::Segment] {
     f.region.outer().segments()
 }
 
-fn has_corner(f: &scx_planar::fill::Filled, at: Point2) -> bool {
+fn has_corner(f: &Filled, at: Point2) -> bool {
     loop_segs(f).iter().any(|s| s.start().distance(at) < 1e-9)
 }
 
-fn arc_radii(f: &scx_planar::fill::Filled) -> Vec<f64> {
+fn arc_radii(f: &Filled) -> Vec<f64> {
     loop_segs(f)
         .iter()
         .filter_map(|s| match s {
@@ -630,7 +631,7 @@ fn arc_radii(f: &scx_planar::fill::Filled) -> Vec<f64> {
 }
 
 /// Arcs that meet each other share their tangent there: the face is smooth.
-fn smooth_arcs(f: &scx_planar::fill::Filled) {
+fn smooth_arcs(f: &Filled) {
     let segs = loop_segs(f);
     for (s, t) in segs.iter().zip(segs.iter().cycle().skip(1)) {
         if let (scx_planar::Segment::Arc { .. }, scx_planar::Segment::Arc { .. }) = (s, t) {
@@ -763,4 +764,237 @@ fn a_two_level_fit_the_blends_cannot_take_is_not_offered() {
             fit: None
         }
     );
+}
+
+/// A fillet's corner: the root at the origin, the legs `z` up the left wall (x = 0) and along
+/// the right one (y = 0), the face outside up and to the right; `run_out` past each toe.
+fn fillet_corner(z: f64, face: Contour, run_out: Option<f64>) -> (Channel, FillOptions) {
+    (
+        Channel {
+            left: vec![line(p(0.0, z), p(0.0, 0.0))],
+            right: vec![line(p(z, 0.0), p(0.0, 0.0))],
+            depth_normal: None,
+        },
+        FillOptions {
+            run_out,
+            ..opts(face, None, None)
+        },
+    )
+}
+
+fn fill_corner(z: f64, face: Contour, run_out: Option<f64>) -> Result<Filled, FillError> {
+    let (c, o) = fillet_corner(z, face, run_out);
+    fill(&c, &o, res())
+}
+
+/// #35311 (the pin's `a_run_out_blends_a_fillet_s_flat_face_into_both_legs`): each run-out is
+/// the circle tangent to its leg's side `o` past the toe and to the chord. With the legs square
+/// and the chord at 45 degrees the circle's centre is `r` off both, so `r = o (sqrt 2 + 1)`, and
+/// it meets the chord `o` from the toe. Each run-out adds the kite between toe, side end, centre
+/// and meeting point less the circle's sector over it (a quarter of a half turn): the area is
+/// `z^2 / 2 + 2 (o r (1 - 1/sqrt 2) / 2 - r^2 (pi/4 - sin(pi/4)) / 2)`, independent of the pin.
+#[test]
+fn a_run_out_blends_a_fillet_s_flat_face_into_both_legs() {
+    let (z, o) = (6.0, 2.0);
+    let filled = fill_corner(z, Contour::Flat, Some(o)).unwrap();
+    let r = o * (2.0_f64.sqrt() + 1.0);
+    let corner = 0.5 * o * r * (1.0 - 1.0 / 2.0_f64.sqrt());
+    let sliver = 0.5 * r * r * (PI / 4.0 - (PI / 4.0).sin());
+    near(
+        filled.region.area(),
+        0.5 * z * z + 2.0 * (corner - sliver),
+        1e-9,
+    );
+    // the loop: two legs, and toe, side, run-out, chord, run-out, side, toe
+    assert_eq!(loop_segs(&filled).len(), 7);
+    // it runs out to (0, z + o) and (z + o, 0), on the parts' faces
+    for end in [p(0.0, z + o), p(z + o, 0.0)] {
+        assert!(has_corner(&filled, end), "{end:?}");
+    }
+}
+
+/// #35311: a convex or a concave fillet face run out grows the fill (each run-out adds the
+/// corner between its side and the face).
+#[test]
+fn a_run_out_blends_a_convex_or_concave_fillet_face_and_grows_it() {
+    let z = 6.0;
+    for face in [
+        Contour::Convex { height: 1.0 },
+        Contour::Concave { depth: 1.0 },
+    ] {
+        let sharp = fill_corner(z, face, None).unwrap().region.area();
+        let blended = fill_corner(z, face, Some(1.5)).unwrap();
+        assert!(blended.region.area() > sharp, "{face:?}");
+        assert_eq!(loop_segs(&blended).len(), 7, "{face:?}");
+    }
+}
+
+/// #35311: a flat face's run-out meets the chord `o` from its toe, so past half the chord
+/// (`z / sqrt 2`) it would cross the other's: refused with no fit. A run-out on blended toes,
+/// zero or not a number is invalid input.
+#[test]
+fn a_run_out_past_half_the_face_or_on_blended_toes_is_refused() {
+    assert_eq!(
+        fill_corner(6.0, Contour::Flat, Some(5.0)).unwrap_err(),
+        FillError::Refused {
+            why: FillFailure::BlendedToesOffChord {
+                side: FillSide::Face
+            },
+            fit: None
+        }
+    );
+    // just inside half the chord it builds
+    assert!(fill_corner(6.0, Contour::Flat, Some(4.2)).is_ok());
+    for (face, o, why) in [
+        (
+            Contour::ConvexBlended {
+                height: 1.0,
+                overlap: 1.0,
+            },
+            1.0,
+            FillInvalid::RunOutOnBlendedToes,
+        ),
+        (Contour::Flat, 0.0, FillInvalid::BadRunOut),
+        (Contour::Flat, f64::NAN, FillInvalid::BadRunOut),
+    ] {
+        assert_eq!(
+            fill_corner(6.0, face, Some(o)).unwrap_err(),
+            FillError::Invalid(why),
+            "{face:?} {o}"
+        );
+    }
+}
+
+/// The size a run-out fill advises builds with the run-out, or none is advised (t2 1221zzPN:
+/// the advice is sized without the run-out, and the pin offers it unchecked). In the
+/// rectangle a convex face of height 6 is past its half chord: with a run-out of 12 or 10.01
+/// the face at 5 still has its run-outs off the chord, so no fit; with a run-out of 1 the fit
+/// 5 is kept and builds. A concave face too deep the same.
+#[test]
+fn a_run_out_fill_advises_only_a_size_that_builds_with_it() {
+    let check = |face: Contour, o: f64| {
+        let asked = FillOptions {
+            run_out: Some(o),
+            ..opts(face, None, None)
+        };
+        let FillError::Refused { fit, .. } = fill(&rect(10.0), &asked, res()).unwrap_err() else {
+            panic!("{face:?} {o}: not a refusal")
+        };
+        if let Some(f) = fit {
+            let sized = match face {
+                Contour::Convex { .. } => Contour::Convex { height: f },
+                Contour::Concave { .. } => Contour::Concave { depth: f },
+                _ => unreachable!(),
+            };
+            let retry = FillOptions {
+                face: sized,
+                ..asked
+            };
+            assert!(
+                fill(&rect(10.0), &retry, res()).is_ok(),
+                "{face:?} {o}: fit {f}"
+            );
+        }
+        fit
+    };
+    for o in [12.0, 10.01] {
+        assert_eq!(check(Contour::Convex { height: 6.0 }, o), None, "{o}");
+    }
+    assert_eq!(check(Contour::Convex { height: 6.0 }, 1.0), Some(5.0));
+    for o in [12.0, 1.0] {
+        check(Contour::Concave { depth: 6.0 }, o);
+    }
+}
+
+/// A fit is checked on plain fills too (t2 1221zzQC): the second face's size is advised from
+/// its own chord, but a fill with both faces convex 6 in the rectangle refuses the face at 6
+/// when the second is lowered to 5, so with or without a run-out no fit is offered and the
+/// refusal stands. With a flat face the second face's fit 5 is offered and builds.
+#[test]
+fn a_fit_for_one_face_is_offered_only_where_the_fill_builds_with_the_other() {
+    let convex = Contour::Convex { height: 6.0 };
+    for o in [None, Some(1.0)] {
+        let asked = FillOptions {
+            run_out: o,
+            ..opts(convex, Some(convex), None)
+        };
+        let err = fill(&rect(10.0), &asked, res()).unwrap_err();
+        assert!(
+            matches!(err, FillError::Refused { fit: None, .. }),
+            "{o:?}: {err:?}"
+        );
+    }
+    let asked = opts(Contour::Flat, Some(convex), None);
+    assert_eq!(
+        fill(&rect(10.0), &asked, res()).unwrap_err(),
+        FillError::Refused {
+            why: FillFailure::ConvexFaceTooHigh {
+                side: FillSide::Second,
+                height: 6.0
+            },
+            fit: Some(5.0)
+        }
+    );
+    let sized = opts(Contour::Flat, Some(Contour::Convex { height: 5.0 }), None);
+    assert!(fill(&rect(10.0), &sized, res()).is_ok());
+}
+
+/// A face too shallow for its chord advises the floor, checked like any fit (t2 1221zzQC): in
+/// a channel 1000 wide and deep a convex face 2e-5 high with a run-out of 1 is under its
+/// floor (about 1.25e-4), and the floor builds.
+#[test]
+fn a_face_too_shallow_advises_a_floor_that_builds() {
+    let wide = Channel {
+        left: vec![line(p(0.0, 0.0), p(0.0, -1000.0))],
+        right: vec![line(p(1000.0, 0.0), p(1000.0, -1000.0))],
+        depth_normal: Some(Vec2::new(0.0, 1.0)),
+    };
+    let asked = FillOptions {
+        run_out: Some(1.0),
+        ..opts(Contour::Convex { height: 2e-5 }, None, None)
+    };
+    let FillError::Refused {
+        why: FillFailure::FaceTooShallow { .. },
+        fit: Some(f),
+    } = fill(&wide, &asked, res()).unwrap_err()
+    else {
+        panic!("not refused as too shallow with a fit")
+    };
+    assert!((f - 1.25e-4).abs() < 1e-9, "{f}");
+    let sized = FillOptions {
+        face: Contour::Convex { height: f },
+        ..asked
+    };
+    assert!(fill(&wide, &sized, res()).is_ok());
+}
+
+/// A run-out at or below the zone is invalid input, checked before a face's size: also with a
+/// face too high, which would otherwise advise a size (t2 1221zzPN).
+#[test]
+fn a_run_out_within_the_zone_is_invalid_before_any_size_is_advised() {
+    let zone = res().zone().mm();
+    for face in [Contour::Flat, Contour::Convex { height: 6.0 }] {
+        for o in [zone, 0.9 * zone] {
+            let asked = FillOptions {
+                run_out: Some(o),
+                ..opts(face, None, None)
+            };
+            assert_eq!(
+                fill(&rect(10.0), &asked, res()).unwrap_err(),
+                FillError::Invalid(FillInvalid::RunOutWithinZone),
+                "{face:?} {o}"
+            );
+        }
+    }
+    // just past the zone it is no longer invalid as such (a run-out that small may still not
+    // make a region); a run-out of 1 builds
+    let past = |o: f64| FillOptions {
+        run_out: Some(o),
+        ..opts(Contour::Flat, None, None)
+    };
+    assert_ne!(
+        fill(&rect(10.0), &past(1.1 * zone), res()).err(),
+        Some(FillError::Invalid(FillInvalid::RunOutWithinZone))
+    );
+    assert!(fill(&rect(10.0), &past(1.0), res()).is_ok());
 }

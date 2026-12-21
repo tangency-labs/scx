@@ -1,0 +1,93 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SCX · Motor saddle</title>
+<style>
+body{margin:0;background:#101d2b;color:#dbe8f2;font:16px system-ui}
+canvas{width:100vw;height:100vh;display:block;touch-action:none;cursor:grab}
+header,footer{position:absolute;left:4vw;max-width:90vw}
+header{top:3vh}footer{bottom:4vh;color:#a8bcd2;font-size:14px}
+h1{font-size:24px;margin:0 0 12px}label{margin-right:16px}
+label:first-of-type{color:#71e3d2}label:last-of-type{color:#ffb06e}
+</style>
+<canvas></canvas>
+<header><h1>WlToy911 · Motor saddle</h1>
+<label><input type="checkbox" checked> STEP motor</label>
+<label><input type="checkbox" checked> Implicit saddle</label>
+<p id="info"></p></header>
+<footer>Drag to orbit · Scroll to zoom · Click to identify<br>
+STEP model by Almisuifre via FreeCAD-library · CC BY 3.0 · Preview only</footer>
+<script>
+const canvas=document.querySelector('canvas'),gl=canvas.getContext('webgl2');
+const info=document.querySelector('#info'),controls=document.querySelectorAll('input');
+if(!gl){info.textContent='WebGL 2 is required';throw Error(info.textContent)}
+const program=gl.createProgram();
+function shader(type,code){
+  const s=gl.createShader(type);
+  gl.shaderSource(s,'#version 300 es\n'+code);
+  gl.compileShader(s);
+  if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));
+  gl.attachShader(program,s);
+}
+shader(gl.VERTEX_SHADER,`
+layout(location=0) in vec3 p;
+out vec3 pos;
+uniform vec2 angle,scale;
+void main(){
+  vec2 c=cos(angle),s=sin(angle);
+  vec2 xy=mat2(c.x,s.x,-s.x,c.x)*p.xy;
+  pos=vec3(xy.x,mat2(c.y,s.y,-s.y,c.y)*vec2(xy.y,p.z));
+  gl_Position=vec4(scale*pos.xy,-pos.z/32.,1.);
+}`);
+shader(gl.FRAGMENT_SHADER,`
+precision highp float;
+in vec3 pos;
+uniform vec3 tint;
+out vec4 color;
+void main(){
+  vec3 normal=normalize(cross(dFdx(pos),dFdy(pos)));
+  float light=0.42+0.58*max(0.,dot(normal,normalize(vec3(-.4,.6,1.))));
+  color=vec4(tint*light,1.);
+}`);
+gl.linkProgram(program);
+if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+gl.useProgram(program);gl.enable(gl.DEPTH_TEST);
+const loc=name=>gl.getUniformLocation(program,name);
+const parts=[];
+function add(vertices,triangles,color){
+  const vao=gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices.flat()),gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(triangles.flat()),gl.STATIC_DRAW);
+  parts.push({vao,count:3*triangles.length,color});
+}
+let yaw=.7,pitch=-1.07,zoom=1;
+function draw(){
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  const k=Math.min(canvas.width,canvas.height)*zoom/17;
+  gl.uniform2f(loc('angle'),yaw,pitch);
+  gl.uniform2f(loc('scale'),k/canvas.width,k/canvas.height);
+  parts.forEach(({vao,count,color},i)=>{
+    if(!controls[i].checked)return;
+    gl.uniform3fv(loc('tint'),color);gl.bindVertexArray(vao);
+    gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);
+  });
+}
+function resize(){
+  canvas.width=innerWidth*devicePixelRatio;canvas.height=innerHeight*devicePixelRatio;
+  gl.viewport(0,0,canvas.width,canvas.height);draw();
+}
+onresize=resize;controls.forEach(input=>input.onchange=draw);
+canvas.onpointerdown=e=>canvas.setPointerCapture(e.pointerId);
+canvas.onpointermove=e=>{
+  if(!canvas.hasPointerCapture(e.pointerId))return;
+  yaw-=e.movementX*.01;pitch+=e.movementY*.01;draw();
+};
+canvas.onwheel=e=>{zoom=Math.max(.5,Math.min(8,zoom*Math.exp(-e.deltaY*.001)));draw()};
+canvas.onclick=e=>{
+  draw();const rgb=new Uint8Array(4),r=devicePixelRatio;
+  gl.readPixels(Math.floor(e.clientX*r),canvas.height-1-Math.floor(e.clientY*r),1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgb);
+  info.textContent=caption+(rgb[3]?(rgb[0]>rgb[1]?' · Saddle':' · Motor'):'');
+};

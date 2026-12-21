@@ -200,6 +200,11 @@ pub fn report_text(seq: u64, scope: Scope, r: &ModeReport) -> String {
             .as_deref()
             .map_or_else(|| "-".to_string(), |e| format!("+{}", esc(e)));
         _ = writeln!(s, "nurbs\t{}\t{error}", c.node);
+        // the twin ran with geometry promotion disabled (PF6194); a report without the line
+        // (written before the switch) ran with it
+        if !c.promotion {
+            _ = writeln!(s, "nurbs_promotion_disabled");
+        }
         for i in &c.inputs {
             _ = writeln!(
                 s,
@@ -277,8 +282,10 @@ pub fn report_of(text: &str) -> Option<(u64, Scope, ModeReport)> {
                     node: node.parse().ok()?,
                     inputs: Vec::new(),
                     error: error.strip_prefix('+').map(unesc),
+                    promotion: true,
                 });
             }
+            ["nurbs_promotion_disabled"] => r.nurbs.as_mut()?.promotion = false,
             [
                 "nurbs_input",
                 node,
@@ -619,16 +626,178 @@ pub fn failed_of(text: &str) -> Option<(Option<u64>, String)> {
     }
 }
 
-/// The ask as a comparison message (PF5889): the case at the point built on scx and on the
-/// pinned solidcore in the worker ([`crate::pin::local_line`]), its scope unused (the
-/// comparison checks scx's side at Feature, as [`crate::pin::arguments`] asks).
-pub fn pin_text(a: &Ask) -> String {
-    tagged("pin", a)
+/// A build's identity ([`crate::pin::ScxKey`]) as one line's text, carried unchanged from
+/// the worker that built to the comparison (t2 1220zzLI).
+pub fn key_text(k: &crate::pin::ScxKey) -> String {
+    let mut s = format!("{:x}\t{}\t{}\n", k.source, k.mode.name(), esc(&k.rev));
+    for (name, v) in &k.point {
+        match v {
+            Value::Num(x) => _ = writeln!(s, "n\t{}\t{}", esc(name), num(*x)),
+            Value::Text(t) => _ = writeln!(s, "t\t{}\t{}", esc(name), esc(t)),
+        }
+    }
+    esc(&s)
 }
 
-/// The comparison ask a message carries.
-pub fn pin_of(text: &str) -> Option<Ask> {
-    ask_tagged("pin", text)
+/// The build identity [`key_text`] wrote.
+pub fn key_of(text: &str) -> Option<crate::pin::ScxKey> {
+    let text = unesc(text);
+    let mut lines = text.split_terminator('\n');
+    let head: Vec<&str> = lines.next()?.split('\t').collect();
+    let [h, mode, rev] = head.as_slice() else {
+        return None;
+    };
+    let mut point = Point::new();
+    for l in lines {
+        match l.split('\t').collect::<Vec<_>>().as_slice() {
+            ["n", k, x] => _ = point.insert(unesc(k), Value::Num(num_of(x)?)),
+            ["t", k, t] => _ = point.insert(unesc(k), Value::Text(unesc(t))),
+            _ => return None,
+        }
+    }
+    Some(crate::pin::ScxKey {
+        source: u64::from_str_radix(h, 16).ok()?,
+        point,
+        mode: Mode::named(mode)?,
+        rev: unesc(rev).into(),
+    })
+}
+
+/// The ask as a comparison message (PF5889): the case at the point compared in the worker
+/// ([`crate::pin::local`]), scx's side as the viewer built it carried with it
+/// (lab-one-build-1): its report, its body's record and its build's identity
+/// ([`key_text`]), so the worker runs only the pin.
+///
+/// # Errors
+///
+/// A body the record cannot write.
+pub fn pin_text(a: &Ask, scx: &crate::pin::ScxSide) -> Result<String, String> {
+    let mut s = tagged("pin", a);
+    _ = writeln!(s, "r\t{}", esc(&report_text(a.seq, scx.check, &scx.report)));
+    _ = writeln!(s, "k\t{}", key_text(&scx.key));
+    if let Some(record) = scx.body.record()? {
+        _ = writeln!(s, "b\t{}", esc(&record));
+    }
+    Ok(s)
+}
+
+/// The comparison ask a message carries, with scx's side.
+pub fn pin_of(text: &str) -> Option<(Ask, crate::pin::ScxSide)> {
+    let mut ask = String::new();
+    let (mut report, mut body, mut key) = (None, crate::pin::ScxBody::Not, None);
+    for l in text.split_terminator('\n') {
+        if let Some(r) = l.strip_prefix("r\t") {
+            report = Some(report_of(&unesc(r))?);
+        } else if let Some(k) = l.strip_prefix("k\t") {
+            key = Some(key_of(k)?);
+        } else if let Some(b) = l.strip_prefix("b\t") {
+            body = crate::pin::ScxBody::Record(unesc(b).into());
+        } else {
+            ask.push_str(l);
+            ask.push('\n');
+        }
+    }
+    let a = ask_tagged("pin", &ask)?;
+    let (_, check, report) = report?;
+    // the key as the build gave it: checked against the ask by the comparison, never
+    // refilled from it
+    let key = key?;
+    Some((
+        a,
+        crate::pin::ScxSide {
+            key,
+            report,
+            check,
+            body,
+        },
+    ))
+}
+
+/// A check's answer with what the comparison and the timings table need besides the report
+/// (lab-one-build-1): the report ([`report_text`]), its measures' and check's seconds, and the
+/// shown body's record, for the comparison.
+pub fn checked_text(
+    seq: u64,
+    scope: Scope,
+    r: &ModeReport,
+    timing: Option<scx_lab::run::Timing>,
+    body: Option<Result<&str, &str>>,
+    key: Option<&crate::pin::ScxKey>,
+) -> String {
+    let mut s = report_text(seq, scope, r);
+    if let Some(k) = key {
+        _ = writeln!(s, "key\t{}", key_text(k));
+    }
+    if let Some(t) = timing {
+        _ = writeln!(
+            s,
+            "timing\t{}\t{}\t{}",
+            num(t.measure),
+            num(t.check),
+            num(t.build)
+        );
+    }
+    match body {
+        Some(Ok(b)) => _ = writeln!(s, "body\t{}", esc(b)),
+        // a body made whose record did not write: said so, never sent as no body
+        Some(Err(why)) => _ = writeln!(s, "bodylost\t{}", esc(why)),
+        None => {}
+    }
+    s
+}
+
+/// A check's answer ([`checked_text`]): the number, scope and report, the measures' and
+/// check's seconds and the body's record where it carries them.
+pub fn checked_of(text: &str) -> Option<Checked> {
+    let mut rest = String::new();
+    let (mut timing, mut body, mut key) = (None, None, None);
+    for l in text.split_terminator('\n') {
+        if let Some(k) = l.strip_prefix("key\t") {
+            key = Some(key_of(k)?);
+        } else if let Some(t) = l.strip_prefix("timing\t") {
+            let mut f = t.split('\t');
+            let (m, c) = (f.next()?, f.next()?);
+            timing = Some(scx_lab::run::Timing {
+                build: f.next().map_or(Some(0.0), num_of)?,
+                measure: num_of(m)?,
+                check: num_of(c)?,
+            });
+        } else if let Some(b) = l.strip_prefix("body\t") {
+            body = Some(Ok(unesc(b)));
+        } else if let Some(b) = l.strip_prefix("bodylost\t") {
+            body = Some(Err(unesc(b)));
+        } else {
+            rest.push_str(l);
+            rest.push('\n');
+        }
+    }
+    let (seq, scope, report) = report_of(&rest)?;
+    Some(Checked {
+        seq,
+        scope,
+        report,
+        timing,
+        body,
+        key,
+    })
+}
+
+/// What a check's answer carries ([`checked_of`]).
+#[derive(Debug, Clone)]
+pub struct Checked {
+    /// The request's number.
+    pub seq: u64,
+    /// The check's scope.
+    pub scope: Scope,
+    /// The report.
+    pub report: ModeReport,
+    /// The measures' and check's seconds (`build` unused).
+    pub timing: Option<scx_lab::run::Timing>,
+    /// The shown body's record, or why a body made has none (its record did not write);
+    /// `None` where no body was made or none is carried.
+    pub body: Option<Result<String, String>>,
+    /// The identity of the build the report was made on, as the worker that built it gave it.
+    pub key: Option<crate::pin::ScxKey>,
 }
 
 /// A comparison's answer as a message: the ask's number, then scx-lab-pin's JSON line as it
@@ -674,6 +843,25 @@ pub fn timed_text(took: f64, answer: &str) -> String {
 pub fn untimed(text: &str) -> (Option<f64>, &str) {
     text.split_once('\n')
         .and_then(|(head, rest)| Some((num_of(head.strip_prefix("took\t")?)?, rest)))
+        .map_or((None, text), |(t, rest)| (Some(t), rest))
+}
+
+/// A build's answer with the seconds its two stages took where they ran (the build and the
+/// display mesh, [`crate::job::Shown::times`]), ahead of the answer itself.
+pub fn staged_text(times: Option<[f64; 2]>, answer: &str) -> String {
+    match times {
+        Some([b, m]) => format!("stages\t{}\t{}\n{answer}", num(b), num(m)),
+        None => answer.to_string(),
+    }
+}
+
+/// The stages' seconds an answer carries ([`staged_text`]), and the answer itself.
+pub fn unstaged(text: &str) -> (Option<[f64; 2]>, &str) {
+    text.split_once('\n')
+        .and_then(|(head, rest)| {
+            let (b, m) = head.strip_prefix("stages\t")?.split_once('\t')?;
+            Some(([num_of(b)?, num_of(m)?], rest))
+        })
         .map_or((None, text), |(t, rest)| (Some(t), rest))
 }
 
@@ -763,6 +951,7 @@ mod tests {
                     curves_left: 15,
                 }],
                 error: Some("-node 2: x".into()),
+                promotion: false,
             }),
         };
         let back = report_of(&report_text(9, Scope::Full, &r));

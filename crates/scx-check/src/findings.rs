@@ -1561,9 +1561,27 @@ pub fn radius_failures(
     edges: &[EdgeId],
     cx: &mut Cx<'_>,
 ) -> Result<(Vec<(EdgeId, f64)>, Spent), CheckError> {
+    radius_failures_read(body, edges, cx).map(|(out, spent, _)| (out, spent))
+}
+
+/// The failures of [`radius_failures`], its work and whether a share was spent.
+type RadiusRead = (Vec<(EdgeId, f64)>, Spent, bool);
+
+/// [`radius_failures`], and whether an edge's reading spent its share of the budget (it lists
+/// nothing, as there): a caller that must finish the reading it selected reads that as the
+/// budget's end (row `PF6211`), not as an edge with no failure.
+///
+/// # Errors
+///
+/// As [`radius_failures`].
+pub fn radius_failures_read(
+    body: &Brep,
+    edges: &[EdgeId],
+    cx: &mut Cx<'_>,
+) -> Result<RadiusRead, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     if edges.is_empty() {
-        return Ok((Vec::new(), Spent::default()));
+        return Ok((Vec::new(), Spent::default(), false));
     }
     charged(cx, |cx, budget| {
         let mut knees = Vec::new();
@@ -1590,11 +1608,21 @@ pub fn radius_failures(
             })
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let spent_share = shaped.undecided.iter().any(|u| {
+            matches!(
+                u,
+                Undecided::CurveShape {
+                    open: ShapeOpen::Exhausted,
+                    ..
+                }
+            )
+        });
         Ok((
             out,
             Spent {
                 work: budget.used(),
             },
+            spent_share,
         ))
     })
 }

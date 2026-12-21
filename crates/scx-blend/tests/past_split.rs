@@ -510,3 +510,35 @@ fn check(base: &Brep, edge: EdgeId, plate: FaceId, wall: FaceId, taken: &mut Vec
         }
     }
 }
+
+/// The round past the split asked together with a round apart from it, the plate's far top
+/// edge (row PF6107: a selection of more than one piece keeps the blend's split processing):
+/// the corpus round's volume less the far round's prism, (1 - pi/4) r^2 along its 20 mm.
+#[test]
+fn a_round_apart_keeps_the_split_processing() {
+    let base = part(&[SPLIT]);
+    let far = base
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), interval.max()].iter().all(|t| {
+                    let q = curve.point(*t);
+                    (q.y - 10.0).abs() <= 1e-9 && (q.z - H).abs() <= 1e-9
+                })
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    let r = 2.5;
+    let asks = [BlendAsk {
+        edges: vec![line_at(&base, on(corner())), far],
+        size: radius(r),
+        section: Section::Circle,
+    }];
+    let out = with_cx(|cx| blend(&base, &asks, cx)).unwrap().done.body;
+    sound(&out);
+    let want = H * (area() + added(r)) - (1.0 - core::f64::consts::FRAC_PI_4) * r * r * 20.0;
+    let v = vol(&out);
+    assert!((v - want).abs() <= 1e-10 * want, "{v} {want}");
+}

@@ -306,8 +306,11 @@ const CHAIN_VOLUME: f64 = 8_760.901_882;
 /// chain's links on the r 3 rounds run on centre spines, and their rails cross smooth seams
 /// before each join: the cylinder's and the cones' parallels onto the r 3 rounds, the rounds'
 /// onto the cone and the cylinder. Each crossing's piece is refolded on its own pair and ends
-/// on the next link's section at the join. scx builds 20 faces: the 11 of the part, one per
-/// link and one per refolded piece (two). The pin's 23 (SolidCraft's eval total 21) count its
+/// on the next link's section at the join. scx builds 18 faces: the 11 of the part and one per
+/// link. The two crossing pieces run on their edges' own curves (row PF5771), which carry them
+/// since the r 3 rounds' ribs on the wall are cubics without corners (PF6100); while those ribs
+/// were polylines they turned 7e-4 rad at a corner inside each piece and the pieces were
+/// refolded, two faces more. The pin's 23 (SolidCraft's eval total 21) count its
 /// periodic faces split at their seam (five more) and one face per link (two fewer).
 #[test]
 fn the_twisted_notch_wall_rim_chain_rounds() {
@@ -315,7 +318,7 @@ fn the_twisted_notch_wall_rim_chain_rounds() {
     let out = round(&b, &picks, 1.0).unwrap().done.body;
     let (v, faces) = sound(&out);
     assert!((v - CHAIN_VOLUME).abs() < 1e-5, "{v}");
-    assert_eq!(faces, 20);
+    assert_eq!(faces, 18);
 }
 
 /// Review 1218zzHS: the chain asked from the bottom up builds the same round: each link's
@@ -327,7 +330,7 @@ fn the_twisted_notch_wall_rim_chain_asked_upward_rounds_the_same() {
     let out = round_edges(&b, edges, 1.0).unwrap().done.body;
     let (v, faces) = sound(&out);
     assert!((v - CHAIN_VOLUME).abs() < 1e-5, "{v}");
-    assert_eq!(faces, 20);
+    assert_eq!(faces, 18);
 }
 
 /// The twisted part with its rim chain's link `i` (in `twisted_rims`' order, from the top)
@@ -376,21 +379,21 @@ fn cut_at_knot(i: usize) -> (Brep, Vec<EdgeId>) {
 
 /// Rows `PF5929`, `PF5928`: the chain's top link (the wall's edge with the cylinder) cut in
 /// two at its middle knot rounds the same. Its two halves are one round on the same two
-/// supports, which is one face (row PF5929), but the refolded crossing piece of the link
-/// before (wall|r 3 round) lies on the same pair and joins the halves' group, which does not
-/// hold yet (row PF5928): each half keeps its own face, 21.
+/// supports, which is one face (row PF5929), but the crossing piece of the link before
+/// (wall|r 3 round) lies on the same pair and joins the halves' group, which does not hold yet
+/// (row PF5928): each half keeps its own face, 19, one more than the uncut chain's 18.
 #[test]
 fn the_twisted_notch_wall_rim_chain_with_a_link_cut_at_a_knot_rounds_the_same() {
     let (cut, edges) = cut_at_knot(0);
     let out = round_edges(&cut, edges, 1.0).unwrap().done.body;
     let (v, faces) = sound(&out);
     assert!((v - CHAIN_VOLUME).abs() < 1e-5, "{v}");
-    assert_eq!(faces, 21);
+    assert_eq!(faces, 19);
 }
 
 /// Row `PF5929`: a link cut at its middle knot, both halves asked, is one round face on the
 /// same two supports (row PF2489: the halves' faces on one net merge across their Join), so
-/// the chain has the same 20 faces as uncut: the upper cone's link and the bottom
+/// the chain has the same 18 faces as uncut: the upper cone's link and the bottom
 /// cylinder's.
 #[test]
 fn a_rim_chain_link_cut_at_a_knot_is_one_face() {
@@ -399,7 +402,7 @@ fn a_rim_chain_link_cut_at_a_knot_is_one_face() {
         let out = round_edges(&cut, edges, 1.0).unwrap().done.body;
         let (v, faces) = sound(&out);
         assert!((v - CHAIN_VOLUME).abs() < 1e-5, "{i}: {v}");
-        assert_eq!(faces, 20, "{i}");
+        assert_eq!(faces, 18, "{i}");
     }
 }
 

@@ -1,0 +1,106 @@
+{
+  "format": "interspace/1",
+  "id": "motor-saddle",
+  "revision": "r1",
+  "unit": "mm",
+  "frame": {
+    "origin": [
+      "0",
+      "0",
+      "0"
+    ],
+    "x": [
+      "1",
+      "0",
+      "0"
+    ],
+    "y": [
+      "0",
+      "1",
+      "0"
+    ]
+  },
+  "profiles": [
+    {
+      "id": "left",
+      "kind": "circular-opening",
+      "frame": {
+        "origin": [
+          "-7",
+          "-2.7",
+          "-6.5"
+        ],
+        "x": [
+          "1",
+          "0",
+          "0"
+        ],
+        "y": [
+          "0",
+          "1",
+          "0"
+        ]
+      },
+      "radius": "0.85",
+      "tolerance": "0.02",
+      "continuity": "none"
+    },
+    {
+      "id": "right",
+      "kind": "circular-opening",
+      "frame": {
+        "origin": [
+          "7",
+          "-2.7",
+          "-6.5"
+        ],
+        "x": [
+          "1",
+          "0",
+          "0"
+        ],
+        "y": [
+          "0",
+          "1",
+          "0"
+        ]
+      },
+      "radius": "0.85",
+      "tolerance": "0.02",
+      "continuity": "none"
+    }
+  ],
+  "permitted": [
+    {
+      "id": "outer",
+      "lo": [
+        "-9.1",
+        "-5.8",
+        "-6.6"
+      ],
+      "hi": [
+        "9.1",
+        "0.4",
+        "0.1"
+      ]
+    }
+  ],
+  "excluded": [
+    {
+      "volume": {
+        "id": "core",
+        "lo": [
+          "-3",
+          "-6",
+          "-3"
+        ],
+        "hi": [
+          "3",
+          "1",
+          "3"
+        ]
+      },
+      "clearance": "0.25"
+    }
+  ]
+}

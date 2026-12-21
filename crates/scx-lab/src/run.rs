@@ -51,7 +51,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::case::{
-    BlendKind, Case, Edges, FaceName, Node, Op, Origin, Overflow, Pick, Place, Value,
+    Bend, BlendKind, Case, Edges, FaceName, Node, Op, Origin, Overflow, Pick, Place, Value,
 };
 use crate::json::Json;
 use crate::nurbs::{Conversion, Converted};
@@ -513,10 +513,52 @@ fn in_plane(made: &Made, of: &Picked, point: [f64; 3], normal: [f64; 3]) -> Vec<
         .collect()
 }
 
+/// The edges of `made` bounding a face descended from a primitive of `of` whose bend
+/// ([`crate::case::bend_of`]) is `bend`, in id order; `Err` where an edge's bend is not proved.
+fn bent(made: &Made, of: &Picked, bend: Bend) -> Result<Vec<EdgeId>, crate::case::BendUndecided> {
+    let mut out = Vec::new();
+    for e in made.body.edges() {
+        if !e.fins().any(|f| picked_face(made, f.face, of)) {
+            continue;
+        }
+        if crate::case::bend_of(&made.body, e.id())? == Some(bend) {
+            out.push(e.id());
+        }
+    }
+    Ok(out)
+}
+
+/// The edges of `made` between two faces descended from one loft of `of`'s primitives, at a
+/// corner of its first section ([`crate::loft::Loft::is_seam`]), in id order.
+fn loft_seams(case: &Case, made: &Made, of: usize) -> Vec<EdgeId> {
+    let mut out = BTreeSet::new();
+    for n in case.primitives(of) {
+        let Some(Node::Loft(l)) = case.nodes.get(n) else {
+            continue;
+        };
+        let set = case.picked(Pick::Shape(n));
+        let corners = l.corners();
+        out.extend(
+            made.body
+                .edges()
+                .filter(|e| {
+                    e.fins().all(|f| picked_face(made, f.face, &set))
+                        && l.is_seam(
+                            &corners,
+                            [e.start().point().to_array(), e.end().point().to_array()],
+                        )
+                })
+                .map(scx_brep::Edge::id),
+        );
+    }
+    out.into_iter().collect()
+}
+
 /// The edges the blend node `i` takes from its input `m`, over every selection in `from`, in
 /// id order and once each: those between the faces the two sides of a `between` pick
 /// ([`joint`]), refused where the two overlap, or those of the faces in a plane
-/// ([`in_plane`]); refused where a selection finds none.
+/// ([`in_plane`]), or those of one bend ([`bent`]), refused where one is not proved; refused
+/// where a selection finds none.
 fn blend_edges(case: &Case, i: usize, m: &Made, from: &[Edges]) -> Result<Vec<EdgeId>, NotMade> {
     let mut all = BTreeSet::new();
     for &sel in from {
@@ -541,6 +583,9 @@ fn blend_edges(case: &Case, i: usize, m: &Made, from: &[Edges]) -> Result<Vec<Ed
                     .filter(|e| b.contains(e))
                     .collect()
             }
+            Edges::Bent { of, bend } => bent(m, &case.picked(Pick::Shape(of)), bend)
+                .map_err(|_| lab_refusal(i, "lab_bend_undecided"))?,
+            Edges::LoftSeams { of } => loft_seams(case, m, of),
         };
         if edges.is_empty() {
             return Err(lab_refusal(i, "lab_no_edges"));
@@ -557,7 +602,8 @@ fn blend_edges(case: &Case, i: usize, m: &Made, from: &[Edges]) -> Result<Vec<Ed
 ///
 /// # Errors
 ///
-/// The input not made, the selection refused (`lab_between_overlaps`, `lab_no_edges`),
+/// The input not made, the selection refused (`lab_between_overlaps`, `lab_no_edges`,
+/// `lab_bend_undecided`),
 /// `lab_nurbs_unconverted` for a conversion that fails, or `lab_not_a_blend` for a node that
 /// is not a blend.
 pub fn blend_targets(case: &Case, node: usize, mode: Mode) -> Result<(Brep, Vec<EdgeId>), NotMade> {
@@ -681,6 +727,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             let f = frame(&t.at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
             crate::taper::build(t, i, &f, cx).map(|b| Made::new(b, i, &[]))
         }
+        Some(Node::Loft(l)) => crate::loft::build(l, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Boolean {
             op: Op::Imprint,
             a,
@@ -979,21 +1026,27 @@ fn build_all(
 ) -> (Built, Option<Conversion>) {
     let doc = scx_brep::Document::default();
     let settings = Settings::new().with_proofs(mode.proofs());
+    // the NURBS twin's final operation runs with geometry promotion disabled (PF6194), so it
+    // takes the NURBS routes rather than proving its converted faces analytic again
+    let twin = settings.with_geometry_promotion_disabled(true);
     let need = needed(case);
     let last = case.nurbs().then(|| case.final_operation()).flatten();
     let mut conversion = None;
     let mut built: Built = Vec::new();
     for i in 0..case.nodes.len() {
-        let r = need.contains(&i).then(|| {
-            let mut cx = Cx::new(&doc, &settings, scratch, stop, &NoTrace);
-            match &last {
-                Some((n, inputs)) if *n == i => {
-                    let (r, c) = build_converted(case, i, inputs, &mut built, &mut cx);
-                    conversion = Some(c);
-                    r
-                }
-                _ => build(case, i, &built, &mut cx),
+        let r = need.contains(&i).then(|| match &last {
+            Some((n, inputs)) if *n == i => {
+                let mut cx = Cx::new(&doc, &twin, scratch, stop, &NoTrace);
+                let (r, c) = build_converted(case, i, inputs, &mut built, &mut cx);
+                conversion = Some(c);
+                r
             }
+            _ => build(
+                case,
+                i,
+                &built,
+                &mut Cx::new(&doc, &settings, scratch, stop, &NoTrace),
+            ),
         });
         built.push(r);
     }
@@ -1012,6 +1065,7 @@ fn build_converted(
 ) -> (Result<Made, NotMade>, Conversion) {
     let mut c = Conversion {
         node: i,
+        promotion: cx.promotes(),
         ..Conversion::default()
     };
     let mut kept = Vec::new();
@@ -1155,9 +1209,147 @@ pub fn run_mode_timed(
     stop: &Stop,
     clock: &dyn Fn() -> f64,
 ) -> (ModeReport, Option<Brep>, Timing) {
-    let t0 = clock();
-    let mut scratch = Scratch::new();
-    let (built, conversion) = build_all(case, mode, &mut scratch, stop);
+    Build::new(case, mode, stop, clock).report(case, scope, stop, clock)
+}
+
+/// A case's nodes built under one mode, once (lab-one-build-1, Brett 12-20): the viewer shows
+/// the shown body from it at once ([`Build::shown`]), then reports on the same build at any
+/// scope ([`Build::report`]: Feature after each edit, Full on the button), and the pin
+/// comparison takes that report and body rather than building again. [`run_mode_timed`] is
+/// the two in a row, so a report made this way is the one it gives.
+pub struct Build {
+    mode: Mode,
+    built: Built,
+    conversion: Option<Conversion>,
+    /// The build's scratch, kept for the reports: their work is charged on top of the build's,
+    /// as one run charges it (a memo hit charges as the recompute, so a second report's work
+    /// is the first's).
+    scratch: Scratch,
+    /// The build's seconds on the caller's clock.
+    seconds: f64,
+    /// The work the build charged.
+    charged: u64,
+}
+
+impl std::fmt::Debug for Build {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Build")
+            .field("mode", &self.mode)
+            .field("nodes", &self.built.len())
+            .field("seconds", &self.seconds)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The builds ([`Build::new`]) this process has made: a test's count of how often a case was
+/// built (the viewer builds scx once per input, its comparison none).
+static BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many builds ([`Build::new`], and so [`run_mode_timed`]) this process has made.
+#[must_use]
+pub fn builds_made() -> u64 {
+    BUILDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Build {
+    /// Builds every node `case`'s shown shape and expectations need under `mode`, polling
+    /// `stop`, timed by `clock`.
+    #[must_use]
+    pub fn new(case: &Case, mode: Mode, stop: &Stop, clock: &dyn Fn() -> f64) -> Self {
+        BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let t0 = clock();
+        let mut scratch = Scratch::new();
+        let (built, conversion) = build_all(case, mode, &mut scratch, stop);
+        Self {
+            mode,
+            built,
+            conversion,
+            charged: scratch.charged(),
+            scratch,
+            seconds: clock() - t0,
+        }
+    }
+
+    /// The mode it was built under.
+    #[must_use]
+    pub const fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// The build's seconds on the clock it was given.
+    #[must_use]
+    pub const fn seconds(&self) -> f64 {
+        self.seconds
+    }
+
+    /// The shown shape's body and its faces' origins, as [`shown_made_until`] gives them for
+    /// `case` with its expectations set aside: the first failure among the nodes the shown
+    /// shape needs, else its body (an expectation's own failure does not hide it).
+    ///
+    /// # Errors
+    ///
+    /// The first shape the shown one needs that was not made.
+    pub fn shown(
+        &self,
+        case: &Case,
+    ) -> Result<(&Brep, BTreeMap<FaceId, BTreeSet<usize>>), NotMade> {
+        let shown = case.shown().ok_or_else(|| lab_refusal(0, "lab_no_shape"))?;
+        let mut alone = case.clone();
+        alone.expects.clear();
+        let need = needed(&alone);
+        if let Some(Some(Err(e))) = self
+            .built
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| need.contains(i))
+            .map(|(_, b)| b)
+            .find(|b| matches!(b, Some(Err(_))))
+        {
+            return Err(e.clone());
+        }
+        match self.built.get(shown) {
+            Some(Some(Ok(m))) => {
+                let tags = m
+                    .tags
+                    .iter()
+                    .map(|(f, o)| (*f, o.iter().map(|o| o.node).collect()))
+                    .collect();
+                Ok((&m.body, tags))
+            }
+            Some(Some(Err(e))) => Err(e.clone()),
+            _ => Err(lab_refusal(shown, "lab_operand_unbuilt")),
+        }
+    }
+
+    /// The lab's report of `case` (the one built) at `scope`: the shown body's counts, kinds,
+    /// volume and area, its check and the expectations', polling `stop`; with the shown body
+    /// where the report is made, and the parts timed by `clock` (the build's own seconds as
+    /// [`Timing::build`]).
+    #[must_use]
+    pub fn report(
+        &mut self,
+        case: &Case,
+        scope: Scope,
+        stop: &Stop,
+        clock: &dyn Fn() -> f64,
+    ) -> (ModeReport, Option<Brep>, Timing) {
+        report_on(self, case, scope, stop, clock)
+    }
+}
+
+fn report_on(
+    b: &mut Build,
+    case: &Case,
+    scope: Scope,
+    stop: &Stop,
+    clock: &dyn Fn() -> f64,
+) -> (ModeReport, Option<Brep>, Timing) {
+    let mode = b.mode;
+    let built = &b.built;
+    let conversion = b.conversion.clone();
+    let scratch = &mut b.scratch;
+    // this report's own work on top of the build's, whatever reports ran before it
+    let before = scratch.charged();
     let t1 = clock();
     let mut t2 = t1;
     let doc = scx_brep::Document::default();
@@ -1236,17 +1428,17 @@ pub fn run_mode_timed(
         report.counts = Some(counts(&m.body));
         report.surfaces = surfaces(&m.body);
         report.volume = RelAccuracy::new(VOLUME_ACCURACY).ok().and_then(|acc| {
-            scx_mass::volume(&m.body, acc, &mut scratch, &mut Budget::unlimited(), stop)
+            scx_mass::volume(&m.body, acc, scratch, &mut Budget::unlimited(), stop)
                 .ok()
                 .map(|e| (e.value, e.error))
         });
         report.area = RelAccuracy::new(VOLUME_ACCURACY).ok().and_then(|acc| {
-            scx_mass::area(&m.body, acc, &mut scratch, &mut Budget::unlimited(), stop)
+            scx_mass::area(&m.body, acc, scratch, &mut Budget::unlimited(), stop)
                 .ok()
                 .map(|e| (e.value, e.error))
         });
         t2 = clock();
-        if let Some((f, u)) = case.shown().and_then(|s| check(s, &mut scratch)) {
+        if let Some((f, u)) = case.shown().and_then(|s| check(s, scratch)) {
             report.findings = f;
             report.undecided = u;
         }
@@ -1256,7 +1448,7 @@ pub fn run_mode_timed(
         let n = e.node;
         let Some(m) = made(n) else { continue };
         if e.clean
-            && let Some((f, u)) = check(n, &mut scratch)
+            && let Some((f, u)) = check(n, scratch)
             && (!f.is_empty() || u > 0)
         {
             invalid = true;
@@ -1279,7 +1471,7 @@ pub fn run_mode_timed(
         }
     }
     let t3 = clock();
-    report.work = scratch.charged();
+    report.work = b.charged + (scratch.charged() - before);
     report.outcome = if let Some(n) = &report.not_made {
         Outcome {
             rank: 0,
@@ -1312,7 +1504,7 @@ pub fn run_mode_timed(
         .map(|m| m.body.clone())
         .filter(|_| report.not_made.is_none());
     let timing = Timing {
-        build: t1 - t0,
+        build: b.seconds,
         measure: t2 - t1,
         check: t3 - t2,
     };

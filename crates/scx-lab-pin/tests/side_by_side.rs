@@ -254,11 +254,11 @@ fn each_part_is_timed_by_the_callers_clock_and_never_reaches_the_point() {
     assert_eq!(
         timed.timing,
         Timing {
-            scx: scx_lab::run::Timing {
+            scx: Some(scx_lab::run::Timing {
                 build: 1.0,
                 measure: 1.0,
                 check: 1.0,
-            },
+            }),
             pin: PinTiming {
                 build: 1.0,
                 check: 1.0,
@@ -271,7 +271,18 @@ fn each_part_is_timed_by_the_callers_clock_and_never_reaches_the_point() {
             scx_check_of_pin: 0.0,
         }
     );
-    assert_eq!(still.timing, Timing::default());
+    // the program's comparison builds scx itself: its stages are there, at nought
+    assert_eq!(
+        still.timing,
+        Timing {
+            scx: Some(scx_lab::run::Timing {
+                build: 0.0,
+                measure: 0.0,
+                check: 0.0,
+            }),
+            ..Timing::default()
+        }
+    );
     let j = timed.timing_json();
     assert_eq!(j.get("pin_record_s").and_then(Json::num), Some(1.0));
     assert_eq!(j.get("compare_s").and_then(Json::num), Some(1.0));
@@ -279,8 +290,8 @@ fn each_part_is_timed_by_the_callers_clock_and_never_reaches_the_point() {
 
 /// PF5926: the sphere-box round, where the pin cuts the rounds scx keeps whole (the pin
 /// writes each rolling-ball round as NURBS pieces, three of the four cut in two; scx one
-/// torus a side, the +x side cut by the sphere's seam). The face lists differ (11 against
-/// 13 faces) but, faces joined across split edges, the ten patches agree, the pin's NURBS
+/// torus a side, whole since PF6154 turns the sphere's seam to the chain's corner). The face
+/// lists differ (10 against 13 faces) but, faces joined across split edges, the ten patches agree, the pin's NURBS
 /// rounds are recognised as scx's tori, and every crease piece is proved within reach (the
 /// pin's corner edges within their stated tolerance): the same shape, split otherwise.
 #[test]
@@ -294,7 +305,7 @@ fn the_sphere_box_round_is_the_same_shape_split_otherwise() {
     );
     let shape = s.shape.as_ref().unwrap().as_ref().unwrap();
     assert!(shape.same() && shape.split_differs());
-    assert_eq!(shape.layouts.map(|l| l.faces), [11, 13]);
+    assert_eq!(shape.layouts.map(|l| l.faces), [10, 13]);
     assert_eq!(shape.layouts.map(|l| l.patches), [10, 10]);
     assert_eq!(shape.lone_patches, [0, 0]);
     assert_eq!(shape.pieces[0], shape.pieces[1]);

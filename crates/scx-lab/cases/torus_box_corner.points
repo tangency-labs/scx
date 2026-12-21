@@ -1,41 +1,39 @@
 points 1
-pin 64e7045992
+pin 040be9a512
 
 point curves
-  note The curved edges rounded 0.5. The pin builds; scx refuses (blend_mitre).
+  note The curved edges rounded 0.5: measures match, 15 faces versus 16 (scx refused blend_mitre before row PF5935: a mitre rib ending 2.3e-15 short of the shared row on one of the mirror-image corners).
   row PF5935
   mode sample
   param edges curves
   param half 16.0
   param nurbs off
   param r 0.5
-  pin {"area":3842.711482992825,"edges":37,"faces":16,"outcome":"valid","rank":4,"vertices":21,"volume":7578.000836822421}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+  pin {"area":3842.711482491844,"edges":37,"faces":16,"outcome":"valid","rank":4,"vertices":21,"volume":7578.00083682244}
+  expect match
 
 point corner_1
-  note The corner of three rounds, r 1: scx builds a body its check refuses; the pin refuses (NotSolidBecause).
-  row PF5935
+  note The corner of three rounds, r 1: both build valid bodies (the crease fixed, row PF5935), but scx's is 1.2 mm3 (1.6e-4) above the pin's: scx's corner fill cuts the upright round at constant height, the pin's follows the rolling ball (7545.051 integrated; edges 0.59 apart).
+  row PF6158
   mode sample
   param edges corner
   param half 16.0
   param nurbs off
   param r 1.0
-  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":5,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  pin {"area":3784.1322795635824,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7545.0506341699975}
   expect known
-  scx {"area":3784.163185072532,"edges":63,"faces":27,"outcome":"invalid","rank":1,"vertices":36,"volume":7546.3387646610445}
+  scx {"area":3784.1697054962065,"edges":63,"faces":27,"outcome":"warned","rank":3,"vertices":36,"volume":7546.250212322601}
 
 point corner_half
-  note The corner, r 0.5: scx's body fails its check; the pin builds, 0.067 mm3 below.
+  note The corner, r 0.5: measures match, corner setback differs (PF6158); scx's crease fixed (row PF5935).
   row PF5935
   mode sample
   param edges corner
   param half 16.0
   param nurbs off
   param r 0.5
-  pin {"area":3836.2197397942914,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7579.967353435823}
-  expect known
-  scx {"area":3836.225007855201,"edges":63,"faces":27,"outcome":"invalid","rank":1,"vertices":36,"volume":7580.034161500318}
+  pin {"area":3836.2197397942914,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7579.967353435822}
+  expect match
 
 point unblended
   note The torus less the box, no round: the same body on both.

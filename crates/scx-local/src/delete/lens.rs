@@ -453,7 +453,7 @@ fn across_seam(
     }
     let mut patch = patch.ok_or(LocalDefect::NoBox)?;
     for (e, (c, i)) in extended {
-        if let Some(more) = spoke_growth(body, work.held, e, &c, i)? {
+        if let Some(more) = spoke_growth(body, work.held, e, &c, i, None)? {
             patch = patch.union(more);
         }
         plan.spokes.insert(e, (c, i));

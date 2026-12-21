@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 /// The workspace crates whose source can change a body scx gives a client: every member under
-/// `crates/` but the test ones ([`OUTSIDE`]). A test fails when a member is in neither list.
+/// `crates/` but the test ones and the field prototypes ([`OUTSIDE`]). A test fails when a member is in neither list.
 pub const KERNEL_CRATES: &[&str] = &[
     "scx-algo",
     "scx-blend",
@@ -70,8 +70,19 @@ pub const KERNEL_CRATES: &[&str] = &[
 ];
 
 /// The workspace members no client body is computed with: the test oracles, the differential
-/// tests and the workspace's own tooling.
-pub const OUTSIDE: &[&str] = &["scx-testkit", "scx-difftest", "xtask"];
+/// tests, the workspace's own tooling and the implicit-field prototypes (PR #174), which query
+/// finished bodies but build none and which `layers.txt` lists after every kernel crate, so no
+/// kernel crate can depend on them. A change to them leaves clients' cached bodies valid.
+pub const OUTSIDE: &[&str] = &[
+    "scx-testkit",
+    "scx-difftest",
+    "xtask",
+    "scx-field",
+    "scx-field-eval",
+    "scx-field-mesh",
+    "scx-field-gpu",
+    "scx-hybrid",
+];
 
 /// The workspace files every crate is built with: the locked dependency versions, the
 /// workspace settings (profiles, lints), the build flags (rustflags can change floats) and the

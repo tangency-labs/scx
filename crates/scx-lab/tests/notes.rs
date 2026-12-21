@@ -499,3 +499,39 @@ fn rows_and_the_page() {
     assert!(r5 < r2, "newest first");
     assert!(p.contains("<a href=\"./\">"));
 }
+
+/// A known point turned to a derived truth (PF6093): a fix only where scx's body moved;
+/// scx's body unchanged is a derived expectation recorded (review 1220zzLS).
+#[test]
+fn known_to_truth_is_a_fix_only_where_scx_moved() {
+    let pin = outcome(true, 63.0, 6, None);
+    let words = |before: Outcome, after: Outcome| {
+        let old = snap(
+            1,
+            vec![case(vec![point("a", "2.0", "known", before, pin.clone())])],
+            &[],
+        );
+        let new = snap(
+            2,
+            vec![case(vec![point("a", "2.0", "truth", after, pin.clone())])],
+            &[],
+        );
+        entry(Some(&old), &new, &[]).cases.join("\n")
+    };
+    let same = words(outcome(true, 64.0, 6, None), outcome(true, 64.0, 6, None));
+    assert!(
+        same.contains("(a derived expectation recorded: scx built it already)")
+            && !same.contains("fixed"),
+        "{same}"
+    );
+    let moved = words(outcome(true, 64.5, 6, None), outcome(true, 64.0, 6, None));
+    assert!(
+        moved.contains("(fixed: scx now builds the derived truth the pin misses)"),
+        "{moved}"
+    );
+    let refused = words(
+        outcome(false, 0.0, 0, Some("Status")),
+        outcome(true, 64.0, 6, None),
+    );
+    assert!(refused.contains("(fixed: scx now builds"), "{refused}");
+}

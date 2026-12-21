@@ -1157,6 +1157,53 @@ pub(crate) fn is_round(t: &Touch, s: &Surface, tol: f64) -> Option<ExactRound> {
                 && (tor.minor().mm() - t.r).abs() <= tol)
                 .then_some(ExactRound::Torus(tor))
         }
+        // a spindle torus's apple band (row `PF5959`): the ball's centre circle nearer the axis
+        // than the ball, which [`revolve`] turns as the exact revolution of the arc itself
+        Surface::Procedural(ref p) if t.sect.circle => {
+            let scx_surface::Definition::Revolution(rev) = p.definition() else {
+                return None;
+            };
+            let view = rev.spindle_within(tol)?;
+            if view.generator_part()? != scx_surface::TorusPart::Apple {
+                return None;
+            }
+            let a: Vec3 = t.sect.frame.y().into();
+            let o = view.frame().origin();
+            let d = o - t.sect.frame.origin();
+            if !((d - a * t.c.y).length() <= tol
+                && Vec3::from(view.frame().z()).cross(a).length() <= 1e-9
+                && (view.major().mm() - t.c.x).abs() <= tol
+                && (view.minor().mm() - t.r).abs() <= tol)
+            {
+                return None;
+            }
+            // its sense, as a torus's: forward where the face's normal points away from the
+            // tube's centre (read at the middle of its domain, on the apple, off the axis)
+            let uv = s
+                .domain()
+                .working(
+                    scx_num::domain::Clamp::Sample,
+                    scx_num::domain::Clamp::Sample,
+                )
+                .mid();
+            let at = s.point(uv);
+            let n: Vec3 = s.normal(uv, ABOVE)?.into();
+            let za: Vec3 = view.frame().z().into();
+            let w = at - o;
+            let radial = w - za * w.dot(za);
+            let k = o + radial * (view.major().mm() / radial.length());
+            let away = n.dot(at - k);
+            if away.is_nan() || away.abs() <= 0.5 * t.r {
+                return None;
+            }
+            let sense = if away > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            scx_surface::blend::SpindleRound::new(*view.frame(), view.major(), view.minor(), sense)
+                .map(ExactRound::Spindle)
+        }
         // the ball's: about C (a kept cylinder's arc sweeps a cylinder along it too)
         Surface::Cylinder(c) if !t.sect.circle => {
             let za: Vec3 = c.frame().z().into();
@@ -1525,12 +1572,18 @@ pub(crate) fn cut_strip(
         .iter()
         .filter(|(c, _)| matches!(c.reach, Reach::Within(_)))
     {
-        let read = match analytic_reading(&c.by, res, budget, cx.stop) {
-            Ok(r) => r,
-            Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
-            Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
-            // not read: the strip's faces on the end cannot be told, so it is not kept
-            Err(_) => return Ok(None),
+        // With geometry promotion disabled (PF6194) the cuts' Booleans keep the end's net,
+        // so its faces are found on the end's own surface and no reading is made.
+        let read = if cx.promotes() {
+            match analytic_reading(&c.by, res, budget, cx.stop) {
+                Ok(r) => r,
+                Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
+                Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
+                // not read: the strip's faces on the end cannot be told, so it is not kept
+                Err(_) => return Ok(None),
+            }
+        } else {
+            None
         };
         ends_by.push((&c.by, read));
     }

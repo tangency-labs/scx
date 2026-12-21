@@ -96,10 +96,11 @@ fn box_sphere_cap_rounded_arcs_match_the_pin() {
 /// distance to the neighbour's ball centres). Area 2290.511207580, volume (each piece's
 /// integrand times `p . n`: 10, 15, `1 + 9 cos t + q sin t`, over 3) 7895.887371890.
 ///
-/// The area holds the ribs where two rounds meet as built: each is marched to 5e-6 (Owed
-/// `RibTangentEnd`) and its pcurves' parabolas enclose 2.2e-8 more of each round than the
-/// symmetry plane does (scx 2290.5112081, read from the stored pcurves apart from `scx_mass`),
-/// so the area is held to 1e-6. The pin's 2290.5115543 is 3.5e-4 high
+/// The area holds the ribs where two rounds meet as built: each is marched at 5e-6 (Owed
+/// `RibTangentEnd`) into a cubic whose spans keep within 5e-8 of the cut, and its pcurves
+/// enclose about 1.8e-8 more of each round than the symmetry plane does (scx 2290.5112080;
+/// the 706-span polylines before them enclosed 2.2e-8 more, 2290.5112081, read from the stored
+/// pcurves apart from `scx_mass`), so the area is held to 1e-6. The pin's 2290.5115543 is 3.5e-4 high
 /// (docs/12 `pin-round-area-high-on-box-sphere-cap`).
 #[test]
 fn box_sphere_cap_rounded_arcs_have_the_closed_form_area_and_volume() {
@@ -133,6 +134,121 @@ fn box_sphere_cap_rounded_arcs_have_the_closed_form_area_and_volume() {
     let (a, _) = m.area.unwrap_or_else(|| unreachable!("{m:?}"));
     assert!((v - volume).abs() <= 1e-10 * volume, "{v} {volume}");
     assert!((a - area).abs() <= 1e-6, "{a} {area}");
+}
+
+/// Adaptive Simpson over `[a, b]` to `tol`, on 64 panels: the integrands below have kinks where one bound
+/// takes over from another, which a fixed rule converges on only as `h^2`.
+fn adaptive(f: &dyn Fn(f64) -> f64, a: f64, b: f64, tol: f64) -> f64 {
+    fn step(
+        f: &dyn Fn(f64) -> f64,
+        ab: (f64, f64),
+        fs: (f64, f64, f64),
+        tol: f64,
+        depth: u32,
+    ) -> f64 {
+        let ((a, b), (fa, fm, fb)) = (ab, fs);
+        let m = (a + b) / 2.0;
+        let (l, r) = (f((a + m) / 2.0), f((m + b) / 2.0));
+        let whole = (b - a) / 6.0 * (fa + 4.0 * fm + fb);
+        let halves = (b - a) / 12.0 * (fa + 4.0 * l + 2.0 * fm + 4.0 * r + fb);
+        if depth == 0 || (halves - whole).abs() <= 15.0 * tol {
+            return halves + (halves - whole) / 15.0;
+        }
+        step(f, (a, m), (fa, l, fm), tol / 2.0, depth - 1)
+            + step(f, (m, b), (fm, r, fb), tol / 2.0, depth - 1)
+    }
+    // 64 panels first, so a part of the range the integrand is nonzero on is not missed by
+    // the first five samples
+    let n = 64;
+    (0..n)
+        .map(|i| {
+            let (p, q) = (
+                a + (b - a) * f64::from(i) / f64::from(n),
+                a + (b - a) * f64::from(i + 1) / f64::from(n),
+            );
+            step(
+                f,
+                (p, q),
+                (f(p), f((p + q) / 2.0), f(q)),
+                tol / f64::from(n),
+                40,
+            )
+        })
+        .sum()
+}
+
+/// `box_sphere_cap`'s 24 arcs chamfered `d` with each foot at `turn(d)` radians round the
+/// sphere's great circle from the edge (the plane's foot `d` from it): what the body keeps.
+///
+/// The arc on `z = a` is a circle of radius `rho = sqrt(R^2 - a^2)` about the z axis, so the
+/// plane square to it is a meridian plane, where the sphere is a great circle: every station
+/// has the same section, and the chamfer is the cone about the axis through the plane's foot
+/// `(rho - d, a)` and the sphere's `(R sin t1, R cos t1)`, `t1 = acos(a/R) + turn(d)`. The
+/// face's wedge `W_z` (between the plane, the sphere and the cone) is cut by the body: over
+/// the square `|x|, |y| <= a` it spans `z` from the cone to the plane or the sphere, so
+/// `V = integral of r l(r) Phi(r) dr`, `Phi(r) = 2 pi - 8 acos(a/r)` the circle's angle in the
+/// square. Two arcs meeting at a sharp cube edge, e.g. at `(a, rho', a)`, take the same
+/// material near it: the two wedges' common part `O` is the integral over `(x, y)` of the `z`
+/// in `W_z` with `x` above the other cone (`sqrt(y^2 + z^2)` past the radius where that cone is
+/// at height `x`). No point lies in three wedges: each keeps within `a - z2` (0.77) of its face, and a point with
+/// all three coordinates past `z2` is outside the ball.
+/// The body keeps the cube and ball in common less `6 V - 24 O`.
+fn box_sphere_cap_chamfered(d: f64, turn: impl Fn(f64) -> f64) -> f64 {
+    let (a, big_r) = (10.0_f64, 15.0_f64);
+    let pi = core::f64::consts::PI;
+    let rho = (big_r * big_r - a * a).sqrt();
+    let t1 = fmath::acos(a / big_r) + turn(d);
+    let (r1, r2, z2) = (rho - d, big_r * fmath::sin(t1), big_r * fmath::cos(t1));
+    let slope = (a - z2) / (r2 - r1);
+    let cone = move |r: f64| a - (r - r1) * slope;
+    let top = move |rr: f64| a.min((big_r * big_r - rr).max(0.0).sqrt());
+    let ring = |r: f64| r * (top(r * r) - cone(r)).max(0.0) * (2.0 * pi - 8.0 * fmath::acos(a / r));
+    let wedge = simpson(ring, r1, rho, 20_000) + simpson(ring, rho, r2, 20_000);
+    let column = |x: f64, y: f64| {
+        let rz2 = x * x + y * y;
+        let mut low = cone(rz2.sqrt());
+        let past = r1 + (a - x) / slope;
+        if past > y {
+            low = low.max((past * past - y * y).sqrt());
+        }
+        (top(rz2) - low).max(0.0)
+    };
+    let common = adaptive(
+        &|y| adaptive(&|x| column(x, y), z2, a, 1e-13),
+        0.0,
+        a,
+        1e-11,
+    );
+    // the cube and the ball in common (box_sphere_cap_unblended_is_the_ball_less_six_caps)
+    let h = big_r - a;
+    let lens = |x: f64| {
+        let c2 = big_r * big_r - x * x;
+        let c = c2.sqrt();
+        c2 * pi / 2.0 - (a * (c2 - a * a).max(0.0).sqrt() + c2 * fmath::asin((a / c).min(1.0)))
+    };
+    let body = 4.0 / 3.0 * pi * big_r * big_r * big_r - 6.0 * pi * h * h * (3.0 * big_r - h) / 3.0
+        + 12.0 * simpson(lens, a, rho, 200_000);
+    body - (6.0 * wedge - 24.0 * common)
+}
+
+/// G, the 24 arcs chamfered 1 (row PF5987): each foot 1 along its face's section square to the
+/// arc (Brett's ruling D59), so 1/15 rad round the sphere: 7838.941131178 by adaptive
+/// Gauss-Kronrod to 1e-10 (`bsc2.py`, PF5987; these Simpson figures within 3e-8 of it). scx
+/// builds it to 1e-9. The pin's 7838.932004104 is the chord law, each sphere foot the straight
+/// 1 from the edge (`2 asin(1/30)` round), to 1e-9 by the same integrals: docs/12
+/// `chamfer-section-chord-setback`, which differs on purpose.
+#[test]
+fn box_sphere_cap_chamfered_arcs_have_the_d59_volume() {
+    let along = box_sphere_cap_chamfered(1.0, |d| d / 15.0);
+    let chord = box_sphere_cap_chamfered(1.0, |d| 2.0 * fmath::asin(d / 30.0));
+    assert!((along - 7_838.941_131_178).abs() <= 1e-7, "{along}");
+    assert!(
+        (chord - 7_838.932_004_104).abs() <= 1e-7,
+        "the pin's chord law: {chord}"
+    );
+    let (v, faces) = built(BOX_SPHERE_CAP, &[("blend", text("chamfer"))]);
+    assert!((v - along).abs() <= 1e-6, "{v} {along}");
+    assert_eq!(faces, 38);
 }
 
 const HOLE_RIM_OVER_ROUND: &str = include_str!("../cases/hole_rim_over_round.rhai");
@@ -171,6 +287,21 @@ fn a_rounds_face_keeps_the_origins_of_the_faces_it_joins() {
     assert_eq!(faces, 10);
     let (v, _) = built(HOLE_RIM_OVER_ROUND, &[]);
     assert!((v - 21698.958397).abs() <= 1e-6, "{v}");
+}
+
+/// H, the whole rim chamfered 0.5 (row PF5986): each foot 0.5 along its face's section in the
+/// plane square to the rim (Brett's ruling D59). The section integrator of PF5366 (`hrim3.py`:
+/// the wedge's section in each normal plane of the rim, swept, 10-point Gauss on 8 and 16
+/// panels per quarter, 50 to 400 chords per face section) gives 23150.293600 at every
+/// resolution from 100 chords on (23150.293602 at 50), the base 23154.281738 less 3.988138.
+/// scx builds 9 faces at it (6e-6 high under Sample). The pin's 23150.323154 (10 faces) holds
+/// the setback at every station, short on the round: docs/12
+/// `chamfer-held-at-feet-short-on-a-round`.
+#[test]
+fn hole_rim_over_round_small_chamfer_has_the_d59_volume() {
+    let (v, faces) = built(HOLE_RIM_OVER_ROUND, &[("d", Value::Num(0.5))]);
+    assert!((v - 23_150.293_600).abs() <= 2e-5, "{v}");
+    assert_eq!(faces, 9);
 }
 
 /// E4, `torus(frame, R, r)`: a ring torus, volume 2 pi^2 R r^2 and one face.
@@ -325,4 +456,114 @@ fn six_edge_vertex_concave_and_convex_rounds_balance() {
         "{concave} {convex}"
     );
     assert!(concave > 4000.0, "{concave}");
+}
+
+/// The volume of [`overflowed_disc`] less a through bite of radius `b` centred on the rim
+/// (`big_r` from the axis): the bite is vertical, so at each height it takes the lens where the
+/// disc's section circle (radius `rho(z)`) and the bite's circle meet. With `z = h - r + r sin t`
+/// the section's radius is `k + r cos t` and `dz = r cos t dt`, smooth up to the top, so
+/// composite Simpson in `t` converges fast; the lens is the two circular segments'
+/// closed form, zero above where the section circle stops reaching the bite.
+fn bitten_disc(big_r: f64, h: f64, r: f64, b: f64, keep: bool) -> f64 {
+    let pi = core::f64::consts::PI;
+    let c = if keep {
+        (r * r - (r - h) * (r - h)).sqrt()
+    } else {
+        r
+    };
+    let k = big_r - c;
+    let lens = |a: f64| {
+        let d = big_r;
+        let x = (d * d + a * a - b * b) / (2.0 * d);
+        let y = (d * d + b * b - a * a) / (2.0 * d);
+        let q = (-d + a + b) * (d + a - b) * (d - a + b) * (d + a + b);
+        a * a * fmath::acos((x / a).clamp(-1.0, 1.0))
+            + b * b * fmath::acos((y / b).clamp(-1.0, 1.0))
+            - 0.5 * q.max(0.0).sqrt()
+    };
+    // the arc covers the whole wall here (`r > h`): from the bottom to the top
+    let t0 = fmath::asin((r - h) / r);
+    let slice = |t: f64| {
+        let rho = k + r * fmath::cos(t);
+        (pi * rho * rho - lens(rho)) * r * fmath::cos(t)
+    };
+    // the bite's lens starts where the section circle reaches it (`rho = R - b`): split there,
+    // so each piece is smooth
+    let tk = fmath::acos(((c - b) / r).clamp(-1.0, 1.0)).clamp(t0, pi / 2.0);
+    simpson(slice, t0, tk, 4000) + simpson(slice, tk, pi / 2.0, 4000)
+}
+
+/// Row PF6105, `disc_rim_overflow` kept (`keep_edges`) where the ball's centre circle (radius
+/// `R - c`, `c = sqrt(r^2 - (r - h)^2)`) is nearer the axis than the ball's radius: a spindle
+/// torus, whose round is a band of its apple (the region taken, from `rho = R - c` out to the
+/// rim, never reaches the axis). At r 22 over the 20 wall the spindle ends at `R = r + c =
+/// 43.909`: R 42 (spindle, Brett's report 1777b642), 43.909 (at the boundary, a horn torus
+/// within the resolution), 44 (ring), and the existing point r 30 at R 50 (spindle), each with
+/// and without the bite, against the closed form and its lens integral.
+#[test]
+fn spindle_kept_rounds_have_their_closed_forms() {
+    const DISC: &str = include_str!("../cases/disc_rim_overflow.rhai");
+    let edge = 22.0 + 480f64.sqrt();
+    for (big_r, r) in [(42.0, 22.0), (edge, 22.0), (44.0, 22.0), (50.0, 30.0)] {
+        let at = |b: f64| {
+            [
+                ("R", Value::Num(big_r)),
+                ("r", Value::Num(r)),
+                ("b", Value::Num(b)),
+                ("overflow", text("keep_edges")),
+            ]
+        };
+        let (v, _) = built(DISC, &at(0.0));
+        let want = overflowed_disc(big_r, 20.0, r, true);
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "R {big_r} r {r}: {v} {want}"
+        );
+        let (v, _) = built(DISC, &at(10.0));
+        let want = bitten_disc(big_r, 20.0, r, 10.0, true);
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "R {big_r} r {r} bite: {v} {want}"
+        );
+    }
+}
+
+const TAPERED_STADIUM: &str = include_str!("../cases/tapered_stadium.rhai");
+
+/// T, the stadium top's outline rounded 1 at rise 10 (row PF5989): the body is its own mirror
+/// image in `y = 0` and in `x = 15`, so the round's four ends, where the side walls' rounds
+/// (convex) run into the bosses' fillets (concave) at the walls' tangent points, are the same.
+/// scx builds the four alike to 1e-9 (each end in the box 9 x 7 x 5 at its corner,
+/// 167.837980972). The pin's are not alike: 167.837948 at two ends point-symmetric about the
+/// middle and 167.837965 at the other two, and those 9.7e-5 are the whole of its gap to scx
+/// (the middle of each fillet and of each wall's round agree to 1e-13): docs/12
+/// `round-into-boss-ends-not-mirror-alike`.
+#[test]
+fn tapered_stadium_round_ends_are_mirror_alike() {
+    let end = |x0: f64, y0: f64| {
+        let src = TAPERED_STADIUM.replace(
+            "    show(out);\n}\n\nsweep(\"grid\"",
+            &format!(
+                "    show(intersect(out, box(frame([{x0:?}, {y0:?}, 8.0], up, [1.0, 0.0, 0.0]), 9.0, 7.0, 5.0)));\n}}\n\nsweep(\"grid\""
+            ),
+        );
+        built(
+            &src,
+            &[
+                ("blend", text("round")),
+                ("size", Value::Num(1.0)),
+                ("rise", Value::Num(10.0)),
+            ],
+        )
+        .0
+    };
+    let ends = [
+        end(-3.0, -12.0),
+        end(-3.0, 5.0),
+        end(24.0, -12.0),
+        end(24.0, 5.0),
+    ];
+    for e in ends {
+        assert!((e - ends[0]).abs() <= 1e-9, "{ends:?}");
+    }
 }

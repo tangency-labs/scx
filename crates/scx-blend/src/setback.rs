@@ -337,6 +337,14 @@ pub enum HoleError {
         /// The edge.
         edge: EdgeId,
     },
+    /// At the pin's convex N x N corner of more than four rounds (row `PF5933`): the round's
+    /// rails cross the rails beside it at different distances along its edge (drafted
+    /// faces), so its end between the two crossings is no section of it, which this hole
+    /// does not take.
+    RibOffSection {
+        /// The round's edge.
+        edge: EdgeId,
+    },
 }
 
 impl HoleError {
@@ -389,6 +397,10 @@ impl fmt::Display for HoleError {
             Self::Seam { .. } => write!(
                 f,
                 "the edge at the join is no seam its spring crosses at its middle"
+            ),
+            Self::RibOffSection { .. } => write!(
+                f,
+                "the round's rails cross the rails beside it at different distances along it"
             ),
         }
     }
@@ -561,10 +573,6 @@ pub(crate) fn hole(
     }
     let sets = setbacks(body, plan, asks, corner, opts)?;
     let order = loop_order(v, &sets)?;
-    let at = body
-        .vertex(v)
-        .map(scx_brep::Vertex::point)
-        .ok_or(HoleError::NoLoop { vertex: v })?;
     let scale = sets.iter().fold(0.0_f64, |m, s| m.max(s.chosen.mm()));
     let n = order.len();
     let mut out = SetbackHole {
@@ -580,11 +588,13 @@ pub(crate) fn hole(
         let (j, _) = *order.get((k + 1) % n).ok_or(bad_loop)?;
         let si = sets.get(i).ok_or(bad_loop)?;
         let sj = sets.get(j).ok_or(bad_loop)?;
-        let ai = away(body, si.edge, v).ok_or(HoleError::NoCentre { edge: si.edge })?;
+        let (base, ai, _) = crate::corner::foot_away(body, si.edge, v)
+            .ok_or(HoleError::NoCentre { edge: si.edge })?;
         let aj = away(body, sj.edge, v).ok_or(HoleError::NoCentre { edge: sj.edge })?;
         let p_prev = end_on(si, prev_face).ok_or(bad_loop)?;
         let p_next = end_on(si, next_face).ok_or(bad_loop)?;
-        let foot = at + ai * si.chosen.mm();
+        // on the edge's line, as the setbacks' rail ends (row PF5999)
+        let foot = base + ai * si.chosen.mm();
         let ends = [p_prev, p_next];
         let faces = [prev_face, next_face];
         out.sections.push(if is_chord(si.edge) {
@@ -939,10 +949,6 @@ fn turn_hole(
     let sharps = corner.others();
     let first = *sharps.first().ok_or(bad_loop)?;
     let sets = setbacks(body, plan, asks, corner, opts)?;
-    let at = body
-        .vertex(v)
-        .map(scx_brep::Vertex::point)
-        .ok_or(bad_loop)?;
     // the two faces of a sharp edge
     let faces_of = |e: EdgeId| -> Result<[FaceId; 2], HoleError> {
         let not_taken = HoleError::SharpEdge { edge: e };
@@ -1009,9 +1015,11 @@ fn turn_hole(
     let mut axes = Vec::with_capacity(chain.len());
     let mut sections = Vec::with_capacity(chain.len());
     for (s, faces) in &chain {
-        let a = away(body, s.edge, v).ok_or(HoleError::NoCentre { edge: s.edge })?;
+        let (base, a, _) = crate::corner::foot_away(body, s.edge, v)
+            .ok_or(HoleError::NoCentre { edge: s.edge })?;
         let ends = [end(s, faces[0])?, end(s, faces[1])?];
-        sections.push(section(s.edge, a, at + a * s.chosen.mm(), ends, *faces)?);
+        let foot = base + a * s.chosen.mm();
+        sections.push(section(s.edge, a, foot, ends, *faces)?);
         axes.push(a);
     }
     let r = sections.iter().fold(0.0_f64, |m, x| m.max(x.size().mm()));
@@ -1024,7 +1032,8 @@ fn turn_hole(
                   (sa, aa, fa): (&EdgeSetback, Vec3, FaceId)|
      -> Result<Spring, HoleError> {
         let not_taken = HoleError::SharpEdge { edge: sharp };
-        let c = away(body, sharp, v).ok_or(not_taken)?;
+        // C's own line through the vertex's foot on it, which the faces hold (row PF5999)
+        let (at, c, _) = crate::corner::foot_away(body, sharp, v).ok_or(not_taken)?;
         // where round R's rail on face f, P + a t, meets C, at + c u: with w = P - at and
         // k = a.c, u = (w.c - k w.a) / (1 - k²); the rail end is past it (t < 0)
         let meet = |p: Point3, a: Vec3, face: FaceId| -> Result<(f64, Point3), HoleError> {
@@ -1241,7 +1250,7 @@ fn chord(
 
 /// The section of round `edge` (direction `a` away from the vertex) at `foot` on the edge,
 /// between its rail ends `ends` on `faces`: its ball's arc.
-fn section(
+pub(crate) fn section(
     edge: EdgeId,
     a: Vec3,
     foot: Point3,
@@ -1618,7 +1627,8 @@ impl scx_brep::Located for HoleError {
             Self::SharpEdge { edge }
             | Self::NotCircle { edge }
             | Self::NoCentre { edge }
-            | Self::Seam { edge } => edge.loci(),
+            | Self::Seam { edge }
+            | Self::RibOffSection { edge } => edge.loci(),
             Self::NoLoop { vertex } => vertex.loci(),
             Self::Pinched { face } | Self::Spring { face, .. } => face.loci(),
         }

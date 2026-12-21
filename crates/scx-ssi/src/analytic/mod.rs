@@ -394,6 +394,7 @@ pub fn in_band(
     (b, be): (&Surface, &Extent2d),
     p: Point3,
     tol: Length,
+    zone: Length,
     rims: Rims,
 ) -> bool {
     let tol = tol.mm();
@@ -412,7 +413,8 @@ pub fn in_band(
         delta,
         c,
         meet: Some(coaxial::Meet::Points(points)),
-    }) = quadric::Parallel::of(&ra, &rb, tol)
+        ..
+    }) = quadric::Parallel::of(&ra, &rb, tol, zone.mm())
     else {
         return false;
     };
@@ -773,7 +775,7 @@ fn lens_by(
             // bend's two sides past its axis). perf: a definition match and an axis test per
             // procedural pair; the generators' control points where on one axis.
             .or_else(|| axis_touch::at_poles(x, ae, y, be, tol.mm()))
-            .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved)
+            .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()), Closed::Solved)
         }
         (_, Surface::Plane(p)) => {
             section::section(a, ae, p, be, tol, res, Order::PlaneSecond, rims)
@@ -790,14 +792,20 @@ fn lens_by(
                 .or_else(|| {
                     swept::revolution((a, n), ae, (b, c), be, tol.mm(), res.zone().mm(), true)
                 })
-                .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved)
+                .map_or_else(
+                    || coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),
+                    Closed::Solved,
+                )
         }
         (Surface::Cylinder(c), Surface::Nurbs(n)) => {
             swept::cylinder(n, be, (a, c), ae, tol.mm(), res.zone().mm(), false)
                 .or_else(|| {
                     swept::revolution((b, n), be, (a, c), ae, tol.mm(), res.zone().mm(), false)
                 })
-                .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved)
+                .map_or_else(
+                    || coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),
+                    Closed::Solved,
+                )
         }
         // A screw sweep's wall on the cylinder's axis, or off it (PF2651), the route chosen
         // up front by the axes; a spindle part with the cylinder carrying an end meridian on
@@ -808,7 +816,7 @@ fn lens_by(
                 None => spindle::end_cylinder(a, ae, b, be, tol.mm())
                     .or_else(|| spindle::coaxial_cylinder(a, ae, b, be, tol.mm()))
                     .or_else(|| oblique::own_circle(a, ae, b, be, tol.mm()))
-                    .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
+                    .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm())),
             }
         }
         (Surface::Cylinder(c), Surface::Procedural(w)) => {
@@ -817,7 +825,7 @@ fn lens_by(
                 None => spindle::end_cylinder(a, ae, b, be, tol.mm())
                     .or_else(|| spindle::coaxial_cylinder(a, ae, b, be, tol.mm()))
                     .or_else(|| oblique::own_circle(a, ae, b, be, tol.mm()))
-                    .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
+                    .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm())),
             }
         }
         // Two tubes of one radius whose centre lines touch: a straight leg on a bend, or two
@@ -826,7 +834,7 @@ fn lens_by(
         (Surface::Torus(_), Surface::Cylinder(_) | Surface::Torus(_))
         | (Surface::Cylinder(_), Surface::Torus(_)) => bend::meridian(a, ae, b, be, tol.mm())
             .or_else(|| linked::touching(a, ae, b, be, tol.mm()))
-            .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
+            .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm())),
         // A cone and the extrusion of one of its circles (PF2021: a cone's wall slid aslant).
         // perf: a definition match and a few dot products per pair of these kinds.
         // A screw sweep's wall of a line and a cone on its axis: the section on the net, as
@@ -836,26 +844,26 @@ fn lens_by(
             screw_plane::cone_section(w, ae, (b, c), be, tol.mm(), Order::PlaneSecond)
                 .map(Closed::Solved)
                 .or_else(|| oblique::own_circle(a, ae, b, be, tol.mm()))
-                .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol))
+                .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()))
         }
         (Surface::Cone(c), Surface::Procedural(w)) => {
             screw_plane::cone_section(w, be, (a, c), ae, tol.mm(), Order::PlaneFirst)
                 .map(Closed::Solved)
                 .or_else(|| oblique::own_circle(a, ae, b, be, tol.mm()))
-                .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol))
+                .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()))
         }
         // A spindle part and a ring torus carrying its end meridian on round a parallel axis
         // (PF3147: the arc after a bend tighter than its section). perf: a definition match
         // and a few dot products per pair of these kinds.
         (Surface::Procedural(_), Surface::Torus(_))
         | (Surface::Torus(_), Surface::Procedural(_)) => spindle::end_torus(a, ae, b, be, tol.mm())
-            .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
+            .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm())),
         // A sphere and the extrusion of one of its circles (a sphere's face slid aslant).
         // perf: a definition match and a few dot products per pair of these kinds.
         (Surface::Procedural(_), Surface::Sphere(_))
         | (Surface::Sphere(_), Surface::Procedural(_)) => {
             oblique::own_circle(a, ae, b, be, tol.mm())
-                .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol))
+                .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()))
         }
         // A revolution's face and a NURBS face across the plane of its end meridian, the
         // generator reaching the axis at a pole on the face (row PF2641). perf: a definition
@@ -863,13 +871,15 @@ fn lens_by(
         // generator's NURBS and the net's points against each end plane.
         (Surface::Procedural(_), Surface::Nurbs(_))
         | (Surface::Nurbs(_), Surface::Procedural(_)) => {
-            meridian_apart::apart(a, ae, b, be, tol.mm())
-                .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved)
+            meridian_apart::apart(a, ae, b, be, tol.mm()).map_or_else(
+                || coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),
+                Closed::Solved,
+            )
         }
         (Surface::Cylinder(_), Surface::Cylinder(_)) => {
-            coaxial::coaxial_lens(a, ae, b, be, tol, lens)
+            coaxial::coaxial_lens(a, ae, b, be, tol, res.zone().mm(), lens)
         }
-        _ => coaxial::coaxial(a, ae, b, be, tol),
+        _ => coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),
     }
 }
 

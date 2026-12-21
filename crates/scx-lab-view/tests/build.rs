@@ -39,7 +39,7 @@ fn built(name: &str, point: Point, mode: Mode) -> (scx_lab::run::ModeReport, Sce
     let case = b
         .case
         .unwrap_or_else(|e| unreachable!("{name}: case refused: {e}"));
-    let report = check(&case, mode, Scope::Feature, &Stop::new());
+    let report = check(&case, mode, Scope::Feature, &Stop::new(), None).0;
     let scene = b
         .scene
         .unwrap_or_else(|e| unreachable!("{name}: no scene: {e}"));
@@ -284,7 +284,7 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
 fn the_workers_answer_is_the_feature_check_of_the_case_asked() {
     use scx_lab::run::run_mode_check;
     use scx_lab_view::job::serve;
-    use scx_lab_view::wire::{Ask, ask_text, failed_of, report_of};
+    use scx_lab_view::wire::{Ask, ask_text, checked_of, failed_of};
     let ask = Ask {
         seq: 5,
         scope: Scope::Feature,
@@ -294,7 +294,10 @@ fn the_workers_answer_is_the_feature_check_of_the_case_asked() {
         source: None,
     };
     let answer = serve(&ask_text(&ask));
-    let (seq, scope, report) = report_of(&answer).unwrap_or_else(|| unreachable!("{answer}"));
+    let checked = checked_of(&answer).unwrap_or_else(|| unreachable!("{answer:.200}"));
+    let (seq, scope, report) = (checked.seq, checked.scope, checked.report);
+    // the shown body goes with it, as a record, for the comparison (lab-one-build-1)
+    assert!(checked.body.is_some() && checked.timing.is_some());
     let case = load(source("two_cylinders"), &Point::new())
         .unwrap_or_else(|e| unreachable!("{}", e.message));
     let (direct, _) = run_mode_check(&case, Mode::Sample, Scope::Feature, &Stop::new());
@@ -374,7 +377,7 @@ fn the_live_check_runs_whatever_order_the_checks_were_queued_in() {
 #[test]
 fn the_build_workers_answer_is_the_scene_as_built() {
     use scx_lab_view::job::serve;
-    use scx_lab_view::wire::{Ask, build_text, shown_of, shown_text};
+    use scx_lab_view::wire::{Ask, build_text, shown_of, shown_text, unstaged};
     for name in ["sphere_box", "two_cylinders"] {
         let ask = Ask {
             seq: 3,
@@ -392,7 +395,10 @@ fn the_build_workers_answer_is_the_scene_as_built() {
             mode: Mode::Sample,
         });
         let answer = serve(&build_text(&ask));
-        let (seq, scene, failed) = shown_of(&answer).unwrap_or_else(|| unreachable!("{name}"));
+        // the build's and the mesh's seconds ahead of the body (lab-one-build-1)
+        let (times, answer) = unstaged(&answer);
+        assert!(times.is_some(), "{name}");
+        let (seq, scene, failed) = shown_of(answer).unwrap_or_else(|| unreachable!("{name}"));
         assert_eq!(seq, 3);
         assert_eq!(scene, direct.scene, "{name}");
         assert_eq!(failed, direct.failed, "{name}");

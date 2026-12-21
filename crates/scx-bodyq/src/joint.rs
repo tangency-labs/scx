@@ -29,6 +29,7 @@
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
@@ -421,6 +422,273 @@ pub fn convex_at_param(
     convex_on(body, edge, curve, t, Approach::Above, smooth)
 }
 
+/// How [`radial_sector`] reads an edge at a face's use: the pin's `is_convex_radial_sector`,
+/// its failures named. Each sample answers one of these; the read is the first
+/// [`Concave`](RadialSector::Concave), else the first [`Unresolved`](RadialSector::Unresolved),
+/// else the first [`NoValue`](RadialSector::NoValue), else
+/// [`Convex`](RadialSector::Convex).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum RadialSector {
+    /// No sample concave beyond the caller's angle (the pin's `true`).
+    Convex,
+    /// Concave beyond the caller's angle at the sample at curve parameter `at`: each face's
+    /// normal out of the material leans past `sin(angle)` towards the other face (the pin's
+    /// `false`).
+    Concave {
+        /// The sample's curve parameter.
+        at: f64,
+    },
+    /// The face's use has no radial partner: the edge bounds that face alone (the pin's
+    /// error, "edge use without radial").
+    NoPartner,
+    /// A face's normal has no value at the sample at curve parameter `at`, established: its
+    /// enclosure is the zero vector (a surface degenerate there, the pin's failing
+    /// `evaluate_binormal_step_off`, "no usable binormal"), or the edge has no curve (at 0,
+    /// the pin's `EdgeWithoutCurve`). A normal not enclosed, or an enclosure merely holding
+    /// zero length, is [`Unresolved`](RadialSector::Unresolved), never this.
+    NoValue {
+        /// The sample's curve parameter.
+        at: f64,
+    },
+    /// `face`, the moved face or its partner, does not bound material on exactly one side,
+    /// so its use outside the material is not told (the pin's `outer_faceuse` picks one by
+    /// the regions, which scx does not read here).
+    NoMaterial {
+        /// The face.
+        face: FaceId,
+    },
+    /// At the sample at curve parameter `at` neither concave nor convex is proved: the
+    /// enclosures of the two dot products hold `sin(angle)`, a face's normal is not enclosed,
+    /// or a binormal's enclosure is the zero vector (a tangent vanishing there, which the pin
+    /// takes from the second derivative or stepped points instead).
+    Unresolved {
+        /// The sample's curve parameter.
+        at: f64,
+    },
+}
+
+/// The pin's radial-sector read (`is_convex_radial_sector` with no step-off, as
+/// `offset_faces::convex_on_moved` calls it): whether edge `edge` is concave beyond `angle`
+/// (radians, in `(0, pi / 2)`) on `face`'s side, read at `samples` evenly spaced interior
+/// points of its interval (`(i + 1) / (samples + 1)`).
+///
+/// `face`'s use of the edge is its first fin there; its partner is the next fin about the
+/// edge across `face`'s side out of the material (the pin's outer face use and its `radial`),
+/// so an edge of more than two faces is read too. At each sample, with `n` a face's normal
+/// out of the material and `w` its binormal (the natural normal crossed with the edge's
+/// direction turned by the use's sense: the direction from the edge into the face), the
+/// sample is concave where `n_partner . w_face` and `n_face . w_partner` both pass
+/// `sin(angle)` times their lengths. Both are enclosed: a sample whose enclosure holds the
+/// limit is [`RadialSector::Unresolved`].
+///
+/// Every sample is read (each charges one unit to `budget` after polling `stop`) until one is
+/// concave; see [`RadialSector`] for how they combine.
+///
+/// # Errors
+///
+/// Refused for an edge or face the body does not have, `face` not on the edge, or an angle
+/// out of range ([`Tolerance`](BodyqRefusal::Tolerance)); the normal reading's errors (a face
+/// with neither a closed-form field nor a NURBS form read through its use's pcurve);
+/// [`BodyqError::Exhausted`] and [`BodyqError::Cancelled`].
+pub fn radial_sector(
+    body: &Brep,
+    edge: EdgeId,
+    face: FaceId,
+    samples: u32,
+    angle: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<RadialSector, BodyqError> {
+    if !(angle > 0.0 && angle < core::f64::consts::FRAC_PI_2) {
+        return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
+    }
+    let e = body
+        .edge(edge)
+        .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Edge(edge),
+        }))?;
+    let fins: Vec<scx_brep::Fin> = e.fins().collect();
+    let Some(i) = fins.iter().position(|f| f.face == face) else {
+        return Err(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Face(face),
+        }));
+    };
+    let n = fins.len();
+    if n < 2 {
+        return Ok(RadialSector::NoPartner);
+    }
+    // The side out of the material: +1 the front (the natural normal's), -1 the back.
+    let outside = |f: FaceId| -> Result<Option<f64>, BodyqError> {
+        let x = body
+            .face(f)
+            .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+                entity: Entity::Face(f),
+            }))?;
+        let (front, back) = (
+            x.shell(FaceSide::Front).region().is_solid(),
+            x.shell(FaceSide::Back).region().is_solid(),
+        );
+        Ok((front != back).then_some(if back { 1.0 } else { -1.0 }))
+    };
+    let Some(&own) = fins.get(i) else {
+        return Ok(RadialSector::NoPartner);
+    };
+    let Some(s_own) = outside(face)? else {
+        return Ok(RadialSector::NoMaterial { face });
+    };
+    // The fins run counter-clockwise about the edge's direction, and counter-clockwise from a
+    // fin lies the side of its sense times its natural normal: the partner across the side
+    // out of the material is the next fin where that side is the outside, else the one before.
+    let j = if own.sense.sign() * s_own > 0.0 {
+        (i + 1) % n
+    } else {
+        (i + n - 1) % n
+    };
+    let Some(&partner) = fins.get(j) else {
+        return Ok(RadialSector::NoPartner);
+    };
+    let Some(s_partner) = outside(partner.face)? else {
+        return Ok(RadialSector::NoMaterial { face: partner.face });
+    };
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Ok(RadialSector::NoValue { at: 0.0 });
+    };
+    // The pin's `cos(pi (90 - tol) / 180)`, enclosed.
+    let limit = {
+        let s = fmath::cos(core::f64::consts::FRAC_PI_2 - angle);
+        let mut k = Ivl::outward_ulp(s, s);
+        for _ in 0..3 {
+            k = Ivl::outward_ulp(k.lo, k.hi);
+        }
+        k
+    };
+    let (lo, len) = (interval.min(), interval.length());
+    let reads = (1..=samples).map(|k| -> Result<(f64, Sample), BodyqError> {
+        stop.check()?;
+        budget.charge(1)?;
+        let t = lo + len * f64::from(k) / (f64::from(samples) + 1.0);
+        let jet = curve.jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above);
+        let p = Vec3::new(jet.point.x, jet.point.y, jet.point.z);
+        let tangent = jet.d[0];
+        let a = natural_normal(body, edge, own, p, tangent, t)?;
+        let b = natural_normal(body, edge, partner, p, tangent, t)?;
+        Ok((
+            t,
+            sample(
+                (a, own.sense, s_own),
+                (b, partner.sense, s_partner),
+                tangent,
+                limit,
+            ),
+        ))
+    });
+    combined(reads)
+}
+
+/// Whether `v`'s enclosure is the zero vector and nothing else (its length established
+/// zero; a norm's enclosure is widened outward, so it is read off the components).
+fn zero(v: Vec3<Ivl>) -> bool {
+    [v.x, v.y, v.z].iter().all(|c| c.lo == 0.0 && c.hi == 0.0)
+}
+
+/// One sample of [`radial_sector`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sample {
+    /// Not concave beyond the angle, proved.
+    Convex,
+    /// Concave beyond the angle, proved.
+    Concave,
+    /// A normal established to have no value ([`RadialSector::NoValue`]).
+    NoValue,
+    /// Not proved either way ([`RadialSector::Unresolved`]).
+    Unresolved,
+}
+
+/// A face's reading at a sample: its natural normal, enclosed (`None` where it is not), the
+/// sense of its use of the edge, and its side out of the material (`+1` the front).
+type FaceAt = (Option<Vec3<Ivl>>, scx_num::frame::Sense, f64);
+
+/// The pin's test at one sample ([`radial_sector`]): `face` and its partner `other`, the
+/// edge's direction `tangent` and the limit `sin(angle)`, all enclosed. A normal established
+/// zero has no value; a normal not enclosed, a binormal established zero (the tangent
+/// vanishing) or dot products whose enclosures hold the limit are unresolved; otherwise
+/// concave where both `n_other . w_face` and `n_face . w_other` pass `limit |n| |w|`, and
+/// convex where either is proved not to.
+fn sample(face: FaceAt, other: FaceAt, tangent: Vec3<Ivl>, limit: Ivl) -> Sample {
+    // The normal out of the material and the binormal into the face.
+    let read = |(natural, sense, side): FaceAt| -> Result<(Vec3<Ivl>, Vec3<Ivl>), Sample> {
+        let natural = natural.ok_or(Sample::Unresolved)?;
+        if zero(natural) {
+            return Err(Sample::NoValue);
+        }
+        let run = if sense == scx_num::frame::Sense::Forward {
+            tangent
+        } else {
+            neg(tangent)
+        };
+        let w = natural.cross(run);
+        if zero(w) {
+            return Err(Sample::Unresolved);
+        }
+        Ok((if side > 0.0 { natural } else { neg(natural) }, w))
+    };
+    let ((n_a, w_a), (n_b, w_b)) = match (read(face), read(other)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(Sample::NoValue), _) | (_, Err(Sample::NoValue)) => return Sample::NoValue,
+        _ => return Sample::Unresolved,
+    };
+    // Whether `n . w` passes `limit |n| |w|`: proved past, proved not, or neither. Sound for
+    // any enclosure: `n . w <= 0` is never past, and past needs `n . w > 0`.
+    let past = |n: Vec3<Ivl>, w: Vec3<Ivl>| -> Option<bool> {
+        let (d, l) = (n.dot(w), limit * n.norm() * w.norm());
+        if d.lo > l.hi {
+            Some(true)
+        } else if d.hi <= l.lo {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    match (past(n_b, w_a), past(n_a, w_b)) {
+        (Some(true), Some(true)) => Sample::Concave,
+        (Some(false), _) | (_, Some(false)) => Sample::Convex,
+        _ => Sample::Unresolved,
+    }
+}
+
+/// [`radial_sector`]'s samples, read in turn, as one answer: the first concave one (no later
+/// sample is read), else the first unresolved, else the first with no value, else convex. A
+/// concave sample after one with no value or unresolved keeps the feature (t2 1221zzOK: a
+/// positive reading wins).
+///
+/// # Errors
+///
+/// A sample's.
+fn combined(
+    reads: impl IntoIterator<Item = Result<(f64, Sample), BodyqError>>,
+) -> Result<RadialSector, BodyqError> {
+    let (mut unresolved, mut no_value) = (None, None);
+    for read in reads {
+        let (t, s) = read?;
+        match s {
+            Sample::Concave => return Ok(RadialSector::Concave { at: t }),
+            Sample::Unresolved => {
+                unresolved.get_or_insert(t);
+            }
+            Sample::NoValue => {
+                no_value.get_or_insert(t);
+            }
+            Sample::Convex => {}
+        }
+    }
+    Ok(match (unresolved, no_value) {
+        (Some(at), _) => RadialSector::Unresolved { at },
+        (None, Some(at)) => RadialSector::NoValue { at },
+        (None, None) => RadialSector::Convex,
+    })
+}
+
 /// The natural normal (not unit, not turned to the material) of `fin`'s face at the point
 /// `p` of `edge` (its curve's direction `tangent` there, at parameter `t`), enclosed: the
 /// closed-form field's foot, or for a face with no closed-form field (a NURBS face, a blend)
@@ -744,4 +1012,113 @@ fn corner_of(body: &Brep, h: FaceId, vertex: VertexId) -> Result<Option<Corner>,
         into,
         turn,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_num::frame::Sense;
+
+    fn v(x: f64, y: f64, z: f64) -> Vec3<Ivl> {
+        Vec3::new(Ivl::from(x), Ivl::from(y), Ivl::from(z))
+    }
+
+    /// `v` widened by `r` each way in every component.
+    fn wide(x: f64, y: f64, z: f64, r: f64) -> Vec3<Ivl> {
+        let w = |c: f64| Ivl::new(c - r, c + r);
+        Vec3::new(w(x), w(y), w(z))
+    }
+
+    fn limit() -> Ivl {
+        let s = fmath::sin(2.0_f64.to_radians());
+        Ivl::new(s * (1.0 - 1e-15), s * (1.0 + 1e-15))
+    }
+
+    /// The edge along `+x`: a convex box edge (the top `z = 0`, out `+z`, lying towards `+y`;
+    /// the side `y = 0`, out `-y`, lying towards `-z`) and a concave inside corner (the
+    /// floor as the top; the wall `y = 0`, out `+y`, lying towards `+z`), each face given by
+    /// its natural normal, the sense of its use and its side out of the material.
+    fn corner(top: Option<Vec3<Ivl>>, wall: Option<Vec3<Ivl>>, concave: bool) -> (FaceAt, FaceAt) {
+        // The side's natural normal is `+y` both ways: on the box its outside is `-y` and it
+        // runs along `+x` (lying towards `-z`), in the corner `+y` and along `-x`.
+        let (sense, side) = if concave {
+            (Sense::Reversed, 1.0)
+        } else {
+            (Sense::Forward, -1.0)
+        };
+        ((top, Sense::Forward, 1.0), (wall, sense, side))
+    }
+
+    /// t2 1221zzPD: a regular sample read poorly (the enclosures wide, a norm's holding zero)
+    /// or a normal not enclosed is unresolved, never a missing value; a normal established
+    /// zero has none; a tangent vanishing leaves the binormal unresolved.
+    #[test]
+    fn a_poorly_resolved_sample_is_unresolved_and_only_a_zero_normal_has_no_value() {
+        let x = v(1.0, 0.0, 0.0);
+        let (z, y) = (Some(v(0.0, 0.0, 1.0)), Some(v(0.0, 1.0, 0.0)));
+        let (a, b) = corner(z, y, false);
+        assert_eq!(sample(a, b, x, limit()), Sample::Convex);
+        let (a, b) = corner(z, y, true);
+        assert_eq!(sample(a, b, x, limit()), Sample::Concave);
+        // the same faces read to within 0.7 and 1.2 a component: the norms' enclosures
+        // reach zero, the true normals are unit
+        for r in [0.7, 1.2] {
+            for concave in [false, true] {
+                let (a, b) = corner(
+                    Some(wide(0.0, 0.0, 1.0, r)),
+                    Some(wide(0.0, 1.0, 0.0, r)),
+                    concave,
+                );
+                assert_eq!(
+                    sample(a, b, x, limit()),
+                    Sample::Unresolved,
+                    "{r} {concave}"
+                );
+            }
+        }
+        let (a, b) = corner(None, y, true);
+        assert_eq!(sample(a, b, x, limit()), Sample::Unresolved);
+        let (a, b) = corner(z, Some(v(0.0, 0.0, 0.0)), false);
+        assert_eq!(sample(a, b, x, limit()), Sample::NoValue);
+        let (a, b) = corner(z, y, false);
+        assert_eq!(sample(a, b, v(0.0, 0.0, 0.0), limit()), Sample::Unresolved);
+    }
+
+    /// The samples combined: four convex and one unresolved keep the feature (unresolved);
+    /// one with no value and the rest convex is the pin's failure; a concave sample after an
+    /// unresolved one or one with no value wins, and no sample after it is read.
+    #[test]
+    fn a_later_concave_sample_wins_over_an_unread_one() {
+        use Sample::{Concave, Convex, NoValue, Unresolved};
+        let run = |s: &[Sample]| {
+            combined(
+                s.iter()
+                    .enumerate()
+                    .map(|(i, &x)| Ok((f64::from(u32::try_from(i).unwrap()), x))),
+            )
+        };
+        assert_eq!(
+            run(&[Convex, Convex, Unresolved, Convex, Convex]),
+            Ok(RadialSector::Unresolved { at: 2.0 })
+        );
+        assert_eq!(
+            run(&[NoValue, Convex, Unresolved, Convex, Convex]),
+            Ok(RadialSector::Unresolved { at: 2.0 })
+        );
+        assert_eq!(
+            run(&[Convex, NoValue, Convex, Convex, Convex]),
+            Ok(RadialSector::NoValue { at: 1.0 })
+        );
+        assert_eq!(
+            run(&[Unresolved, Convex, Concave, Convex, Convex]),
+            Ok(RadialSector::Concave { at: 2.0 })
+        );
+        assert_eq!(
+            run(&[NoValue, Concave]),
+            Ok(RadialSector::Concave { at: 1.0 })
+        );
+        assert_eq!(run(&[Convex; 5]), Ok(RadialSector::Convex));
+        let after = [Ok((0.0, Concave)), Err(BodyqError::Cancelled)];
+        assert_eq!(combined(after), Ok(RadialSector::Concave { at: 0.0 }));
+    }
 }

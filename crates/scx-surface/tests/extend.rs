@@ -2309,3 +2309,81 @@ fn curvature_on_a_ten_row_lofted_strip_meets_every_distance() {
         meets(&e, d);
     }
 }
+
+/// Row `PF6214` (t2 1221zzPC): a blend face over part of its section
+/// ([`scx_surface::BlendSurface::over_v`], a sheet face trimmed across its section) is its
+/// net restricted on the same parameters: the same points at the same `(u, v)`, the same
+/// bound, no support past the part. Extended back across the cut it is the whole face
+/// again, and grown along its spine it keeps to its part.
+#[test]
+fn a_round_over_part_of_its_section_is_its_net_restricted_and_extends_back() {
+    let r = 2.0;
+    let (s, dom) = round(r, 0.0, 4.0);
+    let src = blend_face(&s);
+    let (v0, v1) = (dom.y_min(), dom.y_max());
+    let cut = v0 + 0.3 * (v1 - v0);
+    let part = scx_num::extent1d::Extent1d::new(cut, v1).unwrap();
+    let on = src.over_v(part).unwrap();
+    assert_eq!(on.net().domain().y_interval(), part);
+    assert_eq!(on.net().domain().x_interval(), dom.x_interval());
+    // the bound grown by the insertions' rounding only (t2 1221zzPY)
+    assert!(on.bound() >= src.bound() && on.bound() <= src.bound() + 1e-12);
+    assert!(on.across().is_some());
+    let face = Surface::Procedural(Arc::new(scx_surface::Procedural::new(on).unwrap()));
+    assert_eq!(face.domain().v, scx_num::domain::ParamDomain::Bounded(part));
+    for i in 0..=4 {
+        for j in 0..=4 {
+            let uv = Point2::new(
+                dom.x_min() + (dom.x_max() - dom.x_min()) * f64::from(i) / 4.0,
+                cut + (v1 - cut) * f64::from(j) / 4.0,
+            );
+            let (p, q) = (face.point(uv), s.point(uv));
+            assert!((p - q).length() < 1e-12, "{uv:?}: {p:?} {q:?}");
+        }
+    }
+    // extended back across the cut: the whole face, from the blend's own net
+    let back = extend(&face, dom).unwrap().surface;
+    assert_eq!(
+        blend_face(&back).net().domain().y_interval(),
+        dom.y_interval()
+    );
+    for j in 0..=4 {
+        let uv = Point2::new(1.0, v0 + (cut - v0) * f64::from(j) / 4.0);
+        let (p, q) = (back.point(uv), s.point(uv));
+        assert!((p - q).length() < 1e-12, "{uv:?}: {p:?} {q:?}");
+    }
+    // grown along the spine: still over its part, still on its cylinder
+    let long = Extent2d::from_bounds(dom.x_min(), cut, dom.x_max() + 1.0, v1).unwrap();
+    let grown = extend(&face, long).unwrap().surface;
+    let g = blend_face(&grown);
+    assert_eq!(g.net().domain().y_interval(), part);
+    assert!(g.net().domain().x_max() >= dom.x_max() + 1.0 - 1e-12);
+    let p = grown.point(Point2::new(dom.x_max() + 1.0, 0.5 * (cut + v1)));
+    assert!((hypot(p.y - r, p.z - r) - r).abs() < 1e-6, "{p:?}");
+    // a part off the section is refused
+    let off = scx_num::extent1d::Extent1d::new(v1 + 0.1, v1 + 0.2).unwrap();
+    assert!(src.over_v(off).is_err());
+}
+
+/// t2 1221zzPY: a blend face's domain is the range it says it is over, to the bit, a cut an
+/// ulp inside an end included: the chord round grown past one foot and cut an ulp short of
+/// the other ends there. A strip an ulp wide, whose restriction's rounding would leave its
+/// section's direction unresolved (the chord's two controls a rounding apart, the normal
+/// turned 45 degrees), is refused by name.
+#[test]
+fn a_blend_face_cut_an_ulp_inside_its_end_ends_there_and_an_ulp_strip_is_refused() {
+    let (s, dom) = round_of(2.0, 0.0, 4.0, scx_surface::blend::Section::Chord);
+    let src = blend_face(&s);
+    let (v0, v1) = (dom.y_min(), dom.y_max());
+    let lo = v0 - 0.25 * (v1 - v0);
+    let grown = Extent2d::from_bounds(dom.x_min(), lo, dom.x_max(), v1).unwrap();
+    let wide = extend(&s, grown).unwrap().surface;
+    let part = scx_num::extent1d::Extent1d::new(lo, v1.next_down()).unwrap();
+    let on = blend_face(&wide).over_v(part).unwrap();
+    assert_eq!(on.net().domain().y_interval(), part);
+    assert!(on.across().is_some());
+    let mid = v0 + 0.3 * (v1 - v0);
+    let strip = scx_num::extent1d::Extent1d::new(mid, mid.next_up()).unwrap();
+    let err = src.over_v(strip).unwrap_err();
+    assert!(matches!(err, SurfaceError::NotExtendable { .. }), "{err:?}");
+}

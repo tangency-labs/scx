@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The lab's tapered extrusion (PF5979, [`scx_lab::taper`]) on the pin: the profile's pieces
-//! ([`Profile::pieces`], the same points scx gets) as `solidcore_ops::sweep::Curve`s in the
-//! `x, y` plane, extruded along z by `solidcore_ops::sweep::extrude` with the draft in radians
+//! ([`Profile::pieces`], the same points scx gets; a cubic as its one-span degree-3 NURBS) as
+//! `solidcore_ops::sweep::Curve`s in the `x, y` plane, extruded along z by `solidcore_ops::sweep::extrude` with the draft in radians
 //! (positive inward, as the lab signs it), `DraftCorner::Curvature` (scx's `Corner::Extend`)
 //! and both caps; the caller places it by the frame.
 
@@ -53,6 +53,14 @@ fn curves(profile: &Profile) -> Option<Vec<Curve>> {
                     radius,
                     start: -from,
                     end: -to,
+                },
+                // a cubic Bezier: the degree-3 B-spline on one clamped span, weights 1
+                Piece::Cubic { start, c1, c2, end } => Curve::Nurbs {
+                    degree: 3,
+                    points: [start, c1, c2, end]
+                        .map(|q| [q[0], q[1], 0.0, 1.0])
+                        .to_vec(),
+                    knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                 },
                 Piece::Circle { centre, radius } => {
                     arc(centre, radius, 0.0, 2.0 * core::f64::consts::PI)

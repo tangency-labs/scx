@@ -206,7 +206,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::arc_length::point_rounding;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
-use scx_surface::{Pole, Surface};
+use scx_surface::{Pole, Sector, Surface};
 
 use super::coincide;
 use super::flat::FlatEdges;
@@ -580,6 +580,8 @@ struct FieldRules<'a> {
     /// The net side's extent.
     ne: &'a Extent2d,
     fe: &'a Extent2d,
+    /// The field side's sector over `fe` ([`Surface::sector`]), read once per trace.
+    sector: Option<&'a Sector>,
     partners: Vec<Extent3d>,
     tol: f64,
     floor: f64,
@@ -640,7 +642,7 @@ impl Rules for FieldRules<'_> {
             // perf: such squares are split down toward the floor where they stay astride a
             // corner, where they were refused at once.
             if !self.at_floor(0.0, Some(&bbox))
-                && sides_reached(self.ns, self.fs, self.fe, &bbox, self.tol) >= 2
+                && sides_reached(self.ns, self.fs, self.fe, self.sector, &bbox, self.tol) >= 2
             {
                 return Ok(Screen::Split(Some(bbox)));
             }
@@ -851,7 +853,7 @@ impl FieldRules<'_> {
             || (strict_sign(g).is_some()
                 && drop_bound(self.form, bbox, self.net.delta, self.tol)
                     .is_some_and(|c| c < self.b.drop && signed_past(g, wk, c)))
-            || past_side(self.ns, self.fs, self.fe, bbox, self.tol).is_some()
+            || past_side(self.ns, self.fs, self.fe, self.sector, bbox, self.tol).is_some()
     }
 
     /// Whether the box `b` of the net side holds no point within the tolerance of the field
@@ -859,7 +861,7 @@ impl FieldRules<'_> {
     /// every partner's box or past a side of the extent ([`past_side`]).
     fn apart(&self, b: &Extent3d) -> bool {
         self.partners.iter().all(|p| boxes_apart(b, p, self.tol))
-            || past_side(self.ns, self.fs, self.fe, b, self.tol).is_some()
+            || past_side(self.ns, self.fs, self.fe, self.sector, b, self.tol).is_some()
     }
 
     /// Whether the valley floor `f` lies off the field side's face (PF2850): its zone
@@ -1950,6 +1952,8 @@ struct Out<'a> {
     fs: &'a Surface,
     ne: &'a Extent2d,
     fe: &'a Extent2d,
+    /// The field side's sector over `fe` ([`Surface::sector`]), read once per trace.
+    sector: Option<&'a Sector>,
     nside: usize,
     /// The bar every branch's certificate must meet.
     bar: f64,
@@ -2047,7 +2051,14 @@ impl Out<'_> {
     /// whose `gamma(16 (p_u + p_v + 4))` holds the two curves' factors `(1 + gamma(16 (p_u +
     /// 2))) (1 + gamma(16 (p_v + 2)))`.
     fn apart_over(&self, uv: Extent2d) -> Option<u8> {
-        past_side(self.ns, self.fs, self.fe, &self.ns.box_over(uv)?, 0.0)
+        past_side(
+            self.ns,
+            self.fs,
+            self.fe,
+            self.sector,
+            &self.ns.box_over(uv)?,
+            0.0,
+        )
     }
 
     /// The last inside point on the chord from `a` (inside) to `b` (outside), by
@@ -2194,7 +2205,17 @@ impl Out<'_> {
 /// `d` outside the sector and `rho` from the axis is `rho sin d` from that plane, so as far
 /// from the face at least (PF5059). The pin has no such search (its validator runs no
 /// face-face crossing check), so this is scx design on an scx-only path.
-fn past_side(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin: f64) -> Option<u8> {
+///
+/// `sector` is `fs`'s over `fe` ([`Surface::sector`]), read once per trace: the face's own
+/// box and its ends' angles do not change from box to box (row PF6106).
+fn past_side(
+    ns: &Surface,
+    fs: &Surface,
+    fe: &Extent2d,
+    sector: Option<&Sector>,
+    b: &Extent3d,
+    margin: f64,
+) -> Option<u8> {
     let size = [b.min(), b.max()]
         .iter()
         .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
@@ -2210,7 +2231,7 @@ fn past_side(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin: f6
             | Surface::Cylinder(_)
             | Surface::Cone(_)
             | Surface::Sphere(_)
-            | Surface::Torus(_) => fs.past_sector(b, gamma(16) * size, fe, margin),
+            | Surface::Torus(_) => sector.and_then(|s| s.past(b, gamma(16) * size, margin)),
             _ => None,
         };
     };
@@ -2225,7 +2246,7 @@ fn past_side(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin: f6
         .or_else(|| beyond(v, fe.y_min(), fe.y_max(), [4, 8]))
         // An angle about the axis is no affine foot parameter: the side's half-plane bounds
         // it (PF5059, [`Surface::past_sector`]).
-        .or_else(|| fs.past_sector(b, widen, fe, margin))
+        .or_else(|| sector.and_then(|s| s.past(b, widen, margin)))
 }
 
 /// How many sides of the field side `fs`'s extent `fe` some point of the box `b` of the net
@@ -2233,7 +2254,15 @@ fn past_side(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin: f6
 /// parameters' four and its sector's two half-planes, each with the same widening): the box
 /// reaches past those sides, so its parts may be dropped where the whole is not (row
 /// PF5311). A choice of where to split, never a proof; 0 where [`past_side`] reads no side.
-fn sides_reached(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin: f64) -> u32 {
+/// `sector` is `fs`'s over `fe`, as [`past_side`] takes it.
+fn sides_reached(
+    ns: &Surface,
+    fs: &Surface,
+    fe: &Extent2d,
+    sector: Option<&Sector>,
+    b: &Extent3d,
+    margin: f64,
+) -> u32 {
     let size = [b.min(), b.max()]
         .iter()
         .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
@@ -2244,8 +2273,8 @@ fn sides_reached(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin
             | Surface::Cylinder(_)
             | Surface::Cone(_)
             | Surface::Sphere(_)
-            | Surface::Torus(_) => fs
-                .reaches_past_sector(b, gamma(16) * size, fe, margin)
+            | Surface::Torus(_) => sector
+                .map_or(0, |s| s.reaches(b, gamma(16) * size, margin))
                 .count_ones(),
             _ => 0,
         };
@@ -2260,7 +2289,9 @@ fn sides_reached(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin
     };
     reaches(u, fe.x_min(), fe.x_max())
         + reaches(v, fe.y_min(), fe.y_max())
-        + fs.reaches_past_sector(b, widen, fe, margin).count_ones()
+        + sector
+            .map_or(0, |s| s.reaches(b, widen, margin))
+            .count_ones()
 }
 
 /// Whether `p` lies past the apex of the cone `fs`, on its other nappe's side, by more than
@@ -5387,6 +5418,8 @@ pub(super) fn traced(
         }
     }
     let field_slack = slack(fs, fe, tol);
+    // perf: the field side's sector, read once for every square's screen (row PF6106)
+    let sector = fs.sector(fe);
     // The pin's resolution, of the pair's size (the diagonal of both faces' boxes): the band
     // of a valley piece's contact curves of higher order.
     let contact_res = match (ns.box_over(*ne), fs.box_over(*fe)) {
@@ -5495,6 +5528,7 @@ pub(super) fn traced(
             fs,
             ne,
             fe,
+            sector: sector.as_ref(),
             partners,
             tol,
             floor,
@@ -5625,6 +5659,7 @@ pub(super) fn traced(
             fs,
             ne,
             fe,
+            sector: sector.as_ref(),
             partners,
             tol,
             floor,
@@ -5728,6 +5763,7 @@ pub(super) fn traced(
         fs,
         ne,
         fe,
+        sector: sector.as_ref(),
         nside,
         bar,
         floor,

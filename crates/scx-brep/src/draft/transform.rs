@@ -83,7 +83,7 @@
 //! [`Draft::finish`] reports every moved record as `replaced` with `Touch::Geometry`.
 
 use core::fmt;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_curve::arcs::Arcs;
@@ -108,8 +108,9 @@ use scx_surface::{
 
 use super::Draft;
 use crate::document::Document;
-use crate::id::{EdgeId, Entity, FaceId};
+use crate::id::{EdgeId, Entity, FaceId, VertexId};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, MadeOver, UseGeom};
+use crate::table::{Id, Table};
 
 /// Why [`Draft::transform`] refused. The draft is unchanged.
 #[derive(Debug, Clone, PartialEq)]
@@ -682,6 +683,31 @@ pub(super) struct EdgeImage {
     pub(super) shift: ParamShift,
 }
 
+#[derive(Default)]
+struct Patch {
+    faces: BTreeSet<FaceId>,
+    edges: BTreeSet<EdgeId>,
+    vertices: BTreeSet<VertexId>,
+}
+
+// Retain table order for both paths. In particular edge_image relies on
+// increasing ids, including on bodies with vacant slots.
+fn records<'a, I: Id + Ord + 'a, T>(
+    table: &'a Table<I, T>,
+    selected: Option<&'a BTreeSet<I>>,
+) -> impl Iterator<Item = (I, &'a T)> {
+    let all = selected
+        .is_none()
+        .then(|| table.iter())
+        .into_iter()
+        .flatten();
+    let some = selected
+        .into_iter()
+        .flatten()
+        .filter_map(|&id| Some((id, table.get(id)?)));
+    all.chain(some)
+}
+
 impl Draft {
     /// Moves the whole body by `a`, in place: every vertex, edge and face mapped by its
     /// kind's edit, the topology kept, and under a mirror each face's sides swapped and each
@@ -698,6 +724,73 @@ impl Draft {
     /// a procedural revolution under a map that is not a similarity (`map_not_similar`,
     /// unsupported).
     pub fn transform(&mut self, a: &Affine, doc: &Document) -> Result<()> {
+        self.transform_records(a, *doc, None)
+    }
+
+    /// Translate the given faces and their bounding edges and vertices once.
+    /// As with other draft writes, the caller must reconnect the rest of the
+    /// body before finishing. In particular, remake the uses of shared edges
+    /// on the stationary surfaces and retrim edges ending on moved vertices.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::transform`]. Only live faces in the selection are moved.
+    pub fn translate_patch(
+        &mut self,
+        faces: &BTreeSet<FaceId>,
+        delta: Vec3,
+        doc: &Document,
+    ) -> Result<()> {
+        let mut selected = Patch::default();
+        for &id in faces {
+            let Some(f) = self.face(id) else { continue };
+            selected.faces.insert(id);
+            for u in f.uses() {
+                let edge = u.record().edge;
+                if selected.edges.insert(edge)
+                    && let Some(e) = self.edge(edge)
+                {
+                    selected.vertices.extend(e.ends());
+                }
+            }
+        }
+        self.transform_records(&Affine::translation(delta), *doc, Some(&selected))
+    }
+
+    // Certificates read ALL incident edges, even across a moving
+    // boundary. Ask for the stars together so a cold draft needs
+    // at most one edge walk, not one per certified vertex.
+    fn certified_reaches(&self, patch: Option<&Patch>) -> BTreeMap<VertexId, f64> {
+        let mut reaches = records(&self.t.vertices, patch.map(|p| &p.vertices))
+            .filter(|(_, v)| {
+                v.accuracy
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.basis, Basis::Certified(_)))
+            })
+            .map(|(id, _)| (id, 0.0_f64))
+            .collect::<BTreeMap<_, _>>();
+        let ids = reaches.keys().copied().collect::<Vec<_>>();
+        for e in self.touched.star(&self.t, &ids) {
+            let Some(g) = self.t.edges.get(e) else {
+                continue;
+            };
+            if let Some(near) = edge_reach(g) {
+                for v in g.ends {
+                    if let Some(r) = reaches.get_mut(&v) {
+                        *r = r.max(near);
+                    }
+                }
+            }
+        }
+        reaches
+    }
+
+    fn transform_records(
+        &mut self,
+        a: &Affine,
+        doc: Document,
+        patch: Option<&Patch>,
+    ) -> Result<()> {
         if *a == Affine::IDENTITY {
             return Ok(());
         }
@@ -726,9 +819,12 @@ impl Draft {
         // The faces whose images are exact, read once each (only a signed permutation has
         // any).
         let exact_faces: BTreeSet<FaceId> = if bounds.permutes {
-            self.t
-                .faces
-                .iter()
+            // The intersection certificate also depends on stationary
+            // faces using a boundary edge. Include these in the proof
+            // without putting them in the set of transformed records.
+            let incident: Option<BTreeSet<_>> =
+                patch.map(|p| p.edges.iter().flat_map(|&e| faces_of(e)).collect());
+            records(&self.t.faces, incident.as_ref())
                 .filter(|(_, f)| exact_image(&f.surface, a))
                 .map(|(id, _)| id)
                 .collect()
@@ -737,10 +833,8 @@ impl Draft {
         };
 
         // Make every new record first: nothing is written unless all are made.
-        let vertices = self
-            .t
-            .vertices
-            .iter()
+        let mut reaches = None;
+        let vertices = records(&self.t.vertices, patch.map(|p| &p.vertices))
             .map(|(id, v)| {
                 let overflow = || TransformError::Overflow { entity: id.into() };
                 let point = a.apply(v.point);
@@ -750,20 +844,15 @@ impl Draft {
                 // A vertex's claim reads its point and the ends of its edges' curves.
                 let reach = || {
                     let point = v.point.to_vec().length() * (1.0 + gamma(4.0));
-                    let edges = self.t.edges.iter().filter(|(_, g)| g.ends.contains(&id));
-                    let at = edges
-                        .filter_map(|(_, g)| edge_reach(g))
-                        .fold(point, f64::max);
+                    let near = reaches.get_or_insert_with(|| self.certified_reaches(patch));
+                    let at = point.max(*near.get(&id)?);
                     Some(Reach { at, own: 0.0 })
                 };
                 let accuracy = bounds.map(v.accuracy.as_ref(), id.into(), reach)?;
                 Ok((id, point, accuracy))
             })
             .collect::<Result<Vec<_>>>()?;
-        let edges = self
-            .t
-            .edges
-            .iter()
+        let edges = records(&self.t.edges, patch.map(|p| &p.edges))
             .map(|(id, g)| {
                 let overflow = || TransformError::Overflow { entity: id.into() };
                 let (shape, shift) = match &g.shape {
@@ -819,10 +908,7 @@ impl Draft {
                 .ok()
                 .and_then(|i| edges.get(i))
         };
-        let faces = self
-            .t
-            .faces
-            .iter()
+        let faces = records(&self.t.faces, patch.map(|p| &p.faces))
             .map(|(id, f)| {
                 // A surface of revolution under a map that is not a similarity: its exact
                 // NURBS image over the box of its uses, in the same uv (module docs, Refit).

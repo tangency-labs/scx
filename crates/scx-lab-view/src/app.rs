@@ -113,10 +113,7 @@ struct Remote {
 
 /// A connection's end: the server, and its cases or why there are none.
 #[cfg(not(target_arch = "wasm32"))]
-type Connected = (
-    String,
-    Result<(Vec<crate::Offered>, crate::PointsText), String>,
-);
+type Connected = (String, Result<crate::server::Listing, String>);
 
 /// The viewer.
 #[allow(clippy::struct_excessive_bools)] // independent switches of the view
@@ -189,6 +186,12 @@ pub struct App {
     timings: Vec<(String, f64)>,
     /// What scx's stages took where they ran, for the newest request (the details panel).
     scx_times: crate::pin::ScxTimes,
+    /// scx's side of the newest request for the comparison (lab-one-build-1): pending, its
+    /// Feature report and body, or why there is none; and the comparison awaiting it.
+    gate: crate::pin::PinGate,
+    /// The Full button pressed while the Feature check ran: Full starts once Feature is in,
+    /// so the button's timing never changes the comparison's side (t2 1220zzLI).
+    full_queued: bool,
     camera: Camera,
     fit: bool,
     faces: bool,
@@ -205,6 +208,11 @@ pub struct App {
     reporting: Option<(crate::report::Capture, String)>,
     report_note: String,
     statuses: Option<Result<Vec<crate::report::Status>, String>>,
+    /// The case browser (PF6131): open with its state, its cards (made on opening) and the
+    /// preview pictures, kept while the program runs.
+    picker: Option<crate::picker::Picker>,
+    cards: Vec<crate::picker::Card>,
+    previews: crate::picker::Previews,
 }
 
 /// The mode the viewer opens in when the address names none: Sample, the quicker arm
@@ -306,6 +314,8 @@ impl App {
             now: 0.0,
             asked: 0.0,
             scx_times: crate::pin::ScxTimes::default(),
+            gate: crate::pin::PinGate::default(),
+            full_queued: false,
             timings: Vec::new(),
             camera: Camera::framing([0.0; 3], 10.0),
             fit: true,
@@ -322,6 +332,9 @@ impl App {
             reporting: None,
             report_note: String::new(),
             statuses: None,
+            picker: None,
+            cards: Vec::new(),
+            previews: crate::picker::Previews::default(),
         };
         let (case, point, mode) = crate::link::read();
         let opens = crate::link::opens(&app.list, case.as_deref());
@@ -414,12 +427,6 @@ impl App {
         self.list
             .get(self.case)
             .map_or_else(|| "".into(), |c| c.0.clone())
-    }
-
-    /// Whether the case shown runs a script a server may compare: one of
-    /// [`Self::comparable`], unedited.
-    fn comparable(&self) -> bool {
-        crate::editor::published(&self.comparable, &self.name(), &self.source())
     }
 
     /// What is shown, as a bundle records it; row PF5896 (test points) records its points
@@ -586,9 +593,9 @@ impl App {
     }
 
     /// Whether the Full check may be asked: the newest request is built (its Shown taken, so
-    /// its automatic Feature check is already asked and the Full one cancels it, never the
-    /// reverse) and its script loaded, its operation made or not; and no Full check is shown
-    /// or running for it (t2 1218zzFB).
+    /// its automatic Feature check is already asked; a Full one asked while it runs waits for
+    /// it, [`Self::ask_full`]) and its script loaded, its operation made or not; and no Full
+    /// check is shown, running or queued for it (t2 1218zzFB, 1220zzLI).
     fn full_askable(&self) -> bool {
         !self.building
             && self
@@ -597,6 +604,7 @@ impl App {
                 .is_some_and(|b| b.seq == self.seq && b.case.is_ok())
             && !matches!(self.report, Some((Scope::Full, _)))
             && self.checking != Some(Scope::Full)
+            && !self.full_queued
     }
 
     /// Asks for the Full check of what is shown (the button): the face pairs too.
@@ -604,6 +612,17 @@ impl App {
         if !self.full_askable() {
             return;
         }
+        // queued behind the Feature check running: that one is the comparison's side
+        if self.checking == Some(Scope::Feature) {
+            self.full_queued = true;
+            return;
+        }
+        self.start_full();
+    }
+
+    /// Starts the Full check of what is shown.
+    fn start_full(&mut self) {
+        self.full_queued = false;
         self.asked = self.now;
         self.timings.clear();
         self.check_failed = None;
@@ -631,6 +650,8 @@ impl App {
         self.asked = self.now;
         self.timings.clear();
         self.scx_times = crate::pin::ScxTimes::default();
+        self.gate.input(self.seq);
+        self.full_queued = false;
         self.building = true;
         self.report = None;
         self.checking = None;
@@ -676,22 +697,45 @@ impl App {
         }
     }
 
-    /// Asks the solidcore side for the newest request, when it is shown.
+    /// Asks the solidcore side for the newest request: at once where scx's side (its Feature
+    /// report and body) is in, else once it comes ([`Self::send_pin`]); the comparison runs
+    /// only the pin, scx's body being this viewer's one build (lab-one-build-1).
     fn ask_pin(&mut self) {
         if !self.beside {
             return;
         }
-        let (name, source) = (self.name(), self.source());
         let ask = self.pairing.ask(self.seq);
-        // an edited, new or user's own script is never sent to a server: compared only
-        // where solidcore runs here (row PF5766)
-        if !self.comparable() && !crate::pin::local_only() {
-            self.pairing
-                .take(ask, Err(crate::pin::NOT_FOR_EDITED.to_string()));
-            return;
+        let step = self.gate.ask(ask);
+        self.pin_step(step);
+    }
+
+    /// scx's side of request `seq` settled: the comparison awaiting it runs or is answered.
+    fn settle(&mut self, seq: u64, side: Result<crate::pin::ScxSide, String>) {
+        let step = self.gate.settle(seq, side);
+        self.pin_step(step);
+    }
+
+    /// Does what the comparison's gate said: runs the comparison with scx's side as it was
+    /// built (its key checked against this input there), or answers why it cannot run.
+    fn pin_step(&mut self, step: Option<crate::pin::PinStep>) {
+        match step {
+            Some(crate::pin::PinStep::Compare(ask, scx)) => {
+                let (name, source) = (self.name(), self.source());
+                self.pins.ask(
+                    ask,
+                    &name,
+                    &source,
+                    &self.point,
+                    self.mode,
+                    *scx,
+                    self.pin_check,
+                );
+            }
+            Some(crate::pin::PinStep::Refuse(ask, why)) => {
+                self.pairing.take(ask, Err(why));
+            }
+            None => {}
         }
-        self.pins
-            .ask(ask, &name, &source, &self.point, self.mode, self.pin_check);
     }
 
     /// The comparison to show: the newest request's, once its body is on screen too.
@@ -839,6 +883,74 @@ impl App {
     }
 
     /// The Report window, while a report is open.
+    /// Opens the case browser on the case shown, its cards made from the cases offered now.
+    fn open_picker(&mut self) {
+        self.cards = crate::picker::cards(&self.list, &self.test_points_text);
+        let current = self.missing.is_none().then_some(self.case);
+        self.picker = Some(crate::picker::Picker::on(current));
+    }
+
+    /// The case browser, where open: a card chosen opens its case as the case list did (the
+    /// case shown chosen again changes nothing); closed, the case is unchanged.
+    fn picker_window(&mut self, ctx: &egui::Context) {
+        let Some(state) = &mut self.picker else {
+            return;
+        };
+        // the cases offered changed under the open browser (the cases folder): new cards
+        if self.cards.len() != self.list.len()
+            || self
+                .cards
+                .iter()
+                .zip(&self.list)
+                .any(|(c, l)| c.name != l.0 || c.mark != crate::pin::script_mark(&l.1))
+        {
+            self.cards = crate::picker::cards(&self.list, &self.test_points_text);
+            state.renewed();
+        }
+        let current = self.missing.is_none().then_some(self.case);
+        let current_point = self.test_points.current(&self.point, self.mode);
+        match crate::picker::ui(
+            ctx,
+            state,
+            &self.cards,
+            &self.list,
+            &self.test_points_text,
+            current,
+            current_point,
+            &mut self.previews,
+        ) {
+            crate::picker::Outcome::Open => {}
+            crate::picker::Outcome::Closed => self.picker = None,
+            // "Open at defaults": the case, every parameter at its default (the case shown
+            // too: its edits are reset, as the side panel's "defaults" does)
+            crate::picker::Outcome::Chosen(i) => {
+                self.picker = None;
+                if i != self.case || self.missing.is_some() {
+                    self.choose(i);
+                } else {
+                    self.point = defaults(&self.params);
+                }
+                self.edit(false);
+            }
+            // a test point (PF6131 part 2): its case, then every parameter and the mode set to
+            // the point's, as picking it in the side panel's list did
+            crate::picker::Outcome::Point(i, j) => {
+                self.picker = None;
+                if i != self.case || self.missing.is_some() {
+                    self.choose(i);
+                }
+                match self
+                    .test_points
+                    .pick(j, &self.params, &mut self.point, &mut self.mode)
+                {
+                    Ok(()) => {}
+                    Err(e) => self.test_points.error = Some(e),
+                }
+                self.edit(false);
+            }
+        }
+    }
+
     fn report_window(&mut self, ctx: &egui::Context) {
         let Some((capture, description)) = &mut self.reporting else {
             return;
@@ -1057,11 +1169,34 @@ impl App {
                 seq,
                 scope,
                 report,
-                took,
+                body,
+                timing,
+                key,
             } if seq == self.seq => {
+                let check = timing.map(|t| t.check);
                 match scope {
-                    Scope::Full => self.scx_times.full_check = took,
-                    _ => self.scx_times.feature_check = took,
+                    Scope::Full => {
+                        self.scx_times.full_check = check;
+                        self.scx_times.full_rebuild = timing.map(|t| t.build).filter(|b| *b > 0.0);
+                    }
+                    _ => self.scx_times.feature_check = check,
+                }
+                if self.scx_times.measure.is_none() {
+                    self.scx_times.measure = timing.map(|t| t.measure);
+                }
+                // the Feature report and its body, with the identity of the build they came
+                // from, are scx's side of the comparison (Full never is: it waits for Feature)
+                if scope == Scope::Feature {
+                    let side = match (key, body) {
+                        (Some(key), Some(body)) => Ok(crate::pin::ScxSide {
+                            key,
+                            report: (*report).clone(),
+                            check: scope,
+                            body,
+                        }),
+                        _ => Err("the check carried no body or build identity".to_string()),
+                    };
+                    self.settle(seq, side);
                 }
                 if self.checking == Some(scope) {
                     self.checking = None;
@@ -1073,16 +1208,27 @@ impl App {
                 ) {
                     self.report = Some((scope, report));
                 }
+                // timed before a queued Full check restarts the clock (t2 1221zzMJ)
                 self.timed(match scope {
                     Scope::Full => "full_check",
                     _ => "feature_check",
                 });
+                if scope == Scope::Feature && self.full_queued {
+                    self.start_full();
+                }
             }
             Done::Failed { seq, scope, why } if seq == self.seq => {
                 if self.checking == Some(scope) {
                     self.checking = None;
                 }
+                // no scx side: the comparison awaiting it, or asked later, is answered so
+                if scope == Scope::Feature {
+                    self.settle(seq, Err(format!("scx's check did not run: {why}")));
+                }
                 self.check_failed = Some((scope, why));
+                if scope == Scope::Feature && self.full_queued {
+                    self.start_full();
+                }
             }
             _ => {}
         }
@@ -1094,10 +1240,14 @@ impl App {
         let current = b.seq == self.seq;
         if current {
             self.building = false;
-            if b.case.is_ok() {
-                self.checking = Some(Scope::Feature);
-                let req = self.request();
-                self.runner.check(req, Scope::Feature);
+            match &b.case {
+                Ok(_) => {
+                    self.checking = Some(Scope::Feature);
+                    let req = self.request();
+                    self.runner.check(req, Scope::Feature);
+                }
+                // nothing to check: the comparison is answered at once
+                Err(e) => self.settle(b.seq, Err(format!("case refused: {e}"))),
             }
         }
         // only the current value's body frames a pending fit: an older one (another case's)
@@ -1108,7 +1258,8 @@ impl App {
         }
         self.pick = None;
         if current {
-            self.scx_times.build = b.took;
+            self.scx_times.build = b.times.map(|t| t[0]);
+            self.scx_times.mesh = b.times.map(|t| t[1]);
         }
         self.built = Some(b);
         self.built_point = point.filter(|_| !current);
@@ -1160,6 +1311,12 @@ impl App {
         let was_missing = self.missing.is_some();
         self.list = list;
         self.test_points_text = points;
+        // an open browser's cards and case page were of the old list (its scripts, points and
+        // indices): new cards, back to them, nothing marked
+        self.cards = crate::picker::cards(&self.list, &self.test_points_text);
+        if let Some(state) = &mut self.picker {
+            state.renewed();
+        }
         let found = name.and_then(|n| self.list.iter().position(|(c, _)| *c == n));
         if found.is_none() && was_missing {
             return;
@@ -1184,7 +1341,8 @@ impl App {
             Ok((root, got)) => {
                 self.remote.connecting = None;
                 match got {
-                    Ok((list, points)) => {
+                    Ok((list, points, previews)) => {
+                        self.previews.source(previews);
                         crate::server::set_connected(Some(root.clone()));
                         self.remote.connected = Some(root);
                         self.comparable.clone_from(&list);
@@ -1215,6 +1373,7 @@ impl App {
                 if self.remote.connected.is_some() && ui.button("Built-in cases").clicked() {
                     crate::server::set_connected(None);
                     self.remote.connected = None;
+                    self.previews.source(std::collections::BTreeMap::new());
                     self.comparable = crate::CASES
                         .iter()
                         .map(|&(n, s)| (n.into(), s.into()))
@@ -1224,9 +1383,11 @@ impl App {
             }
         });
         if let Some(root) = &self.remote.connected {
-            ui.label(RichText::new(format!("cases and comparisons from {root}")).small());
+            ui.label(
+                RichText::new(format!("cases from {root}; comparisons computed here")).small(),
+            );
         } else {
-            ui.label(RichText::new("built-in cases; comparisons from the server").small());
+            ui.label(RichText::new("built-in cases; comparisons computed here").small());
         }
         if !self.remote.note.is_empty() {
             ui.colored_label(Color32::LIGHT_RED, &self.remote.note);
@@ -1263,24 +1424,23 @@ impl App {
         });
         #[cfg(not(target_arch = "wasm32"))]
         self.server_box(ui);
-        let mut choose = None;
-        egui::ComboBox::from_label("case")
-            .selected_text(if self.missing.is_some() {
-                "(not available)"
-            } else {
-                self.list.get(self.case).map_or("", |c| &*c.0)
-            })
-            .show_ui(ui, |ui| {
-                for (i, (name, _)) in self.list.iter().enumerate() {
-                    if ui.selectable_label(i == self.case, &**name).clicked() {
-                        choose = Some(i);
-                    }
-                }
-            });
-        if let Some(i) = choose.filter(|i| *i != self.case || self.missing.is_some()) {
-            self.choose(i);
-            self.edit(false);
+        // the case browser (PF6131) opens from the case's button
+        let shown = if self.missing.is_some() {
+            "(not available)"
+        } else {
+            self.list.get(self.case).map_or("", |c| &*c.0)
         }
+        .to_string();
+        ui.horizontal(|ui| {
+            ui.label("case");
+            if ui
+                .button(format!("{shown}  \u{25BE}"))
+                .on_hover_text("browse the cases: previews, descriptions and test points")
+                .clicked()
+            {
+                self.open_picker();
+            }
+        });
         if let Some(name) = &self.missing {
             ui.colored_label(Color32::LIGHT_RED, crate::link::missing_text(name));
             ui.label(RichText::new("pick a case above").small());
@@ -1306,8 +1466,8 @@ impl App {
         // a slider's value builds at once while dragged (row PF5901); a click, a choice or
         // the defaults are an edit the user has stopped at
         let (mut changed, mut held, mut released) = (false, false, false);
-        // picking a test point sets every parameter at once: a click, an edit stopped at
-        changed |= self.points_ui(ui);
+        // picking a test point (in the case browser) sets every parameter at once
+        self.points_ui(ui);
         for p in &self.params {
             let Some(v) = self.point.get_mut(&p.name) else {
                 continue;
@@ -1330,7 +1490,7 @@ impl App {
                 (Range::Choice(options), Value::Text(s)) if is_switch(options) => {
                     let mut on = s == "on";
                     let label = if p.name == scx_lab::case::NURBS {
-                        "nurbs: inputs of the final operation as NURBS"
+                        "nurbs: inputs of the final operation as NURBS (geometry promotion disabled where gated)"
                     } else {
                         p.name.as_str()
                     };
@@ -1378,6 +1538,7 @@ impl App {
             self.act(actions);
             if !self.beside {
                 self.pairing.hide();
+                self.gate.hide();
                 self.mark_scx();
                 self.upload();
             }
@@ -1557,73 +1718,73 @@ impl App {
     /// parameter and the mode, and editing any of them leaves it ("custom"). Whether it was
     /// picked is read from the values, so no edit path need forget it. True when a point was
     /// picked (the parameters changed).
-    fn points_ui(&mut self, ui: &mut egui::Ui) -> bool {
+    /// The case's test points (PF5896): their number and the point shown, with its note,
+    /// signature and standing now; the points themselves are listed, with pictures, in the
+    /// case browser (PF6131 part 2), which the button opens on this case. Picking a point
+    /// there sets every parameter at once.
+    fn points_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(e) = &self.test_points.error {
             ui.colored_label(Color32::LIGHT_RED, e);
         }
-        if self.test_points.list().is_empty() {
-            return false;
+        let n = self.test_points.list().len();
+        if n == 0 {
+            return;
         }
         let current = self.test_points.current(&self.point, self.mode);
-        let mut pick = None;
-        egui::CollapsingHeader::new(RichText::new("test points").strong())
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(match current {
-                        Some(i) => format!(
-                            "point: {}",
-                            self.test_points
-                                .list()
-                                .get(i)
-                                .map_or("", |p| p.name.as_str())
-                        ),
-                        None => "custom".to_string(),
-                    })
-                    .small(),
-                );
-                for (i, p) in self.test_points.list().iter().enumerate() {
-                    let row = p
-                        .row
-                        .as_ref()
-                        .map_or_else(String::new, |r| format!(" [{r}]"));
-                    let label = format!("{}{row}: {}", p.name, points::status_text(p));
-                    if ui
-                        .selectable_label(current == Some(i), label)
-                        .on_hover_text(&p.note)
-                        .clicked()
-                    {
-                        pick = Some(i);
-                    }
-                }
-                if let Some(p) = current.and_then(|i| self.test_points.list().get(i)) {
-                    ui.label(RichText::new(&p.note).small());
-                    if let Some(sig) = &p.signature {
-                        ui.label(RichText::new(format!("signature {sig}")).small());
-                    }
-                    // the CI's judgement is of the Full check: say so when it is that
-                    match self.report.as_ref().filter(|(s, _)| *s == Scope::Full) {
-                        Some((_, r)) if !self.building => {
-                            ui.label(
-                                RichText::new(format!("now: {}", points::live_text(p, r))).small(),
-                            );
-                        }
-                        _ => {
-                            ui.label(RichText::new("Full check for its standing").small());
-                        }
-                    }
-                }
-            });
-        if let Some(i) = pick {
-            match self
-                .test_points
-                .pick(i, &self.params, &mut self.point, &mut self.mode)
+        ui.horizontal(|ui| {
+            if ui
+                .button(format!("test points ({n})  \u{25B8}"))
+                .on_hover_text("the case's test points, with pictures: a click opens one")
+                .clicked()
             {
-                Ok(()) => return true,
-                Err(e) => self.test_points.error = Some(e),
+                self.open_points(current);
+            }
+            ui.label(
+                RichText::new(match current.and_then(|i| self.test_points.list().get(i)) {
+                    Some(p) => format!("point: {}", p.name),
+                    None => "custom".to_string(),
+                })
+                .small(),
+            );
+        });
+        if let Some(p) = current.and_then(|i| self.test_points.list().get(i)) {
+            ui.label(RichText::new(format!("{}: {}", p.name, points::status_text(p))).small());
+            ui.label(RichText::new(&p.note).small());
+            if let Some(sig) = &p.signature {
+                ui.label(RichText::new(format!("signature {sig}")).small());
+            }
+            // a truth point (PF6093): the truth, each kernel's distance and who is right
+            let full = self
+                .report
+                .as_ref()
+                .filter(|(s, _)| *s == Scope::Full && !self.building)
+                .map(|(_, r)| scx_lab::points::Answer::of_scx(r));
+            for line in points::truth_lines(p, full.as_ref()).unwrap_or_default() {
+                ui.label(RichText::new(line).small());
+            }
+            // the CI's judgement is of the Full check: say so when it is that
+            match self.report.as_ref().filter(|(s, _)| *s == Scope::Full) {
+                Some((_, r)) if !self.building => {
+                    ui.label(RichText::new(format!("now: {}", points::live_text(p, r))).small());
+                }
+                _ => {
+                    ui.label(RichText::new("Full check for its standing").small());
+                }
             }
         }
-        false
+    }
+
+    /// Opens the case browser on the test points of the case shown, the point `current`
+    /// marked.
+    fn open_points(&mut self, current: Option<usize>) {
+        self.cards = crate::picker::cards(&self.list, &self.test_points_text);
+        let (name, source) = (self.name(), self.source());
+        self.picker = Some(crate::picker::Picker::on_points(
+            self.case,
+            &source,
+            self.test_points_text.get(&*name).map(|t| &**t),
+            current,
+        ));
     }
 
     fn right(&mut self, ui: &mut egui::Ui) {
@@ -2276,9 +2437,6 @@ impl App {
             format!("solidcore (the pin): {}", self.pin_source.label()),
             Color32::from_rgb(20, 20, 26),
         )];
-        if !self.comparable() && crate::pin::local_only() {
-            lines.push(("local only (edited script)".to_string(), grey));
-        }
         if self.pairing.waiting() {
             lines.push((self.pin_running(), grey));
         }
@@ -2762,6 +2920,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.right(ui));
         let ctx = ui.ctx().clone();
         self.report_window(&ctx);
+        self.picker_window(&ctx);
         egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui));
     }
 }

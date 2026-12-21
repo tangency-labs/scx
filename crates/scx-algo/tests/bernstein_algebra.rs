@@ -588,3 +588,28 @@ fn a_bernstein_root_on_a_split_point_is_given_once() {
     // the double root at 1/2: once
     assert_eq!(find(&[0.25, -0.25, 0.25]).1, vec![0.5]);
 }
+
+#[test]
+fn partials_of_a_bernstein_patch_are_the_closed_form_partials() {
+    // f(u, v) = u v^2 + u^2 + v^3 at degrees (2, 3): each monomial's Bernstein coefficients
+    // are the product of its two factors' (degree 2 in u: 1 = [1, 1, 1], u = [0, 1/2, 1],
+    // u^2 = [0, 0, 1]; degree 3 in v: 1 = [1, 1, 1, 1], v^2 = [0, 0, 1/3, 1], v^3 = [0, 0, 0, 1]).
+    // Its partials are f_u = v^2 + 2u and f_v = 2uv + 3v^2 (row PF6106 rewrote how they are
+    // built; their degrees drop by one on their own parameter).
+    let (u1, u2, one_u) = ([0.0, 0.5, 1.0], [0.0, 0.0, 1.0], [1.0; 3]);
+    let (v2, v3, one_v) = ([0.0, 0.0, 1.0 / 3.0, 1.0], [0.0, 0.0, 0.0, 1.0], [1.0; 4]);
+    let mut c = Vec::new();
+    for i in 0..3 {
+        for j in 0..4 {
+            c.push(u1[i] * v2[j] + u2[i] * one_v[j] + one_u[i] * v3[j]);
+        }
+    }
+    let f = Bernstein2::new(2, 3, c).unwrap();
+    let (fu, fv) = (f.deriv_u(), f.deriv_v());
+    assert_eq!(fu.coefficients().len(), 2 * 4);
+    assert_eq!(fv.coefficients().len(), 3 * 3);
+    for (u, v) in [(0.0, 0.0), (0.25, 0.75), (0.5, 0.5), (1.0, 0.3), (0.9, 1.0)] {
+        assert!((fu.eval(u, v) - (v * v + 2.0 * u)).abs() < 1e-14);
+        assert!((fv.eval(u, v) - (2.0 * u * v + 3.0 * v * v)).abs() < 1e-14);
+    }
+}

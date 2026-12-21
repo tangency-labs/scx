@@ -694,13 +694,20 @@ impl Rules {
 /// wide along a rim whose edge's chords sag over a millimetre at a coarse chord, each chord off
 /// the strip. On a ball (PF2317): a side from a point near the pole to the seam, whose straight
 /// line in `uv` bows toward the pole on the ball, so every point refining puts beside it lies
-/// across its chord. A triangle at a pole is left to the rounds.
+/// across its chord. At a pole (PF6108): a side along an edge from the pole's vertex is asked
+/// as any other, as where a round vanishes between its two rails (equal crossed bores, rounded:
+/// the rail's chord from the point sags more than the face is wide beside it, so every
+/// centroid lands ever nearer the chord, folded, till the rounds run out); a side along the
+/// pole's line, or a triangle whose third corner is on the pole (its `uv` there names no point
+/// of its own), is left to the rounds.
 pub(crate) fn side_folds(surface: &Surface, c: &Corners, i: usize, j: usize) -> bool {
     let k = 3 - i - j;
     let (Some(&a), Some(&b), Some(&w)) = (c.at.get(i), c.at.get(j), c.uv.get(k)) else {
         return false;
     };
-    if c.pole.contains(&true) {
+    if c.pole.get(k).copied().unwrap_or(true)
+        || (c.pole.get(i).copied().unwrap_or(true) && c.pole.get(j).copied().unwrap_or(true))
+    {
         return false;
     }
     let (Some(&ua), Some(&ub), Some(&far)) = (c.uv.get(i), c.uv.get(j), c.at.get(k)) else {
@@ -1425,9 +1432,45 @@ fn display_scale(
     }
 }
 
+/// A display's partial triangulation cache, independent of surface kind.
+/// The inputs here are the actual chart points, after scaling and warping.
+#[derive(Default)]
+pub(crate) struct Interior {
+    pub(crate) allowance: usize,
+    pub(crate) prior: Option<std::sync::Arc<crate::cdt::InsertionCache>>,
+    pub(crate) made: Option<std::sync::Arc<crate::cdt::InsertionCache>>,
+}
+
+impl Interior {
+    pub(crate) fn initial(
+        &mut self,
+        xy: &[Point2],
+        segments: &[[u32; 2]],
+        lenient: Lenient,
+        budget: &mut Budget,
+    ) -> Result<Triangulation, CdtError> {
+        // perf: the cached build gives the triangulation `Triangulation::new` gives, bit
+        // for bit. Small repeated patches have their own single-seed shortcut.
+        if !(513..=self.allowance).contains(&xy.len()) || lenient == Lenient::Yes {
+            return Triangulation::new(xy, segments, lenient, budget);
+        }
+        let mut data = self.prior.take().unwrap_or_default();
+        let built = Triangulation::new_cached(
+            xy,
+            segments,
+            lenient,
+            budget,
+            std::sync::Arc::make_mut(&mut data),
+        )?;
+        self.made = Some(data);
+        Ok(built)
+    }
+}
+
 /// One face's points, kept from face to face.
 #[derive(Default)]
 pub(crate) struct Points {
+    pub(crate) interior: Interior,
     /// Area thresholds that reproduce a flat display's refinement walk.
     pub(crate) flat_areas: Option<crate::face::FlatAreas>,
     pub(crate) structured: Option<Structured>,
@@ -1606,7 +1649,9 @@ impl Points {
         // repeat, so unrelated faces need no copy of the triangulation.
         const MAX_SEED: usize = 512;
         if self.xy.len() > MAX_SEED || self.segments.len() > MAX_SEED {
-            return Triangulation::new(&self.xy, &self.segments, self.lenient, budget);
+            return self
+                .interior
+                .initial(&self.xy, &self.segments, self.lenient, budget);
         }
         let seed = self.seed.get_or_insert_default();
         let same =
@@ -2916,6 +2961,7 @@ pub(crate) fn refine(
             };
             let strip = l.cdt.is_none();
             let mut added = Vec::new();
+            let mut crease_sides = None;
             worst = 0.0;
             leaning.clear();
             failing.clear();
@@ -2971,16 +3017,26 @@ pub(crate) fn refine(
                         if cap.is_some() && inner_sides_short(&c, chord.mm()) {
                             continue;
                         }
-                        // A triangle folded over a crease's side that stands on a chord
-                        // sagging more than its third corner is from the chord: its centroid
-                        // would only close in on the chord, so the side is halved (PF2880).
-                        // Only then: a fold whose third corner is farther (a triangle too big
-                        // for its bend, PF2901) is not mended by halving, which only fans it
-                        // into folded halves, twice as many each round; it takes its centroid.
+                        // A fold against a crease needs the chord split (PF2880). The same
+                        // obstruction can persist on a forward-facing patch after a centroid
+                        // round: more centroids approach the chord without changing it.
+                        // Only split when the sag exceeds the opposite corner's distance
+                        // from the chord. Farther away, splitting can multiply folds (PF2901).
                         let mut held = false;
-                        if !s.creases.is_empty() && faces_away(&c, surface) {
+                        if !s.creases.is_empty()
+                            && ((round > 0 && cap.is_none()) || faces_away(&c, surface))
+                        {
+                            let sides = crease_sides.get_or_insert_with(|| {
+                                let mut sides: Vec<_> = s
+                                    .creases
+                                    .iter()
+                                    .map(|&[a, b]| [a.min(b), a.max(b)])
+                                    .collect();
+                                sides.sort_unstable();
+                                sides
+                            });
                             for ((p, q), r) in [((t0, t1), 2), ((t1, t2), 0), ((t2, t0), 1)] {
-                                if s.creases.iter().any(|k| *k == [p, q] || *k == [q, p])
+                                if sides.binary_search(&[p.min(q), p.max(q)]).is_ok()
                                     && sags_past(s, surface, [p, q], c.at.get(r).copied())
                                         .ok_or_else(lost)?
                                 {

@@ -317,7 +317,9 @@ impl Flats {
         if let Surface::Plane(p) = s {
             return Ok(Some(*p));
         }
-        if !matches!(s, Surface::Nurbs(_)) {
+        // promotion (PF6194): with it disabled a NURBS face is not read as a plane, so
+        // nothing is flattened and each caller keeps its own route or refusal
+        if !matches!(s, Surface::Nurbs(_)) || !cx.promotes() {
             return Ok(None);
         }
         if let Some((_, p)) = self.read.get(&face) {
@@ -710,6 +712,42 @@ mod tests {
     use scx_nurbs_surface::{Net, NurbsSurface};
 
     const TOL: f64 = 5e-6;
+
+    /// Geometry promotion (PF6194): a block's NURBS twin's top face is read as its plane with
+    /// promotion on, and not read at all with it disabled (so nothing is flattened); the
+    /// block's own plane is read either way (its stored kind).
+    #[test]
+    fn a_twins_nurbs_plane_is_read_only_with_promotion() {
+        let doc = Document::default();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let on = Settings::new();
+        let off = on.with_geometry_promotion_disabled(true);
+        let made = {
+            let mut cx = Cx::new(&doc, &on, &mut scratch, &stop, &NoTrace);
+            scx_make::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &mut cx).unwrap()
+        };
+        let top = made.faces.top;
+        let twin = scx_bodyq::nurbs_twin(&made.body, &[]).unwrap().body;
+        assert!(matches!(
+            twin.face(top).unwrap().surface(),
+            Surface::Nurbs(_)
+        ));
+        let mut read = |body: &Brep, settings: &Settings| {
+            let cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
+            Flats::default()
+                .plane(body, top, 0, &mut Budget::unlimited(), &cx)
+                .unwrap()
+        };
+        assert!(
+            read(&twin, &on).is_some(),
+            "the twin's top is proved its plane"
+        );
+        assert_eq!(read(&twin, &off), None, "promotion disabled: not read");
+        assert!(
+            read(&made.body, &off).is_some(),
+            "a stored plane is not promotion"
+        );
+    }
 
     /// A block of 10, its front (y = 0) a bilinear net, and the edge of its top and front,
     /// a quadratic whose middle control point is `lift` off the chord and which records

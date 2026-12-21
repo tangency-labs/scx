@@ -25,12 +25,66 @@ use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use crate::Surface;
 use crate::common::Axes;
 use crate::invert::dot_over;
+
+/// The half-planes of a surface of revolution's sector over an extent, read once
+/// ([`Surface::sector`]) for the many boxes a trace asks against the same face (module doc):
+/// each side's unit normal through the axis with its bit, and the face's own rounding slack.
+/// [`Surface::past_sector`] and [`Surface::reaches_past_sector`] are its answers for one box,
+/// bit for bit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sector {
+    /// The axis's origin.
+    o: Point3,
+    /// Each side's normal, pointing into the sector, with its bit (1 the low side, 2 the
+    /// high side).
+    sides: [(Vec3, u8); 2],
+    /// How far below 0 a point of the face may read, the margin's part left out (module doc,
+    /// "Rounding"): `gamma(16)` times twice the face box's L1 reach from the origin.
+    face_slack: f64,
+}
+
+impl Sector {
+    /// The side of the sector, as a bit (1 the low side, 2 the high side), that every point
+    /// within `widen` of `b` on each coordinate lies past by more than `margin` in space
+    /// ([`Surface::past_sector`]).
+    #[must_use]
+    pub fn past(&self, b: &Extent3d, widen: f64, margin: f64) -> Option<u8> {
+        let (sides, bar) = self.offsets(b, widen, margin);
+        sides
+            .into_iter()
+            .find(|&(d, _)| d.hi < -bar)
+            .map(|(_, bit)| bit)
+    }
+
+    /// The sides some point within `widen` of `b` may lie past by more than `margin`
+    /// ([`Surface::reaches_past_sector`]): a choice of where to split, never a proof.
+    #[must_use]
+    pub fn reaches(&self, b: &Extent3d, widen: f64, margin: f64) -> u8 {
+        let (sides, bar) = self.offsets(b, widen, margin);
+        sides
+            .iter()
+            .filter(|(d, _)| d.lo < -bar)
+            .fold(0, |bits, (_, bit)| bits | bit)
+    }
+
+    /// Each side's half-plane offset of `b` (widened by `widen`) with its bit, and the bar
+    /// past which a point is farther than `margin` from the face.
+    fn offsets(&self, b: &Extent3d, widen: f64, margin: f64) -> ([(Ivl, u8); 2], f64) {
+        let slack = self.face_slack + gamma(4) * margin;
+        let bar = (Ivl::from(margin) + Ivl::from(slack)).hi;
+        (
+            self.sides
+                .map(|(n, bit)| (dot_over(b, widen, self.o, n), bit)),
+            bar,
+        )
+    }
+}
 
 impl Surface {
     /// The side of `over` in `u`, as a bit (1 the low side, 2 the high side), that every point
@@ -47,11 +101,7 @@ impl Surface {
         over: &Extent2d,
         margin: f64,
     ) -> Option<u8> {
-        let (sides, bar) = self.sector_sides(b, widen, over, margin)?;
-        sides
-            .into_iter()
-            .find(|&(d, _)| d.hi < -bar)
-            .map(|(_, bit)| bit)
+        self.sector(over)?.past(b, widen, margin)
     }
 
     /// The sides of `over`'s sector some point within `widen` of `b` may lie past by more
@@ -67,24 +117,16 @@ impl Surface {
         over: &Extent2d,
         margin: f64,
     ) -> u8 {
-        self.sector_sides(b, widen, over, margin)
-            .map_or(0, |(sides, bar)| {
-                sides
-                    .iter()
-                    .filter(|(d, _)| d.lo < -bar)
-                    .fold(0, |bits, (_, bit)| bits | bit)
-            })
+        self.sector(over).map_or(0, |s| s.reaches(b, widen, margin))
     }
 
-    /// Each side's half-plane offset of `b` (widened by `widen`) with its bit, and the bar
-    /// past which a point is farther than `margin` from the face ([`Self::past_sector`]).
-    fn sector_sides(
-        &self,
-        b: &Extent3d,
-        widen: f64,
-        over: &Extent2d,
-        margin: f64,
-    ) -> Option<([(Ivl, u8); 2], f64)> {
+    /// The sector of `over` that [`Self::past_sector`] reads, for asking many boxes against
+    /// one face (row PF6106: a trace's screen asks it of every square, and the face's own
+    /// box and the ends' angles were most of a turn mitre's cost when read again for each).
+    /// `None` where [`Self::past_sector`] reads no side for any box: a kind or extent it does
+    /// not read.
+    #[must_use]
+    pub fn sector(&self, over: &Extent2d) -> Option<Sector> {
         let (axes, arcs) = self.sector_axes(over)?;
         let period = self.domain().u.period()?;
         let (u0, u1) = (over.x_min(), over.x_max());
@@ -113,12 +155,11 @@ impl Surface {
         ]
         .iter()
         .sum::<f64>();
-        let slack = gamma(16) * 2.0 * reach + gamma(4) * margin;
-        let bar = (Ivl::from(margin) + Ivl::from(slack)).hi;
-        Some((
-            [(n0, 1), (n1, 2)].map(|(n, bit)| (dot_over(b, widen, o, n), bit)),
-            bar,
-        ))
+        Some(Sector {
+            o,
+            sides: [(n0, 1), (n1, 2)],
+            face_slack: gamma(16) * 2.0 * reach,
+        })
     }
 
     /// The axes and the angle's arcs of a kind [`Self::past_sector`] reads over `over`, where

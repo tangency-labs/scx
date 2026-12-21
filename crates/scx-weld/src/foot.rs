@@ -58,7 +58,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{End, interpolate};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Plane, Surface};
+use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::bead::{Bead, BeadFaces, Joint as Asked, Material};
 use crate::corner::{Rod, WallCut};
@@ -1110,6 +1110,11 @@ fn partials(surface: &Surface, uv: Point2) -> Option<(Point3, Vec3, Vec3)> {
 }
 
 /// The unit natural normal `Su × Sv` at `uv`.
+/// How far a plane's normal may lean off a cylinder's axis and still be read as square to it
+/// ([`Joint::ruling_clear`]: the length of their cross product, unit vectors; the pin's
+/// `SQUARE_TO_AXIS`).
+const SQUARE_TO_AXIS: f64 = 1e-9;
+
 pub(crate) fn normal_at(surface: &Surface, uv: Point2) -> Option<Vec3> {
     let (_, du, dv) = partials(surface, uv)?;
     Some(du.cross(dv).normalized()?.as_vec())
@@ -2629,7 +2634,15 @@ impl Joint<'_> {
                     }
                     continue;
                 }
-                Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => {}
+                Surface::Cylinder(cylinder) => {
+                    if let Some(clear) = self.ruling_clear(s, i, cylinder) {
+                        if !clear {
+                            return Some(i);
+                        }
+                        continue;
+                    }
+                }
+                Surface::Cone(_) | Surface::Sphere(_) => {}
                 _ => return Some(i),
             }
             let Some(at_root) = normal_at(sup.surface, root_uv) else {
@@ -2659,6 +2672,64 @@ impl Joint<'_> {
             }
         }
         None
+    }
+
+    /// Whether an arc at the station `s` is clear of support `i`, a cylinder, where the other
+    /// support is a plane square to its axis (a bulkhead fitted square in a bent channel, the
+    /// pin's B3 SM33, or a blind hole's floor, SM14); `None` where it is not that case, for [`Self::arc_unproved`] to read
+    /// as before. The joint is then a circle square to the axis, so every station plane holds
+    /// the axis and cuts the cylinder in two rulings. The one through the foot (and the root,
+    /// on the same side of the axis) is the section's tangent there, read as a plane's: the
+    /// other foot strictly on the side the other face leaves the root on. The other ruling, the
+    /// far wall `2R` across, lies beyond the chord: an arc of at most half a circle (the
+    /// overhang and concave bounds are under `c / 2`) stays within its chord of the foot, so a
+    /// chord under `2R` keeps it short of that wall (the inequalities strict). Beyond the pin,
+    /// the station's section is checked radial (its tangent square to the axis and to the
+    /// root's radial line), else `None`. The pin's `FootBlend::ruling_clear` (#35311); its
+    /// `1e-9` margins are the pin's.
+    fn ruling_clear(&self, s: &Station, i: usize, cylinder: &Cylinder) -> Option<bool> {
+        let (side, across) = (self.supports.get(i)?, self.supports.get(1 - i)?);
+        if !matches!(across.surface, Surface::Plane(_)) {
+            return None;
+        }
+        let (uv, across_uv, foot, other) = (
+            *s.uv.get(i)?,
+            *s.root_uv.get(1 - i)?,
+            *s.feet.get(i)?,
+            *s.feet.get(1 - i)?,
+        );
+        let m = normal_at(across.surface, across_uv)?;
+        let frame = cylinder.frame();
+        let axis = frame.z().as_vec();
+        if m.cross(axis).length() > SQUARE_TO_AXIS {
+            return None;
+        }
+        let Some(n) = normal_at(side.surface, uv) else {
+            return Some(false);
+        };
+        let o = frame.origin();
+        let radial = |p: Point3| {
+            let off = p - o;
+            off - axis * off.dot(axis)
+        };
+        let (at_foot, at_root) = (radial(foot), radial(s.root));
+        // the station's plane holds the axis: the joint's tangent square to the axis and to
+        // the root's radial line, within the pin's margin; else the read is left unresolved
+        // (t2 1221zzPO: an approximate leader's section need not be radial)
+        let (t_len, r_len) = (s.tangent.length(), at_root.length());
+        let radial_section = s.tangent.dot(axis).abs() <= 1e-9 * t_len
+            && s.tangent.dot(at_root).abs() <= 1e-9 * t_len * r_len;
+        if !radial_section {
+            return None;
+        }
+        // the foot on the root's ruling, not the far wall's
+        let same_ruling = at_foot.dot(at_root) > 0.0;
+        // the foot's ruling: the other foot strictly on the bead's side of it (a NaN is not)
+        let rise = n.dot(m.cross(s.tangent) * across.side);
+        let off_ruling = rise * n.dot(other - foot) > 0.0;
+        // the far wall: the chord under the bore's width
+        let short = foot.distance(other) < 2.0 * at_foot.length() * (1.0 - 1e-9);
+        Some(same_ruling && off_ruling && short)
     }
 
     /// The station's section rows at the legs the law `law` gives at `t`: the chord's toes,

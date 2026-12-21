@@ -48,7 +48,9 @@ mod snap;
 mod tighten;
 
 pub use centre::centre_wide_vertices;
-pub use cusps::{CuspsHealed, CuspsKept, heal_cusps, heal_cusps_found, heal_cusps_kept, mends};
+pub use cusps::{
+    CuspsHealed, CuspsKept, findings_spent, heal_cusps, heal_cusps_found, heal_cusps_kept, mends,
+};
 pub use error::{
     CentreCause, CuspCause, HealCause, HoldCause, PatchCause, RebuildCause, RepairCause,
     RepairDefect, RepairError, SewCause,

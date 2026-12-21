@@ -62,6 +62,7 @@ pub mod t_hash;
 pub mod t_hlr;
 pub mod t_hypot_truth;
 pub mod t_interval;
+pub mod t_kept_contact;
 pub mod t_kraw;
 pub mod t_line_family;
 pub mod t_line_touch;

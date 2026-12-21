@@ -549,3 +549,58 @@ fn sloping_top_chamfers_do_not_depend_on_the_edges_orientation() {
     }
     close(results[0].1, results[1].1);
 }
+
+/// The prism 10 high on the triangle `(0,0) (10,-8) (10,8)`: an equal chamfer 0.6 on the top
+/// edge to `(10, 8)` and circle rounds 1 on the top edge to `(10, -8)` and the upright at the
+/// origin, Facet corners (t2's convex reproducer for row `PF5935`). The corner at `(0, 0, 10)`
+/// is the convex N x N pin fill (`FillBlend::Homogeneous`), whose round side is a cylinder
+/// rib split into two arcs, each normalised on its own: before the fix the fill's two
+/// one-sided normals across its `v = 0.5` break differed by `1.3e-3` at `u = 0.25` and
+/// `4.2e-4` at `u = 0.75`; now `1e-13`. The fix moves the fill's middle 0.025 mm (the same
+/// curve on its sides, other weights inside); a right-angle triangle (8 for 10) keeps it.
+#[test]
+fn a_convex_corner_fill_on_a_split_round_side_has_no_crease() {
+    use scx_nurbs::Approach;
+    let doc = Document::default();
+    let pts = [[0.0, 0.0], [10.0, -8.0], [10.0, 8.0]];
+    let segs = (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &doc)
+        .unwrap()
+        .body;
+    let round = |q: Point3| BlendAsk {
+        edges: vec![edge_at(&body, q)],
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    let asks = [
+        equal(vec![edge_at(&body, p(5.0, 4.0, 10.0))], 0.6),
+        round(p(5.0, -4.0, 10.0)),
+        round(p(0.0, 0.0, 5.0)),
+    ];
+    let done = run(&body, &asks, &facet()).unwrap();
+    let body = done.done.body;
+    sound(&body);
+    let fills: Vec<_> = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Nurbs(n) => Some((f.surface().clone(), n.domain())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills.len(), 1, "{}", fills.len());
+    let (s, d) = &fills[0];
+    let (u, v) = (d.x_interval(), d.y_interval());
+    for a in [0.25, 0.75] {
+        let uv = Point2::new(u.min() + a * u.length(), v.min() + 0.5 * v.length());
+        let below = s.normal(uv, [Approach::Above, Approach::Below]).unwrap();
+        let above = s.normal(uv, [Approach::Above, Approach::Above]).unwrap();
+        let jump = (above.as_vec() - below.as_vec()).length();
+        assert!(jump < 1e-9, "{a}: {jump}");
+    }
+}

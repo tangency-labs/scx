@@ -16,16 +16,20 @@
 //! was re-ended only at the rails' common end, and the round was refused (`blend_trim`) in
 //! both modes. The pin refuses it too (`NotSolidBecause(PointersInvalid)`, docs/12).
 //!
-//! A seam meeting the loop on a face within a round of a corner is crossed by the next
-//! round's rail, past the Turn's mitre, and is cut there the same way.
+//! A seam meeting the loop inside a face (row PF6154) is turned, before the blend, to end at
+//! the nearer of that side's two corners, so no round is parted where it met the side: the
+//! same solid and faces as where the seam runs through that corner. Before, the seam's
+//! vertex on the foot parted that side's round at a section through it (one face more), and
+//! where that section's end on the box's side lay past the box's upright edge the round was
+//! refused (`blend_via_setback`).
 //!
 //! Truth: the solid does not depend on where the sphere's seam lies, so the turned box's round
 //! has the volume of the same box square to x (seam through the middle of a face), which scx
 //! and the pin build alike (4268.3279692979 for 6 x 4, fillet 1; 4239.4612837793 for 4 x 4,
 //! fillet 0.5). The counts are the seam-free solid's (box top and four sides, the sphere, four
-//! tori: 10 faces) with the sphere's seam from its bottom pole to the loop: on the oblong box
+//! tori: 10 faces) with the sphere's seam from its bottom pole to the loop: on an oblong box
 //! the seam's crossing splits one rail (one vertex and one edge more than where the seam meets
-//! the rails' common end, as on the square box).
+//! the rails' common end, as on the square box), 27 edges and 18 vertices.
 
 #![allow(
     clippy::unwrap_used,
@@ -34,10 +38,13 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, CornerAt, CornerChoice, EdgeTurn, InsertError, SetBack, Size,
+    TurnChoice, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::Scope;
 use scx_make::{block, sphere};
 use scx_mass::{RelAccuracy, volume};
@@ -198,16 +205,15 @@ fn a_sphere_seam_through_a_square_box_corner_meets_the_mitre() {
 /// of the plain join there reaches it (the short link's ends at the Turn's mitre), and the
 /// round on the 2-wide face, past the mitre, crosses it. That rail is cut there and the seam
 /// carried across it. Before, `blend_trim` in both modes; the pin refuses it (`NoRoom`) and
-/// builds the box square to x at 4242.1762111694. The joint's section, the seam's crossing
-/// and the Turn's mitre are three vertices on the sphere: 11 faces (the joint splits one
-/// round in two), 30 edges, 20 vertices, as where the seam crosses the face 0.2 from its
-/// corner on the 6 x 4 box.
+/// builds the box square to x at 4242.1762111694. Since PF6154 the seam is turned to that
+/// corner first, and the rounds meet it there: the corner's 10 faces, 27 edges, 18 vertices.
+/// Before, the joint's section parted one round (11 faces, 30 edges, 20 vertices).
 #[test]
 fn a_sphere_seam_beside_a_box_corner_crosses_the_next_round() {
     let (w, d) = (2.0, 8.0);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let (out, counts) = rounded(w, d, -fmath::atan2(0.9 * d, w), 0.5, proofs);
-        assert_eq!(counts, [11, 30, 20], "{proofs:?}");
+        assert_eq!(counts, [10, 27, 18], "{proofs:?}");
         same_solid(vol(&out), 4_242.176_211_169_4);
     }
 }
@@ -221,11 +227,11 @@ fn on_face(a: f64, sign: f64) -> f64 {
 }
 
 /// At `a = 0.75` the seam runs through the rails' common end at the mitre, on neither round's
-/// run (t2 review 1218zzDZ found it refused, `Trim`, in either pick order). That end's vertex
-/// is the seam's new end: the seam-free solid's 10 faces and the joint's split of one round,
-/// 29 edges and 19 vertices (one vertex and edge fewer than where the seam crosses a rail, as
-/// at `a = 0.9`). A millionth either side the seam passes the mitre within the zone (1e-5),
-/// one place with it, and ends there the same way. The pin refuses all of them (`NoRoom`).
+/// run (t2 review 1218zzDZ found it refused, `Trim`, in either pick order). A millionth either
+/// side the seam passes the mitre within the zone (1e-5), one place with it. Since PF6154 the
+/// seam is turned to the box's corner first: the corner's 10 faces, 27 edges, 18 vertices, in
+/// either pick order (before, 11/29/19: the joint parted one round). The pin refuses all of
+/// them (`NoRoom`).
 #[test]
 fn a_sphere_seam_through_a_box_corner_s_mitre_ends_at_it() {
     for sign in [1.0, -1.0] {
@@ -238,16 +244,17 @@ fn a_sphere_seam_through_a_box_corner_s_mitre_ends_at_it() {
             ] {
                 let (out, counts) = rounded_in(2.0, 8.0, on_face(a, sign), 0.5, proofs, reversed);
                 let at = format!("a {a}, sign {sign}, reversed {reversed}, {proofs:?}");
-                assert_eq!(counts, [11, 29, 19], "{at}");
+                assert_eq!(counts, [10, 27, 18], "{at}");
                 same_solid(vol(&out), 4_242.176_211_169_4);
             }
         }
     }
 }
 
-/// Either side of the mitre, beyond the reach, the seam crosses one of the two rails at the
-/// Turn: the join's own short rail (`a = 0.6`, `0.7499`), or the next round's past the mitre
-/// (`a = 0.7501`, `0.91`), in either pick order. The next round's search for the seam accounts
+/// Either side of the mitre, beyond the reach, the seam met the face where it would cross one
+/// of the two rails at the Turn: the join's own short rail (`a = 0.6`, `0.7499`), or the next
+/// round's past the mitre (`a = 0.7501`, `0.91`), in either pick order. Since PF6154 it is
+/// turned to the box's corner first: the corner's 10/27/18 (before, 11/30/20). The next round's search for the seam accounts
 /// for every place where its rail comes within reach of the seam (a crossing, or the rail's
 /// offset across the seam keeping one sign there), so the Prove build owes no rail end (row
 /// PF853's `RailEnd`) for it.
@@ -259,7 +266,7 @@ fn a_sphere_seam_beside_a_box_corner_s_mitre_crosses_one_rail_in_either_order() 
                 let proofs = Proofs::Prove;
                 let (out, counts) = rounded_in(2.0, 8.0, on_face(a, sign), 0.5, proofs, reversed);
                 let at = format!("a {a}, sign {sign}, reversed {reversed}");
-                assert_eq!(counts, [11, 30, 20], "{at}");
+                assert_eq!(counts, [10, 27, 18], "{at}");
                 same_solid(vol(&out), 4_242.176_211_169_4);
                 let owed = scx_brep::op::sampled_warnings(&out);
                 assert!(
@@ -290,48 +297,81 @@ fn owes_rail_end(out: &Brep) -> bool {
 
 /// t2 review 1218zzEP: a 0.5 x 12 box, round 0.04, the seam within the zone of the Turn's
 /// mitre (9.0e-6 off its rail end) but crossing the join's own short rail at a slant 2.3e-4
-/// from it. The seam ends at the mitre's vertex (11/29/19), and the join's scan passes over
-/// that rail (the seam met within reach of its end), so the Turn's search of it is all that
-/// reads it there: a search that proves nothing about it leaves the mitre owing its rail end.
-/// The 2 x 8 box's round of 0.5 with the seam 5e-6 short of the mitre reads its one place
-/// there proved: no rail end owed.
+/// from it. It ended at the mitre's vertex (11/29/19), the join's scan passing over that rail,
+/// so the Turn's unproved search of it left the mitre owing its rail end. Since PF6154 the
+/// seam is turned to the box's corner before the blend: no seam lies at the mitre, the
+/// corner's 10/27/18, and no rail end is owed. The same for the 2 x 8 box's round of 0.5 with
+/// the seam 5e-6 short of the mitre.
 #[test]
 fn a_seam_passed_over_at_the_mitre_is_read_by_the_turn() {
     let (w, d, a) = (0.5, 12.0, 0.867_789_020_852_308_5);
     let (out, counts) = rounded_in(w, d, -fmath::atan2(d * a, w), 0.04, Proofs::Prove, true);
-    assert_eq!(counts, [11, 29, 19]);
+    assert_eq!(counts, [10, 27, 18]);
     // the same solid wherever the seam lies (t2's build, matched by the seam-free placement
     // to the tolerance of [`same_solid`])
     same_solid(vol(&out), 4_210.630_201_480_22);
-    assert!(owes_rail_end(&out), "the passed-over search is unproved");
+    assert!(!owes_rail_end(&out), "no seam at the mitre");
     let (out, counts) = rounded_in(2.0, 8.0, on_face(0.749_995, 1.0), 0.5, Proofs::Prove, true);
-    assert_eq!(counts, [11, 29, 19]);
+    assert_eq!(counts, [10, 27, 18]);
     same_solid(vol(&out), 4_242.176_211_169_4);
-    assert!(!owes_rail_end(&out), "one proved place at the mitre");
+    assert!(!owes_rail_end(&out), "no seam at the mitre");
 }
 
 /// t2 review 1218zzEY (row PF5806): a 0.5 x 14 box, round 0.1, the seam 9.0e-6 off the
-/// Turn's mitre at its rail end, which the seam ends at, recorded so (the owed rail end). The
-/// mitre's edge between the two rounds ends at that vertex. Its band was read at the vertex's
+/// Turn's mitre at its rail end. Since PF6154 the seam is turned to the box's corner before
+/// the blend, so it no longer ends at the mitre and no rail end is owed: the corner's
+/// 10/27/18. Before, it ended at the mitre's rail end, recorded so (the owed rail end), and the
+/// mitre's edge between the two rounds ended at that vertex. Its band was read at the vertex's
 /// record on both sides, `2 x 9e-6 + 9e-6` past the allowance (1e-5), so none was laid, and
 /// the rounds were asked whole where the mitre closes onto the sphere: refused, unresolved
 /// (`SsiRefused`), in either pick order. The vertex's record bounds where the seam ends, not
 /// how far the rounds' trims lie from the mitre's edge (measured at 4.6e-6 and 5.4e-6, as at
 /// the box's other corner, which has no record): the band is laid on those, and the pair is
-/// decided. The record is kept.
+/// decided. This placement no longer reaches that route (PF6154); the route keeps its
+/// coverage with the seam left in place in `src/insert/seam_stays.rs`.
 #[test]
 fn a_mitre_ending_where_a_seam_was_carried_is_decided() {
     let (w, d, a) = (0.5, 14.0, 0.724_470_957_035_081_2);
     for reversed in [false, true] {
         let (out, counts) = rounded_in(w, d, fmath::atan2(d * a, w), 0.1, Proofs::Prove, reversed);
-        assert_eq!(counts, [11, 29, 19], "reversed {reversed}");
+        assert_eq!(counts, [10, 27, 18], "reversed {reversed}");
         // the same box square to x (turn 0, the seam across a 14-long face's middle) builds
-        // this volume in both modes, 11/29/19
+        // this volume in both modes
         same_solid(vol(&out), 4_216.095_492_983_03);
         assert!(
-            owes_rail_end(&out),
-            "reversed {reversed}: the record is kept"
+            !owes_rail_end(&out),
+            "reversed {reversed}: no seam at the mitre"
         );
+    }
+}
+
+/// Row PF5954 (case-lab sweep of `sphere_box`'s `angle`): the 6 x 4 box turned so the seam
+/// meets the junction loop a degree from each of the box's two other corners, `(-w/2, -d/2)`
+/// at `pi - atan2(d, w)` and `(w/2, -d/2)` at `pi + atan2(d, w)` (the case's 145.31 to
+/// 147.31 and 212.69 to 214.69 degrees). The box is the same solid half a turn on, but its
+/// faces come in another order. Up to PF6154, scx refused the round there in Sample
+/// (`blend_via_setback`, angles 144.26 to 148.29 and 211.86 to 215.89): the section the seam's
+/// vertex put across one side's round ended past the box's upright edge. The pin builds 13
+/// faces at the same volume (docs/12 pin-sphere-seam-adds-a-blend-face). The seam is now turned
+/// to the corner first: the corner's 10 faces, 27 edges, 18 vertices, the same solid as the box
+/// square to x, in both modes.
+#[test]
+fn a_sphere_seam_beside_the_box_s_other_corners_rounds_in_both_modes() {
+    let (w, d) = (6.0, 4.0);
+    let corner = fmath::atan2(d, w);
+    let one = 1.0_f64.to_radians();
+    // one placement in each band (a degree short of the one corner, past the other): the
+    // bands build alike across their width (row PF5954: 428 placements, every one 10 faces)
+    for turn in [
+        std::f64::consts::PI - corner - one,
+        std::f64::consts::PI + corner + one,
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (out, counts) = rounded(w, d, turn, 1.0, proofs);
+            let at = format!("turn {} degrees, {proofs:?}", turn.to_degrees());
+            assert_eq!(counts, [10, 27, 18], "{at}");
+            same_solid(vol(&out), 4_268.327_969_297_9);
+        }
     }
 }
 
@@ -515,4 +555,333 @@ fn the_foot_rounds_are_the_mitred_closed_form() {
             );
         }
     }
+}
+
+/// The torus faces of `faces`, and their distinct rounds (centre and axis). Two faces of one
+/// round, parted across it, share both; the rounds of opposite sides share an axis line but
+/// not a centre.
+fn rounds<'a>(faces: impl Iterator<Item = scx_brep::Face<'a>>) -> (usize, usize) {
+    let mut n = 0;
+    let mut seen: Vec<(Point3, Vec3)> = Vec::new();
+    for f in faces {
+        if let Surface::Torus(t) = f.surface() {
+            n += 1;
+            let (o, z) = (t.frame().origin(), t.frame().z().as_vec());
+            if !seen
+                .iter()
+                .any(|(p, a)| (*p - o).length() <= 1e-9 && a.cross(z).length() <= 1e-12)
+            {
+                seen.push((o, z));
+            }
+        }
+    }
+    (n, seen.len())
+}
+
+/// Whether the sphere's seam parts no round: no end of the seam (the sphere's edge with
+/// itself) is held by two faces of one round and no other round, which is a round parted
+/// across where the seam met its side. At a mitre the end is held by two rounds; where the
+/// seam crosses one round's rail by that round's one face.
+fn seam_parts_no_round(out: &Brep) -> bool {
+    let rounds_at = |v| {
+        rounds(
+            out.faces()
+                .filter(|f| f.loops().any(|l| l.uses().any(|u| u.start().id() == v))),
+        )
+    };
+    out.edges().all(|e| {
+        let faces: Vec<_> = e.fins().map(|f| f.face).collect();
+        let seam = faces.len() == 2
+            && faces[0] == faces[1]
+            && matches!(out.face(faces[0]).unwrap().surface(), Surface::Sphere(_));
+        !seam
+            || e.ends().iter().all(|&v| {
+                let (faces, rounds) = rounds_at(v);
+                faces < 2 || rounds > 1
+            })
+    })
+}
+
+/// Row PF6154: the seam-free solid (box top and four sides, the sphere, one torus round per
+/// side mitred at the corners: 10 faces) wherever the sphere's seam meets the junction. Each
+/// round is one face (four tori on four different axes): the seam adds no face, and no round
+/// is cut across where the seam met its side. The volume is the mitred closed form.
+fn seam_adds_no_round(w: f64, d: f64, turn: f64, fillet: f64, proofs: Proofs, at: &str) {
+    let (out, counts) = rounded(w, d, turn, fillet, proofs);
+    assert_eq!(counts[0], 10, "{at}, {proofs:?}: {counts:?}");
+    assert_eq!(
+        rounds(out.faces()),
+        (4, 4),
+        "{at}, {proofs:?}: a round parted"
+    );
+    assert!(
+        seam_parts_no_round(&out),
+        "{at}, {proofs:?}: the seam ends inside a round"
+    );
+    let truth = mitred_truth(w / 2.0, d / 2.0, fillet);
+    let v = vol(&out);
+    assert!(
+        (v - truth).abs() <= 1e-6,
+        "{at}, {proofs:?}: {v} vs {truth}"
+    );
+}
+
+/// Row PF6154, Brett's case (12-21, case-lab `sphere_box` `angle 40`, point
+/// `seam_off_corner`): the 6 x 4 box turned 40 degrees, the seam crossing its -y face 6.31
+/// degrees past the corner. Before, the seam's vertex on the foot parted the round of that
+/// side at a section through it: 11 faces (5 tori). The seam now ends at the foot's nearer
+/// corner and the round is one face. The pin refuses it (`NoRoom`, docs/12
+/// `pin-sphere-seam-adds-a-blend-face`).
+#[test]
+fn a_sphere_seam_off_a_box_corner_adds_no_round() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        seam_adds_no_round(6.0, 4.0, 40_f64.to_radians(), 1.0, proofs, "40 degrees");
+    }
+}
+
+/// Row PF6154, the controls: the seam across the middle of the +x side (turn 0; the pin's
+/// `face_mid`, 13 faces, docs/12 `pin-sphere-seam-adds-a-blend-face`), exactly through the
+/// corner, a millionth of a degree either side of it (inside the zone: it met the corner
+/// before too), and a degree either side, inside the band where the section the seam's
+/// vertex put across the round ended past the box's upright edge (from 1.865 degrees short
+/// of the corner on the +x side to 2.067 past it on the -y side, the section's end on the
+/// plane `sqrt((R + r)^2 - (a + r)^2) / sqrt(R^2 - a^2)` times the seam's foot from the
+/// round's axis): refused `blend_via_setback` before.
+#[test]
+fn a_sphere_seam_near_a_box_corner_adds_no_round() {
+    // the turn that puts the corner (w/2, -d/2) on the seam (case-lab points seam_band_*)
+    let corner = fmath::atan2(2.0, 3.0).to_degrees();
+    for (deg, proofs) in [
+        (0.0, Proofs::Prove),
+        (0.0, Proofs::Sample),
+        (corner - 1e-6, Proofs::Prove),
+        (corner - 1e-6, Proofs::Sample),
+        (corner + 1e-6, Proofs::Prove),
+        (corner + 1e-6, Proofs::Sample),
+        (corner - 1.0, Proofs::Prove),
+        (corner - 1.0, Proofs::Sample),
+        (corner + 1.0, Proofs::Prove),
+        (corner + 1.0, Proofs::Sample),
+    ] {
+        let at = format!("{deg} degrees");
+        seam_adds_no_round(6.0, 4.0, deg.to_radians(), 1.0, proofs, &at);
+    }
+}
+
+/// The sphere's seam on `body`: its edge with the sphere on both sides.
+fn seam_edge(body: &Brep) -> scx_brep::Edge<'_> {
+    body.edges()
+        .find(|e| {
+            let faces: Vec<_> = e.fins().map(|f| f.face).collect();
+            faces.len() == 2
+                && faces[0] == faces[1]
+                && matches!(body.face(faces[0]).unwrap().surface(), Surface::Sphere(_))
+        })
+        .unwrap()
+}
+
+/// The two pieces of the junction the sphere's seam parts on `body`, each with its far end
+/// (a corner of the box's foot) and the junction's other edge there: `(piece, next, corner)`.
+fn seam_pieces(body: &Brep) -> Vec<(EdgeId, EdgeId, VertexId)> {
+    let loop_ = junction(body);
+    let ends = |e: EdgeId| body.edge(e).unwrap().ends();
+    let at = seam_edge(body)
+        .ends()
+        .into_iter()
+        .find(|&v| loop_.iter().any(|&e| ends(e).contains(&v)))
+        .unwrap();
+    loop_
+        .iter()
+        .filter(|&&e| ends(e).contains(&at))
+        .map(|&piece| {
+            let corner = ends(piece).into_iter().find(|&v| v != at).unwrap();
+            let next = *loop_
+                .iter()
+                .find(|&&e| e != piece && ends(e).contains(&corner))
+                .unwrap();
+            (piece, next, corner)
+        })
+        .collect()
+}
+
+/// The junction of [`joined`]`(6, 4, 40 degrees)` rounded 1 under `opts`, in Sample: its counts,
+/// or the refusal's name, vertex and reason.
+fn rounded_with(body: &Brep, opts: &BlendOptions) -> Result<[usize; 3], String> {
+    let asks = [BlendAsk {
+        edges: junction(body),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    with_cx(Proofs::Sample, |cx| {
+        match blend_with(body, &asks, opts, cx) {
+            Ok(b) => {
+                let out = b.done.body;
+                Ok([out.faces().len(), out.edges().len(), out.vertices().len()])
+            }
+            Err(InsertError::TurnRefused { vertex, why }) => {
+                Err(format!("turn refused at {vertex:?}: {why:?}"))
+            }
+            Err(InsertError::ViaSetback { vertex, why, .. }) => {
+                Err(format!("via setback at {vertex:?}: {why:?}"))
+            }
+            Err(e) => Err(e.name().to_owned()),
+        }
+    })
+}
+
+/// A swept turn asked at `corner` on `edge`, in group 1; `None`: at both its ends.
+fn swept(edge: EdgeId, corner: Option<VertexId>) -> BlendOptions {
+    BlendOptions {
+        edge_turns: vec![EdgeTurn {
+            vertex: corner,
+            ..EdgeTurn::new(edge, TurnChoice::Swept, 1)
+        }],
+        ..BlendOptions::default()
+    }
+}
+
+/// A setback of 1.5 asked at `corner` on `edge`; `None`: at both its ends.
+fn set_back(edge: EdgeId, corner: Option<VertexId>) -> BlendOptions {
+    BlendOptions {
+        setbacks: vec![SetBack {
+            edge,
+            vertex: corner,
+            distance: mm(1.5),
+        }],
+        ..BlendOptions::default()
+    }
+}
+
+/// t2 review 1221zzNY: Brett's 40-degree case, where PF6154 turns the seam to a corner of the
+/// box's foot and joins the two pieces of the junction it parted, a corner rule asked on
+/// either edge at a foot's corner reaches the same decision. Each joined end keeps the rule
+/// of the piece it was the end of. A swept turn is refused at either seam piece's corner
+/// (the rounds' common support there is the sphere, which cannot carry a square turn): asked
+/// on the piece (one of them is the absorbed one) or on the junction's next edge alike. A
+/// setback asked there goes to the vertex blend, which does not take that hole yet
+/// (`blend_via_setback`, asked setback), from either edge. Before, a rule on the absorbed
+/// piece was dropped (10 faces built), and one on the next edge refused.
+#[test]
+fn a_corner_rule_holds_whichever_seam_piece_it_was_asked_on() {
+    let body = joined(6.0, 4.0, 40_f64.to_radians(), Proofs::Sample);
+    let pieces = seam_pieces(&body);
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(
+        rounded_with(&body, &BlendOptions::default()),
+        Ok([10, 27, 18])
+    );
+    for &(piece, next, corner) in &pieces {
+        let on_piece = rounded_with(&body, &swept(piece, Some(corner)));
+        assert_eq!(on_piece, rounded_with(&body, &swept(next, Some(corner))));
+        assert!(
+            on_piece
+                .as_ref()
+                .is_err_and(|e| e.starts_with(&format!("turn refused at {corner:?}"))),
+            "{on_piece:?}"
+        );
+        let on_piece = rounded_with(&body, &set_back(piece, Some(corner)));
+        assert_eq!(on_piece, rounded_with(&body, &set_back(next, Some(corner))));
+        assert_eq!(
+            on_piece,
+            Err(format!("via setback at {corner:?}: AskedSetback")),
+        );
+    }
+}
+
+/// t2 review 1221zzNY: a rule asked on a whole seam piece holds at its far corner only, as
+/// on the body as given (the vertex where the seam parted the junction is no corner): the
+/// joined edge's other end, the other piece's corner, keeps no rule from it. The same
+/// refusal at the same corner as the rule asked at that corner alone, for each piece (one
+/// the joined edge's survivor, one absorbed into it).
+#[test]
+fn a_seam_piece_s_whole_edge_rule_does_not_spread_to_the_joined_edge_s_other_end() {
+    let body = joined(6.0, 4.0, 40_f64.to_radians(), Proofs::Sample);
+    for (piece, _, corner) in seam_pieces(&body) {
+        assert_eq!(
+            rounded_with(&body, &swept(piece, None)),
+            rounded_with(&body, &swept(piece, Some(corner))),
+            "swept on {piece:?}"
+        );
+        assert_eq!(
+            rounded_with(&body, &set_back(piece, None)),
+            rounded_with(&body, &set_back(piece, Some(corner))),
+            "setback on {piece:?}"
+        );
+    }
+}
+
+/// The vertex where the sphere's seam parts the junction on `body`.
+fn seam_foot(body: &Brep) -> VertexId {
+    let loop_ = junction(body);
+    seam_edge(body)
+        .ends()
+        .into_iter()
+        .find(|&v| {
+            loop_
+                .iter()
+                .any(|&e| body.edge(e).unwrap().ends().contains(&v))
+        })
+        .unwrap()
+}
+
+/// t2 review 1221zzNY, the picks tied to the vertex the join takes away (where the seam parted
+/// the junction): the two pieces run on there, so a corner style or turn rule there has no
+/// corner or turn to style. On the body as given each builds what no pick builds (11/30/20,
+/// the seam's vertex parting the round, checked for `Setback`, `RollingBall` and `Swept`
+/// before the join kept them): the join drops them, and the seam is turned as with none (the
+/// corner's 10/27/18). A setback asked there is read on the
+/// body as given, before the seam is turned: the two pieces run on there, a join of one chain
+/// with no corner to set back, so it is named `SetbackAtJoin` at that vertex and the rest is
+/// blended as without it (row PF3149): the turned body's 10/27/18 with that warning.
+#[test]
+fn a_pick_at_the_seam_s_foot_is_read_before_the_join() {
+    let body = joined(6.0, 4.0, 40_f64.to_radians(), Proofs::Sample);
+    let foot = seam_foot(&body);
+    let (piece, _, _) = seam_pieces(&body)[0];
+    let auto = BlendOptions {
+        corner_at: vec![CornerAt {
+            vertex: foot,
+            corner: CornerChoice::Auto,
+        }],
+        edge_turns: vec![EdgeTurn {
+            vertex: Some(foot),
+            ..EdgeTurn::new(piece, TurnChoice::Auto, 1)
+        }],
+        ..BlendOptions::default()
+    };
+    assert_eq!(rounded_with(&body, &auto), Ok([10, 27, 18]));
+    let asks = [BlendAsk {
+        edges: junction(&body),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let got = with_cx(Proofs::Sample, |cx| {
+        blend_with(&body, &asks, &set_back(piece, Some(foot)), cx).unwrap()
+    });
+    let out = &got.done.body;
+    assert_eq!(
+        [out.faces().len(), out.edges().len(), out.vertices().len()],
+        [10, 27, 18]
+    );
+    let named = got.done.report.warnings.iter().any(|w| {
+        w.kind
+            == WarningKind::PickNotHonoured {
+                why: NotHonoured::SetbackAtJoin { vertex: foot },
+            }
+    });
+    assert!(named, "{:?}", got.done.report.warnings);
+    for corner in [CornerChoice::Setback, CornerChoice::RollingBall] {
+        let o = BlendOptions {
+            corner_at: vec![CornerAt {
+                vertex: foot,
+                corner,
+            }],
+            ..BlendOptions::default()
+        };
+        assert_eq!(rounded_with(&body, &o), Ok([10, 27, 18]), "{corner:?}");
+    }
+    assert_eq!(
+        rounded_with(&body, &swept(piece, Some(foot))),
+        Ok([10, 27, 18])
+    );
 }

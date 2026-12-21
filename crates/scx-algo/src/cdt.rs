@@ -23,6 +23,10 @@
 //! Every triangle out is counter-clockwise, strictly: a point is inserted strictly inside a
 //! triangle or on an edge, and a flip is made only across a strictly convex quadrilateral.
 
+mod replay;
+pub use replay::InsertionCache;
+use replay::Watch;
+
 use core::cmp::Ordering;
 use core::fmt;
 use std::collections::VecDeque;
@@ -145,7 +149,7 @@ impl From<Exhausted> for CdtError {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Tri {
     /// Corners, counter-clockwise.
     v: [u32; 3],
@@ -283,6 +287,33 @@ impl Triangulation {
         lenient: Lenient,
         budget: &mut Budget,
     ) -> Result<Self, CdtError> {
+        Self::build(points, segments, lenient, budget, None)
+    }
+
+    /// As [`Self::new`], retaining independent blocks of point insertions
+    /// across edits. Checked before any segment or refinement is applied.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`]. If a block could exhaust the budget, its individual
+    /// charges run normally so even the first failing charge is preserved.
+    pub fn new_cached(
+        points: &[Point2],
+        segments: &[[u32; 2]],
+        lenient: Lenient,
+        budget: &mut Budget,
+        cache: &mut InsertionCache,
+    ) -> Result<Self, CdtError> {
+        Self::build(points, segments, lenient, budget, Some(cache))
+    }
+
+    fn build(
+        points: &[Point2],
+        segments: &[[u32; 2]],
+        lenient: Lenient,
+        budget: &mut Budget,
+        cache: Option<&mut InsertionCache>,
+    ) -> Result<Self, CdtError> {
         check_size(points.len())?;
         if let Some(point) = (0..)
             .zip(points)
@@ -311,12 +342,16 @@ impl Triangulation {
                 });
             }
         }
-        // Each insertion drains the stack of sides to legalize.
-        // Keep its allocation for the next point in this batch.
-        let mut todo = Vec::new();
-        for &i in &order {
-            budget.charge(1)?;
-            t.insert(i, &mut todo, budget)?;
+        if let Some(cache) = cache {
+            cache.build(&mut t, &order, budget)?;
+        } else {
+            // Each insertion drains the stack of sides to legalize.
+            // Keep its allocation for the next point in this batch.
+            let mut todo = Vec::new();
+            for &i in &order {
+                budget.charge(1)?;
+                t.insert(i, &mut todo, budget)?;
+            }
         }
         // Segments by their ends' places in the point order, so the order they come in, and
         // the indices the points have, change nothing.
@@ -759,29 +794,37 @@ impl Cdt {
     }
 
     /// Points the neighbour `of`'s side that faced `old` at `new`.
-    fn repoint(&mut self, of: u32, old: u32, new: u32) -> Result<(), CdtError> {
+    fn repoint(
+        &mut self,
+        of: u32,
+        old: u32,
+        new: u32,
+        watch: &mut impl Watch,
+    ) -> Result<(), CdtError> {
         if of == NONE {
             return Ok(());
         }
+        watch.read(of, self.tri(of)?);
         if let Some(x) = self.tri_mut(of)?.n.iter_mut().find(|x| **x == old) {
             *x = new;
         }
         Ok(())
     }
 
-    fn set(&mut self, t: u32, tri: Tri) -> Result<(), CdtError> {
+    fn set(&mut self, t: u32, tri: Tri, watch: &mut impl Watch) -> Result<(), CdtError> {
         *self.tri_mut(t)? = tri;
         for v in tri.v {
+            watch.write(v);
             *self.at.get_mut(slot(v)).ok_or(CdtError::Lost)? = t;
         }
         self.last = t;
         Ok(())
     }
 
-    fn push(&mut self, tri: Tri) -> Result<u32, CdtError> {
+    fn push(&mut self, tri: Tri, watch: &mut impl Watch) -> Result<u32, CdtError> {
         let t = self.next_id(0)?;
         self.tris.push(tri);
-        self.set(t, tri)?;
+        self.set(t, tri, watch)?;
         Ok(t)
     }
 
@@ -793,20 +836,18 @@ impl Cdt {
             .ok_or(CdtError::Lost)
     }
 
-    /// The triangle holding `q`: a visibility walk, which ends on a Delaunay triangulation.
-    fn locate(&self, q: u32) -> Result<Found, CdtError> {
-        self.locate_at(self.pt(q)?)
+    fn locate_from(&self, t: u32, q: Point2) -> Result<Found, CdtError> {
+        self.locate_recording(t, q, &mut ())
     }
-
-    /// The triangle holding the place `q`, as [`Cdt::locate`] finds a point's.
-    fn locate_at(&self, q: Point2) -> Result<Found, CdtError> {
-        self.locate_from(self.last, q)
-    }
-
-    /// [`Cdt::locate_at`]'s walk started at triangle `t`.
-    fn locate_from(&self, mut t: u32, q: Point2) -> Result<Found, CdtError> {
+    fn locate_recording(
+        &self,
+        mut t: u32,
+        q: Point2,
+        watch: &mut impl Watch,
+    ) -> Result<Found, CdtError> {
         for _ in 0..=4 * self.tris.len() + 8 {
             let tri = self.tri(t)?;
+            watch.read(t, tri);
             let mut on = None;
             let mut next = None;
             for k in 0..3 {
@@ -840,8 +881,18 @@ impl Cdt {
         todo: &mut Vec<(u32, usize)>,
         budget: &mut Budget,
     ) -> Result<(), CdtError> {
+        self.insert_recording(q, todo, budget, &mut ())
+    }
+
+    fn insert_recording(
+        &mut self,
+        q: u32,
+        todo: &mut Vec<(u32, usize)>,
+        budget: &mut Budget,
+        watch: &mut impl Watch,
+    ) -> Result<(), CdtError> {
         debug_assert!(todo.is_empty());
-        match self.locate(q)? {
+        match self.locate_recording(self.last, self.pt(q)?, watch)? {
             Found::Inside(t) => {
                 let Tri {
                     v: [a, b, c],
@@ -856,19 +907,26 @@ impl Cdt {
                         n: [na, t1, t2],
                         c: [ca, 0, 0],
                     },
+                    watch,
                 )?;
-                self.push(Tri {
-                    v: [q, c, a],
-                    n: [nb, t2, t],
-                    c: [cb, 0, 0],
-                })?;
-                self.push(Tri {
-                    v: [q, a, b],
-                    n: [nc, t, t1],
-                    c: [cc, 0, 0],
-                })?;
-                self.repoint(nb, t, t1)?;
-                self.repoint(nc, t, t2)?;
+                self.push(
+                    Tri {
+                        v: [q, c, a],
+                        n: [nb, t2, t],
+                        c: [cb, 0, 0],
+                    },
+                    watch,
+                )?;
+                self.push(
+                    Tri {
+                        v: [q, a, b],
+                        n: [nc, t, t1],
+                        c: [cc, 0, 0],
+                    },
+                    watch,
+                )?;
+                self.repoint(nb, t, t1, watch)?;
+                self.repoint(nc, t, t2, watch)?;
                 todo.extend([(t, 0), (t1, 0), (t2, 0)]);
             }
             Found::OnSide(t, k) => {
@@ -892,6 +950,7 @@ impl Cdt {
                 if u == NONE {
                     return Err(CdtError::Lost);
                 }
+                watch.read(u, self.tri(u)?);
                 // u is (d, c, b).
                 let Tri {
                     v: [d, ..],
@@ -906,12 +965,16 @@ impl Cdt {
                         n: [u1, t1, nc],
                         c: [m, 0, cc],
                     },
+                    watch,
                 )?;
-                self.push(Tri {
-                    v: [a, q, c],
-                    n: [u, nb, t],
-                    c: [m, cb, 0],
-                })?;
+                self.push(
+                    Tri {
+                        v: [a, q, c],
+                        n: [u, nb, t],
+                        c: [m, cb, 0],
+                    },
+                    watch,
+                )?;
                 self.set(
                     u,
                     Tri {
@@ -919,23 +982,33 @@ impl Cdt {
                         n: [t1, u1, mb],
                         c: [m, 0, ub],
                     },
+                    watch,
                 )?;
-                self.push(Tri {
-                    v: [d, q, b],
-                    n: [t, mc, u],
-                    c: [m, uc, 0],
-                })?;
-                self.repoint(nb, t, t1)?;
-                self.repoint(mc, u, u1)?;
+                self.push(
+                    Tri {
+                        v: [d, q, b],
+                        n: [t, mc, u],
+                        c: [m, uc, 0],
+                    },
+                    watch,
+                )?;
+                self.repoint(nb, t, t1, watch)?;
+                self.repoint(mc, u, u1, watch)?;
                 todo.extend([(t, 2), (t1, 1), (u, 2), (u1, 1)]);
             }
         }
-        self.legalize(todo, false, budget)
+        self.legalize(todo, false, budget, watch)
     }
 
     /// Flips the side opposite corner `k` of `t`: `t = (a, b, c)` and its neighbour
     /// `(d, c, b)` become `(a, b, d)` (kept as `t`) and `(a, d, c)` (kept as the neighbour).
-    fn flip(&mut self, t: u32, k: usize, budget: &mut Budget) -> Result<u32, CdtError> {
+    fn flip(
+        &mut self,
+        t: u32,
+        k: usize,
+        budget: &mut Budget,
+        watch: &mut impl Watch,
+    ) -> Result<u32, CdtError> {
         budget.charge(1)?;
         let Tri {
             v: [a, b, c],
@@ -957,6 +1030,7 @@ impl Cdt {
                 n: [mc, u, nc],
                 c: [uc, 0, cc],
             },
+            watch,
         )?;
         self.set(
             u,
@@ -965,9 +1039,10 @@ impl Cdt {
                 n: [mb, nb, t],
                 c: [ub, cb, 0],
             },
+            watch,
         )?;
-        self.repoint(mc, u, t)?;
-        self.repoint(nb, t, u)?;
+        self.repoint(mc, u, t, watch)?;
+        self.repoint(nb, t, u, watch)?;
         Ok(u)
     }
 
@@ -980,6 +1055,7 @@ impl Cdt {
         todo: &mut Vec<(u32, usize)>,
         all: bool,
         budget: &mut Budget,
+        watch: &mut impl Watch,
     ) -> Result<(), CdtError> {
         while let Some((t, k)) = todo.pop() {
             let Tri {
@@ -990,9 +1066,10 @@ impl Cdt {
             if u == NONE || m > 0 {
                 continue;
             }
+            watch.read(u, self.tri(u)?);
             let [d, ..] = self.facing(t, u)?.0.v;
             if incircle(self.pt(a)?, self.pt(b)?, self.pt(c)?, self.pt(d)?) == Ordering::Greater {
-                let u = self.flip(t, k, budget)?;
+                let u = self.flip(t, k, budget, watch)?;
                 todo.extend([(t, 0), (u, 0)]);
                 if all {
                     todo.extend([(t, 2), (u, 1)]);
@@ -1133,7 +1210,7 @@ impl Cdt {
                             again.push(s);
                         }
                     }
-                    self.legalize(&mut again, true, budget)?;
+                    self.legalize(&mut again, true, budget, &mut ())?;
                 }
             }
         }
@@ -1236,7 +1313,7 @@ impl Cdt {
                 queue.push_back((x, y));
                 continue;
             }
-            self.flip(t, k, budget)?;
+            self.flip(t, k, budget, &mut ())?;
             let (sp, sq) = (self.orient(a, b, p)?, self.orient(a, b, q)?);
             let crosses = (sp == Ordering::Less && sq == Ordering::Greater)
                 || (sp == Ordering::Greater && sq == Ordering::Less);
@@ -1875,6 +1952,96 @@ mod tests {
         );
         assert_eq!(CdtError::Crossing.kind(), ErrorKind::Refused);
         assert_eq!(CdtError::Parity.kind(), ErrorKind::Defect);
+    }
+
+    #[test]
+    fn saturated_charges_do_not_discount_the_next_insertion_walk() {
+        let mut rng = Rng::new(0x219);
+        let (pts, segs) = rings(&[star(&mut rng, 80, p(0., 0.), 6.)]);
+        let mut work = Budget::unlimited();
+        let fresh = Triangulation::new(&pts, &segs, Lenient::No, &mut work).unwrap();
+        for left in [0, 3, 60] {
+            let mut cache = InsertionCache::default();
+            let mut saturated = Budget::unlimited();
+            saturated.record(u64::MAX - left);
+            Triangulation::new_cached(&pts, &segs, Lenient::No, &mut saturated, &mut cache)
+                .unwrap();
+            assert_eq!(saturated.used(), u64::MAX);
+            let mut exact = Budget::new(work.used());
+            let got = Triangulation::new_cached(&pts, &segs, Lenient::No, &mut exact, &mut cache)
+                .unwrap();
+            assert_eq!(fresh.t.tris, got.t.tris);
+            assert_eq!(work.used(), exact.used());
+        }
+    }
+
+    #[test]
+    fn replay_preserves_anchors_and_failing_charges_across_edits() {
+        let mut rng = Rng::new(0x1713);
+        let outer = star(&mut rng, 40, p(3., -2.), 6.);
+        let (mut pts, segs) = rings(&[outer]);
+        pts.extend(inner_rounds(&mut rng, 1, 700).remove(0));
+        let mut cache = InsertionCache::default();
+        let mut partial = 0;
+        for i in 0..60 {
+            let at = 40 + (i * 79) % 700;
+            pts[at].x += 0.0007;
+            if i % 7 == 3 {
+                pts.swap(at, at + 1);
+            }
+            if i % 11 == 5 {
+                pts.push(p(3.0 + f64::from(u32::try_from(i).unwrap()) / 100., -2.));
+            }
+            let mut work = Budget::unlimited();
+            let fresh = Triangulation::new(&pts, &segs, Lenient::No, &mut work).unwrap();
+            let mut exact = Budget::new(work.used());
+            let got = Triangulation::new_cached(&pts, &segs, Lenient::No, &mut exact, &mut cache)
+                .unwrap();
+            assert_eq!(got.t.tris, fresh.t.tris);
+            assert_eq!(got.t.at, fresh.t.at);
+            assert_eq!(got.t.last, fresh.t.last);
+            assert_eq!(work.used(), exact.used());
+            assert!(cache.reused() < pts.len());
+            partial += usize::from(cache.reused() > 0);
+        }
+        assert!(partial > 50);
+        pts[100].y += 0.01;
+        for limit in [0, 1, 31, 116, 555, 1300] {
+            let (mut cold, mut warm) = (Budget::new(limit), Budget::new(limit));
+            let a = Triangulation::new(&pts, &segs, Lenient::No, &mut cold).unwrap_err();
+            let b = Triangulation::new_cached(&pts, &segs, Lenient::No, &mut warm, &mut cache)
+                .unwrap_err();
+            assert_eq!(a, b);
+            assert_eq!(cold.used(), warm.used());
+        }
+    }
+
+    #[test]
+    fn replay_checks_collinear_runs_cocircular_ties_and_changed_segments() {
+        let mut cache = InsertionCache::default();
+        let mut pts: Vec<_> = (0..400)
+            .map(|i| p(f64::from(i % 20), f64::from(i / 20)))
+            .collect();
+        for i in 0..20 {
+            pts[24 + i].y += 0.125;
+            let mut segs = vec![[0, 19], [19, 399], [399, 380], [380, 0]];
+            if i % 2 == 0 {
+                segs.extend([[24, 362], [362, 24]]);
+            }
+            let fresh =
+                Triangulation::new(&pts, &segs, Lenient::No, &mut Budget::unlimited()).unwrap();
+            let got = Triangulation::new_cached(
+                &pts,
+                &segs,
+                Lenient::No,
+                &mut Budget::unlimited(),
+                &mut cache,
+            )
+            .unwrap();
+            assert_eq!(fresh.t.tris, got.t.tris);
+            assert_eq!(fresh.t.at, got.t.at);
+            assert_eq!(fresh.triangles(), got.triangles());
+        }
     }
 
     #[test]

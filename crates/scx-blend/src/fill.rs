@@ -268,6 +268,13 @@ pub enum FillError {
         /// The corner's vertex.
         vertex: scx_brep::VertexId,
     },
+    /// The n-sided patch of the pin's convex N x N corner of more than four rounds (row
+    /// `PF5933`, [`crate::mixed::convex_nxn::fill`]) is not proved G1 to its rounds and between
+    /// its own faces within [`scx_make::G1_ANGLE`]: a crease the smooth corner may not have.
+    ConvexNxNNotG1 {
+        /// The corner's vertex.
+        vertex: scx_brep::VertexId,
+    },
     /// The rolling ball's corner was asked ([`crate::CornerChoice::RollingBall`], rows
     /// `PF5190`, `PF5508`) where no rolling ball builds it ([`RollingBallWhy`]): refused by
     /// name, never set back in its place.
@@ -315,6 +322,7 @@ impl FillError {
             | Self::SetbackTooShort { .. }
             | Self::SetbackUncertifiedWithinRails { .. }
             | Self::LawNotG1 { .. } => ErrorKind::Refused,
+            Self::ConvexNxNNotG1 { .. } => ErrorKind::Unsupported,
             Self::RollingBall { why, .. } => why.kind(),
             Self::Setback { why, .. } => why.kind(),
             Self::BelowG2 { .. } | Self::UnlikeSections { .. } | Self::TangentOnly { .. } => {
@@ -341,6 +349,7 @@ impl FillError {
                 "setback_fill_setback_uncertified_within_rails"
             }
             Self::LawNotG1 { .. } => "setback_fill_law_not_g1",
+            Self::ConvexNxNNotG1 { .. } => "setback_fill_convex_nxn_not_g1",
             Self::RollingBall { why, .. } => why.name(),
             Self::Setback { .. } => "setback_unsupported",
         }
@@ -398,6 +407,10 @@ impl core::fmt::Display for FillError {
             Self::LawNotG1 { .. } => write!(
                 f,
                 "setback fill: the law rounds' corner fill is not proved tangent along every side"
+            ),
+            Self::ConvexNxNNotG1 { .. } => write!(
+                f,
+                "convex N x N corner: its n-sided patch is not proved tangent along every side"
             ),
             Self::RollingBall { why, .. } => write!(f, "rolling-ball corner: {why}"),
             Self::Setback { why, .. } => write!(f, "setback corner: {why}"),
@@ -1728,6 +1741,7 @@ impl scx_brep::Located for FillError {
             }
             Self::Curved(c0) => c0.loci(),
             Self::LawNotG1 { vertex }
+            | Self::ConvexNxNNotG1 { vertex }
             | Self::RollingBall { vertex, .. }
             | Self::Setback { vertex, .. } => vertex.loci(),
             Self::Planar(..)

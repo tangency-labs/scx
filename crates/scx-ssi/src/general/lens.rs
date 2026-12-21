@@ -189,20 +189,26 @@ fn moved(e: &Extent2d, t: Vec2) -> Option<Extent2d> {
 /// `cap_centre_within_tolerance` reads each piece's cap and makes one touch of them).
 pub(super) fn seams(ns: &Surface, ne: &Extent2d, tol: f64) -> [Option<f64>; 2] {
     let d = ns.domain();
-    let whole = |p: Option<f64>, len: f64| {
-        p.filter(|&p| (len - p).abs() <= RIM_ULPS * f64::EPSILON * p.max(1.0))
-    };
-    let closed = |p: Option<f64>, axis: ParamAxis| match (p, ns) {
+    // Whether the extent's length `len` along a direction is the period `p` (one whole turn).
+    let spans = |p: f64, len: f64| (len - p).abs() <= RIM_ULPS * f64::EPSILON * p.max(1.0);
+    // perf: the end rows' certificate is read only where the extent spans the domain's whole
+    // length, the one place its answer is kept (an extent shorter than the length has no seam
+    // either way); the same answer, without taking the two end iso curves for every ask.
+    let closed = |p: Option<f64>, axis: ParamAxis, len: f64| match (p, ns) {
         (None, Surface::Nurbs(n)) => {
             let k = n.knot_vector(axis).domain();
-            let len = k.max() - k.min();
-            (len.is_finite() && len > 0.0 && closure::ends_within(n, axis, tol)).then_some(len)
+            let whole = k.max() - k.min();
+            (whole.is_finite()
+                && whole > 0.0
+                && spans(whole, len)
+                && closure::ends_within(n, axis, tol))
+            .then_some(whole)
         }
-        _ => p,
+        _ => p.filter(|&p| spans(p, len)),
     };
     [
-        whole(closed(d.u.period(), ParamAxis::U), ne.x_length()),
-        whole(closed(d.v.period(), ParamAxis::V), ne.y_length()),
+        closed(d.u.period(), ParamAxis::U, ne.x_length()),
+        closed(d.v.period(), ParamAxis::V, ne.y_length()),
     ]
 }
 
@@ -657,4 +663,47 @@ fn deepest(fields: &[Field], start: Point2, s: f64, g_box: &Extent2d) -> Point2 
         (at, low) = (next, value);
     }
     to_uv(at)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_num::extent2d::Extent2d;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+
+    use super::seams;
+
+    /// A square tube of side `sqrt 2` about the z axis, one unit tall: degree 1 round its four
+    /// sides along u over `[0, 4]` (its first and last rows one), straight along v over `[0, 1]`.
+    /// No period of its own, so its seam is read from its end rows.
+    fn tube() -> Surface {
+        let corners = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+        let pts: Vec<[f64; 3]> = corners
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(5, 2, pts).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+    }
+
+    /// Row PF6110: the seam of a NURBS net whose end rows are one is read where an ask's box
+    /// spans the whole length along it, and only there (a shorter box has none, and its end
+    /// rows' certificate is not read for it); v, open, has none either way.
+    #[test]
+    fn a_closed_nets_seam_is_read_only_across_its_whole_length() {
+        let s = tube();
+        let whole = Extent2d::from_bounds(0.0, 0.0, 4.0, 1.0).unwrap();
+        assert_eq!(seams(&s, &whole, 1e-9), [Some(4.0), None]);
+        let part = Extent2d::from_bounds(0.0, 0.0, 2.5, 1.0).unwrap();
+        assert_eq!(seams(&s, &part, 1e-9), [None, None]);
+        let shifted = Extent2d::from_bounds(0.5, 0.0, 3.5, 1.0).unwrap();
+        assert_eq!(seams(&s, &shifted, 1e-9), [None, None]);
+    }
 }

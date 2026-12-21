@@ -72,6 +72,7 @@
 //! [`Surface::invert`]'s certified nearest, and a piece's through the feet of its ends.
 
 use core::cmp::Ordering;
+use core::f64::consts::{PI, TAU};
 use core::fmt;
 use std::collections::BinaryHeap;
 
@@ -84,6 +85,7 @@ use scx_num::error::ErrorKind;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::{CurveJet, Jet2, chord, norm, square as sq, vector_bound, vector_bound_kinked};
 use scx_num::ring::Ring;
@@ -1917,6 +1919,9 @@ pub fn curve_surface_gap_then(
             charge(b, budget)?;
             closed = line_closed_form::<Expansion>(curve, (lo, hi), kind, &axes).or(closed);
         }
+    } else if square_circle_applies(curve, kind, &axes) {
+        charge(unknown, budget)?;
+        closed = square_circle_closed_form(curve, (lo, hi), kind, &axes);
     }
     if let Some(b) = closed {
         let met = |aim: Aim| {
@@ -2005,6 +2010,138 @@ const fn line_closed_form_applies(curve: &Curve, kind: Kind) -> bool {
             kind,
             Kind::Plane | Kind::Sphere { .. } | Kind::Cylinder { .. }
         )
+}
+
+/// Whether [`square_circle_closed_form`] reads `curve`'s gap from `kind`: a circle whose
+/// plane is square to a cylinder's axis, its frame's z along the axis in floats (row PF6232).
+fn square_circle_applies(curve: &Curve, kind: Kind, axes: &Axes) -> bool {
+    matches!(kind, Kind::Cylinder { .. })
+        && matches!(curve, Curve::Circle(c) if c.frame().z().as_vec().cross(axes.z) == Vec3::ZERO)
+}
+
+/// A circle's gap over `[lo, hi]` from a cylinder whose axis it is square to, in closed form
+/// in intervals (row PF6232): no search; the caller charges [`CLOSED_FORM_POINTS`]. `None`
+/// for any other pair, or where an enclosure is not finite.
+///
+/// Two cylinders overlapping by the zone (acid-4 stage 4) leave the arcs of one's rims
+/// inside the lens `1.0000000003e-5` off the other's wall, under an allowance `1.4e-13`
+/// past it; the search's enclosure of `rho^2` at that scale is `3e-13` wide and cannot
+/// decide it. Here, in the cylinder's axes (read as exact, as [`line_closed_form`] reads
+/// them), the circle's point at `t` is `p(t) = C + cos t U + sin t V` across the axis: `C`
+/// its centre's offset, `U` and `V` its frame's x and y scaled by its radius and sense
+/// (`R` long, square, to the frame's rounding). So `rho^2 = |C|^2 + R^2 + e(t) + 2 h(t)`,
+/// with `e` the frame's defect, everywhere within
+/// `delta = ||U|^2 - R^2| + ||V|^2 - R^2| + 2 |U.V|`, and
+/// `h = alpha cos t + beta sin t` (`alpha = C.U`, `beta = C.V`), within
+/// `m = |(alpha, beta)|`: `m` at `t* = atan2(beta, alpha)`, `-m` half a turn on.
+///
+/// Over the arc `rho^2` is read at its two ends (the circle's own enclosure of its point
+/// there), and at `t*` and `t* + pi` where they may lie in the arc; between those `h` is
+/// monotone, so `rho^2` stands within `2 delta` of an end's. Where it is not decided
+/// whether an extreme lies in the arc it is taken: it bounds `rho^2` everywhere, so the
+/// upper end is sound, and only a point certainly inside raises the lower end. Each
+/// `rho - r` is `(rho^2 - r^2) / (rho + r)`; the gap is the largest `|rho - r|`.
+fn square_circle_closed_form(
+    curve: &Curve,
+    (lo, hi): (f64, f64),
+    kind: Kind,
+    axes: &Axes,
+) -> Option<Bracket> {
+    let (Curve::Circle(circle), Kind::Cylinder { r }) = (curve, kind) else {
+        return None;
+    };
+    let f = circle.frame();
+    let rad = circle.radius().mm();
+    let across = |v: [Ivl; 3]| {
+        let on = |w: Vec3| v[0] * Ivl::from(w.x) + v[1] * Ivl::from(w.y) + v[2] * Ivl::from(w.z);
+        [on(axes.x), on(axes.y)]
+    };
+    let rel = |p: Point3<Ivl>| {
+        across([
+            p.x - Ivl::from(axes.o.x),
+            p.y - Ivl::from(axes.o.y),
+            p.z - Ivl::from(axes.o.z),
+        ])
+    };
+    let lift = |w: Vec3, k: f64| [w.x, w.y, w.z].map(|x| Ivl::from(x) * Ivl::from(k));
+    let q = f.origin();
+    let c = rel(Point3::new(Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z)));
+    let u = across(lift(f.x().as_vec(), rad));
+    let v = across(lift(f.y().as_vec(), rad * circle.sense().sign()));
+    let dot = |a: [Ivl; 2], b: [Ivl; 2]| a[0] * b[0] + a[1] * b[1];
+    let rr = Ivl::from(rad) * Ivl::from(rad);
+    let delta = (dot(u, u) - rr).mag() + (dot(v, v) - rr).mag() + 2.0 * dot(u, v).mag();
+    let delta = round_up(delta * (1.0 + f64::EPSILON));
+    let delta = Ivl::new(-delta, delta);
+    let (alpha, beta) = (dot(c, u), dot(c, v));
+    let m = (alpha * alpha + beta * beta).sqrt();
+    let base = dot(c, c) + rr + delta;
+    let r_ = Ivl::from(r);
+    let r2 = r_ * r_;
+    let gap = |q2: Ivl| (q2 - r2) / (q2.sqrt() + r_);
+    let mut lower = 0.0_f64;
+    let mut upper = 0.0_f64;
+    let mut take = |q2: Ivl, sure: bool| {
+        let g = gap(q2);
+        upper = upper.max(g.hi).max(-g.lo);
+        if sure {
+            lower = lower.max(g.lo).max(-g.hi);
+        }
+    };
+    // The ends, from the circle's own enclosure of its point. Between them, away from `t*`
+    // and `t* + pi`, `h` runs monotone, so `rho^2` stands within `2 delta` of an end's.
+    // Every point of the circle has its `rho^2` within the extremes' hull, so an end's
+    // enclosure, wide where `t` is far out, is cut to it.
+    let two_delta = delta + delta;
+    let (least, most) = (base - Ivl::from(2.0) * m, base + Ivl::from(2.0) * m);
+    let cut = |q2: Ivl| Ivl::new(q2.lo.max(least.lo), q2.hi.min(most.hi));
+    for t in [lo, hi] {
+        let p = rel(circle.point_over(Ivl::from(t)));
+        let q2 = dot(p, p);
+        take(cut(q2), true);
+        take(cut(q2 + two_delta), false);
+    }
+    // `t*` and `t* + pi`, each placed within `mu` of the true angle: the box of `(alpha,
+    // beta)` turns its direction by at most its widths over `m`'s least (an arcsine, at most
+    // `pi / 2` of its sine), and atan2 and the turn's sums round by a few ulps. A copy of
+    // the angle within `mu` of the arc may hold the extreme; one whose whole `mu` lies in it
+    // does.
+    let star = fmath::atan2(beta.mid(), alpha.mid());
+    let wid = (alpha.hi - alpha.lo) + (beta.hi - beta.lo);
+    let mu = (m.lo > 0.0)
+        .then(|| 2.0 * wid / m.lo + 16.0 * f64::EPSILON * (1.0 + lo.abs().max(hi.abs())));
+    // An arc of a whole turn or more holds both extremes (`hi - lo` rounded down by at most
+    // a unit in its last place). Else a bounded number of copies is read: the arc and its
+    // `mu` on each side span under two turns, so at most three copies fall in it from the
+    // first; where `mu` reaches half a turn, or the turn's number is past the floats' whole
+    // numbers, the copies cannot be placed and each extreme may lie in the arc, not surely.
+    let whole = hi - lo >= TAU * (1.0 + 4.0 * f64::EPSILON);
+    for (turn, sign) in [(0.0, 1.0), (PI, -1.0)] {
+        let at = star + turn;
+        let (maybe, sure) = match mu {
+            _ if whole => (true, true),
+            Some(mu) if mu < PI => {
+                let first = ((lo - at - mu) / TAU).floor() - 1.0;
+                if !first.is_finite() || first + 1.0 == first {
+                    (true, false)
+                } else {
+                    (0..4).fold((false, false), |(maybe, sure), k| {
+                        let x = at + (first + f64::from(k)) * TAU;
+                        (
+                            maybe || (x + mu >= lo && x - mu <= hi),
+                            sure || (x - mu >= lo && x + mu <= hi),
+                        )
+                    })
+                }
+            }
+            _ => (true, false),
+        };
+        if maybe {
+            take(base + Ivl::from(2.0 * sign) * m, sure);
+        }
+    }
+    let b = Bracket::new(lower.max(0.0), upper)?;
+    b.upper.is_finite().then_some(b)
 }
 
 /// The budget units one closed-form read of a line's gap is charged: its two ends and the
@@ -4971,6 +5108,8 @@ pub fn seam_angle(
     ))
 }
 
+pub use sheet::{CellPlace, Region, SheetGap, WholeCell, sheet_surface_gap};
+
 pub use sampled::{
     CurveGapSamples, EDGE_FACE_SAMPLES, TOL_GAP_GAIN, edge_face_sample_params,
     knot_span_sample_params, sampled_curve_curve_gap, sampled_curve_surface_gap,
@@ -4981,6 +5120,7 @@ mod compose;
 mod nurbs;
 mod sampled;
 mod seam;
+mod sheet;
 
 #[cfg(test)]
 mod tests;

@@ -136,7 +136,7 @@ pub struct PointSnap {
     pub values: BTreeMap<String, String>,
     /// The row it stands for.
     pub row: Option<String>,
-    /// What is expected of scx: "match", "ahead" or "known".
+    /// What is expected of scx: "match", "ahead", "known" or "truth" (PF6093).
     pub expect: String,
     /// scx's result, where it was run.
     pub scx: Option<Outcome>,
@@ -882,6 +882,14 @@ fn case_diff(b: &CaseSnap, c: &CaseSnap, results: bool, what: &mut Vec<String>) 
                     let why = match (q.expect.as_str(), p.expect.as_str()) {
                         ("known", "match") => " (fixed: scx now matches the pin)",
                         ("known", "ahead") => " (fixed: scx now builds where the pin does not)",
+                        // a fix only where the run before missed it: scx's body unchanged
+                        // (as keep_edges', PF6093) is a derived expectation recorded
+                        ("known", "truth") if same_body(q.scx.as_ref(), p.scx.as_ref()) => {
+                            " (a derived expectation recorded: scx built it already)"
+                        }
+                        ("known", "truth") => {
+                            " (fixed: scx now builds the derived truth the pin misses)"
+                        }
                         (_, "known") => " (a known failure)",
                         _ => "",
                     };
@@ -988,6 +996,22 @@ fn results(old: Option<&Snapshot>, new: &Snapshot, e: &mut Entry) {
 }
 
 /// How one side's result moved between two publishes, in words; `None` when it did not.
+/// Both runs built, the same faces and edges and the same volume to 1e-9 of it.
+fn same_body(old: Option<&Outcome>, new: Option<&Outcome>) -> bool {
+    match (old, new) {
+        (Some(o), Some(n)) => {
+            o.built
+                && n.built
+                && o.faces == n.faces
+                && o.edges == n.edges
+                && o.volume
+                    .zip(n.volume)
+                    .is_some_and(|(a, b)| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()))
+        }
+        _ => false,
+    }
+}
+
 fn moved_words(old: Option<&Outcome>, new: Option<&Outcome>) -> Option<String> {
     let (o, n) = (old?, new?);
     match (o.built, n.built) {
@@ -1268,6 +1292,7 @@ fn expect_words(e: &str) -> &str {
         "match" => "match the pin",
         "ahead" => "build where the pin does not",
         "known" => "fail (a known failure)",
+        "truth" => "build the derived truth (the pin misses it, docs/12)",
         e => e,
     }
 }

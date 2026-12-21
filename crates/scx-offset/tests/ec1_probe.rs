@@ -166,14 +166,6 @@ fn truth(r: &Result<Brep, String>, want: f64, rel: f64) {
     close(vol(b), want, rel);
 }
 
-/// Solids touching along an edge: the contract with the touch admitted radially, the volume.
-fn touching(r: &Result<Brep, String>, want: f64, rel: f64) {
-    let b = r.as_ref().unwrap_or_else(|e| panic!("refused: {e}"));
-    let ok = with_cx(|cx| scx_check::contract(b, cx, Contacts::Radial).is_ok());
-    assert!(ok, "not a proved touch: {}", verdict(b));
-    close(vol(b), want, rel);
-}
-
 fn refused(r: &Result<Brep, String>, name: &str) {
     match r {
         Err(e) => assert!(e.contains(name), "refused as {e}, want {name}"),
@@ -347,12 +339,13 @@ fn cylinders_overlapping_by_the_tolerance() {
         PI * 9.0 * (20.0 - t),
         1e-9,
     );
-    // side by side: at the tolerance the two solids touch along a line (the pin's #23685,
-    // PF46), proved with the touching edge admitted radially; twice it is one solid less the
-    // lens (the coincident pieces now placed by the face's exact test)
-    touching(
+    // side by side: at the tolerance the lens is the zone deep, a true crossing (the 12-12
+    // depth rule, PF6232; the pin's #23685 and PF46 touched along a line, counting the lens
+    // twice): one solid less the lens, as at twice it (the coincident pieces now placed by
+    // the face's exact test)
+    truth(
         &run(&a, &cyl([6.0 - t, 0.0, 0.0], 3.0, 10.0), BooleanOp::Union),
-        2.0 * PI * 9.0 * 10.0,
+        (2.0 * PI * 9.0 - lens(3.0, t)) * 10.0,
         1e-9,
     );
     truth(

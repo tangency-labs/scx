@@ -226,3 +226,33 @@ fn a_rim_round_into_an_elliptic_boss_touching_the_rim_takes_the_round_outside_it
 fn a_rim_round_into_an_elliptic_boss_touching_the_rim_dies_out_at_the_touch() {
     sound("elliptic", &elliptic_round());
 }
+
+/// Geometry promotion (row `PF6194`): the elliptic boss's wall is a NURBS net that the round
+/// reads as an extrusion along the disc's normal (the pin's `net_is_extrusion`) to stop on it
+/// as a column. With promotion disabled the net is not read so, and the round does not take
+/// the column route: it refuses typed (`FaceClosesToPoint`) where the column built
+/// [`taken_by_ellipse`]'s shape.
+#[test]
+fn without_promotion_the_elliptic_wall_is_not_a_column() {
+    let b = elliptic_boss_under_disc();
+    let before = vol(&b);
+    let rim = edge_at(&b, [-DISC, 0.0, 0.0]);
+    let ask = scx_blend::BlendAsk {
+        edges: vec![rim],
+        size: scx_blend::Size::Radius(scx_num::units::Length::from_mm(1.0)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let doc = scx_brep::Document::default();
+    let settings = scx_brep::op::Settings::new().with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (scx_brep::op::Scratch::new(), scx_num::budget::Stop::new());
+    let mut cx =
+        scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    let got = scx_blend::blend(&b, &[ask], &mut cx).map(|d| d.done.body);
+    // the wall not read as a column, the round meets the boss's wall as any face and refuses
+    // where its face closes to a point at the touch (no general route there: a finding)
+    assert!(
+        matches!(got, Err(scx_blend::InsertError::FaceClosesToPoint { .. })),
+        "{:?}",
+        got.map(|m| before - vol(&m))
+    );
+}

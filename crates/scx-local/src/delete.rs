@@ -3853,7 +3853,8 @@ fn ring(
     }
     let mut grown = Vec::new();
     for (e, (c, i)) in extended {
-        grown.extend(spoke_growth(body, work.held, e, &c, i)?);
+        let prior = taken_before(plan, e, &c);
+        grown.extend(spoke_growth(body, work.held, e, &c, i, prior)?);
         plan.spokes.insert(e, (c, i));
     }
     let sides: Vec<FaceId> = b
@@ -4260,18 +4261,21 @@ fn rail_sense(body: &Brep, u: &EdgeUse, at: f64, curve: &Curve) -> Result<Sense,
 /// The box of what spoke `e` gains as it becomes `i` of `c`, read in the old interval's
 /// period: a periodic spoke (a sphere's meridian) may come back a whole period on, which
 /// compared as is would take in nearly the whole circle and meet faces the closure never
-/// reaches. `None` when it gains nothing.
+/// reaches. The old interval is `prior` where an earlier closure ran the spoke on already
+/// ([`standing`]), else the body's. `None` when it gains nothing.
 fn spoke_growth(
     body: &Brep,
     held: Held,
     e: EdgeId,
     c: &Curve,
     i: Extent1d,
+    prior: Option<Extent1d>,
 ) -> Result<Option<Extent3d>, LocalError> {
     let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
-    let EdgeShape::Curve { interval: was, .. } = &edge.geometry().shape else {
+    let EdgeShape::Curve { interval: own, .. } = &edge.geometry().shape else {
         return Err(absent(e.into()));
     };
+    let was = &prior.unwrap_or(*own);
     let shift = c
         .domain()
         .period()
@@ -4610,7 +4614,8 @@ fn ring_chain(
     }
     let mut grown = Vec::new();
     for (e, (c, i)) in extended {
-        grown.extend(spoke_growth(body, work.held, e, &c, i)?);
+        let prior = taken_before(plan, e, &c);
+        grown.extend(spoke_growth(body, work.held, e, &c, i, prior)?);
         plan.spokes.insert(e, (c, i));
     }
     let sides: Vec<FaceId> = chain.rails.iter().flatten().map(|x| x.face).collect();
@@ -5395,6 +5400,7 @@ fn collapse_runs(
             let (lo, hi) = run_holding(&curve, a, b, m, work.tol);
             Extent1d::new(lo, hi).ok_or(LocalDefect::Boundary)?
         };
+        let old = &standing(plan, e, &curve, *old);
         // The part added to the spoke, with the new interval taken in the old one's period
         // (a closed spoke's new interval may come a whole turn on: a quarter turn's cap
         // meeting a torus).
@@ -6270,7 +6276,8 @@ fn band(
         let EdgeShape::Curve { interval: old, .. } = &edge.geometry().shape else {
             return Err(absent((*e).into()));
         };
-        for (lo, hi, part) in growth(work, curve, *ivl, *old)? {
+        let old = standing(plan, *e, curve, *old);
+        for (lo, hi, part) in growth(work, curve, *ivl, old)? {
             grown.push((*e, curve.clone(), lo, hi, part));
         }
     }
@@ -7418,6 +7425,24 @@ fn shared_ok(body: &Brep, plan: &Plan, s: EdgeId, at: VertexId) -> Result<bool, 
         && !plan.points.contains_key(&at)
         && !plan.merges.contains_key(&at)
         && (plan.points.contains_key(&other) || plan.merges.contains_key(&other)))
+}
+
+/// The interval spoke `e` (now running on along `curve`) stands at when this closure takes
+/// it: where an earlier closure ran it on at its other end (a spoke between two gaps,
+/// [`shared_ok`]), that closure's interval, else `old`, the body's. What the earlier closure
+/// added to it is that closure's own, gated with that closure's patch; this one adds only past
+/// it (row PF6245: a strip's edge between two deleted corner rounds of NIST CTC-01, where the
+/// second round's patch took in the first one's growth too, and so the bore between them).
+fn standing(plan: &Plan, e: EdgeId, curve: &Curve, old: Extent1d) -> Extent1d {
+    taken_before(plan, e, curve).unwrap_or(old)
+}
+
+/// The interval an earlier closure ran spoke `e` on to along `curve` ([`standing`]).
+fn taken_before(plan: &Plan, e: EdgeId, curve: &Curve) -> Option<Extent1d> {
+    plan.spokes
+        .get(&e)
+        .filter(|(c, _)| c == curve)
+        .map(|(_, i)| *i)
 }
 
 /// A closure found: where the junctions go and what the spokes become.
