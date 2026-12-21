@@ -264,6 +264,25 @@ impl Seed {
         // The caller must preserve those indices and forget each edited loop.
         let loops: Vec<_> = if core::ptr::eq(was, rec) {
             (0..rec.loops.len()).map(take).collect()
+        } else if was.loops.len() >= 32 && rec.loops.len() >= 32 {
+            // perf: avoid the quadratic scan on faces with many holes.
+            // Index the first use only as a filter. A cut can keep
+            // that edge while changing the rest of the loop. Retain
+            // the first full match, including repeated or empty loops.
+            let key = |lp: &LoopRecord| lp.uses.first().map(|u| u.edge);
+            let mut spans = HashMap::with_capacity_and_hasher(was.loops.len(), FixedState);
+            for (i, lp) in was.loops.iter().enumerate() {
+                let span = spans.entry(key(lp)).or_insert((i, i));
+                span.1 = i;
+            }
+            rec.loops
+                .iter()
+                .map(|lp| {
+                    let &(i, last) = spans.get(&key(lp))?;
+                    let j = was.loops.get(i..=last)?.iter().position(|l| l == lp)?;
+                    take(i + j)
+                })
+                .collect()
         } else {
             rec.loops
                 .iter()
@@ -1699,6 +1718,46 @@ mod tests {
             cells.forget_loop(last);
             assert!(!cells.can_seed());
             assert!(cells.is_empty());
+        }
+    }
+
+    #[test]
+    fn many_edited_loops_keep_only_equal_records_in_the_new_order() {
+        let outer = polygon(&[(-2., -2.), (104., -2.), (104., 2.), (-2., 2.)]);
+        let mut loops = vec![outer];
+        for i in 1u32..=100 {
+            let mut lp = hole(f64::from(i), 0.);
+            for u in &mut lp.uses {
+                u.edge = EdgeId::from_raw(i);
+            }
+            loops.push(lp);
+        }
+        let old = face(plane(), loops);
+        let boundary = Boundary::build(&old);
+        let mut edited = old.loops.clone();
+        edited.remove(1);
+        edited.get_mut(1..).unwrap().reverse();
+        let mut shifted = hole(101., 0.);
+        // The new loop and an unchanged loop have the same key.
+        shifted.uses.first_mut().unwrap().edge = EdgeId::from_raw(100);
+        edited.insert(4, shifted);
+        let new = face(plane(), edited);
+        let seed = Seed::of_boundary(&old, &boundary, None, &new).unwrap();
+        assert_eq!(seed.loops.len(), new.loops.len());
+        for (i, k) in seed.loops.iter().enumerate() {
+            assert_eq!(k.is_some(), i != 4);
+        }
+        let check = |r: &FaceRecord, s: &Seed| {
+            assert_eq!(
+                format!("{:?}", Boundary::made(r, Some(s))),
+                format!("{:?}", Boundary::build(r))
+            );
+        };
+        check(&new, &seed);
+        let back = Seed::of_seed(&new, &seed, true, &old).unwrap();
+        check(&old, &back);
+        for (i, k) in back.loops.iter().enumerate() {
+            assert_eq!(k.is_some(), i != 1);
         }
     }
 
