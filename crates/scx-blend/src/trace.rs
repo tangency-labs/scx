@@ -4211,8 +4211,11 @@ impl<'a> Own<'a> {
 /// `faces`, its edge over `[ta, tb]`) rolls off past each end its spine runs on along the next
 /// link's edge (`ran_on`): there the section from the spine's point starts on the next link's
 /// face beside `faces[k]` (the next edge's face that `e` does not share) and reaches
-/// `faces[k]` across their seam. `None` for a side whose face the two links share, or whose
-/// faces meet on no edge.
+/// `faces[k]` across their seam, the seam through the joint's vertex (row `PF6113`). One lead
+/// per end each face rolls off past (a rim over a round's tangent line rolls its round side
+/// off the top past both joints), none for a side whose face the two links share, or whose
+/// faces share no edge. Faces that share several edges, none or two of them through the
+/// joint, are refused ([`TraceError::Undecided`]): the lead is not known.
 fn held_past_end(
     body: &Brep,
     e: EdgeId,
@@ -4221,8 +4224,8 @@ fn held_past_end(
     faces: [FaceId; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<[Option<scx_surface::blend::RolledOff>; 2], TraceError> {
-    let mut leads = [None, None];
+) -> Result<[Vec<scx_surface::blend::RolledOff>; 2], TraceError> {
+    let mut leads = [Vec::new(), Vec::new()];
     for (end, n) in ran_on.into_iter().enumerate() {
         let Some(n) = n else {
             continue;
@@ -4239,8 +4242,12 @@ fn held_past_end(
             }
             // the next link's face on this side: the one this link does not hold
             let beside = if faces.contains(&na) { nb } else { na };
-            let Some(seam) = crate::corner::shared_edge(body, own, beside) else {
-                continue;
+            // a seam not known (several shared, none or two through the joint) leaves the
+            // lead unknown: refused, not left unled (t2 1221zzNF)
+            let seam = match crate::corner::shared_edge_at(body, own, beside, v.id()) {
+                Ok(Some(seam)) => seam,
+                Ok(None) => continue,
+                Err(boundary) => return Err(TraceError::Undecided { edge: e, boundary }),
             };
             let (curve, span) = curve_of(body, seam)?;
             let face = body.face(beside).ok_or(TraceError::NoFoot {
@@ -4256,7 +4263,7 @@ fn held_past_end(
                     face: beside,
                 })?;
             if let Some(slot) = leads.get_mut(k) {
-                *slot = Some(scx_surface::blend::RolledOff {
+                slot.push(scx_surface::blend::RolledOff {
                     surface: Arc::new(face.surface().clone()),
                     seam: curve.clone(),
                     span,
@@ -5328,13 +5335,13 @@ fn run<R: Reach>(
         let leads = if from_edge {
             held_past_end(body, e, [ta, tb], ran_on, reading.faces, budget, stop)?
         } else {
-            [None, None]
+            [Vec::new(), Vec::new()]
         };
         let [l0, l1] = leads;
-        if let Some(l) = l0 {
+        for l in l0 {
             s0 = s0.led_by(l);
         }
-        if let Some(l) = l1 {
+        for l in l1 {
             s1 = s1.led_by(l);
         }
         seed_blend = Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)

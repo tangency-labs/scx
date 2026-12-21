@@ -28,11 +28,12 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Removal;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::Contacts;
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made;
 
@@ -328,8 +329,9 @@ fn assert_joined(body: &Brep, want: f64, what: &str) {
     );
 }
 
-/// Two free cylinders side by side on parallel axes, their walls `g` apart (an overlap up to
-/// the resolution, a touch, a gap under it), radii 1:1 and 1:100: the line is the sole link
+/// Two free cylinders side by side on parallel axes, their walls `g` apart (an overlap under
+/// the resolution, a touch, a gap under it), radii 1:1 and 1:100 (an overlap of the zone
+/// itself crosses, PF6232: [`acid_4_s_two_cylinders_overlapping_by_the_resolution_cross`]): the line is the sole link
 /// between the two, so the union is two solids sharing its edge of four fins (D5, PF3356,
 /// as PF3056; one solid, the crevice closed, on line-join-3 to 13), valid under
 /// `Contacts::Radial`, in both orders. The smaller is the shorter, standing inside the
@@ -339,7 +341,7 @@ fn two_free_cylinders_side_by_side_within_the_resolution_share_their_line() {
     let doc = Document::default();
     for (r1, r2) in [(5.0, 5.0), (0.1, 10.0), (10.0, 0.1)] {
         for ((z1, h1), (z2, h2)) in [((0.0, 10.0), (-5.0, 20.0)), ((-5.0, 20.0), (0.0, 10.0))] {
-            for g in [-1e-5, -5e-6, 0.0, 5e-6, 9e-6] {
+            for g in [-9.99e-6, -5e-6, 0.0, 5e-6, 9e-6] {
                 let d = r1 + r2 + g;
                 let a = rod(0.0, r1, z1, h1, doc);
                 let b = rod(d, r2, z2, h2, doc);
@@ -429,22 +431,139 @@ fn assert_at_line(body: &Brep, sum: f64, lens: f64, what: &str) {
     );
 }
 
-/// Acid-4 stage 4's pair: two cylinders of radius 5 at x 26 and 35.99999, both z -30 to 30,
-/// overlapping by the resolution as written (1.0000000003e-5 in floats). Main refused the
-/// union (`Unsupported(NonManifold)`); the line is the sole link between the two, so two
-/// solids sharing its edge of four fins now (PF3356; one solid on line-join-3 to 13), in
-/// both orders.
-#[test]
-fn acid_4_s_two_cylinders_overlapping_by_the_resolution_share_their_line() {
-    let doc = Document::default();
-    let (a, b) = (
-        rod(26.0, 5.0, -30.0, 60.0, doc),
-        rod(35.99999, 5.0, -30.0, 60.0, doc),
+/// The volume two equal circles of radius `r`, centres `d` apart, share over height `h`: two
+/// circular segments, `x = d / 2` from each centre, of half-chord `q = sqrt((r - x)(r + x))`
+/// (no cancellation in `r^2 - x^2`), each `r^2 atan2(q, x) - x q`.
+fn equal_lens(r: f64, d: f64, h: f64) -> f64 {
+    let x = 0.5 * d;
+    let q = ((r - x) * (r + x)).sqrt();
+    2.0 * (r * r * scx_num::fmath::atan2(q, x) - x * q) * h
+}
+
+/// Checks a union `body` of two cylinders of radius `r` on parallel axes along z whose walls
+/// cross (PF6232): one manifold solid, valid (`Contacts::Refused`), nothing removed, joined
+/// along two distinct straight crossing lines `2 q` apart (`q` the lens's half-chord), and its
+/// volume the exact union's `want` within a tenth of the `lens` it shares: the lens counted
+/// twice (two solids, or one touching at a line) fails.
+fn assert_crossed(body: &Brep, want: f64, lens: f64, q: f64, what: &str) {
+    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
+    assert!(body.edges().all(|e| e.fins().len() == 2), "{what}");
+    contract(body, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(body.removed().is_empty(), "{what}: {:?}", body.removed());
+    let lines: Vec<Point3> = body
+        .edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Line(l),
+                ..
+            } => Some(l.origin()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines.len(), 2, "{what}: crossing lines {lines:?}");
+    let apart = scx_num::fmath::hypot(lines[0].x - lines[1].x, lines[0].y - lines[1].y);
+    assert!(
+        (apart - 2.0 * q).abs() <= 1e-6 * q,
+        "{what}: lines {apart} apart, chord {}",
+        2.0 * q
     );
-    let sum = core::f64::consts::PI * 25.0 * 120.0;
-    let lens = shared_area(5.0, 5.0, 35.99999 - 26.0) * 60.0;
-    for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
-        assert_at_line(&union(x, y), sum, lens, order);
+    let got = volume(body);
+    assert!(
+        (got - want).abs() <= 0.1 * lens,
+        "{what}: volume {got} against {want}, lens {lens}"
+    );
+}
+
+/// Acid-4 stage 4's pair: two cylinders of radius 5 at x 26 and 35.99999, both z -30 to 30,
+/// overlapping by the resolution as written (`1.0000000003e-5` in floats). A lens at the zone
+/// is a true crossing (the 12-12 point touch-vs-crossing ruling and its PF3404 clarification,
+/// PF6232; read as one touch by PF1179's reach, two solids at the summed volume, on main):
+/// one solid joined along the two crossing lines `1.414e-2` apart, its volume the two
+/// cylinders less their lens once, `9424.777955112526` (the lens `5.657e-6`), in both
+/// orders. The same moved far from the origin, the overlap the zone to the float (the
+/// rounding of the axes' offset is the closed form's), and at a coarser resolution, `1e-4`.
+#[test]
+fn acid_4_s_two_cylinders_overlapping_by_the_resolution_cross() {
+    for (res, t) in [
+        (1e-5, [0.0; 3]),
+        (1e-5, [1000.0, -777.0, 333.0]),
+        (1e-4, [0.0; 3]),
+    ] {
+        let doc = Document::with_resolution(Resolution::new(Length::from_mm(res)).unwrap());
+        let (xa, mut xb) = (26.0 + t[0], 36.0 - res + t[0]);
+        while 10.0 - (xb - xa) < res {
+            xb = xb.next_down();
+        }
+        let at = |x: f64| {
+            made::cylinder(
+                &frame([x, t[1], -30.0 + t[2]]),
+                Length::from_mm(5.0),
+                Length::from_mm(60.0),
+                &doc,
+            )
+            .unwrap()
+            .body
+        };
+        let (a, b) = (at(xa), at(xb));
+        let d = xb - xa;
+        let lens = equal_lens(5.0, d, 60.0);
+        let want = core::f64::consts::PI * 25.0 * 120.0 - lens;
+        let q = ((5.0 - 0.5 * d) * (5.0 + 0.5 * d)).sqrt();
+        for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
+            let what = format!("res {res:e} at {t:?} overlap {:e} {order}", 10.0 - d);
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let body = boolean(x, y, BooleanOp::Union, &mut cx)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .body;
+            assert_crossed(&body, want, lens, q, &what);
+        }
+    }
+    // The stated closed form for the acid pair itself.
+    let d = 35.99999 - 26.0;
+    let v = core::f64::consts::PI * 25.0 * 120.0 - equal_lens(5.0, d, 60.0);
+    assert!((v - 9424.777955112526).abs() <= 1e-9, "{v}");
+}
+
+/// The controls about the zone for acid-4's pair (PF6232): an overlap a hair under the zone
+/// (`0.999` of it), half of it and an exact touch read as one touch (two solids sharing its
+/// line's edge of four fins, D5), as a gap of the zone does; one and a half zones cross. Also
+/// far from the origin.
+#[test]
+fn acid_4_s_overlaps_about_the_resolution_touch_under_it_and_cross_past_it() {
+    let doc = Document::default();
+    for t in [[0.0; 3], [1000.0, -777.0, 333.0]] {
+        for depth in [0.999e-5, 0.5e-5, 0.0, -1e-5, 1.5e-5] {
+            let (xa, xb) = (26.0 + t[0], 36.0 - depth + t[0]);
+            let at = |x: f64| {
+                made::cylinder(
+                    &frame([x, t[1], -30.0 + t[2]]),
+                    Length::from_mm(5.0),
+                    Length::from_mm(60.0),
+                    &doc,
+                )
+                .unwrap()
+                .body
+            };
+            let (a, b) = (at(xa), at(xb));
+            let d = xb - xa;
+            let sum = core::f64::consts::PI * 25.0 * 120.0;
+            let lens = if d < 10.0 {
+                equal_lens(5.0, d, 60.0)
+            } else {
+                0.0
+            };
+            for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
+                let what = format!("at {t:?} overlap {:e} {order}", 10.0 - d);
+                let body = run_named(x, y, &what);
+                if depth > 1e-5 {
+                    let q = ((5.0 - 0.5 * d) * (5.0 + 0.5 * d)).sqrt();
+                    assert_crossed(&body, sum - lens, lens, q, &what);
+                } else {
+                    assert_at_line(&body, sum, lens, &what);
+                }
+            }
+        }
     }
 }
 
@@ -482,7 +601,7 @@ fn a_free_rod_in_a_bore_within_the_resolution_of_its_wall_shares_its_line() {
     .body;
     let bored = run(&block, &rod(0.0, 5.0, -5.0, 30.0, doc), BooleanOp::Subtract);
     let pi = core::f64::consts::PI;
-    for g in [-1e-5, -5e-6, 0.0, 5e-6, 9e-6] {
+    for g in [-9.99e-6, -5e-6, 0.0, 5e-6, 9e-6] {
         let d = 3.0 - g;
         let inner = rod(d, 2.0, 5.0, 10.0, doc);
         // The rod's part in the bore, and the block less the bore.

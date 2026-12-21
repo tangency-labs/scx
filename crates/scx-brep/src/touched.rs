@@ -315,16 +315,15 @@ impl Touched {
 
     /// The live edges at any of `verts` (sorted), and perhaps others: from the base's
     /// stars when they were built, else one pass over every edge's ends.
-    fn star(&self, t: &Tables, verts: &[VertexId]) -> Vec<EdgeId> {
-        let Some(b) = self.0.as_deref() else {
-            return Vec::new();
-        };
+    pub(crate) fn star(&self, t: &Tables, verts: &[VertexId]) -> Vec<EdgeId> {
         if verts.is_empty() {
             return Vec::new();
         }
         let at = |ends: [VertexId; 2]| ends.iter().any(|v| verts.binary_search(v).is_ok());
         let mut out = Vec::new();
-        if let Some(adj) = b.cells.built_adjacency() {
+        if let Some(b) = self.0.as_deref()
+            && let Some(adj) = b.cells.built_adjacency()
+        {
             // The base's edges there, and every edge whose ends the draft wrote or made.
             for v in verts {
                 out.extend(adj.stars.row(v.slot()).iter().copied());

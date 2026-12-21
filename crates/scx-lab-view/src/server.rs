@@ -38,6 +38,14 @@ pub fn case_name_ok(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// A server's cases as the viewer takes them: the cases, their test points by name and their
+/// preview pictures by script mark.
+pub type Listing = (
+    Vec<crate::Offered>,
+    crate::PointsText,
+    std::collections::BTreeMap<String, std::sync::Arc<[u8]>>,
+);
+
 /// Checks the server's `version` answer.
 ///
 /// # Errors
@@ -159,6 +167,30 @@ pub fn http_body(out: &str) -> Result<&str, String> {
         "000" => Err("the lab server did not answer (is the tailnet up?)".to_string()),
         s => Err(format!("the lab server: {s} {}", body.trim())),
     }
+}
+
+/// The preview pictures (PF6131) a server's case list carries: each case's optional `preview`,
+/// a QOI file in base64 drawn by the publish from the script beside it, by that script's mark
+/// ([`crate::pin::script_mark`]). One that is not base64, or is over 256 KiB, is left out (the
+/// browser shows that case without it); a list with no such field (an older server) gives none.
+#[must_use]
+pub fn previews_of(body: &str) -> std::collections::BTreeMap<String, std::sync::Arc<[u8]>> {
+    let Ok(j) = Json::parse(body.trim()) else {
+        return std::collections::BTreeMap::new();
+    };
+    j.get("cases")
+        .map_or_default(Json::items)
+        .iter()
+        .filter_map(|c| {
+            let script = c.get("script").and_then(Json::text)?;
+            let text = c.get("preview").and_then(Json::text)?;
+            if text.len() > crate::thumb::FILE_MOST / 3 * 4 + 4 {
+                return None;
+            }
+            let file = crate::picker::base64(text).ok()?;
+            Some((crate::pin::script_mark(script), file.into()))
+        })
+        .collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -327,13 +359,14 @@ mod native {
     }
 
     /// Connects to the server at `root`: checks the API version it speaks and takes the cases
-    /// it holds ([`super::cases_of`]: all of them or none), with their test points where it has them.
+    /// it holds ([`super::cases_of`]: all of them or none), with their test points and preview
+    /// pictures where it has them.
     ///
     /// # Errors
     ///
     /// Where the server does not answer, speaks another API version or sends no case list
     /// this viewer takes.
-    pub fn connect(root: &str) -> Result<(Vec<crate::Offered>, crate::PointsText), String> {
+    pub fn connect(root: &str) -> Result<super::Listing, String> {
         super::version_of(&get(root, "version")?)?;
         let body = get(root, "cases")?;
         let cases = super::cases_of(&body)?;
@@ -343,6 +376,7 @@ mod native {
                 .map(|(n, s)| (n.into(), s.into()))
                 .collect(),
             super::points_of(&body),
+            super::previews_of(&body),
         ))
     }
 }
@@ -399,6 +433,33 @@ mod tests {
         assert!(points_of(&list(None)).is_empty());
         assert!(points_of(&list(Some(&"x".repeat((256 << 10) + 1)))).is_empty());
         assert!(points_of("<html>").is_empty());
+    }
+
+    #[test]
+    fn a_servers_preview_pictures_come_by_their_scripts_mark_where_it_has_them() {
+        let list = |preview: Option<&str>| {
+            let mut a = Json::obj().with("name", "a").with("script", "x");
+            if let Some(p) = preview {
+                a = a.with("preview", p);
+            }
+            let b = Json::obj().with("name", "b").with("script", "y");
+            Json::obj()
+                .with("api", 1_i64)
+                .with("cases", Json::Arr(vec![a, b]))
+                .line()
+        };
+        // a QOI file's start, base64 as the server writes it
+        let got = previews_of(&list(Some("cW9pZg==")));
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got.get(&crate::pin::script_mark("x")).map(|p| &**p),
+            Some(&b"qoif"[..])
+        );
+        // an older server (no field), text that is not base64 and a picture too big give none
+        assert!(previews_of(&list(None)).is_empty());
+        assert!(previews_of(&list(Some("not base64!"))).is_empty());
+        assert!(previews_of(&list(Some(&"A".repeat(400 << 10)))).is_empty());
+        assert!(previews_of("<html>").is_empty());
     }
 
     #[test]

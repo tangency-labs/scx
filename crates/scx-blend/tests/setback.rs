@@ -19,12 +19,15 @@ use scx_blend::{
     ScaleGrid, ScaleProof, ScaleWhy, SectionForm, SetBack, SetbackError, SetbackHole, Size,
     SpringForm, open_scale, plan, search_scale, setback_hole,
 };
+use std::sync::Arc;
+
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Rho, Section};
 use scx_testkit::bodies::made;
@@ -336,6 +339,97 @@ fn a_setback_at_the_least_is_short_and_one_just_past_is_open() {
         }
     );
     assert_eq!(first.attempts, 1);
+}
+
+/// The block with its corner vertex at `(10, 10, 10)` moved by `(u, w, t)`, its accuracy
+/// holding the edges' ends: a tolerant vertex, off the lines of the edges it ends (as a join
+/// that merged two crossings leaves one, row `PF5999`). The x edge's line stays
+/// `y = z = 10`, so `v`'s foot on it is `(10 + u, 10, 10)`, `(10, 10 + w, 10)` on y's and
+/// `(10, 10, 10 + t)` on z's.
+fn tolerant_block(u: f64, w: f64, t: f64) -> Brep {
+    let body = block();
+    let doc = Document::default();
+    let v = body
+        .vertices()
+        .find(|x| (x.point() - p(10.0, 10.0, 10.0)).length() < 1e-9)
+        .unwrap()
+        .id();
+    let mut draft = body.edit();
+    let record = draft.vertex_mut(v).unwrap();
+    record.point = p(10.0 + u, 10.0 + w, 10.0 + t);
+    record.accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(mm(4.0 * (u.abs() + w.abs() + t.abs()))).unwrap(),
+        basis: Basis::Measured,
+    }));
+    draft.finish(&doc).unwrap().0
+}
+
+/// x asked `d` at the tolerant corner (not at its far end), rounds 1, 2 and 3 along x, y and z.
+fn tolerant_hole(body: &Brep, d: f64) -> Result<SetbackHole, HoleError> {
+    let [x, y, z] = corner_edges(body);
+    let asks = [ask(vec![x], 1.0), ask(vec![y], 2.0), ask(vec![z], 3.0)];
+    let plan = planned(body, &asks);
+    let corner = corner_of(&plan, 3);
+    // at the tolerant corner only: the far end keeps its own claim
+    let opts = BlendOptions {
+        setbacks: vec![SetBack {
+            edge: x,
+            vertex: Some(corner.vertex()),
+            distance: mm(d),
+        }],
+        ..BlendOptions::default()
+    };
+    setback_hole(body, &plan, &asks, corner, &opts)
+}
+
+#[test]
+fn a_tolerant_corner_s_least_is_measured_from_each_edge_s_own_foot() {
+    // z's rail on y = 10 is the line x = 7; x's setbacks run from its foot at x = 10 + u, so
+    // the rails cross 3 + u along x, wherever the vertex stands off y's and z's lines. Asked
+    // a twentieth of the vertex's offset either side of that crossing (well past the
+    // crossing's millionth), x is short before it and placed past it; a least taken from a
+    // common origin at the vertex would misplace it by the offset
+    for (u, w, t) in [(1e-4, -6e-5, 3e-5), (-1e-4, 6e-5, -3e-5)] {
+        let body = tolerant_block(u, w, t);
+        let [x, ..] = corner_edges(&body);
+        let crossing = 3.0 + u;
+        let err = tolerant_hole(&body, crossing - 5e-6).unwrap_err();
+        let HoleError::Setback(SetbackError::TooShort { edge, least }) = err else {
+            panic!("u {u}: {err:?}")
+        };
+        assert_eq!(edge, x);
+        assert!((least.mm() - crossing).abs() < 1e-9, "u {u}: {least:?}");
+        let hole = tolerant_hole(&body, crossing + 5e-6).unwrap();
+        let s = hole.setbacks.iter().find(|s| s.edge == x).unwrap();
+        assert!((s.chosen.mm() - (crossing + 5e-6)).abs() <= 1e-12, "u {u}");
+        // x's section stands on its line, `chosen` from the foot
+        let section = hole.sections.iter().find(|c| c.edge == x).unwrap();
+        let SectionForm::Arc { centre, .. } = section.form else {
+            panic!("u {u}: {:?}", section.form)
+        };
+        near(centre, p(10.0 + u - (crossing + 5e-6), 9.0, 9.0));
+    }
+}
+
+#[test]
+fn a_tolerant_corner_s_room_is_the_edge_less_its_margin() {
+    // x's far end at (0, 10, 10) claims nothing (its rails there are square to x, so they
+    // cut x's round at its end): x's room is the edge's length from the foot, 10 + u, less
+    // the thousand tolerances its setbacks keep short of it, to the vertex's offset squared
+    let (u, w, t) = (1e-4, -6e-5, 3e-5);
+    let body = tolerant_block(u, w, t);
+    let [x, ..] = corner_edges(&body);
+    let room = 10.0 + u - 1000.0 * body.resolution().zone().mm();
+    let err = tolerant_hole(&body, room + 1e-6).unwrap_err();
+    let HoleError::Setback(SetbackError::TooLong { edge, largest }) = err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(edge, x);
+    assert!((largest.mm() - room).abs() < 1e-8, "{largest:?} != {room}");
+    // just inside the room, the setback is not refused as long
+    if let Err(HoleError::Setback(e)) = tolerant_hole(&body, room - 1e-6) {
+        panic!("{e:?}")
+    }
 }
 
 #[test]

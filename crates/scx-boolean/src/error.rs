@@ -347,6 +347,18 @@ pub enum BooleanUnsupported {
         /// The face.
         face: FaceId,
     },
+    /// PF6219: a sphere's pole between two faces of the other operand, on its either side,
+    /// more than the reach apart but nearer to one of them than the reach (a ball less a
+    /// strip narrower than twice the reach across its pole): a rim crossing the sphere's seam
+    /// within the resolution of the pole and the other rim come within the reach of each
+    /// other there, which no placement of the two sides keeps apart. The pole's operand and
+    /// the pole.
+    PoleBetweenFaces {
+        /// The operand.
+        operand: Operand,
+        /// The pole.
+        vertex: VertexId,
+    },
     /// A loop traced on a face whose turn in uv the certified signed area does not show
     /// (a sliver whose area is within its enclosures' width, a loop that does not close in
     /// uv): whether it is a piece's outer loop or a hole, which a sampled polygon would
@@ -598,6 +610,7 @@ impl BooleanError {
                 BooleanUnsupported::Nurbs { operand, .. }
                 | BooleanUnsupported::Pcurve { operand, .. }
                 | BooleanUnsupported::HornPole { operand, .. }
+                | BooleanUnsupported::PoleBetweenFaces { operand, .. }
                 | BooleanUnsupported::WireInFaceShell { operand, .. }
                 | BooleanUnsupported::PoleEdgeAlong { operand, .. }
                 | BooleanUnsupported::LoopSense { operand, .. }
@@ -701,6 +714,9 @@ impl BooleanError {
                 BooleanUnsupported::PlanarEdge { operand, edge, .. }
                 | BooleanUnsupported::PoleEdgeAlong { operand, edge, .. } => {
                     vec![(*operand, (*edge).into())]
+                }
+                BooleanUnsupported::PoleBetweenFaces { operand, vertex } => {
+                    vec![(*operand, (*vertex).into())]
                 }
                 BooleanUnsupported::TouchSpread { faces }
                 | BooleanUnsupported::SectionBesidePole { faces }
@@ -811,6 +827,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::Mass(_)) => "mass_unsupported",
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
+            Self::Unsupported(BooleanUnsupported::PoleBetweenFaces { .. }) => "pole_between_faces",
             Self::Unsupported(BooleanUnsupported::WireInFaceShell { .. }) => "wire_in_face_shell",
             Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { .. }) => "pole_edge_along",
             Self::Unsupported(BooleanUnsupported::LoopSense { .. }) => "loop_sense",
@@ -1173,6 +1190,10 @@ impl fmt::Display for BooleanError {
                 f,
                 "{operand}: {face}: a horn torus's face cut across its pole is not built yet"
             ),
+            Self::Unsupported(BooleanUnsupported::PoleBetweenFaces { operand, vertex }) => write!(
+                f,
+                "{operand}: {vertex}: a pole between two faces of the other operand nearer one than the reach is not built yet"
+            ),
             Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { operand, edge }) => write!(
                 f,
                 "{operand}: {edge}: an edge running from a pole along the other face within coincidence is not built yet"
@@ -1352,6 +1373,7 @@ impl scx_brep::Located for BooleanUnsupported {
             | Self::HornPole { face, .. }
             | Self::LoopSense { face, .. } => face.loci(),
             Self::PlanarEdge { edge, .. } | Self::PoleEdgeAlong { edge, .. } => edge.loci(),
+            Self::PoleBetweenFaces { vertex, .. } => vertex.loci(),
             Self::Cut(c0) => c0.loci(),
             Self::Split(c0) => c0.loci(),
             Self::Interference(c0) => c0.loci(),

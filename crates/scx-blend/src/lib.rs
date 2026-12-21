@@ -111,6 +111,7 @@ mod flat_corner;
 mod foot;
 mod free_cap;
 mod geom;
+mod groove_tip;
 mod handoff;
 mod insert;
 mod join_gap;
@@ -204,9 +205,10 @@ pub use geom::{
     BlendFace, CapPiece, Crest, FaceEnd, FaceRail, FarCut, GeomError, Lens, NextValley, Rib,
     SharedFoot, SideGap, Spoke, ValleyCap, faces, faces_under,
 };
+pub use groove_tip::GrooveTipError;
 pub use insert::{
     Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems,
-    SwallowedWhy, blend, blend_with,
+    OverOpeningWhy, SwallowedWhy, blend, blend_with,
 };
 pub use keep_features::KeepError;
 pub use kept::kept;

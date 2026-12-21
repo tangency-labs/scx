@@ -176,14 +176,18 @@ fn sequence(initial: &Brep, sign: f64, steps: &[f64], cx: &mut Cx<'_>) {
             (lid, plane.surface().transformed(&a).unwrap().0),
             (round, wall),
         ];
-        let done = scx_local::replace_faces(&body, &with, cx)
+        let local = scx_local::replace_faces(&body, &with, cx)
             .unwrap_or_else(|e| panic!("sign={sign} dz={dz} step={i}: {e:?}"));
+        let done = scx_offset::direct::replace_faces(&body, &with, cx)
+            .unwrap_or_else(|e| panic!("sign={sign} dz={dz} step={i}: {e:?}"));
+        assert!(local.body.same_content(&done.body));
         check_arcs(&done.body, r, FRAC_PI_2 + angle, cx);
         let contacts = [
             rail(&done.body, -6. * sign, 10. + dz),
             rail(&done.body, -10. * sign, z),
         ];
         for (old, new) in rails.into_iter().zip(contacts) {
+            assert_eq!(local.changes.edges.kept(old), vec![new]);
             assert_eq!(done.changes.edges.kept(old), vec![new]);
         }
         let (next, map) = done.body.compact();
@@ -240,6 +244,9 @@ fn replacing_a_sector_wall_keeps_its_major_arc() {
         .transformed(&scale)
         .unwrap()
         .0;
-    let done = scx_local::replace_faces(&body, &[(id, wall)], cx).unwrap();
+    let with = [(id, wall)];
+    let local = scx_local::replace_faces(&body, &with, cx).unwrap();
+    let done = scx_offset::direct::replace_faces(&body, &with, cx).unwrap();
+    assert!(local.body.same_content(&done.body));
     check_arcs(&done.body, 6., 3. * FRAC_PI_2, cx);
 }

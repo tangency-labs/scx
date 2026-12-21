@@ -247,7 +247,9 @@ mod tests {
     /// out, and not before; away from the hole the answer is the same. A dimple in the rod's
     /// side (a ball cut into it), whose rim's convexity the pin cannot prove (neither face
     /// planar), is proved convex here and is a hole: beyond the pin's
-    /// `faces_tell_their_holes_from_bosses_and_ends`, which keeps it in the face.
+    /// `faces_tell_their_holes_from_bosses_and_ends`, which keeps it in the face. A round hole
+    /// (a bolt's bore) is one and a stud is none (#35311's lines; the pin reads a rim on a
+    /// cylinder from its axis, `cylinder_rim_falls`, scx's edge convexity proves it as any).
     #[test]
     fn faces_tell_their_holes_from_bosses_and_ends() {
         let base = || slab([0.0; 3], [100.0, 100.0, 10.0]);
@@ -291,6 +293,26 @@ mod tests {
         assert!(holes(&bossed, top(&bossed)).is_empty(), "a boss is no hole");
 
         let d = Document::default();
+        // round ones (a bolt hole, a stud; the pin's #35311 lines): a rim on a cylinder
+        let peg = |z: f64, height: f64| {
+            let at = Frame::new(Point3::new(50.0, 50.0, z), Vec3::Z, Vec3::X).unwrap();
+            scx_make::cylinder(
+                &at,
+                Length::from_mm(3.0),
+                Length::from_mm(height),
+                &mut PlainCx::new().cx(&d),
+            )
+            .unwrap()
+            .body
+        };
+        let bored = op(&base(), &peg(-1.0, 12.0), BooleanOp::Subtract);
+        assert_eq!(holes(&bored, top(&bored)).len(), 1, "a round hole");
+        let studded = op(&base(), &peg(10.0, 5.0), BooleanOp::Union);
+        assert!(
+            holes(&studded, top(&studded)).is_empty(),
+            "a stud is no hole"
+        );
+
         let axis = Frame::new(Point3::new(50.0, 50.0, 10.0), Vec3::Z, Vec3::X).unwrap();
         let rod = || {
             scx_make::cylinder(

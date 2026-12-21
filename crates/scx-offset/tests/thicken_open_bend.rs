@@ -456,6 +456,31 @@ fn a_bent_sheet_whose_bend_is_a_net_thickened_past_its_radius_fills_behind_it() 
     }
 }
 
+/// Row `PF5878` with geometry promotion disabled (PF6194): thicken does not read the net bend
+/// as its cylinder, so under the radius the bend is offset as the net it is, the same quarter
+/// ring `8 (20 + 3 pi / 4)` at 1, and no face of the result is a cylinder.
+#[test]
+fn without_promotion_a_net_bend_is_thickened_as_its_net() {
+    let sheet = net_bent(Section::Line);
+    let how = Thicken::Toward {
+        point: Point3::new(1.0, 4.0, 6.0),
+        thickness: mm(1.0),
+    };
+    let d = Document::default();
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let made = thicken(&sheet, how, Join::Extend, &mut cx).unwrap().body;
+    let (v, _) = measured(&made);
+    close(v, 8.0 * section(1.0));
+    assert!(
+        !made
+            .faces()
+            .any(|f| matches!(f.surface(), Surface::Cylinder(_))),
+        "the bend keeps its net"
+    );
+}
+
 /// Row `PF5878`: the net bend of [`net_bent`] beside the cubic wall, thickened toward the
 /// bend's axis by its radius and past it. The net is read as its cylinder and collapses; the
 /// edge it shares with the cubic is carried by the cubic's net. The volume is the cubic wall's

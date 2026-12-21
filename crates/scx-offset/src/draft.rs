@@ -31,21 +31,34 @@
 //! draft refuses and a plain pocket opens on a face beside a drafted face, the draft is made
 //! again with the pocket filled first and cut again after, the pin's own retry
 //! (`move_draft_onto`), owed [`Owed::PinRetry`] on the result.
+//!
+//! **One budget.** The draft spends one balance, the caller's limit: the picks, the passed
+//! features' scans, the blends' reading, a feature's removal and the redraft without it, the
+//! ordinary draft, and a pocket retry after a first try all meter it in turn, each given what
+//! the stages before it left. The spend is checked after each stage, on success too: past the
+//! limit the draft is [`OffsetError::Exhausted`], also where a stage under it wrapped its
+//! exhaustion in a defect. A retry may drop the first try's notes, never its spend; a stop, a
+//! spent budget or the draft's own defect (a query's under the scans too) is never retried
+//! past nor hidden behind the first refusal; a local operation's defect goes on to the next
+//! route, as the pin's retries take every error but a cancel.
 
 use std::collections::BTreeSet;
 
+use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId};
-use scx_local::{Drafted, LocalError};
+use scx_local::{Drafted, LocalDefect, LocalError};
+use scx_num::budget::Budget;
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::UnitVec3;
 use scx_surface::{Plane, Surface};
 
 use crate::blends::turned_with_blends;
 use crate::blends::{turned_blends, turned_rounds};
-use crate::error::OffsetError;
-use crate::passed::passed_features;
+use crate::error::{OffsetDefect, OffsetError};
+use crate::passed::{CutIn, passed_features};
 use crate::pockets::{Pocket, closed_pockets, draft_without_pockets};
 use crate::standing::{over_round, reached, refused, without};
 
@@ -73,14 +86,22 @@ pub fn draft_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
     let mark = cx.scratch.owed_mark();
+    // One balance for the whole draft: every stage under it is metered, and the spend is
+    // checked after each, on success too ([`within`]).
+    let mut budget = cx.budget();
     // The faces drafted, and a warning for each asked with no draft of its own, read once up
     // front, so the blends follow the faces the draft moves (row `PF3130`).
     // perf: each asked face is read once more here than on main: a plane's, cylinder's or
     // cone's closed form, a NURBS face's wall stated and its fold checked; no wall net is
     // fitted here (`draft_picks`).
-    let picks = scx_local::draft_picks(body, faces, neutral, pull, angle, cx)
-        .map_err(OffsetError::Local)?;
-    pocketed(body, &picks.kept, neutral, pull, angle, cx).map(|mut done| {
+    let picks = cx.metered(&mut budget, |cx| {
+        scx_local::draft_picks(body, faces, neutral, pull, angle, cx).map_err(OffsetError::Local)
+    });
+    let picks = within(&budget, picks)?;
+    let made = cx.metered(&mut budget, |cx| {
+        pocketed(body, &picks.kept, neutral, pull, angle, cx)
+    });
+    within(&budget, made).map(|mut done| {
         done.settle(cx.scratch, mark);
         if !picks.warnings.is_empty() {
             done.report.warnings.extend(picks.warnings);
@@ -107,23 +128,29 @@ fn drafted(
     if faces.is_empty() || faces.iter().any(|&f| body.face(f).is_none()) {
         return draft(body, cx);
     }
-    if let Some(done) = past(body, faces, neutral, pull, angle, cx)? {
+    // One balance through the passed features' scans, their removal and redraft, and the
+    // ordinary draft after them.
+    let mut budget = cx.budget();
+    if let Some(done) = past(body, faces, neutral, pull, angle, &mut budget, cx)? {
         return Ok(done);
     }
     let follow = |b: &Brep, cx: &mut Cx<'_>| match turned_with_blends(b, faces, cx, draft)? {
         Some(done) => Ok(done),
         None => draft(b, cx),
     };
-    let asked: BTreeSet<FaceId> = faces.iter().copied().collect();
-    if let Some((round, on)) = over_round(body, &asked, cx)? {
-        let refuse = || refused(round);
-        return without(body, &on.ok_or_else(refuse)?, Length::ZERO, cx, follow)?
-            .ok_or_else(refuse);
-    }
-    if let Some(done) = reached_off(body, faces, (neutral, pull, angle), cx, &follow)? {
-        return Ok(done);
-    }
-    follow(body, cx)
+    let made = cx.metered(&mut budget, |cx| {
+        let asked: BTreeSet<FaceId> = faces.iter().copied().collect();
+        if let Some((round, on)) = over_round(body, &asked, cx)? {
+            let refuse = || refused(round);
+            return without(body, &on.ok_or_else(refuse)?, Length::ZERO, cx, follow)?
+                .ok_or_else(refuse);
+        }
+        if let Some(done) = reached_off(body, faces, (neutral, pull, angle), cx, &follow)? {
+            return Ok(done);
+        }
+        follow(body, cx)
+    });
+    within(&budget, made)
 }
 
 /// [`drafted`], made again where it refuses with the plain pockets that open on a face beside
@@ -171,19 +198,28 @@ fn pocketed(
         Vec::new()
     };
     let mark = cx.scratch.owed_mark();
-    let first = match drafted(body, faces, neutral, pull, angle, cx) {
-        Err(e) if !pockets.is_empty() && !is_stop(&e) => e,
+    // The retry spends what the first try left: it may drop the first try's notes, never its
+    // spend.
+    let mut budget = cx.budget();
+    let made = cx.metered(&mut budget, |cx| {
+        drafted(body, faces, neutral, pull, angle, cx)
+    });
+    let first = match within(&budget, made) {
+        Err(e) if !pockets.is_empty() && !ends(&e) => e,
         made => return made,
     };
     // The first try's notes go with it.
     drop(cx.scratch.take_owed(mark));
     let draft = |b: &Brep, cx: &mut Cx<'_>| drafted(b, faces, neutral, pull, angle, cx);
-    match draft_without_pockets(body, faces, &pockets, cx, draft) {
+    let again = cx.metered(&mut budget, |cx| {
+        draft_without_pockets(body, faces, &pockets, cx, draft)
+    });
+    match within(&budget, again) {
         Ok(Some(done)) => {
             cx.scratch.owe(Owed::PinRetry, None);
             Ok(done)
         }
-        Err(e) if is_stop(&e) => Err(OffsetError::Stopped),
+        Err(e) if ends(&e) => Err(e),
         // Not filled, or the draft or cut without it failed: the first refusal stands.
         Ok(None) | Err(_) => {
             drop(cx.scratch.take_owed(mark));
@@ -192,12 +228,83 @@ fn pocketed(
     }
 }
 
-/// Whether `e` is the stop flag's, from the draft or a stage under it.
-fn is_stop(e: &OffsetError) -> bool {
+/// Whether `e` ends the draft whatever route is tried next: a stop or a spent budget at any
+/// depth (its kind, or a local defect's wrapped error's: a surface's exhaustion inside a
+/// face deletion), or a defect of the draft's own (a query's under the passed features'
+/// scan, [`OffsetDefect::Query`], an offset frame's, a blend's): a retry never runs past
+/// one, nor hides it behind the first refusal, nor reads it as nothing found.
+///
+/// A local operation's own defect ([`LocalError`] of kind [`ErrorKind::Defect`]) under a
+/// retry point is what the pin's retry is for (`move_draft_onto`, `move_onto`,
+/// `move_onto_past`: every error but a cancel or an unported one goes on to the next route):
+/// taking a countersunk notch off (`draft_passed`) fails `Boundary` in the face deletion, and
+/// the draft as before refuses it `MissesWall`, as the pin does (PF6247 keeps that defect
+/// open).
+fn ends(e: &OffsetError) -> bool {
+    let wrapped_kind = match e {
+        OffsetError::Local(LocalError::Defect(d)) => wrapped(d),
+        _ => None,
+    };
     matches!(
-        e,
-        OffsetError::Stopped | OffsetError::Local(LocalError::Stopped)
-    )
+        wrapped_kind,
+        Some(ErrorKind::Cancelled | ErrorKind::Exhausted)
+    ) || match e.kind() {
+        ErrorKind::Cancelled | ErrorKind::Exhausted => true,
+        ErrorKind::Defect => !matches!(e, OffsetError::Local(_)),
+        _ => false,
+    }
+}
+
+/// The kind of the error a local defect wraps, where it wraps one with a kind.
+fn wrapped(d: &LocalDefect) -> Option<ErrorKind> {
+    Some(match d {
+        LocalDefect::Make(e) => e.kind(),
+        LocalDefect::Curve(e) => e.kind(),
+        LocalDefect::Surface(e) => e.kind(),
+        LocalDefect::Tangency(e) | LocalDefect::Corner(e) => e.kind(),
+        LocalDefect::NetEdit(e) => e.kind(),
+        LocalDefect::Field(e) => e.kind(),
+        _ => return None,
+    })
+}
+
+/// `e` with a spent budget or a stop that a stage under the draft wrapped (a surface's
+/// [`Exhausted`](scx_num::budget::Exhausted) in a local defect, a query's in the scan's
+/// defect) as the draft's own: [`OffsetError::Exhausted`], [`OffsetError::Stopped`].
+fn normalized(e: OffsetError) -> OffsetError {
+    let kind = match &e {
+        OffsetError::Local(LocalError::Defect(d)) => wrapped(d),
+        OffsetError::Local(l) => Some(l.kind()),
+        OffsetError::Defect(OffsetDefect::Query(q)) => Some(q.kind()),
+        _ => None,
+    };
+    match kind {
+        Some(ErrorKind::Exhausted) => OffsetError::Exhausted,
+        Some(ErrorKind::Cancelled) => OffsetError::Stopped,
+        _ => e,
+    }
+}
+
+/// `made`, a stage's answer metered on `budget`, as the draft's: [`OffsetError::Exhausted`]
+/// where the stage spent past the limit, on success too (a stage meters its own work and
+/// cannot refuse the charge that ran out: the draft stops at it), else `made` with its error
+/// [`normalized`].
+fn within<T>(budget: &Budget, made: Result<T, OffsetError>) -> Result<T, OffsetError> {
+    match made.map_err(normalized) {
+        Err(OffsetError::Stopped) => Err(OffsetError::Stopped),
+        _ if budget.used() > budget.limit() => Err(OffsetError::Exhausted),
+        made => made,
+    }
+}
+
+/// A query error of [`passed_features`] as the draft's: a stop, a spent budget, or a defect
+/// (the scan propagates nothing else).
+fn scan_error(e: BodyqError) -> OffsetError {
+    match e {
+        BodyqError::Cancelled => OffsetError::Stopped,
+        BodyqError::Exhausted { .. } => OffsetError::Exhausted,
+        e => OffsetError::Defect(OffsetDefect::Query(e)),
+    }
 }
 
 /// [`drafted`] with what stands on a plane beside a following round, where the round made
@@ -219,9 +326,10 @@ fn reached_off(
         return Ok(None);
     };
     // The pin reads nothing reached where the blends cannot be read.
-    let blends = match turned_rounds(body, faces, cx) {
+    // A stop, a spent budget or the draft's own defect is never read as no blends.
+    let blends = match turned_rounds(body, faces, cx).map_err(normalized) {
         Ok(b) => b,
-        Err(OffsetError::Stopped) => return Err(OffsetError::Stopped),
+        Err(e) if ends(&e) => return Err(e),
         Err(_) => return Ok(None),
     };
     let asked: BTreeSet<FaceId> = faces.iter().copied().collect();
@@ -232,9 +340,9 @@ fn reached_off(
         return Ok(None);
     }
     let mark = cx.scratch.owed_mark();
-    match without(body, &on, Length::ZERO, cx, follow) {
+    match without(body, &on, Length::ZERO, cx, follow).map_err(normalized) {
         Ok(Some(done)) => Ok(Some(done)),
-        Err(OffsetError::Stopped) => Err(OffsetError::Stopped),
+        Err(e) if ends(&e) => Err(e),
         // Not taken off, or the draft without it failed: the draft as before, the pin's own
         // retry (RD71).
         Ok(None) | Err(_) => {
@@ -248,52 +356,91 @@ fn reached_off(
 /// [`drafted`] with the first feature the draft passes whole ([`passed_features`]) taken off
 /// first and left off (the pin's `move_onto_past`); `None` where no feature is passed, and
 /// where one is but does not come off or the draft without it fails, owing
-/// [`Owed::PinRetry`] (RD69): the caller drafts as before.
+/// [`Owed::PinRetry`] (RD69): the caller drafts as before. A feature taken off on the pin's
+/// sector read rather than a proof ([`CutIn::Read`]) owes [`Owed::SectorSampled`] on the
+/// result where a read found it convex, and [`Owed::PinRetry`] where a read failed as the
+/// pin's fails (the pin takes that as passed). Everything here spends `budget`, the
+/// caller's balance: the scans, the blends' reading, the removal and the redraft, each
+/// checked after it ([`within`]). A stop, a spent budget or the draft's own defect, in a scan
+/// or after, ends the draft ([`ends`]): never a feature taken off on it, never the fallback.
 fn past(
     body: &Brep,
     faces: &[FaceId],
     neutral: &Plane,
     pull: UnitVec3,
     angle: f64,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Drafted>>, OffsetError> {
     // Input the draft refuses is refused by the draft itself.
     let Ok(surfaces) = scx_local::draft_surfaces(body, faces, neutral, pull, angle) else {
         return Ok(None);
     };
+    // The scans' proofs are noted on the operation's charge here, the rest by `metered`.
+    let scan = |excluded: &[FaceId], budget: &mut Budget, cx: &mut Cx<'_>| {
+        let before = budget.used();
+        let found = passed_features(body, &surfaces, excluded, budget, cx.stop);
+        cx.scratch
+            .note_charged(budget.used().saturating_sub(before));
+        found.map_err(scan_error)
+    };
     // With no face passed the blends need not be read: leaving faces out finds no more.
-    if passed_features(body, &surfaces, &[]).is_empty() {
+    let first = scan(&[], budget, cx)?;
+    if first.is_empty() {
         return Ok(None);
     }
     // The blends that follow are made again, never passed (the pin's #26102); where they are
     // not read, the pass is skipped and the draft reports why.
-    let excluded = match turned_blends(body, faces, cx) {
+    let read = cx.metered(budget, |cx| turned_blends(body, faces, cx));
+    // A stop, a spent budget or the draft's own defect is never read as an empty discovery.
+    let excluded = match within(budget, read) {
         Ok(b) => b,
-        Err(OffsetError::Stopped) => return Err(OffsetError::Stopped),
+        Err(e) if ends(&e) => return Err(e),
         Err(_) => return Ok(None),
     };
-    let passed = passed_features(body, &surfaces, &excluded);
-    let Some(feature) = passed.first() else {
+    let passed = if excluded.is_empty() {
+        first
+    } else {
+        scan(&excluded, budget, cx)?
+    };
+    let Some((feature, read)) = passed.first() else {
         return Ok(None);
     };
     let mark = cx.scratch.owed_mark();
-    let tried = scx_local::delete_faces(body, feature, cx)
-        .map_err(OffsetError::Local)
-        .and_then(|removed| {
-            // It came off when it left fewer faces and every drafted face.
-            if removed.body.faces().len() >= body.faces().len()
-                || faces.iter().any(|&f| removed.body.face(f).is_none())
-            {
-                return Ok(None);
-            }
-            let made = drafted(&removed.body, faces, neutral, pull, angle, cx)?;
-            Ok(Some(removed.kind().then(made)))
-        });
-    match tried {
-        Ok(Some(done)) => Ok(Some(done)),
-        Err(OffsetError::Stopped | OffsetError::Local(LocalError::Stopped)) => {
-            Err(OffsetError::Stopped)
+    // Metered apart, so the redraft is given what the removal left.
+    let removed = cx.metered(budget, |cx| {
+        scx_local::delete_faces(body, feature, cx).map_err(OffsetError::Local)
+    });
+    let tried = match within(budget, removed) {
+        // It came off when it left fewer faces and every drafted face.
+        Ok(removed)
+            if removed.body.faces().len() < body.faces().len()
+                && faces.iter().all(|&f| removed.body.face(f).is_some()) =>
+        {
+            let made = cx.metered(budget, |cx| {
+                drafted(&removed.body, faces, neutral, pull, angle, cx)
+            });
+            within(budget, made).map(|made| Some(removed.kind().then(made)))
         }
+        Ok(_) => Ok(None),
+        Err(e) => Err(e),
+    };
+    match tried {
+        Ok(Some(done)) => {
+            if let CutIn::Read { sampled, failed } = *read {
+                // Taken off on the pin's sector read, not a proof.
+                if sampled {
+                    cx.scratch.owe(Owed::SectorSampled, None);
+                }
+                // A read that failed as the pin's fails, taken as passed (RD row to be
+                // assigned).
+                if failed {
+                    cx.scratch.owe(Owed::PinRetry, None);
+                }
+            }
+            Ok(Some(done))
+        }
+        Err(e) if ends(&e) => Err(e),
         // Not taken off, or the draft without it failed: the draft as before, the pin's own
         // retry (RD69).
         Ok(None) | Err(_) => {
@@ -301,5 +448,59 @@ fn past(
             cx.scratch.owe(Owed::PinRetry, None);
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_bodyq::BodyqDefect;
+    use scx_num::budget::Exhausted;
+    use scx_surface::SurfaceError;
+
+    /// t2 1221zzOK: a spent budget wrapped in a local defect is the draft's
+    /// [`OffsetError::Exhausted`], and a query's defect under the passed features' scan ends
+    /// the draft at every retry point, never retried past nor hidden behind the first
+    /// refusal; a local operation's own defect goes on to the next route, as the pin's.
+    #[test]
+    fn a_nested_exhaustion_and_a_query_defect_end_the_draft() {
+        let wrapped = || {
+            OffsetError::Local(LocalError::Defect(LocalDefect::Surface(
+                SurfaceError::Exhausted(Exhausted { limit: 0 }),
+            )))
+        };
+        // at any depth, before or after it is normalised
+        assert!(ends(&wrapped()));
+        assert!(matches!(normalized(wrapped()), OffsetError::Exhausted));
+        assert!(matches!(
+            normalized(scan_error(BodyqError::Exhausted { limit: 4 })),
+            OffsetError::Exhausted
+        ));
+        assert!(matches!(
+            normalized(scan_error(BodyqError::Cancelled)),
+            OffsetError::Stopped
+        ));
+        let defect = BodyqError::Defect(BodyqDefect::NoFaceBox {
+            face: FaceId::from_raw(0),
+        });
+        let query = normalized(scan_error(defect));
+        assert!(
+            matches!(query, OffsetError::Defect(OffsetDefect::Query(q)) if q == defect),
+            "{query:?}"
+        );
+        assert!(ends(&query));
+        let local = OffsetError::Local(LocalError::Defect(LocalDefect::Boundary));
+        assert!(!ends(&normalized(local)));
+        // past the limit after a stage that succeeded
+        let mut budget = Budget::new(4);
+        budget.record(5);
+        assert!(matches!(
+            within(&budget, Ok::<(), OffsetError>(())),
+            Err(OffsetError::Exhausted)
+        ));
+        assert!(matches!(
+            within(&budget, Err::<(), _>(OffsetError::Stopped)),
+            Err(OffsetError::Stopped)
+        ));
     }
 }

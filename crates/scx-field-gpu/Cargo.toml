@@ -1,0 +1,17 @@
+[package]
+name = "scx-field-gpu"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Device-independent WGSL generation for SCX field samples"
+
+[dependencies]
+scx-field = { path = "../scx-field" }
+
+[dev-dependencies]
+scx-field-eval = { path = "../scx-field-eval" }
+
+[lints]
+workspace = true

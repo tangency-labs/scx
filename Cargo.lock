@@ -452,6 +452,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-field"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+]
+
+[[package]]
+name = "scx-field-eval"
+version = "0.1.0"
+dependencies = [
+ "scx-field",
+ "scx-num",
+]
+
+[[package]]
+name = "scx-field-gpu"
+version = "0.1.0"
+dependencies = [
+ "scx-field",
+ "scx-field-eval",
+]
+
+[[package]]
+name = "scx-field-mesh"
+version = "0.1.0"
+dependencies = [
+ "scx-field",
+ "scx-num",
+]
+
+[[package]]
 name = "scx-forms"
 version = "0.1.0"
 dependencies = [
@@ -543,6 +574,19 @@ dependencies = [
  "scx-ssi",
  "scx-surface",
  "scx-testkit",
+]
+
+[[package]]
+name = "scx-hybrid"
+version = "0.1.0"
+dependencies = [
+ "scx-bodyq",
+ "scx-brep",
+ "scx-field",
+ "scx-field-eval",
+ "scx-field-mesh",
+ "scx-make",
+ "scx-num",
 ]
 
 [[package]]

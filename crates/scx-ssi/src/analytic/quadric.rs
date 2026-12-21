@@ -67,7 +67,7 @@ use scx_surface::{Closed, Surface};
 
 use super::Contact::{Tangent, Transversal};
 use super::clip::{Clip, Raw, Shape};
-use super::coaxial::{Form, Meet, Revolution, circles};
+use super::coaxial::{Depth, Form, Meet, Revolution, circles};
 use super::section::{self, Found};
 use super::{Intersection, ThinLens};
 
@@ -79,9 +79,10 @@ pub(super) fn pair(
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
     tol: f64,
+    zone: f64,
     lens: ThinLens,
 ) -> Closed<Intersection> {
-    if let Some(answer) = parallel([a, b], ra, rb, clip, tol) {
+    if let Some(answer) = parallel([a, b], ra, rb, clip, tol, zone) {
         return answer;
     }
     if lens == ThinLens::Touch
@@ -137,11 +138,16 @@ pub(super) struct Parallel {
     pub(super) c: Point2,
     /// How the two circles meet.
     pub(super) meet: Option<Meet>,
+    /// How deep a lens between them may be and still read as one touch: the document's
+    /// zone, and the rounding of `c`.
+    pub(super) depth: Depth,
 }
 
 impl Parallel {
-    /// `None` unless both are cylinders whose axes are parallel within the tolerance.
-    pub(super) fn of(ra: &Revolution, rb: &Revolution, tol: f64) -> Option<Self> {
+    /// `None` unless both are cylinders whose axes are parallel within the tolerance. A lens
+    /// between their walls is one touch only where it is proved thinner than `zone`
+    /// ([`Depth`]).
+    pub(super) fn of(ra: &Revolution, rb: &Revolution, tol: f64, zone: f64) -> Option<Self> {
         let (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) = (ra.form, rb.form) else {
             return None;
         };
@@ -153,12 +159,26 @@ impl Parallel {
         }
         let [x, y, _] = ra.axes.local(rb.axes.o);
         let c = Point2::new(x, y);
-        let meet = circles(Point2::ORIGIN, r1, c, r2, tol, tol + delta);
+        // `c` is `b`'s origin less `a`'s (each coordinate rounded by a unit in the last place
+        // of the difference `v`) dotted with `a`'s x and y (three more units of `|v|`), axes
+        // unit and square within a few units ([`Frame`](scx_num::frame::Frame)): within
+        // `gamma(8) |v|` of the true offset square to `a`'s axis, `v`'s run along the axis
+        // included. The depth is read in `a`'s cross-section through `b`'s origin, as the
+        // pair's touch and crossings are placed: the tilt's change of it over the extents
+        // (up to `delta`) is the leaning readings' (`leaning_touch`), not added here (a
+        // tilt's reach bounds it loosely, by `b`'s whole extent, and would read a lean of
+        // 1e-6 under a 3e-6 lens as crossing).
+        let depth = Depth::Zone {
+            zone,
+            moved: gamma(8) * (rb.axes.o - ra.axes.o).length(),
+        };
+        let meet = circles(Point2::ORIGIN, r1, c, r2, tol, tol + delta, depth);
         Some(Self {
             r: [r1, r2],
             delta,
             c,
             meet,
+            depth,
         })
     }
 }
@@ -180,13 +200,15 @@ fn parallel(
     rb: &Revolution,
     clip: &Clip<'_>,
     tol: f64,
+    zone: f64,
 ) -> Option<Closed<Intersection>> {
     let Parallel {
         r: [r1, r2],
         delta,
         c,
         meet,
-    } = Parallel::of(ra, rb, tol)?;
+        ..
+    } = Parallel::of(ra, rb, tol, zone)?;
     let za = ra.axes.z;
     let Some(Meet::Points(points)) = meet else {
         // Between the tolerance and its slack, or one cylinder within the tolerance but off
@@ -481,7 +503,17 @@ fn parallel_walls(
     let slack = (tol + delta) * sec;
     let mut touches = Vec::with_capacity(2);
     for h in [low, high] {
-        match circles(Point2::ORIGIN, radius_a(h), centre, radius_b(h), tol, slack) {
+        // The reach, not the zone ([`Depth::Reach`]): a lens the zone deep at one end only
+        // tapers to nothing within the extent, a crossing of no length there.
+        match circles(
+            Point2::ORIGIN,
+            radius_a(h),
+            centre,
+            radius_b(h),
+            tol,
+            slack,
+            Depth::Reach,
+        ) {
             Some(Meet::Points(found)) => match found.as_slice() {
                 [] => {}
                 [(q, Tangent)] => touches.push(ra.axes.point([q.x, q.y, h])),

@@ -1,0 +1,15 @@
+[package]
+name = "scx-field-eval"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "CPU evaluation of SCX field graphs"
+
+[dependencies]
+scx-num = { path = "../scx-num" }
+scx-field = { path = "../scx-field" }
+
+[lints]
+workspace = true

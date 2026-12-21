@@ -27,6 +27,7 @@ mod edge_projection;
 mod edge_samples;
 mod face_chain;
 mod face_chart;
+mod face_gap;
 mod face_outline;
 mod face_reads;
 mod face_surface;

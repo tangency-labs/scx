@@ -115,3 +115,81 @@ point tangent_walls_round_nurbs
   scx {"area":null,"kind":"unsupported","name":"trace_tangent_end","node":3,"outcome":"trace_tangent_end","rank":0,"volume":null}
   twin scx PF6047 verdict right=analytic
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+
+point round_past_rod_end
+  note Boss rb 0.49 leaning 30.5 degrees, round 0.1: the joint stays short of the rod's end disc but the round's rail on the rod runs over its rim; scx builds the round cut by the disc's plane (derived 20.420525683889, PF6104); the pin refuses (TooLarge).
+  mode sample
+  param blend round
+  param lean 30.5
+  param nurbs off
+  param rb 0.49
+  param size 0.1
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point round_past_rod_end_nurbs
+  note NURBS twin of round_past_rod_end: lean 30.5 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6104) where it builds the analytic base; the pin refuses both (TooLarge).
+  row PF6104
+  mode sample
+  param blend round
+  param lean 30.5
+  param nurbs on
+  param rb 0.49
+  param size 0.1
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6104 verdict right=analytic
+  equivalence required the shape exists on either input: the round run past the rim and cut by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
+
+point round_past_rod_end_rim
+  note Lean 30.7, near the band's edge (the rod's rail first reaches the disc at 30.777): scx builds the derived 20.420119700954 (PF6104); the pin refuses (TooLarge).
+  mode sample
+  param blend round
+  param lean 30.7
+  param nurbs off
+  param rb 0.49
+  param size 0.1
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point round_past_rod_end_rim_nurbs
+  note NURBS twin of round_past_rod_end_rim: lean 30.7 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6104) where it builds the analytic base; the pin refuses both (TooLarge).
+  row PF6104
+  mode sample
+  param blend round
+  param lean 30.7
+  param nurbs on
+  param rb 0.49
+  param size 0.1
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6104 verdict right=analytic
+  equivalence required the shape exists on either input: the round run past the rim and cut by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
+
+point round_past_rod_end_both
+  note Lean 29 (the report): both rails run past the disc's plane, the crease from the rod's rail to the boss's; derived 20.420138542976; both kernels refuse (PF6104 topology ii).
+  row PF6104
+  mode sample
+  param blend round
+  param lean 29.0
+  param nurbs off
+  param rb 0.49
+  param size 0.1
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point round_past_rod_end_both_nurbs
+  note NURBS twin of round_past_rod_end_both: Lean 29 (the report): both rails run past the disc's plane, the crease from the rod's rail to the boss's; derived 20.420138542976; both kernels refuse (PF6104 topology ii).
+  row PF6104
+  mode sample
+  param blend round
+  param lean 29.0
+  param nurbs on
+  param rb 0.49
+  param size 0.1
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}

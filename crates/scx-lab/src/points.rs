@@ -11,8 +11,9 @@
 //!   the pin commit the file's `pin` line names and refreshed on a repin
 //!   (`scx-lab-pin points refresh`);
 //! - scx's expected outcome ([`Expect`]): it `match`es the pin; it is `ahead` (scx builds a
-//!   valid body where the pin refuses or is invalid: a pin bug, docs/12); or a `known` failure
-//!   owned by a row, with scx's recorded answer.
+//!   valid body where the pin refuses or is invalid: a pin bug, docs/12); it builds a derived
+//!   `truth` the pin misses (a docs/12 entry, PF6093); or a `known` failure owned by a row, with
+//!   scx's recorded answer.
 //!
 //! [`check`] runs a point on scx and judges it ([`Status`]). A regression fails, and so does a
 //! known failure that now matches the pin ([`Status::Fixed`]) until the file is updated
@@ -36,7 +37,17 @@
 //! ```
 //!
 //! A `known` point adds the row (`row`, required) and scx's recorded answer:
-//! `expect known` then `scx {...}`. The writer ([`PointFile::to_text`]) is canonical: parsing
+//! `expect known` then `scx {...}`.
+//!
+//! A `truth` point (PF6093) is for where both kernels may build but the pin is wrong, and the
+//! right answer is derived from the construction: `expect truth V tol T bug SLUG`, V the true
+//! volume (mm^3), T the allowance (mm^3, above 0: the derivation's own convergence and scx's
+//! resolution), SLUG the docs/12 entry of the pin's miss. The derivation (its method, script
+//! and figures) is written in the point's note. It holds only while scx's valid body is within
+//! T of V; the pin's distance from V is reported and never fails the point, and the pin
+//! reaching V is reported as the time to review the docs/12 entry (one volume does not
+//! retire an entry that names other cases). `scx-lab points adopt`
+//! never rewrites V or T: a known point becomes a truth point by hand, from a derivation. The writer ([`PointFile::to_text`]) is canonical: parsing
 //! its text gives the file back and writing that gives the text back.
 
 use std::collections::BTreeSet;
@@ -194,9 +205,31 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() <= MEASURE_GAP * b.abs()
 }
 
-/// Compares scx's answer with the pin's.
+/// The lab's own refusal of a side (`lab_*`: a selection that found nothing or could not be
+/// read, an operand not built by the lab, ...), not a kernel's answer.
+fn lab_refusal(a: &Answer) -> Option<&str> {
+    a.not_made
+        .as_ref()
+        .map(|(_, _, name)| name.as_str())
+        .filter(|name| name.starts_with("lab_"))
+}
+
+/// Compares scx's answer with the pin's. A side the lab itself refused (`lab_*`) is no
+/// kernel's answer: it matches only the same lab refusal on the other side and never makes
+/// the other side `ahead` (lab-rotate-edges-1).
 #[must_use]
 pub fn agreement(scx: &Answer, pin: &Answer) -> Agreement {
+    match (lab_refusal(scx), lab_refusal(pin)) {
+        (None, None) => {}
+        (Some(a), Some(b)) if a == b => return Agreement::Match,
+        (a, b) => {
+            return Agreement::Differ(format!(
+                "a lab refusal is no kernel answer: scx {}, the pin {}",
+                a.unwrap_or(&scx.outcome),
+                b.unwrap_or(&pin.outcome)
+            ));
+        }
+    }
     match (scx.valid(), pin.valid()) {
         (false, true) => Agreement::Differ(format!(
             "scx: {} (rank {}), the pin made a valid body",
@@ -244,6 +277,11 @@ pub enum Expect {
     /// against the truth, usually one the pin does not share; where the pin refuses too, it
     /// is scx's refusal of what could be built (a beyond-pin row).
     Known(Answer),
+    /// Both may build but the pin is wrong (a docs/12 entry), and scx builds a derived truth
+    /// (PF6093): scx's valid body must be within the truth's allowance of its volume. The
+    /// pin's miss is reported, never failed; the pin reaching the truth is reported too, so
+    /// the docs/12 entry is due for review.
+    Truth(Truth),
 }
 
 impl Expect {
@@ -254,7 +292,145 @@ impl Expect {
             Self::Match => "match",
             Self::Ahead => "ahead",
             Self::Known(_) => "known",
+            Self::Truth(_) => "truth",
         }
+    }
+
+    /// Its line in the file after `expect `: the word, and a truth's figures.
+    #[must_use]
+    pub fn line(&self) -> String {
+        match self {
+            Self::Truth(t) => format!("truth {}", t.words()),
+            _ => self.word().to_string(),
+        }
+    }
+}
+
+/// A derived truth a point expects of scx (PF6093): the volume `V` the construction gives
+/// (its derivation in the point's note: the method and the figures, never a kernel's run), the
+/// allowance `tol` (mm^3, absolute, from the derivation's own convergence and scx's resolution)
+/// and the docs/12 entry that records the pin's miss. In the file:
+/// `expect truth V tol T bug SLUG`. `scx-lab points adopt` never rewrites it: it comes from a
+/// derivation, not from a run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Truth {
+    /// The true volume.
+    pub volume: f64,
+    /// How far from it a volume may be and still be it.
+    pub tol: f64,
+    /// The docs/12 slug of the pin's miss.
+    pub bug: String,
+}
+
+/// Whose answer reaches a [`Truth`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TruthRight {
+    /// scx alone.
+    Scx,
+    /// The pin alone.
+    Pin,
+    /// Both.
+    Both,
+    /// Neither.
+    Neither,
+}
+
+impl TruthRight {
+    /// The words for a report.
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Scx => "scx is right",
+            Self::Pin => "the pin is right",
+            Self::Both => "both are right",
+            Self::Neither => "neither is right",
+        }
+    }
+}
+
+impl Truth {
+    /// Its words after `expect truth `.
+    #[must_use]
+    pub fn words(&self) -> String {
+        format!("{} tol {} bug {}", self.volume, self.tol, self.bug)
+    }
+
+    /// The words after `expect truth `: `V tol T bug SLUG`, V finite, T finite and above 0.
+    fn parse(rest: &str) -> Option<Self> {
+        let w: Vec<&str> = rest.split_whitespace().collect();
+        let [v, "tol", t, "bug", slug] = w.as_slice() else {
+            return None;
+        };
+        let volume = v.parse::<f64>().ok().filter(|x| x.is_finite())?;
+        let tol = t
+            .parse::<f64>()
+            .ok()
+            .filter(|x| x.is_finite() && *x > 0.0)?;
+        plain_slug(slug).then(|| Self {
+            volume,
+            tol,
+            bug: (*slug).to_string(),
+        })
+    }
+
+    /// How far `a`'s volume is from the truth (signed, `a`'s less the truth's), where `a` made
+    /// a valid body with a volume.
+    #[must_use]
+    pub fn off(&self, a: &Answer) -> Option<f64> {
+        a.volume.filter(|_| a.valid()).map(|v| v - self.volume)
+    }
+
+    /// Whether `a` is the truth: a valid body within the allowance.
+    #[must_use]
+    pub fn reaches(&self, a: &Answer) -> bool {
+        self.off(a).is_some_and(|d| d.abs() <= self.tol)
+    }
+
+    /// Who is right, of scx's answer `scx` and the pin's `pin`.
+    #[must_use]
+    pub fn right(&self, scx: &Answer, pin: &Answer) -> TruthRight {
+        match (self.reaches(scx), self.reaches(pin)) {
+            (true, true) => TruthRight::Both,
+            (true, false) => TruthRight::Scx,
+            (false, true) => TruthRight::Pin,
+            (false, false) => TruthRight::Neither,
+        }
+    }
+
+    /// One kernel's standing against the truth, in words: "at it, +1.2e-5" or "off by
+    /// +14.26" or what it did instead of a valid body.
+    #[must_use]
+    pub fn standing(&self, a: &Answer) -> String {
+        match self.off(a) {
+            Some(d) if d.abs() <= self.tol => format!("at it ({d:+.3e})"),
+            Some(d) => format!("off by {d:+.6}"),
+            None => format!("no valid body ({})", describe(a)),
+        }
+    }
+
+    /// The comparison in one line: the truth, each kernel's distance from it, who is right,
+    /// and, where the pin reaches it, that the docs/12 entry is due for review.
+    #[must_use]
+    pub fn report(&self, scx: &Answer, pin: &Answer) -> String {
+        let right = self.right(scx, pin);
+        let mut s = format!(
+            "truth {} tol {}: scx {}, the pin {} (docs/12 {}); {}",
+            self.volume,
+            self.tol,
+            self.standing(scx),
+            self.standing(pin),
+            self.bug,
+            right.words()
+        );
+        if matches!(right, TruthRight::Pin | TruthRight::Both) {
+            use std::fmt::Write as _;
+            let _ = write!(
+                s,
+                "; the pin reaches the truth now: review docs/12 {} (every case it names) before retiring it",
+                self.bug
+            );
+        }
+        s
     }
 }
 
@@ -503,10 +679,22 @@ impl Draft {
             (Some("ahead"), None) => Expect::Ahead,
             (Some("known"), Some(a)) => Expect::Known(a.clone()),
             (Some("known"), None) => return Err(at("a known failure needs its scx line")),
-            (Some("match" | "ahead"), Some(_)) => {
+            (Some(w), None) if w.starts_with("truth ") => {
+                Expect::Truth(Truth::parse(&w["truth ".len()..]).ok_or_else(|| {
+                    at(
+                        "`expect truth V tol T bug SLUG`: V the derived volume, T its allowance \
+                        (above 0), SLUG the docs/12 entry of the pin's miss",
+                    )
+                })?)
+            }
+            (Some(_), Some(_)) => {
                 return Err(at("a scx line is for a known failure only"));
             }
-            (Some(w), _) => return Err(at(&format!("expect {w}: match, ahead or known"))),
+            (Some(w), _) => {
+                return Err(at(&format!(
+                    "expect {w}: match, ahead, known or truth V tol T bug SLUG"
+                )));
+            }
             (None, _) => return Err(at("no expect line")),
         };
         if matches!(expect, Expect::Known(_)) && self.row.is_none() {
@@ -706,7 +894,7 @@ impl PointFile {
                 let _ = writeln!(out, "  param {k} {}", v.text());
             }
             let _ = writeln!(out, "  pin {}", p.pin.json().line());
-            let _ = writeln!(out, "  expect {}", p.expect.word());
+            let _ = writeln!(out, "  expect {}", p.expect.line());
             if let Expect::Known(a) = &p.expect {
                 let _ = writeln!(out, "  scx {}", a.json().line());
             }
@@ -1214,6 +1402,24 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
                 ))
             }
         }
+        Expect::Truth(t) => {
+            if t.reaches(answer) {
+                Status::Holds
+            } else {
+                Status::Regressed(format!("scx left the truth: {}", t.report(answer, &p.pin)))
+            }
+        }
+    }
+}
+
+/// What a point's check reports besides its status: for a truth point (PF6093), the truth,
+/// each kernel's distance from it and who is right (the pin reaching it is reported here,
+/// never failed, so its docs/12 entry is due for review).
+#[must_use]
+pub fn remark(p: &TestPoint, answer: &Answer) -> Option<String> {
+    match &p.expect {
+        Expect::Truth(t) => Some(t.report(answer, &p.pin)),
+        _ => None,
     }
 }
 
@@ -1249,6 +1455,8 @@ pub struct Checked {
     pub status: Status,
     /// scx's answer, where it ran.
     pub answer: Option<Answer>,
+    /// What it reports besides ([`remark`]).
+    pub remark: Option<String>,
 }
 
 /// Runs every point of `file` on scx (the case script `source`) and judges each; a NURBS
@@ -1280,19 +1488,23 @@ pub fn check(source: &str, file: &PointFile) -> Vec<Checked> {
                     name: p.name.clone(),
                     status,
                     answer: Some(a.clone()),
+                    remark: remark(p, a),
                 }
             }
             Err(e) => Checked {
                 name: p.name.clone(),
                 status: Status::Stale(e.clone()),
                 answer: None,
+                remark: None,
             },
         })
         .collect()
 }
 
 /// `file` with every [`Status::Fixed`] point of `checked` adopted: its expectation becomes
-/// `match` (or `ahead`), the row it stands for kept. Other points are left as they are.
+/// `match` (or `ahead`), the row it stands for kept. Other points are left as they are: a
+/// truth point's volume and allowance come from its derivation, never from a run, so adopting
+/// never touches them (a truth point is never [`Status::Fixed`]).
 #[must_use]
 pub fn adopt(file: &PointFile, checked: &[Checked]) -> PointFile {
     let mut out = file.clone();
@@ -1324,7 +1536,12 @@ pub fn report_line(c: &Checked) -> String {
             }
         ),
     };
-    format!("{} {}{why}", c.status.word(), c.name)
+    let remark = match (&c.status, &c.remark) {
+        // a regressed truth point's reason already carries it
+        (Status::Holds, Some(r)) => format!(" ({r})"),
+        _ => String::new(),
+    };
+    format!("{} {}{why}{remark}", c.status.word(), c.name)
 }
 
 /// A new point from the case at `values` (every parameter given or defaulted), with the pin's
@@ -1391,7 +1608,10 @@ pub fn new_point(
 
 #[cfg(test)]
 mod tests {
-    use super::{Agreement, Answer, Expect, PointFile, Status, TestPoint, judge};
+    use super::{
+        Agreement, Answer, Checked, Expect, PointFile, Status, TestPoint, Truth, TruthRight, adopt,
+        judge, remark, report_line,
+    };
     use crate::case::{Point, Value};
     use crate::run::Mode;
 
@@ -1554,6 +1774,20 @@ mod tests {
             super::agreement(&refused(3, "x"), &clean(1.0)),
             Agreement::Differ(_)
         ));
+        // the lab's own refusal of a side is no kernel answer: never ahead, matched only by
+        // the same lab refusal
+        assert!(matches!(
+            super::agreement(&clean(1.0), &refused(3, "lab_bend_unread")),
+            Agreement::Differ(_)
+        ));
+        assert!(matches!(
+            super::agreement(&refused(3, "x"), &refused(3, "lab_bend_unread")),
+            Agreement::Differ(_)
+        ));
+        assert_eq!(
+            super::agreement(&refused(3, "lab_no_edges"), &refused(3, "lab_no_edges")),
+            Agreement::Match
+        );
     }
 
     #[test]
@@ -1725,5 +1959,166 @@ mod tests {
             "",
         );
         assert!(PointFile::parse(&t).is_err_and(|w| w.contains("equivalence")));
+    }
+
+    fn truth(v: f64, tol: f64) -> Expect {
+        Expect::Truth(Truth {
+            volume: v,
+            tol,
+            bug: "chamfer-held-at-feet-short-on-a-round".to_string(),
+        })
+    }
+
+    #[test]
+    fn a_truth_point_reads_back_as_written_and_a_bad_one_is_refused() {
+        let f = PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![point(clean(21705.53677), truth(21698.958085, 1e-3))],
+        };
+        let text = f.to_text();
+        assert!(
+            text.contains(
+                "  expect truth 21698.958085 tol 0.001 bug chamfer-held-at-feet-short-on-a-round\n"
+            ),
+            "{text}"
+        );
+        let back = PointFile::parse(&text);
+        assert_eq!(back.as_ref(), Ok(&f), "{text}");
+        assert_eq!(back.map(|b| b.to_text()), Ok(text.clone()));
+        // `2e-4` reads as 0.0002
+        let short = text.replace("tol 0.001", "tol 2e-4");
+        assert!(PointFile::parse(&short).is_ok_and(|b| matches!(
+            &b.points[0].expect,
+            Expect::Truth(t) if (t.tol - 2e-4).abs() < 1e-18
+        )));
+        let line = "expect truth 21698.958085 tol 0.001 bug chamfer-held-at-feet-short-on-a-round";
+        for (what, bad) in [
+            ("no figures", "expect truth"),
+            ("no tol", "expect truth 21698.958085 bug x"),
+            ("no slug", "expect truth 21698.958085 tol 0.001"),
+            ("a zero allowance", "expect truth 21698.958085 tol 0 bug x"),
+            (
+                "a negative allowance",
+                "expect truth 21698.958085 tol -1 bug x",
+            ),
+            ("a volume not a number", "expect truth big tol 0.001 bug x"),
+            ("a slug not plain", "expect truth 1 tol 0.001 bug docs/12"),
+            ("words over", "expect truth 1 tol 0.001 bug x y"),
+        ] {
+            let t = text.replace(line, bad);
+            assert!(
+                PointFile::parse(&t).is_err_and(|e| e.contains("expect truth V tol T bug SLUG")
+                    || e.contains("match, ahead, known or truth")),
+                "{what} read"
+            );
+        }
+        // a truth point has no scx line
+        let stray = text.replace(
+            line,
+            &format!("{line}\n  scx {{\"outcome\":\"clean\",\"rank\":4}}"),
+        );
+        assert!(PointFile::parse(&stray).is_err_and(|e| e.contains("known failure only")));
+        // and needs no row
+        let no_row = PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![TestPoint {
+                row: None,
+                ..point(clean(2.0), truth(1.0, 1e-6))
+            }],
+        };
+        assert!(PointFile::parse(&no_row.to_text()).is_ok());
+    }
+
+    #[test]
+    fn a_truth_point_holds_only_at_the_truth_and_reports_the_pin_without_failing_on_it() {
+        // the pin 6.58 above the truth, its docs/12 miss
+        let p = point(clean(21705.53677), truth(21698.958085, 1e-3));
+        // scx at the truth: holds, however far the pin is
+        let at = clean(21698.958397);
+        assert_eq!(judge(&p, &at), Status::Holds);
+        let r = remark(&p, &at).unwrap_or_default();
+        assert!(r.contains("scx at it"), "{r}");
+        assert!(r.contains("the pin off by +6.57"), "{r}");
+        assert!(r.contains("scx is right") && !r.contains("retire"), "{r}");
+        // scx moved off it (by more than the allowance either way): fails
+        for v in [21698.96, 21698.957, 21705.53677] {
+            let s = judge(&p, &clean(v));
+            assert!(
+                matches!(&s, Status::Regressed(w) if w.contains("left the truth")),
+                "{v}: {s:?}"
+            );
+        }
+        // no valid body: fails
+        assert!(matches!(
+            judge(&p, &refused(3, "NoRoom")),
+            Status::Regressed(_)
+        ));
+        let invalid = Answer {
+            rank: 1,
+            outcome: "invalid".to_string(),
+            ..clean(21698.958397)
+        };
+        assert!(matches!(judge(&p, &invalid), Status::Regressed(_)));
+        // the pin reaching the truth is reported, not failed: time to review the entry
+        let fixed_pin = point(clean(21698.9584), truth(21698.958085, 1e-3));
+        assert_eq!(judge(&fixed_pin, &at), Status::Holds);
+        let r = remark(&fixed_pin, &at).unwrap_or_default();
+        assert!(r.contains("both are right"), "{r}");
+        assert!(
+            r.contains(
+                "review docs/12 chamfer-held-at-feet-short-on-a-round (every case it names)"
+            ),
+            "{r}"
+        );
+        // who is right, each way
+        let Expect::Truth(t) = &p.expect else {
+            return;
+        };
+        assert_eq!(t.right(&at, &clean(21705.5)), TruthRight::Scx);
+        assert_eq!(t.right(&clean(1.0), &at), TruthRight::Pin);
+        assert_eq!(t.right(&clean(1.0), &refused(3, "x")), TruthRight::Neither);
+        // a point of another expectation has no remark
+        assert_eq!(remark(&point(clean(1.0), Expect::Match), &clean(1.0)), None);
+    }
+
+    #[test]
+    fn adopting_never_rewrites_a_truth() {
+        let p = TestPoint {
+            name: "t".to_string(),
+            ..point(clean(21705.53677), truth(21698.958085, 1e-3))
+        };
+        let k = TestPoint {
+            name: "k".to_string(),
+            ..point(clean(10.0), Expect::Known(refused(3, "blend_trim")))
+        };
+        let file = PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![p.clone(), k],
+        };
+        // scx inside the allowance but not on the figure: the figure stays the derivation's
+        let a = clean(21698.958397);
+        let checked = vec![
+            Checked {
+                name: "t".to_string(),
+                status: judge(&p, &a),
+                answer: Some(a.clone()),
+                remark: remark(&p, &a),
+            },
+            Checked {
+                name: "k".to_string(),
+                status: Status::Fixed(Agreement::Match),
+                answer: Some(clean(10.0)),
+                remark: None,
+            },
+        ];
+        let after = adopt(&file, &checked);
+        assert_eq!(after.points[0], p);
+        assert_eq!(after.points[1].expect, Expect::Match);
+        // the report line of a holding truth point carries the comparison
+        let line = report_line(&checked[0]);
+        assert!(
+            line.starts_with("holds t (truth 21698.958085 tol 0.001"),
+            "{line}"
+        );
     }
 }

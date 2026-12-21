@@ -164,6 +164,38 @@ fn a_notch_passed_whole_under_a_tilted_top_comes_off_and_the_rest_drafts() {
     }
 }
 
+/// The public draft spends one balance (t2 1221zzOK): the notch's side drafted 3 degrees in
+/// under the tilted top, through [`scx_offset::draft_faces`] with a budget of `limit` units.
+/// With room it is made, 3 faces, charging 5 (the scan's proofs 3, the rest 2). With 4 it
+/// stops [`OffsetError::Exhausted`] at the first stage past the limit, never reported as a
+/// refusal nor carried on into another route: before, the redraft ran on a spent budget, its
+/// exhaustion wrapped in a defect, and the fallback refused `MissesWall` having charged 9.
+#[test]
+fn a_draft_stops_exhausted_at_its_budget() {
+    let body = notched_under_a_top(10.0 * DEG, false);
+    let (neutral, faces, doc) = (Plane::new(Frame::WORLD), side(&body), Document::default());
+    let run = |limit: u64| {
+        let mut own = PlainCx::with_budget(limit);
+        let made = scx_offset::draft_faces(
+            &body,
+            &faces,
+            &neutral,
+            UnitVec3::Z,
+            3.0 * DEG,
+            &mut own.cx(&doc),
+        )
+        .map(|d| d.body.faces().len());
+        (made, own.charged())
+    };
+    let (made, charged) = run(134_217_728);
+    assert!(matches!(made, Ok(3)) && charged == 5, "{made:?}, {charged}");
+    let (made, charged) = run(4);
+    assert!(
+        matches!(made, Err(OffsetError::Exhausted)) && charged <= 5,
+        "{made:?}, {charged}"
+    );
+}
+
 /// The face of `b` on the plane `x = 20`.
 fn plus_x(b: &Brep) -> FaceId {
     b.faces()
@@ -290,4 +322,59 @@ fn a_draft_past_a_bottom_chamfer_swallows_it() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// solidcraft#33729 (pin #33990): the block 20 x 20 x 10 with a boss r 4 standing on its side
+/// x = 20, along x out to x = 23 about (y, z) = (10, 5), the side drafted by `a` about z = 0
+/// (pulled up). Drafted, the side is the plane x = 20 - z tan a (positive `a` leans it in), so
+/// the block is 4000 - 1000 tan a, and the boss runs from its end to the side's new plane:
+/// over its disc, 23 - (20 - z tan a), 16 pi (3 + 5 tan a) (the disc's centroid at z = 5).
+/// The removed wedge is 20 x 10^2 tan a / 2. The boss's length over the disc (z from 1 to 9)
+/// is 3 + z tan a, positive at every angle here, -10 degrees too (3 - 9 tan 10 > 0), where
+/// the side leans out past x = 20 and adds the wedge instead. Leaning in, the boss lies
+/// wholly beyond the side's new plane, as a notch the draft passes would, but it stands out
+/// of the side (their edge is concave), so it stays: 8 faces, one clean solid.
+#[test]
+fn a_boss_on_a_drafted_side_stays_and_runs_on_to_the_side() {
+    let d = Document::default();
+    let block = scx_make::block(
+        &Frame::WORLD,
+        [20.0, 20.0, 10.0].map(mm),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let axis = Frame::new(Point3::new(20.0, 10.0, 5.0), Vec3::X, Vec3::Y).unwrap();
+    let boss = scx_make::cylinder(&axis, mm(4.0), mm(3.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| boolean(&block, &boss, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let side = plus_x(&body);
+    for degrees in [10.0_f64, 20.0, 30.0, -10.0] {
+        let angle = degrees * DEG;
+        let got = with_cx(|cx| {
+            scx_offset::draft_faces(
+                &body,
+                &[side],
+                &Plane::new(Frame::WORLD),
+                UnitVec3::Z,
+                angle,
+                cx,
+            )
+        })
+        .unwrap_or_else(|e| panic!("{degrees}: {e:?}"))
+        .body;
+        let t = fmath::tan(angle);
+        let want = 4000.0 - 1000.0 * t + 16.0 * PI * (3.0 + 5.0 * t);
+        let v = vol(&got);
+        assert!((v - want).abs() < 1e-9 * want, "{degrees}: {v} vs {want}");
+        assert_eq!(got.faces().len(), 8, "{degrees}: the boss is kept");
+        let report = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+        assert!(
+            report.is_clean() && report.class == Class::Solid,
+            "{degrees}: {report:?}"
+        );
+    }
 }

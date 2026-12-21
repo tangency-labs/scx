@@ -16,7 +16,9 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Closed, Cylinder, Plane, Procedural, Screw, Sphere, Surface, Sweep, pcurve_of};
+use scx_surface::{
+    Closed, Cylinder, Plane, Procedural, Screw, Sphere, Surface, Sweep, Torus, pcurve_of,
+};
 
 use super::{Intersection, intersect};
 
@@ -1826,6 +1828,177 @@ fn linked_tori_touching_along_two_circles_are_read_in_closed_form() {
                 super::linked::touching(&a, &whole, &thick, &whole, 1e-9).is_none(),
                 "{what}"
             );
+        }
+    }
+}
+
+/// PF6263: two caps of one sphere either side of its pole (the ball less `|x| < d`, axis
+/// `z`), as their faces' boxes chart them: their angles `2 asin(d / r)` apart, both reaching
+/// `asin(d / r)` from the poles. Over all of `v` the angle cannot tell a gap from a touch
+/// near the poles, where the boxes' corners close in (the pair went to the general method,
+/// which cannot trace one sphere against itself: refused, or a hang at `d` 1e-4). Read piece
+/// by piece of `v`, the boxes share no piece with width: only touches within the tolerance
+/// about the poles, where their corners come within it. The same boxes nearer the equator are apart, as before.
+#[test]
+fn two_caps_of_one_sphere_across_its_pole_share_no_piece_with_width() {
+    let r = 10.0;
+    let k = Sphere::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    let s = Surface::Sphere(k);
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let step_box = |u: [f64; 2], v: [f64; 2]| {
+        let [p, q] = [
+            k.from_step(Point2::new(u[0], v[0])),
+            k.from_step(Point2::new(u[1], v[1])),
+        ];
+        Extent2d::from_bounds(p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)).unwrap()
+    };
+    for d in [1e-3, 1e-4, 2e-5] {
+        let e = fmath::asin(d / r);
+        let h = PI / 2.0;
+        let v = [-h + e, h - e];
+        let a = step_box([-h + e, h - e], v);
+        let b = step_box([h + e, 3.0 * h - e], v);
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            match intersect(&s, x, &s, y, acc(), res) {
+                Closed::Solved(Intersection::Coincident(pieces)) => {
+                    assert!(!pieces.is_empty(), "d {d}");
+                    for o in &pieces {
+                        assert!(!o.has_width(&s, res.zone().mm()), "d {d}: {o:?}");
+                        // Each touch lies about a pole, where the boxes' corners, `2 rho sin e`
+                        // apart at `rho` from the axis, are within the tolerance.
+                        for q in &o.on_a {
+                            let p = s.point(*q);
+                            let rho = fmath::hypot(p.x, p.y);
+                            let most = 1.1 * res.zone().mm() / (2.0 * fmath::sin(e));
+                            assert!(rho <= most, "d {d}: {q:?} at {rho} from the axis");
+                        }
+                    }
+                }
+                other => panic!("d {d}: {other:?}"),
+            }
+        }
+        // Nearer the equator the same angles are apart.
+        let v = [-1.0, 1.0];
+        let a = step_box([-h + e, h - e], v);
+        let b = step_box([h + e, 3.0 * h - e], v);
+        assert!(matches!(
+            intersect(&s, &a, &s, &b, acc(), res),
+            Closed::Solved(Intersection::Empty)
+        ));
+    }
+}
+
+/// PF6263 review zzPZ: two patches of one ring torus (major 10, minor 2) a millionth of a
+/// radian apart about its axis, over the same quarter of the tube. Their nearest points are
+/// at least `10 + 2 cos 1` from the axis, so even the closest chord across the gap,
+/// `2 (10 + 2 cos 1) sin(5e-7)` about 1.1e-5, is past the 1e-5 zone: apart, never a touch.
+/// The torus's distances from the axis are the same for every piece of the tube, so reading
+/// the pair piece by piece gains nothing (it halved both halves to the depth): undecided over
+/// the whole, as before PF6263, on bounded work.
+#[test]
+fn two_patches_of_one_torus_a_hair_apart_are_no_touch() {
+    let k = Torus::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(10.0),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let s = Surface::Torus(k);
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let step_box = |u: [f64; 2], v: [f64; 2]| {
+        let [p, q] = [
+            k.from_step(Point2::new(u[0], v[0])),
+            k.from_step(Point2::new(u[1], v[1])),
+        ];
+        Extent2d::from_bounds(p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)).unwrap()
+    };
+    let a = step_box([0.0, 1.0], [0.0, 1.0]);
+    let b = step_box([1.000_001, 2.0], [0.0, 1.0]);
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        match intersect(&s, x, &s, y, acc(), res) {
+            Closed::Solved(Intersection::Coincident(pieces)) => panic!("a touch: {pieces:?}"),
+            Closed::General | Closed::Solved(Intersection::Empty) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// PF6263 review zzQN: two concentric spheres of radii 10 and 10.000009 on one axis, their
+/// patches a millionth of a radian apart in longitude (STEP `u` [0, 1] and [1.0000012, 2],
+/// `v` [0, 1], each through its own sphere's chart). Their nearest points, at latitude 1,
+/// are `hypot(9e-6, 2 sqrt(10 * 10.000009) cos 1 sin 6e-7)`, about 1.109e-5 apart, past the
+/// 1e-5 zone: no touch. The chords alone, read on one sphere, leave the radii's 9e-6 out, so
+/// the piece-by-piece reading is for one geometric sphere only; this pair stays undecided
+/// over the whole (the general method's), as before PF6263.
+#[test]
+fn two_spheres_a_radius_hair_apart_patches_beside_each_other_are_no_touch() {
+    let sphere = |r: f64| {
+        Sphere::new(
+            frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+        .unwrap()
+    };
+    let (ka, kb) = (sphere(10.0), sphere(10.000_009));
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let step_box = |k: &Sphere, u: [f64; 2], v: [f64; 2]| {
+        let [p, q] = [
+            k.from_step(Point2::new(u[0], v[0])),
+            k.from_step(Point2::new(u[1], v[1])),
+        ];
+        Extent2d::from_bounds(p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)).unwrap()
+    };
+    let (a, b) = (Surface::Sphere(ka), Surface::Sphere(kb));
+    let ea = step_box(&ka, [0.0, 1.0], [0.0, 1.0]);
+    let eb = step_box(&kb, [1.000_001_2, 2.0], [0.0, 1.0]);
+    for (x, xe, y, ye) in [(&a, &ea, &b, &eb), (&b, &eb, &a, &ea)] {
+        match intersect(x, xe, y, ye, acc(), res) {
+            Closed::Solved(Intersection::Coincident(pieces)) => panic!("a touch: {pieces:?}"),
+            Closed::General | Closed::Solved(Intersection::Empty) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// PF6263 review zzQY: one sphere of radius 10, patch A at latitudes [pi/2 - 2e-6, pi/2]
+/// (STEP `u` [0, 1]) and B at [0, pi/2 - 2.9e-6] (`u` [1.504, 3]). B stays at least
+/// `10 sin 2.9e-6` from the axis and the longitudes are at least 0.504 apart, so every pair
+/// is at least `10 sin(2.9e-6) sin(0.504)`, about 1.4005e-5, apart, past the 1e-5 zone: no
+/// touch. The two latitude ranges are 0.9e-6 apart, within the latitude `touch`, and pair
+/// as one zero-width piece whose ends differ; the piece-by-piece chord reading, which
+/// leaves that gap out, is not for it.
+#[test]
+fn two_patches_of_one_sphere_a_latitude_hair_apart_near_its_pole_are_no_touch() {
+    let k = Sphere::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(10.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let step_box = |u: [f64; 2], v: [f64; 2]| {
+        let [p, q] = [
+            k.from_step(Point2::new(u[0], v[0])),
+            k.from_step(Point2::new(u[1], v[1])),
+        ];
+        Extent2d::from_bounds(p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)).unwrap()
+    };
+    let h = core::f64::consts::FRAC_PI_2;
+    let s = Surface::Sphere(k);
+    let ea = step_box([0.0, 1.0], [h - 2e-6, h]);
+    let eb = step_box([1.504, 3.0], [0.0, h - 2.9e-6]);
+    for (xe, ye) in [(&ea, &eb), (&eb, &ea)] {
+        match intersect(&s, xe, &s, ye, acc(), res) {
+            Closed::Solved(Intersection::Coincident(pieces)) => panic!("a touch: {pieces:?}"),
+            Closed::General | Closed::Solved(Intersection::Empty) => {}
+            other => panic!("{other:?}"),
         }
     }
 }

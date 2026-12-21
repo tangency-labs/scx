@@ -22,15 +22,18 @@
 // waist its bottom, top, two side walls and two arc walls (6), each boss its bottom, cone and
 // cap (3). The bottoms share a plane but meet only along those arcs, walls rising on both
 // sides, so they stay apart; at rise 0 each disc's top (radius R - H t) still misses the
-// waist's top (from R + H t). With discs = halves nothing covers either half of a boss's
-// cone (the groove keeps the waist off it), so each cone stays two faces up its whole height:
-// 14. Undrafted the groove closes: the merged solid and its count.
+// waist's top (from R + H t). With discs = halves and the bosses from the base (cones
+// through, or rise 0) nothing covers either half of a boss's cone (the groove keeps the
+// waist off it), so each cone stays two faces up its whole height: 14. With cones above the
+// halves are only the frustums on the top, and the pieces' own discs below them are whole:
+// both halves continue that whole cone across the top circle and join it, 12. Undrafted the
+// groove closes: the merged solid and its count.
 //
 //   rise    how far the bosses continue past the stadium's top: 0 flush (the reduced repro),
 //           10 the design's value, larger.
 //   offset  the right-hand line's start off the exact tangent point of circle a, along the
 //           line, the point snapped on the circle (the design has 7.46e-5): 0 / 1e-6 / 1e-5 /
-//           7.46e-5 / 1e-3. scx refuses the taper from 1e-4 (PF5937, PF5640).
+//           7.46e-5 / 1e-3 (scx refused some of these before PF5937).
 //   cones   `through`: the bosses extruded from the base, as in the design, and the stadium
 //           joined to them; `above`: the bosses' frustums from the stadium's top up only (the
 //           same solid).
@@ -104,6 +107,12 @@ let stadium = if construction == "merged" {
 
 // circle a's break: the right-hand line's start, `offset` along the line off the tangent point
 let a_at = -90.0 + asin(offset / R) * 180.0 / pi();
+// the right-hand line's unit direction, from its start P to (L, -R)
+let ux = L - offset;
+let uy = -R + sqrt((R - offset) * (R + offset));
+let ul = hypot(ux, uy);
+let ux = ux / ul;
+let uy = uy / ul;
 let disc_a = if discs == "whole" { disc([0.0, 0.0], R) } else { disc([0.0, 0.0], R, [a_at, 90.0]) };
 let disc_b = if discs == "whole" { disc([L, 0.0], R) } else { disc([L, 0.0], R, [-90.0, 90.0]) };
 let body = if rise == 0.0 || cones == "through" {
@@ -114,16 +123,41 @@ let body = if rise == 0.0 || cones == "through" {
     // the boss frustums from the stadium's top, their base the stadium's end circle there
     let r = R - H * tan(draft * pi() / 180.0);
     let top = frame([0.0, 0.0, H], up, [1.0, 0.0, 0.0]);
-    let a = tapered(top, disc([0.0, 0.0], r), rise, draft);
-    let b = tapered(top, disc([L, 0.0], r), rise, draft);
+    // `discs` as asked: whole or halves. Merged, each break is where the stadium's line
+    // meets the top's circle. For circle a's right-hand line that is not at `offset` along:
+    // the drafted line moves along itself. With u the unit vector from its start
+    // P = (o, -sqrt(R^2 - o^2)) to (L, -R), n its left normal, c = n.P, s0 = u.P and
+    // d = H tan(draft), the moved line n.x = c + d meets the circle of radius R - d at
+    // Q = (c + d) n + s u, s = s0 sqrt(1 - 2 d / (R - c)) on P's branch. (R - d)^2 - (c + d)^2
+    // factors as (R - c)(R + c) (1 - 2 d / (R - c)) and s0^2 = (R - c)(R + c), so no squares
+    // cancel; at o = 1e-3 and 5 degrees Q.x = 0.000955255 (zzLZ).
+    // Pieces: the waist has a groove at the top and meets no boss there, so nothing fixes a
+    // top joint. Each break keeps the polar angle of the base's break: a_at, -90 and 90, the
+    // generators cones = through breaks along.
+    let px = offset;
+    let py = -sqrt((R - offset) * (R + offset));
+    let c = -uy * px + ux * py;
+    let s0 = ux * px + uy * py;
+    let d = H * tan(draft * pi() / 180.0);
+    let s = s0 * sqrt(1.0 - 2.0 * d / (R - c));
+    let qx = (c + d) * -uy + s * ux;
+    let qy = (c + d) * ux + s * uy;
+    let ra_at = if construction == "merged" { atan2(qy, qx) * 180.0 / pi() } else { a_at };
+    let ta = if discs == "whole" { disc([0.0, 0.0], r) } else { disc([0.0, 0.0], r, [ra_at, 90.0]) };
+    let tb = if discs == "whole" { disc([L, 0.0], r) } else { disc([L, 0.0], r, [-90.0, 90.0]) };
+    let a = tapered(top, ta, rise, draft);
+    let b = tapered(top, tb, rise, draft);
     union(stadium, union(a, b))
 };
 // No sliver: the gate on the unblended body.
 // (with discs = halves and rise > 0 each cone stays two faces: the outer half, and the inner
 // half's piece above the top, 10)
 // (construction = pieces, drafted: the waist and both bosses apart but for the bottom arcs, 12;
-// with halved discs each cone two faces, 14)
-let pieces_faces = if discs == "halves" { 14 } else { 12 };
+// with halved discs from the base (cones through) each cone two faces, 14. With cones above
+// the pieces' own discs, whole, run up to the top and the halved frustums on them share
+// their cone and circle, so each cone is one face again, 12: the count follows the discs
+// that enter the union, PF6094)
+let pieces_faces = if discs == "halves" && (rise == 0.0 || cones == "through") { 14 } else { 12 };
 let unblended = if construction == "pieces" && draft > 0.0 {
     pieces_faces
 } else if rise == 0.0 {
@@ -151,23 +185,19 @@ if split == "cones" {
 }
 
 if fillet1 == "on" {
-    // the y = -R wall: through (L, -R, 0), leaning in by the draft; the y = +R wall its mirror
+    // the right-hand wall: through (L, -R, 0), its outward normal (uy, -ux) leaning in by the
+    // draft ((0, -1) at offset 0); the y = +R wall the mirror of the untilted one
     let t = tan(draft * pi() / 180.0);
-    let right = meeting(body, [L, -R, 0.0], [0.0, -1.0, t], [0.0, 0.0, H], up);
+    let right = meeting(body, [L, -R, 0.0], [uy, -ux, t], [0.0, 0.0, H], up);
     let left = meeting(body, [L, R, 0.0], [0.0, 1.0, t], [0.0, 0.0, H], up);
     let edges = if side == "right" { [right] } else if side == "left" { [left] } else { [right, left] };
     let out = round(body, edges, 3.0);
     // the round adds one face per side and nothing else: each end is trimmed by its cone, and
     // the cone face the round bares below the top grows over it (PF6036: no end patch)
     if split == "none" {
+        // the unblended body's count (the same discs, the same base) and one face per side
         // (pieces: the waist's wall-top edge ends at its arc walls, which trim the round)
-        let n = (if construction == "pieces" && draft > 0.0 {
-            pieces_faces
-        } else if discs == "halves" {
-            10
-        } else {
-            8
-        }) + (if side == "both" { 2 } else { 1 });
+        let n = unblended + (if side == "both" { 2 } else { 1 });
         expect(out, #{ check: "clean", faces: n });
     } else {
         expect(out, #{ check: "clean" });
@@ -201,3 +231,6 @@ gate(#{ rise: 10.0, offset: 0.00007461253125413648, construction: "pieces" });
 gate(#{ rise: 10.0, split: "cones", fillet1: "on" });
 gate(#{ rise: 10.0, offset: 0.00007461253125413648, discs: "halves", fillet1: "on" });
 gate(#{ rise: 10.0, discs: "halves", fillet1: "on", side: "both" });
+gate(#{ rise: 10.0, cones: "above", discs: "halves" });
+gate(#{ rise: 10.0, cones: "above", discs: "halves", construction: "pieces" });
+gate(#{ rise: 10.0, cones: "above", discs: "halves", construction: "pieces", fillet1: "on" });

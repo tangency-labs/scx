@@ -17,7 +17,7 @@ point unblended
   expect match
 
 point all_rounded
-  note All six edges at the vertex rounded 3: the pin builds 4000.000000 (the closed form); scx refuses (geom_rib_needs_general).
+  note All six edges at the vertex rounded 3: the pin builds 4000.000000 (the closed form); scx builds 4000.000000 too, the convex N x N corner and its six-sided patch (row PF5933).
   row PF5933
   mode sample
   param H 20.0
@@ -30,8 +30,7 @@ point all_rounded
   param taper_wing_x 0.0
   param taper_wing_y 0.0
   pin {"area":1734.1444873405517,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":4000.0000000008013}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":31,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
+  expect match
 
 point concave
   note The three concave edges rounded 3: scx builds 4051.892198, the pin refuses (CornerUnsupported).
@@ -82,7 +81,7 @@ point all_chamfered
   expect match
 
 point tall
-  note h 15, all six rounded: the pin builds, scx refuses (geom_rib_needs_general).
+  note h 15, all six rounded: the pin builds 5019.314165, scx the same (row PF5933).
   row PF5933
   mode sample
   param H 20.0
@@ -95,11 +94,10 @@ point tall
   param taper_wing_x 0.0
   param taper_wing_y 0.0
   pin {"area":1934.1444873407513,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":5019.31416529035}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":31,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
+  expect match
 
 point tower_in
-  note The tower drafted in 5 degrees, all six rounded: the pin builds, scx refuses.
+  note The tower drafted in 5 degrees, all six rounded: the pin builds, scx refuses (blend_setback_fill: the rails cross at different distances along a round, so its rib is no section; row PF5933).
   row PF5933
   mode sample
   param H 20.0
@@ -113,10 +111,10 @@ point tower_in
   param taper_wing_y 0.0
   pin {"area":1671.9792114652832,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4996200617416}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":31,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
 
 point tower_out
-  note The tower drafted out 5 degrees, all six rounded: the pin builds, scx refuses.
+  note The tower drafted out 5 degrees, all six rounded: the pin builds, scx refuses (blend_setback_fill: the rails cross at different distances along a round, so its rib is no section; row PF5933).
   row PF5933
   mode sample
   param H 20.0
@@ -130,10 +128,10 @@ point tower_out
   param taper_wing_y 0.0
   pin {"area":1805.0719954460947,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.02695247459}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":31,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
 
 point wing_x_in
-  note Wing x drafted in 5 degrees, all six rounded: the pin builds, scx refuses.
+  note Wing x drafted in 5 degrees, all six rounded: the pin builds, scx refuses (blend_setback_fill: the rails cross at different distances along a round, so its rib is no section; row PF5933).
   row PF5933
   mode sample
   param H 20.0
@@ -147,10 +145,10 @@ point wing_x_in
   param taper_wing_y 0.0
   pin {"area":1671.9792114651125,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4996200607907}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":31,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
 
 point wing_x_out
-  note Wing x drafted out 5 degrees, all six rounded: the pin builds, scx refuses.
+  note Wing x drafted out 5 degrees, all six rounded: the pin builds, scx refuses (blend_setback_fill: the rails cross at different distances along a round, so its rib is no section; row PF5933).
   row PF5933
   mode sample
   param H 20.0
@@ -164,10 +162,10 @@ point wing_x_out
   param taper_wing_y 0.0
   pin {"area":1805.0719954462659,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952421156}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":31,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
 
 point wing_y_in
-  note Wing y drafted in 5 degrees, all six rounded: the pin builds, scx refuses (geom_rib_trace).
+  note Wing y drafted in 5 degrees, all six rounded: the pin builds, scx refuses (blend_setback_fill: the rails cross at different distances along a round, so its rib is no section; row PF5933).
   row PF5933
   mode sample
   param H 20.0
@@ -181,10 +179,10 @@ point wing_y_in
   param taper_wing_y 5.0
   pin {"area":1671.97921313387,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.499614505662}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rib_trace","node":31,"outcome":"geom_rib_trace","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
 
 point wing_y_out
-  note Wing y drafted out 5 degrees, all six rounded: the pin builds, scx refuses.
+  note Wing y drafted out 5 degrees, all six rounded: the pin builds, scx refuses (blend_setback_fill: the rails cross at different distances along a round, so its rib is no section; row PF5933).
   row PF5933
   mode sample
   param H 20.0
@@ -198,7 +196,7 @@ point wing_y_out
   param taper_wing_y -5.0
   pin {"area":1805.0719954463561,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952436194}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":31,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
 
 point all_in
   note All three drafted in 5 degrees, all six rounded: the pin builds, scx refuses (blend_via_setback).

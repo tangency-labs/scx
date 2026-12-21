@@ -156,8 +156,9 @@ fn torus_groove_rim_rounds_agree() {
     assert!((a - b).abs() <= 1e-8 * b, "{a} {b}");
 }
 
-/// N, `torus_box_corner`, the corner of three rounds of 0.5 on a torus: the pin builds a valid
-/// body; scx's fails its check (PF5935).
+/// N, `torus_box_corner`, the corner of three rounds of 0.5 on a torus: both build valid
+/// bodies (scx's crease fixed, PF5935), which differ at the corner fill: scx's cuts the upright
+/// round at constant height, the pin's follows the rolling ball (PF5935's setback, open).
 #[test]
 fn torus_box_corner_on_both() {
     let s = case(
@@ -165,5 +166,10 @@ fn torus_box_corner_on_both() {
         &[("edges", text("corner")), ("r", Value::Num(0.5))],
     );
     assert_eq!(s.pin.outcome.name, "valid", "{}", s.json(false).line());
-    assert_eq!(s.standing, Standing::Validity);
+    assert_eq!(
+        s.standing,
+        Standing::BodiesDiffer,
+        "{}",
+        s.json(false).line()
+    );
 }

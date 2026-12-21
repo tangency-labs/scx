@@ -45,6 +45,24 @@
 //! face is refused as [`FillFailure::BlendedToesOffChord`], with no fit. An overlap within the
 //! zone is built with sharp toes ([`FillNote::SharpToes`]).
 //!
+//! **Run-out** ([`FillOptions::run_out`] `o`, the pin's #35311): the face's toes blended into
+//! sides at any angle (a fillet's legs), not only sides square to a depth normal. The side
+//! beyond a toe continues its wall's first line or arc away from the wall, `o` along it to `T`.
+//! The run-out is the circle tangent to that side at `T`, on the fill's side, and to the face
+//! (flat, convex or concave as built): with the face's top `P`, its outward normal `n`, its
+//! signed radius `R` (`> 0` convex, `< 0` concave), `w = T - P` and the side's normal `u`,
+//! `r = (|w|² + 2R n · w) / (R |u - n|² - 2 u · w)` (for a flat face `2 n · w / |u - n|²`), the
+//! same circle as a blend at two levels. The face is kept between the two tangent points; the
+//! loop runs toe, side to `T`, run-out, face, run-out, side back to the other toe. Refused
+//! ([`FillFailure::BlendedToesOffChord`], no fit) where a run-out meets the face outside its own
+//! toe's half, or an arc side turns a quarter circle or more in `o`. The half-face rule is
+//! the pin's, kept for parity: it refuses some asymmetric curved faces whose run-outs meet the
+//! face in order (docs/12). A run-out within the zone is invalid before any size is advised.
+//!
+//! **Fits.** A refusal's fit (a face's height or depth) is sized for that face alone; it is
+//! kept only where the fill at that size builds, with the other face and any run-out as
+//! asked, else the refusal stands with no fit (the pin offers it unchecked, docs/12).
+//!
 //! **Depth `s`.** From the deeper toe along `-depth_normal` where given (the fill's bottom
 //! square to it), else from the chord. The rest of the channel stays empty, and the second
 //! face does not apply. Deeper than a closed channel, or than where an open one opens on the
@@ -144,6 +162,9 @@ pub struct FillOptions {
     pub second_face: Option<Contour>,
     /// The depth `s`; `None` fills the whole channel.
     pub depth: Option<f64>,
+    /// The face's toes run out this far past each toe along its side (see the module's docs:
+    /// **Run-out**); `None` keeps them sharp. Not with [`Contour::ConvexBlended`].
+    pub run_out: Option<f64>,
 }
 
 /// Which face of a fill something is about.
@@ -174,6 +195,9 @@ impl fmt::Display for FillInvalid {
             Self::DepthCutsOneWall => "the depth cuts one wall only",
             Self::DepthAboveToe => "the depth lies above a toe",
             Self::NoArea => "the section has no area",
+            Self::BadRunOut => "the run-out is not finite and positive",
+            Self::RunOutOnBlendedToes => "a run-out on a face whose toes are already blended",
+            Self::RunOutWithinZone => "a run-out no longer than the zone tolerance",
         })
     }
 }
@@ -308,6 +332,12 @@ pub enum FillInvalid {
     DepthAboveToe,
     /// The section has no area (left and right swapped?).
     NoArea,
+    /// The run-out is not finite and positive.
+    BadRunOut,
+    /// A run-out was asked on a face whose toes are already blended.
+    RunOutOnBlendedToes,
+    /// The run-out is no longer than the zone tolerance.
+    RunOutWithinZone,
 }
 
 /// Why [`fill`] has no answer.
@@ -482,7 +512,49 @@ pub fn fill(
     res: Resolution,
 ) -> Result<Filled, FillError> {
     check_input(section, options)?;
-    build(section, options, res.zone().mm(), res)
+    let zone = res.zone().mm();
+    // a run-out within the zone is invalid before any size is advised
+    if options.run_out.is_some_and(|o| o <= zone) {
+        return Err(invalid(FillInvalid::RunOutWithinZone));
+    }
+    match build(section, options, zone, res) {
+        // a size is advised for one face, read alone: kept only where the fill at that size
+        // builds, with the other face and any run-out as asked (t2 1221zzPN, zzQC; the pin
+        // offers it unchecked, docs/12)
+        Err(FillError::Refused { why, fit: Some(f) }) => {
+            let builds = with_fit(options, why, f)
+                .is_some_and(|retry| build(section, &retry, zone, res).is_ok());
+            Err(refused(why, builds.then_some(f)))
+        }
+        built => built,
+    }
+}
+
+/// `options` with the size `why` names set to `fit`: a face's height or depth, on its side;
+/// `None` where `why` names no size of a contour.
+fn with_fit(options: &FillOptions, why: FillFailure, fit: f64) -> Option<FillOptions> {
+    let (FillFailure::ConvexFaceTooHigh { side, .. }
+    | FillFailure::ConcaveFaceTooDeep { side, .. }
+    | FillFailure::ConcaveFaceCrossesWall { side, .. }
+    | FillFailure::FaceTooShallow { side, .. }) = why
+    else {
+        return None;
+    };
+    let sized = |c: Contour| match c {
+        Contour::Convex { .. } => Some(Contour::Convex { height: fit }),
+        Contour::ConvexBlended { overlap, .. } => Some(Contour::ConvexBlended {
+            height: fit,
+            overlap,
+        }),
+        Contour::Concave { .. } => Some(Contour::Concave { depth: fit }),
+        Contour::Flat => None,
+    };
+    let mut retry = *options;
+    match side {
+        FillSide::Face => retry.face = sized(options.face)?,
+        FillSide::Second => retry.second_face = Some(sized(options.second_face?)?),
+    }
+    Some(retry)
 }
 
 /// The second face's contour: flat without one.
@@ -752,7 +824,21 @@ fn build(
         bottom =
             second_path.ok_or_else(|| unbuilt_at(FillSide::Second, rb, lb, second(options)))?;
     }
-    let face = face_path.ok_or_else(|| unbuilt_at(FillSide::Face, l0, r0, options.face))?;
+    let mut face = face_path.ok_or_else(|| unbuilt_at(FillSide::Face, l0, r0, options.face))?;
+    if let Some(o) = options.run_out {
+        let built = match (left.first(), right.first()) {
+            (Some(lw), Some(rw)) => run_out(&face, (l0, r0), [lw, rw], options.face, o),
+            _ => None,
+        };
+        face = built.ok_or_else(|| {
+            refused(
+                FillFailure::BlendedToesOffChord {
+                    side: FillSide::Face,
+                },
+                None,
+            )
+        })?;
+    }
 
     // the loop, clockwise: face, right wall down, bottom, left wall up
     let mut segs = face.clone();
@@ -899,7 +985,145 @@ fn check_input(section: &Channel, options: &FillOptions) -> Result<(), FillError
     if options.depth.is_some_and(|s| !positive(s)) {
         return Err(invalid(FillInvalid::BadDepth));
     }
+    if options.run_out.is_some_and(|o| !positive(o)) {
+        return Err(invalid(FillInvalid::BadRunOut));
+    }
+    if options.run_out.is_some() && matches!(options.face, Contour::ConvexBlended { .. }) {
+        return Err(invalid(FillInvalid::RunOutOnBlendedToes));
+    }
     Ok(())
+}
+
+/// The face `face` (one line or arc from the toe `l0` to the toe `r0`, its outside on the left,
+/// `contour` as built) run out `o` past each toe along its side ([`FillOptions::run_out`]): the
+/// side beyond a toe continues its wall's first line or arc (`walls`, left then right) away from
+/// the wall; each run-out is the circle tangent to that side `o` past the toe and to the face, the
+/// face kept between the two tangent points. `None` where a circle meets the face outside its own
+/// toe's half, or an arc side is too short a radius for `o`. The pin's `prism::fill::run_out`
+/// (#35311), whole; the `1e-9` relative margins of the half and side tests are the pin's.
+fn run_out(
+    face: &[Seg2],
+    (l0, r0): (Point2, Point2),
+    walls: [&Seg2; 2],
+    contour: Contour,
+    o: f64,
+) -> Option<Vec<Seg2>> {
+    let chord = r0 - l0;
+    let width = chord.length();
+    let e = chord * (1.0 / width);
+    let n = left_normal(e);
+    let m = l0 + chord * 0.5;
+    let a = 0.5 * width;
+    // the face's top (or bottom) and its signed radius: + convex, - concave, none flat
+    let (top, big) = match contour {
+        Contour::Flat => (m, None),
+        Contour::Convex { height: h } => (m + n * h, Some((a * a + h * h) / (2.0 * h))),
+        Contour::Concave { depth: d } => (m - n * d, Some(-(a * a + d * d) / (2.0 * d))),
+        Contour::ConvexBlended { .. } => return None,
+    };
+    // each toe: its side's piece from the toe to `t`, `t`, and the side's normal at `t` on the
+    // fill's side (the other toe's)
+    let side = |wall: &Seg2, toe: Point2, other: Point2| -> Option<(Seg2, Point2, Vec2)> {
+        match *wall {
+            Seg2::Line { a: p, b } => {
+                let run = p - b;
+                let d = run * (1.0 / run.length());
+                let t = toe + d * o;
+                let normal = left_normal(d);
+                let out = if normal.dot(other - toe) >= 0.0 {
+                    normal
+                } else {
+                    -normal
+                };
+                Some((Seg2::Line { a: toe, b: t }, t, out))
+            }
+            Seg2::Arc {
+                centre,
+                radius,
+                start,
+                sweep,
+            } => {
+                let turn = o / radius;
+                if turn >= 0.5 * PI {
+                    return None;
+                }
+                let piece = Seg2::Arc {
+                    centre,
+                    radius,
+                    start,
+                    sweep: -sweep.signum() * turn,
+                };
+                let t = piece.end()?;
+                let radial = (t - centre) * (1.0 / radius);
+                let out = if (toe - centre).dot(other - toe) >= 0.0 {
+                    radial
+                } else {
+                    -radial
+                };
+                Some((piece, t, out))
+            }
+            _ => None,
+        }
+    };
+    // the circle tangent to the side at `t` and to the face: its centre and where it meets the face
+    let blend = |t: Point2, out: Vec2| -> Option<(Point2, Point2)> {
+        let w = t - top;
+        let (r, meet) = if let Some(b) = big {
+            let (r, at) = two_level_blend(w, n, out, b)?;
+            (r, top + at)
+        } else {
+            let tilt = out - n;
+            let r = 2.0 * n.dot(w) / tilt.dot(tilt);
+            if !(r.is_finite() && r > 0.0) {
+                return None;
+            }
+            (r, top + w + tilt * r)
+        };
+        Some((t + out * r, meet))
+    };
+    // a meeting point on the face's own half for its toe (`first`: the left toe's), on the face's
+    // side of the chord (not the rest of its circle)
+    let on_half = |q: Point2, first: bool| {
+        let along = (q - l0).dot(e);
+        let off = (q - l0).dot(n);
+        let half = if first {
+            along > 0.0 && along <= a * (1.0 + 1e-9)
+        } else {
+            along >= a * (1.0 - 1e-9) && along < width
+        };
+        let sided = match big {
+            Some(b) if b > 0.0 => off >= -1e-9 * width,
+            Some(_) => off <= 1e-9 * width,
+            None => true,
+        };
+        half && sided
+    };
+    let (left_piece, t_left, out_left) = side(walls[0], l0, r0)?;
+    let (right_piece, t_right, out_right) = side(walls[1], r0, l0)?;
+    let (c_left, q_left) = blend(t_left, out_left)?;
+    let (c_right, q_right) = blend(t_right, out_right)?;
+    if !(on_half(q_left, true) && on_half(q_right, false)) {
+        return None;
+    }
+    let minor = |c: Point2, p: Point2, q: Point2| {
+        let (dp, dq) = (p - c, q - c);
+        let turn = (atan2(dq.y, dq.x) - atan2(dp.y, dp.x)).rem_euclid(TAU);
+        arc_about(c, p, q, turn <= PI)
+    };
+    let middle = match face {
+        [Seg2::Arc { centre, sweep, .. }] => arc_about(*centre, q_left, q_right, *sweep > 0.0)?,
+        _ => Seg2::Line {
+            a: q_left,
+            b: q_right,
+        },
+    };
+    Some(vec![
+        left_piece,
+        minor(c_left, t_left, q_left)?,
+        middle,
+        minor(c_right, q_right, t_right)?,
+        right_piece.reversed(),
+    ])
 }
 
 fn finite(p: Point2) -> bool {

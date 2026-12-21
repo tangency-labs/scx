@@ -16,3 +16,6 @@ groove_tip_in_sphere
 hole_tangent_wall
 two_rotated_boxes
 tapered_stadium
+concave_square_loft
+cylinder_out_of_nowhere
+slit_in_block

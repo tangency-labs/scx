@@ -13,15 +13,17 @@
 )]
 
 use crate::along_common;
+use crate::common;
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use along_common::{between, doc, extrude_polygon, extruded, nurbs_crease, stadium};
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, Convexity, Leaving, Missing, Turn, convex_at, convex_mid, joint_turn,
-    leaving, turn_at,
+    BodyqError, BodyqRefusal, Convexity, Leaving, Missing, RadialSector, Turn, convex_at,
+    convex_mid, joint_turn, leaving, radial_sector, turn_at,
 };
 use scx_brep::{Brep, EdgeId, VertexId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
@@ -161,6 +163,88 @@ fn a_box_is_convex_all_round_and_tangent_faces_have_no_convexity() {
             Err(BodyqError::Refused(BodyqRefusal::Tolerance))
         );
     }
+}
+
+/// The pin's radial-sector read (`is_convex_radial_sector`, five samples within 2 degrees):
+/// an L section's inside corner is concave from either wall and its outside corner convex,
+/// each sample charging a unit; a tangent joint is convex (its dots are zero); a sheet's free
+/// edge has no radial partner (the pin's error) and charges nothing; a sheet's crease bounds
+/// no material; a spent budget or a stop ends the read.
+#[test]
+fn the_radial_sector_reads_the_pin_s_branches() {
+    let two = 2.0_f64.to_radians();
+    let read = |body: &Brep, e: EdgeId, face, budget: &mut Budget| {
+        radial_sector(body, e, face, 5, two, budget, &Stop::new())
+    };
+    let (body, f) = extrude_polygon(
+        &[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [4.0, 4.0],
+            [4.0, 10.0],
+            [0.0, 10.0],
+        ],
+        5.0,
+    );
+    let inside = between(&body, f.walls[0][2], f.walls[0][3])[0];
+    for face in [f.walls[0][2], f.walls[0][3]] {
+        let mut budget = Budget::unlimited();
+        // the first of the samples at (i + 1) / 6 of the interval
+        let scx_brep::EdgeShape::Curve { interval, .. } = body.edge(inside).unwrap().shape() else {
+            panic!("collapsed");
+        };
+        let at = interval.min() + interval.length() / 6.0;
+        assert_eq!(
+            read(&body, inside, face, &mut budget),
+            Ok(RadialSector::Concave { at })
+        );
+        assert_eq!(budget.used(), 1);
+    }
+    let outside = between(&body, f.walls[0][0], f.walls[0][1])[0];
+    let mut budget = Budget::unlimited();
+    assert_eq!(
+        read(&body, outside, f.walls[0][0], &mut budget),
+        Ok(RadialSector::Convex)
+    );
+    assert_eq!(budget.used(), 5);
+    assert!(matches!(
+        read(&body, outside, f.walls[0][0], &mut Budget::new(2)),
+        Err(BodyqError::Exhausted { .. })
+    ));
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(
+        radial_sector(
+            &body,
+            outside,
+            f.walls[0][0],
+            5,
+            two,
+            &mut Budget::unlimited(),
+            &stop
+        ),
+        Err(BodyqError::Cancelled)
+    );
+    let (stadium, s) = stadium();
+    let tangent = between(&stadium, s.walls[0][0], s.walls[0][1])[0];
+    assert_eq!(
+        read(&stadium, tangent, s.walls[0][0], &mut Budget::unlimited()),
+        Ok(RadialSector::Convex)
+    );
+    let (sheet, face, edges) = common::square_sheet();
+    let mut budget = Budget::unlimited();
+    assert_eq!(
+        read(&sheet, edges[0], face, &mut budget),
+        Ok(RadialSector::NoPartner)
+    );
+    assert_eq!(budget.used(), 0);
+    let (sheet, crease) = nurbs_crease();
+    let fin = sheet.edge(crease).unwrap().fins().next().unwrap();
+    assert!(matches!(
+        read(&sheet, crease, fin.face, &mut Budget::unlimited()),
+        Ok(RadialSector::NoMaterial { .. })
+    ));
 }
 
 #[test]

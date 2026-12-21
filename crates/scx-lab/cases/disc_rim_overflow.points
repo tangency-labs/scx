@@ -31,8 +31,7 @@ point roll_past
   expect match
 
 point keep_edges
-  note The same round keeping the bottom rim (keep_edges): scx builds 126673.16 mm3; the pin builds the same body as under roll_past (it does not take the option here).
-  row PF5931
+  note keep_edges, r 22: the ball tangent to the top and through the bottom rim (centre rho 50 - sqrt 480, z -2) turned whole, less the bite: 126673.163685949 (the disc by slices, the bite by its lens at each, Gauss in the arc's angle, converged to 5e-8; docs/12 open-arc-round-past-its-wall-status-1001). The pin builds its roll_past body, 126185.502083, here.
   mode sample
   param R 50.0
   param at -8.34
@@ -43,8 +42,7 @@ point keep_edges
   param overflow keep_edges
   param r 22.0
   pin {"area":18669.657294253157,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":126185.50208300518}
-  expect known
-  scx {"area":18732.125727302588,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":126673.16368594933}
+  expect truth 126673.163685949 tol 0.000001 bug open-arc-round-past-its-wall-status-1001
 
 point plain_disc
   note No bite (b 0), roll_past: the closed form of tests/ext.rs, 127674.838506 mm3.
@@ -61,8 +59,8 @@ point plain_disc
   expect match
 
 point keep_edges_30
-  note keep_edges with r 30: the pin builds, scx refuses (blend_unrolled).
-  row PF5931
+  note keep_edges with r 30: the ball's centre circle (rho 21.72) is inside its radius, a spindle torus; scx keeps the edge on the apple band at the closed form 114144.152095; the pin rolls past (docs/12 pin-keep-edges-spindle-rolls-past). Prove leaves one face pair undecided (PF6173).
+  row PF6105
   mode sample
   param R 50.0
   param at -8.34
@@ -74,7 +72,7 @@ point keep_edges_30
   param r 30.0
   pin {"area":16877.481470715004,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":105557.40933118829}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":5,"outcome":"blend_unrolled","rank":0,"volume":null}
+  scx {"area":18005.29582723593,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":114144.15209468054}
 
 point small_round
   note r 5, within the wall: both build the same body.
@@ -89,3 +87,81 @@ point small_round
   param r 5.0
   pin {"area":21225.458552957854,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":152528.81067111716}
   expect match
+
+point keep_edges_spindle
+  note Brett's report 1777b642: R 42 kept, the ball's centre circle (rho 20.09) inside its radius 22, a spindle torus; scx keeps the edge on the apple band at the closed form 85571.738506; the pin rolls past (docs/12 pin-keep-edges-spindle-rolls-past). Prove leaves one face pair undecided (PF6173).
+  row PF6105
+  mode sample
+  param R 42.0
+  param at -8.34
+  param b 10.0
+  param blend round
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 22.0
+  pin {"area":13516.763286860058,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":85175.52678706891}
+  expect known
+  scx {"area":13570.01728381529,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":85571.73850644099}
+
+point keep_edges_horn
+  note The spindle's end, R = r + sqrt(r^2 - (r - h)^2) = 43.909: the centre circle's radius is the ball's, a horn torus; scx keeps the edge at the closed form 94647.942415; the pin rolls past.
+  row PF6105
+  mode sample
+  param R 43.90890230020664
+  param at -8.34
+  param b 10.0
+  param blend round
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 22.0
+  pin {"area":14673.341902967397,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":94229.91379364005}
+  expect known
+  scx {"area":14728.796458730269,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":94647.9424155015}
+
+point keep_edges_ring
+  note R 44, past the spindle: a ring torus, kept by scx before row PF6105 too, at the closed form 95092.539682; the pin rolls past (its outline takes no open arc).
+  row PF6105
+  mode sample
+  param R 44.0
+  param at -8.34
+  param b 10.0
+  param blend round
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 22.0
+  pin {"area":14729.679965944966,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":94673.46982663164}
+  expect known
+  scx {"area":14785.239504437046,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":95092.53968151395}
+
+point rim_bite_passes_over
+  note Brett's report afaaeefa: round 26 under h 40 (no overflow); its top rail (radius 54) runs past the bite (reaching 60) while the side rail is cut by the bite's wall. Round and vertical bite commute: the rounded disc less the bite, 717962.854390550 mm3. scx builds it since PF6211 (round on the filled disc, bite cut again); the pin refuses TooLarge (docs/12 round-over-opening-refused).
+  row PF6211
+  mode sample
+  param R 80.0
+  param at -30.0
+  param b 20.0
+  param blend round
+  param h 40.0
+  param nurbs off
+  param overflow keep_edges
+  param r 26.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point rim_bite_passes_over_small
+  note The family at the defaults' size: R 50, h 20, bite 10, round 15 (between b and h), top rail at 35 inside the bite's reach (40). scx builds the rounded disc less the bite since PF6211; the pin refuses every round between b and h TooLarge (chamfers too), and builds r 19 under b 20.
+  row PF6211
+  mode sample
+  param R 50.0
+  param at -8.34
+  param b 10.0
+  param blend round
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 15.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead

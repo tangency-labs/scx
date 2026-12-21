@@ -93,9 +93,19 @@ pub(crate) fn free_cap(
     if c.kind() != CornerKind::End(EndKind::OnEndFace) || c.blended() != [e] {
         return Ok(None);
     }
-    // a plain end whose section crosses a step's wall above a short side edge (row PF4356)
+    // a plain end: the end face read first, so the route is chosen by its geometry. A plane
+    // whose section crosses a step's wall above a short side edge (row PF4356); a curved one
+    // tangent along a support's side edge to the plane square to the edge, the round's
+    // ledge on that plane (row PF6133); else the cut by the end face
     if c.others().len() <= 2 {
-        return Ok(on_step(body, plan, v, e, c.others()));
+        let curved = plain_end(body, e, c.others())
+            .and_then(|(end, _)| body.face(end))
+            .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)));
+        return if curved {
+            on_tangent_plane(body, plan, v, e)
+        } else {
+            Ok(on_step(body, plan, v, e, c.others()))
+        };
     }
     let supports: Vec<FaceId> = body
         .edge(e)
@@ -190,7 +200,40 @@ fn on_step(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, others: &[EdgeId]) 
                     .any(|h| h.id() != y && is_line(h, tol) && h.fins().any(|f| coplanar(f.face)))
         })
     };
-    if !others.iter().any(|&y| runs_on(y)) {
+    // At a concave ledge a wall edge can end at the vertex, pointing
+    // away from the rail. The other spoke splits its edge and the
+    // missing span extends the wall on its own plane.
+    let extended = !others.iter().any(|&y| runs_on(y));
+    // Only extend the free end of a straight landing rail. At
+    // the opposite end the selected upright must turn the bend
+    // from concave to convex. A tangent chain continuing up a
+    // rounded step keeps its existing end treatment (PF4890).
+    let meets_upright = || {
+        let Some(rail) = body.edge(e) else {
+            return false;
+        };
+        let other = if rail.start().id() == v {
+            rail.end()
+        } else {
+            rail.start()
+        };
+        plan.corner(other.id()).is_some_and(|c| {
+            matches!(
+                c.kind(),
+                CornerKind::Mixed | CornerKind::Meet { bend: None }
+            ) && c.blended().iter().any(|&edge| {
+                corner::plane_round(body, edge) && plan_bend(plan, edge) == Some(Bend::Convex)
+            })
+        })
+    };
+    if extended
+        && (plan_bend(plan, e) != Some(Bend::Concave)
+            || !meets_upright()
+            || !corner::plane_round(body, e)
+            || !others
+                .iter()
+                .all(|&id| body.edge(id).is_some_and(|g| is_line(g, tol))))
+    {
         return None;
     }
     let along = -leaving(body, e, v)?;
@@ -200,9 +243,18 @@ fn on_step(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, others: &[EdgeId]) 
         plan,
         v,
         e,
-        corner::Next::Chained,
+        if extended {
+            corner::Next::Landing
+        } else {
+            corner::Next::Chained
+        },
         corner::CapOn::End(EndPlane { face: end, out }),
     )?;
+    if extended {
+        let span = cap.spokes.iter().any(|s| s.kind == SpokeKind::Lean);
+        let split = cap.spokes.iter().any(|s| s.kind == SpokeKind::Split);
+        return (span && split && proved(body, e, &cap)).then_some(cap);
+    }
     let mut chained = cap.spokes.iter().filter_map(|s| match s.kind {
         SpokeKind::Chain { on, .. } => Some((s.face, on)),
         _ => None,
@@ -216,6 +268,171 @@ fn on_step(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, others: &[EdgeId]) 
     }
     cap.on = Some(into);
     proved(body, e, &cap).then_some(cap)
+}
+
+/// The end face of a plain end at a vertex of three edges, the round's `e` and the two side
+/// edges `others`: the face both side edges bound other than the round's supports, with the
+/// supports. `None` for any other end.
+fn plain_end(body: &Brep, e: EdgeId, others: &[EdgeId]) -> Option<(FaceId, [FaceId; 2])> {
+    let faces_of = |y: EdgeId| -> Option<[FaceId; 2]> {
+        let f: Vec<FaceId> = body.edge(y)?.fins().map(|f| f.face).collect();
+        f.try_into().ok()
+    };
+    let &[a, b] = others else {
+        return None;
+    };
+    let supports = faces_of(e)?;
+    let [fa, fb] = [faces_of(a)?, faces_of(b)?];
+    let end = fa
+        .into_iter()
+        .find(|f| fb.contains(f) && !supports.contains(f))?;
+    Some((end, supports))
+}
+
+/// The ledge where a plain end's end face `F` is a cylinder tangent to the cap's plane `P`
+/// (through the vertex, square to the edge) all along a support's side edge, and lying on
+/// `P`'s far side from the round (row `PF6133`, t2 1220zzLT): the free cap on `P`, its spoke
+/// on that support the side edge's piece to the foot, the other a new line across its support.
+///
+/// **Why the end is `P` and not `F` run on.** The side edge is a line of `F`'s axis direction
+/// in `P` (a generator), so `F`'s tangent plane is `P` along the whole of it, and `F` lies on
+/// the closed side of `P` away from the round: `F` meets `P` in that line only, on the cap's
+/// side between the vertex and the foot. Every face is then proved clear of the cap's open
+/// triangle ([`proved`]), as for any free cap: the body's material is the same on both sides
+/// of the open section there, so the section is the boundary between what the round takes and
+/// what it leaves, and nothing of the body lies beneath it that `F` run on could end the round
+/// on. `F` run on past its side edge into the round's footprint (what both kernels built
+/// before, the cylinder "out of nowhere") cuts away stock below the selected edge that no face
+/// of the body bounds, changes by a jump as the last strip of a flat face beside `F` goes
+/// (a lip rounded by `h/2 - ε` keeps a strip of its top on `P`, and its end there is this
+/// ledge, the cut by that strip's plane), and limits the round to `F`'s radius. A cylinder
+/// that touches `P` at one point only, or along a line that is not this side edge, is no such
+/// end: the cut by `F` holds there. The same reading for a nose of one face or of two.
+///
+/// Read the same at an end the plan finds a rail runs out at ([`crate::EndKind::RunsOut`]):
+/// that is a fact of the trace past the vertex, and the ledge ends the round at the vertex
+/// ([`corner::runout_cap`]), so the end is one law whatever the round's size.
+///
+/// # Errors
+///
+/// The end face, where the end is of this class (`F` a cylinder tangent to `P` along the side
+/// edge, past `P`) but the cap is not built or not proved clear: refused, never the cut by
+/// `F` instead.
+pub(crate) fn on_tangent_plane(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+) -> Result<Option<Cap>, FaceId> {
+    let Some(c) = plan.corner(v) else {
+        return Ok(None);
+    };
+    if c.blended() != [e] {
+        return Ok(None);
+    }
+    let Some(end) = plain_end(body, e, c.others()).map(|(end, _)| end) else {
+        return Ok(None);
+    };
+    match tangent_class(body, v, e, c.others()) {
+        Some(junction) => {
+            let cap = corner::cap(body, plan, v, e).ok_or(end)?;
+            let along = cap.spokes.iter().any(|s| {
+                s.next == junction && matches!(s.kind, SpokeKind::Split | SpokeKind::Whole)
+            });
+            if along && proved(body, e, &cap) {
+                Ok(Some(cap))
+            } else {
+                Err(end)
+            }
+        }
+        None => Ok(None),
+    }
+}
+
+/// The ledge's plane where the round of `e` ends at `v` on it ([`on_tangent_plane`]): through
+/// the vertex, square to the edge, given as its point and normal.
+pub(crate) fn ledge_plane(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+) -> Option<(Point3, Vec3)> {
+    let c = plan.corner(v)?;
+    if c.blended() != [e] {
+        return None;
+    }
+    tangent_class(body, v, e, c.others())?;
+    Some((body.vertex(v)?.point(), leaving(body, e, v)?))
+}
+
+/// The side edge along which a plain end's end face is a cylinder tangent to the plane through
+/// `v` square to `e`, lying past that plane from the round ([`on_tangent_plane`]'s class);
+/// `None` where the end is not of that class.
+fn tangent_class(body: &Brep, v: VertexId, e: EdgeId, others: &[EdgeId]) -> Option<EdgeId> {
+    let tol = body.resolution().approx().mm();
+    let (end, supports) = plain_end(body, e, others)?;
+    let Surface::Cylinder(cyl) = body.face(end)?.surface() else {
+        return None;
+    };
+    let out = -leaving(body, e, v)?;
+    let point = body.vertex(v)?.point();
+    let axis = Vec3::from(cyl.frame().z());
+    // the cylinder's normal at the vertex, unsigned: its radial direction there
+    let from = point - cyl.frame().origin();
+    let radial = from - axis * from.dot(axis);
+    let unit = radial.normalized()?;
+    // tangent to P at the vertex, and lying past P away from the round (its axis there).
+    // This is the tangent-plane cap's zero-tilt case only: t2 zzLY B rules the end law is the
+    // cap on F's tangent plane along the junction at any tilt, with no FLUSH or angle
+    // selection between laws; row PF6136 replaces this comparison and the square cap of
+    // [`on_tangent_plane`] with that cap on an explicit frame (never `Cap.on` = F)
+    if unit.as_vec().cross(out).length() > corner::FLUSH || radial.dot(out) >= 0.0 {
+        return None;
+    }
+    // the side edge on a support that is a line along the axis: F's generator through the
+    // vertex, so F's tangent plane is P all along it; and a sharp edge there, the support's
+    // normal at the vertex off P's (a support F runs on from smoothly, an earlier round's
+    // tangent face, is no such end: the round ends on F as before)
+    let wall_of = |y: EdgeId| -> Option<FaceId> {
+        let g = body.edge(y)?;
+        if !is_line(g, tol) || leaving(body, y, v)?.cross(axis).length() > corner::FLUSH {
+            return None;
+        }
+        g.fins()
+            .map(|f| f.face)
+            .find(|&f| supports.contains(&f) && sharp_to(body, f, point, out))
+    };
+    let (junction, wall) = others.iter().find_map(|&y| wall_of(y).map(|w| (y, w)))?;
+    // and F leaves the other support `S` on the wall's open side: the trace of F on `S` at the
+    // vertex, F's other edge there, runs away from the round's side of the wall. Where it runs
+    // into that side, F is a wall standing across `S`'s strip the round runs on (a boss over a
+    // top face, an arc cut into a plate), and the round runs on to it as before
+    let other = supports.into_iter().find(|&f| f != wall)?;
+    let trace = others.iter().copied().find(|&y| {
+        y != junction
+            && body
+                .edge(y)
+                .is_some_and(|g| g.fins().any(|f| f.face == other))
+    })?;
+    let open = crate::cliff::outward_at(body, wall, point)?;
+    (leaving(body, trace, v)?.dot(open) > 0.0).then_some(junction)
+}
+
+/// Whether face `f`'s normal at `q` (on it) is proved off the line of `n`: `f` a plane, or a
+/// cylinder; any other surface is not read, and answers no.
+fn sharp_to(body: &Brep, f: FaceId, q: Point3, n: Vec3) -> bool {
+    let normal = body.face(f).and_then(|face| match face.surface() {
+        Surface::Plane(p) => Some(Vec3::from(p.frame().z())),
+        Surface::Cylinder(c) => {
+            let a = Vec3::from(c.frame().z());
+            let w = q - c.frame().origin();
+            (w - a * w.dot(a))
+                .normalized()
+                .map(scx_num::math::UnitVec3::as_vec)
+        }
+        _ => None,
+    });
+    normal.is_some_and(|m| m.cross(n).length() > corner::FLUSH)
 }
 
 /// Whether the round of `e` ends at `v` on one end face's plane ([`end_plane`]): the free cap's
@@ -495,6 +712,27 @@ pub(crate) fn end_plane(
     }
     let out = -leaving(body, e, v)?;
     let taus = [leaving(body, sides[0], v)?, leaving(body, sides[1], v)?];
+    // At a flush overhang the underside continues the landing's
+    // plane with the opposite normal. Cutting on both planes would
+    // run the section along the shared seam. Close on the transverse
+    // wall instead, extending its boundary up to the round.
+    if middle.len() == 1 && bend == Bend::Concave && sharp == [true, true] {
+        let first = (f0, normals[0], taus[0], outward(body, s0)?);
+        let second = (f1, normals[1], taus[1], outward(body, s1)?);
+        for ((face, n, tau, landing), (under, back, along, wall)) in
+            [(first, second), (second, first)]
+        {
+            if (n - out).length() < 64. * f64::EPSILON
+                && (along - out).length() < 64. * f64::EPSILON
+                && (back + landing).length() < 64. * f64::EPSILON
+                && (tau - wall).length() < 64. * f64::EPSILON
+                && matches!(body.face(under)?.surface(), Surface::Plane(_))
+                && matches!(body.face(face)?.surface(), Surface::Plane(_))
+            {
+                return Some(EndPlane { face, out });
+            }
+        }
+    }
     if same != [false, false] {
         return cliff_and_same((middle, ends, normals), (same, sharp), out, taus);
     }

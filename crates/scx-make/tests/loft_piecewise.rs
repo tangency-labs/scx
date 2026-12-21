@@ -73,6 +73,7 @@ fn fill_section(z: f64, face: Contour) -> Section {
         face,
         second_face: None,
         depth: None,
+        run_out: None,
     };
     let filled = fill(&channel, &options, Resolution::default()).unwrap();
     Section::new(plane(z), filled.region.outer().segments().to_vec())

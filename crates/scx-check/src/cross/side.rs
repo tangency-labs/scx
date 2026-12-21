@@ -123,13 +123,14 @@ pub(super) fn meets_near_sides_only(
     } else {
         0.0
     };
-    // perf: the exact heights are read only where the rough ones leave a side whose far rows
-    // may all lie on one side of the plane (row PF3162): one interval height a control first.
+    // perf: ask for exact heights only when a single side or an
+    // eligible pair of sides survives the interval test (row PF3162).
+    // For a pair the end column may dip through the plane.
     let rough = rough_heights(at, n);
-    if !SIDES
-        .into_iter()
-        .any(|side| far_rows_may_clear(n, rough.as_deref(), side))
-    {
+    if !SIDES.into_iter().any(|side| {
+        far_rows_may_clear(n, rough.as_deref(), side)
+            || (pad == 0.0 && rows_may_clear(n, rough.as_deref(), side, 2, true))
+    }) {
         return false;
     }
     let Some(heights) = heights(at, n) else {
@@ -148,7 +149,111 @@ pub(super) fn meets_near_sides_only(
                 room >= 0.0 && fits(k, strip, room)
             })
         })
-    })
+    }) || (pad == 0.0
+        && SIDES.into_iter().any(|side| {
+            [false, true].into_iter().any(|end| {
+                let Some(both) = corner_strips(s, n, &heights, side, end) else {
+                    return false;
+                };
+                both.into_iter().all(|(distance, strip)| {
+                    let room = Ivl::from(allowed).sub_ulp(Ivl::from(distance)).lo;
+                    room >= 0.0 && fits(k, strip, room)
+                })
+            })
+        }))
+}
+
+// A tangent side (two near rows) ending on another side (one
+// near column). The net can approach the plane along both at once.
+// For each other column j, let m_j > 0 bound the far rows below
+// and -d_j <= 0 the near rows. Reserve half of m_j to cover the
+// end column. The remaining half clears the tangent side once
+// F_2(u) / (1 - F_2(u)) > max_j 2 d_j / m_j. The reserve clears
+// the end column once F_1(v) / (1 - F_1(v)) > 2 d_end / min m_j,
+// since the end column's two near entries are nonnegative. Both
+// bounds hold off the union of the two strips, in either orientation.
+fn corner_strips(
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    heights: &[Ivl],
+    side: Side,
+    end_high: bool,
+) -> Option<[(f64, Extent2d); 2]> {
+    let (a, b, other) = match side.axis {
+        ParamAxis::U => (n.points().nrows(), n.points().ncols(), ParamAxis::V),
+        ParamAxis::V => (n.points().ncols(), n.points().nrows(), ParamAxis::U),
+    };
+    // Clamping alone does not make the ends physical rims. A
+    // periodic parameter can continue across either chart cut.
+    if n.period(side.axis).is_some() || n.period(other).is_some() {
+        return None;
+    }
+    if a < 3 || b < 2 {
+        return None;
+    }
+    let end = if end_high { b - 1 } else { 0 };
+    let height = |i: usize, j: usize| {
+        let i = if side.high { a - 1 - i } else { i };
+        let ix = match side.axis {
+            ParamAxis::U => i * b + j,
+            ParamAxis::V => j * a + i,
+        };
+        let x = heights.get(ix)?;
+        let h = if side.way > 0.0 { x.lo } else { -x.hi };
+        h.is_finite().then_some(h)
+    };
+    if height(0, end)? < 0.0 || height(1, end)? < 0.0 {
+        return None;
+    }
+    let mut least = f64::INFINITY;
+    let mut ratio = 0.0f64;
+    let mut dip = 0.0f64;
+    for j in 0..b {
+        let mut low = f64::INFINITY;
+        for i in 2..a {
+            low = low.min(height(i, j)?);
+            if j != end && low <= 0.0 {
+                return None;
+            }
+        }
+        if j == end {
+            dip = 0.0f64.max(-low);
+            continue;
+        }
+        let half = Ivl::from(low).mul_ulp(Ivl::from(0.5)).lo;
+        if half <= 0.0 {
+            return None;
+        }
+        least = least.min(half);
+        let d = 0.0f64.max(-height(0, j)?).max(-height(1, j)?);
+        if d > 0.0 {
+            ratio = ratio.max(Ivl::from(d).div_ulp(Ivl::from(half)).hi);
+        }
+    }
+    let strip = |axis, high, q, far, near| {
+        let kv = n.knot_vector(axis);
+        let p = kv.degree();
+        if p < q || !kv.is_clamped() || kv.check_continuous().is_err() {
+            return None;
+        }
+        let mirrored;
+        let knots = if high {
+            mirrored = kv.negated();
+            &mirrored
+        } else {
+            kv
+        };
+        let bounds = if p == q {
+            reach(knots.knots(), p, far, near)
+        } else {
+            reach_fewer(knots.knots(), p, q, far, near)
+        }?;
+        strip_reach(s, n, axis, high, bounds)
+    };
+    Some([
+        strip(side.axis, side.high, 2, 1.0, ratio)?,
+        strip(other, end_high, 1, least, dip)?,
+    ])
 }
 
 /// A NURBS face standing on the plane of one of its own rim rows, the other face beyond that
@@ -418,19 +523,33 @@ fn rough_heights((o, z): (Point3, Vec3), n: &NurbsSurface<3>) -> Option<Vec<Ivl>
 /// control's bound not above 0 and gives no reach. True where the rough heights are missing,
 /// so the exact ones decide.
 fn far_rows_may_clear(n: &NurbsSurface<3>, rough: Option<&[Ivl]>, side: Side) -> bool {
+    rows_may_clear(n, rough, side, n.knot_vector(side.axis).degree(), false)
+}
+
+// A corner may exempt one common end column across all far rows.
+// This only admits candidates. Exact heights and both trim tests
+// still have to prove them.
+fn rows_may_clear(
+    n: &NurbsSurface<3>,
+    rough: Option<&[Ivl]>,
+    side: Side,
+    first: usize,
+    corner: bool,
+) -> bool {
     let Some(rough) = rough else {
         return true;
     };
     let Side { way, axis, high } = side;
-    let p = n.knot_vector(axis).degree();
+    let mut exempt = None;
     let cols = n.points().ncols();
     let (count, across) = match axis {
         ParamAxis::U => (n.points().nrows(), cols),
         ParamAxis::V => (cols, n.points().nrows()),
     };
-    for k in p..count {
+    for k in first..count {
         let k = if high { count - 1 - k } else { k };
         for j in 0..across {
+            let column = j;
             let (i, j) = match axis {
                 ParamAxis::U => (k, j),
                 ParamAxis::V => (j, k),
@@ -440,7 +559,13 @@ fn far_rows_may_clear(n: &NurbsSurface<3>, rough: Option<&[Ivl]>, side: Side) ->
             };
             let top = if way > 0.0 { x.hi } else { -x.lo };
             if top <= 0.0 {
-                return false;
+                if !corner
+                    || (column != 0 && column + 1 != across)
+                    || exempt.is_some_and(|c| c != column)
+                {
+                    return false;
+                }
+                exempt = Some(column);
             }
         }
     }
@@ -537,7 +662,16 @@ fn within(
             best = Some(got);
         }
     }
-    let (a, t1, width) = best?;
+    strip_reach(s, n, axis, high, best?)
+}
+
+fn strip_reach(
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    high: bool,
+    (a, t1, width): (f64, f64, f64),
+) -> Option<(f64, Extent2d)> {
     // The strip `[a, t1]` from the side, in the surface's own parameters.
     let along = if high {
         Extent1d::new(-t1, -a)?
@@ -797,6 +931,98 @@ mod tests {
     /// The plane's point and unit normal, as the heights read them.
     fn at(p: &Plane) -> (Point3, Vec3) {
         (p.frame().origin(), p.frame().z().as_vec())
+    }
+
+    #[test]
+    fn a_clamped_periodic_seam_is_not_a_trim_boundary() {
+        let k = || KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+        let mut pts = Vec::new();
+        for i in [0, 1, 2, 0] {
+            for j in 0..4 {
+                let z = match (i, j) {
+                    (0 | 1, 0) => 3.,
+                    (1, _) | (_, 0) => 3. - 2. * f64::EPSILON,
+                    _ => 4.,
+                };
+                pts.push([f64::from(i), f64::from(j), z]);
+            }
+        }
+        let net = NurbsSurface::new(k(), k(), Net::new(4, 4, pts).unwrap(), None).unwrap();
+        assert!(meets(&Surface::Nurbs(Arc::new(net.clone())), &floor()));
+        let repeated = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()));
+        assert!(!meets(&repeated, &floor()));
+        assert!(!meets(&floor(), &repeated));
+    }
+
+    #[test]
+    fn tangent_patch_with_a_second_rim_needs_both_boundary_strips() {
+        let patch = |dip: f64, reverse: bool, mixed: bool| {
+            let k = || KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+            let mut pts = Vec::new();
+            for i in 0..4 {
+                for j in 0..4 {
+                    let u = if reverse { 3 - i } else { i };
+                    let v = if reverse { 3 - j } else { j };
+                    let z = match (u, v) {
+                        (0 | 1, 0) => 3.,
+                        (0, 1) | (2, 0) if mixed => 3. + dip,
+                        (0 | 1, _) | (_, 0) => 3. - dip,
+                        _ => 4.,
+                    };
+                    pts.push([f64::from(i), f64::from(j), z]);
+                }
+            }
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(k(), k(), Net::new(4, 4, pts).unwrap(), None).unwrap(),
+            ))
+        };
+        for reverse in [false, true] {
+            // The dip is large enough for interval arithmetic alone
+            // to rule out every single side, yet small enough for
+            // the two reach bounds together.
+            let deep = patch(1e-10, reverse, true);
+            let Surface::Nurbs(net) = &deep else {
+                unreachable!()
+            };
+            let Surface::Plane(plane) = floor() else {
+                unreachable!()
+            };
+            let rough = rough_heights(at(&plane), net);
+            assert!(
+                !SIDES
+                    .into_iter()
+                    .any(|side| far_rows_may_clear(net, rough.as_deref(), side))
+            );
+            assert!(meets(&deep, &floor()));
+            assert!(meets(&floor(), &deep));
+            assert!(!meets_near_sides_only(
+                &deep,
+                &floor(),
+                [unit(), unit()],
+                [1e-12, 0.0],
+                ALLOWED,
+                |_, _, _| true
+            ));
+            let s = patch(f64::EPSILON * 2., reverse, false);
+            assert!(meets(&s, &floor()));
+            assert!(meets(&floor(), &s));
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                assert!(!meets_near_sides_only(
+                    &s,
+                    &floor(),
+                    [unit(), unit()],
+                    NO_PADS,
+                    ALLOWED,
+                    |_, strip, _| {
+                        match axis {
+                            ParamAxis::U => strip.x_interval().length() > 0.5,
+                            ParamAxis::V => strip.y_interval().length() > 0.5,
+                        }
+                    }
+                ));
+            }
+            assert!(!meets(&patch(0.1, reverse, false), &floor()));
+        }
     }
 
     #[test]

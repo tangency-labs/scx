@@ -12,6 +12,11 @@
 //! (the loop relinked as for a seam moved off a feature, [`super::lift`]). The two pieces of
 //! the feature that the old seam end split are then joined there where the caller asks.
 //!
+//! A sphere's seam (row PF6154, beyond the pin, which turns only cylinders' seams) is a
+//! meridian from its pole to a vertex on a feature (a box's foot on the sphere): turned the
+//! same way, the pole (on the axis) stays, and the feature's end is carried to `to` along the
+//! turned meridian, grown or shrunk to `to`'s height.
+//!
 //! The turn crosses no other edge: every edge of the face not at `to` keeps its hull of
 //! angles clear of the new seam's, and an edge ending at `to` is proved to reach the new
 //! seam's angle only at `to` (its hull clear away from `to`, its angle about the axis strictly
@@ -29,7 +34,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
-use super::lift::{Ends, at_height, move_end};
+use super::lift::{Ends, at_height, meridian, move_end};
 use super::{
     FaceRead, Hull, Layout, Rims, Rotation, SeamError, Turned, carried, chain, layout, moves,
     read_draft, seam_frame, turned_surface, write_all_fitting,
@@ -42,7 +47,7 @@ use crate::record::EdgeShape;
 /// The most halvings of an edge's stretch next to `to` before its clearance is given up.
 const HALVINGS: u32 = 16;
 
-/// Turns cylinder face `face`'s seam about its axis so that it runs through vertex `to` of
+/// Turns cylinder or sphere face `face`'s seam about its axis so that it runs through vertex `to` of
 /// the face's loop (module docs). Where `join` is set, the two edges the old seam's feature
 /// end split are joined at the vertex it left ([`chain::join_inner`]: only where they run
 /// on, the draft unchanged otherwise); the caller leaves them apart where their crease
@@ -52,8 +57,9 @@ const HALVINGS: u32 = 16;
 /// # Errors
 ///
 /// [`SeamError`], the draft unchanged: an absent face or vertex, a pending edge; a face that
-/// is not a cylinder ([`SeamError::NotClosed`] for a face with no seam); a seam other than
-/// one ruling from a closed rim to a feature ([`SeamError::SeamShape`]); `to` not on the
+/// is not a cylinder or a sphere ([`SeamError::NotClosed`] for a face with no seam); a seam
+/// other than one ruling from a closed rim to a feature, or on a sphere one meridian from a
+/// pole to a feature ([`SeamError::SeamShape`]); `to` not on the
 /// face's loop, on the axis, or off the turned ruling ([`SeamError::OffRuling`]); an edge
 /// the turned seam would cross, or one ending at `to` not proved clear
 /// ([`SeamError::Crossing`]); the exact writer's refusal ([`SeamError::Pcurves`]).
@@ -100,9 +106,11 @@ fn through(
     let zone = doc.resolution().zone().mm();
     let read = read_draft(draft, face, zone)?;
     let off = || SeamError::OffRuling { face, vertex: to };
-    if !matches!(read.surface, Surface::Cylinder(_)) {
-        return Err(SeamError::NotClosed { face });
-    }
+    let sphere = match read.surface {
+        Surface::Cylinder(_) => false,
+        Surface::Sphere(_) => true,
+        _ => return Err(SeamError::NotClosed { face }),
+    };
     let target = draft
         .vertex(to)
         .ok_or_else(|| SeamError::Absent { entity: to.into() })?
@@ -129,13 +137,16 @@ fn through(
     };
     let e = read.edges.get(seam).ok_or_else(off)?.clone();
     let shape_err = SeamError::SeamShape { face, edge: e.id };
-    let EdgeShape::Curve {
-        curve: curve @ Curve::Line(_),
-        interval,
-    } = &e.shape
-    else {
+    // a cylinder's seam is a ruling, a sphere's a meridian from its pole (row PF6154)
+    let EdgeShape::Curve { curve, interval } = &e.shape else {
         return Err(shape_err);
     };
+    let reach = e.reach.max(zone);
+    match curve {
+        Curve::Line(_) if !sphere => {}
+        Curve::Circle(c) if sphere && meridian(c, &frame, reach) => {}
+        _ => return Err(shape_err),
+    }
     if e.ends.contains(&to) {
         return Ok(Turned {
             face,
@@ -153,7 +164,8 @@ fn through(
         });
     }
     // The feature's end of the seam: the one end whose leaving makes the rest a layout the
-    // turn carries (the other end on a closed rim about the axis).
+    // turn carries (the other end on a closed rim about the axis, or a sphere's pole: on the
+    // axis, so no vertex but the feature's end moves).
     let edges = || {
         draft
             .edges()
@@ -165,6 +177,8 @@ fn through(
             continue;
         }
         let moved: Vec<VertexId> = whole.moved.iter().copied().filter(|&v| v != left).collect();
+        // a sphere's seam from its pole: the pole stays where it is (on the axis)
+        let at_pole = sphere && moved.is_empty();
         let (mut rims, mut rest) = (Vec::new(), Vec::new());
         for (i, g) in read.edges.iter().enumerate() {
             if i == seam {
@@ -183,7 +197,8 @@ fn through(
             moved,
         };
         let others = edges().filter(|(id, ..)| *id != e.id);
-        if lay.moved.is_empty() || carried(&read, &frame, &lay, face, Rims::Closed, others).is_err()
+        if (lay.moved.is_empty() && !at_pole)
+            || carried(&read, &frame, &lay, face, Rims::Closed, others).is_err()
         {
             continue;
         }
@@ -213,7 +228,6 @@ fn through(
         Extent1d::new(interval.min(), s)
     }
     .ok_or_else(off)?;
-    let reach = e.reach.max(zone);
     if (rot.point(curve.point(s)) - target).length() > reach
         || (curve.point(grown_iv.max()) - curve.point(grown_iv.min())).length() <= reach
     {

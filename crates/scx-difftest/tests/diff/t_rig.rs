@@ -597,6 +597,9 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
 const CHECK_ROWS: &[(&str, &str, &str)] = &[
     ("boolean", "EdgesWithinCoincidence", "PF2119"),
     ("loft", "FacesCross,RadialOrder", "PF2124"),
+    // The pins' walls a lens 1e-5 deep, crossing at the zone on the recorded body and on its
+    // offset (#24992; t2 1221zzQS).
+    ("offset_faces", "FacesCross", "PF6232"),
 ];
 
 /// The case's result bodies that a call made, each checked as SolidCraft checks it

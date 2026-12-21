@@ -350,8 +350,13 @@ fn a_rail_passing_over_its_end_face_is_refused_naming_no_size() {
 }
 
 /// The same past the vertex of a circle (the pin's `556` fillet): the round of radius 0.5 in
-/// the box's edge `x = 40, z = 0` ends on the boss. Its rail on the bottom, `x = 39.5`, passes
-/// the vertex `(40, 8)` and ends on the boss's circle run on, half a millimetre past it.
+/// the box's edge `x = 40, z = 0` ends at the boss. The boss's wall leaves the vertex `(40, 8)`
+/// tangent to the plane `y = 8` and its base circle runs off the bottom on the box's open side
+/// `x > 40`, so no wall stands across the bottom's strip the round runs on: the round ends on
+/// that tangent plane, the ledge (row `PF6133`, t2 1221zzNC ruling (a)), not on the circle
+/// run on half a millimetre past the vertex as the pin's does (docs/12
+/// `pin-round-end-follows-nose-cylinder`). The rail on the bottom, `x = 39.5`, ends at
+/// `y = 8`, its one crossing of the ledge's plane, so its end owes no proof.
 #[test]
 fn a_rail_s_end_past_its_side_circle_s_vertex_is_proved() {
     let body = boss();
@@ -362,7 +367,6 @@ fn a_rail_s_end_past_its_side_circle_s_vertex_is_proved() {
         section: Section::Circle,
     };
     let out = run(&body, &[ask]).unwrap().done.body;
-    // the cut on the boss is a fitted curve, which owes its own proof; the rail's end owes none
     let owed = scx_brep::op::sampled_warnings(&out);
     assert!(
         owed.iter().all(|w| !matches!(
@@ -373,31 +377,15 @@ fn a_rail_s_end_past_its_side_circle_s_vertex_is_proved() {
         )),
         "{owed:?}"
     );
-    let end = p(39.5, 20.0 - (144.0_f64 - 0.25).sqrt(), 0.0);
+    let end = p(39.5, 8.0, 0.0);
     let v = out
         .vertices()
         .map(scx_brep::Vertex::point)
         .min_by(|a, b| (*a - end).length().total_cmp(&(*b - end).length()))
         .unwrap();
-    assert!((v - end).length() <= 1e-9);
-    // the section's height at `r (1 - sin a)` from the edge is `r (1 - cos a)`, and the length
-    // there ends on the circle of radius 12
-    let g = |a: f64| {
-        let u = r * (1.0 - fmath::sin(a));
-        (20.0 - (144.0 - u * u).sqrt()) * r * (1.0 - fmath::cos(a)) * r * fmath::cos(a)
-    };
-    let n = 400;
-    let h = 0.5 * PI / f64::from(n);
-    let want: f64 = (0..=n)
-        .map(|i| {
-            let w = if i == 0 || i == n {
-                1.0
-            } else {
-                f64::from(2 + 2 * (i % 2))
-            };
-            w * g(h * f64::from(i)) * h / 3.0
-        })
-        .sum();
+    assert!((v - end).length() <= 1e-9, "{v:?}");
+    // the round's section, r^2 (1 - pi/4), swept the 8 of the edge to the ledge
+    let want = 8.0 * r * r * (1.0 - 0.25 * PI);
     let got = vol(&body) - vol(&out);
     assert!((got - want).abs() <= 1e-9 * vol(&body), "{got} vs {want}");
 }

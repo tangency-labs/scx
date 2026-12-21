@@ -19,6 +19,12 @@ path = "src/main.rs"
 name = "lab-worker"
 path = "src/bin/lab-worker.rs"
 
+# The publish's preview drawer (PF6131): each case script named, built at its defaults and
+# drawn small to NAME.MARK.qoi for the case browser; in the browser it does nothing.
+[[bin]]
+name = "lab-preview"
+path = "src/bin/lab-preview.rs"
+
 [lib]
 path = "src/lib.rs"
 

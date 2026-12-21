@@ -613,12 +613,14 @@ mod tests {
                 (&face, &square(2.0)),
                 p,
                 tol,
+                tol,
                 crate::analytic::Rims::default()
             ));
             assert!(crate::analytic::in_band(
                 (&face, &square(2.0)),
                 (&cap, &cap_box),
                 p,
+                tol,
                 tol,
                 crate::analytic::Rims::default()
             ));
@@ -631,6 +633,7 @@ mod tests {
             (&face, &square(2.0)),
             off,
             tol,
+            tol,
             crate::analytic::Rims::default()
         ));
         // A square crossing has no band.
@@ -640,6 +643,7 @@ mod tests {
             (&face, &square(2.0)),
             (&wall, &square(1.0)),
             p,
+            tol,
             tol,
             crate::analytic::Rims::default()
         ));

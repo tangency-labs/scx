@@ -598,7 +598,7 @@ jobs:
       - if: steps.has.outputs.yes == 'true'
         run: cargo clippy --manifest-path crates/scx-pin-record/Cargo.toml --all-targets -- -D warnings
       - if: steps.has.outputs.yes == 'true'
-        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-040be9a512 --check # the copied test inputs still match the pin
+        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-3be001b3ab --check # the copied test inputs still match the pin
       - name: Seal the build directory
         if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
         run: cargo xtask warm-target seal --target target

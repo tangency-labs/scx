@@ -312,7 +312,8 @@ fn a_round_just_past_an_l_wall_rolls_on_its_top_edge() {
 /// The pin's L bracket (both inside faces 35 long) rounded at 36: past both faces, the ball
 /// on the wall's top edge has its foot off the floor, so no ball of that size touches the
 /// floor and the edge. No edge rolls over a smooth edge, so the refusal names the faces' fit
-/// (the pin's `RailLeavesFace`, naming 34.99; PF3037): 35 less the fit margin.
+/// (the pin's `RailLeavesFace`, naming 34.99; PF3037): 35, the inside faces used up exactly
+/// (row PF6138: no margin off a bound that builds), and a round of it builds.
 #[test]
 fn an_l_bracket_past_both_faces_is_refused() {
     let body = slab(&[
@@ -328,7 +329,9 @@ fn an_l_bracket_past_both_faces_is_refused() {
     let InsertError::TooLarge { fits, .. } = err else {
         panic!("{err:?}");
     };
-    assert!((fits - 34.99).abs() < 1e-9, "{fits}");
+    assert!((fits - 35.0).abs() < 1e-9, "{fits}");
+    let at = rounded(&body, &[(vec![e], fits)]).unwrap();
+    crate::sc::sound("at the fit", &at.done.body);
 }
 
 /// The pin's shallow boss (radius 4, 0.3 high on a plate), its foot rounded at 0.6: the

@@ -2137,3 +2137,42 @@ fn a_plane_tilted_through_a_net_pole_ends_its_pcurve_at_the_curves_limit() {
         assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} want {want}");
     }
 }
+
+/// Geometry promotion (row `PF6194`): the union of two blocks' NURBS twins writes its flat
+/// NURBS faces as planes (PF4669, the pin's `CopyAndAddAnalytics`) with promotion on; with it
+/// disabled every face keeps its net, and the volume is the same, 10^3 + 5 * 6 * 6.
+#[test]
+fn without_promotion_a_union_of_nurbs_blocks_keeps_its_nets() {
+    let doc = Document::default();
+    let a = all(&cuboid([0.0; 3], [10.0; 3], doc));
+    let b = all(&cuboid([5.0, 2.0, 2.0], [15.0, 8.0, 8.0], doc));
+    let union = |disabled: bool| {
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let settings = Settings::new().with_geometry_promotion_disabled(disabled);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        boolean(&a, &b, BooleanOp::Union, &mut cx).unwrap().body
+    };
+    let planes = |body: &Brep| {
+        body.faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .count()
+    };
+    let (on, off) = (union(false), union(true));
+    assert!(planes(&on) > 0, "promotion writes the flat nets as planes");
+    assert_eq!(
+        planes(&off),
+        0,
+        "promotion disabled: every face keeps its net"
+    );
+    let v = scx_mass::volume(
+        &off,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((v - 1180.0).abs() < 1e-6, "volume {v}");
+}

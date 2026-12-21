@@ -166,7 +166,8 @@ fn slotted() -> Brep {
 }
 
 /// `SlotChamfer`: the slot's `-y` rim chamfered 5 (row `PF5306`). It builds, Full clean, with
-/// the pin's counts and ruling D59's volume (module docs).
+/// the pin's counts and a rib at each of the arc link's joints, and ruling D59's volume (module
+/// docs).
 #[test]
 fn a_slot_through_a_rounded_waist_chamfers_its_rim_with_the_along_volume() {
     let body = slotted();
@@ -189,9 +190,13 @@ fn a_slot_through_a_rounded_waist_chamfers_its_rim_with_the_along_volume() {
     let counts = |b: &Brep| (b.faces().count(), b.edges().count(), b.vertices().count());
     // five chamfer faces, the round's piece split where the wall link's outer rail rolls off
     // it onto the tongue's side and back (row PF4306): the holed body's 9/27/18 to 15/40/25,
-    // the pin's counts; hell.sc's Chamfer4 adds the same 6/13/7 (42 to 48 faces at g1027)
+    // the pin's counts; hell.sc's Chamfer4 adds the same 6/13/7 (42 to 48 faces at g1027).
+    // The arc's link, run on past its joints B (the rim over the disc/arc seams, where the
+    // law's surface turns up to 0.394 deg across its section, `chamfer_g1_seam`), is split at
+    // each by the joint's section (row PF6113, t2 1221zzNF): a face, three edges and two
+    // vertices more at each, 17/46/29
     assert_eq!(counts(&body), (9, 27, 18));
-    assert_eq!(counts(b), (15, 40, 25));
+    assert_eq!(counts(b), (17, 46, 29));
     let got = vol(b);
     assert!(
         (got - TRUTH_CHAMFERED).abs() <= 2e-3,

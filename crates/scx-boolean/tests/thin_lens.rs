@@ -460,6 +460,10 @@ fn cap(r: f64, h: f64) -> f64 {
 /// passes the full check, its volume the exact union's to the band closed round the neck
 /// (under 1e-9 here). Two balls, and a ball on a block's face, in both orders. A gap and an
 /// exact touch are two solids exactly, built as before; so is any selection but a union's.
+/// Two balls sunk exactly the zone into each other are a lens the zone deep, a true crossing
+/// (the 12-12 depth rule, PF6232: a lens is a touch only when proved under the zone): one
+/// solid through their exact crossing circle, the union's volume, no weld. The ball on the
+/// block at the zone stays welded (the plane-sphere depth test is its own row).
 #[test]
 fn a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid() {
     let doc = doc(1e-5);
@@ -506,7 +510,16 @@ fn a_union_overlapping_under_the_resolution_at_a_point_is_welded_into_one_solid(
                                 solids(&u)
                             ));
                         }
-                        if n == Some(1) {
+                        if n == Some(1) && o >= 1e-5 && what == "balls" {
+                            let (settings, mut scratch, stop) =
+                                (Settings::new(), Scratch::new(), Stop::new());
+                            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                            let found =
+                                scx_check::check(&u, &mut cx, scx_check::Scope::Full).unwrap();
+                            if !found.is_clean() {
+                                failed.push(format!("{at}: full check {:?}", found.list));
+                            }
+                        } else if n == Some(1) {
                             failed.extend(
                                 welded_clean(&u, what, o, doc)
                                     .into_iter()

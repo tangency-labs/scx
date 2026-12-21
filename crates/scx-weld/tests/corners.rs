@@ -1219,3 +1219,41 @@ fn a_rod_s_bead_no_longer_than_its_part_behind_the_gusset_is_refused_at_the_corn
         other => panic!("{other:?}"),
     }
 }
+
+/// The pin's `a_tube_coped_to_a_saddle_is_read_beside_a_plate_on_the_same_base` (#35311): a
+/// tube coped by an off-axis ball (its end a saddle curve, as a frame member's) standing on a
+/// 60 x 60 x 5 base beside an 8 mm plate: its curved edges are read, not refused, and are no
+/// contact; the plate's four foot edges still are. The pin's fix reads the edge's own curve
+/// with its tolerance; scx's edges own their curves, so this holds as it stood.
+#[test]
+fn a_tube_coped_to_a_saddle_is_read_beside_a_plate_on_the_same_base() {
+    use scx_bodyq::{edges_on_faces, side_edges};
+    let at = |o: [f64; 3]| Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+    let d = doc();
+    let mut cx = PlainCx::new();
+    let block = |o: [f64; 3], s: [f64; 3]| {
+        let r = [(0.0, 0.0), (s[0], 0.0), (s[0], s[1]), (0.0, s[1])];
+        prism(
+            (0..4).map(|i| line(r[i], r[(i + 1) % 4])).collect(),
+            &at(o),
+            s[2],
+        )
+    };
+    let base = block([-30.0, -30.0, -5.0], [60.0, 60.0, 5.0]);
+    let plate = block([-4.0, -20.0, 0.0], [8.0, 40.0, 40.0]);
+    let tube = scx_make::cylinder(&at([18.0, 0.0, 0.0]), mm(8.0), mm(30.0), &mut cx.cx(&d))
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&at([18.0, 9.0, 34.0]), mm(10.0), &mut cx.cx(&d))
+        .unwrap()
+        .body;
+    let tube = boolean(&tube, &ball, BooleanOp::Subtract, &mut cx.cx(&d))
+        .unwrap()
+        .body;
+    let mut on = |edges: &Brep| {
+        let sides = side_edges(edges, mm(1e-6), &mut cx.cx(&d)).unwrap();
+        edges_on_faces(&base, &sides, mm(5.0), mm(1e-6), &mut cx.cx(&d)).unwrap()
+    };
+    assert!(on(&tube).is_empty(), "a round tube has no straight foot");
+    assert_eq!(on(&plate).len(), 4);
+}

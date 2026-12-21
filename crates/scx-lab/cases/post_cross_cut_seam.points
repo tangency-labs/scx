@@ -98,8 +98,8 @@ point seam_180_nurbs
   expect match
 
 point chamfer_1
-  note The cut's edges chamfered 1: scx builds 4348.689498 mm3 at every seam (since PF5981); the pin builds 4335.947164 here, its volume following the seam from 0 to 75 degrees (docs/12 chamfer-wedge-at-link-middle). Known until the lab can expect a derived truth (PF6093).
-  row PF6093
+  note The cut's edges chamfered 1: scx 4348.689498 at every seam, the pin 4335.947164 here (docs/12 chamfer-wedge-at-link-middle). truth=4345.196443 tol=1e-4 (D70(B) with D59, feet 1 along each face's section at every station; derived, PF6132). Both kernels take fixed offsets 1 (docs/12 equal-chamfer-distance-held-at-one-station): known until PF1992 lands.
+  row PF6132
   mode sample
   param blend chamfer
   param nurbs off
@@ -129,7 +129,8 @@ point chamfer_1_nurbs
   equivalence required the chamfer's feet lie inside the top plane and the cut cylinder: at y=0 the analytic feet are exact (plane x 0.339746, arc foot 0.883844, 19.110438) and the NURBS ones set back 0.948 and about 0.92, on both kernels; the pin's seam-split analytic chamfer misses too (PF5981), so neither of its two is right
 
 point chamfer_1_seam_180
-  note The cut edges chamfered 1 with the seam at 180 degrees, off the cut: both build, scx 3.4e-3 mm3 above the pin (docs/12 chamfer-section-chord-setback).
+  note The cut edges chamfered 1 with the seam at 180 degrees, off the cut: scx 4348.689498, the pin 4348.686126 (docs/12 chamfer-section-chord-setback). truth=4345.196443 tol=1e-4 (D70(B) with D59; derived, PF6132): both take fixed offsets 1 (docs/12 equal-chamfer-distance-held-at-one-station), known until PF1992 lands.
+  row PF6132
   mode sample
   param blend chamfer
   param nurbs off
@@ -138,7 +139,8 @@ point chamfer_1_seam_180
   param rc 10.0
   param seam 180.0
   pin {"area":1661.0432545445271,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4348.686125992961}
-  expect match
+  expect known
+  scx {"area":1661.046840582064,"edges":12,"faces":6,"outcome":"warned","rank":3,"vertices":8,"volume":4348.689497965784}
 
 point chamfer_1_seam_180_nurbs
   note NURBS twin of chamfer_1_seam_180: The cut edges chamfered 1 with the seam at 180 degrees, off the cut: both build, scx 3.4e-3 mm3 above the pin (docs/12 chamfer-section-chord-setback).
@@ -154,3 +156,59 @@ point chamfer_1_seam_180_nurbs
   twin scx PF6008 volume,undecided-shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs volume,undecided-shape right=analytic
   equivalence required the chamfer's feet lie inside the top plane and the cut cylinder: at y=0 the analytic feet are exact (plane x 0.339746, arc foot 0.883844, 19.110438) and the NURBS ones set back 0.948 and about 0.92, on both kernels
+
+point seam_100
+  note The seam turned 100 degrees, inside the round's band on the wall past where the cut's edge turns back, meeting no edge of the cut: scx builds the body of the seam elsewhere (PF6107); the pin refuses Status (docs/12 seam-in-band-of-chain-status).
+  mode sample
+  param blend round
+  param nurbs off
+  param off 10.0
+  param r 2.0
+  param rc 10.0
+  param seam 100.0
+  pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
+  expect ahead
+
+point seam_100_nurbs
+  note NURBS twin of seam_100: The seam turned 100 degrees, inside the round's band on the wall past where the cut's edge turns back, meeting no edge of the cut: scx builds the body of the seam elsewhere (PF6107); the pin refuses Status (docs/12 seam-in-band-of-chain-status).
+  row PF6147
+  mode sample
+  param blend round
+  param nurbs on
+  param off 10.0
+  param r 2.0
+  param rc 10.0
+  param seam 100.0
+  pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  twin scx PF6147 verdict right=analytic
+  equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid, 4304.522869
+
+point seam_260
+  note The seam turned 260 degrees, inside the round's band on the wall past where the cut's edge turns back, meeting no edge of the cut: scx builds the body of the seam elsewhere (PF6107); the pin refuses Status (docs/12 seam-in-band-of-chain-status).
+  mode sample
+  param blend round
+  param nurbs off
+  param off 10.0
+  param r 2.0
+  param rc 10.0
+  param seam 260.0
+  pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
+  expect ahead
+
+point seam_260_nurbs
+  note NURBS twin of seam_260: The seam turned 260 degrees, inside the round's band on the wall past where the cut's edge turns back, meeting no edge of the cut: scx builds the body of the seam elsewhere (PF6107); the pin refuses Status (docs/12 seam-in-band-of-chain-status).
+  row PF6147
+  mode sample
+  param blend round
+  param nurbs on
+  param off 10.0
+  param r 2.0
+  param rc 10.0
+  param seam 260.0
+  pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  twin scx PF6147 verdict right=analytic
+  equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid, 4304.522869

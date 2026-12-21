@@ -1,14 +1,16 @@
 points 1
-pin 64e7045992
+pin 3be001b3ab
 
 point groove_only
   note The V-groove in the sphere, no blend.
   mode sample
   param blend none
   param half 45.0
+  param host sphere
   param nurbs off
   param rims both
   param s 0.3
+  param tilt 0.0
   param zA 8.0
   pin {"area":1267.777789901033,"edges":5,"faces":3,"outcome":"valid","rank":4,"vertices":4,"volume":4163.769340424968}
   expect match
@@ -18,9 +20,11 @@ point groove_only_nurbs
   mode sample
   param blend none
   param half 45.0
+  param host sphere
   param nurbs on
   param rims both
   param s 0.3
+  param tilt 0.0
   param zA 8.0
   pin {"area":1267.777772321313,"edges":5,"faces":3,"outcome":"valid","rank":4,"vertices":4,"volume":4163.769340424972}
   expect match
@@ -30,9 +34,11 @@ point chamfer_both
   mode sample
   param blend chamfer
   param half 45.0
+  param host sphere
   param nurbs off
   param rims both
   param s 0.3
+  param tilt 0.0
   param zA 8.0
   pin {"area":1265.911511034469,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4162.7503786195675}
   expect match
@@ -42,11 +48,13 @@ point chamfer_both_nurbs
   mode sample
   param blend chamfer
   param half 45.0
+  param host sphere
   param nurbs on
   param rims both
   param s 0.3
+  param tilt 0.0
   param zA 8.0
-  pin {"area":1265.844517807791,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4162.677860146163}
+  pin {"area":1265.844517807791,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4162.677860146161}
   expect match
   twin scx PF6008 patches,volume,undecided-shape right=analytic
   twin pin PF6008 undecided-shape right=undecided
@@ -57,9 +65,11 @@ point narrow_chamfer
   mode sample
   param blend chamfer
   param half 10.0
+  param host sphere
   param nurbs off
   param rims both
   param s 0.3
+  param tilt 0.0
   param zA 8.0
   pin {"area":1280.520051980289,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4182.861763029338}
   expect match
@@ -70,11 +80,13 @@ point narrow_chamfer_nurbs
   mode sample
   param blend chamfer
   param half 10.0
+  param host sphere
   param nurbs on
   param rims both
   param s 0.3
+  param tilt 0.0
   param zA 8.0
-  pin {"area":1280.4432719069077,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4182.792779535792}
+  pin {"area":1280.4432955531788,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4182.792779536078}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
   twin scx PF6004 verdict right=analytic
@@ -86,9 +98,11 @@ point round_both
   mode sample
   param blend round
   param half 45.0
+  param host sphere
   param nurbs off
   param rims both
   param s 0.3
+  param tilt 0.0
   param zA 8.0
   pin {"area":1267.088510355793,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4163.664083836528}
   expect match
@@ -98,9 +112,11 @@ point round_both_nurbs
   mode sample
   param blend round
   param half 45.0
+  param host sphere
   param nurbs on
   param rims both
   param s 0.3
+  param tilt 0.0
   param zA 8.0
   pin {"area":1267.0884699179862,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4163.664083836528}
   expect match
@@ -112,9 +128,11 @@ point chamfer_one
   mode sample
   param blend chamfer
   param half 45.0
+  param host sphere
   param nurbs off
   param rims one
   param s 0.3
+  param tilt 0.0
   param zA 8.0
   pin {"area":1265.911511034469,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4162.7503786195675}
   expect match
@@ -124,11 +142,13 @@ point chamfer_one_nurbs
   mode sample
   param blend chamfer
   param half 45.0
+  param host sphere
   param nurbs on
   param rims one
   param s 0.3
+  param tilt 0.0
   param zA 8.0
-  pin {"area":1265.844517807791,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4162.677860146163}
+  pin {"area":1265.844517807791,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4162.677860146161}
   expect match
   twin scx PF6008 patches,volume,undecided-shape right=analytic
   twin pin PF6008 undecided-shape right=undecided
@@ -139,9 +159,11 @@ point shallow_chamfer
   mode sample
   param blend chamfer
   param half 20.0
+  param host sphere
   param nurbs off
   param rims both
   param s 1.0
+  param tilt 0.0
   param zA 7.0
   pin {"area":1283.5267975372792,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4145.505324031113}
   expect match
@@ -152,11 +174,13 @@ point shallow_chamfer_nurbs
   mode sample
   param blend chamfer
   param half 20.0
+  param host sphere
   param nurbs on
   param rims both
   param s 1.0
+  param tilt 0.0
   param zA 7.0
-  pin {"area":1282.183872829917,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4141.659856818462}
+  pin {"area":1282.18380431399,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4141.659856821578}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
   twin scx PF6004 verdict right=analytic
@@ -168,9 +192,11 @@ point deep_round
   mode sample
   param blend round
   param half 30.0
+  param host sphere
   param nurbs off
   param rims both
   param s 0.1
+  param tilt 0.0
   param zA 9.0
   pin {"area":1262.9569503895202,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4186.079700517576}
   expect match
@@ -180,11 +206,545 @@ point deep_round_nurbs
   mode sample
   param blend round
   param half 30.0
+  param host sphere
   param nurbs on
   param rims both
   param s 0.1
+  param tilt 0.0
   param zA 9.0
   pin {"area":1262.9569411874975,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4186.079700517576}
   expect match
   twin scx PF6041 patches right=both
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
+
+point chamfer_runs_round
+  note The report's groove (5 degree walls, zA 6.15), both rims chamfered 1.5: past s* 1.408929 each rim's bevel runs on round the ball and closes on itself (ruling D95, F), warned ChamferRanRound where the rail closes; truth 4109.790782 mm3 (zzME). The pin ends the bevels where its box cuts them, 4150.268738 (docs/12). Known until the lab can expect a derived truth (PF6093).
+  row PF6093
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host sphere
+  param nurbs off
+  param rims both
+  param s 1.5
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":1311.9125556451613,"edges":29,"faces":11,"outcome":"valid","rank":4,"vertices":20,"volume":4150.268738421524}
+  expect known
+  scx {"area":1321.6937263561506,"edges":10,"faces":6,"outcome":"warned","rank":3,"vertices":6,"volume":4109.790782098208}
+
+point chamfer_runs_round_nurbs
+  note NURBS twin of chamfer_runs_round: The report's groove (5 degree walls, zA 6.15), both rims chamfered 1.5: past s* 1.408929 each rim's bevel runs on round the ball and closes on itself (ruling D95, F), warned ChamferRanRound where the rail closes; truth 4109.790782 mm3 (zzME). The pin ends the bevels where its box cuts them, 4150.268738 (docs/12). Known until the lab can expect a derived truth (...
+  row PF6004
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host sphere
+  param nurbs on
+  param rims both
+  param s 1.5
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":1310.4249232298334,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":4146.619238347626}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":5,"outcome":"blend_too_large","rank":0,"volume":null}
+  twin scx PF6004 verdict right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx builds it from the analytic faces (the closing-groove route takes analytic faces only), so a refusal of the images is no answer; the pin's own move is an observation (docs/12)
+
+point cyl_groove_only
+  note Host rod (radius 10 along x, 80 long), the V-groove across it (zA 8, 45 degrees), no blend: 8000 pi less the groove, 25106.343002788 (closed form).
+  mode sample
+  param blend none
+  param half 45.0
+  param host cylinder
+  param nurbs off
+  param rims both
+  param s 0.3
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":5667.0321994110545,"edges":7,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":25106.343002787606}
+  expect match
+
+point cyl_groove_only_nurbs
+  note NURBS twin of cyl_groove_only: Host rod (radius 10 along x, 80 long), the V-groove across it (zA 8, 45 degrees), no blend: 8000 pi less the groove, 25106.343002788 (closed form).
+  mode sample
+  param blend none
+  param half 45.0
+  param host cylinder
+  param nurbs on
+  param rims both
+  param s 0.3
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":5667.031785334383,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":25106.343002787606}
+  expect match
+
+point cyl_round
+  note Rod, both rims rounded 0.3 (no truth derived).
+  mode sample
+  param blend round
+  param half 45.0
+  param host cylinder
+  param nurbs off
+  param rims both
+  param s 0.3
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":5666.5747217475355,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":8,"volume":25106.27299280231}
+  expect match
+
+point cyl_round_nurbs
+  note NURBS twin of cyl_round: Rod, both rims rounded 0.3 (no truth derived).
+  mode sample
+  param blend round
+  param half 45.0
+  param host cylinder
+  param nurbs on
+  param rims both
+  param s 0.3
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":5666.574307738299,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":8,"volume":25106.272992802307}
+  expect match
+
+point torus_groove_only
+  note Host torus (35, 10) about z through (0, -35, 0), its tube along x at the slit; no blend: 7000 pi^2 less the groove, 69060.827012 (quadrature to 3e-7).
+  mode sample
+  param blend none
+  param half 45.0
+  param host torus
+  param nurbs off
+  param rims both
+  param s 0.3
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":13829.616488627451,"edges":5,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":69060.82701202422}
+  expect match
+
+point torus_groove_only_nurbs
+  note NURBS twin of torus_groove_only: Host torus (35, 10) about z through (0, -35, 0), its tube along x at the slit; no blend: 7000 pi^2 less the groove, 69060.827012 (quadrature to 3e-7).
+  mode sample
+  param blend none
+  param half 45.0
+  param host torus
+  param nurbs on
+  param rims both
+  param s 0.3
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":13829.616488627453,"edges":5,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":69060.82701202422}
+  expect match
+
+point torus_tilt_chamfer
+  note Torus, the slit turned 15 degrees about z (off the symmetry plane), rims chamfered 0.3: truth open: the equal-q trim of option F is not established off the mirror plane (t2 zzQK), its sweep's 69058.92194 is exploratory. The pin (69058.679587) and scx (69058.679573) agree (PF6268).
+  row PF6268
+  mode sample
+  param blend chamfer
+  param half 45.0
+  param host torus
+  param nurbs off
+  param rims both
+  param s 0.3
+  param tilt 15.0
+  param zA 8.0
+  pin {"area":13828.439763188397,"edges":12,"faces":5,"outcome":"valid","rank":4,"vertices":8,"volume":69058.67958660318}
+  expect match
+
+point torus_tilt_chamfer_nurbs
+  note NURBS twin of torus_tilt_chamfer: Torus, the slit turned 15 degrees about z (off the symmetry plane), rims chamfered 0.3: truth open: the equal-q trim of option F is not established off the mirror plane (t2 zzQK), its sweep's 69058.92194 is exploratory. The pin (69058.679587) and scx (69058.679573) agree (PF6268).
+  mode sample
+  param blend chamfer
+  param half 45.0
+  param host torus
+  param nurbs on
+  param rims both
+  param s 0.3
+  param tilt 15.0
+  param zA 8.0
+  pin {"area":13828.439763188397,"edges":12,"faces":5,"outcome":"valid","rank":4,"vertices":8,"volume":69058.67958660316}
+  expect match
+
+point cyl_tip_1_2
+  note Rod, slit 5 degrees at zA 6.15, chamfer 1.2 below s* = (10 + zA) tan 5 = 1.412942: the rails meet on x = 0 short of the far side; option F truth (zzME, tests/data/chamfer_wrap) 25082.417393. The pin builds 25102.076770 (about half the cut).
+  row PF6270
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs off
+  param rims both
+  param s 1.2
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":5714.758689333991,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25102.07677003575}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point cyl_tip_1_2_nurbs
+  note NURBS twin of cyl_tip_1_2: Rod, slit 5 degrees at zA 6.15, chamfer 1.2 below s* = (10 + zA) tan 5 = 1.412942: the rails meet on x = 0 short of the far side; option F truth (zzME, tests/data/chamfer_wrap) 25082.417393. The pin builds 25102.076770 (about half the cut).
+  row PF6270
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs on
+  param rims both
+  param s 1.2
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":5714.758838200489,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25102.076770035746}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point cyl_below_sstar
+  note Rod, 5 degrees, zA 6.15, chamfer 1.41 just below s* 1.412942: option F truth (zzME, tests/data/chamfer_wrap) 25064.625573. The pin builds 25096.803669, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
+  row PF6109
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs off
+  param rims both
+  param s 1.41
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":5713.354453899266,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25096.803668913446}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point cyl_below_sstar_nurbs
+  note NURBS twin of cyl_below_sstar: Rod, 5 degrees, zA 6.15, chamfer 1.41 just below s* 1.412942: option F truth (zzME, tests/data/chamfer_wrap) 25064.625573. The pin builds 25096.803669, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
+  row PF6109
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs on
+  param rims both
+  param s 1.41
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":5713.354611042204,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25096.80366891345}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point cyl_above_sstar
+  note Rod, 5 degrees, zA 6.15, chamfer 1.42 just above s* 1.412942: each rail clears x = 0 and closes on itself round the rod; option F truth (zzME, tests/data/chamfer_wrap) 25063.664820. The pin builds 25096.556005 (no wrap).
+  row PF6109
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs off
+  param rims both
+  param s 1.42
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":5713.303321754613,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25096.556005109185}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point cyl_above_sstar_nurbs
+  note NURBS twin of cyl_above_sstar: Rod, 5 degrees, zA 6.15, chamfer 1.42 just above s* 1.412942: each rail clears x = 0 and closes on itself round the rod; option F truth (zzME, tests/data/chamfer_wrap) 25063.664820. The pin builds 25096.556005 (no wrap).
+  row PF6109
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs on
+  param rims both
+  param s 1.42
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":5713.303479017168,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25096.556005109214}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point cyl_wrap
+  note Rod, 5 degrees, zA 6.15, chamfer 1.5 (option F, the rim chamfers run on round the rod and close on themselves): option F truth (zzME, tests/data/chamfer_wrap) 25055.554355. The pin builds 25094.602359, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
+  row PF6109
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs off
+  param rims both
+  param s 1.5
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":5712.951179136975,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25094.602359412733}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point cyl_wrap_nurbs
+  note NURBS twin of cyl_wrap: Rod, 5 degrees, zA 6.15, chamfer 1.5 (option F, the rim chamfers run on round the rod and close on themselves): option F truth (zzME, tests/data/chamfer_wrap) 25055.554355. The pin builds 25094.602359, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
+  row PF6109
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs on
+  param rims both
+  param s 1.5
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":5712.951359347856,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25094.60235941293}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point cyl_wrap_prove
+  note cyl_wrap under Prove: option F truth (zzME, tests/data/chamfer_wrap) 25055.554355. The pin builds 25094.602359, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
+  row PF6109
+  mode prove
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs off
+  param rims both
+  param s 1.5
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":5712.9511781248875,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25094.60235941273}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point cyl_wrap_prove_nurbs
+  note NURBS twin of cyl_wrap_prove: cyl_wrap under Prove: option F truth (zzME, tests/data/chamfer_wrap) 25055.554355. The pin builds 25094.602359, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
+  row PF6109
+  mode prove
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs on
+  param rims both
+  param s 1.5
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":5712.951359511785,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25094.602359412933}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point torus_tip_1_2
+  note Torus, 5 degrees, zA 6.15, chamfer 1.2 below s* (1.412942): option F truth (zzME, tests/data/chamfer_wrap) 69036.95441 (1e-5); the pin builds 69056.385691. The pin builds 69056.385691, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
+  row PF6270
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host torus
+  param nurbs off
+  param rims both
+  param s 1.2
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":13877.295351674742,"edges":23,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":69056.3856907139}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point torus_tip_1_2_nurbs
+  note NURBS twin of torus_tip_1_2: Torus, 5 degrees, zA 6.15, chamfer 1.2 below s* (1.412942): option F truth (zzME, tests/data/chamfer_wrap) 69036.95441 (1e-5); the pin builds 69056.385691. The pin builds 69056.385691, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
+  row PF6270
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host torus
+  param nurbs on
+  param rims both
+  param s 1.2
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":13877.29537612502,"edges":37,"faces":11,"outcome":"valid","rank":4,"vertices":27,"volume":69056.38569071391}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point torus_wrap
+  note Torus, 5 degrees, zA 6.15, chamfer 1.5: the rim chamfers wrap round the minor circle (option F): option F truth (zzME, tests/data/chamfer_wrap) 69010.15243 (1e-5). The pin builds 69048.892387, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
+  row PF6109
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host torus
+  param nurbs off
+  param rims both
+  param s 1.5
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":13875.50494179725,"edges":23,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":69048.8923868755}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point torus_wrap_nurbs
+  note NURBS twin of torus_wrap: Torus, 5 degrees, zA 6.15, chamfer 1.5: the rim chamfers wrap round the minor circle (option F): option F truth (zzME, tests/data/chamfer_wrap) 69010.15243 (1e-5). The pin builds 69048.892387, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
+  row PF6109
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host torus
+  param nurbs on
+  param rims both
+  param s 1.5
+  param tilt 0.0
+  param zA 6.15
+  pin {"area":13875.504925490312,"edges":37,"faces":11,"outcome":"valid","rank":4,"vertices":27,"volume":69048.89238687546}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point torus_tilt_wrap
+  note Torus, slit turned 15 degrees, 5 degrees, zA 6.15, chamfer 1.5, truth open off the mirror plane (t2 zzQK; the equal-q sweep's 69010.52072 is exploratory). The pin builds 69049.519527
+  row PF6109
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host torus
+  param nurbs off
+  param rims both
+  param s 1.5
+  param tilt 15.0
+  param zA 6.15
+  pin {"area":13878.781144033494,"edges":23,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":69049.51952691855}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point torus_tilt_wrap_nurbs
+  note NURBS twin of torus_tilt_wrap: Torus, slit turned 15 degrees, 5 degrees, zA 6.15, chamfer 1.5, truth open off the mirror plane (t2 zzQK; the equal-q sweep's 69010.52072 is exploratory). The pin builds 69049.519527
+  row PF6109
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host torus
+  param nurbs on
+  param rims both
+  param s 1.5
+  param tilt 15.0
+  param zA 6.15
+  pin {"area":13878.78117348794,"edges":38,"faces":10,"outcome":"valid","rank":4,"vertices":29,"volume":69049.51952691849}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+
+point torus_tilt_between
+  note Torus, slit turned 15 degrees, chamfer 1.412966, near the rail-to-trim-plane thresholds 1.412959 and 1.412973 (exploratory: they assume the equal-q trim); truth open off the mirror plane (t2 zzQK; the equal-q sweep's 69019.15467 is exploratory). The pin builds 69051.494504 mm³.
+  row PF6109
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host torus
+  param nurbs off
+  param rims both
+  param s 1.412966
+  param tilt 15.0
+  param zA 6.15
+  pin {"area":13879.063621458932,"edges":23,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":69051.49450369208}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point torus_tilt_between_nurbs
+  note NURBS twin of torus_tilt_between: Torus, slit turned 15 degrees, chamfer 1.412966, near the rail-to-trim-plane thresholds 1.412959 and 1.412973 (exploratory: they assume the equal-q trim); truth open off the mirror plane (t2 zzQK; the equal-q sweep's 69019.15467 is exploratory). The pin builds 69051.494504 mm³.
+  row PF6109
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host torus
+  param nurbs on
+  param rims both
+  param s 1.412966
+  param tilt 15.0
+  param zA 6.15
+  pin {"area":13879.063642732395,"edges":38,"faces":10,"outcome":"valid","rank":4,"vertices":29,"volume":69051.49450369211}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+
+point cyl_chamfer
+  note Rod, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 25105.411001. scx removes 0.22817 more (PF6268), the pin also more; target test groove_hosts.rs the_rim_chamfer_on_a_rod_and_a_torus_is_option_f, ignored while owed.
+  row PF6268
+  mode sample
+  param blend chamfer
+  param half 45.0
+  param host cylinder
+  param nurbs off
+  param rims both
+  param s 0.3
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":5665.549345641515,"edges":16,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":25105.259106421538}
+  expect known
+  scx {"area":5665.501089540416,"edges":10,"faces":7,"outcome":"warned","rank":3,"vertices":6,"volume":25105.182834922885}
+
+point cyl_chamfer_nurbs
+  note NURBS twin of cyl_chamfer: Rod, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 25105.411001. scx removes 0.22817 more (PF6268), the pin also more; target test groove_hosts.rs the_rim_chamfer_on_a_rod_and_a_torus_is_option_f, ignored while owed.
+  row PF6268
+  mode sample
+  param blend chamfer
+  param half 45.0
+  param host cylinder
+  param nurbs on
+  param rims both
+  param s 0.3
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":5665.548950761239,"edges":16,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":25105.259106421538}
+  expect known
+  scx {"area":5665.501094002324,"edges":10,"faces":7,"outcome":"warned","rank":3,"vertices":6,"volume":25105.182834922853}
+
+point cyl_chamfer_prove
+  note cyl_chamfer under Prove: option F truth 25105.411001; scx removes 0.22817 more (PF6268); target test groove_hosts.rs the_rim_chamfer_on_a_rod_and_a_torus_is_option_f, ignored while owed.
+  row PF6268
+  mode prove
+  param blend chamfer
+  param half 45.0
+  param host cylinder
+  param nurbs off
+  param rims both
+  param s 0.3
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":5665.549345641515,"edges":16,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":25105.259106421538}
+  expect known
+  scx {"area":5665.501100310762,"edges":10,"faces":7,"outcome":"clean","rank":4,"vertices":6,"volume":25105.18284062296}
+
+point cyl_chamfer_prove_nurbs
+  note NURBS twin of cyl_chamfer_prove: cyl_chamfer under Prove: option F truth 25105.411001; scx removes 0.22817 more (PF6268); target test groove_hosts.rs the_rim_chamfer_on_a_rod_and_a_torus_is_option_f, ignored while owed.
+  row PF6268
+  mode prove
+  param blend chamfer
+  param half 45.0
+  param host cylinder
+  param nurbs on
+  param rims both
+  param s 0.3
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":5665.548950761239,"edges":16,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":25105.259106421545}
+  expect known
+  scx {"area":5665.50110030795,"edges":10,"faces":7,"outcome":"clean","rank":4,"vertices":6,"volume":25105.18284070627}
+
+point torus_chamfer
+  note Torus, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 69059.89578 (1e-5). scx removes 0.22423 more (PF6268), the pin also more; target test groove_hosts.rs the_rim_chamfer_on_a_rod_and_a_torus_is_option_f, ignored while owed.
+  row PF6268
+  mode sample
+  param blend chamfer
+  param half 45.0
+  param host torus
+  param nurbs off
+  param rims both
+  param s 0.3
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":13828.09111982032,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69059.6715443762}
+  expect known
+  scx {"area":13828.091116367605,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":5,"volume":69059.6715504365}
+
+point torus_chamfer_nurbs
+  note NURBS twin of torus_chamfer: Torus, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 69059.89578 (1e-5). scx removes 0.22423 more (PF6268), the pin also more; target test groove_hosts.rs the_rim_chamfer_on_a_rod_and_a_torus_is_option_f, ignored while owed.
+  row PF6268
+  mode sample
+  param blend chamfer
+  param half 45.0
+  param host torus
+  param nurbs on
+  param rims both
+  param s 0.3
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":13828.091119820323,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69059.6715443762}
+  expect known
+  scx {"area":13828.09111562224,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":5,"volume":69059.67155043647}

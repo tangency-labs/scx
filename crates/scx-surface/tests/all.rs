@@ -66,6 +66,7 @@ mod screwed;
 mod seam_copies;
 mod seam_moved_extrusion;
 mod second_partials;
+mod sheet_gap;
 mod skinned;
 mod src_b_truth;
 mod surface_shape;

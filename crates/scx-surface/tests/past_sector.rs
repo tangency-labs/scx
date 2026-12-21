@@ -94,3 +94,39 @@ fn a_box_outside_a_cylinder_sector_is_past_its_side_and_a_far_one_proves_nothing
     let q = at(&s, 0.8, 1.0);
     assert!(s.past_sector(&around(q), 0.0, &e, 0.1).is_some());
 }
+
+#[test]
+fn one_sector_read_answers_every_box_as_past_sector_does() {
+    // Row PF6106: a trace reads the face's sector once and asks it of every square. The read
+    // sector answers each box and margin as `past_sector` and `reaches_past_sector` do, and
+    // a box astride the low side's plane reaches past it without lying past it.
+    let s: Surface = Torus::new(frame(), mm(5.0), mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let vt = s.domain().v.period().unwrap();
+    let e = over(&s, 0.0, 0.125, 0.0, vt);
+    let sector = s.sector(&e).unwrap();
+    for u in [-0.2, -0.03, 0.0, 0.06, 0.125, 0.155, 0.3] {
+        for v in [0.0, 0.25 * vt, 0.5 * vt] {
+            let b = around(at(&s, u, v));
+            for margin in [0.0, 0.1, 0.5, 2.0] {
+                assert_eq!(
+                    sector.past(&b, 0.0, margin),
+                    s.past_sector(&b, 0.0, &e, margin)
+                );
+                assert_eq!(
+                    sector.reaches(&b, 0.0, margin),
+                    s.reaches_past_sector(&b, 0.0, &e, margin)
+                );
+            }
+        }
+    }
+    // A box astride the low side's plane, 0.2 each way of it on the outer equator: some of
+    // it is past that side, not all of it.
+    let (p, q) = (at(&s, -0.006, 0.0), at(&s, 0.006, 0.0));
+    let astride = Extent3d::hull([p, q]).unwrap();
+    assert_eq!(sector.past(&astride, 0.0, 0.0), None);
+    assert_eq!(sector.reaches(&astride, 0.0, 0.0), 1);
+    // Half a turn or more: no sector to read.
+    assert!(s.sector(&over(&s, 0.0, 0.6, 0.0, vt)).is_none());
+}

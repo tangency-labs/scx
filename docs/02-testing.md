@@ -566,6 +566,18 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 | `bench-compile` | on main only, on one 32 vCPU Blacksmith runner: with the pin checked out, clippy `-D warnings` on every target of `scx-bench` and `scx-pin-record` (their own workspaces, by `--manifest-path`) and the bench crate's lib tests (section 8.1), then that the copied test inputs still match the pin |
 
 
+**Case-lab test points.** Each published case's `cases/NAME.points` (format in
+`crates/scx-lab/src/points.rs`) names whole points of its parameter space with the pin's recorded
+answer and what scx must do there: `match` the pin, be `ahead` of it (the pin refuses or is
+invalid), build a derived `truth` the pin misses (`expect truth V tol T bug SLUG`: the volume from
+a derivation written in the point's note, the pin's miss in docs/12; the pin's distance is
+reported, never failed, and its reaching V is reported so the entry is reviewed (one volume does not retire an entry
+that names other cases); PF6093), or a
+`known` failure owned by a row. CI's lab job checks them all; `scx-lab points adopt` records a
+fixed known failure as `match` or `ahead` and never rewrites a truth's V or T. `scx-lab-pin
+points twins --write` (and `points add`) writes one NURBS twin per input (mode and values), never
+for an input any truth point holds, whatever other names share it: that twin is written by hand.
+
 **Lanes.** The case lab (`crates/scx-lab`) and its viewer (`crates/scx-lab-view`) are workspaces of
 their own that the kernel never depends on, so a change only to them does not run the kernel's
 jobs. `gate`'s lane step lists the paths the change touches against the main it was made on (a
@@ -588,8 +600,8 @@ against the main it merges into still falls in that lane (`ci_lane.py` from main
 for a full run otherwise.
 
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at
-`../sc-wt/scx-pin-040be9a512` holding the public mirror tangency-labs/solidcore at a commit whose tree is
-the pin's `solidcore/` tree (`039b307379`). Its commit hash differs from the pin's, so the build scripts of
+`../sc-wt/scx-pin-3be001b3ab` holding the public mirror tangency-labs/solidcore at a commit whose tree is
+the pin's `solidcore/` tree (`8c57b2f866`). Its commit hash differs from the pin's, so the build scripts of
 `scx-bench` and the recorder accept either the pin commit or that tree. No build of the workspace needs it
 (80 QK14: the crates that link it are their own workspaces, and the difftest reads recorded answers
 and two derived copies of pin sources). Only `bench-compile` checks it out. The derivation records in file

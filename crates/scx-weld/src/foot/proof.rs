@@ -72,6 +72,10 @@ pub(super) const PROOF_HALVINGS: usize = 5;
 /// #33999: a bead round a 30 mm rod proved its feet in 512 chains from an eighth and in 264
 /// from a quarter; half a leg stopped converging near a face's end).
 const PIECE_OF_LEG: f64 = 0.25;
+/// The mark in a side's work list ([`SideWork`]) of a whole stretch between two stations
+/// tried as one piece ([`Joint::long_piece`]); not proved, it is cut into pieces of
+/// [`PIECE_OF_LEG`] ([`Joint::cut_stretch`]), never halved (the pin's `LONG_PIECE`, #35311).
+const LONG_PIECE: usize = usize::MAX;
 /// The most pieces between two of a side's stations.
 const MAX_PIECES: f64 = 1024.0;
 /// The times a piece of the rise not decided is halved.
@@ -208,7 +212,10 @@ pub(super) enum SideMiss {
 
 /// One side's pieces still to prove, the last the first along the joint, each with its two
 /// ends' toes and the times it was halved; and the stations the side started from.
-type SideWork = (Vec<(Toe, Toe, usize)>, usize);
+type SideWork = (Vec<WorkPiece>, usize);
+/// A piece of a side's work: its ends and the times it was halved ([`LONG_PIECE`]: a whole
+/// stretch tried as one).
+type WorkPiece = (Toe, Toe, usize);
 
 /// One side's proved pieces in order along the joint, the halvings they took and the
 /// stations they started from with the halved pieces' middles.
@@ -640,6 +647,53 @@ impl Joint<'_> {
         self.side_work(i, law, &solved, budget, cx)
     }
 
+    /// Both sides' pieces over `a..b` on one partition of the joint, for the consumers that
+    /// read the two feet of a piece together (the sagitta's bound, the toes' going on): each
+    /// side's [`Joint::side_pieces`] with a whole stretch tried as one ([`LONG_PIECE`], one
+    /// side's alone: a plane) cut as [`Joint::cut_stretch`] cuts it, which is the same on both
+    /// sides (the smaller leg of both and the roots' distance). The pieces paired end to end,
+    /// or `None` where a toe is not made or the two partitions' parameters differ (the pin's
+    /// `part_bound_over` cuts both feet together; t2 1221zzPO).
+    pub(super) fn paired_pieces(
+        &self,
+        law: LegLaw,
+        a: f64,
+        b: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Vec<[[Toe; 2]; 2]>>, BeadError> {
+        let mut sides: [Vec<WorkPiece>; 2] = [Vec::new(), Vec::new()];
+        for (i, cut) in sides.iter_mut().enumerate() {
+            let Ok((work, _)) = self.side_pieces(i, law, a, b, budget, cx)? else {
+                return Ok(None);
+            };
+            // side_work's list runs last to first
+            for (from, to, depth) in work.into_iter().rev() {
+                if depth != LONG_PIECE {
+                    cut.push((from, to, depth));
+                    continue;
+                }
+                let Ok(pieces) = self.cut_stretch(i, law, from, to, budget, cx)? else {
+                    return Ok(None);
+                };
+                cut.extend(pieces);
+            }
+        }
+        let [one, two] = sides;
+        if one.len() != two.len() {
+            return Ok(None);
+        }
+        let mut paired = Vec::with_capacity(one.len());
+        // last to first, as the consumers pop them
+        for (&(a1, b1, _), &(a2, b2, _)) in one.iter().zip(&two).rev() {
+            if a1.t != a2.t || b1.t != b2.t {
+                return Ok(None);
+            }
+            paired.push([[a1, a2], [b1, b2]]);
+        }
+        Ok(Some(paired))
+    }
+
     /// Side `i`'s pieces between its toes `solved`: each stretch cut into pieces no longer
     /// than [`PIECE_OF_LEG`] of the smaller leg under `law` at either end, their ends side
     /// `i`'s own toes, each at its leg under `law`.
@@ -651,33 +705,75 @@ impl Joint<'_> {
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Result<SideWork, SideMiss>, BeadError> {
-        // the smaller leg at a parameter: the weld's, or in a zone the law's there
-        let least = |t: f64| law.at(t).iter().fold(f64::INFINITY, |m, leg| m.min(*leg));
-        let mut work: Vec<(Toe, Toe, usize)> = Vec::new();
+        let mut work: Vec<WorkPiece> = Vec::new();
         for pair in solved.windows(2) {
             let &[a, b] = pair else { continue };
-            let reach = least(a.t).min(least(b.t)) * PIECE_OF_LEG;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let count = (a.root.distance(b.root) / reach)
-                .ceil()
-                .clamp(1.0, MAX_PIECES) as usize;
-            let mut from = a;
-            for j in 1..=count {
-                let to = if j == count {
-                    b
-                } else {
-                    let t = a.t + (b.t - a.t) * j as f64 / count as f64;
-                    match self.side_toe(i, t, law.leg(i, t), Some(&from), budget, cx)? {
-                        Ok(s) => s,
-                        Err(miss) => return Ok(Err(SideMiss::Foot { t, miss })),
-                    }
-                };
-                work.push((from, to, 0));
-                from = to;
+            if self.long_piece(i, law, &a, &b) {
+                work.push((a, b, LONG_PIECE));
+                continue;
+            }
+            match self.cut_stretch(i, law, a, b, budget, cx)? {
+                Ok(pieces) => work.extend(pieces),
+                Err(miss) => return Ok(Err(miss)),
             }
         }
         work.reverse();
         Ok(Ok((work, solved.len())))
+    }
+
+    /// Whether the stretch from `a` to `b` (side `i`'s stations) is first tried as one piece
+    /// ([`LONG_PIECE`]): the joint straight between them (both tangents along the chord),
+    /// support `i` a plane and the weld's legs (no shaped end's zone). There the foot runs
+    /// parallel to the root, the centred form's rate nearly vanishes, and the piece's length
+    /// does not spread the Jacobian. A guess only: a piece not proved is cut as
+    /// [`Joint::cut_stretch`] cuts it, so what is proved does not rest on it (the pin's
+    /// `FootBlend::long_piece`, #35311; its `1e-9` is the pin's).
+    fn long_piece(&self, i: usize, law: LegLaw, a: &Toe, b: &Toe) -> bool {
+        let plane = self
+            .supports
+            .get(i)
+            .is_some_and(|side| matches!(side.surface, Surface::Plane(_)));
+        let chord = b.root - a.root;
+        let length = chord.length();
+        let along = |tangent: Vec3| (tangent.dot(chord).abs() - length).abs() <= 1e-9 * length;
+        plane && law.ramp.is_none() && length > 0.0 && along(a.tangent) && along(b.tangent)
+    }
+
+    /// The stretch from `a` to `b` (side `i`'s stations) cut into pieces no longer than a
+    /// share of the smaller leg ([`PIECE_OF_LEG`], [`Joint::side_work`]), each not yet halved;
+    /// or the station of its own that is not made (the pin's `FootBlend::cut_stretch`).
+    fn cut_stretch(
+        &self,
+        i: usize,
+        law: LegLaw,
+        a: Toe,
+        b: Toe,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Result<Vec<WorkPiece>, SideMiss>, BeadError> {
+        // the smaller leg at a parameter: the weld's, or in a zone the law's there
+        let least = |t: f64| law.at(t).iter().fold(f64::INFINITY, |m, leg| m.min(*leg));
+        let reach = least(a.t).min(least(b.t)) * PIECE_OF_LEG;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let count = (a.root.distance(b.root) / reach)
+            .ceil()
+            .clamp(1.0, MAX_PIECES) as usize;
+        let mut pieces = Vec::with_capacity(count);
+        let mut from = a;
+        for j in 1..=count {
+            let to = if j == count {
+                b
+            } else {
+                let t = a.t + (b.t - a.t) * j as f64 / count as f64;
+                match self.side_toe(i, t, law.leg(i, t), Some(&from), budget, cx)? {
+                    Ok(s) => s,
+                    Err(miss) => return Ok(Err(SideMiss::Foot { t, miss })),
+                }
+            };
+            pieces.push((from, to, 0));
+            from = to;
+        }
+        Ok(Ok(pieces))
     }
 
     /// Proves side `i`'s feet over its pieces `work` ([`Joint::prove_piece`]) under `law`,
@@ -717,6 +813,15 @@ impl Joint<'_> {
                     to: a.t.max(b.t),
                     path,
                 });
+                continue;
+            }
+            // a long piece not proved: its stretch cut as it would have been, each piece
+            // proved and halved as before
+            if depth == LONG_PIECE {
+                match self.cut_stretch(i, law, a, b, budget, cx)? {
+                    Ok(pieces) => work.extend(pieces.into_iter().rev()),
+                    Err(miss) => return Ok(Err(miss)),
+                }
                 continue;
             }
             if depth >= PROOF_HALVINGS {
@@ -1506,7 +1611,8 @@ mod tests {
     }
 
     /// A side's proof is not empty. In a square corner the first side's feet at a leg of 5
-    /// are proved between three of its stations. With the last station's foot moved onto
+    /// are proved between three of its stations, one piece between each two (a straight
+    /// joint on a plane, [`Joint::long_piece`]). With the last station's foot moved onto
     /// the other branch (across the edge, on the plane's continuation) they are not: a piece
     /// stays unproved, a miss, not a pass. A station solved from the proved pieces has the
     /// feet a search finds (the closed form: the leg along each face); with a side's pieces
@@ -1536,7 +1642,10 @@ mod tests {
             .unwrap()
             .unwrap();
         let proved = j.prove_work(0, law, work, &mut budget, &cx).unwrap();
-        assert!(proved.as_ref().is_ok_and(|p| p.0.len() >= 2), "{proved:?}");
+        // the joint is straight on a plane: each stretch between stations is one piece
+        // (#35311, [`Joint::long_piece`])
+        let pieces = proved.as_ref().map(|p| (p.0.len(), p.1));
+        assert!(pieces.is_ok_and(|n| n == (2, 0)), "{proved:?}");
         let last = toes.last_mut().unwrap();
         last.foot = last.root - (last.foot - last.root);
         last.uv = Point2::new(last.foot.x, last.foot.y);

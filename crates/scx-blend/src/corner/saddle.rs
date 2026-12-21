@@ -39,13 +39,19 @@
 //! corners, three directions and two lengths each.
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 
 use super::{away, ball_round, plane_round, size_of};
+use crate::flat::Halt;
 use crate::plan::{Bend, Plan};
 use crate::{BlendAsk, CornerKind, InsertError};
+use scx_num::budget::Stopped;
+use scx_num::units::Accuracy;
+use scx_nurbs::Approach;
+use scx_surface::SurfaceError;
 
 /// How near square (a cosine) the odd edge must stand to both pair edges (the pin's `1e-6`):
 /// the first pass's cylinder then meets `A` on an exact circle square to the odd edge.
@@ -62,6 +68,11 @@ const FOLD_MARGIN: f64 = 1e-6;
 
 /// The room each pass leaves, in approximation tolerances (the pin's `10 * tol`).
 const ROOM: f64 = 10.0;
+
+/// A floor bends both ways where its lesser principal curvature is past this share of its
+/// greater ([`rolled`]): a plane's and a cylinder's lesser is nought, their NURBS images' within
+/// their nets' error of it.
+const CURVED: f64 = 1e-3;
 
 /// One saddle corner (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,6 +94,263 @@ pub(crate) struct Saddle {
     pub(crate) first: Vec<EdgeId>,
     /// Every saddle corner.
     pub(crate) corners: Vec<SaddleCorner>,
+}
+
+/// The convex rounds first where a convex round ends on a chain of concave ones (row
+/// `PF6218`): a corner of three asked edges, each a ball's circular round, one convex (`odd`)
+/// and two concave of one radius (the pair; the convex radius may differ), its other edges at
+/// the vertex only seams (both sides one face). The convex edge is a line between two flat faces
+/// (the sides, each proved a plane over its face: a plane or a NURBS image within the
+/// resolution of one), each holding one pair edge; the pair's shared face (the floor) bends both ways
+/// at the vertex, read from its own geometry, so a face and its NURBS image are one answer.
+/// The convex round runs between the sides, so once it is built the floor meets it along an
+/// arc tangent to both pair edges' pieces, and the concave ball rolls on along that arc round
+/// the convex round: every edge rounded at its asked radius, the closing of the opened body
+/// (a box's edges rounded, then its junction with a sphere, at any turn of the sphere's seam).
+/// The pin's concave N x N patch there (`SmFilletCorner::Create`'s `ConcaveNByN`) is no round
+/// of the asked radius on the sphere and leaves the corner a sharp notch where a seam runs
+/// through it (bug:pin-sphere-box-mixed-corner-not-rolled). On a floor flat one way (a plane,
+/// a cylinder, either's NURBS image) the pin's one pass stays: on a plane it is the ball's
+/// own sweep (row `PF2308`); on a cylinder the two differ and are judged under row `PF6243`.
+///
+/// Room: the convex round leaves each side along a line parallel to the convex edge, at its
+/// setback `R cot(phi / 2)` (`phi` the sides' wedge, read from the pair edges' far ends off
+/// the convex edge's line); each pair edge must reach past every such line on it (the corners
+/// at both its ends) by ten tolerances, so the first pass leaves it a piece ending on the arc.
+/// A pair edge that does not (a short link the round swallows whole, as the seam's piece next
+/// to the corner a hair off its turn) leaves the plan on the pin's one pass.
+///
+/// Taken only where every Mixed corner of the plan is one, so each pass's corners are of one
+/// convexity; the first pass is every convex asked edge. A corner whose style is the
+/// setback's ([`crate::CornerChoice::Setback`]) is none. `None` where no corner is one or
+/// another Mixed corner is not. With geometry promotion disabled (`promotes` false, row
+/// `PF6194`) the convex edge must be a stored line and the sides stored planes: no NURBS edge
+/// or side is recognized, and such a corner keeps the one pass. Work: topology, and one foot
+/// of each corner's vertex on its floor (a NURBS floor's certified search).
+///
+/// # Errors
+///
+/// A spent budget or a stop in the floor's foot; [`InsertError::Full`] where a NURBS floor's
+/// search fails inside (scx's own defect).
+#[allow(clippy::too_many_lines)]
+pub(crate) fn rolled(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &crate::BlendOptions,
+    promotes: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Saddle>, InsertError> {
+    let tol = body.resolution().approx().mm();
+    let seam = |e: EdgeId| {
+        body.edge(e).is_some_and(|edge| {
+            let mut faces = edge.fins().map(|f| f.face);
+            matches!((faces.next(), faces.next(), faces.next()), (Some(a), Some(b), None) if a == b)
+        })
+    };
+    let faces_of = |e: EdgeId| -> Vec<FaceId> {
+        body.edge(e)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
+    };
+    let same = |a: f64, b: f64| (a - b).abs() <= SAME_R * a.max(b).max(1.0);
+    // each corner, its setback and its pair edges' spans off its convex edge's line
+    let mut found: Vec<(SaddleCorner, f64, [f64; 2])> = Vec::new();
+    for c in plan.corners() {
+        if !matches!(
+            c.kind(),
+            CornerKind::Mixed | CornerKind::Meet { bend: None }
+        ) {
+            continue;
+        }
+        let v = c.vertex();
+        let blended = c.blended();
+        let of = |bend: Bend| -> Vec<EdgeId> {
+            blended
+                .iter()
+                .copied()
+                .filter(|&e| super::bend_of(plan, e) == Some(bend))
+                .collect()
+        };
+        let (convex, concave) = (of(Bend::Convex), of(Bend::Concave));
+        let (&[odd], &[a, b]) = (convex.as_slice(), concave.as_slice()) else {
+            return Ok(None);
+        };
+        if blended.len() != 3
+            || !c.others().iter().all(|&e| seam(e))
+            || !blended.iter().all(|&e| ball_round(plan, asks, e))
+            || opts.corner_style(v) == crate::CornerChoice::Setback
+        {
+            return Ok(None);
+        }
+        let size = |e: EdgeId| size_of(plan, asks, e).map(Length::mm);
+        let (Some(big_r), Some(r), Some(r_b)) = (size(odd), size(a), size(b)) else {
+            return Ok(None);
+        };
+        // one radius along the pair, so the second pass rolls one ball along the arc
+        if !same(r, r_b) {
+            return Ok(None);
+        }
+        let (fa, fb, fo) = (faces_of(a), faces_of(b), faces_of(odd));
+        let floor: Vec<FaceId> = fa
+            .iter()
+            .copied()
+            .filter(|f| fb.contains(f) && !fo.contains(f))
+            .collect();
+        let &[floor] = floor.as_slice() else {
+            return Ok(None);
+        };
+        let (Some(face), Some(at)) = (
+            body.face(floor),
+            body.vertex(v).map(scx_brep::Vertex::point),
+        ) else {
+            return Ok(None);
+        };
+        // the floor bends both ways at the vertex, whatever it is made of
+        let Some(k) = bends(face.surface(), at, budget, stop)? else {
+            return Ok(None);
+        };
+        if !bends_both_ways(k, r, tol) {
+            return Ok(None);
+        }
+        // the sides' wedge and each pair edge's span, off the convex edge's line
+        // with geometry promotion disabled (row PF6194) only a stored line is a line: a NURBS
+        // edge is not read as one, and the corner stays on the one pass
+        if !promotes
+            && !body.edge(odd).is_some_and(|x| {
+                matches!(
+                    x.shape(),
+                    scx_brep::EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                )
+            })
+        {
+            return Ok(None);
+        }
+        let Ok((dir, _)) = away(body, odd, v) else {
+            return Ok(None);
+        };
+        let end_of = |e: EdgeId| {
+            let [s, t] = body.edge(e)?.ends();
+            let o = if s == v { t } else { s };
+            if o == v {
+                return None;
+            }
+            body.vertex(o).map(scx_brep::Vertex::point)
+        };
+        let off = |e: EdgeId| -> Option<Vec3> {
+            let w = end_of(e)? - at;
+            Some(w - dir * w.dot(dir))
+        };
+        let (Some(ua), Some(ub)) = (off(a), off(b)) else {
+            return Ok(None);
+        };
+        // each side a plane over its whole face, read from its geometry: a plane, or a NURBS
+        // surface proved within the resolution of one (`flat::proved_plane`), so the convex
+        // round leaves it along a line at the setback off the convex edge's line
+        for e in [a, b] {
+            let side: Vec<FaceId> = faces_of(e).into_iter().filter(|f| fo.contains(f)).collect();
+            let &[side] = side.as_slice() else {
+                return Ok(None);
+            };
+            // with promotion disabled only a stored plane is a plane (no NURBS side is
+            // recognized), and the corner stays on the one pass
+            if !promotes
+                && !body
+                    .face(side)
+                    .is_some_and(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+            {
+                return Ok(None);
+            }
+            let Some(acc) = Accuracy::new(body.resolution().approx()) else {
+                return Ok(None);
+            };
+            match crate::flat::proved_plane(body, side, acc, budget, stop) {
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(None),
+                Err(Halt::Exhausted(x)) => return Err(x.into()),
+                Err(Halt::Stopped) => return Err(Stopped.into()),
+            }
+        }
+        let (la, lb) = (ua.length(), ub.length());
+        if !(la > 0.0 && lb > 0.0) {
+            return Ok(None);
+        }
+        // the half wedge from the sides' angle: cos phi = ua . ub
+        let cos_phi = (ua.dot(ub) / (la * lb)).clamp(-1.0, 1.0);
+        let (sin_h, cos_h) = (
+            ((1.0 - cos_phi) / 2.0).sqrt(),
+            ((1.0 + cos_phi) / 2.0).sqrt(),
+        );
+        if !(sin_h > HALF_WEDGE && cos_h > HALF_WEDGE) {
+            return Ok(None);
+        }
+        let setback = big_r * cos_h / sin_h;
+        found.push((
+            SaddleCorner {
+                vertex: v,
+                odd,
+                pair: [a, b],
+                radius: r,
+            },
+            setback,
+            [la, lb],
+        ));
+    }
+    if found.is_empty() {
+        return Ok(None);
+    }
+    // room along each pair edge for every corner's setback on it, summed
+    for (c, _, spans) in &found {
+        for (e, span) in c.pair.iter().zip(spans) {
+            let reach: f64 = found
+                .iter()
+                .filter(|(x, _, _)| x.pair.contains(e))
+                .map(|(_, setback, _)| setback)
+                .sum();
+            if !(reach + ROOM * tol < *span) {
+                return Ok(None);
+            }
+        }
+    }
+    let first: Vec<EdgeId> = plan
+        .chains()
+        .iter()
+        .filter(|c| c.bend() == Bend::Convex)
+        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::edge))
+        .collect();
+    Ok(Some(Saddle {
+        first,
+        corners: found.into_iter().map(|(c, _, _)| c).collect(),
+    }))
+}
+
+/// The principal curvatures of `surface` at `p`'s foot on it
+/// ([`scx_surface::Surface::principal_curvatures`]); `None` where it has no normal there.
+fn bends(
+    surface: &scx_surface::Surface,
+    p: scx_num::vector3d::Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, InsertError> {
+    let uv = match surface.invert(p, None, None, budget, stop) {
+        Ok(uv) => uv.into_foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+        Err(SurfaceError::Stopped) => return Err(Stopped.into()),
+        Err(_) => return Err(InsertError::Full),
+    };
+    Ok(surface.principal_curvatures(uv, [Approach::Above; 2]))
+}
+
+/// Whether principal curvatures `k` bend a floor both ways for a ball of radius `r` at
+/// tolerance `tol`: each resolved, bending the floor by more than twice the tolerance across
+/// the ball's width (`|k| r^2 / 2 > 2 tol`, past any rounding of a flat direction: a plane's
+/// NURBS image reads 1e-17), and the lesser past [`CURVED`] of the greater.
+fn bends_both_ways(k: [f64; 2], r: f64, tol: f64) -> bool {
+    let (lo, hi) = (k[0].abs().min(k[1].abs()), k[0].abs().max(k[1].abs()));
+    lo * r * r / 2.0 > 2.0 * tol && lo > CURVED * hi
 }
 
 /// A corner read as a saddle before the room checks across corners.
@@ -665,5 +933,68 @@ mod tests {
         assert_eq!(planned(&b, &asks(&e, &[2.0, 2.0, 1.0])), None);
         let s = planned(&b, &asks(&e, &[2.0, 2.0, 1.5])).unwrap();
         assert_eq!(s.first, vec![e[2]]);
+    }
+
+    /// The floor's reading is one answer for a surface and its NURBS image (row `PF6218`, t2
+    /// 1221zzQA): a tilted plane (its image's curvatures read 1e-17) and a cylinder (one way
+    /// flat) never bend both ways, in either form; a sphere of radius 10 does, in either form.
+    /// Read at a point inside each image's box, a ball of radius 1 at tolerance 1e-6.
+    #[test]
+    fn a_floor_bends_both_ways_alike_in_either_form() {
+        use scx_num::extent2d::Extent2d;
+        use scx_num::frame::Sense;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Vec3;
+        use scx_surface::{Cylinder, Plane, Sphere, Surface};
+        use std::sync::Arc;
+        let f = Frame::new(
+            Point3::new(1.0, -2.0, 0.5),
+            Vec3::new(0.2, 0.3, 1.0),
+            Vec3::new(1.0, 0.0, -0.2),
+        )
+        .unwrap();
+        let mm = Length::from_mm;
+        let boxed = |u0, v0, u1, v1| Extent2d::from_bounds(u0, v0, u1, v1).unwrap();
+        let plane = Plane::new(f);
+        let cyl = Cylinder::new(f, mm(2.0), Sense::Forward).unwrap();
+        let ball = Sphere::new(f, mm(10.0), Sense::Forward).unwrap();
+        let (pb, cb, sb) = (
+            boxed(0.0, 0.0, 6.0, 6.0),
+            boxed(0.2, 0.0, 1.2, 5.0),
+            boxed(0.1, 0.2, 0.6, 0.9),
+        );
+        let kinds = [
+            (
+                Surface::Plane(plane),
+                Surface::Nurbs(Arc::new(plane.to_nurbs(&pb).unwrap())),
+                pb,
+                false,
+            ),
+            (
+                Surface::Cylinder(cyl),
+                Surface::Nurbs(Arc::new(cyl.to_nurbs(&cb).unwrap())),
+                cb,
+                false,
+            ),
+            (
+                Surface::Sphere(ball),
+                Surface::Nurbs(Arc::new(ball.to_nurbs(&sb).unwrap())),
+                sb,
+                true,
+            ),
+        ];
+        for (exact, image, over, both) in kinds {
+            for at in [0.0, 0.3, 0.7] {
+                // (0, 0), (0.3, 0.3), (0.7, 0.3) of the box
+                let uv = over.evaluate(at, at.min(1.0 - at));
+                let p = exact.point(uv);
+                for s in [&exact, &image] {
+                    let k = bends(s, p, &mut Budget::unlimited(), &Stop::new())
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(bends_both_ways(k, 1.0, 1e-6), both, "{s:?} at {p:?}: {k:?}");
+                }
+            }
+        }
     }
 }

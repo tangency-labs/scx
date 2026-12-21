@@ -110,23 +110,90 @@ fn f20(b: &Brep) -> Brep {
 /// (docs/12 `closed-chamfer-varying-wedge-undersized`).
 const TRUTH_F20_VOLUME: f64 = 106_438.755_095;
 
+/// F20's faces, edges and vertices past the body before it: the pin's (6, 13, 7) and the
+/// split of the link on F6 at its two spine joints (row PF6113), two faces, six edges and four
+/// vertices.
+const F20_COUNTS: (usize, usize, usize) = (8, 19, 11);
+
 /// Rows PF4066 and PF4306: the three links of the closed equal chamfer each take their own
 /// wedge, so their setbacks are held stationwise (the pin's #30839, `offsets_vary`). The
 /// link on F6 (edge 125) then rolls off F6 over the smooth seam E12 onto the plane F2 part
 /// way along and back onto F6 before its join at V78: chained roll-on pieces, as the pin's
 /// `ProcessRollOver` splits the fillet at each tangent crossing. The c1 link at V78 joins at
-/// its crossing against the piece back on F6; F6 is split in two. The pin's counts, ruling
-/// D59's volume ([`TRUTH_F20_VOLUME`]), Full clean.
+/// its crossing against the piece back on F6; F6 is split in two. Row PF6113 (t2 1221zzNF
+/// design A): the link on F6 runs on past the rim's spine joints at t 0.00544 and 29.64113,
+/// 0.19 and 0.14 short of its corners, where D59's section changes law, and is split at each
+/// joint's section: a rib edge and a vertex on each rail, two faces, six edges and four
+/// vertices past the pin's counts ([`F20_COUNTS`]); ruling D59's volume
+/// ([`TRUTH_F20_VOLUME`]), Full clean.
 #[test]
 fn f20_chamfers_the_rim_with_the_pins_counts_and_the_along_volume() {
     let b = before_f20();
     let (f0, e0, v0) = counts(&b);
     let body = f20(&b);
-    assert_eq!(counts(&body), (f0 + 6, e0 + 13, v0 + 7));
+    assert_eq!(
+        counts(&body),
+        (f0 + F20_COUNTS.0, e0 + F20_COUNTS.1, v0 + F20_COUNTS.2)
+    );
     let found = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
     assert!(found.is_clean(), "{found:?}");
     let v = vol(&body);
     assert!((v - TRUTH_F20_VOLUME).abs() <= 2e-3, "{v}");
+}
+
+/// Row PF6113 (t2 1221zzOZ): each rail F20's ribs cut keeps one provenance across the cut.
+/// Each of the four rail pieces past a rib (0.19 or 0.14 long) is created with the same
+/// origins as the rail it continues, so a pick of the whole rail resolves to both pieces.
+#[test]
+fn f20s_rail_pieces_past_its_ribs_keep_the_rails_origins() {
+    let b = before_f20();
+    let ask = BlendAsk {
+        edges: F20_PICKS.iter().map(|p| edge_near(&b, *p)).collect(),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(5.0))),
+        section: Section::Chord,
+    };
+    let done = with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx))
+        .unwrap_or_else(|e| panic!("{e} {e:?}"))
+        .done;
+    let body = &done.body;
+    let ends = |e: EdgeId| {
+        let x = body.edge(e).unwrap();
+        [x.start().id(), x.end().id()]
+    };
+    let chord = |e: EdgeId| {
+        let [a, b] = ends(e).map(|v| body.vertex(v).unwrap().point());
+        (a - b).length()
+    };
+    // each piece past a rib, by a point inside it
+    let pieces = [
+        E148_PICK,
+        [-14.055, -13.093, 23.956],
+        [-17.840, -16.363, 28.966],
+        [-17.840, -16.363, 8.634],
+    ];
+    for at in pieces {
+        let p = edge_near(body, at);
+        assert!(chord(p) < 0.2, "{p:?}");
+        // at the rib's vertex three edges meet: the piece, the rib (7.0757) and the rail
+        let mut whole = None;
+        for v in ends(p) {
+            let others: Vec<EdgeId> = body
+                .edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&x| x != p && ends(x).contains(&v))
+                .collect();
+            if others.iter().any(|&x| (chord(x) - 7.0757).abs() < 1e-3) {
+                whole = others.into_iter().find(|&x| chord(x) > 15.0);
+            }
+        }
+        let w = whole.unwrap_or_else(|| panic!("{p:?}: no rail at its rib"));
+        let (ow, op) = (done.changes.edges.origins(w), done.changes.edges.origins(p));
+        assert!(
+            ow.is_some_and(|o| !o.contains(scx_brep::Origin::Free)),
+            "{w:?}: {ow:?}"
+        );
+        assert_eq!(ow, op, "{w:?} {p:?}");
+    }
 }
 
 /// F21's picks, SolidCraft's saved points.
@@ -204,20 +271,59 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
 /// are built. The op is refused once they are, over E132's lunes whose feet stand within the
 /// resolution (D64's shared foot for a whole lune, not built yet), before insert reaches
 /// E134's clipped lunes (insert refuses those as `Uninserted`, s4e3c-3). t2 1218zzBI
-/// (interim B): 13.95889 is a ridge joint, not a valley; the plan refuses E134's chain there
+/// (interim B): 13.95889 is a ridge joint, not a valley; the plan refused E134's chain there
 /// (`KnotLine`, [`e134_alone_refuses_its_ridge_joint_past_the_tolerance`]) before any net.
+/// Row PF6113 (t2 1221zzNF design A) splits F20's chamfer at its spine joints' sections, so
+/// F21's picks end at the ribs' vertices (E128, 0.144, is E134's rail past the rib): F21 is
+/// refused first as too large, naming 0.203 its own build at that size shows to build
+/// (`TooLarge` on edge 130), and the picks at that size build; with the rails' pieces past
+/// the ribs it names no size.
 #[test]
-fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
+fn f21_under_sample_refuses_as_too_large_at_the_chamfers_ribs() {
     let b = f20(&before_f20());
     match f21_under(&b, Proofs::Sample) {
         Ok(_) => panic!("F21 built"),
-        Err(e) => {
-            let d = format!("{e:?}");
-            assert!(
-                d.contains("Rail { edge: EdgeId(134), cause: KnotLine { t: [13.95888"),
-                "{e} {d}"
-            );
+        Err(scx_blend::InsertError::TooLarge { edge, fits, .. }) => {
+            assert_eq!(edge, EdgeId::from_raw(130));
+            assert!((fits - 0.203_018).abs() < 1e-6, "{fits}");
+            // t2 1221zzQH: the size named builds on the same picks
+            let ask = BlendAsk {
+                edges: F21_PICKS.iter().map(|p| edge_near(&b, *p)).collect(),
+                size: Size::Radius(Length::from_mm(fits)),
+                section: Section::Circle,
+            };
+            let doc = Document::default();
+            let mut settings = Settings::new();
+            settings.proofs = Proofs::Sample;
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let built = blend_with(&b, &[ask], &BlendOptions::default(), &mut cx)
+                .unwrap_or_else(|e| panic!("F21 at {fits}: {e} {e:?}"))
+                .done
+                .body;
+            assert!(vol(&built) < vol(&b), "{fits}");
         }
+        Err(e) => panic!("{e} {e:?}"),
+    }
+    // t2 1221zzOZ: the whole selection, F21's picks with the rails' pieces past the ribs
+    // (E128 and E148), is refused naming no size: none is shown to build
+    let mut edges: Vec<EdgeId> = F21_PICKS.iter().map(|p| edge_near(&b, *p)).collect();
+    edges.extend([[-14.055, -13.093, 23.956], E148_PICK].map(|p| edge_near(&b, p)));
+    assert_eq!(edges[3..], [EdgeId::from_raw(128), EdgeId::from_raw(148)]);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(6.1)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = Proofs::Sample;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match blend_with(&b, &[ask], &BlendOptions::default(), &mut cx) {
+        Ok(_) => panic!("F21 with its rails' pieces built"),
+        Err(scx_blend::InsertError::TooLarge { fits, .. }) => assert!(fits == 0.0, "{fits}"),
+        Err(e) => panic!("{e} {e:?}"),
     }
 }
 
@@ -320,47 +426,43 @@ fn e134s_end_cap_cuts_two_lunes_and_shares_the_second_ones_foot() {
 /// Fillet5's first pick (Brett's hell.sc): E136, the inner-loop edge on ruling D59's F20.
 const E136_PICK: [f64; 3] = [-20.839, -7.843, 13.970];
 
+/// The piece of E136's rail past F20's rib at t 29.64113 (row PF6113): E148, 0.144 long.
+const E148_PICK: [f64; 3] = [-14.055, -13.093, 13.644];
+
 /// Row PF5338 s3: E136 alone at 6.1 under `Proofs::Sample`. Row PF5581: E136 is a spline whose
 /// knots of full multiplicity turn it by more than the tolerance over the ball's centre distance
 /// (6.66 off the edge, tol 5e-6), so its stations' feet jump there and the run takes the centre
-/// curve's route (the pin cannot run D59's F20). Marching up it meets the chamfer's knot line at
-/// t 29.59093, where the far piece's foot reaches the line with the near piece's still 0.0313
-/// short of it on its own side: the far foot crossed first, a valley. t2 1218zzCA: each piece's
-/// knot is its own station (before, the far station was copied into both and the join, feet
-/// 0.0313 and centres 1.5e-4 apart, went unchecked; the march then stalled at 31.6395). No
-/// change-over with each foot on its own side is bracketed on the step (the near ball stands
-/// into the far ball's tangent plane at both the march's knot, 4.1e-4, and the near foot's
-/// crossing, 1.2e-4), so the joint is the two stations, past the tolerance: refused by the
-/// pin's Defect, typed (`KnotLine`).
+/// curve's route (the pin cannot run D59's F20). Before row PF6113 the march met the chamfer's
+/// knot line at t 29.59093 inside the one face, a valley, refused as the pin's Defect
+/// (`KnotLine`). Row PF6113 (t2 1221zzNF design A) splits F20's chamfer at that joint's
+/// section: E136 now ends at the rib's vertex on the hole wall (-14.104, -13.041, 13.641), the
+/// rail's last 0.144 its own edge E148. The round of E136, alone or with E148, is refused as too
+/// large at a fit of 0.228 its own build does not show, so it names no size (`TooLarge`, fits 0).
 #[test]
-fn e136_is_refused_at_its_valley_on_its_centre_curve() {
-    use scx_blend::{InsertError, PlanError, TraceError};
-    use scx_surface::blend::RailError;
+fn e136_is_refused_at_the_chamfers_rib_naming_no_size() {
+    use scx_blend::InsertError;
     let b = f20(&before_f20());
-    let ask = BlendAsk {
-        edges: vec![edge_near(&b, E136_PICK)],
-        size: Size::Radius(Length::from_mm(6.1)),
-        section: Section::Circle,
-    };
-    let doc = Document::default();
-    let mut settings = Settings::new();
-    settings.proofs = Proofs::Sample;
-    let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    match blend_with(&b, &[ask], &BlendOptions::default(), &mut cx) {
-        Ok(_) => panic!("E136 built"),
-        Err(InsertError::Plan(PlanError::Trace {
-            cause:
-                TraceError::Rail {
-                    edge,
-                    cause: RailError::KnotLine { t },
-                },
-            ..
-        })) => {
-            assert_eq!(edge, EdgeId::from_raw(136));
-            assert!((t[0] - 29.590_93).abs() < 1e-5 && t[0] == t[1], "{t:?}");
+    let (e136, e148) = (edge_near(&b, E136_PICK), edge_near(&b, E148_PICK));
+    assert_eq!((e136, e148), (EdgeId::from_raw(136), EdgeId::from_raw(148)));
+    for edges in [vec![e136], vec![e136, e148]] {
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size: Size::Radius(Length::from_mm(6.1)),
+            section: Section::Circle,
+        };
+        let doc = Document::default();
+        let mut settings = Settings::new();
+        settings.proofs = Proofs::Sample;
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match blend_with(&b, &[ask], &BlendOptions::default(), &mut cx) {
+            Ok(_) => panic!("{edges:?} built"),
+            Err(InsertError::TooLarge { edge, fits, .. }) => {
+                assert_eq!(edge, e136, "{edges:?}");
+                assert!(fits == 0.0, "{edges:?}: {fits}");
+            }
+            Err(e) => panic!("{edges:?}: {e} {e:?}"),
         }
-        Err(e) => panic!("{e} {e:?}"),
     }
 }
 
@@ -428,7 +530,7 @@ fn f21_under_prove_builds_the_sample_body() {
 /// central difference across that knot, no span across it met the tolerance, and the
 /// march crept to a stall (`trace_stalled` at t 29.6411343) where Prove builds. The sampled
 /// knot now reads its own piece and the sampled march ends a span at such a knot, so Sample
-/// builds Prove's body: the pin's counts, ruling D59's volume, Full clean.
+/// builds Prove's body: [`F20_COUNTS`], ruling D59's volume, Full clean.
 #[test]
 fn f20_under_sample_chamfers_the_rim_as_prove() {
     let b = before_f20();
@@ -450,7 +552,11 @@ fn f20_under_sample_chamfers_the_rim_as_prove() {
             .body;
         let v = vol(&body);
         let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
-        assert_eq!(counts(&body), (f0 + 6, e0 + 13, v0 + 7), "{proofs:?}");
+        assert_eq!(
+            counts(&body),
+            (f0 + F20_COUNTS.0, e0 + F20_COUNTS.1, v0 + F20_COUNTS.2),
+            "{proofs:?}"
+        );
         assert!(found.is_clean(), "{proofs:?}: {found:?}");
         assert!((v - TRUTH_F20_VOLUME).abs() <= 2e-3, "{proofs:?}: {v}");
     }

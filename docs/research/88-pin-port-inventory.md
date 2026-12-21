@@ -140981,3 +140981,309 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
   dependencies).
 - sampled: none. retries: none. slow-downs: none (op instructions:u, release, best of 3: can widened at its top
   4.30M against the pin's 271M, box top raised 1.51M against 58M).
+
+## PF5959 as built (12-20, area-bitten-disc-1): the bitten disc rolled past with a spindle round
+
+- Case: the disc r 50, z 0..20, bitten by r 10 on its rim (case lab `disc_rim_overflow`, the peer's
+  `A_disc_bite_r30_roll_past` and `_keep_edges`), the top arc rounded r 30. The ball's centre (20, -10) is nearer the
+  axis than its radius: the round is a spindle torus's apple band. scx refused both laws (`blend_unrolled`); the pin
+  builds 105557.40933118832 under both (its outline takes no open arc and rolls past).
+- RollPast (`outline.rs` `rolled`): the open-arc turn now takes a spindle's apple band (the ball's centre off the axis;
+  the arc from F out to X runs away from the axis, so off it). `scx_make::revolve` already turns such an arc as the exact
+  revolution of the arc (its NURBS generator); `on_edge::is_round` now reads that revolution
+  (`Revolution::spindle_within`, the apple, centre/axis/radii as the ball's) as `ExactRound::Spindle`, built by the new
+  `SpindleRound::new` (scx-surface, sense read from the face's normal against the tube's centre).
+- KeepEdges (`rolled`): a round rolls past wherever the outline does not take it (`touch`, the port of the pin's
+  `fillet_outline` whole), not only where `decide` finds no ball. The pin's outline gives a decided ball up when its
+  torus would reach the axis (`fillet_outline.rs` "a turned ball clear of the axis (its round a ring torus)", ported in
+  `touch`) and then rolls past; scx now does the same, so KeepEdges at r 26..30 on the bitten disc rolls past.
+- Result: 105557.40933118825 (pin 105557.40933118832, quadrature 105557.409335), 4 faces, Full clean, both laws.
+- Not done: a bite centred on the turn's seam ((50, 0), r 30) builds at the derived volume (1e-15) but the Full check
+  leaves the top plane / spindle band pair undecided (SsiRefused Unresolved): suggested row (T/Q).
+- forgone: the keep law (ball through the bottom rim) as a spindle band past r 25.27864045 (= 70 - sqrt(2000), where
+  the kept ball's centre circle 50 - sqrt(40 r - 400) reaches r; r 30: 114144.152095 kept vs 105557.409331 rolled);
+  the pin and scx's outline both give it up there. Suggested row (X), a guaranteed rim-keeping mode for the owner.
+- Review 1220zzLM: KeepEdges is documented as an outline preference (`EdgeOverflow::KeepEdges`), and an open arc it
+  rolls past is named by `NotHonoured::EdgeRolledPast` on the pick (its faces `MadeBlend::Rolled`). The test
+  `keep_edges_keeps_the_rim_up_to_the_kept_torus_reaching_the_axis` brackets the switch at +-0.02: kept below (the
+  bottom circle r 50, `OnEdge`, keep-law volume), rolled above (`Rolled`, the warning, rolled-past volume); the limits
+  there are 120913.35 and 118009.10 (the result jumps).
+- sampled: none. retries: none. pin-shape: none. splits: none.
+- slow-downs: under KeepEdges an open arc the keep route declined reads the outline (`touch`) a second time in
+  `rolled` (`// perf:` there); not measured.
+
+## PF5937 as built (12-20, area-stadium-taper-1): a line leaving a circle near its tangent point drafts
+
+- Case: `tapered_stadium` with the right-hand line starting `offset` along itself past circle a's tangent point
+  (a corner of `offset / R` radians). scx refused at 1e-5 and 1e-3 (SeamMissing, node 0), built at 1e-6 and
+  7.46e-5 by the rounding of the section's parabola test; the pin builds all (8 faces, 18 edges).
+- Cause: the line's wall leans by the draft as the cone's generators do, so the plane is parallel to a generator
+  and the seam is a parabola. Near the tangent point the plane is within the tolerance of the cone over a strip
+  about the tangent generator, and `section_by_plane` took that generator for the touch (or, by the sign of a
+  rounded `e`, a hyperbola too long for its precision): the joint lies off it by the offset.
+- scx: `scx_taper::extrude` `Build::line_circle_seam` writes every line-circle joint's seam from the joint's
+  own motion: `s^2 = rho^2 - a^2 = A + B h` (linear in `h` since both move by `t h`), the parabola of focal
+  `|B| / (4 |w|)` along the wall's rise `w`, each end's parameter from its height. A focal at or below
+  `EFF_ZERO` (`Parabola::new`'s floor: offsets below about 2e-5 here) is written as its chord, within the
+  parabola's sagitta `(s1 - s0)^2 / (4 |s1 + s0|)` (2.5e-9 mm at 1e-5), refused above the tolerance.
+  Circle-circle joints keep the radical-plane section. Not a pin port: the pin rules NURBS walls between the
+  profile and its offset (`create_taper_extrude_with_refusal`); scx's exact-conic route is kept and fixed.
+- Truth: the tangent stadium less the sliver the line cuts off, `L o^2 h / (4 R)` (7.5e-6 mm3 at 1e-3);
+  scx and the pin agree with it to 1e-9 at every lab offset.
+- Tests: `scx-taper/tests/extrude.rs` `a_line_leaving_a_circle_off_its_tangent_point_drafts_at_any_offset`
+  (a `D` at offsets 0 to 1e-2: 6 faces, Full clean, volume to 1e-11 of the section's integral, seam on both
+  walls to 1e-9). Lab points offset_1e_5 and offset_1e_3 adopted (known -> match).
+- sampled: none. retries: none. slow-downs: none measured (a closed form replaces one SSI section per
+  line-circle joint).
+
+## PF6138 as built (12-20)
+
+- Case: Brett's `cylinder_out_of_nowhere` (block 100 x 40 x 40, notch y 0..10, z 20..40), Fillet1 on the lip's two
+  outer edges past 10: refused naming 9.99 (the faces' fit, `fit::largest_size_on_its_faces`, less the pin's fit
+  margin, `plan::FIT_MARGIN`, #24528), though 10 (min(t, h/2), the half-round nose) builds on both kernels.
+- scx: `fit::Sized::Fit` carries a `fit::Bound`. `UsedUp` where every face bounding at the least size is a used-up
+  strip (`fit::strip_used_up`): the ball of a radius or chord (not `FitKind::Scale`, whose factor is not in mm) rolls
+  unrolled between two planes about an exact `Curve::Line`; the face's one loop is the blended edge, one far edge (the
+  only edge sized on it, an exact line whose direction is parallel to the edge's within `EFF_ZERO`) and two side
+  edges, each joining an end of the blended edge to an end of the far one. The rail at the bound then lies on the far
+  edge from side to side and the face goes whole. Decided from the geometry, no trial build. Revised after t2's
+  1221zzMO hold: the first cut accepted any parallel-within-accuracy edges, so a far wall of two edges meeting at a
+  ridge 9e-6 off straight was named at 10 and built an edge along the two-edge chain (`EdgeAlongChain`). Revised
+  again after t2's 1221zzNE hold: a direction within `EFF_ZERO` still drifts in place over a long edge (25,000,000 mm
+  at a sine of 8e-13 moved the far edge two zones, and the 10 named was refused), so the ends must show it too
+  (`fit::translated`, after t2's 1221zzNU hold): the far edge must be the blended edge exactly translated, each side
+  edge's far end less its blended end the same vector at both ends, compared exactly (`eft::two_sum` of the cross
+  sums); else open. A first cut allowed `gamma(16)` of the largest coordinate, and a drift under it (2e-8 over
+  25,000,000 mm, 1e-6 over 1,000,000,000 mm) read as none: named 10.000000000000004, then refused past the end face.
+  Rounded rotated strips may now stay open (9.99, builds); exactly translated rotated ones (3-4-5) are used up.
+  `insert.rs::LeastFit::offer` names a used-up bound itself and an open one less the margin, as before; the other
+  `offer` sites (rolled ends, reaching fit, corners) stay open. `fit_search::candidate_under` is unchanged: a refusal
+  naming its bound leaves no candidate under it (`None`, tested). `insert.rs::folds_past_fit` (the
+  `fit-named-below-a-rollover` exception) probes the bound itself plus one margin, carried from `LeastFit` apart from
+  the size shown (`faces_fit_bounded`); the first cut probed the shown size plus two margins, so a used-up strip 2
+  wide before a rim of 2.03 probed 2.02, past the 2.015 rollover window, and named 2.00 though 2.01 builds (t2
+  1221zzNE). As before, the probe is no proof that no shorter window builds.
+- Bounds that moved (each named size builds, tested): the lip 9.99 -> 10; L bracket inside bend 34.99 -> 35
+  (`edge_contact`, `sc_sides`); stepped bar's floor 2.99 -> 3 (`rails_off_faces`); window chamfer 2.99 -> 3
+  (`sc_blend_fit`); L sheet round and chamfer 9.99 -> 10 (`sheet_l_fit`); strip before a rim 1.99 -> 2
+  (`tangent_rollover`); top before a tangent round 6.99 -> 7 (`tangent_round_fit`).
+- Pin: unchanged (names the bound less its margin): docs/12 `pin-fit-named-under-a-used-up-face`.
+- tests: `tests/fit_exact_bound.rs` (lip names 10 and builds at the closed form; the drag limit and the search
+  over built sizes stop at 10; open-bound controls, a far wall with a ridge 5 off and one 9e-6 / 5e-6 off straight
+  under Prove and Sample, named confirmed built or not, name 9.99, Full-clean; a lip over a lower step, a convex
+  far edge, names 10 and is Full-clean; t2's 25,000,000 mm strip drifting 0.00002 or 2e-8, and a 1,000,000,000 mm one
+  drifting 1e-6, name 9.99, held 10 wide names 10, turned 3-4-5 names 10, turned 30 degrees names a size that
+  builds, each Full-clean; `tangent_rollover` strip 2 before a rim of 2.03 names no size, 2.01 builds Full-clean at the
+  closed form). Each changed test now checks Full-clean at the size named.
+- sampled: none. retries: none. slow-downs: six exact sums per strip face sized on a planar ball's faces (not
+  measured: no build or search added). splits: none (one law: a bound is named less the margin unless it is
+  shown used up). forgone: none.
+
+## PF6100 slice 2 as built (12-20): marched ribs are cubics
+
+- Pin: `srf_srf_intersection` / `sm_TwoPntsIntersection` (the march behind `calc_nx2_vert_fillet_x_fillet`'s
+  mitre) fits a cubic through its marched points at the approximation tolerance. scx's `rib_march::between`
+  emitted a degree-1 polyline instead (each step's pcurves a parabola), its steps held by the chord's sag and a
+  0.9 degree turn; toward a tangent end the sag was held to a tenth of the tolerance, so `box_sphere_cap`'s mitres
+  came out 706 spans each, and every outer Gauss-Kronrod piece of the round's area and volume ran per span.
+- scx now (one implementation, `rib_march::between` for every caller): each step is a cubic Hermite span on the
+  chord-length parameter, the curve's end rates the unit tangents `n_A x n_B` and each pcurve's the surface's
+  parameter rates along them (`Rate`), so curve and both pcurves share one strictly increasing parameter with
+  end derivatives scaled by each knot interval. A step is kept where the span's readings at the middle and at
+  `y^2 = 1/5` (the odd residual `(1-y^2)^2 y` is nothing halfway) stand within `FIT` x tol of the cut (a point
+  corrected across the span's tangent) and each lifted pcurve within it of the curve (`Pair::span`,
+  `span_largest`). `FIT` = `TANGENT_SAG`^2 = 0.01. The rib is the C1 cubic through the states
+  (`cubic_rib`: double knots where both sides' rates are one, triple where a close's straight piece follows).
+- ALGORITHM DIFFERS FROM THE PIN: the pin fits its cubic through its marched points at the approximation
+  tolerance; scx builds Hermite spans from corrected states and their exact rates, adaptively, to a budget a
+  hundredth of the tolerance. The pin's cubic is what makes its area 1.36e-5 high per round
+  (docs/12 `pin-round-area-high-on-box-sphere-cap`).
+- Tangent ends close by their chord, as before (`Land::Close`; RD53, PF4046 and the arc rescue unchanged). PF6150
+  (12-21): a first build landed the last span along the cut's branch direction at the end (the null directions of
+  `II_A - II_B`); `hair_off_end` showed why that is wrong. At the tolerance the two surfaces stand within it of each
+  other over `sqrt(2 tol / k)` round a tangent end (~5e-3 mm there), so the cut is not resolved there: a standoff
+  under the tolerance (1e-7) splits the crossing and the exact cut passes 1.6e-3 from the end, never through it. The
+  chord within the tolerance on both surfaces is the cut there; the branch direction is a property of exact
+  surfaces only. That build refused 10 CI cases; removed.
+- Downstream of the cubics (PF6150): `in_face_box` reads a marched pcurve's points at its knots and span eighths,
+  not its poles (a cubic's poles stand off it). `notch_wall_rim`'s crossing pieces now run on their edges' curves
+  (row PF5771: `edge_carries` saw the polyline ribs' 7e-4 rad corners and refolded them), 18 faces for 20, one face
+  per link as the pin.
+- Retired: `CHORD_COS` (the polyline's corners) and the step's 0.9 degree `TURN` (now `CLOSE_TURN`, the step's
+  bound before PF2117); `TURN` still governs a close's pieces and `pass_over`. Kept: heading, landing (within
+  tol of the far end), progress (0.25h < step <= 2h), `Marched.gap` (now the span readings' largest), the owed
+  reason, budget charges and stop semantics. The strip check (`Strip::holds`) now reads the pcurve at each
+  span's quarters as well as the states.
+- Measured (one host, release scx-lab example probe, Sample; Prove within 10 %): box_sphere_cap default build 0.080 ->
+  0.025 s, volume 0.23 -> 0.011 s, area 0.18 -> 0.009 s. The pin on the same host (scx-lab-pin --timing): build 1.1 s,
+  both measures 0.033-0.043 s. Area 2290.5112081035 -> 2290.5112080131 (truth 2290.511207580: 5.2e-7 -> 4.3e-7 high),
+  volume 7895.88737189 unchanged to 1e-10. At `FIT` 0.1 the area is 6.0e-6 high (fails the 1e-6 test); at 0.001,
+  6.3e-8 high, volume and area 0.017 / 0.013 s. The area test stays at 1e-6 (2.3x over the measured error).
+- Census: branch CI 1 (Touch landing) refused tangent-end and run-on ribs; PF6150 state in the handoff note
+  area-measure-cost-2 (sc_d3_rounds boss-to-drafted-wall and hex_nut_corner sample still open).
+- sampled: the site is unchanged (`rib_march::between`, Owed RibTrace / RibTangentEnd, ScxRetry where the Close route
+  retries), Sample and Prove the same march. retries: none added; the RD53/PF4046 closes run on tangent ends as before.
+  slow-downs: three corrections per step instead of one (far fewer steps).
+
+## PF6150 round 3 as built (12-21, area-measure-cost-2): the chained piece meets the join link's section
+
+- Cause (hex_nut corner, one_corner_rounds_under_sample, RollOn): the roll-on of run 121 across both
+  seams (row PF5535, `roll_on::chained`) marched its last piece to run 121's own station plane at the
+  join, while the short cylinder/plane link 122 starts on its own station plane at the vertex. Both
+  balls lie on the same supports, so they are one ball only where the two planes are one; with the r 1
+  rounds' ribs C1 cubics the planes tilt apart and the feet read 1.26e-5 apart (tol 5e-6), so no link
+  met the piece. On polyline ribs the two read one ball by accident.
+- Fix: `chained` passes `join_link_section` (the station of the link at the join whose faces are the
+  piece's, `joined_section`) to `march_piece`, as `roll_on::piece` already does (row PF5769): the
+  pin's one Join section (`calc_join_section`), read by both. No tolerance changed.
+- Faces 26 -> 25: the piece and link 122 (one pair of supports, a Join between them) now form a net
+  group (row PF2489) whose joined march holds (on main it declined), so insert merges them across
+  the Join rib. Volume 0.0262668779 (main 0.0262668780, truth 0.02626677); Full clean.
+  Picture: coord pictures PF6150/hex_nut_corner_join.png. The pin probe's count was 26.
+- Count files: 27 fillet progress lines bless `owed=RibTangentEnd` (was SideFaceTurn; ScxRetry for
+  851#3): same rank, pin built, no volume flag.
+- sampled: none new. retries: none new. slow-downs: none measured.
+
+## PF6231 as built (12-21, run-on-end-face-1; stacked on PF6150's area-measure-cost-2)
+- Case: sc_d3_rounds `a_boss_to_drafted_wall_round_after_the_floor_round_builds_alike_on_both_sides`. With true
+  (cubic) ribs the boss/wall round's lower end runs on past the vertex where its edge continues into the floor
+  round's 0.0175 mm wall/torus edge (`run_on_leaves`, the pin's `run_on_leaves_the_part`, reads the torus tube's
+  curvature), so the end is cut by both floor rounds (End on end face, chain of two faces meeting along their
+  crease), as the pin's End hands it to its global merge (`EndEdges::GlobalMerge`, end.rs, after the corner's
+  `extend_before`/`extend_after` past the end by `surface_extension_factor`).
+- Cause: the rails end 0.012 apart along the spine (the wall drafted 1 degree), and the net was run on past an end
+  cut by a chain (`ready`'s `ahead`, row PF2359) only where the rails end at one station. The crease lies wholly
+  past both rails' ends (it crosses the round 0.4 below them), so on the net over the run alone the crossing search
+  found only the crease's continuation upward (z 7.36), which cut_between then refused 1.09e-2 off the face.
+- Port: `ahead` runs the net on wherever every shared edge of the chain lies past the farther rail end's station
+  (`chain_past`), rails at one station or apart; the pin traces every such end past it. The crossing is then found on
+  the crease (z 6.59612, the pin's vertex to 7e-6) and the two cuts meet there.
+- Pin (201c9b5c48, every fix on) and scx, volume added (r 0.3 / 0.6, both sides): pin 0.054675440097 /
+  0.202410197451, scx 0.054675440120 / 0.202410197473; counts [20, 47, 30] on both (floored [19, 44, 28]).
+- Test: the case now asserts the counts (+1 face, +3 edges, +2 vertices, derived from the end's cuts) and the
+  pin's volumes within the test's own bound.
+- Census (scx-blend, local pre-CI): two stepped_chamfers cases refused before now build where the end's rails end
+  apart and the step's edge lies past both: the slope's edge alone chamfered 0.5 (the pin refuses, `TrimLeaks`; docs/12
+  `pin-trimleaks-slope-chamfer`) and the smooth-front variant's chamfer and round 0.5 (no pin answer). Both are
+  Full-clean solids; the tests now assert the builds.
+- sampled: none added (the run-on is the existing `trace::past_end` march). retries: none. slow-downs: the net is run
+  on past such ends now, a march of up to half the run past the end and a net over it (measured in the hand-back).
+
+## PF6250 as built (12-21, area-gap-bound-1): a certified gap from a face, as trimmed, to a surface
+
+A saved-model check proves that a face of one body lies on a face of another whose support differs (a plane strip a rounding off a bore's cylinder, 0.60.2; a surface of revolution against the torus it is, 0.64.0; a NURBS face against an analytic surface). The pin has no such query: it samples points of one face against the other surface. New, no pin function ported; route evaluation: none at the pin.
+
+- `scx_surface::sheet_surface_gap(from, cell, region, to, allowance, budget, stop) -> Result<SheetGap, GapError>`: `Within { bound }` (every point of `cell` the `region` holds lies within `bound <= allowance` of `to`), `Exceeds { uv, point, lower }` (a point proved inside the region and farther than the allowance), or `GapError::Undecided { reached, why }` (`Exhausted`, `Stopped`, `Precision`); `BadAim` / `NotFinite` for bad input. `Region` reads a cell as `CellPlace::{Inside, Outside, Across}`; `WholeCell` holds all of it.
+- `scx_bodyq::face_surface_gap(body, face, cell, to, allowance, budget, stop) -> Result<FaceGap, BodyqError>`: the face's trims as the region through `Face::cell_sides` (outside cells dropped, across ones bounded whole, witnesses only at points proved inside); `cell` `None` is the face's uv box.
+- The search: best-first over cells, first cut at `from`'s knots and formula arcs; each cell's bound is the least of the direct interval enclosure and the 2-D chord bound `max |f(corners)| + h_u^2/8 sup|f_uu| + h_v^2/8 sup|f_vv|` from interval jets along each direction. Against an analytic kind `f` is its closed-form signed distance (the cone's apex and, over cells whose feet are all on the nappe, perpendicular forms); otherwise `f = S(u, v) - T(phi(u, v))`, `phi` bilinear through the corners' feet (periodic feet unwrapped; a foot at the end of a bounded direction in which `T` closes moved to the cell's side), with `|D|^2` as a second chord form. Cells are cut in the direction whose term dominates.
+- Coaxial (chosen up front from the geometry): where `from` and `to` both turn about one axis (an analytic kind of revolution, or a whole-turn procedural revolution) within a pad under a sixteenth of the allowance, the distance at one `v` is the same at every `u` to within the pad, so cells are read at their least `u` and cut in `v` alone. The 0.64.0 torus against the revolution of its circle settles to `1e-9` both ways in well under a second this way; without it, one direction stalled at `5e-5` after 4M cells.
+- Review 1221zzPL (HOLD on 8f27a40954, a false Within): the correspondence route's corner term is re-enclosed at the feet as finally mapped (after periodic unwrapping and the closed-seam move), not at the feet as found, and a NaN residual makes the bound infinite. A procedural surface's jets are refused for a direction that moves across a formula break, since C1 there is not proved (the cell falls back to the direct enclosure). Regression: `a_leg_across_an_open_channel_is_found_off_far_from_the_origin`.
+- Witness lower bounds: the kind's closed-form bracket; a NURBS `to` through `invert_gapped` padded as the point brackets are; a procedural `to` through its NURBS net less the net's bound; otherwise none.
+- Tests: `crates/scx-surface/tests/sheet_gap.rs` (plane strip on a cylinder's tangent line within its sag, closed form `sqrt(w^2 + r^2) - r`, and a wide one exceeding; the cylinder strip under its tangent plane; a region inside the cell; the torus and the revolution of its circle both ways, and a tube 0.01 fatter found 0.01 off; a NURBS bump exceeding under its height; a NURBS cylinder against analytic ones; budget, stop and bad input), `crates/scx-bodyq/tests/face_gap.rs` (a holed plate's top against a dome over its hole: bounded by the ring's corners when the hole is trimmed away, exceeding with a witness on the ring, the whole face, and the budget).
+## PF6105 as built (12-21, area-keep-edges-torus-1)
+
+- What: a kept (`keep_edges`) round about an axis whose ball's centre circle is nearer the axis than the ball's radius (a spindle torus) is now kept, on the apple band, where the region it takes (`P F (arc) Q` turned about the axis) clears the axis. The pin's `fillet_outline::outline_supports` asks for a ring torus (`centre.x - radius > tol`) and rolls such a round past instead (docs/12 `pin-keep-edges-spindle-rolls-past`). scx tests the arc with the edge roll's fold test (`on_edge::folds`), the one implementation of "the turned arc reaches the axis"; `on_edge::is_round` reads the revolve's exact revolution as `ExactRound::Spindle` (`SpindleRound::new`, scx-surface).
+- Cases: case lab `disc_rim_overflow` keep_edges r 22 at R 42 (Brett's report 1777b642), R 43.909 (the horn boundary R = r + sqrt(r^2 - (r-h)^2)), R 44, and r 30 at R 50, each with and without the bite, at the closed forms (scx-lab `tests/ext.rs` `spindle_kept_rounds_have_their_closed_forms`); circle_bite `a_rim_rounded_past_the_wall_and_the_axis_runs_onto_the_bottom` now runs both laws (roll past at the pin's 26233.375233737712, kept at 26294.581145073924).
+- Supersedes PF5959's KeepEdges switch (review 1221zzPB, t2 ruling A): on the bitten disc the kept round holds on both sides of r 25.27864045 (a ring torus below, a spindle's apple band above; only the torus's form changes there), and r 30 keeps the rim at 114144.152095 where PF5959 rolled past; RollPast keeps 105557.409331. `EdgeRolledPast` stays where the outline takes no ball (none decided, or its arc reaches the axis). The spindle constructor is PF5959's `SpindleRound::new` and `is_round` reading, shared. Prove on the bitten spindle cases leaves one face pair undecided (PF6173, L).
+- sampled: none new. retries: none. slow-downs: a bitten spindle round costs about 7x the ring one in the lab's work units (Sample 211642 at R 42 vs 31219 at R 44); it refused before, the pin does not build it (it rolls past).
+
+## PF6218 / PF5932 / PF6099 as built (12-21, area-sphere-box-all-1): a convex round ending on a concave chain, rounded first
+
+- Cases: case-lab `sphere_box` with every box edge rounded in one blend (`edges both`, `edges all`): Brett's report
+  59771d78 (`edges_all_seam_corner`, the 6 mm square box turned 45 degrees so the sphere's seam runs through an
+  upright edge, radius 1), and `edges_both`, `edges_all`, `edges_both_small` (row PF5932), and their NURBS twins
+  (row PF6099). scx refused (`blend_corner_solve` at turn 0, `blend_end_faces` at 45); the pin builds each with its
+  concave N x N patch, too full (docs/12 `pin-sphere-box-mixed-corner-not-rolled`).
+- One cause: at each corner where an upright (convex) round meets the junction (concave) round, scx took the pin's
+  concave N x N corner (row PF1712), whose patch it cannot solve off planes, and whose answer is wrong there anyway.
+- Truth: every edge rounded at its radius is the box's edges rounded first and the junction then rolled round
+  them, the closing of the sphere and the opened box: 4302.054064896564 (6 mm, radius 1, any turn),
+  4675.087043517724 (10 mm, radius 3, `edges_all`), 4734.264041871 (`edges_both`), 4376.818077141
+  (`edges_both_small`). Derived by integrating the junction round's parametric band (docs/12); the pin's own
+  two-step build agrees to 1e-11 and scx's to 1e-6.
+- scx: `corner::saddle::rolled` takes such corners into the saddle passes' two passes (`insert::saddle_first`, the
+  pin's `mixed_saddle_passes` shape): every convex asked edge first, then the concave ones with the arc each convex
+  round leaves on the floor (`saddle_arc`, an arc split by a seam included). A corner qualifies, read from the
+  geometry so a face and its NURBS image answer alike: three asked ball rounds, one convex and two concave of one
+  radius (the convex radius may differ); the vertex's other edges only seams; the convex edge a line between two
+  sides each proved a plane over its whole face (`flat::proved_plane`: a plane, or a NURBS image within the
+  resolution of one); the floor (the pair's shared face) bending both ways at the vertex, each principal curvature
+  resolved (|k| r^2 / 2 past twice the tolerance, so a plane's NURBS image reading 1e-17 is flat) and the lesser
+  past 1e-3 of the greater (t2 1221zzQA); every Mixed corner of the plan one. With geometry promotion disabled
+  (`cx.promotes()` false, row PF6194; t2 1221zzQO) the convex edge must be a stored line and each side a stored
+  plane, checked before any edge or side is recognized: a NURBS image is not read as one, and the corner keeps the
+  one pass. Room: the convex round leaves each side along a line at R cot(phi/2)
+  off the convex edge's line, and each pair edge's far end must lie past every such line on it by ten tolerances
+  (a short link the round would swallow whole leaves the plan on the one pass), which is what keeps the second
+  pass's bridge (`InsertError::Full` on a miss stays scx's own defect).
+- Not taken: unequal pair radii (no one ball rolls; the blend refuses alike in either ask order); a floor flat one
+  way: a plane, where the pin's patch is the ball's sweep (row PF2308, `mixed_saddle::d_shape_corners_are_exact_tori`),
+  and a cylinder, where the two differ (the mirrored ring moved 1.77, pin test pt-8d024e2f5657e09f 1e-3, when rolled
+  there; judged under PF6243), both forms alike. On three planes the pin's saddle corners keep
+  `corner::saddle::saddle`. Not a pin port: the pin's patch is wrong here; route-tradeoffs line 12-21 PF6218.
+- Tests: `scx-blend/tests/sphere_box_every_edge.rs`: the 6 mm box every edge rounded 1 at turns 0 and 45, analytic
+  Prove and Sample within 1e-9 of the volume (2.1e-7 off), its NURBS twin (Sample) within 1e-8 (1.2e-5 off), all
+  under the physical ceiling 2e-5 x area; the 10 mm box radius 3 with and without its top edges within 1e-9; every
+  junction round point about the turned box's corners has its ball (centre at R + 1 from the sphere's and at 2 from
+  the upright round's axis or 1 off a side) to 1e-7, both forms; two junction radii refuse alike in either order; a
+  seam link inside the setback (turn 45 - 1e-3 rad) refuses alike under both proofs, the same structured error,
+  not `Full` and not a defect (BL16, the overflow chain of more than one edge; left to a row); unit test
+  `corner::saddle::tests::a_floor_bends_both_ways_alike_in_either_form`: a tilted plane, a cylinder and a sphere,
+  each exact and as its NURBS image, read alike.
+- Prove on the NURBS twin refuses at turn 45 (BL16, a rail's leaves not certified; row PF6275, open); Sample builds
+  the truth.
+- Promotion disabled (the lab's NURBS twins, `the_twin_with_promotion_disabled_keeps_the_one_pass`): the twins keep
+  the one pass, not the truth (row PF6099, open, owned): Brett's point builds 4302.153948 at turn 0 (0.0999 over)
+  and refuses at 45 (`Overflow`, the seam's chain unsettled; lab `blend_overflow`); lab `edges_both_nurbs`
+  4736.125 and `edges_all_nurbs` 4676.948 (1.86 over each, known), `edges_both_small_nurbs` 4376.918 (0.0999
+  over); each with a `twin scx PF6099 ... right=analytic` line. The analytic points and the default-mode twin
+  tests build the truth.
+- sampled: none new. retries: none. slow-downs: none (two passes where scx refused before).
+## PF6263 as built (12-21, pole-sphere-1, slice 1)
+- Case: two caps of one ball (radius 10) either side of its parametric pole, `x >= d` and `x <= -d`: their union,
+  and the ball less the strip `|x| < d`, frames (Z, X) (pole in the strip) and (Y, Z) (pole by its end). Main refused
+  the union at `d` 1e-3 (`SsiPair Sphere/Sphere Unresolved` at the pole, size 6.7e-6), ran its budget out at 1e-4
+  (a hang on an unlimited budget), and at 2e-5 built it in 6 s; every cut and union left the caps' pair undecided
+  in the Full check (`SsiRefused` at the pole).
+- Cause: the faces are one sphere, so the closed forms read their boxes' overlap (`scx_ssi` coaxial `overlap`). The
+  boxes' angles do not overlap (a gap `2 asin(d / r)`), but over all of `v` the angle reads apart only past
+  `asin(slack / rho_min)`, and both boxes reach within `d` of the poles, so the reading was undecided and the pair
+  went to the general method, which cannot trace a sphere against itself (Boolean stage 4 and scx-check cross.rs
+  both ask the closed forms first, so both fell through).
+- Fix: where the whole reading is undecided, `polar` halves the `v` pieces and reads each by its chords
+  (`chord_angle`: points `g` apart in angle at least `rho_min` from the axis are at least `2 rho_min sin(g / 2)`
+  apart, and at one height exactly that): apart (nothing), or within the tolerance (a piece of no width, the boxes'
+  corners about the poles). The one piece left holding the distance where the chord is the tolerance is read at
+  its least distance once it cannot be halved (`Reading::Last`). A pair whose frames differ (slack past the
+  tolerance) can stay undecided there and goes on as before.
+  Review zzPZ: `polar` reads only a sphere's pair (`overlap`'s `by_pieces`; a torus's distances from the axis are
+  the same for every piece, so halving gained nothing and halved both halves to the depth), reads at most 512
+  pieces, and a piece undecided at depth 64 leaves the pair undecided; `Reading::Last` only where a piece's ends
+  are a rounding apart. Tests: scx-ssi `two_patches_of_one_torus_a_hair_apart_are_no_touch` (the review's torus,
+  no touch, bounded) and `polar_tests::a_reading_that_never_decides_is_undecided_on_bounded_work`.
+  Review zzQN: the piece-by-piece reading spends the whole tolerance on the angle at one radius, so it is only for
+  one geometric sphere (delta 0: centres and axes exactly one; radii exactly one). Spheres a radius or frame apart
+  within the tolerance keep the whole reading (General where undecided, as before). Tests:
+  `two_spheres_a_radius_hair_apart_patches_beside_each_other_are_no_touch` (radii 10 / 10.000009, 1.109e-5 apart:
+  no touch both ways) and `polar_tests::the_walk_stops_at_its_visit_limit` (exactly 512 reads, None).
+  Review zzQY: nor across a latitude gap. `spans` pairs latitude ranges up to `touch` apart as one zero-width piece
+  with different ends, which the chords leave out; the piece-by-piece reading now also needs every piece's latitudes
+  one on the two (`b = dir * a`). Test: `two_patches_of_one_sphere_a_latitude_hair_apart_near_its_pole_are_no_touch`
+  (one sphere r 10, latitudes 0.9e-6 apart near the pole, at least 1.4005e-5 apart: no touch both ways).
+  On main 5f7377d13c (PF6109 merged), groove_tip's strip check now decides the pole-by-the-strip frame at both
+  sizes and the in-strip frame at 2e-5: `just_past_s_star_the_report_groove_runs_round` expects each to build (Full
+  clean, closed-form volume, both closings warned) and keeps the refusal (`Broken` at the pole) only for PF6219,
+  d one zone with the pole in the strip. Stage 4 drops pieces of no width and the check scores
+  their points as touches, so neither asks the general method; the caps' own edges settle the rest.
+- Pin route: the pin merges two coincident faces' edges into each other (`MergeCoincidentSurfaces`,
+  topology_intersector/p3.rs) and never intersects the surfaces; scx's coincident route (closed-form pieces, the
+  faces' own edges outlining them) is its counterpart (ledger: replaced), and this fixes its reading near a pole.
+  Pin (201c9b5c48, fixes on): builds every `d` 1e-3 case valid; at 2e-5 about z and y invalid and of the wrong
+  volume (docs/12 `pin-pole-strip-two-caps-wrong`).
+- Tests: scx-boolean `pole_caps.rs` (union both ways round, the cut; `d` 1e-3, 1e-4, 2e-5; both frames; Full clean,
+  4 faces, no vertex by the pole, volume in closed form within 1e-9; each Boolean on a 2e6-unit budget); the case at
+  `d` one zone (1e-5) is ignored, owed against PF6219. scx-ssi unit test
+  `two_caps_of_one_sphere_across_its_pole_share_no_piece_with_width`.
+- sampled: none. retries: none. slow-downs: `polar` runs only where the reading was undecided (the general method
+  before): at most two `spans` calls per halving, about 130 per pair; the union at `d` 1e-3 went from 5e6 units
+  spent and refused (10.8 s) to 2.4 ms.

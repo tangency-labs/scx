@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The viewer computes the comparison in-process (PF5889) through this library: for each
 //! published case its line is the one `scx-lab-pin run CASE --mode M --check feature --bodies`
-//! prints, the viewer's ask (its timings apart, on a line of their own).
+//! prints, the viewer's ask (its timings apart, on a line of their own), whether the
+//! comparison builds scx's side or is handed the viewer's one build ([`compare_built`]).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -9,8 +10,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use scx_lab::run::{Mode, Scope};
-use scx_lab_pin::compare_point_asked;
 use scx_lab_pin::view::Asks;
+use scx_lab_pin::{Built, compare_built, compare_point_asked};
 
 #[test]
 fn the_librarys_comparison_is_the_programs_line() {
@@ -50,6 +51,33 @@ fn the_librarys_comparison_is_the_programs_line() {
             .json(true)
             .line();
             assert_eq!(here, program.trim_end(), "{name} {}", mode.name());
+            // the viewer's route (lab-one-build-1): scx built once, reported at Feature, and
+            // that report and body handed to the comparison, which runs only the pin
+            let case = scx_lab::load(&source, &scx_lab::Point::new()).unwrap();
+            let stop = scx_num::budget::Stop::new();
+            let mut build = scx_lab::run::Build::new(&case, mode, &stop, &|| 0.0);
+            let (report, body, _) = build.report(&case, Scope::Feature, &stop, &|| 0.0);
+            let handed = compare_built(
+                &case,
+                Built {
+                    report,
+                    body,
+                    check: Scope::Feature,
+                },
+                Asks {
+                    pin_mesh: true,
+                    scx_check: false,
+                },
+                &|| 0.0,
+                &mut |_| {},
+            );
+            assert_eq!(handed.timing.scx, None, "{name}: scx was not built here");
+            assert_eq!(
+                handed.json(true).line(),
+                program.trim_end(),
+                "{name} {} built once",
+                mode.name()
+            );
         }
     }
 }

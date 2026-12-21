@@ -4,7 +4,7 @@
 //! `scx-lab-pin points add`); tests/points.rs judges every point against them.
 
 use scx_lab::case::Value;
-use scx_lab::run::{Mode, run};
+use scx_lab::run::{Mode, blend_targets, run};
 use scx_lab::{Point, load};
 use scx_num::fmath;
 
@@ -181,6 +181,93 @@ fn two_rotated_boxes_round_is_continuous_in_the_turn() {
         let v = m.volume.map_or(f64::NAN, |v| v.0);
         let bound = 2400.0 * 10.0 * 3.0_f64.sqrt() * off.abs() * core::f64::consts::PI / 180.0;
         assert!((v - v0).abs() <= bound, "{off}: {v} against {v0}");
+    }
+}
+
+/// The `edges` choice (lab-rotate-edges-1) takes, from the join at the exact turn (40 faces,
+/// 64 edges): `concave` the 20 crossing edges, which `concave(body)` finds alike (every edge
+/// between the two cubes' faces is an inside corner, and no cube edge is: each is the
+/// cube's own 90 degree outside corner or a part of one); `convex` the other 44; `both` all
+/// 64. The same in Prove and Sample, and with the NURBS switch on (the selection reads the
+/// converted body). Turned 1e-3 deg (60 edges) the two still part the join's edges and
+/// `concave(body)` is still `between(a, b)`. The convex round:
+/// bug:rotated-cubes-outside-rounds-refused.
+#[test]
+fn two_rotated_boxes_edges_choice_takes_concave_convex_or_all() {
+    let path = format!(
+        "{}/cases/two_rotated_boxes.rhai",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let source = std::fs::read_to_string(path).unwrap_or_default();
+    let took = |edges: &str, nurbs: &str, mode: Mode| {
+        let case = load(
+            &source,
+            &at(&[
+                ("blend", text("round")),
+                ("edges", text(edges)),
+                ("nurbs", text(nurbs)),
+            ]),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let node = case
+            .nodes
+            .iter()
+            .position(|n| matches!(n, scx_lab::case::Node::Blend { .. }))
+            .unwrap_or_else(|| panic!("no blend"));
+        let (_, took) = blend_targets(&case, node, mode).unwrap_or_else(|x| panic!("{x:?}"));
+        took
+    };
+    for mode in [Mode::Sample, Mode::Prove] {
+        for nurbs in ["off", "on"] {
+            let concave = took("concave", nurbs, mode);
+            let convex = took("convex", nurbs, mode);
+            let both = took("both", nurbs, mode);
+            assert_eq!(
+                (concave.len(), convex.len(), both.len()),
+                (20, 44, 64),
+                "{mode:?} nurbs {nurbs}"
+            );
+            assert!(
+                concave.iter().all(|e| !convex.contains(e)),
+                "{mode:?} {nurbs}"
+            );
+            assert!(
+                concave.iter().chain(&convex).all(|e| both.contains(e)),
+                "{mode:?} {nurbs}"
+            );
+        }
+    }
+    // concave(body) is between(a, b) here, at the exact turn and turned 1e-3 deg (the crossings
+    // apart: 32 faces, 60 edges), where convex and concave still part the join's edges
+    let by_bend = source.replace(
+        "between(a, b)\n    } else if",
+        "concave(body)\n    } else if",
+    );
+    assert_ne!(by_bend, source, "the concave branch was not replaced");
+    for off in [0.0, 1e-3] {
+        let edges_of = |src: &str, edges: &str| {
+            let case = load(
+                src,
+                &at(&[
+                    ("blend", text("round")),
+                    ("edges", text(edges)),
+                    ("off", Value::Num(off)),
+                ]),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            let (body, t) =
+                blend_targets(&case, 3, Mode::Sample).unwrap_or_else(|x| panic!("{off}: {x:?}"));
+            (body.edges().count(), t)
+        };
+        let (count, between) = edges_of(&source, "concave");
+        let (_, concave) = edges_of(&by_bend, "concave");
+        let (_, convex) = edges_of(&source, "convex");
+        let (_, both) = edges_of(&source, "both");
+        assert_eq!(concave, between, "{off}");
+        assert_eq!(count, if off == 0.0 { 64 } else { 60 }, "{off}");
+        assert_eq!(concave.len() + convex.len(), count, "{off}");
+        assert!(concave.iter().all(|e| !convex.contains(e)), "{off}");
+        assert_eq!(both.len(), count, "{off}");
     }
 }
 

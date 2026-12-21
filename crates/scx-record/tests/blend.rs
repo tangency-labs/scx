@@ -1139,8 +1139,8 @@ fn a_rounded_bodys_blend_faces_keep_their_pcurves() {
 }
 
 /// A blend face continued past its section's feet (format version 8, `blend_across`,
-/// PF1203) reads back as the face written, to the bit, its `t` range kept, under a
-/// placement and either flip; a face on its section still writes the `blend_net` kind.
+/// PF1203), or over part of its section (row PF6214), reads back as the face written, to
+/// the bit, its `t` range kept, under a placement and either flip; a face on its section still writes the `blend_net` kind.
 #[test]
 fn a_blend_face_past_its_feet_round_trips() {
     let net = square(Size::Constant(mm(2.0)), Section::Circle)
@@ -1164,6 +1164,10 @@ fn a_blend_face_past_its_feet_round_trips() {
         Extent1d::new(0.0, 1.25).unwrap(),
         Extent1d::new(-0.5, 1.0).unwrap(),
         Extent1d::new(-0.25, 1.5).unwrap(),
+        // over part of the section (row PF6214), and past one foot short of the other
+        Extent1d::new(0.25, 1.0).unwrap(),
+        Extent1d::new(0.0, 0.75).unwrap(),
+        Extent1d::new(-0.25, 0.5).unwrap(),
     ] {
         for (place, flip) in [
             (Affine::IDENTITY, [false, false]),
@@ -1173,6 +1177,13 @@ fn a_blend_face_past_its_feet_round_trips() {
             let face =
                 BlendSurface::placed_across(net.clone(), &place, flip, Some(across)).unwrap();
             assert_eq!(face.across(), Some(across));
+            // the net ends where the range does, to the bit (t2 1221zzPY)
+            let want = if flip[1] {
+                Extent1d::new(-across.max(), -across.min()).unwrap()
+            } else {
+                across
+            };
+            assert_eq!(face.net().domain().y_interval(), want);
             assert!(face.bound().is_finite() && face.bound() >= net.bound().unwrap());
             let s = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
             face_round_trips(&s);

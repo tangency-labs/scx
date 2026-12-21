@@ -352,6 +352,7 @@ pub(crate) fn build(
     labels: Labels<'_>,
     cells: bool,
     across: MergeFaces,
+    promotes: bool,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -359,7 +360,7 @@ pub(crate) fn build(
     let settled = kept_apart(ops, cls, rule, labels)?;
     let cls = settled.as_ref().unwrap_or(cls);
     selected(
-        ops, m, ff, cls, rule, labels, cells, across, doc, budget, stop,
+        ops, m, ff, cls, rule, labels, cells, across, promotes, doc, budget, stop,
     )
     .map_err(|e| ff.after_feet(e))
 }
@@ -667,6 +668,7 @@ fn selected(
     labels: Labels<'_>,
     cells: bool,
     across: MergeFaces,
+    promotes: bool,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -1784,7 +1786,7 @@ fn selected(
         .filter(|e| e.fins().count() == 2)
         .map(|e| (e.id(), e.ends()))
         .collect();
-    let (absorbed, joined) = merge(ops, &mut m, &mut kept, across, doc, budget, stop)?;
+    let (absorbed, joined) = merge(ops, &mut m, &mut kept, across, promotes, doc, budget, stop)?;
     drop_lenses(&mut m, &mut kept, doc, &mut warnings, budget, stop)?;
     let slit_ends = edges(&mut m, cellular, ops.a.resolution().zone().mm())?;
     let mut joinable: BTreeSet<VertexId> = m.points.iter().copied().collect();
@@ -1860,7 +1862,10 @@ fn selected(
         .collect();
     // PF4669: each kept NURBS face that is a plane, cone or sphere is written as it, as the
     // pin's merge copies every face through `CopyAndAddAnalytics` ([`crate::analytics`]).
-    crate::analytics::add(&mut m.draft, doc, m.proofs, budget, stop)?;
+    // Geometry promotion (PF6194): not where the caller disabled it; each face keeps its net.
+    if promotes {
+        crate::analytics::add(&mut m.draft, doc, m.proofs, budget, stop)?;
+    }
     // PF801: every stage has decided on the loops as written; the result's uses meeting at
     // a vertex that records an accuracy now end at one uv, as the pin trims each pcurve
     // to the vertex.
@@ -2299,6 +2304,7 @@ fn merge(
     m: &mut Imprint,
     kept: &mut BTreeMap<FaceId, Kept>,
     across: MergeFaces,
+    promotes: bool,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -2385,10 +2391,11 @@ fn merge(
             // A flat NURBS face beside a plane of the other operand it lies in (PF687). An
             // operand's own such edge stays, as the pin keeps every edge with no mate in the
             // other operand. The net's test comes first: it ends at the first control point
-            // off the plane, so it costs a pair at an angle a few products.
+            // off the plane, so it costs a pair at an angle a few products. Reading the net
+            // as the plane is geometry promotion (PF6194): with it disabled the edge stays.
             (Surface::Plane(plane), Surface::Nurbs(net))
             | (Surface::Nurbs(net), Surface::Plane(plane))
-                if k0.side != k1.side =>
+                if k0.side != k1.side && promotes =>
             {
                 let (flat, on) = if matches!(s0, Surface::Plane(_)) {
                     (v1, s0)

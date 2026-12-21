@@ -1235,3 +1235,393 @@ fn a_round_hole_whole_at_the_span_end_event_is_seamed_as_its_cap() {
         }
     }
 }
+
+/// PF5937 (the tapered stadium's offset line): a `D` of radius 10 and length 30 whose lower
+/// line starts `o` along itself past the circle's tangent point, at `(o, -sqrt(100 - o^2))`,
+/// so it leaves the circle at a corner of about `o / 10` radians, as a sketch line snapped to
+/// the circle a little off the tangent point does. Pieces, counter-clockwise: the arc from
+/// `(0, 10)` round to that point, the line to `(30, -10)`, up to `(30, 10)`, back to `(0, 10)`
+/// (tangent to the arc there).
+fn offset_d(o: f64) -> (Region, Point2) {
+    let (r, l) = (10.0, 30.0);
+    let at = p(o, -(r * r - o * o).sqrt());
+    let d = region(
+        vec![
+            Segment::arc(p(0.0, 0.0), p(0.0, r), at, Sense::Forward),
+            Segment::line(at, p(l, -r)),
+            Segment::line(p(l, -r), p(l, r)),
+            Segment::line(p(l, r), p(0.0, r)),
+        ],
+        vec![],
+    );
+    (d, at)
+}
+
+/// The section of [`offset_d`] moved in by `d`, independently of the build: the lower line
+/// moved `d` to its left, the arc's radius `10 - d`, the right line to `x = 30 - d`, the top
+/// to `y = 10 - d`. The corner where the line meets the circle is the root of
+/// `|foot + s u|^2 = (10 - d)^2` on the side of the start (`s` of the start's sign); the area
+/// is the polygon through the four corners plus the circular segment over the chord from
+/// `(0, 10 - d)` counter-clockwise to that corner.
+fn offset_d_area(o: f64, d: f64) -> f64 {
+    let (r, l) = (10.0, 30.0);
+    let start = [o, -(r * r - o * o).sqrt()];
+    let (dx, dy) = (l - start[0], -r - start[1]);
+    let len = fmath::hypot(dx, dy);
+    let u = [dx / len, dy / len];
+    let n = [-u[1], u[0]];
+    let c = n[0] * start[0] + n[1] * start[1] + d;
+    let rho = r - d;
+    let s0 = u[0] * start[0] + u[1] * start[1];
+    let s = s0.signum() * (rho * rho - c * c).sqrt();
+    let j = [c * n[0] + s * u[0], c * n[1] + s * u[1]];
+    // the moved line meets x = 30 - d
+    let x = l - d;
+    let q = [x, (c - n[0] * x) / n[1]];
+    let pts = [[0.0, rho], j, q, [x, rho]];
+    let mut poly = 0.0;
+    for k in 0..4 {
+        let (a, b) = (pts[k], pts[(k + 1) % 4]);
+        poly += a[0] * b[1] - b[0] * a[1];
+    }
+    let theta = fmath::atan2(j[1], j[0]) + 2.0 * PI - FRAC_PI_2;
+    0.5 * poly + 0.5 * rho * rho * (theta - fmath::sin(theta))
+}
+
+/// PF5937: the `D` with its line `o` off the tangent point drafts at 5 degrees over 10 for
+/// every offset, from the tangent itself to a corner of 0.01 radians: six faces (the cone,
+/// three planes, two caps), the full check clean, the volume within 1e-11 of the section's
+/// integral, and the seam up the corner (a parabola, or its chord where the parabola is too
+/// narrow to hold: an offset below about 2e-5) through the corner at the base and on both
+/// walls to 1e-9. At 1e-3 the volume is below the tangent `D`'s by about `30 o^2 h / 40` =
+/// 7.5e-6 (the sliver the line cuts off, to 10%), which the tolerance resolves.
+#[test]
+fn a_line_leaving_a_circle_off_its_tangent_point_drafts_at_any_offset() {
+    let (h, t) = (10.0, fmath::tan(5.0_f64.to_radians()));
+    let tangent = integral(h, |z| offset_d_area(0.0, z * t));
+    for o in [0.0, 1e-6, 1e-5, 7.461_253_125_413_648e-5, 1e-4, 1e-3, 1e-2] {
+        let (d, at) = offset_d(o);
+        let (b, _) = built(&d, &plain(), [0.0, h], 5.0, Corner::Extend);
+        full_clean(&b);
+        assert_eq!(b.faces().len(), 6, "offset {o}");
+        let want = integral(h, |z| offset_d_area(o, z * t));
+        let got = volume(&b, Point3::new(15.0, 0.0, h / 2.0));
+        assert!(
+            (got - want).abs() <= 1e-11 * want,
+            "offset {o}: {got} vs {want}"
+        );
+        if o == 1e-3 {
+            let sliver = 30.0 * o * o * h / 40.0;
+            assert!(
+                (tangent - want - sliver).abs() < 0.1 * sliver,
+                "{tangent} {want}"
+            );
+        }
+        // the seam from the corner: on the line's plane and on the cone
+        let base = Point3::new(at.x, at.y, 0.0);
+        let (u, v) = (30.0 - at.x, -10.0 - at.y);
+        let len = fmath::hypot(u, v);
+        let n = [-v / len, u / len];
+        let mut seams = 0;
+        for e in b.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let ends = [curve.point(interval.min()), curve.point(interval.max())];
+            if !ends.iter().any(|q| (*q - base).length() < 1e-9)
+                || ends.iter().all(|q| q.z.abs() < 1e-9)
+            {
+                continue;
+            }
+            seams += 1;
+            for i in 0..=16 {
+                let s = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 16.0;
+                let q = curve.point(s);
+                let dz = q.z * t;
+                let off = n[0] * (q.x - at.x) + n[1] * (q.y - at.y) - dz;
+                assert!(off.abs() < 1e-9, "offset {o}: {q:?} off the plane by {off}");
+                let gap = fmath::hypot(q.x, q.y) - (10.0 - dz);
+                assert!(gap.abs() < 1e-9, "offset {o}: {q:?} off the cone by {gap}");
+            }
+        }
+        assert_eq!(seams, 1, "offset {o}");
+    }
+}
+
+/// `a + b` exactly, as the rounded sum and its error.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bb = s - a;
+    (s, (a - (s - bb)) + (b - bb))
+}
+
+/// A double-double `(hi, lo)` sum.
+fn dd_add(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+    let (s, e) = two_sum(x.0, y.0);
+    two_sum(s, e + x.1 + y.1)
+}
+
+/// A double-double product.
+fn dd_mul(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+    let (p, e) = scx_num::eft::two_prod(x.0, y.0);
+    two_sum(p, e + x.0 * y.1 + x.1 * y.0)
+}
+
+/// The point a seam's stored curve holds at `t`, evaluated from its stored binary64 numbers
+/// in double-double, not by `Curve::point` (which repeats the cancellation of a far frame):
+/// a line `origin + t direction`, a parabola `V + F t^2 x + 2 F t y` (the `y` term signed by
+/// its sense).
+fn stored_point(curve: &Curve, t: f64) -> [f64; 3] {
+    let d = |v: f64| (v, 0.0);
+    match curve {
+        Curve::Line(l) => {
+            let (o, v) = (l.origin(), l.direction());
+            let c = |o: f64, v: f64| dd_add(d(o), dd_mul(d(v), d(t))).0;
+            [c(o.x, v.x), c(o.y, v.y), c(o.z, v.z)]
+        }
+        Curve::Parabola(p) => {
+            let fr = p.frame();
+            let (v, x, y) = (fr.origin(), *fr.x(), *fr.y());
+            let f = p.focal().mm();
+            let sy = if p.sense() == Sense::Forward {
+                1.0
+            } else {
+                -1.0
+            };
+            let ft2 = dd_mul(dd_mul(d(f), d(t)), d(t));
+            let ft = dd_mul(d(2.0 * f * sy), d(t));
+            let c = |v: f64, x: f64, y: f64| {
+                dd_add(d(v), dd_add(dd_mul(ft2, d(x)), dd_mul(ft, d(y)))).0
+            };
+            [c(v.x, x.x, y.x), c(v.y, x.y, y.y), c(v.z, x.z, y.z)]
+        }
+        other => panic!("a line-arc seam stored as {other:?}"),
+    }
+}
+
+/// The seams of a drafted body from `frame`'s plane (edges whose two ends differ in height
+/// along the frame's z), each checked from its stored numbers ([`stored_point`]) in the
+/// frame's coordinates: its ends on its vertices to the zone, and 17 points on the line's
+/// wall `on_plane` and the cone `on_cone` (each a signed distance in the frame) to the zone.
+/// Returns the seams' kinds: `(lines, parabolas)` among the seams that leave the line.
+fn check_seams(
+    b: &Brep,
+    frame: &Frame,
+    on_plane: impl Fn([f64; 3]) -> f64,
+    on_cone: impl Fn([f64; 3]) -> f64,
+) -> (usize, usize) {
+    const ZONE: f64 = 1e-5;
+    let local = |p: [f64; 3]| {
+        let o = frame.origin();
+        let q = Vec3::new(p[0] - o.x, p[1] - o.y, p[2] - o.z);
+        [q.dot(*frame.x()), q.dot(*frame.y()), q.dot(*frame.z())]
+    };
+    let (mut lines, mut parabolas) = (0, 0);
+    for e in b.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        if matches!(curve, Curve::Circle(_)) {
+            continue;
+        }
+        let ends = [interval.min(), interval.max()].map(|t| local(stored_point(curve, t)));
+        if (ends[0][2] - ends[1][2]).abs() < 1e-3 {
+            continue;
+        }
+        // only the seams on a cone and the line's plane
+        if on_cone(ends[0]).abs() > 1e-3 || on_plane(ends[0]).abs() > 1e-3 {
+            continue;
+        }
+        let verts = [e.start().point(), e.end().point()].map(|v| local([v.x, v.y, v.z]));
+        for (k, end) in ends.iter().enumerate() {
+            let gap = |v: &[f64; 3]| {
+                (0..3)
+                    .map(|i| end[i] - v[i])
+                    .fold(0.0_f64, |m, x| m.max(x.abs()))
+            };
+            let miss = gap(&verts[0]).min(gap(&verts[1]));
+            assert!(
+                miss <= ZONE,
+                "{curve:?}: end {k} at {end:?}, vertices {verts:?}"
+            );
+        }
+        for i in 0..=16 {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 16.0;
+            let q = local(stored_point(curve, t));
+            assert!(
+                on_plane(q).abs() <= ZONE,
+                "{q:?} off the plane by {}",
+                on_plane(q)
+            );
+            assert!(
+                on_cone(q).abs() <= ZONE,
+                "{q:?} off the cone by {}",
+                on_cone(q)
+            );
+        }
+        match curve {
+            Curve::Line(_) => lines += 1,
+            _ => parabolas += 1,
+        }
+    }
+    (lines, parabolas)
+}
+
+/// t2's review of PF5937 (1220zzLA, zzLZ): the half disc of radius 20 drafted 1.5e-10 degrees
+/// over 10. The seams' parabola has its vertex `R / (2 tan)` = 3.819718634e12 mm out, where
+/// binary64 holds the ends' heights only to about 2e-4 mm; each seam is one branch whose
+/// chord is within 1e-18 mm of it, so it is written as that chord. Checked from the stored
+/// numbers, not `Curve::point`: both seams on the line's plane `y = z t` and the cone
+/// `r = 20 - z t`, ends on their vertices, to the zone. The top's rim from the stored circle
+/// and cone in the frame's coordinates (not the cone's apex, 7.6e12 mm out): at height 10,
+/// radius `20 - 10 t`, on the cone's own radius there. A solid, nothing undecided, the full
+/// check clean on the plain frame; on the tilted frame (the control) clean or the one
+/// crossing PF6120 is open for, the cone against its top cap (the checker's bracket, not a
+/// measured depth).
+#[test]
+fn a_tiny_draft_on_a_half_disc_keeps_its_seams_on_their_walls() {
+    let t = fmath::tan(1.5e-10_f64.to_radians());
+    for (k, frame) in [plain(), tilted()].into_iter().enumerate() {
+        let (b, _) = built(&half_disc(), &frame, [0.0, 10.0], 1.5e-10, Corner::Extend);
+        let local = |p: Point3| {
+            let q = p - frame.origin();
+            [q.dot(*frame.x()), q.dot(*frame.y()), q.dot(*frame.z())]
+        };
+        // the cone, and the top cap: the plane face at height 10 sharing its rim
+        let cones: Vec<_> = b
+            .faces()
+            .filter_map(|f| match f.surface() {
+                scx_surface::Surface::Cone(c) => Some((f, *c)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cones.len(), 1, "{frame:?}");
+        let (cone_face, cone) = cones[0];
+        let rim_of = |f: scx_brep::Face<'_, scx_brep::Finished>| {
+            f.uses().find_map(|u| {
+                let e = u.edge();
+                let EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } = e.shape()
+                else {
+                    return None;
+                };
+                cone_face
+                    .uses()
+                    .any(|v| v.edge().id() == e.id())
+                    .then_some(*c)
+            })
+        };
+        let caps: Vec<_> = b
+            .faces()
+            .filter(|f| match f.surface() {
+                scx_surface::Surface::Plane(p) => {
+                    (local(p.frame().origin())[2] - 10.0).abs() < 1e-9
+                }
+                _ => false,
+            })
+            .filter_map(|f| rim_of(f).map(|c| (f.id(), c)))
+            .collect();
+        assert_eq!(caps.len(), 1, "{frame:?}");
+        let (cap, rim) = caps[0];
+        let centre = local(rim.frame().origin());
+        assert!(
+            centre[0].abs() < 1e-9 && centre[1].abs() < 1e-9,
+            "{centre:?}"
+        );
+        assert!((centre[2] - 10.0).abs() < 1e-12, "{centre:?}");
+        let want = 20.0 - 10.0 * t;
+        assert!(
+            (rim.radius().mm() - want).abs() < 1e-12,
+            "{} vs {want}",
+            rim.radius().mm()
+        );
+        let base = local(cone.frame().origin());
+        assert!(base[0].abs() < 1e-9 && base[1].abs() < 1e-9 && base[2].abs() < 1e-12);
+        assert!(cone.frame().z().dot(*frame.z()) > 1.0 - 1e-15);
+        let on_cone = cone.radius().mm() + cone.slope() * (centre[2] - base[2]);
+        assert!(
+            (rim.radius().mm() - on_cone).abs() < 1e-12,
+            "{on_cone} vs {}",
+            rim.radius().mm()
+        );
+        // the full check
+        let doc = Document::default();
+        let r = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert_eq!(r.class, Class::Solid);
+        assert!(r.undecided.is_empty(), "{r:?}");
+        let pf6120 = |f: &scx_check::Finding| match f {
+            scx_check::Finding::FacesCross { a, b, .. } => {
+                (*a, *b) == (cone_face.id(), cap) || (*a, *b) == (cap, cone_face.id())
+            }
+            _ => false,
+        };
+        assert!(
+            r.is_clean() || (k == 1 && r.list.len() == 1 && pf6120(&r.list[0])),
+            "{r:?}"
+        );
+        let (lines, parabolas) = check_seams(
+            &b,
+            &frame,
+            |q| q[1] - q[2] * t,
+            |q| fmath::hypot(q[0], q[1]) - (20.0 - q[2] * t),
+        );
+        assert_eq!((lines, parabolas), (2, 0), "{frame:?}");
+    }
+}
+
+/// PF5937, both sides of the parabola's focal floor (`EFF_ZERO`, 1e-12) on the `D` of
+/// [`offset_d`] at 5 degrees over 10, on the plain and the tilted frame: the focal is about
+/// `t o^2 / (4 R |w|)`, 4.9e-13 at `o` = 1.5e-5 (the chord, within 1e-9 of the parabola) and
+/// 2.0e-12 at 3e-5 (the parabola). Each seam from the stored numbers on both walls to the
+/// zone, the full check clean, the volume to 1e-11 of the section's integral.
+#[test]
+fn the_offset_seam_is_its_chord_below_the_focal_floor_and_its_parabola_above() {
+    let (h, t) = (10.0, fmath::tan(5.0_f64.to_radians()));
+    for (o, want) in [(1.5e-5, (1, 0)), (3e-5, (0, 1))] {
+        for frame in [plain(), tilted()] {
+            let (d, at) = offset_d(o);
+            let (b, _) = built(&d, &frame, [0.0, h], 5.0, Corner::Extend);
+            full_clean(&b);
+            let (u, v) = (30.0 - at.x, -10.0 - at.y);
+            let len = fmath::hypot(u, v);
+            let n = [-v / len, u / len];
+            let kinds = check_seams(
+                &b,
+                &frame,
+                |q| n[0] * (q[0] - at.x) + n[1] * (q[1] - at.y) - q[2] * t,
+                |q| fmath::hypot(q[0], q[1]) - (10.0 - q[2] * t),
+            );
+            assert_eq!(kinds, want, "offset {o}, {frame:?}");
+            let o3 = frame.origin() + *frame.x() * 15.0 + *frame.z() * (h / 2.0);
+            let got = volume(&b, o3);
+            let exact = integral(h, |z| offset_d_area(o, z * t));
+            assert!(
+                (got - exact).abs() <= 1e-11 * exact,
+                "offset {o}: {got} vs {exact}"
+            );
+        }
+    }
+}
+
+/// t2's sweep (1220zzLA): at tiny drafts a line-arc profile builds or is refused by a typed
+/// unsupported or refusal, never a defect: the half disc and the `D` at offsets 0 and 1e-3,
+/// from 1e-12 to 1e-3 degrees, on the plain and the tilted frame. What builds is a solid.
+#[test]
+fn tiny_drafts_on_line_arc_profiles_build_or_are_refused_but_never_fail() {
+    let profiles = [half_disc(), offset_d(0.0).0, offset_d(1e-3).0];
+    for deg in [
+        1e-12, 1e-11, 1.5e-10, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3,
+    ] {
+        for frame in [plain(), tilted()] {
+            for (k, r) in profiles.iter().enumerate() {
+                match taper(r, &frame, [0.0, 10.0], deg, Corner::Extend) {
+                    Ok((b, _)) => assert_solid(&b),
+                    Err(TaperError::Unsupported(_) | TaperError::Refused(_)) => {}
+                    Err(e) => panic!("profile {k} at {deg} degrees: {e:?}"),
+                }
+            }
+        }
+    }
+}

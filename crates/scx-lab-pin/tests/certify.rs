@@ -73,3 +73,33 @@ fn the_program_runs_the_pin_as_its_mode_does() {
         );
     }
 }
+
+/// `points refresh` takes each point's pin answer under its own mode (row PF5935): the
+/// torus less a box with its corner rounded 1 builds on the pin with "Certify geometry" off
+/// (Sample) and is refused with it on (Prove), at the one pin commit. Before, refresh ran the
+/// pin certified for every point and recorded the Sample point refused.
+#[test]
+fn refresh_takes_each_points_pin_answer_under_its_mode() {
+    let (source, _) = script("torus_box_corner");
+    let point = |name: &str, mode: &str| {
+        format!(
+            "point {name}\n  note n\n  mode {mode}\n  param edges corner\n  param half 16.0\n  param nurbs off\n  param r 1.0\n  pin {{\"area\":null,\"kind\":\"pin\",\"name\":\"stale\",\"node\":0,\"outcome\":\"stale\",\"rank\":0,\"volume\":null}}\n  expect match\n"
+        )
+    };
+    let text = format!(
+        "points 1\npin 0000000000\n\n{}\n{}",
+        point("fast", "sample"),
+        point("proved", "prove")
+    );
+    let file = scx_lab::points::PointFile::parse(&text).unwrap();
+    let (out, _, _) = scx_lab_pin::points::refresh(&source, &file, "040be9a512").unwrap();
+    let pin = |name: &str| out.get(name).unwrap().pin.clone();
+    let fast = pin("fast");
+    assert_eq!(fast.outcome, "valid", "{fast:?}");
+    assert!(
+        (fast.volume.unwrap() - 7_545.050_634).abs() < 1e-5,
+        "{fast:?}"
+    );
+    let proved = pin("proved");
+    assert_eq!(proved.outcome, "NotSolidBecause", "{proved:?}");
+}

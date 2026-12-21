@@ -85,6 +85,9 @@ pub struct Check {
     pub solid_vol: Vec<f64>,
     pub inside: Vec<Pt>,
     pub outside: Vec<Pt>,
+    /// Points within the coincidence of the boundary (scx's inclusive band, docs/09 §3):
+    /// classified on.
+    pub on: Vec<Pt>,
 }
 
 fn ck(bodies: usize) -> Check {
@@ -111,6 +114,10 @@ impl Check {
         self.outside.extend_from_slice(p);
         self
     }
+    fn on(mut self, p: &[Pt]) -> Self {
+        self.on.extend_from_slice(p);
+        self
+    }
 }
 
 /// What one side measured after a stage.
@@ -119,7 +126,7 @@ pub struct Measured {
     pub bodies: usize,
     pub volume: f64,
     pub solid_volumes: Vec<f64>,
-    /// "inside", "outside", "on" or a refusal, for `inside` then `outside`.
+    /// "inside", "outside", "on" or a refusal, for `inside`, `outside` then `on`.
     pub probes: Vec<String>,
     /// Validity findings; empty when every body is a valid closed solid.
     pub invalid: Vec<String>,
@@ -164,7 +171,8 @@ pub fn grade(check: &Check, m: &Measured, prev: Option<f64>) -> Vec<String> {
         .inside
         .iter()
         .map(|p| ("inside", p))
-        .chain(check.outside.iter().map(|p| ("outside", p)));
+        .chain(check.outside.iter().map(|p| ("outside", p)))
+        .chain(check.on.iter().map(|p| ("on", p)));
     for ((kind, p), got) in want.zip(&m.probes) {
         if got != kind {
             bad.push(format!("{p:?} should be {kind}, is {got}"));
@@ -1440,10 +1448,22 @@ fn acid10() -> Vec<Stage> {
                 .i(&[[79.0, 25.0, 25.0], [50.000_005, 25.0, 25.0]]),
             |m| m.join(0, ball([64.99998, 25.0, 25.0], 15.0), "sphere"),
         ),
+        // The groove is two zones deep, so no y is more than a zone from both its planes:
+        // the probes at y = h / 2 lie exactly the zone from the nearest face and are on by
+        // scx's inclusive coincidence (docs/09 §3; the 12-21 PF6233 ruling); points 1.01e-5
+        // from every face are in or out. Volume: the groove takes 10 x 50 x h (the site's
+        // relative tolerance cannot see 0.01 here; the probe 9.9e-6 off the groove's floor,
+        // outside, and the one 3.01e-5 deep, inside, hold the floor in place).
         st(
             ck(1)
-                .i(&[[25.0, 2.0 * h, 25.0], [15.0, h / 2.0, 25.0]])
-                .o(&[[25.0, h / 2.0, 25.0]]),
+                .v(Vol::Exact(v3 - 10.0 * 50.0 * h))
+                .i(&[
+                    [25.0, 2.0 * h, 25.0],
+                    [15.0, 1.01e-5, 25.0],
+                    [25.0, 3.01e-5, 25.0],
+                ])
+                .o(&[[25.0, 9.9e-6, 25.0]])
+                .on(&[[15.0, h / 2.0, 25.0], [25.0, h / 2.0, 25.0]]),
             move |m| m.cut(0, bx([20.0, -1.0, -1.0], [10.0, 1.0 + h, 52.0]), "groove"),
         ),
         st(
@@ -1683,7 +1703,7 @@ pub fn measure(parts: &[Brep], check: &Check, stop: &Stop, call: &Mutex<String>)
             }
         }
     }
-    for p in check.inside.iter().chain(&check.outside) {
+    for p in check.inside.iter().chain(&check.outside).chain(&check.on) {
         let mut class = "outside".to_string();
         for (i, b) in parts.iter().enumerate() {
             note(format!("classify_point({p:?}, part {i})"));
@@ -1815,6 +1835,7 @@ pub fn pin_input(test: &Test) -> String {
                 .inside
                 .iter()
                 .chain(&s.check.outside)
+                .chain(&s.check.on)
                 .map(json_pt)
                 .collect();
             format!("[{}]", v.join(","))

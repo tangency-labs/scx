@@ -44,12 +44,12 @@ use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, RegionId, VertexId};
 use scx_make::{Span, Turn};
 use scx_num::cert::Owed;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Place, Region, Segment};
-use scx_repair::heal_cusps_kept;
+use scx_repair::{findings_spent, heal_cusps_kept};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -57,7 +57,7 @@ use crate::carry_on::{own, stopped, stops};
 use crate::fill_past_rim::{Ruling, SQUARE, faces_profile, frame_square_to, seen, walls_direction};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::plan::{Character, character};
-use crate::{Bend, BlendAsk, BlendOptions, Size};
+use crate::{Bend, BlendAsk, BlendOptions, Chamfer, Size};
 
 /// How far the column reaches past the floor below and the end face above, and the support
 /// solids past the column, in radii of the round (the pin's `MARGIN`).
@@ -228,10 +228,155 @@ struct PastOpening {
     beyond: Point3,
     /// The part's tolerance for finding the edges again.
     tolerance: f64,
+    /// The end face, the opening's wall the end lies on.
+    wall: FaceId,
+    /// Whether the fill is the column within both faces' material (a convex round, whose part
+    /// is what lies behind both faces); else within either face's (a concave round's).
+    both: bool,
 }
 
 /// A step's answer: `None` where it gives nothing (the refusal stands).
 type Step<T> = Result<Option<T>, InsertError>;
+
+/// The one balance a past-opening route runs on (row PF6211, t2's review 1221zzPW): from what
+/// the blend's own judgement spent before the route, through the plan, the fills, the blend
+/// on the filled part and the cuts, each step run on what is left and charged once (what its
+/// constructors charged the scratch, and the rest of the work only its report carries). A
+/// result that cannot be paid for is [`InsertError::Exhausted`]; a route that builds fits its
+/// limit, and its report's work is the balance spent.
+pub(crate) struct Meter {
+    /// The balance.
+    budget: scx_num::budget::Budget,
+    /// Whether a defect is the route's answer (the round over an opening, PF6211) rather than
+    /// a step giving nothing (the pin's retry past an opening, PF4577, as it was).
+    hard: bool,
+    /// The opening's wall the route was chosen for, named by a defect.
+    wall: Option<FaceId>,
+}
+
+impl Meter {
+    /// The caller's limit, `spent` already charged to it.
+    fn new(cx: &Cx<'_>, spent: u64, hard: bool, wall: Option<FaceId>) -> Result<Self, InsertError> {
+        let mut budget = cx.budget();
+        budget.charge(spent)?;
+        Ok(Self { budget, hard, wall })
+    }
+
+    /// The opening's wall where a defect is the route's answer (PF6211).
+    const fn hard_wall(&self) -> Option<FaceId> {
+        if self.hard { self.wall } else { None }
+    }
+
+    /// The work spent so far.
+    const fn used(&self) -> u64 {
+        self.budget.used()
+    }
+
+    /// `f` run on what is left, charged once: the scratch's charges inside, and the rest of
+    /// `work` (what only its report carries).
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Exhausted`] where the balance is spent past the limit.
+    fn run<T>(
+        &mut self,
+        cx: &mut Cx<'_>,
+        f: impl FnOnce(&mut Cx<'_>) -> T,
+        work: impl FnOnce(&T) -> u64,
+    ) -> Result<T, InsertError> {
+        let before = self.budget.used();
+        let made = cx.metered(&mut self.budget, f);
+        let rest = work(&made).saturating_sub(self.budget.used().saturating_sub(before));
+        cx.scratch.note_charged(rest);
+        self.budget.charge(rest)?;
+        if self.budget.used() > self.budget.limit() {
+            return Err(InsertError::Exhausted(scx_num::budget::Exhausted {
+                limit: self.budget.limit(),
+            }));
+        }
+        Ok(made)
+    }
+
+    /// A step's failure of kind `kind`: a stop or the budget's end always the answer, a
+    /// defect the answer on the round over an opening ([`InsertError::OverOpening`]); any
+    /// other cause, the step giving nothing.
+    fn failed<T>(
+        &self,
+        kind: scx_num::error::ErrorKind,
+        cause: impl FnOnce() -> crate::insert::OverOpeningWhy,
+        cx: &Cx<'_>,
+    ) -> Step<T> {
+        if stops(kind) {
+            return Err(stopped(kind, cx));
+        }
+        match self.wall {
+            Some(wall) if self.hard && kind == scx_num::error::ErrorKind::Defect => {
+                Err(InsertError::OverOpening {
+                    wall,
+                    cause: Box::new(cause()),
+                })
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Whether the blend's error `e` is the route's answer: a stop or the budget's end
+    /// however wrapped (its kind), or on the round over an opening a defect.
+    fn hard_error(&self, e: &InsertError) -> bool {
+        let kind = e.kind();
+        stops(kind) || (self.hard && kind == scx_num::error::ErrorKind::Defect)
+    }
+
+    /// `a` with `b` by `how` ([`op`]), metered.
+    fn op(&mut self, a: &Brep, b: &Brep, how: BooleanOp, cx: &mut Cx<'_>) -> Step<Done<NoItems>> {
+        let r = self.run(
+            cx,
+            |cx| boolean(a, b, how, cx),
+            |r| r.as_ref().map_or(0, |d| d.report.work),
+        )?;
+        match r {
+            Ok(done) => Ok(Some(done)),
+            Err(e) => self.failed(e.kind(), || crate::insert::OverOpeningWhy::Boolean(e), cx),
+        }
+    }
+
+    /// The prism of [`prism`], metered.
+    fn prism(
+        &mut self,
+        frame: &Frame,
+        outer: Vec<Segment>,
+        holes: Vec<Vec<Segment>>,
+        span: [f64; 2],
+        cx: &mut Cx<'_>,
+    ) -> Step<Brep> {
+        let Ok(region) = Region::new(outer, holes, cx.doc.resolution()) else {
+            return Ok(None);
+        };
+        let span = Span::new(Length::from_mm(span[0]), Length::from_mm(span[1]));
+        let r = self.run(
+            cx,
+            |cx| scx_make::extrude(&region, frame, span, cx),
+            // the maker charges the scratch itself
+            |_| 0,
+        )?;
+        match r {
+            Ok(made) => Ok(Some(made.body)),
+            Err(e) => self.failed(e.kind(), || crate::insert::OverOpeningWhy::Make(e), cx),
+        }
+    }
+
+    /// Where `p` lies in `body`, on the balance.
+    fn class(&mut self, body: &Brep, p: Point3, cx: &mut Cx<'_>) -> Step<PointClass> {
+        let before = self.budget.used();
+        let c = classify_point(body, p, &mut self.budget, cx.stop);
+        cx.scratch
+            .note_charged(self.budget.used().saturating_sub(before));
+        match c {
+            Ok(c) => Ok(Some(c)),
+            Err(e) => self.failed(e.kind(), || crate::insert::OverOpeningWhy::Bodyq(e), cx),
+        }
+    }
+}
 
 /// Whether the blend's refusal `e` is the one this route answers: the End's rail overflowing
 /// its side edge on the end face (the pin's `EndOverflowsSideEdge`), or, where scx reads the
@@ -266,6 +411,27 @@ fn one_radius(asks: &[BlendAsk], opts: &BlendOptions) -> Option<f64> {
         radius = Some(r);
     }
     radius.filter(|r| r.is_finite() && *r > 0.0)
+}
+
+/// The asks' one size, section and reach (a round's radius, a chamfer's equal distance, a
+/// chord's width), where every ask is the same blend of a constant size and no setback or
+/// turn rule is asked; `None` otherwise.
+fn one_size(asks: &[BlendAsk], opts: &BlendOptions) -> Option<(Size, Section, f64)> {
+    if !opts.setbacks.is_empty() || !opts.edge_turns.is_empty() {
+        return None;
+    }
+    let first = asks.first()?;
+    if asks
+        .iter()
+        .any(|a| a.size != first.size || a.section != first.section)
+    {
+        return None;
+    }
+    let reach = match &first.size {
+        Size::Radius(r) | Size::ChordWidth(r) | Size::Chamfer(Chamfer::Equal(r)) => r.mm(),
+        _ => return None,
+    };
+    (reach.is_finite() && reach > 0.0).then(|| (first.size.clone(), first.section, reach))
 }
 
 /// The faces of edge `e`.
@@ -433,6 +599,25 @@ fn support(body: &Brep, f: FaceId, p: Point3, corners: &[Point3], reach: f64) ->
     })
 }
 
+/// Edge `e`'s end at its vertex `v`: the vertex's point, the unit direction on past it along
+/// the edge's chord from a hundredth of the way back, and the edge curve's own end point (the
+/// pin's `plan_at`).
+fn end_onward(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Point3, Vec3, Point3)> {
+    let (edge, vx) = (body.edge(e)?, body.vertex(v)?);
+    let end = vx.point();
+    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let (p_lo, p_hi) = (curve.point(interval.min()), curve.point(interval.max()));
+    let (t_end, t_back) = if p_lo.distance(end) <= p_hi.distance(end) {
+        (interval.min(), interval.evaluate(0.01))
+    } else {
+        (interval.max(), interval.evaluate(0.99))
+    };
+    let onward: Vec3 = (end - curve.point(t_back)).normalized()?.into();
+    Some((end, onward, curve.point(t_end)))
+}
+
 /// The plan at the chain's end vertex `v` on its edge `e` (the pin's `plan_at`); `None`
 /// where it does not apply.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -459,24 +644,9 @@ fn plan_at(
     let Some(wall_ruling) = body.face(wall).and_then(|w| Ruling::of(w.surface())) else {
         return Ok(None);
     };
-    let (Some(edge), Some(vx)) = (body.edge(e), body.vertex(v)) else {
+    let Some((end, onward, p_end)) = end_onward(body, e, v) else {
         return Ok(None);
     };
-    let end = vx.point();
-    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Ok(None);
-    };
-    let (p_lo, p_hi) = (curve.point(interval.min()), curve.point(interval.max()));
-    let (t_end, t_back) = if p_lo.distance(end) <= p_hi.distance(end) {
-        (interval.min(), interval.evaluate(0.01))
-    } else {
-        (interval.max(), interval.evaluate(0.99))
-    };
-    let Some(onward) = (end - curve.point(t_back)).normalized() else {
-        return Ok(None);
-    };
-    let onward: Vec3 = onward.into();
-    let p_end = curve.point(t_end);
     let mut found: Option<PastOpening> = None;
     let mut met: Vec<FaceId> = Vec::new();
     for floor in neighbours_of(body, &[wall]) {
@@ -639,6 +809,8 @@ fn plan_at(
             lids,
             beyond,
             tolerance: near,
+            wall,
+            both: false,
         };
         if found.is_some() {
             // two floors: which opening the round runs into is not decided
@@ -721,6 +893,254 @@ fn plan(body: &Brep, edges: &[EdgeId], radius: f64, cx: &mut Cx<'_>) -> Step<Vec
     Ok((!plans.is_empty()).then_some(plans))
 }
 
+/// The traced edge and end face of a blend's refusal `e` where it is a rail passing over
+/// its end face ([`crate::GeomError::PassesOverEndFace`]: the rail never meets the end
+/// face's surface, so the round runs on past it): the geometric witness that chooses
+/// [`round_over_opening`] where that face is the wall its plan names (row PF6211); `None`
+/// for any other refusal.
+pub(crate) fn passes_over(e: &InsertError) -> Option<(EdgeId, FaceId)> {
+    match e {
+        InsertError::Geom {
+            cause: crate::GeomError::PassesOverEndFace { edge, face, .. },
+            ..
+        } => Some((*edge, *face)),
+        _ => None,
+    }
+}
+
+/// The plan at the chain's end vertex `v` on its edge `e` where the end face is the wall of
+/// an opening cut through the part (row PF6211): one face, exactly a cylinder, the part
+/// lying outside it there. The column is the cylinder's whole disc along its axis, past the
+/// part's box by the margin; the supports, the round's two faces' material carried on; the
+/// lids, the material of every other face across the wall's edges, where the opening comes
+/// out of the part. With `both` (a convex round) the fill is the column within both
+/// supports. `None` where it does not apply.
+#[allow(clippy::too_many_arguments)]
+fn plan_over_at(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    radius: f64,
+    near: f64,
+    size: f64,
+    both: bool,
+    cx: &mut Cx<'_>,
+) -> Option<PastOpening> {
+    let [s0, s1] = faces_of(body, e)[..] else {
+        return None;
+    };
+    let others: Vec<FaceId> = faces_at(body, v)
+        .into_iter()
+        .filter(|f| *f != s0 && *f != s1)
+        .collect();
+    let [wall] = others[..] else {
+        return None;
+    };
+    let Some(Quadric::Cone {
+        origin,
+        axis,
+        radius: rw,
+        tan,
+    }) = Quadric::of(body, wall)
+    else {
+        return None;
+    };
+    if tan != 0.0 || !(rw > 0.0 && rw.is_finite()) {
+        return None;
+    }
+    let (end, onward, p_end) = end_onward(body, e, v)?;
+    // the part lies outside the cylinder: the wall faces in toward its axis
+    let n = crate::cliff::outward_at(body, wall, end)?;
+    let q = end - origin;
+    let base = origin + axis * q.dot(axis);
+    if (end - base).dot(n) >= 0.0 {
+        return None;
+    }
+    let frame = frame_square_to(base, axis)?;
+    let ext = body.bounding_box()?;
+    // the part's extent along the axis
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (a, b) = (ext.min(), ext.max());
+    for i in 0..8 {
+        let c = Point3::new(
+            if i & 1 == 0 { a.x } else { b.x },
+            if i & 2 == 0 { a.y } else { b.y },
+            if i & 4 == 0 { a.z } else { b.z },
+        );
+        let h = (c - base).dot(axis);
+        lo = lo.min(h);
+        hi = hi.max(h);
+    }
+    let margin = MARGIN * radius;
+    let levels = [lo - margin, hi + margin];
+    let circle = Segment::circle_seamed_at(
+        Point2::new(0.0, 0.0),
+        rw,
+        Point2::new(rw, 0.0),
+        Sense::Forward,
+    )?;
+    let Ok(profile) = Region::new(vec![circle], Vec::new(), cx.doc.resolution()) else {
+        return None;
+    };
+    let (o, x, y) = (frame.origin(), Vec3::from(frame.x()), Vec3::from(frame.y()));
+    let corners: Vec<Point3> = (0..8)
+        .map(|i| {
+            let px = if i & 1 == 0 { -rw } else { rw };
+            let py = if i & 2 == 0 { -rw } else { rw };
+            let h = if i & 4 == 0 { levels[0] } else { levels[1] };
+            o + x * px + y * py + axis * h
+        })
+        .collect();
+    let (Some(&first), Some(&last)) = (corners.first(), corners.last()) else {
+        return None;
+    };
+    let reach = first.distance(last) + margin;
+    let (Some(sa), Some(sc)) = (
+        support(body, s0, p_end, &corners, reach),
+        support(body, s1, p_end, &corners, reach),
+    ) else {
+        return None;
+    };
+    // the faces across the wall's edges other than the round's two: where the opening comes
+    // out of the part
+    let own: Vec<Quadric> = [s0, s1]
+        .into_iter()
+        .filter_map(|f| Quadric::of(body, f))
+        .collect();
+    let wf = body.face(wall)?;
+    let mut lid_faces: Vec<FaceId> = Vec::new();
+    let mut lids = Vec::new();
+    for u in wf.loops().flat_map(scx_brep::Loop::uses) {
+        let we = u.edge();
+        for h in faces_of(body, we.id()) {
+            if h == wall || h == s0 || h == s1 || lid_faces.contains(&h) {
+                continue;
+            }
+            if Quadric::of(body, h).is_some_and(|i| own.iter().any(|o| o.same(&i, near, size))) {
+                continue;
+            }
+            let mid = edge_middle(body, we.id())?;
+            let sp = support(body, h, mid, &corners, reach)?;
+            lids.push(sp);
+            lid_faces.push(h);
+        }
+    }
+    Some(PastOpening {
+        frame,
+        profile,
+        levels,
+        supports: [sa, sc],
+        lids,
+        // a step past the end along the edge, inside the opening
+        beyond: end + onward * (0.25 * radius),
+        tolerance: near,
+        wall,
+        both,
+    })
+}
+
+/// Where the rounds of `radius` along `edges` end on the wall of an opening cut through the
+/// part ([`plan_over_at`]), one plan per such wall; `None` where no end does, the chain is
+/// not a run of sharp edges of one convexity, or the refusal's witness `failed` (its traced
+/// edge and end face) is not one of them: the traced edge not picked, or no end of the
+/// picked run holding it planned on that face. The witness binds the route to the end that
+/// refused, not to an opening elsewhere on the picks.
+fn plan_over(
+    body: &Brep,
+    edges: &[EdgeId],
+    radius: f64,
+    failed: (EdgeId, FaceId),
+    meter: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Step<Vec<PastOpening>> {
+    if !edges.contains(&failed.0) {
+        return Ok(None);
+    }
+    let Some(ext) = body.bounding_box() else {
+        return Ok(None);
+    };
+    let size = ext.min().distance(ext.max());
+    if !(size > 0.0 && size.is_finite()) {
+        return Ok(None);
+    }
+    let before = meter.budget.used();
+    let mut bend = None;
+    let mut seen_at: Vec<(VertexId, usize, EdgeId)> = Vec::new();
+    for &e in edges {
+        match character(body, e, radius, &mut meter.budget, cx.stop) {
+            Ok(Character::Sharp(b)) if bend.is_none_or(|x| x == b) => bend = Some(b),
+            Err(cause) if stops(cause.kind()) => {
+                cx.scratch
+                    .note_charged(meter.budget.used().saturating_sub(before));
+                return Err(InsertError::Plan(cause));
+            }
+            // a defect is the route's answer (t2's review 1221zzQW); a refusal plans nothing
+            Err(cause) => {
+                cx.scratch
+                    .note_charged(meter.budget.used().saturating_sub(before));
+                return meter.failed(
+                    cause.kind(),
+                    || crate::insert::OverOpeningWhy::Plan(cause),
+                    cx,
+                );
+            }
+            Ok(_) => {
+                cx.scratch
+                    .note_charged(meter.budget.used().saturating_sub(before));
+                return Ok(None);
+            }
+        }
+        let Some(edge) = body.edge(e) else {
+            return Ok(None);
+        };
+        for v in edge.ends() {
+            match seen_at.iter_mut().find(|(w, _, _)| *w == v) {
+                Some((_, n, _)) => *n += 1,
+                None => seen_at.push((v, 1, e)),
+            }
+        }
+    }
+    cx.scratch
+        .note_charged(meter.budget.used().saturating_sub(before));
+    let both = bend == Some(Bend::Convex);
+    let run = run_of(body, edges, failed.0);
+    let mut plans: Vec<PastOpening> = Vec::new();
+    let mut witnessed = false;
+    for (v, n, e) in seen_at {
+        if n != 1 {
+            continue;
+        }
+        if let Some(p) = plan_over_at(body, e, v, radius, size * FIND, size, both, cx) {
+            witnessed |= p.wall == failed.1 && run.contains(&e);
+            if !plans.iter().any(|q| q.wall == p.wall) {
+                plans.push(p);
+            }
+        }
+    }
+    Ok(witnessed.then_some(plans))
+}
+
+/// The picked `edges` joined to `from` through shared vertices: the run (chain) holding it.
+fn run_of(body: &Brep, edges: &[EdgeId], from: EdgeId) -> Vec<EdgeId> {
+    let ends = |e: EdgeId| body.edge(e).map_or_else(Vec::new, |x| x.ends().to_vec());
+    let mut run = vec![from];
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for &e in edges {
+            if run.contains(&e) {
+                continue;
+            }
+            let ev = ends(e);
+            if run.iter().any(|&r| ends(r).iter().any(|v| ev.contains(v))) {
+                run.push(e);
+                grew = true;
+            }
+        }
+    }
+    run
+}
+
 /// `a` with `b` by `how`: `None` where the Boolean refuses.
 pub(crate) fn op(a: &Brep, b: &Brep, how: BooleanOp, cx: &mut Cx<'_>) -> Step<Done<NoItems>> {
     match boolean(a, b, how, cx) {
@@ -751,7 +1171,7 @@ pub(crate) fn prism(
 }
 
 /// The opening's column: its floor's outline extruded along the walls' direction.
-fn column(p: &PastOpening, cx: &mut Cx<'_>) -> Step<Brep> {
+fn column(p: &PastOpening, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
     let outer = p.profile.outer().segments().to_vec();
     let holes = p
         .profile
@@ -759,11 +1179,11 @@ fn column(p: &PastOpening, cx: &mut Cx<'_>) -> Step<Brep> {
         .iter()
         .map(|h| h.segments().to_vec())
         .collect();
-    prism(&p.frame, outer, holes, p.levels, cx)
+    m.prism(&p.frame, outer, holes, p.levels, cx)
 }
 
 /// The material of `s` within `within`: `None` where a step gives nothing.
-fn within(within: &Brep, s: Support, cx: &mut Cx<'_>) -> Step<Brep> {
+fn within(within: &Brep, s: Support, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
     let (tool, how) = match s {
         Support::Behind {
             origin,
@@ -782,7 +1202,7 @@ fn within(within: &Brep, s: Support, cx: &mut Cx<'_>) -> Step<Brep> {
                 .zip(corners.iter().cycle().skip(1))
                 .map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
                 .collect();
-            let Some(tool) = prism(&frame, outer, Vec::new(), [from, to], cx)? else {
+            let Some(tool) = m.prism(&frame, outer, Vec::new(), [from, to], cx)? else {
                 return Ok(None);
             };
             (tool, BooleanOp::Intersect)
@@ -828,10 +1248,16 @@ fn within(within: &Brep, s: Support, cx: &mut Cx<'_>) -> Step<Brep> {
             let Ok(region) = Region::new(outer, Vec::new(), cx.doc.resolution()) else {
                 return Ok(None);
             };
-            let tool = match scx_make::revolve(&region, &frame, Turn::Full, cx) {
+            let made = m.run(
+                cx,
+                |cx| scx_make::revolve(&region, &frame, Turn::Full, cx),
+                |_| 0,
+            )?;
+            let tool = match made {
                 Ok(made) => made.body,
-                Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-                Err(_) => return Ok(None),
+                Err(e) => {
+                    return m.failed(e.kind(), || crate::insert::OverOpeningWhy::Make(e), cx);
+                }
             };
             let how = if inside {
                 BooleanOp::Intersect
@@ -841,22 +1267,84 @@ fn within(within: &Brep, s: Support, cx: &mut Cx<'_>) -> Step<Brep> {
             (tool, how)
         }
     };
-    Ok(op(within, &tool, how, cx)?.map(|d| d.body))
-}
-
-/// Where `p` lies against `body`: outside, inside, or on its boundary.
-fn class(body: &Brep, p: Point3, cx: &mut Cx<'_>) -> Step<PointClass> {
-    let mut budget = cx.budget();
-    let c = classify_point(body, p, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
-    match c {
-        Ok(c) => Ok(Some(c)),
-        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
-        Err(_) => Ok(None),
-    }
+    Ok(m.op(within, &tool, how, cx)?.map(|d| d.body))
 }
 
 const OUTSIDE: PointClass = PointClass::In(RegionId::OUTSIDE);
+
+/// `body` (the part filled within `columns`) with the faces either side of each edge whose
+/// middle lies within or on a column merged where they lie on one surface
+/// ([`scx_brep::Draft::merge_faces_across`]); an edge whose merge is refused stays. `None`
+/// where the draft does not finish.
+fn splits_merged(
+    body: Brep,
+    columns: &[Brep],
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Step<(Brep, Changes)> {
+    let mut on_column = Vec::new();
+    let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+    for e in ids {
+        let Some(mid) = edge_middle(&body, e) else {
+            continue;
+        };
+        for col in columns {
+            if m.class(col, mid, cx)?.is_some_and(|c| c != OUTSIDE) {
+                on_column.push(e);
+                break;
+            }
+        }
+    }
+    let mut draft = body.edit();
+    let none = std::collections::BTreeSet::new();
+    let mut any = false;
+    for e in on_column {
+        // an edge a merge before took away, or between faces on two surfaces, stays as it is
+        any |= draft.merge_faces_across(e, &none, cx.doc).is_ok();
+    }
+    if !any {
+        return Ok(Some((body, Changes::default())));
+    }
+    Ok(draft.finish(cx.doc).ok())
+}
+
+/// `body` with the faces `made` merged across each edge between two of them where they lie
+/// on one surface ([`scx_brep::Draft::merge_faces_across`]), and the vertices those edges
+/// ended at that are left between two edges of one curve taken out (as [`join_run_on`]). A
+/// merge or join that is refused leaves the edge or vertex as it was; `None` where nothing
+/// merges or the draft does not finish.
+fn made_merged(body: &Brep, made: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+    let between: Vec<EdgeId> = body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&e| {
+            let faces = faces_of(body, e);
+            faces.len() == 2 && faces.iter().all(|f| made.contains(f))
+        })
+        .collect();
+    if between.is_empty() {
+        return None;
+    }
+    let mut draft = body.edit();
+    let none = std::collections::BTreeSet::new();
+    let mut ends: Vec<VertexId> = Vec::new();
+    let mut any = false;
+    for e in between {
+        if let Some(edge) = body.edge(e) {
+            ends.extend(edge.ends());
+        }
+        any |= draft.merge_faces_across(e, &none, cx.doc).is_ok();
+    }
+    if !any {
+        return None;
+    }
+    for v in ends {
+        // a vertex the merge took away, or one that joins anything else, stays as it is
+        let _joined =
+            draft.join_edges_at(v, &none).is_ok() || draft.join_curves_at(v, cx.doc).is_ok();
+    }
+    draft.finish(cx.doc).ok()
+}
 
 /// The vertices `at` of `body` taken out where the fill parted one curve of the part (the
 /// pin's `join_run_on`): a vertex of two edges between the same two faces, the two edges
@@ -887,8 +1375,22 @@ pub(crate) fn edges_through(
     body: &Brep,
     p: Point3,
     tol: f64,
+    over: Option<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Step<Vec<EdgeId>> {
+    // on the round over the opening `over` (row PF6211) a read's defect is the route's
+    // answer, whatever other edge the reads find (t2's review 1221zzQW); elsewhere a failed
+    // read leaves its edge out
+    let defect = |e: scx_bodyq::BodyqError, cx: &mut Cx<'_>, used: u64| match over {
+        Some(wall) if e.kind() == scx_num::error::ErrorKind::Defect => {
+            cx.scratch.note_charged(used);
+            Some(InsertError::OverOpening {
+                wall,
+                cause: Box::new(crate::insert::OverOpeningWhy::Bodyq(e)),
+            })
+        }
+        _ => None,
+    };
     let mut budget = cx.budget();
     let mut out = Vec::new();
     let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
@@ -899,12 +1401,21 @@ pub(crate) fn edges_through(
         }
         let mut on = true;
         for f in faces {
-            match face_contains(body, f, p, &mut budget, cx.stop) {
+            let read = face_contains(body, f, p, &mut budget, cx.stop);
+            // a defect put in this read on the round over an opening (the tests)
+            #[cfg(test)]
+            let read = if over.is_some() {
+                tests::injected(f, read, cx.stop)
+            } else {
+                read
+            };
+            match read {
                 Ok(true) => {}
                 Err(e) if stops(e.kind()) => {
                     cx.scratch.note_charged(budget.used());
                     return Err(stopped(e.kind(), cx));
                 }
+                Err(e) if let Some(hard) = defect(e, cx, budget.used()) => return Err(hard),
                 Ok(false) | Err(_) => {
                     on = false;
                     break;
@@ -920,6 +1431,7 @@ pub(crate) fn edges_through(
                 cx.scratch.note_charged(budget.used());
                 return Err(stopped(e.kind(), cx));
             }
+            Err(e) if let Some(hard) = defect(e, cx, budget.used()) => return Err(hard),
             Ok(_) | Err(_) => {}
         }
     }
@@ -967,17 +1479,40 @@ pub(crate) struct Heal {
 /// [`Owed::PinRetry`] at body level (RD107, row PF5686): the pin's own carry-on past a failed
 /// step.
 ///
+/// With `whole` (the round over an opening, row PF6211) the reading and the heal it selects
+/// run on one balance and are finished or the call is exhausted (t2's review 1221zzQW,
+/// docs/01's budget): a reading that spent its share of the budget, the body's or a check the
+/// heal asks (of a trial or of the edges it touched, [`scx_repair::CuspsHealed::spent`]), is
+/// [`InsertError::Exhausted`], never a heal passed over or another kept in its place. An edge
+/// left undecided by its geometry, and a failed heal, are as above either way.
+///
 /// # Errors
 ///
 /// A spent budget or a stop.
-pub(crate) fn cusps_healed(body: &Brep, cx: &mut Cx<'_>) -> Result<Heal, InsertError> {
+pub(crate) fn cusps_healed(body: &Brep, whole: bool, cx: &mut Cx<'_>) -> Result<Heal, InsertError> {
     let found = match scx_check::shapes(body, &[], cx) {
         Ok(f) => f,
         Err(e) => return Err(stopped(e.kind(), cx)),
     };
     let work = found.spent.work;
+    let exhausted = |cx: &Cx<'_>| Err(stopped(scx_num::error::ErrorKind::Exhausted, cx));
+    // the reading and the heal on one balance (PF6211)
+    let mut balance = cx.budget();
+    if whole && (findings_spent(&found) || balance.charge(work).is_err()) {
+        return exhausted(cx);
+    }
     let mark = cx.scratch.owed_mark();
-    match heal_cusps_kept(body, &found, cx) {
+    let healed = if whole {
+        cx.metered(&mut balance, |cx| heal_cusps_kept(body, &found, cx))
+    } else {
+        heal_cusps_kept(body, &found, cx)
+    };
+    match healed {
+        Ok(healed)
+            if whole && (healed.spent || work.saturating_add(healed.work) > balance.limit()) =>
+        {
+            exhausted(cx)
+        }
         // the heal's work counts whether it is kept or not (row PF5686)
         Ok(healed) => Ok(Heal {
             done: healed.kept.map(|k| k.done),
@@ -1001,7 +1536,6 @@ pub(crate) fn cusps_healed(body: &Brep, cx: &mut Cx<'_>) -> Result<Heal, InsertE
 /// # Errors
 ///
 /// A spent budget or a stop.
-#[allow(clippy::too_many_lines)]
 pub(crate) fn round_past_opening(
     body: &Brep,
     asks: &[BlendAsk],
@@ -1019,51 +1553,253 @@ pub(crate) fn round_past_opening(
     let Some(plans) = plan(body, &picked, radius, cx)? else {
         return Ok(None);
     };
-    let mut mids = Vec::with_capacity(picked.len());
-    for &e in &picked {
-        let Some(m) = edge_middle(body, e) else {
-            return Ok(None);
-        };
-        mids.push((e, m));
+    let mut meter = Meter::new(cx, 0, false, None)?;
+    let Columns::Made(columns) = columns(body, &plans, false, &mut meter, cx)? else {
+        return Ok(None);
+    };
+    let made = Made {
+        size: Size::Radius(Length::from_mm(radius)),
+        section: Section::Circle,
+        picked: &picked,
+        plans: &plans,
+        columns,
+        retry: true,
+        mark,
+    };
+    built(body, asks, opts, made, &mut meter, cx)
+}
+
+/// Whether [`round_over_opening`] applies, and what it built.
+pub(crate) enum Over {
+    /// No end is planned: the route does not apply and the refusal goes on as it was.
+    NotPlanned,
+    /// The route applies: the blend built on it, or `None` where a step of it gave nothing
+    /// (the judgement's refusal is then the answer).
+    Planned(Option<Box<Blended>>),
+}
+
+/// The blends `asks` of one constant size (rounds, equal chamfers: [`one_size`]), refused
+/// as a rail passing over its end face ([`passes_over`]) where that face is the wall of an
+/// opening cut through the part, a cylinder the part lies outside ([`plan_over`], row
+/// PF6211): the blend on the part before the opening was cut, the opening then cut through
+/// it, as the module says, the column the wall's whole cylinder through the part. The
+/// judgement chooses the route: where the plan applies the route's answer stands
+/// ([`Over::Planned`]). The plan is bound to the refusal's
+/// witness `failed` (its traced edge and end face, [`plan_over`]); a plan whose geometry does
+/// not fit ([`Columns::Inapplicable`]) leaves the refusal to the other routes, while a step
+/// that gives nothing once planned ([`Columns::Failed`]) or a blend refused on the filled part
+/// is the route's answer.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn round_over_opening(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    failed: (EdgeId, FaceId),
+    spent: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Over, InsertError> {
+    let mark = cx.scratch.owed_mark();
+    // one balance from the blend's own judgement on (t2's review 1221zzPW)
+    let mut meter = Meter::new(cx, spent, true, Some(failed.1))?;
+    let Some((size, section, reach)) = one_size(asks, opts) else {
+        return Ok(Over::NotPlanned);
+    };
+    let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    if picked.is_empty() {
+        return Ok(Over::NotPlanned);
     }
-    // the part filled within each column with its round's two faces' material, and the
-    // column less the part (what the opening took), cut away again at the end
-    let mut filled = body.clone();
-    let mut changes: Option<Changes> = None;
-    let mut columns = Vec::with_capacity(plans.len());
-    let mut tools = Vec::with_capacity(plans.len());
-    for p in &plans {
-        let Some(col) = column(p, cx)? else {
-            return Ok(None);
+    let Some(plans) = plan_over(body, &picked, reach, failed, &mut meter, cx)? else {
+        return Ok(Over::NotPlanned);
+    };
+    // the plan's own geometry decides whether the route applies; once it does, a step that
+    // gives nothing is the route's answer (the refusal stands), not a way back to the
+    // remaining routes
+    let columns = match columns(body, &plans, true, &mut meter, cx)? {
+        Columns::Made(c) => c,
+        Columns::Inapplicable => return Ok(Over::NotPlanned),
+        Columns::Failed => return Ok(Over::Planned(None)),
+    };
+    let made = Made {
+        size,
+        section,
+        picked: &picked,
+        plans: &plans,
+        columns,
+        retry: false,
+        mark,
+    };
+    Ok(Over::Planned(
+        built(body, asks, opts, made, &mut meter, cx)?.map(Box::new),
+    ))
+}
+
+/// An opening's column, the fills of the part within it and the cut that takes the opening
+/// out again.
+struct Column {
+    /// The column ([`column`]).
+    col: Brep,
+    /// The part's material within the column: the round's two faces' carried on, under the
+    /// lids.
+    fills: Vec<Brep>,
+    /// The column less the part as it was: what the opening took.
+    tool: Brep,
+}
+
+/// What [`columns`] gives.
+enum Columns {
+    /// The column, fills and cut of each plan.
+    Made(Vec<Column>),
+    /// The plans' geometry does not fit the route: an end not on its opening's wall (a step
+    /// past it not in the opening, both classes decided), or with `apart` a fill proven to
+    /// meet the part's material.
+    Inapplicable,
+    /// A step gave nothing: a prism, a support's cut, a Boolean or a class not decided.
+    Failed,
+}
+
+/// The column, fills and cut of each plan ([`Columns`]). With `apart`, a fill that meets the
+/// part's material makes the plans inapplicable: the faces carried on over the opening then
+/// do not bound what the opening took (a blind opening's floor, whose material lies under
+/// it), so the part before the cut is not theirs.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn columns(
+    body: &Brep,
+    plans: &[PastOpening],
+    apart: bool,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Columns, InsertError> {
+    let mut out = Vec::with_capacity(plans.len());
+    for p in plans {
+        let Some(col) = column(p, m, cx)? else {
+            return Ok(Columns::Failed);
         };
         // the end lies on the opening's wall: a step past it is in the opening
-        if class(body, p.beyond, cx)? != Some(OUTSIDE)
-            || !matches!(class(&col, p.beyond, cx)?, Some(PointClass::In(r)) if r != RegionId::OUTSIDE)
-        {
-            return Ok(None);
+        let (Some(in_body), Some(in_col)) =
+            (m.class(body, p.beyond, cx)?, m.class(&col, p.beyond, cx)?)
+        else {
+            return Ok(Columns::Failed);
+        };
+        if in_body != OUTSIDE || !matches!(in_col, PointClass::In(r) if r != RegionId::OUTSIDE) {
+            return Ok(Columns::Inapplicable);
         }
-        for s in p.supports {
-            let Some(mut fill) = within(&col, s, cx)? else {
-                return Ok(None);
-            };
-            // below the part's top over the opening
-            for &lid in &p.lids {
-                let Some(under) = within(&fill, lid, cx)? else {
-                    return Ok(None);
+        let mut fills = Vec::with_capacity(2);
+        let groups: Vec<Vec<Support>> = if p.both {
+            vec![p.supports.to_vec()]
+        } else {
+            p.supports.iter().map(|s| vec![*s]).collect()
+        };
+        for group in groups {
+            let mut fill = col.clone();
+            // within the round's face(s), below the part's top over the opening
+            for s in group.into_iter().chain(p.lids.iter().copied()) {
+                let Some(under) = within(&fill, s, m, cx)? else {
+                    return Ok(Columns::Failed);
                 };
                 fill = under;
             }
-            let Some(joined) = op(&filled, &fill, BooleanOp::Union, cx)? else {
+            if apart {
+                // perf: PF6211: one Boolean per fill, on this route only
+                let Some(meet) = m.op(&fill, body, BooleanOp::Intersect, cx)? else {
+                    return Ok(Columns::Failed);
+                };
+                if meet.body.faces().len() > 0 {
+                    return Ok(Columns::Inapplicable);
+                }
+            }
+            fills.push(fill);
+        }
+        let Some(tool) = m.op(&col, body, BooleanOp::Subtract, cx)? else {
+            return Ok(Columns::Failed);
+        };
+        out.push(Column {
+            col,
+            fills,
+            tool: tool.body,
+        });
+    }
+    Ok(Columns::Made(out))
+}
+
+/// What [`built`] builds from.
+struct Made<'a> {
+    /// The blends' one size and section.
+    size: Size,
+    /// Their section.
+    section: Section,
+    /// The picked edges.
+    picked: &'a [EdgeId],
+    /// The plans.
+    plans: &'a [PastOpening],
+    /// Their columns.
+    columns: Vec<Column>,
+    /// Whether the route is the pin's retry after the blend's refusal: each made face owes
+    /// [`Owed::PinRetry`].
+    retry: bool,
+    /// The owed mark taken before the route.
+    mark: scx_brep::op::OwedMark,
+}
+
+/// The rounds `asks` built on the part filled within the columns, the openings cut again.
+#[allow(clippy::too_many_lines)]
+fn built(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    made_from: Made<'_>,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let Made {
+        size,
+        section,
+        picked,
+        plans,
+        columns: cols,
+        retry,
+        mark,
+    } = made_from;
+    let mut mids = Vec::with_capacity(picked.len());
+    for &e in picked {
+        let Some(mid) = edge_middle(body, e) else {
+            return Ok(None);
+        };
+        mids.push((e, mid));
+    }
+    // the part filled within each column with its round's faces' material, and the column
+    // less the part (what the opening took), cut away again at the end
+    let mut filled = body.clone();
+    let mut changes: Option<Changes> = None;
+    let mut columns = Vec::with_capacity(cols.len());
+    let mut tools = Vec::with_capacity(cols.len());
+    for c in cols {
+        for fill in &c.fills {
+            let Some(joined) = m.op(&filled, fill, BooleanOp::Union, cx)? else {
                 return Ok(None);
             };
             changes = Some(then(changes, joined.changes, &joined.body));
             filled = joined.body;
         }
-        let Some(tool) = op(&col, body, BooleanOp::Subtract, cx)? else {
+        columns.push(c.col);
+        tools.push(c.tool);
+    }
+    // the fill's splits of the part's faces within the columns taken out (the round past an
+    // opening cut through the part, row PF6211): the faces either side of each such edge lie
+    // on one surface, as the part's were before the opening was cut, and the round on it is
+    // one face along the rim where it runs on (the pin's Booleans merge them in their
+    // post-process)
+    if !retry {
+        let Some((merged, merge_changes)) = splits_merged(filled, &columns, m, cx)? else {
             return Ok(None);
         };
-        columns.push(col);
-        tools.push(tool.body);
+        changes = Some(then(changes, merge_changes, &merged));
+        filled = merged;
     }
     // the part's curves the fill cut at the columns' sides, joined again
     let mut on_column = Vec::new();
@@ -1071,7 +1807,7 @@ pub(crate) fn round_past_opening(
         filled.vertices().map(|v| (v.id(), v.point())).collect();
     for (v, q) in vertices {
         for col in &columns {
-            if class(col, q, cx)?.is_some_and(|c| c != OUTSIDE) {
+            if m.class(col, q, cx)?.is_some_and(|c| c != OUTSIDE) {
                 on_column.push(v);
                 break;
             }
@@ -1085,8 +1821,14 @@ pub(crate) fn round_past_opening(
     // the picked edges on the filled part, and their run-on within the columns
     let tolerance = plans.iter().map(|p| p.tolerance).fold(0.0_f64, f64::max);
     let mut at: Vec<EdgeId> = Vec::new();
-    for &(_, m) in &mids {
-        let Some(through) = edges_through(&filled, m, tolerance, cx)? else {
+    let over = m.hard_wall();
+    for &(_, mid) in &mids {
+        let Some(through) = m.run(
+            cx,
+            |cx| edges_through(&filled, mid, tolerance, over, cx),
+            |_| 0,
+        )??
+        else {
             return Ok(None);
         };
         if through.is_empty() {
@@ -1103,13 +1845,13 @@ pub(crate) fn round_past_opening(
         smooth: TURN_OVER_ANGLE,
         stop_where_creases_close: false,
     };
-    let mut budget = cx.budget();
-    let chain = scx_bodyq::tangent_edge_chain(&filled, &at, &[], angles, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
+    let read_from = m.budget.used();
+    let chain = scx_bodyq::tangent_edge_chain(&filled, &at, &[], angles, &mut m.budget, cx.stop);
+    cx.scratch
+        .note_charged(m.budget.used().saturating_sub(read_from));
     let chain = match chain {
         Ok(c) => c.edges,
-        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-        Err(_) => return Ok(None),
+        Err(e) => return m.failed(e.kind(), || crate::insert::OverOpeningWhy::Bodyq(e), cx),
     };
     for e in chain {
         if at.contains(&e) {
@@ -1120,7 +1862,7 @@ pub(crate) fn round_past_opening(
         };
         let mut inside = false;
         for col in &columns {
-            if matches!(class(col, mid, cx)?, Some(PointClass::In(r)) if r != RegionId::OUTSIDE) {
+            if matches!(m.class(col, mid, cx)?, Some(PointClass::In(r)) if r != RegionId::OUTSIDE) {
                 inside = true;
                 break;
             }
@@ -1131,59 +1873,83 @@ pub(crate) fn round_past_opening(
     }
     let ask = BlendAsk {
         edges: at,
-        size: Size::Radius(Length::from_mm(radius)),
-        section: Section::Circle,
+        size,
+        section,
     };
-    let rounded = match crate::insert::blend_seams(&filled, &[ask], opts, cx) {
+    let rounded = m.run(
+        cx,
+        |cx| crate::insert::blend_seams(&filled, &[ask], opts, cx),
+        |r| r.as_ref().map_or(0, |b| b.done.report.work),
+    )?;
+    let rounded = match rounded {
         Ok(done) => done,
-        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+        // a stop or the budget's end however wrapped, and on PF6211 a defect, is the answer
+        Err(e) if m.hard_error(&e) => return Err(e),
         Err(_) => return Ok(None),
     };
     let Blended { done, made, .. } = rounded;
     let mut changes = before.clone().then(done.changes, &done.body, |o| o);
-    let mut work = done.report.work;
     // the openings cut again
     let mut out = done.body;
     let mut cuts: Option<Changes> = None;
     for tool in &tools {
-        let Some(cut) = op(&out, tool, BooleanOp::Subtract, cx)? else {
+        let Some(cut) = m.op(&out, tool, BooleanOp::Subtract, cx)? else {
             return Ok(None);
         };
         cuts = Some(then(cuts, cut.changes, &cut.body));
-        work += cut.report.work;
         out = cut.body;
     }
     // (the pin's T-7369, #34594) where an opening's rim touches the chain, its wall and the
     // round both run tangent to the round's other face there and the curve they meet in turns
     // sharply: the pin's curve-cusp heal, which only ever helps (#34868)
-    let heal = cusps_healed(&out, cx)?;
-    work += heal.work;
+    let heal = m.run(
+        cx,
+        |cx| cusps_healed(&out, !retry, cx),
+        |r| r.as_ref().map_or(0, |h| h.work),
+    )??;
     if let Some(healed) = heal.done {
         cuts = Some(then(cuts, healed.changes, &healed.body));
         out = healed.body;
+    }
+    // (row PF6211) the round's faces either side of an edge, on one surface, one face again:
+    // the round ran on over the opening along a rim parted where the fill met the part (or at
+    // a seam of the part's), and the cut leaves its pieces side by side (the pin's Booleans
+    // merge them in their post-process)
+    if !retry {
+        let mut now: Vec<FaceId> = Vec::new();
+        for f in &made {
+            match &cuts {
+                Some(c) => now.extend(c.faces.kept(f.face)),
+                None => now.push(f.face),
+            }
+        }
+        if let Some((merged, merge_changes)) = made_merged(&out, &now, cx) {
+            cuts = Some(then(cuts, merge_changes, &merged));
+            out = merged;
+        }
     }
     let cuts = cuts.unwrap_or_default();
     // the made faces as they are after the cuts (and the heal), each named by the asked edge it runs on
     // (a run-on edge by its ask's first edge)
     let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e)).unwrap_or(0);
     let mut faces = Vec::new();
-    for m in made {
+    for mf in made {
         let original = picked
             .iter()
             .copied()
-            .find(|&p| before.edges.kept(p).contains(&m.edge))
+            .find(|&p| before.edges.kept(p).contains(&mf.edge))
             .or_else(|| asks.first().and_then(|a| a.edges.first().copied()));
         let Some(original) = original else {
             continue;
         };
-        for f in cuts.faces.kept(m.face) {
+        for f in cuts.faces.kept(mf.face) {
             if out.face(f).is_some() {
                 faces.push(MadeFace {
                     face: f,
                     edge: original,
-                    chain: m.chain,
+                    chain: mf.chain,
                     ask: ask_of(original),
-                    blend: m.blend.clone(),
+                    blend: mf.blend.clone(),
                 });
             }
         }
@@ -1194,11 +1960,14 @@ pub(crate) fn round_past_opening(
     changes = changes.then(cuts, &out, |o| o);
     let changes = own(changes, &faces);
     // the pin's round past an opening, tried after the blend's refusal (PF4577)
-    for m in &faces {
-        cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+    if retry {
+        for f in &faces {
+            cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(f.face)));
+        }
     }
     let warnings = settle(&mut out, cx.scratch, mark);
-    let report = Report::new(warnings, Vec::new(), Vec::new(), work);
+    // the work of the whole route, the judgement before it included: the balance spent
+    let report = Report::new(warnings, Vec::new(), Vec::new(), m.used());
     Ok(Some(Blended::new(
         Done::new(out, changes, report),
         faces,
@@ -1219,7 +1988,9 @@ mod tests {
     use scx_curve::{Curve, Line};
     use scx_num::budget::Stop;
     use scx_num::cert::{Basis, Proofs, Recorded};
+    use scx_num::error::ErrorKind;
     use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
     use scx_num::frame::Sense;
     use scx_num::units::{Accuracy, Resolution};
     use scx_nurbs::{KnotVector, NurbsCurve};
@@ -1253,6 +2024,14 @@ mod tests {
     /// A sheet in `z = 0` bounded by the cubic of the planar controls `xy` over `[0, 1]` and
     /// two lines back through `(0, 5)`; every record of accuracy `1e-6`.
     fn cubic_sheet(xy: [[f64; 2]; 4]) -> Brep {
+        cubic_sheet_knotted(xy, false)
+    }
+
+    /// [`cubic_sheet`], with `knotted` its edge 1 (the line from the cubic's end back to
+    /// `(0, 5)`) a clamped nonrational cubic along it, each knot `j / 128` (`j` 1 to 127)
+    /// inserted once in turn: an edge whose shape test costs more than its share of a tight
+    /// budget (t2's review 1221zzRD).
+    fn cubic_sheet_knotted(xy: [[f64; 2]; 4], knotted: bool) -> Brep {
         let [x1, y1] = xy[3];
         let corners = [
             Point3::new(xy[0][0], xy[0][1], 0.0),
@@ -1282,6 +2061,21 @@ mod tests {
             let (a, b) = (k, (k + 1) % 3);
             let curve = if k == 0 {
                 first.clone()
+            } else if k == 1 && knotted {
+                let (p, q) = (corners[a], corners[b]);
+                let points: Vec<[f64; 3]> = (0..4)
+                    .map(|i| {
+                        let t = f64::from(i) / 3.0;
+                        let m = p + (q - p) * t;
+                        [m.x, m.y, m.z]
+                    })
+                    .collect();
+                let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+                let mut c = NurbsCurve::new(knots, points, None).unwrap();
+                for j in 1..128 {
+                    c = c.insert_knot(f64::from(j) / 128.0, 1).unwrap();
+                }
+                Curve::Nurbs(Arc::new(c))
             } else {
                 Curve::Line(Line::new(corners[a], corners[b] - corners[a]).unwrap())
             };
@@ -1326,7 +2120,7 @@ mod tests {
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let mark = cx.scratch.owed_mark();
-        let heal = cusps_healed(b, &mut cx).unwrap();
+        let heal = cusps_healed(b, false, &mut cx).unwrap();
         let notes = cx.scratch.take_owed(mark);
         (heal, notes)
     }
@@ -1444,5 +2238,390 @@ mod tests {
         let (heal, notes) = healed(&b, b.resolution(), Proofs::Prove);
         assert!(heal.done.is_none());
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    /// Runs `f` under a fresh operation context (Sample).
+    fn in_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+
+    /// The case lab's bitten disc (row PF6211): radius 80, thickness 40, less a through
+    /// cylinder of radius 20 about the rim point at -30 degrees, and with `slot` a through slot
+    /// 16 wide from radius 60 out at 180 degrees (flat walls). Its top rim's edges, the bite's
+    /// wall and the top face.
+    fn bitten_disc(slot: bool) -> (Brep, Vec<EdgeId>, FaceId, FaceId) {
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let mm = Length::from_mm;
+        in_cx(|cx| {
+            let f = Frame::new(Point3::ORIGIN, z, x).unwrap();
+            let cyl = scx_make::cylinder(&f, mm(80.0), mm(80.0), cx).unwrap().body;
+            let bf = Frame::new(Point3::new(-160.0, -160.0, -1.0), z, x).unwrap();
+            let slab = scx_make::block(&bf, [mm(320.0), mm(320.0), mm(41.0)], cx)
+                .unwrap()
+                .body;
+            let disc = boolean(&cyl, &slab, BooleanOp::Intersect, cx).unwrap().body;
+            let a = (-30.0_f64).to_radians();
+            let c = Point3::new(80.0 * fmath::cos(a), 80.0 * fmath::sin(a), -1.0);
+            let bite = scx_make::cylinder(&Frame::new(c, z, x).unwrap(), mm(20.0), mm(42.0), cx)
+                .unwrap()
+                .body;
+            let mut body = boolean(&disc, &bite, BooleanOp::Subtract, cx).unwrap().body;
+            if slot {
+                let sf = Frame::new(Point3::new(-90.0, -8.0, -1.0), z, x).unwrap();
+                let tool = scx_make::block(&sf, [mm(30.0), mm(16.0), mm(42.0)], cx)
+                    .unwrap()
+                    .body;
+                body = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
+            }
+            let wall = body
+                .faces()
+                .map(scx_brep::Face::id)
+                .find(|&f| {
+                    matches!(Quadric::of(&body, f), Some(Quadric::Cone { radius, .. }) if (radius - 20.0).abs() < 1e-6)
+                })
+                .unwrap();
+            let rims: Vec<EdgeId> = body
+                .edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&e| {
+                    let m = edge_middle(&body, e).unwrap();
+                    (m.z - 40.0).abs() < 1e-6 && (fmath::hypot(m.x, m.y) - 80.0).abs() < 1e-6
+                })
+                .collect();
+            let top = faces_of(&body, rims[0])
+                .into_iter()
+                .find(|&f| {
+                    f != wall && matches!(Quadric::of(&body, f), Some(Quadric::Plane { .. }))
+                })
+                .unwrap();
+            (body, rims, wall, top)
+        })
+    }
+
+    /// The route is bound to the refusal's witness (row PF6211, t2's review): the traced
+    /// edge picked and its end planned on the named face. A witness naming another face, or
+    /// an edge not picked, plans nothing.
+    #[test]
+    fn the_over_route_is_bound_to_the_refusals_edge_and_face() {
+        let (body, rims, wall, top) = bitten_disc(false);
+        let rim = rims[0];
+        in_cx(|cx| {
+            let mut mt = Meter::new(cx, 0, true, None).unwrap();
+            let planned = plan_over(&body, &[rim], 26.0, (rim, wall), &mut mt, cx).unwrap();
+            assert_eq!(planned.map(|p| p.len()), Some(1));
+            assert!(
+                plan_over(&body, &[rim], 26.0, (rim, top), &mut mt, cx)
+                    .unwrap()
+                    .is_none()
+            );
+            let other = body
+                .edges()
+                .map(scx_brep::Edge::id)
+                .find(|&e| e != rim)
+                .unwrap();
+            assert!(
+                plan_over(&body, &[rim], 26.0, (other, wall), &mut mt, cx)
+                    .unwrap()
+                    .is_none()
+            );
+        });
+    }
+
+    /// A refusal at a slot's flat wall with the eligible bite at the picks' other ends (row
+    /// PF6211, t2's review): the slot's witness plans nothing, though the bite would plan, in
+    /// both pick orders; the bite's witness plans the bite alone.
+    #[test]
+    fn a_slots_refusal_is_not_taken_for_the_bites_plan() {
+        let (body, rims, wall, top) = bitten_disc(true);
+        let [r0, r1] = rims[..] else {
+            panic!("{rims:?}");
+        };
+        let ends: Vec<VertexId> = body.edge(r0).unwrap().ends().to_vec();
+        let side = faces_of(&body, r0).into_iter().find(|&f| f != top).unwrap();
+        let slot_wall = ends
+            .iter()
+            .flat_map(|&v| faces_at(&body, v))
+            .find(|&f| f != wall && f != top && f != side)
+            .unwrap();
+        assert!(matches!(
+            Quadric::of(&body, slot_wall),
+            Some(Quadric::Plane { .. })
+        ));
+        in_cx(|cx| {
+            let mut mt = Meter::new(cx, 0, true, None).unwrap();
+            for picks in [[r0, r1], [r1, r0]] {
+                for traced in picks {
+                    assert!(
+                        plan_over(&body, &picks, 26.0, (traced, slot_wall), &mut mt, cx)
+                            .unwrap()
+                            .is_none()
+                    );
+                    let bite = plan_over(&body, &picks, 26.0, (traced, wall), &mut mt, cx)
+                        .unwrap()
+                        .unwrap();
+                    assert!(bite.iter().all(|p| p.wall == wall), "{picks:?}");
+                }
+            }
+        });
+    }
+
+    /// Once planned, a step that gives nothing is the route's failure, not its inapplicability
+    /// (row PF6211, t2's review): a column of no height (the prism refused: the failed-tool
+    /// control) fails; an end whose step past it is not in the opening does not apply; the
+    /// plan as made gives its column, fills and cut.
+    #[test]
+    fn a_failed_step_is_not_an_inapplicable_plan() {
+        let (body, rims, wall, _) = bitten_disc(false);
+        let rim = rims[0];
+        in_cx(|cx| {
+            let mut mt = Meter::new(cx, 0, true, None).unwrap();
+            let plans = plan_over(&body, &[rim], 26.0, (rim, wall), &mut mt, cx)
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(columns(&body, &plans, true, &mut mt, cx).unwrap(), Columns::Made(c) if c.len() == 1)
+            );
+            let mut flat = plans.clone();
+            flat[0].levels = [flat[0].levels[0]; 2];
+            assert!(matches!(
+                columns(&body, &flat, true, &mut mt, cx).unwrap(),
+                Columns::Failed
+            ));
+            let mut away = plans;
+            away[0].beyond = Point3::new(0.0, 0.0, 20.0);
+            assert!(matches!(
+                columns(&body, &away, true, &mut mt, cx).unwrap(),
+                Columns::Inapplicable
+            ));
+        });
+    }
+
+    /// The blend's whole work under `limit` units (Sample), or its error (t2's public call): the case lab's
+    /// round 26 of the bitten disc's top rim (row PF6211).
+    fn blend_under(body: &Brep, rims: &[EdgeId], limit: u64) -> Result<u64, InsertError> {
+        blend_injected(body, rims, limit, false)
+    }
+
+    /// [`blend_under`], with `inject` the first face read finding the picked edges again on
+    /// the filled part failing with a defect ([`INJECT`]).
+    fn blend_injected(
+        body: &Brep,
+        rims: &[EdgeId],
+        limit: u64,
+        inject: bool,
+    ) -> Result<u64, InsertError> {
+        let doc = Document::default();
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if inject {
+            *INJECT.lock().unwrap() = key(&stop);
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: rims.to_vec(),
+            size: Size::Radius(Length::from_mm(26.0)),
+            section: Section::Circle,
+        };
+        let made = crate::blend_with(body, &[ask], &BlendOptions::default(), &mut cx)
+            .map(|b| b.done.report.work);
+        // the work reported is all the call charged
+        if let Ok(work) = made {
+            assert_eq!(work, scratch.charged(), "{limit}");
+        }
+        if inject {
+            let armed = std::mem::take(&mut *INJECT.lock().unwrap());
+            assert_eq!(armed, 0, "the read was made");
+        }
+        made
+    }
+
+    /// The round over the bite runs on one balance (t2's review 1221zzPW): the work it reports
+    /// fits the caller's limit, and a limit that cannot pay for it is exhaustion, never a
+    /// body past the limit nor the refusal it was chosen after.
+    #[test]
+    fn the_round_over_a_bite_fits_its_budget() {
+        let (body, rims, _, _) = bitten_disc(false);
+        let full = blend_under(&body, &rims, 100_000_000).unwrap();
+        // (a limit near the full work may build or run out: the cut's Sample refit takes a
+        // share of what is left, scx-ssi's `refit_keeping`)
+        for limit in [full + 1, full, full - 1, full * 3 / 4, full / 2] {
+            match blend_under(&body, &rims, limit) {
+                Ok(work) => assert!(work <= limit, "{limit}: {work}"),
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
+            }
+        }
+    }
+
+    /// A stop or the budget's end however wrapped is the route's answer, and on the round over
+    /// an opening a defect too (t2's review 1221zzPW); on the pin's retry past an opening a
+    /// defect is still a step giving nothing, and a refusal gives nothing on both.
+    #[test]
+    fn hard_errors_are_the_routes_answer() {
+        let (_, _, wall, _) = bitten_disc(false);
+        in_cx(|cx| {
+            let over = Meter::new(cx, 0, true, Some(wall)).unwrap();
+            let past = Meter::new(cx, 0, false, None).unwrap();
+            let wrapped = InsertError::Plan(crate::error::PlanError::Exhausted(
+                scx_num::budget::Exhausted { limit: 1 },
+            ));
+            assert!(over.hard_error(&wrapped) && past.hard_error(&wrapped));
+            assert!(over.hard_error(&InsertError::Full) && !past.hard_error(&InsertError::Full));
+            let real =
+                scx_bodyq::BodyqError::Defect(scx_bodyq::BodyqDefect::Surface { face: wall });
+            let defect = || crate::insert::OverOpeningWhy::Bodyq(real);
+            let e = over.failed::<()>(real.kind(), defect, cx).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Defect);
+            assert!(matches!(
+                &e,
+                InsertError::OverOpening { wall: w, cause }
+                    if *w == wall && **cause == crate::insert::OverOpeningWhy::Bodyq(real)
+            ));
+            assert!(matches!(
+                past.failed::<()>(real.kind(), defect, cx),
+                Ok(None)
+            ));
+            assert!(matches!(
+                over.failed::<()>(ErrorKind::Refused, defect, cx),
+                Ok(None)
+            ));
+            assert!(matches!(
+                over.failed::<()>(ErrorKind::Exhausted, defect, cx),
+                Err(InsertError::Exhausted(_))
+            ));
+        });
+    }
+
+    /// The stop (by address) of the call whose next face read of `edges_through` on the round
+    /// over an opening fails with a defect (t2's review 1221zzQW, its fault injection): one
+    /// call's own, so the tests running beside it read as they are.
+    static INJECT: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+    fn key(stop: &Stop) -> usize {
+        std::ptr::from_ref(stop) as usize
+    }
+
+    /// `read`, or a surface defect of `face` where one was asked for this call ([`INJECT`]).
+    pub(super) fn injected(
+        face: FaceId,
+        read: Result<bool, scx_bodyq::BodyqError>,
+        stop: &Stop,
+    ) -> Result<bool, scx_bodyq::BodyqError> {
+        let mut armed = INJECT.lock().unwrap();
+        if *armed != 0 && *armed == key(stop) {
+            *armed = 0;
+            return Err(scx_bodyq::BodyqError::Defect(
+                scx_bodyq::BodyqDefect::Surface { face },
+            ));
+        }
+        read
+    }
+
+    /// t2's review 1221zzQW: a defect in the first face read finding the picked edges again on
+    /// the filled disc is the round's answer through the public call, named by the bite's
+    /// wall and carrying the read's own defect, though another edge would be found.
+    #[test]
+    fn a_defect_finding_the_picked_edges_again_is_the_answer() {
+        let (body, rims, wall, _) = bitten_disc(false);
+        let e = blend_injected(&body, &rims, 99_999_999, true).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Defect);
+        assert!(
+            matches!(
+                &e,
+                InsertError::OverOpening { wall: w, cause }
+                    if *w == wall && matches!(
+                        **cause,
+                        crate::insert::OverOpeningWhy::Bodyq(scx_bodyq::BodyqError::Defect(
+                            scx_bodyq::BodyqDefect::Surface { .. }
+                        ))
+                    )
+            ),
+            "{e:?}"
+        );
+        // and with no defect, the round
+        assert!(blend_under(&body, &rims, 99_999_999).is_ok());
+    }
+
+    /// The sharp sheet's cusp heal under `limit` (Sample), `whole` as on the round over an
+    /// opening.
+    fn healed_under(b: &Brep, limit: u64, whole: bool) -> Result<Heal, InsertError> {
+        let doc = Document::with_resolution(b.resolution());
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        cusps_healed(b, whole, &mut cx)
+    }
+
+    /// t2's review 1221zzQW on the sharp sheet: on the round over an opening the cusp heal's
+    /// reading and the repair it selects finish, or the call is exhausted, at every limit; an
+    /// edge whose shape test spent its share (t2's limit 10) is exhaustion, never a heal
+    /// passed over. Elsewhere (the PF5686 policy) that heal is passed over as before.
+    #[test]
+    fn a_heal_cut_short_by_the_budget_is_exhaustion() {
+        let b = sharp_end_sheet();
+        assert!(healed_under(&b, 1_000_000, true).unwrap().done.is_some());
+        assert!(matches!(
+            healed_under(&b, 10, true),
+            Err(InsertError::Exhausted(_))
+        ));
+        assert!(healed_under(&b, 10, false).unwrap().done.is_none());
+        for limit in 0..=400 {
+            match healed_under(&b, limit, true) {
+                Ok(heal) => {
+                    assert!(heal.done.is_some(), "{limit}: passed over");
+                    assert!(heal.work <= limit, "{limit}: {}", heal.work);
+                }
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
+            }
+        }
+        // a check the heal asks runs out at some limit, and the heal says so
+        let found = in_cx(|cx| scx_check::shapes(&b, &[], cx).unwrap());
+        let spent = (0..=400).any(|limit| {
+            let doc = Document::with_resolution(b.resolution());
+            let settings = Settings::new()
+                .with_proofs(Proofs::Sample)
+                .with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            matches!(heal_cusps_kept(&b, &found, &mut cx), Ok(h) if h.spent)
+        });
+        assert!(spent, "no limit spends a check of the heal");
+    }
+
+    /// t2's review 1221zzRD: on the sharp sheet whose edge 1 is a 128-span cubic, the heal's
+    /// 3D edit is followed by a reading of every edge again (before the 2D edits); where edge 1
+    /// spends its share there (t2's limits 3,137 and 3,136) the heal is exhausted on the round
+    /// over an opening, never kept the cheaper; a generous limit keeps it, and every limit
+    /// keeps it within the limit or is exhausted.
+    #[test]
+    fn a_rescan_cut_short_by_the_budget_is_exhaustion() {
+        let b = cubic_sheet_knotted([[0., 0.], [5., 0.], [10., 0.], [10., 0.01]], true);
+        let full = healed_under(&b, 1_000_000, true).unwrap();
+        assert!(full.done.is_some());
+        for limit in [3_137, 3_136] {
+            assert!(
+                matches!(
+                    healed_under(&b, limit, true),
+                    Err(InsertError::Exhausted(_))
+                ),
+                "{limit}"
+            );
+        }
+        for limit in (full.work.saturating_sub(64)..=full.work + 1).chain([full.work / 2, 0]) {
+            match healed_under(&b, limit, true) {
+                Ok(heal) => {
+                    assert!(heal.done.is_some(), "{limit}: passed over");
+                    assert!(heal.work <= limit, "{limit}: {}", heal.work);
+                }
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
+            }
+        }
     }
 }

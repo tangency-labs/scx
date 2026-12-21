@@ -153,13 +153,21 @@ pub fn interference(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Interference,
         }
     }
     let mut budget = cx.budget();
-    decide(Operands { a, b }, *cx.doc, &mut budget, cx.stop)
+    decide(
+        Operands { a, b },
+        *cx.doc,
+        cx.promotes(),
+        &mut budget,
+        cx.stop,
+    )
 }
 
-/// [`interference`] past its checks, charging `budget`.
+/// [`interference`] past its checks, charging `budget`; `promotes` is the caller's
+/// [`Cx::promotes`], carried to the undecided path's build.
 fn decide(
     ops: Operands<'_>,
     doc: Document,
+    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Interference, BooleanError> {
@@ -188,7 +196,7 @@ fn decide(
         Interiors::Overlap => true,
         Interiors::Disjoint => false,
         // The search could not say: the Boolean does.
-        Interiors::Undecided => shared(ops, doc, budget, stop)?,
+        Interiors::Undecided => shared(ops, doc, promotes, budget, stop)?,
     };
     if overlap {
         return Ok(Interference::Overlap {
@@ -258,10 +266,11 @@ const fn query(e: BodyqError) -> BooleanError {
 fn shared(
     ops: Operands<'_>,
     doc: Document,
+    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    none_thinner(intersection_has_material(ops, doc, budget, stop))
+    none_thinner(intersection_has_material(ops, doc, promotes, budget, stop))
 }
 
 /// A refusal of material thinner than the resolution as no material; every other answer as
@@ -274,12 +283,28 @@ fn none_thinner(built: Result<bool, BooleanError>) -> Result<bool, BooleanError>
 }
 
 /// Whether the regularised intersection built by stages 1 to 6 has a solid region.
+/// `promotes` is the caller's setting: the build's analytic recognition (PF4669) can spend
+/// the budget, fail or replace geometry, so a caller that disabled it does not get it here
+/// (PF6194). The proof mode stays [`Proofs::Prove`] whatever the caller's.
 fn intersection_has_material(
     ops: Operands<'_>,
     doc: Document,
+    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
+    let body = intersection(ops, doc, promotes, budget, stop)?;
+    Ok(body.regions().any(Region::is_solid))
+}
+
+/// The regularised intersection [`intersection_has_material`] reads.
+fn intersection(
+    ops: Operands<'_>,
+    doc: Document,
+    promotes: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Brep, BooleanError> {
     let (met, _) = meet(
         ops,
         &Incidences::NONE,
@@ -298,11 +323,12 @@ fn intersection_has_material(
         Labels::PLAIN,
         false,
         scx_brep::op::MergeFaces::KeepOperandEdges,
+        promotes,
         doc,
         budget,
         stop,
     )?;
-    Ok(built.body.regions().any(Region::is_solid))
+    Ok(built.body)
 }
 
 /// The depth's bracket for operands whose interiors overlap (see the module note).
@@ -517,5 +543,59 @@ mod tests {
         ));
         assert!(matches!(none_thinner(Ok(true)), Ok(true)));
         assert!(matches!(none_thinner(Ok(false)), Ok(false)));
+    }
+
+    /// The undecided path's build is the caller's: with promotion disabled it skips the
+    /// analytic recognition pass (PF4669), by default it reaches it (PF6194). Two NURBS
+    /// blocks overlapping, every face a flat net the pass would read as a plane.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_undecided_build_promotes_only_when_the_caller_does() {
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_testkit::bodies::made;
+        let doc = Document::default();
+        let nets = |lo: [f64; 3], size: f64| {
+            let at = Frame::new(
+                Point3::new(lo[0], lo[1], lo[2]),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let body = made::block(&at, [Length::from_mm(size); 3], &doc)
+                .unwrap()
+                .body;
+            let swaps: Vec<(FaceId, Surface)> = body
+                .faces()
+                .map(|f| {
+                    let over = f.uv_box().unwrap();
+                    let image = f.surface().to_nurbs(&over).unwrap();
+                    (f.id(), Surface::Nurbs(std::sync::Arc::new(image)))
+                })
+                .collect();
+            let mut draft = body.into_draft();
+            for (id, s) in swaps {
+                draft.face_mut(id).unwrap().surface = s;
+            }
+            draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+        };
+        let (a, b) = (nets([0.0; 3], 10.0), nets([5.0, 2.0, 2.0], 6.0));
+        // the pass's mark: a face it read as a plane
+        let planes = |promotes: bool| {
+            let body = intersection(
+                Operands { a: &a, b: &b },
+                doc,
+                promotes,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(body.regions().any(Region::is_solid), "the blocks overlap");
+            body.faces()
+                .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+                .count()
+        };
+        assert_eq!(planes(false), 0, "disabled: the pass is skipped");
+        assert!(planes(true) > 0, "by default the pass is reached");
     }
 }

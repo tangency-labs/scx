@@ -311,3 +311,58 @@ fn equal_bores_rounded_half_builds() {
 fn near_equal_bores_rounded_half_builds() {
     rounds_to_estimate(5.9, 0.5, None);
 }
+
+/// Each face's display mesh (the viewer's and SolidCraft's, [`scx_tess::display_mesh`]) covers
+/// its trimmed area (row `PF6108`, the case lab's report: holes where the rounds should be). At
+/// the equal bores each round vanishes at both crossings, where its two rails meet: the rail's
+/// chord from the crossing sagged more than the round is wide beside it, every point refining
+/// put there folded against that chord, and all four rounds were left out of the mesh.
+///
+/// The bound: every triangle is within the chord `δ` of its surface with its corners on it, so
+/// a facet across a bend of radius `ρ` (at least the round's `r`, the body's tightest) loses
+/// under `δ / (3ρ)` of its area (a chord of half angle `φ`, sag `ρ (1 - cos φ)`, is
+/// `sin φ / φ` of its arc), held here to `δ / r`; the boundary polyline lies within `δ` of the
+/// face's edges, so the band between them is at most `δ` times the face's perimeter.
+#[test]
+fn equal_bores_rounded_one_display_mesh_covers_every_face() {
+    use scx_tess::{MeshTolerance, display_mesh, extent, face_id};
+    let r = 1.0;
+    let b = rounded(RA, r, true, Proofs::Sample);
+    let size = extent(&b);
+    let tol = MeshTolerance::display_of(size);
+    let spec = tol.spec(size, b.resolution()).unwrap();
+    let (mesh, stats) = display_mesh(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
+    let pos = mesh.positions();
+    let mut covered = std::collections::BTreeMap::new();
+    for (t, f) in mesh.triangles().iter().zip(mesh.face_of()) {
+        let [p, q, s] = t.map(|i| pos[i as usize]);
+        *covered.entry(face_id(*f)).or_insert(0.0) += 0.5 * (q - p).cross(s - p).length();
+    }
+    let rel = RelAccuracy::new(1e-8).unwrap();
+    let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+    let mut rounds = 0;
+    for face in b.faces() {
+        let want = scx_mass::face_area(face, rel, &mut Scratch::new(), &mut budget, &stop)
+            .unwrap()
+            .value;
+        let perimeter: f64 = face
+            .uses()
+            .map(|u| {
+                let e = b.edge(u.record().edge).unwrap();
+                scx_mass::edge_length(e, rel, &mut budget, &stop)
+                    .unwrap()
+                    .value
+            })
+            .sum();
+        let got = covered.get(&face.id()).copied().unwrap_or(0.0);
+        let room = tol.chord * (perimeter + want / r);
+        assert!(
+            (got - want).abs() <= room,
+            "face {:?}: mesh {got}, trimmed {want}, room {room}",
+            face.id()
+        );
+        rounds += usize::from(matches!(face.surface(), Surface::Procedural(_)));
+    }
+    assert_eq!(rounds, 4);
+}

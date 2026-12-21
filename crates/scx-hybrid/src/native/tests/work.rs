@@ -1,0 +1,182 @@
+// Written for solidcorex. Apache-2.0.
+use super::*;
+
+#[test]
+fn typed_distance_distinguishes_uncertainty_and_failure() -> Result<(), Error> {
+    let src = motor(&Frame::WORLD, 3.)?;
+    let stop = Stop::new();
+    let p = Point3::new(4., 0., 3.);
+    let mut budget = Budget::new(1);
+    assert_eq!(
+        src.distance_at(p, &mut budget, &stop)?,
+        Answer::Value(Length::from_mm(1.))
+    );
+    assert_eq!(src.distance_at(p, &mut budget, &stop), Err(Error::Limit));
+    let near = Point3::new(0., 3. + src.body().resolution().zone().mm() * 0.25, 3.);
+    assert_eq!(
+        src.distance_at(near, &mut Budget::unlimited(), &stop)?,
+        Answer::Undecided { node: None }
+    );
+    Ok(())
+}
+
+#[test]
+fn query_failures_retain_kernel_kind() {
+    use scx_bodyq::BodyqDefect;
+    assert_eq!(query_error(BodyqError::Cancelled), Error::Cancelled);
+    assert_eq!(
+        query_error(BodyqError::Exhausted { limit: 3 }),
+        Error::Limit
+    );
+    assert_eq!(
+        query_error(BodyqError::Refused(BodyqRefusal::NotFinite)),
+        Error::Refused
+    );
+    assert_eq!(
+        query_error(BodyqError::Defect(BodyqDefect::NoBoundary)),
+        Error::Defect
+    );
+}
+
+#[test]
+fn shared_work_through_registered_body_and_clearance() -> Result<(), Error> {
+    let mut motor = motor(&Frame::WORLD, 3.)?;
+    motor.query_budget = 0;
+    let point = [4., 0., 2.];
+    assert_eq!(motor.signed_distance(point), Err(Error::Limit));
+    let mut registry = Registry::new();
+    registry.insert(4, 2, motor, 0.25)?;
+    let provider = registry.resolve(4, 2)?;
+    let stop = Stop::new();
+    let mut budget = Budget::new(3);
+    assert_eq!(provider.sample_with(point, &mut budget, &stop)?, 0.75);
+    assert_eq!(
+        provider.gradient_with(point, &mut budget, &stop)?,
+        [1., 0., 0.]
+    );
+    assert!(!registry.inside_keepout_with(4, 2, point, &mut budget, &stop)?);
+    assert_eq!(budget.used(), 3);
+    assert_eq!(
+        provider.sample_with(point, &mut budget, &stop),
+        Err(Error::Limit)
+    );
+    assert_eq!(budget.used(), 4);
+    stop.set();
+    assert_eq!(
+        provider.sample_with(point, &mut budget, &stop),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(
+        provider.gradient_with(point, &mut budget, &stop),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(
+        registry.inside_keepout_with(4, 2, point, &mut budget, &stop),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(budget.used(), 4);
+    Ok(())
+}
+
+#[test]
+fn uncertain_search_still_consumes_caller_work() -> Result<(), Error> {
+    let src = motor(&Frame::WORLD, 3.)?;
+    let p = [0., 3. + src.body().resolution().zone().mm() * 0.25, 3.];
+    let stop = Stop::new();
+    let mut total = Budget::unlimited();
+    assert_eq!(
+        src.signed_distance_with(p, &mut total, &stop),
+        Err(Error::Unknown)
+    );
+    assert!(total.used() > 1);
+    let mut short = Budget::new(total.used() - 1);
+    assert_eq!(
+        src.signed_distance_with(p, &mut short, &stop),
+        Err(Error::Limit)
+    );
+    assert_eq!(short.used(), total.used());
+    Ok(())
+}
+
+#[test]
+fn placed_plan_and_ray_share_native_budget() -> Result<(), Error> {
+    use crate::ray::Ray;
+    use scx_field::{BatchError, Field};
+    let mut src = motor(&Frame::WORLD, 3.)?;
+    src.query_budget = 0;
+    let mut registry = Registry::new();
+    let solid = registry
+        .insert_brep(11, 1, src)?
+        .placed([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]], [10., 0., 0.])?;
+    let field = solid.bind(&registry)?;
+    let mut budget = Budget::new(10);
+    let stop = Stop::new();
+    let p = [10., 4., 2.];
+    assert_eq!(field.sample_with(p, &mut budget, &stop)?, 1.);
+    assert_eq!(field.gradient_with(p, &mut budget, &stop)?, [0., 1., 0.]);
+    assert!(
+        field
+            .bounds_with(Aabb { min: p, max: p }, &mut budget, &stop)?
+            .lo
+            > 0.
+    );
+    // Two instructions per call plus one native analytic query each for
+    // sample and bounds, and two for the value and derivative.
+    assert_eq!(budget.used(), 10);
+    let mut short = Budget::new(5);
+    assert!(matches!(
+        field.batch_with_budget(&[Point3::new(10., 4., 2.); 2], &mut short, &stop),
+        Err(BatchError::Exhausted(_))
+    ));
+    assert_eq!(short.used(), 6);
+    let ray = Ray {
+        origin: [10., 0., 2.],
+        direction: [0., 1., 0.],
+    };
+    let range = Interval { lo: 0., hi: 4. };
+    let mut total = Budget::unlimited();
+    let candidates = ray.isolate_with_budget(&field, range, 0.125, &mut total, &stop)?;
+    assert_eq!(candidates.len(), 1);
+    let mut short = Budget::new(total.used() - 1);
+    assert_eq!(
+        ray.isolate_with_budget(&field, range, 0.125, &mut short, &stop),
+        Err(Error::Limit)
+    );
+    stop.set();
+    assert_eq!(
+        ray.isolate_with_budget(&field, range, 0.125, &mut total, &stop),
+        Err(Error::Cancelled)
+    );
+    Ok(())
+}
+
+#[test]
+fn preview_admission_reaches_native_enclosure() -> Result<(), Error> {
+    use scx_field_mesh::{MeshError, Settings};
+    let mut registry = Registry::new();
+    let solid = registry.insert_brep(5, 1, motor(&Frame::WORLD, 3.)?)?;
+    let outside = Aabb {
+        min: [10.; 3],
+        max: [11.; 3],
+    };
+    let settings = Settings {
+        tolerance: 1.,
+        max_cells: 100,
+    };
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let preview = solid.preview_with_budget(&registry, outside, settings, &mut budget, &stop);
+    assert!(preview.is_ok_and(|m| m.triangles.is_empty() && m.visited_cells == 1));
+    assert!(budget.used() >= 3);
+    let mut short = Budget::new(budget.used() - 1);
+    assert!(matches!(
+        solid.preview_with_budget(&registry, outside, settings, &mut short, &stop),
+        Err(MeshError::Field(Error::Limit))
+    ));
+    stop.set();
+    assert!(matches!(
+        solid.preview_with_budget(&registry, outside, settings, &mut budget, &stop),
+        Err(MeshError::Field(Error::Cancelled))
+    ));
+    Ok(())
+}

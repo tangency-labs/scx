@@ -9,7 +9,8 @@
 //! derived independently in `coord/notes/pf5145-truth`: removed 955.912465 (`hell_truth.py`
 //! at 48/96 stations; 955.9134 at 24/64), so 107512.020890 chamfered. Smoothness
 //! (`seam_turn.py`): at B the slot wall's rail turns 0.030 deg and the face creases
-//! 0.020 deg (the law's section planes turn with the rim's curvature, which jumps there); at
+//! 0.020 deg at the slot rail, up to 0.394 deg in the section's middle (`B_CREASE`; the
+//! law's section planes turn with the rim's curvature, which jumps there); at
 //! C both rails and the face are smooth (under 0.002 deg, the differences' own noise). The
 //! pin (and scx before the along law) builds pieces turning 1.07 and 13.66 deg and creasing
 //! 1.41 and 9.75 deg there (docs/12 `chamfer-across-g1-seam-creased`).
@@ -185,6 +186,27 @@ const TRUTH_CHAMFERED: f64 = 107_512.020_890;
 /// 13.66 deg.
 const SMOOTH_DEG: f64 = 0.1;
 
+/// The outer foot at each joint B (the rim over the disc/arc seam, `seam_turn.py`'s station at
+/// B+ and its mirror in `z = 18.8`), where the face of the arc's link, run on past its joint,
+/// is split by the joint's section (row PF6113, t2 1221zzNF).
+const B_OUTER_FOOT: [[f64; 3]; 2] = [
+    [-17.906_3, -16.292_5, 28.962_6],
+    [-17.906_3, -16.292_5, 8.637_4],
+];
+
+/// The turn of the law's surface across its section at B, at nine points from the outer foot
+/// to the slot wall's (degrees): the ruled face's crease `seam_turn.py` reads at the slot
+/// rail (0.020), read the same way along the section (`(1 - s)` of the outer rail's one-sided
+/// tangents and `s` of the slot rail's, h 1e-5). The section turns most in its middle: the
+/// rails' speeds step there in different ratios.
+const B_CREASE: [f64; 9] = [
+    0.000_5, 0.161_5, 0.282_5, 0.360_7, 0.394_1, 0.380_2, 0.315_8, 0.197_2, 0.020_0,
+];
+
+/// Where two rails meet on one face: the six of the pieces' rails, and each rib's two feet
+/// (row PF6113).
+const JOINTS: usize = 10;
+
 /// The chamfer across the wall's G1 seams is smooth there: its faces meet G1 and its rails on
 /// each face run on without a turn, at B (the rim over the disc/arc seam) and C (its outer foot
 /// over the arc/flat seam and back); the volume is the along law's.
@@ -209,8 +231,9 @@ fn a_chamfer_across_g1_seams_with_a_curvature_jump_is_smooth_and_holds_the_along
     );
     let made: std::collections::BTreeSet<_> =
         done.made.iter().map(scx_blend::MadeFace::face).collect();
-    // the faces meet G1 along every edge between two chamfer faces
-    let mut seams = 0;
+    // the faces meet G1 along every edge between two chamfer faces, but the rib at each joint
+    // B, which turns as the law's surface does
+    let (mut seams, mut ribs) = (0, 0);
     for e in b.edges() {
         let fs: Vec<_> = e.fins().map(|f| f.face).collect();
         if fs.iter().filter(|f| made.contains(f)).count() != 2 {
@@ -218,6 +241,17 @@ fn a_chamfer_across_g1_seams_with_a_curvature_jump_is_smooth_and_holds_the_along
         }
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             continue;
+        };
+        let (a, z) = (curve.point(interval.min()), curve.point(interval.max()));
+        let outer = |q: Point3| {
+            B_OUTER_FOOT
+                .iter()
+                .any(|&[x, y, z]| (q - Point3::new(x, y, z)).length() < 1e-3)
+        };
+        let rib = match (outer(a), outer(z)) {
+            (true, false) => Some(false),
+            (false, true) => Some(true),
+            _ => None,
         };
         for i in 0..=8 {
             let p = curve.point(interval.min() + interval.length() * f64::from(i) / 8.0);
@@ -230,11 +264,22 @@ fn a_chamfer_across_g1_seams_with_a_curvature_jump_is_smooth_and_holds_the_along
                 })
                 .collect();
             let crease = angle(n[0], n[1]);
-            assert!(crease <= SMOOTH_DEG, "{:?} at {p:?}: {crease} deg", e.id());
+            match rib {
+                Some(back) => {
+                    let want = B_CREASE[if back { 8 - i } else { i } as usize];
+                    assert!(
+                        (crease - want).abs() <= 0.005,
+                        "{:?} at {p:?}: {crease} deg against {want}",
+                        e.id()
+                    );
+                }
+                None => assert!(crease <= SMOOTH_DEG, "{:?} at {p:?}: {crease} deg", e.id()),
+            }
         }
         seams += 1;
+        ribs += usize::from(rib.is_some());
     }
-    assert_eq!(seams, 5);
+    assert_eq!((seams, ribs), (7, 2));
     // the rails on each face run on without a turn where two of them meet
     let rails: Vec<_> = b
         .edges()
@@ -272,5 +317,5 @@ fn a_chamfer_across_g1_seams_with_a_curvature_jump_is_smooth_and_holds_the_along
             }
         }
     }
-    assert_eq!(joints, 6);
+    assert_eq!(joints, JOINTS);
 }

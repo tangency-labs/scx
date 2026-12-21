@@ -1285,6 +1285,19 @@ impl SpindleRound {
         Surface::Procedural(Arc::clone(&self.surface))
     }
 
+    /// The band of the apple of the spindle torus about `frame`'s z axis whose centre circle
+    /// has radius `major` and whose ball has radius `minor`, its normal away from the tube's
+    /// centre where `sense` is forward (row `PF5959`: a region's turned round read back as
+    /// this round). `None` unless `0 < major < minor`, or where its apple cannot be built.
+    #[must_use]
+    pub fn new(frame: Frame, major: Length, minor: Length, sense: Sense) -> Option<Self> {
+        let (major, minor) = (major.mm(), minor.mm());
+        if !(major > 0.0 && major < minor) {
+            return None;
+        }
+        Self::built(frame, major, minor, sense)
+    }
+
     /// The round with its surface built, `None` where its apple cannot be.
     fn built(frame: Frame, major: f64, minor: f64, sense: Sense) -> Option<Self> {
         let part = SpindlePart::new(

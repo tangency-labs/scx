@@ -43,6 +43,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::EFF_ZERO;
 use scx_num::trig::Trig;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -606,22 +607,51 @@ fn reach_row(on: &Curve2, v: f64, from: f64, to: f64) -> Option<f64> {
 }
 
 /// Where a branch from parameter `tx` (over `dom`) reaches row `v` of net box `d` on its
-/// pcurve `on`: the bisection toward whichever end lies past the row ([`reach_row`]); or,
-/// where the row is an edge of `d` (a net not widened past that rail, [`toward_end`]), the
-/// branch's end on that edge, since a branch of the box cannot pass it. The caller proves the
-/// end on both shared rails in 3D.
+/// pcurve `on`: the bisection toward whichever end lies past the row ([`reach_row`]); or the
+/// branch's end nearer the row where the row is an edge of `d` (a net not widened past that
+/// rail, [`toward_end`]), since a branch of the box cannot pass it, or where that end lies on
+/// the row to rounding ([`EFF_ZERO`] of the box's rows). The second is the branch ending at
+/// the rails' crossing itself, where the two nets touch and the intersector's branches meet
+/// (row `PF5935`: the torus less a box, all sixteen cut curves rounded 0.5, where the end
+/// stood `2.3e-15` short of the row on one of the four mirror-image corners). The caller
+/// proves the end on both shared rails in 3D.
 fn row_crossing(on: &Curve2, v: f64, d: &Extent2d, tx: f64, dom: Extent1d) -> Option<f64> {
     let ends = [dom.min(), dom.max()];
     if let Some(t) = ends.into_iter().find_map(|end| reach_row(on, v, tx, end)) {
         return Some(t);
     }
     let rows = d.y_interval();
-    if v != rows.min() && v != rows.max() {
-        return None;
-    }
     let off = |t: f64| (on.point(t).y - v).abs();
     let [a, b] = ends;
-    Some(if off(a) <= off(b) { a } else { b })
+    let near = if off(a) <= off(b) { a } else { b };
+    let on_edge = v == rows.min() || v == rows.max();
+    (on_edge || off(near) <= EFF_ZERO * rows.length()).then_some(near)
+}
+
+/// A branch's end on the shared rails ([`traced_mitre`]): where the branch (its curve, its
+/// pcurve `on_a` on A, from `tx` over `dom`) reaches A's shared row `row` of box `d`
+/// ([`row_crossing`]), and that point's feet on the two shared rails, `(tc, ta, tb)`; `None`
+/// where the row is not reached or the point stands past `reach` from either rail in 3D (a
+/// row reached in parameter alone, by rounding, is not a crossing; row `PF5935`).
+///
+/// # Errors
+///
+/// [`rail_foot`]'s.
+fn crossing_on_rails(
+    (curve, on_a, tx, dom): (&Curve, &Curve2, f64, Extent1d),
+    (row, d): (f64, &Extent2d),
+    rails: [&FaceRail; 2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64, f64)>, CornerError> {
+    let Some(tc) = row_crossing(on_a, row, d, tx, dom) else {
+        return Ok(None);
+    };
+    let c = curve.point(tc);
+    let (ta, da) = rail_foot(rails[0], c, budget, stop)?;
+    let (tb, db) = rail_foot(rails[1], c, budget, stop)?;
+    Ok((da <= reach && db <= reach).then_some((tc, ta, tb)))
 }
 
 /// Box `d` widened along `u` past its end `k` alone, by [`beyond`]'s share `k8 / 8` of its
@@ -1217,7 +1247,21 @@ pub(crate) fn net_mitre(
         // on A's shared row, which the nets cross nearly tangent past A's piece, so its end
         // there stands off the crossing along the split (by 2.7e-4 mm at 3 degrees)
         let split = a0.face != b0.face;
-        traced_or_marched(&nets, pin && (leaning || split), reach, res, budget, stop)?
+        // rows PF6005, PF6006: two rounds that both touch the shared support along their rails
+        // meet tangentially where those cross, an end the intersector meets as a valley of
+        // the two nets (a sphere's two rim rounds at a groove's tip) and does not trace: on
+        // the pin's route, the pin's march between the side point and its X (the one ball
+        // both hold, [`rail_x`]), as the kept round of a stepped mitre reads its crossing off
+        // the rails (row PF3781). Chosen from the faces up front.
+        let touching = touches_support(fa) && touches_support(fb);
+        traced_or_marched(
+            &nets,
+            pin && (leaning || split || touching),
+            reach,
+            res,
+            budget,
+            stop,
+        )?
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
@@ -2149,15 +2193,18 @@ fn traced_mitre(
         // the crossing of the shared rails: where the branch reaches A's shared row, toward
         // whichever end lies past it
         let [on_a, _] = &branch.pcurves;
-        let Some(tc) = row_crossing(on_a, n.row_a, &n.d[0], tx, dom) else {
+        let Some((tc, ta, tb)) = crossing_on_rails(
+            (&curve, on_a, tx, dom),
+            (n.row_a, &n.d[0]),
+            [n.rails[0][0], n.rails[1][0]],
+            reach,
+            budget,
+            stop,
+        )?
+        else {
             continue;
         };
         let c = curve.point(tc);
-        let (ta, da) = rail_foot(n.rails[0][0], c, budget, stop)?;
-        let (tb, db) = rail_foot(n.rails[1][0], c, budget, stop)?;
-        if !(da <= reach && db <= reach) {
-            continue;
-        }
         let Some(mut over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0)
         else {
             continue;
@@ -2388,10 +2435,31 @@ fn rail_x(
         return Ok(None);
     };
     let faces = [a0.face, a1.face, b1.face];
+    // a point inside each round's ball at the guess's station: its two rails' midpoint, on
+    // the side of both its supports the ball stands on; B's side of the shared support is
+    // read on B's own face there (another chart where the support is split) and must agree
+    // with A's in space ([`rail_x::ball_foot`])
+    let chord = |[r0, r1]: [&FaceRail; 2], near: Point3, budget: &mut Budget| {
+        let (t, _) = rail_foot(r0, near, budget, stop)?;
+        Ok::<_, CornerError>(r0.curve.point(t) + (r1.curve.point(t) - r0.curve.point(t)) * 0.5)
+    };
     let solve = |near: Point3, budget: &mut Budget| -> Result<Option<Point3>, CornerError> {
         let (t, _) = rail_foot(a1, near, budget, stop)?;
         let toward = a1.curve.point(t);
-        rail_x::ball_foot(n.body, faces, r, near, toward, budget, stop)
+        let (in_a, in_b) = (
+            chord([a0, a1], near, budget)?,
+            chord([b0, b1], near, budget)?,
+        );
+        rail_x::ball_foot(
+            n.body,
+            faces,
+            b0.face,
+            r,
+            (near, toward),
+            [in_a, in_b],
+            budget,
+            stop,
+        )
     };
     let Some(one) = solve(g.first, budget)? else {
         return Ok(None);
@@ -6419,6 +6487,8 @@ mod tee_tests {
             side_meet: [None; 2],
             against: false,
             plane_group: None,
+            joints: Vec::new(),
+            pieces: Vec::new(),
         }
     }
 
@@ -6542,9 +6612,54 @@ mod nearest_meeting_tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::{Plane, Surface};
 
-    use super::{crossing, first_meeting, kept_branch, nearest_meeting};
+    use super::{crossing, crossing_on_rails, first_meeting, kept_branch, nearest_meeting};
     use crate::FaceRail;
     use crate::corner::CornerError;
+
+    #[test]
+    fn a_branch_end_on_the_row_by_rounding_must_also_meet_both_rails() {
+        // the branch along x from (0, 0, 0) to (1, 0, 0), its pcurve on A from v 0.3 to a
+        // hair short of the row v = 0.7 (in parameter, the row by rounding, row PF5935)
+        let line = |o: [f64; 3], d: [f64; 3]| {
+            Curve::Line(
+                Line::new(Point3::new(o[0], o[1], o[2]), Vec3::new(d[0], d[1], d[2])).unwrap(),
+            )
+        };
+        let branch = line([0.0; 3], [1.0, 0.0, 0.0]);
+        let on_a =
+            Curve2::Line(Line2::new(Point2::new(1.0, 0.3), Vec2::new(1.0, 0.4 - 2.3e-15)).unwrap());
+        let dom = Extent1d::new(0.0, 1.0).unwrap();
+        let d = Extent2d::from_intervals(
+            Extent1d::new(0.0, 4.0).unwrap(),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        );
+        let over = Extent1d::new(-1.0, 1.0).unwrap();
+        // both rails through the end (1, 0, 0): the crossing
+        let a = face_rail(line([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), over);
+        let b = face_rail(line([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]), over);
+        let got = crossing_on_rails(
+            (&branch, &on_a, 0.0, dom),
+            (0.7, &d),
+            [&a, &b],
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(got.map(|g| g.0), Some(1.0));
+        // the second rail 0.01 off the end in space: the row qualifies, the end is refused
+        let b = face_rail(line([1.0, 0.01, 0.0], [0.0, 0.0, 1.0]), over);
+        let got = crossing_on_rails(
+            (&branch, &on_a, 0.0, dom),
+            (0.7, &d),
+            [&a, &b],
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(got, None);
+    }
 
     /// A rail on face 0 along `curve` over `over` (its pcurves stand in; unread here).
     fn face_rail(curve: Curve, over: Extent1d) -> FaceRail {
@@ -7002,6 +7117,14 @@ mod side_turn_tests {
         let t = row_crossing(&on, 0.15, &d, 0.0, dom).unwrap();
         assert!((t - 0.5).abs() < 1e-9, "{t}");
         assert_eq!(row_crossing(&on, 0.5, &d, 0.0, dom), None);
+        // a row inside the box that the branch's end meets to rounding, short of it (row
+        // PF5935): that end; a hair further off, not
+        let short =
+            Curve2::Line(Line2::new(Point2::new(1.0, 0.3), Vec2::new(1.0, 0.4 - 2.3e-15)).unwrap());
+        assert_eq!(row_crossing(&short, 0.7, &d, 0.0, dom), Some(1.0));
+        let shorter =
+            Curve2::Line(Line2::new(Point2::new(1.0, 0.3), Vec2::new(1.0, 0.4 - 1e-9)).unwrap());
+        assert_eq!(row_crossing(&shorter, 0.7, &d, 0.0, dom), None);
     }
 
     #[test]
@@ -7073,6 +7196,8 @@ mod generator_tests {
             side_meet: [None; 2],
             against: false,
             plane_group: None,
+            joints: Vec::new(),
+            pieces: Vec::new(),
         }
     }
 

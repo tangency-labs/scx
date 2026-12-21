@@ -1,0 +1,63 @@
+{
+  "format": "interspace-evidence/1",
+  "contract": {
+    "id": "motor-saddle",
+    "revision": "r1",
+    "sha256": "2f5bcc71461e8ce99b00a4991278855d9d8fcf0da9e716771dac67e9e3772a91"
+  },
+  "candidate": {
+    "id": "saddle",
+    "revision": "r1",
+    "sha256": "8f1922a837e4e0950fe5613f314c2aced921804a0487b0455f3c5e32949404cd"
+  },
+  "measurements": [
+    {
+      "id": "left",
+      "lower": "0",
+      "upper": "0.000001",
+      "level": "enclosure",
+      "method": "saddle-v1",
+      "source": {
+        "id": "saddle",
+        "revision": "r1",
+        "sha256": "8f1922a837e4e0950fe5613f314c2aced921804a0487b0455f3c5e32949404cd"
+      }
+    },
+    {
+      "id": "right",
+      "lower": "0",
+      "upper": "0.000001",
+      "level": "enclosure",
+      "method": "saddle-v1",
+      "source": {
+        "id": "saddle",
+        "revision": "r1",
+        "sha256": "8f1922a837e4e0950fe5613f314c2aced921804a0487b0455f3c5e32949404cd"
+      }
+    },
+    {
+      "id": "outer",
+      "lower": "0.099999",
+      "upper": "0.100001",
+      "level": "enclosure",
+      "method": "saddle-v1",
+      "source": {
+        "id": "saddle",
+        "revision": "r1",
+        "sha256": "8f1922a837e4e0950fe5613f314c2aced921804a0487b0455f3c5e32949404cd"
+      }
+    },
+    {
+      "id": "core",
+      "lower": "0.257",
+      "upper": "0.258",
+      "level": "enclosure",
+      "method": "saddle-v1",
+      "source": {
+        "id": "saddle",
+        "revision": "r1",
+        "sha256": "8f1922a837e4e0950fe5613f314c2aced921804a0487b0455f3c5e32949404cd"
+      }
+    }
+  ]
+}

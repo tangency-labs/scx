@@ -332,14 +332,15 @@ pub(crate) struct Reached {
 
 /// How face `w` stands on a face of outward normal `up`, where it is ruled along `up`: a plane
 /// holding `up` or a cylinder about an axis along `up`, read exactly (the pin's `wall_of` on
-/// `exact_ruling`). `None` otherwise.
-fn wall_of(body: &Brep, w: FaceId, up: Vec3) -> Option<Wall> {
+/// `exact_ruling`). `None` otherwise. A NURBS net read as an extrusion ([`net_is_extrusion`])
+/// is geometry promotion (PF6194): not read where `promotes` is false.
+fn wall_of(body: &Brep, w: FaceId, up: Vec3, promotes: bool) -> Option<Wall> {
     let surface = body.face(w)?.surface();
     match Ruling::of(surface) {
         Some(r @ Ruling::Plane { .. }) => r.holds(up).then_some(Wall::Plane),
         Some(r @ Ruling::Axis { origin, .. }) => r.holds(up).then_some(Wall::Cylinder { origin }),
         None => match surface {
-            Surface::Nurbs(n) if net_is_extrusion(n, up) => Some(Wall::Extrusion),
+            Surface::Nurbs(n) if promotes && net_is_extrusion(n, up) => Some(Wall::Extrusion),
             _ => None,
         },
     }
@@ -897,7 +898,7 @@ fn plan(
                 if blended(body, *w, g, picked, size, cx)? {
                     continue;
                 }
-                if let Some(wall) = wall_of(body, *w, up) {
+                if let Some(wall) = wall_of(body, *w, up, cx.promotes()) {
                     feet.push((g, reversed));
                     walls.push(wall);
                 } else if carry && let Some(c) = carried_wall(body, *w, g, tolerance) {
@@ -2350,7 +2351,7 @@ pub(crate) fn blend_into_walls(
     // the picked edges again, through their middles
     let mut found: Vec<Vec<EdgeId>> = Vec::with_capacity(mids.len());
     for &m in &mids {
-        let Some(through) = edges_through(&without, m, tolerance, cx)? else {
+        let Some(through) = edges_through(&without, m, tolerance, None, cx)? else {
             return Ok(None);
         };
         if through.is_empty() {

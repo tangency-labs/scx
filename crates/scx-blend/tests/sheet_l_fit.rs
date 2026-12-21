@@ -75,14 +75,21 @@ fn blended(b: &Brep, size: Size, section: Section) -> Result<Brep, InsertError> 
     with_cx(|cx| blend_with(b, &asks, &BlendOptions::default(), cx).map(|o| o.done.body))
 }
 
-/// Refused as too large, naming the pin's 9.99 (the width 10 less the fit margin).
-fn assert_fits_9_99(got: Result<Brep, InsertError>, how: &str) {
+/// Refused as too large, naming the width 10: the floor used up exactly (row PF6138; the pin
+/// names 9.99, its fit margin off).
+fn assert_fits_10(got: Result<Brep, InsertError>, how: &str) {
     match got {
         Err(InsertError::TooLarge { fits, .. }) => {
-            assert!((fits - 9.99).abs() < 1e-6, "{how}: fits {fits}");
+            assert!((fits - 10.0).abs() < 1e-9, "{how}: fits {fits}");
         }
         other => panic!("{how}: {:?}", other.err()),
     }
+}
+
+/// The blend at the width named is clean under the full check (row PF6138, t2 1221zzMO).
+fn full_clean_sheet(b: &Brep) {
+    let report = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full).unwrap());
+    assert!(report.is_clean(), "at the width: {report:?}");
 }
 
 #[test]
@@ -90,15 +97,19 @@ fn a_chamfer_past_an_l_sheets_width_names_the_width() {
     let b = l_sheet();
     for d in [10.2, 21.9, 500.0] {
         let got = blended(&b, Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
-        assert_fits_9_99(got, &format!("chamfer {d}"));
+        assert_fits_10(got, &format!("chamfer {d}"));
     }
+    let at = blended(&b, Size::Chamfer(Chamfer::Equal(mm(10.0))), Section::Chord);
+    full_clean_sheet(&at.unwrap());
 }
 
 #[test]
 fn a_round_past_an_l_sheets_width_names_the_width() {
     let b = l_sheet();
     let got = blended(&b, Size::Radius(mm(500.0)), Section::Circle);
-    assert_fits_9_99(got, "round 500");
+    assert_fits_10(got, "round 500");
+    let at = blended(&b, Size::Radius(mm(10.0)), Section::Circle);
+    full_clean_sheet(&at.unwrap());
 }
 
 #[test]
