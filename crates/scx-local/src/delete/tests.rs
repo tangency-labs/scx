@@ -719,3 +719,77 @@ fn near_parallel_bores_hold_a_square_frame() {
     let base = Surface::Plane(Plane::new(Frame::WORLD));
     assert!(!super::misses_boxes(&base, held, &[hull], 1e-5));
 }
+
+#[test]
+fn a_closed_nonperiodic_section_has_two_runs_across_the_cut() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let doc = Document::default();
+    let body = scx_make::block(&upright(), [mm(1.); 3], &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let res = doc.resolution();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = super::planning(
+        &body,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        super::Distances::Automatic,
+    );
+    // A closed section with a cut halfway down the left side.
+    let section = |gap: f64| {
+        let knots = KnotVector::new(1, vec![0., 0., 1., 3., 5., 7., 8., 8.]).unwrap();
+        let pts = vec![
+            [0., 1., 0.],
+            [0., 0., 0.],
+            [2., 0., 0.],
+            [2., 2., 0.],
+            [0., 2., 0.],
+            [0., 1. + gap, 0.],
+        ];
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()))
+    };
+    let closed = section(0.);
+    let p = |x, y| Point3::new(x, y, 0.);
+    let (a, b) = (p(0., 1.5), p(0., 0.5));
+    let cut = p(0., 1.);
+    let far = p(2., 1.);
+    for (from, to) in [(a, b), (b, a)] {
+        for (mid, len) in [(cut, 1.), (far, 7.)] {
+            let nearest = super::arc_near(&mut work, &closed, from, to, &[mid])
+                .unwrap()
+                .unwrap();
+            let through = super::arc_through(&mut work, &closed, from, to, &[mid])
+                .unwrap()
+                .unwrap();
+            for (c, i) in [nearest, through] {
+                assert!(c.point(i.min()).distance(from) < 1e-10);
+                assert!(c.point(i.mid()).distance(mid) < 1e-10);
+                assert!(c.point(i.max()).distance(to) < 1e-10);
+                assert!((i.length() - len).abs() < 1e-10);
+            }
+        }
+        let (_, i) = super::arc_near(&mut work, &section(1e-8), from, to, &[cut])
+            .unwrap()
+            .unwrap();
+        assert!((i.length() - 7.).abs() < 1e-6);
+    }
+    assert!(
+        super::arc_through(&mut work, &closed, a, b, &[cut, far])
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        super::arc_near(&mut work, &closed, a, a, &[cut])
+            .unwrap()
+            .is_none()
+    );
+    for (from, to) in [(cut, b), (a, cut), (b, cut), (cut, a)] {
+        let (c, i) = super::arc_near(&mut work, &closed, from, to, &[cut])
+            .unwrap()
+            .unwrap();
+        assert!((i.length() - 0.5).abs() < 1e-10);
+        assert!(c.point(i.min()).distance(from) < 1e-10);
+        assert!(c.point(i.max()).distance(to) < 1e-10);
+    }
+}

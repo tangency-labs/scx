@@ -6632,7 +6632,7 @@ fn side_arc(
     {
         let mut kept = Vec::with_capacity(2);
         for cand in [c.clone(), c.reversed()] {
-            let Some(ivl) = span_of(work, &cand, from, to)? else {
+            let Some((cand, ivl)) = oriented_arc(work, cand, from, to)? else {
                 continue;
             };
             let (uv, _) = work.foot(&surface, cand.point(ivl.mid()))?;
@@ -8242,13 +8242,17 @@ fn arc_through(
     through: &[Point3],
 ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
     for cand in [c.clone(), c.reversed()] {
-        let Some(ivl) = span_of(work, &cand, from, to)? else {
+        let Some((cand, ivl)) = oriented_arc(work, cand, from, to)? else {
             continue;
         };
         let mut inside = true;
         for &q in through {
-            let t = within(&cand, ivl.min(), work.foot_on(&cand, q)?.foot().at);
-            inside &= t > ivl.min() && t < ivl.max();
+            // The foot on a spliced subarc can be interior even when the
+            // seam point belongs to the complementary arc.
+            let inv = work.foot_on(&cand, q)?;
+            let foot = inv.foot();
+            let t = within(&cand, ivl.min(), foot.at);
+            inside &= foot.distance <= work.tol && t > ivl.min() && t < ivl.max();
         }
         if inside {
             return Ok(Some((cand, ivl)));
@@ -8257,13 +8261,70 @@ fn arc_through(
     Ok(None)
 }
 
-/// The interval of `c` from `from` to `to`, a closed curve's taken onwards from `from`.
+/// The run in this direction. A section traced as a clamped spline
+/// can close exactly without having a periodic parameter. In that case
+/// both arcs still compete by the run, its seams or the nearby edges.
+/// Keep the original curve unless the chosen direction crosses the cut.
+fn oriented_arc(
+    work: &mut Work<'_, '_>,
+    c: Curve,
+    from: Point3,
+    to: Point3,
+) -> Result<Option<(Curve, Extent1d)>, LocalError> {
+    let (t0, t1) = run_parameters(work, &c, from, to)?;
+    if t1 > t0 {
+        return Ok(Extent1d::new(t0, t1).map(|ivl| (c, ivl)));
+    }
+    let Curve::Nurbs(n) = &c else { return Ok(None) };
+    let d = n.domain();
+    if t0 == t1 || c.point(d.min()) != c.point(d.max()) {
+        return Ok(None);
+    }
+    // A foot on the cut may name either end. Do not splice a zero
+    // length piece or treat two coincident feet as a full turn.
+    if t0 == d.max() || t1 == d.min() {
+        let span = if t0 == d.max() {
+            Extent1d::new(d.min(), t1)
+        } else {
+            Extent1d::new(t0, d.max())
+        };
+        return Ok(span.filter(|i| i.length() > 0.).map(|i| (c, i)));
+    }
+    work.stop.check().map_err(|_| LocalError::Stopped)?;
+    work.budget
+        .charge(n.points().len() as u64)
+        .map_err(CurveError::Exhausted)?;
+    let Some(tail) = Extent1d::new(t0, d.max()).and_then(|i| n.trimmed_direct(i).ok()) else {
+        return Ok(None);
+    };
+    let Some(head) = Extent1d::new(d.min(), t1).and_then(|i| n.trimmed_direct(i).ok()) else {
+        return Ok(None);
+    };
+    // Zero gap: never pull two nearby but distinct ends together.
+    let Ok(joined) = tail.joined(&head, 0.) else {
+        return Ok(None);
+    };
+    let ivl = joined.domain();
+    Ok(Some((Curve::Nurbs(Arc::new(joined)), ivl)))
+}
+
+// Existing spokes must retain their own curve and its parameter range.
 fn span_of(
     work: &mut Work<'_, '_>,
     c: &Curve,
     from: Point3,
     to: Point3,
 ) -> Result<Option<Extent1d>, LocalError> {
+    let (a, b) = run_parameters(work, c, from, to)?;
+    Ok(if b > a { Extent1d::new(a, b) } else { None })
+}
+
+fn run_parameters(
+    work: &mut Work<'_, '_>,
+    c: &Curve,
+    from: Point3,
+    to: Point3,
+) -> Result<(f64, f64), LocalError> {
     let t0 = work.foot_on(c, from)?.foot().at;
     let mut t1 = work.foot_on(c, to)?.foot().at;
     if let Some(per) = c.domain().period() {
@@ -8274,7 +8335,7 @@ fn span_of(
             t1 -= per;
         }
     }
-    Ok(if t1 > t0 { Extent1d::new(t0, t1) } else { None })
+    Ok((t0, t1))
 }
 
 /// `t` taken into the period of `c` from `t0`.
@@ -8437,7 +8498,7 @@ fn arc_near(
 ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
     let mut best: Option<(f64, Curve, Extent1d)> = None;
     for cand in [c.clone(), c.reversed()] {
-        let Some(ivl) = span_of(work, &cand, from, to)? else {
+        let Some((cand, ivl)) = oriented_arc(work, cand, from, to)? else {
             continue;
         };
         let m = cand.point(ivl.mid());
