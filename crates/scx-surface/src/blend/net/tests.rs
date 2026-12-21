@@ -1197,6 +1197,25 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
         How::Certified,
     )
     .unwrap();
+    // A new writer can extend either end of a stored net. Each kept
+    // span must retain the very rows its certificate covered, even at
+    // a join with a span made with a different section construction.
+    for along in [run(-0.1, 0.), run(-0.08, 0.02), run(-0.1, 0.02)] {
+        let longer = old
+            .edited(along, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        let kept: Vec<_> = longer
+            .laid()
+            .filter(|s| s.t[0] >= -0.08 && s.t[1] <= 0.)
+            .collect();
+        assert_eq!(kept.len(), spans.len());
+        for (before, after) in spans.iter().zip(kept) {
+            assert_eq!(before.rows, after.rows);
+        }
+        let read = stored(&longer).unwrap();
+        assert_eq!(read.spans(), longer.spans());
+        assert_eq!(read.net(), longer.net());
+    }
     for reserve in [0., 2.5e-6, 4.9e-6] {
         let written = old.coarsened(reserve);
         let read = stored(&written).unwrap();

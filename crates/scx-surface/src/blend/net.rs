@@ -5421,7 +5421,7 @@ impl BlendNet {
     }
 
     /// The spans in order as stored, read from the net's rows.
-    fn laid(&self) -> impl Iterator<Item = Laid> + '_ {
+    fn laid(&self) -> impl DoubleEndedIterator<Item = Laid> + '_ {
         let cols = self.layout.controls();
         let degree = self.degree();
         // every net is built from its homogeneous points
@@ -5871,10 +5871,28 @@ impl BlendNet {
         // new spans below the old run, cut at the spine's knots
         let fresh = |lo: f64, hi: f64, pieces: &mut Vec<Piece>, memo: &mut SectionMemo| {
             let ext = Extent1d::new(lo, hi).ok_or(NetError::Refused)?;
-            let ks = cuts(blend.spine(), ext)
+            let mut ks = cuts(blend.spine(), ext)
                 .into_iter()
                 .map(|t| knot(blend, self.layout, t, memo, self.how))
                 .collect::<Result<Vec<_>, _>>()?;
+            // A join has one stored row. A newly evaluated knot can
+            // differ from that row (for instance after a change of
+            // section construction). Fit and certify the extension
+            // against the row the retained side already uses.
+            if hi == first
+                && first < t1
+                && let (Some(end), Some(span)) = (ks.last_mut(), self.laid().next())
+                && let Some(row) = span.rows.first()
+            {
+                end.q.clone_from(row);
+            }
+            if lo == last
+                && last > t0
+                && let (Some(start), Some(span)) = (ks.first_mut(), self.laid().next_back())
+                && let Some(row) = span.rows.last()
+            {
+                start.q.clone_from(row);
+            }
             pieces.extend(Open::between(&ks));
             Ok::<(), NetError>(())
         };
