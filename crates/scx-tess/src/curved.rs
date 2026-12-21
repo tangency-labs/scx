@@ -38,8 +38,8 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use scx_brep::{EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::arcs::Arcs;
@@ -1363,14 +1363,33 @@ pub(crate) struct Split {
     pub(crate) at: f64,
 }
 
-/// The initial triangulation of a small patch. Repeated features can have
-/// the same points in chart coordinates even on different surfaces.
+/// A single chart, with a bounded prefix of its insertion rounds. The
+/// triangulation only depends on the ordered chart inputs. The surface,
+/// boundary samples, sag decisions and emitted triangles stay face-local.
 #[derive(Default)]
 struct Seed {
     xy: Vec<Point2>,
     segments: Vec<[u32; 2]>,
     lenient: Lenient,
-    held: Option<(u64, Triangulation)>,
+    rounds: Vec<Stage>,
+}
+
+struct Stage {
+    work: u64,
+    added: Vec<Point2>,
+    cdt: Arc<Triangulation>,
+    triangles: Option<Vec<[u32; 3]>>,
+}
+
+impl Seed {
+    fn remember(&mut self, cdt: &Arc<Triangulation>, added: &[Point2], work: u64) {
+        self.rounds.push(Stage {
+            work,
+            added: added.to_vec(),
+            cdt: Arc::clone(cdt),
+            triangles: None,
+        });
+    }
 }
 
 /// With an unchanged boundary, these are the remaining decisions of
@@ -1433,7 +1452,7 @@ pub(crate) struct Points {
     pub(crate) structured: Option<Structured>,
     /// Size decisions of the structured lattice.
     pub(crate) spacing: Option<crate::sampled::Spacing>,
-    /// One starting triangulation kept across faces, never its refinements.
+    /// One repeated chart and its first insertion rounds.
     seed: Option<Box<Seed>>,
     /// Each point's `uv`.
     pub(crate) uv: Vec<Point2>,
@@ -1601,34 +1620,92 @@ impl Points {
     /// The same ordered inputs give the same CDT, including ties. Charge
     /// the same work. If it might run out, let the original charges locate
     /// the exact failure.
-    fn initial(&mut self, budget: &mut Budget) -> Result<Triangulation, CdtError> {
-        // A single small patch at most. Keep only the inputs until they
-        // repeat, so unrelated faces need no copy of the triangulation.
-        const MAX_SEED: usize = 512;
+    fn initial(&mut self, budget: &mut Budget) -> Result<Arc<Triangulation>, CdtError> {
+        // Keep only the inputs until they repeat. Unrelated faces need
+        // no copy of the triangulation.
+        const MAX_SEED: usize = 2048;
         if self.xy.len() > MAX_SEED || self.segments.len() > MAX_SEED {
-            return Triangulation::new(&self.xy, &self.segments, self.lenient, budget);
+            return Triangulation::new(&self.xy, &self.segments, self.lenient, budget)
+                .map(Arc::new);
         }
         let seed = self.seed.get_or_insert_default();
         let same =
             seed.lenient == self.lenient && seed.xy == self.xy && seed.segments == self.segments;
         if same
-            && let Some((work, cdt)) = &seed.held
-            && *work <= budget.remaining()
+            && let Some(step) = seed.rounds.first()
+            && step.work <= budget.remaining()
         {
-            budget.charge(*work)?;
-            return Ok(cdt.clone());
+            budget.charge(step.work)?;
+            return Ok(Arc::clone(&step.cdt));
         }
         let start = budget.used();
-        let cdt = Triangulation::new(&self.xy, &self.segments, self.lenient, budget)?;
+        let cdt = Arc::new(Triangulation::new(
+            &self.xy,
+            &self.segments,
+            self.lenient,
+            budget,
+        )?);
         if !same {
             seed.xy.clone_from(&self.xy);
             seed.segments.clone_from(&self.segments);
             seed.lenient = self.lenient;
-            seed.held = None;
+            seed.rounds.clear();
         } else if budget.used() < u64::MAX {
-            seed.held = Some((budget.used() - start, cdt.clone()));
+            seed.rounds.clear();
+            seed.remember(&cdt, &[], budget.used() - start);
         }
         Ok(cdt)
+    }
+
+    /// The prefix has to be the very same state. A crease split detaches
+    /// the live triangulation, so even identical later insertions miss.
+    fn advance(
+        &mut self,
+        cdt: &mut Arc<Triangulation>,
+        budget: &mut Budget,
+    ) -> Result<(), CdtError> {
+        let added = self.xy.get(cdt.len()..).unwrap_or_default();
+        if let Some(seed) = self.seed.as_mut()
+            && let Some(n) = seed.rounds.iter().position(|r| Arc::ptr_eq(&r.cdt, cdt))
+        {
+            let next = n + 1;
+            if let Some(step) = seed.rounds.get(next)
+                && step.added == added
+                && step.work <= budget.remaining()
+            {
+                budget.charge(step.work)?;
+                *cdt = Arc::clone(&step.cdt);
+                return Ok(());
+            }
+            // Bound the total number of retained vertices across all
+            // snapshots, even when rounds add just one point each.
+            let used: usize = seed.rounds.iter().take(next).map(|r| r.cdt.len()).sum();
+            if next < 4 && self.xy.len() <= 4096 - used {
+                let start = budget.used();
+                Arc::make_mut(cdt).insert(added, budget)?;
+                if budget.used() < u64::MAX {
+                    // A failed or saturated retry must not evict an exact prefix.
+                    seed.rounds.truncate(next);
+                    seed.remember(cdt, added, budget.used() - start);
+                }
+                return Ok(());
+            }
+        }
+        Arc::make_mut(cdt).insert(added, budget)
+    }
+
+    fn chart_triangles(&mut self, cdt: &Arc<Triangulation>) -> Result<Vec<[u32; 3]>, CdtError> {
+        if let Some(seed) = self.seed.as_mut()
+            && let Some(step) = seed.rounds.iter_mut().find(|r| Arc::ptr_eq(&r.cdt, cdt))
+        {
+            if let Some(tris) = &step.triangles {
+                return Ok(tris.clone());
+            }
+            let tris = cdt.triangles()?;
+            step.triangles = Some(tris.clone());
+            return Ok(tris);
+        }
+        cdt.triangles()
     }
 
     /// The sample the side `[p, q]`, the lower mesh index first, is kept by if it may be a
@@ -2565,7 +2642,7 @@ pub(crate) struct Over {
 #[derive(Default)]
 struct Live {
     /// Absent for a strip, whose sides are split in place.
-    cdt: Option<Triangulation>,
+    cdt: Option<Arc<Triangulation>>,
     /// Triangles that passed the bound, each turned to start at its least corner ([`turned`]),
     /// with its reading.
     passed: Passed,
@@ -2879,7 +2956,7 @@ pub(crate) fn refine(
             let held = live
                 .as_ref()
                 .and_then(|l| l.cdt.as_ref())
-                .map_or(0, Triangulation::len);
+                .map_or(0, |cdt| cdt.len());
             if live.is_none() {
                 s.xy.clear();
             }
@@ -2900,19 +2977,16 @@ pub(crate) fn refine(
             // Keep the strip even where a rung needs splitting.
             let l = live.get_or_insert_default();
             tris = if let Some(cdt) = l.cdt.as_mut() {
-                cdt.insert(s.xy.get(held..).unwrap_or_default(), budget)
-                    .map_err(failed)?;
-                cdt.triangles().map_err(failed)?
+                s.advance(cdt, budget).map_err(failed)?;
+                s.chart_triangles(cdt).map_err(failed)?
             } else if let Some(strip) = paired_rims(s, surface).or_else(|| ruled_strip(s, surface))
             {
                 fallback = None;
                 budget.charge(strip.len() as u64)?;
                 strip
             } else {
-                l.cdt
-                    .insert(s.initial(budget).map_err(failed)?)
-                    .triangles()
-                    .map_err(failed)?
+                let cdt = l.cdt.insert(s.initial(budget).map_err(failed)?);
+                s.chart_triangles(cdt).map_err(failed)?
             };
             let strip = l.cdt.is_none();
             let mut added = Vec::new();
@@ -3054,7 +3128,7 @@ pub(crate) fn refine(
                 for (&side, at) in halve.iter().zip(s.uv.get(first..).unwrap_or_default()) {
                     let xy = chart.xy(*at);
                     s.xy.push(xy);
-                    cdt.split(side, xy, budget).map_err(failed)?;
+                    Arc::make_mut(cdt).split(side, xy, budget).map_err(failed)?;
                 }
                 halve.clear();
                 l.passed.extend(l.fresh.drain(..));
@@ -5536,6 +5610,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_rounds_reuse_only_the_exact_chart_prefix() {
+        let p = Point2::new;
+        let mut s = Points::default();
+        s.xy.extend([p(0., 0.), p(4., 0.), p(4., 4.), p(0., 4.)]);
+        s.segments.extend([[0, 1], [1, 2], [2, 3], [3, 0]]);
+        let mut work = Budget::unlimited();
+        let base = s.initial(&mut work).unwrap();
+        let start = s.initial(&mut Budget::unlimited()).unwrap();
+        assert_eq!(
+            s.chart_triangles(&start).unwrap(),
+            base.triangles().unwrap()
+        );
+
+        let a = [p(0.5, 2.), p(3., 1.)];
+        let b = [p(1., 3.), p(2., 2.)];
+        let mut live = Arc::clone(&start);
+        s.xy.extend(a);
+        s.advance(&mut live, &mut work).unwrap();
+        let first = Arc::clone(&live);
+        let before = s.chart_triangles(&first).unwrap();
+        s.xy.extend(b);
+        s.advance(&mut live, &mut work).unwrap();
+        let after = s.chart_triangles(&live).unwrap();
+
+        // Repeat the first insertion, change the next one, then return
+        // to the old inputs. Match every individual budget failure too.
+        for batch in [b, [p(2., 2.), p(1., 3.)], [p(1., 3.), p(2., 2.5)], b] {
+            for limit in 0..=work.used() + 1 {
+                s.xy.truncate(4);
+                let mut held = Budget::new(limit);
+                let mut fresh = held;
+                let got = s.initial(&mut held).and_then(|mut t| {
+                    s.xy.extend(a);
+                    s.advance(&mut t, &mut held)?;
+                    assert!(Arc::ptr_eq(&first, &t));
+                    assert_eq!(s.chart_triangles(&t)?, before);
+                    s.xy.extend(batch);
+                    s.advance(&mut t, &mut held)?;
+                    s.chart_triangles(&t)
+                });
+                let want =
+                    Triangulation::new(s.xy.get(..4).unwrap(), &s.segments, s.lenient, &mut fresh)
+                        .and_then(|mut t| {
+                            t.insert(&a, &mut fresh)?;
+                            t.insert(&batch, &mut fresh)?;
+                            t.triangles()
+                        });
+                assert_eq!(got, want);
+                assert_eq!(held, fresh);
+                if batch == b && limit == work.used() {
+                    assert_eq!(got.unwrap(), after);
+                }
+            }
+        }
+        // A live split is private to the face. The same next points
+        // must not erase the split or mutate a stored round.
+        let mut altered = Arc::clone(&first);
+        Arc::make_mut(&mut altered)
+            .split([0, 1], p(2., 0.), &mut Budget::unlimited())
+            .unwrap();
+        s.xy.truncate(6);
+        s.xy.push(p(2., 0.));
+        s.xy.extend(b);
+        s.advance(&mut altered, &mut Budget::unlimited()).unwrap();
+        assert_eq!(altered.len(), 9);
+        assert_eq!(
+            s.chart_triangles(&altered).unwrap(),
+            altered.triangles().unwrap()
+        );
+        assert_eq!(first.len(), 6);
+        assert_eq!(s.chart_triangles(&first).unwrap(), before);
+    }
+
+    #[test]
     fn repeated_charts_start_fresh_and_charge_the_same_work() {
         let p = Point2::new;
         let mut s = Points::default();
@@ -5546,7 +5694,7 @@ mod tests {
         let tris = first.triangles().unwrap();
         assert_eq!(tris.len(), 2);
         let mut refined = s.initial(&mut Budget::unlimited()).unwrap();
-        refined
+        Arc::make_mut(&mut refined)
             .insert(&[p(1.0, 1.0)], &mut Budget::unlimited())
             .unwrap();
         assert_eq!(refined.triangles().unwrap().len(), 4);
