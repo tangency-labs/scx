@@ -400,7 +400,9 @@ fn a_mitred_rim_follows_the_actual_ellipse_normal_planes() {
         let first = Frame::new(o + turn(Vec3::Y * 15.3), turn(-Vec3::Y), turn(Vec3::X)).unwrap();
         let second = Frame::new(o - turn(Vec3::X * 4.7), turn(Vec3::X), turn(Vec3::Y)).unwrap();
         let plane = Frame::new(o, turn(Vec3::X - Vec3::Y), turn(-Vec3::X - Vec3::Y)).unwrap();
-        for (r, stretch) in [(2., 1.), (3.9, 1.), (4.69, 1.), (4.6999, 1.), (2., 1.0001)] {
+        let cases = [(2., 1.), (3.9, 1.), (4.69, 1.), (4.6999, 1.), (2., 1.0001)];
+        let near_pole = (z == Vec3::Z && x == Vec3::X).then_some((4.69999, 1.));
+        for (r, stretch) in cases.into_iter().chain(near_pole) {
             let gap = 4.7 - r;
             let rail = |fr, mean, a| {
                 let s = Cylinder::new(fr, mm(4.7), f).unwrap();
@@ -420,7 +422,12 @@ fn a_mitred_rim_follows_the_actual_ellipse_normal_planes() {
             )
             .unwrap();
             let n = net(&b, -FRAC_PI_2 + 0.003, 0., 5e-6);
-            assert!(n.spans().len() < 100);
+            // Measure both the error of the actual stations against
+            // the ideal frames and the error between those stations.
+            // Near the focal radius placement roundoff moves the
+            // stations themselves, especially near a tangent end.
+            let mut stations = 0.0_f64;
+            let mut worst = 0.0_f64;
             let read = BlendNet::from_parts(NetParts {
                 blend: n.blend().clone(),
                 tolerance: n.tolerance(),
@@ -460,10 +467,22 @@ fn a_mitred_rim_follows_the_actual_ellipse_normal_planes() {
                                 * (r / (u * u + 2. * u * v * w + v * v));
                         let want = o + turn(want - o);
                         let [x, y, z] = n.net().point([t, v], ABOVE).unwrap();
-                        assert!(Point3::new(x, y, z).distance(want) <= bound + 1e-12);
+                        let error = Point3::new(x, y, z).distance(want);
+                        assert!(error <= bound + 1e-12);
+                        if k == 0 || k == 8 {
+                            stations = stations.max(error);
+                        }
+                        worst = worst.max(error);
                     }
                 }
             }
+            // The cubic fit can add at most its interpolation target
+            // to the measured station error on this section grid.
+            let goal = (4.7 * f64::EPSILON * 5e-6).sqrt();
+            assert!(
+                worst <= stations + goal,
+                "r {r}, stretch {stretch}, error {worst:e}, at knots {stations:e}"
+            );
         }
     }
 }

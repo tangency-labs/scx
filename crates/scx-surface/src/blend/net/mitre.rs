@@ -129,10 +129,20 @@ pub(super) fn frame(blend: &Blend, layout: Layout) -> Option<Mitre> {
         if shift.iter().any(|s| s.mag() > round * scale) {
             return None;
         }
-        let [u, v] = [f.x(), f.y()].map(|a| lifted::<Ivl>(a.as_vec()));
-        let (i, j, k, l) = (u.dot(x), v.dot(x), u.dot(z), v.dot(z));
-        let one = Ivl::from(1.);
-        let error = [i * i + j * j - one, i * k + j * l, k * k + l * l - one];
+        // Project the frame error, rather than subtracting one from
+        // the squared lengths of two interval projections. With Q
+        // the stored frame and P = [x z], G - I = Pᵀ(Q Qᵀ - I)P:
+        // the columns of P are orthonormal and perpendicular to the
+        // cylinder axis by construction. Only the small error matrix
+        // then multiplies the uncertainty in the projected directions.
+        let [u, v, axis] = [f.x(), f.y(), f.z()].map(|a| lifted::<Ivl>(a.as_vec()));
+        let defect = |e: Vec3| {
+            let p = lifted::<Ivl>(e);
+            u * u.dot(p) + v * v.dot(p) + axis * axis.dot(p) - p
+        };
+        let [col_x, col_y, col_z] = [Vec3::X, Vec3::Y, Vec3::Z].map(defect);
+        let apply = |d: V| col_x * d.x + col_y * d.y + col_z * d.z;
+        let error = [x.dot(apply(x)), x.dot(apply(z)), z.dot(apply(z))];
         Some(Rim {
             cylinder: *c,
             x,
@@ -170,6 +180,16 @@ pub(super) fn frame(blend: &Blend, layout: Layout) -> Option<Mitre> {
 }
 
 impl Mitre {
+    // A construction target for the cubic interpolation term alone.
+    // Balance the two relative margins: roundoff / target equals
+    // target / allowance. Use one relative rounding unit of the rim
+    // radius, independent of the placement and of the small offset
+    // radius near tangency. Splitting cannot improve the rounding
+    // already present in a station or a stored control point.
+    pub(super) fn fit_target(&self, allow: f64) -> f64 {
+        (self.radius.hi * f64::EPSILON * allow).sqrt()
+    }
+
     // Equal z on both offsets, then the station plane of the stored
     // spine. Factor out the travel shared by both normals and the spine
     // with the half-angle identities, even in the derivative recurrence.

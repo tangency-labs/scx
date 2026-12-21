@@ -2412,6 +2412,11 @@ fn coefs_valid(c: &[Vec<Hom<f64>>]) -> bool {
 /// What one span's certificate came to.
 enum Cert {
     Within(f64),
+    /// Already certified. A finer fit can reduce accumulated volume error.
+    Refine {
+        bound: f64,
+        ratio: f64,
+    },
     /// Over the allowance: the bound where one was reached (else infinite).
     Over(f64),
     Failed(Undecided),
@@ -2670,6 +2675,7 @@ fn certify_with(
         Ivl::from(0.0),
         f64::INFINITY,
     );
+    let (mut interp_x, mut interp_w) = (0.0_f64, 0.0_f64);
     for (j, q) in exact.iter().enumerate() {
         let [x, y, z, w] = q.map(|s| s.at(0));
         if !(w.lo > 0.0) {
@@ -2689,6 +2695,8 @@ fn certify_with(
         let [x4, y4, z4, w4] = fourth_over(q, &a4.map(sa), &b4.map(sb), half);
         let e4x = Ivl::from(mag3([x4, y4, z4]).hi) * Ivl::from(h4);
         let e4w = Ivl::from(w4.mag()) * Ivl::from(h4);
+        interp_x = interp_x.max(e4x.hi);
+        interp_w = interp_w.max(e4w.hi);
         let hermite = [sa(pa), sa(add(pa, pda, h3)), sb(add(pb, pdb, -h3)), sb(pb)];
         for (s, e) in stored.iter().zip(hermite) {
             let Some(&n) = s.get(j) else {
@@ -2709,6 +2717,21 @@ fn certify_with(
     let bound = ((Ivl::from(dx.hi) + Ivl::from(reach.hi) * Ivl::from(dw.hi)) / Ivl::from(least)).hi;
     if !bound.is_finite() {
         return Cert::Over(f64::INFINITY);
+    }
+    // A small certified enclosure can still leave a systematic
+    // volume error along a lens. Size new spans by the Hermite
+    // remainder, keeping the proved bound itself for the record.
+    // A reader checks the installed net at its stated allowance.
+    if let Some(frame) = frame {
+        let target = frame.fit_target(allow);
+        let interpolation = (interp_x + reach.hi * interp_w) / least;
+        if target > 0. && interpolation > target {
+            let ratio = interpolation / target;
+            if bound <= allow {
+                return Cert::Refine { bound, ratio };
+            }
+            return Cert::Over(bound.max(allow * ratio));
+        }
     }
     if bound <= allow {
         Cert::Within(bound)
@@ -4213,6 +4236,26 @@ fn decide(
         };
         let proof = match cert {
             Cert::Within(bound) => SpanProof::Certified { bound },
+            Cert::Refine { bound, ratio } => {
+                // Extra subdivision is optional. At the floor, or without
+                // an interior station, the proved span is still valid.
+                if p.depth < MAX_DEPTH
+                    && divide(
+                        blend,
+                        layout,
+                        &p.lo,
+                        &p.hi,
+                        parts_for(ratio, p.depth),
+                        p.depth,
+                        &mut stack,
+                        memo,
+                    )
+                    .is_some()
+                {
+                    continue;
+                }
+                SpanProof::Certified { bound }
+            }
             Cert::Over(bound) => if p.depth < MAX_DEPTH {
                 None
             } else {
@@ -5190,7 +5233,11 @@ impl BlendNet {
             // their certificate. Different proved bounds can change the
             // slack available to coarsening. Match the original rows per
             // span, since an edit can keep spans from an earlier writer.
-            // Matching only selects a proof. Always certify the stored rows.
+            // Compatibility read only. The existing record format has
+            // no method tag. A mixed edit may no longer match either
+            // generated row set. In that case the current proof, or the
+            // four-foot proof for an older record, must verify the actual
+            // rows. New construction never switches proof methods.
             let mut verify = |method: Option<&mitre::Mitre>, cache: &mut Option<(usize, Knot)>| {
                 let mut at_knot = |t| {
                     knot_with(blend, self.layout, t, &mut memo, How::Certified, method)
@@ -5213,7 +5260,7 @@ impl BlendNet {
                 );
                 *cache = Some((k, hi));
                 match proof {
-                    Cert::Within(bound) => Ok((bound, same)),
+                    Cert::Within(bound) | Cert::Refine { bound, .. } => Ok((bound, same)),
                     Cert::Over(bound) => Err(over(bound)),
                     Cert::Failed(_) => Err(over(f64::INFINITY)),
                 }

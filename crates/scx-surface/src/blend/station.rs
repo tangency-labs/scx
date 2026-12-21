@@ -5,8 +5,8 @@ use core::convert::Infallible;
 use std::sync::OnceLock;
 
 use scx_algo::krawczyk::{
-    Invert, KRAWCZYK_STEPS, Settle, contraction, krawczyk_region, newton, newton_until,
-    plus_c_times, scaled_contraction, start_minus_y,
+    Invert, KRAWCZYK_STEPS, Settle, contraction, krawczyk_region, krawczyk_region_refined, newton,
+    newton_until, plus_c_times, scaled_contraction, start_minus_y,
 };
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::CurveJet;
@@ -772,35 +772,43 @@ pub(super) fn solve_over(
     proved_from(blend, t, start, true).map(|(st, over)| (st, over.unwrap_or(Err(Miss::NoBox))))
 }
 
-// Near a focal radius the two derivatives of the offset almost
-// cancel. Bound their sum at the middle plus its variation, instead
-// of losing that cancellation over the entire foot interval.
-fn offset_tangent(p: &Patch<'_>, sign: f64, radius: Ivl, u: Ivl, v: Ivl) -> Option<Vec3<Ivl>> {
-    let mid = Ivl::from(u.mid());
-    let f = foot(&p.jet(mid, v)?, sign);
-    let j = p.jet4(u, v)?;
-    let lift = |a, b| -> Option<_> {
-        let [x, y, z] = j.get(a, b)?;
-        let [dx, dy, dz] = j.get(a + 1, b)?;
-        let pair = |v, du| D1 {
-            v,
-            du,
-            dv: Ivl::from(0.),
-        };
-        Some(Vec3::new(pair(x, dx), pair(y, dy), pair(z, dz)))
-    };
-    let lifted = Jet {
-        p: lift(0, 0)?,
-        su: lift(1, 0)?,
-        sv: lift(0, 1)?,
-        suu: lift(2, 0)?,
-        suv: lift(1, 1)?,
-        svv: lift(0, 2)?,
-    };
-    let full = foot(&lifted, sign);
-    let dir = f.su + f.mu * radius;
-    let slope = full.su.map(|x| x.du) + full.mu.map(|x| x.du) * radius;
-    Some(dir + slope * (u - mid))
+// For the cylinder's rational arc let T = c Y - s X and N = T x Z.
+// Its angle increases, so the signed normal is sign N / |N|.
+// N x dN/dphi = (c² + s²) det(X,Y,Z) Z. Differentiate the unit
+// normal as ((N x N') x N) / |N|³, then collect the coefficient of
+// the rim tangent before multiplying by that tangent. This preserves
+// cancellation at a focal radius without assuming an orthonormal frame.
+fn offset_tangent(
+    cylinder: &crate::Cylinder,
+    near: f64,
+    sign: f64,
+    radius: Ivl,
+    u: Ivl,
+) -> Option<Vec3<Ivl>> {
+    let arc = cylinder.arcs();
+    let piece = arc.piece(near, Approach::Above);
+    let (c, s) = arc.cos_sin(D1::u(u), piece);
+    let speed = c.v * s.du - s.v * c.du;
+    if !speed.is_finite() || speed.lo <= 0. {
+        return None;
+    }
+    // cos_sin rotates the unit pair by one fixed rounded midpoint
+    // pair on this arc. Its squared length is constant, not exactly 1.
+    let (cm, sm) = arc.cos_sin(Ivl::from(u.mid()), piece);
+    let rho2 = cm.sqr() + sm.sqr();
+    let f = cylinder.axes();
+    let [x, y, z] = [f.x, f.y, f.z].map(|v| v.map(Ivl::from));
+    let (a, b) = (x.cross(z), y.cross(z));
+    let one = Ivl::from(1.);
+    let nn = rho2 + (a.dot(a) - one) * s.v.sqr() + (b.dot(b) - one) * c.v.sqr()
+        - Ivl::from(2.) * a.dot(b) * s.v * c.v;
+    if !nn.is_finite() || nn.lo <= 0. {
+        return None;
+    }
+    let k = Ivl::from(sign) * radius * rho2 * x.dot(b) / (nn * nn.sqrt());
+    let v = x * c.du + y * s.du;
+    let axial = x.dot(z) * c.du + y.dot(z) * s.du;
+    Some(v * (Ivl::from(cylinder.radius().mm()) + k * z.dot(z)) - z * (k * axial))
 }
 
 // A rail's step is sized from the natural interval Jacobian on a
@@ -815,45 +823,35 @@ fn station_columns(
     side: Approach,
     lines: Lines,
     x: [f64; 4],
-    inverse: &[[f64; 4]; 4],
-    residual: &[Ivl; 4],
     y: [Ivl; 4],
-    mut val: Value<Ivl>,
-) -> [[Ivl; 4]; 4] {
+    columns: &mut [[Ivl; 4]; 4],
+) -> bool {
     let supports = blend.supports().each_ref();
     let surfaces = supports.map(super::Support::surface);
     if ts.lo != ts.hi || !surfaces.iter().any(|s| matches!(s, Surface::Cylinder(_))) {
-        return val.columns;
+        return false;
     }
     let SizeAt::Radii(ra, rb) = size_at(blend.size(), ts) else {
-        return val.columns;
+        return false;
     };
-    let (cm, _) = contraction(inverse, &rows_of(&val.columns));
-    let k = scx_algo::krawczyk::k_operator(&x, inverse, residual, &cm, &y);
-    if k.iter().zip(y).all(|(a, b)| a.lo > b.lo && a.hi < b.hi) {
-        return val.columns;
-    }
     let [h1, h2] = homes_on(x, lines);
-    let (Some(p1), Some(p2)) = (h1.patch(surfaces[0]), h2.patch(surfaces[1])) else {
-        return val.columns;
-    };
     let (_, d) = heading_over(blend, ts, side);
     let signs = supports.map(|s| s.side().sign());
-    let p = [&p1, &p2];
-    let [u, v, s, t] = y;
-    let [first, _, second, _] = &mut val.columns;
+    let [u, _, s, _] = y;
+    let mut changed = false;
+    let [first, _, second, _] = columns;
     let args = [
-        (surfaces[0], p[0], signs[0], ra, u, v, first, true),
-        (surfaces[1], p[1], signs[1], rb, s, t, second, false),
+        (surfaces[0], h1.at.x, signs[0], ra, u, first, true),
+        (surfaces[1], h2.at.x, signs[1], rb, s, second, false),
     ];
-    for (surface, patch, sign, r, u, v, col, leading) in args {
+    for (surface, near, sign, r, u, col, leading) in args {
         let Surface::Cylinder(c) = surface else {
             continue;
         };
         if u.lo == u.hi || sign * c.sense().sign() >= 0. {
             continue;
         }
-        let Some(a) = offset_tangent(patch, sign, r, u, v) else {
+        let Some(a) = offset_tangent(c, near, sign, r, u) else {
             continue;
         };
         let b = if leading {
@@ -866,13 +864,14 @@ fn station_columns(
                 let lo = old.lo.max(new.lo);
                 let hi = old.hi.min(new.hi);
                 debug_assert!(lo <= hi, "offset tangent enclosures disagree");
-                if lo <= hi {
+                if lo <= hi && (lo > old.lo || hi < old.hi) {
+                    changed = true;
                     *old = Ivl::new(lo, hi);
                 }
             }
         }
     }
-    val.columns
+    changed
 }
 
 /// [`solve_from`]; where `read_over`, with [`solve_over`]'s answer.
@@ -937,24 +936,21 @@ fn proved_from(
     let Some(Value { f, .. }) = at_x else {
         return Err(undecided);
     };
-    let Ok(proof) = krawczyk_region(
+    let Ok(proof) = krawczyk_region_refined(
         x,
         c_inv,
         |_| Ok::<_, Infallible>(Some(f)),
-        |y| {
-            Ok(over(y).map(|v| {
-                station_columns(
-                    blend,
-                    Ivl::from(t),
-                    Approach::Above,
-                    OFF_LINES,
-                    x,
-                    &c_inv,
-                    &f,
-                    y,
-                    v,
-                )
-            }))
+        |y| Ok(over(y).map(|v| v.columns)),
+        |y, columns| {
+            station_columns(
+                blend,
+                Ivl::from(t),
+                Approach::Above,
+                OFF_LINES,
+                x,
+                y,
+                columns,
+            )
         },
     );
     let Some(proof) = proof else {
@@ -1128,17 +1124,14 @@ pub(super) fn over_met_on(
     let c_inv = point_columns(Some(&at_x))
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
-    let proof =
-        krawczyk_region(
-            x,
-            c_inv,
-            |_| Ok(Some(at_x.f)),
-            |y| {
-                Ok(value(y)?
-                    .map(|v| station_columns(blend, ts, side, lines, x, &c_inv, &at_x.f, y, v)))
-            },
-        )?
-        .ok_or(Miss::NoBox)?;
+    let proof = krawczyk_region_refined(
+        x,
+        c_inv,
+        |_| Ok(Some(at_x.f)),
+        |y| Ok(value(y)?.map(|v| v.columns)),
+        |y, columns| station_columns(blend, ts, side, lines, x, y, columns),
+    )?
+    .ok_or(Miss::NoBox)?;
     let columns = value(proof.root)?.ok_or(Miss::NoBox)?.columns;
     Ok(Over {
         root: proof.root,

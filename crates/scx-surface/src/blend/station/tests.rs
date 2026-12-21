@@ -829,3 +829,38 @@ fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
         }
     }
 }
+
+/// Compare the factored cylinder derivative on a box to the general
+/// surface formula at individual points, including an almost focal
+/// offset. The same input arc is used across a seam on its extension.
+#[test]
+fn the_offset_tangent_covers_both_senses_of_a_turned_cylinder() {
+    use scx_num::frame::Sense;
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(2., -5., 7.),
+        Vec3::new(3., 2., 1.),
+    )
+    .unwrap();
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let cylinder = crate::Cylinder::new(frame, Length::from_mm(4.7), sense).unwrap();
+        let surface = Surface::Cylinder(cylinder);
+        let sign = -sense.sign();
+        for near in [-9., 0., 3., 10., 16., 24.] {
+            let patch = Patch::at(&surface, Point2::new(near, 0.)).unwrap();
+            let u = Ivl::new(near - 0.01, near + 0.01);
+            for r in [2., 4.69999, 5.] {
+                let radius = Ivl::from(r);
+                let over = super::offset_tangent(&cylinder, near, sign, radius, u).unwrap();
+                for x in [u.lo, near, u.hi] {
+                    let j = patch.jet(Ivl::from(x), Ivl::from(0.)).unwrap();
+                    let f = super::foot(&j, sign);
+                    let at = f.su + f.mu * radius;
+                    for (a, b) in [(over.x, at.x), (over.y, at.y), (over.z, at.z)] {
+                        assert!(a.is_finite() && a.lo <= b.hi && b.lo <= a.hi);
+                    }
+                }
+            }
+        }
+    }
+}

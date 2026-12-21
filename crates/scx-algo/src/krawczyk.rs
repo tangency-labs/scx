@@ -178,13 +178,41 @@ pub struct ProvedRoot<const N: usize> {
 pub fn krawczyk_region<E, V, J, const N: usize>(
     mid: [f64; N],
     c: [[f64; N]; N],
-    mut value: V,
-    mut jacobian: J,
+    value: V,
+    jacobian: J,
 ) -> Result<Option<ProvedRoot<N>>, E>
 where
     V: FnMut([Ivl; N]) -> Result<Option<[Ivl; N]>, E>,
     J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E>,
 {
+    krawczyk_region_refined(mid, c, value, jacobian, |_, _| false)
+}
+
+/// As [`krawczyk_region`], with a tighter enclosure available for
+/// a Jacobian whose natural image protrudes from its box. Only on
+/// such a box, `refine` may narrow the columns in place, returning
+/// true if they changed. They must still enclose the derivative
+/// over the entire same box. The inclusion test is unchanged.
+///
+/// # Errors
+///
+/// As [`krawczyk_region`].
+pub fn krawczyk_region_refined<E, V, J, R, const N: usize>(
+    mid: [f64; N],
+    c: [[f64; N]; N],
+    mut value: V,
+    jacobian: J,
+    refine: R,
+) -> Result<Option<ProvedRoot<N>>, E>
+where
+    R: FnMut([Ivl; N], &mut [[Ivl; N]; N]) -> bool,
+    V: FnMut([Ivl; N]) -> Result<Option<[Ivl; N]>, E>,
+    J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E>,
+{
+    let mut jacobian = Enclosure {
+        natural: jacobian,
+        refine,
+    };
     let Some(f) = value(mid.map(Ivl::from))? else {
         return Ok(None);
     };
@@ -248,7 +276,7 @@ pub fn krawczyk_by_component<E, V, J, const N: usize>(
     mid: [f64; N],
     c: [[f64; N]; N],
     mut value: V,
-    mut jacobian: J,
+    jacobian: J,
     steps: usize,
 ) -> Result<Option<ProvedRoot<N>>, E>
 where
@@ -259,12 +287,21 @@ where
         return Ok(None);
     };
     let first = first_radius(&mid, &c, &f);
+    let mut jacobian = Enclosure {
+        natural: jacobian,
+        refine: |_: [Ivl; N], _: &mut [[Ivl; N]; N]| false,
+    };
     Ok(
         match inflate(&mid, &c, &f, first, Growth::Out, steps, &mut jacobian)? {
             Some(Attempt::Proved(p)) => Some(p),
             Some(Attempt::Ended | Attempt::Out { .. }) | None => None,
         },
     )
+}
+
+struct Enclosure<J, R> {
+    natural: J,
+    refine: R,
 }
 
 /// One step of Krawczyk's test ([`krawczyk_region`]).
@@ -298,14 +335,15 @@ enum Growth {
 /// # Errors
 ///
 /// Those of `jacobian`.
-fn attempt<E, J, const N: usize>(
+fn attempt<E, J, R, const N: usize>(
     mid: &[f64; N],
     c: &[[f64; N]; N],
     f: &[Ivl; N],
     radius: [f64; N],
-    jacobian: &mut J,
+    jacobian: &mut Enclosure<J, R>,
 ) -> Result<Attempt<N>, E>
 where
+    R: FnMut([Ivl; N], &mut [[Ivl; N]; N]) -> bool,
     J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E>,
 {
     let mut y = mid.map(Ivl::from);
@@ -315,18 +353,27 @@ where
         }
         *yi = Ivl::new(m - r, m + r);
     }
-    let Some(j) = jacobian(y)? else {
+    let Some(mut j) = (jacobian.natural)(y)? else {
         return Ok(Attempt::Ended);
     };
     // the crate's one operator (#15140), in its order: `F′` by rows from the columns given
-    let rows: [[Ivl; N]; N] = core::array::from_fn(|r| {
-        core::array::from_fn(|col| j.get(col).and_then(|cl| cl.get(r)).copied().unwrap_or(ZERO))
-    });
-    let (cm, _) = contraction(c, &rows);
-    let k = k_operator(mid, c, f, &cm, &y);
-    let inside = k.iter().zip(&y).all(|(a, b)| a.lo > b.lo && a.hi < b.hi);
-    if !inside {
-        return Ok(Attempt::Out { k, y });
+    let image = |j: &[[Ivl; N]; N]| {
+        let rows: [[Ivl; N]; N] = core::array::from_fn(|r| {
+            core::array::from_fn(|col| j.get(col).and_then(|cl| cl.get(r)).copied().unwrap_or(ZERO))
+        });
+        let (cm, _) = contraction(c, &rows);
+        k_operator(mid, c, f, &cm, &y)
+    };
+    let inside = |k: &[Ivl; N]| k.iter().zip(&y).all(|(a, b)| a.lo > b.lo && a.hi < b.hi);
+    let mut k = image(&j);
+    if !inside(&k) {
+        if !(jacobian.refine)(y, &mut j) {
+            return Ok(Attempt::Out { k, y });
+        }
+        k = image(&j);
+        if !inside(&k) {
+            return Ok(Attempt::Out { k, y });
+        }
     }
     let mut out = k;
     for (o, b) in out.iter_mut().zip(&y) {
@@ -363,16 +410,17 @@ fn grown<const N: usize>(
 /// # Errors
 ///
 /// Those of `jacobian`.
-fn inflate<E, J, const N: usize>(
+fn inflate<E, J, R, const N: usize>(
     mid: &[f64; N],
     c: &[[f64; N]; N],
     f: &[Ivl; N],
     mut radius: [f64; N],
     growth: Growth,
     steps: usize,
-    jacobian: &mut J,
+    jacobian: &mut Enclosure<J, R>,
 ) -> Result<Option<Attempt<N>>, E>
 where
+    R: FnMut([Ivl; N], &mut [[Ivl; N]; N]) -> bool,
     J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E>,
 {
     let mut last = None;
@@ -916,6 +964,34 @@ mod tests {
     use super::*;
     use scx_num::interval::round_down;
 
+    #[test]
+    fn refine_only_a_protruding_image() {
+        for wide in [false, true] {
+            let mut calls = 0;
+            let root = krawczyk_region_refined(
+                [0.],
+                [[1.]],
+                |_| Ok::<_, ()>(Some([Ivl::from(0.)])),
+                |_| {
+                    Ok(Some([[if wide {
+                        Ivl::new(-1., 3.)
+                    } else {
+                        Ivl::from(1.)
+                    }]]))
+                },
+                |_, cols| {
+                    calls += 1;
+                    cols[0][0] = Ivl::from(1.);
+                    true
+                },
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(calls, usize::from(wide));
+            assert!(root.root[0].lo <= 0. && root.root[0].hi >= 0.);
+        }
+    }
+
     /// The pin's `Result`, over the layer-0 error.
     type Result<T> = core::result::Result<T, NumError>;
 
@@ -1036,7 +1112,7 @@ mod tests {
     /// pokes out proves the root, unique in the region.
     #[test]
     fn widening_only_what_pokes_out_proves_a_coupled_root() {
-        let (mid, c, value, mut jacobian) = coupled();
+        let (mid, c, value, jacobian) = coupled();
         let f = value(mid.map(Ivl::from)).unwrap().unwrap();
         let mut first = [0.0; 2];
         let cf = [f[0] + Ivl::from(c[0][1]) * f[1], f[1]];
@@ -1050,7 +1126,10 @@ mod tests {
             first,
             Growth::Every,
             KRAWCZYK_STEPS,
-            &mut jacobian,
+            &mut Enclosure {
+                natural: jacobian,
+                refine: |_: [Ivl; 2], _: &mut [[Ivl; 2]; 2]| false,
+            },
         );
         assert!(matches!(every, Ok(Some(Attempt::Out { .. }))));
         let p = krawczyk_region(mid, c, value, jacobian).unwrap().unwrap();
