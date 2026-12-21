@@ -1205,3 +1205,36 @@ fn carried_sides_are_not_checked_and_hold_only_where_their_sources_do() {
     // The check `finish_sides_carried` leaves out is still the caller's to ask.
     assert!(orientation(carried.edit().finish_checking_all(&doc)));
 }
+
+#[test]
+fn a_spherical_wall_keeps_its_orientation_when_the_seam_is_removed() {
+    use scx_testkit::bodies::made::cut_sphere;
+    let doc = Document::default();
+    for offset in [0.25, 2.25, 4.5] {
+        let made = cut_sphere(
+            &Frame::WORLD,
+            Length::from_mm(5.),
+            Length::from_mm(offset),
+            &doc,
+        )
+        .unwrap();
+        let mut draft = made.body.into_draft();
+        let face = draft.face_mut(made.faces.sphere).unwrap();
+        let outer = face.loops.remove(0);
+        let seam = outer.uses[0].edge;
+        for (i, v) in [(1, 0.), (3, 1.)] {
+            let mut pole = outer.uses[i].clone();
+            pole.geom = UseGeom::Point(Point2::new(0., v));
+            face.loops.insert(0, LoopRecord::new(vec![pole]));
+        }
+        draft.remove_edge(seam).unwrap();
+        let body = draft.finish(&doc).map_err(|e| e.cause).unwrap().0;
+        let mut reversed = body.into_draft();
+        for id in [made.faces.sphere, made.faces.disc] {
+            reversed.face_mut(id).unwrap().sides.swap(0, 1);
+        }
+        assert!(
+            matches!(reversed.finish(&doc), Err(e) if matches!(e.cause, FinishCause::Orientation(_)))
+        );
+    }
+}

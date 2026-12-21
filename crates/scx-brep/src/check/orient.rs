@@ -1044,6 +1044,27 @@ fn revolved_flux(face: &FaceRecord, rev: Turned, c: Vec3, level: Level) -> Optio
     let c = Point3::new(c.x, c.y, c.z);
     let net = Net::new(&face.surface);
     let (mut value, mut error) = (0.0, 0.0);
+    // A sewn spherical face can retain the two poles as point
+    // loops but lose the meridian joining them. The remaining
+    // loops trim the whole chart. Its horizontal sides give zero
+    // here (dphi = 0), but the two copies of the missing meridian
+    // differ by one turn in theta. Include their net flux once.
+    if matches!(face.surface, Surface::Sphere(_)) {
+        let isolated = |v| {
+            face.loops.iter().any(|lp| {
+                matches!(lp.uses.as_slice(), [u] if matches!(&u.geom, UseGeom::Point(p) if p.y == v))
+            })
+        };
+        if isolated(0.) && isolated(1.) {
+            value += rev.meridian(
+                c,
+                rev.theta(0.),
+                rev.theta(1.),
+                rev.phi(0.).0,
+                rev.phi(1.).0,
+            );
+        }
+    }
     for lp in &face.loops {
         // Any one `theta` serves as the reference of a loop: the constant drops from a
         // closed integral of `dphi`.
