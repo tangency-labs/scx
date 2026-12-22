@@ -1402,19 +1402,56 @@ fn fmt_own_workspaces(root: &Path) -> Result<String, String> {
     }
 }
 
+// Bound concurrency on small machines and let agents share a host.
+fn lint_jobs() -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    std::env::var("XTASK_JOBS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(cores)
+        .clamp(1, cores.min(4))
+}
+
+// Keep the exact package selection. Give the largest packages separate rustfmt processes.
+fn check_workspace_format(root: &Path) -> Result<(), String> {
+    let mut packages = Vec::new();
+    for member in workspace_members(root)? {
+        let dir = root.join(member);
+        if let Some(name) = manifest_deps(&read(&dir.join("Cargo.toml"))?).name {
+            let mut files = Vec::new();
+            rust_files(&dir, &mut files)?;
+            let bytes = files
+                .iter()
+                .filter_map(|p| p.metadata().ok())
+                .map(|m| m.len())
+                .sum::<u64>();
+            packages.push((bytes, name));
+        }
+    }
+    packages.sort_unstable();
+    let mut jobs = vec![(0_u64, vec!["fmt".to_string(), "--check".to_string()]); lint_jobs()];
+    for (bytes, name) in packages.into_iter().rev() {
+        let (size, args) = jobs
+            .iter_mut()
+            .min_by_key(|(size, _)| *size)
+            .ok_or_else(|| "no format workers".to_string())?;
+        *size += bytes;
+        args.extend(["-p".to_string(), name]);
+    }
+    cargo_parallel(
+        root,
+        jobs.into_iter()
+            .map(|(_, args)| args)
+            .filter(|args| args.len() > 2)
+            .collect(),
+    )
+}
+
 /// The static checks of `fast`: conflict markers, fmt, clippy with warnings denied, layers and
 /// headers. CI runs them as a job of their own, beside the test shards.
 fn lint(root: &Path) -> Result<String, String> {
     println!("{}", conflicts(root)?);
-    // `--all` would take in solidcore too, a path dependency of the difftest crate.
-    let mut fmt = vec!["fmt".to_string(), "--check".to_string()];
-    for member in workspace_members(root)? {
-        if let Some(n) = manifest_deps(&read(&root.join(&member).join("Cargo.toml"))?).name {
-            fmt.push("-p".to_string());
-            fmt.push(n);
-        }
-    }
-    cargo(root, &fmt.iter().map(String::as_str).collect::<Vec<_>>())?;
+    check_workspace_format(root)?;
     cargo(root, &["clippy", "--all-targets", "--", "-D", "warnings"])?;
     // The difftest crate is not a default member: lint it by name. The crates that link the
     // pin are their own workspaces, linted by CI's bench-compile job with the pin checked out.
@@ -1443,18 +1480,54 @@ fn lint_static(root: &Path) -> Result<String, String> {
 
 /// The checks of `lint` that read files only (rustfmt reads the files outside the workspace).
 fn static_checks(root: &Path) -> Result<(), String> {
-    println!("{}", fmt_own_workspaces(root)?);
-    println!("{}", layers(root)?);
-    println!("{}", own_workspace_lints(root)?);
-    println!("{}", headers(root)?);
-    println!("{}", composed_reports(root)?);
-    println!("{}", display_lint::check(root)?);
-    println!("{}", located_lint::check(root)?);
-    println!("{}", value_lint::check(root)?);
-    println!("{}", ledger::check(root)?);
-    println!("{}", site_lint::check(root)?);
-    println!("{}", test_programs::check(root)?);
-    println!("{}", sc_calls::check(root)?);
+    type Check = fn(&Path) -> Result<String, String>;
+    // Start the three independent syntax scans first. Collect in a stable order.
+    let checks: [Check; 12] = [
+        site_lint::check,
+        ledger::check,
+        located_lint::check,
+        fmt_own_workspaces,
+        sc_calls::check,
+        layers,
+        display_lint::check,
+        headers,
+        own_workspace_lints,
+        composed_reports,
+        value_lint::check,
+        test_programs::check,
+    ];
+    let queue = std::sync::Mutex::new(checks.into_iter().enumerate());
+    let mut results = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..lint_jobs() {
+            let handle = std::thread::Builder::new()
+                .stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, || {
+                    let mut out = Vec::new();
+                    loop {
+                        let job = queue.lock().map_err(|e| e.to_string())?.next();
+                        let Some((i, check)) = job else { break };
+                        out.push((i, check(root)));
+                    }
+                    Ok::<_, String>(out)
+                })
+                .map_err(|e| e.to_string())?;
+            handles.push(handle);
+        }
+        let mut out = Vec::new();
+        for handle in handles {
+            out.extend(
+                handle
+                    .join()
+                    .map_err(|_| "lint worker panicked".to_string())??,
+            );
+        }
+        Ok::<_, String>(out)
+    })?;
+    results.sort_by_key(|(i, _)| *i);
+    for (_, result) in results {
+        println!("{}", result?);
+    }
     Ok(())
 }
 
