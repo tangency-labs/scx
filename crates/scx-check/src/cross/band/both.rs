@@ -242,7 +242,8 @@ fn settled(
         if outside(cells) {
             continue;
         }
-        if directions(surfaces, cells)
+        let mids = [partials(sa, ca.mid()), partials(sb, cb.mid())];
+        if directions(mids)
             .into_iter()
             .flatten()
             .any(|m| parted(&mut sides, m, cells, allowed))
@@ -267,7 +268,7 @@ fn settled(
         if sizes.iter().all(|&l| l < allowed) {
             return Ok(false);
         }
-        let Some((second, axis)) = halving(surfaces, cells, sizes) else {
+        let Some((second, axis)) = halving(mids, cells, sizes) else {
             return Ok(false);
         };
         let Some(halves) = halved(if second { cb } else { ca }, axis) else {
@@ -310,16 +311,15 @@ fn partials(s: &Surface, at: Point2) -> Option<[Vec3; 2]> {
     Some([jet.get(1, 0)?, jet.get(0, 1)?])
 }
 
-/// The unit normal of `s` at `at`.
-fn normal(s: &Surface, at: Point2) -> Option<Vec3> {
-    let [su, sv] = partials(s, at)?;
+/// Unit normal from the two surface partials.
+fn normal([su, sv]: [Vec3; 2]) -> Option<Vec3> {
     su.cross(sv).normalized().map(|n| *n)
 }
 
 /// The directions two images are tried apart along: the faces' normals at the cells' middles, and
 /// the direction square to both.
-fn directions([a, b]: [&Surface; 2], [ca, cb]: [Extent2d; 2]) -> [Option<Vec3>; 3] {
-    let (na, nb) = (normal(a, ca.mid()), normal(b, cb.mid()));
+fn directions(mids: [Option<[Vec3; 2]>; 2]) -> [Option<Vec3>; 3] {
+    let [na, nb] = mids.map(|m| m.and_then(normal));
     let nc = na
         .zip(nb)
         .and_then(|(a, b)| a.cross(b).normalized().map(|n| *n));
@@ -341,23 +341,41 @@ fn parted(sides: &mut [Side<'_>; 2], m: Vec3, cells: [Extent2d; 2], reach: f64) 
     gap > reach
 }
 
-/// Which cell to halve (`true`, the second) and along which axis: the larger image, across its
-/// longer side. A choice of method; halving instead by what keeps two images from parting took
-/// more pairs of cells on nearly every joint tried.
+/// Which cell to halve (true for the second), along its longer side. Over many
+/// knot spans a net's box can be the control hull, still the full width of a
+/// ruled strip after repeated cuts across it. Ranking by that box alone can
+/// keep splitting the thinner strip while the other cell stays wide.
+///
+/// Cap the rank by the sum of the two lengths estimated at the middle. This
+/// is only a choice of subdivision. Both halves are still searched and only
+/// the original bounds enter the separation and stopping tests.
 fn halving(
-    [a, b]: [&Surface; 2],
-    [ca, cb]: [Extent2d; 2],
-    [size_a, size_b]: [f64; 2],
+    mids: [Option<[Vec3; 2]>; 2],
+    cells: [Extent2d; 2],
+    sizes: [f64; 2],
 ) -> Option<(bool, ParamAxis)> {
-    let second = size_a < size_b;
-    let (s, cell) = if second { (b, cb) } else { (a, ca) };
-    let ([su, sv], size) = (partials(s, cell.mid())?, cell.size());
-    let axis = if su.length() * size.x >= sv.length() * size.y {
-        ParamAxis::U
-    } else {
-        ParamAxis::V
+    let rank = |mid: Option<[Vec3; 2]>, cell: Extent2d, size: f64| {
+        let Some([su, sv]) = mid else {
+            return (size, None);
+        };
+        let span = cell.size();
+        let (u, v) = (su.length() * span.x, sv.length() * span.y);
+        let axis = if u >= v { ParamAxis::U } else { ParamAxis::V };
+        let estimate = u + v;
+        let rank = if estimate > 0.0 {
+            size.min(estimate)
+        } else {
+            size
+        };
+        (rank, Some(axis))
     };
-    Some((second, axis))
+    let (a, left) = rank(mids[0], cells[0], sizes[0]);
+    let (b, right) = rank(mids[1], cells[1], sizes[1]);
+    if a < b {
+        Some((true, right?))
+    } else {
+        Some((false, left?))
+    }
 }
 
 /// A stretch of a shared edge that brackets a cell ([`stretch`]).
@@ -591,7 +609,8 @@ fn foreseen(
                 return false;
             }
             let t = j.span.0 + (j.span.1 - j.span.0) * f64::from(i) / f64::from(READINGS + 1);
-            let at = [(sa, fa), (sb, fb)].map(|(s, f)| normal(s, f.image.pcurve.point(t)));
+            let at = [(sa, fa), (sb, fb)]
+                .map(|(s, f)| partials(s, f.image.pcurve.point(t)).and_then(normal));
             let [Some(na), Some(nb)] = at else {
                 continue;
             };
@@ -659,6 +678,46 @@ mod tests {
         let points = Net::new(nu, nv, points).unwrap();
         let net = NurbsSurface::new(ku, knots(nv - 1, false), points, weights).unwrap();
         Surface::Nurbs(Arc::new(net))
+    }
+
+    /// The strip is one unit along its many spans and eight across. Just
+    /// one sixty-fourth of that width is in the cell. The other face has
+    /// two units across it and must get a turn in either face order.
+    #[test]
+    fn a_wide_control_hull_does_not_keep_the_split_on_a_narrow_strip() {
+        let ticks = (0..=128).map(|i| f64::from(i) / 128.0);
+        let knots_u =
+            KnotVector::new(1, [vec![0.0], ticks.clone().collect(), vec![1.0]].concat()).unwrap();
+        let points = ticks.flat_map(|u| [[u, 0.0, 0.0], [u, 8.0, 0.0]]).collect();
+        let strip = NurbsSurface::new(
+            knots_u,
+            knots(1, false),
+            Net::new(129, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let strip = Surface::Nurbs(Arc::new(strip));
+        let wall = net(
+            &[
+                vec![[0., 0., 0.], [1., 0., 0.]],
+                vec![[0., 0., 2.], [1., 0., 2.]],
+            ],
+            false,
+        );
+        let cell = |h| Extent2d::from_bounds(0.0, 0.0, 1.0, h).unwrap();
+        for (height, wider) in [(1.0, 0), (1.0 / 64.0, 1)] {
+            let faces = [(&strip, cell(height)), (&wall, cell(1.0))];
+            for order in [[0, 1], [1, 0]] {
+                let pair = order.map(|i| faces[i]);
+                let mids = pair.map(|(s, c)| partials(s, c.mid()));
+                let sizes = pair.map(|(s, c)| s.box_over(c).unwrap().size().length());
+                let cells = pair.map(|(_, c)| c);
+                assert_eq!(
+                    halving(mids, cells, sizes),
+                    Some((order[1] == wider, ParamAxis::V))
+                );
+            }
+        }
     }
 
     fn curve(row: &Row, round: bool) -> Curve {
