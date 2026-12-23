@@ -120,14 +120,20 @@ fn a_chamfer_keeps_its_stop_and_rails_across_support_edits() {
             let [_, _, _, end] = after;
             for u in b.face(cap).unwrap().uses() {
                 let kept = out.changes.edges.kept(u.edge().id());
-                assert_eq!(kept.len(), 1);
-                assert!(
-                    out.body
-                        .face(end)
-                        .unwrap()
-                        .uses()
-                        .any(|v| kept.contains(&v.edge().id()))
-                );
+                let [only] = kept.as_slice() else {
+                    panic!("lost stop edge")
+                };
+                // Identify each leg by its neighbouring support or round,
+                // and the third edge by its bevel.
+                let adjacent = u.edge().fins().find(|f| f.face != cap).unwrap().face;
+                let next = out.changes.faces.kept(adjacent);
+                let edge = out.body.edge(*only).unwrap();
+                assert!(edge.fins().any(|f| f.face == end));
+                assert!(edge.fins().any(|f| f.face != end && next.contains(&f.face)));
+                // A reunited rail must not also claim the new leg.
+                for other in b.edges().filter(|e| e.id() != u.edge().id()) {
+                    assert!(!out.changes.edges.kept(other.id()).contains(only));
+                }
             }
             for v in expected.vertices() {
                 assert!(
