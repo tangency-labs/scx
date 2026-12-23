@@ -53,6 +53,7 @@ mod shoulder;
 mod slide;
 mod step_bevel;
 mod vanish;
+mod window;
 
 /// Move a selection as one operation, preserving the sizes of recognised
 /// adjacent rounds. Use the same input for each sample of a drag.
@@ -571,18 +572,8 @@ fn construct(
         return Ok(include(own(made), prior));
     }
     let prior = remaining.used();
-    let mut made = stage(
-        cx,
-        &mut remaining,
-        |cx| {
-            match request {
-                Request::Motion(by) => scx_local::move_faces(body, faces, by, cx),
-                Request::Supports(with) => scx_local::replace_faces(body, with, cx).map(Done::kind),
-            }
-            .map_err(OffsetError::Local)
-        },
-        |d| Some(&d.report),
-    )?;
+    let mut made = window::local(body, faces, request, cx, &mut remaining)?;
+    made.report.work = remaining.used() - prior;
     // The local edit keeps the topology it is given, so a moved face can pass through a face
     // it shares no edge with (row PF6377: a chamfer moved past the rim of a spherical recess
     // cuts the recess behind it). A level move into the material is read for that first, as

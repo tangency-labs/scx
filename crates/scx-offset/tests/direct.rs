@@ -959,6 +959,400 @@ fn an_interior_pocket_keeps_its_faces_until_it_opens() {
     }
 }
 
+fn round_recess(cx: &mut Cx<'_>) -> Brep {
+    let stock = recess_block(cx);
+    let ball = scx_make::sphere(&frame(6., 5., 8.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let cut = scx_boolean::boolean(&stock, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let side = side_at(&cut, Vec3::X);
+    let edge = cut
+        .edges()
+        .find(|e| {
+            matches!(
+                e.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(_),
+                    ..
+                }
+            ) && e.fins().any(|u| u.face == side)
+        })
+        .unwrap()
+        .id();
+    scx_blend::blend(
+        &cut,
+        &[BlendAsk {
+            edges: vec![edge],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.5))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body
+    .compact()
+    .0
+}
+
+fn side_at(b: &Brep, n: Vec3) -> FaceId {
+    b.faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n)>0.99999))
+        .unwrap()
+        .id()
+}
+
+#[test]
+fn closing_and_reopening_the_window_of_a_recess() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = round_recess(cx);
+    let id = side_at(&stock, Vec3::Y);
+    let v = valid(&stock, cx);
+    let mut low = PlainCx::with_budget(1);
+    assert!(direct::move_faces(&stock, &[id], Motion::Offset(mm(0.5)), &mut low.cx(&doc)).is_err());
+    // Only the cap of height 0.25 is missing from the added slab.
+    let cap = std::f64::consts::PI * 0.25 * 0.25 * (7. - 0.25 / 3.);
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.51).unwrap();
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap();
+    for map in [Affine::translation(Vec3::ZERO), turn, mirror] {
+        let mut draft = stock.edit();
+        draft.transform(&map, &doc).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+        for replace in [false, true] {
+            let mut input = body.clone();
+            let mut pick = id;
+            for step in [0.5, -0.5, 0.5, -0.5] {
+                let f = input.face(pick).unwrap();
+                let Surface::Plane(plane) = f.surface() else {
+                    panic!()
+                };
+                let flip = if f.shell(scx_brep::FaceSide::Front).region().is_solid() {
+                    -1.
+                } else {
+                    1.
+                };
+                let shift = plane.frame().z().as_vec() * (step * flip);
+                let target = f
+                    .surface()
+                    .transformed(&Affine::translation(shift))
+                    .unwrap()
+                    .0;
+                let out = if replace {
+                    direct::replace_faces(&input, &[(pick, target)], cx)
+                } else {
+                    direct::move_faces(&input, &[pick], Motion::Offset(mm(step)), cx)
+                }
+                .unwrap();
+                no_tool(&out.changes);
+                // Adding or retiring an isolated rim leaves the face
+                // identities intact, including the opposite wall.
+                for original in input.faces() {
+                    assert_eq!(out.changes.faces.kept(original.id()), vec![original.id()]);
+                }
+                let kept = out.changes.faces.kept(pick);
+                assert_eq!(kept.len(), 1);
+                pick = kept[0];
+                assert_eq!(
+                    out.body.face(pick).unwrap().loops().len(),
+                    if step > 0. { 1 } else { 2 }
+                );
+                let delta = if step > 0. {
+                    21. * 20. * step - cap
+                } else {
+                    0.
+                };
+                assert!((valid(&out.body, cx) - v - delta).abs() < 1e-6);
+                input = out.body;
+            }
+        }
+    }
+}
+
+#[test]
+fn cutting_through_the_conical_lip_of_a_recess() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = round_recess(cx);
+    for n in [Vec3::X, Vec3::Y, Vec3::Z] {
+        let id = side_at(&b, n);
+        let plane = b
+            .face(id)
+            .unwrap()
+            .surface()
+            .transformed(&Affine::translation(n * (-0.5)))
+            .unwrap()
+            .0;
+        let split = scx_boolean::split(&b, &scx_boolean::Tool::Surface(&plane), cx).unwrap();
+        let (reference, _) = split.done.body.part(&split.back, &doc).unwrap();
+        let v = valid(&reference, cx);
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.51).unwrap();
+        let mirror = Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap();
+        for map in [Affine::translation(Vec3::ZERO), turn, mirror] {
+            let mut draft = b.edit();
+            draft.transform(&map, &doc).unwrap();
+            let body = draft.finish(&doc).unwrap().0;
+            let made = direct::move_faces(&body, &[id], Motion::Offset(mm(-0.5)), cx).unwrap();
+            no_tool(&made.changes);
+            // The top cut reaches both sides and leaves two planar islands.
+            assert_eq!(
+                made.changes.faces.kept(id).len(),
+                if n == Vec3::Z { 2 } else { 1 }
+            );
+            assert!((valid(&made.body, cx) - v).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn several_windows_of_the_same_face_keep_their_winding_on_return() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for gap in [0.02, 0.07, 0.12] {
+        let mut b = scx_make::block(&frame(-20., -10., -10.), [mm(40.), mm(20.), mm(20.)], cx)
+            .unwrap()
+            .body;
+        for x in [-8., 8.] {
+            let ball = scx_make::sphere(&frame(x, 5. + gap, 8.), mm(5.), cx)
+                .unwrap()
+                .body;
+            b = scx_boolean::boolean(&b, &ball, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+        }
+        let v = valid(&b, cx);
+        let pick = side_at(&b, Vec3::Y);
+        let back = side_at(&b, -Vec3::Y);
+        for distance in [0.25, -0.25, 0.5, -0.5, 1., -1.] {
+            let made =
+                direct::move_faces(&b, &[pick], Motion::Translate(Vec3::Y * distance), cx).unwrap();
+            assert_eq!(made.changes.faces.touch(back), None);
+            for original in b.faces() {
+                assert_eq!(made.changes.faces.kept(original.id()), vec![original.id()]);
+            }
+            for sphere in made
+                .body
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+            {
+                for lp in sphere.loops().skip(1) {
+                    assert_eq!(lp.record().is_outer(sphere.surface()), Some(false));
+                }
+            }
+            b = made.body;
+            let want = if distance > 0. {
+                800. * distance - 2. * std::f64::consts::PI * gap * gap * (5. - gap / 3.)
+            } else {
+                0.
+            };
+            let delta = valid(&b, cx) - v;
+            assert!((delta - want).abs() < 1e-6);
+            assert_eq!(
+                b.face(pick).unwrap().loops().len(),
+                if distance > 0. { 1 } else { 3 }
+            );
+        }
+    }
+}
+
+#[test]
+fn the_same_window_crosses_a_seam_or_a_pole_and_returns() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let block = scx_make::block(&frame(-20., -10., -10.), [mm(40.), mm(20.), mm(20.)], cx)
+        .unwrap()
+        .body;
+    let gap = 0.12;
+    let cap = std::f64::consts::PI * gap * gap * (5. - gap / 3.);
+    // The point set is identical. The window crosses a meridian,
+    // contains a pole, or sits beside an oblique rim.
+    for (z, x) in [
+        (Vec3::Z, Vec3::Y),
+        (Vec3::Y, Vec3::Z),
+        (Vec3::new(0.2, 0.75, 0.45), Vec3::X),
+    ] {
+        let tf = Frame::new(Point3::new(-8., 5. + gap, 8.), z, x).unwrap();
+        let ball = scx_make::sphere(&tf, mm(5.), cx).unwrap().body;
+        let stock = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let v = valid(&stock, cx);
+        let id = side_at(&stock, Vec3::Y);
+        let back = side_at(&stock, -Vec3::Y);
+        for both in [false, true] {
+            let mut input = stock.clone();
+            for (step, at) in [(gap, gap), (0.13, 0.25), (-0.13, gap), (-gap, 0.)] {
+                let out = if both {
+                    direct::move_faces(&input, &[id, back], Motion::Translate(Vec3::Y * step), cx)
+                } else {
+                    direct::move_faces(&input, &[id], Motion::Offset(mm(step)), cx)
+                }
+                .unwrap();
+                no_tool(&out.changes);
+                for f in stock.faces() {
+                    assert_eq!(out.changes.faces.kept(f.id()), vec![f.id()]);
+                }
+                if step == gap {
+                    // The split arcs now name one selectable ring.
+                    for u in input.face(id).unwrap().loops().nth(1).unwrap().uses() {
+                        assert_eq!(out.changes.edges.kept(u.edge().id()).len(), 1);
+                        assert_eq!(out.changes.vertices.kept(u.edge().start().id()).len(), 1);
+                    }
+                }
+                input = out.body;
+                let added = if both { 0. } else { 800. * at };
+                let missing = if at > 0. { cap } else { 0. };
+                assert!((valid(&input, cx) - v - added + missing).abs() < 1e-6);
+                assert_eq!(
+                    input.face(id).unwrap().loops().len(),
+                    if at > gap { 1 } else { 2 }
+                );
+            }
+        }
+        let mut input = stock;
+        let sphere = input
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        for step in [0.25, -0.25] {
+            let out = direct::move_faces(&input, &[sphere], Motion::Offset(mm(step)), cx).unwrap();
+            assert_eq!(out.changes.faces.kept(sphere), vec![sphere]);
+            input = out.body;
+            let cavity = |r: f64| std::f64::consts::PI * (r + 2.) * (r + 2.) * (r - (r + 2.) / 3.);
+            let gain = if step > 0. {
+                cavity(5.) - cavity(4.75) - cap
+            } else {
+                0.
+            };
+            assert!((valid(&input, cx) - v - gain).abs() < 1e-6);
+        }
+    }
+}
+
+fn window_stock(cx: &mut Cx<'_>, y: f64) -> Brep {
+    let stock = recess_block(cx);
+    let ball = scx_make::sphere(&frame(6., y, 8.), mm(7.), cx)
+        .unwrap()
+        .body;
+    scx_boolean::boolean(&stock, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body
+        .compact()
+        .0
+}
+
+#[test]
+fn the_two_sides_of_a_block_can_move_past_a_window_and_back() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = window_stock(cx, 5.);
+    let side = side_at(&stock, Vec3::Y);
+    let back = side_at(&stock, -Vec3::Y);
+    let cap = std::f64::consts::PI * 0.25 * 0.25 * (7. - 0.25 / 3.);
+    let v = valid(&stock, cx);
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.51).unwrap();
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap();
+    for map in [Affine::translation(Vec3::ZERO), turn, mirror] {
+        let mut draft = stock.edit();
+        draft.transform(&map, &doc).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+        for rev in [false, true] {
+            let mut input = body.clone();
+            let ids = if rev { [back, side] } else { [side, back] };
+            let mut prev = 0.;
+            for target in [0.5, 0., 0.25, 0.5, 0.25, 0.] {
+                let shift = map.apply_vec(Vec3::Y) * (target - prev);
+                let out = direct::move_faces(&input, &ids, Motion::Translate(shift), cx).unwrap();
+                no_tool(&out.changes);
+                for id in ids {
+                    assert_eq!(out.changes.faces.kept(id), vec![id]);
+                }
+                assert_eq!(
+                    out.body.face(side).unwrap().loops().len(),
+                    if target > 0.25 { 1 } else { 2 }
+                );
+                let delta = if target == 0. { 0. } else { cap };
+                assert!((valid(&out.body, cx) - v + delta).abs() < 1e-6);
+                input = out.body;
+                prev = target;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_moved_spherical_cut_matches_subtracting_it_last() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let mut b = window_stock(cx, 5.);
+    let mut y = 5.;
+    for next in [4.5, 5., 4.75, 4.5, 4.75, 5.] {
+        let sphere = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        let want = window_stock(cx, next);
+        let out =
+            direct::move_faces(&b, &[sphere], Motion::Translate(Vec3::Y * (next - y)), cx).unwrap();
+        assert_eq!(out.changes.faces.kept(sphere), vec![sphere]);
+        assert_eq!(out.body.edges().len(), want.edges().len());
+        assert!((valid(&out.body, cx) - valid(&want, cx)).abs() < 1e-6);
+        no_tool(&out.changes);
+        b = out.body;
+        y = next;
+    }
+}
+
+#[test]
+fn an_existing_tangent_window_keeps_its_edge_and_vertex_lineage() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = window_stock(cx, 4.75);
+    let id = side_at(&b, Vec3::Y);
+    let rim = b
+        .face(id)
+        .unwrap()
+        .loops()
+        .find(|lp| lp.len() == 1)
+        .unwrap()
+        .uses()
+        .next()
+        .unwrap()
+        .edge();
+    let v = valid(&b, cx);
+    for scale in [0.99, 1.02] {
+        let a = Affine::from_axes(
+            Vec3::X * scale,
+            Vec3::Y * scale,
+            Vec3::Z * scale,
+            Point3::ORIGIN,
+        );
+        let mut supports = b
+            .faces()
+            .map(|f| (f.id(), f.surface().transformed(&a).unwrap().0))
+            .collect::<Vec<_>>();
+        for _ in 0..2 {
+            let out = direct::replace_faces(&b, &supports, cx).unwrap();
+            assert_eq!(out.changes.edges.kept(rim.id()).len(), 1);
+            assert_eq!(out.changes.vertices.kept(rim.start().id()).len(), 1);
+            assert!((valid(&out.body, cx) - v * scale * scale * scale).abs() < 1e-6);
+            no_tool(&out.changes);
+            supports.reverse();
+        }
+    }
+}
+
 /// A single translation carries both disks, including after both
 /// leave the block. The order of the replacements does not matter.
 #[test]

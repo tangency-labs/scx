@@ -26,7 +26,7 @@ fn plan(
     };
     let n = old.frame().z().as_vec() * side;
     let m = new.frame().z().as_vec() * side;
-    if b.lumps().count() != 1 {
+    if b.lumps().take(2).count() != 1 {
         return None;
     }
     let adjacent = |g: scx_brep::Face<'_>| {
@@ -267,8 +267,29 @@ pub(super) fn recess(
         return super::return_bevel::restore(b, id, p, n, d, request, cx);
     }
     let mut budget = cx.budget();
-    if scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))?.is_none() {
+    let Some(cut) = scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))? else {
         return Ok(None);
+    };
+    if let Cut::Windows(count) = cut {
+        // Only isolated inner loops meet the cut. Keep all other faces in
+        // place. A split or a chart seam can still need a full section.
+        match super::window::local(b, &[id], request, cx, &mut budget) {
+            Ok(mut made)
+                if made
+                    .body
+                    .face(id)
+                    .is_some_and(|f| f.loops().len() == count + 1) =>
+            {
+                cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+                made.report.work = budget.used();
+                return Ok(Some(made));
+            }
+            Ok(_)
+            | Err(
+                OffsetError::Unsupported(_) | OffsetError::Local(scx_local::LocalError::Refused(_)),
+            ) => {}
+            Err(e) => return Err(e),
+        }
     }
     let translated;
     let target = if let super::Request::Supports([(_, target)]) = request {
@@ -293,6 +314,54 @@ pub(super) fn recess(
     section(stock, id, target, behind, cx, budget)
 }
 
+fn edge_height(
+    e: scx_brep::Edge<'_>,
+    p: scx_num::vector3d::Point3,
+    n: scx_num::vector3d::Vec3,
+) -> Option<f64> {
+    let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    // A plane cuts the conical lip in a hyperbola. Bound height in
+    // the cut direction before boxing, even on rotated stock.
+    if let scx_curve::Curve::Hyperbola(h) = curve {
+        let frame = h.frame();
+        let x = frame.x().as_vec().dot(n) * h.semi_x().mm();
+        let y = frame.y().as_vec().dot(n) * h.semi_y().mm() * h.sense().sign();
+        let height = |t: f64| (h.point(t) - p).dot(n);
+        let (a, b) = (height(interval.min()), height(interval.max()));
+        if !a.is_finite() || !b.is_finite() || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let mut hi = a.max(b);
+        // The derivative of x cosh(t) + y sinh(t) has at most one
+        // zero. It gives a maximum only for x < -|y|.
+        if x < -y.abs() {
+            let t = 0.5 * (scx_num::fmath::ln(y - x) - scx_num::fmath::ln(-x - y));
+            if !t.is_finite() {
+                return None;
+            }
+            if t > interval.min() && t < interval.max() {
+                let h = height(t);
+                if !h.is_finite() {
+                    return None;
+                }
+                hi = hi.max(h);
+            }
+        }
+        return hi.is_finite().then_some(hi);
+    }
+    scx_curve::circle_gap::distance_range(curve, *interval, p, n)
+        .map(|(_, hi)| hi)
+        .or_else(|| Some(e.curve_box()?.span_along(p, n)[1]))
+        .filter(|h| h.is_finite())
+}
+
+enum Cut {
+    Section,
+    Windows(usize),
+}
+
 fn crosses(
     b: &Brep,
     face: scx_brep::Face<'_>,
@@ -300,16 +369,25 @@ fn crosses(
     n: scx_num::vector3d::Vec3,
     d: f64,
     tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<()> {
+) -> Option<Cut> {
     let zone = b.resolution().zone().mm();
     let mut pockets = BTreeSet::new();
     let mut walls = BTreeSet::new();
+    let round = |f: scx_brep::Face<'_>| {
+        let sign = match f.surface() {
+            Surface::Sphere(s) => s.sense().sign(),
+            Surface::Cylinder(s) => s.sense().sign(),
+            Surface::Cone(s) => s.sense().sign(),
+            _ => return false,
+        };
+        f.shell(FaceSide::Front).region().is_solid() == (sign > 0.)
+    };
     for u in face.uses() {
         tick()?;
         let w = u.edge().fins().find(|f| f.face != face.id())?.face;
         let g = b.face(w)?;
-        if let Surface::Sphere(s) = g.surface() {
-            if g.shell(FaceSide::Front).region().is_solid() != (s.sense().sign() > 0.) {
+        if matches!(g.surface(), Surface::Sphere(_) | Surface::Cone(_)) {
+            if !round(g) {
                 return None;
             }
             pockets.insert(w);
@@ -340,18 +418,73 @@ fn crosses(
                 continue;
             }
             let f = b.face(u.edge().fins().find(|f| f.face != w)?.face)?;
-            let sign = match f.surface() {
-                Surface::Sphere(s) => s.sense().sign(),
-                Surface::Cylinder(s) => s.sense().sign(),
-                _ => return None,
-            };
-            if f.shell(FaceSide::Front).region().is_solid() != (sign > 0.) {
+            if !round(f) {
                 return None;
             }
             pockets.insert(f.id());
         }
     }
-    if pockets.is_empty() || b.lumps().take(2).count() != 1 {
+    // A tolerance-level mouth left at first contact can open again
+    // without replacing the plane. Every old inner loop must be a
+    // window onto a distinct sphere, away from its equator.
+    let mut near = BTreeSet::new();
+    let mut isolated = pockets.len() + 1 == face.loops().len()
+        && face.loops().skip(1).all(|lp| {
+            let mut walls = lp
+                .uses()
+                .flat_map(|u| u.edge().fins())
+                .map(|f| f.face)
+                .filter(|&f| f != face.id());
+            let Some(id) = walls.next() else {
+                return false;
+            };
+            let Some(Surface::Sphere(s)) = b.face(id).map(scx_brep::Face::surface) else {
+                return false;
+            };
+            let h = (p - s.frame().origin()).dot(n);
+            pockets.contains(&id)
+                && near.insert(id)
+                && walls.all(|f| f == id)
+                && h >= s.radius().mm() - zone
+                && h + d > zone
+        });
+    // A round cavity can first meet the plane in its interior, with no
+    // old rim to follow. Test the support point on the *trimmed* sphere
+    // and its projection on the selected face, not just their boxes.
+    let Surface::Plane(plane) = face.surface() else {
+        return None;
+    };
+    let bounds = face.bounding_box()?;
+    let swept = bounds.union(scx_num::extent3d::Extent3d::from_corners(
+        bounds.min() + n * d,
+        bounds.max() + n * d,
+    )?);
+    for f in b.faces_meeting(swept) {
+        tick()?;
+        let Surface::Sphere(s) = f.surface() else {
+            continue;
+        };
+        if pockets.contains(&f.id()) || !round(f) {
+            continue;
+        }
+        let pole = s.frame().origin() + n * s.radius().mm();
+        let h = (pole - p).dot(n);
+        if h < -zone
+            && h > d + zone
+            && f.contains_uv(s.invert(pole, None).foot().at) == Some(scx_brep::UvSide::Inside)
+            && face.contains_uv(plane.invert(pole, None).foot().at)
+                == Some(scx_brep::UvSide::Inside)
+        {
+            pockets.insert(f.id());
+        }
+    }
+    // Keep an ordinary bevel on its own local path unless the
+    // section also encounters the curved recess behind it.
+    if !pockets.iter().any(|&id| {
+        b.face(id)
+            .is_some_and(|f| !matches!(f.surface(), Surface::Cone(_)))
+    }) || b.lumps().take(2).count() != 1
+    {
         return None;
     }
     // Linear height on a plane peaks on its boundary. The interior
@@ -359,11 +492,25 @@ fn crosses(
     for f in b.faces() {
         tick()?;
         if pockets.contains(&f.id()) {
-            // A seam belongs to the recess itself. Every other
-            // boundary must also be checked from a planar neighbour.
-            for fin in f.uses().flat_map(|u| u.edge().fins()) {
+            // An edge between two inward round walls has no planar
+            // neighbour to check it. Bound that ridge here instead.
+            for u in f.uses() {
                 tick()?;
-                if fin.face != f.id() && pockets.contains(&fin.face) {
+                // Seams and collapsed poles are internal to the spherical
+                // chart. Only a rim shared with another face can end
+                // this window on an existing boundary.
+                if isolated
+                    && u.edge()
+                        .fins()
+                        .any(|fin| fin.face != f.id() && fin.face != face.id())
+                {
+                    isolated = edge_height(u.edge(), p, n).is_some_and(|h| h < d - zone);
+                }
+                if u.edge()
+                    .fins()
+                    .any(|fin| fin.face != f.id() && pockets.contains(&fin.face))
+                    && edge_height(u.edge(), p, n)? > zone
+                {
                     return None;
                 }
             }
@@ -376,21 +523,24 @@ fn crosses(
         {
             continue;
         }
-        if !matches!(f.surface(), Surface::Plane(_)) {
+        // A trimmed cone is ruled. Even if its world box reaches
+        // into the sweep, height along each generator is linear.
+        if !matches!(f.surface(), Surface::Plane(_) | Surface::Cone(_)) {
             return None;
         }
         for u in f.uses() {
             tick()?;
-            let scx_brep::EdgeShape::Curve { curve, interval } = u.edge().shape() else {
-                return None;
-            };
-            let (_, hi) = scx_curve::circle_gap::distance_range(curve, *interval, p, n)?;
+            let hi = edge_height(u.edge(), p, n)?;
             if hi > zone || (!local && hi >= d - zone) {
                 return None;
             }
         }
     }
-    Some(())
+    Some(if isolated {
+        Cut::Windows(pockets.len())
+    } else {
+        Cut::Section
+    })
 }
 
 #[cfg(test)]
