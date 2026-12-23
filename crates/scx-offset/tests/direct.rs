@@ -3137,20 +3137,25 @@ fn carry_a_mixed_corner_on_a_post() {
     );
     // A rigid turn carries the placed rolling surface as well as
     // both of its walls. Naming it must leave the construction alone.
-    let turn = Motion::Rotate {
-        point: Point3::ORIGIN,
-        axis: Vec3::Y.normalized().unwrap(),
-        angle: -0.01,
-    };
     let saved = scx_record::write_text(&b).unwrap();
     let loaded = scx_record::read_text(&saved, &doc, scx_record::Limits::default()).unwrap();
-    let reference = direct::move_faces(&loaded, &supports, turn, cx).unwrap();
-    let carried = direct::move_faces(&loaded, &group, turn, cx).unwrap();
-    assert_eq!(
-        scx_record::write_text(&reference.body).unwrap(),
-        scx_record::write_text(&carried.body).unwrap()
-    );
-    assert_eq!(carried.changes.faces.kept(rolling).len(), 1);
+    let prepared = direct::prepare(&loaded, &group, cx).unwrap();
+    for axis in [Vec3::Y, Vec3::new(1., 2., 3.)] {
+        let turn = Motion::Rotate {
+            point: Point3::ORIGIN,
+            axis: axis.normalized().unwrap(),
+            angle: -0.01,
+        };
+        let reference = direct::move_faces(&loaded, &supports, turn, cx).unwrap();
+        let expected = scx_record::write_text(&reference.body).unwrap();
+        for carried in [
+            direct::move_faces(&loaded, &group, turn, cx).unwrap(),
+            prepared.apply(turn, cx).unwrap(),
+        ] {
+            assert_eq!(scx_record::write_text(&carried.body).unwrap(), expected);
+            assert_eq!(carried.changes.faces.kept(rolling).len(), 1);
+        }
+    }
     // A changed placement cannot be ignored even when size and
     // tangencies of the rebuilt fillet would otherwise be valid.
     for pick in [cylinder, rolling] {
