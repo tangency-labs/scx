@@ -970,3 +970,36 @@ fn walls_back_to_back_across_a_line_with_four_uses_mesh() {
 fn runs(t: [u32; 3], p: u32, q: u32) -> bool {
     [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].contains(&(p, q))
 }
+
+/// A sphere of radius 5 centred at (-8, 5.45, 8) cut from a box.
+/// Its two circular openings on z = 10 and y = 5.45 + sqrt(21) +
+/// 0.0001 are disjoint. In the tilted chart the first interior
+/// fold repair leaves a repeated centroid between the two rims.
+#[test]
+fn a_thin_bridge_between_round_openings_needs_shorter_shared_chords() {
+    let b = read(include_str!("data/neighbouring_round_openings.txt"));
+    let (area, volume) = measure(&b);
+    let mut cache = scx_tess::DisplayCache::default();
+    for chord in [0.05, 0.025, 0.01, 0.05] {
+        let spec = TessSpec::new(mm(chord), b.resolution()).unwrap();
+        let (display, stats) = scx_tess::display_mesh_cached(
+            &b,
+            &spec,
+            &mut cache,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
+        assert!(stats.lenient.is_empty());
+        for f in b.faces() {
+            assert!(
+                display
+                    .face_of()
+                    .iter()
+                    .any(|i| i.index() == f.id().index())
+            );
+        }
+        sound(&mesh(&b, &spec).unwrap(), chord, area, volume);
+    }
+}
