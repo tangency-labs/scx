@@ -1582,6 +1582,7 @@ fn rebuild<K>(
     };
     let mut blend_asks: Vec<BlendAsk> = Vec::with_capacity(carried.len());
     let mut rounds = Vec::new();
+    let mut owners = BTreeMap::new();
     let mut asks_linked: Vec<bool> = Vec::with_capacity(carried.len());
     // the asks that put back a round read at samples
     let mut asks_sampled: Vec<bool> = Vec::with_capacity(carried.len());
@@ -1712,6 +1713,7 @@ fn rebuild<K>(
                 continue;
             }
         }
+        owners.extend(edges.iter().map(|&id| (id, c.face)));
         if matches!(size, AskSize::Radius(_)) && c.section == Section::Circle {
             rounds.extend(edges.iter().map(|&id| (id, c.face)));
         }
@@ -1765,7 +1767,14 @@ fn rebuild<K>(
         }
         let done = made.done;
         cx.metered(&mut budget, |cx| gate(&done.body, cx))?;
-        let new: Vec<FaceId> = done.changes.faces.created.iter().map(|(f, _)| *f).collect();
+        // Trimming a round at an oblique stop can replace a support
+        // as well. Its new face still carries the old support, so only
+        // exclude the blend patches themselves when restoring rails.
+        let new: Vec<_> = made
+            .made
+            .iter()
+            .map(|m| (m.face(), owners.get(&m.edge()).copied()))
+            .collect();
         let mut out = Done::new(moved, changes, report).then(done.kind());
         restore(body, carried, &new, &mut out);
         out
@@ -1898,15 +1907,20 @@ fn stretch_asks<K>(
 
 /// The lineage of the blends made again (the pin's `OffsetFacesExecutive::restore`, step 6 of
 /// `OffsetFaces`, row PF4601): each face of `new` (the faces the reblend made, in `out`'s body)
-/// beside both supports of a blend of `carried` is that blend made again, the first such blend
-/// in `carried`'s order; its edges stand for the blend's old ones: an edge across a support for
+/// beside both supports of a blend of `carried` is that blend made again, preferring the owner of the
+/// input edge; its edges stand for the blend's old ones: an edge across a support for
 /// the blend's rails on that support, one with the face on both sides for its seam, and one
 /// across another face for its end edges across that face (or, between two blends made again,
 /// for the end edges where those two blends met). `out` is the whole edit from `body`: only the
 /// origins of the faces and edges it made are rewritten, so a reference to the old blend or its
 /// edges finds the new ones, as the pin's tags carry it. A face beside no carried blend's two
 /// supports (a corner patch) keeps what the blend gave it.
-fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K>) {
+fn restore<K>(
+    body: &Brep,
+    carried: &[Carried],
+    new: &[(FaceId, Option<FaceId>)],
+    out: &mut Done<K>,
+) {
     let final_body = &out.body;
     let changes = &out.changes;
     // where each face of `body` went, among the faces the reblend did not make
@@ -1915,7 +1929,7 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K
             .faces
             .kept(f)
             .into_iter()
-            .filter(|g| !new.contains(g) && final_body.face(*g).is_some())
+            .filter(|g| !new.iter().any(|(id, _)| id == g) && final_body.face(*g).is_some())
             .collect()
     };
     // the faces across edge `e` of `b` from face `f`
@@ -1926,7 +1940,7 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K
     };
     // each new face with the carried blend it is
     let mut faces: Vec<(FaceId, &Carried)> = Vec::new();
-    for &f in new {
+    for &(f, owner) in new {
         let Some(face) = final_body.face(f) else {
             continue;
         };
@@ -1942,8 +1956,16 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K
                 .iter()
                 .all(|&s| now(s).iter().any(|g| beside.contains(g)))
         });
-        let first = candidates.next();
-        let found = if candidates.next().is_some() {
+        let mut matches = candidates.clone();
+        let first = matches.next();
+        let found = if matches.next().is_some() {
+            // At a mitre a patch can also touch both supports of
+            // its neighbour. Prefer the original ask for its input
+            // edge, but still require both supports to be present.
+            if let Some(c) = candidates.find(|c| Some(c.face) == owner) {
+                faces.push((f, c));
+                continue;
+            }
             let rails: BTreeSet<_> = face
                 .uses()
                 .filter(|u| rules(face.surface(), u.edge().shape()))
@@ -2364,7 +2386,7 @@ mod pf7052 {
                 picked: false,
                 stretches: None,
             };
-            restore(&body, &[old], &[made], &mut out);
+            restore(&body, &[old], &[(made, None)], &mut out);
             let origins = out.changes.faces.origins(made).unwrap();
             let origins: Vec<_> = origins.iter().collect();
             assert_eq!(origins, [&Origin::Face(face)], "{mirrored}");

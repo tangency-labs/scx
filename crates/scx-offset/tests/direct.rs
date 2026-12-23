@@ -476,6 +476,142 @@ fn refused_picks_and_cancellation_leave_a_drag_usable() {
 }
 
 #[test]
+fn replacing_a_trimmed_support_keeps_the_round_and_both_rails() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let build = |height: f64, cx: &mut Cx<'_>| {
+        let stock = scx_make::block(&frame(-10., -10., -10.), [mm(20.), mm(20.), mm(height)], cx)
+            .unwrap()
+            .body;
+        let side = stock
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().x > 0.99))
+            .unwrap()
+            .id();
+        let tilt = Motion::Rotate {
+            point: Point3::new(0., 0., 0.),
+            axis: Vec3::Y.normalized().unwrap(),
+            angle: 0.01,
+        };
+        let mut b = direct::move_faces(&stock, &[side], tilt, cx).unwrap().body;
+        for (normal, size, section) in [
+            (Vec3::Z, Size::Radius(mm(0.25)), Section::Circle),
+            (
+                -Vec3::Y,
+                Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.15))),
+                Section::Chord,
+            ),
+        ] {
+            let e = b.edges().find(|e| {
+                let on = |n: Vec3| e.fins().any(|f| matches!(b.face(f.face).unwrap().surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n) > 0.99));
+                on(Vec3::X) && on(normal)
+            }).unwrap().id();
+            b = scx_blend::blend(
+                &b,
+                &[BlendAsk {
+                    edges: vec![e],
+                    size,
+                    section,
+                }],
+                cx,
+            )
+            .unwrap()
+            .done
+            .body;
+        }
+        b
+    };
+    let b = build(20., cx);
+    let round = wall(&b);
+    let lid = top(&b);
+    // The small chamfer clips just one end of the round. Moving
+    // the lid rebuilds the inclined support as well as the round.
+    for d in [-0.5, 0.5] {
+        let edit = direct::move_faces(&b, &[lid], Motion::Translate(Vec3::Z * d), cx).unwrap();
+        let reference = build(20. + d, cx);
+        assert!((valid(&edit.body, cx) - valid(&reference, cx)).abs() < 1e-6);
+        assert_eq!(edit.changes.faces.kept(round), vec![wall(&edit.body)]);
+        for u in b.face(round).unwrap().uses() {
+            let e = u.edge();
+            if matches!(
+                e.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Line(_),
+                    ..
+                }
+            ) {
+                let ids = edit.changes.edges.kept(e.id());
+                assert_eq!(ids.len(), 1);
+                assert!(
+                    edit.body
+                        .edge(ids[0])
+                        .unwrap()
+                        .fins()
+                        .any(|n| n.face == wall(&edit.body))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn two_chamfers_on_an_inclined_wall_keep_their_own_supports_in_either_order() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = cube(cx);
+    let side = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().x > 0.99))
+        .unwrap()
+        .id();
+    let tilt = Motion::Rotate {
+        point: Point3::new(0., 0., 0.),
+        axis: Vec3::Y.normalized().unwrap(),
+        angle: 0.03,
+    };
+    let stock = direct::move_faces(&b, &[side], tilt, cx).unwrap().body;
+    let edges = [Vec3::Z, -Vec3::Y].map(|n| {
+        stock.face(side).unwrap().uses().map(scx_brep::Use::edge).find(|e| e.fins().any(|fin| matches!(stock.face(fin.face).unwrap().surface(),Surface::Plane(p) if p.frame().z().as_vec().dot(n) > 0.99))).unwrap().id()
+    });
+    let mut volumes = Vec::new();
+    for pair in [edges, [edges[1], edges[0]]] {
+        let made = scx_blend::blend(
+            &stock,
+            &[BlendAsk {
+                edges: pair.to_vec(),
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.2))),
+                section: Section::Chord,
+            }],
+            cx,
+        )
+        .unwrap();
+        let bevels: Vec<_> = made.made.iter().map(scx_blend::MadeFace::face).collect();
+        assert_eq!(bevels.len(), 2);
+        let b = &made.done.body;
+        let plan = direct::prepare_with_chamfers(b, &[side], &bevels, cx).unwrap();
+        let moved = plan.apply(Motion::Offset(mm(0.5)), cx).unwrap();
+        volumes.push(valid(&moved.body, cx));
+        let kept = bevels
+            .iter()
+            .map(|&f| moved.changes.faces.kept(f))
+            .collect::<Vec<_>>();
+        assert_eq!(kept[0].len(), 1);
+        assert_eq!(kept[1].len(), 1);
+        assert_ne!(kept[0], kept[1]);
+        for (old, ids) in bevels.iter().zip(kept) {
+            let normal = |body: &Brep, id| match body.face(id).unwrap().surface() {
+                Surface::Plane(p) => p.frame().z().as_vec(),
+                _ => panic!("expected a planar chamfer"),
+            };
+            assert!((normal(b, *old) - normal(&moved.body, ids[0])).length() < 1e-8);
+        }
+    }
+    assert!((volumes[0] - volumes[1]).abs() < 1e-7);
+}
+
+#[test]
 fn an_explicit_planar_chamfer_keeps_its_setback() {
     let d = Document::default();
     let mut pc = PlainCx::new();
