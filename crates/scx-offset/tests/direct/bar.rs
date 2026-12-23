@@ -406,7 +406,13 @@ fn the_side_flat_limits_the_last_point_of_an_oblique_end() {
             if x >= tip {
                 assert!((volume - expected).abs() < 1e-7);
             } else {
-                assert!(volume < expected);
+                let clipped = clip(
+                    &stock,
+                    Point3::new(0., 0., 10. + 0.2 * x),
+                    Vec3::new(0.2, 0., 1.),
+                    cx,
+                );
+                assert!((volume - valid(&clipped, cx)).abs() < 1e-7);
             }
         }
     }
