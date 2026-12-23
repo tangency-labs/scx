@@ -446,7 +446,7 @@ fn crossing_shallow_turns_keep_the_original_ends() {
         .value
     };
     let mut previous = measure(&stock);
-    for width in [1., 1.74, 1.75, 1.8, 2., 2.5] {
+    for width in [1., 1.3, 1.74, 1.75, 1.8, 2., 2.5] {
         let build = |edges: Vec<EdgeId>, cx: &mut Cx<'_>| {
             let ask = BlendAsk {
                 edges,
@@ -484,11 +484,17 @@ fn crossing_shallow_turns_keep_the_original_ends() {
             );
             scx_check::contract(body, cx, Contacts::Refused).unwrap();
             for e in picks {
-                assert!(
-                    made.made
-                        .iter()
-                        .any(|m| m.edge() == e && m.ask() == 0 && body.face(m.face()).is_some())
-                );
+                assert!(made.made.iter().any(|m| {
+                    m.edge() == e
+                        && m.ask() == 0
+                        && body.face(m.face()).is_some()
+                        && made
+                            .done
+                            .changes
+                            .faces
+                            .origins(m.face())
+                            .is_some_and(|os| os.iter().any(|o| *o == scx_brep::Origin::Edge(e)))
+                }));
             }
         }
     }

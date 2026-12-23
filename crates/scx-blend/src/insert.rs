@@ -5095,9 +5095,11 @@ fn intersect_turns(
                 },
             })?;
         let tool = scx_brep::Operand::from_raw(1);
-        let (mapped, made, fills) = project_cut(&first.done.body, &pass, &cut, |x| {
-            vec![Origin::Operand(tool, x)]
-        });
+        // Each pass was built on the original stock. An earlier cut can
+        // consume the entire picked edge without consuming the face that
+        // the independent pass makes from it.
+        let (mapped, made, fills) =
+            project_cut(body, &pass, &cut, |x| vec![Origin::Operand(tool, x)]);
         crate::keep_features::carry_made(&mut first.made, &mut first.fills, &mapped, &cut.body);
         first.made.extend(made);
         first.fills.extend(fills);
