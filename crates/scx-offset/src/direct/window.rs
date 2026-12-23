@@ -27,47 +27,76 @@ enum Mouth {
 
 /// A moving sphere with a single oblique rim needs that rim as a
 /// parallel so the local solver can bound the new loop.
-fn skew_cap(b: &Brep, sphere: scx_brep::Face<'_>, plane: FaceId) -> bool {
+fn skew_cap(
+    b: &Brep,
+    sphere: scx_brep::Face<'_>,
+    plane: FaceId,
+    pay: &mut dyn FnMut() -> Option<()>,
+) -> Option<bool> {
     let Surface::Sphere(s) = sphere.surface() else {
-        return false;
+        return Some(false);
     };
-    let mut neighbours = sphere
-        .uses()
-        .flat_map(|u| u.edge().fins())
-        .map(|w| w.face)
-        .filter(|&f| f != plane && f != sphere.id());
-    let Some(wall) = neighbours.next() else {
-        return false;
+    let mut wall = None;
+    for u in sphere.uses() {
+        pay()?;
+        for w in u.edge().fins() {
+            pay()?;
+            if w.face != plane && w.face != sphere.id() && *wall.get_or_insert(w.face) != w.face {
+                return Some(false);
+            }
+        }
+    }
+    let Some(Surface::Plane(p)) = wall.and_then(|id| b.face(id)).map(scx_brep::Face::surface)
+    else {
+        return Some(false);
     };
-    let Some(Surface::Plane(p)) = b.face(wall).map(scx_brep::Face::surface) else {
-        return false;
-    };
-    neighbours.all(|f| f == wall)
-        && p.frame()
+    Some(
+        p.frame()
             .z()
             .as_vec()
             .cross(s.frame().z().as_vec())
             .length()
-            > f64::EPSILON.sqrt()
+            > f64::EPSILON.sqrt(),
+    )
 }
 
-/// Return the corresponding hole index only for a free closed edge.
-/// A meridian attached to its vertex needs a new cap instead.
-fn inner(sphere: scx_brep::Face<'_>, edge: scx_brep::Edge<'_>) -> Option<usize> {
-    if edge.start().id() != edge.end().id() || edge.start().edges().any(|e| e.id() != edge.id()) {
-        return None;
+/// A meridian attached to the vertex needs a new cap instead.
+fn single_edge(
+    sphere: scx_brep::Face<'_>,
+    edge: scx_brep::Edge<'_>,
+    pay: &mut dyn FnMut() -> Option<()>,
+) -> Option<Mouth> {
+    let cap = || Some(Mouth::Cap(BTreeSet::from([edge.id()])));
+    if edge.start().id() != edge.end().id() {
+        return cap();
     }
-    sphere.loops().enumerate().position(|(j, l)| {
-        l.len() == 1
+    for e in edge.start().edges() {
+        pay()?;
+        if e.id() != edge.id() {
+            return cap();
+        }
+    }
+    for (j, l) in sphere.loops().enumerate() {
+        pay()?;
+        if l.len() == 1
             && l.uses().any(|u| u.edge().id() == edge.id())
             && (j != 0 || l.record().is_outer(sphere.surface()) == Some(false))
-    })
+        {
+            return Some(Mouth::Inner(j, (edge.id(), edge.start().id())));
+        }
+    }
+    cap()
 }
 
 /// Retrim on approach to, and departure from, material-side contact.
 /// A near window represents contact within tolerance. Reconstruct
 /// its intersection from the new supports when the gap changes.
-fn closing(b: &Brep, ids: &[FaceId], request: Request<'_>) -> Option<Vec<Window>> {
+fn closing(
+    b: &Brep,
+    ids: &[FaceId],
+    request: Request<'_>,
+    pay: &mut dyn FnMut() -> Option<()>,
+) -> Option<Vec<Window>> {
     let zone = b.resolution().zone().mm();
     let mut holes = Vec::new();
     let mut lookup = None;
@@ -75,6 +104,7 @@ fn closing(b: &Brep, ids: &[FaceId], request: Request<'_>) -> Option<Vec<Window>
     // Read its full circle on the plane, including arcs split by the seam.
     let mut planes = BTreeSet::new();
     for &id in ids {
+        pay()?;
         let f = b.face(id)?;
         match f.surface() {
             Surface::Plane(_) if f.loops().len() > 1 => {
@@ -82,8 +112,10 @@ fn closing(b: &Brep, ids: &[FaceId], request: Request<'_>) -> Option<Vec<Window>
             }
             Surface::Sphere(_) => {
                 for u in f.uses() {
-                    for w in u.edge().fins().filter(|w| w.face != id) {
-                        if matches!(b.face(w.face)?.surface(), Surface::Plane(_)) {
+                    pay()?;
+                    for w in u.edge().fins() {
+                        pay()?;
+                        if w.face != id && matches!(b.face(w.face)?.surface(), Surface::Plane(_)) {
                             planes.insert(w.face);
                         }
                     }
@@ -93,9 +125,14 @@ fn closing(b: &Brep, ids: &[FaceId], request: Request<'_>) -> Option<Vec<Window>
         }
     }
     for id in planes {
+        pay()?;
         let face = b.face(id)?;
-        for (i, lp) in face.loops().enumerate().skip(1) {
+        'holes: for (i, lp) in face.loops().enumerate().skip(1) {
+            pay()?;
             let edge = lp.uses().next()?.edge();
+            if edge.fins().len() != 2 {
+                continue;
+            }
             let Some(fin) = edge.fins().find(|u| u.face != id) else {
                 continue;
             };
@@ -103,20 +140,23 @@ fn closing(b: &Brep, ids: &[FaceId], request: Request<'_>) -> Option<Vec<Window>
             let Surface::Sphere(s) = other.surface() else {
                 continue;
             };
-            if other.shell(FaceSide::Front).region().is_solid() != (s.sense().sign() > 0.)
-                || !lp.uses().all(|u| {
-                    let e = u.edge();
-                    matches!(
-                        e.shape(),
-                        EdgeShape::Curve {
-                            curve: scx_curve::Curve::Circle(_),
-                            ..
-                        }
-                    ) && e.fins().len() == 2
-                        && e.fins().any(|x| x.face == other.id())
-                })
-            {
+            if other.shell(FaceSide::Front).region().is_solid() != (s.sense().sign() > 0.) {
                 continue;
+            }
+            for u in lp.uses() {
+                pay()?;
+                let e = u.edge();
+                if !matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: scx_curve::Curve::Circle(_),
+                        ..
+                    }
+                ) || e.fins().len() != 2
+                    || !e.fins().any(|x| x.face == other.id())
+                {
+                    continue 'holes;
+                }
             }
             let (p, n) = crate::thin::outward_plane(face)?;
             let centre = s.frame().origin();
@@ -193,11 +233,8 @@ fn closing(b: &Brep, ids: &[FaceId], request: Request<'_>) -> Option<Vec<Window>
             {
                 continue;
             }
-            let rim = if lp.len() == 1
-                && let Some(j) = inner(other, edge)
-                && !(sphere_moves && skew_cap(b, other, id))
-            {
-                Mouth::Inner(j, (edge.id(), edge.start().id()))
+            let rim = if lp.len() == 1 && !(sphere_moves && skew_cap(b, other, id, pay)?) {
+                single_edge(other, edge, pay)?
             } else {
                 Mouth::Cap(lp.uses().map(|u| u.edge().id()).collect())
             };
@@ -359,7 +396,14 @@ fn ring(
 /// Query the original face tree for stationary neighbours. A sphere
 /// and a plane can also both move into a previously empty region. In
 /// that case their new boxes must be compared with each other.
-fn opened(before: &Brep, after: &Brep, ids: &[FaceId], check: &mut BTreeSet<Pair>) {
+fn opened(
+    before: &Brep,
+    after: &Brep,
+    ids: &[FaceId],
+    check: &mut BTreeSet<Pair>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<(), OffsetError> {
     let zone = before.resolution().zone().mm();
     let mut consider = |plane: FaceId, sphere: FaceId| {
         let Some((p, n)) = before.face(plane).and_then(crate::thin::outward_plane) else {
@@ -386,22 +430,29 @@ fn opened(before: &Brep, after: &Brep, ids: &[FaceId], check: &mut BTreeSet<Pair
             check.insert((plane, sphere));
         }
     };
-    let moved_sphere = ids.iter().any(|&id| {
-        matches!(
+    let mut moved_sphere = false;
+    for &id in ids {
+        tick(cx, budget)?;
+        if matches!(
             after.face(id).map(scx_brep::Face::surface),
             Some(Surface::Sphere(_))
-        )
-    });
+        ) {
+            moved_sphere = true;
+            break;
+        }
+    }
     // With a moving sphere, the new tree accounts for simultaneous
     // motions without a quadratic pass through all selected pairs.
     let tree = if moved_sphere { after } else { before };
     for &id in ids {
+        tick(cx, budget)?;
         let Some(f) = after.face(id) else { continue };
         if !matches!(f.surface(), Surface::Plane(_) | Surface::Sphere(_)) {
             continue;
         }
         let Some(bx) = f.bounding_box() else { continue };
         for g in tree.faces_meeting(bx) {
+            tick(cx, budget)?;
             match (f.surface(), g.surface()) {
                 (Surface::Plane(_), Surface::Sphere(_)) => consider(id, g.id()),
                 (Surface::Sphere(_), Surface::Plane(_)) => consider(g.id(), id),
@@ -409,6 +460,7 @@ fn opened(before: &Brep, after: &Brep, ids: &[FaceId], check: &mut BTreeSet<Pair
             }
         }
     }
+    Ok(())
 }
 
 pub(super) fn local(
@@ -423,7 +475,8 @@ pub(super) fn local(
     // A draft without the circles is only an intermediate carrier.
     // The local edit reintersects every other rail once. Only the
     // retrimmed result is checked and returned.
-    let pre = if let Some(holes) = closing(body, ids, request) {
+    let closing = super::end::scan(cx, budget, |pay| closing(body, ids, request, pay))?;
+    let pre = if let Some(holes) = closing {
         let mut draft = body.edit();
         let mut retired = BTreeMap::<FaceId, BTreeSet<usize>>::new();
         let mut caps = BTreeMap::<FaceId, BTreeSet<scx_brep::EdgeId>>::new();
@@ -496,7 +549,7 @@ pub(super) fn local(
         moved
     };
     let mut check: BTreeSet<Pair> = old.keys().copied().collect();
-    opened(body, &made.body, ids, &mut check);
+    opened(body, &made.body, ids, &mut check, cx, budget)?;
     if check.is_empty() {
         return Ok(made);
     }
@@ -546,4 +599,43 @@ pub(super) fn local(
         }
     }
     Ok(super::own(made))
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn discovery_obeys_the_callers_stop_and_allowance_even_without_a_window() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::{frame::Frame, units::Length};
+
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let block = scx_make::block(&Frame::WORLD, [Length::from_mm(10.); 3], cx)
+        .unwrap()
+        .body;
+    let ids = [block.faces().next().unwrap().id()];
+    let request = Request::Motion(Motion::Offset(Length::from_mm(1.)));
+    let mut check = BTreeSet::new();
+    // Both passes over the pick fit. Even the first rejected tree
+    // neighbour must be charged before examining its surface.
+    assert!(matches!(
+        opened(&block, &block, &ids, &mut check, cx, &mut Budget::new(2)),
+        Err(OffsetError::Exhausted)
+    ));
+    assert!(check.is_empty());
+    assert!(matches!(
+        local(&block, &ids, request, cx, &mut Budget::new(0)),
+        Err(OffsetError::Exhausted)
+    ));
+    cx.stop.set();
+    let mut work = Budget::unlimited();
+    assert!(matches!(
+        local(&block, &ids, request, cx, &mut work),
+        Err(OffsetError::Stopped)
+    ));
+    assert!(matches!(
+        opened(&block, &block, &ids, &mut check, cx, &mut work),
+        Err(OffsetError::Stopped)
+    ));
+    assert_eq!(work.used(), 0);
 }

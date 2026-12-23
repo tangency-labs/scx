@@ -826,7 +826,14 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
         panic!("the small move breaks through nothing");
     };
     crate::join::gate_since(&cut, &mut local.body, &pairs, &clear, &mut gate.cx(&doc)).unwrap();
-    assert_eq!(report, &local.report.plus_work(prior + gate.charged()));
+    // One simple plane: inspect the pick once on closing, twice
+    // on opening and charge even the rejected tree neighbours.
+    let bx = local.body.face(id).unwrap().bounding_box().unwrap();
+    let discovery = 3 + cut.faces_meeting(bx).count() as u64;
+    assert_eq!(
+        report,
+        &local.report.plus_work(prior + gate.charged() + discovery)
+    );
     // One unit short of the local edit there is no body. Nor is there one short only of the
     // gate's search, which owes no pair the caller's budget left open: the budget sweeps in
     // `tests/recess_breakthrough.rs`.
@@ -837,8 +844,8 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     ));
 }
 
-/// Row PF6377: a chamfer of a plain block moved in pays for the local edit and no search of
-/// face pairs after it, as before the gate.
+/// Row PF6377: a chamfer of a plain block moved in pays for the local edit and window
+/// discovery, with no additional pair gate.
 #[test]
 #[allow(clippy::unwrap_used)]
 fn a_plain_chamfer_moved_in_pays_for_no_gate() {
@@ -879,5 +886,12 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     assert!(strip.is_none() && end.is_none() && recess.is_none());
     let mut edit = PlainCx::new();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
-    assert_eq!(made.report, local.report.plus_work(scan.charged()));
+    // One simple plane: inspect the pick once on closing, twice
+    // on opening and charge even the rejected tree neighbours.
+    let bx = local.body.face(id).unwrap().bounding_box().unwrap();
+    let discovery = 3 + cut.faces_meeting(bx).count() as u64;
+    assert_eq!(
+        made.report,
+        local.report.plus_work(scan.charged() + discovery)
+    );
 }
