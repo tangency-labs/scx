@@ -21,7 +21,9 @@ use std::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity, FaceId};
-use scx_cadir::{BodyKind, Gaps, Loaded, Model, Read, SurfaceCarrier, Written, read, write};
+use scx_cadir::{
+    BodyKind, Gaps, Loaded, Model, Read, SurfaceCarrier, WriteError, Written, read, write,
+};
 use scx_make::{LawPoint, Screw};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
@@ -309,5 +311,27 @@ fn every_entity_follows_its_key_through_a_round_trip() {
     assert!(
         wk.key_of(Entity::from(FaceId::from_raw(u32::MAX)))
             .is_empty()
+    );
+}
+
+/// PF7473: a closed surface's faces lie between two regions without material, which the model
+/// has no form for; the write once gave a model without them. It is refused by the first face.
+#[test]
+fn a_closed_surface_is_refused_not_left_out() {
+    let doc = Document::default();
+    let solid = scx_make::block(&plain(), [mm(1.0); 3], &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let material = solid.regions().find(|r| r.is_solid()).unwrap().id();
+    let mut draft = solid.edit();
+    draft.region_mut(material).unwrap().solid = false;
+    let body = draft.finish(&doc).unwrap().0;
+    let first = body.faces().next().unwrap().id();
+    let refused = run(|cx| write(&body, cx)).unwrap_err();
+    assert_eq!(
+        refused,
+        WriteError::FaceLeftOut {
+            at: Entity::Face(first)
+        }
     );
 }

@@ -6,6 +6,8 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use scx_num::Proofs;
+use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -14,6 +16,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::{About, NurbsSurface};
 
 use crate::Surface;
+use crate::error::SurfaceError;
 
 /// `uv` with each periodic direction it spans a whole period or more of replaced by the
 /// surface's own period, `[base, base + period]`. A face's box is a rounded-out enclosure,
@@ -85,35 +88,88 @@ pub fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
 /// as the intersector reads it, each direction cut to one period or the domain
 /// ([`one_period`]): a face that closes around a screw wall's profile has a box a few ulps
 /// past the net's knots, and the net covers the period whole (CO33).
-#[must_use]
-pub fn read_as<'s>(surface: &'s Surface, uv: &Extent2d, zone: f64) -> (Cow<'s, Surface>, f64) {
-    if let Surface::Procedural(p) = surface {
-        let window = one_period(surface, *uv);
-        let read = p.net_over(&window).or_else(|| {
-            let (cut, strip) = past_the_seam(surface, p.net(), window)?;
-            p.net_over(&cut).map(|(net, bound)| (net, bound + strip))
-        });
-        if let Some((net, bound)) = read
-            && bound <= zone
-        {
-            return (Cow::Owned(Surface::Nurbs(Arc::clone(net))), bound);
-        }
-        // A box a whole number of periods from the net's knots (a face on a turned wall
-        // whose first side sits on the seam, read one period up): the same points a period
-        // on, so the net with its knots moved by those periods is the surface there, exactly.
-        if let Some((shifted, bound)) = whole_periods(surface, p, window)
-            && bound <= zone
-        {
-            return (Cow::Owned(Surface::Nurbs(Arc::new(shifted))), bound);
-        }
+///
+/// A net fitted without its proof states an estimate and no bound
+/// ([`Procedural::pad_is_estimate`]). Under [`Proofs::Prove`] its gap is proved at the first
+/// ask ([`Procedural::proved_gap`], charged to `budget` at every one) and the net is read only
+/// where the proof comes within `zone` (row PF7071): what the fit's samples missed is then no
+/// longer read as absent. A mode that takes the estimate as stated
+/// ([`Procedural::stated_estimate`]) reads the net on it, which the fitted face owes
+/// ([`Owed::OffsetFit`](scx_num::cert::Owed::OffsetFit)), and a caller that records it says so.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] and [`SurfaceError::Stopped`], from that proof alone.
+///
+/// [`Procedural::pad_is_estimate`]: crate::Procedural::pad_is_estimate
+/// [`Procedural::proved_gap`]: crate::Procedural::proved_gap
+/// [`Procedural::stated_estimate`]: crate::Procedural::stated_estimate
+pub fn read_as<'s>(
+    surface: &'s Surface,
+    uv: &Extent2d,
+    zone: f64,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Cow<'s, Surface>, f64), SurfaceError> {
+    if let Surface::Procedural(p) = surface
+        && p.pad_is_estimate()
+        && p.stated_estimate(proofs).is_none()
+        && through_net(surface, p, uv, zone, p.net_pad()).is_some()
+    {
+        // perf: the certificate of the whole net, once a face (docs/research/88 "PF7071 as
+        // built")
+        let gap = p.proved_gap(budget, stop)?;
+        let read = through_net(surface, p, uv, zone, gap);
+        return Ok(read.unwrap_or((Cow::Borrowed(surface), 0.0)));
     }
-    (Cow::Borrowed(surface), 0.0)
+    Ok(read_stated(surface, uv, zone))
+}
+
+/// [`read_as`] with a net's pad taken as it is stated, an estimate too: for a sampled arm, whose
+/// result owes its own decision, and for a caller that asks itself whether the pad is a bound
+/// ([`Procedural::pad_is_estimate`](crate::Procedural::pad_is_estimate)).
+#[must_use]
+pub fn read_stated<'s>(surface: &'s Surface, uv: &Extent2d, zone: f64) -> (Cow<'s, Surface>, f64) {
+    let read = match surface {
+        Surface::Procedural(p) => through_net(surface, p, uv, zone, p.net_pad()),
+        _ => None,
+    };
+    read.unwrap_or((Cow::Borrowed(surface), 0.0))
+}
+
+/// The net of `p` (`surface`'s) standing for it over `uv`, `pad` its distance from the
+/// definition over its knots' box, and the gap that adds; `None` where it does not cover `uv`
+/// or the gap is past `zone`.
+fn through_net<'s>(
+    surface: &Surface,
+    p: &crate::Procedural,
+    uv: &Extent2d,
+    zone: f64,
+    pad: f64,
+) -> Option<(Cow<'s, Surface>, f64)> {
+    let window = one_period(surface, *uv);
+    let read = p.net_over(&window).map(|(net, _)| (net, pad)).or_else(|| {
+        let (cut, strip) = past_the_seam(surface, p.net(), window)?;
+        p.net_over(&cut).map(|(net, _)| (net, pad + strip))
+    });
+    if let Some((net, bound)) = read
+        && bound <= zone
+    {
+        return Some((Cow::Owned(Surface::Nurbs(Arc::clone(net))), bound));
+    }
+    // A box a whole number of periods from the net's knots (a face on a turned wall
+    // whose first side sits on the seam, read one period up): the same points a period
+    // on, so the net with its knots moved by those periods is the surface there, exactly.
+    let (shifted, gap) = whole_periods(surface, p, window)?;
+    let bound = pad + gap;
+    (bound <= zone).then(|| (Cow::Owned(Surface::Nurbs(Arc::new(shifted))), bound))
 }
 
 /// [`read_as`]'s read of a box `uv` that lies a whole number of periods from the net's knots'
 /// box in a periodic direction: the net with that direction's knots moved by those periods
 /// (the surface's points a period on are its own, so the moved net stands for the surface
-/// over `uv` as the net does over the box moved back), and the net's bound there (with
+/// over `uv` as the net does over the box moved back), and what that adds to the net's gap (0, or
 /// [`past_the_seam`]'s strip where the moved-back box pokes a little past a period's end).
 /// `None` where no direction is so placed or the moved-back box is not read either.
 fn whole_periods(
@@ -144,11 +200,12 @@ fn whole_periods(
         uv.max().x - su,
         uv.max().y - sv,
     )?;
-    let (bound, gap) = if let Some((_, bound)) = p.net_over(&back) {
-        (bound, 0.0)
+    let gap = if p.net_over(&back).is_some() {
+        0.0
     } else {
         let (cut, strip) = past_the_seam(surface, net, back)?;
-        (p.net_over(&cut)?.1, strip)
+        p.net_over(&cut)?;
+        strip
     };
     let moved = |axis: ParamAxis, by: f64| {
         let kv = net.knot_vector(axis);
@@ -170,7 +227,7 @@ fn whole_periods(
             shifted = shifted.with_period(axis).ok()?;
         }
     }
-    Some((shifted, bound + gap))
+    Some((shifted, gap))
 }
 
 /// A box `uv` that pokes past one end of a periodic direction's period `[base, base +

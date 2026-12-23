@@ -127,3 +127,10 @@ fn the_order_of_the_two_sides_of_an_offset_s_seam_is_decided() {
         .collect();
     assert!(open.is_empty(), "{open:?}");
 }
+
+/// The same 2000 mm out, where an enclosure taken about the world's origin is hundreds of
+/// times wider and the rims' fits on the offset did not end in minutes.
+#[test]
+fn a_blend_between_two_closed_rims_offsets_far_from_the_origin() {
+    offsets(2000.0);
+}

@@ -840,7 +840,8 @@ fn the_toilet_rim_round_of_2_3_is_built_at_its_truth() {
     assert!(report.undecided.is_empty(), "{:?}", report.undecided);
     let v = vol(&made);
     assert!((v - TRUTH_ROUND_2_3).abs() < 1e-5, "{v} {TRUTH_ROUND_2_3}");
-    assert_eq!(made.faces().count(), 10);
+    // the round is one face across the hole's seam (row PF7072)
+    assert_eq!(made.faces().count(), 9);
 }
 
 const TRUTH_ROUND_2_3: f64 = 23_062.731_629_476;

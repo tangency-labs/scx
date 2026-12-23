@@ -56,7 +56,7 @@ use crate::pmi::{On, Pmi};
 pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
-pub use topology::{Layout, layout, sheet};
+pub use topology::{Layout, Piece, layout, sheet};
 pub use validation::Validation;
 
 use topology::Fault;
@@ -770,6 +770,7 @@ pub fn write(
                 .iter()
                 .copied()
                 .chain(written.sheets)
+                .chain(written.closed)
                 .collect();
             if let Some(c) = b.colour {
                 for &item in &items {
@@ -802,7 +803,7 @@ pub fn write(
             }
             sheets_from.push(written.sheets_from);
             solids.extend(written.solids.iter().copied());
-            sheets.extend(written.sheets);
+            sheets.extend(written.sheets.into_iter().chain(written.closed));
             let bad = |a: Option<f64>| a.filter(|a| *a > zone);
             for (_, id, a) in &written.edges {
                 if let Some(accuracy) = bad(*a) {

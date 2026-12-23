@@ -746,6 +746,10 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
         self.source.eval(t)
     }
 
+    fn joined(&self, a: f64, b: f64) -> scx_nurbs::fit::Joined {
+        self.source.joined(a, b)
+    }
+
     fn keeps_to(&self) -> [Option<Extent1d>; 2] {
         self.source.keeps_to()
     }
@@ -922,9 +926,9 @@ fn straddle(off: Option<f64>, within: f64) -> f64 {
 /// costs about as much as a fit's last round, so a curve seen on it is proved only if its
 /// search ends short.
 ///
-/// On a NURBS face each point after the first is first tried by Newton from the last one's
-/// foot ([`local_foot`]): a point of the face within `within` answers "not off" for the
-/// nearest one too, so only a point it does not settle runs the global search.
+/// On a NURBS or procedural face each point after the first is first tried by Newton from the
+/// last one's foot ([`Surface::foot_along`]): a point of the face within `within` answers "not
+/// off" for the nearest one too, so only a point it does not settle runs the global search.
 fn seen_off(
     curve: &Curve,
     surface: &Surface,
@@ -939,23 +943,9 @@ fn seen_off(
     for i in 0..=SEEN_OFF {
         let s = f64::from(i) / f64::from(SEEN_OFF);
         let p = curve.point(over.min() * (1.0 - s) + over.max() * s);
-        let foot = match (surface, last) {
-            (Surface::Nurbs(n), Some(start)) => match local_foot(n, p, start, budget, stop) {
-                Err(_) => return None,
-                Ok(Some((uv, d))) if d <= within => {
-                    last = Some(uv);
-                    most = most.max(d);
-                    continue;
-                }
-                Ok(_) => invert(n, p, None, None, budget, stop),
-            },
-            (Surface::Nurbs(n), None) => invert(n, p, None, None, budget, stop),
-            _ => surface.invert(p, None, None, budget, stop),
-        };
-        let Ok(foot) = foot else {
+        let Ok(at) = surface.foot_along(p, last, within, budget, stop) else {
             return None;
         };
-        let at = foot.into_foot().at;
         last = Some(at);
         let d = (surface.point(at) - p).length();
         if d > within {

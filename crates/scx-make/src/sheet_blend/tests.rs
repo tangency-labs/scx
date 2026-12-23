@@ -412,7 +412,7 @@ fn the_fillet_refusals_name_the_input() {
         [0.0, 10.0],
     );
     assert!(matches!(
-        fillet(&a, &left, r5),
+        fillet(&a, &left, r5.clone()),
         SheetBlendError::Refused(SheetBlendRefusal::Angle { .. })
     ));
     // Apart.
@@ -424,7 +424,7 @@ fn the_fillet_refusals_name_the_input() {
         [-10.0, 0.0],
     );
     assert_eq!(
-        fillet(&a, &far, r5),
+        fillet(&a, &far, r5.clone()),
         SheetBlendError::Refused(SheetBlendRefusal::NoSharedEdge)
     );
     // Sizes.
@@ -448,7 +448,7 @@ fn the_fillet_refusals_name_the_input() {
     .unwrap()
     .body;
     assert_eq!(
-        fillet(&solid, &b, r5),
+        fillet(&solid, &b, r5.clone()),
         SheetBlendError::Refused(SheetBlendRefusal::NotSheet { operand: 0 })
     );
     // A setback past the sheet.
@@ -459,7 +459,7 @@ fn the_fillet_refusals_name_the_input() {
         [0.0, 3.0],
         [0.0, 10.0],
     );
-    let e = with_cx(|cx| fillet_sheets(&short, &b, r5.0, r5.1, cx)).unwrap_err();
+    let e = with_cx(|cx| fillet_sheets(&short, &b, r5.0.clone(), r5.1, cx)).unwrap_err();
     assert!(
         matches!(
             e,
@@ -1092,10 +1092,17 @@ fn a_planar_nurbs_corner_rounds_and_a_curved_one_is_refused() {
         [0.0, 10.0],
     );
     let r5 = Size::Constant(Length::from_mm(5.0));
-    let f = Fillet::between(&a, &b, r5, Section::Circle, &mut PlainCx::new().cx(&doc())).unwrap();
+    let f = Fillet::between(
+        &a,
+        &b,
+        r5.clone(),
+        Section::Circle,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_eq!(f.round, Round::Cylinder);
     close(area_of(&f.made.body), FRAC_PI_2 * 50.0, 1e-9);
-    let cut = with_cx(|cx| fillet_sheets(&a, &b, r5, Section::Circle, cx)).unwrap();
+    let cut = with_cx(|cx| fillet_sheets(&a, &b, r5.clone(), Section::Circle, cx)).unwrap();
     close(area_of(&cut.sheets[0]), 150.0, 1e-9);
     close(area_of(&cut.sheets[1]), 50.0, 1e-9);
     // One corner lifted (a saddle): the net is not planar, its side `x = -10` still a line.
@@ -1118,7 +1125,7 @@ fn a_planar_nurbs_corner_rounds_and_a_curved_one_is_refused() {
     let e = Fillet::between(
         &bump,
         &b,
-        r5,
+        r5.clone(),
         Section::Circle,
         &mut PlainCx::new().cx(&doc()),
     )

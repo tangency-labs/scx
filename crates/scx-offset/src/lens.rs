@@ -111,7 +111,7 @@
 
 use std::collections::BTreeSet;
 
-use scx_bodyq::{BodyqError, ConvexAlong, PointClass, classify_point, convex_along};
+use scx_bodyq::{BodyqError, ConvexAlong, PointClass, classify_point_under, convex_along};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
@@ -1067,7 +1067,7 @@ fn spline_clear(
     body: &Brep,
     done: &Brep,
     (net, uv, keep): (&NurbsSurface<3>, Extent2d, f64),
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
     let tol = done.resolution().xsect().mm();
     let least = keep - tol;
@@ -1115,7 +1115,8 @@ fn spline_clear(
         let Some(p) = vertex else {
             return Ok(false);
         };
-        let solid = match classify_point(body, p, &mut budget, cx.stop) {
+        cx.rest_on_nets(body);
+        let solid = match classify_point_under(body, p, cx.settings.proofs, &mut budget, cx.stop) {
             Ok(PointClass::In(r)) => body.region(r).is_some_and(scx_brep::Region::is_solid),
             Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
             Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
@@ -1604,7 +1605,10 @@ fn far(face: Face<'_>, about: About) -> Option<f64> {
 
 /// The refusal for a lens whose offset is not shown empty.
 fn refused(lens: FaceId) -> OffsetError {
-    OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces: vec![lens] })
+    OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+        faces: vec![lens],
+        cause: None,
+    })
 }
 
 /// Where an empty lens's moved surface bounds the offset.
@@ -1646,7 +1650,12 @@ impl Lens {
     ///
     /// [`OffsetUnsupported::TopologyChanges`] naming the lens where a face is not shown
     /// inside; [`OffsetError::Stopped`]; [`OffsetError::Exhausted`].
-    pub(crate) fn inside(&self, body: &Brep, done: &Brep, cx: &Cx<'_>) -> Result<(), OffsetError> {
+    pub(crate) fn inside(
+        &self,
+        body: &Brep,
+        done: &Brep,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), OffsetError> {
         let tol = done.resolution().xsect().mm();
         let shown = match &self.side {
             &Side::Plane { n, height } => done

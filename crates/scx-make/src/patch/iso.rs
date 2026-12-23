@@ -1018,6 +1018,7 @@ fn side_curve(work: &[Side], side: &[Share]) -> Result<Side, PatchError> {
         rail,
         work,
         rho: 1.0,
+        turned: false,
     })
 }
 

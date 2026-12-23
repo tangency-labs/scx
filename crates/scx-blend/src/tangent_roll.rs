@@ -583,7 +583,7 @@ fn carried(
     let Ok(blend) = Blend::new(
         supports,
         contact.blend.spine().clone(),
-        contact.blend.size(),
+        contact.blend.size().clone(),
         contact.blend.section(),
     ) else {
         // the blend rolled on the faces beyond not made: the trial fails (the pin's

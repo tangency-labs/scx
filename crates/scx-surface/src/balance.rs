@@ -20,7 +20,9 @@
 //! with a level weight form. No tolerance is involved: the image is the same, bit for bit in
 //! every control point.
 
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
+use scx_nurbs_surface::ParamAxis;
 
 /// The exponents `(k_u, k_v)`: control point `(i, j)` scaled by `2^(k_u i + k_v j)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +112,37 @@ impl Balance {
         self.ku
             .checked_mul(i32::try_from(i).ok()?)?
             .checked_add(self.kv.checked_mul(i32::try_from(j).ok()?)?)
+    }
+
+    /// The parameter along `axis` of the original patch at the parameter `t` of the balanced one,
+    /// both on `[lo, hi]`, enclosed: `s = a x / (1 - x + a x)`, `x` the fraction `t` is at. `None`
+    /// where `a` is no normal double.
+    pub(crate) fn back(self, axis: ParamAxis, t: f64, [lo, hi]: [f64; 2]) -> Option<Ivl> {
+        Self::mapped(self.step(axis), t, [lo, hi])
+    }
+
+    /// [`Balance::back`]'s inverse: the balanced patch's parameter at the original one's `s`.
+    pub(crate) fn level(self, axis: ParamAxis, s: f64, [lo, hi]: [f64; 2]) -> Option<Ivl> {
+        Self::mapped(self.step(axis).checked_neg()?, s, [lo, hi])
+    }
+
+    fn step(self, axis: ParamAxis) -> i32 {
+        match axis {
+            ParamAxis::U => self.ku,
+            ParamAxis::V => self.kv,
+        }
+    }
+
+    /// `lo + (hi - lo) a x / (1 - x + a x)`, `a = 2^k`, `x = (t - lo) / (hi - lo)`.
+    fn mapped(k: i32, t: f64, [lo, hi]: [f64; 2]) -> Option<Ivl> {
+        if k == 0 {
+            return Some(Ivl::from(t));
+        }
+        let (t, lo, hi) = (Ivl::from(t), Ivl::from(lo), Ivl::from(hi));
+        // over the length: `a (t - lo) / ((hi - t) + a (t - lo))`
+        let on = Ivl::from(pow2(k)?) * (t - lo);
+        let s = lo + (hi - lo) * (on / ((hi - t) + on));
+        s.is_finite().then_some(s)
     }
 
     /// The parameter of the original patch on `[lo, hi]` at the fraction `t` of the balanced

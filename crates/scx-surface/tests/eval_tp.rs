@@ -439,11 +439,27 @@ fn a_revolution_box_a_hair_past_the_seam_is_read_through_its_net() {
     );
     let zone = 1e-6;
     let inside = Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0).unwrap();
-    let (read, base) = scx_surface::read_as(&s, &inside, zone);
+    let (read, base) = scx_surface::read_as(
+        &s,
+        &inside,
+        zone,
+        scx_num::Proofs::Prove,
+        &mut scx_num::budget::Budget::unlimited(),
+        &scx_num::budget::Stop::new(),
+    )
+    .unwrap();
     assert!(matches!(read.as_ref(), Surface::Nurbs(_)), "{read:?}");
     for hair in [-3.47e-16, -1e-12] {
         let past = Extent2d::from_bounds(hair, 0.0, 0.5, 1.0).unwrap();
-        let (read, bound) = scx_surface::read_as(&s, &past, zone);
+        let (read, bound) = scx_surface::read_as(
+            &s,
+            &past,
+            zone,
+            scx_num::Proofs::Prove,
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
         assert!(
             matches!(read.as_ref(), Surface::Nurbs(_)),
             "{hair}: {read:?}"
@@ -464,7 +480,15 @@ fn a_revolution_box_a_hair_past_the_seam_is_read_through_its_net() {
         );
     }
     let far = Extent2d::from_bounds(-0.01, 0.0, 0.5, 1.0).unwrap();
-    let (read, bound) = scx_surface::read_as(&s, &far, zone);
+    let (read, bound) = scx_surface::read_as(
+        &s,
+        &far,
+        zone,
+        scx_num::Proofs::Prove,
+        &mut scx_num::budget::Budget::unlimited(),
+        &scx_num::budget::Stop::new(),
+    )
+    .unwrap();
     assert!(matches!(read.as_ref(), Surface::Procedural(_)), "{read:?}");
     assert_eq!(bound, 0.0);
 }
@@ -489,7 +513,15 @@ fn line_through_the_strip_is_met(s: &Surface, what: &str, period: f64, v: f64, o
             (1.0, 0.5 * period, period + hair),
         ] {
             let se = Extent2d::from_bounds(u0, over.min(), u1, over.max()).unwrap();
-            let (read, gap) = scx_surface::read_as(s, &se, zone);
+            let (read, gap) = scx_surface::read_as(
+                s,
+                &se,
+                zone,
+                scx_num::Proofs::Prove,
+                &mut scx_num::budget::Budget::unlimited(),
+                &scx_num::budget::Stop::new(),
+            )
+            .unwrap();
             let Surface::Nurbs(net) = read.as_ref() else {
                 continue;
             };

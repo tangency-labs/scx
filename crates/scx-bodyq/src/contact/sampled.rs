@@ -33,8 +33,9 @@
 //! Nothing is proved: a minimum no seed leads to is missed, and a search may stop at a pair that
 //! is only locally nearest. The witness points are points of the boundaries, so
 //! their distance bounds the gap above; the bracket's lower end is 0. Owed: a certified lower
-//! bound to the witness's distance (the Prove arm's search, which on a continuum of equal
-//! distances, a cope face coaxial with a tube, does not close in its budget).
+//! bound to the witness's distance (the Prove arm's search; since PF6170 it closes on a
+//! continuum of equal distances too, a cope face coaxial with a tube, at some 200 times this
+//! arm's time there).
 
 use core::ops::ControlFlow;
 

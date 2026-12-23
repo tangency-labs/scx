@@ -107,8 +107,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use core::f64::consts::FRAC_PI_2;
 
 use scx_bodyq::{
-    PointClass, box_along, classify_point, face_normal_angle, face_normal_at, face_range_along,
-    face_uv, pick, point_within_face_outline,
+    PointClass, box_along, classify_point_under, face_normal_angle, face_normal_at,
+    face_range_along, face_uv, pick, point_within_face_outline,
 };
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
@@ -490,7 +490,9 @@ fn run_on(
         .map_err(|e| fail(f, Stage::Make, CutCause::Boolean(e)))?
         .body;
     let mut budget = cx.budget();
-    let class = classify_point(&met, at.origin(), &mut budget, cx.stop).map_err(query)?;
+    cx.rest_on_nets(&met);
+    let class = classify_point_under(&met, at.origin(), cx.settings.proofs, &mut budget, cx.stop)
+        .map_err(query)?;
     let mut entry: BTreeSet<RegionId> = match class {
         PointClass::In(r) => BTreeSet::from([r]),
         // On the lumps' boundary: theirs only where the axis goes into the material there
@@ -534,7 +536,10 @@ fn run_on(
         // surface compares of `start_rises`, only where the column meets a lump besides the one at
         // the origin (PF3801).
         let mut budget = cx.budget();
-        let on_body = classify_point(body, at.origin(), &mut budget, cx.stop).map_err(query)?;
+        cx.rest_on_nets(body);
+        let on_body =
+            classify_point_under(body, at.origin(), cx.settings.proofs, &mut budget, cx.stop)
+                .map_err(query)?;
         // Only the start faces (leaning against the axis): the origin's own lump already holds
         // the faces across it there (PF3801 review, P4).
         let mut on = sits_on(body, on_body, at, radius, zone, cx)?;
@@ -666,7 +671,10 @@ fn enters(
     let o = at.origin();
     let z = at.z().as_vec();
     let flat = zone / radius;
-    let faces = match classify_point(body, o, &mut budget, cx.stop).map_err(query)? {
+    cx.rest_on_nets(body);
+    let faces = match classify_point_under(body, o, cx.settings.proofs, &mut budget, cx.stop)
+        .map_err(query)?
+    {
         PointClass::In(r) => return Ok(body.region(r).is_some_and(scx_brep::Region::is_solid)),
         PointClass::On(e @ (Entity::Face(_) | Entity::Edge(_) | Entity::Vertex(_))) => {
             faces_at(body, e)
@@ -713,7 +721,10 @@ fn own_rise(
     let o = at.origin();
     // Inside the body's material, the origin is on the met body's boundary only where the
     // column's cap on the datum plane passes through it: that is not the entry's rise.
-    let inside = match classify_point(body, o, &mut budget, cx.stop).map_err(query)? {
+    cx.rest_on_nets(body);
+    let inside = match classify_point_under(body, o, cx.settings.proofs, &mut budget, cx.stop)
+        .map_err(query)?
+    {
         PointClass::In(r) => body.region(r).is_some_and(scx_brep::Region::is_solid),
         _ => false,
     };
@@ -961,7 +972,9 @@ fn enclosing(
     let query = |e| fail(Feature::Hole, Stage::Make, CutCause::Query(e));
     let mut budget = cx.budget();
     let o = at.origin();
-    let class = classify_point(body, o, &mut budget, cx.stop).map_err(query)?;
+    cx.rest_on_nets(body);
+    let class =
+        classify_point_under(body, o, cx.settings.proofs, &mut budget, cx.stop).map_err(query)?;
     let in_air = match class {
         PointClass::In(r) => body.region(r).is_some_and(|r| !r.is_solid()),
         // On the body, or a class this crate does not read: not in its air.

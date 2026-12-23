@@ -33,6 +33,9 @@
 //!   where `E` ends.
 //! - (3) Where no edge of `E` from `v` ends inside the band, or the face beyond is not one
 //!   plane square to `G` or leaning back, the pin's cut on `E`'s plane stands (the caller's).
+//! - An end that meets another chamfer of the same request across `E`
+//!   ([`crate::plan::Earlier::ends`], row `PF7628`) is not read here: the two chamfers are one
+//!   corner past `E`, and a cap would leave a stub proud of the other. The pin's cut stands.
 //!
 //! SolidCraft's `hell_with_a_chamfer` (`tests/hell_chamfer.rs`) takes (2): past its corner
 //! chamfer the face at `v'` is the boss's side, along the run-out.

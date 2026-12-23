@@ -72,7 +72,8 @@ use scx_surface::{Procedural, SideMargins, Surface};
 
 use crate::breakthrough::Read;
 use crate::error::{
-    NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
+    NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, TopologyCause,
+    WallContact,
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
@@ -217,7 +218,7 @@ pub fn offset_faces(
             )))),
         ) => {
             let found = match &e {
-                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) => {
+                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }) => {
                     faces.as_slice()
                 }
                 _ => &[],
@@ -829,7 +830,9 @@ fn gate_one_loops(
         // decide, of which one may be a face turned over whole (its loop winds round the
         // other way, so the pair's enclosure is not read).
         let faces = match &refused {
-            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) => faces.clone(),
+            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }) => {
+                faces.clone()
+            }
             OffsetError::FacesUndecided { a, b, .. } => vec![*a, *b],
             _ => return Err(refused),
         };
@@ -1491,18 +1494,25 @@ fn replaced(
 ) -> OffsetError {
     let unsupported = |u| OffsetError::Unsupported(u);
     match e {
-        LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose { faces })) => {
-            match convex_reach(body, asks, budget) {
-                Ok(Some(Reach::Empty { short })) => OffsetError::Collapses { short },
-                Ok(_) => unsupported(OffsetUnsupported::TopologyChanges { faces }),
-                Err(_) => OffsetError::Exhausted,
-            }
-        }
+        LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
+            faces,
+            cause,
+        })) => match convex_reach(body, asks, budget) {
+            Ok(Some(Reach::Empty { short })) => OffsetError::Collapses { short },
+            Ok(_) => unsupported(OffsetUnsupported::TopologyChanges {
+                faces,
+                cause: Some(TopologyCause::Gap(cause)),
+            }),
+            Err(_) => OffsetError::Exhausted,
+        },
         // A face's loop crossing itself on its new surface: the face parts there, a change of
         // topology (the pin's `crossing_loops` split, #25013), which a shell builds from its
         // regions (`crate::shell`).
         LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::LoopCrossesItself { face })) => {
-            unsupported(OffsetUnsupported::TopologyChanges { faces: vec![face] })
+            unsupported(OffsetUnsupported::TopologyChanges {
+                faces: vec![face],
+                cause: Some(TopologyCause::LoopCrossesItself { face }),
+            })
         }
         LocalError::Unsupported(LocalCause::Replace(u)) => match u {
             ReplaceUnsupported::Procedural { face } => {
@@ -1817,7 +1827,10 @@ fn loop_verdict(face: FaceId, read: &Loops) -> Result<(), OffsetError> {
             contact: *contact,
         }),
         Loops::Fail | Loops::Undecided => Err(OffsetError::Unsupported(
-            OffsetUnsupported::TopologyChanges { faces: vec![face] },
+            OffsetUnsupported::TopologyChanges {
+                faces: vec![face],
+                cause: None,
+            },
         )),
     }
 }
@@ -2234,6 +2247,7 @@ fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), Offset
             return Err(OffsetError::Unsupported(
                 OffsetUnsupported::TopologyChanges {
                     faces: vec![*a, *b],
+                    cause: None,
                 },
             ));
         }

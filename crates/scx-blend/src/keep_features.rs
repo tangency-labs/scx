@@ -85,8 +85,8 @@
 //! A net goes on over its own domain first; past the domain's end it goes on along the rows' end
 //! tangents, and there *the tangents define the shape*: the drawing says nothing below a net's
 //! end. A net that is proved to be a cylinder or the like goes on as that surface, unless
-//! promotion is off. What was added is merged with the side it continues
-//! ([`crate::made_merge::carried_sides`]). Each side is proved clear of itself
+//! promotion is off. The carried boss meets the part less its bosses, grown above the support
+//! ([`boss_and_under`], row `PF7357`), so each side is one face. Each side is proved clear of itself
 //! ([`crate::side_strip`]) and of every other. A side with no such continuation (one that ends
 //! above the blend, a procedural one, tangents that meet above it) is refused by name, never cut
 //! under. The boss is carried `9/8` of the way the blend needs, so sides that meet between the two
@@ -183,7 +183,8 @@ pub enum KeepError {
     },
     /// A through cut's prism has no proved end on the fill's side (row PF5094): no round
     /// rolls on its support, a made face or its edge has no box in the support's frame, the
-    /// body did not move into that frame, or the rounds stand on both sides of the support.
+    /// body did not move into that frame, or the rounds stand on both sides of the support. Or a
+    /// boss's foot is not placed on what is put back of it.
     Unbounded {
         /// The cut's support.
         support: FaceId,
@@ -211,8 +212,9 @@ pub enum KeepError {
         sides: Vec<FaceId>,
     },
     /// The trace's planes, square to the picked edge, no longer cut the band one to one at the
-    /// edge's tight ends (row PF7256): the shape goes on, the trace does not. It names no size:
-    /// the one a trace reads there is a station's, not the shape's.
+    /// edge's tight ends: the shape goes on, the trace does not. A rim that is one edge is traced on
+    /// its balls' centre ellipse there (row PF7256), so this is a rim still in several. It names no
+    /// size: the one a trace reads there is a station's, not the shape's.
     Planes {
         /// The first picked edge of the rim.
         edge: scx_brep::EdgeId,
@@ -257,10 +259,10 @@ impl core::fmt::Display for KeepError {
             Self::Planes { .. } => write!(
                 f,
                 "the band is traced on planes square to the edge, which do not cut it one to one \
-                 at the edge's tight ends (row PF7256)"
+                 at the edge's tight ends"
             ),
             Self::Unbounded { why: Some(e), .. } => {
-                write!(f, "a through cut's prism has no proved end: {e}")
+                write!(f, "what a kept feature reaches is not read: {e}")
             }
             Self::Unbounded { why: None, .. } => {
                 write!(
@@ -490,7 +492,7 @@ pub(crate) fn ahead(
                 // docs); none on any other support. A law's is read per footprint below,
                 // unless it is a strip `LawWidth` reads.
                 let surface = face.surface();
-                let band = match (along, normal, strip) {
+                let band = match (along, normal, strip.clone()) {
                     (Along::Line(dir), Some(_), Some(w)) => {
                         Some(Band::strip(a, b, dir, foot, Across::Law(w)))
                     }
@@ -778,7 +780,7 @@ fn widest(
     footbox: Extent3d,
 ) -> Option<Size> {
     let (ta, tb) = (interval.min(), interval.max());
-    let law = l.on(edge, [ta, tb], ends).ok()?;
+    let law = l.on(edge, curve, [ta, tb], ends).ok()?;
     let whole = vec![[ta, tb]];
     let spans = match curve {
         Curve::Line(_) => {
@@ -889,7 +891,7 @@ enum Band {
 }
 
 /// How a band's last slab, the one across from the edge, keeps a footprint ([`Band::holds`]).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Across {
     /// Whole inside, by more than the zone each side.
     Whole,
@@ -910,7 +912,7 @@ enum Across {
 /// A law's band width along a straight edge between planes: the setback at the wedge is the
 /// law's value times `per` ([`crate::size::law_at_wedge`]: a radius over `tan(a / 2)`, a chord
 /// width over `2 sin(a / 2)`), and the edge parameter is `t0 + s dt` at `s` along the band.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct LawWidth {
     law: scx_surface::blend::Law,
     t0: f64,
@@ -966,14 +968,14 @@ impl LawWidth {
             return None;
         };
         let (ta, tb) = (interval.min(), interval.max());
-        let law = l.on(edge, [ta, tb], ends).ok()?;
+        let law = l.on(edge, curve, [ta, tb], ends).ok()?;
         let length = (curve.point(tb) - a).length();
         if length.is_nan() || length <= 0.0 {
             return None;
         }
         // the setback is linear in the law's value: read it where the law is at its middle
         let tm = 0.5 * (ta + tb);
-        let at = crate::size::law_at_wedge(law, edge, tm, wedge).ok()?;
+        let at = crate::size::law_at_wedge(&law, edge, tm, wedge).ok()?;
         let per = at.setbacks[0] / law.at(tm);
         per.is_finite().then_some(Self {
             law,
@@ -2457,6 +2459,7 @@ pub(crate) fn blend_kept(
     };
     // the bosses alone, by the body's own ids: the body less the body without its features
     let mut stood: Option<Brep> = None;
+    let mut unbossed: Option<Brep> = None;
     for f in &kept.features {
         let Some(Column {
             frame,
@@ -2541,9 +2544,9 @@ pub(crate) fn blend_kept(
                 face: other.face,
             }));
         }
-        let mut carried: Vec<(FaceId, Vec<FaceId>)> = Vec::new();
+        let mut plugs = None;
         let (mut column, cap) = if let Some(c) = sloped {
-            carried = c.sides;
+            plugs = c.plugs;
             (c.body, Some(c.cap))
         } else {
             let region = Region::new(segs.clone(), Vec::new(), cx.doc.resolution())
@@ -2578,18 +2581,59 @@ pub(crate) fn blend_kept(
         // perf: SD92: a boss with a polynomial NURBS footprint makes NURBS walls on both the
         // boss and its column; these two Booleans then cost 47.7G instructions for the 4-span
         // spline boss under a round r 8 (main refused it at 0.325G; pin figure owed)
-        let mut tool = boolean(body, &column, BooleanOp::Intersect, cx)
-            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-        // past a gap in the part the column holds nothing of what the boss stands on
-        if tool.body.regions().filter(|r| r.is_solid()).count() > 1 {
-            let told = with_boss(&tool.body, walls, &tool.changes, cx)?;
-            tool.body = told.ok_or_else(|| {
-                refuse(f.support)(KeepError::SidesNotTold {
-                    support: f.support,
-                    sides: walls.clone(),
+        let tool = if let Some(s) = slopes {
+            // a part with its bosses gone, so no wall of the carried boss is a wall of it
+            let part = match &unbossed {
+                Some(part) => part,
+                None => unbossed.insert(without_bosses(body, &deleted.body, kept, cx)?),
+            };
+            let (tool, spent) = boss_and_under(
+                part,
+                (&column, column.bounding_box().unwrap_or(whole)),
+                frame,
+                cx,
+            )
+            .map_err(refuse(f.support))?;
+            work += spent;
+            let told = piece_at_foot(body, &tool.body, &s.rim, f.support, cx)?;
+            match (told, &plugs) {
+                // a bore that ends on the support is open down to it
+                (Some(held), Some(plugs)) => {
+                    let open = boolean(&held, plugs, BooleanOp::Subtract, cx)
+                        .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+                    work += open.report.work;
+                    let bored = operand_origins(open.changes, |_| vec![Origin::Free]);
+                    Some(Kit {
+                        changes: tool.changes.then(bored, &open.body, |o| o),
+                        body: open.body,
+                    })
+                }
+                (told, _) => told.map(|body| Kit { body, ..tool }),
+            }
+        } else {
+            let done = boolean(body, &column, BooleanOp::Intersect, cx)
+                .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+            work += done.report.work;
+            let mut tool = Kit {
+                body: done.body,
+                changes: done.changes,
+            };
+            // past a gap in the part the column holds nothing of what the boss stands on
+            if tool.body.regions().filter(|r| r.is_solid()).count() > 1 {
+                with_boss(&tool.body, walls, &tool.changes, cx)?.map(|body| {
+                    tool.body = body;
+                    tool
                 })
-            })?;
-        }
+            } else {
+                Some(tool)
+            }
+        };
+        let tool = tool.ok_or_else(|| {
+            refuse(f.support)(KeepError::SidesNotTold {
+                support: f.support,
+                sides: walls.clone(),
+            })
+        })?;
         let step = boolean(&at, &tool.body, BooleanOp::Union, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
         if let (Some(cap), Some(s)) = (cap, slopes) {
@@ -2599,15 +2643,18 @@ pub(crate) fn blend_kept(
                 return Err(refuse(f.support)(s.open(f.support, None)));
             }
         }
-        work += tool.report.work + step.report.work;
-        let sides: Vec<[Vec<FaceId>; 2]> = carried
-            .iter()
-            .map(|(w, added)| {
-                [tool.changes.faces.kept(*w), from_tool(&tool.changes, added)]
-                    .map(|fs| from_tool(&step.changes, &fs))
-            })
-            .collect();
-        // the tool's entities stand for the body's they came from, where the round left them
+        work += step.report.work;
+        // the tool's entities stand for the body's they came from, where the round left them. A part
+        // less its bosses may have ids of its own, which name nothing here
+        let ours = |e: Entity| {
+            let has = match e {
+                Entity::Face(x) => body.face(x).is_some(),
+                Entity::Edge(x) => body.edge(x).is_some(),
+                Entity::Vertex(x) => body.vertex(x).is_some(),
+                _ => false,
+            };
+            if has { live(&at, e) } else { Origin::Free }
+        };
         let of_tool = |e: Entity| -> Vec<Origin> {
             let created = match e {
                 Entity::Face(x) => tool.changes.faces.origins(x),
@@ -2619,21 +2666,19 @@ pub(crate) fn blend_kept(
                 Some(os) => os
                     .iter()
                     .map(|o| match o {
-                        Origin::Face(x) => live(&at, Entity::Face(*x)),
-                        Origin::Edge(x) => live(&at, Entity::Edge(*x)),
-                        Origin::Vertex(x) => live(&at, Entity::Vertex(*x)),
+                        Origin::Face(x) => ours(Entity::Face(*x)),
+                        Origin::Edge(x) => ours(Entity::Edge(*x)),
+                        Origin::Vertex(x) => ours(Entity::Vertex(*x)),
                         _ => Origin::Free,
                     })
                     .collect(),
-                None => vec![live(&at, e)],
+                None => vec![ours(e)],
             }
         };
         let mapped = operand_origins(step.changes, of_tool);
         carry_made(&mut made, &mut fills, &mapped, &step.body);
         changes = changes.then(mapped, &step.body, |o| o);
-        let mut budget = cx.budget();
-        (at, changes) =
-            crate::made_merge::carried_sides(step.body, changes, &sides, &mut budget, cx)?;
+        at = step.body;
     }
     // the through cuts: the round less its fill in each cut's prism, `R0 \ (C \ B)`
     for f in &kept.features {
@@ -2685,8 +2730,8 @@ pub(crate) fn blend_kept(
                 }
             }
         }
-        let Heights { fill, inward, sign } = fill_heights(body, &at, &made, f, &exits, reach, cx)
-            .map_err(|e| refuse(f.support)(e))?;
+        let Heights { fill, inward, sign } =
+            fill_heights(body, &at, &made, f, &exits, reach, cx).map_err(refuse(f.support))?;
         let span = if sign > 0.0 {
             Span::new(Length::from_mm(-inward), Length::from_mm(fill))
         } else {
@@ -2770,6 +2815,154 @@ fn with_boss(
     }
 }
 
+/// What a boss puts back: the body, and its changes from the part.
+struct Kit {
+    body: Brep,
+    changes: Changes,
+}
+
+/// `body` with the bosses of `kept` gone and its cuts there, by the body's ids: `bare`, `body`
+/// without any feature, where none is a cut.
+///
+/// # Errors
+///
+/// [`InsertError::Kept`] where the bosses' faces are not deleted.
+fn without_bosses(
+    body: &Brep,
+    bare: &Brep,
+    kept: &Kept,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, InsertError> {
+    let bosses = || kept.features.iter().filter(|f| f.column.is_some());
+    let Some(first) = bosses().next() else {
+        return Ok(bare.clone());
+    };
+    if bosses().count() == kept.features.len() {
+        return Ok(bare.clone());
+    }
+    let gone: Vec<FaceId> = bosses().flat_map(|f| f.faces.clone()).collect();
+    match scx_local::delete_faces(body, &gone, cx) {
+        Ok(done) => Ok(done.body),
+        Err(e) => Err(InsertError::Kept {
+            face: first.support,
+            cause: KeepError::Delete(e),
+        }),
+    }
+}
+
+/// The boss `carried` ([`carried_boss`]) above its support and, below it, what of `part` (the body
+/// less its bosses) lies inside its sides, with the changes from `part`: `carried` met with `part`
+/// grown by a block above the support that holds the boss. The block hides nothing of `carried`, and
+/// the two operands share no wall, so where the drawing cut the boss's outline does not matter
+/// (row `PF7357`). `held` holds `carried`.
+///
+/// # Errors
+///
+/// The block's and the Booleans'.
+fn boss_and_under(
+    part: &Brep,
+    (carried, held): (&Brep, Extent3d),
+    frame: &Frame,
+    cx: &mut Cx<'_>,
+) -> Result<(Kit, u64), KeepError> {
+    // as little of the part beside the boss as its box leaves
+    let spare = held.max_length() / 8.0;
+    let mut span = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
+    for c in corners(held) {
+        let w = c - frame.origin();
+        for (s, axis) in span.iter_mut().zip([frame.x(), frame.y(), frame.z()]) {
+            let at = w.dot(axis.into());
+            grow(s, at - spare, at + spare);
+        }
+    }
+    let [[x0, x1], [y0, y1], [_, top]] = span;
+    let [a, b, c, d] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[u, v]| Point2::new(u, v));
+    let sides = vec![
+        Segment::line(a, b),
+        Segment::line(b, c),
+        Segment::line(c, d),
+        Segment::line(d, a),
+    ];
+    let rect = Region::new(sides, Vec::new(), cx.doc.resolution())
+        .map_err(|e| KeepError::Make(e.into()))?;
+    let up = Span::new(Length::from_mm(0.0), Length::from_mm(top));
+    let block = extrude(&rect, frame, up, cx).map_err(KeepError::Make)?.body;
+    let grown = boolean(part, &block, BooleanOp::Union, cx).map_err(KeepError::Boolean)?;
+    let met =
+        boolean(&grown.body, carried, BooleanOp::Intersect, cx).map_err(KeepError::Boolean)?;
+    let work = grown.report.work + met.report.work;
+    let changes =
+        operand_origins(grown.changes, |_| vec![Origin::Free]).then(met.changes, &met.body, |o| o);
+    Ok((
+        Kit {
+            body: met.body,
+            changes,
+        },
+        work,
+    ))
+}
+
+/// Of `tool` ([`boss_and_under`]), the piece the boss stands on, the one its foot's edges in `body`
+/// lie on the side of: past a gap in the part the carried sides hold other pieces. `None` where the
+/// foot lies on none or on several.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn piece_at_foot(
+    body: &Brep,
+    tool: &Brep,
+    rim: &[scx_brep::EdgeId],
+    support: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    if tool.regions().filter(|r| r.is_solid()).count() < 2 {
+        return Ok(Some(tool.clone()));
+    }
+    let mut held = None;
+    let mut budget = cx.budget();
+    for &e in rim {
+        let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape)
+        else {
+            continue;
+        };
+        let p = curve.point(0.5 * (interval.min() + interval.max()));
+        let side = match scx_bodyq::classify_point(tool, p, &mut budget, cx.stop) {
+            Ok(scx_bodyq::PointClass::On(Entity::Face(f))) => f,
+            Ok(_) => return Ok(None),
+            Err(e) => match e.kind() {
+                kind @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => {
+                    return Err(crate::carry_on::stopped(kind, cx));
+                }
+                ErrorKind::Defect => {
+                    return Err(InsertError::Kept {
+                        face: support,
+                        cause: KeepError::Unbounded {
+                            support,
+                            why: Some(e),
+                        },
+                    });
+                }
+                _ => return Ok(None),
+            },
+        };
+        let solid = tool
+            .face(side)
+            .into_iter()
+            .flat_map(|f| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region()))
+            .find(|r| r.is_solid())
+            .map(scx_brep::Region::id);
+        if solid.is_none() || held.is_some_and(|h| solid != Some(h)) {
+            return Ok(None);
+        }
+        held = solid;
+    }
+    match held {
+        Some(one) => crate::carry_on::piece(tool, one, cx),
+        None => Ok(None),
+    }
+}
+
 /// Whether the sides `walls` of `boss`, carried on, are proved to keep clear of each other but at
 /// the edges they share, and none of them to turn over its own edge.
 ///
@@ -2818,13 +3011,14 @@ enum Clear {
 /// `boss`, cut off at its foot by the face `cap`, with the pockets that open there filled: a bore
 /// down to the support has its floor there, so its wall is no side to carry on, and what lies below
 /// that floor stays with the rest under the boss. The filled boss is proved to hold all of the boss.
+/// With what filled them, if any: the bore is open above its floor.
 fn foot_filled(
     boss: Brep,
     cap: FaceId,
     s: &Slopes,
     support: FaceId,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, FaceId), InsertError> {
+) -> Result<(Brep, FaceId, Option<Brep>), InsertError> {
     let refuse = |cause| InsertError::Kept {
         face: support,
         cause,
@@ -2840,7 +3034,7 @@ fn foot_filled(
         .filter(|&f| f != cap)
         .collect();
     if pockets.is_empty() {
-        return Ok((boss, cap));
+        return Ok((boss, cap, None));
     }
     let pockets: Vec<FaceId> = pockets.into_iter().collect();
     let filled = scx_local::delete_faces(&boss, &pockets, cx)
@@ -2849,7 +3043,11 @@ fn foot_filled(
         .map_err(|e| refuse(KeepError::Boolean(e)))?;
     let cap = filled.changes.faces.kept(cap).first().copied();
     match cap {
-        Some(cap) if !lost.body.regions().any(scx_brep::Region::is_solid) => Ok((filled.body, cap)),
+        Some(cap) if !lost.body.regions().any(scx_brep::Region::is_solid) => {
+            let plugs = boolean(&filled.body, &boss, BooleanOp::Subtract, cx)
+                .map_err(|e| refuse(KeepError::Boolean(e)))?;
+            Ok((filled.body, cap, Some(plugs.body)))
+        }
         _ => Err(refuse(s.unsure(support))),
     }
 }
@@ -2859,8 +3057,8 @@ struct Carried {
     body: Brep,
     /// The face it was cut off by.
     cap: FaceId,
-    /// Each side by the input's id, with its faces here.
-    sides: Vec<(FaceId, Vec<FaceId>)>,
+    /// What fills the pockets that opened at its foot, above the support ([`foot_filled`]).
+    plugs: Option<Brep>,
 }
 
 /// The boss with the sides `s` out of `alone` (the body's bosses, by the body's own ids), the
@@ -2890,7 +3088,7 @@ fn carried_boss(
         .flat_map(|e| e.fins().map(|fin| fin.face).collect::<Vec<_>>())
         .find(|f| !s.walls.contains(f))
         .ok_or_else(|| refuse(None))?;
-    let (boss, cap) = foot_filled(boss, cap, s, support, cx)?;
+    let (boss, cap, plugs) = foot_filled(boss, cap, s, support, cx)?;
     let past = reach * (1.0 + 1.0 / 8.0);
     let depth = s
         .meet
@@ -2905,12 +3103,11 @@ fn carried_boss(
         .first()
         .copied()
         .ok_or_else(|| refuse(None))?;
-    let sides: Vec<(FaceId, Vec<FaceId>)> = s
+    let walls: Vec<FaceId> = s
         .walls
         .iter()
-        .map(|&w| (w, moved.changes.faces.kept(w)))
+        .flat_map(|&w| moved.changes.faces.kept(w))
         .collect();
-    let walls: Vec<FaceId> = sides.iter().flat_map(|(_, fs)| fs.clone()).collect();
     let zone = moved.body.resolution().zone().mm();
     let mut budget = cx.budget();
     // what the blend leaves of the sides ends within `reach`, short of the face moved down
@@ -2924,7 +3121,7 @@ fn carried_boss(
         Clear::Yes => Ok(Carried {
             body: moved.body,
             cap,
-            sides,
+            plugs,
         }),
         Clear::Meet => Err(refuse(None)),
         Clear::Unsure => Err(unsure()),

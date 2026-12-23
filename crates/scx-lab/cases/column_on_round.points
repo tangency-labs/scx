@@ -1,0 +1,186 @@
+points 1
+pin bce254529d
+
+point chamfer_1
+  note The column's edge chamfered 1, down to the foot of its side: it ends on the cube's top.
+  mode sample
+  param blend chamfer
+  param d 1.0
+  param front rounded
+  param front_r 9.0
+  param nurbs off
+  pin {"area":2755.513805035272,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":8821.172512351932}
+  expect match
+
+point chamfer_1_nurbs
+  note NURBS twin of chamfer_1: The column's edge chamfered 1, down to the foot of its side: it ends on the cube's top.
+  mode sample
+  param blend chamfer
+  param d 1.0
+  param front rounded
+  param front_r 9.0
+  param nurbs on
+  pin {"area":2755.513805035272,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":8821.172512351934}
+  expect match
+
+point chamfer_2
+  note The column's edge chamfered 2, past the foot of its side: it goes on down to the cube's round (PF7133).
+  mode sample
+  param blend chamfer
+  param d 2.0
+  param front rounded
+  param front_r 9.0
+  param nurbs off
+  pin {"area":2749.6559406590027,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8806.172512351934}
+  expect truth 8806.167876988 tol 0.000001 bug chamfer-stops-above-the-face-its-end-runs-on-into
+
+point chamfer_2_nurbs
+  note NURBS twin of chamfer_2: The column's edge chamfered 2, past the foot of its side: it goes on down to the cube's round (PF7133).
+  mode sample
+  param blend chamfer
+  param d 2.0
+  param front rounded
+  param front_r 9.0
+  param nurbs on
+  pin {"area":2749.6559406590027,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8806.172512351932}
+  expect truth 8806.167876988 tol 0.000001 bug chamfer-stops-above-the-face-its-end-runs-on-into
+
+point chamfer_5
+  note The column's edge chamfered 5, past the foot of its side: it goes on down to the cube's round (PF7133).
+  mode sample
+  param blend chamfer
+  param d 5.0
+  param front rounded
+  param front_r 9.0
+  param nurbs off
+  pin {"area":2732.082347530196,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8701.172512351932}
+  expect truth 8699.962572204 tol 0.000001 bug chamfer-stops-above-the-face-its-end-runs-on-into
+
+point chamfer_5_nurbs
+  note NURBS twin of chamfer_5: The column's edge chamfered 5, past the foot of its side: it goes on down to the cube's round (PF7133).
+  mode sample
+  param blend chamfer
+  param d 5.0
+  param front rounded
+  param front_r 9.0
+  param nurbs on
+  pin {"area":2732.082347530196,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8701.172512351932}
+  expect truth 8699.962572204 tol 0.000001 bug chamfer-stops-above-the-face-its-end-runs-on-into
+
+point chamfer_9
+  note The column's edge chamfered 9, past the foot of its side: it goes on down to the cube's round (PF7133).
+  mode sample
+  param blend chamfer
+  param d 9.0
+  param front rounded
+  param front_r 9.0
+  param nurbs off
+  pin {"area":2708.6508900251197,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8421.172512351932}
+  expect truth 8400.228318575 tol 0.000001 bug chamfer-stops-above-the-face-its-end-runs-on-into
+
+point chamfer_9_nurbs
+  note NURBS twin of chamfer_9: The column's edge chamfered 9, past the foot of its side: it goes on down to the cube's round (PF7133).
+  mode sample
+  param blend chamfer
+  param d 9.0
+  param front rounded
+  param front_r 9.0
+  param nurbs on
+  pin {"area":2708.650890025119,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8421.172512351932}
+  expect truth 8400.228318575 tol 0.000001 bug chamfer-stops-above-the-face-its-end-runs-on-into
+
+point chamfer_10
+  note The column's edge chamfered 10, past the foot of its side: it goes on down to the cube's round, the side taken whole (PF7133).
+  mode sample
+  param blend chamfer
+  param d 10.0
+  param front rounded
+  param front_r 9.0
+  param nurbs off
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":4,"outcome":"TooLarge","rank":0,"volume":null}
+  expect truth 8291.227773469 tol 0.000001 bug chamfer-stops-above-the-face-its-end-runs-on-into
+
+point chamfer_10_nurbs
+  note NURBS twin of chamfer_10: The column's edge chamfered 10, past the foot of its side: it goes on down to the cube's round, the side taken whole (PF7133). On NURBS faces scx refuses the chamfer as wide as the side.
+  row PF7094
+  mode sample
+  param blend chamfer
+  param d 10.0
+  param front rounded
+  param front_r 9.0
+  param nurbs on
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":4,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"geom_passes_over_end_face","node":4,"outcome":"geom_passes_over_end_face","rank":0,"volume":null}
+  twin scx PF7094 verdict right=analytic
+  equivalence required the exact NURBS part is the same solid as the analytic one, so the chamfer must give the same body on both.
+
+point round_9
+  note The column's edge rounded 9, past the foot of its side: the ball rolls on down to the cube's round (PF6353).
+  mode sample
+  param blend round
+  param d 9.0
+  param front rounded
+  param front_r 9.0
+  param nurbs off
+  pin {"area":2722.7433388230816,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8652.345024703865}
+  expect truth 8648.498542 tol 0.00001 bug round-never-rolls-down-past-its-foot
+
+point round_9_nurbs
+  note NURBS twin of round_9: The column's edge rounded 9, past the foot of its side: the ball rolls on down to the cube's round (PF6353).
+  mode sample
+  param blend round
+  param d 9.0
+  param front rounded
+  param front_r 9.0
+  param nurbs on
+  pin {"area":2722.743182378232,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":8652.345024703867}
+  expect truth 8648.498542 tol 0.00001 bug round-never-rolls-down-past-its-foot
+
+point round_10
+  note The column's edge rounded 10, past the foot of its side: the ball rolls on down to the cube's round (PF6353).
+  mode sample
+  param blend round
+  param d 10.0
+  param front rounded
+  param front_r 9.0
+  param nurbs off
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":4,"outcome":"NoRoom","rank":0,"volume":null}
+  expect truth 8605.17429 tol 0.00001 bug round-never-rolls-down-past-its-foot
+
+point round_10_nurbs
+  note NURBS twin of round_10: The column's edge rounded 10, past the foot of its side: the ball rolls on down to the cube's round (PF6353). On NURBS faces scx refuses the round as wide as the side.
+  row PF7094
+  mode sample
+  param blend round
+  param d 10.0
+  param front rounded
+  param front_r 9.0
+  param nurbs on
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":4,"outcome":"NoRoom","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"geom_passes_over_end_face","node":4,"outcome":"geom_passes_over_end_face","rank":0,"volume":null}
+  twin scx PF7094 verdict right=analytic
+  equivalence required the exact NURBS part is the same solid as the analytic one, so the round must give the same body on both.
+
+point sharp_chamfer_9
+  note The cube's front edge left sharp: the side ends at the cube's top for good, and so does the chamfer of 9, 9000 - 405.
+  mode sample
+  param blend chamfer
+  param d 9.0
+  param front sharp
+  param front_r 9.0
+  param nurbs off
+  pin {"area":2747.2792206135787,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":8595.0}
+  expect match
+
+point sharp_chamfer_9_nurbs
+  note NURBS twin of sharp_chamfer_9: The cube's front edge left sharp: the side ends at the cube's top for good, and so does the chamfer of 9, 9000 - 405.
+  mode sample
+  param blend chamfer
+  param d 9.0
+  param front sharp
+  param front_r 9.0
+  param nurbs on
+  pin {"area":2747.2792206135787,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":8595.000000000002}
+  expect match

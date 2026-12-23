@@ -18,8 +18,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, InsertError, KeepError, Size,
-    blend, blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, InsertError, Size, blend,
+    blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, Origin};
@@ -197,6 +197,7 @@ fn both_edges_past_the_rims_end() {
         (Post::Cone, 27.0, 0.3, ball(6.0), 19_213.454_50, true),
         (Post::Cone, 21.0, 0.5, ball(2.0), 17_266.214_87, true),
         (Post::Cone, 21.0, 0.8, ball(3.5), 16_619.685_37, true),
+        (Post::Cone, 23.0, 0.8, flat(3.0), 14_910.483_1, false),
         (Post::Cone, 25.0, 0.1, ball(2.0), 19_187.209_46, true),
         (Post::Cone, 25.0, 0.8, ball(6.0), 18_128.448_79, true),
         (Post::Cylinder, 40.0, 0.3, ball(4.0), 12_255.759_14, true),
@@ -372,6 +373,31 @@ fn a_corner_pick_keeps_the_corners_path() {
     }
 }
 
+/// Both edges chamfered on a higher cut, a little of the flat left, at sizes past 2.305 or so that
+/// were refused at the corners (row PF7431): the two bands' rails on the slanted face cross inside
+/// what is traced of them, but were first run on far past it, where they cross again nearer the
+/// corner. Volumes by the integral.
+#[test]
+fn chamfers_whose_rails_cross_twice_when_run_on() {
+    for (h, d, truth) in [
+        (27.0, 2.31, 19_174.563_9),
+        (27.0, 2.4, 19_165.957_1),
+        (26.9, 2.4, 19_154.731_4),
+    ] {
+        let s = slanted(Post::Cone, h, 0.3, 0.0);
+        let out = built("run on", &s.body, s.around(), flat(d), Proofs::Sample);
+        near(&format!("h {h} chamfer {d}"), &out, truth, 2e-3);
+    }
+    // at h 27.1 the bands' feet meet at 2.286, so 2.4 leaves none of the slanted face
+    let s = slanted(Post::Cone, 27.1, 0.3, 0.0);
+    let past = run(&s.body, s.around(), flat(2.4), Proofs::Sample);
+    assert!(
+        matches!(past, Err(InsertError::TooLarge { .. })),
+        "{:?}",
+        past.err()
+    );
+}
+
 /// The slanted face is used up at chamfer 6.388, where the wall's band's foot on it meets the
 /// crease's.
 #[test]
@@ -382,15 +408,17 @@ fn past_the_slanted_face_is_refused_by_size() {
     let (rim, turn) = (s.wall[1], fmath::cos(fmath::atan(0.3)));
     let most = rim / (2.0 * turn);
     assert!((most - 6.388).abs() < 5e-4, "{most}");
-    // under it the trace's planes stop cutting the band one to one at the ellipse's tight ends
-    // (row PF7256): a limit of the method, which names no size
-    for how in [flat(6.0), ball(12.0)] {
-        match run(&s.body, s.around(), how.clone(), Proofs::Sample) {
-            Err(InsertError::WholeRim {
-                cause: KeepError::Planes { .. },
-                ..
-            }) => {}
-            x => panic!("{how:?}: {:?}", x.err()),
+    // under it the ball passes the tightest bend of the ellipse, where planes square to the edge
+    // stop cutting the band one to one, and the band is traced on the ball's centre ellipse (row
+    // PF7256). Volumes by the integral
+    for (how, truth) in [(flat(6.0), 17_088.498_0), (ball(12.0), 18_304.105_9)] {
+        for proofs in MODES {
+            let out = built("large", &s.body, s.around(), how.clone(), proofs);
+            let v = vol(&out);
+            assert!(
+                (v - truth).abs() < 2e-3,
+                "{how:?} {proofs:?}: {v}, not {truth}"
+            );
         }
     }
     // nor is a smaller size named as the largest just under it, whatever the trace refuses there
@@ -402,12 +430,12 @@ fn past_the_slanted_face_is_refused_by_size() {
             made.err()
         );
     }
-    // past it, near or far: too large, at the place where the two feet meet. No size is named: the
-    // largest that leaves some of the face is one the trace does not build (row PF7256)
+    // past it, near or far: too large, at the place where the two feet meet, and the size named is
+    // the largest just under it, which builds (row PF7256)
     for over in [most + 0.05, 9.0] {
         match run(&s.body, s.around(), flat(over), Proofs::Sample) {
             Err(InsertError::TooLarge { fits, site, .. }) => {
-                assert!(fits == 0.0, "{over}: {fits}");
+                assert!(fits < most && fits > most - 0.01, "{over}: {fits}");
                 let at = site.unwrap().at.unwrap();
                 assert!((at.y - 0.5 * rim).abs() < 1e-3, "{over}: {at:?}");
             }

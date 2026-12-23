@@ -15,7 +15,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Collapse, CollapseCause, Net, NurbsSurface, ParamAxis};
 
 use super::*;
 use crate::procedural::{Definition, NetProof, Procedural};
@@ -182,7 +182,15 @@ fn an_offsets_net_is_shared_not_copied() {
     assert!(bound <= AIM);
     let own = Arc::clone(o.shared_net());
     let face = Surface::Procedural(Arc::new(p));
-    let (read, gap) = crate::read_as(&face, &over, AIM);
+    let (read, gap) = crate::read_as(
+        &face,
+        &over,
+        AIM,
+        Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let Surface::Nurbs(n) = read.as_ref() else {
         panic!("not read as its net")
     };
@@ -2842,22 +2850,15 @@ fn sampled_blind(base: &Surface, d: f64, over: Extent2d) -> Surface {
     Surface::Procedural(Arc::new(p))
 }
 
-/// Row PF7055 (review 1222pD): a net fitted under Sample states twice what it saw at its
-/// samples. A sheet 100 square at `z = 0`, a bump 9 wide on it between them, moved 1 up: the
-/// net is the flat sheet at `z = 1`, its estimate a rounding, and the offset's own point at
-/// the bump's top (`B + N`, `N` upright there by symmetry) stands clear above it. The
-/// certified box, the pieces' boxes and the range along `z` read the definition and hold every
-/// point; the net widened by its estimate does not (the box before the row). Away from the bump
-/// the box is as tight as the sheet: `z = 1` to a rounding.
-#[test]
-fn a_deferred_offsets_box_holds_what_its_samples_missed() {
+/// A sheet 100 square at `z = 0`, a bump `high` and 9 wide on it between the first fit's samples.
+fn bump_sheet(high: f64) -> Surface {
     let g = blind_places();
     let points = g
         .iter()
         .enumerate()
         .flat_map(|(i, &x)| {
             g.iter().enumerate().map(move |(j, &y)| {
-                let z = if i == 5 && j == 5 { 1.0 } else { 0.0 };
+                let z = if i == 5 && j == 5 { high } else { 0.0 };
                 [100.0 * x, 100.0 * y, z]
             })
         })
@@ -2869,7 +2870,19 @@ fn a_deferred_offsets_box_holds_what_its_samples_missed() {
         None,
     )
     .unwrap();
-    let base = Surface::Nurbs(Arc::new(n));
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// Row PF7055 (review 1222pD): a net fitted under Sample states twice what it saw at its
+/// samples. A sheet 100 square at `z = 0`, a bump 9 wide on it between them, moved 1 up: the
+/// net is the flat sheet at `z = 1`, its estimate a rounding, and the offset's own point at
+/// the bump's top (`B + N`, `N` upright there by symmetry) stands clear above it. The
+/// certified box, the pieces' boxes and the range along `z` read the definition and hold every
+/// point; the net widened by its estimate does not (the box before the row). Away from the bump
+/// the box is as tight as the sheet: `z = 1` to a rounding.
+#[test]
+fn a_deferred_offsets_box_holds_what_its_samples_missed() {
+    let base = bump_sheet(1.0);
     let whole = boxed(0.0, 0.0, 1.0, 1.0);
     let s = sampled_blind(&base, 1.0, whole);
     let Surface::Procedural(p) = &s else {
@@ -2954,4 +2967,244 @@ fn a_deferred_offsets_box_holds_what_its_samples_missed_on_every_turn() {
     }
     let (a, b) = (belt(0.0, 0.5), belt(4.0, 4.5));
     assert!(a.min().distance(b.min()).max(a.max().distance(b.max())) < 1e-9);
+}
+
+/// Row PF7071: the gap a net's estimate stands for, proved. The sheet with the bump its samples
+/// missed: the certificate holds the largest distance of the definition from the net, 0.37, and
+/// is under twice it; the flat sheet's is within the aim. The net is read as the face under
+/// Sample either way (its estimate is a rounding), under Prove only where the proof is within
+/// the zone, else the face stands for itself. A second ask gives the same number for the same
+/// work, and so does a copy that was never asked; a spent budget keeps nothing.
+#[test]
+fn a_deferred_nets_gap_is_proved_once_and_charged_every_time() {
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    let zone = 1e-5;
+    for (high, missed) in [(0.0, false), (1.0, true)] {
+        let s = sampled_blind(&bump_sheet(high), 1.0, whole);
+        let Surface::Procedural(p) = &s else {
+            unreachable!()
+        };
+        let read = |s: &Surface, proofs: Proofs| {
+            let mut budget = Budget::unlimited();
+            let (read, gap) =
+                crate::read_as(s, &whole, zone, proofs, &mut budget, &Stop::new()).unwrap();
+            (matches!(*read, Surface::Nurbs(_)), gap, budget.used())
+        };
+        let unasked = Surface::Procedural(Arc::new(Procedural::clone(p)));
+        assert_eq!(read(&s, Proofs::Sample), (true, p.net_pad(), 0));
+        // the certified readers of the net have no bound to widen it by
+        assert!(s.hulls().is_none() && s.hulls_over(&whole).is_none());
+        assert!(s.bezier_patches().is_none() && s.pieces_about(&whole, Point3::ORIGIN).is_none());
+
+        let spent = p.proved_gap(&mut Budget::new(1), &Stop::new());
+        assert!(
+            matches!(spent, Err(SurfaceError::Exhausted(_))),
+            "{spent:?}"
+        );
+        let stopped = || {
+            let stop = Stop::new();
+            stop.set();
+            let mut budget = Budget::unlimited();
+            let asked = p.proved_gap(&mut budget, &stop);
+            assert_eq!(asked, Err(SurfaceError::Stopped));
+            assert_eq!(budget.used(), 0);
+        };
+        stopped();
+
+        let mut budget = Budget::unlimited();
+        let gap = p.proved_gap(&mut budget, &Stop::new()).unwrap();
+        // a set stop is met with the proof kept too, and so is a budget short of its work
+        stopped();
+        let spent = p.proved_gap(&mut Budget::new(1), &Stop::new());
+        assert!(
+            matches!(spent, Err(SurfaceError::Exhausted(_))),
+            "{spent:?}"
+        );
+        let apart = grid(boxed(0.23, 0.23, 0.32, 0.32), 40)
+            .into_iter()
+            .map(|uv| {
+                let on = p.net().point([uv.x, uv.y], [Approach::Above; 2]).unwrap();
+                s.point(uv).distance(Point3::new(on[0], on[1], on[2]))
+            })
+            .fold(0.0, f64::max);
+        assert!(apart <= gap, "{apart} {gap}");
+        if missed {
+            assert!(apart > 0.3 && gap < 2.0 * apart, "{apart} {gap}");
+        } else {
+            assert!(gap <= zone, "{gap}");
+        }
+        let first = read(&s, Proofs::Prove);
+        assert_eq!(first.0, !missed);
+        assert_eq!(first.1, if missed { 0.0 } else { gap });
+        assert!(first.2 > 0 && first.2 == budget.used(), "{first:?}");
+        assert_eq!(first, read(&s, Proofs::Prove));
+        assert_eq!(first, read(&unasked, Proofs::Prove));
+        // what was asked is no part of the value
+        assert_eq!(s, sampled_blind(&bump_sheet(high), 1.0, whole));
+    }
+}
+
+/// Row PF7071 (review 1222yP): a net whose weights are one number is read as the rational
+/// surface it is, made of its stored products. The unit square at `z = 0` moved by `d =
+/// 1.00003`, its written net the square at `z = d`: at weight 1 it is the offset. At `2^-1060`
+/// a product keeps 14 bits, `w d` rounds to `w`, and the net lies at `z = 1`, 3e-5 off, past the
+/// zone. Prove states no less than that and reads the face itself; a net not deferred is not
+/// certified within what it claims.
+#[test]
+fn a_net_of_one_tiny_weight_is_bounded_by_its_stored_products() {
+    let (d, zone) = (1.00003, 1e-5);
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    let square = |z: f64, w: Option<f64>| {
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0.0, 0.0, z], [0.0, 1.0, z], [1.0, 0.0, z], [1.0, 1.0, z]];
+        let weights = w.map(|w| Net::new(2, 2, vec![w; 4]).unwrap());
+        NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), weights).unwrap()
+    };
+    let written = |w: f64, stated: f64, deferred: bool| {
+        Offset::from_written(
+            Surface::Nurbs(Arc::new(square(0.0, None))),
+            Length::from_mm(d),
+            square(d, Some(w)),
+            OffsetWritten {
+                place: Affine::IDENTITY,
+                aim: zone,
+                stated,
+                ended: Ended::Within,
+                deferred,
+            },
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    for (w, holds) in [(1.0, true), (f64::from_bits(1 << 14), false)] {
+        let p = Procedural::new(written(w, 0.0, true).unwrap()).unwrap();
+        let on = p.net().point([0.0, 0.0], [Approach::Above; 2]).unwrap();
+        let off = (on[2] - d).abs();
+        assert_eq!(off < 1e-12, holds, "{w:e} {off:e}");
+        let gap = p
+            .proved_gap(&mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        assert!(gap >= off, "{w:e}: {gap:e} {off:e}");
+        let face = Surface::Procedural(Arc::new(p));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (read, _) =
+            crate::read_as(&face, &whole, zone, Proofs::Prove, &mut budget, &stop).unwrap();
+        assert_eq!(matches!(*read, Surface::Nurbs(_)), holds, "{w:e}");
+        // the writing side: the bound a certified net is kept with
+        match written(w, zone, false) {
+            Ok(o) => assert!(o.bound() >= off, "{w:e}: {:e}", o.bound()),
+            Err(e) => assert!(!holds, "{w:e}: {e:?}"),
+        }
+    }
+}
+
+/// Row PF7071 (review 1222yP): whether an offset is a point at a place is proved or said to be
+/// undecided, and never read from what a sampled net states. A flat triangle `(u v, v, 0)`,
+/// one point along `u` at `v = 0`, moved 1 up. Off that line two points of the definition show
+/// it is none. On it a net fitted under Prove shows one within a reach past twice its bound; at
+/// reach 0 any bound leaves it open, and a sampled net's estimate always does. An answer does
+/// not hang on whether the net's gap was proved before.
+#[test]
+fn an_offsets_collapse_is_proved_or_undecided() {
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![[0.0; 3], [0.0, 1.0, 0.0], [0.0; 3], [1.0, 1.0, 0.0]];
+    let base = NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap();
+    let base = Surface::Nurbs(Arc::new(base));
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let o = Offset::regular_on(
+            base.clone(),
+            Length::from_mm(1.0),
+            whole,
+            (whole, &WholeBox),
+            (1e-5, proofs),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let p = Arc::new(Procedural::new(o).unwrap());
+        let s = Surface::Procedural(Arc::clone(&p));
+        let ask = || {
+            [(0.5, 1e-3), (0.0, 1e-3), (0.0, 0.0)]
+                .map(|(v, reach)| s.collapse(Point2::new(0.5, v), reach).ok())
+        };
+        let cold = ask();
+        assert_eq!(cold[0], Some(Collapse::Neither), "{proofs:?}");
+        let sampled = proofs == Proofs::Sample;
+        assert_eq!(cold[1], (!sampled).then_some(Collapse::U), "{proofs:?}");
+        if sampled || p.net_pad() > 0.0 {
+            assert_eq!(cold[2], None, "{proofs:?}");
+        }
+        assert!(s.may_collapse(Point2::new(0.5, 0.0), 0.0).unwrap());
+        assert!(!s.may_collapse(Point2::new(0.5, 0.5), 1e-3).unwrap());
+        p.proved_gap(&mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        assert_eq!(cold, ask(), "{proofs:?}");
+    }
+}
+
+/// PF7071: a pole row the placement carries onto the origin. The base's row stands at `x = c`, so
+/// what is left of a point there after the placement is the rounding of `c`, and nothing in the
+/// placed numbers says how large that was: two readings of the one point differ, and only their
+/// enclosures say that they may be the same.
+#[test]
+fn a_pole_row_placed_onto_the_origin_is_not_taken_for_a_line() {
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    // S(u, v) = (x + u v, v, 0), one point along v = 0; or with u and v exchanged, along u = 0
+    let net = |x: f64, exchanged: bool| {
+        let (a, b) = ([x, 0.0, 0.0], [x, 1.0, 0.0]);
+        let end = [x + 1.0, 1.0, 0.0];
+        let points = if exchanged {
+            vec![a, a, b, end]
+        } else {
+            vec![a, b, a, end]
+        };
+        NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap()
+    };
+    for c in [0.1, 0.3, 1.1, 3.1, 7.7, 1000.1] {
+        for (exchanged, deferred) in [(false, true), (true, true), (false, false), (true, false)] {
+            // the exchange turns the normal over
+            let up = if exchanged { -1.0 } else { 1.0 };
+            let o = Offset::from_written(
+                Surface::Nurbs(Arc::new(net(c, exchanged))),
+                Length::from_mm(1.0),
+                net(0.0, exchanged),
+                OffsetWritten {
+                    place: Affine::translation(Vec3::new(-c, 0.0, -up)),
+                    aim: 1e-5,
+                    stated: 1e-10,
+                    ended: Ended::Within,
+                    deferred,
+                },
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let s = Surface::Procedural(Arc::new(Procedural::new(o).unwrap()));
+            let at = |along: f64, across: f64| {
+                if exchanged {
+                    Point2::new(across, along)
+                } else {
+                    Point2::new(along, across)
+                }
+            };
+            let case = format!("c = {c}, exchanged {exchanged}, deferred {deferred}");
+            assert!(
+                matches!(
+                    s.collapse(at(0.5, 0.0), 0.0),
+                    Err(SurfaceError::Collapse(CollapseCause::NotCertified { .. }))
+                ),
+                "{case}"
+            );
+            assert!(s.may_collapse(at(0.5, 0.0), 0.0).unwrap(), "{case}");
+            // off the pole the line is as long as `across`: its far end stands half that from
+            // the middle, and is proved to, down to a millionth
+            for across in [0.5, 1e-3, 1e-6] {
+                let uv = at(0.5, across);
+                assert_eq!(s.collapse(uv, 0.0).unwrap(), Collapse::Neither, "{case}");
+                assert!(!s.may_collapse(uv, 0.4 * across).unwrap(), "{case}");
+                assert!(s.may_collapse(uv, 2.0 * across).unwrap(), "{case}");
+            }
+        }
+    }
 }

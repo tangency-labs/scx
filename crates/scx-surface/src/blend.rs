@@ -55,6 +55,7 @@ use scx_nurbs_surface::ParamAxis;
 
 use crate::{StandIn, Surface};
 
+pub use arc_length::{ArcLengthMap, LAW_RUN_ON, Unmapped};
 pub use close::TangentClose;
 pub use exact::{ExactRound, SpindleRound, Still, linear, sections_exact};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
@@ -74,6 +75,7 @@ pub use rail::{
 pub(crate) use section::order_of;
 pub(crate) use section::{GAUSS_NODES, GAUSS_WEIGHTS};
 
+mod arc_length;
 mod breaks;
 mod close;
 mod corrected;
@@ -321,7 +323,7 @@ impl Support {
 }
 
 /// A blend's size, separate from its shape (R13): the request is `(Size, Section)`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Size {
     /// The ball's radius, the same at every station.
@@ -359,23 +361,23 @@ impl Size {
     /// The length the size states (the larger offset for [`Size::Offsets`], a law's
     /// largest value for [`Size::Law`]).
     #[must_use]
-    pub fn length(self) -> Length {
-        match self {
+    pub fn length(&self) -> Length {
+        match *self {
             Self::Constant(l) | Self::ChordWidth(l) => l,
             Self::Offsets([a, b]) | Self::Setbacks([a, b]) | Self::Chords([a, b]) => {
                 if a.mm() >= b.mm() { a } else { b }
             }
-            Self::Law(law) => Length::from_mm(law.largest()),
+            Self::Law(ref law) => Length::from_mm(law.largest()),
         }
     }
 
     /// The lengths the size states: the length twice, or the two offsets.
     #[must_use]
-    pub fn lengths(self) -> [Length; 2] {
-        match self {
+    pub fn lengths(&self) -> [Length; 2] {
+        match *self {
             Self::Constant(l) | Self::ChordWidth(l) => [l, l],
             Self::Offsets(o) | Self::Setbacks(o) | Self::Chords(o) => o,
-            Self::Law(law) => [Length::from_mm(law.largest()); 2],
+            Self::Law(ref law) => [Length::from_mm(law.largest()); 2],
         }
     }
 }
@@ -572,12 +574,12 @@ impl Blend {
         // a varying rolling ball's round is its balls' envelope: a circle section is the
         // circle each ball touches it along (row `PF1092`, the pin's touch circle), a chord
         // the same line as the cross-section round's
-        if let Size::Law(law) = size
+        if let Size::Law(law) = &size
             && law.round() == LawRound::RollingBall
             && law.varies()
             && spine
                 .single()
-                .is_none_or(|c| exact::law_cone(&supports, c, &law, section).is_none())
+                .is_none_or(|c| exact::law_cone(&supports, c, law, section).is_none())
             && !matches!(section, Section::Circle | Section::Chord)
         {
             return Err(BlendError::RollingBallLaw);
@@ -682,8 +684,8 @@ impl Blend {
 
     /// The size.
     #[must_use]
-    pub const fn size(&self) -> Size {
-        self.size
+    pub const fn size(&self) -> &Size {
+        &self.size
     }
 
     /// Whether it is a chamfer held from the edge ([`Size::Chords`], row `PF5145`, ruling
@@ -706,10 +708,18 @@ impl Blend {
                 .any(|s| !plane(s.surface()) || s.lead().is_some())
     }
 
+    /// Whether its size is a law read along its edge's arc length ([`Law::arc_length`], row
+    /// `PF5833`): the map from the edge's parameter to its length is the pin's sampled table
+    /// ([`ArcLengthMap`]), so every net of it owes [`scx_num::cert::Owed::LawArcLength`].
+    #[must_use]
+    pub fn law_along(&self) -> bool {
+        matches!(&self.size, Size::Law(law) if law.arc_length().is_some())
+    }
+
     /// Whether its size is a law that is zero at an end ([`Law::zero_end`]): the section
     /// there is one point.
     fn vanishes(&self) -> bool {
-        matches!(self.size, Size::Law(law) if law.zero_end())
+        matches!(&self.size, Size::Law(law) if law.zero_end())
     }
 
     /// Whether its section is the circle each ball touches the balls' envelope along, not
@@ -719,7 +729,7 @@ impl Blend {
     /// m') m'`, which is `m` where the radius does not vary.
     pub(crate) fn touches(&self) -> bool {
         self.section == Section::Circle
-            && matches!(self.size, Size::Law(law)
+            && matches!(&self.size, Size::Law(law)
                 if law.round() == LawRound::RollingBall && law.varies())
     }
 
@@ -768,7 +778,10 @@ pub struct FeetNear {
     /// How far the centre stands off each support, as [`Station::offsets`]: the radius twice
     /// for a ball, the two offsets for [`Size::Offsets`].
     pub offsets: [f64; 2],
-    /// The largest component of the station's system left at the feet: 0 at a station.
+    /// How far the feet are off a station, in the model's unit whatever the spine's speed: the
+    /// largest of how far apart the two offset points are along an axis and how far the first is
+    /// off the station's plane (row `PF7364`); for [`Size::Chords`], of each foot's distance off
+    /// that plane and off its held distance from the spine. 0 at a station.
     pub residual: f64,
 }
 
@@ -1124,12 +1137,17 @@ pub enum StationError {
         support: usize,
     },
     /// Newton's iterate is not proved to be a root (no root near the rails' seed, the
-    /// supports' normals parallel there, or the root not isolated).
+    /// supports' normals parallel there, or the root not isolated), or it is a held chamfer's
+    /// other root, a foot whose length along its section is not the held one (row `PF7364`).
     Undecided {
         /// The spine parameter.
         t: f64,
-        /// A certified upper bound on the largest component of the system's value at the
-        /// iterate, where Newton gave one.
+        /// How large the station's system is at the iterate, where Newton gave one: to be read,
+        /// not compared. From a proof ([`Blend::station_from`]) a certified upper bound on its
+        /// largest component, in the components' own units: millimetres, but the plane's times
+        /// the length of the spine's derivative, and a held chord's ([`Size::Chords`]) square
+        /// millimetres. From a caller that samples, [`FeetNear::residual`]: millimetres, an
+        /// estimate that certifies nothing.
         residual: Option<f64>,
     },
     /// A side of the station at `t` whose derivative along `t` is not read

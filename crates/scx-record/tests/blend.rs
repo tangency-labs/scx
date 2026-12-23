@@ -28,16 +28,16 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_record::{
     Limits, ReadCause, ReadError, Reader, Record, Sink, Source, TextReader, TextWriter, Writer,
     WrittenBy,
 };
 use scx_surface::blend::{
-    Blend, BlendNet, ExactRound, Fullness, Law, LawRound, Measure, NetError, NetFit, NetParts,
-    PartsCause, Rho, RolledOff, Section, Side, Size, SmoothOrder, SpanClaim, SpanProof,
-    StationCache, Support, Undecided,
+    ArcLengthMap, Blend, BlendNet, ExactRound, Fullness, LAW_RUN_ON, Law, LawRound, Measure,
+    NetError, NetFit, NetParts, PartsCause, Rho, RolledOff, Section, Side, Size, SmoothOrder,
+    SpanClaim, SpanProof, StationCache, Support, Undecided,
 };
 use scx_surface::{
     BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, ProceduralError, Sphere, StandIn,
@@ -274,9 +274,57 @@ fn every_section_and_size_law_round_trips() {
     }
 }
 
+/// A law read along a rational edge's arc length (row PF5833): the quarter of the ellipse of
+/// semi-axes 8 and 5, its map the pin's table.
+fn mapped(round: LawRound, values: &[f64]) -> Size {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![[8.0, 0.0, 0.0], [8.0, 5.0, 0.0], [0.0, 5.0, 0.0]];
+    let c = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points, Some(vec![1.0, w, 1.0])).unwrap(),
+    ));
+    let map = ArcLengthMap::for_edge(&c, [0.0, 1.0], LAW_RUN_ON).unwrap();
+    let law = Law::new(Measure::Radius, round, values, 0.0, 1.0).unwrap();
+    Size::Law(law.along(Arc::new(map)))
+}
+
+/// A law read along its edge's arc length writes its map's table whole (format version 28,
+/// tags `law_along` and `ball_law_along`) and reads back the same law, map and all, so its
+/// value at a point off every node is the same bits; a law with no map keeps its old tags, so
+/// an older record reads as it did.
+#[test]
+fn a_law_along_its_arc_length_round_trips_with_its_map() {
+    for size in [
+        mapped(LawRound::CrossSection, &[1.0, 2.0]),
+        mapped(LawRound::RollingBall, &[0.7, 0.7, 0.7]),
+    ] {
+        let blend = square(size.clone(), Section::Circle);
+        round_trip(&blend);
+        let back = from_bin::<Blend>(&bin(&blend)).unwrap();
+        let (Size::Law(a), Size::Law(b)) = (&size, back.size()) else {
+            panic!("{:?}", back.size())
+        };
+        assert!(b.arc_length().is_some());
+        assert_eq!(a.at(0.3141).to_bits(), b.at(0.3141).to_bits());
+    }
+    // the map's table is the last of the size, before the section's tag (one byte): its
+    // last row's speed from above (the row's fifth value of six) below zero is no table,
+    // refused with its cause
+    let b = bin(&square(
+        mapped(LawRound::CrossSection, &[1.0, 2.0]),
+        Section::Circle,
+    ));
+    let at = b.len() - 1 - 16;
+    let mut m = b.clone();
+    m[at..at + 8].copy_from_slice(&(-1.0f64).to_le_bytes());
+    let e = from_bin::<Blend>(&m).unwrap_err();
+    assert!(matches!(e.cause, ReadCause::LawMap(_)), "{e:?}");
+    assert_eq!(e.name(), "bad_law_map");
+}
+
 #[test]
 fn a_law_that_does_not_build_is_refused_with_its_cause() {
-    let good = square(laws()[0], Section::Circle);
+    let good = square(laws()[0].clone(), Section::Circle);
     let b = bin(&good);
     // the last value is the 8 bytes before the section tag (one byte)
     let at = b.len() - 1 - 8;
@@ -369,7 +417,7 @@ fn held(lead: Option<bool>) -> Blend {
     Blend::new(
         [a.led_by(off), b],
         plain.spine().clone(),
-        plain.size(),
+        plain.size().clone(),
         plain.section(),
     )
     .unwrap()
@@ -463,7 +511,7 @@ fn held_past_both_ends() -> Blend {
             b,
         ],
         plain.spine().clone(),
-        plain.size(),
+        plain.size().clone(),
         plain.section(),
     )
     .unwrap()
@@ -608,7 +656,7 @@ fn on_the_back(blend: &Blend) -> Blend {
     let a = Support::new(a.shared().clone(), Side::Back, a.rail().clone())
         .led_by_all(a.leads().to_vec());
     let spine = blend.spine().clone();
-    Blend::new([a, b], spine, blend.size(), blend.section()).unwrap()
+    Blend::new([a, b], spine, blend.size().clone(), blend.section()).unwrap()
 }
 
 /// [`held_past_both_ends`]'s chamfer with only its first lead: led past its start alone.
@@ -617,7 +665,13 @@ fn held_past_its_start() -> Blend {
     let [a, b] = both.supports().clone();
     let one =
         Support::new(a.shared().clone(), a.side(), a.rail().clone()).led_by(a.leads()[0].clone());
-    Blend::new([one, b], both.spine().clone(), both.size(), both.section()).unwrap()
+    Blend::new(
+        [one, b],
+        both.spine().clone(),
+        both.size().clone(),
+        both.section(),
+    )
+    .unwrap()
 }
 
 /// Row `PF6768`: a support of format versions 21 and 22 held at most one lead, so the one it
@@ -748,7 +802,13 @@ fn naming_the_writer_skips_no_other_check() {
     edited.past = Some((joint, true));
     let [a, b] = one.supports().clone();
     let a = Support::new(a.shared().clone(), a.side(), a.rail().clone()).led_by(edited);
-    let edited = Blend::new([a, b], one.spine().clone(), one.size(), one.section()).unwrap();
+    let edited = Blend::new(
+        [a, b],
+        one.spine().clone(),
+        one.size().clone(),
+        one.section(),
+    )
+    .unwrap();
     for back in from_main(&old_blend(&edited, 23)) {
         assert!(same(&back.unwrap(), &edited));
     }
@@ -807,7 +867,7 @@ fn a_lead_inside_another_supports_surface_is_read_by_the_same_rule() {
         let blend = Blend::new(
             [on, b],
             outer.spine().clone(),
-            outer.size(),
+            outer.size().clone(),
             outer.section(),
         );
         let blend = blend.unwrap();
@@ -1065,7 +1125,7 @@ fn every_support_kind_side_and_rail_round_trips() {
                         support(b.clone(), sb, rails[(i + j + 1) % 2].clone()),
                     ],
                     spines[(i + j) % 2].clone(),
-                    sizes()[(i * 6 + j) % 12],
+                    sizes()[(i * 6 + j) % 12].clone(),
                     sections()[(i + j) % 9],
                 )
                 .unwrap();
@@ -1294,7 +1354,13 @@ fn a_blend_face_on_a_joined_spine_round_trips_with_its_pieces() {
         .joined(true, 10.0, next, 0.0, true, 1e-9)
         .unwrap();
     assert_eq!(spine.after()[0].scale, 2.0);
-    let joined = Blend::new(one.supports().clone(), spine, one.size(), one.section()).unwrap();
+    let joined = Blend::new(
+        one.supports().clone(),
+        spine,
+        one.size().clone(),
+        one.section(),
+    )
+    .unwrap();
     let e = joined.put(&mut Writer::new()).unwrap_err();
     assert!(format!("{e:?}").contains("blend_spine"), "{e:?}");
     let along = Extent1d::new(0.0, 5.0).unwrap();
@@ -1345,7 +1411,7 @@ fn chord_rim() -> Blend {
     Blend::new(
         rim.supports().clone(),
         rim.spine().clone(),
-        rim.size(),
+        rim.size().clone(),
         Section::Chord,
     )
     .unwrap()
@@ -2045,7 +2111,12 @@ fn the_writer_decides_nothing_of_a_record_written_now() {
     for (_, rim) in quadric_rims(true) {
         let [top, wall] = rim.supports().clone();
         let led = wall.led_by_all(leads.clone());
-        let led = Blend::new([top, led], rim.spine().clone(), rim.size(), rim.section());
+        let led = Blend::new(
+            [top, led],
+            rim.spine().clone(),
+            rim.size().clone(),
+            rim.section(),
+        );
         standing.extend([rim, led.unwrap()]);
     }
     let now = scx_record::FORMAT_VERSION;
@@ -2502,9 +2573,7 @@ fn a_procedural_support_s_claim_is_proved_from_its_definition() {
 
     let arc = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
     let points = vec![[5.0, 0.0, 0.0], [5.2, 0.0, 2.0], [5.0, 0.0, 4.0]];
-    let barrel = Curve::Nurbs(Arc::new(
-        scx_nurbs::NurbsCurve::new(arc, points, None).unwrap(),
-    ));
+    let barrel = Curve::Nurbs(Arc::new(NurbsCurve::new(arc, points, None).unwrap()));
     let barrel = turned(&barrel, [0.0, 1.0]);
     assert_eq!(
         proved(&barrel, &cylinder(5.0), approx(), approx()),

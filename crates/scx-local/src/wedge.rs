@@ -308,10 +308,13 @@ pub(crate) fn heal_by_wedge(
         return Ok(None);
     };
     let mut budget = cx.budget();
+    cx.rest_on_nets(body);
     let class = |p: Point3, budget: &mut _| {
-        scx_bodyq::classify_point(body, p, budget, cx.stop).map_err(|e| match e {
-            scx_bodyq::BodyqError::Cancelled => Some(LocalError::Stopped),
-            _ => None,
+        scx_bodyq::classify_point_under(body, p, cx.settings.proofs, budget, cx.stop).map_err(|e| {
+            match e {
+                scx_bodyq::BodyqError::Cancelled => Some(LocalError::Stopped),
+                _ => None,
+            }
         })
     };
     match class(w.middle, &mut budget) {

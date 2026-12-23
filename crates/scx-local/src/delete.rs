@@ -729,7 +729,7 @@ fn closed_facing(
             return Err(e);
         }
         Err(e @ LocalError::Unsupported(_)) => {
-            return Err(incomplete_chain(body, &gone, cx)?.map_or(e, Into::into));
+            return Err(incomplete_chain(body, &gone, work.budget, cx)?.map_or(e, Into::into));
         }
         Err(e) => return Err(e),
     };
@@ -1106,6 +1106,7 @@ fn round_junction(body: &Brep, gone: &BTreeSet<FaceId>, tol: f64) -> Option<BTre
 fn incomplete_chain(
     body: &Brep,
     gone: &BTreeSet<FaceId>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<DeleteRefusal>, LocalError> {
     let planar = |f: &FaceId| {
@@ -1121,8 +1122,21 @@ fn incomplete_chain(
         if seen.contains(&g) {
             continue;
         }
-        let crate::blend::Recognised::Found(chain) = crate::blend::identify(body, g, cx)? else {
-            continue;
+        // A more specific explanation is optional. Do not start a
+        // new recognition budget for every face after a failed heal.
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        if budget.remaining() == 0 {
+            return Ok(None);
+        }
+        let chain = match cx.metered(budget, |cx| crate::blend::identify(body, g, cx)) {
+            Ok(crate::blend::Recognised::Found(chain)) => chain,
+            Ok(crate::blend::Recognised::NotRecognised { .. }) => continue,
+            // An unfinished scan cannot tell where a chain ends. Keep
+            // the original refusal, just as for an empty allowance.
+            Err(LocalError::RailProjectionExhausted(_) | LocalError::SeamProofExhausted(_)) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
         };
         seen.extend(chain.faces().iter().copied());
         if let Some(&f) = chain.faces().iter().find(|f| !gone.contains(f)) {

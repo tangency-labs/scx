@@ -81,6 +81,11 @@ fn run_of(plan: &Plan, e: EdgeId) -> Option<&Run> {
         .find(|r| r.covers(e))
 }
 
+/// Whether the round of edge `e` is a net: traced, with no analytic form.
+pub(crate) fn is_net(plan: &Plan, e: EdgeId) -> bool {
+    run_of(plan, e).is_some_and(|r| r.exact().is_none())
+}
+
 /// The foot of `run`'s rail on support `j` at its end at `v`, `at` (row `PF2334`): the end by
 /// the edge's own ends (the rails run by its parameter, [`crate::runout::end_at`]), never as
 /// the rail end nearer the vertex, which a short piece against its radius or a radius falling
@@ -302,6 +307,21 @@ pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         return false;
     };
     net.faces().get(1 - j).and_then(|f| body.face(*f)).is_some()
+}
+
+/// The NURBS wall two nets' stepped turn at `corner` shares (row `PF7233`): both runs nets,
+/// their side rails leaving apart across the one sharp edge ([`stepped`]). `None` for any other
+/// turn.
+pub(crate) fn nets_on_a_wall(body: &Brep, plan: &Plan, corner: &Corner) -> Option<FaceId> {
+    let s = sides(body, plan, corner)?;
+    let [shared, other] = s.shared;
+    (shared == other
+        && s.exact.iter().all(Option::is_none)
+        && body
+            .face(shared)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        && stepped(body, plan, corner))
+    .then_some(shared)
 }
 
 /// Which of the supports `a` and which of `b` lie on one surface ([`on_one`]): the only such
@@ -1822,7 +1842,7 @@ pub(crate) fn net_side_turn(
         [a0, b0],
         [fa, fb],
         x,
-        gap,
+        [gap, res.zone().mm()],
         budget,
         stop,
     )?;
@@ -2068,10 +2088,12 @@ pub(crate) fn net_side_turn(
 /// (`calc_nx2_vert_fillet_x_fillet`, `fillet_geom/p4.rs`, its `srf_srf_intersection`) and
 /// takes the intersection's end nearer the large side rail's end on the sharp edge; between
 /// two chamfers on a concave support corner (row `PF5799`) the shared rails cross near the
-/// small net's end. Each net's shared rail is run on toward the turn by ten times the gap
-/// between the side rails' ends, as the pin continues the side face
-/// (`adjust_concave_corner_topology`'s `extended_sides(.., 10.0 * gap_dist)`), only to find
-/// their crossing from the side point `x` ([`crossing`]). A net keeps its box (already taken
+/// small net's end. The crossing is looked for from the side point `x` ([`crossing`]) on the
+/// rails as traced, and where they do not come within the zone of each other there, on the rails
+/// run on toward the turn by ten times the gap between the side rails' ends, as the pin continues
+/// the side face (`adjust_concave_corner_topology`'s `extended_sides(.., 10.0 * gap_dist)`). A
+/// rail run on that far turns back on itself, and can cross the other a second time nearer `x`
+/// than where the two really do (row `PF7431`). A net keeps its box (already taken
 /// past its end by [`toward_end`]'s search margin, which only locates the mitre) and its
 /// rail; an analytic face keeps its box and takes the run-on rail.
 ///
@@ -2089,24 +2111,30 @@ fn nets_past_crossing(
     shared: [&FaceRail; 2],
     faces: [&BlendFace; 2],
     x: Point3,
-    gap: f64,
+    [gap, zone]: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<([Surface; 2], [Extent2d; 2], [FaceRail; 2]), CornerError> {
-    let mut runs = Vec::with_capacity(2);
-    for ((_, _, at), (r, f)) in nets.iter().zip(shared.into_iter().zip(faces)) {
-        let mut on = r.clone();
-        if f.exact.is_none() {
-            let (curve, over) = run_on_side(r, at.2, 10.0 * gap)?;
-            on.curve = curve;
-            on.over = over;
-        }
-        runs.push(on);
-    }
-    let [ra, rb]: [FaceRail; 2] = runs.try_into().map_err(|_| CornerError::Faces)?;
     // the crossing only checks the nets' boxes below; the mitre's own crossing, feet and gaps
     // are read from these nets after (`Nets`), and decide
-    let (c, _gap) = crossing(&ra, &rb, x, budget, stop)?;
+    let traced = crossing(shared[0], shared[1], x, budget, stop)?;
+    let (c, [ra, rb]) = if traced.1 <= zone {
+        (traced.0, shared.map(FaceRail::clone))
+    } else {
+        // perf: PF7431: rails traced short of their crossing are asked twice
+        let mut runs = Vec::with_capacity(2);
+        for ((_, _, at), (r, f)) in nets.iter().zip(shared.into_iter().zip(faces)) {
+            let mut on = r.clone();
+            if f.exact.is_none() {
+                let (curve, over) = run_on_side(r, at.2, 10.0 * gap)?;
+                on.curve = curve;
+                on.over = over;
+            }
+            runs.push(on);
+        }
+        let runs: [FaceRail; 2] = runs.try_into().map_err(|_| CornerError::Faces)?;
+        (crossing(&runs[0], &runs[1], x, budget, stop)?.0, runs)
+    };
     let untraced = || CornerError::Trace(SsiError::Untraced { at: c });
     let mut out_s = Vec::with_capacity(2);
     let mut out_d = Vec::with_capacity(2);
@@ -2485,11 +2513,11 @@ pub(crate) fn crossing(
         let (tb, _) = rail_foot(b, pa, budget, stop)?;
         let pb = b.curve.point(tb);
         let g = (pa - pb).length();
-        p = pa + (pb - pa) * 0.5;
+        // the point goes with the gap it is the middle of
         if !(g < gap) {
             return Ok((p, gap));
         }
-        gap = g;
+        (p, gap) = (pa + (pb - pa) * 0.5, g);
     }
     // rails that cross at a shallow angle close slowly that way: on to where their tangents
     // pass, while that brings the feet nearer; where the tangents pass far beyond the crossing
@@ -6865,7 +6893,8 @@ mod tee_tests {
             ends_owed: [[None; 2]; 2],
             side_meet: [None; 2],
             against: false,
-            plane_group: None,
+            surface_group: [None; 2],
+            moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
         }
@@ -6991,7 +7020,9 @@ mod nearest_meeting_tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::{Cone, Plane, Surface};
 
-    use super::{crossing, crossing_on_rails, first_meeting, kept_branch, nearest_meeting};
+    use super::{
+        crossing, crossing_on_rails, first_meeting, kept_branch, nearest_meeting, rail_foot,
+    };
     use crate::FaceRail;
     use crate::corner::CornerError;
 
@@ -7097,6 +7128,36 @@ mod nearest_meeting_tests {
         let (c, gap) = crossing(&rail, &other, n.point, &mut budget, &stop).unwrap();
         assert!(gap <= res.zone().mm(), "{gap}");
         (c, kept_branch(c, n.point, &n.rivals, res.zone().mm()))
+    }
+
+    /// The x axis from x = 1 on, and the line y = x, which would meet at the origin: the search
+    /// stops at the axis's end, where the feet no longer come nearer. The gap is that of the end
+    /// and its foot (0.5, 0.5), and the point is the middle of that pair, whichever rail is first
+    /// and whichever end of its run the axis stops at.
+    #[test]
+    fn a_crossing_past_a_rail_s_end_stops_at_the_nearest_pair() {
+        let line = |dir: Vec3| Curve::Line(Line::new(Point3::ORIGIN, dir).unwrap());
+        let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let diagonal = face_rail(line(Vec3::new(1.0, 1.0, 0.0)), over(-30.0, 30.0));
+        let axes = [
+            face_rail(line(Vec3::X), over(1.0, 40.0)),
+            face_rail(line(-Vec3::X), over(-40.0, -1.0)),
+        ];
+        for axis in &axes {
+            for [a, b] in [[axis, &diagonal], [&diagonal, axis]] {
+                let from = Point3::new(10.0, 3.0, 0.0);
+                let mut budget = Budget::unlimited();
+                let (c, gap) = crossing(a, b, from, &mut budget, &Stop::new()).unwrap();
+                assert!((gap - 0.5_f64.sqrt()).abs() < 1e-12, "{gap}");
+                // the gap is flat about its least: its rounding is 1e-8 of the point
+                let off = (c - Point3::new(0.75, 0.25, 0.0)).length();
+                assert!(off < 1e-7, "{c:?}");
+                for rail in [a, b] {
+                    let (_, foot) = rail_foot(rail, c, &mut budget, &Stop::new()).unwrap();
+                    assert!(foot <= 0.5 * gap + 1e-12, "{foot} for {gap}");
+                }
+            }
+        }
     }
 
     /// y = 3/32 x (x^2 - 16): meetings at x = -4, 0, 4.
@@ -7620,7 +7681,8 @@ mod generator_tests {
             ends_owed: [[None; 2]; 2],
             side_meet: [None; 2],
             against: false,
-            plane_group: None,
+            surface_group: [None; 2],
+            moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
         }

@@ -6,28 +6,46 @@ use super::{Part, Parts};
 use crate::curved::{Lines, Points, Rules};
 use crate::face::flipped;
 use crate::{EdgePolyline, Mesh, TessSpec};
-use scx_brep::{Brep, Edge};
+use scx_brep::{Brep, Edge, Face};
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 use std::sync::Arc;
 
+// Share the two display rounds' site allowance. A single large display
+// may borrow the unused space without increasing the two-round bound.
+const SITES: usize = 65_536;
+fn remaining(other: usize) -> usize {
+    (2 * SITES).saturating_sub(other)
+}
+
 /// Optional cache for [`crate::display_mesh_cached`]. A clone shares
-/// one immutable snapshot. Updating either copy leaves the other alone.
+/// immutable snapshots. Updating either copy leaves the other alone.
+/// When alternating quality levels, one additional first round can
+/// be kept for bodies with sampled edges, up to 65536 positions and
+/// 131072 triangles in that round. Each hit is revalidated as usual.
 /// Only successful first-round parts with no pending repairs are retained.
 /// Requests with a minimum angle or a size field always run from scratch.
 #[derive(Clone, Debug, Default)]
 pub struct DisplayCache {
     last: Option<Arc<Snapshot>>,
+    other: Option<(Arc<Snapshot>, SampleGrids)>,
     reused: usize,
     replayed: usize,
+    triangle_checks: usize,
+    lattice_points: usize,
     available: usize,
     reused_edges: usize,
-    grids: Arc<std::collections::BTreeMap<scx_brep::FaceId, crate::grid::SampleGrid>>,
+    reused_edge_points: usize,
+    grids: SampleGrids,
     reused_grids: usize,
 }
 
+type SampleGrids = Arc<std::collections::BTreeMap<scx_brep::FaceId, crate::grid::SampleGrid>>;
+
 #[derive(Debug)]
 struct Snapshot {
+    retainable: bool,
+    sites: usize,
     body: Brep,
     spec: TessSpec,
     most: f64,
@@ -61,11 +79,44 @@ impl DisplayCache {
         self.reused_edges
     }
 
+    /// Interior wire points read at identical curve parameters,
+    /// including individual samples on edges whose spacing changed.
+    #[must_use]
+    pub const fn reused_edge_points(&self) -> usize {
+        self.reused_edge_points
+    }
+
     /// Sampled spline grids whose lattice and chart were retained.
     /// Their final triangles may still require refinement.
     #[must_use]
     pub const fn reused_grids(&self) -> usize {
         self.reused_grids
+    }
+
+    // Choose the previous round before preparing spline grids. An
+    // exact spec match only selects a candidate. Edges, face content,
+    // thresholds and the current wire are still checked on every call.
+    fn select(&mut self, body: &Brep, spec: &TessSpec) {
+        let eligible = spec.min_angle().is_none() && spec.size_field().is_none();
+        let Some(last) = self
+            .last
+            .as_ref()
+            .filter(|s| eligible && s.body.resolution() == body.resolution())
+        else {
+            self.other = None;
+            return;
+        };
+        if last.spec == *spec {
+            return;
+        }
+        let keep = last
+            .retainable
+            .then(|| (Arc::clone(last), Arc::clone(&self.grids)));
+        if let Some((round, grids)) = self.other.take().filter(|(s, _)| s.spec == *spec) {
+            self.last = Some(round);
+            self.grids = grids;
+        }
+        self.other = keep;
     }
 
     // Prime the cells on the normal face walk, before edges ask for
@@ -75,7 +126,8 @@ impl DisplayCache {
         body: &Brep,
         spec: &'a TessSpec,
         grids: &'a crate::grid::Grids,
-    ) -> impl FnMut(scx_brep::Face<'_>) + 'a {
+    ) -> impl FnMut(Face<'_>) + 'a {
+        self.select(body, spec);
         self.reused_grids = 0;
         let old = std::mem::take(&mut self.grids);
         let eligible = spec.min_angle().is_none() && spec.size_field().is_none();
@@ -90,7 +142,9 @@ impl DisplayCache {
             }
             let prev = prior
                 .and_then(|s| s.body.face(f.id()))
-                .filter(|before| f.same_content(*before))
+                // Grid::sampled rechecks the trimmed parameter box. A
+                // different inner loop need not invalidate the net itself.
+                .filter(|before| f.same_surface(*before))
                 .and_then(|_| old.get(&f.id()));
             if let Some((grid, reused)) = grids.prepare(f, spec, prev) {
                 *kept += usize::from(reused);
@@ -101,6 +155,7 @@ impl DisplayCache {
 
     pub(crate) fn start_wire(&mut self, body: &Brep, spec: &TessSpec) {
         self.reused_edges = 0;
+        self.reused_edge_points = 0;
         if spec.min_angle().is_some()
             || spec.size_field().is_some()
             || self
@@ -124,27 +179,49 @@ impl DisplayCache {
         let old = self.last.as_ref()?;
         let j = old.rank(hint, e.id().index())?;
         let prior = old.params.get(j)?;
-        if prior.len() != params.len()
-            || !e.same_content(old.body.edge(e.id())?)
-            || !prior
-                .iter()
-                .zip(params)
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-        {
+        if prior.is_empty() || !e.same_content(old.body.edge(e.id())?) {
             return None;
         }
-        // Shared cuts can interrupt the run of wire samples.
+        // A shared cut can interrupt the run of wire samples.
         let [_, interior @ .., _] = old.edges.get(j)?.points.as_slice() else {
             return None;
         };
         let start = *interior.first()? as usize;
-        let range = start..start.checked_add(params.len())?;
+        let range = start..start.checked_add(prior.len())?;
         if !interior.iter().map(|&i| i as usize).eq(range.clone()) {
             return None;
         }
         let points = old.positions.get(range)?;
-        self.reused_edges += 1;
-        Some(points.to_vec())
+        if prior.len() == params.len()
+            && prior
+                .iter()
+                .zip(params)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        {
+            self.reused_edges += 1;
+            self.reused_edge_points += params.len();
+            return Some(points.to_vec());
+        }
+        let scx_brep::EdgeShape::Curve { curve, .. } = e.shape() else {
+            return None;
+        };
+
+        // Refinement and coarsening can retain only part of a run.
+        // Merge in parameter order. A near match is a fresh evaluation.
+        let mut saved = prior.iter().zip(points).peekable();
+        let mut result = Vec::with_capacity(params.len());
+        for &t in params {
+            while saved.peek().is_some_and(|(u, _)| u.total_cmp(&t).is_lt()) {
+                saved.next();
+            }
+            if let Some((_, point)) = saved.next_if(|(u, _)| u.to_bits() == t.to_bits()) {
+                self.reused_edge_points += 1;
+                result.push(*point);
+            } else {
+                result.push(curve.point(t));
+            }
+        }
+        Some(result)
     }
 
     /// Number of faces put back in the last call's first round, before
@@ -154,24 +231,48 @@ impl DisplayCache {
         self.reused
     }
 
-    /// Initial point insertions retained inside faces which needed
+    /// Initial point insertions retained inside planar faces which needed
     /// meshing, excluding whole faces counted by [`Self::reused_faces`].
     #[must_use]
     pub const fn reused_insertions(&self) -> usize {
         self.replayed
     }
 
-    pub(crate) fn prepare_interior(&self, face: scx_brep::FaceId, points: &mut Points) {
-        points.interior.allowance = self.available;
-        points.interior.prior = self
-            .last
-            .as_ref()
-            .and_then(|s| s.parts.get(face.index()))
-            .and_then(Option::as_ref)
-            .and_then(|p| p.notes.interior.clone());
+    /// Interior triangles whose surface bounds were reused while
+    /// remeshing curved faces, excluding whole faces counted above.
+    #[must_use]
+    pub const fn reused_triangle_checks(&self) -> usize {
+        self.triangle_checks
+    }
+
+    /// Previously evaluated interior positions used when remeshing
+    /// sampled grids, excluding reuse of entire faces.
+    #[must_use]
+    pub const fn reused_lattice_points(&self) -> usize {
+        self.lattice_points
+    }
+
+    pub(crate) fn prepare_interior(&self, face: Face<'_>, points: &mut Points) {
+        points.interior.allowance = self.available.min(SITES);
+        let last = self.last.as_ref();
+        let prior = last
+            .and_then(|s| s.parts.get(face.id().index()))
+            .and_then(Option::as_ref);
+        points.interior.prior = prior.and_then(|p| p.notes.interior.clone());
+        // Everything a history holds is read off its surface, so it stands only for the same
+        // surface to the bit ([`Face::same_surface`]).
+        points.interior.previous = prior.and_then(|p| p.notes.checks.clone()).filter(|_| {
+            last.and_then(|s| s.body.face(face.id()))
+                .is_some_and(|before| face.same_surface(before))
+        });
     }
 
     pub(crate) fn charge_interior(&mut self, points: &Points) {
+        self.lattice_points += points.interior.samples;
+        if let Some(data) = &points.interior.checks {
+            self.available = self.available.saturating_sub(data.len());
+            self.triangle_checks += data.hits;
+        }
         if let Some(data) = &points.interior.made {
             self.available = self.available.saturating_sub(data.len());
             self.replayed += data.reused();
@@ -189,9 +290,11 @@ impl DisplayCache {
     ) {
         self.reused = 0;
         self.replayed = 0;
+        self.triangle_checks = 0;
+        self.lattice_points = 0;
         // Bound the additional history independently of the face count.
         self.available = if spec.min_angle().is_none() && spec.size_field().is_none() {
-            65536
+            remaining(self.other.as_ref().map_or(0, |(s, _)| s.sites))
         } else {
             0
         };
@@ -318,6 +421,9 @@ impl DisplayCache {
                 }) {
                     continue;
                 }
+                if let Some(data) = &part.notes.checks {
+                    self.available = self.available.saturating_sub(data.len());
+                }
                 if let Some(data) = &part.notes.interior {
                     self.available = self.available.saturating_sub(data.len());
                 }
@@ -361,7 +467,26 @@ impl DisplayCache {
                 *slot = Part::of(m.clone(), mesh, points);
             }
         }
+        // Count only histories actually kept. Unmeshed faces and ones
+        // awaiting repairs can spend working space without entering the
+        // snapshot. Leave room for a full round at the other quality.
+        let sites = saved
+            .iter()
+            .flatten()
+            .map(|p| {
+                p.notes.interior.as_ref().map_or(0, |i| i.len())
+                    + p.notes.checks.as_ref().map_or(0, |c| c.len())
+            })
+            .sum();
+        let retainable = sites <= SITES
+            && mesh.positions.len() <= 65536
+            && mesh.triangles.len() <= 131072
+            && saved.len() <= 65536
+            && mesh.edges.len() <= 65536
+            && lines.params.iter().any(|p| !p.is_empty());
         self.last = Some(Arc::new(Snapshot {
+            retainable,
+            sites,
             body: body.clone(),
             spec: spec.clone(),
             most,
@@ -502,6 +627,115 @@ mod tests {
     }
 
     #[test]
+    fn alternate_displays_share_the_bounded_site_history() {
+        use scx_testkit::bodies::made::cut_sphere;
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let body = cut_sphere(&Frame::WORLD, mm(10.), mm(6.), &doc)
+            .unwrap()
+            .body;
+        let stop = Stop::new();
+        let mut cache = DisplayCache::default();
+        for (i, c) in [0.02, 0.04, 0.02, 0.04, 0.025].into_iter().enumerate() {
+            let spec = TessSpec::new(mm(c), doc.resolution()).unwrap();
+            let mut plain = Budget::unlimited();
+            let expected = display_mesh(&body, &spec, &mut plain, &stop).unwrap();
+            let mut budget = Budget::new(plain.used());
+            let got = display_mesh_cached(&body, &spec, &mut cache, &mut budget, &stop).unwrap();
+            assert_eq!(got, expected);
+            assert_eq!(budget.used(), plain.used());
+            let primary = cache.last.as_ref().unwrap().sites;
+            let reserved = cache.other.as_ref().map_or(0, |(s, _)| s.sites);
+            assert!(primary > 0);
+            assert_eq!(reserved > 0, i != 0);
+            assert_eq!(cache.available + primary + reserved, 2 * SITES);
+        }
+        assert_eq!(remaining(0), 2 * SITES);
+        assert_eq!(remaining(SITES), SITES);
+        assert_eq!(remaining(2 * SITES), 0);
+    }
+
+    #[test]
+    fn changing_chord_keeps_independent_triangle_decisions() {
+        use scx_testkit::bodies::made::cut_sphere;
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let cut = |y| {
+            cut_sphere(&Frame::WORLD, mm(10.), mm(y), &doc)
+                .unwrap()
+                .body
+        };
+        let (a, b) = (cut(6.), cut(5.9));
+        let stop = Stop::new();
+        let mut cache = DisplayCache::default();
+        let mut counts = Vec::new();
+        for (body, chord) in [(&a, 0.01), (&b, 0.0102), (&a, 0.0099), (&b, 0.01)] {
+            let spec = TessSpec::new(mm(chord), doc.resolution()).unwrap();
+            let mut fresh = Budget::unlimited();
+            let expected = display_mesh(body, &spec, &mut fresh, &stop).unwrap();
+            let mut budget = Budget::new(fresh.used());
+            let got = display_mesh_cached(body, &spec, &mut cache, &mut budget, &stop).unwrap();
+            assert_eq!(got, expected);
+            assert_eq!(fresh.used(), budget.used());
+            if !counts.is_empty() {
+                assert!(cache.reused_lattice_points() > 0);
+            }
+            counts.push(cache.reused_triangle_checks());
+        }
+        assert!(counts.into_iter().skip(1).all(|n| n > 100));
+    }
+
+    #[test]
+    fn moving_a_trim_only_rechecks_changed_lattice_triangles() {
+        use scx_testkit::bodies::made::cut_sphere;
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let cut = |radius, offset| {
+            cut_sphere(&Frame::WORLD, mm(radius), mm(offset), &doc)
+                .unwrap()
+                .body
+        };
+        let a = cut(10., 6.);
+        let b = cut(10., 5.9);
+        let other = cut(10.2, 5.9);
+        let spec = TessSpec::new(mm(0.01), doc.resolution()).unwrap();
+        let coarse = TessSpec::new(mm(0.025), doc.resolution()).unwrap();
+        let angle = spec.clone().with_angle(0.3).unwrap();
+        let stop = Stop::new();
+        let mut cache = DisplayCache::default();
+        for (body, ask, reuse) in [
+            (&a, &spec, false),
+            (&b, &spec, true),
+            (&a, &spec, true),
+            (&a, &spec, false),
+            (&b, &angle, false),
+            (&a, &coarse, false),
+            (&other, &coarse, false),
+        ] {
+            let mut fresh = Budget::unlimited();
+            let expected = display_mesh(body, ask, &mut fresh, &stop).unwrap();
+            let mut limited = Budget::new(fresh.used() - 1);
+            let mut cold = Budget::new(fresh.used() - 1);
+            assert_eq!(
+                display_mesh_cached(body, ask, &mut cache.clone(), &mut limited, &stop)
+                    .unwrap_err(),
+                display_mesh(body, ask, &mut cold, &stop).unwrap_err()
+            );
+            assert_eq!(limited.used(), cold.used());
+            let mut budget = Budget::new(fresh.used());
+            let got = display_mesh_cached(body, ask, &mut cache, &mut budget, &stop).unwrap();
+            assert_eq!(got, expected);
+            assert_eq!(budget.used(), fresh.used());
+            if reuse {
+                assert!(cache.reused_triangle_checks() > 100);
+                assert!(cache.reused_triangle_checks() < got.0.triangles().len());
+            } else {
+                assert_eq!(cache.reused_triangle_checks(), 0);
+            }
+        }
+    }
+
+    #[test]
     fn curved_thresholds_match_fresh_displays_in_both_directions() {
         use scx_testkit::bodies::made::{cone, sphere, torus};
         let doc = Document::default();
@@ -537,6 +771,69 @@ mod tests {
                     assert_eq!(cache.reused_faces(), body.faces().len());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn changing_spacing_reuses_the_common_wire_points() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let stop = Stop::new();
+        let body = cylinder(&Frame::WORLD, mm(3.), mm(8.), &doc).unwrap().body;
+        let mut cache = DisplayCache::default();
+        for chord in [0.01, 0.0025, 0.01] {
+            // Compare against a cache containing just the previous spacing.
+            cache.other = None;
+            let before = cache.last.clone();
+            let spec = TessSpec::new(mm(chord), doc.resolution()).unwrap();
+            let mut plain = Budget::unlimited();
+            let want = display_mesh(&body, &spec, &mut plain, &stop).unwrap();
+            let mut warm = Budget::new(plain.used());
+            let got = display_mesh_cached(&body, &spec, &mut cache, &mut warm, &stop).unwrap();
+            assert_eq!(got, want);
+            assert_eq!(plain.used(), warm.used());
+            if let Some(old) = before {
+                let next = cache.last.as_ref().unwrap();
+                let mut expected = 0;
+                let mut partial = 0;
+                for (a, b) in old.params.iter().zip(&next.params) {
+                    let matched = b
+                        .iter()
+                        .filter(|t| a.iter().any(|u| u.to_bits() == t.to_bits()))
+                        .count();
+                    if a.len() != b.len() && matched != 0 {
+                        partial += 1;
+                    }
+                    expected += matched;
+                }
+                assert!(partial >= 2);
+                assert_eq!(cache.reused_edge_points(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn alternating_quality_rechecks_the_matched_wire() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let stop = Stop::new();
+        let mut cache = DisplayCache::default();
+        for (h, chord, kept) in [
+            (8., 0.01, 0),
+            (8., 0.0025, 0),
+            (8., 0.01, 3),
+            (10., 0.0025, 1),
+            (8., 0.01, 3),
+        ] {
+            let body = cylinder(&Frame::WORLD, mm(3.), mm(h), &doc).unwrap().body;
+            let spec = TessSpec::new(mm(chord), doc.resolution()).unwrap();
+            let mut plain = Budget::unlimited();
+            let want = display_mesh(&body, &spec, &mut plain, &stop).unwrap();
+            let mut warm = Budget::new(plain.used());
+            let got = display_mesh_cached(&body, &spec, &mut cache, &mut warm, &stop).unwrap();
+            assert_eq!(got, want);
+            assert_eq!(plain.used(), warm.used());
+            assert_eq!(cache.reused_faces(), kept);
         }
     }
 

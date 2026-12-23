@@ -355,12 +355,16 @@ pub(crate) fn nurbs_surface(s: &record::Surface) -> Option<Result<NurbsSurface<3
 /// How a face's surface came to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kept {
-    /// The record's own kind, built exactly (a form, where it had one, was proved on it by
-    /// sampling and dropped).
+    /// The record's own kind, built exactly. A form, where it had one, was compared with it at a
+    /// grid of points within the allowance (a sample, not a proof of the distance), its side against
+    /// the kind's proved but for what is owed, and dropped.
     Exact {
         /// What the proof of the kind's side against the form's normals left unread
-        /// ([`Owed::SingularPiece`], [`Owed::UnreadSpan`]; [`scx_surface::NormalSide`]):
-        /// empty unless one of its stated exceptions applied (row `PF2537`).
+        /// ([`Owed::SingularPiece`], [`Owed::UnreadSpan`], [`Owed::RoundedPole`];
+        /// [`scx_surface::NormalSide`]): empty unless one of its stated exceptions applied (row
+        /// `PF2537`). `RoundedPole` where the face reaches a strip beside a pole of the form that
+        /// is one point by rounding only (row `PF6775`): the kind is the record's own word, the
+        /// form's side on the strip is not proved to be its.
         owed: Vec<Owed>,
     },
     /// The face's form is its geometry, for this reason.
@@ -803,7 +807,7 @@ fn placed_quadric(
     // generator run backwards gives. A form, where the face has one, has the last word.
     let s = made(&generator(r.forward), budget)?;
     // A side not proved keeps the form, as a revolution that is no quadric does.
-    match form_opposes(f, &s, budget, stop) {
+    match form_opposes(f, &s, allow, budget, stop) {
         Ok(Some(side)) if side.opposed => {
             made(&generator(!r.forward), budget).map(|t| Ok((t, side.owed)))
         }
@@ -847,7 +851,7 @@ fn natural<E>(
         Ok(s) => s,
         Err(e) => return Ok(Err(e)),
     };
-    match form_opposes(f, &forward, budget, stop)? {
+    match form_opposes(f, &forward, Length::from_mm(allowance), budget, stop)? {
         Some(side) if side.opposed => Ok(make(Sense::Reversed).map(|s| (s, side.owed))),
         Some(side) => Ok(Ok((forward, side.owed))),
         None => {
@@ -862,11 +866,15 @@ fn natural<E>(
 /// over the whole extent, not read at one point ([`scx_surface::normals_oppose`], row
 /// `PF2537`), with what the proof left unread; `None` where they are not proved to take one
 /// side: a form folded over its label, or one shorter than the allowance across and turned
-/// from it (the band `PF2065` met). A face with no form, or a form that is no NURBS surface,
+/// from it (the band `PF2065` met). Beside a pole that is a point by rounding alone the side is proved
+/// off a strip no longer across than `within` (row `PF6775`): [`Owed::RoundedPole`] is owed, and
+/// cleared only where the box the side is proved over holds the whole of the face's own extent. A face with
+/// no form, or a form that is no NURBS surface,
 /// takes `exact` as it is: the record's parameters are then the label's own.
 fn form_opposes(
     f: &record::Face,
     exact: &Surface,
+    within: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<NormalSide>, B> {
@@ -874,7 +882,7 @@ fn form_opposes(
         return Ok(Some(NormalSide {
             opposed: false,
             owed: Vec::new(),
-            rounded_pole: false,
+            short: None,
         }));
     };
     let d = n.domain();
@@ -888,8 +896,18 @@ fn form_opposes(
     )
     .unwrap_or(d);
     let form = Surface::Nurbs(std::sync::Arc::new(n));
-    let over = to_poles(over, d, poles);
-    scx_surface::normals_oppose(exact, &form, &over, budget, stop).map_err(B::Surface)
+    let (trim, over) = (over, to_poles(over, d, poles));
+    let Some(mut side) = scx_surface::normals_oppose(exact, &form, &over, within, budget, stop)
+        .map_err(B::Surface)?
+    else {
+        return Ok(None);
+    };
+    // the strip left out matters where the face reaches it, not where only the run on to the pole does
+    if side.short.is_some_and(|b| b.union(trim) == b) {
+        side.short = None;
+        side.owed.retain(|k| *k != Owed::RoundedPole);
+    }
+    Ok(Some(side))
 }
 
 /// `over` (the face's extent within the form's domain `d`) run on to each side of `d` that

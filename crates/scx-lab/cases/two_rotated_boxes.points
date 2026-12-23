@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point join_exact
   note The join at the exact turn: 40 faces, 64 edges, 26 vertices; 64000/3 - 8000 sqrt2 = 10019.624834349.

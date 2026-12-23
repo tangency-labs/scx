@@ -199,7 +199,7 @@ pub(super) fn on_neighbour(
         let Ok(blend) = Blend::new(
             pair,
             tracer.blend.spine().clone(),
-            start.size,
+            start.size.clone(),
             start.section,
         ) else {
             continue;
@@ -272,7 +272,7 @@ pub(super) fn on_neighbour(
                 seeds,
                 [start.lims, [start.reach, 0.0]],
                 (start.joins, [false; 2]),
-                start.size,
+                start.size.clone(),
                 start.section,
                 budget,
                 stop,

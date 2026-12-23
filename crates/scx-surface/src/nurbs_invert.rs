@@ -89,6 +89,7 @@ use std::collections::{BinaryHeap, HashMap};
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Licence;
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -274,6 +275,7 @@ fn sampled_nearest(
         best_uv: n.domain().min(),
         eps: 0.0,
         slack: 0.0,
+        enough_sq: 0.0,
         stop,
         seq: 0,
     };
@@ -332,6 +334,7 @@ pub(crate) fn local_foot(
         best_uv: start,
         eps: 0.0,
         slack: 0.0,
+        enough_sq: 0.0,
         stop,
         seq: 0,
     };
@@ -393,6 +396,42 @@ pub(crate) fn farther_than(
     Ok(Some(true))
 }
 
+/// Whether every point of `n` is proved farther than `d` from `p`: the search of [`invert`]
+/// with `d` as its incumbent, so a region is opened only where its bound is within `d`, and none
+/// any more once a point within `d` is found. `false` where one was found, a piece closed at its
+/// rounding, or `p` or `d` is not finite.
+pub(crate) fn all_farther_than(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    d: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && d.is_finite() && d >= 0.0) {
+        return Ok(false);
+    }
+    // Past the roundings of the square, its root and the target's square.
+    let d_sq = up(d * d * (1.0 + gamma(8)));
+    let tree = n.patch_tree();
+    if tree.nodes().is_empty() {
+        return Ok(false);
+    }
+    let mut search = Search {
+        surface: n,
+        domain: n.domain(),
+        q: p,
+        best_sq: d_sq,
+        best_uv: n.domain().min(),
+        eps: 0.0,
+        slack: 0.0,
+        enough_sq: d_sq,
+        stop,
+        seq: 0,
+    };
+    Index::new(n, tree, p).search(&mut search, 0, budget)?;
+    Ok(search.best_sq >= d_sq && search.slack <= 0.0)
+}
+
 /// The `uv` of the nearest point of `n` to `p` (finite), and the gap the search certified,
 /// at least `wide` ([`invert_gapped`]).
 fn nearest(
@@ -414,6 +453,7 @@ fn nearest(
         best_uv: n.domain().min(),
         eps: 0.0,
         slack: 0.0,
+        enough_sq: 0.0,
         stop,
         seq: 0,
     };
@@ -1210,6 +1250,9 @@ struct Search<'a> {
     /// The most a piece closed at its rounding ([`Piece::rounding`]) may hold a point nearer
     /// than the incumbent: the certified gap is the larger of this and `eps`.
     slack: f64,
+    /// An incumbent nearer than this (squared) ends the search: no nearer one is asked for. 0
+    /// asks for the nearest.
+    enough_sq: f64,
     stop: &'a Stop,
     seq: u64,
 }
@@ -1222,8 +1265,11 @@ impl Search<'_> {
     }
 
     /// The squared distance a region must beat to matter: `(best - eps)^2`, 0 once the
-    /// incumbent is within `eps` of the query.
+    /// incumbent is within `eps` of the query, or near enough.
     fn target_sq(&self) -> f64 {
+        if self.best_sq < self.enough_sq {
+            return 0.0;
+        }
         let t = self.best_sq.sqrt() - self.eps;
         if t > 0.0 { t * t } else { 0.0 }
     }
@@ -1370,7 +1416,7 @@ impl Search<'_> {
                 if sq < self.best_sq {
                     let gain = self.best_sq.sqrt() - sq.sqrt();
                     self.take(sq, uv);
-                    if gain > self.eps {
+                    if gain > self.eps && self.best_sq >= self.enough_sq {
                         self.newton(uv, budget)?;
                     }
                 }

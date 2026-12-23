@@ -314,9 +314,9 @@ pub fn reaches_pole(
             let foot = face_uv(body, id, v.point(), budget, stop).map_err(SlabUnderError::Query)?;
             let collapse = face
                 .surface()
-                .collapse(foot.uv, reach)
+                .may_collapse(foot.uv, reach)
                 .map_err(SlabUnderError::Surface)?;
-            if collapse != scx_nurbs_surface::Collapse::Neither {
+            if collapse {
                 return Ok(true);
             }
         }

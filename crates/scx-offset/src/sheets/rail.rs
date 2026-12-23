@@ -12,6 +12,14 @@
 //! the source's under the map, exact, its kind kept. A fit whose search ends past the aim is
 //! refused by name ([`Rail::Unproven`]), never recorded.
 //!
+//! An offset is one derivative less smooth than its base. Across a knot where the base is only
+//! once differentiable the rail turns a corner, or its speed jumps, and the chord bound the fit
+//! is certified by reads a second derivative that says nothing of that. So every piece of the
+//! certificate is asked whether its uv enclosure holds such a line inside
+//! ([`Smoothness`], read from the base's knots through its flips), whatever the rail's
+//! direction, and one that does is bounded from the width of its slopes instead, which holds a
+//! jump of any size at any place in it (row PF7538).
+//!
 //! A NURBS revolution's offset ([`Route::Revolved`]) is a NURBS net on the source's own `uv`
 //! (its map the identity): there the image is the net at the source's pcurve, the spline
 //! rim's ([`spline_rim::image`](crate::spline_rim)), exact along an iso line and fitted
@@ -27,12 +35,15 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
-use scx_num::trig::Trig;
+use scx_num::jet::Jet2;
+use scx_num::trig::{Ranged, Trig};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
-use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
-use scx_surface::{Procedural, Surface, UvMap};
+use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, Joined, fit_within};
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::{Procedural, Smoothness, Surface, UvMap};
 
 use crate::smooth::mapped;
 
@@ -90,6 +101,72 @@ struct OnOffset<'a> {
     /// The surface's bounded `u` and `v` ranges, the uv held in (`None` along a period or an
     /// open end).
     held: [Option<(f64, f64)>; 2],
+    /// Whether the pcurve is an iso line: its uv over a piece is a box of no width across it.
+    iso: bool,
+    /// The lines across which the offset is not once continuously differentiable, along the rail.
+    corners: Smoothness,
+}
+
+impl OnOffset<'_> {
+    /// The uv at `t`, on the surface.
+    fn uv<T: Trig>(&self, t: T) -> [T; 2] {
+        self.carried(self.pcurve.point_over(t))
+    }
+
+    /// The source's uv `p` on the surface.
+    fn carried<T: Trig>(&self, p: Point2<T>) -> [T; 2] {
+        let [[a, b], [c, d]] = self.map;
+        let u = p.x * T::lift(a) + p.y * T::lift(b) + T::lift(self.shift[0]);
+        let v = p.x * T::lift(c) + p.y * T::lift(d) + T::lift(self.shift[1]);
+        // A face's pcurve lies in the surface's domain: an enclosure that passes a bounded end
+        // by its own rounding is cut back to it, so a pcurve ending on a pole's side is read
+        // on the pole's band (whose inner end holds the point), not past it.
+        let hold = |x: T, h: Option<(f64, f64)>| match h {
+            Some((lo, hi)) if x.ends().1 >= lo && x.ends().0 <= hi => x.clip(lo, hi),
+            _ => x,
+        };
+        [hold(u, self.held[0]), hold(v, self.held[1])]
+    }
+
+    /// A box round the rail's uv. The pcurve is read by its control hull
+    /// ([`Curve2::enclose_over`]), which a rational curve's positive weights keep finite where the
+    /// evaluator's quotient over the whole range is not (review 1229V). A part whose box is not
+    /// finite, or is wider than one `period` where the surface repeats, is halved: the box is then
+    /// at most a period wider than the rail, and the copies of the surface it meets are the
+    /// rail's own turns. Every part read is one unit of the budget.
+    ///
+    /// # Errors
+    ///
+    /// [`FitError::SourceNotFinite`] where a part with no room to be halved has no such box; the
+    /// budget and the stop flag.
+    fn reach(
+        &self,
+        period: [Option<f64>; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Extent2d, FitError> {
+        let [pu, pv] = period;
+        let fits = |x: Ivl, p: Option<f64>| x.is_finite() && p.is_none_or(|p| x.hi - x.lo <= p);
+        let mut all: Option<[Ivl; 2]> = None;
+        let mut todo = vec![(self.over.min(), self.over.max())];
+        while let Some((a, b)) = todo.pop() {
+            stop.check()?;
+            budget.charge(1)?;
+            let [u, v] = self.carried(self.pcurve.enclose_over(a, b));
+            if fits(u, pu) && fits(v, pv) {
+                all = Some(all.map_or([u, v], |[x, y]| [x.hull(u), y.hull(v)]));
+                continue;
+            }
+            let m = a + 0.5 * (b - a);
+            if !(a < m && m < b) {
+                return Err(FitError::SourceNotFinite { t: a });
+            }
+            todo.push((m, b));
+            todo.push((a, m));
+        }
+        all.and_then(|[u, v]| Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi))
+            .ok_or_else(|| FitError::SourceNotFinite { t: self.over.min() })
+    }
 }
 
 impl CurveFn<3> for OnOffset<'_> {
@@ -102,18 +179,7 @@ impl CurveFn<3> for OnOffset<'_> {
     }
 
     fn eval<T: Trig>(&self, t: T) -> [T; 3] {
-        let p = self.pcurve.point_over(t);
-        let [[a, b], [c, d]] = self.map;
-        let u = p.x * T::lift(a) + p.y * T::lift(b) + T::lift(self.shift[0]);
-        let v = p.x * T::lift(c) + p.y * T::lift(d) + T::lift(self.shift[1]);
-        // A face's pcurve lies in the surface's domain: an enclosure that passes a bounded end
-        // by its own rounding is cut back to it, so a pcurve ending on a pole's side is read
-        // on the pole's band (whose inner end holds the point), not past it.
-        let hold = |x: T, h: Option<(f64, f64)>| match h {
-            Some((lo, hi)) if x.ends().1 >= lo && x.ends().0 <= hi => x.clip(lo, hi),
-            _ => x,
-        };
-        let (u, v) = (hold(u, self.held[0]), hold(v, self.held[1]));
+        let [u, v] = self.uv(t);
         // Each reading on the arcs its own middle is on (row `PF1147`): the breaks hold every
         // place the uv crosses from one arc to the next ([`cut_breaks`]), so an enclosure
         // between two breaks is on one arc in each direction, the one its middle picks.
@@ -123,6 +189,45 @@ impl CurveFn<3> for OnOffset<'_> {
         };
         let q = self.surface.eval(u, v, Point2::new(mid(u), mid(v)));
         [q.x, q.y, q.z]
+    }
+
+    // The offset is one derivative less smooth than its base: across a knot where the base is
+    // only once differentiable the rail turns a corner or changes speed at once (row PF7538).
+    // Asked of every piece's own uv enclosure, so a crossing is never missed by its rounding.
+    fn joined(&self, a: f64, b: f64) -> Joined {
+        if self.corners.is_empty() {
+            return Joined::Smooth;
+        }
+        let [u, v] = self.uv(Ivl::new(a, b));
+        match self.corners.inside(u, v) {
+            None => Joined::Smooth,
+            Some(c) if c < 0 => Joined::Broken,
+            Some(_) => Joined::Kinked,
+        }
+    }
+
+    // perf: an iso rail on a net's offset is read by the net's Taylor form, whose excess falls
+    // as a piece is halved: the basis form's halved 8 mm rims for seconds (row PF7151).
+    fn jet(&self, a: f64, b: f64) -> Option<[Jet2; 3]> {
+        if !self.iso {
+            return None;
+        }
+        let [u, v] = self.uv(Jet2::variable(Ivl::new(a, b)));
+        let uv = Extent2d::from_bounds(u.f.lo, v.f.lo, u.f.hi, v.f.hi)?;
+        let s = self.surface.offset_jet_over(uv)?;
+        let two = Ivl::from(2.0);
+        let d1 = s.su * u.d1 + s.sv * v.d1;
+        let d2 = s.suu * u.d1.sqr()
+            + s.suv * (two * u.d1 * v.d1)
+            + s.svv * v.d1.sqr()
+            + s.su * u.d2
+            + s.sv * v.d2;
+        let jet = |f, d1, d2| Jet2 { f, d1, d2 };
+        Some([
+            jet(s.p.x, d1.x, d2.x),
+            jet(s.p.y, d1.y, d2.y),
+            jet(s.p.z, d1.z, d2.z),
+        ])
     }
 }
 
@@ -174,15 +279,15 @@ pub(super) fn image(
         budget,
         stop,
     )?);
-    breaks.sort_by(f64::total_cmp);
-    breaks.dedup();
-    let source = OnOffset {
+    let mut source = OnOffset {
         surface: procedural,
         pcurve,
         map: map.matrix(),
         shift: map.offset(),
         over,
-        breaks,
+        breaks: Vec::new(),
+        corners: Smoothness::default(),
+        iso: matches!(&moved, Curve2::Line(l) if l.direction().x == 0.0 || l.direction().y == 0.0),
         held: {
             let d = surface.domain();
             [d.u, d.v].map(|p| match p {
@@ -191,6 +296,14 @@ pub(super) fn image(
             })
         },
     };
+    let domain = surface.domain();
+    let period = [domain.u.period(), domain.v.period()];
+    let along = source.reach(period, budget, stop).map_err(Rail::Fit)?;
+    source.corners = procedural.smoothness(along).below(1);
+    breaks.extend(corner_cuts(&moved, over, &source.corners));
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup();
+    source.breaks = breaks;
     let want = FitAim {
         within: aim,
         degree: DEGREE,
@@ -223,6 +336,31 @@ pub(super) fn image(
             basis: Basis::Certified(cert),
         })),
     })
+}
+
+/// Cuts close on each side of where a straight `moved` crosses one of the `corners`' lines, so
+/// that the piece read without its second derivative is a few roundings long. None for any
+/// other curve.
+// perf: a bound of any partition holds ([`OnOffset`]'s `joined` asks each piece), and without
+// these the search halves its way to every crossing, some twenty steps each.
+fn corner_cuts(moved: &Curve2, over: Extent1d, corners: &Smoothness) -> Vec<f64> {
+    let Curve2::Line(l) = moved else {
+        return Vec::new();
+    };
+    let (o, d) = (l.origin(), l.direction());
+    let mut out = Vec::new();
+    for (axis, o, d) in [(ParamAxis::U, o.x, d.x), (ParamAxis::V, o.y, d.y)] {
+        if d == 0.0 {
+            continue;
+        }
+        for &(k, _) in corners.lines(axis) {
+            let t = (k - o) / d;
+            let near = 4.0 * tiny(t, k.abs().max(o.abs()) / d.abs());
+            out.extend([t - near, t + near]);
+        }
+    }
+    out.retain(|&t| over.min() < t && t < over.max());
+    out
 }
 
 /// The parameters in `over` where `moved`, the uv the rail is read at, passes from one of the
@@ -315,11 +453,200 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use scx_curve::Line;
+    use scx_curve::{Line, Line2};
     use scx_num::frame::Frame;
     use scx_num::vector2d::Vec2;
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_surface::{Definition, Plane, Revolution};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Definition, Offset, Plane, Revolution};
+
+    /// The iso rail `v = 1/4` on a bent biquadratic patch's offset by 1/2, 2000 mm out: over
+    /// each piece the Taylor jet holds the curve's points, and the slopes and second differences
+    /// of its chords, which are values of its derivatives in the piece. Halving a piece halves
+    /// its second derivative's width at least nearly, which the basis form's does not.
+    #[test]
+    fn an_iso_rail_s_jet_holds_the_curve_and_narrows_with_the_piece() {
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut pts = Vec::new();
+        for (i, x) in [0.0, 5.0, 11.0].into_iter().enumerate() {
+            for (j, y) in [0.0, 4.0, 9.0].into_iter().enumerate() {
+                let z = [[0.0, 1.0, 0.5], [2.0, 3.0, 2.0], [0.0, 1.5, 1.0]][i][j];
+                pts.push([2000.0 + x, y, z]);
+            }
+        }
+        let n = NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+        let o = Offset::new(
+            Surface::Nurbs(Arc::new(n)),
+            Length::from_mm(0.5),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+            1e-3,
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        let surface = Procedural::new(o).unwrap();
+        let pcurve = Curve2::Line(Line2::new(Point2::new(0.0, 0.25), Vec2::new(1.0, 0.0)).unwrap());
+        let map = UvMap::IDENTITY;
+        let rail = OnOffset {
+            surface: &surface,
+            pcurve: &pcurve,
+            map: map.matrix(),
+            shift: map.offset(),
+            over: unit(),
+            breaks: Vec::new(),
+            held: [Some((0.0, 1.0)); 2],
+            iso: true,
+            corners: Smoothness::default(),
+        };
+        let widest = |j: [Jet2; 3]| j.iter().fold(0.0_f64, |m, x| m.max(x.d2.hi - x.d2.lo));
+        let mut last = None;
+        for h in [0.125, 0.0625, 0.03125, 0.015_625] {
+            let (a, b) = (0.375, 0.375 + h);
+            let j = rail.jet(a, b).unwrap();
+            let at = |t: f64| rail.eval(t);
+            let near = 1e-6;
+            for i in 0..8_u8 {
+                let t = a + h * f64::from(i) / 8.0;
+                let s = h / 16.0;
+                let (p, q, r) = (at(t), at(t + s), at(t + 2.0 * s));
+                for c in 0..3 {
+                    let holds = |i: Ivl, x: f64| i.lo - near <= x && x <= i.hi + near;
+                    assert!(holds(j[c].f, p[c]), "{t}");
+                    assert!(holds(j[c].d1, (q[c] - p[c]) / s), "{t}");
+                    assert!(holds(j[c].d2, (r[c] - 2.0 * q[c] + p[c]) / (s * s)), "{t}");
+                }
+            }
+            let (own, basis) = (widest(j), widest(rail.eval(Jet2::variable(Ivl::new(a, b)))));
+            assert!(own < basis, "{h}: {own} against {basis}");
+            if let Some(last) = last {
+                assert!(own < 0.75 * last, "{h}: {own} after {last}");
+            }
+            last = Some(own);
+        }
+        // not an iso line: read as before
+        assert!(OnOffset { iso: false, ..rail }.jet(0.375, 0.5).is_none());
+    }
+
+    /// The sheet `(l u, l v, c max(0, u - k)^2)`, whose curvature jumps at `u = k`, offset by
+    /// `d`: a procedural surface on the same uv, on `-u` where `flip`.
+    fn bent_at(k: f64, [l, c, d]: [f64; 3], flip: bool) -> Surface {
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, k, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let half = 0.5 * l;
+        let xs = [0.0, half * k, half * (1.0 + k), l];
+        let zs = [0.0, 0.0, 0.0, c * (1.0 - k) * (1.0 - k)];
+        let pts = xs
+            .into_iter()
+            .zip(zs)
+            .flat_map(|(x, z)| [[x, 0.0, z], [x, l, z]])
+            .collect();
+        let n = NurbsSurface::new(ku, kv, Net::new(4, 2, pts).unwrap(), None).unwrap();
+        let o = Offset::new(
+            Surface::Nurbs(Arc::new(n)),
+            Length::from_mm(d),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+            1e-3,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let s = Surface::Procedural(Arc::new(Procedural::new(o).unwrap()));
+        if flip { s.reversed(ParamAxis::U).0 } else { s }
+    }
+
+    /// That offset's point worked out by hand: the normal is `(-s, 0, 1)` over its length, `s`
+    /// the sheet's slope.
+    fn bent_truth(k: f64, [l, c, d]: [f64; 3], u: f64, v: f64) -> Point3 {
+        let past = (u - k).max(0.0);
+        let s = 2.0 * c * past / l;
+        let w = d / (1.0 + s * s).sqrt();
+        Point3::new(l * u - s * w, l * v, c * past * past + w)
+    }
+
+    /// PF7538: a rail across a knot where the base is only C1. The offset's speed along `u`
+    /// jumps there (from 1 to 1/2 on the first sheet, from 10 to 8 on the second), and the
+    /// rail's stated bound holds its distance from the offset at the knot, on each side of it
+    /// and between, at every place of the knot: along the iso line both ways, aslant, along a
+    /// curve, and on the offset run the other way.
+    #[test]
+    fn a_rail_s_bound_holds_across_a_jump_of_the_base_s_curvature() {
+        let line = |a: (f64, f64), b: (f64, f64)| {
+            let (o, d) = (Point2::new(a.0, a.1), Vec2::new(b.0 - a.0, b.1 - a.1));
+            Curve2::Line(Line2::new(o, d).unwrap())
+        };
+        let curve = |turn: f64| {
+            let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let pts = vec![[0.0, 0.2], [0.6 * turn, 0.9], [turn, 0.3]];
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, pts, None).unwrap()))
+        };
+        let mut wrong = Vec::new();
+        for sheet in [[1.0, 0.5, 0.5], [10.0, 10.0, 1.0]] {
+            for k in [0.01, 0.1, 0.3, 1.0 / 3.0, 0.5, 0.61, 0.9, 0.99] {
+                for (name, flip, pcurve) in [
+                    ("iso", false, line((0.0, 0.5), (1.0, 0.5))),
+                    ("back", false, line((1.0, 0.5), (0.0, 0.5))),
+                    ("aslant", false, line((0.0, 0.2), (1.0, 0.7))),
+                    ("curved", false, curve(1.0)),
+                    ("flipped", true, line((0.0, 0.5), (-1.0, 0.5))),
+                    ("flipped curved", true, curve(-1.0)),
+                ] {
+                    let surface = bent_at(k, sheet, flip);
+                    let uv = |t: f64| {
+                        let p = pcurve.point(t);
+                        (if flip { -p.x } else { p.x }, p.y)
+                    };
+                    // where the rail crosses the knot
+                    let (mut lo, mut hi) = (0.0, 1.0);
+                    let up = uv(1.0).0 > uv(0.0).0;
+                    for _ in 0..60 {
+                        let m = 0.5 * (lo + hi);
+                        if (uv(m).0 < k) == up {
+                            lo = m;
+                        } else {
+                            hi = m;
+                        }
+                    }
+                    for aim in [3e-2, 1e-2, 1e-3, 1e-5] {
+                        let made = image(
+                            &surface,
+                            &UvMap::IDENTITY,
+                            &pcurve,
+                            unit(),
+                            aim,
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        )
+                        .unwrap();
+                        let bound = made.recorded.as_ref().unwrap().acc.length().mm();
+                        let even = (0..=4000_u32).map(|i| f64::from(i) / 4000.0);
+                        let near = (-1000..=1000_i32).map(|i| lo + f64::from(i) * 2e-6);
+                        let (mut most, mut at) = (0.0, 0.0);
+                        for t in even.chain(near).filter(|t| (0.0..=1.0).contains(t)) {
+                            let (u, v) = uv(t);
+                            let far = bent_truth(k, sheet, u, v).distance(made.curve.point(t));
+                            if far > most {
+                                (most, at) = (far, t);
+                            }
+                        }
+                        assert!(bound <= aim, "{name} k {k}, aim {aim}: {bound}");
+                        if most > bound + 1e-13 {
+                            wrong.push(format!(
+                                "{name} of {} at k {k:.4}, aim {aim:e}: {most:e} at {at}, stated {bound:e}",
+                                sheet[0]
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
 
     /// The line at x = 2 from z = 0 to z = 1 revolved about z: a procedural cylinder, `u`
     /// the turn, `v` the height.
@@ -340,7 +667,7 @@ mod tests {
 
     /// The pcurve along the turn at height `h`, over `u` in [0, 1].
     fn across(h: f64) -> Curve2 {
-        Curve2::Line(scx_curve::Line2::new(Point2::new(0.0, h), Vec2::new(1.0, 0.0)).unwrap())
+        Curve2::Line(Line2::new(Point2::new(0.0, h), Vec2::new(1.0, 0.0)).unwrap())
     }
 
     fn unit() -> Extent1d {
@@ -381,6 +708,67 @@ mod tests {
             run(&revolved(), &UvMap::shifting(0.0, 0.1), &circle).err(),
             Some(Rail::Unmapped)
         );
+    }
+
+    /// Review 1229V: a short rational pcurve on one quarter of the turn, whose weights enclosed over
+    /// the whole range by the evaluator hold zero. The rail is built, within its bound, as it is
+    /// without weights.
+    #[test]
+    fn a_rail_along_a_rational_curve_is_built() {
+        let s = revolved();
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.1, 0.1], [0.12, 0.5], [0.14, 0.9]];
+        for weights in [None, Some(vec![1.0, 0.75, 1.0])] {
+            let n = NurbsCurve::new(kv.clone(), pts.clone(), weights.clone()).unwrap();
+            let p = Curve2::Nurbs(Arc::new(n));
+            let made = run(&s, &UvMap::IDENTITY, &p).unwrap();
+            let bound = made.recorded.as_ref().unwrap().acc.length().mm();
+            if weights.is_some() {
+                assert!((6.03e-7..6.04e-7).contains(&bound), "{bound}");
+            }
+            for i in 0..=1000 {
+                let t = f64::from(i) / 1000.0;
+                let far = s.point(p.point(t)).distance(made.curve.point(t));
+                assert!(far <= bound, "t {t}: {far} past {bound}");
+            }
+        }
+    }
+
+    /// The same with a middle point a million turns off, at a weight that keeps the rail within a
+    /// quarter of the turn: the box read for the surface's lines is the rail's, not the control
+    /// points', and few parts are read for it.
+    #[test]
+    fn a_rail_s_reach_is_its_own_not_its_control_points() {
+        let s = revolved();
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.1, 0.1], [1e6, 0.5], [0.14, 0.9]];
+        let n = NurbsCurve::new(kv, pts, Some(vec![1.0, 1e-7, 1.0])).unwrap();
+        let p = Curve2::Nurbs(Arc::new(n));
+        let Surface::Procedural(q) = &s else {
+            unreachable!()
+        };
+        let map = UvMap::IDENTITY;
+        let rail = OnOffset {
+            surface: q,
+            pcurve: &p,
+            map: map.matrix(),
+            shift: map.offset(),
+            over: unit(),
+            breaks: Vec::new(),
+            held: [None, Some((0.0, 1.0))],
+            iso: false,
+            corners: Smoothness::default(),
+        };
+        let mut budget = Budget::new(200);
+        let r = rail
+            .reach([Some(1.0), None], &mut budget, &Stop::new())
+            .unwrap();
+        // u is below 0.14 + 0.1, as 2t(1 - t) <= (1 - t)^2 + t^2, and the box a turn wider at most
+        assert!(r.x_min() >= -1.0 && r.x_max() <= 1.2, "{r:?}");
+        for i in 0..=100 {
+            let u = p.point(f64::from(i) / 100.0).x;
+            assert!(r.x_min() <= u && u <= r.x_max(), "{u}");
+        }
     }
 
     /// PF1147: a rail once round a revolution reads each point on its own quarter arc. The

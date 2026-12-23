@@ -14,10 +14,10 @@ use scx_num::cert::{Basis, Mark, Proofs, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 
-use crate::edges::Edges;
+use crate::edges::{Edges, Met, joined_ends, met_seams, set_joined};
 use crate::error::{StitchDefect, StitchError, StitchUnsupported, draft_defect, too_large};
 use crate::own::Own;
-use crate::points::{Group, Item, identify_pairs, pairs, same_sheet};
+use crate::points::{Group, Item, coincidence, identify_pairs, pairs, same_sheet};
 use crate::report::{Identified, NoItems, StitchReport, Stitched, Want};
 use crate::sliver::{slivers, without};
 
@@ -111,6 +111,54 @@ pub fn stitch_within(
     stitched(sheets, want, (g.is_finite() && g > 0.0).then_some(g), cx).map(|(s, _)| s)
 }
 
+/// An edge that two sheets given to [`stitch_along`] both have: the same edge of the body the
+/// sheets were made from, once on each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seam {
+    /// The two sheets, by their places in the sheets given.
+    pub sheets: [usize; 2],
+    /// The edge on each, both running the same way: start with start, end with end.
+    pub edges: [EdgeId; 2],
+}
+
+impl Seam {
+    /// Its two edges, each with its sheet.
+    pub(crate) fn keys(&self) -> [(usize, EdgeId); 2] {
+        let ([s, t], [e, f]) = (self.sheets, self.edges);
+        [(s, e), (t, f)]
+    }
+}
+
+/// [`stitch_within`] along `seams` alone: two sheets are joined only where they were one body
+/// before, whatever else of them lies within `gap`. A seam whose two edges are proved within
+/// `gap` of each other (or within their own accuracy), end to end, is one edge; no other edges
+/// or vertices are joined, and no edge is cut. So sheets that came to lie on each other, or
+/// whose free edges came to one place, stay apart there. A seam that names a sheet or an edge
+/// there is not, or one with no curve, joins nothing; one given twice, either way round, is one.
+///
+/// Three or more edges named with each other become one edge where every pair of them is
+/// proved so and their faces' order round it is. Any other edge with more than one possible
+/// partner stays open, no end of it merged for it, and is [`Left::Ambiguous`](crate::Left).
+///
+/// A sheet's own short edges are squeezed away as [`stitch`] does; its own open edges are not
+/// joined.
+///
+/// # Errors
+///
+/// As [`stitch`].
+pub fn stitch_along(
+    sheets: &[&Brep],
+    seams: &[Seam],
+    gap: Length,
+    want: Want,
+    cx: &mut Cx<'_>,
+) -> Result<Stitched, StitchError> {
+    let g = gap.mm();
+    let gap = (g.is_finite() && g > 0.0).then_some(g);
+    cx.own_budget(|budget, cx| stitched_on(sheets, want, (gap, Some(seams)), budget, cx))
+        .map(|(s, _)| s)
+}
+
 /// Each draft curve edge's sheet edge, as [`Build::edge_name`] holds it.
 pub(crate) type EdgeNames = BTreeMap<EdgeId, (Operand, EdgeId)>;
 
@@ -126,14 +174,14 @@ pub(crate) fn stitched(
     gap: Option<f64>,
     cx: &mut Cx<'_>,
 ) -> Result<(Stitched, EdgeNames), StitchError> {
-    cx.own_budget(|budget, cx| stitched_on(sheets, want, gap, budget, cx))
+    cx.own_budget(|budget, cx| stitched_on(sheets, want, (gap, None), budget, cx))
 }
 
-/// [`stitched`] on `budget`.
+/// [`stitched`] on `budget`, along the seams given alone where they are ([`stitch_along`]).
 fn stitched_on(
     sheets: &[&Brep],
     want: Want,
-    gap: Option<f64>,
+    (gap, seams): (Option<f64>, Option<&[Seam]>),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Stitched, EdgeNames), StitchError> {
@@ -246,6 +294,7 @@ fn stitched_on(
     let own_sheets: BTreeSet<Operand> = found
         .iter()
         .filter(|&&(i, j)| same_sheet(&items, i, j))
+        .filter(|&&(i, j)| seams.is_none() || short_ends(sheets, &items, i, j))
         .filter_map(|&(i, _)| items.get(i).map(|it| it.operand))
         .collect();
     let mut sewn_own: Vec<Option<Own>> = Vec::with_capacity(sheets.len());
@@ -258,7 +307,7 @@ fn stitched_on(
         let own = crate::own::own(
             s,
             operand,
-            gap,
+            (gap, seams.is_some()),
             zone,
             *cx.doc,
             cx.settings.proofs,
@@ -288,29 +337,37 @@ fn stitched_on(
         .ok_or(StitchError::Defect(StitchDefect::Draft))?;
     if !own_sheets.is_empty() {
         (items, start) = gather(sheets);
-        found = pairs(&items, budget, cx.stop)?;
+        if seams.is_none() {
+            found = pairs(&items, budget, cx.stop)?;
+        }
     }
-    let groups = identify_pairs(&items, &found, cx.stop)?;
-    let ix = Index {
+    let mut ix = Index {
         items: &items,
         start: &start,
-        group_of: group_of(items.len(), &groups),
+        group_of: Vec::new(),
     };
-    let mut b = Build {
-        sheets,
-        ix: &ix,
-        groups: &groups,
-        draft: first.edit(),
-        at: vec![None; items.len()],
-        group_at: vec![None; groups.len()],
-        edge_at: vec![BTreeMap::new(); sheets.len()],
-        edge_name: BTreeMap::new(),
-        face_name: BTreeMap::new(),
-        gap,
-        own: false,
-        proofs: cx.settings.proofs,
-        marks: Vec::new(),
-    };
+    let mut met = None;
+    if let Some(seams) = seams {
+        let on = (&ix, gap, zone, cx.settings.proofs);
+        let (mut tested, crowded) = met_seams(sheets, seams, on, budget, cx.stop)?;
+        if crowded {
+            // Which of them join is read before a vertex is merged, on a draft of the sheets
+            // side by side.
+            ix.group_of = vec![None; items.len()];
+            let mut b = Build::new(sheets, &ix, &[], first, cx.settings.proofs);
+            (b.gap, b.seams) = (gap, Some(tested.as_slice()));
+            b.vertices()?;
+            b.copy(budget, cx.stop)?;
+            let joins = b.seams_joined(zone, *cx.doc, budget, cx.stop)?;
+            set_joined(&mut tested, &joins);
+        }
+        found = joined_ends(&tested);
+        met = Some(tested);
+    }
+    let groups = identify_pairs(&items, &found, cx.stop)?;
+    ix.group_of = group_of(items.len(), &groups);
+    let mut b = Build::new(sheets, &ix, &groups, first, cx.settings.proofs);
+    (b.gap, b.seams) = (gap, met.as_deref());
     b.vertices()?;
     let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, cx.stop)?;
     b.copy(budget, cx.stop)?;
@@ -423,6 +480,17 @@ pub(crate) fn sheet_items(s: &Brep, operand: Operand, gap: Option<f64>, zone: f6
         .collect()
 }
 
+/// Whether items `i` and `j` of one sheet are the two ends of one of its edges.
+pub(crate) fn short_ends(sheets: &[&Brep], items: &[Item], i: usize, j: usize) -> bool {
+    let (Some(a), Some(b)) = (items.get(i), items.get(j)) else {
+        return false;
+    };
+    sheets
+        .get(a.operand.index())
+        .and_then(|s| s.vertex(a.vertex))
+        .is_some_and(|v| v.edges().any(|e| e.ends().contains(&b.vertex)))
+}
+
 /// The number of sheets, when each was finished under `cx`'s document's resolution.
 pub(crate) fn same_document(sheets: &[&Brep], cx: &Cx<'_>) -> Result<u32, StitchError> {
     let res = cx.doc.resolution();
@@ -467,21 +535,7 @@ pub(crate) fn gathered(bodies: &[&Brep], cx: &mut Cx<'_>) -> Result<Done<NoItems
         start: &start,
         group_of: vec![None; items.len()],
     };
-    let mut b = Build {
-        sheets: bodies,
-        ix: &ix,
-        groups: &[],
-        draft: first.edit(),
-        at: vec![None; items.len()],
-        group_at: Vec::new(),
-        edge_at: vec![BTreeMap::new(); bodies.len()],
-        edge_name: BTreeMap::new(),
-        face_name: BTreeMap::new(),
-        gap: None,
-        own: false,
-        proofs: cx.settings.proofs,
-        marks: Vec::new(),
-    };
+    let mut b = Build::new(bodies, &ix, &[], first, cx.settings.proofs);
     b.vertices()?;
     b.copy(&mut budget, cx.stop)?;
     let (body, changes) = b
@@ -500,8 +554,14 @@ pub(crate) struct Index<'a> {
 }
 
 impl Index<'_> {
+    /// Whether items `i` and `j` lie within coincidence of each other.
+    pub(crate) fn coincide(&self, i: usize, j: usize) -> bool {
+        matches!((self.items.get(i), self.items.get(j)), (Some(a), Some(b))
+            if a.point.distance(b.point) <= coincidence(a, b))
+    }
+
     /// The item of sheet `i`'s vertex `v`.
-    fn item(&self, i: usize, v: VertexId) -> Option<usize> {
+    pub(crate) fn item(&self, i: usize, v: VertexId) -> Option<usize> {
         let (lo, hi) = (*self.start.get(i)?, *self.start.get(i + 1)?);
         let slice = self.items.get(lo..hi)?;
         slice
@@ -541,6 +601,9 @@ pub(crate) struct Build<'a> {
     pub(crate) face_name: BTreeMap<FaceId, (Operand, FaceId)>,
     /// The gap a sew within a gap widens open edges and their vertices to (mm).
     pub(crate) gap: Option<f64>,
+    /// The seams alone to be joined, tested ([`stitch_along`]); `None` where any edges of two
+    /// sheets that lie within coincidence are.
+    pub(crate) seams: Option<&'a [Met]>,
     /// A sheet's own pass ([`crate::own`]): one sheet, whose groups are its own vertices,
     /// merged in place, and whose own open edges are joined; nothing is cut.
     pub(crate) own: bool,
@@ -563,6 +626,35 @@ pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
             basis: Basis::Measured,
         })
     })
+}
+
+impl<'a> Build<'a> {
+    /// The start of a stitch of `sheets`, `first` the first of them: nothing made, no gap and
+    /// no seams given.
+    fn new(
+        sheets: &'a [&'a Brep],
+        ix: &'a Index<'a>,
+        groups: &'a [Group],
+        first: &Brep,
+        proofs: Proofs,
+    ) -> Self {
+        Self {
+            sheets,
+            ix,
+            groups,
+            draft: first.edit(),
+            at: vec![None; ix.items.len()],
+            group_at: vec![None; groups.len()],
+            edge_at: vec![BTreeMap::new(); sheets.len()],
+            edge_name: BTreeMap::new(),
+            face_name: BTreeMap::new(),
+            gap: None,
+            seams: None,
+            own: false,
+            proofs,
+            marks: Vec::new(),
+        }
+    }
 }
 
 impl Build<'_> {

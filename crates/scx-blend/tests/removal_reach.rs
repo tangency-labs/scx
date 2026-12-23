@@ -17,14 +17,16 @@
 //!   coaxial cylinder or cone pair). The round's centre is at `(3, 3 + sqrt 7)` in the
 //!   meridian, so the post grows `3 - sqrt 7` up to the sharp rim and the cap
 //!   `hypot(1/4, 5 sqrt 7 / 4 - 3)` down to it. The cap's frame turned about the axis puts its
-//!   seam off the post's: the rim is two edges, the round two faces.
+//!   seam off the post's: the rim is two edges, and the round is still one face (row `PF7072`).
+//!   The split ring's round is one a plane through the axis cuts across, three faces with its
+//!   own seam.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use core::f64::consts::PI;
 use std::collections::BTreeMap;
 
 use scx_blend::{BlendAsk, Blended, Size, blend};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
@@ -36,8 +38,8 @@ use scx_num::fmath::{cos, hypot, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
 
 fn mm(x: f64) -> Length {
@@ -246,8 +248,9 @@ fn a_round_off_with_its_ends_grows_its_planes_and_the_corners_rounds() {
 }
 
 /// The post of radius 4 to `z = 6` under the cap of the ball of radius 5 about `(0, 0, 3)`
-/// above `z = 6`, the cap's frame turned `turn` about the axis; the rim between them rounded 1.
-fn domed_post(turn: f64) -> (Brep, Vec<FaceId>, FaceId, FaceId) {
+/// above `z = 6`, the cap's frame turned `turn` about the axis; the rim between them rounded 1,
+/// and with `cut` the round split at two places by a plane through the axis, 1 rad from `xz`.
+fn domed_post(turn: f64, cut: bool) -> (Brep, Vec<FaceId>, FaceId, FaceId) {
     let doc = Document::default();
     let at = Frame::new(
         Point3::new(0.0, 0.0, 3.0),
@@ -288,12 +291,22 @@ fn domed_post(turn: f64) -> (Brep, Vec<FaceId>, FaceId, FaceId) {
         })
         .map(scx_brep::Edge::id)
         .collect();
-    let out = rounded(&body, rims, 1.0).done.body;
-    let round: Vec<FaceId> = out
-        .faces()
-        .filter(|f| matches!(f.surface(), Surface::Torus(_)))
-        .map(scx_brep::Face::id)
-        .collect();
+    let round_of = |b: &Brep| -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    let mut out = rounded(&body, rims, 1.0).done.body;
+    if cut {
+        let normal = Vec3::new(-sin(1.0), cos(1.0), 0.0);
+        let through = Frame::new(Point3::new(0.0, 0.0, 0.0), normal, Vec3::Z).unwrap();
+        let plane = Surface::Plane(Plane::new(through));
+        out = with_cx(|cx| split_faces(&out, &round_of(&out), &[Tool::Surface(&plane)], cx))
+            .unwrap()
+            .body;
+    }
+    let round = round_of(&out);
     let wall = out.faces().find(|f| is_cylinder(f.surface())).unwrap().id();
     let dome = out.faces().find(|f| is_sphere(f.surface())).unwrap().id();
     (out, round, wall, dome)
@@ -304,9 +317,10 @@ const DOMED_POST: f64 = PI * 16.0 * 6.0 + PI * 4.0 * (15.0 - 2.0) / 3.0;
 
 #[test]
 fn a_rim_round_s_post_and_dome_grow_to_the_sharp_rim() {
-    for (turn, faces) in [(0.0, 1), (1.5, 2)] {
-        let (out, round, wall, dome) = domed_post(turn);
-        assert_eq!(round.len(), faces, "turn {turn}");
+    // the seams together and apart, and a round cut across at two places, its own seam a third
+    for (turn, cut, faces) in [(0.0, false, 1), (1.5, false, 1), (0.0, true, 3)] {
+        let (out, round, wall, dome) = domed_post(turn, cut);
+        assert_eq!(round.len(), faces, "turn {turn}, cut {cut}");
         let post = 3.0 - 7.0_f64.sqrt();
         let need = short(&out, &round, wall, 0.5 * post, post);
         enough(&out, &round, wall, need, DOMED_POST);

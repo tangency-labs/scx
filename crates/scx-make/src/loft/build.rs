@@ -81,9 +81,9 @@ use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{creased_at, net_turns_back};
 
 use super::connect::SectionPoint;
-use super::crossing::crossing;
+use super::crossing::{crossing, named, turned_round};
 use super::draft::DraftEnd;
-use super::error::{End, LoftDefect, LoftError, LoftRefusal};
+use super::error::{Crossed, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
     Cap, Cells, Flat, Grid, Points, cap_face, finish_solid, met_columns, snapped_met,
 };
@@ -474,8 +474,9 @@ pub fn loft_piecewise(sections: &[Section], cx: &mut Cx<'_>) -> Result<Made<Loft
 ///
 /// # Errors
 ///
-/// As [`loft`], but never [`LoftRefusal::InsideOut`]; [`LoftRefusal::Folded`] for a flat wall
-/// whose sides cross; and [`LoftRefusal::Corner`] for a corner
+/// As [`loft`], but never [`LoftRefusal::InsideOut`]; [`LoftRefusal::WallsCross`] for a
+/// straight wall that turns round so that those beside it cross, and for any flat wall whose width
+/// goes through 0; [`LoftRefusal::Folded`] for another flat wall whose sides cross; and [`LoftRefusal::Corner`] for a corner
 /// on sections that close on themselves.
 pub fn loft_uncapped(
     sections: &[Section],
@@ -508,7 +509,17 @@ fn uncapped_within(
         let zone = cx.doc.resolution().zone().mm();
         plan.turn(leaves, how.swell, zone, cx.stop)?;
     }
-    made(&plan, cx)
+    let zone = cx.doc.resolution().zone().mm();
+    let skin = &plan.plain.surface;
+    let us = plan.cuts(skin).us;
+    if let Some(at) = turned_round(skin, &us, zone) {
+        return Err(LoftError::Refused(LoftRefusal::WallsCross {
+            at,
+            how: Crossed::Walls,
+        })
+        .into());
+    }
+    made(&plan, cx).map_err(|e| named(e, skin, &us, zone))
 }
 
 /// [`loft`] under the caller's `budget`, or [`loft_piecewise`] where `piecewise`.

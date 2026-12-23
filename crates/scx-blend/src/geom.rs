@@ -423,12 +423,19 @@ pub struct BlendFace {
     /// the spine's order, not its edge's. Insert turns the rails' uses that take its edge's
     /// place (or a far edge's read along its edge) the other way.
     pub(crate) against: bool,
-    /// The planar group the face is a member of (row `PF2540`): `(chain, group)`, where
-    /// [`Blend::exact`](scx_surface::blend::Blend::exact) proves every member of a group
-    /// of a chain's faces on one pair of plane supports ([`groups`]) lies on one plane. Each
-    /// member is built on that one plane, and insert merges the faces across their Join ribs
-    /// by this key (keyed by construction, as a shared net is by its `Arc`).
-    pub(crate) plane_group: Option<(usize, usize)>,
+    /// Per end, the group on one closed form the face runs on in across it ([`groups`]):
+    /// `(chain, group)`. A planar group's members (row `PF2540`:
+    /// [`Blend::exact`](scx_surface::blend::Blend::exact) proves each of a chain's faces on one
+    /// pair of plane supports lies on one plane) name it at both ends; a round group's (row
+    /// `PF7072`: closed forms of one point set on one pair of supports) at the ends toward a
+    /// neighbour, so a ring keeps its split at a support's seam. Each member is built on the
+    /// group's one surface, and insert merges the faces across their Join ribs by this key
+    /// (keyed by construction, as a shared net is by its `Arc`).
+    pub(crate) surface_group: [Option<(usize, usize)>; 2],
+    /// How far, at most, the closed form the rails were traced on stands from the face's
+    /// surface, its group's (row `PF7072`): what each rail's use on the face records. `0`
+    /// where the surface is the face's own.
+    pub(crate) moved: f64,
     /// Row `PF6113` (ruling D59, t2 1221zzNF): where a chamfer held from the edge
     /// ([`scx_surface::blend::Size::Chords`]) runs on past its spine's joint along the next link's edge, its
     /// section at each joint inside the face, in increasing spine parameter. The station plane
@@ -2273,7 +2280,8 @@ pub(crate) fn chain_faces(
         });
     }
     let mut built = groups::shared(body, chain, &mut items, tol, fit, res, budget, stop)?;
-    for (item, slot) in items.into_iter().zip(&mut built) {
+    let one_round = groups::rounds(body, chain, &mut items, &built, tol, res);
+    for ((item, slot), group) in items.into_iter().zip(&mut built).zip(one_round) {
         let groups::Item {
             run,
             ready,
@@ -2290,6 +2298,10 @@ pub(crate) fn chain_faces(
                 for face in &mut faces {
                     groups::owe_leaves(face, leaves, false, false);
                 }
+            }
+            for face in &mut faces {
+                face.surface_group = group.ends;
+                face.moved = group.moved;
             }
             faces
         };
@@ -3755,17 +3767,19 @@ fn ready(
             continue;
         };
         let tb = crate::turned_back::turned_back(body, run, v, f, c.others(), tol);
-        // a convex round whose end face runs on smoothly past W into the face beyond does
+        // a convex blend whose end face runs on smoothly past W into the face beyond does
         // not turn back: its rail ends on that face's edge, the plan's leave, and the cut
-        // crosses both faces (row PF1863, the pin's #23834)
+        // crosses both faces (row PF1863, the pin's #23834), a round's and a chamfer's alike
+        // (row PF7133)
         // perf: the cut across the face beyond is enclosed and trimmed as a chain end
         // (`EndAt::Cuts`): #23834's rib top round at r 2.5 costs 787.1M instructions against
         // the plane end's 67.9M (11.6x) and the pin's 197.7M (4.0x), #3462 at r 1 61.7M
         // against 47.5M (1.30x); the plane end built a wrong volume (PF1863, SD159)
+        // perf: a chamfer as wide as the side running down costs 37.1M against 30.6M for the plane
+        // end's wrong body (1.2x), under Prove 56.5M against 27.4M (2.1x) (PF7133)
         if let Some(t) = &tb {
-            let convex_round = crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex)
-                && blend.section() != Section::Chord;
-            let runs_on = crate::turned_back::end_face_runs_on(body, t, convex_round, budget, stop)
+            let convex = crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex);
+            let runs_on = crate::turned_back::end_face_runs_on(body, t, convex, budget, stop)
                 .map_err(|x| match x {
                     crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
                     _ => GeomError::Stopped,
@@ -6970,7 +6984,8 @@ impl Ctx<'_> {
             ends_owed: [[None; 2]; 2],
             side_meet: [None; 2],
             against: false,
-            plane_group: None,
+            surface_group: [None; 2],
+            moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
         })
@@ -7094,7 +7109,8 @@ impl Ctx<'_> {
             ends_owed: [[None; 2]; 2],
             side_meet: [None; 2],
             against: false,
-            plane_group: None,
+            surface_group: [None; 2],
+            moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
         })
@@ -9039,7 +9055,23 @@ impl Ctx<'_> {
                 Surface::Procedural(_)
             )
         };
-        if let Some((s, g)) = past.as_ref().filter(|(s, _)| !net || procedural(s)) {
+        // So is a net round's rib there with one rail end a tangent end (row PF7162): it leaves
+        // that end round a knee as tight as the angle, which the trace keeps whole or stalls
+        // before, and which the march from that end closes on, as on the exact surfaces
+        let marched = match &past {
+            None => false,
+            Some((s, _)) if !net || procedural(s) => true,
+            Some((s, _)) => {
+                let fs = s.as_ref().unwrap_or_else(|| face.surface());
+                self.rib_feet(surface, re, fs, p, budget)?
+                    .and_then(|(dom, ends)| {
+                        let tol = self.res.approx().mm();
+                        crate::rib_march::tangent_end(surface, fs, dom, ends, tol)
+                    })
+                    .is_some()
+            }
+        };
+        if let Some((s, g)) = past.as_ref().filter(|_| marched) {
             let (edge, face) = (self.sole(), f);
             let past = Some((s.as_ref(), *g));
             return self
@@ -10394,7 +10426,8 @@ impl Ctx<'_> {
     /// cross to first order (row PF5537, [`Owed::TraceAlongKnot`]), traced sampled because the caller samples (row PF3742,
     /// [`Owed::SampledTrace`]), up to a closing piece on a net support (row PF840,
     /// [`Self::vanishes_on_a_net`], [`Owed::VanishingNet`]), or a chamfer held along a face's
-    /// sections ([`Self::held_along`], [`Owed::ChamferAlong`]). Each is read from the run and
+    /// sections ([`Self::held_along`], [`Owed::ChamferAlong`]), or a law read along its edge's
+    /// arc length by the sampled map (row PF5833, [`Owed::LawArcLength`]). Each is read from the run and
     /// its supports, before any net is built.
     fn sampled_net(&self) -> Option<Owed> {
         // each kind spelled out, so the sampled ledger finds its site
@@ -10405,6 +10438,7 @@ impl Ctx<'_> {
             Some(owed) if owed.site().is_some() => Some(owed),
             Some(_) => Some(Owed::TraceAtSeam),
             None if self.held_along() => Some(Owed::ChamferAlong),
+            None if self.blend.law_along() => Some(Owed::LawArcLength),
             None => self.vanishes_on_a_net().then_some(Owed::VanishingNet),
         }
     }
@@ -11203,7 +11237,8 @@ impl Ctx<'_> {
             ends_owed: [[None; 2]; 2],
             side_meet: [None; 2],
             against: false,
-            plane_group: None,
+            surface_group: [None; 2],
+            moved: 0.0,
             joints,
             pieces,
         })

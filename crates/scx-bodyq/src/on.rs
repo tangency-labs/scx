@@ -53,11 +53,20 @@ pub(crate) fn on_kinds(
         if !faces || on_face.is_some() {
             continue;
         }
-        let foot = face_foot(face, p, budget, stop)?;
         // The face's own accuracy: a point near a boundary entity is found through that
         // edge's or vertex's record below, which win over the face (research 98, PF2329 S3).
-        if foot.distance <= coincidence(body, face.accuracy()) && foot.side == Some(UvSide::Inside)
+        let c = coincidence(body, face.accuracy());
+        // perf: a point in the hollow of a NURBS face is nearly as far from all of it, where the
+        // search for its nearest point is dear; that it is farther than `c` is a box or two.
+        if face
+            .surface()
+            .all_farther_than(p, c, budget, stop)
+            .map_err(|e| BodyqError::of_surface(e, face.id()))?
         {
+            continue;
+        }
+        let foot = face_foot(face, p, budget, stop)?;
+        if foot.distance <= c && foot.side == Some(UvSide::Inside) {
             // Faces come in id order, so the first is the lowest.
             on_face = Some(face.id());
         }

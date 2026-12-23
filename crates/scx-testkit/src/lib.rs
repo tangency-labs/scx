@@ -81,6 +81,7 @@ pub mod sample;
 pub mod solid;
 pub mod ssi;
 pub mod ssi_truth;
+pub mod tight_corner;
 pub mod topology;
 
 pub use rat::Rat;

@@ -17,7 +17,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use common::fixtures::*;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape};
+use scx_brep::{Brep, Document, EdgeShape, UseGeom};
 use scx_curve::Curve;
 use scx_import_sc::build::{
     BuildCause, BuildError, Built, Kept, Why, build, curve, offset_bound, surface,
@@ -30,9 +30,10 @@ use scx_import_sc::record::{
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
-use scx_num::fmath::{cos, sin, tan};
+use scx_num::fmath::{cos, ln, sin, tan};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -681,6 +682,152 @@ fn a_sphere_face_a_hair_off_its_forms_pole_takes_its_side() {
     assert!(matches!(s, scx_surface::Surface::Sphere(_)), "{s:?}");
 }
 
+/// Rows `PF6775`, `PF6664`: a form turned over beside a light line by less than the allowance. Its first
+/// line runs `2^-30` mm backwards round the wall and is a point for its small weight, or `2^-52` mm with
+/// no weight. The wall is its cylinder, and the sign it has no
+/// proof of is owed where the face reaches the line, whichever way the form runs; a face that stops
+/// clear of the strip owes nothing. It was exact with nothing owed in both.
+#[test]
+fn a_form_turned_over_at_a_light_line_owes_its_side_there() {
+    let light = 1.0 / (1_u64 << 28) as f64;
+    let first = |bits: u32| -1.0 / (1_u64 << bits) as f64;
+    let forms = [(light, first(30)), (1.0, first(52))];
+    let ways = forms.iter().flat_map(|&f| [(f, false), (f, true)]);
+    for ((light, first), backwards) in ways {
+        let mut face = face_of(Surface::Cylinder {
+            frame: Frame {
+                origin: [0.0; 3],
+                x_axis: [1., 0., 0.],
+                y_axis: [0., 1., 0.],
+            },
+            radius: 100.0,
+        });
+        let row = |end: f64| -> Vec<[f64; 4]> {
+            (0..7)
+                .map(|j| {
+                    let w = if j < 5 { light } else { 1.0 };
+                    let run = if j == 0 { first } else { 1.0 / 64.0 };
+                    [100.0 * w, end * run * w, 10.0 * f64::from(j) * w, w]
+                })
+                .collect()
+        };
+        let ends = if backwards { [1.0, 0.0] } else { [0.0, 1.0] };
+        face.nurbs = Some(Surface::RationalSpline {
+            u_knots: vec![0., 0., 1., 1.],
+            v_knots: vec![0., 0., 0., 0., 0., 0., 1., 2., 2., 2., 2., 2., 2.],
+            homogeneous: ends.map(row).to_vec(),
+        });
+        for (from, owes) in [(0.0, vec![Owed::RoundedPole]), (0.5, vec![])] {
+            face.domain = [[0., 1.], [from, 2.]];
+            let (s, kept) = surface(&face, 1e-5).unwrap();
+            let scx_surface::Surface::Cylinder(c) = &s else {
+                panic!("{s:?}")
+            };
+            let reversed = c.sense() == scx_num::frame::Sense::Reversed;
+            assert_eq!(reversed, backwards, "{first} from {from}");
+            assert_eq!(kept, Kept::Exact { owed: owes }, "{first} from {from}");
+        }
+    }
+}
+
+/// Row `PF6664`: a ball whose form's poles are points to rounding, off the origin on a turned frame, is
+/// its sphere, exact by its record's own word. The sign the form has no proof of at such a pole is owed
+/// where the face runs to it, and by a face clear of its poles nothing is.
+#[test]
+fn a_ball_whose_poles_were_rounded_owes_its_side_there() {
+    let x = [0.6, 0.0, -0.8];
+    let y = [0.48, 0.8, 0.36];
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let origin = [2000.0, 0.3, -1.7];
+    let mut rounded = 0;
+    for r in [0.7, 4.1, 33.3] {
+        let at = Point3::new(origin[0], origin[1], origin[2]);
+        let fr = scx_num::frame::Frame::new(at, v(x).cross(v(y)), v(x)).unwrap();
+        let sense = scx_num::frame::Sense::Forward;
+        let ball = scx_surface::Sphere::new(fr, Length::from_mm(r), sense).unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let n = scx_surface::Surface::Sphere(ball).to_nurbs(&over).unwrap();
+        let d = n.domain();
+        let ends = [d.y_min(), d.y_max()];
+        let by_rounding = ends.iter().any(|&v| !n.one_point_exactly(ParamAxis::U, v));
+        rounded += usize::from(by_rounding);
+        let (w, p) = (n.weights().unwrap(), n.weighted_points().unwrap());
+        let homogeneous: Vec<Vec<[f64; 4]>> = p
+            .rows()
+            .zip(w.rows())
+            .map(|(ps, ws)| {
+                let h = |(q, &w): (&[f64; 3], &f64)| [q[0], q[1], q[2], w];
+                ps.iter().zip(ws).map(h).collect()
+            })
+            .collect();
+        let mut face = face_of(Surface::Sphere {
+            frame: Frame {
+                origin,
+                x_axis: x,
+                y_axis: y,
+            },
+            radius: r,
+        });
+        face.nurbs = Some(Surface::RationalSpline {
+            u_knots: n.knots(ParamAxis::U).to_vec(),
+            v_knots: n.knots(ParamAxis::V).to_vec(),
+            homogeneous,
+        });
+        let clear = 0.01 * d.y_length();
+        for (off, owes) in [(0.0, by_rounding), (clear, false)] {
+            face.domain = [[d.x_min(), d.x_max()], [d.y_min() + off, d.y_max() - off]];
+            let (s, kept) = surface(&face, 1e-5).unwrap();
+            assert!(matches!(s, scx_surface::Surface::Sphere(_)), "{s:?}");
+            let owed = if owes {
+                vec![Owed::RoundedPole]
+            } else {
+                vec![]
+            };
+            assert_eq!(kept, Kept::Exact { owed }, "radius {r}, {off} off");
+        }
+    }
+    assert!(rounded > 0, "no pole here is one by rounding alone");
+}
+
+/// Row `PF6775`: a strip of a cylinder's wall whose form crosses over itself. Its first line runs
+/// `2^-12` mm backwards round the wall, 24 times the allowance, and the next `2^-6` forwards, and that
+/// line's small weight makes it one point to rounding: the wall was built with one side over
+/// all of it, exact and with nothing owed. The axis at the origin and at `x` 2000.
+#[test]
+fn a_form_crossing_over_itself_at_a_light_line_is_refused() {
+    let light = 1.0 / (1_u64 << 28) as f64;
+    for x0 in [0.0, 2000.0] {
+        let mut face = face_of(Surface::Cylinder {
+            frame: Frame {
+                origin: [x0, 0.0, 0.0],
+                x_axis: [1., 0., 0.],
+                y_axis: [0., 1., 0.],
+            },
+            radius: 100.0,
+        });
+        let row = |end: f64| -> Vec<[f64; 4]> {
+            (0..7)
+                .map(|j| {
+                    let w = if j < 5 { light } else { 1.0 };
+                    let run = if j == 0 { -1.0 / 4096.0 } else { 1.0 / 64.0 };
+                    [(x0 + 100.0) * w, end * run * w, 10.0 * f64::from(j) * w, w]
+                })
+                .collect()
+        };
+        face.nurbs = Some(Surface::RationalSpline {
+            u_knots: vec![0., 0., 1., 1.],
+            v_knots: vec![0., 0., 0., 0., 0., 0., 1., 2., 2., 2., 2., 2., 2.],
+            homogeneous: vec![row(0.0), row(1.0)],
+        });
+        face.domain = [[0., 1.], [0., 2.]];
+        assert_eq!(
+            surface(&face, 1e-5).unwrap_err().cause,
+            BuildCause::FormSide,
+            "x {x0}"
+        );
+    }
+}
+
 #[test]
 fn definitions_a_face_keeps_are_returned_as_data() {
     // The cylinder's wall as a ball patch, a placed revolution and a blend, each with the
@@ -1296,6 +1443,11 @@ fn a_jump_along_a_side_that_does_not_collapse_is_still_refused() {
 /// An offset's definition as the pin writes it, its net made here: a parabolic wall
 /// `(u, u^2 / 2, v)` over `[0, 1]^2`, offset by `0.25` along its normal `(u, -1, 0) / |..|`.
 fn parabola_offset() -> (OffsetDefinitionRecord, NurbsSurface<3>) {
+    parabola_offset_within(1e-5)
+}
+
+/// [`parabola_offset`] whose net is stated to be within `bound` of it.
+fn parabola_offset_within(bound: f64) -> (OffsetDefinitionRecord, NurbsSurface<3>) {
     let base = NurbsSurfaceRecord {
         u_degree: 2,
         v_degree: 1,
@@ -1324,7 +1476,7 @@ fn parabola_offset() -> (OffsetDefinitionRecord, NurbsSurface<3>) {
         scx_surface::Surface::Nurbs(std::sync::Arc::new(kernel)),
         Length::from_mm(0.25),
         Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
-        1e-5,
+        bound,
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -1332,7 +1484,7 @@ fn parabola_offset() -> (OffsetDefinitionRecord, NurbsSurface<3>) {
     let record = OffsetDefinitionRecord {
         base,
         distance: 0.25,
-        bound: 1e-5,
+        bound,
         map: ParameterMapRecord {
             a: [0.0; 2],
             b: [1.0; 2],
@@ -1359,6 +1511,186 @@ fn offset_face(o: &OffsetDefinitionRecord, net: &NurbsSurface<3>) -> Face {
         points,
     });
     f
+}
+
+/// The sheet that is the whole of [`parabola_offset_within`] 9e-6, its two curved sides the net's own
+/// but for the first, which slides by about `off` at its middle along the wall (`v`), so that
+/// it stays on the surface and leaves its own pcurve.
+fn parabola_offset_sheet(off: f64) -> record::Brep {
+    let (o, net) = parabola_offset_within(9e-6);
+    let (n, m, points) = (
+        net.points().nrows(),
+        net.points().ncols(),
+        net.points().points(),
+    );
+    let side = |j: usize| -> Vec<[f64; 3]> { (0..n).map(|i| points[m * i + j]).collect() };
+    let mut r = sheet();
+    let on_offset = offset_face(&o, &net);
+    r.faces[0].surface = on_offset.surface;
+    r.faces[0].nurbs = on_offset.nurbs;
+    r.faces[0].domain = [[0.0, 1.0], [0.0, 1.0]];
+    let (mut low, high) = (side(0), side(m - 1));
+    for (i, p) in low.iter_mut().enumerate() {
+        let s = i as f64 / (n - 1) as f64;
+        p[2] += off * 4.0 * s * (1.0 - s);
+    }
+    let corners = [low[0], low[n - 1], high[n - 1], high[0]];
+    for (v, at) in r.vertices.iter_mut().zip(corners) {
+        v.point = at;
+    }
+    // Every edge runs with the surface's parameter, as the saved designs' do: the loop takes the
+    // last two backward.
+    let knots = net.knots(ParamAxis::U).to_vec();
+    let straight = |start, end| record::Curve::Spline {
+        knots: vec![0.0, 0.0, 1.0, 1.0],
+        points: vec![start, end],
+    };
+    let curves = [
+        record::Curve::Spline {
+            knots: knots.clone(),
+            points: low,
+        },
+        straight(corners[1], corners[2]),
+        record::Curve::Spline {
+            knots,
+            points: high,
+        },
+        straight(corners[0], corners[3]),
+    ];
+    for (e, curve) in curves.into_iter().enumerate() {
+        r.edges[e].curve = curve;
+        r.edges[e].interval = [0.0, 1.0];
+    }
+    r.edges[2].vertices.reverse();
+    r.edges[3].vertices.reverse();
+    let Loop::Edges { edges } = &mut r.faces[0].loops[0] else {
+        panic!("the square's loop is a chain")
+    };
+    let flat = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    for (u, (from, to, forward)) in
+        edges
+            .iter_mut()
+            .zip([(0, 1, true), (1, 2, true), (3, 2, false), (0, 3, false)])
+    {
+        u.pcurve = segment2(flat[from], flat[to], 0.0, 1.0);
+        u.forward = forward;
+    }
+    in_walk_order(&mut r);
+    r
+}
+
+/// `r` ([`parabola_offset_sheet`]) as a record keeps an offset whose face runs its parameters the
+/// other way about: the net and each pcurve with `u` and `v` changed over, the loop turned.
+fn swapped(mut r: record::Brep) -> record::Brep {
+    let (mut o, net) = parabola_offset_within(9e-6);
+    o.map.swapped = true;
+    let f = offset_face(&o, &net.swapped());
+    r.faces[0].surface = f.surface;
+    r.faces[0].nurbs = f.nurbs;
+    let Loop::Edges { edges } = &mut r.faces[0].loops[0] else {
+        panic!("the square's loop is a chain")
+    };
+    edges.reverse();
+    for u in edges {
+        u.forward = !u.forward;
+        let record::Curve2::Spline { points, .. } = &mut u.pcurve else {
+            panic!("a side is straight in uv")
+        };
+        for p in points {
+            p.reverse();
+        }
+    }
+    in_walk_order(&mut r);
+    r
+}
+
+/// PF7470 (SolidCraft's `thickened-loft-*-0.69.0` designs): a saved offset face whose trim runs
+/// along a side of the surface, 5e-6 off its pcurve along the wall. That gap is read through the
+/// offset's net, so it is proved only to it and the net's stated bound (9e-6) together, past the
+/// edge's reach (1e-5): refused as written. A heal keeps the trim with the proved gap as its
+/// stated bound; it used to be refused too, since the writer found the trim's own exact form and
+/// did not read the bound the heal had given it, and a face with its parameters swapped had no
+/// pcurve to carry it.
+#[test]
+fn a_trim_along_an_offset_faces_side_opens_with_the_gap_proved() {
+    let sheet = parabola_offset_sheet(5e-6);
+    for r in [sheet.clone(), swapped(sheet)] {
+        let refused =
+            run(|cx| scx_import_sc::open(&r, scx_import_sc::Trust::Exact, cx)).unwrap_err();
+        assert!(format!("{refused:?}").contains("PastReach"), "{refused:?}");
+
+        let o = run(|cx| scx_import_sc::open(&r, scx_import_sc::Trust::Heal, cx)).unwrap();
+        let face = |r: &&scx_brep::op::Raise| matches!(r.entity, scx_brep::Entity::Face(_));
+        let raise = o.report.raised.iter().find(face).unwrap();
+        let after = raise.after.length().mm();
+        assert!(after > 1e-5 && after < 1.5e-5, "{raise:?}");
+        // The offset of an arc of length `(sqrt 2 + asinh 1) / 2` that turns by `pi / 4`.
+        let area = (2f64.sqrt() + ln(1.0 + 2f64.sqrt())) / 2.0 + 0.25 * PI / 4.0;
+        assert!((measures(&o.body).1 - area).abs() < 4e-5);
+        let found = run(|cx| scx_check::check(&o.body, cx, scx_check::Scope::Full)).unwrap();
+        assert!(found.list.is_empty(), "{:?}", found.list);
+    }
+}
+
+/// Whatever the slide, no use states less than it stands off: each side is held to its pcurve on
+/// the true surface, the parabola's offset `(u + d u / w, u^2 / 2 - d / w, v)` with
+/// `w = sqrt(1 + u^2)` and `d = 0.25`.
+#[test]
+fn a_healed_trim_never_states_less_than_its_gap() {
+    for slide in [
+        0.0, 2e-6, 5e-6, 8e-6, 9.2e-6, 1e-5, 1.1e-5, 1.2e-5, 1.3e-5, 2e-5,
+    ] {
+        let r = parabola_offset_sheet(slide);
+        let o = run(|cx| scx_import_sc::open(&r, scx_import_sc::Trust::Heal, cx)).unwrap();
+        let face = o.body.faces().next().unwrap();
+        for u in face.loops().flat_map(scx_brep::Loop::uses) {
+            let edge = u.edge();
+            let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+                panic!("a side is a curve")
+            };
+            let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                panic!("a side has a pcurve")
+            };
+            let reach = edge
+                .accuracy()
+                .map_or(1e-5, |r| r.acc.length().mm().max(1e-5));
+            let stated = u.bound().map_or(reach, |b| b.acc.length().mm());
+            let gap = (0..=64)
+                .map(|k| {
+                    let t =
+                        interval.min() + (interval.max() - interval.min()) * f64::from(k) / 64.0;
+                    let uv = pc.point(t);
+                    let w = (1.0 + uv.x * uv.x).sqrt();
+                    let on = [uv.x + 0.25 * uv.x / w, uv.x * uv.x / 2.0 - 0.25 / w, uv.y];
+                    (curve.point(t) - Point3::new(on[0], on[1], on[2])).length()
+                })
+                .fold(0.0, f64::max);
+            assert!(gap <= stated, "slide {slide}: {gap} past {stated}");
+        }
+    }
+}
+
+/// PF7470 (SolidCraft's `imported-band-rims-wind-alike-0.69.0`): an open shell whose faces
+/// share no vertex, as 0.69.0 kept the two ends of a tube whose wall it could not read. It is
+/// one shell per piece here, and every face is there: two unit squares, 2 apart.
+#[test]
+fn an_open_shell_in_pieces_opens_as_a_shell_a_piece() {
+    let mut points = SQUARE.to_vec();
+    points.extend(SQUARE.map(|p| [p[0], p[1], 2.0]));
+    let r = faceted(
+        &points,
+        &[&[&[0, 1, 2, 3], &[4, 5, 6, 7]]],
+        vec![infinite(vec![0])],
+    );
+    for trust in [scx_import_sc::Trust::Exact, scx_import_sc::Trust::Heal] {
+        let o = run(|cx| scx_import_sc::open(&r, trust, cx)).unwrap();
+        assert!(o.report.raised.is_empty() && o.stitched.is_none());
+        assert_eq!((o.body.faces().len(), o.body.shells().count()), (2, 2));
+        assert_eq!(o.index.shells.len(), 1);
+        assert_eq!(measures(&o.body), (0.0, 2.0));
+        let found = run(|cx| scx_check::check(&o.body, cx, scx_check::Scope::Full)).unwrap();
+        assert!(found.list.is_empty(), "{:?}", found.list);
+    }
 }
 
 /// `net` with its knots along `axis` at `(k - a) / b`, `b > 0`: the pin's reparametrised net.

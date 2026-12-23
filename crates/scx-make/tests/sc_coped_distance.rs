@@ -5,9 +5,10 @@
 //! tube grown by the gap 2 (cut by the cylinder of radius 22 about H's axis). V's whole cope
 //! face lies on that cylinder, so every point of it is exactly 2 from H's outer face: the least
 //! distance is 2 (derived: two coaxial cylinders of radii 22 and 20), reached along a continuum.
-//! The certified search ([`scx_bodyq::faces_contact`]) cannot close its bracket on that continuum
-//! (it spent 2^28 units, 437 s, ending at [1.99808, 1.9999999]); under `Proofs::Sample` the
-//! distance is SolidCraft's own route, settled from mesh seeds ([`scx_bodyq::faces_nearest`]).
+//! Under `Proofs::Sample` the distance is SolidCraft's own route, settled from mesh seeds
+//! ([`scx_bodyq::faces_nearest`]). The certified search ([`scx_bodyq::faces_contact`]) of the
+//! same bodies is in `near_pairs.rs`: it spent 2^28 units on that continuum, 437 s, ending at
+//! [1.99808, 1.9999999], until PF6170.
 
 #![allow(
     clippy::unwrap_used,

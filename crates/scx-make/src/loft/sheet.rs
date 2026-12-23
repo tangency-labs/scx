@@ -22,7 +22,8 @@
 //!   runs round, with a seam where a section is one smooth curve. A plane section that faces
 //!   back against the one before is turned round, and one turned round, not parallel to it, or
 //!   one curve (whose seam is no joint, PF1705) is started at the joint (or the knot of a
-//!   section that is one curve) where it lies nearest it, except under leaves: there the leaves state how the sections match, and each keeps its
+//!   section that is one curve) where it lies nearest it, a full circle at its point that the least
+//!   turn between the two planes takes that one's start to, about their middles (PF7234), except under leaves: there the leaves state how the sections match, and each keeps its
 //!   start as given (the pin's `skinned_sheet` with `matched`; its end frames read that sheet).
 //! - **Faces.** The skin is cut where its direction jumps, along the sections and across them:
 //!   columns that run on into each other are one face. A face is traced to the curves of every
@@ -49,6 +50,7 @@ use super::build::{
     LoftCertificate, MAX_DEGREE, corners_checked, skin_between, skin_chord_ends, squares_checked,
 };
 use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, spots};
+use super::crossing::named;
 use super::draft::DraftEnd;
 use super::error::{DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Flat, Grid, Points, cap_face, finish_solid, mean, met_at, one_point};
@@ -56,7 +58,7 @@ use super::leave::{Leave, Swell, leaves_of, left, plane_of};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
 use super::runs::{RunSection, end, moved, strip_runs, whole};
-use super::section::{Piece, Placed, Section, faces_back, nearest, pieces_in, stations};
+use super::section::{Piece, Placed, Section, carried, faces_back, nearest, pieces_in, stations};
 use super::slab::{ChordEnds, SectionPlane, skinned};
 use super::two_rails::unit;
 use super::warp::points_of;
@@ -141,7 +143,8 @@ pub(super) struct Row {
 /// ([`LoftRefusal::SectionsTogether`]), sections that meet at a point which is neither a whole
 /// end of the sheet nor a joint of their curves, where the sheet is split into faces meeting at
 /// that vertex only, as the pin's ([`LoftRefusal::SectionsMeet`]), and a flat wall that crosses itself or has no
-/// area ([`LoftRefusal::Folded`]); for `leaves`, those of [`Leave`] (a strength or an angle out
+/// area ([`LoftRefusal::Folded`], or [`LoftRefusal::WallsCross`] where its width goes
+/// through 0); for `leaves`, those of [`Leave`] (a strength or an angle out
 /// of range, [`LoftRefusal::LeaveBesideSquare`] aside), an angle at a section that does not lie
 /// in a plane ([`LoftRefusal::LeaveOffPlane`]) or that turns the sheet into it
 /// ([`LoftRefusal::LeaveTurnedFlat`]), a sheet not proved free of folds
@@ -864,6 +867,11 @@ impl Chain {
         Ok(Some(vec![(form, *source)]))
     }
 
+    /// The centre of the section that is one full circle, else its `middle`.
+    fn centre(&self, middle: Point3) -> Point3 {
+        self.circle.map_or(middle, |(c, _)| c.frame().origin())
+    }
+
     /// The section's start or end.
     fn ends(&self, which: End) -> Point3 {
         let piece = match which {
@@ -986,6 +994,19 @@ fn spans(c: &NurbsCurve<3>) -> Vec<(f64, f64)> {
 
 /// Turns each closed plane section to follow the one before it, and restarts it where `starts`
 /// says ([module](self)).
+///
+/// A full circle has no joint, and starts where the way from the middle of the section before to
+/// its start goes when that section's plane is turned onto the circle's by the least turn: of all
+/// starts the one with the least sum of squared distances between two circles' points, their
+/// centres one over the other. Its point nearest the start of the section before is another where the
+/// circle is moved aside or tilted, and twists the wall, by half a turn for a circle far aside; the
+/// loops of one section, of other radii, by other angles. The turn is the planes' alone, so
+/// loops in one plane keep together.
+///
+/// Between two planes half a turn apart every line in them is the hinge of a least turn. The
+/// circles then lie in one plane (else the second faces back and is turned round), and the hinge is
+/// the line square to the way from one centre to the other: an arch stands on both without a
+/// twist, and planes a little less than half a turn apart about that line have the same start.
 fn turn(chains: &mut [Chain], starts: Starts, zone: f64) -> Result<(), LoftError> {
     for c in chains.iter_mut().filter(|c| c.point.is_none()) {
         c.plane = c.area(zone)?;
@@ -1008,9 +1029,19 @@ fn turn(chains: &mut [Chain], starts: Starts, zone: f64) -> Result<(), LoftError
         // circle the same way since #34340).
         let seam_only = now.pieces.len() == 1;
         if starts == Starts::Nearest && (back || seam_only || n0.cross(n).length() > PARALLEL) {
-            // a full circle starts at its point nearest the one before's start, exactly
-            // (PF1720); other sections at their joint or knot lying nearest
-            if let Some(pieces) = now.restarted(before.ends(End::Start))? {
+            // a full circle starts where the one before does about its own middle, exactly
+            // (PF1720, PF7234); other sections at their joint or knot lying nearest
+            let (c0, c) = (before.centre(m0), now.centre(m));
+            let from = before.ends(End::Start) - c0;
+            let to = now.plane.map_or(n, |(_, n)| n);
+            let hinged = match (c - c0).normalized() {
+                Some(way) if n0.dot(to) < 0.0 && n0.cross(to).length() <= PARALLEL => {
+                    from - *way * (2.0 * way.dot(from))
+                }
+                _ => from,
+            };
+            let at = c + carried(hinged, n0, to);
+            if let Some(pieces) = now.restarted(at)? {
                 now.pieces = pieces;
                 continue;
             }
@@ -1283,7 +1314,8 @@ fn written(
             flat: Flat::Sheet(zone),
             own_length: &[],
         }
-        .write(&mut asm, cx)?;
+        .write(&mut asm, cx)
+        .map_err(|e| named(e, &surface, &us, zone))?;
         let bands = vs.len() - 1;
         let faces = us
             .windows(2)

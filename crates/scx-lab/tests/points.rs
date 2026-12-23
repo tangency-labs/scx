@@ -37,13 +37,12 @@ fn published() -> Vec<String> {
 /// The published cases whose points are owed their NURBS twins (PF5997): cases and points
 /// published after the twins were first recorded. Every other case's points each have theirs;
 /// remove a case from here once `scx-lab-pin points twins` has added them.
-const TWINS_OWED: [&str; 6] = [
+const TWINS_OWED: [&str; 5] = [
     "disc_rim_overflow",
     "flat_disc_corner",
     "tapered_stadium",
     "torus_box_corner",
     "torus_groove_rim",
-    "wedge_dimple_notch",
 ];
 
 /// PF7275: a point whose solidcore body is marked wrong names a docs/12 entry that holds both
@@ -634,15 +633,19 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
         // the pin's sweep counts the part past the bend's axis negative
         (
             "twisted_star_sweeps",
+            &["arc9_hole_vertex", "arc9_hole_vertex_nurbs"],
+            Passing::Neither,
+        ),
+        // the same where scx's body is at the derived volume (PF7160)
+        (
+            "twisted_star_sweeps",
             &[
                 "arc9_along_nurbs",
                 "arc9_tips_nurbs",
                 "arc9_roots_nurbs",
                 "arc9_holes_nurbs",
-                "arc9_hole_vertex",
-                "arc9_hole_vertex_nurbs",
             ],
-            Passing::Neither,
+            Passing::Scx,
         ),
         // scx's body is 1.6e-4 under the volume by slices, the pin's on it
         ("twisted_star_sweeps", &["arc30_root_vertex"], Passing::Pin),
@@ -846,6 +849,46 @@ fn a_truth_and_a_right_refusal_decide_who_passes() {
         passing(&cube("p", 2.0, made(8.0), refused)),
         Passing::Refusal
     );
+}
+
+/// Two rows may each own some of one kernel's dimensions, a line each (t2 1222xO): the point
+/// stands as its worst line says, whichever comes first in the file.
+#[test]
+fn every_twin_line_of_a_kernel_judges_its_body() {
+    let line = |owner: &str, dim, right| TwinKnown {
+        kernel: Kernel::Scx,
+        owner: owner.to_string(),
+        dims: [dim].into(),
+        right,
+    };
+    let patches = line("PF7235", Dim::Patches, Right::Analytic);
+    for (other, want) in [
+        (
+            line("PF6008", Dim::Volume, Right::Analytic),
+            Passing::Neither,
+        ),
+        (
+            line("PF6008", Dim::Shape, Right::Undecided),
+            Passing::Undecided,
+        ),
+    ] {
+        for lines in [
+            vec![patches.clone(), other.clone()],
+            vec![other.clone(), patches.clone()],
+        ] {
+            let refused = answer(0, "BlendFailed", None);
+            let mut p = cube("p_nurbs", 2.0, refused, Expect::Ahead);
+            p.twin_known = lines;
+            p.equivalence = Some(Equivalence {
+                required: true,
+                why: "the same cube".to_string(),
+            });
+            assert_eq!(passing(&p), want);
+            // the file holds them in one order, the first dimension's row first
+            p.twin_known = vec![patches.clone(), other.clone()];
+            assert_eq!(passing(&reread(&p)), want);
+        }
+    }
 }
 
 #[test]

@@ -527,12 +527,13 @@ pub fn sweep_rim(tool: &Brep, along: UnitVec3, cx: &mut Cx<'_>) -> Result<SweepR
     let view = View::along(*along)?;
     let mut budget = cx.budget();
     // One set of closed forms per face, read by all three passes.
-    let mut states = Faces::new(tool);
+    let mut states = Faces::new(tool, cx.settings.proofs);
     let silhouettes = silhouette::of_body(&mut states, &view, &mut budget, cx.stop, cx.trace)?;
-    let outline = outline::of_body(&mut states, &view, &mut budget, cx.stop, cx.trace)?;
+    let mut outline = outline::of_body(&mut states, &view, &mut budget, cx.stop, cx.trace)?;
     for &o in &outline.owed {
         cx.scratch.owe(o, None);
     }
+    outline.owed.extend(outline::net_owed(tool, cx));
     cx.trace.event(Event::Phase("hlr.lean"));
     let mut faces = Vec::with_capacity(tool.faces().len());
     for face in tool.faces() {

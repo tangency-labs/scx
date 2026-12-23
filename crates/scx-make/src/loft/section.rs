@@ -709,7 +709,7 @@ pub(super) fn faces_back(
 
 /// `axis` (square to the unit normal `from`) carried onto the plane of the unit normal `to`
 /// by the least rotation taking `from` onto `to`, then projected onto it.
-fn carried(axis: Vec3, from: Vec3, to: Vec3) -> Vec3 {
+pub(super) fn carried(axis: Vec3, from: Vec3, to: Vec3) -> Vec3 {
     let k = from.cross(to);
     let (sin, cos) = (k.length(), from.dot(to));
     let turned = match k.normalized() {

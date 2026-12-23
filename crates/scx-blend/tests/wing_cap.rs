@@ -11,8 +11,10 @@ use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::{Class, Contacts, Scope};
 use scx_num::budget::Stop;
 use scx_num::fmath;
+use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
+use scx_testkit::relations::{Map, mirrored, moved};
 
 use crate::sc::{mm, vol};
 
@@ -65,12 +67,17 @@ fn run_in(
     opts: &BlendOptions,
     proofs: Proofs,
 ) -> Result<Brep, InsertError> {
+    run_as(body, asks, opts, Settings::new().with_proofs(proofs))
+}
+
+fn run_as(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    settings: Settings,
+) -> Result<Brep, InsertError> {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (
-        Settings::new().with_proofs(proofs),
-        Scratch::new(),
-        Stop::new(),
-    );
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     blend_with(body, asks, opts, &mut cx).map(|b| b.done.body)
 }
@@ -140,6 +147,14 @@ fn ask(b: &Brep, r: f64) -> [BlendAsk; 1] {
 /// an end adds is the area times the lift, downward, at the region's centroid.
 fn closed_form(deg: [f64; 2], r: f64) -> (f64, f64, [(Vec3, f64); 2]) {
     let [ta, tb] = deg.map(|d| fmath::tan(d.to_radians()));
+    // the lift `g . p`: `ta` at (1, -ta) and `tb` at (-tb, 1)
+    let g = Vec3::new(ta + ta * tb, tb + ta * tb, 0.0) * (1.0 / (1.0 - ta * tb));
+    closed_form_to(deg, r, g)
+}
+
+/// [`closed_form`] where each end's plane lifts by `g . p` instead.
+fn closed_form_to(deg: [f64; 2], r: f64, g: Vec3) -> (f64, f64, [(Vec3, f64); 2]) {
+    let [ta, tb] = deg.map(|d| fmath::tan(d.to_radians()));
     let walls = [Vec3::new(1.0, -ta, 0.0), Vec3::new(-tb, 1.0, 0.0)];
     let [a, b] = walls.map(|w| w * (1.0 / w.length()));
     let half = 0.5 * fmath::acos(a.dot(b));
@@ -150,8 +165,6 @@ fn closed_form(deg: [f64; 2], r: f64) -> (f64, f64, [(Vec3, f64); 2]) {
     let far = 2.0 * r * fmath::sin(turn) / (3.0 * turn);
     let moment = (a + b) * (reach / 6.0 * kite) + centre * (kite / 3.0)
         - centre * (sector * (1.0 - far / centre.length()));
-    // the lift `g . p`: `ta` at (1, -ta) and `tb` at (-tb, 1)
-    let g = Vec3::new(ta + ta * tb, tb + ta * tb, 0.0) * (1.0 / (1.0 - ta * tb));
     let rails = [a, b].map(|w| (w * reach, -g.dot(w * reach)));
     (10.0 * (kite - sector), -moment.dot(g), rails)
 }
@@ -163,14 +176,34 @@ fn ends_on_the_wings_edges(deg: [f64; 2], r: f64) {
     for tower in [false, true] {
         let body = wings(deg, tower);
         let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
-        for (form, b) in [("planes", &body), ("twin", &twin)] {
+        // the twin with geometry promotion on and off (row PF6955): off, its nets stay nets
+        for (form, b, off) in [
+            ("planes", &body, false),
+            ("twin", &twin, false),
+            ("nets", &twin, true),
+        ] {
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let name = format!("{deg:?} r {r} tower {tower} {form} {proofs:?}");
-                let x = match run_in(b, &ask(b, r), &BlendOptions::default(), proofs) {
+                let settings = Settings::new()
+                    .with_proofs(proofs)
+                    .with_geometry_promotion_disabled(off);
+                let x = match run_as(b, &ask(b, r), &BlendOptions::default(), settings) {
                     Ok(x) => x,
                     Err(e) => panic!("{name}: {e:?}"),
                 };
                 sound(&x, proofs);
+                // with promotion on, flat nets whose cap would be crowded are read as planes, as
+                // the pin reads them, and the round is a cylinder; a straight wing with no tower
+                // merges into the box, two faces cut the end, and the nets are kept
+                let cylinder = x
+                    .faces()
+                    .any(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)));
+                let flat = tower || !deg.contains(&0.0);
+                assert_eq!(
+                    cylinder,
+                    form == "planes" || form == "twin" && flat,
+                    "{name}"
+                );
                 let fill = vol(&x) - vol(b);
                 assert!(
                     (fill - square - 2.0 * end).abs() < 1e-6,
@@ -425,6 +458,145 @@ fn a_rail_past_its_side_edge_is_refused() {
                 assert!(matches!(event, CornerEvent::End(_)), "{event:?}");
             }
             other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Past the pin's tangency, 10 degrees, neither wing's edge lies along the other's end face, and
+/// the squarer end face closes the round: on the planes and on their nets alike (row `PF6955`).
+/// Wing x's own top runs down by `tan` of its draft along `x`, wing y's along `y`; the one drafted
+/// less is the squarer. Drafted in, that face's plane passes above the other wing's edge and
+/// closes nothing (`PF7168`).
+#[test]
+fn past_ten_degrees_the_squarer_end_face_closes_the_round() {
+    for (deg, r) in [([-20.0, -19.0], 1.0), ([-19.0, -20.0], 2.0)] {
+        let [ta, tb] = deg.map(|d: f64| fmath::tan(d.to_radians()));
+        let g = if ta.abs() < tb.abs() {
+            Vec3::new(ta, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, tb, 0.0)
+        };
+        let (square, end, _) = closed_form_to(deg, r, g);
+        let body = wings(deg, false);
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        for (form, b) in [("planes", &body), ("nets", &twin)] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let settings = Settings::new()
+                    .with_proofs(proofs)
+                    .with_geometry_promotion_disabled(true);
+                let name = format!("{deg:?} r {r} {form} {proofs:?}");
+                let x = match run_as(b, &ask(b, r), &BlendOptions::default(), settings) {
+                    Ok(x) => x,
+                    Err(e) => panic!("{name}: {e:?}"),
+                };
+                sound(&x, proofs);
+                let fill = vol(&x) - vol(b);
+                assert!(
+                    (fill - square - 2.0 * end).abs() < 1e-6,
+                    "{name}: {fill} for {square} and {end} at each end"
+                );
+            }
+        }
+    }
+}
+
+/// The pin's tangency switch, 10 degrees, itself (row `PF6955`): with wing y drafted out by 20
+/// degrees, wing x's side edge `(1, -t, t)` leaves wing y's end face at the switch where
+/// `|t| (cos 20 - sin 20) / sqrt(1 + 2 t^2)` is `sin 10`, `t` the tangent of wing x's draft; wing
+/// y's leaves wing x's by more (sine 0.21). A step of the draft short of it the ends are the planes
+/// through both side edges, a step past it wing x's own end face, the squarer: on planes and nets
+/// alike. On the switch the nets' normals, read to `1e-9`, do not tell which, and the end is refused.
+#[test]
+fn on_the_ten_degree_switch_nets_are_refused_and_beside_it_end_as_planes() {
+    let y = 20.0_f64.to_radians();
+    let (k, s) = (
+        fmath::cos(y) - fmath::sin(y),
+        fmath::sin(10.0_f64.to_radians()),
+    );
+    let switch = fmath::atan(s / (k * k - 2.0 * s * s).sqrt()).to_degrees();
+    for step in [-1e-6, 0.0, 1e-6] {
+        let deg = [-(switch + step), -20.0];
+        let (square, end, _) = if step > 0.0 {
+            let own = Vec3::new(fmath::tan(deg[0].to_radians()), 0.0, 0.0);
+            closed_form_to(deg, 1.0, own)
+        } else {
+            closed_form(deg, 1.0)
+        };
+        let body = wings(deg, false);
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        for (form, b) in [("planes", &body), ("nets", &twin)] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let name = format!("{switch} {step:+e} {form} {proofs:?}");
+                let settings = Settings::new()
+                    .with_proofs(proofs)
+                    .with_geometry_promotion_disabled(true);
+                let got = run_as(b, &ask(b, 1.0), &BlendOptions::default(), settings);
+                if step == 0.0 {
+                    // the planes' own normals tell one side or the other by their rounding
+                    let refused = matches!(
+                        got,
+                        Err(InsertError::ViaSetback {
+                            why: SetbackWhy::Crowded,
+                            ..
+                        })
+                    );
+                    assert!(
+                        refused || form == "planes",
+                        "{name}: {:?}",
+                        got.map(|x| vol(&x))
+                    );
+                    continue;
+                }
+                let x = match got {
+                    Ok(x) => x,
+                    Err(e) => panic!("{name}: {e:?}"),
+                };
+                sound(&x, proofs);
+                let fill = vol(&x) - vol(b);
+                assert!(
+                    (fill - square - 2.0 * end).abs() < 1e-6,
+                    "{name}: {fill} for {square} and {end} at each end"
+                );
+            }
+        }
+    }
+}
+
+/// Drafted in past ten degrees the squarer end face's plane is not reached on the other wing's wall
+/// (row `PF7168`): the ends are the planes through both side edges, on planes and nets alike.
+#[test]
+fn drafted_in_past_ten_degrees_the_round_ends_on_the_wings_edges() {
+    ends_on_the_wings_edges([12.0, 10.5], 1.0);
+    ends_on_the_wings_edges([10.0, 9.5], 1.0);
+}
+
+/// Row `PF6955`: the nets 2000 mm along `x`, and in a mirror, keep the closed form.
+#[test]
+fn nets_far_off_and_mirrored_end_on_the_wings_edges() {
+    let shift = Map {
+        name: "x 2000",
+        affine: Affine::translation(Vec3::new(2000.0, 0.0, 0.0)),
+        scale: 1.0,
+    };
+    for deg in [[5.0, 5.0], [-5.0, 5.0]] {
+        let (square, end, _) = closed_form(deg, 3.0);
+        let twin = scx_bodyq::nurbs_twin(&wings(deg, true), &[]).unwrap().body;
+        for map in [shift, mirrored()] {
+            let b = moved(&twin, &map).unwrap();
+            let settings = Settings::new().with_geometry_promotion_disabled(true);
+            let x = match run_as(&b, &ask(&twin, 3.0), &BlendOptions::default(), settings) {
+                Ok(x) => x,
+                Err(e) => panic!("{deg:?} {}: {e:?}", map.name),
+            };
+            sound(&x, Proofs::Sample);
+            let fill = vol(&x) - vol(&b);
+            // the round's and its ends' some 60 mm2, each within the approximation tolerance
+            let within = 60.0 * x.resolution().approx().mm();
+            assert!(
+                (fill - square - 2.0 * end).abs() < within,
+                "{deg:?} {}: {fill} for {square} and {end} at each end",
+                map.name
+            );
         }
     }
 }

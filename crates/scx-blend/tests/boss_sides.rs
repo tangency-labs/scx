@@ -17,7 +17,7 @@ use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, InsertError, KeepError, Size, WallFoot, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, Origin};
 use scx_make::loft::{Loft, Section as LoftSection, loft};
 use scx_num::budget::Stop;
 use scx_planar::Segment;
@@ -25,7 +25,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    Where, arc, block, classify, common, cylinder, edge_at, ellipse_within, extrude_in, frame,
+    Where, arc, block, classify, common, cut, cylinder, edge_at, ellipse_within, extrude_in, frame,
     kept_below, line, mm, p2, polygon, revolve_in, sound, union, vol, with_cx,
 };
 
@@ -409,12 +409,16 @@ fn outline_below(k: f64, y: f64) -> f64 {
 }
 
 /// The end tangents of a boss that narrows to its foot run together. Those that meet 6.67 down, past
-/// the 5.6 a round of 5 is carried, carry it; those that meet 3.33 down, above the blend, are refused.
+/// the 5.6 a round of 5 is carried, carry it, wherever the outline starts (row `PF7357`: a start inside
+/// one of its curves makes three walls, two of them on one surface); those that meet 3.33 down, above
+/// the blend, are refused.
 #[test]
 fn end_tangents_that_run_together_carry_a_boss_until_they_meet() {
     let within = |t: f64, y: f64| outline_below(1.0 - 0.15 * t, y);
     let sizes = [(4.0, false), (5.0, true)];
-    leaves("fan", |x| fan(x, 0.15, false), &sizes, 1e-5, within);
+    for moved in [false, true] {
+        leaves("fan", |x| fan(x, 0.15, moved), &sizes, 1e-5, within);
+    }
     refused(
         "fan that meets",
         |x| fan(x, 0.3, false),
@@ -507,14 +511,13 @@ fn a_shrinking_round_section_is_carried_almost_to_its_apex() {
     );
 }
 
-/// What the Boolean does not join yet: the same boss with its outline cut inside one smooth curve, and
-/// one whose joints lie on the chamfer's own line. Each is refused by name or built right.
+/// What the Boolean does not join yet: the same boss with its joints on the chamfer's own line. Each is
+/// refused by name or built right.
 #[test]
 fn a_boss_the_boolean_does_not_join_is_never_cut_under() {
     for (g, moved, size) in [
-        (0.15, true, (4.0, false)),
-        (0.15, true, (5.0, true)),
         (0.15, false, (5.0, false)),
+        (0.15, true, (5.0, false)),
         (0.0, false, (5.0, false)),
         (0.0, true, (5.0, false)),
     ] {
@@ -642,6 +645,109 @@ fn a_tall_boss_that_leans_by_a_hair_stands_as_the_upright_one() {
                 vol(&got)
             });
             assert!((upright - leaning).abs() < 1e-4, "{upright} {leaning}");
+        }
+    }
+}
+
+/// A blind bore in the blend's band beside a leaning spline boss: the boss is carried down as it is
+/// alone, the bore stays, and neither takes from the other.
+#[test]
+fn a_spline_boss_beside_a_bore_keeps_what_lies_under_it() {
+    let bore = |x: f64| cylinder([x + 32.0, 3.0, 6.0], [0.0, 0.0, 1.0], 1.5, 10.0);
+    let within = |t: f64, y: f64| outline_below(1.0 - 0.05 * t, y);
+    for x in [0.0, 2000.0] {
+        let plain = union(&base(x), &fan(x, 0.05, true));
+        let bored = cut(&plain, &bore(x));
+        for settings in modes() {
+            let got = stopped(&bored, x, (4.0, false), settings).unwrap();
+            sound("boss and bore", &got);
+            // the bore's own column is gone from under the chamfer too
+            let hole = kept_below(false, 4.0, |_, y| ellipse_within(3.0, [1.5; 2], y));
+            let lost = vol(&bored) - vol(&got);
+            let want = 320.0 - kept_below(false, 4.0, within) - hole;
+            assert!((lost - want).abs() < 1e-5, "{lost} against {want}");
+        }
+    }
+}
+
+/// A bore down the boss that ends on the block's top stays open, and what lies under its floor stays.
+#[test]
+fn a_leaning_spline_boss_with_a_bore_to_its_foot_keeps_the_bore() {
+    let within = |t: f64, y: f64| outline_below(1.0 - 0.05 * t, y);
+    let want = 320.0 - kept_below(false, 4.0, within);
+    let bore = cylinder([20.0, 5.0, 14.0], [0.0, 0.0, 1.0], 1.0, 10.0);
+    for moved in [false, true] {
+        let b = union(&base(0.0), &cut(&fan(0.0, 0.05, moved), &bore));
+        for settings in modes() {
+            let got = stopped(&b, 0.0, (4.0, false), settings).unwrap();
+            sound("bored boss", &got);
+            let lost = vol(&b) - vol(&got);
+            assert!((lost - want).abs() < 1e-5, "{lost} against {want}");
+        }
+    }
+}
+
+/// Whether two surfaces are one, a cylinder's seam wherever it was put.
+fn same_place(a: &Surface, b: &Surface) -> bool {
+    match (a, b) {
+        (Surface::Cylinder(a), Surface::Cylinder(b)) => {
+            let (f, g) = (a.frame(), b.frame());
+            a.radius() == b.radius() && f.origin() == g.origin() && f.z() == g.z()
+        }
+        _ => a == b,
+    }
+}
+
+/// Each face of the result named after one of the part's lies on that face's surface, the part's own
+/// faces and the bore are still there, and the chamfer is named after its edge: what a boss is put
+/// back with has ids of its own, and none is taken for the part's.
+#[test]
+fn a_boss_put_back_takes_no_name_that_is_not_its_own() {
+    let bore = cylinder([32.0, 3.0, 6.0], [0.0, 0.0, 1.0], 1.5, 10.0);
+    for moved in [false, true] {
+        let plain = union(&base(0.0), &fan(0.0, 0.05, moved));
+        for b in [cut(&plain, &bore), plain] {
+            let edge = edge_at(&b, [2.0, 0.0, 14.0]);
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Chamfer(Chamfer::Equal(mm(4.0))),
+                section: Section::Chord,
+            };
+            let opts = BlendOptions {
+                wall_foot: WallFoot::Stop,
+                ..BlendOptions::default()
+            };
+            let done = with_cx(|cx| blend_with(&b, &[ask], &opts, cx).unwrap().done);
+            let names = &done.changes.faces;
+            let mut blends = 0;
+            for f in done.body.faces() {
+                let from: Vec<Origin> = match names.origins(f.id()) {
+                    Some(os) => os.as_slice().to_vec(),
+                    None => vec![Origin::Face(f.id())],
+                };
+                for o in from {
+                    match o {
+                        Origin::Face(x) => {
+                            let was = b.face(x).unwrap();
+                            assert!(same_place(was.surface(), f.surface()), "{x:?}");
+                        }
+                        Origin::Edge(e) => {
+                            assert_eq!(e, edge);
+                            blends += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(blends, 1);
+            let flat_or_bore = |f: &scx_brep::Face<'_>| match f.surface() {
+                Surface::Cylinder(_) => true,
+                Surface::Plane(_) => f.bounding_box().unwrap().max().z < 17.0,
+                _ => false,
+            };
+            for f in b.faces().filter(flat_or_bore) {
+                assert!(!names.kept(f.id()).is_empty(), "{:?}", f.id());
+            }
         }
     }
 }

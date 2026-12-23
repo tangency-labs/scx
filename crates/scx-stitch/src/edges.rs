@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_brep::op::{Raise, Warning, WarningKind};
 use scx_brep::{
-    Coincident, Document, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin,
+    Brep, Coincident, Document, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin,
     FinOrderError, FitCause, Operand, Origin, PcurveWriteError, RegionId, ShellId, UseGeom,
     VertexId,
 };
@@ -39,7 +39,7 @@ use crate::error::{
     EdgePending, StitchDefect, StitchError, StitchRefusal, StitchUnsupported, too_large,
 };
 use crate::report::{Joined, Left, Split};
-use crate::stitch::{Build, measured};
+use crate::stitch::{Build, Index, Seam, measured};
 
 /// Work charged per box candidate.
 const UNIT: u64 = 1;
@@ -93,6 +93,162 @@ struct Cut {
     gap: f64,
     /// How far the cut's curve and pcurve ends lie from the vertex.
     far: f64,
+}
+
+/// A [`Seam`] tested before anything is merged ([`met_seams`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Met {
+    seam: Seam,
+    test: Test,
+    allowance: f64,
+    /// The mark of a sampled test ([`join_test`]).
+    mark: Option<Mark>,
+    /// The items at its two ends, `i < j` in each pair, where it is proved within.
+    ends: [(usize, usize); 2],
+    /// Whether its edges become one: only then are its ends one vertex each.
+    joins: bool,
+}
+
+/// The seams tested, and whether an edge has more than one possible partner among them, so
+/// that which of them join is still to be decided ([`Build::seams_joined`]).
+pub(crate) type MetSeams = (Vec<Met>, bool);
+
+/// The seams of `met` that join, set to `joins`, in their order.
+pub(crate) fn set_joined(met: &mut [Met], joins: &[bool]) {
+    for (m, &j) in met.iter_mut().zip(joins) {
+        m.joins = j;
+    }
+}
+
+/// The pairs of items that are one vertex, ascending: the ends of every seam that joins. So
+/// sheets never share a vertex but at the end of an edge they share.
+pub(crate) fn joined_ends(met: &[Met]) -> Vec<(usize, usize)> {
+    let joined = met.iter().filter(|m| m.joins);
+    let mut pairs: Vec<_> = joined.flat_map(|m| m.ends).collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
+}
+
+/// Each of `seams` whose two edges have curves, once however often and whichever way round it
+/// is given, tested as a pair of open edges is ([`pair_test`]) before a vertex is merged. A
+/// seam whose edges are proved within while an end pair (start with start, end with end) is
+/// not is [`Test::Beyond`]: the edges are no images of one edge. One proved within joins
+/// where neither edge has another possible partner.
+///
+/// # Errors
+///
+/// [`join_test`]'s.
+pub(crate) fn met_seams(
+    sheets: &[&Brep],
+    seams: &[Seam],
+    (ix, gap, zone, proofs): (&Index<'_>, Option<f64>, f64, Proofs),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<MetSeams, StitchError> {
+    let each = share(budget, seams.len() + 1);
+    let mut met: Vec<Met> = Vec::with_capacity(seams.len());
+    let mut seen = BTreeSet::new();
+    for &seam in seams {
+        stop.check()?;
+        budget.charge(UNIT)?;
+        let [a, b] = seam.keys();
+        if a == b || !seen.insert([a.min(b), a.max(b)]) {
+            continue;
+        }
+        let read = |side: usize| -> Result<Option<SheetEdge<'_>>, StitchError> {
+            let (Some(&sheet), Some(&id)) = (seam.sheets.get(side), seam.edges.get(side)) else {
+                return Ok(None);
+            };
+            // an edge the sheet's own pass took out has no place left to be sewn along
+            let Some(e) = sheets.get(sheet).and_then(|s| s.edge(id)) else {
+                return Ok(None);
+            };
+            let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
+                return Ok(None);
+            };
+            let bx = e.bounding_box().ok_or_else(|| {
+                StitchError::Defect(StitchDefect::Query {
+                    operand: Operand::from_raw(sheet as u32),
+                    at: Entity::Edge(id),
+                })
+            })?;
+            Ok(Some(SheetEdge {
+                sheet,
+                id,
+                at: id,
+                curve,
+                interval: *interval,
+                reach: edge_reach(&e, gap, zone),
+                ends: e.ends(),
+                fins: e.fins().len(),
+                bx,
+            }))
+        };
+        let (Some(a), Some(b)) = (read(0)?, read(1)?) else {
+            continue;
+        };
+        let allowance = a.reach.max(b.reach);
+        let whole = |e: &SheetEdge<'_>| Piece {
+            edge: 0,
+            interval: e.interval,
+            ends: e.ends,
+            at: e.id,
+        };
+        let (mut test, mark) = pair_test(
+            proofs,
+            (&a, &whole(&a)),
+            (&b, &whole(&b)),
+            allowance,
+            &mut Budget::new(each),
+            budget,
+            stop,
+        )?;
+        let mut ends = [(0, 0); 2];
+        if matches!(test, Test::Within(_)) {
+            let end = |k: usize| {
+                let of = |e: &SheetEdge<'_>| ix.item(e.sheet, *e.ends.get(k)?);
+                Some((of(&a)?, of(&b)?))
+            };
+            let (Some(s), Some(t)) = (end(0), end(1)) else {
+                return Err(StitchError::Defect(StitchDefect::Draft));
+            };
+            if [s, t].into_iter().all(|(i, j)| ix.coincide(i, j)) {
+                ends = [s, t].map(|(i, j)| paired(i, j));
+            } else {
+                test = Test::Beyond;
+            }
+        }
+        met.push(Met {
+            seam,
+            test,
+            allowance,
+            mark,
+            ends,
+            joins: false,
+        });
+    }
+    let mut partners: BTreeMap<(usize, EdgeId), usize> = BTreeMap::new();
+    for m in met.iter().filter(|m| !matches!(m.test, Test::Beyond)) {
+        for k in m.seam.keys() {
+            *partners.entry(k).or_default() += 1;
+        }
+    }
+    for m in &mut met {
+        m.joins = matches!(m.test, Test::Within(_))
+            && m.seam.keys().iter().all(|k| partners.get(k) == Some(&1));
+    }
+    Ok((met, partners.values().any(|&n| n > 1)))
+}
+
+/// How far edge `e` of a sheet reaches: its accuracy, at least `zone`; within `gap` an open
+/// edge at least `gap` (RP5).
+fn edge_reach(e: &scx_brep::Edge<'_>, gap: Option<f64>, zone: f64) -> f64 {
+    let own = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+    match gap {
+        Some(g) if e.fins().len() == 1 => own.max(g),
+        _ => own,
+    }
 }
 
 /// A piece of a sheet edge: the whole edge, or the part between two cuts.
@@ -291,6 +447,54 @@ fn join_test(
     // the mark goes on the joined edge, or on the body for a pair not joined
     let test = decided.settle_with(|_| ())?;
     Ok((test, mark))
+}
+
+/// Whether two pieces lie within `allowance` of each other, each of the other: both directed
+/// gaps, the symmetric one the larger. Lines are read in closed form, any other pair by
+/// [`join_test`], whose mark it gives.
+///
+/// # Errors
+///
+/// As [`join_test`].
+fn pair_test(
+    proofs: Proofs,
+    (ei, pi): (&SheetEdge<'_>, &Piece),
+    (ej, pj): (&SheetEdge<'_>, &Piece),
+    allowance: f64,
+    mine: &mut Budget,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Test, Option<Mark>), StitchError> {
+    let (Curve::Line(_), Curve::Line(_)) = (ei.curve, ej.curve) else {
+        return join_test(proofs, (ei, pi), (ej, pj), allowance, mine, budget, stop);
+    };
+    // A point's distance from a segment is convex along another segment, so each directed gap
+    // of two segments is at one of the ends: four point gaps are the whole symmetric gap. Past
+    // the first proved beyond, the rest cannot change it.
+    let ends =
+        |e: &SheetEdge<'_>, iv: &Extent1d| [e.curve.point(iv.min()), e.curve.point(iv.max())];
+    let probes = ends(ei, &pi.interval)
+        .map(|p| (p, ej, pj))
+        .into_iter()
+        .chain(ends(ej, &pj.interval).map(|p| (p, ei, pi)));
+    let mut both = Test::Within(0.0);
+    for (p, e, piece) in probes {
+        if matches!(both, Test::Beyond) {
+            break;
+        }
+        let r = on_share(mine, budget, |m| {
+            point_curve_gap(
+                p,
+                e.curve,
+                &piece.interval,
+                Aim::Against(allowance),
+                m,
+                stop,
+            )
+        })?;
+        both = larger(both, test(r, allowance, e.operand(), Entity::Edge(e.id))?);
+    }
+    Ok((both, None))
 }
 
 /// The certified test of a curved pair against `allowance`: each directed gap in turn
@@ -528,7 +732,7 @@ pub(crate) struct Edges {
     pub(crate) left: Vec<Left>,
 }
 
-impl Build<'_> {
+impl<'a> Build<'a> {
     /// The edge stage over the built draft: cuts, then joins. Raises a cut vertex's accuracy
     /// to the cut's farthest end where that is beyond its reach, into `warnings` and
     /// `raised`.
@@ -541,45 +745,10 @@ impl Build<'_> {
         warnings: &mut Vec<Warning>,
         raised: &mut Vec<Raise>,
     ) -> Result<Edges, StitchError> {
-        let sheets = self.sheets;
-        let reach =
-            |a: Option<&scx_num::cert::Recorded>| a.map_or(zone, |r| r.acc.length().mm().max(zone));
-        let mut edges = Vec::new();
-        for (i, s) in sheets.iter().enumerate() {
-            let operand = Operand::from_raw(i as u32);
-            for e in s.edges() {
-                budget.charge(UNIT)?;
-                let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
-                    continue;
-                };
-                // An edge the own pass squeezed away is no longer in the draft.
-                if self.own && self.draft.edge(e.id()).is_none() {
-                    continue;
-                }
-                let at = Entity::Edge(e.id());
-                let bx = e
-                    .bounding_box()
-                    .ok_or(StitchError::Defect(StitchDefect::Query { operand, at }))?;
-                let [a, b] = e.ends().map(|v| self.vertex_of(i, v));
-                edges.push(SheetEdge {
-                    sheet: i,
-                    id: e.id(),
-                    at: self.edge_of(i, e.id())?,
-                    curve,
-                    interval: *interval,
-                    // Within a gap (RP5) an open edge reaches as far as the gap.
-                    reach: match self.gap {
-                        Some(g) if e.fins().len() == 1 => reach(e.accuracy()).max(g),
-                        _ => reach(e.accuracy()),
-                    },
-                    ends: [a?, b?],
-                    fins: e.fins().len(),
-                    bx,
-                });
-            }
-        }
-        // A sheet's own pass cuts nothing: its cuts are at other sheets' vertices.
-        let (cuts, mut left) = if self.own {
+        let edges = self.curve_edges(zone, budget)?;
+        // A sheet's own pass cuts nothing: its cuts are at other sheets' vertices. Along given
+        // seams nothing is cut either: they are whole edges.
+        let (cuts, mut left) = if self.own || self.seams.is_some() {
             (edges.iter().map(|_| Vec::new()).collect(), Vec::new())
         } else {
             let nodes = self.nodes(zone)?;
@@ -605,6 +774,70 @@ impl Build<'_> {
             joined,
             left,
         })
+    }
+
+    /// Which of the seams given join, in their order: those whose two edges are each other's
+    /// only possible partner, and all those of a group of three or more that becomes one edge
+    /// ([`Build::crowds`], the radial order included). Read on a draft of the sheets with no
+    /// vertex merged, so a group that does not join leaves nothing sewn; the draft is not used
+    /// after.
+    pub(crate) fn seams_joined(
+        &mut self,
+        zone: f64,
+        doc: Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<bool>, StitchError> {
+        let seams = self.seams.unwrap_or_default();
+        let edges = self.curve_edges(zone, budget)?;
+        let whole: Vec<Vec<Cut>> = edges.iter().map(|_| Vec::new()).collect();
+        let (pieces, _) = self.cut(&edges, &whole, zone, &mut Vec::new(), &mut Vec::new())?;
+        let pairs = seam_pieces(seams, &edges, &pieces)?;
+        let tests = seam_tests(seams, &pairs);
+        let maybe = partners(&tests);
+        let crowds = self.crowds(&maybe, &tests, &edges, &pieces, doc, budget, stop)?;
+        let joined = joined_pairs(&tests, &maybe, &crowds);
+        Ok(pairs.iter().map(|p| joined.contains(p)).collect())
+    }
+
+    /// The sheets' curve edges as the draft has them.
+    fn curve_edges(
+        &self,
+        zone: f64,
+        budget: &mut Budget,
+    ) -> Result<Vec<SheetEdge<'a>>, StitchError> {
+        let sheets = self.sheets;
+        let mut edges = Vec::new();
+        for (i, s) in sheets.iter().enumerate() {
+            let operand = Operand::from_raw(i as u32);
+            for e in s.edges() {
+                budget.charge(UNIT)?;
+                let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
+                    continue;
+                };
+                // An edge the own pass squeezed away is no longer in the draft.
+                if self.own && self.draft.edge(e.id()).is_none() {
+                    continue;
+                }
+                let at = Entity::Edge(e.id());
+                let bx = e
+                    .bounding_box()
+                    .ok_or(StitchError::Defect(StitchDefect::Query { operand, at }))?;
+                let [a, b] = e.ends().map(|v| self.vertex_of(i, v));
+                edges.push(SheetEdge {
+                    sheet: i,
+                    id: e.id(),
+                    at: self.edge_of(i, e.id())?,
+                    curve,
+                    interval: *interval,
+                    reach: edge_reach(&e, self.gap, zone),
+                    ends: [a?, b?],
+                    fins: e.fins().len(),
+                    bx,
+                });
+            }
+        }
+        Ok(edges)
     }
 
     /// Each draft vertex as a cut point: its point, reach and sheets.
@@ -1032,6 +1265,10 @@ impl Build<'_> {
         let mut space = Overlaps::new();
         for ks in by_ends.values() {
             stop.check()?;
+            // the pairs to join are the seams given, already tested, and no other
+            if self.seams.is_some() {
+                break;
+            }
             for (i, js) in candidates(ks, pieces, edges, self.own, budget, &mut space)? {
                 lead.entry(i).or_default().extend(js);
             }
@@ -1041,6 +1278,19 @@ impl Build<'_> {
         let mut tests: Vec<(usize, usize, Test, f64)> = Vec::new();
         // The marks of the sampled join tests (`Owed::JoinMatch`), by pair.
         let mut matches: BTreeMap<(usize, usize), Mark> = BTreeMap::new();
+        // The pairs whose ends were merged, to be joined to the last one.
+        let mut owed: Option<BTreeSet<(usize, usize)>> = None;
+        if let Some(seams) = self.seams {
+            let pairs = seam_pieces(seams, edges, pieces)?;
+            tests = seam_tests(seams, &pairs);
+            for (m, &p) in seams.iter().zip(&pairs) {
+                if let Some(mark) = m.mark {
+                    matches.insert(p, mark);
+                }
+            }
+            let joins = seams.iter().zip(&pairs).filter(|(m, _)| m.joins);
+            owed = Some(joins.map(|(_, &p)| p).collect());
+        }
         for (&i, js) in &lead {
             stop.check()?;
             let mut mine = Budget::new(each);
@@ -1050,42 +1300,15 @@ impl Build<'_> {
                 };
                 let (ei, ej) = (edge(pi)?, edge(pj)?);
                 let allowance = ei.reach.max(ej.reach);
-                let aim = Aim::Against(allowance);
-                // Each directed gap in turn, the symmetric one the larger: past the first
-                // proved beyond, the rest cannot change it.
-                let mut both = Test::Within(0.0);
-                let mut mark = None;
-                if let (Curve::Line(_), Curve::Line(_)) = (ei.curve, ej.curve) {
-                    // A point's distance from a segment is convex along another segment,
-                    // so each directed gap of two segments is at one of the ends: four
-                    // point gaps are the whole symmetric gap.
-                    let ends = |e: &SheetEdge<'_>, iv: &Extent1d| {
-                        [e.curve.point(iv.min()), e.curve.point(iv.max())]
-                    };
-                    let probes = ends(ei, &pi.interval)
-                        .map(|p| (p, ej, pj))
-                        .into_iter()
-                        .chain(ends(ej, &pj.interval).map(|p| (p, ei, pi)));
-                    for (p, e, piece) in probes {
-                        if matches!(both, Test::Beyond) {
-                            break;
-                        }
-                        let r = on_share(&mut mine, budget, |m| {
-                            point_curve_gap(p, e.curve, &piece.interval, aim, m, stop)
-                        })?;
-                        both = larger(both, test(r, allowance, e.operand(), Entity::Edge(e.id))?);
-                    }
-                } else {
-                    (both, mark) = join_test(
-                        self.proofs,
-                        (ei, pi),
-                        (ej, pj),
-                        allowance,
-                        &mut mine,
-                        budget,
-                        stop,
-                    )?;
-                }
+                let (both, mark) = pair_test(
+                    self.proofs,
+                    (ei, pi),
+                    (ej, pj),
+                    allowance,
+                    &mut mine,
+                    budget,
+                    stop,
+                )?;
                 if let Some(m) = mark {
                     matches.insert((i, j), m);
                 }
@@ -1093,13 +1316,7 @@ impl Build<'_> {
             }
         }
         // Each piece's possible partners: proved within, or open.
-        let mut maybe: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for &(i, j, t, _) in &tests {
-            if !matches!(t, Test::Beyond) {
-                maybe.entry(i).or_default().push(j);
-                maybe.entry(j).or_default().push(i);
-            }
-        }
+        let maybe = partners(&tests);
         let alone = |k: usize| maybe.get(&k).is_some_and(|v| v.len() == 1);
         let mut left = Vec::new();
         let mut heap = BinaryHeap::new();
@@ -1125,6 +1342,11 @@ impl Build<'_> {
             }
         }
         let crowds = self.crowds(&maybe, &tests, edges, pieces, doc, budget, stop)?;
+        // The same tests on the same curves decide the same joins as before the vertices were
+        // merged ([`Build::seams_joined`]): anything else would leave a sheet half sewn.
+        if owed.is_some_and(|o| o != joined_pairs(&tests, &maybe, &crowds)) {
+            return Err(StitchError::Defect(StitchDefect::Draft));
+        }
         let crowded: BTreeSet<usize> = crowds
             .iter()
             .flat_map(|c| c.order.iter().copied())
@@ -1319,7 +1541,7 @@ impl Build<'_> {
             let mut mine = Budget::new(share(budget, 1));
             for &(_, gone) in by.iter().skip(1) {
                 let on = foot(gone.0.curve, at, &gone.1.interval, &mut mine, budget, stop)?;
-                let (Ok(Inversion::Inside(f)), Ok(against)) = (on, runs_against(keep, gone)) else {
+                let (Ok(Inversion::Inside(f)), Ok(against)) = (on, self.against(keep, gone)) else {
                     break;
                 };
                 ways.push(Coincident::new(gone.1.at, f.at).against(against));
@@ -1338,6 +1560,19 @@ impl Build<'_> {
             out.push(Crowd { order, gaps });
         }
         Ok(out)
+    }
+
+    /// Whether `gone` runs against `keep`. A seam's edges run the same way ([`Seam`]), which a
+    /// draft with their ends not merged yet does not show.
+    fn against(
+        &self,
+        keep: (&SheetEdge<'_>, &Piece),
+        gone: (&SheetEdge<'_>, &Piece),
+    ) -> Result<bool, StitchError> {
+        if self.seams.is_some() && keep.1.ends[0] != keep.1.ends[1] {
+            return Ok(false);
+        }
+        runs_against(keep, gone)
     }
 
     /// Whether every face at the pieces is a sheet's, both its sides in one shell, and all
@@ -1637,6 +1872,74 @@ struct Crowd {
     /// Each of the others' gap from the kept piece its join was decided by, and the allowance
     /// it is within.
     gaps: Vec<(f64, f64)>,
+}
+
+/// The pair of pieces each of the seams given names, every edge being one whole piece.
+fn seam_pieces(
+    seams: &[Met],
+    edges: &[SheetEdge<'_>],
+    pieces: &[Piece],
+) -> Result<Vec<(usize, usize)>, StitchError> {
+    let draft = || StitchError::Defect(StitchDefect::Draft);
+    let mut at: BTreeMap<(usize, EdgeId), usize> = BTreeMap::new();
+    for (k, p) in pieces.iter().enumerate() {
+        let e = edges.get(p.edge).ok_or_else(draft)?;
+        at.insert((e.sheet, e.id), k);
+    }
+    seams
+        .iter()
+        .map(|m| {
+            let [a, b] = m.seam.keys().map(|k| at.get(&k).copied());
+            Ok(paired(a.ok_or_else(draft)?, b.ok_or_else(draft)?))
+        })
+        .collect()
+}
+
+/// A pair of pieces, what its gap test proved, and the allowance it was held to.
+type PairTest = (usize, usize, Test, f64);
+
+/// The tests of the seams given ([`met_seams`]) as tests of the `pairs` of pieces they name.
+fn seam_tests(seams: &[Met], pairs: &[(usize, usize)]) -> Vec<PairTest> {
+    let mut tests: Vec<PairTest> = seams
+        .iter()
+        .zip(pairs)
+        .map(|(m, &(i, j))| (i, j, m.test, m.allowance))
+        .collect();
+    tests.sort_by_key(|&(i, j, ..)| (i, j));
+    tests
+}
+
+/// Each piece's possible partners: proved within, or open.
+fn partners(tests: &[PairTest]) -> BTreeMap<usize, Vec<usize>> {
+    let mut maybe: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &(i, j, t, _) in tests {
+        if !matches!(t, Test::Beyond) {
+            maybe.entry(i).or_default().push(j);
+            maybe.entry(j).or_default().push(i);
+        }
+    }
+    maybe
+}
+
+/// The pairs that become one edge: two pieces proved within that are each other's only
+/// possible partner, and every pair of a crowd.
+fn joined_pairs(
+    tests: &[PairTest],
+    maybe: &BTreeMap<usize, Vec<usize>>,
+    crowds: &[Crowd],
+) -> BTreeSet<(usize, usize)> {
+    let alone = |k: usize| maybe.get(&k).is_some_and(|v| v.len() == 1);
+    let mut out: BTreeSet<(usize, usize)> = tests
+        .iter()
+        .filter(|&&(i, j, t, _)| matches!(t, Test::Within(_)) && alone(i) && alone(j))
+        .map(|&(i, j, ..)| paired(i, j))
+        .collect();
+    for c in crowds {
+        for (n, &i) in c.order.iter().enumerate() {
+            out.extend(c.order.iter().skip(n + 1).map(|&j| paired(i, j)));
+        }
+    }
+    out
 }
 
 /// The pair of pieces `i` and `j` as the join tests name it: the lesser first.

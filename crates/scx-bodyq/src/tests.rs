@@ -53,7 +53,17 @@ fn ray(body: &Brep, p: [f64; 3], d: [f64; 3]) -> Cast {
     let d = Vec3::new(d[0], d[1], d[2]).normalized().unwrap().as_vec();
     let b = body.bounding_box().unwrap();
     let len = b.max_distance_to_point(p) * 1.0625 + 1.0;
-    match cast(body, p, d, len, &mut Budget::unlimited(), &Stop::new()).unwrap() {
+    match cast(
+        body,
+        p,
+        d,
+        len,
+        scx_num::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    {
         // A ray that meets nothing is in the outside.
         Cast::Clean(None) => Cast::Clean(Some(body.outside().id())),
         c => c,

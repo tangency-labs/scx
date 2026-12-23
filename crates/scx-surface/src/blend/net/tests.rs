@@ -145,7 +145,13 @@ fn run(a: f64, b: f64) -> Extent1d {
 
 /// `b` with the section `section`.
 fn with_section(b: &Blend, section: Section) -> Blend {
-    Blend::new(b.supports().clone(), b.spine().clone(), b.size(), section).unwrap()
+    Blend::new(
+        b.supports().clone(),
+        b.spine().clone(),
+        b.size().clone(),
+        section,
+    )
+    .unwrap()
 }
 
 fn net(b: &Blend, along: Extent1d, tol: f64) -> BlendNet {
@@ -887,7 +893,7 @@ fn a_smooth_rim_is_certified() {
     b = Blend::new(
         b.supports().clone(),
         b.spine().clone(),
-        b.size(),
+        b.size().clone(),
         g(SmoothOrder::G2),
     )
     .unwrap();

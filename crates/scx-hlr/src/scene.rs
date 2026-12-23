@@ -92,12 +92,13 @@ impl Scene<'_> {
                 .in_frame(frame)
                 .ok_or(HlrError::BadPlacement { body: i })?;
             let found = of_body(
-                &mut Faces::new(body),
+                &mut Faces::new(body, cx.settings.proofs),
                 &local,
                 &mut budget,
                 cx.stop,
                 cx.trace,
             )?;
+            outline::net_owed(body, cx);
             let curves = found
                 .curves
                 .into_iter()
@@ -125,8 +126,8 @@ impl Scene<'_> {
             let local = view
                 .in_frame(frame)
                 .ok_or(HlrError::BadPlacement { body: i })?;
-            let found = outline::of_body(
-                &mut Faces::new(body),
+            let mut found = outline::of_body(
+                &mut Faces::new(body, cx.settings.proofs),
                 &local,
                 &mut budget,
                 cx.stop,
@@ -135,6 +136,7 @@ impl Scene<'_> {
             for &o in &found.owed {
                 cx.scratch.owe(o, None);
             }
+            found.owed.extend(outline::net_owed(body, cx));
             out.push(found.placed(frame));
         }
         Ok(out)

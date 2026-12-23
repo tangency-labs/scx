@@ -479,8 +479,27 @@ pub(crate) struct Found {
 /// pieces (a contact, imprinted) or not.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Taken {
-    pub(crate) mark: Mark,
+    pub(crate) what: Rests,
     pub(crate) faces: Vec<(Side, FaceId)>,
+}
+
+/// What a result rests on without a proof ([`Taken`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Rests {
+    /// A decision site's sampled arm.
+    On(Mark),
+    /// The estimate an operand's face states of its net, which owes this proof (row PF7071).
+    Net(Owed),
+}
+
+impl Rests {
+    /// Notes it in `cx`, for `at` of the result (`None`: the whole body's).
+    pub(crate) fn note(self, cx: &mut Cx<'_>, at: Option<Entity>) {
+        match self {
+            Self::On(mark) => cx.settle_mark(mark, at),
+            Self::Net(owed) => cx.scratch.rest_on_at(owed, at),
+        }
+    }
 }
 
 /// Stage 2's decision sites (row PF3627): the mode, the marks of the sampled arms that ran,
@@ -526,7 +545,10 @@ impl Sampling {
             r.inner
         })?;
         Ok(d.settle_with(|mark| {
-            self.taken.push(Taken { mark, faces: at() });
+            self.taken.push(Taken {
+                what: Rests::On(mark),
+                faces: at(),
+            });
         }))
     }
 
@@ -535,7 +557,29 @@ impl Sampling {
     /// with its value, kept as [`Self::keep`] keeps one.
     fn keep_mark(&mut self, mark: Option<Mark>, at: impl FnOnce() -> Vec<(Side, FaceId)>) {
         if let Some(mark) = mark {
-            self.taken.push(Taken { mark, faces: at() });
+            self.taken.push(Taken {
+                what: Rests::On(mark),
+                faces: at(),
+            });
+        }
+    }
+
+    /// Keeps each face of the operands whose net states an estimate `proofs` takes (row PF7071).
+    /// Whether the faces meet, and what a ray through them says of a point (a piece's class, a
+    /// wire's), is read on that net, so the result owes its proof whether or not the face is in
+    /// a pair or any piece of it is left.
+    pub(crate) fn rest_on_nets(&mut self, ops: Operands<'_>, proofs: Proofs) {
+        for side in Side::BOTH {
+            for f in ops.of(side).faces() {
+                if let Surface::Procedural(p) = f.surface()
+                    && let Some(owed) = p.stated_estimate(proofs).and_then(|b| b.deferred())
+                {
+                    self.taken.push(Taken {
+                        what: Rests::Net(owed),
+                        faces: vec![(side, f.id())],
+                    });
+                }
+            }
         }
     }
 
@@ -561,7 +605,7 @@ impl Sampling {
 /// body level in `cx` ([`Sampling::refused`]).
 pub(crate) fn note_taken(cx: &mut Cx<'_>, taken: &[Taken], e: BooleanError) -> BooleanError {
     for t in taken {
-        cx.settle_mark(t.mark, None);
+        t.what.note(cx, None);
     }
     e
 }
@@ -1249,7 +1293,7 @@ pub(crate) fn interferences(
 ) -> Result<Found, BooleanError> {
     let mut touched = Touched::of(ops, pairs);
     touched.2 = OwnCrossings::of(ops, pairs, budget, stop)?;
-    let rails = given.rails(ops, budget, stop)?;
+    let rails = given.rails(ops, sampling.proofs, budget, stop)?;
     let mut found = Found::default();
     let mut readings = Readings::default();
     let mut run = |found: &mut Found| -> Result<(), BooleanError> {
@@ -3789,7 +3833,9 @@ fn on_face(
     } else if scx_surface::reads_exactly_along(curve, interval, fc.surface(), ops.a.resolution()) {
         (std::borrow::Cow::Borrowed(fc.surface()), 0.0, uv_box)
     } else {
-        let (s, g) = read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm());
+        let zone = ops.a.resolution().zone().mm();
+        let (s, g) = read_as(fc.surface(), &uv_box, zone, sampling.proofs, budget, stop)
+            .map_err(|x| of_edge_face(x, side, e, curve, f))?;
         (s, g, uv_box)
     };
     let is_read = reading.is_some();

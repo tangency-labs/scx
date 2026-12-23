@@ -207,145 +207,6 @@ pub(crate) fn merged(
     Ok((body, changes))
 }
 
-/// `out` with each side of a boss carried on below its foot made one face again (row `PF7036`):
-/// `sides` holds, for each side, the faces of `out` that are the side as it stood and those that
-/// are what was added. The added part's surface is the side's own run on, so the faces lie on one
-/// surface, but its record is longer and the Boolean, which merges on equal records, keeps an edge
-/// where the foot was. Two faces go onto the added part's surface where it is proved to hold the
-/// other's whole face ([`run_on`], [`net_cover`]), else onto the other's run on; where neither is
-/// proved, or the merge is refused, they stay two faces.
-///
-/// # Errors
-///
-/// Those of [`merged`].
-pub(crate) fn carried_sides(
-    out: Brep,
-    changes: Changes,
-    sides: &[[Vec<FaceId>; 2]],
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<(Brep, Changes), InsertError> {
-    let mut cands: Vec<(EdgeId, [FaceId; 2])> = Vec::new();
-    for e in out.edges() {
-        let mut fins = e.fins();
-        let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
-            continue;
-        };
-        let (a, b) = (a.face, b.face);
-        for [stood, added] in sides {
-            if stood.contains(&a) && added.contains(&b) {
-                cands.push((e.id(), [b, a]));
-            } else if stood.contains(&b) && added.contains(&a) {
-                cands.push((e.id(), [a, b]));
-            }
-        }
-    }
-    if cands.is_empty() {
-        return Ok((out, changes));
-    }
-    let mut draft = out.edit();
-    let mut into: BTreeMap<FaceId, FaceId> = BTreeMap::new();
-    for (e, pair) in cands {
-        let [added, stood] = pair.map(|mut f| {
-            while let Some(&s) = into.get(&f) {
-                f = s;
-            }
-            f
-        });
-        let Some(ends) = draft.edge(e).map(scx_brep::Edge::ends) else {
-            continue;
-        };
-        if added == stood {
-            continue;
-        }
-        let mut joined = None;
-        for (keeps, goes) in [(added, stood), (stood, added)] {
-            let (Some(k), Some(g)) = (draft.face(keeps), draft.face(goes)) else {
-                break;
-            };
-            let on = [k.surface(), g.surface()];
-            if !matches!(
-                on,
-                [
-                    Surface::Plane(_) | Surface::Nurbs(_),
-                    Surface::Plane(_) | Surface::Nurbs(_)
-                ]
-            ) {
-                break;
-            }
-            // their records' rounding, read where the two stood before any merge
-            let (Some(was_k), Some(was_g)) = (out.face(keeps), out.face(goes)) else {
-                break;
-            };
-            let same = run_on([was_k, was_g], on, g.uv_box());
-            let cover = match same {
-                Some(cover) => Some(cover),
-                None => net_cover([was_k, was_g], on, g.uv_box(), budget, cx)?,
-            };
-            let Some(cover) = cover else {
-                continue;
-            };
-            let before = draft.clone();
-            // the kept face's own surface run on: the same points at the same parameters
-            let there = draft
-                .edit_face(keeps, |rec| rec.surface = cover.0.clone())
-                .is_some()
-                && share(budget, BUDGET, cx.stop, |own| {
-                    put(&mut draft, goes, &cover, own, cx).is_some()
-                })?;
-            joined = there
-                .then(|| draft.merge_faces_across(e, &BTreeSet::new(), cx.doc).ok())
-                .flatten();
-            if joined.is_some() {
-                break;
-            }
-            cx.stop.check().map_err(|_| InsertError::Stopped)?;
-            draft = before;
-        }
-        let Some(m) = joined else {
-            continue;
-        };
-        into.insert(m.absorbed, m.survivor);
-        for v in ends {
-            if draft.vertex(v).is_some_and(|x| x.edges().count() == 2) {
-                let _kept = draft.join_curves_at(v, cx.doc);
-            }
-        }
-    }
-    if into.is_empty() {
-        return Ok((out, changes));
-    }
-    let (body, next) = draft
-        .finish(cx.doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
-    let changes = changes.then(next, &body, |o| o);
-    Ok((body, changes))
-}
-
-/// `longer`, a net, and a proved bound of `net`'s distance from it at the same parameters over all
-/// of `net`'s domain, where `longer` runs over that domain and `region`, a face's uv box on `net`,
-/// lies in it: a net carried on keeps its parameters, so this is read off the control points of the
-/// two on one domain ([`scx_nurbs_surface::NurbsSurface::distance`]) however much it bends, where
-/// [`net_cover`]'s boxes are for nets that are nearly flat. `None` past three times the records'
-/// own rounding ([`round_off`]).
-fn run_on(
-    [a, b]: [Face<'_>; 2],
-    [longer, net]: [&Surface; 2],
-    region: Option<Extent2d>,
-) -> Option<(Surface, Length)> {
-    let (Surface::Nurbs(l), Surface::Nurbs(n)) = (longer, net) else {
-        return None;
-    };
-    let over = n.domain();
-    let slack = 1e-9 * (over.x_interval().length() + over.y_interval().length());
-    if !(over.is_contained_by(&l.domain(), 0.0) && region?.is_contained_by(&over, slack)) {
-        return None;
-    }
-    let (_, round_off) = round_off(a, b)?;
-    let apart = l.restrict(&over).ok()?.distance(n).ok()?;
-    (apart <= 3.0 * round_off.zone().mm()).then(|| (longer.clone(), Length::from_mm(apart)))
-}
-
 /// What `work` gives on an allowance of its own: `cap` units, or what `budget` has left where
 /// that is less. A merge is optional, so work that needs more than `cap` is the pair's to decline;
 /// whatever it did, declined or not, is charged to `budget`, whose own end is the caller's.
@@ -408,7 +269,8 @@ fn net_cover(
 /// Row `PF2489`: each plain Join's rib (an edge of `joined`) between two faces on one shared
 /// net (geom's group, [`crate::geom`]: the same surface by construction, the one `Arc`, never
 /// a comparison of records), or between two faces of one planar group on its one plane (row
-/// `PF2540`: both faces name the group, `planar`), removed, the two faces merged across it
+/// `PF2540`: both faces name the group, `planar`) or of one round group on its one closed form
+/// (row `PF7072`, named there too), removed, the two faces merged across it
 /// ([`scx_brep::Draft::merge_faces_across`]) and each end of the rib left between two edges
 /// joined, as [`merged`] does after its merges: on the curve the two share with the faces'
 /// pcurves running on ([`scx_brep::Draft::join_edges_at`]) where they do, else with the
@@ -442,8 +304,8 @@ pub(crate) fn across_shared_nets(
         }) else {
             continue;
         };
-        // a planar group's two faces (row PF2540): both ended on this rib, as members of
-        // one group, each on the group's one plane
+        // a planar or round group's two faces (rows PF2540, PF7072): both ended on this rib,
+        // as members of one group, each on the group's one surface
         let one_group = || {
             let mut of = planar.iter().filter(|(r, _)| *r == e).map(|(_, g)| *g);
             matches!((of.next(), of.next(), of.next()), (Some(x), Some(y), None) if x == y)
@@ -455,7 +317,7 @@ pub(crate) fn across_shared_nets(
             (Some(Surface::Procedural(p)), Some(Surface::Procedural(q))) => {
                 std::sync::Arc::ptr_eq(&p, &q)
             }
-            (Some(Surface::Plane(p)), Some(Surface::Plane(q))) => p == q && one_group(),
+            (Some(p), Some(q)) => p == q && one_group(),
             _ => false,
         };
         if !one_net {

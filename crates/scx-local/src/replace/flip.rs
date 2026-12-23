@@ -228,7 +228,9 @@ impl Work<'_, '_> {
                     && a.dot(b) > 0.
                     && a.cross(b).length() <= 128. * f64::EPSILON * a.length() * b.length()
                 {
-                    return Err(super::gap(vec![face]).into());
+                    return Err(
+                        super::gap(vec![face], super::GapCause::EdgeVanishes { edge: e }).into(),
+                    );
                 }
             }
         }

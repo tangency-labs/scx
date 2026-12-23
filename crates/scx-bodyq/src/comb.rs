@@ -25,7 +25,6 @@ use scx_num::certified::above;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::Collapse;
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::ABOVE;
@@ -171,10 +170,10 @@ pub fn iso_comb(
         // a pole within the resolution (certified on a NURBS net, closed form on the
         // analytic kinds), or partials parallel to their rounding: no comb tooth
         let collapsed = surface
-            .collapse(uv, zone)
+            .may_collapse(uv, zone)
             .map_err(|_| BodyqError::Defect(BodyqDefect::Surface { face }))?;
         let (e, g, ff) = (su.dot(su), sv.dot(sv), su.dot(sv));
-        if collapsed != Collapse::Neither || !above(e * g - ff * ff, 1e-24 * (e * g)) {
+        if collapsed || !above(e * g - ff * ff, 1e-24 * (e * g)) {
             continue;
         }
         let curvature = n * (n.dot(bend) / speed2);

@@ -30,3 +30,7 @@ SolidCraft 0.62.0, 0.63.0 and 0.64.0. Chosen to cover every curve and surface ki
 131 cached bodies of those 40 designs (cylinder, plane, torus, spline and rational spline
 faces; line, circle, ellipse, spline and rational spline edges), sheets and solids. Used by
 `tests/old_designs.rs` (PF5137). Copied unchanged.
+
+A ninth, `cache_imported_band_rims_wind_alike_0_69_0_0.brep` (PF7470), is the one body of
+`imported-band-rims-wind-alike-0.69.0.sc`, written by SolidCraft 0.69.0 (SolidCraft at
+`0711cd35e3`): an open shell in two pieces. Copied unchanged (4,373 bytes).

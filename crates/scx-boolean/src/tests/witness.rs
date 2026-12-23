@@ -13,7 +13,15 @@ use crate::witness::refute_empty;
 use crate::{BooleanDefect, BooleanError, BooleanOp, boolean};
 
 fn ask(a: &scx_brep::Brep, b: &scx_brep::Brep, op: BooleanOp) -> Result<(), BooleanError> {
-    refute_empty(a, b, op, false, &mut Budget::unlimited(), &Stop::new())
+    refute_empty(
+        a,
+        b,
+        op,
+        false,
+        scx_num::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
 }
 
 fn refuted(r: Result<(), BooleanError>) -> bool {

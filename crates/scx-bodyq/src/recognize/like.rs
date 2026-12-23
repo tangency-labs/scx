@@ -223,7 +223,7 @@ fn wall<'a>(
         )?;
         // A side left owed is not proved: the face is not known to be this wall.
         match found {
-            Some(r) if r.owed.is_empty() && !r.rounded_pole => match r.surface {
+            Some(r) if r.owed.is_empty() => match r.surface {
                 Surface::Cylinder(c) => c,
                 _ => return Ok(None),
             },

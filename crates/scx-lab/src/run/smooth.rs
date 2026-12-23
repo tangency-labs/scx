@@ -22,7 +22,8 @@ use scx_bodyq::Tangency;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Point3;
-use scx_surface::Surface;
+use scx_surface::blend::{Section, Size};
+use scx_surface::{Definition, Surface};
 
 use super::{Made, blend_edges};
 use crate::case::{BlendKind, Case, Node, SmoothNear};
@@ -310,19 +311,23 @@ impl Gate<'_> {
         })
     }
 
-    /// Why the round's face `f` has not the radius `r`, or none. A surface whose radius is not
-    /// read here fails: it is not taken for the round asked.
+    /// Why the round's face `f` has not the radius `r`, or none. A rolling ball's surface has
+    /// the radius it is defined by, which its net is proved to. A surface whose radius is not read
+    /// here fails: it is not taken for the round asked.
     fn radius_off(&self, f: FaceId, r: f64) -> Option<String> {
         let surface = self.body.face(f)?.surface();
         let got = match surface {
             Surface::Cylinder(c) => c.radius().mm(),
             Surface::Torus(t) => t.minor().mm(),
-            s => {
-                return Some(format!(
-                    "the radius of its {} face is not read",
-                    super::surface_kind(s)
-                ));
-            }
+            s => match ball(s) {
+                Some(r) => r,
+                None => {
+                    return Some(format!(
+                        "the radius of its {} face is not read",
+                        super::surface_kind(s)
+                    ));
+                }
+            },
         };
         ((got - r).abs() > SAME_RADIUS * r).then(|| format!("its radius is {got}, not {r}"))
     }
@@ -345,6 +350,21 @@ impl Gate<'_> {
     }
 }
 
+/// The radius of the ball that `s` is defined by, one radius all along and its section the
+/// ball's own circle; none for any other surface.
+fn ball(s: &Surface) -> Option<f64> {
+    let Surface::Procedural(p) = s else {
+        return None;
+    };
+    let Definition::Blend(b) = p.definition() else {
+        return None;
+    };
+    match (b.base().blend().size(), b.base().blend().section()) {
+        (Size::Constant(r), Section::Circle) => Some(r.mm()),
+        _ => None,
+    }
+}
+
 /// An edge by its two ends.
 fn ends(body: &Brep, e: EdgeId) -> String {
     body.edge(e).map_or_else(
@@ -361,7 +381,7 @@ mod tests {
 
     use super::super::{Made, Mode, Scratch, build_all};
     use super::{ends, unmet};
-    use crate::case::{Case, Node, SmoothNear};
+    use crate::case::{Case, NURBS, Node, SmoothNear, Value};
     use crate::{Point, load};
 
     fn case(source: &str) -> Case {
@@ -465,6 +485,41 @@ mod tests {
              show(round(b, [{}], {r:?}));\n",
             picks.join(", ")
         ))
+    }
+
+    /// Row `PF6552`: on NURBS faces a round is a rolling ball's surface, and it is held to the
+    /// radius asked like a cylinder: 2 is met, 1.9 is named.
+    #[test]
+    fn a_round_on_nurbs_faces_is_held_to_its_radius() {
+        let on = |r: f64| {
+            let source = format!(
+                "describe(\"cube\", \"one edge rounded\");\n\
+                 let b = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 10.0, 10.0, 10.0);\n\
+                 show(round(b, between(face(b, \"+x\"), face(b, \"+y\")), {r:?}));\n"
+            );
+            let nets = Point::from([(NURBS.to_string(), Value::Text("on".to_string()))]);
+            load(&source, &nets).unwrap_or_else(|e| unreachable!("{e}"))
+        };
+        let asked = on(2.0);
+        let (node, input, whole) = made(&asked);
+        let radii = |m: &Made| -> Vec<Option<f64>> {
+            let round = |f: scx_brep::Face<'_>| m.rounds.contains(&f.id());
+            let faces = m.body.faces().filter(|f| round(*f));
+            faces.map(|f| super::ball(f.surface())).collect()
+        };
+        assert_eq!(radii(&whole), [Some(2.0)]);
+        let s = SmoothNear {
+            near: [10.0, 10.0, 5.0],
+            within: 3.0,
+            angle: 0.5,
+        };
+        let why = |m: &Made| unmet(&asked, node, Some(&input), m, &s, &Stop::new());
+        assert_eq!(why(&whole), Vec::<String>::new());
+        let got = why(&made(&on(1.9)).2);
+        assert!(
+            got.iter().any(|w| w.contains("its radius is 1.9, not 2")),
+            "{got:?}"
+        );
     }
 
     #[test]

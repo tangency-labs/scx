@@ -212,7 +212,7 @@ pub(crate) fn cavity_solid(body: &Brep, c: &Cavity, cx: &Cx<'_>) -> Result<Brep,
 }
 
 /// The one distance of `asks` when they name every face of `body` once; `None` otherwise.
-fn one_distance(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Length> {
+pub(crate) fn one_distance(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Length> {
     let (_, d) = *asks.first()?;
     let named: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
     let every = named.len() == asks.len()

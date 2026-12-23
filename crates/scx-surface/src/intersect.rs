@@ -36,12 +36,17 @@
 //! is final (04, research 68).
 //!
 //! **Tangency at the tolerance.** The roots, the turning points and the extent's ends are
-//! events in `t`; between two neighbours `g` is monotone and keeps one sign, so the curve
-//! moves steadily toward or away from the surface there (exactly for the plane, cylinder
-//! and sphere, whose `g` is a function of the distance; at the tolerance for the cone and
-//! torus). An event is near when the curve is within `tol` of the surface there (a root
-//! always is, but the cone's far nappe). A run of
-//! near events is one stretch within `tol` of the surface:
+//! events in `t`; between two neighbours `g` is monotone and keeps one sign. On the plane,
+//! cylinder and sphere `g` is a function of the distance, so the curve moves steadily toward
+//! or away from the surface there. On the others it is the distance times a factor that
+//! changes with the place (the cone's `(rho - R)(rho + R)`), so its turns are not the
+//! distance's: between two near events the curve may leave `tol` and come back. Each such
+//! stretch is bounded, and one that leaves is parted by a far event where it does (module
+//! `strays`). (From a near event to a far one, or between two far ones, no bound is taken: a
+//! second approach to within `tol` that does not reach the surface, beside events that are
+//! nearly as near, may go unreported.) An event is near when the curve is within `tol` of the
+//! surface there (a root always is, but the cone's far nappe). A run of near events is one
+//! stretch within `tol` of the surface:
 //!
 //! - every event near: the curve lies on the surface, [`CurveSurfaceHit::Overlap`] over
 //!   the whole extent;
@@ -101,6 +106,7 @@ mod meridian;
 mod nurbs_curve;
 mod ruling;
 mod screw_wall;
+mod strays;
 mod upright_wall;
 
 pub(crate) use ruling::ruling_pcurve;
@@ -172,7 +178,9 @@ impl CurveSurfaceHit {
 ///   by span (`nurbs_curve`, research 77 RY1); any curve on a NURBS surface is searched by
 ///   certified boxes over its Bézier patches (`nurbs_hits`, research 77 §6.3), a NURBS curve
 ///   Bézier piece by piece against them (research 80 `BO23g`).
-/// - [`SurfaceError::Undecided`] (Unsupported) where a NURBS curve's root near `t` cannot be
+/// - [`SurfaceError::Undecided`] (Unsupported) where a stretch of the curve between two places
+///   near a cone, torus, skew revolved line or oblique cylinder is neither proved within the
+///   tolerance nor found to leave it (module `strays`), where a NURBS curve's root near `t` cannot be
 ///   certified at the resolution, or the patch search cannot decide a box down to it (a ray
 ///   through a pole, a NURBS curve flatter against the patch than the resolution resolves):
 ///   never a lost hit or an empty answer.
@@ -1043,6 +1051,25 @@ fn isolate(
     events.dedup_by(|b, a| {
         a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * f64::EPSILON * a.t.abs().max(1.0)
     });
+    let period = path.closed.then_some(TAU);
+    let strips = || strays::Strip::all(path, target);
+    let pace = || {
+        Some(strays::Pace {
+            speed: path.speed(),
+            rounding: path.rounding(target),
+        })
+    };
+    strays::part_strays(
+        c,
+        target,
+        &mut events,
+        period,
+        pace,
+        strips,
+        tol,
+        budget,
+        stop,
+    )?;
     // With an end dropped as apart the curve is not on the surface there, so the events
     // left being all near (or none at all) is no overlap: the runs' roots and turns are
     // the hits, and with no event there is none (PF2882 review).
@@ -1103,7 +1130,7 @@ fn isolate(
 /// so the root stands. The end itself, within the tolerance, is the vertex tests' to place.
 fn classify(run: &[Event], linear: bool) -> Option<(f64, Contact)> {
     // The curve is within the tolerance over the whole run (its events are all near, and
-    // between two `g` is monotone), so a run holding the curve's end may touch at that end:
+    // between two the distance is bounded: module `strays`), so a run holding the curve's end may touch at that end:
     // an arc that starts on a plane a hair inside its circle touches it at its start, not
     // at the turn or crossing a little further on (case 20390-edge-notches, the pin's
     // `Ellipse::intersect_with_line`; the depth rule, research 04 SS4 thin lens). A touch
@@ -1141,7 +1168,8 @@ enum Kind {
     Turn,
     /// An end of the extent.
     End,
-    /// A closed curve's probe: breaks the cycle where it is far, stands for nothing.
+    /// A closed curve's probe, or a place found far between two near events: breaks a run
+    /// where it is far, stands for nothing.
     Probe,
 }
 
@@ -1201,6 +1229,19 @@ impl Map {
                     (0.5 * (lo + hi) + fmath::ln(r)).clamp(lo, hi)
                 }
             },
+        }
+    }
+}
+
+impl Map {
+    /// The `u` of `t`: [`Map::t`] turned round.
+    fn u(self, t: f64) -> f64 {
+        match self {
+            Self::Segment { lo, hi } => (t - lo) / (hi - lo),
+            Self::Half { t0 } => 0.5 + 0.5 * fmath::tan(0.5 * (t - t0)),
+            Self::Hyper { lo, hi, k, .. } => {
+                0.5 + 0.5 * fmath::tanh(0.5 * (t - 0.5 * (lo + hi))) / k
+            }
         }
     }
 }
@@ -1471,6 +1512,64 @@ impl Path {
             Shape::Oblique { r, a, b, .. } => r + (a.abs() + b.abs()) * (curve + o),
         };
         ROUNDING * (curve + o + size)
+    }
+
+    /// The curve in the target's axes, and a bound on the error of each coordinate of its
+    /// [`Path::pieces`]' control points there, before the weight: roundings of that coordinate's
+    /// own size in the axes, however far off the model stands.
+    fn in_axes(&self, target: &Target) -> (Self, [f64; 3]) {
+        /// Ulps of a coordinate: its (hyperbolic) functions within a few, a product and a sum.
+        const STEPS: f64 = 24.0 * f64::EPSILON;
+        let s = self.extent.min().abs().max(self.extent.max().abs());
+        let ax = &target.axes;
+        let mut err = [0.0; 3];
+        // A vector of the curve is its frame's times a size: one more rounding, in `along`'s bound.
+        let mut taken = |o: Point3, a: Vec3, fa: f64, b: Vec3, fb: f64| {
+            let ((o, eo), (a, ea), (b, eb)) = (ax.local_within(o), ax.along(a), ax.along(b));
+            for (k, e) in err.iter_mut().enumerate() {
+                let most = |[o, a, b]: [&[f64; 3]; 3]| {
+                    let of = |v: &[f64; 3]| v.get(k).copied().unwrap_or(f64::NAN).abs();
+                    of(o) + of(a) * fa + of(b) * fb
+                };
+                *e = (most([&eo, &ea, &eb]) + STEPS * most([&o, &a, &b]))
+                    * (1.0 + 16.0 * f64::EPSILON);
+            }
+            let v = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+            (Point3::ORIGIN + v(o), v(a), v(b))
+        };
+        let none = Vec3::new(0.0, 0.0, 0.0);
+        let kind = match self.kind {
+            PathKind::Line { origin, direction } => {
+                let (origin, direction, _) = taken(origin, direction, s, none, 0.0);
+                PathKind::Line { origin, direction }
+            }
+            PathKind::Conic { centre, a, b } => {
+                let (centre, a, b) = taken(centre, a, 1.0, b, 1.0);
+                PathKind::Conic { centre, a, b }
+            }
+            PathKind::Parabola { vertex, a, b } => {
+                let (vertex, a, b) = taken(vertex, a, s * s, b, s);
+                PathKind::Parabola { vertex, a, b }
+            }
+            PathKind::Hyperbola { centre, a, b } => {
+                let most = fmath::cosh(s);
+                let (centre, a, b) = taken(centre, a, most, b, most);
+                PathKind::Hyperbola { centre, a, b }
+            }
+        };
+        (Self { kind, ..*self }, err)
+    }
+
+    /// No less than the curve's speed in its parameter anywhere on the extent.
+    fn speed(&self) -> f64 {
+        let s = self.extent.min().abs().max(self.extent.max().abs());
+        let most = match self.kind {
+            PathKind::Line { direction, .. } => direction.length(),
+            PathKind::Conic { a, b, .. } => a.length() + b.length(),
+            PathKind::Parabola { a, b, .. } => 2.0 * a.length() * s + b.length(),
+            PathKind::Hyperbola { a, b, .. } => (a.length() + b.length()) * fmath::cosh(s),
+        };
+        most * (1.0 + 16.0 * f64::EPSILON)
     }
 
     /// The point and velocity at `t` in the target's axes.

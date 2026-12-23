@@ -15,7 +15,7 @@
 )]
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, ChamferCorner, Size, blend_with};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -411,4 +411,302 @@ fn top_chamfers_of_other_distances_after_an_upright_chamfer_build_as_all_at_once
             assert_eq!(faces, 11, "{groups:?}");
         }
     }
+}
+
+/// When a band reaches beyond the whole connecting edge, the end
+/// of the next chamfer on the shortened stock can acquire a false cap.
+#[test]
+fn crossing_shallow_turns_keep_the_original_ends() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::PlainCx;
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = prism(
+        &[
+            [0., 0.],
+            [0.3, 4.8],
+            [-0.6, 9.7],
+            [-2.6, 14.3],
+            [-1.2, -4.5],
+        ],
+        10.,
+    );
+    let a = edge_at(&stock, [0.15, 2.4, 10.]);
+    let b = edge_at(&stock, [-1.6, 12., 10.]);
+    let measure = |s: &Brep| {
+        volume(
+            s,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    };
+    let mut previous = measure(&stock);
+    for width in [1., 1.3, 1.74, 1.75, 1.8, 2., 2.5] {
+        let build = |edges: Vec<EdgeId>, cx: &mut Cx<'_>| {
+            let ask = BlendAsk {
+                edges,
+                size: Size::Chamfer(Chamfer::Equal(Length::from_mm(width))),
+                section: Section::Chord,
+            };
+            blend_with(&stock, &[ask], &BlendOptions::default(), cx).unwrap()
+        };
+        let x = build(vec![a], cx);
+        let y = build(vec![b], cx);
+        let want = boolean(&x.done.body, &y.done.body, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let expected = measure(&want);
+        assert!(expected < previous);
+        previous = expected;
+        for picks in [[a, b], [b, a]] {
+            let made = build(picks.to_vec(), cx);
+            let body = &made.done.body;
+            assert!(
+                close(measure(body), expected),
+                "{width} {picks:?}: {} vs {expected}",
+                measure(body)
+            );
+            assert_eq!(body.vertices().count(), want.vertices().count());
+            for v in want.vertices() {
+                assert!(
+                    body.vertices()
+                        .any(|w| v.point().distance(w.point()) < 1e-7)
+                );
+            }
+            assert_eq!(
+                scx_check::check(body, cx, Scope::Full).unwrap().class,
+                Class::Solid
+            );
+            scx_check::contract(body, cx, Contacts::Refused).unwrap();
+            for e in picks {
+                assert!(made.made.iter().any(|m| {
+                    m.edge() == e
+                        && m.ask() == 0
+                        && body.face(m.face()).is_some()
+                        && made
+                            .done
+                            .changes
+                            .faces
+                            .origins(m.face())
+                            .is_some_and(|os| os.iter().any(|o| *o == scx_brep::Origin::Edge(e)))
+                }));
+            }
+        }
+    }
+}
+
+type P = [f64; 2];
+
+/// How far `p` lies inside side `i` of the anticlockwise convex polygon `c`.
+fn inside(c: &[P], i: usize, p: P) -> f64 {
+    let (a, b) = (c[i], c[(i + 1) % c.len()]);
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / scx_num::fmath::hypot(dx, dy)
+}
+
+/// The part of the convex polygon `poly` where the affine `f` is not negative.
+fn clip(poly: &[P], f: impl Fn(P) -> f64) -> Vec<P> {
+    let mut out = Vec::new();
+    for (k, &a) in poly.iter().enumerate() {
+        let b = poly[(k + 1) % poly.len()];
+        let (fa, fb) = (f(a), f(b));
+        if fa >= 0.0 {
+            out.push(a);
+        }
+        if fa * fb < 0.0 {
+            let t = fa / (fa - fb);
+            out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+        }
+    }
+    out
+}
+
+/// The integral of the affine `f` over the convex polygon `poly`.
+fn integral(poly: &[P], f: impl Fn(P) -> f64) -> f64 {
+    let Some((&a, rest)) = poly.split_first() else {
+        return 0.0;
+    };
+    rest.windows(2)
+        .map(|w| {
+            let (b, c) = (w[0], w[1]);
+            let area = 0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+            area * f([(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0])
+        })
+        .sum()
+}
+
+/// The volume of the prism of height `h` over `c` less the half-spaces of the chamfers `picks`
+/// (side, distance) of its top edges: over each point of the base the deepest of them.
+fn less_half_spaces(c: &[P], h: f64, picks: &[(usize, f64)]) -> f64 {
+    let taken: f64 = picks
+        .iter()
+        .map(|&(i, d)| {
+            let deepest = picks
+                .iter()
+                .filter(|p| p.0 != i)
+                .fold(clip(c, |q| d - inside(c, i, q)), |at, &(j, g)| {
+                    clip(&at, |q| (d - inside(c, i, q)) - (g - inside(c, j, q)))
+                });
+            integral(&deepest, |q| d - inside(c, i, q))
+        })
+        .sum();
+    h * integral(c, |_| 1.0) - taken
+}
+
+/// The top edges `picks` (side, distance) of the prism 10 high over `c`, chamfered in one call
+/// in the order given and in reverse, proved and sampled: every body `want` in volume, sound,
+/// each made face there and named by the edge asked.
+fn tops_chamfered(c: &[P], picks: &[(usize, f64)], want: f64) {
+    let stock = prism(c, 10.0);
+    let doc = Document::default();
+    let mut order = picks.to_vec();
+    for _ in 0..2 {
+        let asks: Vec<BlendAsk> = order
+            .iter()
+            .map(|&(i, d)| {
+                let (a, b) = (c[i], c[(i + 1) % c.len()]);
+                BlendAsk {
+                    edges: vec![edge_at(
+                        &stock,
+                        [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1]), 10.0],
+                    )],
+                    size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+                    section: Section::Chord,
+                }
+            })
+            .collect();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let mut settings = Settings::new();
+            settings.proofs = proofs;
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend_with(&stock, &asks, &BlendOptions::default(), &mut cx)
+                .unwrap_or_else(|e| panic!("{order:?} {proofs:?}: {e:?}"));
+            let body = &made.done.body;
+            let accuracy = RelAccuracy::new(1e-12).unwrap();
+            let v = volume(
+                body,
+                accuracy,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            assert!(close(v, want), "{order:?} {proofs:?}: {v} for {want}");
+            let class = scx_check::check(body, &mut cx, Scope::Full).unwrap().class;
+            assert_eq!(class, Class::Solid);
+            scx_check::contract(body, &mut cx, Contacts::Refused).unwrap();
+            for (i, ask) in asks.iter().enumerate() {
+                assert!(
+                    made.made.iter().any(|m| m.ask() == i
+                        && m.edge() == ask.edges[0]
+                        && body.face(m.face()).is_some()),
+                    "{order:?} {proofs:?}: no face made of ask {i}"
+                );
+            }
+        }
+        order.reverse();
+    }
+}
+
+/// Row `PF7628`: a band past the short side between two picks. Each chamfer is cut on its end
+/// face's plane there, not run on to a square cap past it, which would leave a stub.
+#[test]
+fn a_chamfer_past_a_short_side_leaves_no_stub_at_the_other_chamfer() {
+    let c = [
+        [1.7, 5.3],
+        [-0.9, 5.4],
+        [-6.1, 4.3],
+        [-1.5, -5.4],
+        [6.7, -4.0],
+        [9.9, -0.8],
+    ];
+    let picks = [(5, 1.5), (1, 2.5)];
+    tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
+}
+
+/// The side between the picks turns from a picked edge by less than 10 degrees: the chamfer
+/// does not stop at the vertex as at a smooth one, since the other chamfer goes on there.
+#[test]
+fn a_chamfer_goes_on_past_a_nearly_straight_vertex_to_the_other_chamfer() {
+    let five = [
+        [1.2, 8.2],
+        [-7.4, -5.5],
+        [7.0, -5.8],
+        [7.5, -5.5],
+        [8.7, -4.1],
+    ];
+    let six = [
+        [8.3, 5.1],
+        [-5.7, 7.5],
+        [-5.6, -7.6],
+        [-4.8, -8.0],
+        [-4.1, -8.3],
+        [4.7, -8.1],
+    ];
+    let picks = [(3, 3.4), (1, 3.4)];
+    tops_chamfered(&five, &picks, less_half_spaces(&five, 10.0, &picks));
+    let picks = [(2, 2.5), (4, 2.5)];
+    tops_chamfered(&six, &picks, less_half_spaces(&six, 10.0, &picks));
+}
+
+/// A band that covers the other picked edge whole: no edge is left for a second pass, but the
+/// second chamfer still cuts the side below, so the two are built apart and intersected.
+#[test]
+fn a_chamfer_whose_edge_the_other_band_covers_is_still_built() {
+    let c = [
+        [-1.7, 7.6],
+        [-8.2, 4.4],
+        [6.5, -5.9],
+        [6.8, -5.6],
+        [9.4, -2.7],
+        [9.7, -1.9],
+    ];
+    let picks = [(2, 3.0), (4, 3.0)];
+    tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
+}
+
+/// Only the ends that meet are cut on the end face's plane: the wide chamfer's other end runs
+/// on across its short side to the square cap at that side's far corner (row `PF2702`), as
+/// the chamfer alone does, and leaves the stub past it.
+#[test]
+fn the_far_end_of_a_chamfer_that_meets_another_keeps_its_cap() {
+    let c = [
+        [5.2, 4.8],
+        [2.0, 5.5],
+        [-5.0, 4.8],
+        [-7.5, 3.7],
+        [-10.0, -0.2],
+        [7.4, -3.7],
+        [10.0, -0.1],
+    ];
+    let picks = [(3, 1.8), (1, 3.1)];
+    // past the cap's plane, square to side 1 at the far corner c[0] of the short side
+    let (dx, dy) = (c[1][0] - c[2][0], c[1][1] - c[2][1]);
+    let band = clip(&c, |q| 3.1 - inside(&c, 1, q));
+    let past = clip(&band, |q| (q[0] - c[0][0]) * dx + (q[1] - c[0][1]) * dy);
+    let stub = integral(&past, |q| 3.1 - inside(&c, 1, q));
+    assert!(stub > 1.0);
+    tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks) + stub);
+}
+
+/// A box's four tops at 2 after an upright chamfer of 1: every top's face is named by the edge
+/// asked, though the passes before cut that edge shorter.
+#[test]
+fn the_faces_made_in_passes_name_the_edges_asked() {
+    let c = [
+        [1.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 16.0],
+        [0.0, 16.0],
+        [0.0, 1.0],
+    ];
+    let picks = [(0, 2.0), (1, 2.0), (2, 2.0), (3, 2.0)];
+    tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
 }

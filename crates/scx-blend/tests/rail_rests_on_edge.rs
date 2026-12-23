@@ -501,36 +501,16 @@ fn slanting_wall() -> Brep {
 }
 
 /// At a wedge that is not square no double is the size of a strip of exactly one zone: the
-/// distance the ask gives is known to a few roundings, and where those hold the zone the
-/// round is refused, alike in both modes, naming the end, its far edge and the rounded edge.
-/// A thousandth of the zone to either side it is decided, and builds.
+/// distance the ask gives is known to a few roundings, and where those hold the zone the strip is
+/// not proved within it, so it stays, alike in both modes, as it does a thousandth of the zone past
+/// it. A thousandth under, the rail is the far edge.
 #[test]
-fn a_strip_not_told_from_the_zone_is_refused_naming_the_face_and_both_edges() {
+fn a_strip_not_told_from_the_zone_keeps_its_width() {
     let nurbs = scx_bodyq::nurbs_twin(&slanting_wall(), &[]).unwrap().body;
     let zone = nurbs.resolution().zone().mm();
-    let far = edge_at(&nurbs, Point3::new(100.0, 40.0, 20.0));
-    let asked = edge_at(&nurbs, Point3::new(100.0, 10.0, 30.0));
     let size = |strip: f64| (30.0 - strip) * 2.0 / (5.0_f64.sqrt() - 1.0);
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        let e = rounded_at(&nurbs, &[30.0], size(zone), proofs, true).unwrap_err();
-        let InsertError::RestUnsettled {
-            face,
-            edge,
-            of,
-            gap: Ok(gap),
-        } = &e
-        else {
-            panic!("{proofs:?}: {e}");
-        };
-        assert_eq!((*edge, *of), (far, asked), "{proofs:?}");
-        let on = |x: EdgeId| nurbs.edge(x).unwrap().fins().any(|f| f.face == *face);
-        assert!(on(far) && on(asked), "{proofs:?}: {face}");
-        assert!(
-            gap.lower() <= zone && zone < gap.upper(),
-            "{proofs:?}: {gap:?}"
-        );
-        assert!(gap.width() < 1e-12, "{proofs:?}: {gap:?}");
-        for (share, pieces) in [(0.999, 2), (1.001, 1)] {
+        for (share, pieces) in [(0.999, 2), (1.0, 1), (1.001, 1)] {
             let out = rounded(&nurbs, size(share * zone), proofs, true, "slanting wall");
             let found = with_cx(Settings::new(), |cx| {
                 scx_check::check(&out, cx, Scope::Full)

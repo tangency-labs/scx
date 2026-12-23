@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, Descent, descent_along, face_range_along};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, FaceSide, Region, RegionId};
+use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, RegionId};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -26,7 +26,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, offset_faces};
 use scx_surface::{Plane, Surface};
 
-use super::clip::{From, Labels, traced};
+use super::clip::{From, Labels, solids, traced};
 use super::slab::{self, Slab};
 use super::{EmbossCause, EmbossError, fail};
 use crate::error::Stage;
@@ -44,10 +44,10 @@ pub(super) fn leaning(
 ) -> Result<BTreeSet<FaceId>, BodyqError> {
     let mut out = BTreeSet::new();
     for side in piece.faces() {
-        let Some(From::Beside(by)) = faces.get(&side.id()) else {
+        let Some(From::Beside(edges)) = faces.get(&side.id()) else {
             continue;
         };
-        for &by in slab.along(*by) {
+        for by in slab.along(edges) {
             let Some(beside) = body.face(by) else {
                 continue;
             };
@@ -199,7 +199,7 @@ fn parted(
     near: &BTreeSet<FaceId>,
     (slack, tol): (f64, f64),
     cx: &mut Cx<'_>,
-) -> Result<(Brep, BTreeSet<FaceId>), EmbossError> {
+) -> Result<(Falling, BTreeSet<FaceId>), EmbossError> {
     let mut cut: BTreeMap<FaceId, Vec<Surface>> = BTreeMap::new();
     for f in near.iter().filter_map(|&f| body.face(f)) {
         let Surface::Cylinder(c) = f.surface() else {
@@ -223,16 +223,24 @@ fn parted(
     }
     let mut out = body.clone();
     let mut parts = leaning.clone();
+    let mut of = BTreeMap::new();
     for (face, by) in cut {
         // perf: one split a round face near the profile that turns.
         let tools: Vec<Tool<'_>> = by.iter().map(Tool::Surface).collect();
         let done = split_faces(&out, &[face], &tools, cx)
             .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
+        let kept = done.changes.faces.kept(face);
         if parts.contains(&face) {
-            parts.extend(done.changes.faces.kept(face));
+            parts.extend(&kept);
         }
+        of.extend(kept.into_iter().map(|part| (part, face)));
         out = done.body;
     }
+    let out = Falling {
+        body: out,
+        faces: BTreeSet::new(),
+        of,
+    };
     Ok((out, parts))
 }
 
@@ -240,6 +248,15 @@ fn parted(
 pub(super) struct Falling {
     pub(super) body: Brep,
     pub(super) faces: BTreeSet<FaceId>,
+    /// The face each part of a parted one is of.
+    of: BTreeMap<FaceId, FaceId>,
+}
+
+impl Falling {
+    /// The face of the body as it was given that `face` is, or is a part of.
+    pub(super) fn of(&self, face: FaceId) -> FaceId {
+        self.of.get(&face).copied().unwrap_or(face)
+    }
 }
 
 /// Whether `face`, its heights along `n` in `h`, goes further down from `edge` in the box `reach`, going
@@ -295,8 +312,8 @@ fn further_down(
 /// The faces the text sinks through past a flat wall: from the wall over each face of `leaning`, and on
 /// over the next, while the way goes down, as far as `reach`, the profile's prism, goes. It stops where a
 /// face is level or rises from the edge it is met at (a ledge, a foot, the far side of a groove), where
-/// it turns under, and at an opening. A face that goes down and then up is parted at its lowest line. A
-/// part of the top itself, in the wall's plane, is no ledge.
+/// it turns under, and at an opening. A face that goes down and then up is parted at its lowest line.
+/// `wall` is the whole top, every face of it in one plane ([`slab::flat_wall`]), so none of it is a ledge.
 ///
 /// # Errors
 ///
@@ -321,21 +338,18 @@ pub(super) fn falling(
             .is_none_or(|(a, b)| a.intersect(b).is_some())
     };
     let near: BTreeSet<FaceId> = body.faces().filter(|f| is_near(*f)).map(Face::id).collect();
-    let (body, leaning) = if leaning.is_empty() {
-        (body.clone(), BTreeSet::new())
+    let (mut out, leaning) = if leaning.is_empty() {
+        let body = body.clone();
+        let (faces, of) = (BTreeSet::new(), BTreeMap::new());
+        (Falling { body, faces, of }, BTreeSet::new())
     } else {
         parted(body, n, leaning, &near, (slack, tol), cx)?
     };
+    let body = &out.body;
     let mut faces: BTreeSet<FaceId> = BTreeSet::new();
     let mut next: Vec<FaceId> = wall.to_vec();
     while let Some(at) = next.pop() {
-        // The wall, or a part of the top in its plane.
         let on_wall = wall.contains(&at);
-        let from_wall = on_wall
-            || match body.face(at) {
-                Some(f) => heights(f, n)?.lo >= top - tol,
-                None => false,
-            };
         for u in body.face(at).into_iter().flat_map(Face::uses) {
             let edge = u.edge();
             let Some(face) = edge
@@ -370,15 +384,14 @@ pub(super) fn falling(
                 continue;
             }
             let h = heights(face, n)?;
-            let falls = if from_wall || h.lo >= top - tol {
-                // in the wall's plane, or down from it
+            let falls = if on_wall {
                 h.hi <= top + tol
             } else {
-                further_down(&body, (edge, face), h, (n, slack, tol), reach.as_ref(), cx)
+                further_down(body, (edge, face), h, (n, slack, tol), reach.as_ref(), cx)
                     .map_err(|e| fail(Stage::Params, EmbossCause::Fit(e)))?
                     .ok_or_else(turns)?
             };
-            if !falls && from_wall && h.lo < top - tol {
+            if !falls && on_wall && h.lo < top - tol {
                 return Err(turns());
             }
             if falls {
@@ -390,7 +403,8 @@ pub(super) fn falling(
             }
         }
     }
-    Ok(Falling { body, faces })
+    out.faces = faces;
+    Ok(out)
 }
 
 /// `piece`, the profile's prism met with the slab under `top`, the faces the text is sunk into, less what
@@ -430,7 +444,7 @@ pub(super) fn on_top(
         let of = if top.contains(&f.id()) {
             From::Wall
         } else {
-            From::Beside(f.id())
+            From::Beside(BTreeSet::new())
         };
         (f.id(), of)
     };
@@ -440,9 +454,7 @@ pub(super) fn on_top(
         .iter()
         .filter(|(_, from)| **from == From::Wall)
         .filter_map(|(&f, _)| met.body.face(f))
-        .flat_map(|f| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region()))
-        .filter(|r| r.is_solid())
-        .map(Region::id)
+        .flat_map(solids)
         .collect();
     if met.body.lumps().all(|r| kept.contains(&r)) {
         return Ok(piece);

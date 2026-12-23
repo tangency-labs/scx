@@ -540,7 +540,9 @@ pub fn prepare<'a>(
 /// As [`prepare`], also preserving the equal setbacks of named planar
 /// chamfers. An untagged flat bevel is otherwise an ordinary plane:
 /// geometry alone cannot decide which inclined faces are design bevels.
-/// The kernel infers both supports and measures the setback.
+/// The kernel infers both supports and measures the setback. A chamfer that stops square on a
+/// cylindrical round ends in a three-sided face, which follows with it; one of those in `faces`
+/// is refused.
 ///
 /// # Errors
 ///
@@ -964,6 +966,7 @@ fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceI
 fn topology(faces: &[FaceId]) -> OffsetError {
     OffsetError::Unsupported(crate::OffsetUnsupported::TopologyChanges {
         faces: faces.to_vec(),
+        cause: None,
     })
 }
 

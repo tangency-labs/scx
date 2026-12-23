@@ -269,7 +269,8 @@ fn a_notched_cylinders_side_drafts_in_under_its_rounded_rim() {
     let t = tan(0.5 * DEG);
     let one = notched(&rounded(R), Vec3::Y);
     close(
-        vol(&drafted_to(&one, 0.5 * DEG, 9)),
+        // the round's piece over the side's seam is one face (row PF7072)
+        vol(&drafted_to(&one, 0.5 * DEG, 8)),
         truth(t) - notch_truth(t),
     );
 }

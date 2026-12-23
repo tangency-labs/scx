@@ -25,8 +25,8 @@ use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_step::ReadOptions;
 use scx_step::write::Colour;
+use scx_step::{ClosedModels, ReadOptions};
 
 /// The text of a certified body's write: its provenance is empty (research 105 §5.3).
 fn certified(w: Written) -> String {
@@ -1360,5 +1360,143 @@ fn a_sampled_body_is_written_and_marked_in_the_start_section() {
         assert_eq!(Provenance::read(&f.start), Ok(Some(p)));
         // the terminator counts the start lines
         assert!(text.lines().last().unwrap().starts_with("S      2G"));
+    }
+}
+
+#[test]
+fn a_closed_surface_is_a_closed_shell_no_solid_holds_and_reads_back_as_one() {
+    // PF7473: the box 40 x 30 x 10 with nothing inside was left out of the file. Its area is
+    // 2 (1200 + 400 + 300) = 3800, and the solid another system means by such a shell 12000.
+    let solid = scx_make::block(
+        &at([0.0; 3]),
+        [mm(40.0), mm(30.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let material = solid.regions().find(|r| r.is_solid()).unwrap().id();
+    let mut draft = solid.edit();
+    draft.region_mut(material).unwrap().solid = false;
+    let body = draft.finish(&doc()).unwrap().0;
+
+    let text = write(&body, "Hull");
+    assert_eq!(count(&text, 186), 0);
+    assert_eq!(count(&text, 510), 6);
+    let f = read(&text, 1 << 30).unwrap();
+    let forms: Vec<i64> = f
+        .entities()
+        .filter(|e| e.typ == 514)
+        .map(|e| e.form)
+        .collect();
+    assert_eq!(forms, [1]);
+
+    let read_as = |closed| {
+        let opts = ReadOptions::default().reading_closed_models(closed);
+        let (imp, _) = run(|cx| import(&text, &opts, cx)).unwrap();
+        assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+        assert_eq!(imp.built.len(), 1);
+        assert_eq!(imp.built[0].name, "Hull");
+        imp.built.into_iter().next().unwrap().body
+    };
+    let surface = read_as(ClosedModels::Surfaces);
+    assert!(surface.regions().all(|r| !r.is_solid()));
+    assert_eq!(surface.regions().count(), 2);
+    let skin = run(|cx| {
+        let accuracy = RelAccuracy::new(1e-9).unwrap();
+        area(&surface, accuracy, cx.scratch, &mut cx.budget(), cx.stop).unwrap()
+    });
+    close(skin.value, 3800.0, 1e-9);
+    close(vol(&read_as(ClosedModels::Solids)), 12000.0, 1e-9);
+}
+
+/// The volume each closed shell (514 form 1) of `text` states, in the file's order, from its
+/// loops as written: each runs counter-clockwise about its surface's normal, turned where the
+/// shell says the face is. Every face is a plane polygon with one loop.
+fn stated_volumes(text: &str) -> Vec<f64> {
+    let f = read(text, 1 << 30).unwrap();
+    let of = |de: &str| f.entities().find(|e| e.de == de.parse().unwrap()).unwrap();
+    let at = |s: &str| -> usize { s.parse().unwrap() };
+    let mut out = Vec::new();
+    for shell in f.entities().filter(|e| e.typ == 514 && e.form == 1) {
+        let mut volume = 0.0;
+        for k in 0..at(&shell.params[1]) {
+            let face = of(&shell.params[2 + 2 * k]);
+            assert_eq!(face.params[2], "1", "one loop");
+            let run = of(&face.params[4]);
+            let ring: Vec<V> = (0..at(&run.params[1]))
+                .map(|j| {
+                    let edge = &run.params[2 + 5 * j..];
+                    let list = of(&edge[1]);
+                    let ends = &list.params[2 + 5 * (at(&edge[2]) - 1)..];
+                    // (vertex list, index) of the start at 1, of the end at 3.
+                    let end = if edge[3] == "1" { 1 } else { 3 };
+                    let points = of(&ends[end]);
+                    let p = 2 + 3 * (at(&ends[end + 1]) - 1);
+                    [0, 1, 2].map(|c| points.params[p + c].replace('D', "E").parse().unwrap())
+                })
+                .collect();
+            let side = if shell.params[3 + 2 * k] == "1" {
+                1.0
+            } else {
+                -1.0
+            };
+            for j in 0..ring.len() {
+                let ([a, b, c], [d, e, g], o) = (ring[j], ring[(j + 1) % ring.len()], ring[0]);
+                volume += side
+                    * (o[0] * (b * g - c * e) + o[1] * (c * d - a * g) + o[2] * (a * e - b * d))
+                    / 6.0;
+            }
+        }
+        out.push(volume);
+    }
+    out
+}
+
+#[test]
+fn a_closed_surface_whose_cells_differ_is_written_outward() {
+    // The closed surface of the cube [-2, 2]^3 with a solid square bipyramid (32 / 3) inside
+    // whose equator lies on its walls: the cells above and below differ, and what the cube's
+    // ten faces share is outside it.
+    let corners = [
+        [-2.0, -2.0, 0.0],
+        [2.0, -2.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [-2.0, 2.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ]
+    .map(|[x, y, z]| Point3::new(x, y, z));
+    let mut rings = Vec::new();
+    for i in 0..4 {
+        rings.push([i, (i + 1) % 4, 4]);
+        rings.push([(i + 1) % 4, i, 5]);
+    }
+    let kernel = run(|cx| scx_make::polyhedron(&corners, &rings, cx))
+        .unwrap()
+        .body;
+    let cube = scx_make::block(&at([-2.0; 3]), [mm(4.0); 3], &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let body = run(|cx| {
+        let every = |_: scx_boolean::Membership, _: scx_boolean::Membership| true;
+        let rule = scx_boolean::Rule {
+            solid: &|m: scx_boolean::Membership| m.bits() & 1 == 1,
+            faces: scx_boolean::Faces::Where(&every),
+        };
+        let merged = scx_boolean::merge(&[&kernel, &cube], cx).unwrap();
+        merged.select(&rule, cx).unwrap().body
+    });
+    let text = write(&body, "Hull");
+    let mut volumes = stated_volumes(&text);
+    volumes.sort_by(f64::total_cmp);
+    assert_eq!(volumes.len(), 2);
+    close(volumes[0], 32.0 / 3.0, 1e-9);
+    close(volumes[1], 64.0, 1e-9);
+    let opts = ReadOptions::default().reading_closed_models(ClosedModels::Surfaces);
+    let (imp, _) = run(|cx| import(&text, &opts, cx)).unwrap();
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    for b in &imp.built {
+        let turned = |n: &scx_step::Note| matches!(n, scx_step::Note::TurnedShell { .. });
+        assert!(!b.notes.iter().any(turned), "{:?}", b.notes);
     }
 }

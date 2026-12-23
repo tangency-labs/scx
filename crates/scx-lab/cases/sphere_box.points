@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point face_mid
   note The default: box square to x, the seam crossing the middle of its +x face (the old cross = face_mid). The pin's 13 faces are one more than its own clear (12) at the same volume: the seam's vertex parts the +x round (a pin bug in the face count, docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces).
@@ -429,8 +429,6 @@ point edges_both_nurbs
   param w 10.0
   pin {"area":1472.2939546944087,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.171148788819}
   expect truth 4734.264041871 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  twin scx PF6548 faces:19/18 right=undecided
-  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and one of them has more faces on the same patches (PF6548, cause not looked at)
 
 point edges_all
   note Every edge of the 10 mm square box rounded 3, the top edges in the same blend (was sphere_box_corner all). scx rolls the junction round the upright rounds. Truth derived in docs/12 pin-sphere-box-mixed-corner-not-rolled (the band and the opened box integrated); the pin's corner patch is 7.9 over.
@@ -471,8 +469,6 @@ point edges_all_nurbs
   param w 10.0
   pin {"area":1423.4180476258327,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.9941504187545}
   expect truth 4675.087043517724 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  twin scx PF6548 faces:27/26 right=undecided
-  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and one of them has more faces on the same patches (PF6548, cause not looked at)
 
 point edges_both_small
   note Junction and vertical edges, fillet 1 on a 6 mm square box (was sphere_box_corner both_small): scx rolls the junction round the upright rounds, the truth 4376.818077141; the pin's corner patch is 0.1155 over (docs/12 pin-sphere-box-mixed-corner-not-rolled).
@@ -512,7 +508,6 @@ point edges_both_small_nurbs
   param w 6.0
   pin {"area":1376.3840370382495,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933567905189}
   expect truth 4376.818077141 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  twin scx PF6548 faces:19/18 right=undecided
   twin pin pin-sphere-box-mixed-corner-not-rolled shape right=undecided
   equivalence required the shape exists on either input: the pin builds the same body both ways, and so does scx, the truth
 

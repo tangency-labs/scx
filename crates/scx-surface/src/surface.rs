@@ -764,6 +764,35 @@ impl Surface {
         }
     }
 
+    /// Whether every point of the surface is proved farther than `d` from `p`, without looking
+    /// for the nearest: for a caller that needs the foot only where it is within `d`. On a
+    /// NURBS surface the certified search of [`Self::invert`] bounded by `d`; on a procedural
+    /// one its net's, `d` widened by the net's certified distance from the surface. `false`
+    /// proves nothing: on every other kind the foot is a closed form and costs no more.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    pub fn all_farther_than(
+        &self,
+        p: Point3,
+        d: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SurfaceError> {
+        match self {
+            Self::Nurbs(n) => nurbs_invert::all_farther_than(n, p, d, budget, stop),
+            Self::Procedural(q) => match q.proof() {
+                crate::NetProof::Certified { bound } => {
+                    let d = (d + bound) * (1.0 + 4.0 * f64::EPSILON);
+                    nurbs_invert::all_farther_than(q.net(), p, d, budget, stop)
+                }
+                _ => Ok(false),
+            },
+            _ => Ok(false),
+        }
+    }
+
     /// Enclosures of the foot's `u` and `v` that [`Self::invert`] gives for every point
     /// within `widen` of `b` on each coordinate, rounding included, on each axis where the
     /// kind's foot parameter is affine in the point: a plane's `u` and `v`, a cylinder's
@@ -913,6 +942,38 @@ impl Surface {
                 self.invert(p, Some(start), None, budget, stop)?.foot().at,
             )),
         }
+    }
+
+    /// A foot of `p`, the next of a run of points along the surface, `from` the foot of the
+    /// last: Newton from `from` ([`Self::point_near`]), kept only where it is within `within`
+    /// of `p`. Where it is not (Newton stopped short, or stayed on another sheet, or on the
+    /// far side of a cusp or a seam the run has crossed), and at the first point of a run
+    /// (`from` `None`), the nearest point over the whole surface ([`Self::invert`]). `within`
+    /// is the distance at which the caller takes a point of the surface as `p`'s place: of two
+    /// sheets that near each other, either is.
+    ///
+    /// Only the distance is held: another point of the surface may be nearer, and Newton may
+    /// have stopped short of its own minimum. Not for a caller that reads the normal there.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    pub fn foot_along(
+        &self,
+        p: Point3,
+        from: Option<Point2>,
+        within: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Point2, SurfaceError> {
+        // Any other kind's nearest point is its closed form.
+        if let (Self::Nurbs(_) | Self::Procedural(_), Some(from)) = (self, from)
+            && let Some(at) = self.point_near(p, from, budget, stop)?
+            && (self.point(at) - p).length() <= within
+        {
+            return Ok(at);
+        }
+        Ok(self.invert(p, None, None, budget, stop)?.foot().at)
     }
 }
 

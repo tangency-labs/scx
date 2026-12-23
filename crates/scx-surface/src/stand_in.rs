@@ -515,7 +515,7 @@ fn in_domain(s: &Surface, over: &Extent2d) -> bool {
 /// bound is beyond `accuracy`, or where a piece of the box has no side proved (the apex).
 fn revolved(s: &Surface, over: &Extent2d, within: Accuracy, accuracy: Accuracy) -> Option<Surface> {
     recognize_revolution(s, over, within)
-        .filter(|r| r.deviation <= accuracy.length() && r.owed.is_empty() && !r.rounded_pole)
+        .filter(|r| r.deviation <= accuracy.length() && r.owed.is_empty() && r.short.is_none())
         .map(|r| r.surface)
         .filter(|k| matches!(k, Surface::Cylinder(_) | Surface::Cone(_)))
 }

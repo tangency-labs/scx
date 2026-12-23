@@ -71,6 +71,12 @@ impl Placed {
         Point2::new(d.dot(across), d.dot(along))
     }
 
+    /// A sketch point on the plane touching the wall at the centroid, as the prism is laid.
+    pub(super) fn on_plane(&self, p: Point2) -> Point3 {
+        let d = self.local(p);
+        self.foot + self.radial * self.radius + self.tangent * d.x + self.axis * d.y
+    }
+
     /// A profile's box in [`Placed::local`]'s coordinates, which holds it.
     pub(super) fn extent(&self, region: &Region) -> (Point2, Point2) {
         let (across, along) = self.directions();
@@ -95,7 +101,7 @@ fn along2(v: Vec2<Ivl>, d: Vec2) -> f64 {
     (v.x * Ivl::new(d.x, d.x) + v.y * Ivl::new(d.y, d.y)).mag()
 }
 
-/// How far across the wall a profile is known to reach: a point of it is that far out, and none
+/// How far across the wall a profile is known to reach, and the point of it that far out: none is
 /// further than half of `tol` past it. One unit of `budget` a piece of its boundary.
 ///
 /// # Errors
@@ -108,9 +114,14 @@ pub(super) fn known_reach(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<f64, Unread> {
-    let mut out = 0.0_f64;
-    let mut reached = |p: Point2| out = out.max(laid.local(p).x.abs());
+) -> Result<(f64, Point2), Unread> {
+    let mut out = (0.0_f64, laid.centre);
+    let mut reached = |p: Point2| {
+        let far = laid.local(p).x.abs();
+        if far > out.0 {
+            out = (far, p);
+        }
+    };
     for seg in segments(region) {
         budget.charge(1)?;
         stop.check()?;

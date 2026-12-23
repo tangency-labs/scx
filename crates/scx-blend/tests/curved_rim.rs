@@ -367,7 +367,8 @@ fn a_scalloped_knob_with_four_scallops_rounds_its_walls_too() {
     let k = knob(4, FRAC_PI_4, 1);
     let out = round_knob(&k, 1.0).unwrap_or_else(|e| panic!("{e:?}"));
     sound(&out, "four scallops");
-    as_the_pin(&out, 31, 14_101.589_025, "four scallops");
+    // the pin's 31 part the rim's round at the wall's seam; here it is one face (row PF7072)
+    as_the_pin(&out, 30, 14_101.589_025, "four scallops");
     // the setbacks fit; only the fill's certificate fails, after which the passes run
     assert!(retried(&out));
     for q in tips(&k) {

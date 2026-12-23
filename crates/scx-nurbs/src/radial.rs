@@ -206,4 +206,29 @@ mod tests {
             }
         }
     }
+
+    /// A rational curve is its stored numerators over its weights, not its rounded control
+    /// points: a stub at `x = 100000001 / 3` seen from the axis through its first control point, a
+    /// rounding of that number, is off that axis by the rounding.
+    #[test]
+    fn the_range_holds_the_stored_numerators() {
+        let q = 100_000_001.0_f64;
+        let knots =
+            crate::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap_or_else(|e| panic!("{e}"));
+        let c = NurbsCurve::<3>::from_homogeneous(
+            knots,
+            vec![[q, 0.0, 0.0], [q, 0.0, 3.0]],
+            vec![3.0, 3.0],
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let [x, ..] = *c.points().first().unwrap_or_else(|| panic!("a point"));
+        // `q - 3 x`, exact
+        let off = scx_num::eft::fma(-3.0, x, q).abs() / 3.0;
+        assert!(off > 1e-9, "{off}");
+        let r = c
+            .radial_sq_range(0.0, 1.0, Point3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y)
+            .unwrap_or_else(|| panic!("range"));
+        assert!(r.hi.sqrt() >= off, "{off} outside {r:?}");
+        assert!(r.hi.sqrt() < 1e-7, "{r:?}");
+    }
 }

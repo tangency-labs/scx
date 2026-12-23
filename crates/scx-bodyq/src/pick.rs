@@ -67,12 +67,14 @@
 
 use core::cmp::Ordering;
 use core::f64::consts::PI;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use scx_brep::{
     Brep, Edge, EdgeId, EdgeShape, Entity, EntityKind, Face, FaceId, UvSide, Vertex, VertexId,
 };
 use scx_curve::{Curve, Line};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
@@ -501,6 +503,20 @@ impl Approach {
     }
 }
 
+/// What the ray meets for `face` over its box `se`: a procedural face's net and its proved gap
+/// ([`read_as`]: a pick is told no mode and is certified, so an estimate is proved first), any
+/// other surface as it is.
+fn through_net<'a>(
+    body: &Brep,
+    face: Face<'a>,
+    se: &Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Cow<'a, Surface>, f64), BodyqError> {
+    let zone = body.resolution().zone().mm();
+    read_as(face.surface(), se, zone, Proofs::Prove, budget, stop).map_err(|e| face_error(e, face))
+}
+
 /// Where the ray meets `face`'s surface over the face's uv box: crossings and stretches along
 /// it. A procedural face is read through its net (`BO32f`), as the ray cast reads it: a
 /// crossing is the net's, within its bound of the definition.
@@ -517,7 +533,7 @@ fn ray_meets(
     let se = face
         .uv_box()
         .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-    let (target, _gap) = read_as(face.surface(), &se, body.resolution().zone().mm());
+    let (target, _gap) = through_net(body, face, &se, budget, stop)?;
     intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop)
         .map_err(|e| face_error(e, face))
 }
@@ -826,7 +842,7 @@ fn free_form_dips(
     let se = face
         .uv_box()
         .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-    let (target, gap) = read_as(face.surface(), &se, body.resolution().zone().mm());
+    let (target, gap) = through_net(body, face, &se, budget, stop)?;
     let band = reach + gap;
     if misses_hulls(&target, ray, band) {
         return Ok(Vec::new());

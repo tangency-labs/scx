@@ -15,19 +15,28 @@
 //! stay at its edge's, and where two cylinders run on into each other along a ruling, the two
 //! runs' balls at the join are the one ball that touches that ruling.
 //!
+//! A cone's (row `PF7256`) is an ellipse too, by the same reading: the offset cone is the cone
+//! carried along its axis, so its section by the offset plane is the edge's ellipse scaled from
+//! the one apex to the other, each centre on the ruling direction of the edge's point.
+//!
+//! An edge that is a chain by itself takes this spine up front, where the planes square to the
+//! edge do not meet the centre's ellipse one to one ([`folds`]).
+//!
 //! The pin builds such rounds along this conic always
-//! (`fillet_exact::rational::plane_section`). Here it is the second trace of a chain whose
-//! first one failed, so a chain that traces on its edges keeps its net.
+//! (`fillet_exact::rational::plane_section`). In a chain of several edges it is the second
+//! trace here, where the first one failed, so a chain that traces on its edges keeps its net.
 
 use scx_brep::{Brep, EdgeId, FaceId, UvSide};
 use scx_curve::{Curve, Ellipse, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
 use scx_surface::blend::{Size, Support};
 use scx_surface::{Surface, SurfaceError};
 
@@ -53,12 +62,12 @@ pub(super) fn may_hold(body: &Brep, e: EdgeId) -> bool {
 }
 
 /// The centre's ellipse (the module docs) of the ball of `size` at `offsets` off `supports`,
-/// which meet in `edge`. `None` where the supports are not a plane and a cylinder meeting in an
-/// ellipse, the offsets do not hold along the edge, or the offset cylinder has no radius left.
+/// which meet in `edge`. `None` where the supports are not a plane and a cylinder or cone meeting
+/// in an ellipse, the offsets do not hold along the edge, or the offset wall has no radius left.
 pub(super) fn conic(
     edge: &Curve,
     supports: &[Support; 2],
-    size: Size,
+    size: &Size,
     offsets: [f64; 2],
 ) -> Option<Curve> {
     let (Curve::Ellipse(edge), Size::Constant(_) | Size::Offsets(_)) = (edge, size) else {
@@ -66,19 +75,34 @@ pub(super) fn conic(
     };
     let [s0, s1] = supports;
     let [o0, o1] = [(s0, offsets[0]), (s1, offsets[1])].map(|(s, o)| o * s.side().sign());
-    let (plane, off, cylinder, out) = match (s0.surface(), s1.surface()) {
-        (p @ Surface::Plane(_), Surface::Cylinder(c)) => (p, o0, c, o1),
-        (Surface::Cylinder(c), p @ Surface::Plane(_)) => (p, o1, c, o0),
+    let (plane, off, wall, out) = match (s0.surface(), s1.surface()) {
+        (p @ Surface::Plane(_), w @ (Surface::Cylinder(_) | Surface::Cone(_))) => (p, o0, w, o1),
+        (w @ (Surface::Cylinder(_) | Surface::Cone(_)), p @ Surface::Plane(_)) => (p, o1, w, o0),
         _ => return None,
     };
     let n = plane.normal(Point2::ORIGIN, ABOVE)?.as_vec();
-    let q = plane.point(Point2::ORIGIN) + n * off;
-    let (at, axis) = (cylinder.frame().origin(), cylinder.frame().z().as_vec());
-    let facing = cylinder.normal(Point2::ORIGIN).as_vec();
-    let outward = facing.dot(cylinder.point(Point2::ORIGIN) - at).signum();
-    let drawn = 1.0 + out * outward / cylinder.radius().mm();
-    let centre = at + axis * ((q - at).dot(n) / axis.dot(n));
-    if !(drawn > 0.0 && centre.is_finite()) {
+    let p = plane.point(Point2::ORIGIN);
+    let q = p + n * off;
+    let (centre, drawn) = match wall {
+        Surface::Cylinder(cylinder) => {
+            let (at, axis) = (cylinder.frame().origin(), cylinder.frame().z().as_vec());
+            let facing = cylinder.normal(Point2::ORIGIN).as_vec();
+            let outward = facing.dot(cylinder.point(Point2::ORIGIN) - at).signum();
+            let drawn = 1.0 + out * outward / cylinder.radius().mm();
+            (at + axis * ((q - at).dot(n) / axis.dot(n)), drawn)
+        }
+        Surface::Cone(cone) => {
+            let axis = cone.frame().z().as_vec();
+            let apex = cone.frame().origin() - axis * (cone.radius().mm() / cone.slope());
+            // the offset cone is the cone carried along its axis
+            let along = cone.normal(Point2::ORIGIN)?.as_vec().dot(axis);
+            let to = apex + axis * (out / along);
+            let drawn = (q - to).dot(n) / (p - apex).dot(n);
+            (to + (edge.frame().origin() - apex) * drawn, drawn)
+        }
+        _ => return None,
+    };
+    if !(drawn > 0.0 && drawn.is_finite() && centre.is_finite()) {
         return None;
     }
     let f = edge.frame();
@@ -87,6 +111,52 @@ pub(super) fn conic(
     Ellipse::new(frame, semi[0], semi[1], edge.sense())
         .ok()
         .map(Curve::Ellipse)
+}
+
+/// How many of the edge's planes over a run [`folds`] reads.
+const PLANES: u32 = 128;
+
+/// Whether the planes square to the ellipse `edge` over `[a, b]` miss the centre's ellipse
+/// `centres` ([`conic`]) or turn back on it. With `x` the centre in the plane at `t`, the
+/// planes run on along the centres while `(x - c) . c'' < |c'|^2`; past it, or where a plane
+/// holds no centre, two stations share a centre or one has none.
+///
+/// Read at [`PLANES`] planes, the centre followed from one to the next: a route choice, no
+/// claim. The run is certified by its own march on either spine.
+pub(super) fn folds(edge: &Curve, centres: &Curve, [a, b]: [f64; 2]) -> bool {
+    let (Curve::Ellipse(_), Curve::Ellipse(on)) = (edge, centres) else {
+        return false;
+    };
+    let f = on.frame();
+    let mut last: Option<f64> = None;
+    for i in 0..=PLANES {
+        let t = a + (b - a) * f64::from(i) / f64::from(PLANES);
+        let j = edge.jet::<2>(t, Approach::Above);
+        let [d1, d2] = j.d;
+        // m + p cos s + q sin s = 0 on the centres
+        let m = (f.origin() - j.point).dot(d1);
+        let p = f.x().dot(d1) * on.semi_x().mm();
+        let q = f.y().dot(d1) * on.semi_y().mm() * on.sense().sign();
+        let across = fmath::hypot(p, q);
+        if !(m.abs() < across) {
+            return true;
+        }
+        let (mid, half) = (fmath::atan2(q, p), fmath::acos(-m / across));
+        let from = last.unwrap_or(t);
+        let turn = core::f64::consts::TAU;
+        let near = |s: f64| from + (s - from + 0.5 * turn).rem_euclid(turn) - 0.5 * turn;
+        let (u, v) = (near(mid + half), near(mid - half));
+        let s = if (u - from).abs() <= (v - from).abs() {
+            u
+        } else {
+            v
+        };
+        last = Some(s);
+        if !((centres.point(s) - j.point).dot(d2) < d1.dot(d1)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The centre's ellipse of the ball of `size` at `offsets` off two cylinders of one radius
@@ -118,7 +188,7 @@ pub(super) fn conic(
 pub(super) fn mitre(
     edge: &Curve,
     supports: &[Support; 2],
-    size: Size,
+    size: &Size,
     offsets: [f64; 2],
     tol: f64,
 ) -> Option<Curve> {

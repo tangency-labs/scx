@@ -9,7 +9,7 @@ use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_local::{
-    LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported, Replaced,
+    GapCause, LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported, Replaced,
     replace_faces,
 };
 use scx_mass::{RelAccuracy, volume};
@@ -352,15 +352,16 @@ fn own_surface_is_no_change() {
 fn top_below_the_bottom_does_not_close() {
     let m = block();
     let e = replace(&m.body, &[(m.faces.top, plane(-5.0, 1.0))]).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            LocalError::Refused(LocalRefusal::Replace(
-                ReplaceRefusal::GapDoesNotClose { .. }
-            ))
-        ),
-        "{e:?}"
-    );
+    let LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
+        cause: GapCause::EdgeVanishes { edge },
+        ..
+    })) = e
+    else {
+        panic!("{e:?}");
+    };
+    // An upright edge: it stands on neither end, and its new top is below its foot.
+    let edge = m.body.edge(edge).unwrap();
+    assert!((edge.start().point().z - edge.end().point().z).abs() > 1.0);
 }
 
 #[test]

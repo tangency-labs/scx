@@ -304,6 +304,7 @@ fn by_block(
         faces: Faces::Walls,
     };
     let mut budget = cx.budget();
+    cx.rest_on_nets(body);
     let built = walls(
         Operands { a: body, b: block },
         &rule,
@@ -402,6 +403,8 @@ fn by_sheet(
         faces: Faces::Where(&both_in_body),
     };
     let mut budget = cx.budget();
+    cx.rest_on_nets(body);
+    cx.rest_on_nets(sheet);
     let built = walls(
         Operands { a: body, b: sheet },
         &rule,

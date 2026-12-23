@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A solid's shell that an edit left in pieces, made one lump per piece: [`Draft::split_lumps`].
+//! A solid's shell that an edit left in pieces, made one lump per piece: [`Draft::split_lumps`];
+//! a sheet's, one shell per piece: [`Draft::split_sheets`].
 //!
 //! An edit that closes a gap may close it in two places that share nothing: a planar cap on
 //! each of a round's two rims (the pin's `PlanarCap` rebuild, `blend/feature_executive.rs`)
@@ -93,6 +94,53 @@ impl Draft {
                         if let Some(s) = rec.sides.get_mut(1 - k) {
                             *s = new_void;
                         }
+                    }
+                }
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
+    /// Gives each piece of an open shell after the first a shell of its own in the same
+    /// region: a sheet's faces that share no vertex are several sheets, and a shell is
+    /// connected ([`crate::StructureCause::ShellNotConnected`]). Every face stays where it is,
+    /// with the same shell on both sides. Returns how many shells were added.
+    ///
+    /// Only a piece whose faces all have the shell on both sides is moved: the others bound a
+    /// region together with their shell's other faces, and a shell in pieces there is left for
+    /// the finish check to name. A shell with wires or lone vertices is left as it is too.
+    ///
+    /// # Errors
+    ///
+    /// [`TableFull`] when the shell ids have run out.
+    pub fn split_sheets(&mut self) -> Result<usize, TableFull> {
+        let mut sides: BTreeMap<ShellId, Vec<(FaceId, usize)>> = BTreeMap::new();
+        for (id, face) in self.t.faces.iter() {
+            for (k, &s) in face.sides.iter().enumerate() {
+                sides.entry(s).or_default().push((id, k));
+            }
+        }
+        let mut added = 0;
+        for (shell, faces) in sides {
+            let Some(rec) = self.t.shells.get(shell) else {
+                continue;
+            };
+            let region = rec.region;
+            if !rec.wires.is_empty() || !rec.lone_vertices.is_empty() {
+                continue;
+            }
+            for piece in self.pieces(&faces).into_iter().skip(1) {
+                let sheet = |&(f, _): &(FaceId, usize)| {
+                    self.t.faces.get(f).is_some_and(|r| r.sides == [shell; 2])
+                };
+                if !piece.iter().all(sheet) {
+                    continue;
+                }
+                let own = self.add_shell(ShellRecord::new(region))?;
+                for &(f, _) in &piece {
+                    if let Some(rec) = self.face_mut(f) {
+                        rec.sides = [own; 2];
                     }
                 }
                 added += 1;

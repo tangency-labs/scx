@@ -401,3 +401,89 @@ fn an_implicit_offset_names_its_refusals() {
         Err(ProceduralError::Fit(_))
     ));
 }
+
+/// The pin's `issue_33140_inset_past_both_principal_radii_is_not_certified_regular` (SolidCraft
+/// #33190) and its pointed net: past both principal radii the two factors `1 - d k` are both
+/// negative and their product is positive again, but the offset is inside out. An octant of the
+/// sphere r 5, pole and all and short of it, folds at 10 in, naming 5, and is regular out and
+/// short of the radius. The dome `z = -(x^2 / 4 + y^2 / 10)`, radii 2 and 5 at its top, folds
+/// past the first, both, or at the second, naming 2. A pointed ogive folds at 10 in.
+#[test]
+fn an_inset_past_both_principal_radii_folds() {
+    let quad = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let rational = |rows: Vec<Vec<([f64; 3], f64)>>| {
+        let (points, weights): (Vec<_>, Vec<_>) = rows.into_iter().flatten().unzip();
+        let net = Net::new(3, 3, points).unwrap();
+        let weights = Net::new(3, 3, weights).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(quad(), quad(), net, Some(weights)).unwrap(),
+        ))
+    };
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let quarter = [([1.0, 0.0], 1.0), ([1.0, 1.0], c), ([0.0, 1.0], 1.0)];
+    // the profile (radius, height, weight) turned a quarter about z
+    let turned = |profile: [(f64, f64, f64); 3]| {
+        let row = |([x, y], w): ([f64; 2], f64)| {
+            profile.map(|(r, z, q)| ([r * x, r * y, z], w * q)).to_vec()
+        };
+        rational(quarter.map(row).to_vec())
+    };
+    let octant = turned([(5.0, 0.0, 1.0), (5.0, 5.0, c), (0.0, 5.0, 1.0)]);
+    // the ogive's profile (1 - t^2, 2 t)
+    let ogive = turned([(1.0, 0.0, 1.0), (1.0, 1.0, 1.0), (0.0, 2.0, 1.0)]);
+    let bz = |a: f64| [-0.25 * a, 0.25 * a, -0.25 * a];
+    let (zx, zy) = (bz(0.25), bz(0.1));
+    let at = [-0.5, 0.0, 0.5];
+    let dome = rational(
+        (0..3)
+            .map(|i| {
+                (0..3)
+                    .map(|j| ([at[i], at[j], zx[i] + zy[j]], 1.0))
+                    .collect()
+            })
+            .collect(),
+    );
+    let (whole, off_pole) = (boxed(0.0, 0.0, 1.0, 1.0), boxed(0.0, 0.0, 1.0, 0.5));
+    let mut wrong = Vec::new();
+    // the fold's named radius, or none for a regular offset
+    let cases = [
+        ("octant", &octant, whole, 10.0, None),
+        ("octant", &octant, whole, -2.0, None),
+        ("octant", &octant, whole, -10.0, Some(5.0)),
+        ("octant off its pole", &octant, off_pole, 10.0, None),
+        ("octant off its pole", &octant, off_pole, -2.0, None),
+        ("octant off its pole", &octant, off_pole, -10.0, Some(5.0)),
+        ("dome", &dome, whole, 10.0, None),
+        ("dome", &dome, whole, -1.0, None),
+        ("dome", &dome, whole, -3.0, Some(2.0)),
+        ("dome", &dome, whole, -5.0, Some(2.0)),
+        ("dome", &dome, whole, -10.0, Some(2.0)),
+        ("ogive off its point", &ogive, off_pole, 1.0, None),
+        (
+            "ogive off its point",
+            &ogive,
+            off_pole,
+            -10.0,
+            Some(f64::NAN),
+        ),
+        ("ogive", &ogive, whole, -10.0, Some(f64::NAN)),
+    ];
+    for (what, s, over, d, fold) in cases {
+        let made = off(s, d, over).0;
+        let right = match (&made, fold) {
+            (Ok(_), None) => true,
+            (
+                Err(OffsetError::Definition(ProceduralError::SelfIntersecting { radius, .. })),
+                Some(r),
+            ) => r.is_nan() || (radius - r).abs() < 1e-3,
+            // the point itself has no normal
+            (Err(OffsetError::Definition(ProceduralError::NoNormal { .. })), Some(r)) => r.is_nan(),
+            _ => false,
+        };
+        if !right {
+            let got = made.map(|(o, _)| definition(&o).proof());
+            wrong.push(format!("{what} by {d}: {got:?} for {fold:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

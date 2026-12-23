@@ -97,6 +97,8 @@ pub enum PassError {
     DoesNotClose {
         /// The faces named, in that order.
         faces: Vec<FaceId>,
+        /// The face that closes: the first deleted.
+        closes: FaceId,
     },
     /// A record noted on the body did not finish it.
     Finish(scx_brep::FinishCause),
@@ -395,10 +397,16 @@ pub fn deleted<K>(
     crate::delete::delete_once(body, faces, cx)
         .map(Done::kind)
         .map_err(|e| match e {
-            LocalError::Refused(_) | LocalError::Unsupported(_) => {
+            e @ (LocalError::Refused(_) | LocalError::Unsupported(_)) => {
+                let Some(&closes) = faces.first() else {
+                    return PassError::Local(e);
+                };
                 let mut named = faces.to_vec();
                 named.extend(moved.iter().filter(|f| !faces.contains(f)));
-                PassError::DoesNotClose { faces: named }
+                PassError::DoesNotClose {
+                    faces: named,
+                    closes,
+                }
             }
             e => PassError::Local(e),
         })

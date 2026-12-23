@@ -939,22 +939,63 @@ fn only_the_circles_that_cross_are_joined() {
     }
 }
 
-/// Two circles asked apart, the one chamfer so wide (from about 1.53) that it reaches the flats
-/// beside it, which are not picked. Such asks are built one after the other, so the circles are
-/// never read together, and the first is refused (`BL35`), as before the row.
+/// Row `PF7338`: circles asked apart, a chamfer so wide (from about 1.53) that it reaches the
+/// flats beside it, which are not picked. It is no reason to cut it before its neighbour: all are
+/// taken away together, whichever is asked first and whatever the sizes. The truth has each
+/// face's own size in the same integral.
 #[test]
-#[ignore = "two asks, one reaching an unpicked flat: built one after the other and refused"]
 fn a_chamfer_past_an_unpicked_flat_meets_its_unequal_neighbour() {
+    type Case<'a> = (&'a [([i32; 3], f64)], f64);
+    let b = capped(13.4, [0.0; 3]);
+    let on = |d: [i32; 3]| -> Vec<EdgeId> {
+        arcs(&b).iter().filter(|a| a.1 == d).map(|a| a.0).collect()
+    };
+    let (x, z, w) = ([1, 0, 0], [0, 0, 1], [-1, 0, 0]);
+    let cases: [Case<'_>; 6] = [
+        (&[(x, 2.0), (z, 1.0)], 7_305.900_599_387),
+        (&[(z, 1.0), (x, 2.0)], 7_305.900_599_387),
+        (&[(x, 1.55), (z, 1.5)], 7_313.819_035_703),
+        (&[(x, 2.0), (z, 2.0)], 7_247.343_040_103),
+        (&[(x, 3.0), (z, 1.0)], 7_204.766_089_895),
+        (&[(x, 2.0), (w, 1.0), (z, 1.0)], 7_286.390_872_260),
+    ];
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (sizes, truth) in cases {
+            let what = format!("{sizes:?} {proofs:?}");
+            let asks: Vec<BlendAsk> = sizes.iter().map(|&(d, s)| chamfer(on(d), s)).collect();
+            let got = built(&b, &asks, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+            // a circle's two arcs are one edge once its ball's seam is off them: its face names
+            // the lower
+            let picked: Vec<EdgeId> = sizes.iter().map(|&(d, _)| on(d)[0]).collect();
+            holds(&got, truth, WITHIN, &picked, &what);
+        }
+    }
+}
+
+/// Two circles asked apart whose rounds, of one size or two, stand clear: each cuts its own part
+/// of the ball (the pin builds these five, to the same volumes).
+#[test]
+fn rounds_asked_apart_that_stand_clear_are_each_whole() {
     let b = capped(13.4, [0.0; 3]);
     let on = |d: [i32; 3]| -> Vec<EdgeId> {
         arcs(&b).iter().filter(|a| a.1 == d).map(|a| a.0).collect()
     };
     let (x, z) = (on([1, 0, 0]), on([0, 0, 1]));
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        let asks = [chamfer(x.clone(), 2.0), chamfer(z.clone(), 1.0)];
-        let got = built(&b, &asks, proofs).unwrap_or_else(|e| panic!("{proofs:?}: {e}"));
-        let picked = [x.clone(), z.clone()].concat();
-        holds(&got, 7_305.900_599_387, WITHIN, &picked, "2 beside 1");
+        for (p, q, truth) in [
+            (1.0, 1.0, 7_403.678_741_104),
+            (1.5, 1.0, 7_402.281_676_356),
+            (1.5, 1.5, 7_400.884_611_609),
+            (1.55, 1.5, 7_400.708_151_855),
+            (2.0, 1.0, 7_400.188_212_307),
+        ] {
+            let what = format!("{p} beside {q} {proofs:?}");
+            let got = built(&b, &[round(x.clone(), p), round(z.clone(), q)], proofs)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            // from 1.55 +x's two arcs are one edge (the ball's seam is taken off them), and its
+            // face names the lower
+            holds(&got, truth, WITHIN, &[x[0], z[0]], &what);
+        }
     }
 }
 

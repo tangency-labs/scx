@@ -1134,10 +1134,24 @@ fn foot_at_9_rolls_onto_the_plate_round_as_the_pin() {
 }
 
 /// Row `PF2377`: the setback corner (rounds 4, 4 and 3 at a box corner), Full-clean since its
-/// collapsed patch is read by its pole factor (PF2382), has the pin's volume and area (the
-/// pin, probed with this suite's recipe at ba1011fe0d: 23729.728536208, 5043.442619, valid).
+/// collapsed patch is read by its pole factor (PF2382), has the volume and the area the balls
+/// leave: the rounds of 4 past the upright's 3, a tighter corner (row `PF7558`). The area is the
+/// volume's rate as every face moves in, `V` a cubic in the move. The pin's 23729.728536208 and
+/// 5043.442619 (the pin, probed with this suite's recipe at ba1011fe0d) are its patch's there,
+/// which is no ball's (docs/12 `pin-tight-corner-not-a-ball`).
 #[test]
-fn setback3_has_the_pin_s_volume_and_area() {
+fn setback3_has_the_volume_and_the_area_the_balls_leave() {
+    // the 40 x 30 x 20 box, its three sharp faces standing, moved in by `t`
+    let left = |t: f64| {
+        let (x, y, z) = (40.0 - 2.0 * t, 30.0 - 2.0 * t, 20.0 - 2.0 * t);
+        let (big, small) = (4.0 - t, 3.0 - t);
+        let quarter = 1.0 - core::f64::consts::FRAC_PI_4;
+        x * y * z
+            - quarter * small * small * z
+            - quarter * big * big * (x + y - 2.0 * big)
+            - scx_testkit::tight_corner::holds(big, small, core::f64::consts::FRAC_PI_2)
+    };
+    let slope = (8.0 * (left(-0.5) - left(0.5)) - (left(-1.0) - left(1.0))) / 6.0;
     let body = split_body(Base::Setback3, &[]);
     let edges = picked_sized(&body, SB_E, SB_SIZES, size_of(Base::Setback3));
     let Outcome::Built { volume, area } =
@@ -1145,11 +1159,12 @@ fn setback3_has_the_pin_s_volume_and_area() {
     else {
         panic!("setback3 not built");
     };
+    let want = left(0.0);
     assert!(
-        (volume - 23_729.728_536_208).abs() <= 1e-9 * volume,
-        "{volume}"
+        (volume - want).abs() <= 1e-9 * want,
+        "{volume} against {want}"
     );
-    assert!((area - 5_043.442_619).abs() <= 1e-6, "{area}");
+    assert!((area - slope).abs() <= 1e-6, "{area} against {slope}");
 }
 
 /// The plane faces and all faces of `base` split by `splits` and blended as `kind` on
@@ -1176,8 +1191,9 @@ fn faces_built(
 
 /// Row `PF2357` (the lens, `split_back`): the chord of the rim's top that lies wholly in the
 /// chamfer's band, cutting a lens off the top, is taken out for the blend and nothing of it
-/// is put back: the unsplit volume, the top one face. The rim keeps its two vertices, so the
-/// chamfer is three faces (cut there and at the side's seam): six faces, as the pin's.
+/// is put back: the unsplit volume, the top one face. The rim keeps its two vertices, but
+/// the chamfer is one face past them and past the side's seam (row `PF7072`): four faces, for the
+/// pin's six.
 #[test]
 fn a_chord_in_the_chamfer_band_is_not_put_back() {
     let (faces, got) = faces_built(
@@ -1194,11 +1210,12 @@ fn a_chord_in_the_chamfer_band_is_not_put_back() {
         (volume - want).abs() <= 1e-9 * want,
         "{volume}, want {want}"
     );
-    assert_eq!(faces, [2, 6], "planes, faces");
+    assert_eq!(faces, [2, 4], "planes, faces");
 }
 
 /// Row `PF2357`: a chord across the top, past the chamfer's band, is taken out for the blend
-/// and its stretch outside the band put back: the top in two faces.
+/// and its stretch outside the band put back: the top in two faces, the chamfer in one (row
+/// `PF7072`).
 #[test]
 fn a_chord_across_the_top_is_put_back_outside_the_chamfer_band() {
     let (faces, got) = faces_built(
@@ -1215,7 +1232,7 @@ fn a_chord_across_the_top_is_put_back_outside_the_chamfer_band() {
         (volume - want).abs() <= 1e-9 * want,
         "{volume}, want {want}"
     );
-    assert_eq!(faces, [3, 7], "planes, faces");
+    assert_eq!(faces, [3, 5], "planes, faces");
 }
 
 /// `box_slant_g2`: the slanted split is taken out for the G2 round and put back

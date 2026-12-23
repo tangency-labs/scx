@@ -86,7 +86,7 @@ use scx_local::LocalError;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceError};
 
 use crate::error::OffsetError;
 use crate::join::{Join, offset_body_by};
@@ -97,10 +97,15 @@ const PARALLEL: f64 = 1.0e-9;
 
 /// The faces of every thin feature of `body` the inward wall `t < 0` reaches through (module
 /// docs), ascending; empty when there is none.
-pub(crate) fn thin_pins(body: &Brep, opened: &BTreeSet<FaceId>, t: Length) -> Vec<FaceId> {
+pub(crate) fn thin_pins(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    t: Length,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, OffsetError> {
     let mut out: BTreeSet<FaceId> = BTreeSet::new();
     if t.mm() >= 0.0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     for face in body.faces() {
         if opened.contains(&face.id()) {
@@ -119,14 +124,15 @@ pub(crate) fn thin_pins(body: &Brep, opened: &BTreeSet<FaceId>, t: Length) -> Ve
                     if seed == face.id() || seen.contains(&seed) {
                         continue;
                     }
-                    let (reached, thin) = feature(body, face.id(), lp, seed, (o, n), opened, t);
+                    let (reached, thin) =
+                        feature(body, face.id(), lp, seed, (o, n), opened, t, cx)?;
                     seen.extend(reached);
                     out.extend(thin.unwrap_or_default());
                 }
             }
         }
     }
-    out.into_iter().collect()
+    Ok(out.into_iter().collect())
 }
 
 /// The faces joined to `seed` across edges off `base`, and the feature they make standing on
@@ -140,7 +146,8 @@ fn feature(
     on: (Point3, Vec3),
     opened: &BTreeSet<FaceId>,
     t: Length,
-) -> (BTreeSet<FaceId>, Option<Vec<FaceId>>) {
+    cx: &mut Cx<'_>,
+) -> Result<(BTreeSet<FaceId>, Option<Vec<FaceId>>), OffsetError> {
     let rim: BTreeSet<EdgeId> = footprint.uses().map(|u| u.edge().id()).collect();
     let mut found: BTreeSet<FaceId> = BTreeSet::from([seed]);
     let mut todo: Vec<FaceId> = vec![seed];
@@ -148,7 +155,7 @@ fn feature(
     while let Some(f) = todo.pop() {
         whole &= !opened.contains(&f);
         let Some(face) = body.face(f) else {
-            return (found, None);
+            return Ok((found, None));
         };
         for u in face.uses() {
             let e = u.edge();
@@ -167,11 +174,11 @@ fn feature(
             .uses()
             .map(|u| u.end().point() - u.start().point())
             .collect();
-        thin_feature(body, base, &found, &chords, on, t)
+        thin_feature(body, base, &found, &chords, on, t, cx).transpose()?
     } else {
         None
     };
-    (found, thin)
+    Ok((found, thin))
 }
 
 /// The faces `found`, a feature standing on `base` over a footprint whose edges run along
@@ -183,7 +190,8 @@ fn thin_feature(
     chords: &[Vec3],
     (o, n): (Point3, Vec3),
     t: Length,
-) -> Option<Vec<FaceId>> {
+    cx: &mut Cx<'_>,
+) -> Option<Result<Vec<FaceId>, OffsetError>> {
     let tol = body.resolution().xsect().mm();
     // The directions across the feature, in the base plane.
     let fr = body.face(base)?;
@@ -246,6 +254,21 @@ fn thin_feature(
             Surface::Procedural(p) => {
                 let uv = face.uv_box()?;
                 let (net, pad) = p.net_over(&uv)?;
+                // an estimate is proved first where proofs are asked for (row PF7071),
+                // else the shell, thin here or not, rests on it
+                let pad = if p.stated_estimate(cx.settings.proofs).is_some() {
+                    cx.rest_on_nets(body);
+                    pad
+                } else {
+                    match p.proved_gap(&mut cx.budget(), cx.stop) {
+                        Ok(gap) => gap,
+                        Err(SurfaceError::Stopped) => return Some(Err(OffsetError::Stopped)),
+                        Err(SurfaceError::Exhausted(_)) => {
+                            return Some(Err(OffsetError::Exhausted));
+                        }
+                        Err(_) => return None,
+                    }
+                };
                 let positive = net
                     .weights()
                     .is_none_or(|w| w.points().iter().all(|&x| x > 0.0));
@@ -266,7 +289,7 @@ fn thin_feature(
     // A dome is thin by its radius alone (module docs); its edges' extents are not read (its
     // seam's circle reaches below the base).
     if let Some(r) = dome {
-        return (r <= -t.mm() + tol).then(|| found.iter().copied().collect());
+        return (r <= -t.mm() + tol).then(|| Ok(found.iter().copied().collect()));
     }
     // Every edge's extent along each direction, and on the base's outer side.
     let mut lo = vec![f64::INFINITY; dirs.len()];
@@ -327,7 +350,7 @@ fn thin_feature(
     let wall = 2.0 * -t.mm() + tol;
     if nets.is_empty() && curves.is_empty() {
         let thin = low >= -tol && lo.iter().zip(&hi).any(|(l, h)| h - l <= wall);
-        return thin.then(|| found.iter().copied().collect());
+        return thin.then(|| Ok(found.iter().copied().collect()));
     }
     // No cut can show it thin where its own points are already wider along every direction.
     let spread = |u: Vec3| {
@@ -390,7 +413,7 @@ fn thin_feature(
             low = low.min(n.dot(p - o));
         }
         if low >= -tol && lo.iter().zip(&hi).any(|(l, h)| h - l <= wall) {
-            return Some(found.iter().copied().collect());
+            return Some(Ok(found.iter().copied().collect()));
         }
         pieces *= 2;
     }
@@ -609,7 +632,7 @@ pub(crate) fn shell_without_pins(
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    let mut pins = thin_pins(body, opened, thickness);
+    let mut pins = thin_pins(body, opened, thickness, cx)?;
     if pins.is_empty() {
         return Ok(None);
     }

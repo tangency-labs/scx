@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point edge_two_stations
   note The box edge 40 x 20 x 10, a 2 -> 3 law (two stations: straight either way).
@@ -3016,6 +3016,54 @@ point angle_concave_120_nurbs
   twin pin law-round-on-nurbs-faces-refused verdict right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
+point loop_in_whole_constant
+  note The pocket floor's loop, one law 4 -> 4: a constant round, mitred at the corners. Truth 78062.183070 in closed form (the pocket's block and four strips, less four shared corners).
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs off
+  param r0 4.0
+  param r1 4.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape loop_in
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
+  expect ahead
+
+point loop_in_whole_constant_nurbs
+  note NURBS twin of loop_in_whole_constant: The pocket floor's loop, one law 4 -> 4: a constant round, mitred at the corners. Truth 78062.183070 in closed form (the pocket's block and four strips, less four shared corners). Filled at its corners before the nets turned as planes do (PF7014).
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs on
+  param r0 4.0
+  param r1 4.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape loop_in
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
+  expect ahead
+
 point loop_in_whole_smooth
   note As loop_in_whole_linear, smooth. Truth 78508.542162 by an integral with no kernel, tests/variable_fillets.rs.
   mode sample
@@ -3062,6 +3110,54 @@ point loop_in_whole_smooth_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
+  expect ahead
+
+point loop_out_whole_constant
+  note The box's top loop, one law 4 -> 4: a constant round, mitred at the corners. Truth 101325.781404 in closed form (the block less four strips, plus four shared corners).
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs off
+  param r0 4.0
+  param r1 4.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape loop_out
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
+  expect ahead
+
+point loop_out_whole_constant_nurbs
+  note NURBS twin of loop_out_whole_constant: The box's top loop, one law 4 -> 4: a constant round, mitred at the corners. Truth 101325.781404 in closed form (the block less four strips, plus four shared corners). Filled at its corners before the nets turned as planes do (PF7014).
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs on
+  param r0 4.0
+  param r1 4.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape loop_out
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
   expect ahead
 
 point loop_out_whole_smooth

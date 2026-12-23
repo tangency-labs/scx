@@ -355,3 +355,220 @@ fn a_pipe_beside_a_plane_is_not_cut_and_one_that_dips_through_it_is() {
     assert_eq!(got.len(), 2, "{got:?}");
     assert!((got[0] - under).abs() < 1e-4, "{got:?}, {under}");
 }
+
+/// A sheet 100 square at `z = 1`: a flat base moved 1 up, its net fitted under Sample. With
+/// `bump`, the base has a bump 1 high and 9 wide between the fit's samples (control point 5 of
+/// 11 each way acts on parameters 0.23 to 0.32 alone), which the net lacks. The sheet's edges
+/// are the net's, the face the definition.
+fn sampled_offset_sheet(bump: bool) -> Brep {
+    use scx_num::Proofs;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Offset, Procedural, WholeBox};
+    let mut k = vec![0.0; 5];
+    k.extend([0.23, 0.25, 0.265, 0.285, 0.30, 0.32]);
+    k.extend([1.0; 5]);
+    let n = k.len() - 5;
+    let g: Vec<f64> = (0..n)
+        .map(|i| k[i + 1..i + 5].iter().sum::<f64>() / 4.0)
+        .collect();
+    let at = |i: usize, j: usize| {
+        let z = if bump && (i, j) == (5, 5) { 1.0 } else { 0.0 };
+        [100.0 * g[i], 100.0 * g[j], z]
+    };
+    let points = (0..n).flat_map(|i| (0..n).map(move |j| (i, j)));
+    let points = points.map(|(i, j)| at(i, j)).collect();
+    let kv = || KnotVector::new(4, k.clone()).unwrap();
+    let base = NurbsSurface::new(kv(), kv(), Net::new(n, n, points).unwrap(), None).unwrap();
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let offset = Offset::regular_on(
+        Surface::Nurbs(Arc::new(base)),
+        Length::from_mm(1.0),
+        whole,
+        (whole, &WholeBox),
+        (1e-5, Proofs::Sample),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let p = Arc::new(Procedural::new(offset).unwrap());
+    assert!(p.pad_is_estimate() && p.net_pad() < 1e-9);
+    let sheet = iso_sheet(
+        &Surface::Nurbs(Arc::clone(p.shared_net())),
+        p.net(),
+        box_loops(&p.net().domain()).unwrap(),
+        true,
+        &mut Budget::unlimited(),
+        Document::default(),
+    )
+    .unwrap()
+    .0;
+    let id = sheet.faces().next().unwrap().id();
+    let mut d = sheet.into_draft();
+    d.face_mut(id).unwrap().surface = Surface::Procedural(p);
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// Row PF7071: a block over the bump alone, its bottom at `z = 1.236`, between what the net has
+/// there (1) and what the face has (1.371). Under Prove the face's net is no longer taken for
+/// it on the samples' word: the block is refused, naming the face, where it left the sheet whole
+/// in silence (and an empty common part). Under Sample the net is still read, and what is left
+/// says on whose word (`Owed::SampledRoots`, `Owed::OffsetFit`).
+#[test]
+fn a_block_over_what_a_sampled_net_missed_is_refused_under_prove() {
+    use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+    use scx_brep::Entity;
+    use scx_num::Proofs;
+    let sheet = sampled_offset_sheet(true);
+    let id = sheet.faces().next().unwrap().id();
+    let block = block_at([26.5, 26.5, 1.236], [2.0, 2.0, 30.0]);
+    let ask = |op, proofs| under(proofs, |cx| boolean(&sheet, &block, op, cx));
+    for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+        let got = ask(op, Proofs::Prove);
+        assert!(
+            matches!(
+                got,
+                Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs { at, .. })) if at == Entity::Face(id)
+            ),
+            "{op:?}: {:?}",
+            got.map(|d| d.body.faces().len())
+        );
+    }
+    let left = ask(BooleanOp::Subtract, Proofs::Sample).unwrap().body;
+    assert_eq!(owed_by_the_net(&left), [true; 2]);
+}
+
+/// Row PF7071: a sampled net that is right is proved so and read as before. A post 20 square
+/// through the sheet cuts a square hole in it, or the square out of it, under Prove and Sample alike, and
+/// under Prove nothing left owes the fit.
+#[test]
+fn a_block_through_a_sampled_net_that_holds_cuts_it_in_both_modes() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::Proofs;
+    let sheet = sampled_offset_sheet(false);
+    let block = block_at([40.0, 40.0, -5.0], [20.0, 20.0, 30.0]);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (op, edges) in [(BooleanOp::Subtract, 8), (BooleanOp::Intersect, 4)] {
+            let got = under(proofs, |cx| boolean(&sheet, &block, op, cx))
+                .unwrap()
+                .body;
+            assert_eq!(
+                (got.faces().len(), got.edges().len()),
+                (1, edges),
+                "{proofs:?} {op:?}"
+            );
+            // the cut's corners stand at the post's, on the sheet
+            let near = |x: f64| (x - 40.0).abs().min((x - 60.0).abs()) < 1e-4;
+            let on = |v: &Point3| near(v.x) && near(v.y) && (v.z - 1.0).abs() < 1e-4;
+            let corners = got.vertices().map(scx_brep::Vertex::point).filter(on);
+            assert_eq!(corners.count(), 4, "{proofs:?} {op:?}");
+            let sample = proofs == Proofs::Sample;
+            let all: Vec<_> = got.edges().map(scx_brep::op::Marks::of_edge).collect();
+            assert_eq!(
+                owed_by_the_net(&got),
+                [sample; 2],
+                "{proofs:?} {op:?} {all:?}"
+            );
+        }
+    }
+}
+
+/// Row PF7071 (review 1222yP): the debt of a sampled net's proof reaches the result wherever the
+/// answer rests on the net, under Defer and Sample. The block over the bump the net lacks:
+/// taken from the sheet it leaves it whole, and with every edge and vertex owing a retry
+/// already those stay and the net's debt is a warning; less the sheet, or in common with it, it
+/// leaves nothing of the sheet at all.
+#[test]
+fn a_sampled_nets_debt_reaches_the_result_with_no_slot_for_it() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Done, Marks, WarningKind};
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    use scx_num::{Owed, Proofs};
+    let owes = |d: &Done<_>| {
+        let warned = |k| matches!(k, WarningKind::Deferred { owed } if owed == Owed::OffsetFit);
+        let on = scx_brep::op::deferred(&d.body);
+        [
+            on.iter().any(|&(_, o)| o == Owed::OffsetFit),
+            d.report.warnings.iter().any(|w| warned(w.kind)),
+        ]
+    };
+    let sheet = sampled_offset_sheet(true);
+    let block = block_at([26.5, 26.5, 1.236], [2.0, 2.0, 30.0]);
+    let mut full = sheet.clone().into_draft();
+    let retry = Arc::new(Recorded {
+        acc: Accuracy::ZERO,
+        basis: Basis::Sampled {
+            owed: Owed::PinRetry,
+        },
+    });
+    let edges: Vec<_> = full.edges().map(scx_brep::Edge::id).collect();
+    let ends: Vec<_> = full.vertices().map(scx_brep::Vertex::id).collect();
+    for e in edges {
+        full.edge_mut(e).unwrap().accuracy = Some(Arc::clone(&retry));
+    }
+    for v in ends {
+        full.vertex_mut(v).unwrap().accuracy = Some(Arc::clone(&retry));
+    }
+    let full = full
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    for proofs in [Proofs::Defer, Proofs::Sample] {
+        let ask = |a: &Brep, b: &Brep, op| under(proofs, |cx| boolean(a, b, op, cx)).unwrap();
+        let free = ask(&sheet, &block, BooleanOp::Subtract);
+        assert_eq!(owes(&free), [true, false], "{proofs:?}");
+
+        let taken = ask(&full, &block, BooleanOp::Subtract);
+        assert_eq!(owes(&taken), [false, true], "{proofs:?}");
+        // the retries stay. The march's own decision under Sample goes on one edge whatever
+        // that owes, as every decision does (`Brep::owe`), and the body keeps the retry's note.
+        let retry = |m: Marks| m.sampled == Some(Owed::PinRetry);
+        let on: Vec<Marks> = taken.body.edges().map(Marks::of_edge).collect();
+        let decided = (on.iter()).filter(|m| m.decided == Some(Owed::MarchCert));
+        let over = usize::from(proofs == Proofs::Sample);
+        assert_eq!(decided.count(), over, "{proofs:?} {on:?}");
+        assert_eq!(on.iter().filter(|&&m| retry(m)).count(), 4 - over, "{on:?}");
+        assert!(taken.body.vertices().all(|v| retry(Marks::of_vertex(v))));
+        if proofs == Proofs::Sample {
+            let note = Basis::Sampled {
+                owed: Owed::PinRetry,
+            };
+            assert!(taken.body.noted().contains(&note));
+        }
+
+        let gone = ask(&block, &sheet, BooleanOp::Subtract);
+        assert_eq!(gone.body.faces().len(), 6, "{proofs:?}");
+        assert!(owes(&gone).contains(&true), "{proofs:?}");
+
+        let none = ask(&sheet, &block, BooleanOp::Intersect);
+        assert_eq!(none.body.faces().len(), 0, "{proofs:?}");
+        assert_eq!(owes(&none), [false, true], "{proofs:?}");
+    }
+}
+
+/// Whether `body` owes the decision that a face was read by samples (kept on the body, whatever
+/// its edges owe besides), and whether some entity says a sampled net's proof was skipped.
+fn owed_by_the_net(body: &Brep) -> [bool; 2] {
+    use scx_num::Owed;
+    let decided = (body.noted().iter()).any(|b| b.decided() == Some(Owed::SampledRoots));
+    let deferred = scx_brep::op::deferred(body);
+    [decided, deferred.iter().any(|&(_, o)| o == Owed::OffsetFit)]
+}
+
+fn under<T>(proofs: scx_num::Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn block_at(corner: [f64; 3], size: [f64; 3]) -> Brep {
+    let at = frame(corner, [0.0, 0.0, 1.0]);
+    scx_testkit::bodies::made::block(&at, size.map(Length::from_mm), &Document::default())
+        .unwrap()
+        .body
+}

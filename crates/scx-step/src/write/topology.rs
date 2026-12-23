@@ -2,8 +2,14 @@
 //! A body as ISO 10303-42 topology. Each solid region becomes a `MANIFOLD_SOLID_BREP`, or a
 //! `BREP_WITH_VOIDS` when voids lie inside it (each void's `CLOSED_SHELL` through an
 //! `ORIENTED_CLOSED_SHELL`); the sheets (shells whose faces have the same shell on both sides)
-//! become one `SHELL_BASED_SURFACE_MODEL`.
+//! become one `SHELL_BASED_SURFACE_MODEL` of `OPEN_SHELL`s, and the closed surfaces (shells
+//! round a region that holds no material) one of `CLOSED_SHELL`s.
 //!
+//! - **Every face is written.** A face lies in a solid's shell, is a sheet, or lies between two
+//!   regions without material ([`Piece`]); a body with any other face is refused
+//!   ([`BodyCause::FaceLeftOut`]), never written without it. What is kept is the faces and the
+//!   closed skins, each facing out of what it encloses. Which hollows of one body share a wall
+//!   is not stated by the file, so a reader need not find the same regions again.
 //! - **Sides.** Every face of a solid is written with its normal out of the material, and its
 //!   loops run counter-clockwise about that normal (ISO 10303-42 `face_bound`): a face whose
 //!   natural normal points into the material has its loops and edges turned. The face's
@@ -88,10 +94,14 @@ fn list(ids: Vec<u64>) -> Param {
 pub(crate) struct Out {
     /// The `MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS` of each solid region, in region order.
     pub solids: Vec<u64>,
-    /// The `SHELL_BASED_SURFACE_MODEL` of the sheets, if there are any.
+    /// The `SHELL_BASED_SURFACE_MODEL` of the open shells, if there are any.
     pub sheets: Option<u64>,
-    /// The first id the sheets' entities have, if there are sheets: what is at or past it is
-    /// the surface model's.
+    /// The `SHELL_BASED_SURFACE_MODEL` of the closed surfaces' `CLOSED_SHELL`s, if there are
+    /// any: a model of its own, since a reader takes a closed shell beside open ones for a
+    /// solid (the pin's `closed_sheets`, #35269).
+    pub closed: Option<u64>,
+    /// The first id the surface models' entities have, if there are any: what is at or past
+    /// it is a surface model's.
     pub sheets_from: Option<u64>,
     /// Each face written and its `ADVANCED_FACE`, in the order written.
     pub faces: Vec<(FaceId, u64)>,
@@ -126,12 +136,16 @@ struct Item<'a> {
     vertices: BTreeMap<VertexId, u64>,
     /// Each `EDGE_CURVE` by its edge and the radial sector it bounds ([`sector`]).
     edges: BTreeMap<(EdgeId, usize), u64>,
+    /// Whether an edge of more than two uses has an `EDGE_CURVE` for each sector ([`sector`]):
+    /// not in a piece whose faces are not all of a shell, where one edge joins them.
+    sectors: bool,
     out: &'a mut Out,
 }
 
 /// A body's items as both exchange formats write them: each solid region's outer shell with
-/// its voids' linings, in region order, and every shell that holds a sheet face, in region then
-/// shell order.
+/// its voids' linings, in region order, every shell that holds a sheet face, in region then
+/// shell order, and the pieces of faces between two regions without material. Every face of
+/// the body is in one of them.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Layout<'b> {
@@ -139,6 +153,28 @@ pub struct Layout<'b> {
     pub solids: Vec<(Shell<'b>, Vec<Shell<'b>>)>,
     /// The shells that hold sheet faces (faces with the same shell on both sides).
     pub sheets: Vec<Shell<'b>>,
+    /// The faces between two regions without material: closed surfaces first, then the rest.
+    pub pieces: Vec<Piece<'b>>,
+}
+
+/// Connected faces between two regions that hold no material.
+///
+/// - **A closed surface**: the outer shell of a bounded region without material, where nothing
+///   else bounds the region from outside (a solid turned into a surface; the pin's
+///   `Layout::closed_sheets`). A face between two such regions is in the piece of each, as a
+///   face between two solids is written for each.
+/// - **Any other**: a wall that closes a hollow only together with a solid's faces (a lid on a
+///   cup's mouth, or a skin that a solid inside touches along edges). It is closed where each
+///   of its edges has two uses in it, and its sides are then those towards what it encloses.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Piece<'b> {
+    /// The faces, each with the side the written normal points away from.
+    pub faces: Vec<(Face<'b>, FaceSide)>,
+    /// Whether the faces close.
+    pub closed: bool,
+    /// Whether they are the whole outer shell of a region.
+    whole: bool,
 }
 
 /// The items of `b` ([`Layout`]). `budget` and `stop` serve the volume sign that tells a
@@ -147,8 +183,9 @@ pub struct Layout<'b> {
 /// # Errors
 ///
 /// [`BodyCause::WireOrVertex`] for a shell with wires or lone vertices,
-/// [`BodyCause::NoOuterShell`] for a solid region whose outer shell is not certified, and
-/// [`BodyCause::Sign`] where the sign fails.
+/// [`BodyCause::NoOuterShell`] for a region whose outer shell is not certified,
+/// [`BodyCause::Sign`] where the sign fails, and [`BodyCause::FaceLeftOut`] for a face none of
+/// the items holds (material all round the body).
 pub fn layout<'b>(
     b: &'b Brep,
     budget: &mut Budget,
@@ -157,6 +194,7 @@ pub fn layout<'b>(
     let mut out = Layout {
         solids: Vec::new(),
         sheets: Vec::new(),
+        pieces: Vec::new(),
     };
     for region in b.regions() {
         for shell in region.shells() {
@@ -175,6 +213,159 @@ pub fn layout<'b>(
         let shells: Vec<Shell<'_>> = region.shells().collect();
         out.solids
             .push(split(b, region.id(), &shells, budget, stop)?);
+    }
+    // perf: one look at both sides of every face of a written body, so that none is left out
+    let mut walls = BTreeSet::new();
+    for face in b.faces().filter(|f| !sheet(*f)) {
+        let regions = FaceSide::BOTH.map(|side| face.shell(side).region());
+        if regions.iter().any(|r| r.is_solid() && r.is_outside()) {
+            return Err(BodyCause::FaceLeftOut {
+                at: Entity::Face(face.id()),
+            });
+        }
+        if regions.iter().all(|r| !r.is_solid()) {
+            walls.insert(face.id());
+        }
+    }
+    if !walls.is_empty() {
+        out.pieces = pieces(b, &walls, budget, stop)?;
+    }
+    Ok(out)
+}
+
+/// The [`Piece`]s of `walls`, the faces of `b` between two regions without material.
+fn pieces<'b>(
+    b: &'b Brep,
+    walls: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> core::result::Result<Vec<Piece<'b>>, BodyCause> {
+    let mut out = Vec::new();
+    let mut left = walls.clone();
+    for region in b.regions().filter(|r| !r.is_solid() && !r.is_outside()) {
+        // The shells that bound the region: one of sheets alone bounds nothing.
+        let shells: Vec<Shell<'_>> = region
+            .shells()
+            .filter(|s| s.faces().any(|(f, _)| !sheet(f)))
+            .collect();
+        if !shells
+            .iter()
+            .any(|s| s.faces().any(|(f, _)| walls.contains(&f.id())))
+        {
+            continue;
+        }
+        let (outer, _) = split(b, region.id(), &shells, budget, stop)?;
+        let faces: Vec<_> = outer.faces().filter(|(f, _)| !sheet(*f)).collect();
+        if faces.iter().all(|(f, _)| walls.contains(&f.id())) {
+            for (f, _) in &faces {
+                left.remove(&f.id());
+            }
+            out.push(Piece {
+                faces,
+                closed: true,
+                whole: true,
+            });
+        }
+    }
+    let mut rest = Vec::new();
+    while let Some(first) = left.pop_first() {
+        let mut found = vec![first];
+        let mut uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
+        let mut next = 0;
+        while let Some(face) = found.get(next).and_then(|&f| b.face(f)) {
+            next += 1;
+            for u in face.loops().flat_map(scx_brep::Loop::uses) {
+                let edge = u.edge();
+                if matches!(edge.geometry().shape, EdgeShape::Collapsed) {
+                    continue;
+                }
+                *uses.entry(edge.id()).or_default() += 1;
+                found.extend(edge.fins().map(|f| f.face).filter(|f| left.remove(f)));
+            }
+        }
+        found.sort_unstable();
+        let faces: Vec<Face<'b>> = found.iter().filter_map(|&f| b.face(f)).collect();
+        let closed = uses.values().all(|&n| n == 2);
+        rest.push(Piece {
+            closed,
+            // An open piece has its natural normals, as a sheet has.
+            faces: if closed {
+                inside(b, &faces)?
+            } else {
+                faces.into_iter().map(|f| (f, FaceSide::Back)).collect()
+            },
+            whole: false,
+        });
+    }
+    rest.sort_by_key(|p: &Piece<'_>| !p.closed);
+    out.extend(rest);
+    Ok(out)
+}
+
+/// `faces`, a connected closed piece of `b`, each with its side towards what the piece
+/// encloses.
+///
+/// Such a piece parts space in two, and a region is outside it where a way leads there from
+/// the body's outside through none of its faces: from region to region through any other face,
+/// a solid's too. So the regions inside need not be one (a solid whose edges lie on the skin
+/// parts them), nor those outside (the piece may lie in a larger hollow). Decided on the
+/// body's own records, no volume read.
+///
+/// # Errors
+///
+/// [`BodyCause::NoOuterShell`] naming a face with not exactly one side outside, or one whose
+/// sides so chosen run an edge the way its neighbour does: the piece's sides are not known.
+fn inside<'b>(
+    b: &'b Brep,
+    faces: &[Face<'b>],
+) -> core::result::Result<Vec<(Face<'b>, FaceSide)>, BodyCause> {
+    let skin: BTreeSet<FaceId> = faces.iter().map(|f| f.id()).collect();
+    // perf: one pass over the body's faces per closed piece that is no region's whole shell
+    let mut ways: BTreeMap<RegionId, Vec<RegionId>> = BTreeMap::new();
+    for face in b.faces().filter(|f| !skin.contains(&f.id())) {
+        let [x, y] = FaceSide::BOTH.map(|side| face.shell(side).region().id());
+        if x != y {
+            ways.entry(x).or_default().push(y);
+            ways.entry(y).or_default().push(x);
+        }
+    }
+    let mut next: Vec<RegionId> = b
+        .regions()
+        .filter(|r| r.is_outside())
+        .map(scx_brep::Region::id)
+        .collect();
+    let mut outside: BTreeSet<RegionId> = next.iter().copied().collect();
+    while let Some(r) = next.pop() {
+        for &to in ways.get(&r).into_iter().flatten() {
+            if outside.insert(to) {
+                next.push(to);
+            }
+        }
+    }
+    let mut runs: BTreeSet<(EdgeId, bool)> = BTreeSet::new();
+    let mut out = Vec::with_capacity(faces.len());
+    for &face in faces {
+        let unknown = || BodyCause::NoOuterShell {
+            at: Entity::Face(face.id()),
+        };
+        let within = |side| !outside.contains(&face.shell(side).region().id());
+        let side = match FaceSide::BOTH.map(within) {
+            [true, false] => FaceSide::BOTH[0],
+            [false, true] => FaceSide::BOTH[1],
+            _ => return Err(unknown()),
+        };
+        for u in face.loops().flat_map(scx_brep::Loop::uses) {
+            let edge = u.edge();
+            // The loop runs about the natural normal, which is the written one where the
+            // enclosed side is the back.
+            let along = (u.sense() == Sense::Forward) == (side == FaceSide::Back);
+            if !matches!(edge.geometry().shape, EdgeShape::Collapsed)
+                && !runs.insert((edge.id(), along))
+            {
+                return Err(unknown());
+            }
+        }
+        out.push((face, side));
     }
     Ok(out)
 }
@@ -217,19 +408,34 @@ pub(crate) fn body(
         let id = item.w.add_distinct(solid)?;
         out.solids.push(id);
     }
-    let sheet_shells = items.sheets;
-    if !sheet_shells.is_empty() {
+    let (closed, open): (Vec<Piece<'_>>, Vec<Piece<'_>>) =
+        items.pieces.into_iter().partition(|p| p.closed);
+    let (mut open_ids, mut closed_ids) = (Vec::new(), Vec::new());
+    if !items.sheets.is_empty() || !open.is_empty() || !closed.is_empty() {
         out.sheets_from = Some(w.len() as u64 + 1);
+    }
+    if !items.sheets.is_empty() || !open.is_empty() {
         let mut item = Item::new(w, b, face_name, named, &mut out);
-        let mut ids = Vec::with_capacity(sheet_shells.len());
-        for shell in sheet_shells {
-            ids.push(item.sheet_shell(shell)?);
+        for shell in items.sheets {
+            open_ids.push(item.sheet_shell(shell)?);
         }
-        let id = w.add_distinct(Instance::simple(
-            "SHELL_BASED_SURFACE_MODEL",
-            vec![item_name, list(ids)],
-        ))?;
-        out.sheets = Some(id);
+        item.sectors = false;
+        for piece in open {
+            open_ids.push(item.piece(&piece)?);
+        }
+    }
+    for piece in closed {
+        let mut item = Item::new(w, b, face_name, named, &mut out);
+        item.sectors = piece.whole;
+        closed_ids.push(item.piece(&piece)?);
+    }
+    for (ids, model) in [(open_ids, &mut out.sheets), (closed_ids, &mut out.closed)] {
+        if !ids.is_empty() {
+            *model = Some(w.add_distinct(Instance::simple(
+                "SHELL_BASED_SURFACE_MODEL",
+                vec![item_name.clone(), list(ids)],
+            ))?);
+        }
     }
     Ok(out)
 }
@@ -308,8 +514,25 @@ impl<'a> Item<'a> {
             named,
             vertices: BTreeMap::new(),
             edges: BTreeMap::new(),
+            sectors: true,
             out,
         }
+    }
+
+    /// The `CLOSED_SHELL` or `OPEN_SHELL` of faces between regions without material.
+    fn piece(&mut self, piece: &Piece<'_>) -> Result<u64> {
+        let mut faces = Vec::with_capacity(piece.faces.len());
+        for &(face, side) in &piece.faces {
+            faces.push(self.face(face, side)?);
+        }
+        let kind = if piece.closed {
+            "CLOSED_SHELL"
+        } else {
+            "OPEN_SHELL"
+        };
+        Ok(self
+            .w
+            .add_distinct(Instance::simple(kind, vec![s(), list(faces)]))?)
     }
 
     /// The `CLOSED_SHELL` of a solid region's shell: its faces with their normals out of the
@@ -551,7 +774,11 @@ impl<'a> Item<'a> {
                     lone = lone.or_else(|| Some(edge.ends()[0]));
                     continue;
                 }
-                let at = sector(self.b, edge, u.fin(), side);
+                let at = if self.sectors {
+                    sector(self.b, edge, u.fin(), side)
+                } else {
+                    0
+                };
                 let e = self.edge(edge, at)?;
                 let along = (u.sense() == Sense::Forward) == natural_out;
                 oriented.push(self.w.add_distinct(Instance::simple(

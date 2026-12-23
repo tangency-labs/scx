@@ -80,6 +80,7 @@ mod matched;
 mod monotone;
 mod n_sided;
 mod on_curved;
+mod rolling;
 mod weighted;
 
 impl scx_brep::Located for PatchError {
@@ -180,26 +181,92 @@ pub enum Neighbour {
         /// The centre.
         centre: Point3,
     },
+    /// The normals of a ball rolling along the side (row `PF6552`): at the side's parameter `t`
+    /// in `[0, 1]` the outward normal is the side's point less the cubic Bezier `centre` at
+    /// `t`, polynomial along the side whatever the centre's path. The side may run along the
+    /// round as well as across it. It is a round's own normal only as nearly as the caller has
+    /// proved the cubic to be its ball's centre.
+    ///
+    /// The side's point is the given curve's, `t` its interval's fraction as given: the patch is
+    /// proved against that field, whatever its own boundary is off the curve by. A side and its
+    /// centre both turned round are the same side. The two must run by one parameter: a side that
+    /// is not one Bezier piece, or whose end weights differ, is refused
+    /// ([`PatchUnsupported::BallSide`]).
+    Ball {
+        /// The centre's cubic Bezier control points.
+        centre: [Point3; 4],
+    },
+}
+
+/// The point halfway between two.
+fn midway(a: Point3, b: Point3) -> Point3 {
+    a + (b - a) * 0.5
 }
 
 impl Neighbour {
+    /// The neighbour along the lower and the upper half of its side, each half's parameter
+    /// `[0, 1]` again: a ball's centre path cut at its middle (de Casteljau), every other kind
+    /// as it is.
+    pub(super) fn halves(&self) -> [Self; 2] {
+        let Self::Ball {
+            centre: [a, b, c, d],
+        } = *self
+        else {
+            return [*self; 2];
+        };
+        let (ab, bc, cd) = (midway(a, b), midway(b, c), midway(c, d));
+        let (abc, bcd) = (midway(ab, bc), midway(bc, cd));
+        let m = midway(abc, bcd);
+        [
+            Self::Ball {
+                centre: [a, ab, abc, m],
+            },
+            Self::Ball {
+                centre: [m, bcd, cd, d],
+            },
+        ]
+    }
+
+    /// The neighbour as seen along its side the other way: a [`Neighbour::Ball`]'s centre path
+    /// turned round, any other as it is.
+    pub(super) fn reversed(&self) -> Self {
+        match *self {
+            Self::Ball {
+                centre: [a, b, c, d],
+            } => Self::Ball {
+                centre: [d, c, b, a],
+            },
+            other => other,
+        }
+    }
+
+    /// The outward normal, not of unit length, at the side's point `p` of parameter `t`:
+    /// [`Self::surface_normal`], or from a [`Neighbour::Ball`]'s centre there.
+    pub(super) fn normal_on_side(&self, p: Point3, t: f64) -> Option<Vec3> {
+        match self {
+            Self::Ball { centre } => Some(p - on_curved::centre_at(centre, t).0),
+            _ => self.surface_normal(p),
+        }
+    }
+
     /// The neighbour's normal curvature (1/mm) in the direction across the side, square to
     /// it in the tangent plane, the same at every point of the side: zero for a plane, a
     /// cylinder and a sweep. A plane has none; a cylinder's and a sweep's direction across
     /// their side is the axis (the side lies square to it), a ruling, along which the normal
-    /// does not turn. `None` for a [`Neighbour::Cone`] or a [`Neighbour::Sphere`], whose side
+    /// does not turn. `None` for a [`Neighbour::Cone`], a [`Neighbour::Sphere`] or a [`Neighbour::Ball`], whose side
     /// runs any way on them: no G2 patch is made against them
     /// ([`PatchUnsupported::CurvedNeighbour`]).
     #[must_use]
     pub const fn cross_curvature(&self) -> Option<f64> {
         match self {
             Self::Plane { .. } | Self::Cylinder { .. } | Self::Sweep { .. } => Some(0.0),
-            Self::Cone { .. } | Self::Sphere { .. } => None,
+            Self::Cone { .. } | Self::Sphere { .. } | Self::Ball { .. } => None,
         }
     }
 
     /// The outward normal, not of unit length, at the point `p` of a [`Neighbour::Cone`] or a
-    /// [`Neighbour::Sphere`] (each one's docs); `None` for the other kinds.
+    /// [`Neighbour::Sphere`] (each one's docs); `None` for the other kinds (a
+    /// [`Neighbour::Ball`]'s is read by the side's parameter too).
     #[must_use]
     pub fn surface_normal(&self, p: Point3) -> Option<Vec3> {
         match *self {
@@ -214,7 +281,9 @@ impl Neighbour {
                 Some(y - axis * ((1.0 + slope * slope) * h + slope * radius))
             }
             Self::Sphere { centre } => Some(p - centre),
-            Self::Plane { .. } | Self::Cylinder { .. } | Self::Sweep { .. } => None,
+            Self::Plane { .. } | Self::Cylinder { .. } | Self::Sweep { .. } | Self::Ball { .. } => {
+                None
+            }
         }
     }
 }
@@ -640,6 +709,9 @@ pub enum PatchUnsupported {
     /// tangent vanishes at a half's end: the derivative across it is built exactly tangent
     /// over one piece (the side given).
     CurvedSide(usize),
+    /// A side beside a [`Neighbour::Ball`] that is not one Bezier piece with equal end weights:
+    /// the ball's centre is not read at such a side's parameter (the side given).
+    BallSide(usize),
     /// A side beside a [`Neighbour::Cone`] not shown to keep off its apex and its other
     /// nappe: a control point of the side where the cone's radius, `radius + slope h`, is not
     /// positive (the side given). The cone has no normal at its apex, so no patch is tangent
@@ -846,6 +918,7 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::Lead(_)) => "patch_lead",
             Self::Unsupported(PatchUnsupported::CurvedNeighbour(_)) => "patch_curved_neighbour",
             Self::Unsupported(PatchUnsupported::CurvedSide(_)) => "patch_curved_side",
+            Self::Unsupported(PatchUnsupported::BallSide(_)) => "patch_ball_side",
             Self::Unsupported(PatchUnsupported::ConeApex(_)) => "patch_cone_apex",
             Self::Unsupported(PatchUnsupported::AcrossOrder) => "patch_held_order",
             Self::Unsupported(PatchUnsupported::AcrossFit { .. }) => "patch_held_fit",
@@ -950,6 +1023,8 @@ struct Side {
     /// The standard form's parameter change: the unit parameter is
     /// `rho s / (1 + (rho - 1) s)` at the working parameter `s`.
     rho: f64,
+    /// Whether the rail runs against the side as given.
+    turned: bool,
 }
 
 impl Side {
@@ -1054,10 +1129,17 @@ fn looped(
     };
     let ([a0, a1], [b0, b1]) = (ends(first)?, ends(second)?);
     let near = |p: Point3| p.distance(b0).min(p.distance(b1));
+    let mut turned = vec![false; sides.len()];
+    let mut turn = |k: usize| {
+        if let Some(t) = turned.get_mut(k) {
+            *t = true;
+        }
+    };
     if near(a1) > zone {
         if near(a0) <= zone {
             if let Some(f) = forms.first_mut() {
                 *f = f.reversed();
+                turn(0);
             }
         } else {
             return Err(gap(0, near(a1).min(near(a0))));
@@ -1070,6 +1152,7 @@ fn looped(
         if ds <= zone {
         } else if de <= zone {
             *f = f.reversed();
+            turn(k);
         } else {
             return Err(gap(k - 1, ds.min(de)));
         }
@@ -1091,13 +1174,18 @@ fn looped(
         corners.push(e.lerp(s, 0.5));
     }
     let mut out = Vec::with_capacity(n);
-    for (k, rail) in forms.into_iter().enumerate() {
+    for (k, (rail, turned)) in forms.into_iter().zip(turned).enumerate() {
         let (Some(&p), Some(&q)) = (corners.get(k), corners.get((k + 1) % n)) else {
             return Err(defect("a side's corners"));
         };
         let (work, rho) = standard(&unit(&homogeneous(&rail)?)?)?;
         let work = with_ends(&work, lift(p, 1.0), lift(q, 1.0))?;
-        out.push(Side { rail, work, rho });
+        out.push(Side {
+            rail,
+            work,
+            rho,
+            turned,
+        });
     }
     Ok(out)
 }

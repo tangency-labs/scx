@@ -1,9 +1,15 @@
 // Written for solidcorex. Apache-2.0.
-//! Closed forms shared by several test files (declared once in `all.rs`).
+//! Closed forms and checks shared by several test files (declared once in `all.rs`).
+
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::PI;
 
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_check::{Findings, Undecided};
 use scx_num::fmath;
+use scx_ssi::SsiError;
+use scx_surface::Surface;
 
 /// Rule B (row `PF3326`): the area two equal rounds of radius `r` take from the section of a
 /// rectangular face `w` wide, on its two parallel edges, square to both neighbours, built as
@@ -72,4 +78,48 @@ pub fn crossing_corners_unequal(big: f64, small: f64, w: f64) -> f64 {
     };
     let int_big = |y0: f64, y1: f64| big * (y1 - y0) - (f(big, big - y0) - f(big, big - y1));
     corners - int_small(lo, m) - int_big(m, hi)
+}
+
+/// Asserts that every pair `found` leaves undecided on `made`, `body` with its corners turned
+/// as tori, is a torus and a face beside it which the intersector could not resolve: the wall
+/// it meets at its pole alone, or, where `rounds`, a round it shares its end section with
+/// (row `PF7239`). Such a body is not known to be clean.
+pub fn only_turns_left_open(
+    (body, made): (&Brep, &Brep),
+    found: &Findings,
+    rounds: bool,
+    what: &str,
+) {
+    let torus = |f: FaceId| matches!(made.face(f).unwrap().surface(), Surface::Torus(_));
+    let edges = |f: FaceId| -> Vec<EdgeId> {
+        let uses = made.face(f).unwrap();
+        uses.uses().map(|u| u.record().edge).collect()
+    };
+    let ends = |f: FaceId| -> Vec<VertexId> {
+        let on = edges(f);
+        on.iter()
+            .flat_map(|e| {
+                let e = made.edge(*e).unwrap();
+                [e.start().id(), e.end().id()]
+            })
+            .collect()
+    };
+    for open in &found.undecided {
+        let Undecided::SsiRefused { a, b, cause } = open else {
+            panic!("{what}: {open:?}");
+        };
+        assert!(
+            matches!(cause, SsiError::Unresolved { .. }),
+            "{what}: {open:?}"
+        );
+        let (turn, other) = if torus(*a) { (*a, *b) } else { (*b, *a) };
+        assert!(torus(turn) && !torus(other), "{what}: {open:?}");
+        let (turned, beside) = (edges(turn), edges(other));
+        let shares_edge = turned.iter().any(|e| beside.contains(e));
+        let (turned, beside) = (ends(turn), ends(other));
+        let shares_vertex = turned.iter().any(|v| beside.contains(v));
+        let wall = body.face(other).is_some() && shares_vertex && !shares_edge;
+        let round = body.face(other).is_none() && shares_edge;
+        assert!(wall || (rounds && round), "{what}: {open:?}");
+    }
 }

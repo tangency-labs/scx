@@ -970,6 +970,59 @@ impl Curve {
         self.zeros_in(over, prop, tol, false, budget, stop)
     }
 
+    /// A place where the curve may stop within `over`, or `None` where its speed is proved off
+    /// zero over the whole range.
+    ///
+    /// `None` is the claim: no stop. `Some` is only a candidate, the middle of the first piece
+    /// left with every component of `C'` enclosed about zero that is not halved further: one the
+    /// curve runs at most `moves` over, or one with no parameter between its ends in `f64`,
+    /// however far the curve runs over it. Neither shows a stop: the components need not be zero
+    /// together, and such a piece may hold any length. A caller may choose a route by it, not
+    /// place anything.
+    ///
+    /// Row `PF7462`: the unit tangent and the curvature `|C' x C''| / |C'|^3` are `0 / 0` at a
+    /// stop. Next to one, at `d` from it, the numerator's terms cancel to the third power of
+    /// `d`, so an enclosure of the curvature says something only over pieces about `d^2` wide:
+    /// [`Curve::property_zeros`] of [`Property::Radius`] halves some `1 / d` of them for each
+    /// `d`, down to the floats (a quartic run on past its end over its stop: its whole budget,
+    /// over 13 minutes). This search reads the speed alone, whose enclosure narrows with the
+    /// piece, and so ends within a few dozen halvings: asked first, it says where that one
+    /// may have no answer to look for.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Curve::property_zeros`], with `moves` as the tolerance.
+    pub fn stop_within(
+        &self,
+        over: Extent1d,
+        moves: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>> {
+        let moves = tolerance(moves)?;
+        let units = enclosure_units(self);
+        for w in pieces(self, over)?.windows(2) {
+            let [a, b] = *w else { continue };
+            // Right halves wait under left ones: the first stop is met first.
+            let mut stack = vec![(a, b)];
+            while let Some((lo, hi)) = stack.pop() {
+                charge_units(budget, stop, units)?;
+                let [d] = self.enclose_derivs_centred::<1>(Ivl::new(lo, hi)).d;
+                if ![d.x, d.y, d.z].into_iter().all(holds_zero) {
+                    continue;
+                }
+                let mid = 0.5 * lo + 0.5 * hi;
+                let runs = d.dot(d).hi.sqrt() * (hi - lo);
+                if runs <= moves || !(lo < mid && mid < hi) {
+                    return Ok(Some(mid));
+                }
+                stack.push((mid, hi));
+                stack.push((lo, mid));
+            }
+        }
+        Ok(None)
+    }
+
     /// Where `prop` is zero over `over`, found the pin's way, by samples and Newton with no
     /// proof: the Sample arm of a caller's fork whose Prove arm is
     /// [`Curve::property_zeros`] (row PF4258; the caller names the site's `Owed` kind). The

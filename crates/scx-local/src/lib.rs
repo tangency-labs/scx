@@ -124,7 +124,7 @@ pub use project_trim::{
 pub use reach::SupportReach;
 pub use remove::{NoItems, Removal, remove_faces, remove_faces_keeping};
 pub use replace::{
-    Fit, Offsetting, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
+    Fit, GapCause, Offsetting, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
     replace_faces_crossing, replace_faces_given, replace_faces_opened, touching_loops_hold,
 };
 pub use seams::poles::poles_off_rims;

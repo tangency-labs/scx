@@ -8,6 +8,16 @@
 //! its centroid's arc length from the sketch, wrapped by its tangent frame there; on any
 //! other face it is projected along the sketch normal.
 //!
+//! The slab ends where the face does, so a raised or sunk profile covers the part of the face that
+//! is there (Brett, D105): an opening under it stays open through the added height, and past the
+//! face's end it is cut off, raised text square at the end, sunk text where the way down from the
+//! face ends (`under`). Every part that leaves on a flat face or a cylinder is kept, and each face that
+//! cuts a profile
+//! off is named ([`WarningKind::ProfileClipped`], read from the pieces' lineage in `clip`). Where the
+//! sketch leans on the face, a part that only passes the face's level clear of it, over or under an
+//! opening's far side, is not built. A part that would touch the rest along a line alone is refused
+//! ([`EmbossCause::Unattached`]). solidcore fills the opening under a raised profile instead.
+//!
 //! | solidcore at the pin | here |
 //! |---|---|
 //! | `emboss_project_face` | [`emboss`] (partial: below) |
@@ -20,7 +30,7 @@
 //! | `crate::extrude` | [`scx_make::extrude`] |
 //! | the prism's reach through the ring and what of a profile lands on it (`cad_geom::cylinder::{region_half_width, ring_pad}`, `lands`) | private `ring_pad`, and `footprint`, which holds the prism's own frame, the fit read in it (PF6541) |
 //! | `Region2::centroid`, `polyline(1e-4)` | the outline sampled 64 times a segment (private `outline`) |
-//! | `nearest_projected_patch`, `patch_separates_ends`, the `whole_slab_fits` lump count | not ported: a piece in several parts is [`EmbossCause::PatchChoice`] (needs `point_closest` over faces and lump splitting, Open) |
+//! | `nearest_projected_patch`, `patch_separates_ends`, the `whole_slab_fits` lump count | not ported: a piece in several parts on a face that is neither flat nor a cylinder, which the prism may cross more than once, is [`EmbossCause::PatchChoice`] (needs `point_closest` over faces and lump splitting, Open) |
 //! | `emboss_cylinder`, `emboss_cylinder_at`, `infer_cylinder_emboss`, `has_cylinder_emboss_wall`, `emboss_impl` and their helpers | the exact wrap, [`wrap`] ([`emboss_cylinder`]): the profiles' prisms bent round the axis and joined in one Boolean; its table names each helper |
 //! | `emboss/{chain, flat, strip}` | not ported: a profile past a partial wall's side is [`EmbossCause::CrossesEdge`] (Open) |
 //!
@@ -29,12 +39,12 @@
 
 use core::f64::consts::TAU;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FinishCause};
+use scx_brep::op::{Cx, Mm, Report, Warning, WarningKind};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FinishCause, VertexId};
 use scx_check::Contacts;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
@@ -59,12 +69,13 @@ pub const MAX_PROFILES: usize = 4096;
 pub const MAX_COORD: f64 = 1e9;
 mod clip;
 mod footprint;
+mod rims;
 mod slab;
 mod under;
 pub mod wrap;
 use clip::{From, Labels, traced};
 use footprint::{Placed, Unread};
-use slab::Lies;
+use slab::{Lies, Slab};
 pub use wrap::{
     CylinderEmboss, MAX_WRAP_PROFILES, emboss_cylinder, has_cylinder_emboss_wall,
     infer_cylinder_emboss,
@@ -104,11 +115,11 @@ pub enum EmbossCause {
     Pick,
     /// The depth reaches the cylinder's radius.
     DepthPastRadius,
-    /// The profiles do not fit the face: the listed profiles (from 1) lie off it. The pin's
+    /// The profiles do not fit the face: the listed ones have none of it under them. The pin's
     /// text for the user: scale the face up or the text down.
     NotFitting {
-        /// The profiles that miss the face.
-        profiles: Vec<usize>,
+        /// The profiles that miss the face, in order.
+        profiles: Vec<Missed>,
     },
     /// A piece of a profile on the face is in several parts (a face crossing the prism more
     /// than once); the pin picks the part nearest the pick, which needs more than this build
@@ -116,6 +127,14 @@ pub enum EmbossCause {
     PatchChoice {
         /// The profile (from 1).
         profile: usize,
+    },
+    /// A part of a profile that the face's openings and ends leave meets the body, or another part,
+    /// along a line alone.
+    Unattached {
+        /// The profile (from 1).
+        profile: usize,
+        /// Where.
+        at: Point3,
     },
     /// No cylindrical wall the sketch plane touches clear of its seam (the exact wrap), or a picked
     /// cylinder with material on both sides or on neither.
@@ -128,6 +147,12 @@ pub enum EmbossCause {
     /// A profile (from 1) reaches the wall's seam, its side or its ends: the pin's strip
     /// across a tangent plane (`emboss/{chain, flat, strip}`) is not built.
     CrossesEdge {
+        /// The profile (from 1).
+        profile: usize,
+    },
+    /// A profile (from 1) lies on a partial wall, but on another turn of it than the first one there: the
+    /// sketch goes further round the wall than one wrap takes.
+    OtherTurn {
         /// The profile (from 1).
         profile: usize,
     },
@@ -145,10 +170,23 @@ pub enum EmbossCause {
     /// How a profile lies on the wall was not read: the work ran out or was stopped, or a query of
     /// the body failed.
     Fit(BodyqError),
-    /// Whether the wall is there under a profile (from 1) could not be decided.
+    /// Whether the wall is there under a profile (from 1), or under which of its parts, or which faces
+    /// cut it off, could not be decided.
     Unsettled {
         /// The profile (from 1).
         profile: usize,
+        /// The nearest it was found to come to the wall, where that is what is not decided.
+        at: Option<Point3>,
+    },
+    /// The search for where a profile with none of the wall found under it lies ended before it was
+    /// known: the work ran out or was stopped.
+    Interrupted {
+        /// The profile (from 1).
+        profile: usize,
+        /// The nearest point to the wall it had reached.
+        at: Option<Point3>,
+        /// What ended it.
+        why: BodyqError,
     },
     /// Sunk past the wall's edge, a profile (from 1) comes to a face that falls away from the wall in one
     /// part and rises or turns under in another, and where it turns is not found.
@@ -181,16 +219,43 @@ pub enum EmbossCause {
     Misses,
 }
 
+/// A profile with none of the face under it ([`EmbossCause::NotFitting`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Missed {
+    /// The profile (from 1).
+    pub profile: usize,
+    /// The point of it nearest the face, on its way along the sketch's normal to the face; of one too
+    /// wide, its point furthest across; on the exact wrap, the nearest of its segments' ends and
+    /// middles as they are laid on the wall. `None` where none was found.
+    pub at: Option<Point3>,
+    /// Why.
+    pub why: Miss,
+}
+
+/// Why a profile has none of the face under it ([`Missed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Miss {
+    /// It is proved to lie clear of the face, by more than the resolution: past its end, or in an
+    /// opening of it.
+    Off,
+    /// It comes to the face, and what is left of it there is no wider than the resolution.
+    Sliver,
+    /// It is wider than the cylinder.
+    Wide,
+}
+
 impl Caused for EmbossCause {
     fn kind(&self) -> ErrorKind {
         match self {
             Self::PatchChoice { .. }
             | Self::CrossesEdge { .. }
+            | Self::OtherTurn { .. }
             | Self::Unsettled { .. }
             | Self::Turns { .. }
             | Self::FlatUnread { .. }
             | Self::Outline { .. } => ErrorKind::Unsupported,
-            Self::Fit(e) => e.kind(),
+            Self::Fit(e) | Self::Interrupted { why: e, .. } => e.kind(),
             Self::Deform(e) => wrap::deform_kind(e),
             Self::Make(e) => e.kind(),
             Self::Sheet(e) => e.kind(),
@@ -209,15 +274,17 @@ impl Caused for EmbossCause {
             Self::DepthPastRadius => "depth_past_radius",
             Self::NotFitting { .. } => "not_fitting",
             Self::PatchChoice { .. } => "patch_choice",
+            Self::Unattached { .. } => "unattached",
             Self::NoWall => "no_wall",
             Self::AmbiguousWall => "ambiguous_wall",
             Self::WallShape => "wall_shape",
             Self::CrossesEdge { .. } => "crosses_edge",
+            Self::OtherTurn { .. } => "other_turn",
             Self::Facing => "facing",
             Self::Meets { .. } => "meets",
             Self::Deform(e) => e.name(),
             Self::Make(e) => e.name(),
-            Self::Fit(e) => e.name(),
+            Self::Fit(e) | Self::Interrupted { why: e, .. } => e.name(),
             Self::Unsettled { .. } => "unsettled",
             Self::Turns { .. } => "turns",
             Self::FlatUnread { .. } => "flat_unread",
@@ -239,14 +306,11 @@ fn fail(stage: Stage, cause: EmbossCause) -> EmbossError {
     }
 }
 
-fn unread(e: Unread, profile: usize) -> EmbossError {
-    fail(
-        Stage::Params,
-        match e {
-            Unread::Query(e) => EmbossCause::Fit(e),
-            Unread::Unsettled => EmbossCause::Unsettled { profile },
-        },
-    )
+fn unread(e: Unread, profile: usize) -> EmbossCause {
+    match e {
+        Unread::Query(e) => EmbossCause::Fit(e),
+        Unread::Unsettled => EmbossCause::Unsettled { profile, at: None },
+    }
 }
 
 fn finite(p: Point3) -> bool {
@@ -425,8 +489,11 @@ fn axial_bounds(body: &Brep, face: FaceId, o: Point3, axis: Vec3) -> Option<(f64
 ///
 /// [`FeatureError::Op`] with an [`EmbossCause`]: parameters and the pick at
 /// [`Stage::Params`]; the slab, the prisms and the Booleans at `Make`, `Boolean`;
-/// [`EmbossCause::NotFitting`] for profiles that miss the face (all are checked before any is
-/// reported). [`FeatureError::Contract`] when the result fails the contract.
+/// [`EmbossCause::NotFitting`] for profiles that miss the face, wholly in an opening of it or past
+/// its end, or are wider than a cylinder (all are checked before any is reported);
+/// [`EmbossCause::Unattached`] for a part left by an opening or an end that touches the rest along a
+/// line alone. A profile cut off but attached builds, with a [`WarningKind::ProfileClipped`] each face,
+/// and one whose side just meets an opening's rim with a [`WarningKind::Pinched`] there. [`FeatureError::Contract`] when the result fails the contract.
 pub fn emboss(
     body: &Brep,
     e: &Emboss<'_>,
@@ -456,6 +523,15 @@ pub fn emboss(
         (-d, overlap)
     };
     let mut prisms: Vec<Brep> = Vec::new();
+    let lies = if matches!(face.surface(), Surface::Cylinder(_)) {
+        Lies::Curved
+    } else {
+        slab::lies(body, e.face, cx)?
+    };
+    let plane = match &lies {
+        Lies::Flat(on) | Lies::Unread(on) => Some(on),
+        Lies::Curved => None,
+    };
     let wall: Vec<FaceId> = match face.surface() {
         Surface::Cylinder(c) => {
             let (o, a, r) = (
@@ -484,18 +560,12 @@ pub fn emboss(
                 .map(scx_brep::Face::id)
                 .collect()
         }
-        _ => vec![e.face],
+        _ => match &lies {
+            Lies::Flat(on) => slab::flat_wall(body, e.face, on, zone, cx)?,
+            Lies::Unread(_) | Lies::Curved => vec![e.face],
+        },
     };
-    let slab = slab::slab(body, &wall, e.depth, cx)?;
-    let lies = if e.depth < 0.0 {
-        slab::lies(body, e.face, cx)?
-    } else {
-        Lies::Curved
-    };
-    let plane = match &lies {
-        Lies::Flat(on) | Lies::Unread(on) => Some(on),
-        Lies::Curved => None,
-    };
+    let slab = slab::slab(body, &wall, plane, e.depth, cx)?;
 
     if let Surface::Cylinder(c) = face.surface() {
         let (o, a, r) = (
@@ -526,24 +596,9 @@ pub fn emboss(
         // How far across the wall a profile may reach: the rod or bore, or, where the depth goes
         // towards the axis, the cap's or floor's circle.
         let widest = if convex == (e.depth > 0.0) { r } else { r_in };
-        let angles: Vec<_> = wall
-            .iter()
-            .map(|&f| wall_angles(body, f, o, a, radial0, tangent0))
-            .collect();
-        let bounds: Vec<_> = wall.iter().map(|&f| axial_bounds(body, f, o, a)).collect();
         let (tx, ty) = (px.dot(tangent0), py.dot(tangent0));
         // A sketch point's angle about the axis and height along it, as the wall lays it out.
         let laid = |p: Point2| ((u0 + p.x * tx + p.y * ty) / r, z0 + p.x * kx + p.y * ky);
-        let eps = 1e-9 * (1.0 + r);
-        let on_wall = |(theta, height): (f64, f64)| {
-            angles.iter().zip(&bounds).any(|(turn, along)| {
-                turn.is_none_or(|(alo, ahi)| {
-                    [theta - TAU, theta, theta + TAU]
-                        .iter()
-                        .any(|t| (alo - eps..=ahi + eps).contains(t))
-                }) && along.is_none_or(|(zl, zh)| (zl - eps..=zh + eps).contains(&height))
-            })
-        };
         let mut missed = Vec::new();
         let mut budget = cx.budget();
         for (i, reg) in e.regions.iter().enumerate() {
@@ -564,19 +619,15 @@ pub fn emboss(
             };
             let (lo2, hi2) = placed.extent(reg);
             let w = hi2.x.max(-lo2.x);
-            let known = footprint::known_reach(reg, &placed, zone, &mut budget, cx.stop)
-                .map_err(|e| unread(e, i + 1))?;
-            // the centroid and the corners of the box, each where the prism lands it
-            let at = |s: f64, h: f64| {
-                on_wall((theta + fmath::asin((s / r).clamp(-1.0, 1.0)), height + h))
-            };
-            let whole = known <= widest + zone
-                && on_wall((theta, height))
-                && [lo2.x, hi2.x]
-                    .into_iter()
-                    .all(|s| at(s, lo2.y) && at(s, hi2.y));
-            if !whole {
-                missed.push(i + 1);
+            let (known, furthest) =
+                footprint::known_reach(reg, &placed, zone, &mut budget, cx.stop)
+                    .map_err(|e| fail(Stage::Params, unread(e, i + 1)))?;
+            if known > widest + zone {
+                missed.push(Missed {
+                    profile: i + 1,
+                    at: Some(placed.on_plane(furthest)),
+                    why: Miss::Wide,
+                });
                 continue;
             }
             let at_c = placed.foot + placed.radial * placed.radius;
@@ -586,9 +637,8 @@ pub fn emboss(
                 (placed.tangent, placed.axis * placed.sign)
             };
             let origin = at_c - x * c0.x - y * c0.y;
-            let Some(local) = Frame::new(origin, x.cross(y), x) else {
-                continue;
-            };
+            let local = Frame::new(origin, x.cross(y), x)
+                .ok_or_else(|| fail(Stage::Params, EmbossCause::Frame))?;
             let pad = ring_pad(r, r_in, w, d + overlap, overlap);
             let made = scx_make::extrude(
                 reg,
@@ -639,23 +689,42 @@ pub fn emboss(
     // Every profile must reach the face: one that misses it would leave its letter out.
     let mut pieces = Vec::new();
     let mut missed = Vec::new();
+    let mut warnings = Vec::new();
     let mut moved = under::Moved::default();
+    // A prism meets a flat wall, and a cylinder's near side, once: every part of a piece is the
+    // profile's.
+    let once = plane.is_some() || matches!(face.surface(), Surface::Cylinder(_));
     for (i, prism) in prisms.iter().enumerate() {
-        let done = boolean(prism, &slab.body, BooleanOp::Intersect, cx)
-            .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
         let sketch: Labels = prism.faces().map(|f| (f.id(), From::Sketch)).collect();
-        let faces = traced(&done.changes, &sketch, &[&slab.faces]);
-        let mut piece = done.body;
-        if piece.faces().len() == 0 {
-            missed.push(i + 1);
+        let unsettled = || {
+            fail(
+                Stage::Boolean,
+                EmbossCause::Unsettled {
+                    profile: i + 1,
+                    at: None,
+                },
+            )
+        };
+        let cut = |slab: &Slab, cx: &mut Cx<'_>| -> Result<Option<(Brep, Labels)>, EmbossError> {
+            let done = boolean(prism, &slab.body, BooleanOp::Intersect, cx)
+                .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
+            let faces = traced(&done.changes, &sketch, &[&slab.faces]);
+            clip::landed(done.body, faces, cx).map_err(|_| unsettled())
+        };
+        let Some((mut piece, mut faces)) = cut(&slab, cx)? else {
+            missed.push(
+                clip::missed(i + 1, prism, body, &wall, zone, cx)
+                    .map_err(|e| fail(Stage::Make, e))?,
+            );
             continue;
-        }
+        };
         // Sunk text takes the material past the wall's edge too, where the next face is not square.
         let mut more = None;
+        let mut past = None;
+        let mut over = None;
         if e.depth < 0.0 {
             let leaning = under::leaning(body, plane, &slab, (&piece, &faces), d, zone)
                 .map_err(|e| fail(Stage::Make, EmbossCause::Fit(e)))?;
-            let mut top: BTreeSet<FaceId> = wall.iter().copied().collect();
             if matches!(lies, Lies::Unread(_)) && !leaning.is_empty() {
                 // The way for a curved wall would carry a rounded edge down with it, below the depth.
                 return Err(fail(
@@ -664,34 +733,54 @@ pub fn emboss(
                 ));
             }
             if let Lies::Flat(on) = &lies {
-                let past =
+                let falling =
                     under::falling(body, (&wall, on), &leaning, prism, (i + 1, d, zone), cx)?;
-                if !past.faces.is_empty() {
-                    let slab = slab::sunk_past(&past.body, (&wall, on), &past.faces, d, cx)?;
-                    piece = boolean(prism, &slab.body, BooleanOp::Intersect, cx)
-                        .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?
-                        .body;
+                if !falling.faces.is_empty() {
+                    let slab = slab::outlined(&falling.body, (&wall, on), &falling.faces, -d, cx)?;
+                    (piece, faces) = cut(&slab, cx)?.ok_or_else(unsettled)?;
+                    over = Some(slab);
                 }
-                top.extend(past.faces);
-                piece = under::on_top(piece, &past.body, &top, cx)?;
-            } else {
-                if !leaning.is_empty() {
-                    let part = moved.under(prism, body, &wall, d, cx)?;
-                    if part.faces().len() > 0 {
-                        more = Some(part);
-                    }
-                }
-                piece = under::on_top(piece, body, &top, cx)?;
+                past = Some(falling);
+            } else if !leaning.is_empty() {
+                more = Some(moved.under(prism, body, &wall, d, cx)?);
             }
         }
-        if piece.regions().filter(|r| r.is_solid()).count() > 1 {
+        // The slab the piece was cut from, and the body it was made from.
+        let of = match (&over, &past) {
+            (Some(slab), Some(p)) => (&p.body, &slab.rims),
+            _ => (body, &slab.rims),
+        };
+        let mut cuts: BTreeMap<FaceId, Point3> = BTreeMap::new();
+        for (by, at) in clip::clips((&piece, &faces), of, zone, cx)
+            .map_err(|e| fail(Stage::Boolean, unread(e, i + 1)))?
+        {
+            // two parts of one face of the body are one
+            let by = past.as_ref().map_or(by, |p| p.of(by));
+            cuts.entry(by).or_insert(at);
+        }
+        for (by, at) in cuts {
+            warnings.push(Warning {
+                entity: Entity::Face(by),
+                kind: WarningKind::ProfileClipped {
+                    profile: i + 1,
+                    at: [at.x, at.y, at.z].map(Mm::new),
+                },
+            });
+        }
+        if e.depth < 0.0 {
+            let mut top: BTreeSet<FaceId> = wall.iter().copied().collect();
+            top.extend(past.iter().flat_map(|p| &p.faces));
+            let body = past.as_ref().map_or(body, |p| &p.body);
+            piece = under::on_top(piece, body, &top, cx)?;
+        }
+        if !once && piece.lumps().count() > 1 {
             return Err(fail(
                 Stage::Boolean,
                 EmbossCause::PatchChoice { profile: i + 1 },
             ));
         }
-        pieces.push(piece);
-        pieces.extend(more);
+        pieces.push((i + 1, piece));
+        pieces.extend(more.filter(|m| m.faces().len() > 0).map(|m| (i + 1, m)));
     }
     if !missed.is_empty() {
         return Err(fail(
@@ -701,11 +790,11 @@ pub fn emboss(
     }
     // united into one tool, applied in one Boolean
     let mut tool: Option<Brep> = None;
-    for piece in pieces {
+    for (_, piece) in &pieces {
         tool = Some(match tool {
-            None => piece,
+            None => piece.clone(),
             Some(t) => {
-                boolean(&t, &piece, BooleanOp::Union, cx)
+                boolean(&t, piece, BooleanOp::Union, cx)
                     .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?
                     .body
             }
@@ -717,11 +806,46 @@ pub fn emboss(
     } else {
         BooleanOp::Subtract
     };
-    let done =
+    let mut done =
         boolean(body, &tool, op, cx).map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
     if done.changes.is_empty() {
         return Err(fail(Stage::Boolean, EmbossCause::Misses));
     }
+    if let Some(at) = clip::contact(&done) {
+        let mut budget = cx.budget();
+        for (profile, piece) in &pieces {
+            if clip::holds(piece, at, &mut budget, cx)
+                .map_err(|e| fail(Stage::Boolean, EmbossCause::Fit(e)))?
+            {
+                let profile = *profile;
+                return Err(fail(
+                    Stage::Boolean,
+                    EmbossCause::Unattached { profile, at },
+                ));
+            }
+        }
+    }
+    // A profile's side that just meets an opening's rim leaves the solid touching itself there.
+    let touches = scx_check::pinched(&done.body);
+    if !touches.is_empty() {
+        let had: Vec<VertexId> = scx_check::pinched(body).iter().map(|t| t.vertex).collect();
+        warnings.extend(
+            touches
+                .iter()
+                .filter(|t| !had.contains(&t.vertex))
+                .filter_map(|t| {
+                    let at = done.body.vertex(t.vertex)?.point();
+                    Some(Warning {
+                        entity: Entity::Vertex(t.vertex),
+                        kind: WarningKind::Pinched {
+                            at: [at.x, at.y, at.z].map(Mm::new),
+                        },
+                    })
+                }),
+        );
+    }
+    done.report
+        .extend(Report::new(warnings, Vec::new(), Vec::new(), 0));
     exit_since(Feature::Emboss, body, done, cx, Contacts::Refused)
 }
 

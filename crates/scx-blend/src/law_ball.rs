@@ -117,7 +117,7 @@ pub(crate) fn leg(
     {
         return None;
     }
-    let on = law.on(e, [ta, tb], [va, vb]).ok()?;
+    let on = law.on(e, curve, [ta, tb], [va, vb]).ok()?;
     let at_vertex = on.at(t_near);
     let at_far = on.at(t_far);
     Some(Leg {

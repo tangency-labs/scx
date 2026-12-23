@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point unblended
   note The tower and wings, untapered, no blend: 4000 mm3.
@@ -50,7 +50,7 @@ point all_rounded
   expect match
 
 point all_rounded_nurbs
-  note NURBS twin of all_rounded: scx refuses blend_setback_fill where it builds the analytic form; the pin builds 4000.000000 from either (PF6552).
+  note NURBS twin of all_rounded: scx builds 4000.000000, as on planes, and so does the pin, 4000.000000.
   row PF6552
   mode sample
   param H 20.0
@@ -63,9 +63,7 @@ point all_rounded_nurbs
   param taper_wing_x 0.0
   param taper_wing_y 0.0
   pin {"area":1734.1443251558937,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":3999.999999989608}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
-  twin scx PF6552 verdict right=analytic
+  expect match
   equivalence required the same planes written as splines: scx builds the analytic form, so a refusal of the images is no answer
 
 point concave
@@ -178,7 +176,7 @@ point tall
   expect match
 
 point tall_nurbs
-  note NURBS twin of tall: scx refuses blend_setback_fill where it builds the analytic form; the pin builds 5019.314165 from either (PF6552).
+  note NURBS twin of tall: scx builds 5019.314165, as on planes, and so does the pin, 5019.314165.
   row PF6552
   mode sample
   param H 20.0
@@ -191,9 +189,7 @@ point tall_nurbs
   param taper_wing_x 0.0
   param taper_wing_y 0.0
   pin {"area":1934.1443251559638,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":5019.3141653003395}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
-  twin scx PF6552 verdict right=analytic
+  expect match
   equivalence required the same planes written as splines: scx builds the analytic form, so a refusal of the images is no answer
 
 point tower_in
@@ -213,7 +209,7 @@ point tower_in
   expect free tol 2
 
 point tower_in_nurbs
-  note NURBS twin of tower_in: scx refuses blend_setback_fill where it builds the analytic form; the pin builds 3827.499614 from either (PF6552).
+  note NURBS twin of tower_in: both build 26 faces. scx 3826.997515, as on planes, against the pin's 3827.499614 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
   param H 20.0
@@ -226,10 +222,8 @@ point tower_in_nurbs
   param taper_wing_x 0.0
   param taper_wing_y 0.0
   pin {"area":1671.979056511965,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.499614499621}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  expect free tol 2
   undecided pin
-  twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point tower_in_10
@@ -265,7 +259,7 @@ point tower_9_wing_10_in
   expect ahead
 
 point tower_9_wing_10_in_nurbs
-  note NURBS twin of tower_9_wing_10_in: scx refuses blend_via_setback, as on the case's other drafted twins (PF6552), where it builds the analytic form, 3790.123894; the pin refuses both (BlendFailed).
+  note NURBS twin of tower_9_wing_10_in: scx builds 3790.123894, as on planes (PF6552). The pin refuses.
   row PF6552
   mode sample
   param H 20.0
@@ -278,13 +272,11 @@ point tower_9_wing_10_in_nurbs
   param taper_wing_x 10.0
   param taper_wing_y -10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":31,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":31,"outcome":"blend_via_setback","rank":0,"volume":null}
-  twin scx PF6552 verdict right=analytic
+  expect ahead
   equivalence required the same planes written as splines are one solid, and scx builds the analytic form, so a refusal is no answer
 
 point tower_in_10_nurbs
-  note NURBS twin of tower_in_10: scx refuses blend_setback_fill where it builds the analytic form; the pin builds 3675.101390 from either (PF6552).
+  note NURBS twin of tower_in_10: both build 26 faces. scx 3674.199622, as on planes, against the pin's 3675.101390 (-0.902, 2.5e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
   param H 20.0
@@ -297,10 +289,8 @@ point tower_in_10_nurbs
   param taper_wing_x 0.0
   param taper_wing_y 0.0
   pin {"area":1617.030620539852,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3675.1013896186705}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  expect free tol 2
   undecided pin
-  twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point tower_out
@@ -320,7 +310,7 @@ point tower_out
   expect free tol 2
 
 point tower_out_nurbs
-  note NURBS twin of tower_out: scx refuses blend_setback_fill where it builds the analytic form; the pin builds 4195.026952 from either (PF6552).
+  note NURBS twin of tower_out: both build 26 faces. scx 4195.626079, as on planes, against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
   param H 20.0
@@ -333,10 +323,8 @@ point tower_out_nurbs
   param taper_wing_x 0.0
   param taper_wing_y 0.0
   pin {"area":1805.0718267020156,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952448852}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  expect free tol 2
   undecided pin
-  twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point wing_x_in
@@ -356,7 +344,7 @@ point wing_x_in
   expect free tol 2
 
 point wing_x_in_nurbs
-  note NURBS twin of wing_x_in: scx refuses blend_setback_fill where it builds the analytic form; the pin builds 3827.499652 from either (PF6552).
+  note NURBS twin of wing_x_in: both build 26 faces. scx 3826.997515, as on planes, against the pin's 3827.499652 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
   param H 20.0
@@ -369,10 +357,8 @@ point wing_x_in_nurbs
   param taper_wing_x 5.0
   param taper_wing_y 0.0
   pin {"area":1671.9790552917796,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4996518488433}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  expect free tol 2
   undecided pin
-  twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point wing_x_out
@@ -392,7 +378,7 @@ point wing_x_out
   expect free tol 2
 
 point wing_x_out_nurbs
-  note NURBS twin of wing_x_out: scx refuses blend_setback_fill where it builds the analytic form; the pin builds 4195.026952 from either (PF6552).
+  note NURBS twin of wing_x_out: both build 26 faces. scx 4195.626079, as on planes, against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
   param H 20.0
@@ -405,10 +391,8 @@ point wing_x_out_nurbs
   param taper_wing_x -5.0
   param taper_wing_y 0.0
   pin {"area":1805.071826702374,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952466975}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  expect free tol 2
   undecided pin
-  twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point wing_y_in
@@ -428,7 +412,7 @@ point wing_y_in
   expect free tol 2
 
 point wing_y_in_nurbs
-  note NURBS twin of wing_y_in: scx refuses blend_setback_fill where it builds the analytic form; the pin builds 3827.499583 from either (PF6552).
+  note NURBS twin of wing_y_in: both build 26 faces. scx 3826.997515, as on planes, against the pin's 3827.499583 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
   param H 20.0
@@ -441,10 +425,8 @@ point wing_y_in_nurbs
   param taper_wing_x 0.0
   param taper_wing_y 5.0
   pin {"area":1671.979057257267,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4995826097647}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  expect free tol 2
   undecided pin
-  twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point wing_y_out
@@ -464,7 +446,7 @@ point wing_y_out
   expect free tol 2
 
 point wing_y_out_nurbs
-  note NURBS twin of wing_y_out: scx refuses blend_setback_fill where it builds the analytic form; the pin builds 4195.026952 from either (PF6552).
+  note NURBS twin of wing_y_out: both build 26 faces. scx 4195.626079, as on planes, against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
   param H 20.0
@@ -477,10 +459,8 @@ point wing_y_out_nurbs
   param taper_wing_x 0.0
   param taper_wing_y -5.0
   pin {"area":1805.07182670258,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952437489}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  expect free tol 2
   undecided pin
-  twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point all_in
@@ -500,7 +480,7 @@ point all_in
   expect free tol 2
 
 point all_in_nurbs
-  note NURBS twin of all_in: scx refuses blend_via_setback where it builds the analytic form; the pin builds 3484.691927 from either (PF6552).
+  note NURBS twin of all_in: both build 33 faces. scx 3483.368896, as on planes, against the pin's 3484.691927 (-1.323, 3.8e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
   param H 20.0
@@ -513,10 +493,8 @@ point all_in_nurbs
   param taper_wing_x 5.0
   param taper_wing_y 5.0
   pin {"area":1546.7541796917787,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3484.691926659726}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":31,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect free tol 2
   undecided pin
-  twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point mixed
@@ -536,7 +514,7 @@ point mixed
   expect free tol 2
 
 point mixed_nurbs
-  note NURBS twin of mixed: scx refuses blend_via_setback where it builds the analytic form; the pin builds 3848.963239 from either (PF6552).
+  note NURBS twin of mixed: both build 33 faces. scx 3848.504132, as on planes, against the pin's 3848.963205 (-0.459, 1.2e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
   param H 20.0
@@ -549,10 +527,8 @@ point mixed_nurbs
   param taper_wing_x -5.0
   param taper_wing_y 5.0
   pin {"area":1681.1746000021722,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3848.9632048080193}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":31,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect free tol 2
   undecided pin
-  twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point all_in_unblended
@@ -614,3 +590,36 @@ point mixed_unblended_nurbs
   param taper_wing_y 5.0
   pin {"area":1743.6443167333252,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":3855.6397379303617}
   expect match
+
+point tower_10_wing_x_9_5
+  note The tower drafted in 10 degrees and wing x 9.5, all six rounded: the round between them ends between two walls that both lean in over it, on the plane through its side edges (PF7168). The pin refuses.
+  row PF7168
+  mode sample
+  param H 20.0
+  param blend round
+  param edges all
+  param h 10.0
+  param nurbs off
+  param r 3.0
+  param taper_tower 10.0
+  param taper_wing_x 9.5
+  param taper_wing_y 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":31,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point tower_10_wing_x_9_5_nurbs
+  note NURBS twin of tower_10_wing_x_9_5: scx builds 3365.392211, as on planes (PF6552). The pin refuses.
+  row PF6552
+  mode sample
+  param H 20.0
+  param blend round
+  param edges all
+  param h 10.0
+  param nurbs on
+  param r 3.0
+  param taper_tower 10.0
+  param taper_wing_x 9.5
+  param taper_wing_y 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":31,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+  equivalence required the same planes written as splines are one solid, and scx builds the analytic form, so a refusal is no answer

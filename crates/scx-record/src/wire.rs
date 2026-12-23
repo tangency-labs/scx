@@ -124,7 +124,11 @@ use crate::tag::{SlotKind, Tag};
 ///   kind (a piece of a line, tag 0, the only one) and its figures (the piece's two ends), and the
 ///   edges along it. The fourth version whose body layout differs: an earlier body has no list and
 ///   reads with none (its features name no contact, and are kept as they are).
-pub const FORMAT_VERSION: u16 = 27;
+/// - 28: adds the blend size tags 9 and 10, `law_along` and `ball_law_along` (row PF5833: a
+///   varying law read along its edge's arc length, `Law::arc_length`), the law's fields then
+///   its map's interval, normalisation and table. Earlier versions wrote none (no law had a
+///   map), so their layout is the same. Size tag 8 is row PF1992's.
+pub const FORMAT_VERSION: u16 = 28;
 
 /// Who wrote a record, where the caller knows it. A record names its format version, not the
 /// code that wrote it, and under format version 23 the two decide different things: a support

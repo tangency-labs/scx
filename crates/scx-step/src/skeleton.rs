@@ -8,7 +8,7 @@ use scx_p21::error::EntityCause;
 use scx_p21::product::BodyKind;
 use scx_p21::{Exchange, Instance, P21Error, Param};
 
-use crate::SolidOrSheet;
+use crate::{ClosedModels, SolidOrSheet};
 
 /// What a shell is to its body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +26,12 @@ pub enum ShellRole {
     /// `Assembly::closed` over `Kind::Model`). The assembly makes the shells that do not
     /// close [`ShellRole::Sheet`] and keeps this role on those that do.
     Model,
+    /// A shell of a surface model read as the surface it is ([`ClosedModels::Surfaces`]):
+    /// where its edges close, it bounds a region that holds no material; the assembly makes
+    /// one that does not close [`ShellRole::Sheet`].
+    ///
+    /// [`ClosedModels::Surfaces`]: crate::ClosedModels::Surfaces
+    Surface,
 }
 
 /// One face of a shell.
@@ -254,6 +260,7 @@ pub(crate) fn body(
     ex: &Exchange,
     id: u64,
     kind: BodyKind,
+    closed_models: ClosedModels,
 ) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
     let e = get(ex, id)?;
     let p = e.params();
@@ -269,10 +276,15 @@ pub(crate) fn body(
             Ok((SolidOrSheet::Solid, shells))
         }
         BodyKind::ShellBasedSurfaceModel => {
-            let shells = refs(id, p, 1)?
+            let mut shells = refs(id, p, 1)?
                 .into_iter()
                 .map(|s| shell(ex, s, ShellRole::Model).map_err(|x| x.within(id)))
                 .collect::<Result<Vec<_>>>()?;
+            if closed_models == ClosedModels::Surfaces && shells.iter().all(|s| s.closed) {
+                for s in &mut shells {
+                    s.role = ShellRole::Surface;
+                }
+            }
             Ok((SolidOrSheet::Sheet, shells))
         }
         _ => Err(wrong(e, id, "a body this crate reads")),
@@ -390,9 +402,10 @@ pub(crate) fn unlisted_body(
     ex: &Exchange,
     id: u64,
     kind: Unlisted,
+    closed_models: ClosedModels,
 ) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
     match kind {
-        Unlisted::Body(k) => body(ex, id, k),
+        Unlisted::Body(k) => body(ex, id, k, closed_models),
         Unlisted::Shell => Ok((SolidOrSheet::Sheet, vec![shell(ex, id, ShellRole::Model)?])),
         Unlisted::Face => Ok((
             SolidOrSheet::Sheet,

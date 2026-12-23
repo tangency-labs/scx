@@ -625,7 +625,10 @@ mod tests {
         let declined = |e: OffsetError| matches!(kept::<()>(e), Ok(None));
         assert!(declined(OffsetError::NoSolid));
         assert!(declined(OffsetError::Unsupported(
-            OffsetUnsupported::TopologyChanges { faces: Vec::new() }
+            OffsetUnsupported::TopologyChanges {
+                faces: Vec::new(),
+                cause: None
+            }
         )));
         let kind = |e: OffsetError| kept::<()>(e).err().map(|e| e.kind());
         for stop in [

@@ -143,6 +143,19 @@ pub enum SectionForm {
         /// The cylinder's radius.
         radius: Length,
     },
+    /// A net round's rib at the same corner on NURBS faces (row `PF6552`): from the round's
+    /// crossing with the rail beside it on one face to that on the other, leaving each along
+    /// the other round's rail, its points on the round's ball as the centre runs from the one
+    /// crossing's to the other's.
+    Ball {
+        /// The centre's cubic Bezier by the section's own parameter in `[0, 1]`: the round's
+        /// own at both ends, and near it between them, as proved where the round is trimmed
+        /// to the rib ([`crate::corner::setback`]). One point where the section is the
+        /// ball's arc.
+        centre: [Point3; 4],
+        /// The ball's radius.
+        radius: Length,
+    },
 }
 
 impl HoleSection {
@@ -163,7 +176,9 @@ impl HoleSection {
     #[must_use]
     pub fn size(&self) -> Length {
         match self.form {
-            SectionForm::Arc { radius, .. } | SectionForm::Rib { radius, .. } => radius,
+            SectionForm::Arc { radius, .. }
+            | SectionForm::Rib { radius, .. }
+            | SectionForm::Ball { radius, .. } => radius,
             SectionForm::Cone { radius, .. } => Length::from_mm(radius),
             SectionForm::Chord { .. } => {
                 Length::from_mm(0.5 * (self.ends[1] - self.ends[0]).length())

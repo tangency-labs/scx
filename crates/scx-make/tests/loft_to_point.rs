@@ -572,7 +572,7 @@ fn a_cut_in_a_drawn_curve_does_not_move_the_loft_to_a_point() {
     assert!(a.centroid().unwrap().distance(b.centroid().unwrap()) < 1e-7);
 }
 
-/// Sections up a dome loft into about that dome, however they are drawn. The dome of radius 30
+/// Sections up a dome loft into about that dome, circles whole or in halves. The dome of radius 30
 /// whose level cuts are squares of half side `sqrt(900 - z^2)` holds `4 (2/3) 30^3 = 72000`; the
 /// loft through its cuts at 0, 15 and 26 is within half a percent of it. One through circles of
 /// a ball is the same drawn whole or in two halves. The pin spaces the sections by their centres'

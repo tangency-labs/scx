@@ -132,23 +132,36 @@ struct RunOf {
     walls: Vec<FaceId>,
 }
 
-/// The body less the region of every picked circle, where a picked circle's round uses up an
-/// unpicked straight edge between two of its arcs, or two circles touch or their rounds cross
-/// over the ball between them (module docs); `None`
-/// where neither is so or the plan is not of this class.
-///
-/// # Errors
-///
-/// [`InsertError::Unrolled`] with [`RollWhy::RunsInto`] where the round would run on into an
-/// arc that is not picked, and the crease trim's own refusals ([`take`]);
-/// [`InsertError::Crease`] where a region or a Boolean does not finish.
-pub(crate) fn rings(
+/// The circles of a plan whose rounds meet ([`meeting`]).
+struct Rings {
+    circles: Vec<Circle1>,
+    /// Every meeting, with why it is refused where it is.
+    met: Vec<(Overflow, Option<RollWhy>)>,
+    /// The plane faces each circle's round may reach over the ball, by the circle's place.
+    reached: Vec<Vec<FaceId>>,
+}
+
+/// Whether [`rings`] answers for `plan`: its circles' rounds meet, so the picks are one blend
+/// whichever asks they come from, and none goes before another.
+pub(crate) fn rings_meet(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<Creased>, InsertError> {
+) -> Result<bool, InsertError> {
+    Ok(meeting(body, plan, asks, budget, cx)?.is_some())
+}
+
+/// The circles of `plan` where a round uses up a straight edge between two arcs, or two circles
+/// touch or their rounds cross; `None` where none does or the plan is not of the class.
+fn meeting(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Rings>, InsertError> {
     let zone = cx.doc.resolution().zone().mm();
     let tol = cx.doc.resolution().approx().mm();
     // perf: one section read a circle, on every plan of two or more ball rims, before the
@@ -204,11 +217,49 @@ pub(crate) fn rings(
     if met.is_empty() {
         return Ok(None);
     }
+    // and those beside it that no pick rounds
+    let picked: BTreeSet<FaceId> = circles.iter().map(|c| c.plane).collect();
+    for (c, r) in circles.iter().zip(&mut reached) {
+        r.extend(run_over(body, c, &picked, zone, budget)?);
+    }
     for c in &circles {
         if !alike(body, asks, c, budget, cx)? {
             return Ok(None);
         }
     }
+    Ok(Some(Rings {
+        circles,
+        met,
+        reached,
+    }))
+}
+
+/// The body less the region of every picked circle, where a picked circle's round uses up an
+/// unpicked straight edge between two of its arcs, or two circles touch or their rounds cross
+/// over the ball between them (module docs); `None`
+/// where neither is so or the plan is not of this class.
+///
+/// # Errors
+///
+/// [`InsertError::Unrolled`] with [`RollWhy::RunsInto`] where the round would run on into an
+/// arc that is not picked, and the crease trim's own refusals ([`take`]);
+/// [`InsertError::Crease`] where a region or a Boolean does not finish.
+pub(crate) fn rings(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Creased>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let Some(Rings {
+        circles,
+        met,
+        reached,
+    }) = meeting(body, plan, asks, budget, cx)?
+    else {
+        return Ok(None);
+    };
     let mut first = None;
     for (overflow, why) in met {
         if let Some(why) = why {
@@ -280,6 +331,7 @@ pub(crate) fn rings(
         tol,
         fill: false,
         walls_of: Vec::new(),
+        tips: Vec::new(),
     };
     // where circles touch, the Boolean's refusal is named for the touch: the body is the rounds
     // cut where they meet, and it is their crossing there that is not made (row PF6453: small
@@ -891,6 +943,60 @@ fn crossing(body: &Brep, a: &Circle1, b: &Circle1, zone: f64, tol: f64) -> Optio
         face: x.ball,
         at: o + at * r,
     })
+}
+
+/// The plane faces cut off `c`'s ball, none of `picked`, whose rims `c`'s round reaches over the
+/// ball (row `PF7338`): it cuts them back as it does the ball, wherever round the circle the
+/// plan began to read its foot.
+fn run_over(
+    body: &Brep,
+    c: &Circle1,
+    picked: &BTreeSet<FaceId>,
+    zone: f64,
+    budget: &mut Budget,
+) -> Result<Vec<FaceId>, InsertError> {
+    let mut out = Vec::new();
+    for x in &c.arcs {
+        let Some(face) = body.face(x.ball) else {
+            continue;
+        };
+        let Surface::Sphere(ball) = face.surface() else {
+            continue;
+        };
+        let (o, band) = (ball.frame().origin(), zone / ball.radius().mm());
+        let Some(own) = seen(c, o) else {
+            continue;
+        };
+        for u in face.uses() {
+            budget.charge(1)?;
+            let Some(e) = body.edge(u.record().edge) else {
+                continue;
+            };
+            let EdgeShape::Curve {
+                curve: Curve::Circle(rim),
+                ..
+            } = e.shape()
+            else {
+                continue;
+            };
+            for f in e.fins().filter_map(|f| body.face(f.face)) {
+                let Surface::Plane(p) = f.surface() else {
+                    continue;
+                };
+                if picked.contains(&f.id()) || out.contains(&f.id()) {
+                    continue;
+                }
+                let n: Vec3 = p.frame().z().into();
+                let solid = f.shell(scx_brep::FaceSide::Front).region().is_solid();
+                let axis = if solid { -n } else { n };
+                let far = fmath::atan2(rim.radius().mm(), (rim.frame().origin() - o).dot(axis));
+                if between(own.axis, axis) - own.foot - far <= band {
+                    out.push(f.id());
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// What lies between arc `last` of the circle on `plane` and the arc that follows it in the

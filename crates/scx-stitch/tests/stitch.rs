@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeShape, EdgeUse, Entity, FaceRecord, LoopRecord, Operand,
-    Origin, RegionId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceRecord, LoopRecord,
+    Operand, Origin, RegionId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -27,7 +27,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_stitch::{Left, StitchError, StitchRefusal, Stitched, Want, stitch};
+use scx_stitch::{Left, Seam, StitchError, StitchRefusal, Stitched, Want, stitch, stitch_along};
 use scx_surface::{Aim, Plane, Surface, curve_curve_gap, point_curve_gap};
 use scx_testkit::bodies::{Kind, generate};
 
@@ -342,6 +342,159 @@ fn edges_are_joined_within_coincidence_and_not_beyond() {
     let apart = run(&[&a, &far]).unwrap();
     assert_eq!(apart.done.body.edges().count(), 8);
     assert!(apart.report.joined.is_empty() && apart.report.left.is_empty());
+}
+
+/// [`stitch_along`] within 0.01: the shells holding faces, the edges and the vertices, with how
+/// many edges were joined; and the body with what was left.
+type Sewn = (([usize; 3], usize), Brep, Vec<Left>);
+
+fn sewn_along(sheets: &[&Brep], seams: &[Seam]) -> Sewn {
+    let doc = Document::default();
+    let mut scratch = Scratch::new();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let gap = Length::from_mm(0.01);
+    let out = stitch_along(sheets, seams, gap, Want::Sheets, &mut cx).unwrap();
+    let body = out.done.body;
+    let shells = body.shells().filter(|s| s.faces().next().is_some());
+    let counts = [
+        shells.count(),
+        body.edges().count(),
+        body.vertices().count(),
+    ];
+    ((counts, out.report.joined.len()), body, out.report.left)
+}
+
+/// The edge of the unit square `s` whose two ends have `on`.
+fn side(s: &Brep, on: impl Fn(Point3) -> bool) -> EdgeId {
+    let whole = |e: &scx_brep::Edge<'_>| e.ends().iter().all(|&v| on(s.vertex(v).unwrap().point()));
+    s.edges().find(whole).unwrap().id()
+}
+
+/// The three pairings of edge `e` of sheets 0, 1 and 2.
+fn three_ways(e: EdgeId) -> [Seam; 3] {
+    [[0, 1], [1, 2], [0, 2]].map(|sheets| Seam {
+        sheets,
+        edges: [e, e],
+    })
+}
+
+/// A seam is decided before a vertex is merged: edges that do not become one keep their own
+/// ends. Three squares 0.009 apart within a gap of 0.01: the outer two are 0.018 apart, so the
+/// middle one has two partners and the three are no one edge. Three in one place are within,
+/// every pair, but their faces have no order round the edge.
+#[test]
+fn a_group_of_seams_that_is_no_one_edge_merges_no_vertex() {
+    let at = |z: f64| sheet(Vec3::new(0.0, 0.0, z));
+    let (a, b, c) = (at(0.0), at(0.009), at(0.018));
+    let right = side(&a, |p| p.x == 1.0);
+    let (counts, _, left) = sewn_along(&[&a, &b, &c], &three_ways(right));
+    assert_eq!(counts, ([3, 12, 12], 0));
+    assert!(
+        matches!(left.as_slice(), [Left::Ambiguous { partners, .. }] if partners.len() == 2),
+        "{left:?}"
+    );
+    let (counts, _, left) = sewn_along(&[&a, &at(0.0), &at(0.0)], &three_ways(right));
+    assert_eq!(counts, ([3, 12, 12], 0));
+    assert_eq!(left.len(), 3, "{left:?}");
+
+    // the first two also share their edge along y = 0: it joins, and takes the end it has in
+    // common with the group's edge with it, and no more
+    let low = side(&a, |p| p.y == 0.0);
+    let mut seams = three_ways(right).to_vec();
+    seams.push(Seam {
+        sheets: [0, 1],
+        edges: [low, low],
+    });
+    let (counts, _, _) = sewn_along(&[&a, &b, &c], &seams);
+    assert_eq!(counts, ([2, 11, 10], 1));
+}
+
+/// One seam given twice, and once more the other way round, is one seam.
+#[test]
+fn a_seam_given_twice_is_one_seam() {
+    let (a, b) = (
+        sheet(Vec3::new(0.0, 0.0, 0.0)),
+        sheet(Vec3::new(0.0, 0.0, 0.009)),
+    );
+    let right = side(&a, |p| p.x == 1.0);
+    let [seam, ..] = three_ways(right);
+    let back = Seam {
+        sheets: [1, 0],
+        edges: [right, right],
+    };
+    for seams in [vec![seam], vec![seam, seam], vec![seam, back, seam]] {
+        let (counts, _, left) = sewn_along(&[&a, &b], &seams);
+        assert_eq!(counts, ([1, 7, 6], 1), "{seams:?}");
+        assert!(left.is_empty(), "{left:?}");
+    }
+}
+
+/// Three squares round one edge, turned a third of a turn from each other: one edge of three
+/// faces, two edges and four vertices fewer.
+#[test]
+fn three_sheets_round_one_seam_share_its_edge() {
+    let a = sheet(Vec3::new(0.0, 0.0, 0.0));
+    let right = side(&a, |p| p.x == 1.0);
+    let turned = |s: f64| {
+        let mut d = sheet_draft(Vec3::new(-1.0, 0.0, 0.0));
+        let half_root_3 = 0.75f64.sqrt();
+        let about = Affine::from_axes(
+            Vec3::new(-0.5, 0.0, s * half_root_3),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(-s * half_root_3, 0.0, -0.5),
+            Point3::new(1.0, 0.0, 0.0),
+        );
+        d.transform(&about, &Document::default()).unwrap();
+        finish(d)
+    };
+    let (b, c) = (turned(1.0), turned(-1.0));
+    let (counts, body, left) = sewn_along(&[&a, &b, &c], &three_ways(right));
+    assert_eq!(counts, ([1, 10, 8], 1));
+    assert!(left.is_empty(), "{left:?}");
+    let mut fins: Vec<usize> = body.edges().map(|e| e.fins().len()).collect();
+    fins.sort_unstable();
+    assert_eq!(fins, [1, 1, 1, 1, 1, 1, 1, 1, 1, 3]);
+}
+
+/// [`stitch_along`]: only the edges named are joined, whatever else lies in one place, and
+/// two sheets share no vertex but at the end of a joined edge.
+#[test]
+fn sheets_are_joined_along_the_seams_given_alone() {
+    let a = sheet(Vec3::new(0.0, 0.0, 0.0));
+    let right = a
+        .edges()
+        .find(|e| {
+            e.ends()
+                .iter()
+                .all(|&v| a.vertex(v).unwrap().point().x == 1.0)
+        })
+        .unwrap()
+        .id();
+    let along = |b: &Brep, seams: &[Seam]| sewn_along(&[&a, b], seams).0;
+    let seam = [Seam {
+        sheets: [0, 1],
+        edges: [right, right],
+    }];
+    // the same square twice, every edge on its twin
+    let twin = sheet(Vec3::new(0.0, 0.0, 0.0));
+    assert_eq!(along(&twin, &[]), ([2, 8, 8], 0));
+    assert_eq!(along(&twin, &seam), ([1, 7, 6], 1));
+    // moved by less than the gap, and by more
+    let near = sheet(Vec3::new(0.0, 0.0, 0.009));
+    assert_eq!(along(&near, &seam), ([1, 7, 6], 1));
+    let far = sheet(Vec3::new(0.0, 0.0, 0.011));
+    assert_eq!(along(&far, &seam), ([2, 8, 8], 0));
+    // turned about the corner (1, 0): one end of the seam in place, the other 0.6 off
+    let mut turned = sheet_draft(Vec3::new(-1.0, 0.0, 0.0));
+    let about = Affine::from_axes(
+        Vec3::new(0.8, 0.6, 0.0),
+        Vec3::new(-0.6, 0.8, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::new(1.0, 0.0, 0.0),
+    );
+    turned.transform(&about, &Document::default()).unwrap();
+    assert_eq!(along(&finish(turned), &seam), ([2, 8, 8], 0));
 }
 
 #[test]

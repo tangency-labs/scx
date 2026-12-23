@@ -461,7 +461,7 @@ fn on_line(
     let Ok(blend) = Blend::new(
         pair,
         ask.blend.spine().clone(),
-        ask.blend.size(),
+        ask.blend.size().clone(),
         ask.blend.section(),
     ) else {
         return Ok(None);

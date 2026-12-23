@@ -1627,6 +1627,7 @@ impl Read {
         Err(OffsetError::Unsupported(
             OffsetUnsupported::TopologyChanges {
                 faces: group.to_vec(),
+                cause: None,
             },
         ))
     }
@@ -2121,7 +2122,10 @@ impl Read {
                     // (which reads only a collapse) does not take it (row `PF5878`).
                     Shrunk::Unbuilt | Shrunk::Unresolved => {
                         return Err(OffsetError::Unsupported(
-                            OffsetUnsupported::TopologyChanges { faces: vec![f] },
+                            OffsetUnsupported::TopologyChanges {
+                                faces: vec![f],
+                                cause: None,
+                            },
                         ));
                     }
                 },
@@ -2472,7 +2476,7 @@ impl Read {
                 _ => {
                     let faces = e.fins().map(|f| f.face).collect();
                     return Err(OffsetError::Unsupported(
-                        OffsetUnsupported::TopologyChanges { faces },
+                        OffsetUnsupported::TopologyChanges { faces, cause: None },
                     ));
                 }
             }

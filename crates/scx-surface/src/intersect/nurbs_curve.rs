@@ -51,8 +51,11 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Resolution;
 use scx_nurbs::{Approach, NurbsCurve};
 
-use super::{Contact, CurveSurfaceHit, Event, Kind, OnSurface, Shape, SidePlane, Target, classify};
-use crate::certificate::{curve_spans, max_ratio};
+use super::strays::{Strip, part_strays};
+use super::{
+    Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Shape, SidePlane, Target, classify,
+};
+use crate::certificate::{curve_spans, curve_spans_sharp, max_ratio};
 use crate::error::SurfaceError;
 use crate::gap::{Aim, GapError, Short, curve_surface_gap};
 use crate::nurbs_invert::{Hb, up};
@@ -203,6 +206,29 @@ pub(super) fn isolate(
     }
     events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
     events.dedup_by(|b, a| a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * EPS * a.t.abs().max(1.0));
+    let strips = || {
+        let strip = |(span, &near): (&Span, &bool)| {
+            let map = Map::Segment {
+                lo: span.lo,
+                hi: span.hi,
+            };
+            forms(&span.net).map(|forms| Strip { forms, map, near })
+        };
+        let ax = &target.axes;
+        let sharp = cut_to(curve_spans_sharp(n, ax.o, [ax.x, ax.y, ax.z]), ce);
+        sharp.iter().zip(&flat).map(strip).collect()
+    };
+    part_strays(
+        c,
+        target,
+        &mut events,
+        None,
+        || None,
+        strips,
+        tol,
+        budget,
+        stop,
+    )?;
     if events.iter().all(|e| e.near) {
         return Ok(OnSurface::Isolated(clip(
             c,
@@ -281,8 +307,8 @@ pub(super) fn isolate(
 ///
 /// The sign change is the curve's only where the end's distance from the surface is beyond
 /// the rounding of an event's distance ([`distance_rounding`]): with no turn in the run, `g`
-/// is monotone from the end to the root, so the curve between them lies no farther from the
-/// surface than the end does. An end on the surface to rounding is where the curve meets it,
+/// is monotone from the end to the root, so the curve between them stays within the tolerance
+/// (module `strays`) and keeps to one side. An end on the surface to rounding is where the curve meets it,
 /// and a root farther on is that rounding, not a crossing (PF3516: a round's rim tangent to a
 /// plane at its start vertex, 1e5 from the origin, read a root 1.17e-5 on, a hair past the
 /// reach, where the rim's height above the plane, 1.1e-11, meets the rounding of its
@@ -370,7 +396,11 @@ pub(super) fn clip_whole(
 /// their knot's point to the bit: the larger error of the two, plus their difference.
 fn spans_over(n: &NurbsCurve<3>, ce: &Extent1d, target: &Target) -> Vec<Span> {
     let ax = &target.axes;
-    let mut all = curve_spans(n, ax.o, [ax.x, ax.y, ax.z]);
+    cut_to(curve_spans(n, ax.o, [ax.x, ax.y, ax.z]), ce)
+}
+
+/// [`spans_over`] of the spans `all` in the target's axes.
+fn cut_to(mut all: Vec<(f64, f64, Vec<Hb>)>, ce: &Extent1d) -> Vec<Span> {
     for i in 1..all.len() {
         let prev = all.get(i - 1).and_then(|(_, _, net)| net.last().copied());
         if let (Some(p), Some((_, _, net))) = (prev, all.get_mut(i))

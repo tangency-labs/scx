@@ -2,6 +2,7 @@
 //! [`classify_point`]: the three steps in order.
 
 use scx_brep::{Brep, Entity, RegionId};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Licence;
 use scx_num::vector3d::{Point3, Vec3};
@@ -9,7 +10,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::near::nearest_region;
 use crate::on::{on_entity, on_kinds};
-use crate::rays::{Cast, RAYS, cast, cast_sampled};
+use crate::rays::{Cast, RAYS, Rays, cast, cast_sampled};
 
 /// Where a point lies against a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,6 +49,25 @@ pub fn classify_point(
     classify_with(body, p, &RAYS, budget, stop)
 }
 
+/// [`classify_point`] for an operation run under `proofs`: a mode that takes the estimate of a
+/// procedural face's net as stated ([`scx_surface::Procedural::stated_estimate`]) reads the face
+/// through it, which the face owes ([`Owed::OffsetFit`](scx_num::cert::Owed::OffsetFit));
+/// [`Proofs::Prove`], and [`classify_point`] always, has the estimate proved first (row PF7071).
+/// Everything else is certified in every mode.
+///
+/// # Errors
+///
+/// As [`classify_point`].
+pub fn classify_point_under(
+    body: &Brep,
+    p: Point3,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<PointClass, BodyqError> {
+    classify_by(body, p, &RAYS, Rays::Certified(proofs), budget, stop)
+}
+
 /// The Sample arm of [`Owed::PointClass`](scx_num::cert::Owed::PointClass) (row PF3769): where
 /// `p` lies against `body` as the pin's `BrepQuery::point_3d_classify` reads it, its rays
 /// meeting each NURBS face by the pin's ray fire (a tree walk and a local f64 solve,
@@ -68,7 +88,7 @@ pub fn classify_point_sampled(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<PointClass, BodyqError> {
-    classify_by(body, p, &RAYS, Some(licence), budget, stop)
+    classify_by(body, p, &RAYS, Rays::Sampled(licence), budget, stop)
 }
 
 /// The region the first ray of [`classify_point_sampled`] reads from `p`, without its
@@ -148,15 +168,15 @@ pub(crate) fn classify_with(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<PointClass, BodyqError> {
-    classify_by(body, p, rays, None, budget, stop)
+    classify_by(body, p, rays, Rays::Certified(Proofs::Prove), budget, stop)
 }
 
-/// [`classify_with`], each ray read by the pin's ray fire where `sampled` lends the licence.
+/// [`classify_with`], each ray's faces read as `read` says.
 fn classify_by(
     body: &Brep,
     p: Point3,
     rays: &[Vec3],
-    sampled: Option<&Licence<'_>>,
+    read: Rays<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<PointClass, BodyqError> {
@@ -184,9 +204,9 @@ fn classify_by(
     // Each ray runs past the far side of the body's box.
     let len = body_box.max_distance_to_point(p) * 1.0625 + 1.0;
     for &d in rays {
-        let read = match sampled {
-            Some(licence) => cast_sampled(licence, body, p, d, len, budget, stop)?,
-            None => cast(body, p, d, len, budget, stop)?,
+        let read = match read {
+            Rays::Sampled(licence) => cast_sampled(licence, body, p, d, len, budget, stop)?,
+            Rays::Certified(proofs) => cast(body, p, d, len, proofs, budget, stop)?,
         };
         if let Cast::Clean(r) = read {
             return Ok(PointClass::In(r.unwrap_or_else(|| body.outside().id())));
@@ -207,7 +227,7 @@ pub(crate) fn each_ray(
     let len = body_box.max_distance_to_point(p) * 1.0625 + 1.0;
     RAYS.iter()
         .map(|&d| {
-            cast(body, p, d, len, budget, stop).map(|c| match c {
+            cast(body, p, d, len, Proofs::Prove, budget, stop).map(|c| match c {
                 Cast::Clean(r) => Some(r.unwrap_or_else(|| body.outside().id())),
                 Cast::Unclean => None,
             })

@@ -39,6 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId};
+use scx_num::Proofs;
 use scx_num::math::EFF_ZERO;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -47,7 +48,7 @@ use scx_surface::Surface;
 use crate::error::OffsetError;
 use crate::faces::offsets_by;
 use crate::join::Offset;
-use crate::surface::offset_over;
+use crate::surface::{Apex, offset_with};
 
 /// The named refusal for the move of `asks` on `body`, if the band check, the side check or
 /// the wall check on the faces `found` (where the join found the change) finds one (module
@@ -145,7 +146,8 @@ pub(crate) fn without_band(
 }
 
 /// Each asked face's surface offset by its distance, for the kinds whose offset is a closed
-/// form (planes, cylinders, cones, spheres, tori); `None` if any face is refused.
+/// form (planes, cylinders, cones, spheres, tori); `None` if any face is refused. A cone is its
+/// closed form whatever the face's old radii, as the join takes it: its rims are met again.
 fn moved_surfaces(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -163,11 +165,12 @@ fn moved_surfaces(
             | Surface::Torus(_) => {}
             _ => return Ok(None),
         }
-        offset_over(
+        offset_with(
             face.surface(),
             along,
-            || face.uv_extent(),
-            aim,
+            (|| face.uv_extent(), None),
+            Apex::Remade,
+            (aim, None, Proofs::Prove),
             &mut budget,
             stop,
         )

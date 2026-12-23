@@ -120,7 +120,7 @@ use crate::replace::{
     Finish, Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, is_analytic,
     loops_hold_read, replace_open,
 };
-use crate::roof::roof_draft;
+use crate::roof::{Roof, roof_draft};
 
 pub(crate) mod contract;
 mod covered;
@@ -429,9 +429,9 @@ pub enum DraftUnsupported {
 /// `PF5888`). With no such plane it gives the body back as it was, after every face is
 /// checked.
 ///
-/// When the replacement refuses because the faces' new surfaces do not close a gap, and the
-/// body is a right prism whose drafted sides meet over the floor before its top, the sides run
-/// on to their ridges and the top is dropped: the roof (`roof` module docs).
+/// Where the body is a right prism whose drafted sides meet over the floor by its top, the sides
+/// run on to their ridges and the top is dropped: the roof (`roof` module docs), chosen from the
+/// drafted planes before anything is replaced.
 ///
 /// A face asked with others that has no drafted surface of its own is left as it was and
 /// named by a [`WarningKind::PickNotHonoured`] warning ([`NotHonoured::NotDrafted`]), the rest
@@ -439,8 +439,8 @@ pub enum DraftUnsupported {
 /// drafts across an edge with no point proved a crease (module docs, "A face with no draft
 /// among others", row `PF3130`).
 ///
-/// The work in the report is [`replace_faces`]' plus the break-through check's surface and
-/// curve-surface intersections.
+/// The work in the report is the roof's reading, [`replace_faces`]' and the break-through check's
+/// surface and curve-surface intersections.
 ///
 /// # Errors
 ///
@@ -619,6 +619,14 @@ fn draft_made(
             draft_faces(b, faces, neutral, pull, angle, cx)
         });
     }
+    // The sides of a right prism may meet and consume its top: the roof route (`roof` module
+    // docs), decided from the drafted planes.
+    // perf: every draft of a prism whose top stays pays one reading of the front, each corner
+    // against its neighbours and each reflex corner against every side.
+    let looked = match roof_draft(body, &with, neutral, pull, cx)? {
+        Roof::Built(roof) => return Ok(*roof),
+        Roof::No { work } => work,
+    };
     // Drafted faces sharing a smooth ruling have no transverse section there: give
     // the common line (`wall`).
     let known = Known {
@@ -635,19 +643,6 @@ fn draft_made(
         definitions: Vec::new(),
     };
     let (replaced, touched) = match replace_open(body, &with, known, cx) {
-        // The sides may meet and consume a face: the roof route (`roof` module docs).
-        Err(
-            e @ LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
-                ..
-            })),
-        ) => {
-            return match roof_draft(body, &with, neutral, pull, cx)? {
-                Some(roof) => Ok(roof),
-                None => {
-                    Err(passed_wall(body, &with, &e)?.map_or(e, |m| DraftRefusal::from(m).into()))
-                }
-            };
-        }
         Err(e) => {
             return Err(passed_wall(body, &with, &e)?.map_or(e, |m| DraftRefusal::from(m).into()));
         }
@@ -693,7 +688,7 @@ fn draft_made(
     Ok(Done::new(
         replaced.body,
         replaced.changes,
-        Report::empty(replaced.report.work + checked),
+        Report::empty(looked + replaced.report.work + checked),
     ))
 }
 
@@ -1423,9 +1418,10 @@ fn passed_wall(
     e: &LocalError,
 ) -> Result<Option<MissedWall>, LocalError> {
     let named: BTreeSet<FaceId> = match e {
-        LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose { faces })) => {
-            faces.iter().copied().collect()
-        }
+        LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
+            faces,
+            ..
+        })) => faces.iter().copied().collect(),
         LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::Section {
             edge, ..
         })) => body

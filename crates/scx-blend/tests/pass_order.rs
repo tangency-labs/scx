@@ -24,13 +24,13 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, RollRefusedWhy, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::Scope;
-use scx_make::{block, sphere};
+use scx_make::{block, cylinder, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -166,11 +166,11 @@ fn post_holds(r: f64) -> f64 {
 
 /// What a round of radius `a` holds at a square corner beside its walls' whole runs, along an
 /// upright rounded `q`. `same`: both bend one way, so the round turns inside the upright's,
-/// which no ball larger than `q` does: the tight corner's patch, `a ((a^2 - q^2) + q^2 pi / 4)
-/// / 3` in the square of side `a` (at `a = q` the ball's `pi a^3 / 12`).
+/// which no ball larger than `q` does: past it the upright's ball rolls on along the crease of the
+/// two walls' rounds (`scx_testkit::tight_corner`; at `a = q` the ball's `pi a^3 / 12`).
 fn corner_holds(a: f64, q: f64, same: bool) -> f64 {
     if same && a > q {
-        return a * (a * a - q * q + q * q * FRAC_PI_4) / 3.0 - 2.0 * S * a * a * a;
+        return scx_testkit::tight_corner::holds(a, q, FRAC_PI_2) - 2.0 * S * a * a * a;
     }
     let m = if same { -M } else { M };
     FRAC_PI_2 * (S * q * a * a + m * a * a * a) - 2.0 * S * a * a * q
@@ -751,4 +751,77 @@ fn a_tight_arc_beside_a_notch_is_rounded_with_its_neighbours() {
     let takes = 5.0 * S + 320.0 * S + corner_holds(2.0, 1.0, true);
     let truth = 8000.0 - notch_takes(1.0) - takes;
     all_right(&[("tight arc and notch".to_owned(), &body, &asks, truth, 1e-8)]);
+}
+
+/// The slab `long` with a half pipe 4 long and of radius 2 sunk in its top along x at each of
+/// `slots`, and a post 6 by 6 by 8 at x 0.
+fn slotted(long: f64, slots: &[f64]) -> Brep {
+    let base = posted(&slab(long), [0.0, 0.0]);
+    slots.iter().fold(base, |b, x| {
+        let at = Frame::new(Point3::new(x - 2.0, 0.0, 0.0), Vec3::X, Vec3::Z).unwrap();
+        let pipe = with_cx(Proofs::Prove, |cx| {
+            cylinder(&at, mm(2.0), mm(4.0), cx).unwrap().body
+        });
+        joined(&b, &pipe, BooleanOp::Subtract)
+    })
+}
+
+/// A half pipe's end wall meets its floor in a half circle, whose round's seam leaves the plane
+/// the top's round is wrapped in, so its group is built again in one call (row `PT67f`). Two
+/// such pipes apart cost one second start, not one each (row `PF7456`), and a post beside them
+/// keeps its own order.
+#[test]
+fn two_half_pipes_start_again_once_beside_a_post() {
+    const LONG: f64 = 80.0;
+    const R: f64 = 0.25;
+    let run = |slots: &[f64], post: bool, turned: bool, proofs: Proofs| {
+        let body = slotted(LONG, slots);
+        // the half circles too, whose ends are on the top
+        let mut parts: Vec<Vec<EdgeId>> = (slots.iter())
+            .map(|&x| over(&body, [x, 0.0], 2.0, Some(0.0)))
+            .collect();
+        assert!(parts.iter().all(|p| p.len() == 6));
+        if post {
+            parts.push(post_edges(&body, [0.0, 0.0]));
+        }
+        if turned {
+            parts.reverse();
+        }
+        let asks: Vec<BlendAsk> = parts.into_iter().map(|e| round(e, R)).collect();
+        with_cx(proofs, |cx| {
+            let out = blend_with(&body, &asks, &BlendOptions::default(), cx).unwrap();
+            let found = scx_check::check(&out.done.body, cx, Scope::Full).unwrap();
+            assert!(found.list.is_empty(), "{:?}", found.list);
+            let debt = sampled_warnings(&out.done.body);
+            let retried = (debt.iter()).any(|w| {
+                matches!(
+                    w.kind,
+                    WarningKind::Sampled {
+                        owed: Owed::ScxRetry
+                    }
+                )
+            });
+            (vol(&out.done.body), retried, out.done.report.work)
+        })
+    };
+    let bare = 200.0 * LONG + 288.0;
+    let (one, retried, work) = run(&[12.0], false, false, Proofs::Sample);
+    assert!(retried);
+    let (two, retried, both) = run(&[12.0, 40.0], false, false, Proofs::Sample);
+    assert!(retried);
+    let twice = 2.0 * (one - bare);
+    assert!((two - bare - twice).abs() < 1e-8, "{two}, {one}");
+    // two starts are about twice one pipe's work, three about three times (3.1 before PF7456):
+    // held halfway between
+    assert!(2 * both <= 5 * work, "work {both}, one pipe {work}");
+    for (turned, proofs) in [
+        (false, Proofs::Sample),
+        (true, Proofs::Sample),
+        (true, Proofs::Prove),
+    ] {
+        let (all, retried, _) = run(&[12.0, 40.0], true, turned, proofs);
+        assert!(retried);
+        let post = all - two;
+        assert!((post - post_holds(R) + 288.0).abs() < 1e-8, "{post}");
+    }
 }

@@ -270,6 +270,24 @@ pub fn vector_bound_kinked<const D: usize>(
     if by_q.is_nan() { by_d } else { by_d.min(by_q) }
 }
 
+/// `|D|` over a piece `[a, b]` of length at most `h` from the jets of a continuous `D` whose
+/// first derivative may jump inside it, any number of times and by any amount, `d` enclosing
+/// the derivative on each side of every jump (row PF7538): the ends' bound and
+/// `h |w| / 4`, `w` the widths of the coordinates of `D'`, or the direct enclosure where that is
+/// less. The second derivative is not read.
+///
+/// A coordinate `g` with `g'` in an interval of width `w` departs from its chord at `t` by
+/// `((b - t) (g(t) - g(a)) - (t - a) (g(b) - g(t))) / (b - a)`. Each difference is its run times
+/// a value of that interval, so the departure is at most `(t - a) (b - t) w / (b - a)`.
+#[must_use]
+pub fn vector_bound_lipschitz<const D: usize>(d: [Jet2; D], ends: (Ivl, Ivl), h: f64) -> f64 {
+    let end = ends.0.mag().max(ends.1.mag());
+    let w = norm(d.map(|j| Ivl::new(0.0, round_up(j.d1.hi - j.d1.lo)))).mag();
+    let by_slope = round_up(end + round_up(round_up(h * w) / 4.0));
+    let b = by_slope.min(norm(d.map(|j| j.f)).mag());
+    if b.is_nan() { f64::INFINITY } else { b }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,6 +395,21 @@ mod tests {
         let b = vector_bound(d, (at(0.0), at(h)), h);
         let truth = 2.0 * crate::fmath::sin(h / 2.0);
         assert!(b >= truth && b <= truth * 1.05, "{b} against {truth}");
+    }
+
+    /// Row PF7538: the same corner with the jump not stated. The slopes' own width holds it,
+    /// tight, where the plain chord bound misses the middle.
+    #[test]
+    fn a_corner_is_held_by_its_slopes_width() {
+        let j = Jet2 {
+            f: Ivl::new(0.0, 2.0),
+            d1: Ivl::new(-0.5, 0.5),
+            d2: Ivl::from(0.0),
+        };
+        let ends = (Ivl::from(0.5), Ivl::from(0.5));
+        let b = vector_bound_lipschitz([j], ends, 2.0);
+        assert!((1.0..1.0 + 1e-14).contains(&b), "{b}");
+        assert!(vector_bound([j], ends, 2.0) < 1.0);
     }
 
     /// A first derivative that jumps inside the piece (row PF1756): `g(t) = 1 - |t| / 2` over

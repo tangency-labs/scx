@@ -333,7 +333,7 @@ fn the_other_offsets_have_no_identity() {
     );
     let width = Size::ChordWidth(mm(1.0));
     assert_eq!(
-        off(&along(width, Section::Circle), mm(0.5)),
+        off(&along(width.clone(), Section::Circle), mm(0.5)),
         Err(OffsetBlendError::NoIdentity {
             cause: NoIdentityCause::Size(width)
         })

@@ -69,8 +69,9 @@ pub(crate) fn cut_error(largest: f64, degrees: impl IntoIterator<Item = usize>) 
 /// A flat edge proved on a face ([`flat_on`]).
 #[derive(Debug, Clone)]
 pub(crate) struct FlatOn {
+    /// The edge's pcurve on the face, the one the rest is proved of.
+    pub pcurve: Arc<NurbsCurve<2>>,
     /// The largest distance of its image from the edge at the same parameter, proved.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the tests
     pub off: f64,
     /// The largest angle between the face's normal and [`Self::normal`], proved, radians.
     #[cfg_attr(not(test), allow(dead_code))] // read by the tests
@@ -110,10 +111,9 @@ pub(crate) fn flat_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FlatOn, FlatMiss> {
-    let net: &NurbsSurface<3> = match surface {
-        Surface::Nurbs(n) => n,
-        _ => return Err(FlatMiss::NoNet),
-    };
+    if !matches!(surface, Surface::Nurbs(_)) {
+        return Err(FlatMiss::NoNet);
+    }
     let tol = res.approx().mm();
     let unit = |v: Vec3| v.normalized().map(scx_num::math::UnitVec3::as_vec);
     let (h0, h1) = (x - p, q - x);
@@ -131,20 +131,51 @@ pub(crate) fn flat_on(
     if !(cross.length() * tol > stray * size) {
         return Err(FlatMiss::Handles);
     }
-    let (Some(mut normal), Some(ahead)) = (unit(cross), unit(d0 + d1)) else {
+    let (Some(normal), Some(ahead)) = (unit(cross), unit(d0 + d1)) else {
         return Err(FlatMiss::Handles);
     };
     if !(ahead.dot(d0) > stray && ahead.dot(d1) > stray) {
         return Err(FlatMiss::Handles);
     }
-    let most = tol / size;
     let knots =
         KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).map_err(|_| FlatMiss::Handles)?;
     let points = [p, x, q].map(Point3::to_array).to_vec();
     let edge = NurbsCurve::new(knots, points, None).map_err(|_| FlatMiss::Handles)?;
     let over = Extent1d::new(0.0, 1.0).ok_or(FlatMiss::Handles)?;
+    let edge = Curve::Nurbs(Arc::new(edge));
+    flat_along(
+        surface,
+        (&edge, over),
+        (normal, ahead, size),
+        res,
+        budget,
+        stop,
+    )
+}
+
+/// The plane `curve` over `over` proved on the net `surface` as [`flat_on`] proves its
+/// quadratic: `normal` its plane's unit normal, either way, `ahead` a unit direction it runs
+/// forward along everywhere, and `size` the length over which the net's tangent plane may
+/// leave the curve's by at most the tolerance. A swept turn's arc on a floor stored as a net is
+/// held so ([`crate::corner`], row `PF7014`): the ball about it touches the net all along.
+///
+/// # Errors
+///
+/// [`FlatMiss`], naming what does not hold.
+pub(crate) fn flat_along(
+    surface: &Surface,
+    (curve, over): (&Curve, Extent1d),
+    (normal, ahead, size): (Vec3, Vec3, f64),
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FlatOn, FlatMiss> {
+    let tol = res.approx().mm();
+    if !matches!(surface, Surface::Nurbs(_)) {
+        return Err(FlatMiss::NoNet);
+    }
     let fit = spline_pcurve(
-        &Curve::Nurbs(Arc::new(edge)),
+        curve,
         surface,
         over,
         PcurveAim::within(tol),
@@ -157,10 +188,46 @@ pub(crate) fn flat_on(
         PcurveFitError::Stopped => FlatMiss::Stopped,
         _ => FlatMiss::OffFace,
     })?;
-    let spans = bezier_spans(&fit.pcurve).ok_or(FlatMiss::Unproved)?;
-    let degree = fit.pcurve.degree();
+    let (turn, normal) = held_normal(
+        surface,
+        &fit.pcurve,
+        (normal, ahead, tol / size),
+        budget,
+        stop,
+    )?;
+    Ok(FlatOn {
+        pcurve: fit.pcurve,
+        off: fit.bound,
+        turn,
+        normal,
+    })
+}
+
+/// The largest angle between the net `surface`'s normal along the pcurve `pcurve` and the unit
+/// `normal`, proved at most `most`, and `normal` on the side of the net's own `S_u x S_v`; the
+/// lifted curve proved to run forward along `ahead` (module docs). The pcurve is polynomial.
+///
+/// # Errors
+///
+/// [`FlatMiss`], naming what does not hold.
+pub(crate) fn held_normal(
+    surface: &Surface,
+    pcurve: &NurbsCurve<2>,
+    (mut normal, ahead, most): (Vec3, Vec3, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(f64, Vec3), FlatMiss> {
+    let net: &NurbsSurface<3> = match surface {
+        Surface::Nurbs(n) => n,
+        _ => return Err(FlatMiss::NoNet),
+    };
+    if pcurve.weights().is_some() {
+        return Err(FlatMiss::Unproved);
+    }
+    let spans = bezier_spans(pcurve).ok_or(FlatMiss::Unproved)?;
+    let degree = pcurve.degree();
     let largest = |k: usize| {
-        let all = fit.pcurve.points().iter();
+        let all = pcurve.points().iter();
         all.filter_map(|c| c.get(k))
             .fold(0.0_f64, |m, x| m.max(x.abs()))
     };
@@ -169,7 +236,7 @@ pub(crate) fn flat_on(
     let mut pieces = Vec::with_capacity(spans.len());
     for span in spans.iter().rev() {
         let axis = |k: usize| -> Option<Bounded> {
-            // the fit is polynomial (its weights are 1)
+            // the pcurve is polynomial (its weights are 1)
             let c = span
                 .iter()
                 .map(|(h, _)| h.get(k).copied())
@@ -232,11 +299,7 @@ pub(crate) fn flat_on(
             ));
         }
     }
-    Ok(FlatOn {
-        off: fit.bound,
-        turn,
-        normal,
-    })
+    Ok((turn, normal))
 }
 
 /// The angle between the net `surface`'s normal at `uv` and `normal`, measured; `None` where it

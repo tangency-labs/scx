@@ -469,6 +469,7 @@ pub(super) fn solve(
         let (curve, over) = about_axis(&balls, a, b)?;
         let support = body.face(g).ok_or(CornerError::Faces)?.surface();
         contacts.push(Contact {
+            on_face_stands: None,
             face: g,
             on_corner: pcurve_of(&curve, &torus, over, res).map_err(CornerError::Pcurve)?,
             on_face: pcurve_of(&curve, support, over, res).map_err(CornerError::Pcurve)?,

@@ -8,7 +8,8 @@
 use core::f64::consts::PI;
 
 use scx_brep::Brep;
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_local::GapCause;
+use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, offset_faces};
 
 use crate::sc_b11::{
     chamfer, extrude_xy, face_at, mm, polygon, sound, sphere, union, vol, with_cx,
@@ -105,7 +106,15 @@ fn a_ball_reaching_a_landing_joined_across_a_step_declines_the_landing() {
     let ball = face_at(&b, [18.0, c[1], 5.0]);
     match with_cx(|cx| offset_faces(&b, &[(tread, mm(d)), (ball, mm(d))], Join::Extend, cx)) {
         Ok(made) => sound("tread and ball", &made.body),
-        Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {}
+        // The riser is left half a zone tall: an edge of it is what goes.
+        Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+            cause: Some(TopologyCause::Gap(GapCause::EdgeVanishes { edge })),
+            ..
+        })) => {
+            let edge = b.edge(edge).unwrap();
+            let tall = edge.start().point().distance(edge.end().point());
+            assert!((tall - 3.0 * zone).abs() <= 1e-9, "{tall}");
+        }
         Err(e) => panic!("{e:?}"),
     }
 }

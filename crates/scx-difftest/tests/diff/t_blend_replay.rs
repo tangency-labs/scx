@@ -3078,12 +3078,20 @@ fn box_diff_cyl(cs: &mut Vec<Case>) {
 
 /// #24283's `17346` corpus cases (the pin records their blends' operands as built steps, so
 /// `t_fillets` cannot replay them): a round larger than the corner cylinder it runs past, built
-/// here from scx's own block and boolean, judged against each case's closed-form volume.
+/// here from scx's own block and boolean, judged against the volume of the corner's own ball rolled
+/// on along the crease of the larger rounds (`scx_testkit::tight_corner`). The pin's patch there is
+/// no ball's (row `PF7558`, bug:pin-tight-corner-not-a-ball): 14139.952832593 and 14204.941040741
+/// for the pocket, 15341.179788058 for the box.
 fn tight_corners(cs: &mut Vec<Case>) {
+    use scx_testkit::tight_corner::holds;
     let f = "fillets/17346";
+    let square = std::f64::consts::FRAC_PI_2;
+    let spandrel = |r: f64| (1.0 - std::f64::consts::FRAC_PI_4) * r * r;
     // the 40 x 20 x 20 block with the 20 x 10 x 10 pocket open at its front and top, its two
     // vertical corners rounded 2, then the floor's tangent chain rounded `big`
-    for (big, v) in [(4.0, 14_139.952_832_593_157), (5.0, 14_204.941_040_741_447)] {
+    for big in [4.0, 5.0] {
+        let along = (40.0 - 4.0 * big) * spandrel(big);
+        let v = 14_000.0 + 20.0 * spandrel(2.0) + along + 2.0 * holds(big, 2.0, square);
         case(
             cs,
             format!("{f}-pocket-floor-round-r{big}-over-r2-corners"),
@@ -3118,10 +3126,11 @@ fn tight_corners(cs: &mut Vec<Case>) {
         );
     }
     // its convex dual: the block's four vertical edges rounded 2, then its whole top loop 5
+    let takes = 80.0 * spandrel(2.0) + 80.0 * spandrel(5.0) + 4.0 * holds(5.0, 2.0, square);
     case(
         cs,
         format!("{f}-convex-box-top-round-r5-over-r2-corners"),
-        || {
+        move || {
             go(|| {
                 let b = bx([0.0; 3], [40.0, 20.0, 20.0]);
                 let c = 2.0 * (1.0 - 1.0 / 2f64.sqrt());
@@ -3151,7 +3160,7 @@ fn tight_corners(cs: &mut Vec<Case>) {
                             5.0,
                         ),
                     ],
-                    &Want::Volume(15_341.179_788_058_147, 1e-9),
+                    &Want::Volume(16_000.0 - takes, 1e-9),
                 ))
             })
         },
@@ -5653,9 +5662,11 @@ fn step_by_drafted_spline(draft: f64, bulge: f64) -> Brep {
 /// procedural (row PF2016; main refused `Trace { Procedural }`).
 #[test]
 fn a_step_corner_beside_a_drafted_spline_wall_is_set_back_along_its_lines() {
-    // (draft, bulge, K, the pin's volume)
+    // (draft, bulge, K, the pin's volume). At `K` 0.3 the pair's round goes past `K`'s, a
+    // tighter corner: the pin's 1033.283532830 less the 1.41554e-4 its patch there leaves over
+    // the ball rolled (row PF7558, docs/12 `pin-tight-corner-not-a-ball`)
     for (draft, bulge, k, pin) in [
-        (-0.05, 2.0, 0.3, 1_033.283_532_830_361),
+        (-0.05, 2.0, 0.3, 1_033.283_391_276_564),
         (-0.05, 2.0, 1.0, 1_034.586_792_898_896),
         (-0.05, 0.0, 1.0, 923.108_191_907_046),
         (0.0, 2.0, 1.0, 1_012.955_408_646_423),

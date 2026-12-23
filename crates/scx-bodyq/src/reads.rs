@@ -33,6 +33,7 @@ use scx_brep::{
     UseGeom, UvSide,
 };
 use scx_curve::{Curve, Curve2, Line};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -885,7 +886,9 @@ pub fn face_line_hits(
         .uv_box()
         .ok_or(BodyqError::Defect(BodyqDefect::NoUvBox { face }))?;
     // A procedural face is met through its net (PF1474), as `pick` meets it.
-    let (target, _gap) = read_as(f.surface(), &se, body.resolution().zone().mm());
+    let zone = body.resolution().zone().mm();
+    let (target, _gap) = read_as(f.surface(), &se, zone, Proofs::Prove, budget, stop)
+        .map_err(|e| BodyqError::of_surface(e, face))?;
     let found = intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop)
         .map_err(|e| BodyqError::of_surface(e, face))?;
     let mut out = Vec::new();

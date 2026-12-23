@@ -247,7 +247,15 @@ fn net_hits(c: &Curve, ce: Extent1d) -> Result<Vec<CurveSurfaceHit>, SurfaceErro
     let s = spindle();
     assert!(!reads_exactly_along(c, &ce, &s, res()));
     let se = half_turn(&s);
-    let (net, gap) = read_as(&s, &se, TOL);
+    let (net, gap) = read_as(
+        &s,
+        &se,
+        TOL,
+        scx_num::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert!(matches!(*net, Surface::Nurbs(_)));
     intersect_curve(
         c,

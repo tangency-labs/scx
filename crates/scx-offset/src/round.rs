@@ -37,6 +37,10 @@
 //! circular section), and the executive's gate on the result (no two faces passing through
 //! each other: tubes of edges far apart that collide are `TopologyChanges`).
 //!
+//! **A convex polyhedron grown** has every piece in closed form, and is written so
+//! ([`crate::convex_round`]): the steps above need the moved faces of a corner to meet in one
+//! point, which those of four or more in general do not.
+//!
 //! **A subset of faces** (§6f): only an edge between two asked faces can part; an edge
 //! between an asked face and an unasked one is closed by extending the unasked face, which
 //! the extended join already does, and a tube ends on the unasked face (the blend's end on
@@ -57,7 +61,7 @@ use std::collections::BTreeMap;
 
 use scx_blend::{BlendAsk, BlendOptions, Breaker, InsertError, Size, TurnChoice};
 use scx_bodyq::{BodyqError, ConvexAlong, TubeRegularity, convex_along, tube_regularity};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide};
 use scx_num::fmath::tan;
 use scx_num::units::Length;
@@ -70,7 +74,7 @@ use crate::join::{Offset, extend, gate};
 /// The angle (radians) below which two faces across an edge are tangent and their offsets
 /// do not part. A gap left unrounded below it is at most `d (1 / cos(a / 2) - 1)`, about
 /// `1.3e-9 d`.
-const SMOOTH: f64 = 1e-4;
+pub(crate) const SMOOTH: f64 = 1e-4;
 
 /// `body` with `asks` offset and joined by [`Join::Round`](crate::Join::Round) (module docs).
 /// The work is the extended join's plus the blend's.
@@ -82,7 +86,15 @@ pub(crate) fn round(
     if let Some(face) = apex(body, asks) {
         return Err(OffsetError::Unsupported(OffsetUnsupported::Apex { face }));
     }
-    let ext = extend(body, asks, cx)?;
+    // A convex polyhedron grown is written piece by piece, whatever its corners.
+    let read = crate::convex_round::convex(body, asks, cx.stop)?;
+    if let Some(plan) = read.plan {
+        let mut made = crate::convex_round::grown(body, &plan, cx)?;
+        made.report.extend(Report::empty(read.work));
+        return Ok(made);
+    }
+    let mut ext = extend(body, asks, cx)?;
+    ext.report.extend(Report::empty(read.work));
     let tubes = gaps(body, asks, cx)?;
     tubes_regular(body, &tubes, cx)?;
     let tubes: Vec<(EdgeId, f64)> = tubes.iter().map(|&(e, r, _)| (e, r)).collect();
@@ -107,7 +119,7 @@ pub(crate) fn round(
         if kept.is_empty() {
             let faces = fins(body, e).map_or_else(Vec::new, |[a, b]| vec![a, b]);
             return Err(OffsetError::Unsupported(
-                OffsetUnsupported::TopologyChanges { faces },
+                OffsetUnsupported::TopologyChanges { faces, cause: None },
             ));
         }
         pieces.extend(kept.into_iter().map(|p| (p, r)));
@@ -154,7 +166,7 @@ pub(crate) fn round(
                     }
                     Breaker::Fill { .. } => Vec::new(),
                 };
-                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces })
+                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, cause: None })
             }
             e => OffsetError::Round(e),
         })?;

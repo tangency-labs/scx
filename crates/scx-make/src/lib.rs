@@ -42,6 +42,7 @@ mod error;
 mod extrude;
 mod face;
 mod face_nurbs;
+mod flat_side;
 // MK7a's frames live in scx-surface (research 77 PK3b) and are re-exported here.
 use scx_brep::op::{Cx, Outcome, OwedMark, Warning, WarningKind, marked, note_owed};
 use scx_brep::{Brep, Changes, Entity, RegionId};

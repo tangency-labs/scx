@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point cut_only
   note The post cut across, no blend.
@@ -962,8 +962,7 @@ point slot_mouth
   expect match
 
 point slot_mouth_nurbs
-  note NURBS twin of slot_mouth: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body). Failure: scx gives 5916.083081, 0.611 over, and states an error of 0.26 (PF7233). The pin's 5915.430786 is the same mouth mitred, also derived.
-  row PF7233
+  note NURBS twin of slot_mouth: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body), which scx gives since PF7014. The pin's 5915.430786 is the same mouth mitred, also derived.
   mode sample
   param blend round
   param nurbs on
@@ -974,10 +973,7 @@ point slot_mouth_nurbs
   param tool slot
   param wall plain
   pin {"area":1973.6170286812596,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":5915.430786018323}
-  expect known
-  scx {"area":1973.5641445233496,"edges":61,"faces":23,"outcome":"warned","rank":3,"vertices":40,"volume":5916.0830809054605}
-  twin scx PF7233 patches,shape right=analytic
-  equivalence required the images are the same faces, so the round is one solid: nurbs off is at the volume derived by integration, nurbs on is 0.611 mm3 over it and parts from it round the back's two uprights
+  expect match
 
 point slot_mouth_seam_on_floor
   note slot_mouth with the seam ending on the slot's floor arc: the same solid.
@@ -994,8 +990,7 @@ point slot_mouth_seam_on_floor
   expect match
 
 point slot_mouth_seam_on_floor_nurbs
-  note NURBS twin of slot_mouth_seam_on_floor: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body). Failure: scx gives 5916.083081, 0.611 over, and states an error of 0.26 (PF7233). The pin's 5915.430786 is the same mouth mitred, also derived.
-  row PF7233
+  note NURBS twin of slot_mouth_seam_on_floor: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body), which scx gives since PF7014. The pin's 5915.430786 is the same mouth mitred, also derived.
   mode sample
   param blend round
   param nurbs on
@@ -1006,7 +1001,6 @@ point slot_mouth_seam_on_floor_nurbs
   param tool slot
   param wall plain
   pin {"area":1973.6170571875439,"edges":34,"faces":14,"outcome":"valid","rank":4,"vertices":22,"volume":5915.4307860183235}
-  expect known
-  scx {"area":1973.5641445224596,"edges":63,"faces":24,"outcome":"warned","rank":3,"vertices":41,"volume":5916.083080905461}
-  twin scx PF7233 patches,shape right=analytic
-  equivalence required the images are the same faces, so the round is one solid: nurbs off is at the volume derived by integration, nurbs on is 0.611 mm3 over it and parts from it round the back's two uprights
+  expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face (16 faces each); the patch count differs only because the comparison does not read two faces of the NURBS body as one surface where it does the analytic ones (PF6041), not because either body differs

@@ -64,10 +64,11 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
 use core::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use scx_curve::Curve;
 use scx_curve::arcs::{ArcTrig, Arcs};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::eft::two_prod;
@@ -95,6 +96,7 @@ use crate::invert::{self, Closest, Inversion, Periods};
 
 pub(crate) mod base;
 mod blend;
+
 mod draft;
 pub(crate) mod dual;
 mod fold;
@@ -107,6 +109,7 @@ mod same_revolution;
 mod screw;
 mod screwed;
 mod series;
+mod smoothness;
 mod turned_twin;
 
 use base::{Depth, Top};
@@ -133,6 +136,7 @@ pub use screwed::{
     ScrewedOffset, Separator, as_screw, continued_along_profile, controls_in_meridian,
     meridian_rail, net_screw, offset_screwed, screw_line,
 };
+pub use smoothness::Smoothness;
 pub use turned_twin::{RevolutionTwin, revolution_twin};
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
@@ -579,6 +583,29 @@ fn turn_controls<T: Ring>(k0: i64, k1: i64, root_half: T) -> (Vec<f64>, Vec<(T, 
     (knots, ctrl)
 }
 
+/// The arcs of a turn an exact net covers along a direction.
+#[derive(Clone, Copy, Debug)]
+enum Cover {
+    /// The whole quarter arcs `k0..k1` ([`turn_controls`]).
+    Quarters(i64, i64),
+    /// This range alone, an end a rounding past a break on the arc before it
+    /// ([`Arcs::bezier`]).
+    Range(Extent1d),
+}
+
+/// The unit circle's controls over `cover`: `(knots, (c, s, w))`.
+fn cover_controls<T: Ring>(cover: Cover, root_half: T) -> (Vec<f64>, Vec<(T, T, T)>) {
+    match cover {
+        Cover::Quarters(k0, k1) => turn_controls(k0, k1, root_half),
+        Cover::Range(range) => {
+            let (knots, ctrl) = TURN.bezier(range.min(), range.max());
+            let pad = |x: f64| T::lift(x).join_padded(T::lift(x), ARC_PAD);
+            let ctrl = ctrl.iter().map(|&(c, s, w)| (pad(c), pad(s), pad(w)));
+            (knots, ctrl.collect())
+        }
+    }
+}
+
 /// The quarter arcs `t` (radians) is a whole number of, to four roundings.
 fn quarters_of(t: f64) -> Option<i64> {
     let k = (t / FRAC_PI_2).round();
@@ -630,23 +657,25 @@ fn conic_fits(range: Extent1d) -> bool {
 /// knots at the breaks), each coordinate and weight padded by [`ARC_PAD`] in a ring of ranges
 /// for the rounding of their `f64` construction.
 fn arc_controls<T: Ring>(o: Point3<T>, a: Vec3, b: Vec3, range: Extent1d) -> Controls<T> {
-    let (knots, ctrl) = TURN.bezier(range.min(), range.max());
-    let pad = |x: f64| T::lift(x).join_padded(T::lift(x), ARC_PAD);
+    let (knots, ctrl) = cover_controls(Cover::Range(range), T::lift(1.0));
     let (a, b) = (a.map(T::lift), b.map(T::lift));
     Controls {
         degree: 2,
         knots,
-        pts: ctrl
-            .iter()
-            .map(|&(c, s, _)| o + a * pad(c) + b * pad(s))
-            .collect(),
-        w: ctrl.iter().map(|&(_, _, w)| pad(w)).collect(),
+        pts: ctrl.iter().map(|&(c, s, _)| o + a * c + b * s).collect(),
+        w: ctrl.iter().map(|&(_, _, w)| w).collect(),
     }
 }
 
 /// The rounding allowed each unit-circle coordinate and weight of a part arc's controls
 /// ([`Arcs::bezier`]: a handful of `f64` operations on values of at most 2): 16 roundings.
 const ARC_PAD: f64 = 16.0 * f64::EPSILON;
+
+/// The most, in radians, the arcs of a net run on past their breaks may be off the definition at
+/// the same parameter, along one direction, both ends of it together ([`Arcs::runs_on`]). It is
+/// an allowance for that angle alone, given to each direction by itself; the rounding of
+/// evaluating the arc comes on top of it.
+const SAME_UV: f64 = 4.0 * f64::EPSILON;
 
 impl Profile {
     /// The generator `curve` over `range` (in the curve's own parameter: radians for a
@@ -777,8 +806,8 @@ impl Profile {
     }
 
     /// The control data over the range, or (a conic) over the quarter arcs `quarters`.
-    fn controls<T: Ring>(&self, root_half: T, quarters: Option<(i64, i64)>) -> Controls<T> {
-        self.controls_from(root_half, quarters, |p| p.map(T::lift))
+    fn controls<T: Ring>(&self, root_half: T, over: Option<Cover>) -> Controls<T> {
+        self.controls_from(root_half, over, |p| p.map(T::lift))
     }
 
     /// [`Profile::controls`] with each point the definition states read by `place`: a line's or
@@ -786,7 +815,7 @@ impl Profile {
     fn controls_from<T: Ring>(
         &self,
         root_half: T,
-        quarters: Option<(i64, i64)>,
+        over: Option<Cover>,
         place: impl Fn(Point3) -> Point3<T>,
     ) -> Controls<T> {
         match &self.shape {
@@ -801,10 +830,11 @@ impl Profile {
                 }
             }
             Shape::Closed(Closed::Conic { o, a, b }) => {
-                let Some((k0, k1)) = quarters.or_else(|| self.quarters()) else {
+                let whole = || self.quarters().map(|(k0, k1)| Cover::Quarters(k0, k1));
+                let Some(over) = over.or_else(whole) else {
                     return arc_controls(place(*o), *a, *b, self.range);
                 };
-                let (knots, ctrl) = turn_controls(k0, k1, root_half);
+                let (knots, ctrl) = cover_controls(over, root_half);
                 let (o, a, b) = (place(*o), a.map(T::lift), b.map(T::lift));
                 Controls {
                     degree: 2,
@@ -1815,13 +1845,12 @@ struct NetData<T> {
 fn net_data<T: Trig>(
     def: &Definition,
     root_half: T,
-    uq: Option<(i64, i64)>,
-    vq: Option<(i64, i64)>,
+    uq: Option<Cover>,
+    vq: Option<Cover>,
 ) -> NetData<T> {
     match def {
         Definition::Revolution(r) => {
-            let (k0, k1) = uq.unwrap_or((0, 4));
-            let (knots, turn) = turn_controls(k0, k1, root_half);
+            let (knots, turn) = cover_controls(uq.unwrap_or(Cover::Quarters(0, 4)), root_half);
             let g = r.profile.controls(root_half, vq);
             let mut pts = Vec::with_capacity(turn.len() * g.pts.len());
             let mut w = Vec::with_capacity(pts.capacity());
@@ -1891,38 +1920,55 @@ fn net_data<T: Trig>(
 }
 
 /// Each pole of revolution `r` ([`Revolution::poles`]: an end of the generator on the axis)
-/// made one point of its net `f`: the column of that end, every turned copy of the end's
-/// control point, takes its first row's point (row PF3210). Turned in `f64`, an end that is on
-/// the axis only to within rounding gives copies spread by that rounding (2e-11 at 2e5 mm), a
-/// net whose side is nearly but not one point, which a reader of the net (a STEP file of
-/// the body) takes for a nearly singular side. The copies' spread is within the pole's own
-/// test of the first ([`Revolution::poles`]), so no point moves past it, and the gap from the
-/// exact net that [`build`] bounds holds the move. A column whose copies are further apart
-/// (a generator whose first control point is not its end) is left as it is.
-fn joined_poles(r: &Revolution, f: &mut NetData<f64>) {
-    let (range, cols) = (r.profile.range, f.cols);
-    for pole in r.poles() {
-        let col = if pole.v == range.min() {
-            Some(0)
-        } else if pole.v == range.max() {
-            cols.checked_sub(1)
-        } else {
-            None
-        };
-        let Some(first) = col.and_then(|c| f.pts.get(c).copied()) else {
+/// with the one point its net has there: the first of the end's column in `held`, the net over
+/// the whole turn and generator (row PF3210). Turned in `f64`, an end that is on the axis only
+/// to within rounding gives copies spread by that rounding (2e-11 at 2e5 mm), a net whose side
+/// is nearly but not one point, which a reader of the net (a STEP file of the body) takes for a
+/// nearly singular side. An end whose copies are further apart than the pole's own test of the
+/// first is no pole of the net: a rim just inside [`Revolution::poles`]' reach, whose opposite
+/// copies are twice its radius apart, or a generator whose first control point is not its end.
+///
+/// Only the whole column decides: over a part of the turn a rim's copies are nearer each other
+/// than its size (review 1227H), and joining them would move its points.
+fn net_poles(r: &Revolution, held: &NetData<f64>) -> Vec<(f64, Point3)> {
+    let (range, cols) = (r.profile.range, held.cols);
+    let one = |pole: &Pole| {
+        let col = end_column(pole.v, range, cols)?;
+        let first = *held.pts.get(col)?;
+        let reach = 1e-9 * (1.0 + (first - r.origin).length());
+        held.pts
+            .chunks(cols.max(1))
+            .filter_map(|row| row.get(col))
+            .all(|p| (*p - first).length() <= reach)
+            .then_some((pole.v, first))
+    };
+    r.poles().iter().filter_map(one).collect()
+}
+
+/// The column of a net of `cols` columns over `range` along the generator that is its end `v`.
+fn end_column(v: f64, range: Extent1d, cols: usize) -> Option<usize> {
+    if v == range.min() {
+        Some(0)
+    } else if v == range.max() {
+        cols.checked_sub(1)
+    } else {
+        None
+    }
+}
+
+/// Makes each of `poles` ([`net_poles`]) that ends `range`, the net `f`'s own along the
+/// generator, its one point in every row of `f`. The rows are turned copies of that end, within
+/// the pole's test of its point, and the gap from the exact net that [`build`] bounds holds the
+/// move.
+fn join_poles(poles: &[(f64, Point3)], range: Extent1d, f: &mut NetData<f64>) {
+    let cols = f.cols;
+    for &(v, at) in poles {
+        let Some(col) = end_column(v, range, cols) else {
             continue;
         };
-        let reach = 1e-9 * (1.0 + (first - r.origin).length());
-        let rows = || {
-            f.pts
-                .chunks(cols.max(1))
-                .filter_map(|row| col.and_then(|c| row.get(c)))
-        };
-        if rows().all(|p| (*p - first).length() <= reach) {
-            for row in f.pts.chunks_mut(cols.max(1)) {
-                if let Some(p) = col.and_then(|c| row.get_mut(c)) {
-                    *p = first;
-                }
+        for row in f.pts.chunks_mut(cols.max(1)) {
+            if let Some(p) = row.get_mut(col) {
+                *p = at;
             }
         }
     }
@@ -1941,8 +1987,8 @@ fn joined_poles(r: &Revolution, f: &mut NetData<f64>) {
 /// in-volume definition's net is the fit it holds, with its certified bound.
 fn build(
     def: &Definition,
-    uq: Option<(i64, i64)>,
-    vq: Option<(i64, i64)>,
+    uq: Option<Cover>,
+    vq: Option<Cover>,
 ) -> Result<(Arc<NurbsSurface<3>>, f64), ProceduralError> {
     // A fitted definition holds its net already: the surface shares it (AR-6), no copy.
     match def {
@@ -1952,8 +1998,22 @@ fn build(
         _ => {}
     }
     let mut f = net_data::<f64>(def, FRAC_1_SQRT_2, uq, vq);
-    if let (Definition::Revolution(r), None) = (def, vq) {
-        joined_poles(r, &mut f);
+    if let Definition::Revolution(r) = def {
+        let over = match vq {
+            None => Some(r.profile.range),
+            Some(Cover::Range(over)) => Some(over),
+            Some(Cover::Quarters(..)) => None,
+        };
+        if let Some(over) = over {
+            let poles = if uq.is_none() && vq.is_none() {
+                net_poles(r, &f)
+            } else if r.poles().is_empty() {
+                Vec::new()
+            } else {
+                net_poles(r, &net_data::<f64>(def, FRAC_1_SQRT_2, None, None))
+            };
+            join_poles(&poles, over, &mut f);
+        }
     }
     let x = net_data::<Ivl>(def, Ivl::from(0.5).sqrt(), uq, vq);
     let rational = f.w.iter().any(|&w| w != 1.0);
@@ -2037,6 +2097,17 @@ pub struct Procedural {
     ended: Ended,
     /// What building the definition again is known to give ([`Procedural::rebuilds_exactly`]).
     rebuilt: Rebuilt,
+    /// The proved gap of a net whose bound is an estimate, once asked for
+    /// ([`Procedural::proved_gap`]): knowledge about the value, no part of it.
+    proved: OnceLock<ProvedGap>,
+}
+
+/// [`Procedural::proved_gap`]'s answer, kept with the work it took: a later ask is charged the
+/// same, so nothing depends on whether an earlier one ran.
+#[derive(Debug, Clone, Copy)]
+struct ProvedGap {
+    gap: f64,
+    work: u64,
 }
 
 /// The surface's value: its definition, net, bound and how its fit ended. What is known
@@ -2169,6 +2240,7 @@ impl Procedural {
                 bound,
                 ended,
                 rebuilt: Rebuilt::Fitted,
+                proved: OnceLock::new(),
             }
             .with_net_periods());
         }
@@ -2180,6 +2252,7 @@ impl Procedural {
                 bound,
                 ended,
                 rebuilt: Rebuilt::Fitted,
+                proved: OnceLock::new(),
             }
             .with_net_periods());
         }
@@ -2202,6 +2275,7 @@ impl Procedural {
             bound,
             ended,
             rebuilt: Rebuilt::Fitted,
+            proved: OnceLock::new(),
         }
         .with_net_periods())
     }
@@ -2333,6 +2407,7 @@ impl Procedural {
             } else {
                 Rebuilt::Unknown
             },
+            proved: OnceLock::new(),
         })
     }
 
@@ -2383,6 +2458,7 @@ impl Procedural {
             bound,
             ended,
             rebuilt: Rebuilt::Unknown,
+            proved: OnceLock::new(),
         }
         .with_net_periods())
     }
@@ -2598,9 +2674,65 @@ impl Procedural {
     /// seen at samples ([`NetProof::Deferred`]) and holds nothing between them (row PF7055). A
     /// blend's placed net is the surface itself, whatever its fit to the rolling ball owes.
     pub(crate) fn proved_net_over(&self, uv: &Extent2d) -> Option<(&Arc<NurbsSurface<3>>, f64)> {
-        let estimate =
-            self.exact_net().is_none() && matches!(self.proof(), NetProof::Deferred { .. });
-        if estimate { None } else { self.net_over(uv) }
+        if self.pad_is_estimate() {
+            None
+        } else {
+            self.net_over(uv)
+        }
+    }
+
+    /// Whether [`Procedural::net_pad`] is an estimate and no bound: the net of an offset fitted
+    /// under [`scx_num::Proofs::Defer`] or `Sample` ([`NetProof::Deferred`]). Never for a blend,
+    /// which is its placed net.
+    #[must_use]
+    pub fn pad_is_estimate(&self) -> bool {
+        self.exact_net().is_none() && matches!(self.proof(), NetProof::Deferred { .. })
+    }
+
+    /// The basis of [`Procedural::net_pad`] where it is an estimate `proofs` takes as stated: an
+    /// acceptance point of [`BoundSite::OffsetFit`](scx_num::cert::BoundSite::OffsetFit) (row
+    /// PF7071). What is read of the net then owes that basis. `None` for a net whose pad is a
+    /// bound, and where the estimate is to be proved first ([`Procedural::proved_gap`]).
+    #[must_use]
+    pub fn stated_estimate(&self, proofs: scx_num::Proofs) -> Option<Basis> {
+        let NetProof::Deferred { basis, .. } = self.proof() else {
+            return None;
+        };
+        let taken = proofs.accepts(scx_num::cert::BoundSite::OffsetFit, &basis);
+        (taken && self.pad_is_estimate()).then_some(basis)
+    }
+
+    /// How far this surface's points lie from its net's at the same parameters, proved over the
+    /// net's box: [`Procedural::net_pad`] where that is a bound, else the certificate of the net
+    /// against its definition (row PF7071), infinite where there is none. Proved at the first
+    /// ask and kept with the surface; a later ask charges `budget` the same work.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::Exhausted`] and [`SurfaceError::Stopped`]; nothing is kept then.
+    pub fn proved_gap(&self, budget: &mut Budget, stop: &Stop) -> Result<f64, SurfaceError> {
+        let Definition::Offset(o) = &self.def else {
+            return Ok(self.net_pad());
+        };
+        if !self.pad_is_estimate() {
+            return Ok(self.net_pad());
+        }
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        if let Some(p) = self.proved.get() {
+            budget.charge(p.work).map_err(SurfaceError::Exhausted)?;
+            return Ok(p.gap);
+        }
+        let before = budget.used();
+        let gap = match o.net_gap(budget, stop) {
+            Ok(gap) => gap,
+            Err(ApproximateError::Exhausted(e)) => return Err(SurfaceError::Exhausted(e)),
+            Err(ApproximateError::Stopped(_)) => return Err(SurfaceError::Stopped),
+            // the net or its definition has no enclosure somewhere: no bound is proved
+            Err(_) => f64::INFINITY,
+        };
+        let work = budget.used().saturating_sub(before);
+        // two threads that prove it at once find the same
+        Ok(self.proved.get_or_init(|| ProvedGap { gap, work }).gap)
     }
 
     /// How far this surface's points lie from its net's at the same parameters, over the
@@ -2818,6 +2950,23 @@ impl Procedural {
     pub fn near_arcs(&self) -> [Option<Arcs>; 2] {
         let ((u, _), (v, _)) = self.cuts(1);
         [u, v]
+    }
+
+    /// The point and partials to order 2 over every `(u, v)` in `uv`, certified, of an offset
+    /// whose base is a net: from the definition, by the base's Taylor form about the middle of
+    /// each of its pieces in the box, so the excess falls with the box's size. [`Procedural::eval`]
+    /// over a jet reads the net in its basis form, whose second derivative's excess does not
+    /// (row PF7151).
+    ///
+    /// `None` for any other definition, for a box of no width along an axis that stands on an
+    /// inner knot of the base there (its two sides may part, and only one is read), and where a
+    /// partial has no finite enclosure.
+    #[must_use]
+    pub fn offset_jet_over(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
+        match self.definition() {
+            Definition::Offset(o) => o.jet_beside(uv),
+            _ => None,
+        }
     }
 
     /// `S(u, v)` from the definition.
@@ -3216,7 +3365,9 @@ impl Procedural {
 
     /// The exact NURBS image over `over`, in the same uv: the net restricted to `over`
     /// where `over` lies in its box; past it along a periodic direction, a net built over
-    /// the quarter arcs that cover `over` (at most two turns), restricted.
+    /// the quarter arcs that cover `over` (at most two turns), restricted. An end of `over` a
+    /// rounding past a quarter arc's break opens no span of its own: the arc before it runs
+    /// on to that end, as an analytic kind's does ([`Arcs::bezier`]).
     ///
     /// # Errors
     ///
@@ -3236,11 +3387,17 @@ impl Procedural {
                 bound: self.bound,
             }));
         }
-        if let Some((n, _)) = self.net_over(over) {
+        let d = self.domain();
+        let [ur, vr] = [
+            self.runs_on(ParamAxis::U, over.x_interval(), d.u),
+            self.runs_on(ParamAxis::V, over.y_interval(), d.v),
+        ];
+        if !(ur || vr)
+            && let Some((n, _)) = self.net_over(over)
+        {
             return crate::to_nurbs::restrict(n, over);
         }
         let have = self.net.domain();
-        let d = self.domain();
         let cover = |axis, want: Extent1d, pd: ParamDomain, have: Extent1d| {
             let (min, max) = (want.min(), want.max());
             if min == max {
@@ -3256,15 +3413,53 @@ impl Procedural {
                     if !(k0.abs() < 1e9 && k1.abs() < 1e9) || k1 - k0 > MAX_QUARTERS as f64 {
                         return Err(outside);
                     }
-                    Ok(Some((k0 as i64, k1 as i64)))
+                    Ok(Some(Cover::Quarters(k0 as i64, k1 as i64)))
                 }
                 _ => Err(outside),
             }
         };
-        let uq = cover(ParamAxis::U, over.x_interval(), d.u, have.x_interval())?;
-        let vq = cover(ParamAxis::V, over.y_interval(), d.v, have.y_interval())?;
+        let along = |axis, runs: bool, want: Extent1d, pd, have| {
+            if runs {
+                Ok(Some(Cover::Range(want)))
+            } else {
+                cover(axis, want, pd, have)
+            }
+        };
+        let uq = along(ParamAxis::U, ur, over.x_interval(), d.u, have.x_interval())?;
+        let vq = along(ParamAxis::V, vr, over.y_interval(), d.v, have.y_interval())?;
         let (n, _) = build(&self.def, uq, vq).map_err(SurfaceError::Procedural)?;
         crate::to_nurbs::restrict(&n, over)
+    }
+
+    /// Whether `want` along `axis`, inside the domain `pd`, passes a quarter arc's break by a
+    /// rounding at either end, so that the arc before the break runs on to that end
+    /// ([`Arcs::runs_on`]). Cut out of whole quarter arcs, such an end would keep a span of its
+    /// own a few ulps long, on which no Newton step or box test can place a point. Only where the
+    /// net then keeps the definition's points at the same uv ([`SAME_UV`]): many turns from zero
+    /// the ulps of the parameter are a real part of an arc, and the quarter arcs stay.
+    fn runs_on(&self, axis: ParamAxis, want: Extent1d, pd: ParamDomain) -> bool {
+        let (min, max) = (want.min(), want.max());
+        let inside = match pd {
+            ParamDomain::Periodic { .. } => true,
+            ParamDomain::Bounded(b) => b.min() <= min && max <= b.max(),
+            _ => false,
+        };
+        inside
+            && min.abs().max(max.abs()) < 1e9
+            && self
+                .arcs_along(axis)
+                .is_some_and(|a| a.runs_on(min, max, SAME_UV))
+    }
+
+    /// The quarter arcs the exact net is made of along `axis`: a revolution's turn, and a
+    /// conic generator of a revolution or an extrusion.
+    fn arcs_along(&self, axis: ParamAxis) -> Option<Arcs> {
+        match (&self.def, axis) {
+            (Definition::Revolution(_), ParamAxis::U) => Some(TURN),
+            (Definition::Revolution(r), ParamAxis::V) => r.profile.arcs(),
+            (Definition::Extrusion(e), ParamAxis::U) => e.profile.arcs(),
+            _ => None,
+        }
     }
 
     /// The point and partials to order 2 over every `(u, v)` in `uv`, certified, read from the
@@ -3348,8 +3543,8 @@ impl Procedural {
         p: Point3,
         near: Option<Point2>,
         domain: Option<&Extent2d>,
-        budget: &mut scx_num::budget::Budget,
-        stop: &scx_num::budget::Stop,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Inversion<Point2>, SurfaceError> {
         let inv = crate::nurbs_invert::invert(&self.net, p, near, domain, budget, stop)?;
         if !matches!(
@@ -3384,8 +3579,8 @@ impl Procedural {
         &self,
         p: Point3,
         start: Point2,
-        budget: &mut scx_num::budget::Budget,
-        stop: &scx_num::budget::Stop,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Option<Point2>, SurfaceError> {
         let Some((uv, _)) = crate::nurbs_invert::local_foot(&self.net, p, start, budget, stop)?
         else {
@@ -3485,6 +3680,7 @@ impl Procedural {
             bound: self.bound,
             ended: self.ended,
             rebuilt: Rebuilt::Unknown,
+            proved: OnceLock::new(),
         };
         (s, UvMap::negating(axis))
     }
@@ -3555,6 +3751,7 @@ impl Procedural {
                     bound,
                     ended: self.ended,
                     rebuilt,
+                    proved: OnceLock::new(),
                 };
                 return Ok((s, UvMap::IDENTITY));
             }
@@ -3587,6 +3784,7 @@ impl Procedural {
                     bound,
                     ended: self.ended,
                     rebuilt: Rebuilt::Unknown,
+                    proved: OnceLock::new(),
                 };
                 return Ok((s, UvMap::IDENTITY));
             }
@@ -3887,7 +4085,6 @@ mod tests {
     use super::*;
     use crate::{Surface, Torus};
     use scx_curve::{Circle, Ellipse, Line};
-    use scx_num::budget::{Budget, Stop};
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::hash::Rng;
@@ -4393,6 +4590,197 @@ mod tests {
                 assert_eq!(err.name(), "extent_outside_domain");
             }
         }
+    }
+
+    /// A box whose ends pass quarter turns by a rounding (a face's uv box, PF7160) gives a net
+    /// over the whole of it, in as many spans as the quarters it covers, none a sliver: each
+    /// at least half a quarter arc long. Its points are the definition's, the ends' included.
+    #[test]
+    fn a_box_a_rounding_past_its_quarters_opens_no_sliver_span() {
+        let (mut turns, mut parts) = (0, 0);
+        for s in all() {
+            let (d, e, sc) = (s.domain(), s.net().domain(), scale(&s));
+            for (axis, pd) in [(ParamAxis::U, d.u), (ParamAxis::V, d.v)] {
+                if s.arcs_along(axis).is_none() {
+                    continue;
+                }
+                for (from, to) in [(0, 1), (0, 2), (0, 3), (1, 3), (-2, 1), (3, 5)] {
+                    for (below, above) in [(3.5e-16, 6.7e-16), (0.0, 6.7e-16), (3.5e-16, 0.0)] {
+                        let (lo, hi) = (f64::from(from) / 4.0 - below, f64::from(to) / 4.0 + above);
+                        match pd {
+                            ParamDomain::Periodic { .. } => turns += 1,
+                            ParamDomain::Bounded(b) if b.min() <= lo && hi <= b.max() => parts += 1,
+                            _ => continue,
+                        }
+                        let b = match axis {
+                            ParamAxis::U => Extent2d::from_bounds(lo, e.min().y, hi, e.max().y),
+                            ParamAxis::V => Extent2d::from_bounds(e.min().x, lo, e.max().x, hi),
+                        }
+                        .unwrap();
+                        let n = s.to_nurbs(&b).unwrap();
+                        assert_eq!(n.domain(), b, "{axis:?} {from}..{to}");
+                        let mut knots = n.knots(axis).to_vec();
+                        knots.dedup();
+                        assert_eq!(knots.len(), usize::try_from(to - from).unwrap() + 1);
+                        assert!(
+                            knots.windows(2).all(|w| w[1] - w[0] >= 0.125),
+                            "{axis:?} {from}..{to}: {knots:?}"
+                        );
+                        let ends = [Point2::new(0.0, 0.0), Point2::new(1.0, 1.0)];
+                        for t in grid().into_iter().chain(ends) {
+                            let at =
+                                |a: f64, b: f64, t: f64| if t < 1.0 { a + (b - a) * t } else { b };
+                            let uv = Point2::new(
+                                at(b.min().x, b.max().x, t.x),
+                                at(b.min().y, b.max().y, t.y),
+                            );
+                            let p = Point3::from_array(n.point(uv.to_array(), ABOVE).unwrap());
+                            assert!(near(p, s.point(uv), 1e-13 * sc), "{axis:?} {uv:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(turns > 0 && parts > 0, "{turns} {parts}");
+    }
+
+    /// Many turns from zero, 60 ulps of the parameter are a real part of an arc: run on over them,
+    /// the arc would be 2.5e-5 mm off at a radius of 1e6 at the same uv (review 1225P). The box keeps its
+    /// quarter arcs there, whichever end passes, both, and on the reversed surface.
+    #[test]
+    fn a_box_many_turns_from_zero_keeps_its_points_at_the_same_uv() {
+        let g = line(Point3::new(1e6, 0.0, 0.0), Point3::new(1e6, 0.0, 1.0));
+        let s = rev(&g, ext(0.0, 1.0));
+        let a = 134_217_728.0_f64; // 2^27
+        let d = 60.0 * (a.next_up() - a);
+        let far = [
+            (a, a + 0.25 + d),
+            (a - d, a + 0.25),
+            (a - d, a + 0.25 + d),
+            (-a - 0.25 - d, -a),
+            (-a - 0.25, -a + d),
+        ];
+        for s in [s.clone(), s.reversed(ParamAxis::U).0] {
+            for (lo, hi) in far {
+                assert!(!s.runs_on(ParamAxis::U, ext(lo, hi), s.domain().u));
+                let b = Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+                let n = s.to_nurbs(&b).unwrap();
+                assert_eq!(n.domain(), b);
+                for i in 0..=64 {
+                    let uv = Point2::new((lo + (hi - lo) * f64::from(i) / 64.0).min(hi), 0.5);
+                    let p = Point3::from_array(n.point(uv.to_array(), ABOVE).unwrap());
+                    assert!(near(p, s.point(uv), 1e-13 * scale(&s)), "{lo}..{hi} {uv:?}");
+                }
+            }
+        }
+    }
+
+    /// A rim 0.0006 mm round the axis at a height of 1e6 is within the reach of
+    /// [`Revolution::poles`], but its opposite points are not within it of each other: the whole
+    /// net keeps it open, and so does a box of a part of the turn, though its few rows are that
+    /// near each other (review 1227H: joined, they were 4.6e-4 mm off). At either end of the
+    /// generator, from zero and from a later break, cut from the whole net and built anew.
+    #[test]
+    fn a_box_of_a_turn_makes_no_pole_the_whole_turn_has_not() {
+        let rim = Point3::new(0.0006, 0.0, 1e6);
+        let top = Point3::new(2.0, 0.0, 1e6 + 1.0);
+        let past = 6.7e-16;
+        let turns = [
+            (0.0, 0.25),
+            (0.0, 0.25 + past),
+            (0.25 - past, 0.5),
+            (0.5, 0.75 + past),
+            (0.9, 1.1),
+        ];
+        for (g, v) in [(line(rim, top), 0.0), (line(top, rim), 1.0)] {
+            let s = rev(&g, ext(0.0, 1.0));
+            for (lo, hi) in turns {
+                let b = Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+                let n = s.to_nurbs(&b).unwrap();
+                for i in 0..=16 {
+                    let uv = Point2::new((lo + (hi - lo) * f64::from(i) / 16.0).min(hi), v);
+                    let p = Point3::from_array(n.point(uv.to_array(), ABOVE).unwrap());
+                    assert!(near(p, s.point(uv), 1e-13 * scale(&s)), "{lo}..{hi} {uv:?}");
+                }
+            }
+        }
+    }
+
+    /// A true pole, on the axis to within rounding, is the same one point in the net of every box
+    /// built anew, whichever part of the turn it covers and at either end of the generator. A box
+    /// cut out of quarter arcs has it to the rounding of the cut's own knot insertions.
+    #[test]
+    fn a_pole_is_one_point_and_the_same_in_every_box() {
+        let f = Frame::new(
+            Point3::new(3e4, 1e5, -2e4),
+            Vec3::new(0.2, 1.0, 0.1),
+            Vec3::X,
+        )
+        .unwrap();
+        let g = Curve::Circle(Circle::new(f, Length::from_mm(7.0), Sense::Forward).unwrap());
+        let half = ext(0.0, core::f64::consts::PI);
+        let r = Revolution::new(&g, half, f.origin(), f.x().as_vec()).unwrap();
+        let s = Procedural::new(r).unwrap();
+        let ParamDomain::Bounded(d) = s.domain().v else {
+            unreachable!()
+        };
+        let column = |u: (f64, f64), last: bool| -> Vec<[f64; 3]> {
+            let b = Extent2d::from_bounds(u.0, d.min(), u.1, d.max()).unwrap();
+            let n = s.to_nurbs(&b).unwrap();
+            let at = |r: &[[f64; 3]]| if last { r.last() } else { r.first() }.copied();
+            n.points().rows().filter_map(at).collect()
+        };
+        for last in [false, true] {
+            let whole = column((0.0, 1.0), last);
+            let pole = whole[0];
+            for (u, cut) in [
+                ((0.0, 1.0), 0.0),
+                ((0.0, 0.25 + 6.7e-16), 0.0),
+                ((0.25 - 6.7e-16, 0.5), 0.0),
+                ((0.5, 0.75 + 6.7e-16), 0.0),
+                ((0.9, 1.1), 4.0 * f64::EPSILON * scale(&s)),
+            ] {
+                let points = column(u, last);
+                let near = |p: &[f64; 3]| p.iter().zip(&pole).all(|(a, b)| (a - b).abs() <= cut);
+                assert!(points.iter().all(near), "{u:?} {points:?}");
+            }
+        }
+    }
+
+    /// Such a box from a pole keeps the pole one point of the net, as the whole net does: a
+    /// half circle turned about its own diameter, from its pole to a rounding past its middle.
+    #[test]
+    fn a_box_a_rounding_past_a_quarter_keeps_its_pole_one_point() {
+        let f = Frame::new(
+            Point3::new(3e4, 1e5, -2e4),
+            Vec3::new(0.2, 1.0, 0.1),
+            Vec3::X,
+        )
+        .unwrap();
+        let g = Curve::Circle(Circle::new(f, Length::from_mm(7.0), Sense::Forward).unwrap());
+        let r = Revolution::new(
+            &g,
+            ext(0.0, core::f64::consts::PI),
+            f.origin(),
+            f.x().as_vec(),
+        );
+        let s = Procedural::new(r.unwrap()).unwrap();
+        let n = s
+            .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25 + 6.7e-16).unwrap())
+            .unwrap();
+        let mut knots = n.knots(ParamAxis::V).to_vec();
+        knots.dedup();
+        assert_eq!(knots, [0.0, 0.25 + 6.7e-16]);
+        let points: Vec<_> = n
+            .points()
+            .rows()
+            .filter_map(|r| r.first().copied())
+            .collect();
+        assert_eq!(points.len(), 9);
+        assert!(
+            points.iter().all(|p| Some(p) == points.first()),
+            "{points:?}"
+        );
     }
 
     /// Reversal is exact and its own inverse; a transform maps every point.

@@ -207,7 +207,15 @@ fn a_ruling_lies_on_the_wall() {
 fn a_box_a_period_up_is_read_through_the_moved_net() {
     let s = wall();
     let uv = Extent2d::from_bounds(1.0 - 1e-15, -1.0, 1.02, 2.0).unwrap();
-    let (read, gap) = scx_surface::read_as(&s, &uv, 1e-7);
+    let (read, gap) = scx_surface::read_as(
+        &s,
+        &uv,
+        1e-7,
+        scx_num::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert!(
         matches!(&*read, Surface::Nurbs(_)),
         "not read through the net"

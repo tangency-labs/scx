@@ -536,12 +536,16 @@ fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
 
 /// What a body planned as `planned` was built as: a surface model whose shells all close
 /// ([`ShellRole::Model`](crate::ShellRole)) is a solid, every face of it between material and
-/// the outside (rows PF3605 and PF3606); one with a sheet's face (a face with one shell on
-/// both sides) stays a sheet, a closed shell's material beside it or not.
+/// the outside (rows PF3605 and PF3606); one with a face without material on either side (a
+/// sheet's, or a closed surface's, PF7473) stays a sheet, a closed shell's material beside it
+/// or not.
 fn built_kind(planned: SolidOrSheet, body: &Brep) -> SolidOrSheet {
-    let sheet_face = body
-        .faces()
-        .any(|f| f.record().side(FaceSide::Front) == f.record().side(FaceSide::Back));
+    let sheet_face = body.faces().any(|f| {
+        f.record().side(FaceSide::Front) == f.record().side(FaceSide::Back)
+            || FaceSide::BOTH
+                .iter()
+                .all(|&side| !f.shell(side).region().is_solid())
+    });
     if planned == SolidOrSheet::Sheet && body.faces().len() > 0 && !sheet_face {
         SolidOrSheet::Solid
     } else {

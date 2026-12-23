@@ -46,9 +46,9 @@
 14775-shell-box-with-vertical-edges-chamfered-2-inward-4-5#3 built - pin=built -
 15407-chamfer-notch-upright-edge-and-top-edges-of-an-l-plate-d0-5#3 built truth pin=built -
 15487-fillet-pocket-floor-edges-past-the-corner-round-r3#5 built - pin=built -
-15487-fillet-pocket-floor-edges-past-the-corner-round-r3#8 built truth pin=built -
+15487-fillet-pocket-floor-edges-past-the-corner-round-r3#8 built truth pin=built - differs=1e-4
 15487-fillet-pocket-floor-loop-past-the-corner-round-r8-in-a-plate#5 built - pin=built -
-15487-fillet-pocket-floor-loop-past-the-corner-round-r8-in-a-plate#8 built truth pin=built -
+15487-fillet-pocket-floor-loop-past-the-corner-round-r8-in-a-plate#8 built truth pin=built - differs=1e-4
 16352-shell-closed-box-with-all-twelve-edges-rounded-r3-wall-2#3 built - pin=built -
 16352-shell-open-top-box-with-all-twelve-edges-rounded-r3-wall-2#3 built - pin=built -
 16404-fillet-foot-circle-of-a-boss-on-a-round-base-r2#5 built truth pin=built -

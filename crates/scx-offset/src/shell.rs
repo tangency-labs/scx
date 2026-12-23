@@ -547,7 +547,7 @@ fn seam_may_cause(body: &Brep, refusal: &OffsetError, turns: impl Fn(FaceId) -> 
         OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
             ReplaceRefusal::SeamPassed { .. },
         ))) => true,
-        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) => {
+        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }) => {
             faces.iter().any(|&f| wraps(f))
         }
         OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(
@@ -777,11 +777,11 @@ pub(crate) fn hollow_choosing(
             };
             return fell_back(done.ok_or_else(|| wall(e, thickness, body)), cx);
         }
-        // A screw flank's offset folds (a thread on a post the wall reaches through): with no
-        // face open the pin takes its thin features off and shells what is left
-        // (`thin_features.rs` `shell_brep`, `refused_for_a_thin_feature` reads `Folds`;
-        // #31523). The pin's own retry: Owed::PinRetry.
-        Err(e) if opened.is_empty() && t < 0.0 && screw_folds(&e) => {
+        // A screw flank's offset folds, or is not proved clear of a fold (a thread on a post
+        // the wall reaches through): with no face open the pin takes its thin features off and
+        // shells what is left (`thin_features.rs` `shell_brep`, `refused_for_a_thin_feature`
+        // reads `Folds`, #31523, and `NotCertified`, #36335). The pin's own retry: Owed::PinRetry.
+        Err(e) if opened.is_empty() && t < 0.0 && screw_may_fold(&e) => {
             return match shell_without_pins(body, &opened, thickness, cx)? {
                 Some(done) => {
                     cx.scratch.owe(Owed::PinRetry, None);
@@ -1433,14 +1433,16 @@ fn reshapes(e: &OffsetError) -> bool {
     )
 }
 
-/// Whether the offset's refusal is a screw sweep's offset reaching a focal fold of its flank
-/// (the pin's `OffsetFailure::Folds`, one of `refused_for_a_thin_feature`'s causes).
-const fn screw_folds(e: &OffsetError) -> bool {
+/// Whether the offset's refusal is a screw sweep's offset reaching a focal fold of its flank, or
+/// one not proved either way (the pin's `OffsetFailure::Folds` and `NotCertified`, two of
+/// `refused_for_a_thin_feature`'s causes). A spline face's offset not proved clear of a fold is
+/// no refusal here: it is built with its proof owed.
+const fn screw_may_fold(e: &OffsetError) -> bool {
     matches!(
         e,
         OffsetError::Faces(OffsetFacesError::Face {
             cause: OffsetSurfaceError::Surface(SurfaceOffsetError::Screwed(
-                scx_surface::ScrewedError::Fold { .. }
+                scx_surface::ScrewedError::Fold { .. } | scx_surface::ScrewedError::NotRegular
             )),
             ..
         })
@@ -2969,6 +2971,29 @@ mod tests {
         let top: BTreeSet<FaceId> = body.faces().take(1).map(scx_brep::Face::id).collect();
         assert!(!lost_cavity(&body, &body, &top, -1.0));
         assert!(!lost_cavity(&body, &body, &none, 1.0));
+    }
+
+    /// The pin's #36335 (`an_offset_not_certified_counts_as_a_thin_feature`): a screw flank's
+    /// offset not proved regular sends a closed shell on to its thin features taken off, as one
+    /// that folds does; one whose budget ran out does not.
+    #[test]
+    fn a_screw_flank_not_proved_regular_counts_as_a_thin_feature() {
+        use scx_surface::ScrewedError;
+        let doc = Document::default();
+        let sizes = [Length::from_mm(1.0); 3];
+        let body = scx_make::block(&Frame::WORLD, sizes, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let face = body.faces().next().unwrap().id();
+        let refused = |why| {
+            screw_may_fold(&OffsetError::Faces(OffsetFacesError::Face {
+                face,
+                cause: OffsetSurfaceError::Surface(SurfaceOffsetError::Screwed(why)),
+            }))
+        };
+        assert!(refused(ScrewedError::NotRegular));
+        assert!(refused(ScrewedError::Fold { from: 0.0, to: 1.0 }));
+        assert!(!refused(ScrewedError::Exhausted));
     }
 
     #[test]

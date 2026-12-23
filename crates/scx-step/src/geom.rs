@@ -32,8 +32,8 @@ use scx_nurbs::{KnotVector, NurbsCurve, NurbsError};
 use scx_nurbs_surface::{Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_p21::part42::geom::{self, Placement};
 use scx_surface::{
-    Cylinder, Definition, Plane, Sphere, SpindlePart, Surface, SurfaceError, Torus, TorusPart,
-    Written, recognize, recognize_written,
+    Cylinder, Definition, Plane, Recognized, Sphere, SpindlePart, Surface, SurfaceError, Torus,
+    TorusPart, Written, recognize, recognize_written,
 };
 
 use crate::import::{GeomCause, Waits};
@@ -888,9 +888,11 @@ pub(crate) fn cornered(
             let n = std::sync::Arc::new(n);
             let given = Surface::Nurbs(n.clone());
             // A quadric where one is proved within the allowance (SP2b); otherwise the
-            // surface the file writes, exactly (SP5), or closed within the allowance.
+            // surface the file writes, exactly (SP5), or closed within the allowance. The faces take
+            // the quadric's side to their poles, so one whose side is missing there is not taken.
             match recognize(&given, &over, rec.accuracy, rec.budget, rec.stop)
                 .map_err(surface_err)?
+                .filter(Recognized::side_reaches_ends)
             {
                 Some(r) => Ok((
                     r.surface,

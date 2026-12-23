@@ -145,11 +145,11 @@ impl Blend {
             Section::Circle | Section::Chord => {}
             _ => return None,
         }
-        if let Size::Law(law) = self.size
+        if let Size::Law(law) = &self.size
             && law.round() == LawRound::RollingBall
             && law.varies()
         {
-            return law_cone(&self.supports, self.spine.single()?, &law, self.section);
+            return law_cone(&self.supports, self.spine.single()?, law, self.section);
         }
         let a = analyse_as(self, held)?;
         match (a.class, self.section) {
@@ -167,7 +167,7 @@ impl Blend {
     /// circle crosses the other support's offset (module docs, "A ball that does not move").
     #[must_use]
     pub fn still(&self, slack: Length) -> Option<Still> {
-        let (Section::Circle, Size::Constant(r)) = (self.section, self.size) else {
+        let (Section::Circle, &Size::Constant(r)) = (self.section, &self.size) else {
             return None;
         };
         let (reads, tol) = reads(self)?;
@@ -992,7 +992,7 @@ fn analyse_as(blend: &Blend, held: Held) -> Option<Analysis> {
         .map(|(m, tr)| (Class::Line(m), tr))
         .or_else(|| circle_class(&reads, tol).map(|(m, tr)| (Class::Circle(m), tr)))
     {
-        let radii = radii(blend.size, traces, sides, held)?;
+        let radii = radii(&blend.size, traces, sides, held)?;
         let [radius, _] = radii;
         let seed = seed_centre(&reads, radii);
         let seed = match class {
@@ -1046,13 +1046,13 @@ fn analyse_as(blend: &Blend, held: Held) -> Option<Analysis> {
 /// where both sections are lines (`w / |m_0 - m_1|`, the same at every station), the two
 /// offsets, chords' on two lines, or held setbacks' there read as their kept definition
 /// (`held`); `None` for a law and for held setbacks read as the net.
-fn radii(size: Size, traces: [Trace; 2], sides: [Side; 2], held: Held) -> Option<[f64; 2]> {
-    match size {
+fn radii(size: &Size, traces: [Trace; 2], sides: [Side; 2], held: Held) -> Option<[f64; 2]> {
+    match *size {
         Size::Constant(r) => Some([r.mm(); 2]),
         Size::Offsets([a, b]) => Some([a.mm(), b.mm()]),
         // a rolling ball's constant law is its one radius (a constant piece of a cornered
         // law, row PT200); another law's round is no analytic surface: the net's
-        Size::Law(l)
+        Size::Law(ref l)
             if l.measure() == Measure::Radius
                 && l.round() == LawRound::RollingBall
                 && !l.varies() =>
@@ -1523,6 +1523,9 @@ pub(super) fn law_cone(
         || law.measure() != Measure::Radius
         || law.round() != LawRound::RollingBall
         || !linear(law.values())
+        // a law read along a curve's arc length (row PF5833) is not affine in the spine's
+        // parameter (a line takes no map, so none reaches here)
+        || law.arc_length().is_some()
     {
         return None;
     }
@@ -1650,13 +1653,13 @@ pub(super) struct Conic {
 /// rounding), and the class's centre off the axis. `None` for every other blend, whose net
 /// is the Hermite net.
 pub(super) fn revolved(blend: &Blend) -> Option<Revolved> {
-    let conic = match (blend.section, blend.size) {
+    let conic = match (blend.section, &blend.size) {
         (Section::Circle, Size::Constant(_)) => None,
         (Section::Conic(rho), Size::Constant(_)) => Some(Conic {
             k: rho.get() / (1.0 - rho.get()),
             apart: false,
         }),
-        (Section::Conic(rho), Size::Offsets([a, b])) => Some(Conic {
+        (Section::Conic(rho), &Size::Offsets([a, b])) => Some(Conic {
             k: rho.get() / (1.0 - rho.get()),
             apart: a != b,
         }),

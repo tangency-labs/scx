@@ -30,3 +30,4 @@ slanted_cut
 boss_over_edge
 cone_flat_rim
 three_cylinders
+column_on_round

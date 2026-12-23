@@ -41,7 +41,15 @@ fn a_wrong_seed_is_a_seeds_defect() {
         &stop,
     )
     .unwrap();
-    let c = classify(ops, &f, &m, Reading::CERTIFIED, &mut budget, &stop).unwrap();
+    let c = classify(
+        ops,
+        &f,
+        &m,
+        Reading::certified(Proofs::Prove),
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
     // No edge counts as met, so a cut's middle falls on the other operand and checks
     // nothing: the plate's two disks in the hole, bounded by the cut alone, go unchecked.
     let met = crate::classify::Met::new(&m.points);
@@ -62,7 +70,7 @@ fn a_wrong_seed_is_a_seeds_defect() {
             &[p],
             &met,
             class,
-            Reading::CERTIFIED,
+            Reading::certified(Proofs::Prove),
             &mut budget,
             &stop,
         )
@@ -74,7 +82,7 @@ fn a_wrong_seed_is_a_seeds_defect() {
             &[p],
             &met,
             flipped,
-            Reading::CERTIFIED,
+            Reading::certified(Proofs::Prove),
             &mut budget,
             &stop,
         ) {

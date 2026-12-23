@@ -962,7 +962,13 @@ impl Blend {
                 cuts: vec![(line, below)],
             },
         };
-        let piece = Self::new(supports, self.spine().clone(), self.size(), self.section()).ok()?;
+        let piece = Self::new(
+            supports,
+            self.spine().clone(),
+            self.size().clone(),
+            self.section(),
+        )
+        .ok()?;
         Some(Self {
             uncut: Some(Arc::new(uncut)),
             ..piece

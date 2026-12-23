@@ -15,6 +15,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, BernsteinForm, NurbsSurface, ParamAxis};
 
+use super::rolling::Rolling;
 use super::{Neighbour, PatchError, Tangency};
 
 /// The angle (radians) within which two faces' normals across an inner side are tangent:
@@ -122,6 +123,21 @@ pub(super) fn tangency(
     })
 }
 
+/// What a patch's outer side is proved tangent to, along one half of the side.
+#[derive(Clone, Copy)]
+pub(super) enum Beside<'a> {
+    /// A neighbour whose normal is read at the patch's own point: any but a ball.
+    Kind(&'a Neighbour),
+    /// A ball's field along the side as given, the half's parameter `s` standing for `from + s / 2`
+    /// of the side's.
+    Rolling {
+        /// The field.
+        field: &'a Rolling,
+        /// Where the half starts, 0 or 1/2.
+        from: f64,
+    },
+}
+
 /// The tangency along an outer side of `patch` (its `Bottom`, `t = 0` over `s`, or its
 /// `Right`, `s = 1` over `t`) to `neighbour`, against the neighbour's normal (negated where
 /// `flipped`): the side cut at the patch's knots and each piece, a whole span along it and
@@ -133,7 +149,7 @@ pub(super) fn tangency(
 pub(super) fn outer_tangency(
     patch: &NurbsSurface<3>,
     edge: Edge,
-    neighbour: &Neighbour,
+    neighbour: Beside<'_>,
     flipped: bool,
     budget: &mut Budget,
     stop: &Stop,
@@ -172,7 +188,13 @@ pub(super) fn outer_tangency(
             .ok_or(super::defect("a span's box"))?;
             let form = patch.bernstein_over(&boxed).map_err(PatchError::Surface)?;
             let side = edge_form(&form, edge)?;
-            let theirs = neighbour_normal(neighbour, &side, flipped)?;
+            let theirs = match neighbour {
+                Beside::Kind(nb) => neighbour_normal(nb, &side, flipped)?,
+                Beside::Rolling { field, from } => {
+                    let n = field.over(from + 0.5 * a, from + 0.5 * b)?;
+                    n.map(|c| c.scale(if flipped { -1.0 } else { 1.0 }))
+                }
+            };
             pieces.push(Piece {
                 a,
                 b,
@@ -236,7 +258,7 @@ pub(super) fn facing_against(
     patch: &NurbsSurface<3>,
     uv: [f64; 2],
     edge: Edge,
-    neighbour: &Neighbour,
+    neighbour: Beside<'_>,
 ) -> Result<bool, PatchError> {
     let (ours, theirs) = normals_at(patch, uv, edge, neighbour)?;
     Ok(ours.dot(theirs) < 0.0)
@@ -244,12 +266,12 @@ pub(super) fn facing_against(
 
 /// The patch's normal at `uv` and `neighbour`'s outward normal at the patch's point there,
 /// a point of the patch's side `edge` (`Bottom` runs in `u`, the others in `v`: a sweep's
-/// normal is taken against the side's tangent).
+/// normal is taken against the side's tangent); a ball's at the given side's own point.
 fn normals_at(
     patch: &NurbsSurface<3>,
     uv: [f64; 2],
     edge: Edge,
-    neighbour: &Neighbour,
+    neighbour: Beside<'_>,
 ) -> Result<(Vec3, Vec3), PatchError> {
     let j = patch
         .jet::<1>(uv, [side(uv[0]), side(uv[1])])
@@ -258,6 +280,11 @@ fn normals_at(
         return Err(super::defect("a point's partials"));
     };
     let ours = Vec3::from_array(su).cross(Vec3::from_array(sv));
+    let along = if edge == Edge::Bottom { uv[0] } else { uv[1] };
+    let neighbour = match neighbour {
+        Beside::Kind(nb) => nb,
+        Beside::Rolling { field, from } => return Ok((ours, field.at(from + 0.5 * along)?)),
+    };
     let theirs = match *neighbour {
         Neighbour::Plane { normal } => normal,
         Neighbour::Cylinder { origin, axis } => {
@@ -271,8 +298,8 @@ fn normals_at(
         // `surface_normal` is `Some` for every cone and sphere, so this defect is never
         // reached; the normal is not zero on the side either, which is held off a cone's apex
         // (`PatchUnsupported::ConeApex`) and lies on a sphere away from its centre
-        Neighbour::Cone { .. } | Neighbour::Sphere { .. } => neighbour
-            .surface_normal(Point3::from_array(p))
+        Neighbour::Cone { .. } | Neighbour::Sphere { .. } | Neighbour::Ball { .. } => neighbour
+            .normal_on_side(Point3::from_array(p), along)
             .ok_or(super::defect("a curved neighbour's normal"))?,
     };
     Ok((ours, theirs))
@@ -284,7 +311,7 @@ fn measured_outer(
     patch: &NurbsSurface<3>,
     uv: [f64; 2],
     edge: Edge,
-    neighbour: &Neighbour,
+    neighbour: Beside<'_>,
     flipped: bool,
 ) -> Result<f64, PatchError> {
     let (p, q) = normals_at(patch, uv, edge, neighbour)?;
@@ -300,7 +327,7 @@ fn measured_outer(
 /// products and sums of the coordinates, each rounding counted, so the polynomial's direction
 /// is the true normal's. A sweep's `a x (w X' - w' X)` (`a x X'` where not rational), `w^2`
 /// times `a x S'`, `S'` the side's tangent in its own variable, a positive multiple of the
-/// tangent along the side.
+/// tangent along the side. A ball's is not read here ([`Beside::Rolling`]).
 fn neighbour_normal(
     neighbour: &Neighbour,
     side: &EdgeForm,
@@ -371,6 +398,8 @@ fn neighbour_normal(
             };
             x.sub(&wc).map_err(bern)?
         }
+        // its normal is the given side's, not the patch's ([`Beside::Rolling`])
+        Neighbour::Ball { .. } => return Err(super::defect("a ball's field")),
     };
     Ok(n.map(|c| c.scale(sign)))
 }

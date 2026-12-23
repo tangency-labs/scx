@@ -1160,11 +1160,14 @@ impl Draft {
                                 Standing::Near if bound.is_none() => match (proof, held) {
                                     (Some(gap), _) => certified(gap),
                                     (None, Some(r)) => Some(r),
-                                    (None, None) => standing_off_under(
-                                        proofs,
-                                        (edge, surface, &pc, curve, interval),
-                                        zone,
-                                        re,
+                                    (None, None) => within_given(
+                                        standing_off_under(
+                                            proofs,
+                                            (edge, surface, &pc, curve, interval),
+                                            zone,
+                                            re,
+                                        ),
+                                        given.as_ref(),
                                     )?,
                                 },
                                 // On it at the samples: a spline may leave it between them,
@@ -1174,11 +1177,14 @@ impl Draft {
                                 Standing::Exact if bound.is_none() && proof.is_none() => match held
                                 {
                                     Some(r) => Some(r),
-                                    None => between_bound_under(
-                                        proofs,
-                                        (edge, surface, &pc, curve, interval),
-                                        zone,
-                                        re,
+                                    None => within_given(
+                                        between_bound_under(
+                                            proofs,
+                                            (edge, surface, &pc, curve, interval),
+                                            zone,
+                                            re,
+                                        ),
+                                        given.as_ref(),
                                     )?,
                                 },
                                 // On it at the samples, but proved only within that gap: it
@@ -2913,6 +2919,26 @@ fn certified(gap: Length) -> Option<Arc<Recorded>> {
             basis: Basis::Certified(cert),
         })
     })
+}
+
+/// The record `found` for an exact form's use, or, where its gap is not proved within the
+/// edge's reach, the record its caller gave the use, where that covers the proved upper end of
+/// the gap (whatever its basis: the search is what holds it). A caller that raised a use to the
+/// gap a [`PcurveWriteError::PastReach`] named gives it back so, and the use is written with the
+/// wider bound it states (PF7470: a saved trim along a side of an offset face, whose gap is
+/// read through the offset's net, at best twice the net's bound wide).
+fn within_given(
+    found: Result<Option<Arc<Recorded>>, PcurveWriteError>,
+    given: Option<&Given>,
+) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
+    match found {
+        Err(PcurveWriteError::PastReach { edge, gap }) => given
+            .and_then(|g| g.bound.as_ref())
+            .filter(|r| r.acc.length().mm() >= gap.upper())
+            .map(|r| Some(Arc::clone(r)))
+            .ok_or(PcurveWriteError::PastReach { edge, gap }),
+        found => found,
+    }
 }
 
 /// The record of a given pcurve of a curve edge: its own, or where it has none and the curve

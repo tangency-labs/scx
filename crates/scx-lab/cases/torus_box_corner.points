@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point curves
   note The curved edges rounded 0.5: measures match, 15 faces versus 16 (scx refused blend_mitre before row PF5935: a mitre rib ending 2.3e-15 short of the shared row on one of the mirror-image corners).

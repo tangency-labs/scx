@@ -18,7 +18,7 @@ use scx_brep::{EdgeShape, FaceId};
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::Boundary;
-use scx_surface::{Surface, recognize};
+use scx_surface::{Recognized, Surface, recognize};
 
 use super::{Work, absent};
 use crate::error::{LocalDefect, LocalError};
@@ -79,8 +79,10 @@ impl Work<'_, '_> {
             let Some(zone) = Accuracy::new(self.res.zone()) else {
                 continue;
             };
+            // the pole is on the face, whose side the plane takes: one is asked for there too
             let found = recognize(face.surface(), &net.domain(), zone, self.budget, self.stop)
-                .map_err(LocalDefect::Surface)?;
+                .map_err(LocalDefect::Surface)?
+                .filter(Recognized::side_reaches_ends);
             if let Some(found) = found
                 && let Surface::Plane(_) = found.surface
             {

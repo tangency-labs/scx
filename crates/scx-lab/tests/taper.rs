@@ -733,3 +733,47 @@ fn a_spline_polygon_closes_its_lines_with_a_fitted_spline() {
     };
     assert!(bare.pieces().is_none());
 }
+
+/// PF7162: Fillet1 on the NURBS twin of the body with raised halves (every surface its net). The
+/// end faces' nets end at the break, so the round's cut at the far end runs on the net
+/// continued past its side, from a tangent end: taken from a trace it kept a knee tighter than
+/// the check allows, or stalled there and was refused. The twin has the exact body's faces and
+/// volume in both modes, with nothing found by the full check.
+#[test]
+fn fillet1_on_the_nurbs_twin_is_the_exact_body() {
+    let points = [
+        (5e-4, 5.0, true),
+        (1e-3, 5.0, true),
+        (1e-3, 7.0, true),
+        (5e-4, 15.0, true),
+        // the check leaves the round undecided against the end faces beside it there
+        (3e-4, 5.0, false),
+    ];
+    for ((o, draft, decided), mode) in points
+        .into_iter()
+        .flat_map(|p| [Mode::Prove, Mode::Sample].map(|m| (p, m)))
+    {
+        let made = |nurbs: &str| {
+            let point = at(&[
+                ("rise", Value::Num(10.0)),
+                ("offset", Value::Num(o)),
+                ("draft", Value::Num(draft)),
+                ("cones", Value::Text("above".into())),
+                ("discs", Value::Text("halves".into())),
+                ("fillet1", Value::Text("on".into())),
+                ("nurbs", Value::Text(nurbs.into())),
+            ]);
+            let case = load(CASE, &point).unwrap_or_default();
+            run(&case, &[mode]).modes.into_iter().next().unwrap()
+        };
+        let (exact, twin) = (made("off"), made("on"));
+        let what = format!("{o} {draft} {mode:?}: {twin:?}");
+        assert!(twin.not_made.is_none(), "{what}");
+        assert!(twin.findings.is_empty(), "{what}");
+        assert!(!decided || twin.undecided == 0, "{what}");
+        assert_eq!(twin.counts.map(|c| c[0]), Some(11), "{what}");
+        let volume = |m: &ModeReport| m.volume.map_or(f64::NAN, |(v, _)| v);
+        let (v, want) = (volume(&twin), volume(&exact));
+        assert!((v - want).abs() <= 1e-8 * want, "{want}, {what}");
+    }
+}

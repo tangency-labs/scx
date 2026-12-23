@@ -483,12 +483,22 @@ const DIFFERS: [(&str, &str); 40] = [
 /// - `851-chamfer-knife-edge-tip-2-box-less-cylinder#3` and `851-chamfer-knife-edge-tip-2-sketched#3`:
 ///   the tip 5's form at d 2, `t = 2 / 21`: 9590.75975448754 (the cases' 9590.75939500446 is
 ///   the chord's, within their default tolerance).
+/// - the 23 calls whose round `R` runs past a corner rounded `r < R` (row `PF7558`; the last 23
+///   rows): the solid's own prism, uprights and straight lengths, and at each such corner the
+///   corner's ball rolled on along the crease of the larger rounds
+///   (`scx_testkit::tight_corner::holds`), which slices of the space the ball leaves agree with to
+///   2e-8. The pin's patch there is no ball's (bug:pin-tight-corner-not-a-ball). With the pin
+///   patch's closed form `R ((R^2 - r^2) tan(t / 2) + r^2 t / 2) / 3` at a turn `t` in its place each
+///   sum gives the pin's recorded volume to 3e-11 mm3, so nothing else of the shape differs. They are
+///   the wedges, the pocket and the notched prism of
+///   `same_convexity_valence3_unequal_radii_exact_corners`, the #17346 block and pockets, #11429's
+///   prism and #15487's plates (whose `expected` volumes are the pin patch's).
 ///
 /// With the chord's turn each form gives the pin's recorded volume to 1e-9.
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 55] = [
+const TRUTHS: [(&str, usize, f64, f64); 78] = [
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -707,6 +717,44 @@ const TRUTHS: [(&str, usize, f64, f64); 55] = [
         "851-chamfer-knife-edge-tip-2-sketched",
         3,
         9590.75975448754,
+        ACCURACY,
+    ),
+    ("pt-cb52cc8dd37b5b7d", 0, 59644.331499413, ACCURACY),
+    ("pt-3f6b12ca506f4361", 0, 27644.458028064, ACCURACY),
+    ("pt-63c9730d5caefe57", 0, 15931.596586425, ACCURACY),
+    ("pt-0f9096fb11969558", 0, 12208.663466092, ACCURACY),
+    ("pt-5d15dafa28871b8e", 0, 9168.680537595, ACCURACY),
+    ("pt-5dc59f2019e81603", 0, 6557.756521098, ACCURACY),
+    ("pt-a3c4a19f5471b367", 0, 4215.840250937, ACCURACY),
+    ("pt-186afd8434ea1115", 0, 59644.288464991, ACCURACY),
+    ("pt-9ecde5ae981c34e9", 0, 27644.082282098, ACCURACY),
+    ("pt-a49c343304c7d40f", 0, 15930.099288631, ACCURACY),
+    ("pt-aac9a175300f2db0", 0, 12205.967559710, ACCURACY),
+    ("pt-44a9ac321149d726", 0, 9163.917216148, ACCURACY),
+    ("pt-5dfe25dc6faa0d9b", 0, 6549.178324293, ACCURACY),
+    ("pt-546daa1ef1720eaf", 0, 4199.074220985, ACCURACY),
+    ("pt-bff6e1ecb2035e58", 0, 10844.661657511, ACCURACY),
+    ("pt-b77293b139cc8232", 0, 10861.040033280, ACCURACY),
+    ("pt-6431e16cd9777ac8", 0, 39253.161768114, ACCURACY),
+    ("pt-fb8155277699ed74", 0, 14139.827006997, ACCURACY),
+    ("pt-00927897da02a1ad", 0, 14204.752302347, ACCURACY),
+    ("pt-258ae7be7cdb13bd", 0, 15341.557264847, ACCURACY),
+    (
+        "11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1",
+        6,
+        32645.589255266,
+        ACCURACY,
+    ),
+    (
+        "15487-fillet-pocket-floor-edges-past-the-corner-round-r3",
+        8,
+        12522.582228105,
+        ACCURACY,
+    ),
+    (
+        "15487-fillet-pocket-floor-loop-past-the-corner-round-r8-in-a-plate",
+        8,
+        98705.576502697,
         ACCURACY,
     ),
 ];
@@ -4283,8 +4331,9 @@ fn a_dimple_rim_round_across_a_crease_builds_both_side_turns() {
             Err(l) => panic!("{proofs:?}: {} {}", l.category(), l.why()),
         };
         // the sphere's seam ends at a corner of the rounds' chain (row PF6154), not inside
-        // one round, which it parted before (9 faces)
-        assert_eq!(faces, 8, "{proofs:?}: faces");
+        // one round, which it parted before (9 faces); the cone's, inside one, parts none (row
+        // PF7072)
+        assert_eq!(faces, 7, "{proofs:?}: faces");
         let full = full.unwrap_or_else(|e| panic!("{proofs:?}: Full check: {e:?}"));
         assert_eq!(full, ("solid".to_owned(), 0, 0), "{proofs:?}: Full check");
         let volume = volume.unwrap();
@@ -4327,7 +4376,12 @@ fn a_dimple_rim_round_across_a_crease_builds_both_side_turns() {
                 "{proofs:?}: across"
             );
         }
-        assert!(points.len() >= 8, "{proofs:?}: the dimple's vertices");
+        // low, x and X on each side; the round over the cone's seam adds none (row PF7072)
+        assert_eq!(
+            points.len(),
+            6,
+            "{proofs:?}: the dimple's vertices {points:?}"
+        );
         for p in &points {
             assert!(
                 points.iter().any(|q| q.distance(mirror(*p)) <= near),

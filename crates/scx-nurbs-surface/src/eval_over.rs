@@ -101,13 +101,65 @@ impl<const D: usize> NurbsSurface<D> {
         let nv: [T; N] = self.knot_vector(ParamAxis::V).values_over(sv, v)?;
         let first = (su - p, sv - q);
         let (nu, nv) = (nu.get(..=p)?, nv.get(..=q)?);
+        let o = self.origin([u, v], first);
         let Some((wp, w)) = self.weighted_points().zip(self.weights()) else {
-            return tensor(|i, j| self.points().get(i, j).copied(), first, nu, nv);
+            let point = |i, j| {
+                let q = self.points().get(i, j)?;
+                Some(about(q, 1.0, o))
+            };
+            return tensor(point, first, nu, nv).map(|s| moved(s, o));
         };
-        let s = tensor(|i, j| wp.get(i, j).copied(), first, nu, nv)?;
-        let [sw] = tensor(|i, j| w.get(i, j).map(|&x| [x]), first, nu, nv)?;
-        Some(s.map(|x| x / sw))
+        let point = |i, j| Some(about(wp.get(i, j)?, *w.get(i, j)?, o));
+        let s = tensor(point, first, nu, nv)?;
+        let [sw] = tensor(|i, j| w.get(i, j).map(|&x| [T::lift(x)]), first, nu, nv)?;
+        Some(moved(s.map(|x| x / sw), o))
     }
+
+    /// The local origin a box `uv` is evaluated about: the first control point of its piece,
+    /// or none for a box of one point (an `f64` pair among them), which keeps
+    /// [`NurbsSurface::point`]'s arithmetic. As the curve's (`scx_nurbs`, `eval_over`): the
+    /// rational basis sums to one, so `S - o = sum R[i][j] (P[i][j] - o)` and every derivative
+    /// is unchanged; the terms are then the size of the piece and not of its distance from the
+    /// origin. Without it each basis interval's width, and its derivatives', is multiplied by
+    /// `|P|`: an offset's rail 2000 mm out was halved for minutes (row PF7151).
+    fn origin<T: Ranged>(&self, uv: [T; 2], (i, j): (usize, usize)) -> Option<[f64; D]> {
+        let wide = uv.iter().any(|t| {
+            let (lo, hi) = t.ends();
+            lo < hi
+        });
+        if wide {
+            self.points().get(i, j).copied()
+        } else {
+            None
+        }
+    }
+}
+
+/// The point `q` (weighted by `w`) less `w o`, taken in `T` (so enclosed); `q` for no `o`.
+// perf: one subtraction (and, weighted, one product) a coordinate of each control point of a
+// box's piece.
+fn about<T: Ranged, const D: usize>(q: &[f64; D], w: f64, o: Option<[f64; D]>) -> [T; D] {
+    let mut r = q.map(T::lift);
+    if let Some(o) = o {
+        for (x, &b) in r.iter_mut().zip(&o) {
+            *x = if w == 1.0 {
+                *x - T::lift(b)
+            } else {
+                *x - T::lift(w) * T::lift(b)
+            };
+        }
+    }
+    r
+}
+
+/// `s + o`, or `s` for no `o`.
+fn moved<T: Ranged, const D: usize>(mut s: [T; D], o: Option<[f64; D]>) -> [T; D] {
+    if let Some(o) = o {
+        for (x, &b) in s.iter_mut().zip(&o) {
+            *x = *x + T::lift(b);
+        }
+    }
+    s
 }
 
 /// `t`, whose value is the one point `from`, with the value `to` and its own derivatives.
@@ -117,7 +169,7 @@ fn at_value<T: Ranged>(t: T, from: f64, to: f64) -> T {
 
 /// `Σ_i nu[i] Σ_j nv[j] net[first + (i, j)]`, inner sum first.
 fn tensor<T: Ranged, const D: usize>(
-    net: impl Fn(usize, usize) -> Option<[f64; D]>,
+    net: impl Fn(usize, usize) -> Option<[T; D]>,
     (i0, j0): (usize, usize),
     nu: &[T],
     nv: &[T],
@@ -129,7 +181,7 @@ fn tensor<T: Ranged, const D: usize>(
         for (j, &b) in nv.iter().enumerate() {
             let q = net(i0 + i, j0 + j)?;
             for (t, x) in t.iter_mut().zip(q) {
-                *t = *t + b * T::lift(x);
+                *t = *t + b * x;
             }
         }
         for (s, t) in s.iter_mut().zip(t) {
@@ -256,6 +308,51 @@ mod tests {
                     .iter()
                     .all(|x| x.is_nan())
             );
+        }
+    }
+
+    /// An enclosure is the patch's size, not its distance from the origin: a box's points and
+    /// derivatives 2000 mm out are enclosed as tightly as at the origin, and hold the surface.
+    #[test]
+    fn enclosures_do_not_grow_with_the_distance_from_the_origin() {
+        let o = [2000.0, -1250.0, 600.0];
+        for rational in [false, true] {
+            let near = patch(rational);
+            let kv = |axis| near.knot_vector(axis).clone();
+            let points = near.points().points().iter().map(|q| {
+                let mut q = *q;
+                for (x, d) in q.iter_mut().zip(o) {
+                    *x += d;
+                }
+                q
+            });
+            let far = NurbsSurface::new(
+                kv(crate::ParamAxis::U),
+                kv(crate::ParamAxis::V),
+                Net::new(4, 5, points.collect()).unwrap(),
+                near.weights().cloned(),
+            )
+            .unwrap();
+            for (u, v, h) in [(0.1, 0.4, 1e-4), (0.45, 0.2, 0.1), (0.6, 0.0, 1e-3)] {
+                let wide = |s: &NurbsSurface<3>| {
+                    let t = Jet2::variable(Ivl::new(u, u + h));
+                    let w = Jet2::lift_ivl(Ivl::new(v, v + h));
+                    let j = s.point_over([t, w], SIDES[0]);
+                    [j.map(|x| x.f), j.map(|x| x.d1), j.map(|x| x.d2)]
+                };
+                for (n, f) in wide(&near).iter().zip(wide(&far)) {
+                    for (n, f) in n.iter().zip(f) {
+                        let (n, f) = (n.hi - n.lo, f.hi - f.lo);
+                        assert!(f <= 2.0 * n + 1e-8, "{u} {v} {h}: {n} {f}");
+                    }
+                }
+                let got = far.point_over([Ivl::new(u, u + h), Ivl::new(v, v + h)], SIDES[0]);
+                for k in 0..=8 {
+                    let s = h * f64::from(k) / 8.0;
+                    let p = far.point([u + s, v + s], SIDES[0]).unwrap();
+                    assert!(got.iter().zip(p).all(|(g, x)| g.lo <= x && x <= g.hi));
+                }
+            }
         }
     }
 

@@ -680,7 +680,8 @@ pub struct TestPoint {
     /// The twin gate's known discrepancies at this point, a NURBS twin ([`twin_compare`]):
     /// each kernel whose nurbs=on answer differs from its nurbs=off one, with the row (or, for
     /// the pin, the row or docs/12 slug) that owns it, the dimensions apart and the side that
-    /// is right. Empty for a twin both kernels agree on.
+    /// is right. Two rows may each own some of one kernel's dimensions, a line each. Empty for
+    /// a twin both kernels agree on.
     pub twin_known: Vec<TwinKnown>,
     /// At a NURBS twin with a known discrepancy: whether its two answers must be the same
     /// solid, and why.
@@ -1151,14 +1152,19 @@ impl PointFile {
                                      undecided-volume, undecided-shape (`,` between), SIDE analytic, \
                                      nurbs, both or undecided")
                             })?;
-                            if d.twin_known.iter().any(|t| t.kernel == known.kernel) {
+                            let mut same = d.twin_known.iter();
+                            if same.any(|t| {
+                                t.kernel == known.kernel
+                                    && (t.owner == known.owner || !t.dims.is_disjoint(&known.dims))
+                            }) {
                                 return Err(bad(&format!(
-                                    "twin {} given twice",
+                                    "twin {} given twice for one owner or one dimension",
                                     known.kernel.word()
                                 )));
                             }
                             d.twin_known.push(known);
-                            d.twin_known.sort_by_key(|t| t.kernel);
+                            let first = |t: &TwinKnown| (t.kernel, t.dims.first().copied());
+                            d.twin_known.sort_by_key(first);
                         }
                         "equivalence" => {
                             once(d.equivalence.is_some())?;
@@ -1469,9 +1475,11 @@ pub fn dims_word(dims: &BTreeSet<Dim>) -> String {
 /// with the side the user would expect (`twin` lines, `equivalence`), not a verdict on
 /// either side.
 ///
-/// - **verdict**: both valid, both not made, or both made and invalid; where it differs
-///   nothing else is compared.
-/// - both valid: each body read back: a missing body is **readback**, and the patches and
+/// - **verdict**: both not made, both invalid, both sound (they pass their check) but not what
+///   the case expects, or both valid. Where one is not made or invalid nothing else is
+///   compared. Two sound bodies are compared as below whatever the case expects of them (a face
+///   count), so what else is apart is not hidden behind the count (t2 1222xO).
+/// - both sound: each body read back: a missing body is **readback**, and the patches and
 ///   shape it leaves uncompared are **undecided-patches** and **undecided-shape**; then
 ///   - **patches**: the merged topology's patch counts, read whether or not the raw face
 ///     counts differ (a face cut at a NURBS image's seam is one patch);
@@ -1491,83 +1499,11 @@ pub fn twin_compare(
     let mut out = Vec::new();
     let mut diff = |dim, what: String| out.push(TwinDiff { dim, what });
     let (a, b) = (off.0, on.0);
-    match (a.valid(), b.valid()) {
-        (false, false) if (a.rank == 0) == (b.rank == 0) => {}
-        (true, true) => {
-            let raw = match (a.counts, b.counts) {
-                (Some([f0, ..]), Some([f1, ..])) => format!("raw faces {f0} off, {f1} on"),
-                _ => "raw faces not counted".to_string(),
-            };
-            match (off.1, on.1) {
-                (Some(x), Some(y)) => {
-                    match crate::split::compare_shape(x, y, crate::pin::Allowance::NONE) {
-                        Ok(shape) => {
-                            let [p0, p1] = [shape.layouts[0].patches, shape.layouts[1].patches];
-                            if p0 != p1 {
-                                diff(Dim::Patches, format!("{p0} off, {p1} on ({raw})"));
-                            }
-                            // counted on the bodies read back, so a count missing from an
-                            // answer is never read as agreement
-                            let faces = shape.layouts.map(|l| l.faces);
-                            if p0 == p1 && faces[0] != faces[1] {
-                                let by = shape.verdict.name();
-                                diff(
-                                    Dim::Faces(faces),
-                                    format!("{p0} and {p1} patches, their shapes {by}"),
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            diff(Dim::UndecidedPatches, format!("not read: {}", e.0));
-                        }
-                    }
-                }
-                (x, y) => {
-                    let lost = [(x.is_none(), "off"), (y.is_none(), "on")]
-                        .into_iter()
-                        .filter_map(|(gone, side)| gone.then_some(side))
-                        .collect::<Vec<_>>()
-                        .join(" and ");
-                    diff(Dim::Readback, format!("{lost} not read back ({raw})"));
-                    diff(Dim::UndecidedPatches, format!("no {lost} body to read"));
-                    diff(Dim::UndecidedShape, format!("no {lost} body to sample"));
-                }
-            }
-            match (a.volume, b.volume, a.area, b.area) {
-                (Some(v0), Some(v1), Some(a0), Some(a1)) => {
-                    let fitted = [off.1, on.1]
-                        .into_iter()
-                        .flatten()
-                        .flat_map(|body| body.faces().map(scx_brep::Face::rim_accuracy))
-                        .flatten()
-                        .map(|acc| acc.length().mm())
-                        .fold(0.0, f64::max);
-                    let allowed =
-                        (reach + fitted) * a0.max(a1) + VOLUME_ACCURACY * (v0.abs() + v1.abs());
-                    let gap = (v1 - v0).abs();
-                    if gap > allowed {
-                        diff(
-                            Dim::Volume,
-                            format!(
-                                "{v0} off, {v1} on: {gap:.3e} apart, warning past {allowed:.3e}"
-                            ),
-                        );
-                    }
-                }
-                _ => diff(
-                    Dim::UndecidedVolume,
-                    format!(
-                        "not measured (volume {}, area {})",
-                        measured(a.volume, b.volume),
-                        measured(a.area, b.area)
-                    ),
-                ),
-            }
-            if let (Some(x), Some(y)) = (off.1, on.1) {
-                out.extend(twin_shape(x, y));
-            }
-        }
-        _ => diff(
+    // a body that passed its check, whatever the case expects of it
+    let sound = |x: &Answer| x.rank >= 2;
+    // not made, made and invalid, sound but not as the case expects, or valid
+    if a.rank.min(3) != b.rank.min(3) {
+        diff(
             Dim::Verdict,
             format!(
                 "off {} (rank {}), on {} (rank {})",
@@ -1576,7 +1512,79 @@ pub fn twin_compare(
                 describe(b),
                 b.rank
             ),
+        );
+    }
+    if !(sound(a) && sound(b)) {
+        return out;
+    }
+    let raw = match (a.counts, b.counts) {
+        (Some([f0, ..]), Some([f1, ..])) => format!("raw faces {f0} off, {f1} on"),
+        _ => "raw faces not counted".to_string(),
+    };
+    match (off.1, on.1) {
+        (Some(x), Some(y)) => {
+            match crate::split::compare_shape(x, y, crate::pin::Allowance::NONE) {
+                Ok(shape) => {
+                    let [p0, p1] = [shape.layouts[0].patches, shape.layouts[1].patches];
+                    if p0 != p1 {
+                        diff(Dim::Patches, format!("{p0} off, {p1} on ({raw})"));
+                    }
+                    // counted on the bodies read back, so a count missing from an answer is
+                    // never read as agreement
+                    let faces = shape.layouts.map(|l| l.faces);
+                    if p0 == p1 && faces[0] != faces[1] {
+                        let by = shape.verdict.name();
+                        diff(
+                            Dim::Faces(faces),
+                            format!("{p0} and {p1} patches, their shapes {by}"),
+                        );
+                    }
+                }
+                Err(e) => {
+                    diff(Dim::UndecidedPatches, format!("not read: {}", e.0));
+                }
+            }
+        }
+        (x, y) => {
+            let lost = [(x.is_none(), "off"), (y.is_none(), "on")]
+                .into_iter()
+                .filter_map(|(gone, side)| gone.then_some(side))
+                .collect::<Vec<_>>()
+                .join(" and ");
+            diff(Dim::Readback, format!("{lost} not read back ({raw})"));
+            diff(Dim::UndecidedPatches, format!("no {lost} body to read"));
+            diff(Dim::UndecidedShape, format!("no {lost} body to sample"));
+        }
+    }
+    match (a.volume, b.volume, a.area, b.area) {
+        (Some(v0), Some(v1), Some(a0), Some(a1)) => {
+            let fitted = [off.1, on.1]
+                .into_iter()
+                .flatten()
+                .flat_map(|body| body.faces().map(scx_brep::Face::rim_accuracy))
+                .flatten()
+                .map(|acc| acc.length().mm())
+                .fold(0.0, f64::max);
+            let allowed = (reach + fitted) * a0.max(a1) + VOLUME_ACCURACY * (v0.abs() + v1.abs());
+            let gap = (v1 - v0).abs();
+            if gap > allowed {
+                diff(
+                    Dim::Volume,
+                    format!("{v0} off, {v1} on: {gap:.3e} apart, warning past {allowed:.3e}"),
+                );
+            }
+        }
+        _ => diff(
+            Dim::UndecidedVolume,
+            format!(
+                "not measured (volume {}, area {})",
+                measured(a.volume, b.volume),
+                measured(a.area, b.area)
+            ),
         ),
+    }
+    if let (Some(x), Some(y)) = (off.1, on.1) {
+        out.extend(twin_shape(x, y));
     }
     out
 }
@@ -1653,41 +1661,46 @@ pub fn twin_shape(off: &Brep, on: &Brep) -> Vec<TwinDiff> {
 }
 
 /// The twin gate's standing at a twin given the discrepancies `diffs` found and the recorded
-/// known line, if any: `Ok` where they are exactly the ones recorded (none and none, or the
-/// line's dimensions), else why not: a new discrepancy (a regression), or a recorded one gone
+/// known lines, if any: `Ok` where they are exactly the ones recorded (none and none, or the
+/// lines' dimensions together), else why not: a new discrepancy (a regression), or a recorded one gone
 /// (resolved: the line is retired or narrowed).
-fn twin_standing(diffs: &[TwinDiff], known: Option<&TwinKnown>) -> Result<(), String> {
+fn twin_standing(diffs: &[TwinDiff], known: &[&TwinKnown]) -> Result<(), String> {
     let now = diff_dims(diffs);
-    match known {
-        None if now.is_empty() => Ok(()),
-        None => Err(format!("the NURBS twin differs: {}", diff_text(diffs))),
-        Some(k) if k.dims == now => Ok(()),
-        Some(k) if now.is_empty() => Err(format!(
-            "the NURBS twin now agrees: drop its `{}` line so the fix is recorded",
-            k.line()
-        )),
-        Some(k) => {
-            let new: Vec<String> = now.difference(&k.dims).map(|d| d.word()).collect();
-            let gone: Vec<String> = k.dims.difference(&now).map(|d| d.word()).collect();
-            Err(format!(
-                "the NURBS twin's discrepancies are now {} where `{}` records {}{}{}: {}",
-                dims_word(&now),
-                k.line(),
-                dims_word(&k.dims),
-                if new.is_empty() {
-                    String::new()
-                } else {
-                    format!("; new: {}", new.join(","))
-                },
-                if gone.is_empty() {
-                    String::new()
-                } else {
-                    format!("; resolved: {}", gone.join(","))
-                },
-                diff_text(diffs)
-            ))
-        }
+    let was: BTreeSet<Dim> = known.iter().flat_map(|k| k.dims.iter().copied()).collect();
+    if was == now {
+        return Ok(());
     }
+    if known.is_empty() {
+        return Err(format!("the NURBS twin differs: {}", diff_text(diffs)));
+    }
+    let lines = known
+        .iter()
+        .map(|k| format!("`{}`", k.line()))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    if now.is_empty() {
+        return Err(format!(
+            "the NURBS twin now agrees: drop its {lines} line so the fix is recorded"
+        ));
+    }
+    let new: Vec<String> = now.difference(&was).map(|d| d.word()).collect();
+    let gone: Vec<String> = was.difference(&now).map(|d| d.word()).collect();
+    Err(format!(
+        "the NURBS twin's discrepancies are now {} where {lines} records {}{}{}: {}",
+        dims_word(&now),
+        dims_word(&was),
+        if new.is_empty() {
+            String::new()
+        } else {
+            format!("; new: {}", new.join(","))
+        },
+        if gone.is_empty() {
+            String::new()
+        } else {
+            format!("; resolved: {}", gone.join(","))
+        },
+        diff_text(diffs)
+    ))
 }
 
 /// [`twin_standing`] for `kernel` at a twin point `p`, its discrepancies `diffs`: public for
@@ -1697,7 +1710,8 @@ fn twin_standing(diffs: &[TwinDiff], known: Option<&TwinKnown>) -> Result<(), St
 ///
 /// As [`twin_standing`].
 pub fn twin_stands(p: &TestPoint, kernel: Kernel, diffs: &[TwinDiff]) -> Result<(), String> {
-    twin_standing(diffs, p.twin_known.iter().find(|t| t.kernel == kernel))
+    let known: Vec<&TwinKnown> = p.twin_known.iter().filter(|t| t.kernel == kernel).collect();
+    twin_standing(diffs, &known)
 }
 
 /// Judges scx's `answer` at `p` against the point's expectation.
@@ -1826,11 +1840,16 @@ fn standing(p: &TestPoint, kernel: Kernel, made: bool) -> Standing {
     let apart = |d: &Dim| matches!(d, Dim::Verdict | Dim::Volume | Dim::Shape);
     // the same patches, or those in another number of faces: no evidence against the solid
     let patches = |d: &Dim| matches!(d, Dim::Patches | Dim::UndecidedPatches | Dim::Faces(_));
-    let twin = p.twin_known.iter().find(|t| t.kernel == kernel);
-    match twin.map(|t| (t.right, &t.dims)) {
-        Some((Right::Analytic, dims)) if dims.iter().any(apart) => Standing::Fails,
-        Some((Right::Undecided, dims)) if !dims.iter().all(patches) => Standing::Unknown,
-        _ => Standing::Passes,
+    // each row's line (a kernel's dimensions may be two rows'): one that says wrong is enough
+    let twins = || p.twin_known.iter().filter(|t| t.kernel == kernel);
+    let wrong = |t: &TwinKnown| t.right == Right::Analytic && t.dims.iter().any(apart);
+    let open = |t: &TwinKnown| t.right == Right::Undecided && !t.dims.iter().all(patches);
+    if twins().any(wrong) {
+        Standing::Fails
+    } else if twins().any(open) {
+        Standing::Unknown
+    } else {
+        Standing::Passes
     }
 }
 
@@ -2568,6 +2587,51 @@ mod tests {
         assert!(dims(&refused(2, "a"), &refused(3, "b")).is_empty());
     }
 
+    /// Review 1222xO: a face count the case does not expect says nothing of the rest. A volume
+    /// apart is reported beside it, and a body that fails its check is told from one that
+    /// passes it and only misses the count.
+    #[test]
+    fn a_count_apart_hides_no_volume_or_check_apart() {
+        use super::{Dim, Kernel, Right, TwinKnown, diff_dims, twin_compare, twin_stands};
+        let diffs = |off: &Answer, on: &Answer| twin_compare((off, None), (on, None), 1e-6);
+        let ranked = |rank, outcome: &str, volume| Answer {
+            rank,
+            outcome: outcome.to_string(),
+            ..clean(volume)
+        };
+        let lost = [Dim::Readback, Dim::UndecidedPatches, Dim::UndecidedShape];
+        let with = |more: &[Dim]| lost.iter().chain(more).copied().collect();
+        // the count alone, then the same count with another volume, one or both missing it
+        let count = ranked(2, "differs", 312.5);
+        let far = ranked(2, "differs", 313.0);
+        assert_eq!(
+            diff_dims(&diffs(&clean(312.5), &count)),
+            with(&[Dim::Verdict])
+        );
+        let both = diffs(&clean(312.5), &far);
+        assert_eq!(diff_dims(&both), with(&[Dim::Verdict, Dim::Volume]));
+        assert_eq!(diff_dims(&diffs(&count, &far)), with(&[Dim::Volume]));
+        // a line that records the count alone does not stand for the volume
+        let mut p = point(clean(312.5), Expect::Match);
+        p.twin_known = vec![TwinKnown {
+            kernel: Kernel::Scx,
+            owner: "PF7235".to_string(),
+            dims: with(&[Dim::Verdict]),
+            right: Right::Analytic,
+        }];
+        assert!(twin_stands(&p, Kernel::Scx, &diffs(&clean(312.5), &count)).is_ok());
+        assert!(twin_stands(&p, Kernel::Scx, &both).is_err_and(|w| w.contains("new: volume")),);
+        // a failed check is a verdict of its own beside a valid body and beside a missed count
+        let bad = ranked(1, "invalid", 312.5);
+        for good in [&clean(312.5), &count] {
+            for d in [diffs(good, &bad), diffs(&bad, good)] {
+                assert_eq!(diff_dims(&d), [Dim::Verdict].into());
+                assert!(d.iter().any(|x| x.what.contains("(rank 1)")), "{d:?}");
+            }
+        }
+        assert!(diffs(&bad, &bad).is_empty());
+    }
+
     #[test]
     fn a_known_twin_line_stands_only_for_the_discrepancies_it_records() {
         use super::{Dim, Kernel, Right, TwinDiff, TwinKnown, twin_standing};
@@ -2581,16 +2645,16 @@ mod tests {
             dims: [Dim::Patches].into(),
             right: Right::Undecided,
         };
-        assert_eq!(twin_standing(&[], None), Ok(()));
-        assert_eq!(twin_standing(&[diff(Dim::Patches)], Some(&known)), Ok(()));
+        assert_eq!(twin_standing(&[], &[]), Ok(()));
+        assert_eq!(twin_standing(&[diff(Dim::Patches)], &[&known]), Ok(()));
         // a new discrepancy beside the recorded one is not hidden by it
         assert!(
-            twin_standing(&[diff(Dim::Patches), diff(Dim::Volume)], Some(&known))
+            twin_standing(&[diff(Dim::Patches), diff(Dim::Volume)], &[&known])
                 .is_err_and(|w| w.contains("new: volume"))
         );
         // another discrepancy in place of the recorded one: new and resolved
         assert!(
-            twin_standing(&[diff(Dim::UndecidedPatches)], Some(&known)).is_err_and(|w| w
+            twin_standing(&[diff(Dim::UndecidedPatches)], &[&known]).is_err_and(|w| w
                 .contains("new: undecided-patches")
                 && w.contains("resolved: patches"))
         );
@@ -2601,7 +2665,7 @@ mod tests {
         };
         for lost in [Dim::Readback, Dim::UndecidedPatches, Dim::UndecidedVolume] {
             assert!(
-                twin_standing(&[diff(Dim::UndecidedShape), diff(lost)], Some(&shape))
+                twin_standing(&[diff(Dim::UndecidedShape), diff(lost)], &[&shape])
                     .is_err_and(|w| w.contains(&format!("new: {}", lost.word()))),
                 "{lost:?}"
             );
@@ -2612,16 +2676,24 @@ mod tests {
             ..known.clone()
         };
         assert_eq!(
-            twin_standing(&[diff(Dim::Faces([10, 14]))], Some(&faces)),
+            twin_standing(&[diff(Dim::Faces([10, 14]))], &[&faces]),
             Ok(())
         );
         assert!(
-            twin_standing(&[diff(Dim::Faces([10, 30]))], Some(&faces)).is_err_and(|w| w
+            twin_standing(&[diff(Dim::Faces([10, 30]))], &[&faces]).is_err_and(|w| w
                 .contains("new: faces:10/30")
                 && w.contains("resolved: faces:10/14"))
         );
-        assert!(twin_standing(&[], Some(&known)).is_err_and(|w| w.contains("now agrees")));
-        assert!(twin_standing(&[diff(Dim::Shape)], None).is_err());
+        assert!(twin_standing(&[], &[&known]).is_err_and(|w| w.contains("now agrees")));
+        assert!(twin_standing(&[diff(Dim::Shape)], &[]).is_err());
+        // two rows, each its own dimensions of one kernel's: together they are the record
+        let both = [&known, &shape];
+        let (patches, unread) = (diff(Dim::Patches), diff(Dim::UndecidedShape));
+        assert_eq!(twin_standing(&[patches.clone(), unread], &both), Ok(()));
+        assert!(
+            twin_standing(&[patches], &both)
+                .is_err_and(|w| w.contains("resolved: undecided-shape"))
+        );
     }
 
     #[test]
@@ -2632,6 +2704,12 @@ mod tests {
                 kernel: super::Kernel::Scx,
                 owner: "PF6001".to_string(),
                 dims: [super::Dim::Verdict].into(),
+                right: super::Right::Analytic,
+            },
+            super::TwinKnown {
+                kernel: super::Kernel::Scx,
+                owner: "PF6008".to_string(),
+                dims: [super::Dim::Volume].into(),
                 right: super::Right::Analytic,
             },
             super::TwinKnown {
@@ -2657,7 +2735,8 @@ mod tests {
         let text = f.to_text();
         assert!(
             text.contains(
-                "  twin scx PF6001 verdict right=analytic\n  twin pin round-recognises-planes \
+                "  twin scx PF6001 verdict right=analytic\n  twin scx PF6008 volume \
+                 right=analytic\n  twin pin round-recognises-planes \
                  faces:10/9,volume,shape right=undecided\n  equivalence required the chamfer stays on the \
                  inputs' trims\n"
             ),

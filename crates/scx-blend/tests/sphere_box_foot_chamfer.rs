@@ -99,6 +99,26 @@ fn blended(
     turn: TurnChoice,
     proofs: Proofs,
 ) -> Brep {
+    with_cx(proofs, |cx| {
+        let out =
+            asked(body, edges, chamfer, turn, cx).unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        let found = scx_check::check(&out, cx, Scope::Full).unwrap();
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{proofs:?}: {found:?}"
+        );
+        out
+    })
+}
+
+/// [`blended`]'s blend, unchecked.
+fn asked(
+    body: &Brep,
+    edges: Vec<EdgeId>,
+    chamfer: bool,
+    turn: TurnChoice,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, scx_blend::InsertError> {
     let (size, section) = if chamfer {
         (Size::Chamfer(Chamfer::Equal(mm(1.0))), Section::Chord)
     } else {
@@ -113,18 +133,7 @@ fn blended(
         turn,
         ..BlendOptions::default()
     };
-    with_cx(proofs, |cx| {
-        let out = blend_with(body, &asks, &opts, cx)
-            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"))
-            .done
-            .body;
-        let found = scx_check::check(&out, cx, Scope::Full).unwrap();
-        assert!(
-            found.list.is_empty() && found.undecided.is_empty(),
-            "{proofs:?}: {found:?}"
-        );
-        out
-    })
+    blend_with(body, &asks, &opts, cx).map(|d| d.done.body)
 }
 
 /// The seam in the middle of the box's +x side, inside it near a corner, through that corner,
@@ -154,14 +163,14 @@ fn a_box_foot_on_a_ball_chamfers_wherever_the_seam_lies() {
     }
 }
 
-/// The post of radius 10, 20 high, its seam at `seam` degrees, less a slot 6 wide along +x
-/// from its axis, its floor at 14.
-fn slotted(seam: f64, proofs: Proofs) -> Brep {
+/// The post of radius 10, 20 high, its axis at `x`, its seam at `seam` degrees, less a slot
+/// 6 wide along +x from its axis, its floor at 14.
+fn slotted(x: f64, seam: f64, proofs: Proofs) -> Brep {
     with_cx(proofs, |cx| {
         let (s, c) = fmath::sin_cos(seam.to_radians());
-        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+        let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
         let post = cylinder(&f, mm(10.0), mm(20.0), cx).unwrap().body;
-        let f = Frame::new(Point3::new(0.0, -3.0, 14.0), Vec3::Z, Vec3::X).unwrap();
+        let f = Frame::new(Point3::new(x, -3.0, 14.0), Vec3::Z, Vec3::X).unwrap();
         let slot = block(&f, [mm(40.0), mm(6.0), mm(20.0)], cx).unwrap().body;
         boolean(&post, &slot, BooleanOp::Subtract, cx).unwrap().body
     })
@@ -171,7 +180,7 @@ fn slotted(seam: f64, proofs: Proofs) -> Brep {
 fn a_slot_s_whole_mouth_rounds() {
     for proofs in [Proofs::Sample, Proofs::Prove] {
         for seam in [45.0, 180.0, 0.0, 10.0, 19.0] {
-            let body = slotted(seam, proofs);
+            let body = slotted(0.0, seam, proofs);
             let mouth: Vec<_> = body
                 .edges()
                 .filter(|e| {
@@ -204,6 +213,70 @@ fn a_slot_s_whole_mouth_rounds() {
                     "{proofs:?} {seam} {turn:?}: {n} faces"
                 );
                 assert!((v - truth).abs() < 1e-6, "{proofs:?} {seam} {turn:?}: {v}");
+            }
+        }
+    }
+}
+
+/// Whether a face of `b` is on a cylinder of 10, the post's wall.
+fn on_the_post(b: &Brep) -> bool {
+    b.faces().any(
+        |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 10.0).abs() < 1e-6),
+    )
+}
+
+/// Which part of the mouth of the slot in the post at `x` the edge `e` is, by its ends: the
+/// floor's arc, an upright, one of the top's straight sides or its back.
+fn part(e: &scx_brep::Edge<'_>, x: f64) -> Option<&'static str> {
+    let (a, b) = (e.start().point(), e.end().point());
+    let out = |q: Point3| (fmath::hypot(q.x - x, q.y) - 10.0).abs() < 1e-6;
+    let slot = |q: Point3| q.y.abs() < 3.0 + 1e-6 && q.x > x - 1e-6;
+    if !(slot(a) && slot(b)) || a.z.min(b.z) < 14.0 - 1e-6 {
+        return None;
+    }
+    let low = |q: Point3| (q.z - 14.0).abs() < 1e-6;
+    let top = |q: Point3| (q.z - 20.0).abs() < 1e-6;
+    match (low(a) && low(b), top(a) && top(b), out(a) && out(b)) {
+        (true, _, true) => Some("floor"),
+        (false, false, true) => Some("upright"),
+        (_, true, false) if (a.y - b.y).abs() < 1e-6 => Some("side"),
+        (_, true, false) => Some("back"),
+        _ => None,
+    }
+}
+
+/// Row `PF7233`: the slot's mouth on the post's NURBS twin is the analytic post's, the whole of
+/// it and the two parts of it that turn at two corners each, near the origin and at x 2000. The
+/// ball rolled round the back's uprights was a filled patch on the twin (0.611 over), and the
+/// floor's round missed the uprights' by 0.081 on the post's wall (a volume error of 0.26).
+/// Truths: the whole mouth as above; the parts are the analytic post's.
+/// With geometry promotion disabled no wall is put on its cylinder, so this does not reach the twin there.
+#[test]
+fn a_slot_s_mouth_rounds_on_the_nurbs_twin_as_on_the_post() {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (x, seam) in [(0.0, 45.0), (0.0, 0.0), (2000.0, 45.0)] {
+            let post = slotted(x, seam, proofs);
+            let twin = scx_bodyq::nurbs_twin(&post, &[]).unwrap().body;
+            for (parts, truth) in [
+                (
+                    &["floor", "upright", "side", "back"][..],
+                    5_915.471_933_920_3,
+                ),
+                (&["floor", "upright"], 5_920.607_951_351_0),
+                (&["side", "back"], 5_923.160_401_286_7),
+            ] {
+                for (form, body) in [("analytic", &post), ("NURBS", &twin)] {
+                    let edges: Vec<_> = body
+                        .edges()
+                        .filter(|e| part(e, x).is_some_and(|p| parts.contains(&p)))
+                        .map(scx_brep::Edge::id)
+                        .collect();
+                    let out = blended(body, edges, false, TurnChoice::Auto, proofs);
+                    let v = vol(&out);
+                    let case = format!("{form} {proofs:?} x {x} seam {seam} {parts:?}");
+                    assert!((v - truth).abs() < 1e-6, "{case}: {v}");
+                    assert!(on_the_post(&out), "{case}: the wall is no cylinder");
+                }
             }
         }
     }

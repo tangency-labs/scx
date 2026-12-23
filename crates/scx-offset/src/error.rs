@@ -258,6 +258,20 @@ pub enum JoinWhy {
     Crease,
 }
 
+/// How the offsets change a body's topology ([`OffsetUnsupported::TopologyChanges`]): the
+/// pin's `OffsetCause`, with the entity it is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TopologyCause {
+    /// The gap the moved faces leave does not close, and what does not follow them.
+    Gap(scx_local::GapCause),
+    /// A face's loop crosses itself on its new surface (the pin's `LoopsCross`).
+    LoopCrossesItself {
+        /// The face.
+        face: FaceId,
+    },
+}
+
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -293,6 +307,8 @@ pub enum OffsetUnsupported {
     TopologyChanges {
         /// The faces where it was found, in id order.
         faces: Vec<FaceId>,
+        /// What the offsets do there, where the route that found it can tell.
+        cause: Option<TopologyCause>,
     },
     /// [`Join::Round`](crate::Join::Round): the face is a cone that reaches its apex, and
     /// the offsets part there (a convex tip grown, a concave tip shrunk). The rounded join
@@ -1185,7 +1201,7 @@ impl scx_brep::Located for OffsetUnsupported {
         match self {
             Self::Join { edge, .. } => edge.loci(),
             Self::Kind { face } | Self::Net { face, .. } | Self::Apex { face } => face.loci(),
-            Self::TopologyChanges { faces } => faces.loci(),
+            Self::TopologyChanges { faces, .. } => faces.loci(),
             Self::Shell(c0) => c0.loci(),
             Self::Sheet(c0) => c0.loci(),
             Self::Blend { face, why } => [face.loci(), why.loci()].concat(),

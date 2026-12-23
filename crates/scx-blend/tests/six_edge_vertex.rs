@@ -38,21 +38,23 @@
 
 use scx_blend::rolling_corner::RollingBallWhy;
 use scx_blend::{
-    BlendAsk, BlendOptions, CornerAt, CornerChoice, CornerRoute, FillError, InsertError, SetBack,
-    SetbackStyleWhy, Size, blend_with, classify, plan,
+    BlendAsk, BlendOptions, CornerAt, CornerChoice, CornerError, CornerRoute, FillError, GeomError,
+    InsertError, SetBack, SetbackStyleWhy, Size, blend_with, classify, plan,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom, VertexId};
-use scx_check::{Class, Contacts, Scope};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Located, UseGeom, VertexId};
+use scx_check::{Class, Contacts, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
@@ -157,12 +159,17 @@ fn run_in(
     opts: &BlendOptions,
     proofs: Proofs,
 ) -> Result<Brep, InsertError> {
+    run_as(body, asks, opts, Settings::new().with_proofs(proofs))
+}
+
+fn run_as(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    settings: Settings,
+) -> Result<Brep, InsertError> {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (
-        Settings::new().with_proofs(proofs),
-        Scratch::new(),
-        Stop::new(),
-    );
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     blend_with(body, asks, opts, &mut cx).map(|b| b.done.body)
 }
@@ -629,4 +636,379 @@ fn every_piece_drafted_builds() {
 #[test]
 fn pieces_drafted_in_and_out_build() {
     drafted_rounds_end_on_ribs_a_g1_patch_meets([5.0, -5.0, 5.0], Proofs::Sample, 33);
+}
+
+/// The six edges at `V` of `body`, rounded 3, in one ask.
+fn all_six(body: &Brep) -> [BlendAsk; 1] {
+    let edges = edges_at(body, vertex_at(body, Point3::new(5.0, 5.0, 10.0)));
+    assert_eq!(edges.len(), 6);
+    [BlendAsk {
+        edges,
+        size: Size::Radius(mm(3.0)),
+        section: Section::Circle,
+    }]
+}
+
+/// Row `PF6552`: the body drafted by `deg` with every face its NURBS image rounds as the planes
+/// do: a sound solid of the same faces and edges, its volume the plane body's. With geometry
+/// promotion on the corner is put on its planes first, with it off it is solved on the nets
+/// themselves; one body either way. The two bodies' ribs differ by the nets' fits, each held to
+/// the approximation tolerance over the rounds and the patch, some 500 mm2.
+fn the_twin_rounds_as_its_planes(deg: [f64; 3], proofs: Proofs) {
+    let flat = drafted(deg);
+    let want = run_in(&flat, &all_six(&flat), &BlendOptions::default(), proofs).unwrap();
+    let twin = scx_bodyq::nurbs_twin(&flat, &[]).unwrap().body;
+    let within = 500.0 * want.resolution().approx().mm();
+    for off in [false, true] {
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(off);
+        let got = run_as(&twin, &all_six(&twin), &BlendOptions::default(), settings).unwrap();
+        sound(&got, proofs);
+        assert_eq!(
+            got.faces().count(),
+            want.faces().count(),
+            "promotion off {off}"
+        );
+        assert_eq!(
+            got.edges().count(),
+            want.edges().count(),
+            "promotion off {off}"
+        );
+        let (a, b) = (vol(&got), vol(&want));
+        println!(
+            "{deg:?} {proofs:?} off {off}: {a} planes {b} gap {:e}",
+            a - b
+        );
+        assert!((a - b).abs() <= within, "promotion off {off}: {a} {b}");
+    }
+}
+
+#[test]
+fn nets_untapered_round_as_their_planes() {
+    the_twin_rounds_as_its_planes([0.0; 3], Proofs::Sample);
+}
+
+#[test]
+fn nets_with_the_tower_drafted_in_round_as_their_planes() {
+    the_twin_rounds_as_its_planes([10.0, 0.0, 0.0], Proofs::Sample);
+}
+
+#[test]
+fn nets_with_the_tower_drafted_in_round_as_their_planes_proved() {
+    the_twin_rounds_as_its_planes([10.0, 0.0, 0.0], Proofs::Prove);
+}
+
+#[test]
+fn nets_with_the_tower_drafted_out_round_as_their_planes() {
+    the_twin_rounds_as_its_planes([-5.0, 0.0, 0.0], Proofs::Sample);
+}
+
+#[test]
+fn nets_with_a_wing_drafted_in_round_as_their_planes() {
+    the_twin_rounds_as_its_planes([0.0, 5.0, 0.0], Proofs::Sample);
+}
+
+/// `body`'s net twin with every whole rectangle at `V` bowed out of its plane, its four edges
+/// kept, and what the bows add to the volume. Over the rectangle's `[0, 1]^2` the k-th bow is
+/// `16 c_k s (1 - s) t (1 - t)` along the normal, a net of degree 2, `c_k = c (1 + 0.3 k)`: no two alike, so
+/// no symmetry makes two sides of a corner agree. It adds `16 c_k A / 36` of its area `A`, out
+/// of the material or into it. At `V`, a corner of the rectangle, its bend is all twist.
+fn bowed(body: &Brep, c: f64) -> (Brep, f64) {
+    let v = vertex_at(body, Point3::new(5.0, 5.0, 10.0));
+    let twin = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    let mut draft = twin.edit();
+    let (mut any, mut added) = (0_u8, 0.0);
+    for f in twin.faces() {
+        let Surface::Nurbs(n) = f.surface() else {
+            panic!("a face of the twin is no net");
+        };
+        let d = n.domain();
+        // its trims run along its domain's ends, so its edges stay where they are
+        let whole = f.uses().count() == 4
+            && f.uses().all(|u| {
+                let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                    panic!("a use has no pcurve");
+                };
+                [interval.min(), interval.max()].iter().all(|&t| {
+                    let p = curve.point(t);
+                    let at_end =
+                        |x: f64, a: f64, b: f64| (x - a).abs().min((x - b).abs()) < 1e-9 * (b - a);
+                    at_end(p.x, d.x_min(), d.x_max()) && at_end(p.y, d.y_min(), d.y_max())
+                })
+            });
+        if !whole || !f.uses().any(|u| u.end().id() == v) {
+            continue;
+        }
+        let at = |s: f64, t: f64| {
+            let uv = Point2::new(
+                d.x_min() + s * (d.x_max() - d.x_min()),
+                d.y_min() + t * (d.y_max() - d.y_min()),
+            );
+            f.surface().point(uv)
+        };
+        let big = (at(0.5, 0.0) - at(0.0, 0.0)).cross(at(0.0, 0.5) - at(0.0, 0.0)) * 4.0;
+        let area = big.length();
+        let c = c * (1.0 + 0.3 * f64::from(any));
+        any += 1;
+        added += outward(f) * 16.0 * c * area / 36.0;
+        let lift = big * (4.0 * c / area);
+        let mut pts = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                // the plane's own points between its corners, for a quarter and half way
+                let p = at(0.0, 0.0)
+                    + (at(0.5, 0.0) - at(0.0, 0.0)) * f64::from(i)
+                    + (at(0.0, 0.5) - at(0.0, 0.0)) * f64::from(j);
+                let p = if i == 1 && j == 1 { p + lift } else { p };
+                pts.push([p.x, p.y, p.z]);
+            }
+        }
+        let knots = |a: f64, b: f64| scx_nurbs::KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+        let s = scx_nurbs_surface::NurbsSurface::new(
+            knots(d.x_min(), d.x_max()),
+            knots(d.y_min(), d.y_max()),
+            scx_nurbs_surface::Net::new(3, 3, pts).unwrap(),
+            None,
+        )
+        .unwrap();
+        draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(s));
+    }
+    assert!(any >= 3, "{any} faces bowed");
+    (draft.finish(&Document::default()).unwrap().0, added)
+}
+
+/// `1` where a face's natural normal points out of the solid, `-1` where into it.
+fn outward(f: scx_brep::Face<'_>) -> f64 {
+    if f.shell(scx_brep::FaceSide::Front).region().is_solid() {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+/// The volume of `b` by quadrature of its definition, reading only its surfaces' points and
+/// partials and its pcurves (none of `scx_mass`): the flux of `p / 3` through each face, `p`
+/// from `V`; over the face's trims by Green's theorem, `g = p . (S_u x S_v) / 3` integrated in
+/// `u` from the domain's start and that along the trims in `v`. Both are Gauss's rule of five
+/// points over pieces cut at the knots and halved `cut` times.
+fn flux(b: &Brep, cut: u32) -> f64 {
+    let from = Point3::new(5.0, 5.0, 10.0);
+    let gauss = |a: f64, b: f64, f: &dyn Fn(f64) -> f64| {
+        let nodes = [
+            (0.0, 128.0 / 225.0),
+            (0.538_469_310_105_683, 0.478_628_670_499_366_5),
+            (-0.538_469_310_105_683, 0.478_628_670_499_366_5),
+            (0.906_179_845_938_664, 0.236_926_885_056_189_08),
+            (-0.906_179_845_938_664, 0.236_926_885_056_189_08),
+        ];
+        let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+        nodes.iter().map(|(x, w)| w * f(m + h * x)).sum::<f64>() * h
+    };
+    // the pieces of `[a, b]` (`a < b`) between the knots inside it, each in `n` parts
+    let parts = |a: f64, b: f64, knots: &[f64], n: u32| -> Vec<[f64; 2]> {
+        let mut at = vec![a, b];
+        at.extend(knots.iter().copied().filter(|k| a < *k && *k < b));
+        at.sort_by(f64::total_cmp);
+        at.dedup();
+        let step = |w: &[f64]| {
+            let (a, h) = (w[0], (w[1] - w[0]) / f64::from(n));
+            (0..n)
+                .map(|i| [a + h * f64::from(i), a + h * f64::from(i + 1)])
+                .collect::<Vec<_>>()
+        };
+        at.windows(2).flat_map(step).collect()
+    };
+    let mut total = 0.0;
+    for f in b.faces() {
+        let s = f.surface();
+        let net = match s {
+            Surface::Nurbs(n) => Some((**n).clone()),
+            Surface::Procedural(p) => Some(p.net().clone()),
+            _ => None,
+        };
+        let u_knots = net.as_ref().map_or_else(Vec::new, |n| {
+            n.knots(scx_nurbs_surface::ParamAxis::U).to_vec()
+        });
+        let start = u_knots.first().copied().unwrap_or(0.0);
+        let g = |u: f64, v: f64| {
+            let j = s.jet::<1>(Point2::new(u, v), [Approach::Above; 2]);
+            let n = j.get(1, 0).unwrap().cross(j.get(0, 1).unwrap());
+            (j.point() - from.to_vec()).dot(n) / 3.0
+        };
+        let inner = |u: f64, v: f64| {
+            let (a, b) = (start.min(u), start.max(u));
+            let sum: f64 = parts(a, b, &u_knots, 1 << cut)
+                .iter()
+                .map(|&[a, b]| gauss(a, b, &|x| g(x, v)))
+                .sum();
+            if u < start { -sum } else { sum }
+        };
+        let mut around = 0.0;
+        for u in f.uses() {
+            let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                continue; // a collapsed side has no height
+            };
+            let knots = match curve {
+                scx_curve::Curve2::Nurbs(n) => n.knots().to_vec(),
+                _ => Vec::new(),
+            };
+            let along = |t: f64| {
+                let j = curve.jet::<1>(t, Approach::Above);
+                let [d] = j.d;
+                if d.y == 0.0 {
+                    0.0
+                } else {
+                    inner(j.point.x, j.point.y) * d.y
+                }
+            };
+            let sum: f64 = parts(interval.min(), interval.max(), &knots, 1 << cut)
+                .iter()
+                .map(|&[a, b]| gauss(a, b, &along))
+                .sum();
+            around += if u.sense() == scx_num::frame::Sense::Forward {
+                sum
+            } else {
+                -sum
+            };
+        }
+        total += outward(f) * around;
+    }
+    total
+}
+
+/// Row `PF6552`, on faces no plane holds: the six rounds on walls [`bowed`] by `c`, where the
+/// two rounds' twists at a crossing are a face's second form and not zero. The body is a solid
+/// of the plane body's faces with no finding, and its volume is the quadrature's ([`flux`]),
+/// which on the sharp body gives the closed form: the plane body's and what the bows add.
+///
+/// The rib is the round's own only at its ends, and deeper bows take it off the round between
+/// them ([`a_rib_off_its_round_between_its_ends_is_refused_by_name`]).
+fn bowed_walls_round(deg: [f64; 3], c: f64) -> Brep {
+    let flat = drafted(deg);
+    let (body, added) = bowed(&flat, c);
+    let sharp = vol(&flat) + added;
+    let read = flux(&body, 0);
+    assert!((read - sharp).abs() <= 1e-8 * sharp, "{read} {sharp}");
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let got = run_as(&body, &all_six(&body), &BlendOptions::default(), settings).unwrap();
+    let plain = run_in(
+        &flat,
+        &all_six(&flat),
+        &BlendOptions::default(),
+        Proofs::Sample,
+    )
+    .unwrap();
+    assert_eq!(got.faces().count(), plain.faces().count());
+    let (coarse, fine) = (flux(&got, 1), flux(&got, 2));
+    let made = vol(&got);
+    println!("{deg:?} bow {c}: volume {made} flux {coarse} {fine}");
+    assert!((made - fine).abs() <= 1e-6 * made, "{made} {fine} {coarse}");
+    got
+}
+
+/// Nothing on these walls is left undecided.
+#[test]
+fn six_rounds_on_shallow_bowed_walls_build() {
+    sound(&bowed_walls_round([0.0; 3], 0.002), Proofs::Sample);
+}
+
+/// Under a tower drafted 5 degrees the ribs run obliquely, and leave their rounds sooner: by
+/// 1.3e-6 between their ends at this bow, and past the tolerance of 5e-6 at 0.005.
+#[test]
+fn six_rounds_on_bowed_walls_under_a_drafted_tower_build() {
+    sound(&bowed_walls_round([5.0, 0.0, 0.0], 0.001), Proofs::Sample);
+}
+
+/// Deeper, the check may leave a round undecided against the wall it is tangent to, and only
+/// where the two upright rounds end away from `V` (row `PF7127`): at most one pair within 0.2
+/// of each end of a contact.
+#[test]
+fn six_rounds_on_bowed_walls_build() {
+    let got = bowed_walls_round([0.0; 3], 0.02);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    let ends = [Point3::new(5.0, 2.0, 20.0), Point3::new(5.0, 8.0, 0.0)];
+    let mut seen = [0_u8; 2];
+    for u in &report.undecided {
+        let Undecided::SsiRefused {
+            cause: SsiError::Unresolved { at, .. },
+            ..
+        } = u
+        else {
+            panic!("{u:?}");
+        };
+        let end = ends.iter().position(|e| e.distance(*at) <= 0.2);
+        seen[end.unwrap_or_else(|| panic!("{u:?}"))] += 1;
+    }
+    assert!(seen.iter().all(|&n| n <= 1), "{:?}", report.undecided);
+}
+
+/// Row `PF7126`: under Prove a round's rib on a bowed end face needs the general route, not
+/// built: a refusal that names its edge and its face, and no defect.
+#[test]
+fn bowed_walls_are_refused_proved_where_a_rib_needs_the_general_route() {
+    let (body, _) = bowed(&drafted([0.0; 3]), 0.02);
+    let settings = Settings::new().with_proofs(Proofs::Prove);
+    let got = run_as(&body, &all_six(&body), &BlendOptions::default(), settings);
+    let Err(e) = got else {
+        panic!("built: row PF7126 is done, assert the body");
+    };
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:?}");
+    let InsertError::Geom {
+        cause: GeomError::RibNeedsGeneral { edge, face },
+        ..
+    } = e
+    else {
+        panic!("{e:?}");
+    };
+    assert!(body.edge(edge).is_some() && body.face(face).is_some());
+    assert!(!e.loci().is_empty(), "{e:?}");
+}
+
+/// The corner at `(5, 5, 10)` on walls [`bowed`] by `c` is refused as unsupported, and for a rib
+/// off its round, named by an edge that was asked for.
+fn a_rib_is_off_its_round(deg: [f64; 3], c: f64) {
+    let (body, _) = bowed(&drafted(deg), c);
+    let v = vertex_at(&body, Point3::new(5.0, 5.0, 10.0));
+    let asks = all_six(&body);
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let e = match run_as(&body, &asks, &BlendOptions::default(), settings) {
+        Err(e) => e,
+        Ok(b) => panic!("built {} faces", b.faces().count()),
+    };
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:?}");
+    // the end faces are solved first where they lean, and ask for the corner themselves
+    let e = match e {
+        InsertError::EndFaces { cause, .. } => *cause,
+        e => e,
+    };
+    let InsertError::CornerSolve {
+        vertex,
+        cause: CornerError::RibOffRound { edge },
+        ..
+    } = e
+    else {
+        panic!("{e:?}");
+    };
+    assert_eq!(vertex, v);
+    assert!(asks[0].edges.contains(&edge), "{edge:?}");
+}
+
+/// Row `PF6552`: on walls bowed 0.05 a rib stands some 5.5e-6 off its round between its ends,
+/// past the approximation tolerance of 5e-6, and the corner is refused for that rib by name.
+/// A rib that lies on the round's net all along is row `PF7054`.
+#[test]
+fn a_rib_off_its_round_between_its_ends_is_refused_by_name() {
+    a_rib_is_off_its_round([0.0; 3], 0.05);
+}
+
+/// Under a tower drafted 5 degrees a tenth of that bow is enough: 6.8e-6 off at 0.005.
+#[test]
+fn a_rib_off_its_round_under_a_drafted_tower_is_refused_by_name() {
+    a_rib_is_off_its_round([5.0, 0.0, 0.0], 0.005);
 }

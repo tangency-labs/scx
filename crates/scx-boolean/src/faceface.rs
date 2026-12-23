@@ -6759,13 +6759,22 @@ fn stated_nodes(
 /// # Errors
 ///
 /// [`BooleanUnsupported::Nurbs`] for a procedural face whose net cannot stand for it (its
-/// knots' box short of `uv`, or its bound past the zone).
+/// knots' box short of `uv`, or its bound past the zone; under [`Proofs::Prove`] the bound
+/// proved, where the net states an estimate, row PF7071). The budget and the stop, from that
+/// proof.
 fn traced_as<'s>(
     o: &Of<'s>,
     uv: &Extent2d,
     res: Resolution,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(Cow<'s, Surface>, f64), BooleanError> {
-    let read = read_as(o.face.surface(), uv, res.zone().mm());
+    let read =
+        read_as(o.face.surface(), uv, res.zone().mm(), proofs, budget, stop).map_err(|e| {
+            let site = crate::error::NurbsSite::Traced;
+            BooleanError::of_surface(e, o.side.operand(), o.face.id(), site)
+        })?;
     if matches!(*read.0, Surface::Procedural(_)) {
         return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
             operand: o.side.operand(),
@@ -6783,17 +6792,19 @@ pub(crate) struct NetGap {
     /// The gap, in mm: the net's stated bound (0 for a surface read as itself).
     pub(crate) gap: f64,
     /// Whether `gap` is a certified bound: the surface read as itself, or a net whose proof
-    /// is [`NetProof::Certified`](scx_surface::NetProof::Certified). An unproven fit's bound
-    /// or a deferred net's estimate is not one, and no record may state it as proved.
+    /// is [`NetProof::Certified`](scx_surface::NetProof::Certified), or was proved for this read
+    /// ([`read_as`] under [`Proofs::Prove`]). An unproven fit's bound or a deferred net's
+    /// estimate is not one, and no record may state it as proved.
     pub(crate) certified: bool,
 }
 
-/// The [`NetGap`] of `read` ([`traced_as`] of a face on `surface`).
-fn gap_of(surface: &Surface, read: &(Cow<'_, Surface>, f64)) -> NetGap {
+/// The [`NetGap`] of `read` ([`traced_as`] of a face on `surface`, under `proofs`).
+fn gap_of(surface: &Surface, read: &(Cow<'_, Surface>, f64), proofs: Proofs) -> NetGap {
     let certified = match (&read.0, surface) {
         (Cow::Borrowed(_), _) => true,
         (Cow::Owned(_), Surface::Procedural(p)) => {
             matches!(p.proof(), scx_surface::NetProof::Certified { .. })
+                || (p.pad_is_estimate() && p.stated_estimate(proofs).is_none())
         }
         (Cow::Owned(_), _) => false,
     };
@@ -6803,6 +6814,12 @@ fn gap_of(surface: &Surface, read: &(Cow<'_, Surface>, f64)) -> NetGap {
         read.1
     };
     NetGap { gap, certified }
+}
+
+/// Whether a read of a face on `surface` through its net rests on an estimate under `proofs`
+/// ([`scx_surface::Procedural::stated_estimate`]).
+fn rests_on_estimate(surface: &Surface, proofs: Proofs) -> bool {
+    matches!(surface, Surface::Procedural(p) if p.stated_estimate(proofs).is_some())
 }
 
 /// `acc` widened by `bound` (a bound of 0 leaves it as it is); `None` is exact.
@@ -6906,7 +6923,10 @@ fn pairs<'o>(
         let [oa, ob] = of;
         let (ua, ub) = (uv(&oa)?, uv(&ob)?);
         let (sa, sb) = (face_a.surface(), face_b.surface());
-        let (ta, tb) = (traced_as(&oa, &ua, res)?, traced_as(&ob, &ub, res)?);
+        let (ta, tb) = (
+            traced_as(&oa, &ua, res, proofs, budget, stop)?,
+            traced_as(&ob, &ub, res, proofs, budget, stop)?,
+        );
         budget.charge(1)?;
         // A procedural face is worked through its net: the intersectors read the net as
         // the exact surface it is, and the side's accuracy then holds the net's bound too,
@@ -6940,7 +6960,12 @@ fn pairs<'o>(
                 Side::A => ((sb, &ub), sa, &ta, &ua),
                 Side::B => ((sa, &ua), sb, &tb, &ub),
             };
-            let read = crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1));
+            let read = crate::tangent_along::NetRead::of(
+                own,
+                uv,
+                (&read.0, read.1),
+                rests_on_estimate(own, proofs),
+            );
             let contact = match fact {
                 crate::Fact::CrossesAlong { .. } => crate::tangent_along::Contact::Crossing,
                 crate::Fact::TangentAlong { order, .. } => {
@@ -7185,7 +7210,7 @@ fn pairs<'o>(
                     (Cow::Borrowed(x), Cow::Borrowed(y)) => Some([*x, *y]),
                     _ => None,
                 };
-                let gaps = [gap_of(sa, &ta), gap_of(sb, &tb)];
+                let gaps = [gap_of(sa, &ta, proofs), gap_of(sb, &tb, proofs)];
                 let route = match gaps {
                     [ga, gb] if read && ga.certified && gb.certified => {
                         Route::Read([Length::from_mm(ga.gap), Length::from_mm(gb.gap)])
@@ -11897,7 +11922,11 @@ fn dip_crossings(
                     if scx_surface::reads_exactly_along(e, interval, other.face.surface(), fine) {
                         (Cow::Borrowed(other.face.surface()), fine)
                     } else {
-                        let (s, gap) = read_as(other.face.surface(), &uv, zone);
+                        let (s, gap) =
+                            read_as(other.face.surface(), &uv, zone, ix.proofs, budget, stop)
+                                .map_err(|x| {
+                                    crate::given::of_edge_face(x, side, edge, e, other.face.id())
+                                })?;
                         // Never `None`, so `fine` is never taken: `fine` is a resolution (finite,
                         // above 0) and the gap is 0 or a net's bound within `zone` (`read_as`),
                         // so the sum is finite and above 0. Not a fallback.

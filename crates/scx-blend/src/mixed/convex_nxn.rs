@@ -57,6 +57,7 @@ use super::round::{round_patch, to_curve, u_of};
 use super::tangent_sides::tangent_to_sides;
 use super::three_two::{oriented, rib_on_patch};
 use super::{MixedError, Solved, run_faces, trim_to};
+use crate::corner::curved::general;
 use crate::corner::{
     At, BlendOptions, CornerError, CornerEvent, CornerFace, CornerRoute, EdgeSetback, SetbackError,
     SetbackWhy, SidesFrom, bend_of, classify, closed_setbacks, ends_at, face_at, line_away,
@@ -578,10 +579,14 @@ fn unlifted(lift: &[f64; 4], chord: f64, ends: [(f64, f64); 2], tol: f64) -> boo
         .iter()
         .fold(0.0_f64, |m, d| m.max(d.abs()));
     // the fold drops a NaN, the sum does not
-    lift.iter().sum::<f64>().is_finite()
-        && ends
-            .iter()
-            .all(|(gap, off)| 0.5 * gap + off + most <= 0.5 * tol)
+    lift.iter().sum::<f64>().is_finite() && left_out(most, step, chord, ends, tol)
+}
+
+/// [`unlifted`]'s two bounds, for a lift in any direction: `most` the largest of its
+/// coefficients' lengths, `step` of their differences'. No bound that is no number holds.
+fn left_out(most: f64, step: f64, chord: f64, ends: [(f64, f64); 2], tol: f64) -> bool {
+    ends.iter()
+        .all(|(gap, off)| 0.5 * gap + off + most <= 0.5 * tol)
         && 3.0 * step <= 0.25 * scx_make::G1_ANGLE * chord
 }
 
@@ -657,12 +662,8 @@ fn rib_on(
     let [q0, q1, q2] = q.as_slice() else {
         return Err(bad);
     };
-    // the arc's derivative at each end, square to the axis: 2 (w1 / w0) (P1 - P0) and
-    // 2 (w1 / w2) (P2 - P1), P = the homogeneous point over its weight
-    let pt = |&[x, y, zz, w]: &[f64; 4]| Point3::new(x / w, y / w, zz / w);
-    let ([.., w0], [.., w1], [.., w2]) = (*q0, *q1, *q2);
-    let d0 = (pt(q1) - pt(q0)) * (2.0 * w1 / w0);
-    let d1 = (pt(q2) - pt(q1)) * (2.0 * w1 / w2);
+    // square to the axis
+    let [d0, d1] = arc_ends([q0, q1, q2]);
     // the lift's slope that turns the derivative `d` onto the partner `a`: with `a`'s part
     // square to the axis along `d`, `d + z m` is `a` times `(d . a) / |a x z|^2`
     let slope = |d: Vec3, a: Vec3| {
@@ -681,7 +682,7 @@ fn rib_on(
         return arc(edge, along, centre, r.mm(), [from, level], faces);
     }
     let ends = [from, to];
-    let curve = lifted(q, z, &lift)
+    let curve = lifted(q, |j, w| lift.get(j).map(|h| z * w * *h))
         .and_then(|c| to_curve(&c).ok())
         .ok_or(bad)?;
     Ok(HoleSection {
@@ -699,12 +700,23 @@ fn rib_on(
     })
 }
 
-/// The rational quadratic span `arc` carried along `z` by the cubic lift of Bernstein
-/// coefficients `lift`: the arc (degree 2) times the lift, degree 5,
-/// `L_k = sum over i + j = k of C(2, i) C(3, j) / C(5, k) (q_i + z w_i h_j)`. With no lift it is
+/// The derivatives at the ends of the rational quadratic of homogeneous points `q`:
+/// `2 (w1 / w0) (P1 - P0)` and `2 (w1 / w2) (P2 - P1)`, `P` a homogeneous point over its weight.
+fn arc_ends([q0, q1, q2]: [&[f64; 4]; 3]) -> [Vec3; 2] {
+    let pt = |&[x, y, zz, w]: &[f64; 4]| Point3::new(x / w, y / w, zz / w);
+    let ([.., w0], [.., w1], [.., w2]) = (*q0, *q1, *q2);
+    [
+        (pt(q1) - pt(q0)) * (2.0 * w1 / w0),
+        (pt(q2) - pt(q1)) * (2.0 * w1 / w2),
+    ]
+}
+
+/// The rational quadratic span `arc` carried by a cubic lift: the arc (degree 2) times the
+/// lift, degree 5, `L_k = sum over i + j = k of C(2, i) C(3, j) / C(5, k) (q_i + w_i h_j)`,
+/// `lift(j, w)` the lift's Bernstein coefficient `h_j` times the weight `w`. With no lift it is
 /// the arc raised to degree 5, the same curve by the same parameter. `None` for a span of
-/// another degree.
-fn lifted(arc: &[[f64; 4]], z: Vec3, lift: &[f64; 4]) -> Option<Crv> {
+/// another degree, or a lift of fewer than four coefficients.
+fn lifted(arc: &[[f64; 4]], lift: impl Fn(usize, f64) -> Option<Vec3>) -> Option<Crv> {
     let c2 = [1.0, 2.0, 1.0];
     let c3 = [1.0, 3.0, 3.0, 1.0];
     let c5 = [1.0, 5.0, 10.0, 10.0, 5.0, 1.0];
@@ -713,20 +725,231 @@ fn lifted(arc: &[[f64; 4]], z: Vec3, lift: &[f64; 4]) -> Option<Crv> {
     }
     let mut seg = vec![[0.0; 4]; 6];
     for (i, (qi, &ci)) in arc.iter().zip(&c2).enumerate() {
-        for (j, (&hj, &cj)) in lift.iter().zip(&c3).enumerate() {
+        for (j, &cj) in c3.iter().enumerate() {
             let (slot, &ck) = seg.get_mut(i + j).zip(c5.get(i + j))?;
             let f = ci * cj / ck;
             let [x, y, zz, w] = *qi;
+            let h = lift(j, w)?;
             let [sx, sy, sz, sw] = slot;
-            *sx += f * (x + z.x * w * hj);
-            *sy += f * (y + z.y * w * hj);
-            *sz += f * (zz + z.z * w * hj);
+            *sx += f * (x + h.x);
+            *sy += f * (y + h.y);
+            *sz += f * (zz + h.z);
             *sw += f * w;
         }
     }
     Some(Crv {
         brk: vec![0.0, 1.0],
         seg: vec![seg],
+    })
+}
+
+/// The most the normal of a net round's own face may lean from its rib's field along the rib
+/// ([`net_rib`], [`super::rib_normal`]): half of what the patch may from the round, the patch
+/// having the other half from that field ([`fill`]).
+pub(crate) const RIB_ANGLE: f64 = 0.5 * scx_make::G1_ANGLE;
+
+/// Whether some face at `corner` is a NURBS surface: its rails cross where they are solved on
+/// the faces ([`net_hole`]), not in the closed form of planes ([`hole`]).
+fn on_nets(body: &Brep, corner: &Corner) -> bool {
+    corner
+        .blended()
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .filter_map(|f| body.face(f))
+        .any(|f| matches!(f.surface(), Surface::Nurbs(_)))
+}
+
+/// [`hole`] where a face at the corner is a NURBS surface (row `PF6552`): the same hole, its
+/// crossings solved on the faces themselves ([`general::crossings`], sampled under
+/// [`Owed::CrossingNewton`], which the setbacks carry). A round between two planes keeps its
+/// cylinder and its [`rib`], the partner's direction its rail's at the crossing; any other
+/// is a net, and its rib is [`net_rib`]. No face is read as a plane and no centre's path as a
+/// line.
+///
+/// Work: one Newton solve per face with its checks; one rib per round.
+///
+/// # Errors
+///
+/// [`HoleError::Setback`] as [`general::crossings`]; [`HoleError::NoLoop`]; [`net_rib`]'s and
+/// [`rib`]'s.
+fn net_hole(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SetbackHole, HoleError> {
+    let v = corner.vertex();
+    let bad_loop = HoleError::NoLoop { vertex: v };
+    let tol = body.resolution().approx().mm();
+    let (crossings, sets) = general::crossings(body, plan, asks, corner, opts, budget, stop)
+        .map_err(HoleError::Setback)?;
+    let order = loop_order(v, &sets)?;
+    let n = order.len();
+    let mut out = SetbackHole {
+        vertex: v,
+        setbacks: Vec::with_capacity(n),
+        sections: Vec::with_capacity(n),
+        springs: Vec::with_capacity(n),
+    };
+    for k in 0..n {
+        let (i, next_face) = *order.get(k).ok_or(bad_loop)?;
+        let (_, prev_face) = *order.get((k + n - 1) % n).ok_or(bad_loop)?;
+        let (j, _) = *order.get((k + 1) % n).ok_or(bad_loop)?;
+        let (si, sj) = (*sets.get(i).ok_or(bad_loop)?, *sets.get(j).ok_or(bad_loop)?);
+        let foot = |face: FaceId| -> Result<NetFoot, HoleError> {
+            let x = crossings.iter().find(|x| x.face == face).ok_or(bad_loop)?;
+            let own = x.rounds.iter().find(|r| r.edge == si.edge);
+            let partner = x.rounds.iter().find(|r| r.edge != si.edge);
+            Ok(NetFoot {
+                at: x.at,
+                face,
+                own: *own.ok_or(bad_loop)?,
+                partner: partner.ok_or(bad_loop)?.rail,
+            })
+        };
+        let feet = [foot(prev_face)?, foot(next_face)?];
+        let exact = crate::runout::run_of(plan, si.edge)
+            .is_some_and(|(run, _)| matches!(run.exact(), Some(ExactRound::Cylinder(_))));
+        let section = if exact {
+            let plain = feet.map(|f| RibFoot {
+                at: f.at,
+                gap: 0.0,
+                face: f.face,
+                partner: f.partner,
+            });
+            let [f, _] = &feet;
+            rib(plan, si.edge, f.own.path, &plain, tol)?
+        } else {
+            net_rib(si.edge, &feet, tol)?
+        };
+        let [from, to] = section.ends;
+        out.sections.push(section);
+        out.springs
+            .push(point_spring(next_face, [si.edge, sj.edge], to)?);
+        let [f0, f1] = si.faces;
+        let end = |f: FaceId| if f == prev_face { from } else { to };
+        out.setbacks.push(EdgeSetback {
+            section: [end(f0), end(f1)],
+            ..si
+        });
+    }
+    Ok(out)
+}
+
+/// One end of a net round's rib ([`net_rib`]): its crossing with the rail beside it.
+#[derive(Debug, Clone, Copy)]
+struct NetFoot {
+    /// The crossing.
+    at: Point3,
+    /// The face both rails are on.
+    face: FaceId,
+    /// The round itself there.
+    own: general::RailAt,
+    /// The velocity of the other round's rail there.
+    partner: Vec3,
+}
+
+/// Net round `edge`'s rib from `feet[0]` to `feet[1]` (row `PF6552`): [`rib`] with the ball's
+/// centre on a curved path. `R = r e + L`: `e` the great-circle arc between the two contact
+/// normals (one rational quadratic) and `L` a cubic, so `R` is of degree 5.
+///
+/// - **The ends.** `R` leaves each crossing along the partner's rail `B`: `R' = a B`, `a` set so
+///   that the part of `a B` across the round is the arc's own, `r |e'|`. For that motion of the
+///   contact the ball's centre moves at `k T`, `T` its path's unit direction and
+///   `k = a (B . T) / (A . T)`, `A` the round's own rail's velocity where the centre moves at `T`
+///   (the contact circle is square to the path: its equation differentiated along both).
+/// - **The centre.** `c` is the cubic through both centres with those velocities, and `L` the
+///   one through them with `a B - r e'`.
+/// - **The normal.** `(R - c) / r` is the round's own normal at both ends, and its derivative
+///   along the rib there too, `(a B - k T) / r`. So at a crossing both rounds' twists are the
+///   face's second form on the two rails, `-dN(A) . B`, and one twist serves both sides
+///   ([`rib`]'s condition, zero there between planes). Between the ends it is an
+///   approximation, bounded against the round's own face where that is trimmed
+///   ([`super::rib_normal`]).
+/// - **A straight path.** `a B - r e' = k T`, so `L = c`, along the axis: today's lifted rib,
+///   parameter for parameter.
+///
+/// Where `L` is proved to move the rib by less than the corner's ends may stand apart
+/// ([`left_out`]) the rib is the arc about the first centre, a rational quadratic.
+///
+/// # Errors
+///
+/// [`HoleError::NoCentre`] where the arc has no span or an end is no number;
+/// [`HoleError::Pinched`] where the two rails on a face are not resolved apart.
+fn net_rib(edge: EdgeId, feet: &[NetFoot; 2], tol: f64) -> Result<HoleSection, HoleError> {
+    let bad = HoleError::NoCentre { edge };
+    let [a, b] = feet;
+    let radius = a.own.radius;
+    let r = radius.mm();
+    let unit = |f: &NetFoot| {
+        (f.at - f.own.centre)
+            .normalized()
+            .map(scx_num::math::UnitVec3::as_vec)
+            .ok_or(bad)
+    };
+    let (e0, e1) = (unit(a)?, unit(b)?);
+    let o = Point3::ORIGIN;
+    let round = crate::law_coons::arc_crv(o, o + e0, o + e1).map_err(|_| bad)?;
+    let q = round.seg.first().ok_or(bad)?;
+    let [q0, q1, q2] = q.as_slice() else {
+        return Err(bad);
+    };
+    let [d0, d1] = arc_ends([q0, q1, q2]);
+    // the slopes of `L` and of `c` at a foot, the arc's derivative there `d`
+    let slopes = |d: Vec3, f: &NetFoot| {
+        let len = d.length();
+        let across = f.partner.dot(d) / len;
+        // the partner's rail runs along the round's own: the rails do not cross
+        if across.is_nan() || across.abs() * r <= tol {
+            return Err(HoleError::Pinched { face: f.face });
+        }
+        let along = f.partner * (r * len / across);
+        // `A . T` is proved clear of zero where the crossing is solved
+        let k = along.dot(f.own.path) / f.own.rail.dot(f.own.path);
+        Ok((along - d * r, f.own.path * k))
+    };
+    let ((l0, c0), (l1, c1)) = (slopes(d0, a)?, slopes(d1, b)?);
+    let (from, to) = (a.at - e0 * r, b.at - e1 * r);
+    let cubic = |m0: Vec3, m1: Vec3| [from, from + m0 / 3.0, to - m1 / 3.0, to];
+    let (lift, centre) = (cubic(l0, l1), cubic(c0, c1));
+    let finite = |c: &[Point3; 4]| c.iter().all(|p| p.to_vec().length().is_finite());
+    if !(finite(&lift) && finite(&centre)) {
+        return Err(bad);
+    }
+    // perf: one rational quadratic, as [`rib_on`], where the lift moves nothing resolved
+    let [_, p1, p2, p3] = lift;
+    let most = [p1, p2, p3]
+        .iter()
+        .fold(0.0_f64, |m, p| m.max(p.distance(from)));
+    let step = p1.distance(from).max(p2.distance(p1)).max(p3.distance(p2));
+    let chord = r * (e1 - e0).length();
+    let faces = feet.map(|f| f.face);
+    let (curve, centre, ends) = if left_out(most, step, chord, [(0.0, 0.0); 2], tol) {
+        let level = from + e1 * r;
+        let arc = crate::law_coons::arc_crv(from, a.at, level).map_err(|_| bad)?;
+        (to_curve(&arc).map_err(|_| bad)?, [from; 4], [a.at, level])
+    } else {
+        let sized: Vec<[f64; 4]> = q
+            .iter()
+            .map(|&[x, y, z, w]| [x * r, y * r, z * r, w])
+            .collect();
+        let curve = lifted(&sized, |j, w| lift.get(j).map(|p| p.to_vec() * w))
+            .and_then(|c| to_curve(&c).ok())
+            .ok_or(bad)?;
+        (curve, centre, [a.at, b.at])
+    };
+    Ok(HoleSection {
+        edge,
+        form: SectionForm::Ball { centre, radius },
+        curve: Curve::Nurbs(Arc::new(curve)),
+        over: Extent1d::new(0.0, 1.0).ok_or(bad)?,
+        ends,
+        faces,
+        along: a.own.path,
     })
 }
 
@@ -1355,12 +1578,21 @@ pub(crate) fn fill(
     let past = crossing_class(body, plan, corner);
     let hole = if past {
         crossing_hole(body, plan, asks, corner, opts, budget, stop)?
+    } else if on_nets(body, corner) {
+        net_hole(body, plan, asks, corner, opts, budget, stop)?
     } else {
         hole(body, plan, asks, corner, opts)?
     };
-    let (fill, g1) = hole_fill(body, hole, patch_side, budget, stop)?;
+    let (fill, within) = hole_fill(body, hole, patch_side, budget, stop)?;
     let vertex = corner.vertex();
-    if !g1 {
+    // beside a net round the patch is held to its rib's field, which has the other half
+    let ball = |s: &HoleSection| matches!(s.form, SectionForm::Ball { .. });
+    let most = if fill.hole.sections.iter().any(ball) {
+        scx_make::G1_ANGLE - RIB_ANGLE
+    } else {
+        scx_make::G1_ANGLE
+    };
+    if !within.is_some_and(|a| a <= most) {
         return Err(FillError::ConvexNxNNotG1 { vertex });
     }
     if past {
@@ -1377,7 +1609,8 @@ pub(crate) fn fill(
 }
 
 /// The patch's side along the section `s` and the round beside it: an arc one rational
-/// quadratic between the section's own ends, a rib its own curve.
+/// quadratic between the section's own ends, a rib its own curve; beside a net round the
+/// neighbour is its ball about the rib's own centre path.
 fn patch_side(s: &HoleSection) -> Result<(PatchSide, Neighbour), FillError> {
     let no_ball = || FillError::Hole(HoleError::NoCentre { edge: s.edge });
     match (s.form, &s.curve) {
@@ -1416,6 +1649,14 @@ fn patch_side(s: &HoleSection) -> Result<(PatchSide, Neighbour), FillError> {
                 slope: 0.0,
             },
         )),
+        (SectionForm::Ball { centre, .. }, _) => {
+            // a ball also where its centre stands still: the patch is proved against the rib's
+            // own field, the one [`super::rib_normal`] proves the round against
+            Ok((
+                PatchSide::new(s.curve.clone(), s.over),
+                Neighbour::Ball { centre },
+            ))
+        }
         _ => Err(FillError::Hole(HoleError::NotCircle { edge: s.edge })),
     }
 }
@@ -2084,7 +2325,7 @@ mod tests {
                         ]
                     })
                 };
-                let raised = lifted(&arc.seg[0], s.along, &[0.0; 4]).unwrap();
+                let raised = lifted(&arc.seg[0], |_, _| Some(Vec3::ZERO)).unwrap();
                 let [p, d] = gaps(&Curve::Nurbs(Arc::new(to_curve(&raised).unwrap())));
                 assert!(p <= eps && d <= 10.0 * eps, "raised: {p} {d}");
                 for e in [1e-3_f64, 1e-6, 1e-9, 1e-11]
@@ -2106,5 +2347,110 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// The centre of a rib that is its section's arc.
+    fn today_centre(s: &HoleSection) -> Point3 {
+        match s.form {
+            SectionForm::Arc { centre, .. } => centre,
+            _ => panic!("{:?}", s.form),
+        }
+    }
+
+    /// Row `PF6552`: on a round whose centre runs along a line, [`net_rib`] is [`rib_on`]'s curve,
+    /// control point for control point and weight for weight, not only the same shape; its ball's
+    /// centre is the lift alone, on the axis. Either way along the axis, the partners' rails
+    /// leaning along it unevenly, at any speed. With them square to it both are the section's
+    /// arc: today's a circle, the net's that circle's one rational quadratic.
+    #[test]
+    fn a_net_rib_on_a_straight_path_is_the_cylinders_control_point_for_control_point() {
+        let frame = Frame::new(
+            Point3::new(1.0, -2.0, 0.5),
+            Vec3::new(2.0, 1.0, 2.0) / 3.0,
+            Vec3::new(1.0, -2.0, 0.0),
+        )
+        .unwrap();
+        let (o, x, z) = (frame.origin(), frame.x().as_vec(), frame.z().as_vec());
+        let y = z.cross(x);
+        let radius = Length::from_mm(R);
+        let cyl = Cylinder::new(frame, radius, scx_num::frame::Sense::Forward).unwrap();
+        let (edge, faces) = (
+            EdgeId::from_raw(0),
+            [FaceId::from_raw(0), FaceId::from_raw(1)],
+        );
+        // each end's angle, height, and its partner's rail across the round and along the axis
+        let leaning = [(0.3, 0.7, 1.0, 0.4), (1.7, 1.6, -2.5, 0.9)];
+        let square = [(0.3, 0.7, 1.0, 0.0), (1.7, 0.7, -2.5, 0.0)];
+        for (spots, degree) in [(leaning, 5), (square, 2)] {
+            for path in [z, -z] {
+                let feet = [0, 1].map(|i| {
+                    let (t, h, across, up): (f64, f64, f64, f64) = spots[i];
+                    let (sin, cos) = scx_num::fmath::sin_cos(t);
+                    let centre = o + z * h;
+                    let at = centre + (x * cos + y * sin) * R;
+                    let partner = (y * cos - x * sin) * across + z * up;
+                    let own = general::RailAt {
+                        edge,
+                        radius,
+                        centre,
+                        path,
+                        rail: path,
+                        station: h,
+                    };
+                    let face = faces[i];
+                    let net = NetFoot {
+                        at,
+                        face,
+                        own,
+                        partner,
+                    };
+                    let today = RibFoot {
+                        at,
+                        gap: 0.0,
+                        face,
+                        partner: partner / partner.length(),
+                    };
+                    (net, today)
+                });
+                let net = net_rib(edge, &feet.map(|f| f.0), 1e-7).unwrap();
+                let today = rib_on(&cyl, edge, path, &feet.map(|f| f.1), 1e-7).unwrap();
+                let Curve::Nurbs(a) = &net.curve else {
+                    panic!("{:?}", net.curve);
+                };
+                let (points, weights) = match &today.curve {
+                    Curve::Nurbs(b) => {
+                        assert_eq!(a.knots(), b.knots());
+                        (b.points().to_vec(), b.weights().unwrap().to_vec())
+                    }
+                    Curve::Circle(_) => {
+                        let ([(t0, h, ..), (t1, ..)], c) = (spots, today_centre(&today));
+                        assert!(c.distance(o + z * h) <= 1e-13);
+                        let (mid, cos) = (0.5 * (t0 + t1), scx_num::fmath::cos(0.5 * (t1 - t0)));
+                        let on = |t: f64, r: f64| {
+                            let (sin, cos) = scx_num::fmath::sin_cos(t);
+                            (c + (x * cos + y * sin) * r).to_array()
+                        };
+                        let points = vec![on(t0, R), on(mid, R / cos), on(t1, R)];
+                        (points, vec![1.0, cos, 1.0])
+                    }
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(points.len(), degree + 1);
+                assert_eq!(a.points().len(), degree + 1);
+                for (p, q) in a.points().iter().zip(&points) {
+                    let d = Point3::from_array(*p).distance(Point3::from_array(*q));
+                    assert!(d <= 1e-13, "{p:?} {q:?}: {d}");
+                }
+                for (p, q) in a.weights().unwrap().iter().zip(&weights) {
+                    assert!((p - q).abs() <= 1e-15, "{p} {q}");
+                }
+                let SectionForm::Ball { centre, .. } = net.form else {
+                    panic!("{:?}", net.form);
+                };
+                for c in centre {
+                    assert!((c - o).cross(z).length() <= 1e-13, "{c:?}");
+                }
+            }
+        }
     }
 }

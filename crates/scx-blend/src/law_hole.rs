@@ -364,8 +364,8 @@ pub(crate) fn law_fill(
             section_neighbour(section)?,
         ))
     };
-    let (fill, g1) = hole_fill(body, hole, side, budget, stop)?;
-    if !g1 {
+    let (fill, within) = hole_fill(body, hole, side, budget, stop)?;
+    if within.is_none() {
         return Err(FillError::LawNotG1 {
             vertex: corner.vertex(),
         });
@@ -377,8 +377,9 @@ pub(crate) fn law_fill(
 /// `corner_blend_n` -> `create_n_sided_patch`) over `hole`: scx-make's n-sided patch made
 /// tangent to its neighbours ([`n_sided_tangent`]), each section the side `side` gives with
 /// its neighbour, each spring on its face's plane ([`spring_side`]), a point spring
-/// ([`SpringForm::Point`]) no side. Also whether every side of the patch is proved tangent
-/// to its neighbour and between its own faces ([`scx_make::G1_ANGLE`]).
+/// ([`SpringForm::Point`]) no side. Also the largest angle proved between the patch and its
+/// neighbours and between its own faces, `None` where a side is not proved within
+/// [`scx_make::G1_ANGLE`].
 ///
 /// # Errors
 ///
@@ -389,7 +390,7 @@ pub(crate) fn hole_fill(
     side: impl Fn(&HoleSection) -> Result<(PatchSide, Neighbour), FillError>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(CornerFill, bool), FillError> {
+) -> Result<(CornerFill, Option<f64>), FillError> {
     // the patch's sides in the hole's order, a point spring taking none; for each hole side
     // (section 2i, spring 2i + 1) its side in the patch
     let n = hole.sections.len();
@@ -414,8 +415,16 @@ pub(crate) fn hole_fill(
     let made = PlainCx::metered(budget, &doc, stop, |cx| {
         n_sided_tangent(&sides, &neighbours, cx)
     })?;
-    let g1 = made.faces.is_g1();
     let t = made.faces;
+    let within = t
+        .outer
+        .iter()
+        .map(|j| j.tangency)
+        .chain(t.fill.joins.iter().map(|j| j.tangency))
+        .try_fold(0.0_f64, |most, j| match j {
+            scx_make::Tangency::Within { angle } => Some(most.max(angle)),
+            scx_make::Tangency::Unproven { .. } => None,
+        });
     let mut rims = Vec::with_capacity(slot.len());
     let mut bounds = Vec::with_capacity(slot.len());
     for s in slot {
@@ -447,6 +456,6 @@ pub(crate) fn hole_fill(
             rims,
             sides: bounds,
         },
-        g1,
+        within,
     ))
 }

@@ -660,6 +660,71 @@ fn the_greatest_curvature_at_a_resolved_cusp_is_infinite_either_way_round() {
     }
 }
 
+/// Row PF7462: the parabola `(8 - 8 q^2, 10 q - 5 q^2)` held by `q = a s + k s^2`, `a + k = 1`, a
+/// quartic, stops where `q' = a + 2 k s` is zero and turns back there: at `s = -1/3` for `a`
+/// 0.4, at `s = -2` for `a` 0.8. The search finds the stop, to the length asked, in a few dozen
+/// pieces, and proves there is none over a range that ends short of it. The parabola's own
+/// curvature is finite at the stop, so the radius search has no answer to find there.
+#[test]
+fn a_curve_that_stops_and_turns_back_is_found_at_its_stop() {
+    let held = |a: f64, k: f64| {
+        let (q1, q2) = ([0.0, a, k, 0.0, 0.0], [0.0, 0.0, a * a, 2.0 * a * k, k * k]);
+        // powers of s to Bernstein values: b_i = sum_j C(i, j) / C(4, j) c_j
+        let choose = [
+            [1.0, 0.0, 0.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0, 0.0, 0.0],
+            [1.0, 2.0, 1.0, 0.0, 0.0],
+            [1.0, 3.0, 3.0, 1.0, 0.0],
+            [1.0, 4.0, 6.0, 4.0, 1.0],
+        ];
+        let at = |c: [f64; 5], row: [f64; 5]| -> f64 {
+            c.iter()
+                .zip(row)
+                .zip(choose[4])
+                .map(|((c, r), last)| c * r / last)
+                .sum()
+        };
+        let points = choose.map(|r| {
+            [
+                8.0 - 8.0 * at(q2, r),
+                10.0 * at(q1, r) - 5.0 * at(q2, r),
+                0.0,
+            ]
+        });
+        let knots = KnotVector::new(4, [[0.0; 5], [1.0; 5]].concat()).unwrap();
+        let n = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+        Curve::Nurbs(Arc::new(n.extended(ext(-0.5, 1.5)).unwrap()))
+    };
+    let find = |c: &Curve, over: Extent1d| {
+        let mut b = Budget::new(400);
+        c.stop_within(over, 1e-5, &mut b, &Stop::new()).unwrap()
+    };
+    let early = held(0.4, 0.6);
+    let at = find(&early, ext(-0.5, 1.5)).unwrap();
+    // the parabola runs `|C_q| k (s + 1/3)^2` from its stop, `C_q` 10.7 long there: the piece
+    // found holds the stop or lies beside it, and is short
+    assert!((at + 1.0 / 3.0).abs() < 2e-3, "{at}");
+    assert_eq!(find(&early, ext(-0.33, 1.5)), None);
+    assert_eq!(find(&held(0.8, 0.2), ext(-0.5, 1.5)), None);
+    assert_eq!(find(&ellipse(8.0, 5.0), ext(0.0, TAU)), None);
+}
+
+/// What [`Curve::stop_within`] answers is a candidate: a quadratic out to x = 1 and back over
+/// two neighbouring parameters has no parameter between them to halve at, so the piece is
+/// answered though the curve runs 2 mm over it, far past the 1e-5 asked.
+#[test]
+fn a_piece_with_no_parameter_inside_is_a_candidate_stop_however_long() {
+    let (a, b) = (1.0_f64, 1.0_f64.next_up());
+    let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+    let points = vec![[0.0; 3], [2.0, 0.0, 0.0], [0.0; 3]];
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let mut budget = Budget::new(400);
+    let found = c
+        .stop_within(ext(a, b), 1e-5, &mut budget, &Stop::new())
+        .unwrap();
+    assert!(found.is_some_and(|t| t == a || t == b), "{found:?}");
+}
+
 /// The pin's `minimum_radius_at_an_undetermined_stationary_point_remains_a_refusal`
 /// (#23671): `(t², 0)` stops with `C''` and `C'''` parallel, and `(t³, 0)` with `C''`
 /// zero too; neither limit is decided by the derivatives, so both are refused by name,

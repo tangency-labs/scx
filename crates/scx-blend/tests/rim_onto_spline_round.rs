@@ -146,7 +146,9 @@ fn holed(hole_y: f64, wave: f64) -> (Brep, Vec<EdgeId>) {
     (cut, rim)
 }
 
-/// The rim rounded 2 is one solid, the rim's rounds adding a face per rim edge and taking
+/// The rim rounded 2 is one solid, the rim's rounds adding two faces, one along the top and one
+/// along the r 10 round (the rim's third edge is the top's, parted at the hole's seam: row
+/// `PF7072`), and taking
 /// off between nothing and twice the section `r² (1 - π/4)` along the hole's circumference.
 fn rounds_into_one_solid(hole_y: f64, wave: f64) {
     let (cut, rim) = holed(hole_y, wave);
@@ -157,7 +159,7 @@ fn rounds_into_one_solid(hole_y: f64, wave: f64) {
     let report = scx_check::check(&rounded, &mut plain.cx(&doc), Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     scx_check::contract(&rounded, &mut plain.cx(&doc), Contacts::Refused).unwrap();
-    assert_eq!(rounded.faces().count(), cut.faces().count() + 3);
+    assert_eq!(rounded.faces().count(), cut.faces().count() + 2);
     let taken = vol(&cut) - vol(&rounded);
     let section = 4.0 * (1.0 - core::f64::consts::FRAC_PI_4);
     let most = 2.0 * core::f64::consts::TAU * HOLE_R * section;

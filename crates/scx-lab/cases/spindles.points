@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point one_turned_45
   note A spindle joined with itself turned 45 degrees about its own axis: the spindle, 309.235462178 (closed form). The two are one surface with seams apart.
@@ -484,7 +484,7 @@ point valleys_half
   param tilt 0.0
   param turn 45.0
   param valleys half
-  pin {"area":461.60819666618204,"edges":21,"faces":8,"outcome":"valid","rank":4,"vertices":15,"volume":581.6460284043924}
+  pin {"area":461.6081936527873,"edges":21,"faces":8,"outcome":"valid","rank":4,"vertices":15,"volume":581.6460290283724}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_rib","node":10,"outcome":"blend_rib","rank":0,"volume":null}
 
@@ -501,6 +501,6 @@ point valleys_half_nurbs
   param tilt 0.0
   param turn 45.0
   param valleys half
-  pin {"area":461.6081966733044,"edges":21,"faces":8,"outcome":"valid","rank":4,"vertices":15,"volume":581.6460284043925}
+  pin {"area":461.6081936599096,"edges":21,"faces":8,"outcome":"valid","rank":4,"vertices":15,"volume":581.6460290283725}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_rib","node":10,"outcome":"blend_rib","rank":0,"volume":null}

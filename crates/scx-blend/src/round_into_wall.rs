@@ -1864,11 +1864,11 @@ fn runs_past_part(
                 let Some(edge) = without.edge(e) else {
                     continue;
                 };
-                let EdgeShape::Curve { interval, .. } = edge.shape() else {
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
                     continue;
                 };
                 let ends = [edge.start().id(), edge.end().id()];
-                let Ok(on) = l.on(e, [interval.min(), interval.max()], ends) else {
+                let Ok(on) = l.on(e, curve, [interval.min(), interval.max()], ends) else {
                     continue;
                 };
                 Some((on, l.measure(), [interval.min(), interval.max()]))
@@ -1904,13 +1904,27 @@ fn runs_past_part(
                 }
                 let p = w.start + (w.end - w.start) * t + into * back;
                 let mut budget = cx.budget();
-                let column = scx_bodyq::classify_point(above, p, &mut budget, cx.stop);
+                cx.rest_on_nets(above);
+                let column = scx_bodyq::classify_point_under(
+                    above,
+                    p,
+                    cx.settings.proofs,
+                    &mut budget,
+                    cx.stop,
+                );
                 cx.scratch.note_charged(budget.used());
                 if !matches!(column, Ok(PointClass::On(_))) {
                     continue;
                 }
                 let mut budget = cx.budget();
-                let part = scx_bodyq::classify_point(without, p, &mut budget, cx.stop);
+                cx.rest_on_nets(without);
+                let part = scx_bodyq::classify_point_under(
+                    without,
+                    p,
+                    cx.settings.proofs,
+                    &mut budget,
+                    cx.stop,
+                );
                 cx.scratch.note_charged(budget.used());
                 match part {
                     Ok(PointClass::In(r)) if r == RegionId::OUTSIDE => return Ok(true),

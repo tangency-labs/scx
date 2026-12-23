@@ -29,6 +29,7 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Event};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UvSide};
 use scx_curve::{Curve, Line};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
@@ -48,7 +49,7 @@ mod edge_on;
 
 use crate::clip::Omissions;
 use crate::error::HlrError;
-use crate::outline::Faces;
+use crate::outline::{Faces, net_owed};
 use crate::project::{
     Drawn, Lens, NoImage, Piece, chorded, finer, flush, meet, point_segment, segment_gap,
 };
@@ -71,7 +72,8 @@ pub struct Drawing {
     /// are [`Cover::Drawn`]).
     pub exhausted: Option<Exhausted>,
     /// The proofs the drawing owes: [`Owed::SplineChords`] when a spline was drawn as chords,
-    /// [`Owed::TorusChords`] when a torus's contour was.
+    /// [`Owed::TorusChords`] when a torus's contour was, [`Owed::OffsetFit`] when a face was read
+    /// through a net that states an estimate.
     pub owed: Vec<Owed>,
 }
 
@@ -433,6 +435,7 @@ impl Scene<'_> {
             outlines: Vec::new(),
             unsupported: Vec::new(),
             omissions,
+            proofs: cx.settings.proofs,
             budget: &mut budget,
             stop,
         };
@@ -465,8 +468,10 @@ impl Scene<'_> {
         for &o in &owed {
             cx.scratch.owe(o, None);
         }
+        let net = work.bodies.iter().find_map(|b| net_owed(b, cx));
         let mut drawing = work.drawing(spans, &covers, exhausted);
         drawing.owed.extend(owed);
+        drawing.owed.extend(net);
         Ok(drawing)
     }
 }
@@ -1121,6 +1126,8 @@ struct Work<'a, 'b> {
     outlines: Vec<Outline>,
     unsupported: Vec<(usize, Unsupported)>,
     omissions: &'b Omissions,
+    /// How a face's net is read where it states an estimate ([`read_as`]).
+    proofs: Proofs,
     budget: &'b mut Budget,
     stop: &'b Stop,
 }
@@ -1176,7 +1183,7 @@ impl<'a> Work<'a, '_> {
                 .collect();
             let omissions = self.omissions;
             let found = of_body_omitting(
-                &mut Faces::new(body),
+                &mut Faces::new(body, self.proofs),
                 &lens.local,
                 &|e| omissions.omits(i, e),
                 self.budget,
@@ -1780,8 +1787,16 @@ impl<'a> Work<'a, '_> {
                         };
                         // a procedural face is read through its net, as the Boolean reads it
                         // (`scx_surface::read_as`); an extra cut within its gap changes nothing
-                        let (surface, _) =
-                            read_as(face.surface(), &uv, body.resolution().zone().mm());
+                        let zone = body.resolution().zone().mm();
+                        let (surface, _) = read_as(
+                            face.surface(),
+                            &uv,
+                            zone,
+                            self.proofs,
+                            self.budget,
+                            self.stop,
+                        )
+                        .map_err(|e| HlrError::surface(face.id(), e))?;
                         match intersect_curve(
                             path,
                             &ext,
@@ -2177,7 +2192,15 @@ impl<'a> Work<'a, '_> {
         let res = at(&self.bodies, occ.body)?.resolution();
         // a procedural face is read through its net (`scx_surface::read_as`); a hit within the
         // net's gap of the point is the point's own
-        let (surface, gap) = read_as(face.surface(), &uv, res.zone().mm());
+        let (surface, gap) = read_as(
+            face.surface(),
+            &uv,
+            res.zone().mm(),
+            self.proofs,
+            self.budget,
+            self.stop,
+        )
+        .map_err(|e| HlrError::surface(face.id(), e))?;
         let c = c + gap;
         // A point on a face that is an extrusion along the sight: the ray lies in the surface
         // (the pin's curves lying on an edge-on face), so it is judged along the face at once

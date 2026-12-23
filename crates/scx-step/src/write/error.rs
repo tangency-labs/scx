@@ -38,9 +38,16 @@ pub enum BodyCause {
         /// The shell.
         at: Entity,
     },
-    /// A solid region has no shell that bounds it from outside, or has two.
+    /// A region has no shell that bounds it from outside, or has two; or the closed surface a
+    /// face lies in has no side there known to be its outside.
     NoOuterShell {
-        /// The region.
+        /// The region, or the face.
+        at: Entity,
+    },
+    /// A face that no solid, sheet or closed surface holds, so the file would be without it:
+    /// the region outside the body is stated solid.
+    FaceLeftOut {
+        /// The face.
         at: Entity,
     },
     /// A number that is not finite (a coordinate, a weight, a knot) has no form in a file.
@@ -276,6 +283,7 @@ impl BodyCause {
         match self {
             Self::Unwritable { .. } | Self::WireOrVertex { .. } => ErrorKind::Unsupported,
             Self::NoOuterShell { .. }
+            | Self::FaceLeftOut { .. }
             | Self::NotFinite
             | Self::NotItsFace { .. }
             | Self::Density => ErrorKind::Refused,
@@ -290,6 +298,7 @@ impl BodyCause {
             Self::Unwritable { .. } => "step_write_unwritable",
             Self::WireOrVertex { .. } => "step_write_wire_or_vertex",
             Self::NoOuterShell { .. } => "step_write_no_outer_shell",
+            Self::FaceLeftOut { .. } => "step_write_face_left_out",
             Self::NotFinite => "step_write_not_finite",
             Self::Sign(_) => "step_write_sign",
             Self::NotItsFace { .. } => "step_write_not_its_face",
@@ -357,6 +366,9 @@ impl fmt::Display for BodyCause {
             }
             Self::WireOrVertex { at } => {
                 write!(f, "{} holds wire edges or lone vertices", word(*at))
+            }
+            Self::FaceLeftOut { at } => {
+                write!(f, "{} belongs to no solid and no surface", word(*at))
             }
             Self::NoOuterShell { at } => {
                 write!(
@@ -430,6 +442,7 @@ impl scx_brep::Located for BodyCause {
             Self::Unwritable { at, .. }
             | Self::WireOrVertex { at }
             | Self::NoOuterShell { at }
+            | Self::FaceLeftOut { at }
             | Self::NotItsFace { at } => at.loci(),
             Self::Sign(c0) => c0.loci(),
             Self::NotFinite | Self::Density => Vec::new(),

@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! IGES 5.3 export (research 88 PT20, the pin's `iges_out.rs`): each body's solid regions as
-//! manifold solid B-reps (186) and its sheets as open shells (514 form 2), each with its own
-//! vertex list (502), edge list (504), loops (508) and faces (510).
+//! manifold solid B-reps (186), its sheets as open shells (514 form 2) and its closed surfaces
+//! (shells round a region that holds no material) as closed shells no solid holds (514 form
+//! 1), each with its own vertex list (502), edge list (504), loops (508) and faces (510).
+//! Every face of a body is written, or the body is refused ([`scx_step::write::layout`]).
 //!
 //! - **Geometry** is the STEP writer's ([`scx_step::write::geometry`]), exact: lines (110),
 //!   circles (100) and ellipses (104 form 1) placed by a transformation (124), B-spline curves
@@ -12,7 +14,7 @@
 //!   face flag says whether the surface normal points out of the material (STEP's `same_sense`).
 //! - **Edges** run along their curves from the edge's first vertex to its second, over the
 //!   edge's interval; a collapsed edge (a pole) has no IGES form, so its uses are left out.
-//! - **Names.** Each top-level entity (186 or 514 form 2) carries its body's name as a name
+//! - **Names.** Each top-level entity (186 or 514) carries its body's name as a name
 //!   property (406 form 15) and an 8-character label.
 //! - **Colours** (PF1643, the pin's `W::color`): a body's colour marks its top-level entities
 //!   and a face's own colour its face (510), each through a colour definition (314: the
@@ -634,7 +636,8 @@ fn top_level(
 }
 
 /// IGES 5.3 text, in millimetres, for `bodies`: each body's solid regions as manifold solid
-/// B-reps (186) and its sheets as open shells (514 form 2).
+/// B-reps (186), its sheets as open shells (514 form 2) and its closed surfaces as closed
+/// shells (514 form 1).
 ///
 /// `cx` serves the volume sign that tells a solid's outer shell from its voids' (only where a
 /// region has several shells).
@@ -680,6 +683,16 @@ pub fn write_bodies(
         for sh in items.sheets {
             let params = shell(&mut w, b, &sheet_faces(sh), eb.faces).map_err(fail)?;
             top_level(&mut w, 514, 2, params, eb.name, eb.colour);
+        }
+        for piece in items.pieces {
+            let faces: Vec<FaceItem<'_>> = piece
+                .faces
+                .iter()
+                .map(|&(f, side)| (f, side == FaceSide::Back))
+                .collect();
+            let params = shell(&mut w, b, &faces, eb.faces).map_err(fail)?;
+            let form = if piece.closed { 1 } else { 2 };
+            top_level(&mut w, 514, form, params, eb.name, eb.colour);
         }
         if w.not_finite {
             return Err(fail(BodyCause::NotFinite));

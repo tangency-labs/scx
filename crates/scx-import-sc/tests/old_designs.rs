@@ -4,7 +4,7 @@
 //! on scx shows such a design as saved from these bodies while it rebuilds it, so every body is
 //! read and opened as SolidCraft opens it (`Trust::Heal`, under Sample and under Prove) and
 //! measures as the pin measures the same file (its reader, `to_kernel`, volume and area at 1e-9).
-//! The eight cover every curve and surface kind in the 131 bodies of SolidCraft's 40 such
+//! The first eight cover every curve and surface kind in the 131 bodies of SolidCraft's 40 such
 //! designs (tests/data/README.md); all 131 match the pin to 1e-9 relative.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -35,7 +35,7 @@ macro_rules! cached {
 
 /// The pin's figures: `solidcore_record::native::decode`, `solidcore_convert::brep::to_kernel`
 /// (trusted), `brep_volume_default` and `brep_area` at 1e-9, on pin 0c0da31e54.
-const CACHED: [Cached; 8] = [
+const CACHED: [Cached; 9] = [
     // A sheet: one cylinder face, its circles and lines.
     cached!(
         "cache_surface_extend_grown_0_62_0_0",
@@ -82,6 +82,14 @@ const CACHED: [Cached; 8] = [
     ),
     // A surface blend's sheet.
     cached!("cache_surface_blend_moved_part_0_62_0_2", 0.0, 100.0, 1),
+    // The two ends (radius 3) of a tube whose wall 0.69.0 could not read, one open shell in two
+    // pieces (PF7470): 18 pi, the closed form and what 0.69.0 shows.
+    cached!(
+        "cache_imported_band_rims_wind_alike_0_69_0_0",
+        0.0,
+        18.0 * std::f64::consts::PI,
+        2
+    ),
 ];
 
 /// `b`'s (volume, area) under `cx`.

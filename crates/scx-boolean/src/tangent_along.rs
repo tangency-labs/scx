@@ -83,7 +83,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::hull::Hulls;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::rim_plane::{hulls_in_domain, past_boxes, past_hulls, rim_plane};
-use scx_surface::{NetProof, Plane, Surface, one_period};
+use scx_surface::{Plane, Surface, one_period};
 
 /// How a net stands on the plane along its rim: the rows from the rim that lie in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,14 +153,20 @@ pub(crate) struct NetRead<'a> {
 }
 
 impl<'a> NetRead<'a> {
-    /// The face on `surface` over `uv`, read as `read` ([`scx_surface::read_as`] of the two).
-    /// `None` where the read's gap is an estimate and no bound ([`NetProof::Deferred`]).
-    pub(crate) fn of(surface: &Surface, uv: &Extent2d, read: (&'a Surface, f64)) -> Option<Self> {
+    /// The face on `surface` over `uv`, read as `read` ([`scx_surface::read_as`] of the
+    /// two). `None` where its net's gap is `estimated`, no bound
+    /// ([`scx_surface::Procedural::stated_estimate`]).
+    pub(crate) fn of(
+        surface: &Surface,
+        uv: &Extent2d,
+        read: (&'a Surface, f64),
+        estimated: bool,
+    ) -> Option<Self> {
         let (net, gap) = read;
-        let (Surface::Procedural(p), Surface::Nurbs(n)) = (surface, net) else {
+        let (Surface::Procedural(_), Surface::Nurbs(n)) = (surface, net) else {
             return Some(Self { net, uv: *uv, gap });
         };
-        if p.exact_net().is_none() && matches!(p.proof(), NetProof::Deferred { .. }) {
+        if estimated {
             return None;
         }
         // The box `read_as` read: one period of it, less the strip past the net's end, which
@@ -805,7 +811,7 @@ mod tests {
         reach: f64,
         contact: Contact,
     ) -> Tangent {
-        let read = NetRead::of(net, uv, (net, 0.0)).unwrap();
+        let read = NetRead::of(net, uv, (net, 0.0), false).unwrap();
         super::meets_along(plane, &square(), &read, reach, contact)
     }
 
@@ -1311,7 +1317,7 @@ mod tests {
         let round = Surface::Nurbs(std::sync::Arc::new(parabola(1.0)));
         let at = |lean: f64, n: &Surface, contact: Contact| {
             let on = stored([-1e10, 0.0, 0.0], [1.0, 0.0, lean], [0.0, 0.0, 1.0]);
-            let read = NetRead::of(n, &whole(), (n, 0.0)).unwrap();
+            let read = NetRead::of(n, &whole(), (n, 0.0), false).unwrap();
             super::meets_along(&Surface::Plane(on), &uv, &read, REACH, contact)
         };
         for (n, contact) in [(&round, Contact::TANGENT), (&wall, Contact::Crossing)] {
@@ -1805,7 +1811,7 @@ mod tests {
         // z = 2 t^2 (Bernstein 0, 0, 2), y = 0, 1, 2: y = 2 t
         let n = net(2, |j| [0.0, 0.0, 2.0][j], None);
         let at = |gap: f64, reach: f64| {
-            let read = NetRead::of(&n, &whole(), (&n, gap)).unwrap();
+            let read = NetRead::of(&n, &whole(), (&n, gap), false).unwrap();
             super::meets_along(&plane(0.0), &square(), &read, reach, Contact::TANGENT)
         };
         assert!(nil(at(0.0, REACH)));
@@ -1820,7 +1826,7 @@ mod tests {
         assert_eq!(at(0.25 * REACH, REACH), Tangent::NoProof);
         // a crossing: the face's own rim is within the gap of the net's
         let n = net(1, |j| [0.0, 1.0][j], None);
-        let read = NetRead::of(&n, &whole(), (&n, 1e-7)).unwrap();
+        let read = NetRead::of(&n, &whole(), (&n, 1e-7), false).unwrap();
         let got = super::meets_along(&plane(0.0), &square(), &read, REACH, Contact::Crossing);
         assert!(
             matches!(got, Tangent::Proved { delta } if delta >= 2e-7),
@@ -1879,7 +1885,7 @@ mod tests {
         // a unit
         let strayed = |hi: f64| {
             let uv = Extent2d::from_bounds(0.5, 0.0, hi, 1.0).unwrap();
-            NetRead::of(&n, &uv, (&n, 1e-7)).unwrap().strayed()
+            NetRead::of(&n, &uv, (&n, 1e-7), false).unwrap().strayed()
         };
         // the read's own gap, rounded up
         assert!(strayed(1.0).is_some_and(|g| (1e-7..1.000_001e-7).contains(&g)));
@@ -1942,6 +1948,7 @@ mod tests {
     #[test]
     fn the_strip_cut_off_at_a_seam_is_in_the_claim() {
         use scx_curve::Curve;
+        use scx_num::budget::{Budget, Stop};
         use scx_surface::{Procedural, Revolution, read_as};
         // (5 + 2 t, 0, t^2) about Z: tangent to z = 0 along the circle of radius 5
         let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
@@ -1958,10 +1965,18 @@ mod tests {
         let s = Surface::from(Procedural::new(turn.unwrap()).unwrap());
         for poke in [0.0, 1e-9] {
             let uv = Extent2d::from_bounds(-poke, 0.0, 0.5, 1.0).unwrap();
-            let (net, gap) = read_as(&s, &uv, REACH);
+            let (net, gap) = read_as(
+                &s,
+                &uv,
+                REACH,
+                scx_num::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
             let strip = core::f64::consts::TAU * 5.0 * poke;
             assert!(matches!(*net, Surface::Nurbs(_)) && gap >= strip, "{gap}");
-            let read = NetRead::of(&s, &uv, (&net, gap)).unwrap();
+            let read = NetRead::of(&s, &uv, (&net, gap), false).unwrap();
             let got = super::meets_along(&plane(0.0), &square(), &read, REACH, Contact::TANGENT);
             // the face, `gap` nearer the plane, would meet it at t = sqrt(gap), 2 t from the rim
             assert!(

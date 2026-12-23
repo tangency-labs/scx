@@ -3,18 +3,37 @@
 //! about its floor until they meet over it, so that the top face is consumed. The planes run
 //! on to their ridges and the top is dropped.
 //!
-//! **Where it applies.** [`draft_faces`](crate::draft_faces) takes this route only after the
-//! replacement refuses with [`ReplaceRefusal::GapDoesNotClose`](crate::ReplaceRefusal), and
-//! only for a body that is a right prism over its floor: two planar faces not drafted, the
-//! floor in the neutral plane facing against the pull and the top parallel to it, one loop
-//! each, every other face a drafted vertical side with one edge on the floor, every vertex on
-//! the floor or the top. Anything else keeps the replacement's refusal, and so does a prism
-//! whose ridges pass the top (the top survives, or splits): one route per case. Sides that
-//! close exactly at the top (task `PF3214`: a 40 x 40 x 25 block's sides at `atan 0.8` meet
-//! in an apex on the top, a 60 x 40 one's in a ridge along it) are this route's: the front's
-//! last event is at the top's height within the zone and leaves nothing, so the top has no
-//! area and goes. An event a little above the top is taken only where every point of the
-//! front left at the top lies within the zone of the event's ridge or apex in 3D.
+//! **Where it applies.** [`draft_faces`](crate::draft_faces) reads the front below on every draft
+//! of a body that is a right prism over its floor, before anything is built, and takes this route
+//! where the front has closed by the top: two planar faces not drafted, the floor in the neutral
+//! plane facing against the pull and the top parallel to it, one loop each, every other face a
+//! drafted vertical side with one edge on the floor, every vertex on the floor or the top. Any
+//! other body or draft is the replacement's, and so is a prism whose ridges pass the top (the top
+//! survives, or splits) or whose front has no reading (two neighbouring sides in one plane): one
+//! route per case, and no refusal is asked again here. Sides that close exactly at the top (task
+//! `PF3214`: a 40 x 40 x 25 block's sides at `atan 0.8` meet in an apex on the top, a 60 x 40 one's
+//! in a ridge along it) are this route's: the front's last event is at the top's height within the
+//! zone and leaves nothing, so the top has no area and goes. An event over the top, by
+//! however little, is taken only where the front left at the top is itself points or ridges at
+//! the contact tolerance, its rounding included (pin #33076, `contact_reach`): a top 9.9e-6 wide
+//! has no edges to keep, however far over it the planes meet, and a square one 10.1e-6 wide
+//! stays. An event at the top or under it within the zone is read by the same rule, on the front at
+//! its own height.
+//!
+//! **Where such a roof ends.** Its places are drawn in a few ways: on the top, at the middles of
+//! its corners that are within that tolerance of each other, joined all together or the nearest
+//! two first; and where the planes meet, at the event's own height. Where that is over the top the
+//! top must be no wider than the tolerance: an end is not moved up off a wider one. On the top
+//! itself its width decides nothing, since a path of thin strips that turns can end on a bent
+//! tree wider than that. Each way is held to the same conditions. No two places are within the tolerance. The top's
+//! sides run round a tree of the places, each ridge once each way. Each corner lies within the
+//! tolerance of its place, and each place within the approximation tolerance of the drafted planes
+//! that meet there, on which its edges are written. A chain of corners, each near the next, can
+//! span more than the tolerance (a regular heptagon of sides 0.9 of it is 1.04 of it from middle
+//! to corner), so these two limits are asked of every corner and plane also where all the short
+//! edges come to one place. Of the ways that hold, the one that stands nearest its corners and planes is the
+//! roof; none depends on where the loop starts. Any other top is left to the replacement, a
+//! triangle of sides 1.4 of the tolerance too, whose planes meet less than the tolerance above it.
 //!
 //! **The roof.** With `d` the height over the floor, each drafted side is the line of its
 //! floor edge moved into the floor polygon by `s d` (`s` from its drafted plane: `tan theta`
@@ -41,14 +60,17 @@
 //! loops, the floor is untouched, each vertical edge becomes the skeleton arc from its floor
 //! corner, and the top with its edges and vertices is removed.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeGeom, EdgeId, EdgeShape, FaceId, Origin, VertexId, VertexRecord};
 use scx_curve::{Curve, Line};
+use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::tol::rounding_of_copies;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::{Plane, Surface};
 
@@ -102,8 +124,43 @@ struct Skel {
     pieces: BTreeMap<usize, Vec<(usize, usize)>>,
     tol: f64,
     work: u64,
-    /// The top face, named by a refusal.
-    top: FaceId,
+}
+
+/// Places drawn for a loop's corners at height `d`: each corner's, by a corner's number, and where
+/// they are.
+struct Drawn {
+    d: f64,
+    place: Vec<usize>,
+    at: BTreeMap<usize, P2>,
+}
+
+/// Places that hold: the sides' runs `(side, from, to)` from place to place, and the farthest
+/// corner from its place or place from its planes, in parts of what each is allowed.
+struct Stands {
+    off: f64,
+    runs: Vec<(usize, usize, usize)>,
+}
+
+/// Why the front was not run on to its end.
+enum Halt {
+    /// It has no reading here: neighbouring sides in one plane, or a loop left with no corner
+    /// of its own.
+    Unread,
+    Failed(LocalError),
+}
+
+impl From<LocalError> for Halt {
+    fn from(e: LocalError) -> Self {
+        Self::Failed(e)
+    }
+}
+
+/// What the roof route has for a draft.
+pub(crate) enum Roof {
+    /// The top is consumed: the roof.
+    Built(Box<Done<Drafted>>),
+    /// Not this route's case, after `work`.
+    No { work: u64 },
 }
 
 fn sub(a: P2, b: P2) -> P2 {
@@ -121,6 +178,38 @@ fn cross(a: P2, b: P2) -> f64 {
 fn dist(a: P2, b: P2) -> f64 {
     let d = sub(a, b);
     fmath::hypot(d[0], d[1])
+}
+
+/// Points by their coordinates: an order that does not depend on where a loop of them starts.
+fn by_coordinates(a: &P2, b: &P2) -> Ordering {
+    a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))
+}
+
+/// The first of `pts` by their coordinates, to measure the others from: about a far origin the
+/// rounding of a sum or a product of coordinates is more than a small top's own size allows.
+fn origin(pts: &[P2]) -> P2 {
+    pts.iter()
+        .copied()
+        .min_by(by_coordinates)
+        .unwrap_or_default()
+}
+
+/// The sum of `xs`, the same to the last bit in whatever order they come.
+fn total(xs: impl Iterator<Item = f64>) -> f64 {
+    let mut xs: Vec<f64> = xs.collect();
+    xs.sort_by(f64::total_cmp);
+    xs.into_iter().sum()
+}
+
+/// The mean of `pts`, the same to the last bit in whatever order they come, its rounding that of
+/// their distances from each other and not from the origin.
+fn middle(pts: &[P2]) -> P2 {
+    let from = origin(pts);
+    let n = pts.len().max(1) as f64;
+    [
+        from[0] + total(pts.iter().map(|p| p[0] - from[0])) / n,
+        from[1] + total(pts.iter().map(|p| p[1] - from[1])) / n,
+    ]
 }
 
 /// Twice the signed area of a ring.
@@ -177,7 +266,7 @@ impl Skel {
     }
 
     /// The earliest event over every loop after `t`, `None` for none.
-    fn next_event(&mut self, loops: &[Vec<Wv>], t: f64) -> Result<Option<f64>, LocalError> {
+    fn next_event(&mut self, loops: &[Vec<Wv>], t: f64, stop: &Stop) -> Result<Option<f64>, Halt> {
         let mut best: Option<f64> = None;
         let mut take = |h: f64| {
             if h.is_finite() && h > t {
@@ -193,12 +282,13 @@ impl Skel {
                 let out = lp.get(j).ok_or_else(defect)?.out;
                 let (Some(p0), Some(p1)) = (self.meet(inl, out, t)?, self.meet(inl, out, t + 1.0)?)
                 else {
-                    return Err(refuse(self.top));
+                    return Err(Halt::Unread);
                 };
                 at0.push(p0);
                 at1.push(sub(p1, p0));
             }
             for j in 0..k {
+                stop.check().map_err(|_| LocalError::Stopped)?;
                 self.work += 1;
                 let jn = (j + 1) % k;
                 let e = self.line(lp.get(j).ok_or_else(defect)?.out)?;
@@ -256,22 +346,33 @@ impl Skel {
         Ok(best)
     }
 
-    /// Whether every vertex of `loops` at height `top` lies within the zone of where it is at
-    /// height `d`, in 3D: the front left at the top, for an event a little above it, is then
-    /// the event's ridges and apexes to the resolution (a coincidence, nothing removed).
-    fn within_zone(&self, loops: &[Vec<Wv>], d: f64, top: f64) -> Result<bool, LocalError> {
+    /// The corners of `lp` at height `d`.
+    fn corners(&self, lp: &[Wv], d: f64) -> Result<Vec<P2>, Halt> {
+        let k = lp.len();
+        let mut pts = Vec::with_capacity(k);
+        for j in 0..k {
+            let inl = lp.get((j + k - 1) % k).ok_or_else(defect)?.out;
+            let out = lp.get(j).ok_or_else(defect)?.out;
+            pts.push(self.meet(inl, out, d)?.ok_or(Halt::Unread)?);
+        }
+        Ok(pts)
+    }
+
+    /// Whether `loops` can be points and ridges at height `top`, by their areas alone: a loop
+    /// whose every edge lies within `reach` of its ridge has at most `reach` times its length
+    /// (doubled here for the ridge's ends). Linear in the corners, where [`Skel::ends_on_top`]
+    /// is not: the tops of nearly all drafts end here.
+    fn thin(&self, loops: &[Vec<Wv>], top: f64, reach: f64) -> Result<bool, Halt> {
         for lp in loops {
-            let k = lp.len();
-            for j in 0..k {
-                let inl = lp.get((j + k - 1) % k).ok_or_else(defect)?.out;
-                let out = lp.get(j).ok_or_else(defect)?.out;
-                let (Some(p), Some(q)) = (self.meet(inl, out, d)?, self.meet(inl, out, top)?)
-                else {
-                    return Err(refuse(self.top));
-                };
-                if fmath::hypot(dist(p, q), d - top) > self.tol {
-                    return Ok(false);
-                }
+            let pts = self.corners(lp, top)?;
+            // From the loop's own corner: about a far origin the products' rounding alone is more
+            // area than a point has (a 40 x 40 x 25 block's sides at `atan 0.8`).
+            let from = origin(&pts);
+            let edges = || pts.iter().zip(pts.iter().cycle().skip(1));
+            let span = total(edges().map(|(a, b)| dist(*a, *b)));
+            let area2 = total(edges().map(|(a, b)| cross(sub(*a, from), sub(*b, from))));
+            if area2.abs() > 4.0 * reach * span {
+                return Ok(false);
             }
         }
         Ok(true)
@@ -279,15 +380,10 @@ impl Skel {
 
     /// The loops of `lp` after its events at height `d`, its ended vertices' arcs and its
     /// ridges written.
-    fn resolve(&mut self, lp: &[Wv], d: f64, out: &mut Vec<Vec<Wv>>) -> Result<(), LocalError> {
+    fn resolve(&mut self, lp: &[Wv], d: f64, out: &mut Vec<Vec<Wv>>) -> Result<(), Halt> {
         let k = lp.len();
         let since = self.nodes.len();
-        let mut pts = Vec::with_capacity(k);
-        for j in 0..k {
-            let inl = lp.get((j + k - 1) % k).ok_or_else(defect)?.out;
-            let o = lp.get(j).ok_or_else(defect)?.out;
-            pts.push(self.meet(inl, o, d)?.ok_or_else(|| refuse(self.top))?);
-        }
+        let pts = self.corners(lp, d)?;
         let tol = self.tol;
         let near = |a: usize, b: usize| -> bool {
             matches!((pts.get(a), pts.get(b)), (Some(p), Some(q)) if dist(*p, *q) <= tol)
@@ -335,7 +431,7 @@ impl Skel {
         d: f64,
         since: usize,
         out: &mut Vec<Vec<Wv>>,
-    ) -> Result<(), LocalError> {
+    ) -> Result<(), Halt> {
         let g = groups.len();
         // The first touch: a group on a non-adjacent group, or inside a non-adjacent edge.
         let mut touch: Option<(usize, usize)> = None;
@@ -436,7 +532,7 @@ impl Skel {
             for i in 0..g {
                 let gr = groups.get(i).ok_or_else(defect)?;
                 if !gr.event {
-                    return Err(refuse(self.top));
+                    return Err(Halt::Unread);
                 }
                 let (from, to) = (
                     *nodes.get(i).ok_or_else(defect)?,
@@ -449,13 +545,353 @@ impl Skel {
         let mut lp = Vec::with_capacity(g);
         for (gr, &node) in groups.iter().zip(&nodes) {
             if self.meet(gr.inl, gr.out, d)?.is_none() {
-                return Err(refuse(self.top));
+                return Err(Halt::Unread);
             }
             lp.push(Wv { out: gr.out, node });
         }
         out.push(lp);
         Ok(())
     }
+
+    /// Ends the arcs of loop `lp` on the top, at height `top`, and whether they can: only a loop
+    /// that is points and ridges there at the contact tolerance `reach` (module docs). Every place
+    /// is settled before a node is written, and none by the corner the loop starts at. A place
+    /// within `reach` of another loop's, its nodes from `since` on, is not ended either: the two
+    /// would be one point of the top where the front had split under it, with a ridge running up
+    /// to each.
+    ///
+    /// The places can be drawn in several ways ([`Skel::draws`]). All are drawn, each is held to
+    /// the same conditions ([`Skel::stands`]), and of those that hold the one is written whose
+    /// farthest corner or plane is nearest, in parts of what is allowed it: no way is another's
+    /// fallback.
+    fn ends_on_top(
+        &mut self,
+        lp: &[Wv],
+        (top, h): (f64, f64),
+        (reach, near): (f64, f64),
+        since: usize,
+        stop: &Stop,
+    ) -> Result<bool, Halt> {
+        let pts = self.corners(lp, top)?;
+        let mut best: Option<(Stands, Drawn)> = None;
+        for drawn in self.draws(lp, &pts, (top, h), reach, stop)? {
+            let stands = self.stands(lp, top, (reach, near, since), (&pts, &drawn))?;
+            if let Some(s) = stands
+                && best.as_ref().is_none_or(|(b, _)| s.off < b.off)
+            {
+                best = Some((s, drawn));
+            }
+        }
+        let Some((stands, drawn)) = best else {
+            return Ok(false);
+        };
+        self.write(lp, &stands.runs, &drawn)?;
+        Ok(true)
+    }
+
+    /// The ways to draw the places of loop `lp`, its corners at `pts` on the top: at their
+    /// corners' middles there, joined all of a round together or the nearest two first; and at the
+    /// front's own event at height `h`, at the middles of the corners there or where the planes
+    /// themselves meet. An event over the top is asked only of a top no wider than `reach`: from
+    /// a wider one no end is moved up, however near its corners the planes meet over it. On the top
+    /// the width bars nothing: the hull of a bent tree of thin strips is wide, and
+    /// [`Skel::stands`] decides. Near corners may be a chain longer than `reach`; `stands` holds
+    /// each of them to its own distance.
+    fn draws(
+        &mut self,
+        lp: &[Wv],
+        pts: &[P2],
+        (top, h): (f64, f64),
+        reach: f64,
+        stop: &Stop,
+    ) -> Result<Vec<Drawn>, Halt> {
+        let mut out = Vec::new();
+        for nearest in [false, true] {
+            let (place, at) = self.places(pts, reach, nearest, stop)?;
+            out.push(Drawn { d: top, place, at });
+        }
+        if h > top && self.width(pts) > reach {
+            return Ok(out);
+        }
+        let met = self.corners(lp, h)?;
+        let (place, at) = self.places(&met, reach, true, stop)?;
+        out.push(Drawn { d: h, place, at });
+        // Where the planes meet: a run of near corners at its first, or, where the whole loop is
+        // one run, at any of them.
+        let k = met.len();
+        let near = |j: usize| -> bool {
+            matches!((met.get(j), met.get((j + k - 1) % k)), (Some(p), Some(q)) if dist(*p, *q) <= reach)
+        };
+        if let Some(start) = (0..k).find(|&j| !near(j)) {
+            let mut place = vec![start; k];
+            let mut at = BTreeMap::new();
+            let mut first = start;
+            for j in (start..k).chain(0..start) {
+                if !near(j) {
+                    first = j;
+                    at.insert(j, *met.get(j).ok_or_else(defect)?);
+                }
+                *place.get_mut(j).ok_or_else(defect)? = first;
+            }
+            out.push(Drawn { d: h, place, at });
+        } else {
+            let mut one = met;
+            one.sort_by(by_coordinates);
+            out.extend(one.into_iter().map(|p| Drawn {
+                d: h,
+                place: vec![0; k],
+                at: BTreeMap::from([(0, p)]),
+            }));
+        }
+        Ok(out)
+    }
+
+    /// The least width of the corners `pts`: across the line of some two of them, as the least
+    /// width of a polygon is across a side of its hull. Each two are taken in the order of their
+    /// coordinates, not of the loop: the products' rounding is another from the pair's other end.
+    fn width(&mut self, pts: &[P2]) -> f64 {
+        self.work += (pts.len() * pts.len() * pts.len()) as u64;
+        let mut pts = pts.to_vec();
+        pts.sort_by(by_coordinates);
+        let mut least = f64::INFINITY;
+        for (i, &p) in pts.iter().enumerate() {
+            for &q in pts.iter().skip(i + 1) {
+                let len = dist(p, q);
+                if len > 0.0 {
+                    let across = pts.iter().map(|&x| cross(sub(q, p), sub(x, p)) / len);
+                    let (lo, hi) =
+                        across.fold((0.0_f64, 0.0_f64), |(lo, hi), u| (lo.min(u), hi.max(u)));
+                    least = least.min(hi - lo);
+                }
+            }
+        }
+        if least.is_finite() { least } else { 0.0 }
+    }
+
+    /// Each corner's place, by the first corner of it, and where the places are: the middles of
+    /// their corners, no two within `reach`. Neighbouring corners are joined first and then the
+    /// places, all of a round together; or, `nearest`, only the nearest two of a round, pairs
+    /// equally near together. Neither depends on where the loop starts.
+    fn places(
+        &mut self,
+        pts: &[P2],
+        reach: f64,
+        nearest: bool,
+        stop: &Stop,
+    ) -> Result<(Vec<usize>, BTreeMap<usize, P2>), Halt> {
+        let k = pts.len();
+        let mut place: Vec<usize> = (0..k).collect();
+        let mut one: Vec<(usize, usize)> = Vec::new();
+        if !nearest {
+            for (j, p) in pts.iter().enumerate() {
+                let next = (j + 1) % k;
+                if dist(*p, *pts.get(next).ok_or_else(defect)?) <= reach {
+                    one.push((j, next));
+                }
+            }
+        }
+        loop {
+            stop.check().map_err(|_| LocalError::Stopped)?;
+            for (a, b) in one.drain(..) {
+                let (a, b) = (
+                    *place.get(a).ok_or_else(defect)?,
+                    *place.get(b).ok_or_else(defect)?,
+                );
+                for x in &mut place {
+                    if *x == a.max(b) {
+                        *x = a.min(b);
+                    }
+                }
+            }
+            let mut corners: BTreeMap<usize, Vec<P2>> = BTreeMap::new();
+            for (&x, &p) in place.iter().zip(pts) {
+                corners.entry(x).or_default().push(p);
+            }
+            let at: BTreeMap<usize, P2> = corners.iter().map(|(&x, c)| (x, middle(c))).collect();
+            let mut within = reach;
+            for (&a, &p) in &at {
+                for (&b, &q) in at.range(a + 1..) {
+                    self.work += 1;
+                    let d = dist(p, q);
+                    if nearest && d < within {
+                        one.clear();
+                        within = d;
+                    }
+                    if d <= within {
+                        one.push((a, b));
+                    }
+                }
+            }
+            if one.is_empty() {
+                return Ok((place, at));
+            }
+        }
+    }
+
+    /// Whether loop `lp`, its corners at `pts` on the top, can end at `drawn`'s places: no two
+    /// within `reach`, its sides running round a tree of them, each corner within `reach` of its
+    /// place in space, and each place within `near` of the planes that come to it. Writes nothing.
+    fn stands(
+        &mut self,
+        lp: &[Wv],
+        top: f64,
+        (reach, near, since): (f64, f64, usize),
+        (pts, Drawn { d, place, at }): (&[P2], &Drawn),
+    ) -> Result<Option<Stands>, Halt> {
+        let k = lp.len();
+        // An edge between two places so near would be under the resolution.
+        for (&a, &p) in at {
+            self.work += at.len() as u64;
+            if at.range(a + 1..).any(|(_, &q)| dist(p, q) <= reach) {
+                return Ok(None);
+            }
+        }
+        // Each side's runs from place to place, through every place it passes (none is within
+        // `reach` of another, so none of its ends).
+        let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+        for (j, v) in lp.iter().enumerate() {
+            let from = *place.get(j).ok_or_else(defect)?;
+            let to = *place.get((j + 1) % k).ok_or_else(defect)?;
+            if from == to {
+                continue;
+            }
+            let p = *at.get(&from).ok_or_else(defect)?;
+            let e = sub(*at.get(&to).ok_or_else(defect)?, p);
+            let len = fmath::hypot(e[0], e[1]);
+            let mut passed: Vec<(f64, usize)> = Vec::new();
+            for (&x, &q) in at {
+                self.work += 1;
+                let u = dot(sub(q, p), e) / len;
+                let off = cross(e, sub(q, p)).abs() / len;
+                if x != from && x != to && off <= reach && u > 0.0 && u < len {
+                    passed.push((u, x));
+                }
+            }
+            passed.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut last = from;
+            for x in passed.into_iter().map(|(_, x)| x).chain([to]) {
+                runs.push((v.out, last, x));
+                last = x;
+            }
+        }
+        // Points and ridges: the runs go round a tree, each of its edges once each way.
+        let ways: BTreeSet<(usize, usize)> = runs.iter().map(|&(_, a, b)| (a, b)).collect();
+        if ways.len() != runs.len()
+            || ways.len() + 2 != 2 * at.len()
+            || ways.iter().any(|&(a, b)| !ways.contains(&(b, a)))
+        {
+            return Ok(None);
+        }
+        // Each corner by its place, and each place on the planes of every side that comes to it.
+        let mut off = 0.0_f64;
+        let mut meets: Vec<(usize, usize)> = Vec::new();
+        for (j, (p, &x)) in pts.iter().zip(place).enumerate() {
+            let out = dist(*p, *at.get(&x).ok_or_else(defect)?);
+            let out = fmath::hypot(out, d - top);
+            let within = out <= reach;
+            if !within {
+                return Ok(None);
+            }
+            off = off.max(out / reach);
+            meets.extend(beside(lp, j)?.map(|side| (side, x)));
+        }
+        meets.extend(runs.iter().flat_map(|&(side, a, b)| [(side, a), (side, b)]));
+        for (side, x) in meets {
+            let l = self.line(side)?;
+            let q = *at.get(&x).ok_or_else(defect)?;
+            let out = (dot(l.n, q) - l.c - l.s * d).abs() / fmath::hypot(1.0, l.s);
+            let within = out <= near;
+            if !within {
+                return Ok(None);
+            }
+            off = off.max(out / near);
+        }
+        let others = self.nodes.get(since..).unwrap_or_default();
+        self.work += (others.len() * at.len()) as u64;
+        if at
+            .values()
+            .any(|&p| others.iter().any(|q| dist(p, [q[0], q[1]]) <= reach))
+        {
+            return Ok(None);
+        }
+        Ok(Some(Stands { off, runs }))
+    }
+
+    /// Writes the end of loop `lp` at `drawn`'s places: their nodes, the corners' arcs and the
+    /// ridges `runs`.
+    fn write(
+        &mut self,
+        lp: &[Wv],
+        runs: &[(usize, usize, usize)],
+        Drawn { d, place, at }: &Drawn,
+    ) -> Result<(), Halt> {
+        let mut node: BTreeMap<usize, usize> = BTreeMap::new();
+        for (&x, q) in at {
+            node.insert(x, self.nodes.len());
+            self.nodes.push([q[0], q[1], *d]);
+        }
+        for (j, x) in place.iter().enumerate() {
+            let v = *lp.get(j).ok_or_else(defect)?;
+            self.end(beside(lp, j)?[0], v, *node.get(x).ok_or_else(defect)?);
+        }
+        for &(side, a, b) in runs {
+            let (a, b) = (
+                *node.get(&a).ok_or_else(defect)?,
+                *node.get(&b).ok_or_else(defect)?,
+            );
+            self.piece(side, b, a);
+        }
+        Ok(())
+    }
+
+    /// Runs the front from the floor, event by event, and whether it has closed by the top at
+    /// height `top`, `reach` the contact tolerance and its rounding, `near` the approximation
+    /// tolerance (module docs).
+    fn closes(&mut self, top: f64, reach: f64, near: f64, stop: &Stop) -> Result<bool, Halt> {
+        let (n, tol) = (self.lines.len(), self.tol);
+        let mut loops: Vec<Vec<Wv>> = vec![(0..n).map(|i| Wv { out: i, node: i }).collect()];
+        let mut t = 0.0;
+        let mut rounds = 0;
+        while !loops.is_empty() {
+            stop.check().map_err(|_| LocalError::Stopped)?;
+            rounds += 1;
+            if rounds > 4 * n + 8 {
+                return Err(Halt::Unread);
+            }
+            let h = self.next_event(&loops, t, stop)?.ok_or(Halt::Unread)?;
+            // An event over the top, by however little, or at its height within the zone (task
+            // `PF3214`): the corners there decide, not the event's point. Where they are one point
+            // or one ridge at the contact tolerance the top has no edges to keep, and the roof ends
+            // on it; any other top survives.
+            if h >= top - tol {
+                let on = top.min(h);
+                if !self.thin(&loops, on, reach)? {
+                    return Ok(false);
+                }
+                let since = self.nodes.len();
+                for lp in &loops {
+                    if !self.ends_on_top(lp, (on, h), (reach, near), since, stop)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+            let mut next = Vec::new();
+            for lp in &loops {
+                self.resolve(lp, h, &mut next)?;
+            }
+            loops = next;
+            t = h;
+        }
+        Ok(true)
+    }
+}
+
+/// The two sides that meet at corner `j` of loop `lp`, the one before it first.
+fn beside(lp: &[Wv], j: usize) -> Result<[usize; 2], LocalError> {
+    let k = lp.len();
+    let before = lp.get((j + k - 1) % k).ok_or_else(defect)?.out;
+    Ok([before, lp.get(j).ok_or_else(defect)?.out])
 }
 
 fn defect() -> LocalError {
@@ -485,25 +921,31 @@ impl Floor {
     }
 }
 
-/// The drafted prism's roof (module docs), or `None` when the body or the draft is not one
-/// this route takes, or the ridges pass the top.
+/// The drafted prism's roof (module docs), or [`Roof::No`] when the body or the draft is not one
+/// this route takes, or the ridges pass the top. Decided from the drafted planes, before
+/// anything is built.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`]; [`DraftUnsupported::Roof`] for a top that is consumed by a roof that
+/// does not hold its checks.
 pub(crate) fn roof_draft(
     body: &Brep,
     with: &[(FaceId, Surface)],
     neutral: &Plane,
     pull: UnitVec3,
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<Drafted>>, LocalError> {
+) -> Result<Roof, LocalError> {
     let tol = body.resolution().zone().mm();
     let z = pull.as_vec();
     let nn = neutral.frame().z().as_vec();
     if (z.dot(nn).abs() - 1.0).abs() > 1e-12 {
-        return Ok(None);
+        return Ok(Roof::No { work: 0 });
     }
     let x = neutral.frame().x().as_vec();
     let x = x - z * x.dot(z);
     let Some(x) = x.normalized() else {
-        return Ok(None);
+        return Ok(Roof::No { work: 0 });
     };
     let x = x.as_vec();
     let fl = Floor {
@@ -514,14 +956,14 @@ pub(crate) fn roof_draft(
     };
     let drafted: BTreeMap<FaceId, Surface> = with.iter().cloned().collect();
     if drafted.len() != with.len() || body.faces().len() != with.len() + 2 {
-        return Ok(None);
+        return Ok(Roof::No { work: 0 });
     }
     // Every face one loop; the edges' faces.
     let mut edge_faces: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
     let mut others = Vec::new();
     for f in body.faces() {
         if f.loops().len() != 1 {
-            return Ok(None);
+            return Ok(Roof::No { work: 0 });
         }
         for u in f.uses() {
             edge_faces.entry(u.edge().id()).or_default().push(f.id());
@@ -531,7 +973,7 @@ pub(crate) fn roof_draft(
         }
     }
     let (Some(&a), Some(&b)) = (others.first(), others.get(1)) else {
-        return Ok(None);
+        return Ok(Roof::No { work: 0 });
     };
     let heights = |f: scx_brep::Face<'_>| -> Vec<f64> {
         f.uses().map(|u| fl.local(u.start().point())[2]).collect()
@@ -542,21 +984,21 @@ pub(crate) fn roof_draft(
     } else if on(&heights(b), 0.0) {
         (b, a)
     } else {
-        return Ok(None);
+        return Ok(Roof::No { work: 0 });
     };
     let top_h = heights(top);
     let Some(&big_h) = top_h.first() else {
-        return Ok(None);
+        return Ok(Roof::No { work: 0 });
     };
     if big_h <= tol || !on(&top_h, big_h) {
-        return Ok(None);
+        return Ok(Roof::No { work: 0 });
     }
     for (f, want) in [(floor, -1.0), (top, 1.0)] {
         let (Surface::Plane(p), Some(s)) = (f.surface(), out_side(body, f.id())?) else {
-            return Ok(None);
+            return Ok(Roof::No { work: 0 });
         };
         if (p.frame().z().as_vec().dot(z) * s - want).abs() > 1e-9 {
-            return Ok(None);
+            return Ok(Roof::No { work: 0 });
         }
     }
     // The floor polygon, counter-clockwise seen along the pull.
@@ -570,7 +1012,7 @@ pub(crate) fn roof_draft(
                 ..
             }
         ) {
-            return Ok(None);
+            return Ok(Roof::No { work: 0 });
         }
         corners.push(u.start().id());
         floor_edges.push(u.edge().id());
@@ -589,7 +1031,7 @@ pub(crate) fn roof_draft(
     }
     let poly: Vec<P2> = corners.iter().map(|&v| at2(v)).collect::<Result<_, _>>()?;
     if area2(&poly) <= 0.0 || n < 3 {
-        return Ok(None);
+        return Ok(Roof::No { work: 0 });
     }
     // Each floor edge's side, drafted plane and line; each corner's vertical edge.
     let mut sides = Vec::with_capacity(n);
@@ -598,10 +1040,10 @@ pub(crate) fn roof_draft(
         let e = *floor_edges.get(i).ok_or_else(defect)?;
         let fs = edge_faces.get(&e).ok_or_else(defect)?;
         let Some(&side) = fs.iter().find(|&&f| f != floor.id()) else {
-            return Ok(None);
+            return Ok(Roof::No { work: 0 });
         };
         let Some(Surface::Plane(p)) = drafted.get(&side) else {
-            return Ok(None);
+            return Ok(Roof::No { work: 0 });
         };
         let (p0, p1) = (
             *poly.get(i).ok_or_else(defect)?,
@@ -610,7 +1052,7 @@ pub(crate) fn roof_draft(
         let t = sub(p1, p0);
         let len = fmath::hypot(t[0], t[1]);
         if len <= tol {
-            return Ok(None);
+            return Ok(Roof::No { work: 0 });
         }
         let inward = [-t[1] / len, t[0] / len];
         let m = p.frame().z().as_vec();
@@ -618,7 +1060,7 @@ pub(crate) fn roof_draft(
         let pd = m.dot(p.frame().origin() - fl.o);
         let g = fmath::hypot(pa, pb);
         if g <= 1e-9 {
-            return Ok(None);
+            return Ok(Roof::No { work: 0 });
         }
         let sg = if pa * inward[0] + pb * inward[1] > 0.0 {
             1.0
@@ -626,7 +1068,7 @@ pub(crate) fn roof_draft(
             -1.0
         };
         if cross([pa / g, pb / g], inward).abs() > 1e-9 {
-            return Ok(None);
+            return Ok(Roof::No { work: 0 });
         }
         let ln = Ln {
             n: inward,
@@ -634,13 +1076,13 @@ pub(crate) fn roof_draft(
             s: -sg * pc / g,
         };
         if ln.s <= 0.0 || (dot(inward, p0) - ln.c).abs() > tol {
-            return Ok(None);
+            return Ok(Roof::No { work: 0 });
         }
         sides.push(side);
         lines.push(ln);
     }
     if sides.iter().collect::<BTreeSet<_>>().len() != n {
-        return Ok(None);
+        return Ok(Roof::No { work: 0 });
     }
     let floor_set: BTreeSet<EdgeId> = floor_edges.iter().copied().collect();
     let mut verticals = Vec::with_capacity(n);
@@ -652,14 +1094,14 @@ pub(crate) fn roof_draft(
             .filter(|e| !floor_set.contains(&e.id()))
             .collect();
         let [e] = up.as_slice() else {
-            return Ok(None);
+            return Ok(Roof::No { work: 0 });
         };
         verticals.push(e.id());
     }
     let top_edges: Vec<EdgeId> = top.uses().map(|u| u.edge().id()).collect();
     let top_vertices: Vec<VertexId> = top.uses().map(|u| u.start().id()).collect();
     if top_edges.len() != n || body.vertices().len() != 2 * n || body.edges().len() != 3 * n {
-        return Ok(None);
+        return Ok(Roof::No { work: 0 });
     }
     // The wavefront, run event by event.
     let mut sk = Skel {
@@ -668,66 +1110,45 @@ pub(crate) fn roof_draft(
         pieces: BTreeMap::new(),
         tol,
         work: 0,
-        top: top.id(),
     };
     for i in 0..n {
         sk.piece(i, i, (i + 1) % n);
     }
-    let mut loops: Vec<Vec<Wv>> = vec![(0..n).map(|i| Wv { out: i, node: i }).collect()];
-    let mut t = 0.0;
-    let mut rounds = 0;
-    while !loops.is_empty() {
-        cx.stop.check().map_err(|_| LocalError::Stopped)?;
-        rounds += 1;
-        if rounds > 4 * n + 8 {
-            return Err(refuse(sk.top));
-        }
-        let Some(h) = sk.next_event(&loops, t)? else {
-            return Err(refuse(sk.top));
-        };
-        if h > big_h + tol {
-            // The ridges pass the top: the top survives or splits, not this route's case.
-            return Ok(None);
-        }
-        // An event at the top's height, within the zone: the front must close there, the
-        // top's last piece one ridge or apex (task `PF3214`).
-        let at_top = h >= big_h - tol;
-        if h > big_h && !sk.within_zone(&loops, h, big_h)? {
-            return Ok(None);
-        }
-        let mut next = Vec::new();
-        for lp in &loops {
-            sk.resolve(lp, h, &mut next)?;
-        }
-        loops = next;
-        t = h;
-        if at_top && !loops.is_empty() {
-            // Front left at the top: the top survives, not this route's case.
-            return Ok(None);
-        }
+    // The contact tolerance and the rounding of the coordinates the front is read off.
+    let size = body
+        .vertices()
+        .map(scx_brep::Vertex::point)
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0, |m: f64, x| m.max(x.abs()));
+    let reach = body.resolution().contact().mm() + rounding_of_copies(size).mm();
+    let near = body.resolution().approx().mm();
+    match sk.closes(big_h, reach, near, cx.stop) {
+        Ok(true) => {}
+        Ok(false) | Err(Halt::Unread) => return Ok(Roof::No { work: sk.work }),
+        Err(Halt::Failed(e)) => return Err(e),
     }
     // Each side's ring, and the checks.
     let mut rings: Vec<Vec<usize>> = Vec::with_capacity(n);
     let mut total = 0.0;
     for i in 0..n {
-        let pieces = sk.pieces.get(&i).ok_or_else(|| refuse(sk.top))?;
+        let pieces = sk.pieces.get(&i).ok_or_else(|| refuse(top.id()))?;
         let mut next: BTreeMap<usize, usize> = BTreeMap::new();
         for &(a, b) in pieces {
             if next.insert(a, b).is_some() {
-                return Err(refuse(sk.top));
+                return Err(refuse(top.id()));
             }
         }
         let mut ring = vec![i];
         let mut at = (i + 1) % n;
         while at != i {
             ring.push(at);
-            at = *next.get(&at).ok_or_else(|| refuse(sk.top))?;
+            at = *next.get(&at).ok_or_else(|| refuse(top.id()))?;
             if ring.len() > pieces.len() {
-                return Err(refuse(sk.top));
+                return Err(refuse(top.id()));
             }
         }
         if ring.len() != pieces.len() {
-            return Err(refuse(sk.top));
+            return Err(refuse(top.id()));
         }
         let flat: Vec<P2> = ring
             .iter()
@@ -735,21 +1156,21 @@ pub(crate) fn roof_draft(
             .collect::<Result<_, _>>()?;
         let a2 = area2(&flat);
         if a2 <= 0.0 {
-            return Err(refuse(sk.top));
+            return Err(refuse(top.id()));
         }
         total += a2;
         let ln = sk.line(i)?;
         for &k in &ring {
             let q = sk.nodes.get(k).ok_or_else(defect)?;
             if (dot(ln.n, [q[0], q[1]]) - ln.c - ln.s * q[2]).abs() > tol {
-                return Err(refuse(sk.top));
+                return Err(refuse(top.id()));
             }
         }
         rings.push(ring);
     }
     let floor2 = area2(&poly);
     if (total - floor2).abs() > 1e-9 * floor2 {
-        return Err(refuse(sk.top));
+        return Err(refuse(top.id()));
     }
     // Write the body.
     let mut d = body.edit();
@@ -859,5 +1280,372 @@ pub(crate) fn roof_draft(
         d.remove_vertex(v).ok_or_else(defect)?;
     }
     let (made, changes) = d.finish(cx.doc).map_err(|u| LocalDefect::Finish(u.cause))?;
-    Ok(Some(Done::new(made, changes, Report::empty(sk.work))))
+    Ok(Roof::Built(Box::new(Done::new(
+        made,
+        changes,
+        Report::empty(sk.work),
+    ))))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
+
+    use super::*;
+
+    /// The zone, and the contact tolerance.
+    const Z: f64 = 1e-5;
+    const TOP: f64 = 20.0;
+
+    /// The front whose sides lean in at 45 degrees and run on the top, 20 high, along these lines,
+    /// each from a point of it (in zones) to another, the floor on its left.
+    fn front(sides: &[(P2, P2)]) -> Skel {
+        let lines = sides
+            .iter()
+            .map(|&(p, q)| {
+                let (p, q) = (p.map(|x| x * Z), q.map(|x| x * Z));
+                let t = sub(q, p).map(|x| x / dist(p, q));
+                let inward = [-t[1], t[0]];
+                Ln {
+                    n: inward,
+                    c: dot(inward, p) - TOP,
+                    s: 1.0,
+                }
+            })
+            .collect();
+        Skel {
+            lines,
+            nodes: Vec::new(),
+            pieces: BTreeMap::new(),
+            tol: Z,
+            work: 0,
+        }
+    }
+
+    /// Whether these loops of sides, all left at the top, are ended there, and how many places
+    /// they end at and where those near the middle are, in zones.
+    fn ended(loops: &[Vec<(P2, P2)>]) -> (bool, usize, Vec<P2>) {
+        let mut sk = front(&loops.concat());
+        let mut out = 0;
+        let all = loops.iter().all(|lp| {
+            let on: Vec<Wv> = (out..out + lp.len())
+                .map(|out| Wv { out, node: 0 })
+                .collect();
+            out += lp.len();
+            sk.ends_on_top(&on, (TOP, TOP), (Z, 0.5 * Z), 0, &Stop::new())
+                .ok()
+                .unwrap()
+        });
+        let near = sk.nodes.iter().map(|q| [q[0] / Z, q[1] / Z]);
+        let near = near.filter(|q| dist(*q, [0.0, 0.0]) < 10.0).collect();
+        (all, sk.nodes.len(), near)
+    }
+
+    /// Whether the front of the prism closes by its top, 20 high, its sides leaning in at 45
+    /// degrees and `top` (counter-clockwise, in zones) what they leave of it, the loop started
+    /// at `first`; and the places it ends at, on the top or less than a zone over it, in zones.
+    fn closes(top: &[P2], first: usize) -> (bool, Vec<P2>) {
+        let n = top.len();
+        let sides: Vec<(P2, P2)> = (0..n)
+            .map(|i| (top[(first + i) % n], top[(first + i + 1) % n]))
+            .collect();
+        let mut sk = front(&sides);
+        for i in 0..n {
+            let [x, y] = sk.meet((i + n - 1) % n, i, 0.0).ok().unwrap().unwrap();
+            sk.nodes.push([x, y, 0.0]);
+        }
+        let closed = sk.closes(TOP, Z, 0.5 * Z, &Stop::new()).ok().unwrap();
+        let mut ends: Vec<P2> = sk.nodes[n..]
+            .iter()
+            .map(|q| {
+                assert!((TOP..=TOP + Z).contains(&q[2]));
+                [q[0] / Z, q[1] / Z]
+            })
+            .collect();
+        ends.sort_by(by_coordinates);
+        (closed, ends)
+    }
+
+    fn rectangle(a: f64, b: f64) -> Vec<P2> {
+        let (x, y) = (a / 2.0, b / 2.0);
+        vec![[-x, -y], [x, -y], [x, y], [-x, y]]
+    }
+
+    /// The top closes at `want`, at the same coordinates to the last bit from every start.
+    fn assert_ends(top: &[P2], want: &[P2]) {
+        let same = closes(top, 0).1;
+        for first in 0..top.len() {
+            let (closed, ends) = closes(top, first);
+            assert_eq!(ends, same, "from {first}");
+            assert!(closed, "from {first}: {ends:?}");
+            assert_eq!(ends.len(), want.len(), "from {first}: {ends:?}");
+            for (e, w) in ends.iter().zip(want) {
+                assert!(dist(*e, *w) < 1e-6, "from {first}: {ends:?} for {want:?}");
+            }
+        }
+    }
+
+    /// A square top narrower than the resolution is a point at its middle; a wider one stays.
+    #[test]
+    fn a_square_top_is_a_point_only_within_the_resolution() {
+        assert_ends(&rectangle(0.99, 0.99), &[[0.0, 0.0]]);
+        for first in 0..4 {
+            assert!(!closes(&rectangle(1.01, 1.01), first).0);
+        }
+    }
+
+    /// Two ridge ends within the resolution are one: a triangle with sides of 0.9, 1.02 and 1.02
+    /// zones is no chain of near neighbours (its tip is 0.90 to 0.95 from the base's middle),
+    /// and is a point at the middle of its three corners wherever its loop starts. A tip 1.05
+    /// from the base keeps a ridge.
+    #[test]
+    fn a_ridge_shorter_than_the_resolution_is_a_point_from_every_start() {
+        for tip in [0.90, 0.92, 0.95] {
+            assert_ends(
+                &[[-0.45, 0.0], [0.45, 0.0], [0.0, tip]],
+                &[[0.0, tip / 3.0]],
+            );
+        }
+        for first in 0..3 {
+            let (closed, mut ends) = closes(&[[-0.45, 0.0], [0.45, 0.0], [0.0, 1.05]], first);
+            ends.sort_by(|a, b| a[1].total_cmp(&b[1]));
+            assert!(closed && ends.len() == 2, "from {first}: {ends:?}");
+            for (e, y) in ends.iter().zip([0.0, 1.05]) {
+                assert!(dist(*e, [0.0, y]) < 1e-6, "from {first}: {ends:?}");
+            }
+        }
+    }
+
+    /// An equilateral top of inradius 0.4 zones: its planes meet 0.4 zones over it, within a zone
+    /// of every corner, but its sides are 1.386 zones and it is 1.2 across: it stays.
+    #[test]
+    fn a_triangular_top_wider_than_the_resolution_stays() {
+        let (r, x) = (0.4, 0.4 * 3f64.sqrt());
+        let top = [[-x, -r], [x, -r], [0.0, 2.0 * r]];
+        for first in 0..3 {
+            assert!(!closes(&top, first).0);
+        }
+    }
+
+    /// A top of five corners where joining every near pair at once draws a place too far from its
+    /// corners: the nearest two first, then the third near them, give three places that hold.
+    #[test]
+    fn the_nearest_corners_are_joined_first_where_all_at_once_fails() {
+        let top = [
+            [1.9647, 0.0613],
+            [0.9011, 0.0615],
+            [-1.5769, -0.0042],
+            [-0.0621, -0.1225],
+            [1.2815, -0.0229],
+        ];
+        let three = [
+            (1.9647 + 0.9011 + 1.2815) / 3.0,
+            (0.0613 + 0.0615 - 0.0229) / 3.0,
+        ];
+        assert_ends(&top, &[top[2], top[3], three]);
+    }
+
+    /// Six corners a metre from the origin, each near the next, whose middle is within half a
+    /// zone of the drafted planes by 1e-8 of it: less than the rounding of a sum of such
+    /// coordinates, which taken in the loop's order closed the top from one start and no other.
+    #[test]
+    fn a_far_top_at_the_bound_closes_from_every_start() {
+        let top = [
+            [100_005_314.149_537_73, 100_005_313.363_803_48],
+            [100_005_313.715_411_89, 100_005_314.055_324_54],
+            [100_005_312.899_474_16, 100_005_314.025_121_06],
+            [100_005_312.517_662_27, 100_005_313.303_396_52],
+            [100_005_312.951_788_11, 100_005_312.611_875_46],
+            [100_005_313.767_725_84, 100_005_312.642_078_94],
+        ];
+        assert_ends(&top, &[[100_005_313.333_6, 100_005_313.333_6]]);
+    }
+
+    /// Three sides whose top is wider than the zone by 1.5e-21 mm, less than the rounding of its
+    /// width, and whose planes meet 0.37 zones over it: the width is the same from every start, and
+    /// the top stays. Taken in the loop's order it came to the zone itself from the second.
+    #[test]
+    fn a_top_wider_than_the_resolution_by_a_rounding_stays_from_every_start() {
+        let lines = [
+            [-0.982_887_876_768_587_7, 0.184_204_836_259_359_9, -2e-5],
+            [
+                0.418_402_719_046_752_86,
+                -0.908_261_616_878_245,
+                -3.219_671_250_570_792e-5,
+            ],
+            [0.752_220_913_193_705_8, 0.658_910_993_802_673_8, -2e-5],
+        ];
+        let top = 2.0 * Z;
+        let from = |first: usize| {
+            let mut sk = front(&[]);
+            sk.lines = (0..3)
+                .map(|i| lines[(first + i) % 3])
+                .map(|[x, y, c]| Ln {
+                    n: [x, y],
+                    c,
+                    s: 1.0,
+                })
+                .collect();
+            let at = |sk: &Skel, i: usize, d| sk.meet((i + 2) % 3, i, d).ok().unwrap().unwrap();
+            for i in 0..3 {
+                let [x, y] = at(&sk, i, 0.0);
+                sk.nodes.push([x, y, 0.0]);
+            }
+            let on = [0, 1, 2].map(|i| at(&sk, i, top));
+            for i in 0..3 {
+                assert!(dist(on[i], on[(i + 1) % 3]) > Z);
+            }
+            let width = sk.width(&on);
+            let closed = sk.closes(top, Z, 0.5 * Z, &Stop::new()).ok().unwrap();
+            (width, closed)
+        };
+        for first in 0..3 {
+            let (width, closed) = from(first);
+            assert_eq!(width, 1.000_000_000_000_000_3e-5, "from {first}");
+            assert!(!closed, "from {first}");
+        }
+    }
+
+    /// A notched top 0.946 zones across: no side of its own shows how narrow it is. Its two ends
+    /// are where its planes meet, and the middles of its corners would leave three places.
+    #[test]
+    fn a_narrow_notched_top_ends_where_its_planes_meet() {
+        let top = [
+            [0.8295, 0.2042],
+            [-0.7187, 0.3333],
+            [-1.5095, 0.5499],
+            [0.1776, -0.6556],
+        ];
+        let same = closes(&top, 0);
+        assert!(same.0 && same.1.len() == 2, "{same:?}");
+        for first in 1..4 {
+            assert_eq!(closes(&top, first), same, "from {first}");
+        }
+    }
+
+    /// A triangle 0.71 zones wide whose planes meet 0.3 over it, within a zone of each corner:
+    /// the middle of its corners is too far from one, so it ends where the planes meet.
+    #[test]
+    fn a_top_within_the_resolution_ends_where_its_planes_meet() {
+        let top = [[-0.213, 0.367], [-1.103, -0.323], [0.531, -0.358]];
+        let across = [0, 1, 2].map(|i| dist(top[(i + 1) % 3], top[(i + 2) % 3]));
+        let round: f64 = across.iter().sum();
+        let meet = [0, 1].map(|x| (0..3).map(|i| across[i] * top[i][x]).sum::<f64>() / round);
+        assert_ends(&top, &[meet]);
+    }
+
+    /// A 1.8 by 0.9 top is a ridge between the middles of its short sides, both ends kept,
+    /// wherever its loop starts: its ends are further apart than the resolution, though the
+    /// planes meet in a ridge of 0.9 zones a little over it.
+    #[test]
+    fn a_narrow_top_keeps_both_ends_of_its_ridge() {
+        let ends = [[-0.9, 0.0], [0.9, 0.0]];
+        assert_ends(&rectangle(1.8, 0.9), &ends);
+        let turned: Vec<P2> = rectangle(1.8, 0.9).iter().map(|p| [-p[1], p[0]]).collect();
+        for first in 0..4 {
+            let (closed, mut ends) = closes(&turned, first);
+            ends.sort_by(|a, b| a[1].total_cmp(&b[1]));
+            assert!(closed && ends.len() == 2, "from {first}: {ends:?}");
+            for (e, y) in ends.iter().zip([-0.9, 0.9]) {
+                assert!(dist(*e, [0.0, y]) < 1e-6, "from {first}: {ends:?}");
+            }
+        }
+    }
+
+    /// Arms 1000 zones long whose sides meet on the top to 1e-6 of a zone: an L's top is two
+    /// ridges that share its corner, which the two pieces of the pinched loop each end at.
+    #[test]
+    fn an_l_that_closes_on_the_top_is_two_ridges() {
+        let (l, w) = (1000.0, 1e-6);
+        let top = [[0.0, 0.0], [l, 0.0], [l, w], [w, w], [w, l], [0.0, l]];
+        for first in 0..6 {
+            let (closed, ends) = closes(&top, first);
+            assert!(closed && ends.len() == 3, "from {first}: {ends:?}");
+        }
+    }
+
+    /// A bar with an arm up and back from x = 0 and one down and on from `x`, 30 degrees off it,
+    /// all with sides that meet on the top: each arm's ridge ends on the bar in a piece of its
+    /// own. 0.9 zones apart the two ends are one place, between both, from every start; 1.5
+    /// apart they are two. (Such a front has an event of its own less than a zone under the top,
+    /// so this asks for the top alone.)
+    #[test]
+    fn ridge_ends_of_two_pieces_within_the_resolution_are_one() {
+        let (l, w) = (1000.0, 1e-6);
+        let along = [0.75f64.sqrt(), -0.5];
+        let off = [w * 0.5, w * 0.75f64.sqrt()];
+        for (x, middles) in [(0.9, vec![0.45]), (1.5, vec![0.0, 1.5])] {
+            let down = [x + l * along[0], l * along[1]];
+            let up = [-l * along[0], w - l * along[1]];
+            let plus = |p: P2, q: P2| [p[0] + q[0], p[1] + q[1]];
+            let sides = [
+                ([-l, 0.0], [0.0, 0.0]),
+                ([x, 0.0], down),
+                (down, plus(down, off)),
+                (plus(down, off), plus([x, 0.0], off)),
+                ([x + 1.0, 0.0], [l, 0.0]),
+                ([l, 0.0], [l, w]),
+                ([l, w], [1.0, w]),
+                ([0.0, w], up),
+                (up, sub(up, off)),
+                (sub(up, off), sub([0.0, w], off)),
+                ([-1.0, w], [-l, w]),
+                ([-l, w], [-l, 0.0]),
+            ];
+            for first in 0..sides.len() {
+                let mut sides = sides.to_vec();
+                sides.rotate_left(first);
+                let (ended, n, mut on) = ended(&[sides]);
+                on.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                assert!(ended, "{x} from {first}");
+                assert_eq!(n, 4 + middles.len(), "{x} from {first}: {on:?}");
+                assert_eq!(on.len(), middles.len(), "{x} from {first}: {on:?}");
+                for (e, m) in on.iter().zip(&middles) {
+                    assert!(dist(*e, [*m, 0.0]) < 1e-5, "{x} from {first}: {on:?}");
+                }
+            }
+        }
+    }
+
+    /// A bar with an arm up 0.9 zones from its end: the stub's two ends are one place, which the
+    /// arm and the rest of the bar end at too.
+    #[test]
+    fn a_stub_shorter_than_the_resolution_is_the_other_ridges_end() {
+        let (x, l, w) = (0.9, 1000.0, 1e-6);
+        let top = [
+            [0.0, 0.0],
+            [l, 0.0],
+            [l, w],
+            [x + w, w],
+            [x + w, l],
+            [x, l],
+            [x, w],
+            [0.0, w],
+        ];
+        assert_ends(&top, &[[0.45, 0.0], [x, l], [l, 0.0]]);
+    }
+
+    /// Two bars in line on the top, the loops of a front that split under it. With their ends 0.9
+    /// zones apart the top is left to the replacement, whichever comes first and from every start,
+    /// no node of one taken for the other's; at 1.5 they are two ridges.
+    #[test]
+    fn ridge_ends_of_two_loops_within_the_resolution_are_not_ended() {
+        let (l, w) = (1000.0, 1e-6);
+        let bar = |x0: f64, x1: f64, first: usize| -> Vec<(P2, P2)> {
+            let at = [[x0, 0.0], [x1, 0.0], [x1, w], [x0, w]];
+            (0..4)
+                .map(|i| (at[(first + i) % 4], at[(first + i + 1) % 4]))
+                .collect()
+        };
+        for (gap, roof) in [(0.9, false), (1.5, true)] {
+            for first in 0..4 {
+                let (a, b) = (bar(-l, 0.0, first), bar(gap, l, first));
+                for loops in [[a.clone(), b.clone()], [b, a]] {
+                    let (ended, n, on) = ended(&loops);
+                    assert_eq!(ended, roof, "{gap} from {first}: {on:?}");
+                    assert!(!roof || n == 4, "{gap} from {first}: {n}");
+                }
+            }
+        }
+    }
 }

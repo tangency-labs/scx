@@ -776,9 +776,16 @@ mod tests {
         let tolerance = doc.resolution().approx();
         let mut budget = cx.settings.budget();
         let proofs = cx.settings.proofs;
-        let plan =
-            crate::plan::plan_after(&body, &asks, &[], tolerance, &mut budget, &stop, proofs)
-                .unwrap();
+        let plan = crate::plan::plan_after(
+            &body,
+            &asks,
+            crate::plan::Earlier::default(),
+            tolerance,
+            &mut budget,
+            &stop,
+            proofs,
+        )
+        .unwrap();
         let planned = budget.used();
         let made = carried(&body, &plan, &asks, &opts, &mut cx, &mut budget).unwrap();
         assert!(made.is_none(), "the fill meets the roof");

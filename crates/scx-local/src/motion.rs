@@ -89,7 +89,7 @@ use crate::blend::stored_supports;
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::passes::{PassError, Squeezed};
-use crate::replace::{Carry, ReplaceRefusal, absent, is_analytic, replace_carrying};
+use crate::replace::{Carry, GapCause, ReplaceRefusal, absent, is_analytic, replace_carrying};
 
 /// The most the normals of two faces across an edge may differ, radians, for the edge to be
 /// taken as a tangent joint of a blend.
@@ -353,7 +353,11 @@ fn level_asks(
 /// [`LocalDefect::Finish`]; the deletion's own error as it is.
 fn pass_error(e: PassError) -> LocalError {
     match e {
-        PassError::DoesNotClose { faces } => ReplaceRefusal::GapDoesNotClose { faces }.into(),
+        PassError::DoesNotClose { faces, closes } => ReplaceRefusal::GapDoesNotClose {
+            faces,
+            cause: GapCause::FaceCloses { face: closes },
+        }
+        .into(),
         PassError::Finish(cause) => LocalDefect::Finish(cause).into(),
         PassError::Local(e) => e,
         PassError::Stopped => LocalError::Stopped,

@@ -67,6 +67,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Operand, VertexId};
 use scx_curve::{Curve, Curve2};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
@@ -74,7 +75,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, ParamAxis};
-use scx_surface::{OnSurface, SurfaceError, curve_on_surface, read_as};
+use scx_surface::{OnSurface, SurfaceError, curve_on_surface, read_as, read_stated};
 
 use crate::boolean::{BooleanOp, Interference, NoItems, run};
 use crate::cells::Rule;
@@ -253,8 +254,14 @@ impl Fact {
         )
         .mm();
         let uv = net.uv_box()?;
-        let (whole, gap) = read_as(net.surface(), &uv, res.zone().mm());
-        let read = NetRead::of(net.surface(), &uv, (&whole, gap))?;
+        // No mode is told here, so no proof is asked for: a net that states an estimate proves
+        // nothing.
+        let (whole, gap) = read_stated(net.surface(), &uv, res.zone().mm());
+        let estimated = matches!(
+            net.surface(),
+            scx_surface::Surface::Procedural(p) if p.pad_is_estimate()
+        );
+        let read = NetRead::of(net.surface(), &uv, (&whole, gap), estimated)?;
         if let (scx_surface::Surface::Cone(cone), &Self::TangentAlong { order: 1, .. }) =
             (plane.surface(), self)
         {
@@ -533,6 +540,7 @@ impl Given {
     pub(crate) fn rails(
         &self,
         ops: Operands<'_>,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Rails, BooleanError> {
@@ -558,7 +566,7 @@ impl Given {
                 Some(scx_surface::Surface::Cone(c)) => *c.frame().z(),
                 _ => continue,
             };
-            match lies_on(ops, of, edge, support, budget, stop) {
+            match lies_on(ops, of, edge, support, proofs, budget, stop) {
                 Ok(true) => {}
                 Ok(false) | Err(BooleanError::Unsupported(_)) => continue,
                 Err(e) => return Err(e),
@@ -611,6 +619,7 @@ impl Given {
         &self,
         ops: Operands<'_>,
         found: &Interference,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), BooleanError> {
@@ -622,7 +631,7 @@ impl Given {
                 .spans
                 .iter()
                 .any(|s| (s.side, s.edge, s.face) == (side, edge, face));
-            if !spanned && !lies_on(ops, side, edge, face, budget, stop)? {
+            if !spanned && !lies_on(ops, side, edge, face, proofs, budget, stop)? {
                 return Err(false_fact(fact));
             }
         }
@@ -996,6 +1005,7 @@ fn lies_on(
     side: Side,
     e: EdgeId,
     f: FaceId,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
@@ -1013,7 +1023,9 @@ fn lies_on(
     };
     let reach = ops.coincidence(recorded(ed.accuracy()), fc.accuracy());
     // A procedural face is read through its net, the reach widened by its bound (BO32).
-    let (surface, gap) = read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm());
+    let zone = ops.a.resolution().zone().mm();
+    let (surface, gap) = read_as(fc.surface(), &uv_box, zone, proofs, budget, stop)
+        .map_err(|x| of_edge_face(x, side, e, curve, f))?;
     let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on = curve_on_surface(curve, interval, &surface, &uv_box, res, budget, stop)
         .map_err(|x| of_edge_face(x, side, e, curve, f))?;

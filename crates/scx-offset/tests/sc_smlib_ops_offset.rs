@@ -14,7 +14,7 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_brep::Brep;
-use scx_local::{LocalError, LocalRefusal, ReplaceRefusal};
+use scx_local::{GapCause, LocalError, LocalRefusal, ReplaceRefusal};
 use scx_num::fmath;
 use scx_num::vector3d::UnitVec3;
 use scx_offset::{Join, OffsetError, draft_faces, offset_faces};
@@ -261,15 +261,19 @@ fn a_draft_past_where_the_neighbours_meet_is_refused() {
     };
     let angle = 2f64.to_radians();
     let out = draft(-angle).unwrap_err();
-    assert!(
-        matches!(
-            out,
-            OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
-                ReplaceRefusal::GapDoesNotClose { .. }
-            )))
-        ),
-        "{out:?}"
-    );
+    let OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+        ReplaceRefusal::GapDoesNotClose {
+            cause: GapCause::EdgeVanishes { edge },
+            ..
+        },
+    ))) = out
+    else {
+        panic!("{out:?}");
+    };
+    // The edge that goes is one the drafted end shares: a short one across, at y = 18.
+    let gone = prism.edge(edge).unwrap();
+    assert!((gone.start().point().y - 18.0).abs() < 1e-9);
+    assert!((gone.end().point().y - 18.0).abs() < 1e-9);
     let b = draft(angle).unwrap().body;
     sound("in", &b);
     assert_eq!(b.faces().count(), 6);

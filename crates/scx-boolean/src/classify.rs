@@ -22,9 +22,9 @@
 //!   [`BooleanDefect::Seeds`].
 //! - **The fallback.** A component no seed reached (no section bounds it, or every
 //!   section's sides were [`NoClearSide`](scx_bodyq::BodyqUnsupported::NoClearSide)) is
-//!   classified by [`classify_point`] at the middle of its first edge where the operands do
+//!   classified by [`classify_point_under`] at the middle of its first edge where the operands do
 //!   not meet, or else at a point inside its first face.
-//! - **The seeds' check.** Each seeded component is checked by a [`classify_point`] at one
+//! - **The seeds' check.** Each seeded component is checked by a [`classify_point_under`] at one
 //!   such edge middle, and one on the other side from its seed is
 //!   [`BooleanDefect::Seeds`] (§14.35). A component with no free curve edge (a disk the
 //!   sections alone bound) is not checked: a lone wrong piece leaves a section edge with
@@ -39,7 +39,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{
-    Along, BodyqError, BodyqUnsupported, PointClass, classify_point, classify_point_sampled,
+    Along, BodyqError, BodyqUnsupported, PointClass, classify_point_sampled, classify_point_under,
     sides_along,
 };
 use scx_brep::{
@@ -47,7 +47,7 @@ use scx_brep::{
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Licence;
+use scx_num::cert::{Licence, Proofs};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -114,21 +114,32 @@ pub(crate) struct Classes {
 const MIDDLES: usize = 4;
 
 /// How the classification reads where a point lies against the other operand (row PF3304):
-/// by the certified [`classify_point`], or, under the licence of the sampled arm of the
+/// by the certified [`classify_point_under`], or, under the licence of the sampled arm of the
 /// decision site [`DecisionSite::SampledRoots`](scx_num::cert::DecisionSite::SampledRoots), by
 /// the pin's ray fire ([`classify_point_sampled`]), as the pin's Boolean reads its rays'
 /// crossings with "Certify geometry" off (#25788). The licence is only the sampled arm's, so a
 /// Prove arm cannot reach the sampled reading.
 #[derive(Clone, Copy)]
-pub(crate) struct Reading<'l, 'f>(Option<&'l Licence<'f>>);
+pub(crate) struct Reading<'l, 'f>(Rays<'l, 'f>);
+
+/// The two arms of [`Reading`].
+#[derive(Clone, Copy)]
+enum Rays<'l, 'f> {
+    Certified(Proofs),
+    Sampled(&'l Licence<'f>),
+}
 
 impl<'l, 'f> Reading<'l, 'f> {
-    /// The certified reading, the Prove arm's.
-    pub(crate) const CERTIFIED: Self = Self(None);
+    /// The certified reading, the Prove arm's. A net that states an estimate is read as
+    /// `proofs` has it, as the face pairs read it ([`classify_point_under`], row PF7071): proved
+    /// first under Prove, on its word under Defer, where the result owes its proof.
+    pub(crate) const fn certified(proofs: Proofs) -> Self {
+        Self(Rays::Certified(proofs))
+    }
 
     /// The sampled arm's reading, under its `licence`.
     pub(crate) const fn sampled(licence: &'l Licence<'f>) -> Self {
-        Self(Some(licence))
+        Self(Rays::Sampled(licence))
     }
 
     /// Where `p` lies against `body`, read this way.
@@ -140,8 +151,8 @@ impl<'l, 'f> Reading<'l, 'f> {
         stop: &Stop,
     ) -> Result<PointClass, BodyqError> {
         match self.0 {
-            Some(licence) => classify_point_sampled(licence, body, p, budget, stop),
-            None => classify_point(body, p, budget, stop),
+            Rays::Sampled(licence) => classify_point_sampled(licence, body, p, budget, stop),
+            Rays::Certified(proofs) => classify_point_under(body, p, proofs, budget, stop),
         }
     }
 }
@@ -932,7 +943,7 @@ impl<'a> Met<'a> {
     }
 }
 
-/// The class of a component of `side` with `faces`, by [`classify_point`] against the
+/// The class of a component of `side` with `faces`, by [`classify_point_under`] against the
 /// other operand, with the face of the other it lies on where [`lies_on`] placed it.
 fn by_point(
     ops: Operands<'_>,
@@ -955,7 +966,7 @@ fn by_point(
     })
 }
 
-/// Checks a seeded component of `side` with `faces` by [`classify_point`] at the middle of
+/// Checks a seeded component of `side` with `faces` by [`classify_point_under`] at the middle of
 /// one of its first [`MIDDLES`] curve edges where the operands do not meet:
 /// [`BooleanDefect::Seeds`] if that point lies on the other side from the seed's. A
 /// component with no such edge, whose middles all fall on the other operand, or whose

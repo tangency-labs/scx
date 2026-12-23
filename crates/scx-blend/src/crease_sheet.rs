@@ -421,7 +421,14 @@ impl CreaseSheet {
                 gone.push(f.id());
                 continue;
             }
-            let class = match scx_bodyq::classify_point(body, p, &mut budget, cx.stop) {
+            cx.rest_on_nets(body);
+            let class = match scx_bodyq::classify_point_under(
+                body,
+                p,
+                cx.settings.proofs,
+                &mut budget,
+                cx.stop,
+            ) {
                 Ok(c) => c,
                 Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
                     return Err(Exhausted { limit }.into());

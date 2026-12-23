@@ -312,8 +312,9 @@ pub enum CollapseCause {
         /// The range given.
         range: [f64; 2],
     },
-    /// A point of the iso-line along `axis` through `uv` has no bounded rounding (it
-    /// overflows).
+    /// Whether the iso-line along `axis` through `uv` is within the reach of one point is not
+    /// proved either way: a point of it has no bounded rounding (it overflows), or a procedural
+    /// surface's net, known to a bound or an estimate, does not settle it.
     NotCertified {
         /// The direction.
         axis: ParamAxis,

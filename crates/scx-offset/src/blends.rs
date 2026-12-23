@@ -659,7 +659,7 @@ fn law_pieces(body: &Brep, supports: [FaceId; 2]) -> Result<Vec<(FaceId, Law)>, 
         };
         if blend.section() == Section::Circle && supports_of(body, g.id(), blend)? == Some(supports)
         {
-            pieces.push((g.id(), law));
+            pieces.push((g.id(), law.clone()));
         }
     }
     pieces.sort_by(|a, b| a.1.origin().total_cmp(&b.1.origin()));
@@ -737,9 +737,12 @@ fn law_round(
     let (Some((_, first)), Some((_, last))) = (pieces.first(), pieces.last()) else {
         return Err(bad());
     };
+    // a law read along its edge's arc length (row PF5833) is no share of its run affine in
+    // the spine's parameter, as the shares and the moved edge's stations below read it
     if first.round() != scx_surface::blend::LawRound::RollingBall
         && pieces.iter().any(|(_, l)| l.varies())
         || first.measure() != scx_surface::blend::Measure::Radius
+        || pieces.iter().any(|(_, l)| l.arc_length().is_some())
     {
         return Err(bad());
     }
@@ -914,7 +917,7 @@ pub(crate) fn stored(body: &Brep, f: FaceId, blend: &Blend) -> Result<Read, Offs
     let Some([s1, s2]) = supports_of(body, f, blend)? else {
         return Ok(None);
     };
-    let size = match blend.size() {
+    let size = match *blend.size() {
         Size::Constant(r) => AskSize::Radius(r),
         Size::ChordWidth(w) => AskSize::ChordWidth(w),
         _ => return Err(unsupported(f, BlendWhy::Size)),

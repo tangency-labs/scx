@@ -46,6 +46,7 @@ use scx_brep::op::Cx;
 use scx_brep::op::{Removal, Removed, Warning, WarningKind};
 use scx_num::cert::Basis;
 use scx_num::certified::{UNDERFLOW_ROOT, gamma};
+use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -60,8 +61,9 @@ use super::walls::{SweepFaces, reach};
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{Arcs, one_curve_kinds};
-use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
-use crate::revolve::{Lens, Turn, Wall, revolve_joined_lens};
+use crate::flat_side::{dot, flattened, level, lies_flat, onto_axis, sizes, square_to};
+use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Station, Stop, frames};
+use crate::revolve::{Lens, Notes, Turn, Wall, revolve_joined_lens};
 use scx_num::budget::Stopped;
 use scx_num::units::{Length, Resolution};
 
@@ -778,6 +780,154 @@ pub(super) fn named_walls(
     Ok(walls)
 }
 
+/// The profile as drawn, seen from a bend: what the straight walls of the cut's pieces leave out is
+/// read of it (PF7446), the pieces' own numbers carrying the rounding of the turn into the bend's
+/// frame and of the cut.
+struct Drawn<'r> {
+    profile: &'r Region,
+    /// The section's axes where the path starts, where the turns before the bend are proved to keep
+    /// its axis as it stood to them ([`level`]).
+    axes: Option<[Vec3; 2]>,
+    axis: Vec3,
+    /// The section's origin at the bend, a point of the bend's axis, and the section's axes there.
+    from: [Point3; 2],
+    placed: [Vec3; 2],
+    /// Square to the axis in the section's plane, past it.
+    across: Vec3,
+    /// Whether `placed` is as given: no turn before the bend rounded it.
+    given: bool,
+    /// The sizes a place is made of besides its own, and how many turns rounded it.
+    size: f64,
+    turns: f64,
+}
+
+impl<'r> Drawn<'r> {
+    fn of(
+        profile: &'r Region,
+        plane: &Frame,
+        path: &Path,
+        bend: &Bend,
+        frame: &Frame,
+    ) -> Result<Self, MakeError> {
+        let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
+        let Some(&(Piece::Arc { centre, axis, .. }, f)) = joints.get(bend.piece) else {
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        let st = station(path, f)?;
+        let axis = axis.as_vec();
+        let axes = [plane.x().as_vec(), plane.y().as_vec()];
+        let before = joints.iter().take(bend.piece).map(|(p, _)| p);
+        Ok(Self {
+            profile,
+            axes: level(before, axis).then_some(axes),
+            axis,
+            from: [st.at, centre],
+            placed: axes.map(|v| st.turn.apply(v)),
+            across: frame.x().as_vec(),
+            given: st.turn == Rotation::IDENTITY,
+            size: sizes(&[centre, st.at]) + bend.radius,
+            turns: (bend.piece + 1) as f64,
+        })
+    }
+
+    /// How far past the axis the drawn point `q` stands, and whether it is on it, proved.
+    fn past(&self, q: Point2) -> (f64, bool) {
+        let [x, y] = self.placed;
+        let [at, centre] = self.from;
+        let off = (at - centre + x * q.x + y * q.y).dot(self.across);
+        let on = self.given
+            && dot(at - Point3::ORIGIN, self.across)
+                .sub(&dot(centre - Point3::ORIGIN, self.across))
+                .add(&Expansion::of(q.x).mul(&dot(x, self.across)))
+                .add(&Expansion::of(q.y).mul(&dot(y, self.across)))
+                .sign()
+                == 0;
+        (off, on)
+    }
+
+    /// The profile's segments the piece's segment lies on.
+    fn sources(&self, from: &[scx_planar::SegmentSource]) -> Vec<Segment> {
+        from.iter()
+            .filter(|s| s.operand == Which::A)
+            .filter_map(|s| {
+                let lp = match s.in_loop {
+                    LoopId::Outer => self.profile.outer(),
+                    LoopId::Hole(h) => self.profile.holes().get(h)?,
+                };
+                lp.segments().get(s.segment).copied()
+            })
+            .collect()
+    }
+
+    /// What the walls of the straight segments of `piece`, one of the cut's, leave out or fill,
+    /// turned through `angle`: laid on the plane at their middle height ([`flattened`]) unless the
+    /// segment drawn is proved square to the axis, or with a drawn end within the resolution of the
+    /// axis put on it ([`onto_axis`]). An end the cut made is the segment's own point on the axis,
+    /// so putting it there moves nothing.
+    fn left_out(
+        &self,
+        piece: &Region,
+        src: &scx_planar::Sources,
+        angle: f64,
+        zone: f64,
+    ) -> Vec<Removed> {
+        let mut out = Vec::new();
+        let loops = core::iter::once(piece.outer()).chain(piece.holes());
+        for (lp, from) in loops.zip(core::iter::once(&src.outer).chain(&src.holes)) {
+            for (s, from) in lp.segments().iter().zip(from) {
+                let Segment::Line { start, end } = *s else {
+                    continue;
+                };
+                let lines = self.sources(from);
+                if lines.is_empty() {
+                    continue; // the cut's own line, on the axis
+                }
+                let ends = lines.iter().map(|l| [l.start(), l.end()]);
+                let square = self.axes.is_some_and(|axes| {
+                    (lines.iter().zip(ends.clone())).all(|(l, e)| {
+                        matches!(l, Segment::Line { .. }) && square_to(e, axes, self.axis)
+                    })
+                });
+                if square {
+                    continue;
+                }
+                let own = |q: Point2| Point3::new(q.x, q.y, 0.0);
+                let widest = ends.clone().flatten().map(|q| sizes(&[own(q)]));
+                let size = (self.size + widest.fold(0.0, f64::max)) * 4.0 * self.turns;
+                let rounding = gamma(8) * size;
+                if lies_flat(start.y, end.y, zone) {
+                    let line = (Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0));
+                    out.push(flattened([own(start), own(end)], line, angle, size));
+                }
+                // the drawn ends within the resolution of the axis on this piece's side of it: the
+                // piece ends there, wherever the cut or the revolve then put it
+                let side = if start.x + end.x < 0.0 { -1.0 } else { 1.0 };
+                let near: Vec<(f64, bool)> = (ends.clone().flatten().map(|d| self.past(d)))
+                    .filter(|&(off, _)| off * side >= -rounding && off.abs() <= zone + rounding)
+                    .collect();
+                let e = [start, end]
+                    .into_iter()
+                    .filter(|q| q.x.abs() <= zone)
+                    .map(|q| {
+                        let drawn = near.iter().filter(|&&(_, on)| !on);
+                        let most = drawn.fold(0.0, |m: f64, (off, _)| m.max(off.abs() + rounding));
+                        // with none, the segment's own point on the axis, to rounding
+                        if near.is_empty() && q.x.abs() > rounding {
+                            q.x.abs() + rounding
+                        } else {
+                            most
+                        }
+                    })
+                    .fold(0.0, f64::max);
+                let far = start.x.abs().max(end.x.abs()) + rounding;
+                let high = (start.y - end.y).abs() + rounding;
+                out.extend(onto_axis(e, far, high, angle));
+            }
+        }
+        out
+    }
+}
+
 /// The two sides of a bend revolved, through piece `through` (the bend's own, or the last of
 /// the bends after it about its axis, [`run_through`], turned with it as one): each part's body
 /// and its walls for each of those pieces, [`Wall::OnAxis`] where that side has none of a
@@ -838,6 +988,7 @@ fn sides(
         (outer, None)
     };
     let mapped = Region::new(outer, holes, res)?;
+    let drawn = Drawn::of(profile, plane, path, bend, &frame)?;
     let mut out = Vec::new();
     for sign in [-1.0, 1.0] {
         let near = sign < 0.0;
@@ -962,9 +1113,19 @@ fn sides(
                     }
                 },
                 (Arcs::Join, lens),
+                Notes::Caller,
                 cx,
             )?;
             let walls = named_walls(profile, &src, &made.faces.walls)?;
+            // what its walls leave out of the segments as drawn (PF7446)
+            let angle = if whole {
+                TAU
+            } else if closed {
+                TAU - turn
+            } else {
+                turn
+            };
+            removed.extend(drawn.left_out(&piece.region, &src, angle, zone));
             out.push((
                 if near { 1 } else { 2 },
                 Part {
@@ -1000,7 +1161,7 @@ fn sides(
                     },
                     loose: (bend.piece..=through).map(|k| (k, walls.clone())).collect(),
                     at_corners: Vec::new(),
-                    // a revolution leaves nothing out
+                    // what the revolution left out is in `removed`
                     warnings: Vec::new(),
                 },
             ));

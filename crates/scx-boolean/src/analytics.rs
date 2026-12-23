@@ -31,7 +31,8 @@
 //!
 //! The face's loops are then written on the analytic surface ([`Draft::fitted_loops`]: exact
 //! pcurves where they exist, else a fit); a face whose fit is not proved or raises an edge
-//! keeps its net, decided before the face is changed. A surface of revolution or of extrusion
+//! keeps its net, decided before the face is changed. So does a face that reaches a pole of its net
+//! beside which the net's side is not proved ([`Recognized::side_holds`], row `PF6664`). A surface of revolution or of extrusion
 //! the pin also reads is not read here (scx writes those as procedural surfaces from their
 //! definitions, and no net is read back as one): those faces keep their nets.
 
@@ -41,12 +42,15 @@ use std::collections::BTreeSet;
 use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, FitCause, PcurveWriteError};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::frame::Sense;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Cone, Cylinder, RecognizeKinds, Surface, SurfaceError, recognize_kinds};
+use scx_surface::{
+    Cone, Cylinder, RecognizeKinds, Recognized, Surface, SurfaceError, recognize_kinds,
+};
 
 use crate::error::BooleanError;
 
@@ -75,9 +79,18 @@ pub(crate) fn add(
         let Some(view) = draft.face(f) else {
             continue;
         };
-        let Some(found) = read(view.surface(), acc, budget, stop)? else {
+        let Surface::Nurbs(net) = view.surface() else {
             continue;
         };
+        let domain = net.domain();
+        let Some(read) = read(view.surface(), acc, budget, stop)? else {
+            continue;
+        };
+        // the sphere or cone takes the net's side over the face: one not proved there keeps the net
+        if !read.side_holds(domain, || view.uv_enclosure()) {
+            continue;
+        }
+        let found = read.surface;
         let loops: Vec<Vec<(EdgeId, Sense)>> = view
             .record()
             .loops
@@ -216,11 +229,13 @@ const fn is_nurbs(s: &Surface) -> bool {
     matches!(s, Surface::Nurbs(_))
 }
 
-/// The analytic surface a Boolean writes `surface` as ([`add`]): for a NURBS surface whose net
-/// has a plane's, cone's (or cylinder's) or sphere's structure and is that surface over its
+/// The analytic surface a Boolean writes a face on `surface` as ([`add`]): for a NURBS surface whose
+/// net has a plane's, cone's (or cylinder's) or sphere's structure and is that surface over its
 /// whole domain within `res`'s zone, the surface (a cone or cylinder with its seam at the net's
-/// first corner); `None` for any other. A caller that compares a Boolean's result faces with a
-/// NURBS surface it handed in reads that surface as the Boolean wrote it.
+/// first corner); `None` for any other. Whether a given face is so written rests on its trim
+/// too, where the side is proved short of a pole ([`Recognized::side_holds`] over the net's domain). A
+/// caller that compares a Boolean's result faces with a NURBS surface it handed in compares
+/// them with both.
 ///
 /// # Errors
 ///
@@ -230,7 +245,7 @@ pub fn analytic_reading(
     res: scx_num::units::Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Surface>, BooleanError> {
+) -> Result<Option<Recognized>, BooleanError> {
     let Some(acc) = Accuracy::new(res.zone()) else {
         return Ok(None);
     };
@@ -243,7 +258,7 @@ fn read(
     acc: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Surface>, BooleanError> {
+) -> Result<Option<Recognized>, BooleanError> {
     let Surface::Nurbs(net) = surface else {
         return Ok(None);
     };
@@ -253,13 +268,19 @@ fn read(
     if !circles_hold(net, kinds) {
         return Ok(None);
     }
-    let found = match recognize_kinds(surface, &net.domain(), acc, kinds, budget, stop) {
-        Ok(Some(r)) if r.owed.is_empty() && r.deviation <= acc.length() => r.surface,
+    // the sign a strip beside a pole leaves missing is settled by the face, not here
+    let settled = |r: &Recognized| r.owed.iter().all(|k| *k == Owed::RoundedPole);
+    let mut found = match recognize_kinds(surface, &net.domain(), acc, kinds, budget, stop) {
+        Ok(Some(r)) if settled(&r) && r.deviation <= acc.length() => r,
         Err(SurfaceError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
         Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
         Ok(_) | Err(_) => return Ok(None),
     };
-    Ok(kind_kept(kinds, &found).then(|| at_net_seam(found, net)))
+    if !kind_kept(kinds, &found.surface) {
+        return Ok(None);
+    }
+    found.surface = at_net_seam(found.surface, net);
+    Ok(Some(found))
 }
 
 /// The kinds `net`'s structure may be, as the pin's recognisers read it before any geometry:

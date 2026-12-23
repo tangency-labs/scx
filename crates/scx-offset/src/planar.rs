@@ -137,6 +137,7 @@ fn get<T: Copy>(v: &[T], i: usize, or: T) -> T {
 fn topology(asks: &[(FaceId, Length)]) -> OffsetError {
     OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
         faces: asks.iter().map(|a| a.0).collect(),
+        cause: None,
     })
 }
 

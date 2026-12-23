@@ -10,9 +10,12 @@ back to `certified_offset` where sampling fails, which scx does not: a deferred 
 stops past the aim leaves the offset unproven, as a certified one that stops does. Unlike
 the Sampled kinds this is no parity debt: under `Proofs::Prove` the same site builds the
 certified net.
-Accepts: `scx_local::replace::Fit::read` (a saddle end's reach reads a deferred net's
-estimate as the face's allowance under Defer and Sample, as the pin's shell ends its trace on
-the junction of its sampled sheets, row PF4296).
+Accepts: `scx_local::replace::Fit::read`, `scx_surface::procedural::Procedural::stated_estimate`
+(the first: a saddle end's reach reads a deferred net's estimate as the face's allowance under
+Defer and Sample, as the pin's shell ends its trace on the junction of its sampled sheets, row
+PF4296; the second: a face read through its net, by the Boolean, a drawing, a point's class
+or a thin wall, row PF7071, what is built of it deferred alike; under Prove the net's gap is
+proved first and the face itself is read where that is not within the zone).
 Owed: the certificate `approximate` runs on each cell of the net (`net_bound` against the
 offset's definition, a feature input carried in the definition), the net refitted where a
 cell is not proved within the aim, after which the offset is `OffsetProof::Certified`.

@@ -65,3 +65,39 @@ fn the_bore_rims_chamfer_keeps_todays_volume_until_pf1992() {
         );
     }
 }
+
+/// PF7176, PF7178: the breakout edges rounded 1.65, then the bore's rim rounded, its chain
+/// running on over both of those rounds. What the rim's round removes is integrated without a
+/// kernel, column by column under the balls rolled along the bore's wall and those rounds and
+/// up to the planes square to the rim at its two ends. The round's long edges are whole: 21
+/// faces, 51 edges, 32 vertices.
+#[test]
+fn the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges() {
+    // the body before the rim's round, by the cut's size (both kernels, to 1e-8)
+    let (cut_15, cut_10) = (71_389.825_013_68, 71_430.346_465_94);
+    for (cut, before, size, truth) in [
+        (15.0, cut_15, 1.25, 0.564_070),
+        (15.0, cut_15, 1.3, 0.613_399),
+        (10.0, cut_10, 0.8, 0.324_573),
+        (10.0, cut_10, 1.3, 0.876_875),
+    ] {
+        let p: Point = [
+            ("cut_size", Value::Num(cut)),
+            ("side", Value::Text("round".to_string())),
+            ("side_size", Value::Num(1.65)),
+            ("hole", Value::Text("round".to_string())),
+            ("hole_size", Value::Num(size)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let (m, body) = run_mode_body(&load(CASE, &p).unwrap_or_default(), Mode::Sample);
+        let got = m.volume.map(|(v, _)| before - v);
+        assert!(
+            got.is_some_and(|r| (r - truth).abs() < 5e-6),
+            "cut {cut}, rim {size}: {got:?}, not {truth}"
+        );
+        let counts = body.map(|b| (b.faces().count(), b.edges().count(), b.vertices().count()));
+        assert_eq!(counts, Some((21, 51, 32)), "cut {cut}, rim {size}");
+    }
+}

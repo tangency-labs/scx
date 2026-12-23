@@ -1,0 +1,294 @@
+// Written for solidcorex. Apache-2.0.
+//! Lofts in which a straight wall turns round between the sections: its width is a quadratic
+//! through the sections' widths and dips below zero. The walls beside it pass through each other
+//! where both leave it to one side, and stay clear of each other where they leave it to opposite
+//! sides (PF7471, solidcore's `rounded_rectangle_loft_refuses_walls_crossing_between_sections`
+//! and the two tests after it).
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::{Brep, Document};
+use scx_check::{Scope, check};
+use scx_curve::{Curve, Line};
+use scx_make::MakeError;
+use scx_make::PatchSide;
+use scx_make::loft::{
+    Leave, Loft, LoftError, LoftRefusal, Section, loft, loft_sheet, loft_uncapped,
+};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
+
+/// The plane at `x`, its own axes y and z.
+fn across(x: f64) -> Frame {
+    Frame::new(
+        Point3::new(x, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap()
+}
+
+/// 136 wide from z -60 to `top`, the two upper corners rounded `r`.
+fn rounded(x: f64, top: f64, r: f64) -> Section {
+    let p = Point2::new;
+    let arc = |y: f64, a: Point2, b: Point2| Segment::arc(p(y, top - r), a, b, Sense::Forward);
+    let (a, b) = (68.0 - r, top - r);
+    Section::new(
+        across(x),
+        vec![
+            Segment::line(p(-68.0, -60.0), p(68.0, -60.0)),
+            Segment::line(p(68.0, -60.0), p(68.0, b)),
+            arc(a, p(68.0, b), p(a, top)),
+            Segment::line(p(a, top), p(-a, top)),
+            arc(-a, p(-a, top), p(-68.0, b)),
+            Segment::line(p(-68.0, b), p(-68.0, -60.0)),
+        ],
+    )
+}
+
+fn outline(x: f64, corners: &[[f64; 2]]) -> Section {
+    let p = |[a, b]: [f64; 2]| Point2::new(a, b);
+    let next = corners.iter().cycle().skip(1);
+    let sides = corners.iter().zip(next);
+    Section::new(
+        across(x),
+        sides.map(|(&a, &b)| Segment::line(p(a), p(b))).collect(),
+    )
+}
+
+fn slot(x: f64, width: f64, h: f64) -> Section {
+    let right = 6.0 + width;
+    outline(
+        x,
+        &[
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 10.0],
+            [right, 10.0],
+            [right, h],
+            [6.0, h],
+            [6.0, 10.0],
+            [0.0, 10.0],
+        ],
+    )
+}
+
+fn made(sections: &[Section]) -> Result<Brep, MakeError> {
+    let (mut plain, doc) = (PlainCx::new(), Document::default());
+    loft(sections, &Loft::new(), &mut plain.cx(&doc)).map(|m| m.body)
+}
+
+fn vol(b: &Brep) -> f64 {
+    let (mut s, mut all) = (Scratch::new(), Budget::unlimited());
+    let to = RelAccuracy::new(1e-10).unwrap();
+    volume(b, to, &mut s, &mut all, &Stop::new()).unwrap().value
+}
+
+/// The body made, with nothing wrong found by the full check.
+fn sound(sections: &[Section]) -> Brep {
+    let body = made(sections).unwrap();
+    let (mut plain, doc) = (PlainCx::new(), Document::default());
+    let found = check(&body, &mut plain.cx(&doc), Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    body
+}
+
+fn walls_cross(sections: &[Section]) {
+    let e = made(sections).unwrap_err();
+    let named = matches!(
+        e,
+        MakeError::Loft(LoftError::Refused(LoftRefusal::WallsCross { .. }))
+    );
+    assert!(named, "{e:?}");
+    assert!(e.to_string().contains("loft walls cross"), "{e}");
+}
+
+/// The reported loft: its top wall is 50, 2 and 2 wide, and the quadratic through those widths
+/// goes below -9 between the last two, where the two rounded walls beside it cross.
+#[test]
+fn rounded_rectangles_whose_top_wall_turns_round_are_refused() {
+    let loft = |r: [f64; 3]| {
+        [
+            rounded(70.0, 97.6, r[0]),
+            rounded(120.0, 182.6, r[1]),
+            rounded(200.0, 357.6, r[2]),
+        ]
+    };
+    walls_cross(&loft([43.0, 67.0, 67.0]));
+    walls_cross(&loft([43.0, 67.0, 60.0]));
+    // One radius keeps the top 50 wide everywhere.
+    sound(&loft([43.0; 3]));
+}
+
+/// A slot 8, 1 and 8 wide: its middle control width is -6, but it is nowhere narrower than 1. The
+/// end sections are alike, so the middle one is at a half and every measure goes as
+/// `s = 4 t (1 - t)`, whose mean is 2/3 and whose square's is 8/15. The slot takes
+/// `(8 - 7 s) (5 + 2 s)` out of the 20 by 10 outline.
+#[test]
+fn a_slot_that_only_narrows_is_built() {
+    let body = sound(&[
+        slot(0.0, 8.0, 5.0),
+        slot(30.0, 1.0, 3.0),
+        slot(60.0, 8.0, 5.0),
+    ]);
+    let want = 60.0 * (200.0 - (40.0 - 19.0 * 2.0 / 3.0 - 14.0 * 8.0 / 15.0));
+    let got = vol(&body);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
+}
+
+/// The bottom of a slot, 8, 0.2 and 0.2 wide, turns round, and both the slot's walls stand on it.
+#[test]
+fn a_slot_whose_walls_pass_through_each_other_is_refused() {
+    walls_cross(&[
+        slot(0.0, 8.0, 5.0),
+        slot(30.0, 0.2, 3.0),
+        slot(60.0, 0.2, 5.0),
+    ]);
+    // A bottom that stays in one plane is that plane by the time the loft is made.
+    walls_cross(&[
+        slot(0.0, 8.0, 5.0),
+        slot(30.0, 0.2, 5.0),
+        slot(60.0, 0.2, 5.0),
+    ]);
+}
+
+/// A bottom 8, 0.16 and 4 wide is turned round over less than a sixteenth of the loft.
+#[test]
+fn a_slot_that_is_turned_round_for_a_short_way_is_refused() {
+    walls_cross(&[
+        slot(0.0, 8.0, 5.0),
+        slot(30.0, 0.16, 3.0),
+        slot(60.0, 4.0, 5.0),
+    ]);
+}
+
+/// The same slot as walls alone: without its caps, and curve by curve, where a flat bottom that
+/// turns round was refused before under another name. The last chain
+/// begins with the bottom, with a wall on one side of it only.
+#[test]
+fn walls_alone_that_cross_have_the_same_name() {
+    let at = |h: [f64; 3]| {
+        [
+            slot(0.0, 8.0, h[0]),
+            slot(30.0, 0.2, h[1]),
+            slot(60.0, 0.2, h[2]),
+        ]
+    };
+    let doc = Document::default();
+    let crossed = |e: &MakeError| {
+        matches!(
+            e,
+            MakeError::Loft(LoftError::Refused(LoftRefusal::WallsCross { .. }))
+        )
+    };
+    for h in [[5.0, 3.0, 5.0], [5.0; 3]] {
+        let e = loft_uncapped(&at(h), &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap_err();
+        assert!(crossed(&e), "{e:?}");
+    }
+    let sheet = |from: usize, count: usize| {
+        let sides = [(0.0, 8.0), (30.0, 0.2), (60.0, 0.2)].map(|(x, width)| {
+            let right = 6.0 + width;
+            let ring = [
+                [x, right, 10.0],
+                [x, right, 5.0],
+                [x, 6.0, 5.0],
+                [x, 6.0, 10.0],
+                [x, 0.0, 10.0],
+                [x, 0.0, 0.0],
+                [x, 20.0, 0.0],
+                [x, 20.0, 10.0],
+            ]
+            .map(Point3::from_array);
+            let side = |i: usize| {
+                let (a, b) = (ring[i % 8], ring[(i + 1) % 8]);
+                let line = Curve::Line(Line::new(a, b - a).unwrap());
+                PatchSide::new(line, Extent1d::new(0.0, 1.0).unwrap())
+            };
+            (from..from + count).map(side).collect::<Vec<_>>()
+        });
+        loft_sheet(
+            &sides,
+            2,
+            [Leave::default(); 2],
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap_err()
+    };
+    for (from, count) in [(0, 8), (0, 3), (1, 3)] {
+        let e = sheet(from, count);
+        assert!(crossed(&e), "{from} {count}: {e:?}");
+        // Only the bottom itself was looked at.
+        assert!(e.to_string().contains("flat wall"), "{e}");
+    }
+}
+
+/// The slot's outline turned in its plane, so that its bottom is along no axis, and with the
+/// bottom drawn as two lines.
+#[test]
+fn a_slot_turned_in_its_plane_or_with_its_bottom_in_two_is_refused() {
+    let turned = |x: f64, width: f64, h: f64, halves: bool| {
+        let right = 6.0 + width;
+        let mut at = vec![
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 10.0],
+            [right, 10.0],
+            [right, h],
+        ];
+        if halves {
+            at.push([6.0 + 0.5 * width, h]);
+        }
+        at.extend([[6.0, h], [6.0, 10.0], [0.0, 10.0]]);
+        let (s, c) = (0.6, 0.8);
+        for p in &mut at {
+            *p = [c * p[0] - s * p[1], s * p[0] + c * p[1]];
+        }
+        outline(x, &at)
+    };
+    for halves in [false, true] {
+        walls_cross(&[
+            turned(0.0, 8.0, 5.0, halves),
+            turned(30.0, 0.2, 3.0, halves),
+            turned(60.0, 0.2, 5.0, halves),
+        ]);
+    }
+}
+
+/// A step whose corner moves past the wall below it: the step's edge turns round, but the walls at
+/// its ends leave it to opposite sides, so every slice is a plain step. `w` and `h` are the
+/// quadratics through the three sections, and the volume is 60 times the mean of
+/// `10 h + w (10 - h)`, the sections taken as evenly spaced: exact for the first, whose ends are
+/// alike, and within 0.01 for the others (solidcore's figures and tolerance).
+#[test]
+fn a_step_whose_corner_passes_the_wall_below_it_is_built() {
+    for (w, h, want, within) in [
+        ([8.0, 12.0, 8.0], [5.0, 7.0, 5.0], 6104.0, 1e-5),
+        ([8.0, 11.0, 14.0], [5.0, 6.0, 5.0], 6260.0, 0.01),
+        ([12.0, 8.0, 12.0], [4.0, 5.0, 5.0], 5804.0, 0.01),
+    ] {
+        let at = |x: f64, (w, h): (f64, f64)| {
+            let step = [
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, h],
+                [w, h],
+                [w, 10.0],
+                [0.0, 10.0],
+            ];
+            outline(x, &step)
+        };
+        let sections: Vec<Section> = [0.0, 30.0, 60.0]
+            .into_iter()
+            .zip(w.into_iter().zip(h))
+            .map(|(x, wh)| at(x, wh))
+            .collect();
+        let got = vol(&sound(&sections));
+        assert!((got - want).abs() < within, "{w:?} {h:?}: {got} vs {want}");
+    }
+}

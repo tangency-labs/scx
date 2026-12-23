@@ -48,6 +48,7 @@ use std::borrow::Cow;
 
 use scx_brep::{EdgeShape, Face, VertexId};
 use scx_curve::plane_of::plane_of;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -55,7 +56,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, one_period};
 
 use super::{Local, iv};
-use crate::cross::{as_asked, box_lower, seam};
+use crate::cross::{asked_within, box_lower, seam};
 use crate::gaps::trim_bound;
 
 /// The most cells either face is cut into before the corner is left open: a bound on the
@@ -81,9 +82,13 @@ pub(super) fn local(
     allowed: f64,
     r: f64,
     zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Local {
-    proved(faces, surfaces, k, vertex, v, gap, allowed, r, zone)
-        .map_or(Local::Open, |inner| Local::Ball { at: v, r, inner })
+    proved(
+        faces, surfaces, k, vertex, v, gap, allowed, r, zone, budget, stop,
+    )
+    .map_or(Local::Open, |inner| Local::Ball { at: v, r, inner })
 }
 
 /// [`local`]'s ball bound, `None` where it is not proved.
@@ -98,6 +103,8 @@ fn proved(
     allowed: f64,
     r: f64,
     zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<f64> {
     let (fa, fb) = (*faces.get(k)?, *faces.get(1 - k)?);
     let (sa, sb) = (*surfaces.get(k)?, *surfaces.get(1 - k)?);
@@ -137,7 +144,10 @@ fn proved(
     // Each box cut back to one period and the domain ([`scx_surface::one_period`]): a face
     // starting at its seam has a box a rounding past it, past its net's knots.
     let (ba, bb) = (one_period(sa, fa.uv_box()?), one_period(sb, fb.uv_box()?));
-    let (ra, rb) = (Read::of(sa, ba)?, Read::of(sb, bb)?);
+    let (ra, rb) = (
+        Read::of(sa, ba, budget, stop)?,
+        Read::of(sb, bb, budget, stop)?,
+    );
     let above = (sa.point(ba.mid()) - plane.origin).dot(plane.normal.as_vec());
     if !(above.is_finite() && above != 0.0) {
         return None;
@@ -193,12 +203,13 @@ struct Jet {
 
 impl<'s> Read<'s> {
     /// `s` over `bx` as asked: `None` for a procedural surface with no net that holds its
-    /// points within a bound over `bx`.
-    fn of(s: &'s Surface, bx: Extent2d) -> Option<Self> {
+    /// points within a bound over `bx` (proved where it states an estimate), or where the
+    /// budget or the stop ends that proof, which the caller's next charge or check meets too.
+    fn of(s: &'s Surface, bx: Extent2d, budget: &mut Budget, stop: &Stop) -> Option<Self> {
         if let Surface::Procedural(p) = s {
             p.net_over(&bx)?;
         }
-        let (s, pad) = as_asked(s);
+        let (s, pad) = asked_within(s, budget, stop).ok()?;
         (!matches!(*s, Surface::Procedural(_)) && pad.is_finite()).then_some(Self { s, pad })
     }
 
@@ -356,7 +367,13 @@ mod tests {
     #[test]
     fn a_cell_s_exit_is_its_shortest_run_to_the_box_s_side() {
         let s = flat();
-        let read = Read::of(&s, bx(0.0, 0.0, 4.0, 4.0)).unwrap();
+        let read = Read::of(
+            &s,
+            bx(0.0, 0.0, 4.0, 4.0),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         let x = read
             .exit(bx(0.0, 0.0, 4.0, 4.0), bx(3.0, 1.0, 3.5, 2.0))
             .unwrap();
@@ -368,7 +385,13 @@ mod tests {
     #[test]
     fn a_cell_s_height_holds_its_image_and_no_more_than_rounding() {
         let s = flat();
-        let read = Read::of(&s, bx(0.0, 0.0, 4.0, 4.0)).unwrap();
+        let read = Read::of(
+            &s,
+            bx(0.0, 0.0, 4.0, 4.0),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         let cell = bx(2.0, 0.0, 4.0, 1.0);
         let n = iv(Vec3::new(1.0, 0.0, 4.0).normalized().unwrap().as_vec());
         let c = iv(Vec3::new(0.0, 0.0, 0.0));
@@ -388,7 +411,7 @@ mod tests {
     fn cells_halve_to_the_verdict_and_stop_at_the_cap() {
         let s = flat();
         let whole = bx(0.0, 0.0, 1.0, 1.0);
-        let read = Read::of(&s, whole).unwrap();
+        let read = Read::of(&s, whole, &mut Budget::unlimited(), &Stop::new()).unwrap();
         let n = iv(Vec3::Z);
         let out = cells(&read, whole, n, |cell, _| {
             let w = cell.x_max() - cell.x_min();

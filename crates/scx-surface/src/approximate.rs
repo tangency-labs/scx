@@ -849,22 +849,7 @@ fn bound_net<const D: usize>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<NetBound, ApproximateError> {
-    /// A run of one parameter between knots, and the net's span it lies in.
-    type Run = ((f64, f64), usize);
-    let spans = |axis| -> Result<Vec<Run>, ApproximateError> {
-        let k = net.knot_vector(axis);
-        let mut breaks: Vec<f64> = k.breakpoints().map(|(t, _)| t).collect();
-        breaks.dedup();
-        breaks
-            .windows(2)
-            .filter_map(|w| match w {
-                &[a, b] => Some((a, b)),
-                _ => None,
-            })
-            .map(|(a, b)| Ok(((a, b), k.span(a, Approach::Above)?)))
-            .collect()
-    };
-    let (us, vs) = (spans(ParamAxis::U)?, spans(ParamAxis::V)?);
+    let (us, vs) = (runs(net, ParamAxis::U)?, runs(net, ParamAxis::V)?);
     let mut out = NetBound {
         bound: 0.0,
         past: false,
@@ -888,6 +873,119 @@ fn bound_net<const D: usize>(
         }
     }
     Ok(out)
+}
+
+/// The certified distance of `net` from `source` at the same parameters over the net's domain,
+/// cell by cell on the net's own knots: each cell's bound is within `within` where that is proved,
+/// else as tight as its branch and bound comes ([`Effort::Tighten`]). Unlike [`net_bound`] no
+/// cell stops at a point past `within`, so the answer is an upper bound of the whole net's gap
+/// whatever it is, and the caller judges it (row PF7071). Infinite where a cell has no finite
+/// bound.
+///
+/// `forms`, where given, bounds a cell first by the source's error forms ([`approximate_by_pieces`]); a
+/// cell they leave past `within` is bounded by the interval measure too, and the lesser of the
+/// two certified bounds stands. A cascade of two whole proofs, as [`by_pieces`]'s own.
+///
+/// # Errors
+///
+/// As [`net_bound`].
+fn gap_by<const D: usize>(
+    source: &impl SurfaceFn<D>,
+    mut forms: Option<&mut dyn Measure<D>>,
+    net: &NurbsSurface<D>,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, ApproximateError> {
+    let mut boxes = Certified::new(source);
+    let (us, vs) = (runs(net, ParamAxis::U)?, runs(net, ParamAxis::V)?);
+    let mut most = 0.0_f64;
+    for &(u, i) in &us {
+        boxes.next_column();
+        if let Some(f) = forms.as_deref_mut() {
+            f.next_column();
+        }
+        for &(v, j) in &vs {
+            stop.check()?;
+            let cell = Cell {
+                u,
+                v,
+                spans: [i, j],
+            };
+            let mut one = |m: &mut dyn Measure<D>| -> Result<f64, ApproximateError> {
+                let mut got = m.cell(net, cell, within, budget, stop)?;
+                m.tighten(net, cell, &mut got, within, Effort::Tighten, budget, stop)?;
+                m.cell_done();
+                let b = got.bound.value();
+                Ok(if b.is_nan() { f64::INFINITY } else { b })
+            };
+            let mut bound = match forms.as_deref_mut() {
+                Some(f) => one(f)?,
+                None => f64::INFINITY,
+            };
+            if bound > within {
+                bound = bound.min(one(&mut boxes)?);
+            }
+            if bound == f64::INFINITY {
+                return Ok(bound);
+            }
+            most = most.max(bound);
+        }
+    }
+    Ok(most)
+}
+
+/// The certified distance of `net` from `source` at the same parameters over the net's domain,
+/// by the interval measure ([`gap_by`]).
+///
+/// # Errors
+///
+/// As [`net_bound`].
+pub(crate) fn net_gap<const D: usize>(
+    source: &impl SurfaceFn<D>,
+    net: &NurbsSurface<D>,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, ApproximateError> {
+    gap_by(source, None, net, within, budget, stop)
+}
+
+/// [`net_gap`] with the source's error forms first.
+///
+/// # Errors
+///
+/// As [`net_gap`].
+pub(crate) fn net_gap_by_pieces(
+    source: &impl PieceBound,
+    net: &NurbsSurface<3>,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, ApproximateError> {
+    let mut forms = by_pieces::ByPieces::new(source);
+    gap_by(source, Some(&mut forms), net, within, budget, stop)
+}
+
+/// A run of one parameter between knots, and the net's span it lies in.
+type Run = ((f64, f64), usize);
+
+/// The runs of `net` along `axis`.
+fn runs<const D: usize>(
+    net: &NurbsSurface<D>,
+    axis: ParamAxis,
+) -> Result<Vec<Run>, ApproximateError> {
+    let k = net.knot_vector(axis);
+    let mut breaks: Vec<f64> = k.breakpoints().map(|(t, _)| t).collect();
+    breaks.dedup();
+    breaks
+        .windows(2)
+        .filter_map(|w| match w {
+            &[a, b] => Some((a, b)),
+            _ => None,
+        })
+        .map(|(a, b)| Ok(((a, b), k.span(a, Approach::Above)?)))
+        .collect()
 }
 
 /// The search's constants, as a value so the tests can lower the cap.

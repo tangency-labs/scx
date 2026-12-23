@@ -43,9 +43,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
-    Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, Measure, NetError, NetFit,
-    NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, Section, Side, Size, SmoothOrder,
-    SpanClaim, Spine, Support, Undecided,
+    ArcLengthMap, Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, Measure,
+    NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, Section, Side, Size,
+    SmoothOrder, SpanClaim, Spine, Support, Undecided,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, StandIn, Surface, SurfaceError};
 
@@ -98,6 +98,11 @@ tags! {
         UnledChords = 6, "chords";
         /// [`Size::Chords`] since format version 21, its supports' leads recorded.
         Chords = 7, "chords_led";
+        /// A cross-section [`Size::Law`] read along its edge's arc length (format version
+        /// 28, row PF5833): [`SizeTag::Law`]'s fields, then the map's table.
+        LawAlong = 9, "law_along";
+        /// A rolling-ball [`Size::Law`] read along its edge's arc length (format version 28).
+        BallLawAlong = 10, "ball_law_along";
     }
 }
 
@@ -394,10 +399,12 @@ impl Record for Size {
                 w.f64(a.mm())?;
                 w.f64(b.mm())
             }
-            Self::Law(law) => {
-                w.tag(match law.round() {
-                    LawRound::CrossSection => SizeTag::Law,
-                    LawRound::RollingBall => SizeTag::BallLaw,
+            Self::Law(ref law) => {
+                w.tag(match (law.round(), law.arc_length().is_some()) {
+                    (LawRound::CrossSection, false) => SizeTag::Law,
+                    (LawRound::RollingBall, false) => SizeTag::BallLaw,
+                    (LawRound::CrossSection, true) => SizeTag::LawAlong,
+                    (LawRound::RollingBall, true) => SizeTag::BallLawAlong,
                 });
                 w.tag(match law.measure() {
                     Measure::Radius => MeasureTag::Radius,
@@ -409,7 +416,10 @@ impl Record for Size {
                 for v in law.values() {
                     w.f64(*v)?;
                 }
-                Ok(())
+                match law.arc_length() {
+                    Some(map) => put_map(w, map),
+                    None => Ok(()),
+                }
             }
             #[allow(unreachable_patterns)]
             _ => Err(no_record(w, "blend_size")),
@@ -440,8 +450,52 @@ impl Record for Size {
             SizeTag::UnledChords => return Err(ReadError::new(at, ReadCause::UnledChords)),
             SizeTag::Law => Self::Law(take_law(r, LawRound::CrossSection)?),
             SizeTag::BallLaw => Self::Law(take_law(r, LawRound::RollingBall)?),
+            SizeTag::LawAlong => {
+                let law = take_law(r, LawRound::CrossSection)?;
+                Self::Law(law.along(Arc::new(take_map(r)?)))
+            }
+            SizeTag::BallLawAlong => {
+                let law = take_law(r, LawRound::RollingBall)?;
+                Self::Law(law.along(Arc::new(take_map(r)?)))
+            }
         })
     }
+}
+
+/// A law's arc-length map (row PF5833): its interval, `s0` and scale, and its table, a
+/// count then six values a node (`t`, `s`, `s'` and `s''` from below and from above). The
+/// table is written whole, so a body read back reads its law exactly as it was built.
+fn put_map<S: Sink>(w: &mut S, map: &ArcLengthMap) -> Result<(), WriteError> {
+    let [t0, t1] = map.interval();
+    let [s0, scale] = map.normal();
+    for v in [t0, t1, s0, scale] {
+        w.f64(v)?;
+    }
+    w.count(map.table().count())?;
+    for row in map.table() {
+        for v in row {
+            w.f64(v)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`put_map`]'s map read back through [`ArcLengthMap::from_table`].
+fn take_map<R: Source>(r: &mut R) -> Result<ArcLengthMap, ReadError> {
+    let at = r.at();
+    let (t0, t1) = (r.f64()?, r.f64()?);
+    let (s0, scale) = (r.f64()?, r.f64()?);
+    let n = r.count()?;
+    let mut rows = Vec::new();
+    for _ in 0..n {
+        let mut row = [0.0; 6];
+        for slot in &mut row {
+            *slot = r.f64()?;
+        }
+        rows.push(row);
+    }
+    ArcLengthMap::from_table([t0, t1], &rows, [s0, scale])
+        .map_err(|e| ReadError::new(at, ReadCause::LawMap(e)))
 }
 
 /// A law's measure, origin, scale and values, read back through [`Law::new`] for `round`
@@ -611,7 +665,7 @@ fn respined(blend: Blend, pieces: Option<Pieces>, at: usize) -> Result<Blend, Re
     Blend::new(
         blend.supports().clone(),
         spine,
-        blend.size(),
+        blend.size().clone(),
         blend.section(),
     )
     .map_err(refused)

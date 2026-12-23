@@ -17,6 +17,7 @@
 use std::f64::consts::FRAC_PI_2;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -24,10 +25,10 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Boundary, Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, Cylinder, Plane, RecognizeKinds, Recognized, Sphere, Surface, SurfaceError, Torus,
-    Written, normals_oppose, recognize, recognize_kinds, recognize_written,
+    Cone, Cylinder, NormalSide, Plane, RecognizeKinds, Recognized, Sphere, Surface, SurfaceError,
+    Torus, Written, normals_oppose, recognize, recognize_kinds, recognize_written,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -59,6 +60,17 @@ fn ext(u: (f64, f64), v: (f64, f64)) -> Extent2d {
 
 fn rec(s: &Surface, over: &Extent2d, a: f64) -> Option<Recognized> {
     recognize(s, over, acc(a), &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+/// [`normals_oppose`], a strip beside a rounded pole left out within the resolution's approximation.
+fn side_of(
+    exact: &Surface,
+    given: &Surface,
+    over: &Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<NormalSide>, SurfaceError> {
+    normals_oppose(exact, given, over, mm(5e-6), budget, stop)
 }
 
 /// Points of `s` over `over`, a `n x n` grid with the edges.
@@ -1433,7 +1445,6 @@ fn a_band_shorter_than_the_accuracy_is_not_the_plane_across_it() {
 /// recognised at its own apex owes the piece it could not sign.
 #[test]
 fn the_side_proofs_unread_pieces_are_recorded() {
-    use scx_num::cert::Owed;
     let (s, over) = band(
         [(0.0, 0.0), (0.05, 0.0), (0.05, 0.06), (0.0, 0.06)],
         0.0,
@@ -1452,7 +1463,10 @@ fn the_side_proofs_unread_pieces_are_recorded() {
     for angles in [(0.0, 0.4), (0.3, 0.7), (0.0, 1.0)] {
         let (n, over) = nurbs(apex.to_nurbs(&ext(angles, (0.0, 5.0))).unwrap());
         let r = rec(&n, &over, 1e-6).unwrap_or_else(|| panic!("{angles:?}: not recognised"));
-        assert_eq!(r.owed, [Owed::SingularPiece], "{angles:?}");
+        // where the form's apex row is one point to rounding only, the strip beside it is owed too
+        let mut owes = vec![Owed::SingularPiece];
+        owes.extend(r.short.map(|_| Owed::RoundedPole));
+        assert_eq!(r.owed, owes, "{angles:?}");
     }
 }
 
@@ -1500,7 +1514,7 @@ fn a_kinds_own_form_takes_its_side_over_the_extent() {
             );
         }
         let side = |e: &Surface| {
-            normals_oppose(e, &n, &over_n, &mut Budget::unlimited(), &Stop::new())
+            side_of(e, &n, &over_n, &mut Budget::unlimited(), &Stop::new())
                 .unwrap()
                 .map(|side| side.opposed)
         };
@@ -1531,7 +1545,7 @@ fn a_strip_square_to_a_cylinder_takes_no_side() {
         (1, vec![0.0, 0.0, 1.0, 1.0]),
         (1, vec![0.0, 0.0, 1.0, 1.0]),
     );
-    let side = normals_oppose(&cyl, &strip, &over, &mut Budget::unlimited(), &Stop::new());
+    let side = side_of(&cyl, &strip, &over, &mut Budget::unlimited(), &Stop::new());
     assert_eq!(side.unwrap(), None);
 }
 
@@ -1549,7 +1563,7 @@ fn a_thin_tube_on_a_large_core_takes_its_side_in_few_pieces() {
     let t = other_side(&s);
     for (e, opposed) in [(&s, false), (&t, true)] {
         let mut budget = Budget::unlimited();
-        let side = normals_oppose(e, &n, &over_n, &mut budget, &Stop::new())
+        let side = side_of(e, &n, &over_n, &mut budget, &Stop::new())
             .unwrap()
             .unwrap();
         assert_eq!(side.opposed, opposed);
@@ -1800,5 +1814,329 @@ fn a_flat_net_over_a_box_ending_just_past_a_knot_is_its_plane() {
             .unwrap_or_else(|| panic!("{start}: no plane"));
         assert!(matches!(r.surface, Surface::Plane(_)), "{start}: {r:?}");
         assert!(r.owed.is_empty(), "{start}: {r:?}");
+    }
+}
+
+/// A net of straight lines from `(x0, 0, 0)` to `(x0, w, 0)`, 10 mm apart up `z`, of degree 5 and two
+/// spans along `z`: the first line runs `first` in `y`, the others `rest`. The first five weigh
+/// `2^-28`, so the first is one point to rounding where it is some ten thousandths of a millimetre long.
+fn light_rows(x0: f64, first: f64, rest: f64) -> (Surface, Extent2d) {
+    let light = 1.0 / (1_u64 << 28) as f64;
+    let row = |end: f64| -> Vec<[f64; 4]> {
+        (0..7)
+            .map(|j| {
+                let w = if j < 5 { light } else { 1.0 };
+                let run = if j == 0 { first } else { rest };
+                [x0 * w, end * run * w, 10.0 * f64::from(j) * w, w]
+            })
+            .collect()
+    };
+    homogeneous(
+        &[row(0.0), row(1.0)],
+        (1, vec![0.0, 0.0, 1.0, 1.0]),
+        (
+            5,
+            vec![
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0,
+            ],
+        ),
+    )
+}
+
+/// Row `PF6775`: a flat net that crosses over itself. Its first line runs `2^-12` mm backwards, 49
+/// times the accuracy, and the next `2^-6` forwards, so it is turned over beside the first; the first
+/// line is one point to rounding. It was recognised as a plane with one side over all of it, and a
+/// plane given was said to have that side. At the origin and at `x` 2000.
+#[test]
+fn a_net_crossing_over_itself_at_a_light_line_is_no_plane() {
+    for x0 in [0.0, 2000.0] {
+        let (first, rest) = (-1.0 / 4096.0, 1.0 / 64.0);
+        let (s, over) = light_rows(x0, first, rest);
+        let Surface::Nurbs(n) = &s else { panic!() };
+        assert_eq!(n.boundary_collapsed(Boundary::VMin, 0.0), Ok(true));
+        // how far it runs in `y` at `v`: its normal's side, `z` growing with `v`
+        let run = |v: f64| s.point(Point2::new(1.0, v)).y - s.point(Point2::new(0.0, v)).y;
+        assert!(run(0.0) == first && run(1.0 / 4096.0) < -2e-4);
+        assert!(run(1.0 / 64.0) > 0.0 && run(1.0) > 0.015);
+        let found = rec(&s, &over, 5e-6);
+        assert_eq!(found, None, "{x0}");
+        let f = frame([x0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let side = side_of(
+            &Surface::Plane(Plane::new(f)),
+            &s,
+            &over,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(side, Ok(None), "{x0}");
+        // with its first line drawn to a point it is one, with nothing left out
+        let (tip, over) = light_rows(x0, 0.0, rest);
+        let r = rec(&tip, &over, 5e-6).unwrap();
+        assert!(matches!(r.surface, Surface::Plane(_)) && r.short.is_none());
+    }
+}
+
+/// Row `PF6775`: the balls and caps whose poles are points to rounding keep their recognition, at
+/// the origin and at `x` 2000, on their own side, proved but for a strip shorter than the accuracy.
+#[test]
+fn a_ball_with_rounded_poles_is_still_recognised() {
+    let mut rounded = 0;
+    for x0 in [0.0, 2000.0] {
+        for r in [0.7, 4.1, 33.3] {
+            for a in [1e-3, 5e-6, 1e-7] {
+                for sense in [Sense::Forward, Sense::Reversed] {
+                    let f = frame([x0, 0.3, -1.7], [0.3, -0.4, 0.86], [1.0, 0.2, 0.0]);
+                    let ball = Surface::Sphere(Sphere::new(f, mm(r), sense).unwrap());
+                    let over = ext((0.0, 1.0), (0.0, 1.0));
+                    let (n, over_n) = nurbs(ball.to_nurbs(&over).unwrap());
+                    let found = rec(&n, &over_n, a);
+                    let Some(found) = found else {
+                        panic!("x {x0} r {r} within {a}: lost")
+                    };
+                    let Surface::Sphere(k) = &found.surface else {
+                        panic!("{found:?}")
+                    };
+                    assert_eq!(k.sense(), sense, "x {x0} r {r} within {a}");
+                    let owes: &[Owed] = match found.short {
+                        Some(_) => &[Owed::RoundedPole],
+                        None => &[],
+                    };
+                    assert_eq!(found.owed, owes, "x {x0} r {r} within {a}");
+                    rounded += usize::from(found.short.is_some());
+                }
+            }
+        }
+    }
+    assert!(rounded > 0, "no ball has a pole by rounding alone");
+}
+
+/// The patch `(u (v - e), v, 1)` over the unit square, `v` read between the `knots` across it, its rows'
+/// weights `w`. Unweighted its normal is `v - e` along `z`: down below `v = e`, up above. With `flip`
+/// the row that is as long as `e` is the last, `(u (1 - v - e), v, 1)`.
+fn tapered(e: f64, knots: [f64; 2], w: [f64; 2], flip: bool) -> (Surface, Extent2d) {
+    let row = |end: f64| -> Vec<[f64; 4]> {
+        let ends = if flip { [1.0 - e, -e] } else { [-e, 1.0 - e] };
+        (0..2)
+            .map(|j| [end * ends[j] * w[j], j as f64 * w[j], w[j], w[j]])
+            .collect()
+    };
+    let [a, b] = knots;
+    homogeneous(
+        &[row(0.0), row(1.0)],
+        (1, vec![0.0, 0.0, 1.0, 1.0]),
+        (1, vec![a, a, b, b]),
+    )
+}
+
+/// The sign of the `z` of a [`tapered`] patch's normal at `v`: it is `(u run(v), y(v), 1)` with `y`
+/// growing, so its normal is `run y'` along `z`, and `run` is where its side `u = 1` is.
+fn up_at(s: &Surface, v: f64) -> f64 {
+    let run = s.point(Point2::new(1.0, v)).x;
+    assert!(run != 0.0, "no sign at {v}");
+    run
+}
+
+/// Row `PF6664`: a side is claimed where it is proved. The patch whose row is one point only to
+/// rounding is its plane, upwards, over a box that starts above the strip its normal turns over
+/// in, and the sign on the strip is owed; before, it was claimed over the whole square. Where the row
+/// is one point as numbers the whole square is claimed.
+#[test]
+fn a_side_is_claimed_short_of_a_row_that_is_one_point_to_rounding() {
+    let e = f64::EPSILON;
+    for flip in [false, true] {
+        let (exact, whole) = tapered(0.0, [0.0, 1.0], [1.0; 2], flip);
+        let r = rec(&exact, &whole, 1e-6).unwrap();
+        assert!(matches!(r.surface, Surface::Plane(_)), "{:?}", r.surface);
+        assert!(r.short.is_none() && r.owed.is_empty(), "{r:?}");
+
+        let (spread, whole) = tapered(e, [0.0, 1.0], [1.0; 2], flip);
+        let r = rec(&spread, &whole, 1e-6).unwrap();
+        let Surface::Plane(k) = &r.surface else {
+            panic!("{:?}", r.surface)
+        };
+        let mid = Point2::new(0.5, 0.5);
+        assert_eq!(k.normal(mid).z > 0.0, up_at(&spread, 0.5) > 0.0, "{k:?}");
+        assert_eq!(r.owed, [Owed::RoundedPole]);
+        assert!(r.deviation.mm() < 1e-9, "{r:?}");
+        let short = r.short.unwrap();
+        // off the row, by a strip shorter than the accuracy; the other end is not cut
+        let (near, far) = if flip {
+            (1.0 - short.max().y, short.min().y)
+        } else {
+            (short.min().y, 1.0 - short.max().y)
+        };
+        assert!(near > e && near < 1e-6 && far == 0.0, "{short:?}");
+        assert_eq!(short.x_interval(), whole.x_interval());
+        // the proof stands on that box by itself, and does not on one that reaches the row
+        let side = |over: &Extent2d| {
+            let budget = &mut Budget::unlimited();
+            side_of(&r.surface, &spread, over, budget, &Stop::new())
+                .unwrap()
+                .unwrap()
+        };
+        let on = side(&short);
+        assert!(
+            !on.opposed && on.short.is_none() && on.owed.is_empty(),
+            "{on:?}"
+        );
+        assert!(side(&whole).short.is_some());
+        // a caller that allows no strip is given no side
+        let budget = &mut Budget::unlimited();
+        let strict = normals_oppose(&r.surface, &spread, &whole, mm(0.0), budget, &Stop::new());
+        assert_eq!(strict, Ok(None));
+    }
+}
+
+/// Row `PF6664`: the box is in the caller's own parameters. The same patch with weights `2^40` and `1`
+/// is read with them levelled, where the strip ends at `1/65536` at most; on the surface asked about
+/// the normal turns over near `v = 2^-12`, past that, and the strip runs on to within `1e-7` of the far row.
+#[test]
+fn the_box_of_a_weighted_net_is_in_its_own_parameters() {
+    let heavy = (1_u64 << 40) as f64;
+    for flip in [false, true] {
+        let w = if flip { [1.0, heavy] } else { [heavy, 1.0] };
+        let (s, whole) = tapered(f64::EPSILON, [0.0, 1.0], w, flip);
+        let at = |from_row: f64| if flip { 1.0 - from_row } else { from_row };
+        let mostly = up_at(&s, at(0.5)) > 0.0;
+        assert_ne!(up_at(&s, at(1.0 / 65536.0)) > 0.0, mostly);
+        let r = rec(&s, &whole, 1e-6).unwrap();
+        let Surface::Plane(k) = &r.surface else {
+            panic!("{:?}", r.surface)
+        };
+        assert_eq!(r.owed, [Owed::RoundedPole]);
+        let short = r.short.unwrap();
+        let near = if flip { short.max().y } else { short.min().y };
+        assert!(at(near) > 0.999 && at(near) < 1.0, "{short:?}");
+        // one side from there on, the plane's, and a strip whose image is as short as was asked
+        let up = k.normal(Point2::new(0.0, 0.0)).z > 0.0;
+        for i in 0..=16 {
+            let v = near + (at(1.0) - near) * f64::from(i) / 16.0;
+            assert_eq!(up_at(&s, v) > 0.0, up, "{v}");
+        }
+        let (a, b) = (
+            s.point(Point2::new(1.0, at(0.0))),
+            s.point(Point2::new(1.0, near)),
+        );
+        assert!(a.distance(b) < 1e-6);
+    }
+}
+
+/// Row `PF6664`: a cut the parameter cannot hold is no cut. With its knots at `2^40` the patch's
+/// strip, `1/65536` wide, is lost to rounding (a step there is `2^-12`), at either end: nothing is
+/// claimed, where the row was read as if the strip had been left out. At `2^20` it can be held.
+#[test]
+fn a_strip_lost_to_the_knots_rounding_claims_nothing() {
+    for flip in [false, true] {
+        let far = (1_u64 << 40) as f64;
+        let (s, whole) = tapered(f64::EPSILON, [far, far + 1.0], [1.0; 2], flip);
+        assert_eq!(rec(&s, &whole, 1e-6), None, "{flip}");
+        let (s, whole) = tapered(0.0, [far, far + 1.0], [1.0; 2], flip);
+        assert!(rec(&s, &whole, 1e-6).unwrap().short.is_none(), "{flip}");
+        let near = (1_u64 << 20) as f64;
+        let (s, whole) = tapered(f64::EPSILON, [near, near + 1.0], [1.0; 2], flip);
+        let short = rec(&s, &whole, 1e-6).unwrap().short.unwrap();
+        assert!(short != whole && short.y_length() > 0.999, "{short:?}");
+    }
+}
+
+/// Row `PF6664`: a knot span that lies wholly in the strip is left out with it, not refused for having
+/// no sign of its own.
+#[test]
+fn a_span_inside_the_strip_is_left_out_with_it() {
+    let (e, k) = (f64::EPSILON, 1.0 / (1_u64 << 24) as f64);
+    let row = |end: f64| -> Vec<[f64; 4]> {
+        [0.0, k, 1.0].map(|v| [end * (v - e), v, 1.0, 1.0]).to_vec()
+    };
+    let (s, whole) = homogeneous(
+        &[row(0.0), row(1.0)],
+        (1, vec![0.0, 0.0, 1.0, 1.0]),
+        (1, vec![0.0, 0.0, k, 1.0, 1.0]),
+    );
+    let r = rec(&s, &whole, 1e-6).unwrap();
+    assert!(matches!(r.surface, Surface::Plane(_)), "{r:?}");
+    let short = r.short.unwrap();
+    assert!(short.min().y >= k && short.min().y < 1e-6, "{short:?}");
+}
+
+/// Rows `PF6664` and `PF6775`: the sign missing on a strip stays owed however near one point the row's
+/// control points are. The unit patch's first line is `2^-52` mm long, and it faces down on the strip
+/// that is left out, which lies in the plane as the rest does. So does a line `2^-30` mm long backwards,
+/// a point to rounding for its small weight: wherever the net stands along `x`, square to its plane, its
+/// side is not claimed over the whole of it.
+#[test]
+fn a_missing_side_is_owed_however_near_a_point_its_row_is() {
+    let e = f64::EPSILON;
+    let (s, whole) = tapered(e, [0.0, 1.0], [1.0; 2], false);
+    let r = rec(&s, &whole, 1e-6).unwrap();
+    assert!(up_at(&s, 0.5 * e) < 0.0 && up_at(&s, 0.5) > 0.0);
+    assert_eq!(r.owed, [Owed::RoundedPole]);
+    assert!(!r.side_reaches_ends() && r.short.unwrap().min().y > e);
+    let far = (1_u64 << 20) as f64;
+    for x0 in [0.0, 2000.0, far] {
+        let first = -1.0 / (1_u64 << 30) as f64;
+        let (s, over) = light_rows(x0, first, 1.0 / 64.0);
+        let r = rec(&s, &over, 5e-6).unwrap_or_else(|| panic!("{x0}: no plane"));
+        assert!(matches!(r.surface, Surface::Plane(_)), "{r:?}");
+        assert_eq!(r.owed, [Owed::RoundedPole], "{x0}");
+        assert!(!r.side_reaches_ends());
+        let short = r.short.unwrap();
+        assert!(
+            short.min().y > 0.0 && short.max() == over.max(),
+            "{short:?}"
+        );
+    }
+}
+
+/// Row `PF6664` (t2's control): a row that is one control point, its stored products each rounded once,
+/// is no proof of a side. `0.1` times the weight `2.5` rounds to `0.25`, `2^-56` past the product, so the
+/// flat patch's row runs that far backwards and it faces the other way beside it. The side stays
+/// owed; a face that reaches the row is not on the proved side, one clear of it is. With `0.125` for
+/// `0.1` the product is exact, the row is one point as numbers and the side is proved to it.
+#[test]
+fn a_row_of_one_point_with_rounded_products_still_owes_its_side() {
+    for (p, exact) in [(0.1, false), (0.125, true)] {
+        let w = 2.5;
+        let (s, whole) = homogeneous(
+            &[
+                vec![[p, 0.0, 0.0, 1.0], [p, 1.0, 0.0, 1.0]],
+                vec![[p * w, 0.0, 0.0, w], [w, w, 0.0, w]],
+            ],
+            (1, vec![0.0, 0.0, 1.0, 1.0]),
+            (1, vec![0.0, 0.0, 1.0, 1.0]),
+        );
+        let Surface::Nurbs(n) = &s else {
+            panic!("{s:?}")
+        };
+        assert_eq!(n.points().get(0, 0), n.points().get(1, 0));
+        assert_eq!(n.one_point_exactly(ParamAxis::U, 0.0), exact, "{p}");
+        let r = rec(&s, &whole, 1e-6).unwrap();
+        assert!(matches!(r.surface, Surface::Plane(_)), "{r:?}");
+        assert_eq!(r.owed.is_empty(), exact, "{r:?}");
+        assert_eq!(r.side_reaches_ends(), exact);
+        let trim = |from: f64| Extent2d::from_bounds(0.25, from, 0.75, 1.0);
+        assert_eq!(r.side_holds(whole, || trim(0.0)), exact);
+        assert_eq!(r.side_holds(whole, || None), exact);
+        // a trim run past the net's other end by its rounding is read inside the net
+        assert!(r.side_holds(whole, || Extent2d::from_bounds(
+            0.25,
+            1e-3,
+            0.75,
+            1.0 + 1e-12
+        )));
+    }
+}
+
+/// Row `PF6664`: a cone's form to its apex is still found, its sides short of no more than the apex.
+#[test]
+fn a_cone_with_a_rounded_apex_is_still_found() {
+    let cone = Surface::Cone(Cone::new(tilted(), mm(5.0), -0.4, Sense::Forward).unwrap());
+    let apex = cone.pole_lines()[0].unwrap().v;
+    let (n, over) = nurbs(cone.to_nurbs(&ext((0.0, 0.9), (0.0, apex))).unwrap());
+    let r = rec(&n, &over, 1e-6).expect("the cone is lost");
+    assert!(same_kind(&r.surface, &cone), "{:?}", r.surface);
+    check(&n, &over, &r, 1e-6);
+    // each debt by itself: the strip beside the apex, and what is left beside it of the cone's own
+    for owed in [Owed::SingularPiece, Owed::RoundedPole] {
+        assert!(r.owed.contains(&owed), "{r:?}");
     }
 }

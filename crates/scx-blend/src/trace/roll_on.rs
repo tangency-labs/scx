@@ -602,7 +602,7 @@ enum KeptLeave {
 fn march_piece(
     body: &Brep,
     run: &Run,
-    size: Size,
+    size: &Size,
     at: Crossing,
     swap: usize,
     side: Side,
@@ -947,7 +947,7 @@ fn march_piece(
     } else {
         own.spine().clone()
     };
-    let blend = Blend::new(pair, spine, size, own.section())
+    let blend = Blend::new(pair, spine, size.clone(), own.section())
         .map_err(|cause| TraceError::Blend { cause })?;
     let tracer = Tracer {
         sides: super::Sides::default(),
@@ -1161,7 +1161,7 @@ fn march_piece(
     let blend = Blend::new(
         [p0.with_rail(c0), p1.with_rail(c1)],
         tracer.blend.spine().clone(),
-        size,
+        size.clone(),
         own.section(),
     )
     .map_err(|cause| TraceError::Blend { cause })?;
@@ -1218,6 +1218,7 @@ fn march_piece(
             seam_crosses: [None; 2],
             valleys,
             seam_station,
+            sheet_exits: [[None, None], [None, None]],
         },
         whole: free || gone.is_none() || (at.cut.is_some() && gone == Some(swap)),
         left: gone,

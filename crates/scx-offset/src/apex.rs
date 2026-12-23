@@ -158,6 +158,7 @@ fn cap(
         return Err(OffsetError::Unsupported(
             OffsetUnsupported::TopologyChanges {
                 faces: vec![a.face],
+                cause: None,
             },
         ));
     }

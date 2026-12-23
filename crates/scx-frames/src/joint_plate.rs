@@ -1118,8 +1118,10 @@ impl Plate {
         loop_winding(self.edge(), p).is_some_and(|w| w != 0)
     }
 
-    /// How far `p` is from its edge.
-    fn edge_distance(&self, p: Point2) -> Option<f64> {
+    /// How far `p`, on the plate or off it, is from its edge, as computed: no slack is in it, where
+    /// [`Plate::hole_fits`] has [`HOLE_SLACK`]. `None` for a point that is not finite.
+    #[must_use]
+    pub fn edge_distance(&self, p: Point2) -> Option<f64> {
         self.edge()
             .iter()
             .try_fold(f64::INFINITY, |least, s| Some(least.min(s.distance_to(p)?)))

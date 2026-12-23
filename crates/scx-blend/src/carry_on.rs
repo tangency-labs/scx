@@ -35,7 +35,8 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::{
-    PointClass, classify_point, face_contains, face_straying, face_uv, outward_normal, tight_box,
+    PointClass, classify_point_under, face_contains, face_straying, face_uv, outward_normal,
+    tight_box,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Report, settle};
@@ -1069,7 +1070,8 @@ impl RunOut {
 /// draft less the other pieces is this step's own: not finished, a defect.
 fn piece_holding(within: &Brep, p: Point3, edge: EdgeId, cx: &mut Cx<'_>) -> Step {
     let mut budget = cx.budget();
-    let held = match classify_point(within, p, &mut budget, cx.stop) {
+    cx.rest_on_nets(within);
+    let held = match classify_point_under(within, p, cx.settings.proofs, &mut budget, cx.stop) {
         Ok(PointClass::In(r)) => r,
         Ok(_) => return Ok(None),
         Err(e) => {
@@ -1324,11 +1326,9 @@ pub(crate) fn carry_on(
     };
     let tol = cx.doc.resolution().approx().mm();
     let (flat, first) = match crate::flat::flatten(body, &with, tol, cx) {
-        Ok(Some(flat)) => flat,
+        Ok(flat) => flat,
         // a vertex would move past the tolerance, or an edge that is no line would be met again
-        // (`flatten` keeps lines only: the groove's top face beside its curved chamfer is
-        // left, PF1926): the blend's refusal stands
-        Ok(None) => return Ok(None),
+        // (`flatten` keeps lines and circles only): the blend's refusal stands
         Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
             return Ok(None);
         }
@@ -1975,7 +1975,8 @@ mod tests {
     /// t2's review 1222bM: a defect in the prism or either Boolean of a run-out chosen up front
     /// is the whole call's answer with its cause, never the blend's in its place and never a
     /// spent budget. A refusal of the same step leaves the blend to answer, as the pin, the
-    /// call owing the carry-on: the refusal the tab had before there was a run-out.
+    /// call owing the carry-on: the same body, its chamfer run on into the wall by the blend's own
+    /// end (row `PF7133`).
     #[test]
     fn a_defect_in_a_step_of_a_run_out_is_the_blends_answer() {
         let b = half_ring_with_tab();
@@ -1986,23 +1987,45 @@ mod tests {
             section: Section::Chord,
         };
         let chamfer = |cx: &mut Cx<'_>| crate::blend(&b, std::slice::from_ref(&ask), cx);
-        assert!(with_cx(chamfer).is_ok());
+        let volume = |got: Result<Blended, InsertError>| {
+            let body = got.unwrap().done.body;
+            let accuracy = scx_mass::RelAccuracy::new(1e-12).unwrap();
+            with_cx(|cx| {
+                scx_mass::volume(
+                    &body,
+                    accuracy,
+                    cx.scratch,
+                    &mut Budget::unlimited(),
+                    cx.stop,
+                )
+            })
+            .unwrap()
+            .value
+        };
+        let run_out = volume(with_cx(chamfer));
         let [boolean, make, ..] = faults();
         // the prism, its part of the body, the cut
         for (at, [defect, refusal]) in [(0, make), (1, boolean.clone()), (2, boolean)] {
             let (got, _) = failing(at, defect.clone(), chamfer);
             is_defect(&got.map(|_| ()), edge, &defect);
             let (got, owes) = failing(at, refusal, chamfer);
-            assert!(
-                matches!(
-                    got,
-                    Err(InsertError::Unrolled {
-                        why: crate::RollWhy::Blocked { .. },
-                        ..
+            // a finished body's owings are in its report
+            let owes = owes
+                || got.as_ref().is_ok_and(|made| {
+                    let told = &made.done.report.warnings;
+                    told.iter().any(|w| {
+                        matches!(
+                            w.kind,
+                            scx_brep::op::WarningKind::Sampled {
+                                owed: Owed::PinRetry
+                            }
+                        )
                     })
-                ),
-                "step {at}: {:?}",
-                got.map(|_| ())
+                });
+            let blend = volume(got);
+            assert!(
+                (blend - run_out).abs() < 1e-9 * run_out,
+                "step {at}: {blend} against {run_out}"
             );
             assert!(owes, "step {at}");
         }

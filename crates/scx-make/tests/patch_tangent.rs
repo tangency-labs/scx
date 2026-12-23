@@ -465,6 +465,215 @@ fn a_quarter_of_a_cone_or_a_cylinder_is_g1_to_it() {
     }
 }
 
+/// The quarter of a cylinder of radius 3 about `z` through `(-1, 0.5, 2)` whose base side climbs
+/// the axis by the cubic of Bernstein coefficients `h` as it turns, from `x` to `y` or, `turned`,
+/// back. The sides, that one first; the ball rolling along it; and the cylinder.
+fn climbing(turned: bool, h: [f64; 4]) -> (Vec<PatchSide>, Neighbour, Neighbour) {
+    let o = p(-1.0, 0.5, 2.0);
+    let (x, y, z) = (v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0));
+    let r = 3.0;
+    let half = 0.5_f64.sqrt();
+    let (a, b) = if turned { (y, x) } else { (x, y) };
+    // the arc's homogeneous points times the cubic, raised to degree 5
+    let arc = [(a * r, 1.0), ((a + b) * r, half), (b * r, 1.0)];
+    let mut sum = [(v(0.0, 0.0, 0.0), 0.0); 6];
+    for (i, ((q, w), ci)) in arc.iter().zip([1.0, 2.0, 1.0]).enumerate() {
+        for (j, (hj, cj)) in h.iter().zip([1.0, 3.0, 3.0, 1.0]).enumerate() {
+            let f = ci * cj / [1.0, 5.0, 10.0, 10.0, 5.0, 1.0][i + j] * w;
+            sum[i + j].0 += (o.to_vec() + *q + z * *hj) * f;
+            sum[i + j].1 += f;
+        }
+    }
+    let (points, weights): (Vec<[f64; 3]>, Vec<f64>) = sum
+        .iter()
+        .map(|&(q, w)| ([q.x / w, q.y / w, q.z / w], w))
+        .unzip();
+    let climb = bezier(points, weights);
+    let (top, end) = (o + z * 4.0, z * h[3]);
+    let axis = b.cross(a);
+    let sides = vec![
+        climb,
+        line(o + b * r + end, top + b * r),
+        quarter(top, axis, b, r),
+        line(top + a * r, o + a * r + z * h[0]),
+    ];
+    let ball = Neighbour::Ball {
+        centre: h.map(|h| o + z * h),
+    };
+    let cone = Neighbour::Cone {
+        origin: o,
+        axis: z,
+        radius: r,
+        slope: 0.0,
+    };
+    (sides, ball, cone)
+}
+
+/// One rational Bezier piece over `[0, 1]`.
+fn bezier(points: Vec<[f64; 3]>, weights: Vec<f64>) -> PatchSide {
+    let n = points.len();
+    let mut knots = vec![0.0; n];
+    knots.extend(vec![1.0; n]);
+    let kv = KnotVector::new(n - 1, knots).unwrap();
+    PatchSide::new(
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(kv, points, Some(weights)).unwrap(),
+        )),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    )
+}
+
+/// The Bezier side `s` run the other way.
+fn run_back(s: &PatchSide) -> PatchSide {
+    let Curve::Nurbs(n) = &s.curve else {
+        panic!("not a spline: {:?}", s.curve);
+    };
+    let mut points = n.points().to_vec();
+    let mut weights = n.weights().unwrap().to_vec();
+    points.reverse();
+    weights.reverse();
+    bezier(points, weights)
+}
+
+/// Row `PF6552`: a quarter of a cylinder whose base side climbs along the axis as it turns, by
+/// an uneven cubic `h`. Beside it the cylinder is a ball of its radius rolling with its centre
+/// at `h` up the axis: the patch is proved G1 to that field, and its normals are the
+/// cylinder's own along both halves of the side, whichever way the side runs. A centre path
+/// read at another parameter leans the normals along the axis (by up to 0.3 at these heights).
+#[test]
+fn a_side_that_climbs_a_cylinder_is_g1_to_the_ball_rolling_with_it() {
+    let h = [0.0, 0.5, 1.2, 0.8];
+    for turned in [false, true] {
+        let (sides, ball, cone) = climbing(turned, h);
+        assert_eq!(ball.cross_curvature(), None);
+        let m = tangent(&sides, &[ball, cone, cone, cone]).unwrap();
+        assert!(m.faces.is_g1(), "{turned}: {:?}", m.faces.outer);
+        for k in 0..4 {
+            let seen = sampled_outer(&m, &[cone; 4], k, m.faces.outer[k].flipped);
+            assert!(seen <= 1e-9, "{turned} side {k}: {seen}");
+        }
+        let bad = Neighbour::Ball {
+            centre: [
+                p(0.0, 0.0, 0.0),
+                p(f64::NAN, 0.0, 0.0),
+                p(0.0, 0.0, 0.0),
+                p(0.0, 0.0, 0.0),
+            ],
+        };
+        let e = tangent(&sides, &[bad, cone, cone, cone]).err().unwrap();
+        assert_eq!(e, PatchError::Refused(PatchRefusal::Neighbour(0)));
+    }
+}
+
+/// Row `PF6552`: a side given the other way round, its ball's centre with it, is the same side: the
+/// same patch and the same join, wherever in the loop it stands. The centre left as it was is
+/// another field, by up to 0.4 up the axis on a radius of 3, and is not proved.
+#[test]
+fn a_side_beside_a_ball_turned_with_its_centre_is_the_same_side() {
+    let (sides, ball, cone) = climbing(false, [0.0, 0.5, 1.2, 0.8]);
+    let Neighbour::Ball { centre } = ball else {
+        panic!("{ball:?}");
+    };
+    let [a, b, c, d] = centre;
+    let back = Neighbour::Ball {
+        centre: [d, c, b, a],
+    };
+    for at in 0..4 {
+        let build = |side: PatchSide, nb: Neighbour| {
+            let mut sides = sides.clone();
+            sides[0] = side;
+            let mut nbs = vec![nb, cone, cone, cone];
+            sides.rotate_right(at);
+            nbs.rotate_right(at);
+            tangent(&sides, &nbs).unwrap()
+        };
+        let given = build(sides[0].clone(), ball);
+        let turned = build(run_back(&sides[0]), back);
+        assert!(given.faces.is_g1(), "{at}: {:?}", given.faces.outer);
+        assert_eq!(given.faces.outer[at], turned.faces.outer[at], "{at}");
+        for (f, g) in given.faces.fill.faces.iter().zip(&turned.faces.fill.faces) {
+            let (f, g) = (nurbs_of(&given.body, *f), nurbs_of(&turned.body, *g));
+            assert_eq!(f, g, "{at}");
+        }
+        let wrong = build(run_back(&sides[0]), ball);
+        assert!(
+            matches!(wrong.faces.outer[at].tangency, Tangency::Unproven { .. }),
+            "{at}: {:?}",
+            wrong.faces.outer[at]
+        );
+    }
+}
+
+/// Row `PF6552`: an octant of a small ball whose first side ends `gap` short of where the next
+/// begins, within the zone. The patch's corner is halfway, so its normal there is off the given
+/// side's own field by the angle `gap / 2` subtends at the ball's radius: the angle proved is no
+/// less, and where it is past the angle allowed the side is not proved, though the patch is
+/// tangent to the field its own boundary makes.
+#[test]
+fn a_moved_end_on_a_small_ball_is_in_the_angle_proved() {
+    let gap = 8e-6;
+    assert!(gap < doc().resolution().zone().mm());
+    let c = p(0.3, -0.2, 0.1);
+    let (x, y, z) = (v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0));
+    for (r, allowed) in [(4e-3, true), (4e-4, false)] {
+        let turn = 0.5 * gap / r;
+        assert_eq!(turn < G1_ANGLE, allowed);
+        // the ball's great arc from `a` to `b`, its own field all along
+        let arc = |a: Vec3, b: Vec3| {
+            let cos = a.dot(b);
+            let q = [a, (a + b) / (1.0 + cos), b].map(|q| (c + q * r).to_array());
+            bezier(q.to_vec(), vec![1.0, (0.5 * (1.0 + cos)).sqrt(), 1.0])
+        };
+        // the next side starts `gap` past the first one's end
+        let late = y * scx_num::fmath::cos(gap / r) + z * scx_num::fmath::sin(gap / r);
+        let sides = [arc(x, y), arc(late, z), arc(z, x)];
+        let ball = Neighbour::Ball { centre: [c; 4] };
+        let m = tangent(&sides, &[ball; 3]).unwrap();
+        match m.faces.outer[0].tangency {
+            Tangency::Within { angle } => {
+                assert!(allowed && angle >= 0.99 * turn, "{r}: {angle} {turn}");
+            }
+            Tangency::Unproven { sampled } => assert!(!allowed, "{r}: {sampled}"),
+        }
+    }
+}
+
+/// Row `PF6552`: a ball's centre goes by its side's own parameter. A side whose end weights differ
+/// is taken by another, and one of two pieces is not one cubic's: both are refused before the
+/// patch is made, also where the ball stands still.
+#[test]
+fn a_side_not_run_by_its_balls_parameter_is_refused() {
+    let (sides, ball, cone) = climbing(false, [0.0, 0.5, 1.2, 0.8]);
+    let Curve::Nurbs(n) = &sides[0].curve else {
+        panic!("{:?}", sides[0].curve);
+    };
+    // the same curve by another parameter: each weight twice the one before
+    let uneven = n
+        .weights()
+        .unwrap()
+        .iter()
+        .zip([1.0, 2.0, 4.0, 8.0, 16.0, 32.0])
+        .map(|(w, k)| w * k)
+        .collect();
+    let uneven = bezier(n.points().to_vec(), uneven);
+    let still = Neighbour::Ball {
+        centre: [p(-1.0, 0.5, 2.0); 4],
+    };
+    for nb in [ball, still] {
+        let mut sides = sides.clone();
+        sides[0] = uneven.clone();
+        let e = tangent(&sides, &[nb, cone, cone, cone]).err().unwrap();
+        assert_eq!(e, PatchError::Unsupported(PatchUnsupported::BallSide(0)));
+    }
+    let pts = along_arc(6);
+    let (sides, _) = octant_with(spline(3, &pts, &[0.4, 0.6]));
+    let centre = Neighbour::Ball {
+        centre: [p(0.0, 0.0, 0.0); 4],
+    };
+    let e = tangent(&sides, &[centre; 3]).err().unwrap();
+    assert_eq!(e, PatchError::Unsupported(PatchUnsupported::BallSide(0)));
+}
+
 /// A cone's axis that is not a unit vector, or a size that is not finite, is refused; a G2
 /// patch against a sphere or a cone is not made, before any work.
 #[test]

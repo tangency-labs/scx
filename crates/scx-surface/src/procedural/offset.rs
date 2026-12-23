@@ -117,7 +117,7 @@ use crate::Surface;
 use crate::approximate::{
     ApproximateError, Approximation, BoxJet, Ended, NetBound, SurfaceAim, SurfaceFn, approximate,
     approximate_budgeted, approximate_by_pieces, approximate_by_pieces_budgeted,
-    approximate_deferred, net_bound, net_bound_by_pieces,
+    approximate_deferred, net_bound, net_bound_by_pieces, net_gap, net_gap_by_pieces,
 };
 use crate::error::SurfaceError;
 
@@ -880,6 +880,21 @@ impl Offset {
         crate::approximate::jet_of(&Source::new(self.def(), uv), uv)
     }
 
+    /// [`Offset::defining_jet`] of a net base's offset, for
+    /// [`Procedural::offset_jet_over`](crate::Procedural::offset_jet_over): `None` for any other
+    /// base, and for a box of no width on an inner break of the base, whose far side it would
+    /// not hold.
+    pub(crate) fn jet_beside(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
+        net_of(&self.base)?;
+        let src = Source::new(self.def(), self.over);
+        let (lo, hi) = (uv.min(), uv.max());
+        let on = |axis, a: f64, b: f64| a == b && src.breaks(axis).contains(&a);
+        if on(ParamAxis::U, lo.x, hi.x) || on(ParamAxis::V, lo.y, hi.y) {
+            return None;
+        }
+        self.defining_jet(uv)
+    }
+
     /// `S_u` and `S_v` over every `(u, v)` in `uv`, certified: the definition's first partials
     /// in a box jet (the base's second, through its normal) on each part of `uv` cut at the
     /// base's breaks (as [`Offset::defining_jet`] cuts it), the hull of the parts; `None`
@@ -1007,6 +1022,30 @@ impl Offset {
         let u = one(uv.x, su, (o.x_min(), o.x_max()));
         let v = one(uv.y, sv, (o.y_min(), o.y_max()));
         BoxJet::partials(&self.def().jet::<3, 3, 2>(u, v))
+    }
+
+    /// A certified bound of the net's gap from the definition at the same parameters, over the
+    /// net's whole box, whatever [`Offset::bound`] states: [`Offset::from_net`]'s certificate on
+    /// every cell of the net, each within [`Offset::aim`] where that is proved and as tight as
+    /// it comes elsewhere (row PF7071). Infinite where a cell has none. It reads the offset
+    /// alone, so two asks give the same number for the same work.
+    ///
+    /// # Errors
+    ///
+    /// The budget's, the stop's and the net's enclosures'.
+    pub(crate) fn net_gap(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, ApproximateError> {
+        let source = Source::new(self.def(), self.net.domain());
+        match source.polynomial(&self.net, self.aim) {
+            Some((polynomial, apart, within)) => {
+                let gap = net_gap_by_pieces(&source, &polynomial, within, budget, stop)?;
+                Ok(outward(gap, apart))
+            }
+            None => net_gap(&source, &self.net, self.aim, budget, stop),
+        }
     }
 
     /// A certified box of the offset over `uv`: its base's box there ([`Surface::box_over`])
@@ -2497,6 +2536,15 @@ fn fit_within(
     whole(&coarse, budget).map(|fit| (fit, coarsest))
 }
 
+/// `bound` and `apart`, two certified distances, added and rounded up (`bound` as it is for 0).
+fn outward(bound: f64, apart: f64) -> f64 {
+    if apart > 0.0 {
+        scx_num::interval::round_up(bound + apart)
+    } else {
+        bound
+    }
+}
+
 /// The definition over the box, for [`approximate`].
 struct Source<'a> {
     def: Def<'a>,
@@ -2614,8 +2662,9 @@ impl<'a> Source<'a> {
 
     /// [`net_bound`] of `net`, by the certificate [`Source::fit`] would accept it by (the
     /// error forms read a polynomial net only: a rational one keeps the interval measure). A
-    /// net whose weights are all one number is its polynomial net exactly
-    /// ([`NurbsSurface::as_polynomial`]) and is bounded as it.
+    /// net whose weights are all one number is bounded as its polynomial net and their distance
+    /// apart ([`Source::polynomial`]). A point of that net past what the distance leaves of
+    /// `within` proves nothing of `net`, whose own interval measure then says.
     fn bound(
         &self,
         net: &NurbsSurface<3>,
@@ -2623,12 +2672,33 @@ impl<'a> Source<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<NetBound, ApproximateError> {
-        match net.as_polynomial() {
-            Some(polynomial) if self.by_forms() => {
-                net_bound_by_pieces(self, &polynomial, within, budget, stop)
+        if let Some((polynomial, apart, left)) = self.polynomial(net, within) {
+            let got = net_bound_by_pieces(self, &polynomial, left, budget, stop)?;
+            if apart <= 0.0 || !got.past {
+                return Ok(NetBound {
+                    bound: outward(got.bound, apart),
+                    past: got.past,
+                });
             }
-            _ => net_bound(self, net, within, budget, stop),
         }
+        net_bound(self, net, within, budget, stop)
+    }
+
+    /// The polynomial net the error forms bound `net` by, its certified distance from `net`
+    /// ([`NurbsSurface::as_polynomial`]) and what that leaves of `within`, rounded down. `None`
+    /// where the forms do not apply ([`Source::by_forms`]), the weights differ, or the distance
+    /// leaves nothing: `net` is then bounded as the rational surface it is.
+    fn polynomial<'n>(
+        &self,
+        net: &'n NurbsSurface<3>,
+        within: f64,
+    ) -> Option<(std::borrow::Cow<'n, NurbsSurface<3>>, f64, f64)> {
+        let (polynomial, apart) = net.as_polynomial().filter(|_| self.by_forms())?;
+        if apart <= 0.0 {
+            return Some((polynomial, 0.0, within));
+        }
+        let left = scx_num::interval::round_down(within - apart);
+        (left > 0.0).then_some((polynomial, apart, left))
     }
 }
 

@@ -476,7 +476,7 @@ fn a_collapsed_cylinder_crossed_by_a_plane_is_the_ball() {
     let chord = Blend::new(
         b.supports().clone(),
         b.spine().clone(),
-        b.size(),
+        b.size().clone(),
         Section::Chord,
     )
     .unwrap();
@@ -687,7 +687,7 @@ fn a_ball_that_is_not_held_is_not_still() {
     let chord = Blend::new(
         b.supports().clone(),
         b.spine().clone(),
-        b.size(),
+        b.size().clone(),
         Section::Chord,
     )
     .unwrap();

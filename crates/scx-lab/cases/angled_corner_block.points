@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point design
   note The SolidCraft design (the defaults). Integrated from the design's own numbers, apart from either kernel: 71393.3.
@@ -308,7 +308,7 @@ point side_round
   expect match
 
 point side_round_nurbs
-  note NURBS twin of side_round: The two vertical edges where the hole breaks out through the corner's round, rounded 2.
+  note NURBS twin of side_round: The two vertical edges where the hole breaks out through the corner's round, rounded 2. The pin builds the analytic form and refuses this one since bce254529d.
   mode sample
   param corner round
   param corner_size 15.0
@@ -322,8 +322,10 @@ point side_round_nurbs
   param nurbs on
   param side round
   param side_size 2.0
-  pin {"area":10401.679597482926,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71388.23302522692}
-  expect match
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":7,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+  twin pin breakout-round-on-nurbs-faces-refused verdict right=analytic
+  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input: the pin builds it from the analytic faces and scx from both, so a refusal of the images is no answer
 
 point rim_chamfer_0_25
   note The bore's rim chamfered 0.25. NOT a passing answer: scx removes 1.436135 where the truth is 0.371003 (the pin 0.371528); it only matches within the points' allowance of 7 mm3. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
@@ -491,3 +493,275 @@ point rim_chamfer_1_corner_10_nurbs
   pin {"area":10433.874809306575,"edges":37,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":71454.22879706134}
   expect match
   wrong scx pin
+
+point side_round_1_65_cut_15_rim_round_1_25
+  note The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.564070 by an integral without a kernel (tests/angled_corner_block.rs).
+  row PF7176
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.25
+  param nurbs off
+  param side round
+  param side_size 1.65
+  pin {"area":10401.837294469982,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.26094373658}
+  expect match
+
+point side_round_1_65_cut_15_rim_round_1_25_nurbs
+  note NURBS twin of side_round_1_65_cut_15_rim_round_1_25: The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.564070 by an integral without a kernel (tests/angled_corner_block.rs).
+  row PF7176
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.25
+  param nurbs on
+  param side round
+  param side_size 1.65
+  pin {"area":10401.837204496898,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.2609437365}
+  expect match
+
+point side_round_1_65_cut_15_rim_round_1_3
+  note The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.613399 by an integral without a kernel (tests/angled_corner_block.rs).
+  row PF7176
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.3
+  param nurbs off
+  param side round
+  param side_size 1.65
+  pin {"area":10401.798272068534,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.21161461943}
+  expect match
+
+point side_round_1_65_cut_15_rim_round_1_3_nurbs
+  note NURBS twin of side_round_1_65_cut_15_rim_round_1_3: The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.613399 by an integral without a kernel (tests/angled_corner_block.rs).
+  row PF7176
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.3
+  param nurbs on
+  param side round
+  param side_size 1.65
+  pin {"area":10401.79818211881,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.21161461937}
+  expect match
+
+point side_round_1_65_cut_15_rim_round_1_4
+  note The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_roll_on); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.719187).
+  row PF7374
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.4
+  param nurbs off
+  param side round
+  param side_size 1.65
+  pin {"area":10401.719196573931,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613187}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
+
+point side_round_1_65_cut_15_rim_round_1_4_nurbs
+  note NURBS twin of side_round_1_65_cut_15_rim_round_1_4: The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_roll_on); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.719187).
+  row PF7374
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.4
+  param nurbs on
+  param side round
+  param side_size 1.65
+  pin {"area":10401.719106626122,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613178}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
+
+point side_round_1_65_cut_15_rim_round_1_5
+  note The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_roll_on); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.834740).
+  row PF7374
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.5
+  param nurbs off
+  param side round
+  param side_size 1.65
+  pin {"area":10401.638723705348,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71388.99027354333}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
+
+point side_round_1_65_cut_15_rim_round_1_5_nurbs
+  note NURBS twin of side_round_1_65_cut_15_rim_round_1_5: The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_station); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.834740).
+  row PF7374
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.5
+  param nurbs on
+  param side round
+  param side_size 1.65
+  pin {"area":10401.638633755858,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71388.99027354328}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_station","node":8,"outcome":"trace_station","rank":0,"volume":null}
+
+point side_round_1_65_cut_10_rim_round_0_8
+  note The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.324573 by an integral without a kernel (tests/angled_corner_block.rs).
+  row PF7176
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 10.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 0.8
+  param nurbs off
+  param side round
+  param side_size 1.65
+  pin {"area":10408.76817972935,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71430.02189314959}
+  expect match
+
+point side_round_1_65_cut_10_rim_round_0_8_nurbs
+  note NURBS twin of side_round_1_65_cut_10_rim_round_0_8: The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.324573 by an integral without a kernel (tests/angled_corner_block.rs).
+  row PF7176
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 10.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 0.8
+  param nurbs on
+  param side round
+  param side_size 1.65
+  pin {"area":10408.768124032613,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71430.02189314955}
+  expect match
+
+point side_round_1_65_cut_10_rim_round_1_3
+  note The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.876875 by an integral without a kernel (tests/angled_corner_block.rs).
+  row PF7176
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 10.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.3
+  param nurbs off
+  param side round
+  param side_size 1.65
+  pin {"area":10408.242049893308,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.46959089844}
+  expect match
+
+point side_round_1_65_cut_10_rim_round_1_3_nurbs
+  note NURBS twin of side_round_1_65_cut_10_rim_round_1_3: The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.876875 by an integral without a kernel (tests/angled_corner_block.rs).
+  row PF7176
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 10.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.3
+  param nurbs on
+  param side round
+  param side_size 1.65
+  pin {"area":10408.24199873332,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.46959089843}
+  expect match
+
+point side_round_1_65_cut_10_rim_round_1_5
+  note The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_station); solidcore builds it, its volume not checked against an integral.
+  row PF7374
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 10.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.5
+  param nurbs off
+  param side round
+  param side_size 1.65
+  pin {"area":10408.027502905446,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.16950132701}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_station","node":8,"outcome":"trace_station","rank":0,"volume":null}
+
+point side_round_1_65_cut_10_rim_round_1_5_nurbs
+  note NURBS twin of side_round_1_65_cut_10_rim_round_1_5: The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_station); solidcore builds it, its volume not checked against an integral.
+  row PF7374
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 10.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.5
+  param nurbs on
+  param side round
+  param side_size 1.65
+  pin {"area":10408.027451199821,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.169501327}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_station","node":8,"outcome":"trace_station","rank":0,"volume":null}

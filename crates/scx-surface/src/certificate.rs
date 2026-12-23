@@ -32,6 +32,7 @@ mod tilt;
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::certified::gamma;
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
@@ -141,6 +142,47 @@ fn local_point((h, e): &Hb, origin: Point3, axes: [Vec3; 3]) -> Hb {
     out
 }
 
+/// [`local_point`] of an exact point, the shift with its own residuals: the errors are roundings of
+/// the point's coordinates in the frame, however far off both stand. (Beside it, not in its
+/// place: its callers take the error as the rounding the data was made with too, to tell a
+/// polynomial that is zero.)
+fn local_point_sharp(h: [f64; 4], origin: Point3, axes: [Vec3; 3]) -> Hb {
+    let w = h[3];
+    let shift = |h: f64, o: f64| {
+        // `h - o w = d + e - ep`, exactly.
+        let (p, ep) = two_prod(o, w);
+        let (d, e) = two_sum(h, -p);
+        (d, up(e.abs() + ep.abs()))
+    };
+    let (x, y, z) = (
+        shift(h[0], origin.x),
+        shift(h[1], origin.y),
+        shift(h[2], origin.z),
+    );
+    let along = |a: Vec3| {
+        let parts = [(x, a.x), (y, a.y), (z, a.z)];
+        let sum = |f: &dyn Fn(((f64, f64), f64)) -> f64| f(parts[0]) + f(parts[1]) + f(parts[2]);
+        let v = sum(&|((d, _), a)| d * a);
+        let size = sum(&|((d, _), a)| (d * a).abs());
+        let err = sum(&|((_, e), a)| e * a.abs());
+        (v, up(err + 4.0 * EPS * size))
+    };
+    let [(x, ex), (y, ey), (z, ez)] = axes.map(along);
+    ([x, y, z, w], [ex, ey, ez, 0.0])
+}
+
+/// The curve's homogeneous control points: its own (exact) data, no error yet.
+fn homogeneous(c: &NurbsCurve<3>) -> Vec<[f64; 4]> {
+    match (c.weighted_points(), c.weights()) {
+        (Some(wp), Some(w)) => wp
+            .iter()
+            .zip(w)
+            .map(|(a, &w)| [a[0], a[1], a[2], w])
+            .collect(),
+        _ => c.points().iter().map(|a| [a[0], a[1], a[2], 1.0]).collect(),
+    }
+}
+
 /// The curve's Bezier spans: each its parameter range and its homogeneous control points
 /// (with their errors) in the frame `(origin, axes)`.
 pub(crate) fn curve_spans(
@@ -148,19 +190,7 @@ pub(crate) fn curve_spans(
     origin: Point3,
     axes: [Vec3; 3],
 ) -> Vec<(f64, f64, Vec<Hb>)> {
-    // The weighted points are the curve's own (exact) data: no error yet.
-    let hom: Vec<Hb> = match (c.weighted_points(), c.weights()) {
-        (Some(wp), Some(w)) => wp
-            .iter()
-            .zip(w)
-            .map(|(a, &w)| ([a[0], a[1], a[2], w], [0.0; 4]))
-            .collect(),
-        _ => c
-            .points()
-            .iter()
-            .map(|a| ([a[0], a[1], a[2], 1.0], [0.0; 4]))
-            .collect(),
-    };
+    let hom: Vec<Hb> = homogeneous(c).into_iter().map(|h| (h, [0.0; 4])).collect();
     spans(c.knots(), c.degree(), &hom)
         .into_iter()
         .map(|(a, b, mut net)| {
@@ -170,6 +200,20 @@ pub(crate) fn curve_spans(
             (a, b, net)
         })
         .collect()
+}
+
+/// [`curve_spans`], the control points taken into the frame before the spans are cut, each
+/// with the residuals of the shift: errors of the size of the curve's coordinates there.
+pub(crate) fn curve_spans_sharp(
+    c: &NurbsCurve<3>,
+    origin: Point3,
+    axes: [Vec3; 3],
+) -> Vec<(f64, f64, Vec<Hb>)> {
+    let hom: Vec<Hb> = homogeneous(c)
+        .into_iter()
+        .map(|h| local_point_sharp(h, origin, axes))
+        .collect();
+    spans(c.knots(), c.degree(), &hom)
 }
 
 /// `max_k (|N_k| + err_N) / (D_k - err_D)`, rounded up: a bound of `|N / D|` for forms of

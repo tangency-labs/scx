@@ -66,6 +66,7 @@ use crate::arc_runs;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{Arcs as ArcRuns, general_reach};
+use crate::flat_side::{flattened, lies_flat, onto_axis, sizes};
 
 /// How far a revolve turns about its axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -216,6 +217,7 @@ pub fn revolve_joined(
         frame,
         turn,
         (ArcRuns::AsGiven, Lens::Horn),
+        Notes::Made,
         cx,
     )
 }
@@ -236,7 +238,15 @@ pub fn revolve_arcs_joined(
     turn: Turn,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
-    revolve_joined_lens(region, joins, frame, turn, (ArcRuns::Join, Lens::Horn), cx)
+    revolve_joined_lens(
+        region,
+        joins,
+        frame,
+        turn,
+        (ArcRuns::Join, Lens::Horn),
+        Notes::Made,
+        cx,
+    )
 }
 
 /// How an arc whose circle crosses the axis by less than the zone, and that meets the axis
@@ -253,6 +263,16 @@ pub(crate) enum Lens {
     Exact,
 }
 
+/// Who records what the walls of straight sides leave out or fill (PF7446).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Notes {
+    /// The revolve, by the profile's own numbers.
+    Made,
+    /// The caller: its profile is one it moved and cut, whose numbers carry that rounding
+    /// (`sweep::bent`, which knows the segments as drawn).
+    Caller,
+}
+
 /// [`revolve_joined`], arcs crossing the axis by less than the zone turned as `lens` says.
 pub(crate) fn revolve_joined_lens(
     region: &Region,
@@ -260,6 +280,7 @@ pub(crate) fn revolve_joined_lens(
     frame: &Frame,
     turn: Turn,
     (arcs, lens): (ArcRuns, Lens),
+    notes: Notes,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
     // a pinch (`Region::with_pinches`) is not held here yet: refused by name
@@ -277,6 +298,7 @@ pub(crate) fn revolve_joined_lens(
     )
     .map_err(|e| crate::pieces::error_of_region(e, region))?;
     let mut build = Build::new(&plan, Assembly::new(doc)?, false);
+    build.notes = notes;
     let walls = crate::pieces::walls_of_region(region, build.walls()?);
     let (start, end) = if plan.partial {
         (Some(build.cap(false)?), Some(build.cap(true)?))
@@ -502,7 +524,7 @@ impl Plan {
                 take(q.r, q.h, q.h);
             }
             match p.shape {
-                Shape::Line => {}
+                Shape::Line { .. } => {}
                 Shape::Arc { c, radius, .. } => take(c.r + radius, c.h - radius, c.h + radius),
                 Shape::Ellipse { c, a, b, .. } => {
                     let (er, eh) = (fmath::hypot(a.0, b.0), fmath::hypot(a.1, b.1));
@@ -546,7 +568,9 @@ impl Rh {
 /// A piece's path from its start to its end.
 #[derive(Debug, Clone, Copy)]
 enum Shape {
-    Line,
+    /// `given` is how far the ends stood from the axis in the profile, before one within the
+    /// resolution of it was put on it.
+    Line { given: [f64; 2] },
     /// Round the circle about `c` of `radius`, counter-clockwise in `(rho, h)` when `ccw`,
     /// over `sweep` (a whole turn for a whole circle, whose ends are one point).
     Arc {
@@ -576,10 +600,7 @@ enum Shape {
     /// A run of segments of one curve as the one B-spline they are
     /// ([`Plan::splines`]`[id]`, in `(rho, h, 0)`), from the run's start to its end over
     /// `[0, len]`: a generator, none of its inner control points on the axis.
-    Spline {
-        id: usize,
-        len: f64,
-    },
+    Spline { id: usize, len: f64 },
 }
 
 impl Shape {
@@ -1198,7 +1219,7 @@ fn pieces_of(
             let (a, b) = (rh(start), rh(end));
             let kind = if a.r == 0.0 && b.r == 0.0 {
                 Kind::OnAxis
-            } else if (a.h - b.h).abs() <= zone {
+            } else if lies_flat(a.h, b.h, zone) {
                 Kind::Plane {
                     h: 0.5 * (a.h + b.h),
                 }
@@ -1214,7 +1235,9 @@ fn pieces_of(
                 part: Part::Whole,
                 a,
                 b,
-                shape: Shape::Line,
+                shape: Shape::Line {
+                    given: [start.x.abs(), end.x.abs()],
+                },
                 kind,
             });
         }
@@ -1679,6 +1702,7 @@ struct Build<'p, 'd> {
     sides: Vec<Vec<[ShellId; 2]>>,
     /// Whether the walls are a sheet's.
     sheet: bool,
+    notes: Notes,
 }
 
 impl<'p, 'd> Build<'p, 'd> {
@@ -1691,6 +1715,7 @@ impl<'p, 'd> Build<'p, 'd> {
             meridians: BTreeMap::new(),
             sides: Vec::new(),
             sheet,
+            notes: Notes::Made,
         }
     }
 
@@ -1765,7 +1790,7 @@ impl<'p, 'd> Build<'p, 'd> {
         let next = self.next(l, j);
         let (va, vb) = (self.vertex(l, j, k)?, self.vertex(l, next, k)?);
         let m = match p.shape {
-            Shape::Line => self.asm.line(va, vb)?,
+            Shape::Line { .. } => self.asm.line(va, vb)?,
             Shape::Arc {
                 c,
                 radius,
@@ -1849,6 +1874,7 @@ impl<'p, 'd> Build<'p, 'd> {
             let mut split: Option<FaceId> = None;
             for j in 0..self.count(l) {
                 let p = self.piece(l, j)?;
+                self.note_left_out(&p);
                 if p.kind == Kind::OnAxis {
                     continue;
                 }
@@ -1880,6 +1906,36 @@ impl<'p, 'd> Build<'p, 'd> {
             }
         }
         Ok(walls)
+    }
+
+    /// Records what a straight piece's wall leaves out or fills (PF7446): laid on the plane at its
+    /// middle height ([`flattened`]), or with an end within the resolution of the axis put on it
+    /// ([`onto_axis`]). By the profile's own numbers alone: a side is square to the axis where its
+    /// ends' heights are one number, an end on it where its distance is 0. Where the frame stands
+    /// decides nothing.
+    fn note_left_out(&mut self, p: &Piece) {
+        let Shape::Line { given } = p.shape else {
+            return;
+        };
+        if self.notes == Notes::Caller || p.a.h == p.b.h {
+            return;
+        }
+        let turn = self.plan.sweep;
+        let [a, b] = [p.a, p.b].map(|e| Point3::new(e.r, 0.0, e.h));
+        if matches!(p.kind, Kind::Plane { .. }) {
+            let axis = (Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+            self.asm
+                .note_removed(flattened([a, b], axis, turn, sizes(&[a, b])));
+        }
+        let e = given
+            .iter()
+            .zip([p.a.r, p.b.r])
+            .filter(|&(_, put)| put == 0.0)
+            .fold(0.0, |m: f64, (&g, _)| m.max(g));
+        let far = given[0].max(given[1]);
+        if let Some(r) = onto_axis(e, far, p.a.h - p.b.h, turn) {
+            self.asm.note_removed(r);
+        }
     }
 
     /// The wall of piece `j` of loop `l`.

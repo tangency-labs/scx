@@ -239,8 +239,10 @@ impl NurbsCurve<3> {
 
     /// The Bernstein coefficients (not scaled) of `(w (C - o), w)` over `[lo, hi]`, a piece
     /// of one knot span, each enclosed, with `o` (the span's first control point): the
-    /// blossoms `B(lo^(p-k), hi^k)` from the curve's own control points and knots. `None`
-    /// where `[lo, hi]` is not such a piece.
+    /// blossoms `B(lo^(p-k), hi^k)` from the curve's own control points and knots. A rational
+    /// curve's points are held both as its control points `P` and as its stored numerators
+    /// `Q` over the weights: the two differ by the rounding of `Q / w`, which no other step here
+    /// encloses. `None` where `[lo, hi]` is not such a piece.
     pub(crate) fn piece_coefficients(&self, lo: f64, hi: f64) -> Option<([Poly; 4], [f64; 3])> {
         let kv = self.knot_vector();
         let span = piece_span(kv, lo, hi)?;
@@ -248,16 +250,19 @@ impl NurbsCurve<3> {
         let points = self.points().get(span.checked_sub(p)?..=span)?;
         let &[o0, o1, o2] = points.first()?;
         let o = [o0, o1, o2];
-        let weights = self.weights().map(|w| w.get(span - p..=span));
-        // De Boor's control points `(w (P - o), w)`, enclosed.
-        let homogeneous: Vec<[Ivl; 4]> = match weights {
-            Some(w) => points
+        // De Boor's control points `(w (P - o), w)`, enclosed, with `(Q - w o, w)`.
+        let homogeneous: Vec<[Ivl; 4]> = match self.weights().zip(self.weighted_points()) {
+            Some((w, q)) => points
                 .iter()
-                .zip(w?)
-                .map(|(&[x, y, z], &wq)| {
+                .zip(w.get(span - p..=span)?)
+                .zip(q.get(span - p..=span)?)
+                .map(|((&[x, y, z], &wq), &[qx, qy, qz])| {
                     let w = Ivl::from(wq);
-                    let c = |a: f64, b: f64| w * (Ivl::from(a) - Ivl::from(b));
-                    [c(x, o[0]), c(y, o[1]), c(z, o[2]), w]
+                    let c = |a: f64, q: f64, b: f64| {
+                        let b = Ivl::from(b);
+                        (w * (Ivl::from(a) - b)).hull(Ivl::from(q) - w * b)
+                    };
+                    [c(x, qx, o[0]), c(y, qy, o[1]), c(z, qz, o[2]), w]
                 })
                 .collect(),
             None => points

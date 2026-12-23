@@ -544,6 +544,7 @@ pub(crate) fn rewired(
         changed.extend(rewire(&mut draft, body, lens, tol).ok_or_else(|| {
             OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
                 faces: vec![lens.open, lens.round, lens.column],
+                cause: None,
             })
         })?);
     }
@@ -553,6 +554,7 @@ pub(crate) fn rewired(
             write_rewired(&mut draft, f, &changed, cx, &mut budget).ok_or_else(|| {
                 OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
                     faces: vec![lens.open, lens.round, lens.column],
+                    cause: None,
                 })
             })??;
         }

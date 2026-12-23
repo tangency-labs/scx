@@ -59,9 +59,28 @@
 //! record: its area, and bound 0, since the result is exact (the sliver the deletion adds is
 //! taken whole by the blend, so nothing moves the volume from the exact one).
 //!
+//! **A run of flats** (row `PF7483`). Where the bands overlap on several flats in a row, each
+//! beside the next across a picked edge ([`Run`]), the picks are one corner only where the
+//! faces either side of the whole run make one that a ball of the round's radius fits, clear
+//! of every flat ([`Run::one_corner`]); the flats then go one at a time. A pentagon's uprights
+//! rounded past its inner circle have no such corner (the run closes on itself, or turns too
+//! far): no ball rests on two of its sides clear of the rest, each round stands on its own and
+//! neighbours are trimmed by each other where they cross, `A ∩ B` ([`each_alone`], built by the
+//! insert's tie of crossing bands). The pin (`run_out::plan_past_swallowed_edges`) cuts every
+//! run of more than one strip so.
+//!
+//! **Ends picked too** (row `PF7484`, the pin's `blend::consume`). An end edge of the flat may
+//! be asked as well (a cube's corner over a small cut of its upright: the top's front, cut and
+//! right edges and the cut's two uprights), at the rounds' own radius, where the end face's
+//! edges either side of it are asked at that radius too: the corner's round then runs into
+//! theirs as the uncut corner's does. The rounds of those edges only take more away, so the
+//! sliver still lies in what is taken, and the end edge's own round would take nothing the
+//! corner's leaves: its axis too lies `r` behind the flat, in front of the corner's. That pick
+//! goes with the flat, answered by the corner as the flat's other picks are.
+//!
 //! **Not taken** (the blend answers as before): a round on one edge and a chamfer on the other,
-//! unequal chamfers, conic chamfers, concave flats, curved faces, a flat with other edges
-//! asked, turn rules or setbacks on the picks, or a corner whose sliver
+//! unequal chamfers, conic chamfers, concave flats, curved faces, a flat with an end
+//! edge asked but as above, turn rules or setbacks on the picks, or a corner whose sliver
 //! another face reaches into deeper than the deletion's section tolerance, twice the resolution
 //! (row `PF4058`; shallower, the deletion closes the corner over it). An end face the flat
 //! stands on (a concave end, as a column on a base) is taken, square to the edges or not: the
@@ -80,7 +99,7 @@
 //! the corner (a sphere's pole, a cone's apex, a horn torus's or a procedural revolution's
 //! pole, [`Surface::pole_lines`]) is not taken: the deletion cannot carry a face through it.
 
-use scx_brep::op::{Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
+use scx_brep::op::{Cx, Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -117,6 +136,8 @@ pub(crate) struct FlatCorner {
     /// The smaller round's pick, rounded at the larger radius (`PF4027`): its edge and the
     /// radius asked on it.
     pub smaller: Option<(EdgeId, f64)>,
+    /// The flat's end edges asked too, which go with it (row `PF7484`).
+    pub ends: Vec<EdgeId>,
     /// The record of the flat's removal: its area, bound 0 (the result is exact).
     pub removed: Removed,
 }
@@ -197,7 +218,7 @@ pub(crate) fn find(
                 flat,
                 e1,
                 (tol, resolution.zone().mm(), resolution.xsect().mm()),
-            ) && !found.edges.into_iter().any(turned)
+            ) && !found.edges.iter().chain(&found.ends).any(|&e| turned(e))
             {
                 return Some(found);
             }
@@ -233,12 +254,20 @@ fn flat_at(
     let i = ring.iter().position(|&x| x == e1)?;
     let e2 = *ring.get((i + 2) % 4)?;
     let ends = [*ring.get((i + 1) % 4)?, *ring.get((i + 3) % 4)?];
-    // the flat's other edges are not asked, and the opposite one is, as the same kind
-    if ends.iter().any(|e| asked.contains(e)) || e2 == e1 {
+    if e2 == e1 {
         return None;
     }
+    // the opposite edge is asked, as the same kind
     let (p1, p2) = (pick_of(asks, e1)?, pick_of(asks, e2)?);
     let (sa, sb) = (side(body, flat, e1)?, side(body, flat, e2)?);
+    // the flat's other edges are not asked, or run into the corner as its rounds do
+    let gone: Vec<EdgeId> = ends.into_iter().filter(|e| asked.contains(e)).collect();
+    if !gone
+        .iter()
+        .all(|&e| end_rolls(body, asks, flat, e, ([sa, sb], [p1, p2]), tol) == Some(true))
+    {
+        return None;
+    }
     // the end faces, across the flat's two other edges: the corner's blend runs out through
     // them, as the pointed twin's does, square to the edges or not (row PF4057)
     let caps = [side(body, flat, ends[0])?, side(body, flat, ends[1])?];
@@ -246,6 +275,11 @@ fn flat_at(
         return None;
     }
     if sa == sb || sa == flat || sb == flat || share_edge(body, sa, sb)? {
+        return None;
+    }
+    // several flats in a row are one corner, or each pick stands alone (row PF7483)
+    let run = Run::of(body, asks, flat, [e1, e2], tol)?;
+    if run.flats.len() > 1 && !run.one_corner(body, asks, tol)? {
         return None;
     }
     let (n_f, n_a, n_b) = (outward(body, flat)?, outward(body, sa)?, outward(body, sb)?);
@@ -296,7 +330,11 @@ fn flat_at(
             // the round's feet, at r from its axis on A and on B (r cot(θ/2) from the
             // virtual corner k), on the two side faces themselves (row PF3962, ruled 12-14)
             for (side, e, foot) in [(sa, e1, x + n_a * r), (sb, e2, x + n_b * r)] {
-                if !feet_on(body, side, e, caps, (t1, foot - k), foot, tol)? {
+                // a side that is itself a flat of the run goes next (row PF7483): the run's
+                // corner has its feet on the faces past them all
+                if !run.flats.contains(&side)
+                    && !feet_on(body, side, e, &caps, (t1, foot - k), foot, tol)?
+                {
                     return None;
                 }
             }
@@ -319,7 +357,7 @@ fn flat_at(
                     return None;
                 }
                 let foot = k + out * ((at_edge + d1) / at_edge);
-                if !feet_on(body, side, e, caps, (t1, foot - k), foot, tol)? {
+                if !feet_on(body, side, e, &caps, (t1, foot - k), foot, tol)? {
                     return None;
                 }
                 *s = at_edge + d1;
@@ -411,8 +449,331 @@ fn flat_at(
         size,
         section,
         smaller,
+        ends: gone,
         removed,
     })
+}
+
+/// Whether the end edge `e` of `flat`, asked beside its two picks (`picks`, whose other faces
+/// are `sides`), runs into their corner as the uncut corner's rounds do (row `PF7484`): all
+/// rounds of one radius, `e` convex on a plane end face, and that face's edges with both
+/// sides, at the ends of `e`, asked at the same radius.
+fn end_rolls(
+    body: &Brep,
+    asks: &[BlendAsk],
+    flat: FaceId,
+    e: EdgeId,
+    (sides, picks): ([FaceId; 2], [Pick; 2]),
+    tol: f64,
+) -> Option<bool> {
+    let Some(Pick::Round(r)) = pick_of(asks, e) else {
+        return Some(false);
+    };
+    let same = |p: Pick| matches!(p, Pick::Round(x) if (x - r).abs() <= tol);
+    if !picks.into_iter().all(same) {
+        return Some(false);
+    }
+    let cap = side(body, flat, e)?;
+    let n = outward(body, cap)?;
+    let (at, _, _) = line(body, e, tol)?;
+    // the flat runs from `e` behind the end face's plane
+    let deepest = body
+        .face(flat)?
+        .loops()
+        .flat_map(|l| l.uses().map(|u| n.dot(u.start().point() - at)))
+        .fold(0.0, f64::min);
+    if deepest >= -tol {
+        return Some(false);
+    }
+    let edge = body.edge(e)?;
+    let corners = [edge.start().id(), edge.end().id()];
+    Some(sides.into_iter().all(|s| {
+        body.edges().any(|g| {
+            let of: Vec<FaceId> = g.fins().map(|f| f.face).collect();
+            of.len() == 2
+                && of.contains(&s)
+                && of.contains(&cap)
+                && (corners.contains(&g.start().id()) || corners.contains(&g.end().id()))
+                && pick_of(asks, g.id()).is_some_and(same)
+        })
+    }))
+}
+
+/// Whether the bands of asked edges `e` and `g` on the plane face `f` overlap: both rounds or
+/// both chord chamfers, on parallel convex lines, `f` narrower between them than the two
+/// bands together ([`flat_at`]'s read).
+fn overlap(
+    body: &Brep,
+    asks: &[BlendAsk],
+    f: FaceId,
+    [e, g]: [EdgeId; 2],
+    tol: f64,
+) -> Option<bool> {
+    let n = outward(body, f)?;
+    let n_e = outward(body, side(body, f, e)?)?;
+    let n_g = outward(body, side(body, f, g)?)?;
+    overlap_on(body, asks, [e, g], [n, n_e, n_g], tol)
+}
+
+/// [`overlap`] with the outward normals of the shared face and of the face past each edge.
+fn overlap_on(
+    body: &Brep,
+    asks: &[BlendAsk],
+    [e, g]: [EdgeId; 2],
+    [n, n_e, n_g]: [Vec3; 3],
+    tol: f64,
+) -> Option<bool> {
+    let (p, q) = (pick_of(asks, e)?, pick_of(asks, g)?);
+    let (at_e, t, len_e) = line(body, e, tol)?;
+    let (at_g, u, len_g) = line(body, g, tol)?;
+    if t.cross(u).length() * len_e.max(len_g) > tol {
+        return Some(false);
+    }
+    let across = at_g - at_e;
+    let off = across - t * across.dot(t);
+    if n_e.dot(off) >= -tol || n_g.dot(-off) >= -tol {
+        return Some(false);
+    }
+    let bands = match (p, q) {
+        (Pick::Round(r), Pick::Round(s)) => r * half_turn_tan(n_e, n) + s * half_turn_tan(n_g, n),
+        (Pick::Chamfer(d), Pick::Chamfer(c)) => d + c,
+        _ => return Some(false),
+    };
+    Some(off.length() < bands)
+}
+
+/// The nets to put on the planes they are before `asks` are read (row `PF7483`): where the
+/// bands of two asked edges overlap on a face they share and one of the faces read there is a
+/// NURBS face proved a plane, every such face round the asked edges. Everything that reads
+/// overlapping bands ([`find`], [`each_alone`], the insert's tie of crossing bands) reads
+/// planes, so a body on nets answers as the body does. Empty where no bands overlap so: the
+/// nets then stay.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: the lines of the asked edges beside a net; its recognition only where two of them on
+// one face are parallel
+pub(crate) fn nets(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<crate::flat::OnPlanes, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let net = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    };
+    let picks: Vec<(EdgeId, [FaceId; 2], Vec3, f64)> = asks
+        .iter()
+        .flat_map(|a| &a.edges)
+        .filter_map(|&e| {
+            pick_of(asks, e)?;
+            let faces = two_faces(body, e)?;
+            let (_, t, long) = line(body, e, tol)?;
+            Some((e, faces, t, long))
+        })
+        .collect();
+    let mut flats = crate::flat::Flats::default();
+    for (k, &(e, on_e, t, long)) in picks.iter().enumerate() {
+        for &(g, on_g, u, other) in picks.iter().skip(k + 1) {
+            if !on_e.iter().chain(&on_g).any(|&f| net(f))
+                || t.cross(u).length() * long.max(other) > tol
+            {
+                continue;
+            }
+            let Some(&f) = on_e.iter().find(|f| on_g.contains(f)) else {
+                continue;
+            };
+            let past = |on: [FaceId; 2]| on.into_iter().find(|&x| x != f);
+            let (Some(a), Some(b)) = (past(on_e), past(on_g)) else {
+                continue;
+            };
+            let mut normal = |x: FaceId| flats.outward(body, x, budget, cx);
+            let (Some(n), Some(n_e), Some(n_g)) = (normal(f)?, normal(a)?, normal(b)?) else {
+                continue;
+            };
+            if overlap_on(body, asks, [e, g], [n, n_e, n_g], tol) == Some(true) {
+                let all = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+                return flats.round_edges(body, &all, budget, cx);
+            }
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// The flats in a row on each of which the bands of two asked edges overlap, each flat beside
+/// the next across one of those edges (row `PF7483`).
+struct Run {
+    /// The flats.
+    flats: Vec<FaceId>,
+    /// The asked edges the run ends on, each with the face past it; `None` where the run
+    /// closes on itself.
+    past: Option<[(EdgeId, FaceId); 2]>,
+}
+
+impl Run {
+    /// The run through `flat`, on which the bands of its asked edges `edges` overlap.
+    fn of(
+        body: &Brep,
+        asks: &[BlendAsk],
+        flat: FaceId,
+        edges: [EdgeId; 2],
+        tol: f64,
+    ) -> Option<Self> {
+        let mut flats = vec![flat];
+        let mut past = Vec::with_capacity(2);
+        for mut e in edges {
+            let mut at = side(body, flat, e)?;
+            while let Some(g) = Self::next(body, asks, at, e, tol) {
+                if flats.contains(&at) {
+                    return Some(Self { flats, past: None });
+                }
+                flats.push(at);
+                e = g;
+                at = side(body, at, e)?;
+            }
+            past.push((e, at));
+        }
+        let [a, b] = past.as_slice() else {
+            return None;
+        };
+        Some(Self {
+            flats,
+            past: Some([*a, *b]),
+        })
+    }
+
+    /// The other asked edge of `f` whose band overlaps that of `e` on it.
+    fn next(body: &Brep, asks: &[BlendAsk], f: FaceId, e: EdgeId, tol: f64) -> Option<EdgeId> {
+        body.face(f)?
+            .loops()
+            .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+            .find(|&g| g != e && overlap(body, asks, f, [e, g], tol) == Some(true))
+    }
+
+    /// Whether the run is one corner: the faces past it meet in a convex corner, and the ball
+    /// of the largest radius asked, resting on both, lies behind every flat with its feet on
+    /// those two faces. Closed form. Chamfers of more than one flat are no such corner: their
+    /// setbacks from the flat's own edges ([`Corner::Chamfer`]) name one flat.
+    fn one_corner(&self, body: &Brep, asks: &[BlendAsk], tol: f64) -> Option<bool> {
+        let Some([(e, a), (g, b)]) = self.past else {
+            return Some(false);
+        };
+        if a == b || share_edge(body, a, b)? {
+            return Some(false);
+        }
+        // the largest radius asked on the run's edges, and the faces at its ends
+        let (mut r, mut caps) = (0.0_f64, Vec::new());
+        for &f in &self.flats {
+            for u in body
+                .face(f)?
+                .loops()
+                .flat_map(|l| l.uses().collect::<Vec<_>>())
+            {
+                let id = u.edge().id();
+                let across = side(body, f, id)?;
+                if across == a || across == b || self.flats.contains(&across) {
+                    match pick_of(asks, id)? {
+                        Pick::Round(x) => r = r.max(x),
+                        Pick::Chamfer(_) => return Some(false),
+                    }
+                } else {
+                    caps.push(across);
+                }
+            }
+        }
+        let (n_a, n_b) = (outward(body, a)?, outward(body, b)?);
+        let (at_a, t, _) = line(body, e, tol)?;
+        let (at_b, _, _) = line(body, g, tol)?;
+        // each face runs from the run behind the other's plane
+        let away = |n: Vec3, m: Vec3| {
+            let d = n.cross(t);
+            if d.dot(m) > 0.0 { -d } else { d }
+        };
+        let first = |x: EdgeId| {
+            self.flats
+                .iter()
+                .find(|&&f| side(body, f, x).is_some())
+                .and_then(|&f| outward(body, f))
+        };
+        if away(n_a, first(e)?).dot(n_b) >= 0.0 || away(n_b, first(g)?).dot(n_a) >= 0.0 {
+            return Some(false);
+        }
+        let den = n_a.dot(n_b.cross(t));
+        if den.abs() <= f64::EPSILON {
+            return Some(false);
+        }
+        let of = |p: Point3| p - Point3::ORIGIN;
+        let meet = |inside: f64| {
+            let (ha, hb) = (n_a.dot(of(at_a)) - inside, n_b.dot(of(at_b)) - inside);
+            let along = n_a.cross(n_b) * t.dot(of(at_a));
+            Point3::ORIGIN + (n_b.cross(t) * ha + t.cross(n_a) * hb + along) / den
+        };
+        let (k, axis) = (meet(0.0), meet(r));
+        for &f in &self.flats {
+            let on = body.face(f)?.loops().next()?.uses().next()?.start().point();
+            if outward(body, f)?.dot(axis - on) > -r + tol {
+                return Some(false);
+            }
+        }
+        for (face, edge, n) in [(a, e, n_a), (b, g, n_b)] {
+            let foot = axis + n * r;
+            if !feet_on(body, face, edge, &caps, (t, foot - k), foot, tol)? {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+}
+
+/// Row `PF7483`: whether the bands of asked edges `edges`, overlapping on the plane face
+/// `flat`, are of a run of flats that is no one corner ([`Run::one_corner`]), so that each
+/// round (or chamfer) stands alone and neighbours are trimmed where they cross, `A ∩ B`. As
+/// the pin's plan asks (`run_out::plan_past_swallowed_edges`): the faces past `flat` make a
+/// convex corner (past parallel or closing ones the size is refused as too large), and no
+/// other asked edge ends where these do (a ball corner is no crossing of two rounds).
+pub(crate) fn each_alone(
+    body: &Brep,
+    asks: &[BlendAsk],
+    flat: FaceId,
+    edges: [EdgeId; 2],
+    tol: f64,
+) -> bool {
+    let read = || -> Option<bool> {
+        let [e, g] = edges;
+        if !overlap(body, asks, flat, edges, tol)? {
+            return Some(false);
+        }
+        let n = outward(body, flat)?;
+        let n_e = outward(body, side(body, flat, e)?)?;
+        let n_g = outward(body, side(body, flat, g)?)?;
+        let (_, t, _) = line(body, e, tol)?;
+        let away = |m: Vec3| {
+            let d = m.cross(t);
+            if d.dot(n) > 0.0 { -d } else { d }
+        };
+        if away(n_e).dot(n_g) >= -f64::EPSILON || away(n_g).dot(n_e) >= -f64::EPSILON {
+            return Some(false);
+        }
+        for x in edges {
+            let edge = body.edge(x)?;
+            let ends = [edge.start().id(), edge.end().id()];
+            let met = asks.iter().flat_map(|a| &a.edges).any(|&o| {
+                o != x
+                    && body.edge(o).is_some_and(|o| {
+                        ends.contains(&o.start().id()) || ends.contains(&o.end().id())
+                    })
+            });
+            if met {
+                return Some(false);
+            }
+        }
+        let run = Run::of(body, asks, flat, edges, tol)?;
+        Some(run.flats.len() > 1 && run.one_corner(body, asks, tol) != Some(true))
+    };
+    read() == Some(true)
 }
 
 /// The blend [`flat_at`] reads across a corner.
@@ -829,7 +1190,7 @@ fn feet_on(
     body: &Brep,
     side: FaceId,
     e: EdgeId,
-    caps: [FaceId; 2],
+    caps: &[FaceId],
     (t, out): (Vec3, Vec3),
     foot: Point3,
     tol: f64,
@@ -896,7 +1257,7 @@ fn crosses(p: (f64, f64), q: (f64, f64), lo: (f64, f64), hi: (f64, f64)) -> bool
 }
 
 /// The asks with `corner` asked in place of the flat's two edges, and each such ask's place
-/// among `asks`: the ask of `found.edges[0]` takes `corner` (as its own ask, in front of the
+/// among `asks` (the flat's asked end edges, `found.ends`, go with it): the ask of `found.edges[0]` takes `corner` (as its own ask, in front of the
 /// rest of its edges, where the corner's size is not the ask's: a chamfer's setbacks from
 /// the corner), `found.edges[1]` goes from its ask, and an ask left with no edge goes.
 pub(crate) fn asks_on(
@@ -923,7 +1284,7 @@ pub(crate) fn asks_on(
             .filter_map(|&e| {
                 if e == edges[0] {
                     same.then_some(corner)
-                } else if e == edges[1] {
+                } else if e == edges[1] || found.ends.contains(&e) {
                     None
                 } else {
                     Some(e)

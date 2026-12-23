@@ -194,8 +194,13 @@ fn march_joined(
         *slot = Some((axis, l));
     }
     let at_seam = unrolled.iter().any(Option::is_some);
-    let blend = Blend::new(supports, spine, first.blend.size(), first.blend.section())
-        .map_err(|cause| TraceError::Blend { cause })?;
+    let blend = Blend::new(
+        supports,
+        spine,
+        first.blend.size().clone(),
+        first.blend.section(),
+    )
+    .map_err(|cause| TraceError::Blend { cause })?;
     // a support unrolled across its seam is no longer the face's surface ruled past its domain
     let mut ruled = first.ruled;
     let mut continued = first.continued;
@@ -282,7 +287,7 @@ fn march_joined(
     let blend = Blend::new(
         [s0.with_rail(r0), s1.with_rail(r1)],
         tracer.blend.spine().clone(),
-        tracer.blend.size(),
+        tracer.blend.size().clone(),
         tracer.blend.section(),
     )
     .map_err(|cause| TraceError::Blend { cause })?;

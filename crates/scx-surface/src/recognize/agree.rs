@@ -55,9 +55,23 @@
 //! - it is zero where the line is proved one point as numbers
 //!   ([`NurbsSurface::one_point_exactly`](scx_nurbs_surface::NurbsSurface::one_point_exactly));
 //! - else, off the line, it is enclosed, and is as small as the rounding over the distance;
-//! - else, on the line, nothing bounds it: a net whose pole row is spread by a rounding may
-//!   turn in a strip that narrow. The piece takes the sign the other two have, and the answer says so
-//!   ([`NormalSide::rounded_pole`]): a claim of the whole extent does not hold on it.
+//! - else, on the line, nothing bounds it: a net whose row is spread by its rounding may turn
+//!   beside it, and where the row's weights are small beside the others that rounding is no small
+//!   length (row `PF6775`: a net whose row runs 2e-4 mm backwards was proved to have one side). The
+//!   piece is then read short of the line, by a strip whose image is enclosed in a box no longer
+//!   across than the length the caller allows ([`Strips`]). Where no strip is that small, or it is
+//!   lost to the parameter's rounding, the side is not proved. A piece not signed that lies wholly
+//!   in such a strip (a thin knot span beside the line) is left out with it.
+//!
+//! A side proved short of such lines is claimed over one box ([`NormalSide::short`], row `PF6664`):
+//! the extent cut at every end a strip was left out by, at the farthest any piece was read from. An
+//! end no strip was left out by is not cut. The sign on the strips is missing, however short their
+//! images are: `(u (v - e), v, 1)`, `e = 2^-52`, faces down below `v = e` and up above. The answer
+//! owes it ([`Owed::RoundedPole`]). No nearness of the line's points to one point clears that: the
+//! patch above lies in its plane exactly, and how far its points are apart beside their coordinates
+//! changes with where the part stands, not with which way it faces.
+
+use std::cell::OnceCell;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -192,21 +206,25 @@ impl Forward {
 
 /// The side the given surface's normals take against an analytic kind's, and what the
 /// proof left unread.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NormalSide {
     /// Whether the given normals oppose the kind's normal (its forward field inside this
     /// module; the surface's own, in its sense, from [`super::normals_oppose`]).
     pub opposed: bool,
-    /// [`Owed::SingularPiece`] and [`Owed::UnreadSpan`], each where its exception applied.
+    /// [`Owed::SingularPiece`] and [`Owed::UnreadSpan`], each where its exception applied, and
+    /// [`Owed::RoundedPole`] where [`NormalSide::short`] is a box.
     pub owed: Vec<Owed>,
-    /// Whether the extent ends on a line that is one point to rounding only, not proved one as
-    /// numbers, and a piece on it took its sign as if it were (module docs): the side is not proved
-    /// within a rounding of that line.
-    pub rounded_pole: bool,
+    /// The box the side is proved over, where that is not the whole extent (but for what the other
+    /// two debts name): the extent ends on a line that is one point to rounding only, not proved
+    /// one as numbers, and the box stops short of it (module docs). Each strip left out has an
+    /// image no longer across than the length allowed.
+    pub short: Option<Extent2d>,
 }
 
 /// The [`NormalSide`] of the given surface's normals over `over` against `forward`, or `None`
-/// where they are not proved to take one side: module docs. One unit of `budget` per piece.
+/// where they are not proved to take one side ([`read`]). A strip along a line that is one point
+/// to rounding only may be left out where its image is no longer across than `within`, mm (none for
+/// `0`). One unit of `budget` per piece.
 ///
 /// # Errors
 ///
@@ -216,14 +234,46 @@ pub(super) fn opposed(
     given: &Surface,
     over: &Extent2d,
     forward: Forward,
+    within: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<NormalSide>, SurfaceError> {
+    let read = read(given, over, forward, within, budget, stop)?;
+    Ok(read.and_then(|r| {
+        r.side.map(|opposed| NormalSide {
+            opposed,
+            owed: r.owed,
+            short: r.short,
+        })
+    }))
+}
+
+/// What the pieces of an extent settle ([`read`]).
+struct Read {
+    /// The one side its signed pieces take, `None` where the kind's own singular set is all there is.
+    side: Option<bool>,
+    /// [`NormalSide::owed`].
+    owed: Vec<Owed>,
+    /// [`NormalSide::short`].
+    short: Option<Extent2d>,
+}
+
+/// The pieces of `over` read against `forward`: module docs. `None` where two take different sides,
+/// one is not settled, or nothing is left of the extent off the strips.
+fn read(
+    given: &Surface,
+    over: &Extent2d,
+    forward: Forward,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Read>, SurfaceError> {
     let (lo, hi) = (over.min(), over.max());
     if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
         return Ok(None);
     }
     let poles = Poles::of(given, over);
+    let strips = Strips::new(&poles, within);
     let net = match given {
         Surface::Nurbs(n) => Some(&**n),
         Surface::Procedural(p) => p.exact_net(),
@@ -271,18 +321,30 @@ pub(super) fn opposed(
         }
     }
     let mut side: Option<bool> = None;
-    let (mut singular, mut rounded_pole) = (false, false);
+    let mut singular = false;
+    // the box off every strip left out, and the signed pieces where one may be
+    let (mut kept, mut signed) = (Kept::of(over), Vec::new());
     while let Some((r, splits, len)) = stack.pop() {
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
         let last = splits.iter().all(|&k| k >= ANGLE_SPLITS);
         match piece_sign(given, &r, forward, &poles) {
-            Piece::Sign(neg, rounded) => {
-                rounded_pole |= rounded;
+            Piece::Sign(neg) => {
                 if side.is_some_and(|s| s != neg) {
                     return Ok(None);
                 }
                 side = Some(neg);
+                if strips.any(&poles) {
+                    signed.push(r);
+                }
+            }
+            // on a line that is one point to rounding only: read short of it (module docs)
+            // perf: each piece on such a line is asked twice, and the line's strip enclosed once
+            Piece::Singular | Piece::Undecided
+                if let Some(cut) = strips.cut(given, over, &r, &poles) =>
+            {
+                kept.cut(&cut);
+                stack.extend(cut.rest.map(|rest| (rest, splits, len)));
             }
             // the kind's own singular set, not counted: owes `Owed::SingularPiece` (module docs)
             Piece::Singular if last => singular = true,
@@ -291,19 +353,45 @@ pub(super) fn opposed(
         }
     }
     let unread = side.is_some_and(|neg| {
-        !thin.iter().all(
-            |r| matches!(piece_sign(given, r, forward, &poles), Piece::Sign(s, false) if s == neg),
-        )
+        !thin
+            .iter()
+            .all(|r| matches!(piece_sign(given, r, forward, &poles), Piece::Sign(s) if s == neg))
     });
-    let owed = [(unread, Owed::UnreadSpan), (singular, Owed::SingularPiece)]
-        .into_iter()
-        .filter_map(|(applied, kind)| applied.then_some(kind))
-        .collect();
-    Ok(side.map(|opposed| NormalSide {
-        opposed,
-        owed,
-        rounded_pole,
-    }))
+    let short = if kept.any {
+        // one box off every strip, holding a piece that was signed; never the whole extent again
+        let Some(b) = kept.extent() else {
+            return Ok(None);
+        };
+        let holds = |r: &Extent2d| {
+            r.intersect(b)
+                .is_some_and(|m| m.x_length() > 0.0 && m.y_length() > 0.0)
+        };
+        if side.is_some() && !signed.iter().any(holds) {
+            return Ok(None);
+        }
+        Some(b)
+    } else {
+        None
+    };
+    let owed = [
+        (unread, Owed::UnreadSpan),
+        (singular, Owed::SingularPiece),
+        (short.is_some(), Owed::RoundedPole),
+    ]
+    .into_iter()
+    .filter_map(|(applied, kind)| applied.then_some(kind))
+    .collect();
+    Ok(Some(Read { side, owed, short }))
+}
+
+/// How far across the image of `given` over `part` is, by the box that encloses it, mm.
+pub(super) fn image_across(given: &Surface, part: Extent2d) -> Option<f64> {
+    let b = boxed(given.box_over(part)?);
+    let across = Vec3::new(b.x, b.y, b.z)
+        .map(|x| Ivl::from(x.hi) - Ivl::from(x.lo))
+        .norm()
+        .hi;
+    Some(across)
 }
 
 /// A line of the parameter plane drawn to a point, beside an end of the extent.
@@ -320,6 +408,10 @@ struct PoleLine {
 }
 
 /// The lines beside the extent's ends that are one point to rounding.
+///
+/// One whose collapse is not decided (an offset's, over a net its bound does not settle) is left
+/// out. That says nothing of the surface there: no strip is kept from it, and the sign test owes
+/// its proof over the whole extent, that line included.
 struct Poles(Vec<PoleLine>);
 
 /// The part of an extent's side a claim is kept from a pole by ([`clear_of_poles`]): a last
@@ -402,11 +494,201 @@ pub(super) fn clear_of_poles(given: &Surface, over: &Extent2d, apex: bool) -> Ex
     Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap_or(*over)
 }
 
+/// How far from each line that is one point to rounding only a piece is read (module docs), worked
+/// out where a piece on the line first asks.
+struct Strips {
+    /// The longest a strip's image may be across, mm.
+    within: f64,
+    /// For each line of [`Poles`], the strip's width in the parameter across it, `None` where no
+    /// strip is small enough; not set until asked for.
+    widths: Vec<OnceCell<Option<f64>>>,
+}
+
+impl Strips {
+    fn new(poles: &Poles, within: f64) -> Self {
+        Self {
+            within,
+            widths: vec![OnceCell::new(); poles.0.len()],
+        }
+    }
+
+    /// Whether a line may have a strip at all: one of them is one point to rounding only.
+    fn any(&self, poles: &Poles) -> bool {
+        self.within > 0.0 && poles.0.iter().any(|l| !l.exact)
+    }
+
+    /// What is left out of the piece `r` of `over` beside a line that is one point to rounding only:
+    /// a strip where `r` ends on it, or all of `r` where it lies in the line's strip. `None` where it
+    /// does neither, or the line has no strip.
+    fn cut(&self, given: &Surface, over: &Extent2d, r: &Extent2d, poles: &Poles) -> Option<Cut> {
+        for (l, kept) in poles.0.iter().zip(&self.widths) {
+            let far = l.far(r);
+            let size = l.across(over);
+            // no strip is wider than `STRIP`: a piece past that is not asked about
+            let inside = l.reaches(STRIP * size, far);
+            if l.exact || !(l.ends(r) || inside) {
+                continue;
+            }
+            let width = (*kept.get_or_init(|| l.strip(given, over, self.within)))?;
+            if l.reaches(width, far) {
+                return Some(Cut {
+                    along: l.along,
+                    low: l.low,
+                    at: l.off(width),
+                    rest: None,
+                });
+            }
+            if !l.ends(r) {
+                continue;
+            }
+            // a narrower strip claims more: never more than a small part of the piece itself
+            let at = l.off(width.min(STRIP * l.across(r)));
+            let (lo, hi) = (r.min(), r.max());
+            let (a, b) = match (l.along, l.low) {
+                (ParamAxis::U, true) => (Point2::new(lo.x, at), hi),
+                (ParamAxis::U, false) => (lo, Point2::new(hi.x, at)),
+                (ParamAxis::V, true) => (Point2::new(at, lo.y), hi),
+                (ParamAxis::V, false) => (lo, Point2::new(at, hi.y)),
+            };
+            let rest = Extent2d::from_bounds(a.x, a.y, b.x, b.y)?;
+            // a strip lost to the parameter's own rounding leaves the piece on the line: no cut
+            return (!l.ends(&rest)).then_some(Cut {
+                along: l.along,
+                low: l.low,
+                at,
+                rest: Some(rest),
+            });
+        }
+        None
+    }
+}
+
+/// What [`Strips::cut`] leaves out of a piece.
+struct Cut {
+    /// The direction the line runs along, and whether the extent lies above it.
+    along: ParamAxis,
+    low: bool,
+    /// The strip's far edge, the other parameter's value: the image up to it is enclosed.
+    at: f64,
+    /// The piece past it, `None` where the whole piece is left out.
+    rest: Option<Extent2d>,
+}
+
+/// The extent less the strips left out of it.
+struct Kept {
+    lo: Point2,
+    hi: Point2,
+    /// Whether a strip was left out.
+    any: bool,
+}
+
+impl Kept {
+    fn of(over: &Extent2d) -> Self {
+        Self {
+            lo: over.min(),
+            hi: over.max(),
+            any: false,
+        }
+    }
+
+    /// Drawn in to `cut`'s edge, where it is not already.
+    fn cut(&mut self, cut: &Cut) {
+        self.any = true;
+        match (cut.along, cut.low) {
+            (ParamAxis::U, true) => self.lo.y = self.lo.y.max(cut.at),
+            (ParamAxis::U, false) => self.hi.y = self.hi.y.min(cut.at),
+            (ParamAxis::V, true) => self.lo.x = self.lo.x.max(cut.at),
+            (ParamAxis::V, false) => self.hi.x = self.hi.x.min(cut.at),
+        }
+    }
+
+    /// The box, `None` where nothing is left of it.
+    fn extent(&self) -> Option<Extent2d> {
+        (self.lo.x < self.hi.x && self.lo.y < self.hi.y)
+            .then(|| Extent2d::from_bounds(self.lo.x, self.lo.y, self.hi.x, self.hi.y))?
+    }
+}
+
+impl PoleLine {
+    /// The size of `r` across the line.
+    fn across(&self, r: &Extent2d) -> f64 {
+        match self.along {
+            ParamAxis::U => r.y_length(),
+            ParamAxis::V => r.x_length(),
+        }
+    }
+
+    /// The parameter `w` off the line, into the extent.
+    fn off(&self, w: f64) -> f64 {
+        if self.low { self.at + w } else { self.at - w }
+    }
+
+    /// The end of `r` farther from the line.
+    fn far(&self, r: &Extent2d) -> f64 {
+        let (lo, hi) = (r.min(), r.max());
+        match (self.along, self.low) {
+            (ParamAxis::U, true) => hi.y,
+            (ParamAxis::U, false) => lo.y,
+            (ParamAxis::V, true) => hi.x,
+            (ParamAxis::V, false) => lo.x,
+        }
+    }
+
+    /// Whether the parameter `t` is no farther off the line than `w`.
+    fn reaches(&self, w: f64, t: f64) -> bool {
+        if self.low {
+            t <= self.off(w)
+        } else {
+            t >= self.off(w)
+        }
+    }
+
+    /// Whether `r` ends on the line.
+    #[allow(clippy::float_cmp)] // a piece's end on the line is the line's own number
+    fn ends(&self, r: &Extent2d) -> bool {
+        let (lo, hi) = (r.min(), r.max());
+        self.at
+            == match (self.along, self.low) {
+                (ParamAxis::U, true) => lo.y,
+                (ParamAxis::U, false) => hi.y,
+                (ParamAxis::V, true) => lo.x,
+                (ParamAxis::V, false) => hi.x,
+            }
+    }
+
+    /// The width, across the line, of a strip of `over` along it whose image's box is no longer
+    /// across than `within`: [`STRIP`] of `over`, or less by the share its box is too long. `None`
+    /// where the line itself is longer, or the strip is lost to the parameter's rounding.
+    fn strip(&self, given: &Surface, over: &Extent2d, within: f64) -> Option<f64> {
+        /// The times the strip is narrowed at most.
+        const TRIES: usize = 6;
+        let (lo, hi) = (over.min(), over.max());
+        let mut w = STRIP * self.across(over);
+        for _ in 0..TRIES {
+            let at = self.at;
+            let part = match (self.along, self.low) {
+                (ParamAxis::U, true) => Extent2d::from_bounds(lo.x, at, hi.x, at + w),
+                (ParamAxis::U, false) => Extent2d::from_bounds(lo.x, at - w, hi.x, at),
+                (ParamAxis::V, true) => Extent2d::from_bounds(at, lo.y, at + w, hi.y),
+                (ParamAxis::V, false) => Extent2d::from_bounds(at - w, lo.y, at, hi.y),
+            }?;
+            let across = image_across(given, part)?;
+            if across <= within {
+                return Some(w);
+            }
+            w *= 0.5 * within / across;
+            if !(w > 0.0) {
+                return None;
+            }
+        }
+        None
+    }
+}
+
 /// What a piece's enclosures settle.
 enum Piece {
-    /// The given normal's sign against the field throughout (`true`: negative), and whether it
-    /// is read on a line that is one point to rounding only ([`NormalSide::rounded_pole`]).
-    Sign(bool, bool),
+    /// The given normal's sign against the field throughout (`true`: negative).
+    Sign(bool),
     /// Not settled, the field's box holding the zero vector.
     Singular,
     /// Not settled otherwise.
@@ -421,8 +703,8 @@ fn piece_sign(given: &Surface, r: &Extent2d, forward: Forward, poles: &Poles) ->
     let p = boxed(b);
     let f = forward.over(p);
     let n = given.normal_direction_over(*r);
-    if let Some((neg, rounded)) = normal_sign(given, r, f, n, poles) {
-        return Piece::Sign(neg, rounded);
+    if let Some(neg) = normal_sign(given, r, f, n, poles) {
+        return Piece::Sign(neg);
     }
     // a torus piece whose box about the world axes is wider than the tube: its field read
     // about the axis turned to the piece (module docs), met with the first
@@ -435,8 +717,8 @@ fn piece_sign(given: &Surface, r: &Extent2d, forward: Forward, poles: &Poles) ->
             (Some(a), Some(b)) => meet(a, b),
             (a, b) => a.or(b),
         };
-        if let Some((neg, rounded)) = turned.and_then(|t| normal_sign(given, r, t, n, poles)) {
-            return Piece::Sign(neg, rounded);
+        if let Some(neg) = turned.and_then(|t| normal_sign(given, r, t, n, poles)) {
+            return Piece::Sign(neg);
         }
     }
     // the singular set is read from the box about the world axes, as before the turned box
@@ -536,15 +818,15 @@ fn meet(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Option<Vec3<Ivl>> {
 }
 
 /// The sign of the given normal over `r` against the field's box `f`, or `None`; `n` is
-/// [`Surface::normal_direction_over`] over `r`. With it, whether it is read on a line that is one
-/// point to rounding only.
+/// [`Surface::normal_direction_over`] over `r`. On a line that is one point to rounding only the
+/// mean-value form settles nothing: `None`, and the piece is read short of it ([`Strips`]).
 fn normal_sign(
     given: &Surface,
     r: &Extent2d,
     f: Vec3<Ivl>,
     n: Option<Vec3<Ivl>>,
     poles: &Poles,
-) -> Option<(bool, bool)> {
+) -> Option<bool> {
     let sign = |n: Vec3<Ivl>| {
         let d = n.dot(f);
         if d.lo > 0.0 {
@@ -556,7 +838,7 @@ fn normal_sign(
         }
     };
     if let Some(s) = n.and_then(sign) {
-        return Some((s, false));
+        return Some(s);
     }
     // beside a pole's line: the mean-value form (module docs), for a piece nearer it than
     // its own size; a piece beside two is not read
@@ -582,6 +864,14 @@ fn normal_sign(
         (ParamAxis::V, false) => ([lo.x, lo.y, at, hi.y], [at, lo.y, at, hi.y], [hi.x, lo.x]),
     };
     let jet = |[a, b, c, d]: [f64; 4]| given.swept_jet_over(Extent2d::from_bounds(a, b, c, d)?);
+    let [near_end, far_end] = far.map(|t| {
+        let t = Ivl::from(t) - Ivl::from(at);
+        if l.low { t } else { t * Ivl::from(-1.0) }
+    });
+    // on a line not proved a point nothing bounds the partial left on it
+    if !l.exact && !(near_end.lo > 0.0) {
+        return None;
+    }
     let j = jet(whole)?;
     // the partial along the line over the distance from it
     let by = if l.low {
@@ -589,17 +879,9 @@ fn normal_sign(
     } else {
         j.suv * Ivl::from(-1.0)
     };
-    let [near_end, far_end] = far.map(|t| {
-        let t = Ivl::from(t) - Ivl::from(at);
-        if l.low { t } else { t * Ivl::from(-1.0) }
-    });
-    let on_line = far.first() == Some(&at);
-    let by = if l.exact || on_line {
+    let by = if l.exact {
         by
     } else {
-        if !(near_end.lo > 0.0) {
-            return None;
-        }
         let j = jet(line)?;
         let left = match l.along {
             ParamAxis::U => j.su,
@@ -612,7 +894,7 @@ fn normal_sign(
         ParamAxis::U => by.cross(j.sv),
         ParamAxis::V => j.su.cross(by),
     };
-    sign(n).map(|neg| (neg, on_line && !l.exact))
+    sign(n)
 }
 
 /// Whether the box `f` comes no farther from the zero vector than it is wide: the

@@ -3,14 +3,16 @@
 //! pin's `iges_out.rs` and `iges_in.rs`).
 //!
 //! - **Export** ([`write_bodies`]): each body's solids as manifold solid B-reps (186, with their
-//!   voids) and its sheets as open shells (514 form 2), with face (510), loop (508), edge list
+//!   voids), its sheets as open shells (514 form 2) and its closed surfaces as closed shells
+//!   (514 form 1), with face (510), loop (508), edge list
 //!   (504) and vertex list (502) entities, on analytic surfaces (190 to 198) and rational
 //!   B-splines (126, 128). The geometry is the STEP writer's, exact
 //!   ([`scx_step::write::geometry`]), so both formats share one mapping.
 //! - **Import** ([`read`], [`to_step`], [`import`]): the file is parsed into its directory and
 //!   parameter data ([`File`]), restated as an equivalent STEP exchange, and read by
 //!   [`scx_step::import`], so both formats share one geometry and topology path. B-rep solids
-//!   (186/514) and shells no solid holds (514 form 2, read as sheets) keep their topology;
+//!   (186/514) and shells no solid holds (514: a sheet, or where it closes what
+//!   [`scx_step::ClosedModels`] says) keep their topology;
 //!   trimmed surfaces (144, 143, bare 128) are sewn into shells.
 //!
 //! Every malformed input is a typed [`IgesError`] naming its directory entry or line; nothing

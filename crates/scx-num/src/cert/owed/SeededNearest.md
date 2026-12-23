@@ -38,6 +38,6 @@ and runs under `Proofs::Prove` and `Proofs::Defer`. A decision site (class `deci
 caller reads the distance as the bodies' least distance (SolidCraft's clearance and stand-off
 checks), recorded on the fork's `Decision`, settled only by a re-run under Prove.
 Twin: scx-make::sc_coped_distance::a_coped_t_stands_off_its_tube_by_the_gap_under_sample
-Owed: a certified lower bound meeting the witness's distance: the Prove arm's search, which on
-a continuum of equal distances (a cope face coaxial with a tube grown by the gap) spends its
-whole budget without closing the bracket (tier L).
+Owed: a certified lower bound meeting the witness's distance: the Prove arm's search, which
+closes on a continuum of equal distances too since PF6170 (a cope face coaxial with a tube grown
+by the gap), at a higher cost.

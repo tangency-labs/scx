@@ -14,7 +14,7 @@ const O: Point3 = Point3::ORIGIN;
 /// The wedge of a round of `r` between the plane through the origin with normal `n0`, the rail's,
 /// and the one through `o1` with normal `n1`, the rail toward `over`.
 fn wedge(n0: Vec3, (o1, n1): (Point3, Vec3), r: f64, over: Vec3) -> Wedge {
-    Wedge::between([(O, n0), (o1, n1)], (O, n0.cross(n1)), r, over).unwrap()
+    Wedge::between([(O, n0), (o1, n1)], (O, n0.cross(n1)), [r; 2], over).unwrap()
 }
 
 /// `x` and the doubles after it, `n` steps on.
@@ -167,7 +167,7 @@ fn a_rail_that_misses_the_round_by_more_than_the_stored_rounding_is_no_contact()
     let there = Wedge::between(
         [(at(100.0, -30.0, 7.0), z), (at(94.0, -38.0, 7.0), turned)],
         (at(94.0, -38.0, 7.0), z.cross(turned)),
-        10.0,
+        [10.0; 2],
         Vec3::new(6.0, 8.0, 0.0),
     )
     .unwrap();
@@ -227,7 +227,7 @@ fn a_miss_of_exactly_the_allowance_is_a_contact() {
     let g = Wedge::between(
         [(O, x), (Point3::new(0.0, 4086.0, 0.0), y)],
         (Point3::new(0.0, 4086.0, 0.0), x.cross(y)),
-        10_f64.next_up(),
+        [10_f64.next_up(); 2],
         Vec3::new(0.0, 10.0, 0.0),
     )
     .unwrap();
@@ -240,4 +240,28 @@ fn a_miss_of_exactly_the_allowance_is_a_contact() {
             assert_eq!(c.contact, Some(miss), "{k}");
         }
     }
+}
+
+/// Row `PF7133`: a chamfer's rail of unequal offsets, to a face exactly as deep as its setback and
+/// at the doubles beside it. Square, the setback is the offset off the other plane. In the 3-4-5
+/// wedge of [`a_leaning_rail_changes_side_between_the_doubles_about_its_deficit`], normals `(0, 0, 1)`
+/// and `(0, 0.8, 0.6)`, it is `(r_1 - 0.6 r_0) / 0.8`: offsets 1 and 3 set it back 3 to rounding.
+#[test]
+fn a_chamfer_of_unequal_offsets_is_set_back_by_both() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let of = |n1: Vec3, r: [f64; 2], over: f64| {
+        let over = Vec3::new(0.0, over, 0.0);
+        Wedge::between([(O, z), (O, n1)], (O, z.cross(n1)), r, over).unwrap()
+    };
+    let square = of(Vec3::new(0.0, 1.0, 0.0), [5.0, 10.0], 10.0);
+    let at = |y: f64| Point3::new(0.0, y, 0.0);
+    assert_eq!(square.left(at(10.0)).depth, Ivl::from(0.0));
+    assert!(reached(&square, at(10.0), 0.0));
+    assert!(!reached(&square, at(10_f64.next_down()), 0.0));
+    let leaning = of(Vec3::new(0.0, 0.8, 0.6), [1.0, 3.0], 3.0);
+    assert!((leaning.setback.mid() - 3.0).abs() < 1e-14);
+    assert!(reached(&leaning, at(3.0 + 1e-14), 0.0));
+    assert!(!reached(&leaning, at(3.0 - 1e-14), 0.0));
+    let left = leaning.left(at(3.5)).depth;
+    assert!((left.mid() - 0.5).abs() < 1e-14, "{left:?}");
 }

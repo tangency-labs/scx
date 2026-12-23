@@ -197,14 +197,18 @@ impl Search<'_> {
         let [cu, cv] = self.clip;
         let mid = 0.5 * (a + b);
         let seed = match Extent2d::from_bounds(cu.lo, cv.lo, cu.hi, cv.hi) {
-            Some(clip) => found(nurbs_invert::invert(
+            // perf: certified to a tenth of `tol`, not to the rounding: the foot is a start for
+            // the walk's Newton, whose own point is what is held to `tol`.
+            Some(clip) => found(nurbs_invert::invert_gapped(
                 self.n,
                 self.c.point(mid),
                 None,
                 Some(&clip),
+                0.1 * self.tol,
                 budget,
                 self.stop,
-            ))?,
+            ))?
+            .map(|(foot, _)| foot),
             None => None,
         };
         let Some(seed) = seed else {

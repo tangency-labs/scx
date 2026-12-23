@@ -791,6 +791,10 @@ struct ResultTruth {
 /// its 135405.583488400 plus
 /// `int_42.6^sqrt(1825) (rho - 42.6) 2 rho (asin(15 / rho) - acos(40 / rho)) drho` =
 /// 0.001760628 (midpoints, 2e5 steps).
+///
+/// A round past a tighter corner is the ball rolled there (row `PF7558`): the cases' figures are
+/// the pin's volumes, whose patch in the corner is no ball's (docs/12
+/// `pin-tight-corner-not-a-ball`; t_fillets `TRUTHS`, with the integral).
 const RESULT_TRUTHS: &[ResultTruth] = &[
     ResultTruth {
         case: "fillets/11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line",
@@ -857,6 +861,24 @@ const RESULT_TRUTHS: &[ResultTruth] = &[
         volume: 135_405.585_249_028,
         rel: 1e-9,
         row: "PF5612",
+    },
+    ResultTruth {
+        case: "fillets/17346-convex-box-top-round-r5-over-r2-corners",
+        volume: 15_341.557_264_847,
+        rel: 1e-9,
+        row: "PF7558",
+    },
+    ResultTruth {
+        case: "fillets/17346-pocket-floor-round-r4-over-r2-corners",
+        volume: 14_139.827_006_997,
+        rel: 1e-9,
+        row: "PF7558",
+    },
+    ResultTruth {
+        case: "fillets/17346-pocket-floor-round-r5-over-r2-corners",
+        volume: 14_204.752_302_347,
+        rel: 1e-9,
+        row: "PF7558",
     },
 ];
 

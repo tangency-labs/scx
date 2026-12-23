@@ -1036,6 +1036,7 @@ impl fmt::Display for ReplaceUnsupported {
             Self::NodeRunPastLimit { .. } => f.write_str("a vertex at a crossing node would need an accuracy past the ratio limit to hold the node run"),
             Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close"),
             Self::KeptEdgeUnproved { .. } => f.write_str("a recorded edge kept on its curve is not proved within the ratio limit of its faces over its new run"),
+            Self::EdgeMoves { .. } => f.write_str("an edge that must stay where it is would leave its curve past the tolerance"),
             Self::Collapsed { .. } => f.write_str("a collapsed edge at a vertex must be met by a curve"),
             Self::NonManifold { .. } => f.write_str("an edge has a number of fins this build does not handle"),
             Self::Seam { .. } => f.write_str("a seam or lone vertex on a new surface has no iso-line rule"),

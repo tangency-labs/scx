@@ -153,13 +153,28 @@ fn a_countersinks_cone_moves_past_its_narrow_rims_apex() {
 }
 
 #[test]
-fn a_countersinks_cone_moved_past_the_wells_foot_is_refused() {
+fn a_countersinks_cone_moved_past_the_wells_foot_meets_the_underside() {
     // At d = 3.5 the moved cone's foot (z = 1.5 - 3.5 sqrt 2) is below the block: the well's
-    // wall vanishes, a change of topology.
+    // wall is gone, and the cone runs from the hole's wall to the underside at
+    // R = 8.5 - 3.5 sqrt 2 (pin #36366).
     let b = sunk();
     let cone = the_cone(&b);
-    let made = with_cx(|cx| offset_faces(&b, &[(cone, mm(3.5))], Join::Extend, cx));
-    assert!(made.is_err(), "{made:?}");
+    let made = with_cx(|cx| offset_faces(&b, &[(cone, mm(3.5))], Join::Extend, cx))
+        .unwrap()
+        .body;
+    assert_eq!(made.faces().len(), 8);
+    let s = 3.5 * SQRT_2;
+    let r = 8.5 - s;
+    let v = 19200.0 - 64.0 * PI - PI * (r - 2.0) * (r * r + 2.0 * r - 8.0) / 3.0;
+    let a = 4640.0 - PI * (r * r + 4.0) + 4.0 * PI * (9.5 + s) + SQRT_2 * PI * (r * r - 4.0);
+    assert!((vol(&made) - v).abs() <= 1e-9 * v, "{} != {v}", vol(&made));
+    assert!(
+        (area_of(&made) - a).abs() <= 1e-9 * a,
+        "{} != {a}",
+        area_of(&made)
+    );
+    let class = with_cx(|cx| scx_check::check(&made, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid);
 }
 
 fn ball() -> Brep {

@@ -31,10 +31,18 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Boundary, Net, NurbsSurface, ParamAxis};
 use scx_surface::{Sphere, Surface};
 
+/// What a Boolean writes a face over the whole of `net` as, where that is not the net.
 fn read(net: NurbsSurface<3>) -> Option<Surface> {
+    let whole = net.domain();
+    read_over(net, whole)
+}
+
+/// What a Boolean writes a face on `net` whose region is `trim` as, where that is not the net.
+fn read_over(net: NurbsSurface<3>, trim: Extent2d) -> Option<Surface> {
+    let domain = net.domain();
     analytic_reading(
         &Surface::Nurbs(Arc::new(net)),
         Document::default().resolution(),
@@ -42,6 +50,8 @@ fn read(net: NurbsSurface<3>) -> Option<Surface> {
         &Stop::new(),
     )
     .unwrap()
+    .filter(|r| r.side_holds(domain, || Some(trim)))
+    .map(|r| r.surface)
 }
 
 /// The rational quadratic from `p0` with corner `p1` to `p2`, middle weight `w`, in the
@@ -87,30 +97,93 @@ fn a_circular_arc_sliver_is_still_its_cylinder() {
     }
 }
 
-fn octant() -> NurbsSurface<3> {
+fn octant(r: f64) -> NurbsSurface<3> {
     let frame = Frame::new(
         Point3::new(0.0, 0.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let ball = Sphere::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+    let ball = Sphere::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
     // u in turns (a quarter turn), v from the equator (0.5) to the pole
     let over = Extent2d::from_bounds(0.0, 0.5, 0.25, 1.0).unwrap();
     ball.to_nurbs(&over).unwrap()
 }
 
+/// `octant` with its pole's control points at `at(i)` for the `i`th of them, made again from its points
+/// and weights: each stored product is the point times its weight, rounded.
+fn octant_to(r: f64, at: impl Fn(usize) -> [f64; 3]) -> NurbsSurface<3> {
+    let net = octant(r);
+    let (rows, cols) = (net.points().nrows(), net.points().ncols());
+    let points = net.points().points().iter().enumerate();
+    let points = points
+        .map(|(k, &p)| {
+            if k % cols + 1 == cols {
+                at(k / cols)
+            } else {
+                p
+            }
+        })
+        .collect();
+    NurbsSurface::new(
+        net.knot_vector(ParamAxis::U).clone(),
+        net.knot_vector(ParamAxis::V).clone(),
+        Net::new(rows, cols, points).unwrap(),
+        net.weights().cloned(),
+    )
+    .unwrap()
+}
+
+/// Whether the pole's row is one point as numbers, and whether it is one to rounding.
+fn pole(n: &NurbsSurface<3>) -> [bool; 2] {
+    [
+        n.one_point_exactly(ParamAxis::U, n.domain().y_max()),
+        n.boundary_collapsed(Boundary::VMax, 0.0).unwrap(),
+    ]
+}
+
+fn is_ball(read: Option<&Surface>, r: f64) -> bool {
+    matches!(read, Some(Surface::Sphere(s)) if (s.radius().mm() - r).abs() < 1e-9)
+}
+
+/// An octant whose pole is one point as numbers is its sphere, to the pole: a radius of 4 times any
+/// weight is exact, so the stored ratios are equal.
 #[test]
 fn a_spheres_octant_is_its_sphere() {
-    match read(octant()) {
-        Some(Surface::Sphere(s)) => assert!((s.radius().mm() - 5.0).abs() < 1e-9, "{s:?}"),
-        other => panic!("not the sphere: {other:?}"),
+    let net = octant_to(4.0, |_| [0.0, 0.0, 4.0]);
+    assert_eq!(pole(&net), [true, true]);
+    let read = read(net);
+    assert!(is_ball(read.as_ref(), 4.0), "{read:?}");
+}
+
+/// Row `PF6664`: a Boolean writes a face as the sphere in the net's place, side and all, so a face that
+/// reaches a pole beside which the net's side is not proved keeps its net. At a radius of 5 the pole's
+/// control points are one point, and their products with the weights are rounded, so the stored ratios
+/// differ; with the points on the far side of the axis the net does face the other way beside
+/// the pole. A face that stops short of the pole is the sphere in both: its side is proved there.
+#[test]
+fn a_face_at_a_pole_that_is_a_point_by_rounding_keeps_its_net() {
+    let e = 5.0 * f64::EPSILON;
+    let own = octant_to(5.0, |_| [0.0, 0.0, 5.0]);
+    let turned = octant_to(5.0, |i| match i {
+        0 => [-e, 0.0, 5.0],
+        1 => [-e, -e, 5.0],
+        _ => [0.0, -e, 5.0],
+    });
+    for net in [own, turned] {
+        assert_eq!(pole(&net), [false, true]);
+        assert_eq!(read(net.clone()), None);
+        let d = net.domain();
+        let to = d.y_min() + 0.999 * (d.y_max() - d.y_min());
+        let short = Extent2d::from_bounds(d.x_min(), d.y_min(), d.x_max(), to).unwrap();
+        let read = read_over(net, short);
+        assert!(is_ball(read.as_ref(), 5.0), "{read:?}");
     }
 }
 
 #[test]
 fn an_ellipsoids_octant_within_the_zone_keeps_its_net() {
-    let net = octant();
+    let net = octant(5.0);
     let stretched = net.points().map(|&[x, y, z]| [x, y, z * (1.0 + 2e-7)]);
     let net = net.with_points(stretched).unwrap();
     assert_eq!(read(net), None);

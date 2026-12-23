@@ -16,15 +16,29 @@
 //!
 //! Each flank (the round of `F` and `W_i`, a cylinder) ends on the plane through `V_i` and `P`
 //! square to `F`. Its section there (the seam) is the quarter ellipse from `U_i` to `P`: the
-//! rational quadratic `[U_i, V_i, P]`, weights `[1, 1/sqrt 2, 1]` ([`Tight::seam`]). The patch
-//! is the rational biquadratic Bezier with rows (in `v`) the arc of `Cr` at height `R`
-//! (`[U_1, V0 + R n_F, U_2]`, weights `[1, c, 1]`), the base row `[V_1, V0, V_2]` and the pole
-//! `[P, P, P]`, weights `w_u w_v` with `w_v = [1, 1/sqrt 2, 1]` ([`Tight::patch`]). Its sides
-//! `u = 0, 1` are the seams, `v = 0` the arc ([`Tight::arc`]) and `v = 1` the pole.
+//! rational quadratic `[U_i, V_i, P]`, weights `[1, 1/sqrt 2, 1]` ([`Tight::seam`]).
 //!
-//! **The volume** the bridge adds in the kite `V0 Q_1 P Q_2` (the patch and the flanks' ends past
-//! their sections at `V_i`) is `R ((R^2 - r^2) tan(theta/2) + r^2 theta / 2) / 3`,
-//! `theta = 2 acos c` ([`Tight::corner_volume`]); the cases' truths are the pin's closed forms.
+//! **The patch** ([`Tight::patch`]) is the ball of radius `r` rolled along the crease of the two
+//! flanks' rounds (row `PF7558`), where `Cr`'s own ball goes on past `Cr`: larger rounds first,
+//! the smaller along what they leave. With `a` the turn about a flank's axis (a quarter on `Cr`,
+//! 0 on `F`), the ball touches flank `i` in the direction `u_i = -cos a n_F - sin a n_i` from its
+//! centre `C(a) = O + R n_F + (R - r) (b / c - cos a n_F - sin a b / c)`:
+//!
+//! - `C + r u_i` is the flank's own point at `a`, so the ball runs from seam to seam and the
+//!   boundary is the seams, the arc of `Cr` at height `R` ([`Tight::arc`]) and the pole `P`;
+//! - `u_1 + u_2` and `u_1 - u_2` are square to `C'`, so the arc of the ball from `u_1` to `u_2` is
+//!   the circle it touches its envelope in: the patch is the envelope, no fit of it, and its
+//!   normal is the ball's radius, along the seams the flanks', on the arc `Cr`'s, at `P` that of `F`;
+//! - `C` is a quarter ellipse and the ball's contacts lie on its outer side, so the band's
+//!   element `r (|C'| + r psi' cos phi)`, `psi` the turn of the section and `phi` the angle in it,
+//!   is above zero for every `0 < r < R` and every turn short of a half: the band never folds.
+//!   At `r = R` it is the ball itself.
+//!
+//! With `2 h` the angle between the `u_i`, `cos^2 h = cos^2 a + c^2 sin^2 a` is rational in the
+//! seam's parameter where `cos h` is not, so the arc is written with the weights
+//! `[1, cos^2 h, cos^2 h]`: a rational net of degree `(2, 6)`, exact. The pin's patch on the same
+//! boundary, a rational biquadratic, is no ball's: at `r = 0.4 R` up to 0.4 per cent of `R` inside it at a right
+//! angle and 1.6 per cent at a turn of 120 degrees (bug:pin-tight-corner-not-a-ball).
 //!
 //! **Where it applies** ([`bridge_at`]): the pin's `derive_from_supports` and
 //! `detect_bridge_for_solver` checks, read off the body: the arc is a circle edge between a
@@ -87,7 +101,7 @@ const FRAC_1_SQRT_2: f64 = core::f64::consts::FRAC_1_SQRT_2;
 /// are all of one kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Profile {
-    /// A round's ball of radius `R`: the corner is the rational biquadratic patch.
+    /// A round's ball of radius `R`: the corner is the ball of `r` rolled along the crease.
     Ball,
     /// An equal chamfer of distance `R`, the ball's chord (#12127): the corner is the cone
     /// from the arc to `P`.
@@ -201,71 +215,124 @@ impl Tight {
     pub(crate) fn arc(&self) -> Option<NurbsCurve<3>> {
         let [u1, u2] = self.rail_ends();
         let top = self.sharp_corner()? + self.up * self.big;
-        quadratic([u1, top, u2], [1.0, self.half_turn_cos(), 1.0])
+        let c = self.half_turn_cos();
+        let weights = match self.profile {
+            // the rolled patch's own parameter on it
+            Profile::Ball => [1.0, c * c, c * c],
+            Profile::Chord => [1.0, c, 1.0],
+        };
+        quadratic([u1, top, u2], weights)
     }
 
     /// The patch: `u` from side 1 to side 2, `v` from the arc (`v = 0`) to the pole (`v = 1`).
-    /// A round's is the rational biquadratic; a chamfer's its chord surface, the cone ruled
-    /// from the arc straight to `P`, degree 1 in `v` (the pin's `chord_patch_from_points`).
     pub(crate) fn patch(&self) -> Option<NurbsSurface<3>> {
-        let c = self.half_turn_cos();
-        let [v1, v2] = self.contacts();
-        let v0 = self.sharp_corner()?;
-        let p = self.apex()?;
-        let up = self.up * self.big;
-        let base = [v1, v0, v2];
-        let wu = [1.0, c, 1.0];
-        // the rows in `v`: each its offset from the base row (`None`: the pole) and weight
-        let zero = Vec3::new(0.0, 0.0, 0.0);
-        let rows: &[(Option<Vec3>, f64)] = match self.profile {
-            Profile::Ball => &[(Some(up), 1.0), (Some(zero), FRAC_1_SQRT_2), (None, 1.0)],
-            Profile::Chord => &[(Some(up), 1.0), (None, 1.0)],
-        };
-        let mut points = Vec::with_capacity(base.len() * rows.len());
-        let mut weights = Vec::with_capacity(base.len() * rows.len());
-        for (b, w) in base.into_iter().zip(wu) {
-            for &(off, x) in rows {
-                points.push(off.map_or(p, |o| b + o).to_array());
-                weights.push(w * x);
+        match self.profile {
+            Profile::Ball => self.rolled(),
+            Profile::Chord => self.cone(),
+        }
+    }
+
+    /// A round's patch: the ball of `r` rolled along the crease of the two flanks' rounds, an
+    /// exact rational net of degree `(2, 6)` (module docs).
+    fn rolled(&self) -> Option<NurbsSurface<3>> {
+        let [n1, n2] = self.walls;
+        let (c, b) = (self.half_turn_cos(), self.bisector()?);
+        let (r, p) = (self.r, self.big - self.r);
+        // over `D`: 1, `sin a` and `cos a`, the ball's turn about a flank's axis
+        let h = FRAC_1_SQRT_2;
+        let (one, sin, cos) = (vec![1.0, h, 1.0], vec![1.0, h, 0.0], vec![0.0, h, 1.0]);
+        let one2 = times(&one, &one);
+        // `D^2 (cos^2 a + c^2 sin^2 a)`
+        let half: Vec<f64> = times(&cos, &cos)
+            .into_iter()
+            .zip(times(&sin, &sin))
+            .map(|(x, y)| x + c * c * y)
+            .collect();
+        // the rows across the ball, each its weight's degree 4 part and the direction from the
+        // ball's centre as its parts along `-up` and level, over `D`, with its own degree 4 factor
+        let rows = [
+            (&one2, &one2, -n1),
+            (&half, &one2, b * -c),
+            (&half, &half, -n2),
+        ];
+        let from = self.axis + self.up * self.big + b * (p / c);
+        let mut points = Vec::with_capacity(3 * 7);
+        let mut weights = Vec::with_capacity(3 * 7);
+        for (weight, reach, level) in rows {
+            let w = times(weight, &one);
+            let centre = (times(weight, &cos), times(weight, &sin));
+            let contact = (times(reach, &cos), times(reach, &sin));
+            let parts = centre.0.iter().zip(&centre.1);
+            for ((&w, (&mc, &ms)), (&kc, &ks)) in
+                w.iter().zip(parts).zip(contact.0.iter().zip(&contact.1))
+            {
+                let off = self.up * -(p * mc + r * kc) - b * (p / c * ms) + level * (r * ks);
+                points.push((from + off * (1.0 / w)).to_array());
+                weights.push(w);
             }
         }
-        let v_degree = rows.len() - 1;
-        let knots =
-            |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).ok();
-        NurbsSurface::new(
-            knots(2)?,
-            knots(v_degree)?,
-            Net::new(3, rows.len(), points).ok()?,
-            Some(Net::new(3, rows.len(), weights).ok()?),
-        )
-        .ok()
+        rational([2, 6], points, weights)
     }
 
-    #[cfg(test)]
-    /// `theta = 2 acos c`, the walls' turn, and `tan(theta / 2)`.
-    fn turn(&self) -> (f64, f64) {
+    /// A chamfer's patch: the chord of the rounds, the cone ruled from the arc straight to `P`,
+    /// degree 1 in `v` (the pin's `chord_patch_from_points`).
+    fn cone(&self) -> Option<NurbsSurface<3>> {
         let c = self.half_turn_cos();
-        let s = (1.0 - c * c).max(0.0).sqrt();
-        (2.0 * scx_num::fmath::acos(c.clamp(-1.0, 1.0)), s / c)
+        let [v1, v2] = self.contacts();
+        let up = self.up * self.big;
+        let p = self.apex()?.to_array();
+        let mut points = Vec::with_capacity(3 * 2);
+        let mut weights = Vec::with_capacity(3 * 2);
+        for (x, w) in [(v1, 1.0), (self.sharp_corner()?, c), (v2, 1.0)] {
+            points.extend([(x + up).to_array(), p]);
+            weights.extend([w, w]);
+        }
+        rational([2, 1], points, weights)
     }
+}
 
-    #[cfg(test)]
-    /// The volume the bridge adds in the kite `V0 Q_1 P Q_2` (the pin's
-    /// `corner_volume_delta`): `R ((R^2 - r^2) tan(theta/2) + r^2 theta / 2) / 3`.
-    pub(crate) fn corner_volume(&self) -> f64 {
-        let (theta, tan) = self.turn();
-        let (r, big) = (self.r, self.big);
-        big * ((big * big - r * r) * tan + 0.5 * r * r * theta) / 3.0
+/// The product of two polynomials in Bernstein form.
+fn times(a: &[f64], b: &[f64]) -> Vec<f64> {
+    // the binomials `n` over 0, 1, .. `n`
+    let over = |n: usize| -> Vec<f64> {
+        let mut row = vec![1.0_f64];
+        for _ in 0..n {
+            let next = std::iter::once(0.0).chain(row.iter().copied());
+            let mut next: Vec<f64> = next
+                .zip(row.iter().copied().chain([0.0]))
+                .map(|(x, y)| x + y)
+                .collect();
+            std::mem::swap(&mut row, &mut next);
+        }
+        row
+    };
+    let n = (a.len() + b.len()).saturating_sub(2);
+    let mut out = vec![0.0; n + 1];
+    for (i, (x, bx)) in a.iter().zip(over(a.len().saturating_sub(1))).enumerate() {
+        for (j, (y, by)) in b.iter().zip(over(b.len().saturating_sub(1))).enumerate() {
+            if let Some(o) = out.get_mut(i + j) {
+                *o += x * bx * y * by;
+            }
+        }
     }
+    out.into_iter().zip(over(n)).map(|(o, w)| o / w).collect()
+}
 
-    #[cfg(test)]
-    /// The volume under the patch alone (the pin's `patch_volume_delta`):
-    /// `R (r (R - r) tan(theta/2) + r^2 theta / 2) / 3`.
-    pub(crate) fn patch_volume(&self) -> f64 {
-        let (theta, tan) = self.turn();
-        let (r, big) = (self.r, self.big);
-        big * (r * (big - r) * tan + 0.5 * r * r * theta) / 3.0
-    }
+/// The one-span rational net of `degrees` over the unit square.
+fn rational(
+    degrees: [usize; 2],
+    points: Vec<[f64; 3]>,
+    weights: Vec<f64>,
+) -> Option<NurbsSurface<3>> {
+    let [m, n] = degrees;
+    let knots = |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).ok();
+    NurbsSurface::new(
+        knots(m)?,
+        knots(n)?,
+        Net::new(m + 1, n + 1, points).ok()?,
+        Some(Net::new(m + 1, n + 1, weights).ok()?),
+    )
+    .ok()
 }
 
 /// The rational quadratic Bezier of `points` and `weights` over `[0, 1]`.
@@ -353,6 +420,7 @@ pub(crate) fn solve(
     let arc = Curve::Nurbs(Arc::new(t.arc().ok_or(CornerError::Shape)?));
     let cylinder = body.face(b.cylinder).ok_or(CornerError::Faces)?.surface();
     let contact = Contact {
+        on_face_stands: None,
         face: b.cylinder,
         on_corner: pcurve_of(&arc, &patch, over, res).map_err(CornerError::Pcurve)?,
         on_face: on_cylinder(&arc, cylinder, over, res, budget, stop)?,
@@ -682,10 +750,11 @@ mod tests {
     use scx_num::fmath;
     use scx_nurbs::Approach;
 
-    /// The pin's `make_spec_angle`: walls at turn `theta` about the z axis, base z = 0.
+    /// The pin's `make_spec_angle`: walls standing at `theta` to each other (a turn of `pi -
+    /// theta`) about the z axis, base z = 0.
     fn spec(theta: f64, r: f64, big: f64) -> Tight {
         let h = (core::f64::consts::PI - theta) / 2.0;
-        // n1, n2 symmetric about +x, the turn between the walls theta
+        // n1, n2 symmetric about +x, pi - theta apart
         let n1 = Vec3::new(fmath::cos(h), fmath::sin(h), 0.0);
         let n2 = Vec3::new(fmath::cos(h), -fmath::sin(h), 0.0);
         Tight::new(
@@ -773,26 +842,92 @@ mod tests {
         }
     }
 
-    /// The pin's `closed_form_volume_matches_numerical_integration_and_issue_17346`: the
-    /// 17346 cases' corner volumes, and the patch's closed form against its volume by the
-    /// divergence theorem over the patch and its plane sides.
+    /// The ball rolled along the crease, apart from the patch: its centre at turn `a` about the
+    /// flanks' axes (0 on the base, a quarter turn on the corner cylinder), and the unit
+    /// directions from it to its two contacts.
+    fn ball(t: &Tight, a: f64) -> (Point3, [Vec3; 2]) {
+        let (s, c) = (fmath::sin(a), fmath::cos(a));
+        let u = t.walls.map(|n| t.up * -c - n * s);
+        // at `R - r` from both flanks' axes, which stand at `R` from the base and their walls
+        let b = t.bisector().unwrap() * (1.0 / t.half_turn_cos());
+        let axes = t.axis + t.up * t.big + b * (t.big - t.r);
+        (
+            axes + t.up * -((t.big - t.r) * c) - b * ((t.big - t.r) * s),
+            u,
+        )
+    }
+
+    /// The patch is the ball's own: every point of it at `r` from the centre of the ball that
+    /// touches both flanks there, square to the way the ball rolls, so the patch's normal is the
+    /// ball's radius: on the two seams the flanks' rounds', on the arc the corner cylinder's, at
+    /// the pole the base's. For turns from near none to near a half, `r` from next to nothing, where
+    /// the patch comes to the flanks' mitre, to all but `R`, where it comes to the ball itself.
     #[test]
-    fn closed_form_volumes() {
-        let t = spec(core::f64::consts::FRAC_PI_2, 2.0, 4.0);
-        let (theta, tan) = t.turn();
-        assert!((theta - core::f64::consts::FRAC_PI_2).abs() < 1e-15 && (tan - 1.0).abs() < 1e-15);
-        // r 2 under R 4: (4 / 3)(12 + pi); under R 5: (5 / 3)(21 + pi)
-        let pi = core::f64::consts::PI;
-        assert!((t.corner_volume() - 4.0 * (12.0 + pi) / 3.0).abs() < 1e-12);
-        let t5 = spec(core::f64::consts::FRAC_PI_2, 2.0, 5.0);
-        assert!((t5.corner_volume() - 5.0 * (21.0 + pi) / 3.0).abs() < 1e-12);
-        // the patch's volume: the solid between the patch, the base (z = 0), the cylinder's
-        // vertical face below the arc and the two seam planes; by the divergence theorem with
-        // the field (0, 0, z) only the patch contributes (z = 0 on the base, n_z = 0 on the
-        // vertical sides): V = |∮ z n_z dA| over the patch, by Gauss-Legendre
-        for (theta, r, big) in [(core::f64::consts::FRAC_PI_2, 2.0, 4.0), (1.0, 1.0, 3.0)] {
-            let t = spec(theta, r, big);
+    fn the_patch_is_the_rolled_ball() {
+        for theta in [0.05, 1.0, core::f64::consts::FRAC_PI_2, 2.0, 2.8] {
+            for (r, big) in [
+                (0.3, 0.5),
+                (2.0, 5.0),
+                (0.5, 5.0),
+                (4.0, 5.0),
+                // either side of the resolution from the ball itself, and from the mitre
+                (5.0 - 1e-4, 5.0),
+                (5.0 - 1e-6, 5.0),
+                (1e-4, 5.0),
+                (1e-6, 5.0),
+            ] {
+                let t = spec(theta, r, big);
+                let patch = t.patch().unwrap();
+                for iv in 0..=16 {
+                    let v = f64::from(iv) / 16.0;
+                    // the seam's turn at `v`, off the conic it is
+                    let q = at(&t.seam(0).unwrap(), v);
+                    let n = *t.walls.first().unwrap();
+                    let from = t.axis + t.up * big + n * (big - r);
+                    let a = fmath::atan2((from - q).dot(n), (from - q).dot(t.up));
+                    let (centre, u) = ball(&t, a);
+                    // the way it rolls, off its quarter ellipse
+                    let level = t.bisector().unwrap() * (fmath::cos(a) / t.half_turn_cos());
+                    let along = (t.up * fmath::sin(a) - level)
+                        .normalized()
+                        .unwrap()
+                        .as_vec();
+                    for iu in 0..=16 {
+                        let s = f64::from(iu) / 16.0;
+                        let x =
+                            Point3::from_array(patch.point([s, v], [Approach::Above; 2]).unwrap());
+                        let off = x - centre;
+                        let what = format!("turn {theta} r {r} R {big} at {s} {v}");
+                        assert!(
+                            (off.length() - r).abs() < 1e-12 * big,
+                            "{what}: {}",
+                            off.length()
+                        );
+                        assert!(off.dot(along).abs() < 1e-12 * big, "{what}");
+                        // between its two contacts
+                        let [u0, u1] = u;
+                        let side = u0.cross(u1);
+                        assert!(u0.cross(off).dot(side) >= -1e-12 * big, "{what}");
+                        assert!(off.cross(u1).dot(side) >= -1e-12 * big, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The volume under the patch is the rolled ball's (`scx_testkit::tight_corner`, which slices
+    /// of the space the ball leaves agree with).
+    #[test]
+    fn volume_under_the_patch() {
+        let turned = [core::f64::consts::FRAC_PI_2, 2.0, 1.0];
+        for (turn, (r, big)) in turned
+            .into_iter()
+            .flat_map(|turn| [(0.3, 0.5), (2.0, 5.0), (2.0, 4.0)].map(|x| (turn, x)))
+        {
+            let t = spec(core::f64::consts::PI - turn, r, big);
+            let want = scx_testkit::tight_corner::under_band(big, r, turn);
             let patch = t.patch().unwrap();
+            // the field (0, 0, z): only the patch has a share
             let (x, w) = gauss(48);
             let mut v = 0.0;
             for (&u, &wu) in x.iter().zip(&w) {
@@ -806,10 +941,7 @@ mod tests {
                     v += wu * ws * p(u, s).z * su.cross(sv).z;
                 }
             }
-            assert!(
-                (v.abs() - t.patch_volume()).abs() < 1e-6 * t.patch_volume(),
-                "{v}"
-            );
+            assert!((v.abs() - want).abs() < 1e-6 * want, "{v} {want}");
         }
     }
 

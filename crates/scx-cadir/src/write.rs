@@ -254,6 +254,19 @@ impl<'a> Writer<'a> {
 
     fn body(&mut self, budget: &mut Budget, stop: &Stop) -> Result<(), WriteError> {
         let b = self.b;
+        // perf: one look at both sides of every face of a written body, so that none is left
+        // out: each is a sheet's or bounds a solid that is not all round the body.
+        if let Some(face) = b.faces().find(|f| {
+            !sheet(*f)
+                && !FaceSide::BOTH.iter().any(|&side| {
+                    let region = f.shell(side).region();
+                    region.is_solid() && !region.is_outside()
+                })
+        }) {
+            return Err(WriteError::FaceLeftOut {
+                at: Entity::Face(face.id()),
+            });
+        }
         // The shells with sheet faces or, in a region that is not a solid, wires or lone
         // vertices, each with whether it brings its wires and vertices.
         let mut sheet_shells: Vec<(BrepShell<'_>, bool)> = Vec::new();

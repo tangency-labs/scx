@@ -4893,7 +4893,8 @@ fn shells(
                 known.insert(*root, flip(s));
             }
         }
-        pinch::nest(&mut m.draft, &all, &mirrored, &known, doc, budget, stop)?;
+        let under = (doc, m.proofs);
+        pinch::nest(&mut m.draft, &all, &mirrored, &known, under, budget, stop)?;
         unused(m, &claimed);
     }
     Ok(())

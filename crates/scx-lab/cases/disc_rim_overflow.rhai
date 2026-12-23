@@ -42,6 +42,10 @@ if blend != "none" {
         chamfer(body, between(cyl, top), r, #{ overflow: overflow })
     };
     expect(out, #{ check: "clean" });
+    // Within the wall's height the blend is one face across the bite, with one seam, wherever the
+    // bite and the wall's own seam stand (row PF7072): the top, the bottom, the wall, the bite and
+    // the blend.
+    if b > 0.0 && r < h { expect(out, #{ faces: 5, edges: 9, vertices: 6 }); }
     show(out);
 }
 

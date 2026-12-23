@@ -175,7 +175,7 @@ impl Fillet {
             });
         };
         let (sa, sb) = (sa?, sb?);
-        let sec = circle_across(&across, size, res)?;
+        let sec = circle_across(&across, &size, res)?;
         let (smooth, order) = match section {
             Section::Circle => (false, 2),
             Section::Smooth { order, .. } => (true, smooth_order(order)),
@@ -229,7 +229,7 @@ impl Fillet {
         };
         // The exact classes first (80 §16): where the round is one, it is the closed form.
         let exact = match (&blend, smooth) {
-            (Some(b), false) => exact_round(b, &ends, [&sa, &sb], size, section, cx)?,
+            (Some(b), false) => exact_round(b, &ends, [&sa, &sb], b.size(), section, cx)?,
             _ => None,
         };
         if let Edge::Straight(_) = edge
@@ -596,12 +596,12 @@ fn interior(
 }
 
 /// The section's circle across the edge at its middle.
-fn circle_across(across: &Across, size: Size, res: f64) -> Result<Ball, SheetBlendError> {
+fn circle_across(across: &Across, size: &Size, res: f64) -> Result<Ball, SheetBlendError> {
     let [ia, ib] = across.inward;
     let cos = ia.dot(ib).clamp(-1.0, 1.0);
     let theta = fmath::acos(cos);
     let half = 0.5 * theta;
-    let radius = match size {
+    let radius = match *size {
         Size::Constant(r) => r.mm(),
         Size::ChordWidth(c) => {
             let c = c.mm();
@@ -968,7 +968,7 @@ fn exact_round(
     blend: &Blend,
     e: &Ends<'_>,
     sheets: [&Surface; 2],
-    size: Size,
+    size: &Size,
     section: Section,
     cx: &Cx<'_>,
 ) -> Result<Option<ExactRound>, SheetBlendError> {

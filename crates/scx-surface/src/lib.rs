@@ -261,13 +261,13 @@ pub use procedural::{
     OFFSET_FIT_RELATIVE, Offset, OffsetProof, OffsetWritten, PathMotion, Place, Procedural,
     ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, Rail, RailPiece, Revolution,
     RevolutionTwin, RevolvedError, RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewLine,
-    ScrewedError, ScrewedOffset, SectionFault, Separator, Sweep, WholeBox, as_screw,
+    ScrewedError, ScrewedOffset, SectionFault, Separator, Smoothness, Sweep, WholeBox, as_screw,
     collapses_everywhere, continued_along_meridian, continued_along_profile, controls_in_meridian,
     fit_floor, meridian_rail, net_revolution, net_screw, offset_revolved, offset_screwed,
     revolution_axis, revolution_twin, same_revolution, screw_line,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
-pub use read::{one_period, read_as};
+pub use read::{one_period, read_as, read_stated};
 pub use recognize::{
     Candidate, NormalSide, RecognizeKinds, Recognized, RevolvedShape, RuledShape, Rulings,
     SurfaceShape, Written, candidates, normals_oppose, recognize, recognize_kinds,

@@ -45,6 +45,7 @@
 
 use scx_brep::{Brep, EntityKind, Face, FaceId, FaceSide, UvSide};
 use scx_curve::{Curve, Line};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
@@ -660,7 +661,9 @@ fn ray_rise(
     let uv_box = f
         .uv_box()
         .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: f.id() }))?;
-    let (target, _) = read_as(f.surface(), &uv_box, body.resolution().zone().mm());
+    let zone = body.resolution().zone().mm();
+    let (target, _) = read_as(f.surface(), &uv_box, zone, Proofs::Prove, budget, stop)
+        .map_err(|e| BodyqError::of_surface(e, f.id()))?;
     let ray_err = BodyqError::Defect(BodyqDefect::Ray);
     let fire = |origin: Point3, budget: &mut Budget| -> Result<f64, BodyqError> {
         stop.check()?;

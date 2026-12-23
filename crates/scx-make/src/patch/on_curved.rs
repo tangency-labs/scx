@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Cross derivatives exactly tangent to a curved neighbour ([`Neighbour::Cone`],
-//! [`Neighbour::Sphere`]) along a side of [`super::n_sided_tangent`].
+//! [`Neighbour::Sphere`], [`Neighbour::Ball`]) along a side of [`super::n_sided_tangent`].
 //!
 //! A plane's or a cylinder's tangency is linear and the same along a side, so a cubic
 //! between tangent ends is tangent throughout. A cone's or a sphere's normal turns along the
@@ -8,7 +8,8 @@
 //! tangent at every point: for the side `C = (X, w)`,
 //! - `C'`, whose point part `(w X' - w' X) / w^2` is the side's tangent;
 //! - `(N x T, 0)`, `T = w X' - w' X` and `N` the neighbour's normal at `C` (homogeneous,
-//!   linear in `C`): square to the normal;
+//!   linear in `C`, less `w` times the centre's cubic beside a rolling ball): square to the
+//!   normal;
 //! - `C`, whose point part is zero;
 //!
 //! `D = a C' + b (N x T, 0) + c C`, with `a`, `b` and `c` the cubics that take the given
@@ -24,6 +25,8 @@
 
 use scx_algo::bernstein::{Bernstein2, Bernstein3};
 use scx_nurbs::NurbsCurve;
+
+use scx_num::vector3d::{Point3, Vec3};
 
 use super::hermite::bezier;
 use super::{H, Neighbour, PatchError, defect};
@@ -89,8 +92,83 @@ pub(super) fn normal_h(nb: &Neighbour, h: H) -> Option<[f64; 3]> {
                 q[2] - along * axis.z,
             ])
         }
-        Neighbour::Plane { .. } | Neighbour::Cylinder { .. } | Neighbour::Sweep { .. } => None,
+        Neighbour::Plane { .. }
+        | Neighbour::Cylinder { .. }
+        | Neighbour::Sweep { .. }
+        | Neighbour::Ball { .. } => None,
     }
+}
+
+/// The blossom of the cubic Bezier `c` at `t`: its value where all three are one.
+fn blossom(c: &[Point3; 4], t: [f64; 3]) -> Point3 {
+    let mix = |a: Point3, b: Point3, t: f64| {
+        Point3::new(
+            (1.0 - t) * a.x + t * b.x,
+            (1.0 - t) * a.y + t * b.y,
+            (1.0 - t) * a.z + t * b.z,
+        )
+    };
+    let [c0, c1, c2, c3] = *c;
+    let [r, s, t] = t;
+    let (a, b, d) = (mix(c0, c1, r), mix(c1, c2, r), mix(c2, c3, r));
+    mix(mix(a, b, s), mix(b, d, s), t)
+}
+
+/// The cubic Bezier `c`'s point and derivative at `t`.
+pub(super) fn centre_at(c: &[Point3; 4], t: f64) -> (Point3, Vec3) {
+    let d = (blossom(c, [t, t, 1.0]) - blossom(c, [t, t, 0.0])) * 3.0;
+    (blossom(c, [t; 3]), d)
+}
+
+/// The neighbour's normal at the side's homogeneous point `p` of parameter `t`, and its
+/// derivative along the side, whose own is `dp`: [`normal_h`] of each, or beside a ball
+/// `X - w C` and its derivative. `None` as [`normal_h`]'s.
+fn normal_jet(nb: &Neighbour, t: f64, p: H, dp: H) -> Option<[[f64; 3]; 2]> {
+    let Neighbour::Ball { centre } = nb else {
+        return Some([normal_h(nb, p)?, normal_h(nb, dp)?]);
+    };
+    let (c, dc) = centre_at(centre, t);
+    let (w, dw) = (p[3], dp[3]);
+    Some([
+        [p[0] - w * c.x, p[1] - w * c.y, p[2] - w * c.z],
+        [
+            dp[0] - dw * c.x - w * dc.x,
+            dp[1] - dw * c.y - w * dc.y,
+            dp[2] - dw * c.z - w * dc.z,
+        ],
+    ])
+}
+
+/// The neighbour's normal along the one-piece side of homogeneous parts `xyz` and `w` and
+/// control points `pts`, as a polynomial: [`normal_h`] of the control points, or beside a ball
+/// `X - w C`, three degrees higher.
+fn normal_along(
+    nb: &Neighbour,
+    pts: &[H],
+    xyz: &Bernstein3,
+    w: &Bernstein2,
+) -> Result<Option<Bernstein3>, PatchError> {
+    let poly = |d: usize, c: Vec<f64>| Bernstein2::new(d, 0, c).map_err(bern);
+    if let Neighbour::Ball { centre } = nb {
+        let part = |f: fn(&Point3) -> f64| poly(3, centre.iter().map(f).collect());
+        let c = Bernstein3::new(part(|c| c.x)?, part(|c| c.y)?, part(|c| c.z)?);
+        let wc = c.mul_each(w).map_err(bern)?;
+        return Ok(Some(xyz.sub(&wc).map_err(bern)?));
+    }
+    let Some(normals) = pts
+        .iter()
+        .map(|&q| normal_h(nb, q))
+        .collect::<Option<Vec<[f64; 3]>>>()
+    else {
+        return Ok(None);
+    };
+    let d = pts.len().saturating_sub(1);
+    let part = |f: fn(&[f64; 3]) -> f64| poly(d, normals.iter().map(f).collect());
+    Ok(Some(Bernstein3::new(
+        part(|q| q[0])?,
+        part(|q| q[1])?,
+        part(|q| q[2])?,
+    )))
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -109,10 +187,11 @@ fn against(a: H, p: H) -> [f64; 3] {
 
 /// The twist `tau` at an end of a side beside the curved `nb` moved along the normal there so
 /// that the derivative across the side, `d` at that end, stays tangent to first order along
-/// it: `p` and `dp` the side's homogeneous point and derivative there (module docs). `tau`
+/// it: `p` and `dp` the side's homogeneous point and derivative there, at the parameter `t`
+/// of the side (module docs). `tau`
 /// unchanged where the neighbour is not curved or its normal vanishes there.
-pub(super) fn twist_on(nb: &Neighbour, p: H, dp: H, d: H, tau: H) -> H {
-    let (Some(n), Some(dn)) = (normal_h(nb, p), normal_h(nb, dp)) else {
+pub(super) fn twist_on(nb: &Neighbour, t: f64, p: H, dp: H, d: H, tau: H) -> H {
+    let Some([n, dn]) = normal_jet(nb, t, p, dp) else {
         return tau;
     };
     let w = p[3];
@@ -202,24 +281,14 @@ pub(super) fn tangent_field(
         return Ok(None);
     };
     let pts = side.points();
-    let normals: Option<Vec<[f64; 3]>> = pts.iter().map(|&q| normal_h(nb, q)).collect();
-    let Some(normals) = normals else {
+    // beside a ball the normal's degree is three more than the side's, and so is the field's
+    if matches!(nb, Neighbour::Ball { .. }) && 3 * (pts.len() - 1) + 5 > scx_nurbs::MAX_DEGREE {
+        return Ok(None);
+    }
+    let xyz = Bernstein3::new(x.clone(), y.clone(), z.clone());
+    let Some(n) = normal_along(nb, pts, &xyz, &w)? else {
         return Ok(None);
     };
-    let d = pts.len() - 1;
-    let ncomp = |k: usize| {
-        Bernstein2::new(
-            d,
-            0,
-            normals
-                .iter()
-                .map(|q| q.get(k).copied().unwrap_or(0.0))
-                .collect(),
-        )
-        .map_err(bern)
-    };
-    let n = Bernstein3::new(ncomp(0)?, ncomp(1)?, ncomp(2)?);
-    let xyz = Bernstein3::new(x.clone(), y.clone(), z.clone());
     let dxyz = xyz.deriv_u();
     let dw = w.deriv_u();
     // T = w X' - w' X

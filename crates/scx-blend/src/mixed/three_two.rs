@@ -683,6 +683,7 @@ pub(crate) fn corner(
     }
     // the contact fv2 to fv0 on the extended round's side face, along Eu's line
     let contact = Contact {
+        on_face_stands: None,
         face: re.side,
         on_corner: iso([1.0, 0.0], [1.0, 1.0])?,
         on_face: on_support,
@@ -2336,6 +2337,7 @@ pub(crate) fn after(
     }
     // the finished round cut along its rib fv1 to fv0, and the side fv2 to fv0 on the side
     let cut = Contact {
+        on_face_stands: None,
         face: round,
         on_corner: iso([0.0, 0.0], [0.0, 1.0])?,
         on_face: on_c,
@@ -2343,6 +2345,7 @@ pub(crate) fn after(
         over: unit,
     };
     let contact = Contact {
+        on_face_stands: None,
         face: side,
         on_corner: iso([1.0, 0.0], [1.0, 1.0])?,
         on_face: on_support,

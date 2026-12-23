@@ -40,6 +40,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
+use scx_testkit::tight_corner::holds;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -142,17 +143,17 @@ fn rounds_past_half_the_earlier_radius() {
 }
 
 /// Past the earlier radius the ball no longer turns about the r3 cylinder: the round's two
-/// flanks end on a plane cut and a rational biquadratic patch with a pole bridges the corner
-/// (#17346, the pin's tight corner). Removed: the corner `A(R)` along the straight lengths
-/// `17 + 27` less the `R - 3` each flank gives up to the patch, and the patch's
-/// `(R / 3) (R^2 - A(3))` (the 17346 convex closed form, continuous with the spindle at 3).
+/// flanks end on a plane cut and the r3 round's ball rolled along the flanks' crease joins them
+/// (#17346's corner; row `PF7558`: the pin's patch there is no ball's). Removed: the corner `A(R)`
+/// along the straight lengths `17 + 27` less the `R - 3` each flank gives up to the corner, and what
+/// the corner holds (`scx_testkit::tight_corner`; continuous with the spindle at 3).
 #[test]
 fn past_the_earlier_radius_bridges_the_corner() {
     let (b, chain) = rounded();
     let before = 24_000.0 - 40.0 * corner(3.0);
     for big in [3.5, 5.0] {
         let built = round(&b, &chain, big).unwrap_or_else(|e| panic!("R {big}: {e:?}"));
-        let removed = (50.0 - 2.0 * big) * corner(big) + big / 3.0 * (big * big - corner(3.0));
+        let removed = (50.0 - 2.0 * big) * corner(big) + holds(big, 3.0, FRAC_PI_2);
         let want = before - removed;
         let got = vol(&built);
         assert!(
@@ -186,7 +187,7 @@ fn past_the_earlier_radius_bridges_a_nurbs_corner_cylinder() {
     let before = 24_000.0 - 40.0 * corner(3.0);
     for big in [3.5, 5.0] {
         let built = round(&b, &chain, big).unwrap_or_else(|e| panic!("R {big}: {e:?}"));
-        let removed = (50.0 - 2.0 * big) * corner(big) + big / 3.0 * (big * big - corner(3.0));
+        let removed = (50.0 - 2.0 * big) * corner(big) + holds(big, 3.0, FRAC_PI_2);
         let want = before - removed;
         let got = vol(&built);
         assert!(

@@ -20,8 +20,9 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::curvature::{inner_jump, outer_jump};
 use super::hermite::{Hermite, add, bezier, end_derivatives, hermite, hermite_net, scale, sub};
-use super::join::{Edge, facing_against, outer_tangency, tangency};
+use super::join::{Beside, Edge, facing_against, outer_tangency, tangency};
 use super::on_curved::{off_apex, tangent_field, twist_on};
+use super::rolling::Rolling;
 use super::{
     ArcForm, CurvatureJump, CurvedFaces, H, InnerJoin, MAX_SIDES, MIN_SIDES, NSidedFaces,
     Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Tangency,
@@ -232,6 +233,7 @@ fn tangent(
                     && slope.is_finite()
             }
             Neighbour::Sphere { centre } => ok(Vec3::new(centre.x, centre.y, centre.z)),
+            Neighbour::Ball { centre } => centre.iter().all(|c| ok(c.to_vec())),
         };
         if !valid {
             return Err(PatchError::Refused(PatchRefusal::Neighbour(k)));
@@ -242,6 +244,7 @@ fn tangent(
         patches,
         half_a,
         half_b,
+        rolling,
     } = build(sides, Some(neighbours), doc, budget, stop)?;
     let n = sides.len();
     let mut outer = Vec::with_capacity(n);
@@ -258,9 +261,13 @@ fn tangent(
         ) else {
             return Err(defect("a side's faces"));
         };
-        let flipped = facing_against(this, [0.0, 0.0], Edge::Bottom, nb)?;
-        let a = outer_tangency(before, Edge::Right, nb, flipped, budget, stop)?;
-        let b = outer_tangency(this, Edge::Bottom, nb, flipped, budget, stop)?;
+        let [nb_a, nb_b] = match rolling.get(k).and_then(Option::as_ref) {
+            Some(field) => [0.0, 0.5].map(|from| Beside::Rolling { field, from }),
+            None => [Beside::Kind(nb); 2],
+        };
+        let flipped = facing_against(this, [0.0, 0.0], Edge::Bottom, nb_b)?;
+        let a = outer_tangency(before, Edge::Right, nb_a, flipped, budget, stop)?;
+        let b = outer_tangency(this, Edge::Bottom, nb_b, flipped, budget, stop)?;
         outer.push(OuterJoin {
             edges: [ea, eb],
             faces: [fa, fb],
@@ -305,6 +312,8 @@ struct Built {
     patches: Vec<NurbsSurface<3>>,
     half_a: Vec<EdgeId>,
     half_b: Vec<EdgeId>,
+    /// The field each side beside a ball is proved against, `None` beside any other neighbour.
+    rolling: Vec<Option<Rolling>>,
 }
 
 /// The working of [`n_sided`] and [`n_sided_tangent`]: with `neighbours`, each middle's lead
@@ -322,6 +331,33 @@ fn build(
     }
     let zone = doc.resolution().zone().mm();
     let work = looped(sides, zone, ArcForm::Exact, true)?;
+    // The neighbours as the loop runs: a ball's centre turned with its side. One that stands
+    // still makes a sphere's patch, and is proved against the same field as any ball.
+    let mut rolling = vec![None; n];
+    let as_run = neighbours
+        .map(|nbs| -> Result<Vec<Neighbour>, PatchError> {
+            let mut run = nbs.to_vec();
+            for (j, ((nb, side), field)) in run.iter_mut().zip(&work).zip(&mut rolling).enumerate()
+            {
+                if side.turned {
+                    *nb = nb.reversed();
+                }
+                let Neighbour::Ball { centre } = *nb else {
+                    continue;
+                };
+                *field = Rolling::new(side, nb)?;
+                if field.is_none() {
+                    return Err(PatchError::Unsupported(PatchUnsupported::BallSide(j)));
+                }
+                let [first, ..] = centre;
+                if centre.iter().all(|c| *c == first) {
+                    *nb = Neighbour::Sphere { centre: first };
+                }
+            }
+            Ok(run)
+        })
+        .transpose()?;
+    let neighbours = as_run.as_deref();
     // a cone has no normal at its apex: a side beside one is held off it
     if let Some(nbs) = neighbours {
         for (j, (side, nb)) in work.iter().zip(nbs).enumerate() {
@@ -413,8 +449,9 @@ fn build(
             leads.get(j),
             b.points().first(),
         ) {
-            ahead = twist_on(nb, p, b0, lead, ahead);
-            behind = twist_on(nb, p, scale(-1.0, a1), lead, behind);
+            let [lower, upper] = nb.halves();
+            ahead = twist_on(&upper, 0.0, p, b0, lead, ahead);
+            behind = twist_on(&lower.reversed(), 0.0, p, scale(-1.0, a1), lead, behind);
         }
         // The cubic into each patch from its own data; the G1 sum gives the other patch a
         // quartic for it. Each takes the mean of its own cubic and what the other's leaves it,
@@ -444,8 +481,12 @@ fn build(
         ) else {
             return Err(defect("a patch's sides"));
         };
-        let beside = |k: usize| neighbours.and_then(|nbs| nbs.get(k)).map(|nb| (k, nb));
-        patches.push(patch(b, a, li, lj, dl, mj, [beside(i), beside(j)])?);
+        // side i's upper half and side j's lower one
+        let beside = |k: usize, half: usize| {
+            let nb = neighbours.and_then(|nbs| nbs.get(k))?;
+            nb.halves().get(half).map(|nb| (k, *nb))
+        };
+        patches.push(patch(b, a, li, lj, dl, mj, [beside(i, 1), beside(j, 0)])?);
     }
     let Sheet {
         body,
@@ -507,10 +548,11 @@ fn build(
         patches,
         half_a,
         half_b,
+        rolling,
     })
 }
 
-/// The homogeneous derivative `d` at the point `p` of a side, projected onto `neighbour`'s
+/// The homogeneous derivative `d` at the point `p` of a side, its middle, projected onto `neighbour`'s
 /// tangent directions there: its point part `E = d_xyz - d_w p` is what the derivative of
 /// the projected curve is a positive multiple of. On a plane of normal `n`, `E` less its part
 /// along `n` (`d_xyz` moved by that, `d_w` kept): `(d_xyz - d_w P) . n = 0` then holds at
@@ -532,9 +574,9 @@ fn tangent_to(neighbour: &Neighbour, p: Point3, d: H) -> H {
             let k = e.dot(axis) / axis.dot(axis);
             [k * axis.x, k * axis.y, k * axis.z, 0.0]
         }
-        Neighbour::Cone { .. } | Neighbour::Sphere { .. } => {
-            // the tangent plane at `p`, as a plane's of the normal there
-            let normal = neighbour.surface_normal(p).unwrap_or(e);
+        Neighbour::Cone { .. } | Neighbour::Sphere { .. } | Neighbour::Ball { .. } => {
+            // the tangent plane at `p`, the side's middle, as a plane's of the normal there
+            let normal = neighbour.normal_on_side(p, 0.5).unwrap_or(e);
             let nn = normal.dot(normal);
             if nn.is_nan() || nn <= 0.0 {
                 return d;
@@ -676,7 +718,7 @@ fn patch(
     next: &NurbsCurve<4>,
     dl: &NurbsCurve<4>,
     minus: &NurbsCurve<4>,
-    beside: [Option<(usize, &Neighbour)>; 2],
+    beside: [Option<(usize, Neighbour)>; 2],
 ) -> Result<NurbsSurface<3>, PatchError> {
     let top = unit(&next.reversed())?;
     let across_top = unit(&minus.reversed())?;
@@ -697,14 +739,14 @@ fn patch(
     if let (Some((_, nbb)), Some((_, nba)), Some(&pb), Some(&pa)) =
         (on_bottom, on_right, b.points().last(), a.points().first())
     {
-        t10 = twist_on(nbb, pb, bd1, ad0, t10);
-        t10 = twist_on(nba, pa, ad0, bd1, t10);
+        t10 = twist_on(&nbb, 1.0, pb, bd1, ad0, t10);
+        t10 = twist_on(&nba, 0.0, pa, ad0, bd1, t10);
     }
-    let field = |side: &NurbsCurve<4>, on: Option<(usize, &Neighbour)>, ends, twists| {
+    let field = |side: &NurbsCurve<4>, on: Option<(usize, Neighbour)>, ends, twists| {
         let [p0, p1]: [H; 2] = ends;
         let [m0, m1]: [H; 2] = twists;
         match on {
-            Some((k, nb)) => tangent_field(side, nb, ends, twists)?
+            Some((k, nb)) => tangent_field(side, &nb, ends, twists)?
                 .ok_or(PatchError::Unsupported(PatchUnsupported::CurvedSide(k))),
             None => hermite(p0, m0, p1, m1),
         }

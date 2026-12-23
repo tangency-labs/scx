@@ -44,6 +44,29 @@ pub struct ReadOptions {
     /// edges ([`ProvedTo`], PF2387). Every build acts on it, through
     /// [`ImportedBody::proved_to`].
     pub proved_to: ProvedTo,
+    /// What a surface model of closed shells is read as ([`ClosedModels`], PF7473).
+    pub closed_models: ClosedModels,
+}
+
+/// What a `SHELL_BASED_SURFACE_MODEL` whose shells are all `CLOSED_SHELL`s is read as, where
+/// they close.
+///
+/// By ISO 10303-42 such a model states no material, but many systems write their solids that
+/// way, and nothing in the file says which was meant. The caller may know: this crate's
+/// writer ([`crate::write`]) and `scx-iges`'s write a solid as a solid and only a closed
+/// surface as such a model, so for a file its own system wrote (by the
+/// header's `FILE_NAME`) [`ClosedModels::Surfaces`] gives back the body written. The pin asks
+/// the same of the header (`own_file`, #35269).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClosedModels {
+    /// The solid each shell encloses. The default.
+    #[default]
+    Solids,
+    /// The surface: each shell bounds a region that holds no material. A model with open
+    /// shells beside closed ones is read as under [`ClosedModels::Solids`] (the pin's rule:
+    /// its writer and this crate's never write one).
+    Surfaces,
 }
 
 /// How tight the build proves the gaps of a body's edges to their faces and of its vertices
@@ -109,6 +132,13 @@ impl ReadOptions {
     #[must_use]
     pub const fn proving_to(mut self, proved_to: ProvedTo) -> Self {
         self.proved_to = proved_to;
+        self
+    }
+
+    /// These options, reading a surface model of closed shells as `closed_models` says.
+    #[must_use]
+    pub const fn reading_closed_models(mut self, closed_models: ClosedModels) -> Self {
+        self.closed_models = closed_models;
         self
     }
 }
@@ -277,7 +307,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         }
         let context = resolve(Some(rep.entity), rep.context)?;
         for (item, kind) in listed {
-            let planned = skeleton::body(ex, item.entity, kind);
+            let planned = skeleton::body(ex, item.entity, kind, opts.closed_models);
             plan(item.entity, &item.name, Some(rep.entity), context, planned);
         }
     }
@@ -309,7 +339,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                     .and_then(Param::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                let planned = skeleton::unlisted_body(ex, id, kind);
+                let planned = skeleton::unlisted_body(ex, id, kind, opts.closed_models);
                 plan(id, &name, None, context, planned);
             }
         }

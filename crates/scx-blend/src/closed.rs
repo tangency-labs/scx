@@ -968,7 +968,7 @@ pub(crate) fn run(
     let Ok(pair) = <[Support; 2]>::try_from(made) else {
         return Ok(None);
     };
-    let out = Blend::new(pair, spine.clone(), blend.size(), blend.section())
+    let out = Blend::new(pair, spine.clone(), blend.size().clone(), blend.section())
         .map_err(|cause| TraceError::Blend { cause })?;
     // a run with no analytic round is closed form only on a mitre seam's exact rails, or a
     // conic section turning about its circle spine's axis (row `SD32`): its face is the net

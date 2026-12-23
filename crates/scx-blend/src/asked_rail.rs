@@ -51,9 +51,12 @@ use crate::{Chamfer, Size};
 pub(crate) enum Asked {
     /// Within the zone of it all along: the rail is to be that edge.
     Within,
-    /// Farther than the zone from it somewhere: a strip of the face is to stay.
+    /// Farther than the zone from it somewhere, or not told from that by the roundings of the
+    /// stored numbers alone (an enclosure about the zone no wider than [`NEAR`] of it, row
+    /// `PF7133`): a strip of the face is to stay. A strip is given up only where it is proved
+    /// within the zone, and one kept is then no narrower than the zone less that share.
     Past,
-    /// The enclosure of the distance holds the zone: not decided.
+    /// The enclosure of the distance holds the zone and is wider than that: not decided.
     Open(Bracket),
 }
 
@@ -250,6 +253,9 @@ pub(crate) fn stands(
     };
     Ok(match stood {
         [Some(Asked::Past), _] | [_, Some(Asked::Past)] => Some(Asked::Past),
+        [Some(Asked::Open(g)), _] | [_, Some(Asked::Open(g))] if g.width() <= NEAR * zone => {
+            Some(Asked::Past)
+        }
         [Some(open @ Asked::Open(_)), _] | [_, Some(open @ Asked::Open(_))] => Some(open),
         [Some(Asked::Within), Some(Asked::Within)] => Some(Asked::Within),
         _ => None,

@@ -148,6 +148,34 @@ fn a_query_on_16384_patches_reaches_a_handful_and_no_patch_is_nearer() {
     }
 }
 
+/// Proved farther than a distance just under the certified nearest one, never than one just
+/// over it, on every kind of net.
+#[test]
+fn a_point_is_farther_than_just_under_its_distance_and_not_than_just_over() {
+    let stop = Stop::new();
+    let mut rng = Rng::new(0x7134);
+    let mut proved = 0;
+    for n in randoms(0x7134) {
+        for _ in 0..4 {
+            let p = Point3::new(
+                3.0 * rng.next_signed_unit(),
+                3.0 * rng.next_signed_unit(),
+                3.0 * rng.next_signed_unit(),
+            );
+            let budget = &mut Budget::unlimited();
+            let (inv, gap) = invert_gapped(&n, p, None, None, 0.0, budget, &stop).unwrap();
+            let d = inv.foot().distance;
+            if d < 1e-3 {
+                continue;
+            }
+            let near = (d - gap) * (1.0 - 1e-6);
+            proved += usize::from(all_farther_than(&n, p, near, budget, &stop).unwrap());
+            assert!(!all_farther_than(&n, p, d * (1.0 + 1e-9), budget, &stop).unwrap());
+        }
+    }
+    assert!(proved > 200, "{proved}");
+}
+
 /// Row SD157: a search asked to a wider gap (as a gap bracket searched to a width asks)
 /// certifies that gap and no less: nothing of the surface is nearer than its foot less the
 /// gap, its foot is within that gap of the exact search's, and it spends no more units.
@@ -547,4 +575,41 @@ fn a_sampled_foot_of_a_point_on_a_random_surface_misses_no_more_than_the_pins() 
     }
     assert_eq!(total, 4200);
     assert!(off <= 290, "{off} of {total} off the surface");
+}
+
+/// [`all_farther_than`] says yes only of points whose nearest is farther, says it of the plainly
+/// far ones, and on a point of the surface stops at the first point within reach: it costs far
+/// less than the nearest point does.
+#[test]
+fn a_surface_is_told_farther_than_a_distance_at_less_than_its_foots_cost() {
+    let stop = Stop::new();
+    let mut rng = Rng::new(0x7134);
+    let (mut asked, mut far, mut told, mut dear) = (0, 0, 0, [0_u64; 2]);
+    for n in randoms(0x7134) {
+        let (lo, hi) = (n.domain().min(), n.domain().max());
+        for off in [0.0, 0.0, 1e-3, 0.3] {
+            let uv = [
+                lo.x + (hi.x - lo.x) * rng.next_f64(),
+                lo.y + (hi.y - lo.y) * rng.next_f64(),
+            ];
+            let p = Point3::from(n.point(uv, ABOVE).unwrap()) + Vec3::splat(off);
+            let d = 1e-5;
+            let (mut a, mut b) = (Budget::unlimited(), Budget::unlimited());
+            let said = all_farther_than(&n, p, d, &mut a, &stop).unwrap();
+            let (inv, gap) = invert_gapped(&n, p, None, None, 1e-9, &mut b, &stop).unwrap();
+            let nearest = inv.foot().distance;
+            assert!(!said || nearest > d, "{nearest}");
+            if off == 0.0 {
+                assert!(!said);
+                asked += 1;
+                dear = [dear[0] + a.used(), dear[1] + b.used()];
+            } else if nearest - gap > 3.0 * d {
+                far += 1;
+                told += usize::from(said);
+            }
+        }
+    }
+    assert!(asked > 80 && far > 80, "{asked} {far}");
+    assert!(10 * told >= 9 * far, "{told} of {far}");
+    assert!(2 * dear[0] < dear[1], "{dear:?}");
 }

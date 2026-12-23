@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point design
   note The design (r 5, ramp 30, crease 20, gap 0). Both kernels end the round under the ramp plane continued: 167.795209 removed from 37654.554357. Intended, the selected edge's round over the crease onto the ramp: 186.692426 removed, V 37467.861931, an approximate check to 0.01. Convert to truth by hand, only once the_ball_rides_onto_the_ramp passes whole (volume, contact lines, kept ramp).

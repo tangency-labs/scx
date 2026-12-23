@@ -36,14 +36,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
-use scx_local::{LocalError, delete_faces};
+use scx_local::{GapCause, LocalError, delete_faces};
 use scx_num::expansion::Expansion as E;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector3d::{Alignment, Point3, Vec3};
 use scx_surface::Surface;
 
-use crate::error::{OffsetError, OffsetUnsupported};
+use crate::error::{OffsetError, OffsetUnsupported, TopologyCause};
 use crate::join::Offset;
 
 /// `body` with the branches that the inward offset of `asks` erodes away whole deleted, or
@@ -96,6 +96,9 @@ pub(crate) fn without_branches(
         LocalError::Refused(_) | LocalError::Unsupported(_) => {
             OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
                 faces: gone.clone(),
+                cause: gone
+                    .first()
+                    .map(|&face| TopologyCause::Gap(GapCause::FaceCloses { face })),
             })
         }
         LocalError::Stopped => OffsetError::Stopped,

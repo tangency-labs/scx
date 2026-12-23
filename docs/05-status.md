@@ -1088,6 +1088,17 @@ place leaves that table in the change that does.
 
 Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decisions `Proofs::Sample` takes by the pin's samples; not parity debt, and not counted above. The kinds above (class `pending`) are where Prove is still softened.
 
+### `LawArcLength`
+
+- Proof owed: a certified enclosure of the map and its first two derivatives over every piece, from brackets of the prefix and total lengths on the original curve (`scx_curve::Curve::length_bracket`, `scx_nurbs::NurbsCurve::length_bracket`) with outward normalisation, and the law's value, slope and fit bounds widened by the map's error.
+- Pin method: `solidcore::blend::fillet_law::arc_length::ArcLengthMap::for_edge` (`solidcore-kernel/src/blend/fillet_law/arc_length.rs:185`)
+- Sites: 2: `scx-blend/src/geom.rs (sampled_net)`, `scx-blend/src/insert.rs (blend_lawful)`
+- Cases: none
+
+## Deferred proofs and sample sites (research 99, 105)
+
+Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decisions `Proofs::Sample` takes by the pin's samples; not parity debt, and not counted above. The kinds above (class `pending`) are where Prove is still softened.
+
 ### `BlendNet`
 
 - Class: `bound(in_place)`

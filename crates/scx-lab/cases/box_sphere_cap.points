@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point unblended
   note The cube and the sphere in common, no blend: 6 planes and 8 sphere triangles (closed form in tests/ext.rs).
@@ -283,7 +283,8 @@ point ball_14_round_0_25
   expect match
 
 point ball_14_round_0_25_nurbs
-  note NURBS twin of ball_14_round_0_25: R 14, round 0.25: 6 whole rings, not touching (closed form 7673.377660).
+  note NURBS twin of ball_14_round_0_25: R 14, round 0.25: 6 whole rings, not touching (closed form 7673.377660). Known failure: the twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected). Not a point the pin wins: scx misses the case's face count here, and the pin's body, with 16 faces, passes the pin's own check and is held to no count.
+  row PF7235
   mode sample
   param R 14.0
   param blend round
@@ -294,9 +295,10 @@ point ball_14_round_0_25_nurbs
   param y 0.0
   param z 0.0
   pin {"area":2157.5282978637165,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7673.377659908232}
-  expect match
-  twin scx PF6041 patches right=both
-  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
+  expect known
+  scx {"area":2157.527290987802,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":7673.377625826441}
+  twin scx PF7235 verdict,patches right=analytic
+  equivalence required the images are the same faces, so the blend is one solid with one face for each ring
 
 point ball_14_chamfer
   note R 14, chamfer 1: past 0.143 neighbouring chamfers cross. scx cuts them where they meet, a sharp line, 7559.811157 (tests/ext.rs); the pin refuses.
@@ -346,7 +348,8 @@ point ball_14_chamfer_0_1
   expect match
 
 point ball_14_chamfer_0_1_nurbs
-  note NURBS twin of ball_14_chamfer_0_1: R 14, chamfer 0.1: 6 whole rings, not touching.
+  note NURBS twin of ball_14_chamfer_0_1: R 14, chamfer 0.1: 6 whole rings, not touching. Known failure: the twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected). That its chamfer is another solid is row PF6008.
+  row PF7235
   mode sample
   param R 14.0
   param blend chamfer
@@ -357,11 +360,13 @@ point ball_14_chamfer_0_1_nurbs
   param y 0.0
   param z 0.0
   pin {"area":2155.7827438025593,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7672.540287589098}
-  expect match
+  expect known
+  scx {"area":2155.7839523385346,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":7672.540254431914}
   wrong pin
-  twin scx PF6008 patches,shape right=analytic
+  twin scx PF7235 verdict,patches right=analytic
+  twin scx PF6008 shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs undecided-shape right=analytic
-  equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
+  equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
 
 point caps_cross_chamfer
   note Brett's report 20261222T205850Z-aa3f4800: the six circles stand 1.53 apart on the ball, so chamfers of 1 cross (from 0.764 on). scx cuts them where they meet, a sharp line: 20 faces, 7289.082299 (by integration); the pin refuses.
@@ -632,7 +637,8 @@ point ball_12_round
   expect match
 
 point ball_12_round_nurbs
-  note NURBS twin of ball_12_round: R 12, the 6 circles rounded 1 (closed form 6381.343798, tests/ext.rs).
+  note NURBS twin of ball_12_round: R 12, the 6 circles rounded 1 (closed form 6381.343798, tests/ext.rs). Known failure: the twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected). Not a point the pin wins: scx misses the case's face count here, and the pin's body, with 16 faces, passes the pin's own check and is held to no count.
+  row PF7235
   mode sample
   param R 12.0
   param blend round
@@ -643,9 +649,10 @@ point ball_12_round_nurbs
   param y 0.0
   param z 0.0
   pin {"area":1729.414473237537,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6381.343797796265}
-  expect match
-  twin scx PF6041 patches right=both
-  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
+  expect known
+  scx {"area":1729.4139683902597,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":6381.343757908839}
+  twin scx PF7235 verdict,patches right=analytic
+  equivalence required the images are the same faces, so the blend is one solid with one face for each ring
 
 point ball_12_chamfer
   note R 12, the 6 circles chamfered 1: scx at the closed form 6309.202696 (D59, each foot 1 along the sphere); the pin 0.025 below, its feet the chord 1 (docs/12 chamfer-section-chord-setback).
@@ -662,7 +669,8 @@ point ball_12_chamfer
   expect match
 
 point ball_12_chamfer_nurbs
-  note NURBS twin of ball_12_chamfer: R 12, the 6 circles chamfered 1: scx at the closed form 6309.202696 (D59, each foot 1 along the sphere); the pin 0.025 below, its feet the chord 1 (docs/12 chamfer-section-chord-setback).
+  note NURBS twin of ball_12_chamfer: R 12, the 6 circles chamfered 1: scx at the closed form 6309.202696 (D59, each foot 1 along the sphere); the pin 0.025 below, its feet the chord 1 (docs/12 chamfer-section-chord-setback). Known failure: the twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected). That its chamfer is another solid is row PF6008.
+  row PF7235
   mode sample
   param R 12.0
   param blend chamfer
@@ -673,10 +681,12 @@ point ball_12_chamfer_nurbs
   param y 0.0
   param z 0.0
   pin {"area":1698.8123669367474,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6276.042159185863}
-  expect match
-  twin scx PF6008 patches,volume,shape right=analytic
+  expect known
+  scx {"area":1698.8118421191766,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":6276.041995865421}
+  twin scx PF7235 verdict,patches right=analytic
+  twin scx PF6008 volume,shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
-  equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
+  equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
 
 point ball_11
   note R 11: 6 whole circles (closed form 5374.217833).
@@ -721,7 +731,8 @@ point ball_11_round
   expect match
 
 point ball_11_round_nurbs
-  note NURBS twin of ball_11_round: R 11, the 6 circles rounded 1 (closed form 5373.576576, tests/ext.rs).
+  note NURBS twin of ball_11_round: R 11, the 6 circles rounded 1 (closed form 5373.576576, tests/ext.rs). Known failure: the twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected). Not a point the pin wins: scx misses the case's face count here, and the pin's body, with 16 faces, passes the pin's own check and is held to no count.
+  row PF7235
   mode sample
   param R 11.0
   param blend round
@@ -732,9 +743,10 @@ point ball_11_round_nurbs
   param y 0.0
   param z 0.0
   pin {"area":1500.3990662156061,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5373.576576379833}
-  expect match
-  twin scx PF6041 patches right=both
-  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
+  expect known
+  scx {"area":1500.398674201815,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":5373.576565848921}
+  twin scx PF7235 verdict,patches right=analytic
+  equivalence required the images are the same faces, so the blend is one solid with one face for each ring
 
 point ball_11_chamfer
   note R 11, the 6 circles chamfered 1: scx at the closed form 5333.598392 (D59); the pin 0.017 below (docs/12 chamfer-section-chord-setback).
@@ -751,7 +763,8 @@ point ball_11_chamfer
   expect match
 
 point ball_11_chamfer_nurbs
-  note NURBS twin of ball_11_chamfer: R 11, the 6 circles chamfered 1: scx at the closed form 5333.598392 (D59); the pin 0.017 below (docs/12 chamfer-section-chord-setback).
+  note NURBS twin of ball_11_chamfer: R 11, the 6 circles chamfered 1: scx at the closed form 5333.598392 (D59); the pin 0.017 below (docs/12 chamfer-section-chord-setback). Known failure: the twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected). That its chamfer is another solid is row PF6008.
+  row PF7235
   mode sample
   param R 11.0
   param blend chamfer
@@ -762,10 +775,12 @@ point ball_11_chamfer_nurbs
   param y 0.0
   param z 0.0
   pin {"area":1483.0451290707806,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5297.853589670959}
-  expect match
-  twin scx PF6008 patches,volume,shape right=analytic
+  expect known
+  scx {"area":1483.0447778668922,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":5297.853512245511}
+  twin scx PF7235 verdict,patches right=analytic
+  twin scx PF6008 volume,shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
-  equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
+  equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
 
 point offset_x
   note The ball moved 2 along x: the edges of the face -x are cut away, +x keeps its four triangles; 11 faces (volume 7778.618169 by section areas, tests/ext.rs).
@@ -1327,3 +1342,71 @@ point caps_seam_round_nurbs
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
   twin scx PF6508 verdict right=analytic
   equivalence required the images are the same faces, so the blend is one solid: scx builds it from the analytic faces and does not read the images' arcs and sphere as circles and a ball; the pin refuses both ways
+
+point ball_10_5_round
+  note Brett's report 3a967623: one of the six rings was cut in two where the ball's seam crosses its circle. One face for each ring, 13 faces and 21 edges (the case expects them), closed form 4800.186460568 (scx-blend ring_over_ball_seam.rs). The pin keeps 16 faces at the same volume (docs/12 seam-split-blend-face).
+  row PF7158
+  mode sample
+  param R 10.5
+  param blend round
+  param edges all
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1380.3965619267333,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":4800.186460567898}
+  expect match
+
+point ball_10_5_round_nurbs
+  note NURBS twin of ball_10_5_round, known failure: the NURBS twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected), row PF7235. Not a point the pin wins: scx misses the case's face count here, and the pin's body, with 16 faces, passes the pin's own check and is held to no count.
+  row PF7235
+  mode sample
+  param R 10.5
+  param blend round
+  param edges all
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1380.3964128715863,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":4800.186460567898}
+  expect known
+  scx {"area":1380.3956941324884,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":4800.186457853239}
+  twin scx PF7235 verdict,patches right=analytic
+  equivalence required the images are the same faces, so the blend is one solid with one face for each ring
+
+point ball_10_5_chamfer
+  note The same circles chamfered 1: one face for each ring, 13 faces and 21 edges, scx at the closed form 4778.287520 (D59, each foot 1 along the sphere; scx-blend ring_over_ball_seam.rs); the pin 0.011 below, its feet the chord 1 (docs/12 chamfer-section-chord-setback).
+  row PF7158
+  mode sample
+  param R 10.5
+  param blend chamfer
+  param edges all
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1375.5743276534697,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":4778.276518524436}
+  expect match
+
+point ball_10_5_chamfer_nurbs
+  note NURBS twin of ball_10_5_chamfer, known failure: the NURBS twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected), row PF7235; its volume is PF6008.
+  row PF7235
+  mode sample
+  param R 10.5
+  param blend chamfer
+  param edges all
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1367.4033918495393,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":4728.624601949807}
+  expect known
+  scx {"area":1367.4026300729556,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":4728.624552581289}
+  twin scx PF7235 verdict,patches right=analytic
+  twin scx PF6008 volume,shape right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels

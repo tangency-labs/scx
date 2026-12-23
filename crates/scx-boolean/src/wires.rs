@@ -49,13 +49,14 @@
 
 use std::collections::BTreeMap;
 
-use scx_bodyq::{BodyqError, PointClass, classify_point};
+use scx_bodyq::{BodyqError, PointClass, classify_point_under};
 use scx_brep::op::{Done, Report};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityKind, FaceSide,
     Operand, Origin, Region, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::Curve;
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -190,9 +191,10 @@ impl Wires {
                 let mut run: Option<Kept<'_>> = None;
                 for (&t0, &t1) in ts.iter().zip(ts.iter().skip(1)) {
                     let mid = w.curve.point(0.5 * (t0 + t1));
-                    let keep = self.keeps(rule, i, own, mid, &mut budget, cx.stop)?;
+                    let keep =
+                        self.keeps(rule, i, own, mid, cx.settings.proofs, &mut budget, cx.stop)?;
                     let region = if keep {
-                        result_region(&done.body, mid, &mut budget, cx.stop)?
+                        result_region(&done.body, mid, cx.settings.proofs, &mut budget, cx.stop)?
                     } else {
                         None
                     };
@@ -225,9 +227,21 @@ impl Wires {
                 }
             }
             for (v, rec) in &parts.lone {
-                if self.keeps(rule, i, own, rec.point, &mut budget, cx.stop)?
-                    && let Some(r) = result_region(&done.body, rec.point, &mut budget, cx.stop)?
-                {
+                if self.keeps(
+                    rule,
+                    i,
+                    own,
+                    rec.point,
+                    cx.settings.proofs,
+                    &mut budget,
+                    cx.stop,
+                )? && let Some(r) = result_region(
+                    &done.body,
+                    rec.point,
+                    cx.settings.proofs,
+                    &mut budget,
+                    cx.stop,
+                )? {
                     lone.push((i, *v, rec.clone(), r));
                 }
             }
@@ -249,6 +263,7 @@ impl Wires {
         i: usize,
         own: Membership,
         p: Point3,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, BooleanError> {
@@ -259,7 +274,7 @@ impl Wires {
                 continue;
             }
             let bit = Membership::of(j).unwrap_or(Membership::NONE);
-            match lies(other, p, budget, stop)? {
+            match lies(other, p, proofs, budget, stop)? {
                 Lies::Material => m = m.union(bit),
                 Lies::Void => {}
                 Lies::OnFace { front_solid } => {
@@ -382,8 +397,14 @@ enum Lies {
     OnEdge,
 }
 
-fn lies(other: &Brep, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Lies, BooleanError> {
-    match classify_point(other, p, budget, stop) {
+fn lies(
+    other: &Brep,
+    p: Point3,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Lies, BooleanError> {
+    match classify_point_under(other, p, proofs, budget, stop) {
         Ok(PointClass::In(r)) => Ok(if other.region(r).is_some_and(Region::is_solid) {
             Lies::Material
         } else {
@@ -481,8 +502,8 @@ fn cut_again(
     for (&t0, &t1) in places.iter().zip(places.iter().skip(1)) {
         let mid = w.curve.point(0.5 * (t0 + t1));
         let here = (
-            lies(other, mid, budget, cx.stop)?,
-            result_region(other, mid, budget, cx.stop)?,
+            lies(other, mid, cx.settings.proofs, budget, cx.stop)?,
+            result_region(other, mid, cx.settings.proofs, budget, cx.stop)?,
         );
         stretches.push((t0, t1, here));
     }
@@ -626,10 +647,11 @@ fn breaks(curve: &Curve, interval: Extent1d, ts: Vec<f64>, reach: f64) -> Vec<f6
 fn result_region(
     body: &Brep,
     p: Point3,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RegionId>, BooleanError> {
-    match classify_point(body, p, budget, stop) {
+    match classify_point_under(body, p, proofs, budget, stop) {
         Ok(PointClass::In(r)) => Ok(Some(r)),
         Ok(PointClass::On(Entity::Face(f))) => Ok(body
             .face(f)

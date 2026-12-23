@@ -11,9 +11,9 @@
 //!
 //! The sphere has radius 10 about the origin, its seam the meridian through +x; the box `w`
 //! by `d` stands from 1 below the junction's lowest point to 3 above the sphere's top,
-//! turned about z. The seam's vertex on the foot parts one round at a section through it:
-//! the seam-free solid's 10 faces and one more, 30 edges and 20 vertices where the seam
-//! crosses a rail at the Turn, 29 and 19 where it ends at the mitre's rail end. The volume
+//! turned about z. The seam's vertex on the foot parts no round (row `PF7072`): the
+//! seam-free solid's 10 faces, 27 edges and 18 vertices where the seam crosses a rail at the
+//! Turn, 26 and 17 where it ends at the mitre's rail end. The volume
 //! is the same box's square to x (seam through a face's middle), which scx and the pin build
 //! alike.
 
@@ -158,7 +158,7 @@ fn on_face(a: f64, sign: f64) -> f64 {
 fn a_seam_beside_a_box_corner_left_in_place_crosses_the_next_round() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let (counts, v, _) = rounded((2.0, 8.0, -fmath::atan2(7.2, 2.0)), 0.5, proofs, false);
-        assert_eq!(counts, [11, 30, 20], "{proofs:?}");
+        assert_eq!(counts, [10, 27, 18], "{proofs:?}");
         same_solid(v, 4_242.176_211_169_4);
     }
 }
@@ -173,7 +173,7 @@ fn a_seam_left_in_place_beside_the_mitre_crosses_one_rail_proved() {
         for reversed in [false, true] {
             let (counts, v, owed) =
                 rounded((2.0, 8.0, on_face(a, 1.0)), 0.5, Proofs::Prove, reversed);
-            assert_eq!(counts, [11, 30, 20], "a {a}, reversed {reversed}");
+            assert_eq!(counts, [10, 27, 18], "a {a}, reversed {reversed}");
             same_solid(v, 4_242.176_211_169_4);
             assert!(!owed, "a {a}, reversed {reversed}: a rail end owed");
         }
@@ -189,7 +189,7 @@ fn a_seam_left_in_place_beside_the_mitre_crosses_one_rail_proved() {
 fn a_seam_left_in_place_at_the_mitre_is_read_by_the_turn() {
     let (w, d, a) = (0.5, 12.0, 0.867_789_020_852_308_5);
     let (counts, v, owed) = rounded((w, d, -fmath::atan2(d * a, w)), 0.04, Proofs::Prove, true);
-    assert_eq!(counts, [11, 29, 19]);
+    assert_eq!(counts, [10, 26, 17]);
     same_solid(v, 4_210.630_201_480_22);
     assert!(owed, "the passed-over search is unproved");
     let (counts, v, owed) = rounded(
@@ -198,7 +198,7 @@ fn a_seam_left_in_place_at_the_mitre_is_read_by_the_turn() {
         Proofs::Prove,
         true,
     );
-    assert_eq!(counts, [11, 29, 19]);
+    assert_eq!(counts, [10, 26, 17]);
     same_solid(v, 4_242.176_211_169_4);
     assert!(!owed, "one proved place at the mitre");
 }
@@ -214,7 +214,7 @@ fn a_mitre_ending_where_a_seam_left_in_place_was_carried_is_decided() {
     for reversed in [false, true] {
         let (counts, v, owed) =
             rounded((w, d, fmath::atan2(d * a, w)), 0.1, Proofs::Prove, reversed);
-        assert_eq!(counts, [11, 29, 19], "reversed {reversed}");
+        assert_eq!(counts, [10, 26, 17], "reversed {reversed}");
         same_solid(v, 4_216.095_492_983_03);
         assert!(owed, "reversed {reversed}: the record is kept");
     }

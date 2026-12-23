@@ -200,7 +200,8 @@ pub use cap::{
     is_point_on_plane, is_square_plane_at_height, prism_part,
 };
 pub use classify::{
-    PointClass, classify_point, classify_point_sampled, edge_or_vertex_at, ray_region_sampled,
+    PointClass, classify_point, classify_point_sampled, classify_point_under, edge_or_vertex_at,
+    ray_region_sampled,
 };
 pub use clear_point::face_point_clear_of_edges;
 pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
@@ -279,7 +280,7 @@ pub use pick_points::{PickRule, PointPicks, Tie, apart as pick_apart, pick_by_po
 pub use planes_flush::{faces_flush_with, planes_flush};
 pub use project::{OnFace, STEPS, project_curve_onto_body};
 pub use pull_side::{
-    Catch, NormalsPast, OnPullPlane, Pull, PullFacts, TangentFace, faces_on_pull_plane,
+    Catch, Lie, NormalsPast, OnPullPlane, Pull, PullFacts, TangentFace, faces_on_pull_plane,
     normals_past, pull_side_facts,
 };
 pub use range_along::{box_along, face_range_along};

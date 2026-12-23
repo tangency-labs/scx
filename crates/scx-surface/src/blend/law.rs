@@ -42,10 +42,14 @@
 //!   body either way and is built.
 
 use core::fmt;
+use std::sync::Arc;
 
 use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
+use scx_num::trig::Ranged;
+
+use super::arc_length::ArcLengthMap;
 
 /// The most values a law holds: a cubic.
 pub const LAW_VALUES: usize = 4;
@@ -73,7 +77,11 @@ pub enum LawRound {
 }
 
 /// A radius or chord width varying along the spine (module docs).
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// Its map from the spine parameter is `s = (u(t) - origin) scale`, `u` the identity or,
+/// on an edge whose parameter does not run with its length, the edge's [`ArcLengthMap`]
+/// (row `PF5833`, [`Law::along`]): shared behind an `Arc`, compared by content.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Law {
     measure: Measure,
     round: LawRound,
@@ -81,6 +89,7 @@ pub struct Law {
     count: usize,
     origin: f64,
     scale: f64,
+    along: Option<Arc<ArcLengthMap>>,
 }
 
 /// How far off a piece's end `s = 0` or `s = 1` a parameter still reads as that end
@@ -133,7 +142,37 @@ impl Law {
             count,
             origin,
             scale,
+            along: None,
         })
+    }
+
+    /// The same law read along `map`'s arc length: at spine parameter `t` it is this law's
+    /// value at `u(t)` (module docs of [`super::arc_length`]). The map is the sampled table,
+    /// so a geometry read through it owes `Owed::LawArcLength`.
+    #[must_use]
+    pub fn along(mut self, map: Arc<ArcLengthMap>) -> Self {
+        self.along = Some(map);
+        self
+    }
+
+    /// The arc-length map the law reads its spine parameter through, if any.
+    #[must_use]
+    pub fn arc_length(&self) -> Option<&Arc<ArcLengthMap>> {
+        self.along.as_ref()
+    }
+
+    /// The parameter the law's affine map reads at `t`: `u(t)` through the arc-length map,
+    /// else `t`.
+    fn u_at(&self, t: f64) -> f64 {
+        self.along.as_ref().map_or(t, |m| m.map(t))
+    }
+
+    /// `u(t)` and `u'(t)` in `t`'s ring (`t` and one where no map).
+    fn u_over<T: Ranged>(&self, t: T) -> [T; 2] {
+        match &self.along {
+            Some(m) => m.over(t),
+            None => [t, T::lift(1.0)],
+        }
     }
 
     /// What it measures.
@@ -191,7 +230,7 @@ impl Law {
     /// Whether the law's zero end is at `t`, to a rounding of the piece's own ends.
     #[must_use]
     pub fn zero_at(&self, t: f64) -> bool {
-        let s = (t - self.origin) * self.scale;
+        let s = (self.u_at(t) - self.origin) * self.scale;
         let v = self.values();
         (v.first() == Some(&0.0) && s.abs() <= END_SLACK)
             || (v.last() == Some(&0.0) && (s - 1.0).abs() <= END_SLACK)
@@ -199,17 +238,26 @@ impl Law {
 
     /// The law at `t`, in any ring: a point (`f64`), an enclosure over an interval of `t`,
     /// or a series over a run of spine parameters. De Casteljau's steps, each a ring
-    /// operation, so a ring of ranges encloses the exact value.
+    /// operation, so a ring of ranges encloses the exact value; through an arc-length map,
+    /// the value at the map's `u(t)` ([`ArcLengthMap::over`], the sampled table's
+    /// interpolant enclosed piece by piece).
     #[must_use]
-    pub fn at<T: Ring>(&self, t: T) -> T {
-        let s = (t - T::lift(self.origin)) * T::lift(self.scale);
+    pub fn at<T: Ranged>(&self, t: T) -> T {
+        let [u, _] = self.u_over(t);
+        let s = (u - T::lift(self.origin)) * T::lift(self.scale);
         bernstein(self.values(), s)
     }
 
     /// The law's rate `d/dt` at `t`, in any ring: the derivative's Bernstein values
-    /// `n (b_{i+1} - b_i)`, times `scale`.
+    /// `n (b_{i+1} - b_i)`, times `scale`, times `u'(t)` through an arc-length map.
     #[must_use]
-    pub fn rate<T: Ring>(&self, t: T) -> T {
+    pub fn rate<T: Ranged>(&self, t: T) -> T {
+        let [u, du] = self.u_over(t);
+        self.rate_in_u(u) * du
+    }
+
+    /// The law's rate `d/du` at `u`, the parameter its affine map reads.
+    fn rate_in_u<T: Ring>(&self, u: T) -> T {
         let v = self.values();
         let n = v.len().saturating_sub(1);
         let d: Vec<T> = v
@@ -219,7 +267,7 @@ impl Law {
                 _ => T::lift(0.0),
             })
             .collect();
-        let s = (t - T::lift(self.origin)) * T::lift(self.scale);
+        let s = (u - T::lift(self.origin)) * T::lift(self.scale);
         bernstein_in(&d, s) * T::lift(self.scale)
     }
 

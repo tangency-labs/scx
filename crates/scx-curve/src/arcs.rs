@@ -101,6 +101,15 @@ pub struct Piece {
     q: usize,
 }
 
+/// The spans of a net over a range ([`Arcs::ends_past`]).
+#[derive(Clone, Copy, Debug)]
+struct Ends {
+    first: i64,
+    last: i64,
+    /// How far the first and the last span's arcs run on past their breaks.
+    past: [f64; 2],
+}
+
 /// The cosine and sine of an angle and their first `D` derivatives in the parameter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ArcTrig<const D: usize> {
@@ -751,6 +760,12 @@ impl Arcs {
     /// Taking `tau` affinely to `x` instead moves it by at most `c` anywhere, and the angle
     /// `2 atan(tau)` by at most `2 c / (1 + T^2)`: `0.83 (d / span)^2`. Past the break the arc's
     /// own formula is behind `cos_sin` by as much, and the shift ahead, so they do not add.
+    ///
+    /// The larger slope of `2 atan` near the arc's middle does not add to it: `tau` moves there by
+    /// the part `(tau + T) / (2 T) <= (1 + tau^2) / (1 + T^2)` of `c` for the high end, and by
+    /// the mirrored part for the low end. With both ends run on, each is taken against the other's
+    /// end where it now is, and the arc's extra length in `tau` (at most `2 T` times
+    /// [`NEAR_ARC_PART`], and its `c`) stays well within the same inequality.
     #[must_use]
     pub fn run_on_angle(self, d: f64) -> f64 {
         if d <= 0.0 {
@@ -768,6 +783,59 @@ impl Arcs {
         s * s / (1.0 + TAN_PI_8 - s)
     }
 
+    /// Whether [`Arcs::bezier`] over `[lo, hi]` runs an arc on past its break to an end and stays
+    /// `cos_sin` at every `t`: the angles both ends' arcs are off by together
+    /// ([`Arcs::run_on_angle`]) are at most `apart`. The length an end may pass a break by grows
+    /// with the parameter (64 ulps of it), so many turns from zero it is no rounding of the arc.
+    /// Not of a range a whole turn long, whose two ends are one point and close only on spans of
+    /// their own.
+    #[must_use]
+    pub fn runs_on(self, lo: f64, hi: f64, apart: f64) -> bool {
+        let slack = self.slack(lo, hi);
+        if !(lo < hi && hi - lo < self.length() - slack) {
+            return false;
+        }
+        let ends = self.ends_past(lo, hi, |d| d <= slack);
+        ends.past != [0.0; 2]
+            && ends
+                .past
+                .into_iter()
+                .map(|d| self.run_on_angle(d))
+                .sum::<f64>()
+                <= apart
+    }
+
+    /// The parameter span `k` starts at. The single arc has no break: its one span reaches past
+    /// any end.
+    fn edge(self, k: i64) -> f64 {
+        match self.sweep {
+            Sweep::Mobius if k <= 0 => f64::NEG_INFINITY,
+            Sweep::Mobius => f64::INFINITY,
+            Sweep::Turn | Sweep::Half => self.start_of(k),
+        }
+    }
+
+    /// The arcs a net over `[lo, hi]` opens spans for, where an end past a break by a length
+    /// `runs` takes stays on the arc before it.
+    fn ends_past(self, lo: f64, hi: f64, runs: impl Fn(f64) -> bool) -> Ends {
+        let mut first = self.piece(lo, Approach::Above).k;
+        let mut last = self.piece(hi, Approach::Below).k.max(first);
+        let (mut below, mut above) = (0.0, 0.0);
+        if last > first && runs(hi - self.edge(last)) {
+            above = (hi - self.edge(last)).max(0.0);
+            last -= 1;
+        }
+        if last > first && runs(self.edge(first + 1) - lo) {
+            below = (self.edge(first + 1) - lo).max(0.0);
+            first += 1;
+        }
+        Ends {
+            first,
+            last,
+            past: [below, above],
+        }
+    }
+
     /// The arcs over `[lo, hi]`, an end past a break by at most the length `past`, or by one
     /// whose [`Arcs::run_on_angle`] is at most `apart`, on the arc before; and those angles' sum.
     fn bezier_run_on(
@@ -777,26 +845,13 @@ impl Arcs {
         past: f64,
         apart: f64,
     ) -> (Vec<f64>, Vec<(f64, f64, f64)>, f64) {
-        // The single arc has no break: its one span reaches past any end.
-        let edge = |k: i64| match self.sweep {
-            Sweep::Mobius if k <= 0 => f64::NEG_INFINITY,
-            Sweep::Mobius => f64::INFINITY,
-            Sweep::Turn | Sweep::Half => self.start_of(k),
-        };
         let slack = self.slack(lo, hi).max(past);
         let runs = |d: f64| d <= slack || self.run_on_angle(d) <= apart;
-        let mut first = self.piece(lo, Approach::Above).k;
-        let mut last = self.piece(hi, Approach::Below).k.max(first);
-        // how far each end's arc runs on past its break
-        let (mut below, mut above) = (0.0, 0.0);
-        if last > first && runs(hi - edge(last)) {
-            above = (hi - edge(last)).max(0.0);
-            last -= 1;
-        }
-        if last > first && runs(edge(first + 1) - lo) {
-            below = (edge(first + 1) - lo).max(0.0);
-            first += 1;
-        }
+        let Ends {
+            first,
+            last,
+            past: [below, above],
+        } = self.ends_past(lo, hi, runs);
         let spans = usize::try_from(last - first + 1).unwrap_or(1);
         let mut knots = Vec::with_capacity(2 * spans + 4);
         let mut ctrl = Vec::with_capacity(2 * spans + 1);
@@ -816,7 +871,7 @@ impl Arcs {
                     Sweep::Mobius => 0,
                 },
             };
-            let (a, b) = (edge(k), edge(k + 1));
+            let (a, b) = (self.edge(k), self.edge(k + 1));
             let ta = if k == first { lo } else { a };
             let tb = if k == last { hi } else { b };
             let xa = if ta == a {
@@ -1085,6 +1140,26 @@ mod tests {
 
     /// PF1723: the rates bound the cosine and sine's first two derivatives on every arc and
     /// across its breaks, and are reached at the arcs' middles.
+    /// An end runs on only where the angles both ends are off by together stay a rounding, and a
+    /// whole turn never does.
+    #[test]
+    fn ends_run_on_by_the_angle_they_are_off_by_together() {
+        let (t, apart) = (Arcs::turn(1.0), 4.0 * f64::EPSILON);
+        assert!(t.runs_on(0.0, 0.25 + 6.7e-16, apart));
+        assert!(t.runs_on(-3.5e-16, 0.25, apart));
+        assert!(!t.runs_on(0.0, 0.25, apart) && !t.runs_on(0.0, 0.2, apart));
+        assert!(!t.runs_on(-3.5e-16, 1.0 + 6.7e-16, apart));
+        // thirty ulps past at either end is a rounding, at both ends it is not
+        let a = 1_048_576.0_f64;
+        let d = 30.0 * (a.next_up() - a);
+        for a in [a, -a] {
+            assert!(t.runs_on(a, a + 0.25 + d, apart) && t.runs_on(a - d, a + 0.25, apart));
+            assert!(!t.runs_on(a - d, a + 0.25 + d, apart));
+        }
+        let a = 134_217_728.0_f64;
+        assert!(!t.runs_on(a, (a + 0.25).next_up(), apart));
+    }
+
     #[test]
     fn the_rates_bound_the_arcs_derivatives_and_are_reached() {
         for a in [Arcs::turn(1.0), Arcs::turn(12.566), Arcs::half()] {

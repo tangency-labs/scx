@@ -79,7 +79,7 @@ impl Blend {
             }
         }
         let s0 = self.supports[0].side().sign();
-        let size = match (self.section, self.size) {
+        let size = match (self.section, self.size.clone()) {
             (Section::Circle, Size::Constant(r)) => {
                 let r1 = r.mm() - s0 * dd;
                 if r1 <= 0.0 {
@@ -100,8 +100,8 @@ impl Blend {
             (section, size) => {
                 let a = analyse(self)
                     .filter(|a| a.wedge().is_some())
-                    .ok_or_else(|| no_identity(section, size))?;
-                Self::scaled(size, &a, section, s0, dd)?
+                    .ok_or_else(|| no_identity(section, size.clone()))?;
+                Self::scaled(&size, &a, section, s0, dd)?
             }
         };
         let mut moved = |i: usize, s: &Support| -> Result<Support, OffsetBlendError> {
@@ -120,16 +120,14 @@ impl Blend {
         let [a, b] = &self.supports;
         let supports = [moved(0, a)?, moved(1, b)?];
         // The size is above zero; it is finite unless it overflowed.
-        Self::new(supports, self.spine.clone(), size, self.section).map_err(|_| {
-            OffsetBlendError::NotFinite {
-                value: size.length().mm(),
-            }
-        })
+        let value = size.length().mm();
+        Self::new(supports, self.spine.clone(), size, self.section)
+            .map_err(|_| OffsetBlendError::NotFinite { value })
     }
 
     /// The offset's size across a wedge (module docs).
     fn scaled(
-        size: Size,
+        size: &Size,
         a: &Analysis,
         section: Section,
         s0: f64,
@@ -140,15 +138,19 @@ impl Blend {
         let (rate, factor) = if section == Section::Circle {
             (-s0, (r - s0 * d) / r)
         } else {
-            let apex = a.wedge().ok_or_else(|| no_identity(section, size))?;
-            let (mid, _) = a.chord().ok_or_else(|| no_identity(section, size))?;
+            let apex = a
+                .wedge()
+                .ok_or_else(|| no_identity(section, size.clone()))?;
+            let (mid, _) = a
+                .chord()
+                .ok_or_else(|| no_identity(section, size.clone()))?;
             let b = (a.centre - apex)
                 .normalized()
-                .ok_or_else(|| no_identity(section, size))?;
+                .ok_or_else(|| no_identity(section, size.clone()))?;
             let l = (mid - apex).dot(*b);
             let reach = (a.centre - apex).length() / r;
             if l <= 0.0 {
-                return Err(no_identity(section, size));
+                return Err(no_identity(section, size.clone()));
             }
             let dl = s0 * (1.0 - reach);
             ((dl / l) * r, (l + d * dl) / l)
@@ -164,7 +166,7 @@ impl Blend {
                 },
             });
         }
-        Ok(match size {
+        Ok(match *size {
             Size::ChordWidth(w) => Size::ChordWidth(Length::from_mm(w.mm() * factor)),
             _ => Size::Constant(Length::from_mm(r1)),
         })
@@ -198,7 +200,7 @@ fn mapped(rail: &Curve2, map: &UvMap) -> Option<Curve2> {
 }
 
 /// Why a blend's offset has no identity as a blend ([`OffsetBlendError::NoIdentity`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum NoIdentityCause {
     /// The section: a Gⁿ or conic one, or a chord off a wedge.
@@ -217,7 +219,7 @@ impl fmt::Display for NoIdentityCause {
 }
 
 /// Why a blend has no blend for its offset by a distance ([`Blend::offset`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum OffsetBlendError {
     /// The distance is not finite.

@@ -154,6 +154,7 @@ pub(crate) fn opened(
     let refused = || {
         OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
             faces: through.to_vec(),
+            cause: None,
         })
     };
     let d = one_inward(asks).ok_or_else(refused)?;

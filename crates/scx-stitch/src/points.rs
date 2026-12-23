@@ -108,15 +108,17 @@ pub(crate) fn identify_pairs(
 /// or more members, by their lowest member: the sheet's own pass (the 12-06 PF1467 ruling,
 /// the pin's `StitchFaces`, which glues coincident vertices whatever face or sheet they lie
 /// on). Each component of "within coincidence" is one vertex, its record kept as step 4's
-/// (the smallest reach, then the lowest point). [`chained_own`] checks them.
+/// (the smallest reach, then the lowest point). [`chained_own`] checks them. Only the pairs `of`
+/// holds for are read.
 pub(crate) fn identify_own(
     items: &[Item],
+    of: impl Fn(usize, usize) -> bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Group>, StitchError> {
     let pairs = pairs(items, budget, stop)?;
     let mut sets = Sets::new(items.len());
-    for &(i, j) in &pairs {
+    for &(i, j) in pairs.iter().filter(|&&(i, j)| of(i, j)) {
         sets.join(i, j);
     }
     let mut comps: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -163,7 +165,7 @@ pub(crate) fn same_sheet(items: &[Item], i: usize, j: usize) -> bool {
 }
 
 /// The distance within which `a` and `b` are one point: the larger reach.
-fn coincidence(a: &Item, b: &Item) -> f64 {
+pub(crate) fn coincidence(a: &Item, b: &Item) -> f64 {
     a.reach.max(b.reach)
 }
 

@@ -683,7 +683,8 @@ fn distant_cylindrical_lugs_leave_run_on_column_clear() {
 /// 0.0564 long, more than the radius, but the rim round's rail on the top crosses theirs
 /// 0.06 back from the rim, past the notch's inner corners. Auto refuses the swept turn there
 /// up front (`SweptRefusal::ShortRound`, PF3030) and mitres every corner, as SolidCraft's
-/// mitred `fillet` and the pin do (14 faces): the same body as every turn mitred.
+/// mitred `fillet` and the pin do (the pin's 14 faces, 13 here, the rim's round one face
+/// across the pin's seam, row `PF7072`): the same body as every turn mitred.
 #[test]
 fn a_notch_side_shorter_than_the_rims_reach_is_mitred_by_auto() {
     let pin = cylinder([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.5, 1000.0);
@@ -700,7 +701,7 @@ fn a_notch_side_shorter_than_the_rims_reach_is_mitred_by_auto() {
     let auto = fillet(&p, &picks, 0.05).unwrap();
     let mitred = crate::sc::b4::fillet_turn(&p, &picks, 0.05, TurnChoice::Mitre).unwrap();
     full_clean(&mitred, "mitred pin");
-    assert_eq!(auto.faces().count(), 14);
+    assert_eq!(auto.faces().count(), 13);
     assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits());
 }
 
@@ -945,8 +946,8 @@ fn disk_notched(back: f64, uprights: bool, turned: bool) -> (Brep, Vec<Point3>) 
 /// meet at each corner where the arc side reaches the rim, closed by a sphere. Main took the
 /// two run-outs for the meeting ends of row `PF978` and refused the crease trim
 /// (`Unrolled { End, Corner }`) under Auto and the mitre alike. Mitred, the body is the pin's
-/// (removed within 1e-6 of its volume) with 19 faces: the pin's 21 keep the wall's four
-/// quarter faces, which scx joins across their smooth seams (15 against the pin's 17 without
+/// (removed within 1e-6 of its volume) with 17 faces: the pin's 21 keep the wall's four
+/// quarter faces and the rim round's, which scx joins across their smooth seams (13 against the pin's 17 without
 /// the uprights, as on main). Auto builds too; it sweeps the notch's inner turns where their
 /// sides are long enough (backs 0.43 and 0.445), within 3e-5 of the pin, whose body is
 /// the mitred one there (row `PF3370`).
@@ -962,12 +963,12 @@ fn a_disk_notch_with_its_upright_edges_rounded_builds_as_the_pin() {
         let (p, picks) = disk_notched(back, true, false);
         let mitred = crate::sc::b4::fillet_turn(&p, &picks, 0.05, TurnChoice::Mitre).unwrap();
         full_clean(&mitred, &what);
-        assert_eq!(mitred.faces().count(), 19, "{what}");
+        assert_eq!(mitred.faces().count(), 17, "{what}");
         super::close(vol(&p) - vol(&mitred), pin, 1e-6, &what);
         let auto = fillet(&p, &picks, 0.05).unwrap();
         full_clean(&auto, &what);
         let swept = back < 0.46;
-        assert_eq!(auto.faces().count(), if swept { 21 } else { 19 }, "{what}");
+        assert_eq!(auto.faces().count(), if swept { 19 } else { 17 }, "{what}");
         super::close(vol(&p) - vol(&auto), pin, 3e-5, &what);
     }
 }
@@ -1033,7 +1034,7 @@ fn a_disk_notch_rounded_where_its_corner_ball_is_inscribed_in_the_arc_round_is_f
 /// plan drops it, as a swept turn's out of its reach (row `PF2594`). Main took it for a rail leaving partway and
 /// refused the crease trim (`Unrolled { Leaves, Corner }`); at back 0.45 the far crossing lay
 /// just past the march's reach, so the case built. The pin builds them all. The bodies are
-/// Full-clean with 19 faces, Auto and the mitre alike (the inner turns are too short to
+/// Full-clean with 17 faces, Auto and the mitre alike (the inner turns are too short to
 /// sweep), and within 2e-6 of the pin's removed volume, as main's r 0.07 builds at back 0.48.
 #[test]
 fn a_disk_notch_rounded_past_its_arc_sides_reach_builds_as_the_pin() {
@@ -1047,11 +1048,11 @@ fn a_disk_notch_rounded_past_its_arc_sides_reach_builds_as_the_pin() {
         let (p, picks) = disk_notched(back, true, false);
         let mitred = crate::sc::b4::fillet_turn(&p, &picks, 0.07, TurnChoice::Mitre).unwrap();
         full_clean(&mitred, &what);
-        assert_eq!(mitred.faces().count(), 19, "{what}");
+        assert_eq!(mitred.faces().count(), 17, "{what}");
         super::close(vol(&p) - vol(&mitred), pin, 3e-6, &what);
         let auto = fillet(&p, &picks, 0.07).unwrap();
         full_clean(&auto, &what);
-        assert_eq!(auto.faces().count(), 19, "{what}");
+        assert_eq!(auto.faces().count(), 17, "{what}");
         assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits(), "{what}");
     }
 }

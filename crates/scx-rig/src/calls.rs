@@ -187,6 +187,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
         "spec",
         ", faces: FaceModes { planar: Shaped, curved: Shaped }",
     ),
+    ("opts", ", closed_models: Solids"),
 ];
 
 /// How a case's replay landed.

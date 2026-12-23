@@ -12,10 +12,12 @@
 //!
 //! - each rail is the polynomial `start + dir x + foot law(x) / law(0)` ([`law_rail`]): every
 //!   section square to the edge is the start's, scaled about the edge;
-//! - `w`, square to the edge and to the corner's bisector, lies in every touch circle's plane
-//!   (the balls' centres move in the plane of the edge and the bisector) and in every square
-//!   section's; each rail stood off
-//!   its support along `w`, by a twentieth of the section, outward, is a second polynomial;
+//! - each rail stood off its support, a twentieth of its foot out and as much back toward the
+//!   edge, is a second polynomial, the rail of that moved foot by the same law. It leans back so
+//!   that nothing of the region is past the rail: standing out over the face past it, it cut into
+//!   what stands on the face there (row `PF7386`: the wall behind a ledge about as deep as the
+//!   round). It leaves the support at an angle, so the two cross along the rail; a side in the
+//!   support itself leaves the round running out under it within the resolution;
 //! - a line behind the edge, off it by the same, along the bisector;
 //! - the ruled faces rail to stand-off, stand-off to line, line to stand-off and stand-off to
 //!   rail (each exact, degree 1 across), and at each end the touch circle's plane, past the
@@ -64,8 +66,22 @@ pub(crate) fn law_rail(
     law: &Law,
     over: Extent1d,
 ) -> Option<Curve> {
+    law_rail_on(start, dir, foot, law, over, over)
+}
+
+/// [`law_rail`] over `over`, the same points in even step on the parameters `on`.
+fn law_rail_on(
+    start: Point3,
+    dir: Vec3,
+    foot: Vec3,
+    law: &Law,
+    over: Extent1d,
+    on: Extent1d,
+) -> Option<Curve> {
     let r0 = law.at(0.0);
-    if r0.partial_cmp(&0.0) != Some(Ordering::Greater) {
+    // the blossom below is of a law affine in the spine's parameter: a law read along a
+    // curve's arc length (row PF5833) is none (a straight edge takes no map)
+    if r0.partial_cmp(&0.0) != Some(Ordering::Greater) || law.arc_length().is_some() {
         return None;
     }
     let (a, b) = (over.min(), over.max());
@@ -88,8 +104,8 @@ pub(crate) fn law_rail(
         let p = start + dir * x + foot * (v.first().copied()? / r0);
         points.push([p.x, p.y, p.z]);
     }
-    let mut knots = vec![a; n + 1];
-    knots.extend(std::iter::repeat_n(b, n + 1));
+    let mut knots = vec![on.min(); n + 1];
+    knots.extend(std::iter::repeat_n(on.max(), n + 1));
     let kv = KnotVector::new(n, knots).ok()?;
     NurbsCurve::new(kv, points, None)
         .ok()
@@ -115,6 +131,8 @@ pub(crate) struct NetRound<'a> {
 struct End {
     x: f64,
     corners: [Point3; 5],
+    /// Where the rails of the two stood-off feet meet the plane, on the law's parameter.
+    stood: [f64; 2],
 }
 
 fn unit(v: Vec3) -> Option<Vec3> {
@@ -149,18 +167,20 @@ pub(crate) fn net_region(
     let Some(w) = unit(r.dir.cross(bis)) else {
         return Ok(Err(RollWhy::Section));
     };
-    // each support's outward normal (away from the other support), and the stand-off
-    // directions along `w`, each out of its support
+    // each support's outward normal (away from the other support), and the foot each stand-off is
+    // the rail of: out of the support, and back from the rail
     let out = |u: Vec3, other: Vec3| {
         let n = r.dir.cross(u);
         if n.dot(other) < 0.0 { n } else { -n }
     };
     let (na, nb) = (out(ua, ub), out(ub, ua));
-    let da = if w.dot(na) > 0.0 { w } else { -w };
-    let db = -da;
-    if !(da.dot(na) > 0.0 && db.dot(nb) > 0.0) {
+    let stood = |foot: Vec3, u: Vec3, n: Vec3| {
+        let by = 0.05 * foot.length();
+        unit(n).map(|n| foot + (n - u) * by)
+    };
+    let (Some(oa), Some(ob)) = (stood(fa, ua, na), stood(fb, ub, nb)) else {
         return Ok(Err(RollWhy::Section));
-    }
+    };
     let e = 0.05 * size;
     let xc = cuts.map(|(c, _)| (c - r.start).dot(r.dir));
     // each cut plane's slope off square: how far along the edge it moves per unit off it (row
@@ -191,6 +211,25 @@ pub(crate) fn net_region(
     let behind = r.start - bis * e;
     // the half wedge's sine: the ball's centre is `law(x) / half` off the edge
     let half = ua.cross(bis).length();
+    // where the rail of `foot` meets the plane through `p` square to `n`, near `x`: at `x` for a
+    // square section, off it by the foot's part along a touch circle's leaning normal. Newton's
+    // steps on the law's polynomial to rounding, `None` where they do not settle
+    let meets = |foot: Vec3, x: f64, p: Point3, n: Vec3| -> Option<f64> {
+        let (along, part) = (n.dot(r.dir), n.dot(foot) / r0);
+        let mut t = x;
+        for _ in 0..REACH_TRIES {
+            let gap = n.dot(rail(foot, t) - p);
+            let step = gap / (along + part * r.law.rate(t));
+            t -= step;
+            if !t.is_finite() {
+                return None;
+            }
+            if step.abs() <= 4.0 * f64::EPSILON * (t.abs() + size) {
+                return Some(t);
+            }
+        }
+        None
+    };
     // the end at `x`: the section's plane (a touch circle's: its normal the centres' line's
     // direction, through both feet; a square section's: the edge's) and its five corners;
     // `None` where the law is not positive there
@@ -207,7 +246,8 @@ pub(crate) fn net_region(
             r.dir + bis * (r.law.rate(x) / half)
         };
         let n = unit(c1)?;
-        let (qa, qb) = (pa + da * e, pb + db * e);
+        let (ta, tb) = (meets(oa, x, pa, n)?, meets(ob, x, pb, n)?);
+        let (qa, qb) = (rail(oa, ta), rail(ob, tb));
         // where the plane meets the line behind the edge
         let den = n.dot(r.dir);
         // `n` leans off the edge by the law's rate: never square to it, so `den` is positive
@@ -219,6 +259,7 @@ pub(crate) fn net_region(
         Some(End {
             x,
             corners: [pa, qa, c, qb, pb],
+            stood: [ta, tb],
         })
     };
     // each end's reach past its cut: the plane's corners and its circle all beyond it by `e`
@@ -328,12 +369,15 @@ pub(crate) fn net_region(
     } else {
         (vmax, vmin)
     };
-    let long = |foot: Vec3, off: Vec3| law_rail(r.start + off, r.dir, foot, &r.law, run);
+    let long = |foot: Vec3| law_rail(r.start, r.dir, foot, &r.law, run);
+    let long_off = |foot: Vec3, from: f64, to: f64| {
+        law_rail_on(r.start, r.dir, foot, &r.law, Extent1d::new(from, to)?, run)
+    };
     let (Some(rail_a), Some(rail_b), Some(off_a), Some(off_b)) = (
-        long(fa, Vec3::new(0.0, 0.0, 0.0)),
-        long(fb, Vec3::new(0.0, 0.0, 0.0)),
-        long(fa, da * e),
-        long(fb, db * e),
+        long(fa),
+        long(fb),
+        long_off(oa, e0.stood[0], e1.stood[0]),
+        long_off(ob, e0.stood[1], e1.stood[1]),
     ) else {
         return Ok(Err(RollWhy::NotExact));
     };

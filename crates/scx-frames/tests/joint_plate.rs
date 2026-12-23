@@ -701,6 +701,12 @@ fn hole_centres_keep_their_distance() {
     assert!(runs(&plate, none, &room).unwrap().is_empty());
     assert!(plate.hole_fits(p(90.0, 0.0), &room).unwrap());
     assert!(!plate.hole_fits(p(90.1, 0.0), &room).unwrap());
+    // The distance itself has no slack, and is one on the plate and off it.
+    assert!(plate.hole_fits(p(90.0 + 5e-10, 0.0), &room).unwrap());
+    assert!(plate.edge_distance(p(90.0 + 5e-10, 0.0)).unwrap() < 10.0);
+    assert_eq!(plate.edge_distance(p(90.0, 0.0)), Some(10.0));
+    assert_eq!(plate.edge_distance(p(110.0, 0.0)), Some(10.0));
+    assert_eq!(plate.edge_distance(p(f64::NAN, 0.0)), None);
     // Outside, but far enough from the edge.
     assert!(!plate.hole_fits(p(150.0, 0.0), &room).unwrap());
     assert!(!plate.hole_fits(p(f64::NAN, 0.0), &room).unwrap());

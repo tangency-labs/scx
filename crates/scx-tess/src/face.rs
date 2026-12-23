@@ -608,7 +608,7 @@ fn plan_all(
             let mut made = parts.face(mesh, points, face.id(), budget, |mesh, points, budget| {
                 points.interior = crate::curved::Interior::default();
                 if let Some((c, _)) = first.as_ref() {
-                    c.prepare_interior(face.id(), points);
+                    c.prepare_interior(*face, points);
                 }
                 let result = mesh_face(
                     mesh,
@@ -2402,6 +2402,7 @@ fn grid_face(
     let chord = gather(mesh, lines, face, s, grid.zone, &|a, b| {
         grid.pole_steps(a, b)
     })?;
+    let first = s.uv.len();
     grid.lattice(surface, s, budget)
         .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor
@@ -2428,6 +2429,8 @@ fn grid_face(
     // splits both, then read back off the triangles.
     if let Some(g) = guides {
         g.place(mesh, lines, face, s, grid, budget, stop)?;
+    } else {
+        grid.remember_lattice(surface, s, first);
     }
     let from = mesh.triangles.len();
     let side = |c: &Corners, i: usize, j: usize| side_folds(surface, c, i, j);
@@ -2447,6 +2450,7 @@ fn grid_face(
         chord,
         bound,
         &side,
+        None,
         grid.is_sampled(),
         grid.zone,
         None,
@@ -2620,6 +2624,7 @@ fn shaped_plane_face(
         // gets a point.
         bound,
         &|_, _, _| false,
+        None,
         false,
         zone,
         None,
@@ -2696,7 +2701,7 @@ fn plane_face(
     let chord = plane_boundary(mesh, line_of, face, plane, s)?;
 
     let made = interior
-        .initial(&s.uv, &s.segments, lenient, budget)
+        .initial_flat(&s.uv, &s.segments, lenient, budget)
         .and_then(|mut t| {
             // The pin's flat fill, not on a lenient fill (its `lenient == Lenient::No`).
             if fill == PlaneFill::Flat && lenient == Lenient::No {

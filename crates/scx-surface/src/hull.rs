@@ -31,12 +31,15 @@ impl Surface {
     /// definition over the net's box (built at each call); `None` for the analytic kinds
     /// (their rational images round their data, so their ranges come from their own
     /// formulas), or where a weight of the extraction is not provably positive or a value is
-    /// not finite.
+    /// not finite, or the net's pad is an estimate and no bound.
     #[must_use]
     pub fn hulls(&self) -> Option<Arc<Hulls>> {
         match self {
             Self::Nurbs(n) => n.hulls(),
-            Self::Procedural(p) => Hulls::of_net(p.net(), p.net_pad()).map(Arc::new),
+            Self::Procedural(_) => {
+                let (net, pad) = net_of(self)?;
+                Hulls::of_net(net, pad).map(Arc::new)
+            }
             _ => None,
         }
     }
@@ -47,11 +50,7 @@ impl Surface {
     /// net's with its pad from the net carried; `None` for the analytic kinds.
     #[must_use]
     pub fn bezier_patches(&self) -> Option<Vec<BezierPatch>> {
-        let (n, pad) = match self {
-            Self::Nurbs(n) => (&**n, 0.0),
-            Self::Procedural(p) => (p.net(), p.net_pad()),
-            _ => return None,
-        };
+        let (n, pad) = net_of(self)?;
         Some(
             patches(n)
                 .into_iter()
@@ -75,7 +74,10 @@ impl Surface {
     pub fn hulls_over(&self, uv: &Extent2d) -> Option<Hulls> {
         match self {
             Self::Nurbs(n) => n.hulls_over(uv),
-            Self::Procedural(p) => Hulls::of_net_over(p.net(), uv, p.net_pad()),
+            Self::Procedural(_) => {
+                let (net, pad) = net_of(self)?;
+                Hulls::of_net_over(net, uv, pad)
+            }
             _ => None,
         }
     }
@@ -147,11 +149,13 @@ impl BezierPatch {
 }
 
 /// A NURBS surface's net with no pad, a procedural surface's with its pad; `None` for the
-/// analytic kinds.
+/// analytic kinds, and for a net whose pad is an estimate and no bound
+/// ([`Procedural::pad_is_estimate`](crate::Procedural::pad_is_estimate), row PF7071): everything
+/// here is certified, whatever mode the surface was made in, and such a net certifies nothing.
 fn net_of(s: &Surface) -> Option<(&NurbsSurface<3>, f64)> {
     match s {
         Surface::Nurbs(n) => Some((&**n, 0.0)),
-        Surface::Procedural(p) => Some((p.net(), p.net_pad())),
+        Surface::Procedural(p) if !p.pad_is_estimate() => Some((p.net(), p.net_pad())),
         _ => None,
     }
 }

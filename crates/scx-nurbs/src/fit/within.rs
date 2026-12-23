@@ -59,7 +59,8 @@
 //!   smallest). The piece with the largest bound is halved, a child never above its parent,
 //!   until the span's bound is within the aim, or within [`CLOSE`] of the largest `|g|` found
 //!   at a point (the bound is then the distance to that much, whatever the aim), or the span
-//!   has [`MAX_PIECES`] pieces. A span past the aim whose bound is within [`FLOOR_UNITS`]
+//!   has [`MAX_PIECES`] pieces. A piece the source may have a corner in ([`CurveFn::joined`]) is
+//!   bounded without its second derivative, by [`vector_bound_lipschitz`]. A span past the aim whose bound is within [`FLOOR_UNITS`]
 //!   widths of its point enclosures is at the evaluation's rounding: no fit can be proved
 //!   closer, and the search stops there ([`Ended::Floor`]). So it does at once when the aim is
 //!   under half the width of the source's own enclosure at an end of the domain, which no fit
@@ -105,7 +106,7 @@ use scx_num::cert::{Basis, BoundSite, Method, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
-use scx_num::jet::{Jet2, norm, vector_bound};
+use scx_num::jet::{Jet2, norm, vector_bound, vector_bound_lipschitz};
 use scx_num::trig::Trig;
 
 use super::FitError;
@@ -136,6 +137,17 @@ pub const FLOOR_UNITS: f64 = 4.0;
 /// both ways by 1.38: no span is cut there, beside a pole or not.
 pub const WEIGHT_RATIO: f64 = 16.0;
 
+/// What a curve is known to be over a piece ([`CurveFn::joined`]), the least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Joined {
+    /// The point itself may jump inside the piece.
+    Broken,
+    /// Continuous: the first derivative may jump.
+    Kinked,
+    /// Once continuously differentiable, the second derivative bounded.
+    Smooth,
+}
+
 /// A curve a fit can follow: `D` coordinates of one parameter, evaluated over any scalar with
 /// sine and cosine ([`Trig`]): `f64` for samples, [`Ivl`] for enclosures at points, [`Jet2`]
 /// for the enclosures of the value and its first two derivatives over a piece.
@@ -145,11 +157,28 @@ pub trait CurveFn<const D: usize> {
 
     /// Parameters where the curve may fail to be twice differentiable, in increasing order
     /// (repeats allowed): no piece of the certificate's search crosses one. Empty for a curve
-    /// smooth over its domain.
+    /// smooth over its domain. A place not known to the bit is named by [`CurveFn::joined`].
     fn breaks(&self) -> &[f64];
 
     /// `C(t)`; over an interval (or a jet), an enclosure over it.
     fn eval<T: Trig>(&self, t: T) -> [T; D];
+
+    /// `C(t)` and its first two derivatives over `[a, b]`, between two neighbouring breaks, where
+    /// the curve has a closer enclosure of them than [`CurveFn::eval`] of a [`Jet2`] gives: a
+    /// Taylor form about the piece's middle, say, whose excess falls as the piece is halved.
+    /// `None`: they are read by `eval`.
+    fn jet(&self, _a: f64, _b: f64) -> Option<[Jet2; D]> {
+        None
+    }
+
+    /// What the curve is known to be strictly inside `[a, b]`, between two neighbouring breaks.
+    /// Anything but [`Joined::Smooth`] is bounded without its second derivative (row PF7538), and
+    /// [`CurveFn::eval`] and [`CurveFn::jet`] over the piece enclose the value and the first
+    /// derivative on both sides of every join in it. A wrapper of another source passes its
+    /// answer on.
+    fn joined(&self, _a: f64, _b: f64) -> Joined {
+        Joined::Smooth
+    }
 
     /// The curve as a B-spline, when it is one, for FT1's Bezier-hull bound.
     fn as_nurbs(&self) -> Option<&NurbsCurve<D>> {
@@ -629,7 +658,8 @@ impl<S: CurveFn<D>, const D: usize> Source<'_, S, D> {
                 let [w] = fit_over(&h.weight, a, b);
                 fit_over(&h.numerator, a, b).map(|n| n / w)
             }
-            None => self.curve.eval(Jet2::variable(Ivl::new(a, b))),
+            None => (self.curve.jet(a, b))
+                .unwrap_or_else(|| self.curve.eval(Jet2::variable(Ivl::new(a, b)))),
         }
     }
 }
@@ -1544,7 +1574,8 @@ fn rounding_floor<const D: usize>(source: &impl CurveFn<D>, lo: f64, hi: f64) ->
     })
 }
 
-/// A bound of `|F - C|` over `[a, b]` from the jets of both over it and `|g|` at its ends.
+/// A bound of `|F - C|` over `[a, b]` from the jets of both over it and `|g|` at its ends, as far
+/// as the source is known to be smooth there ([`CurveFn::joined`]).
 fn over_piece<S: CurveFn<D>, const D: usize>(
     source: &mut Source<'_, S, D>,
     fit: &NurbsCurve<D>,
@@ -1560,7 +1591,14 @@ fn over_piece<S: CurveFn<D>, const D: usize>(
         *x = *x - y;
     }
     let h = (Ivl::from(b) - Ivl::from(a)).hi;
-    Ok(vector_bound(g, ends, h))
+    Ok(match source.curve.joined(a, b) {
+        Joined::Smooth => vector_bound(g, ends, h),
+        Joined::Kinked => vector_bound_lipschitz(g, ends, h),
+        Joined::Broken => {
+            let n = norm(g.map(|x| x.f)).mag();
+            if n.is_nan() { f64::INFINITY } else { n }
+        }
+    })
 }
 
 /// The jets of the fit over `[a, b]`, a piece inside one of its spans, in its Taylor form about

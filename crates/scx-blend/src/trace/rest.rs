@@ -432,19 +432,18 @@ fn largest(p: Point3) -> f64 {
     p.x.abs().max(p.y.abs()).max(p.z.abs())
 }
 
-/// Row `PF6353`: what plane face `f` has left past the round's rail (`over` from the edge's line
+/// Row `PF6353`: what plane face `f` has left past the blend's rail (`over` from the edge's line
 /// through `middle`) at its farthest vertex across ([`Wedge::left`]): read in the section, before
-/// the rail's foot is placed in the model's coordinates. `None` for a blend that is no
-/// round of one radius, or where the two are too near to tell and the rail is not proved a line.
+/// the rail's foot is placed in the model's coordinates. `None` for a blend of no constant
+/// offsets ([`crate::far_edge::offsets`]), or where the two are too near to tell and the rail is
+/// not proved a line.
 fn far_side(
     tracer: &Tracer<'_>,
     f: &scx_brep::Face<'_>,
     middle: Point3,
     over: Vec3,
 ) -> Option<Left> {
-    if !crate::far_edge::is_round(&tracer.blend) {
-        return None;
-    }
+    crate::far_edge::offsets(&tracer.blend)?;
     let w = f
         .uses()
         .filter_map(|u| tracer.body.edge(u.record().edge))

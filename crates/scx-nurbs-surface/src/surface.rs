@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_nurbs::{Approach, KnotVector};
 
 use crate::enclose::Middles;
@@ -204,6 +205,16 @@ impl<const D: usize> fmt::Debug for NurbsSurface<D> {
 struct Rational<const D: usize> {
     weights: Net<f64>,
     weighted: Net<[f64; D]>,
+}
+
+/// Whether `q` is `w p` exactly. The residual of a product is itself exact only clear of
+/// underflow, so a smaller product that is not zero by a zero factor is not shown to be.
+fn exact_product(w: f64, p: f64, q: f64) -> bool {
+    if p == 0.0 || w == 1.0 {
+        return q == p;
+    }
+    let (product, rest) = scx_num::eft::two_prod(w, p);
+    product == q && rest == 0.0 && product.abs() > 1e-250 && product.is_finite()
 }
 
 impl<const D: usize> NurbsSurface<D> {
@@ -604,18 +615,41 @@ impl<const D: usize> NurbsSurface<D> {
         }
     }
 
-    /// The same surface as a polynomial net where every weight is one number: the weights
-    /// then cancel (the basis sums to one), so the points are the surface's exactly, on the same
-    /// knots and periods. `None` where the weights differ; a polynomial surface is itself.
+    /// The control points as a polynomial net where every weight is one number, on the same
+    /// knots and periods, with a certified bound of its distance from this surface at the same
+    /// parameters. `None` where the weights differ; a polynomial surface is itself, at 0.
+    ///
+    /// The common weight cancels algebraically, but the surface is made of the stored products
+    /// `w P`, which are rounded ([`NurbsSurface::weighted_points`]): its point is the average, by
+    /// the basis, of `(w P) / w`, so it lies within the largest distance of one of those from its
+    /// `P` (row PF7071: at a weight of `2^-1060` the products keep a few bits).
     #[must_use]
-    pub fn as_polynomial(&self) -> Option<Cow<'_, Self>> {
-        let Some(weights) = self.weights() else {
-            return Some(Cow::Borrowed(self));
+    pub fn as_polynomial(&self) -> Option<(Cow<'_, Self>, f64)> {
+        let Some(Rational { weights, weighted }) = &self.rational else {
+            return Some((Cow::Borrowed(self), 0.0));
         };
         let w = weights.points();
-        let first = w.first()?;
-        w.iter().all(|x| x == first).then(|| {
-            Cow::Owned(Self {
+        let &first = w.first()?;
+        let at = |x: f64| Ivl::new(x, x);
+        let by = at(first);
+        let apart = |(q, p): (&[f64; D], &[f64; D])| {
+            let sum = q
+                .iter()
+                .zip(p)
+                .fold(at(0.0), |s, (&q, &p)| s + (at(q) / by - at(p)).square());
+            let d = sum.sqrt().hi;
+            if d.is_nan() { f64::INFINITY } else { d }
+        };
+        w.iter().all(|&x| x == first).then(|| {
+            // an exact product is no distance apart (a weight of 1, or a power of two)
+            let exact = |q: &[f64; D], p: &[f64; D]| {
+                (q.iter().zip(p)).all(|(&q, &p)| exact_product(first, p, q))
+            };
+            let gap = (weighted.points().iter().zip(self.points.points()))
+                .filter(|(q, p)| !exact(q, p))
+                .map(apart)
+                .fold(0.0, f64::max);
+            let net = Cow::Owned(Self {
                 u: self.u.clone(),
                 v: self.v.clone(),
                 points: self.points.clone(),
@@ -627,7 +661,8 @@ impl<const D: usize> NurbsSurface<D> {
                 pole_sides: Default::default(),
                 canal: None,
                 ruled_from: None,
-            })
+            });
+            (net, gap)
         })
     }
 

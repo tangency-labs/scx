@@ -171,7 +171,7 @@ impl CapPlane {
 }
 
 /// The height of `p` over the plane through `o` of unit normal `n`.
-fn height(p: [Ivl; 3], o: Point3, n: Vec3) -> Ivl {
+pub(super) fn height(p: [Ivl; 3], o: Point3, n: Vec3) -> Ivl {
     let [x, y, z] = p;
     let [a, b, c] = o.to_array().map(Ivl::from);
     let [i, j, k] = n.to_array();

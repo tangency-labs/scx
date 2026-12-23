@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point design
   note Brett's design: half-round nose (Fillet1 full, r 10), Fillet2 9. scx ends the round on the flat ledge at z = h (t2 zzLT, PF6133). Truth, closed form: 140000 - 200 k r1^2 - 20 k r2^2 (k = 1 - pi/4). The pin caps it with the nose cylinder continued into the block, 135353.911907. Ledge area 17778.495257772.
@@ -368,7 +368,7 @@ point f1_5_f2_30_prove_nurbs
   param nose_tilt 5.0
   param nurbs on
   param t 10.0
-  pin {"area":18091.813512815657,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":135064.15775814131}
+  pin {"area":18091.813512815657,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":135064.15775814134}
   expect match
 
 point front_used_t15_h20

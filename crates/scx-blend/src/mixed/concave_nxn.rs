@@ -763,6 +763,7 @@ pub(crate) fn corner(
     let curve = Curve::Nurbs(Arc::new(to_curve(&conic).map_err(CornerError::Mixed)?));
     let support = body.face(top).ok_or(CornerError::Faces)?.surface();
     let contact = Contact {
+        on_face_stands: None,
         face: top,
         on_corner: pcurve_of(&curve, &face, unit, res).map_err(CornerError::Pcurve)?,
         // on a NURBS T the side is the image of its chart curve, T's own parameters (row
@@ -3257,7 +3258,8 @@ mod tests {
             ends_owed: [[None; 2]; 2],
             side_meet: [None; 2],
             against: false,
-            plane_group: None,
+            surface_group: [None; 2],
+            moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
         }

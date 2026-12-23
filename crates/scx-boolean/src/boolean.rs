@@ -1,17 +1,17 @@
 // Written for solidcorex. Apache-2.0.
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
-use scx_brep::op::{Cx, Done, MergeFaces, Proofs, Report, decided_warnings, record_owed};
+use scx_brep::op::{Cx, Done, Marks, MergeFaces, Proofs, Report, decided_warnings, record_owed};
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, CrossProof, Document, EdgeId, Entity, FaceId, Operand};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::DecisionSite;
+use scx_num::cert::{DecisionSite, Owed};
 
 use crate::build::build;
 use crate::cells::{Labels, Rule};
 use crate::classify::{Classes, Reading, classify};
-use crate::contact::{Contact, Refusal, Sampling, Span, Touched, interferences, note_taken};
+use crate::contact::{Contact, Refusal, Rests, Sampling, Span, Touched, interferences, note_taken};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, face_face_sampled};
 use crate::geom::{Operands, Side};
@@ -230,7 +230,16 @@ fn marked_with(
         None => combine_with(a, b, &Rule::of(op), across, cx).map_err(operands)?,
     };
     if done.body.faces().next().is_none() {
-        refute_empty(a, b, op, opened_whole(&done), &mut cx.budget(), cx.stop).map_err(operands)?;
+        refute_empty(
+            a,
+            b,
+            op,
+            opened_whole(&done),
+            cx.settings.proofs,
+            &mut cx.budget(),
+            cx.stop,
+        )
+        .map_err(operands)?;
     }
     Ok(done)
 }
@@ -281,7 +290,15 @@ pub(crate) fn proved_with(
     let (done, proof) = crate::merge::merge_for(&[a, b], crate::mouth::Pinch::of(&rule), cx)?
         .into_select_proved(&rule, MergeFaces::KeepOperandEdges, inherit, cx)?;
     if done.body.faces().next().is_none() {
-        refute_empty(a, b, op, opened_whole(&done), &mut cx.budget(), cx.stop)?;
+        refute_empty(
+            a,
+            b,
+            op,
+            opened_whole(&done),
+            cx.settings.proofs,
+            &mut cx.budget(),
+            cx.stop,
+        )?;
     }
     Ok((done, proof))
 }
@@ -509,6 +526,7 @@ pub(crate) fn record_sampled(
         return;
     }
     let mark = cx.scratch.owed_mark();
+    let mut nets: BTreeSet<(Option<FaceId>, Owed)> = BTreeSet::new();
     for &(t, last) in taken {
         let pieces: Vec<FaceId> = if last {
             origins
@@ -519,17 +537,47 @@ pub(crate) fn record_sampled(
         } else {
             Vec::new()
         };
+        if let Rests::Net(owed) = t.what {
+            if !net_said(body, &pieces, owed) {
+                nets.insert((net_slot(body, &pieces), owed));
+            }
+            continue;
+        }
         if pieces.is_empty() {
-            cx.settle_mark(t.mark, None);
+            t.what.note(cx, None);
         }
         for id in pieces {
-            cx.settle_mark(t.mark, Some(Entity::Face(id)));
+            t.what.note(cx, Some(Entity::Face(id)));
         }
+    }
+    // the nets' last: each goes where nothing is owed yet, else into a warning (`Brep::owe`)
+    for (at, owed) in nets {
+        Rests::Net(owed).note(cx, at.map(Entity::Face));
     }
     warnings.extend(record_owed(body, cx.scratch, mark).unwrap_or_default());
     warnings.extend(decided_warnings(body));
     warnings.sort();
     warnings.dedup();
+}
+
+/// The marks of the edges round face `id` of `body`.
+fn rim_marks(body: &Brep, id: FaceId) -> impl Iterator<Item = Marks> + '_ {
+    let uses = body.face(id).into_iter().flat_map(scx_brep::Face::uses);
+    uses.map(|u| Marks::of_edge(u.edge()))
+}
+
+/// Whether an edge of one of `pieces`, what is left of an operand's face, says already that it
+/// owes the proof `owed` of the face's net (row PF7071).
+fn net_said(body: &Brep, pieces: &[FaceId], owed: Owed) -> bool {
+    (pieces.iter()).any(|&id| rim_marks(body, id).any(|m| m.deferred == Some(owed)))
+}
+
+/// Where a result owes the proof of an operand's net, `pieces` what is left of its face: the
+/// first with an edge that owes nothing, else the first, else the whole body (`None`).
+fn net_slot(body: &Brep, pieces: &[FaceId]) -> Option<FaceId> {
+    let free = |m: Marks| (m.sampled.or(m.deferred).or(m.decided)).is_none();
+    let open = (pieces.iter().copied()).find(|&id| rim_marks(body, id).any(free));
+    open.or_else(|| pieces.first().copied())
 }
 
 /// Stages 1 to 6 over `ops`, with what stages 1 to 4 found. Stage 2's decision sites run
@@ -562,9 +610,10 @@ pub(crate) fn meet_sampling(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Meet, Interference), BooleanError> {
+    sampling.rest_on_nets(ops, proofs);
     let given = Given::of(ops, facts)?;
     let mut found = interfere_given(ops, &given, sampling, budget, stop)?;
-    given.judge_edges(ops, &found, budget, stop)?;
+    given.judge_edges(ops, &found, proofs, budget, stop)?;
     found.tangent = given.tangent_pairs();
     found.pinch = pinch;
     let (mut ff, mut imprinted, mut classes) =
@@ -643,7 +692,15 @@ fn stages_4_to_6(
         (),
         |_, ()| Ok(nurbs),
         |run, ()| {
-            classify(ops, &ff, &imprinted, Reading::CERTIFIED, run.0, run.1).map_err(Refusal::of)
+            classify(
+                ops,
+                &ff,
+                &imprinted,
+                Reading::certified(proofs),
+                run.0,
+                run.1,
+            )
+            .map_err(Refusal::of)
         },
         |run, licence, ()| crate::sampled::classified(licence, ops, &ff, &imprinted, run),
     );
@@ -654,14 +711,17 @@ fn stages_4_to_6(
     Ok((ff, imprinted, classes))
 }
 
-/// Whether either operand has a NURBS face: where neither has, the pin's ray fire and the
+/// Whether either operand has a NURBS face, or a procedural one read through a net that states
+/// an estimate (row PF7071): where neither has, the pin's ray fire and the
 /// certified search read every ray alike (analytic faces are met in closed form by both), so
 /// [`DecisionSite::SampledRoots`] takes no sampled arm.
 fn has_nurbs(ops: Operands<'_>) -> bool {
     Side::BOTH.into_iter().any(|side| {
-        ops.of(side)
-            .faces()
-            .any(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+        ops.of(side).faces().any(|f| match f.surface() {
+            scx_surface::Surface::Nurbs(_) => true,
+            scx_surface::Surface::Procedural(p) => p.pad_is_estimate(),
+            _ => false,
+        })
     })
 }
 

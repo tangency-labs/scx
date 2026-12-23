@@ -25,8 +25,6 @@ use scx_num::fmath::{atan2, sin_cos};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
-use scx_nurbs_surface::Collapse;
-
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::ABOVE;
 use crate::reads::face_uv;
@@ -106,9 +104,9 @@ pub fn principal_curvatures(
     let zone = body.resolution().zone().mm();
     let collapsed = f
         .surface()
-        .collapse(foot.uv, zone)
+        .may_collapse(foot.uv, zone)
         .map_err(|_| BodyqError::Defect(BodyqDefect::Surface { face }))?;
-    if collapsed != Collapse::Neither || !above(det, 1e-24 * (e * g)) {
+    if collapsed || !above(det, 1e-24 * (e * g)) {
         return Err(singular);
     }
     let n = su.cross(sv).normalized().ok_or(singular)?.as_vec() * sign;

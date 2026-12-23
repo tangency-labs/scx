@@ -52,6 +52,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::Support;
 use scx_surface::{Recognized, Surface, SurfaceError, recognize};
 
+use crate::end_sheet::{Sheet, SheetExit};
 use crate::retried::Retried;
 use crate::{Leave, Plan, Run, TraceEnd, TraceError};
 
@@ -343,6 +344,25 @@ pub(crate) enum Missed {
     Unread,
 }
 
+/// Row `PF7438`: what the plan proved of a run's end on an end face written as a net
+/// ([`crate::end_sheet`]); empty at every other end.
+#[derive(Clone, Copy)]
+struct EndNet<'a> {
+    /// The net carried on, where either rail was run out through it ([`Run::end_sheet`]).
+    written: Option<&'a Surface>,
+    /// This rail's own first crossing of it ([`Run::sheet_exit`]).
+    exit: Option<&'a SheetExit>,
+}
+
+impl<'a> EndNet<'a> {
+    fn of(run: &'a Run, k: usize, end: usize) -> Self {
+        Self {
+            written: run.end_sheet(end),
+            exit: run.sheet_exit(k, end),
+        }
+    }
+}
+
 /// The parameter where rail `k` of `run`, which ran out at end `end` (vertex `v` at spine
 /// parameter `tv`, the trace stopped at `reached`), crosses its support's edge on end face
 /// `f`: the module's root, within `reach` of the edge. `inner` is the rail's other end.
@@ -367,16 +387,26 @@ pub(crate) fn crossing(
     stop: &Stop,
 ) -> Retried<Result<(f64, bool), Missed>> {
     let mut retried = None;
-    let value = crossing_owing(
+    let [tv, _, inner] = ts;
+    let net = EndNet::of(run, k, usize::from(inner < tv));
+    let mut value = crossing_owing(
         body,
         run,
         (k, f, v),
+        net,
         ts,
         (reach, facing),
         budget,
         stop,
         &mut retried,
     );
+    // row PF7438: a rail the plan ran out through a net is cut at the crossing the plan proved
+    // to be its first, however it was found here
+    if let (Ok((t, _)), Some(exit), Some(s)) = (&value, net.exit, run.blend().supports().get(k))
+        && !exit.is(s, *t, reach)
+    {
+        value = Err(Missed::NoCrossing);
+    }
     Retried { value, retried }
 }
 
@@ -486,6 +516,7 @@ fn crossing_owing(
     body: &Brep,
     run: &Run,
     (k, f, v): (usize, FaceId, VertexId),
+    net: EndNet<'_>,
     [tv, reached, inner]: [f64; 3],
     (reach, facing): (f64, bool),
     budget: &mut Budget,
@@ -515,8 +546,12 @@ fn crossing_owing(
     // continued past the face, within the reach of the vertex (as TB16's past a bounded
     // side edge)
     let Some(ek) = ek else {
-        let fs = continued(body, f, budget, stop)?;
-        let t = on_surface(s, &fs, [start, reached], budget, stop)?;
+        let t = if let Some(exit) = net.exit {
+            exit.at()
+        } else {
+            let fs = continued(body, f, net.written, budget, stop)?;
+            on_surface(s, &fs, [start, reached], budget, stop)?
+        };
         let q = s.surface().point(s.rail().point(t));
         // within the round's section there of the vertex: the rails' chord at the vertex
         let chord = {
@@ -672,6 +707,7 @@ fn crossing_owing(
                     return beyond(
                         body,
                         (s, support, f, v),
+                        net,
                         (curve, [near, far]),
                         ([start, reached], t),
                         reach,
@@ -697,6 +733,7 @@ fn crossing_owing(
                 return beyond(
                     body,
                     (s, support, f, v),
+                    net,
                     (curve, [near, far]),
                     ([start, reached], t),
                     reach,
@@ -1020,7 +1057,8 @@ pub(crate) fn end_surface_crossing(
     let Some(s) = run.blend().supports().get(k) else {
         return Ok(None);
     };
-    let fs = match continued(body, f, budget, stop) {
+    let written = run.end_sheet(usize::from(a < b));
+    let fs = match continued(body, f, written, budget, stop) {
         Ok(fs) => fs,
         Err(m @ (Missed::Exhausted(_) | Missed::Stopped)) => return Err(m),
         Err(_) => return Ok(None),
@@ -1047,7 +1085,7 @@ pub(crate) fn end_surface_nearest(
     let Some(s) = run.blend().supports().get(k) else {
         return Ok(None);
     };
-    let fs = continued(body, f, budget, stop)?;
+    let fs = continued(body, f, None, budget, stop)?;
     match nearest_on_surface(s, &fs, span, vertex, budget, stop) {
         Ok(t) => Ok(Some(t)),
         Err(Missed::NoCrossing) => Ok(None),
@@ -1067,6 +1105,7 @@ pub(crate) fn end_surface_nearest(
 fn beyond(
     body: &Brep,
     (s, support, f, v): (&Support, FaceId, FaceId, VertexId),
+    net: EndNet<'_>,
     (curve, [near, far]): (&Curve, [f64; 2]),
     (span, t): ([f64; 2], f64),
     reach: f64,
@@ -1074,8 +1113,19 @@ fn beyond(
     stop: &Stop,
 ) -> Result<(f64, bool), Missed> {
     let Some(seam) = own_seam(body, support, v) else {
-        return past_vertex(body, s, f, curve, [near, far], span, reach, budget, stop)
-            .map(|t| (t, true));
+        return past_vertex(
+            body,
+            s,
+            f,
+            net,
+            curve,
+            [near, far],
+            span,
+            reach,
+            budget,
+            stop,
+        )
+        .map(|t| (t, true));
     };
     let EdgeShape::Curve { curve, interval } = seam.shape() else {
         return Err(Missed::NoCrossing);
@@ -1087,7 +1137,7 @@ fn beyond(
         Err(CurveError::Stopped) => return Err(Missed::Stopped),
         Ok(Inversion::Outside(_)) | Err(_) => return Err(Missed::NoCrossing),
     };
-    let fs = continued(body, f, budget, stop)?;
+    let fs = continued(body, f, net.written, budget, stop)?;
     let off = match fs.invert(p, None, None, budget, stop) {
         Ok(i) => (p - i.into_foot().point).length(),
         Err(SurfaceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
@@ -1149,6 +1199,7 @@ fn past_vertex(
     body: &Brep,
     s: &Support,
     f: FaceId,
+    net: EndNet<'_>,
     curve: &Curve,
     [near, far]: [f64; 2],
     span: [f64; 2],
@@ -1156,9 +1207,14 @@ fn past_vertex(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, Missed> {
-    let fs = continued(body, f, budget, stop)?;
     let vertex = curve.point(near);
-    let t = nearest_on_surface(s, &fs, span, vertex, budget, stop)?;
+    // row PF7438: the first crossing, where the plan proved it, not the nearest the scan sees
+    let t = if let Some(exit) = net.exit {
+        exit.at()
+    } else {
+        let fs = continued(body, f, net.written, budget, stop)?;
+        nearest_on_surface(s, &fs, span, vertex, budget, stop)?
+    };
     let off = s.surface().point(s.rail().point(t)) - vertex;
     if off.length() <= reach {
         return Ok(t);
@@ -1202,35 +1258,26 @@ fn past_vertex(
 /// writes it, is a plane continued, and every point read on it is then a closed form, where
 /// the net's certified foot search refines its patches at each read (row PF1182: the 1080
 /// sloped basin's run-out reads were 2.3x the case's cost before the net was continued).
+///
+/// Row `PF7438`: at an end the plan ran a rail out through a net, `written` is that net
+/// ([`Run::end_sheet`]), and it is read as it is: no plane stands in for it.
 fn continued<'a>(
     body: &'a Brep,
     f: FaceId,
+    written: Option<&'a Surface>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Cow<'a, Surface>, Missed> {
-    let face = body.face(f).ok_or(Missed::NoCrossing)?;
-    let fs = face.surface();
-    if !matches!(fs, Surface::Nurbs(_) | Surface::Procedural(_)) {
-        return Ok(Cow::Borrowed(fs));
+    if let Some(net) = written {
+        return Ok(Cow::Borrowed(net));
     }
-    let Some(b) = face.uv_box() else {
-        return Ok(Cow::Borrowed(fs));
-    };
-    let (x, y) = (b.x_interval(), b.y_interval());
-    let Some(to) = Extent2d::from_bounds(
-        x.min() - x.length(),
-        y.min() - y.length(),
-        x.max() + x.length(),
-        y.max() + y.length(),
-    ) else {
-        return Ok(Cow::Borrowed(fs));
-    };
-    let Ok(e) = scx_surface::extend(fs, to) else {
-        return Ok(Cow::Borrowed(fs));
+    let face = body.face(f).ok_or(Missed::NoCrossing)?;
+    let Some((surface, to)) = carried_on(face) else {
+        return Ok(Cow::Borrowed(face.surface()));
     };
     let acc = Accuracy::new(body.resolution().approx());
-    if let (Surface::Nurbs(_), Some(acc)) = (&e.surface, acc) {
-        match recognize(&e.surface, &to, acc, budget, stop) {
+    if let (Surface::Nurbs(_), Some(acc)) = (&surface, acc) {
+        match recognize(&surface, &to, acc, budget, stop) {
             Ok(Some(Recognized {
                 surface: plane @ Surface::Plane(_),
                 deviation,
@@ -1241,7 +1288,64 @@ fn continued<'a>(
             Ok(_) | Err(_) => {}
         }
     }
-    Ok(Cow::Owned(e.surface))
+    Ok(Cow::Owned(surface))
+}
+
+/// A NURBS or procedural face's surface carried on over its uv box grown by its own size on
+/// every side, and that grown box: [`continued`]'s surface, as it is written. `None` for an
+/// analytic kind, its own continuation, and where it is not carried on.
+fn carried_on(face: scx_brep::Face<'_>) -> Option<(Surface, Extent2d)> {
+    let fs = face.surface();
+    if !matches!(fs, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return None;
+    }
+    let b = face.uv_box()?;
+    let (x, y) = (b.x_interval(), b.y_interval());
+    let to = Extent2d::from_bounds(
+        x.min() - x.length(),
+        y.min() - y.length(),
+        x.max() + x.length(),
+        y.max() + y.length(),
+    )?;
+    let e = scx_surface::extend(fs, to).ok()?;
+    Some((e.surface, to))
+}
+
+/// Row `PF7438`: where support `s`'s rail first crosses NURBS end face `f`'s surface, carried on
+/// past the face ([`carried_on`]), between its parameters `ts` (on the edge, and the last on its
+/// face), the rail known to `clear`; the proof is [`crate::end_sheet`]'s, on the net as written,
+/// and no plane is read off it. `None` where the face is no NURBS face or no first crossing is
+/// proved.
+///
+/// # Errors
+///
+/// [`Missed::Exhausted`] or [`Missed::Stopped`] where the proof runs out or is stopped.
+pub(crate) fn exit_net(
+    body: &Brep,
+    f: FaceId,
+    ([vertex, edge], tol): ([Point3; 2], f64),
+    s: &Support,
+    (ts, clear): ([f64; 2], f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<SheetExit>, Missed> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    let (Some((sheet @ Surface::Nurbs(_), over)), Some(own)) = (carried_on(face), face.uv_box())
+    else {
+        return Ok(None);
+    };
+    let Some(foot) = crate::end_sheet::foot_of(&sheet, vertex, tol, budget, stop)? else {
+        return Ok(None);
+    };
+    let end = Sheet {
+        net: &sheet,
+        over,
+        face: own,
+        foot,
+    };
+    crate::end_sheet::first_exit(s, ts, (edge, clear), &end, budget, stop)
 }
 
 /// The parameter in `[a, b]` where support `s`'s rail crosses the surface `fs` nearest
@@ -2202,7 +2306,7 @@ mod tests {
     }
 
     fn read(body: &Brep, f: FaceId) -> Surface {
-        continued(body, f, &mut Budget::unlimited(), &Stop::new())
+        continued(body, f, None, &mut Budget::unlimited(), &Stop::new())
             .unwrap()
             .into_owned()
     }

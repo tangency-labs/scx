@@ -105,6 +105,7 @@ mod delete_later;
 mod edge_reach;
 mod end_face;
 mod end_fits;
+mod end_sheet;
 mod end_tight;
 mod error;
 mod far_edge;
@@ -212,7 +213,7 @@ pub use corner::{
     BlendOptions, ChamferCorner, CornerAt, CornerChoice, CornerError, CornerEvent, CornerRoute,
     CrossingMiss, EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetback, LeastSetbackError,
     NamedFit, Order2Fill, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SweptRefusal,
-    TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback, setbacks,
+    TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback, patch_sphere, setbacks,
     vertex_least_setback,
 };
 pub use crease::CreaseError;

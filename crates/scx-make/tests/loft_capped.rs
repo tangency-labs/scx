@@ -576,3 +576,131 @@ fn a_hole_on_a_frame_turned_any_way_stays_straight() {
         }
     }
 }
+
+/// The full circle of radius `r` about `at`, on a plane tilted `tilt` radians about x, begun
+/// `turn` radians from x.
+fn tilted_circle(at: P, tilt: f64, turn: f64, r: f64, sense: Sense) -> Vec<PatchSide> {
+    let (sin, cos) = (fmath::sin(tilt), fmath::cos(tilt));
+    let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+    let normal = Vec3::new(0.0, -sin, cos);
+    let frame = Frame::new(p(at), normal, Vec3::new(c, s * cos, s * sin)).unwrap();
+    let circle = Circle::new(frame, Length::from_mm(r), sense).unwrap();
+    vec![PatchSide::new(
+        Curve::Circle(circle),
+        Extent1d::new(0.0, TAU).unwrap(),
+    )]
+}
+
+/// A ring lofted to a tilted ring (PF7234): the outer circle and the hole start at one angle, the
+/// one the first ring's is turned to with its plane, wherever each circle was begun, so neither wall
+/// is twisted. Straight between circles of radius `r` tilted by `a` about x, the slice at `v` is
+/// an ellipse of area vector `pi r^2 (0, -v sin a, 1 - v + v cos a)`, whose middle goes the way
+/// `(0, y, z)` from the first to the second: `pi r^2 (z (1 + cos a) - y sin a) / 2` in all.
+#[test]
+fn a_ring_to_a_tilted_ring_is_not_twisted() {
+    for (y, z, tilt) in [
+        (-20.0, 14.0, 60.0_f64),
+        (-22.0, 22.0, 90.0),
+        (-6.0, 20.0, 30.0),
+    ] {
+        let a = tilt.to_radians();
+        let want = PI * (100.0 - 16.0) * (z * (1.0 + fmath::cos(a)) - y * fmath::sin(a)) / 2.0;
+        for turns in [[0.0; 4], [0.0, 0.0, 1.0, 4.0], [0.7, 2.0, 0.0, -1.0]] {
+            let [o0, i0, o1, i1] = turns;
+            let sections = [
+                vec![
+                    tilted_circle([0.0; 3], 0.0, o0, 10.0, Sense::Forward),
+                    tilted_circle([0.0; 3], 0.0, i0, 4.0, Sense::Reversed),
+                ],
+                vec![
+                    tilted_circle([0.0, y, z], a, o1, 10.0, Sense::Forward),
+                    tilted_circle([0.0, y, z], a, i1, 4.0, Sense::Reversed),
+                ],
+            ];
+            let got = volume(&built_loops(&sections, 1).body);
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "{tilt} {turns:?}: {got} vs {want}"
+            );
+        }
+    }
+}
+
+/// A circle moved far aside in a parallel plane: its point nearest the first one's start is half
+/// a turn from it. The straight wall is an oblique cone's, of the upright one's volume
+/// `pi h (r^2 + r s + s^2) / 3`; and a loft from a square is sheared, which keeps its volume too.
+#[test]
+fn a_circle_moved_aside_is_not_twisted() {
+    let round = |x: f64, turn, r| tilted_circle([x, 0.0, 20.0], 0.0, turn, r, Sense::Forward);
+    let (r, s) = (5.0, 3.0);
+    let want = PI * 20.0 * (r * r + r * s + s * s) / 3.0;
+    for turn in [0.0, 1.0, PI] {
+        let first = tilted_circle([0.0; 3], 0.0, 0.0, r, Sense::Forward);
+        let got = volume(&built(&[first, round(30.0, turn, s)], 1).body);
+        assert!((got - want).abs() <= 1e-9 * want, "{turn}: {got} vs {want}");
+    }
+    // The square as one curve, as the circle is.
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    let corner = |k: usize| [[10.0, 0.0], [0.0, 10.0], [-10.0, 0.0], [0.0, -10.0]][k % 4];
+    let corners = (0..5).map(|k| [corner(k)[0], corner(k)[1], 0.0]).collect();
+    let square = vec![PatchSide::new(
+        Curve::Nurbs(NurbsCurve::new(knots, corners, None).unwrap().into()),
+        Extent1d::new(0.0, 4.0).unwrap(),
+    )];
+    let from_square = |x| volume(&built(&[square.clone(), round(x, 0.0, 6.0)], 1).body);
+    let (upright, aside) = (from_square(0.0), from_square(30.0));
+    assert!(
+        (upright - aside).abs() <= 1e-9 * upright,
+        "{upright} {aside}"
+    );
+}
+
+/// An arch through circles standing on a ring of radius 15 about y, at the angles 210, 180, 0 and
+/// -30 degrees (PF7234): the two in the middle lie in one plane and face opposite ways, half a turn
+/// apart, and of all half turns the one about the line square to the way between their centres
+/// leaves the wall straight. Every circle then has its point `t` at `y = r sin t`, `t` counted from
+/// the ring's outside, so along the loft each line of the wall's net keeps its `y`, whatever
+/// start each circle was given and however the skin runs between them.
+#[test]
+fn an_arch_between_circles_in_one_plane_is_not_twisted() {
+    let (r, y, h) = (3.0, Vec3::new(0.0, 1.0, 0.0), 0.75_f64.sqrt());
+    let out = [[-h, -0.5], [-1.0, 0.0], [1.0, 0.0], [h, -0.5]].map(|[x, z]| Vec3::new(x, 0.0, z));
+    let mut volumes = Vec::new();
+    for turn in [0.0, 1.0, PI, 4.0] {
+        let sections = [0, 1, 2, 3].map(|k| {
+            let (s, c) = (fmath::sin(turn * k as f64), fmath::cos(turn * k as f64));
+            let (at, n) = (Point3::ORIGIN + out[k] * 15.0, y.cross(out[k]));
+            let frame = Frame::new(at, n, out[k] * c + y * s).unwrap();
+            vec![PatchSide::new(
+                Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()),
+                Extent1d::new(0.0, TAU).unwrap(),
+            )]
+        });
+        let made = built(&sections, 3);
+        let mut walls = 0;
+        for face in made.body.faces() {
+            let Surface::Nurbs(net) = face.surface() else {
+                continue;
+            };
+            let rows: Vec<&[[f64; 3]]> = net.points().rows().collect();
+            let level = |line: &[f64]| line.iter().all(|y| (y - line[0]).abs() < 1e-9);
+            let along: Vec<Vec<f64>> = rows
+                .iter()
+                .map(|row| row.iter().map(|p| p[1]).collect())
+                .collect();
+            let across: Vec<Vec<f64>> = (0..rows[0].len())
+                .map(|j| rows.iter().map(|row| row[j][1]).collect())
+                .collect();
+            assert!(
+                [&along, &across].iter().any(|n| n.iter().all(|l| level(l))),
+                "{turn}: {along:?}"
+            );
+            walls += 1;
+        }
+        assert!(walls > 0);
+        volumes.push(volume(&made.body));
+    }
+    for v in &volumes {
+        assert!((v - volumes[0]).abs() <= 1e-9 * volumes[0], "{volumes:?}");
+    }
+}

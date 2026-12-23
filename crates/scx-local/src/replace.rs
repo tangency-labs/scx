@@ -118,7 +118,7 @@ impl scx_brep::Located for ReplaceRefusal {
             | Self::LoopsCross { face }
             | Self::LoopCrossesItself { face }
             | Self::LoopsUnchecked { face } => face.loci(),
-            Self::ClosesBand { faces } | Self::GapDoesNotClose { faces } => faces.loci(),
+            Self::ClosesBand { faces } | Self::GapDoesNotClose { faces, .. } => faces.loci(),
             Self::SeamPassed { vertex } => vertex.loci(),
             Self::EndsPassed { edge } => edge.loci(),
         }
@@ -135,6 +135,7 @@ impl scx_brep::Located for ReplaceUnsupported {
             Self::Undecided { vertex } | Self::NodeRunPastLimit { vertex } => vertex.loci(),
             Self::ClosedTraced { edge }
             | Self::KeptEdgeUnproved { edge }
+            | Self::EdgeMoves { edge }
             | Self::Collapsed { edge }
             | Self::NonManifold { edge } => edge.loci(),
         }
@@ -147,6 +148,7 @@ mod continued;
 mod flip;
 mod kept;
 mod nodes;
+mod past_tangent;
 mod reach;
 #[cfg(test)]
 pub(crate) mod retry_tests;
@@ -167,6 +169,54 @@ pub enum Replaced {}
 impl scx_brep::op::NoSkips for Replaced {
     fn never<T>(self) -> T {
         match self {}
+    }
+}
+
+/// What does not follow the new surfaces where a gap does not close
+/// ([`ReplaceRefusal::GapDoesNotClose`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GapCause {
+    /// An edge's new ends meet or pass each other: nothing of the edge is left between its
+    /// neighbours (the pin's `EdgeVanishes`).
+    EdgeVanishes {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The face closes to nothing between the faces beside it on the way, and they do not
+    /// close over it (the pin's `FaceCloses`).
+    FaceCloses {
+        /// The face.
+        face: FaceId,
+    },
+    /// The new surfaces of the edge's two faces have no one curve through its new ends, or only
+    /// one past the tangent line of a shell's open face, where that face is not continued.
+    NoCurve {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The new surfaces round the vertex have no point in common for it.
+    NoPoint {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// The vertex's new place is off the new surface of one of its faces.
+    OffSurface {
+        /// The vertex.
+        vertex: VertexId,
+        /// The face it is off.
+        face: FaceId,
+    },
+}
+
+impl scx_brep::Located for GapCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::EdgeVanishes { edge } | Self::NoCurve { edge } => edge.loci(),
+            Self::FaceCloses { face } => face.loci(),
+            Self::NoPoint { vertex } => vertex.loci(),
+            Self::OffSurface { vertex, face } => [vertex.loci(), face.loci()].concat(),
+        }
     }
 }
 
@@ -195,11 +245,12 @@ pub enum ReplaceRefusal {
         faces: Vec<FaceId>,
     },
     /// The new surfaces do not meet these faces' neighbours where the edges and vertices
-    /// can follow: no curve or point through the new ends, an edge whose ends cross, or a
-    /// vertex off one of its surfaces.
+    /// can follow; `cause` says which of the ways it was.
     GapDoesNotClose {
         /// The faces around the gap.
         faces: Vec<FaceId>,
+        /// What did not follow, and where.
+        cause: GapCause,
     },
     /// Two loops of a face, each met again on its own, cross or touch in the result (in the
     /// plane's coordinates, or a curved face's uv): two holes widened until they overlap,
@@ -295,6 +346,12 @@ pub enum ReplaceUnsupported {
     /// [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the resolution's zone
     /// of each of its faces' surfaces (row PF3009).
     KeptEdgeUnproved {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// An edge that must stay where it is (a face written on another form of the same surface)
+    /// would leave its curve past the tolerance on the new surface (row PF7233).
+    EdgeMoves {
         /// The edge.
         edge: EdgeId,
     },
@@ -3196,7 +3253,7 @@ impl Work<'_, '_> {
                     // Faces whose new surfaces leave a gap at the vertex: four planes split it
                     // (row `LO15`), else it is capped where the pin caps it (row `PT16c`).
                     Err(LocalError::Refused(LocalRefusal::Replace(
-                        ReplaceRefusal::GapDoesNotClose { faces },
+                        ReplaceRefusal::GapDoesNotClose { faces, cause },
                     ))) => match self.split(v, &curves, &boxed(&corners)?)? {
                         Some(s) => {
                             let p = s.a;
@@ -3205,7 +3262,7 @@ impl Work<'_, '_> {
                         }
                         None => match self.cap(v, &curves)? {
                             Some(p) => p,
-                            None => return Err(gap(faces).into()),
+                            None => return Err(gap(faces, cause).into()),
                         },
                     },
                     Err(e) => return Err(e),
@@ -3297,6 +3354,7 @@ impl Work<'_, '_> {
             };
             edges.insert(e, new);
         }
+        self.runs_past_tangent(&edges, &steps)?;
         dropped.extend(gone);
         if let Some(&face) = at_apex.first() {
             return Err(ReplaceRefusal::ConePastApex { face }.into());
@@ -3633,7 +3691,8 @@ impl Work<'_, '_> {
         };
         let (_, d) = self.foot(&new, p)?;
         if d > self.tol {
-            return Err(gap(vec![g]).into());
+            let cause = GapCause::OffSurface { vertex: v, face: g };
+            return Err(gap(vec![g], cause).into());
         }
         Ok(p)
     }
@@ -4634,7 +4693,7 @@ impl Work<'_, '_> {
         // zone along the curve.
         if let Some(&p) = self.images.get(&v) {
             let all: Vec<FaceId> = faces.iter().copied().collect();
-            return self.placed(p, &all);
+            return self.placed(v, p, &all);
         }
         // A vertex inside one section (two edges between the same two faces, such as a seam's
         // end once the seam has left it) has no third face to place it: it goes to its foot on
@@ -4726,7 +4785,7 @@ impl Work<'_, '_> {
             None => match (all.as_slice(), cands.first()) {
                 ([_, _], Some((3, c, _, _, _))) => {
                     if let Some(shut) = self.lone_closed_start(vx, c) {
-                        return self.placed(shut, &all);
+                        return self.placed(v, shut, &all);
                     }
                     let t = self
                         .feet
@@ -4735,13 +4794,14 @@ impl Work<'_, '_> {
                         .at;
                     c.point(t)
                 }
-                _ => return Err(gap(all).into()),
+                _ => return Err(gap(all, GapCause::NoPoint { vertex: v }).into()),
             },
         };
         match riding {
             Some((fins, h, crossed)) => {
                 let fins = fins.to_vec();
-                let placed = self.placed_within(p, &all, |f| fins.contains(&f).then_some(h.acc))?;
+                let placed =
+                    self.placed_within(v, p, &all, |f| fins.contains(&f).then_some(h.acc))?;
                 // Only a vertex standing past the tolerance of one of those faces needs the
                 // edge's record, and only the crossed face's sections with those faces its
                 // reach; one within it is placed as any other.
@@ -4766,7 +4826,7 @@ impl Work<'_, '_> {
                 }
                 Ok(placed)
             }
-            None => self.placed(p, &all),
+            None => self.placed(v, p, &all),
         }
     }
 
@@ -4823,8 +4883,13 @@ impl Work<'_, '_> {
 
     /// `p` as a vertex's new place among the faces `all`, and the cone faces whose apex it
     /// lands on; refused where it is past a cone's apex or off one of the new surfaces.
-    fn placed(&mut self, p: Point3, all: &[FaceId]) -> Result<(Point3, Vec<FaceId>), LocalError> {
-        self.placed_within(p, all, |_| None)
+    fn placed(
+        &mut self,
+        v: VertexId,
+        p: Point3,
+        all: &[FaceId],
+    ) -> Result<(Point3, Vec<FaceId>), LocalError> {
+        self.placed_within(v, p, all, |_| None)
     }
 
     /// [`Self::placed`], `p` read against a face `held` gives an accuracy for at the greater of
@@ -4834,6 +4899,7 @@ impl Work<'_, '_> {
     /// along the edge's run).
     fn placed_within(
         &mut self,
+        v: VertexId,
         p: Point3,
         all: &[FaceId],
         held: impl Fn(FaceId) -> Option<f64>,
@@ -4863,7 +4929,8 @@ impl Work<'_, '_> {
             let (_, d) = self.foot(&s, p)?;
             let allowed = held(f).map_or(self.tol, |acc| acc.max(self.tol));
             if d > allowed {
-                return Err(gap(all.to_vec()).into());
+                let cause = GapCause::OffSurface { vertex: v, face: f };
+                return Err(gap(all.to_vec(), cause).into());
             }
         }
         Ok((p, apex))
@@ -5656,14 +5723,18 @@ impl Work<'_, '_> {
                 (c.clone(), false)
             }
             Some(NewCurve::Given(c)) => (c.clone(), false),
-            Some(NewCurve::Coincident) => return Err(gap(faces).into()),
+            Some(NewCurve::Coincident) => {
+                return Err(gap(faces, GapCause::NoCurve { edge: e }).into());
+            }
             Some(c @ (NewCurve::Pieces(..) | NewCurve::Kept(_))) => {
                 let (ps, only_points) = match c {
                     NewCurve::Pieces(_, o) => (c.picks(), *o),
                     NewCurve::Kept(k) => (c.picks(), k.only_points()),
                     _ => (None, false),
                 };
-                let ps = ps.ok_or_else(|| LocalError::from(gap(faces.clone())))?;
+                let ps = ps.ok_or_else(|| {
+                    LocalError::from(gap(faces.clone(), GapCause::NoCurve { edge: e }))
+                })?;
                 // The first piece through both ends, a certified one before a loose one; a
                 // loose one is refused there, never passed over for another (row PF2487). A
                 // joint or a saddle's end is made of certified pieces alone.
@@ -5711,10 +5782,10 @@ impl Work<'_, '_> {
                                 && runs_the_other_arc(&pc.curve, feet, old, old_ivl)),
                         )
                     };
-                    Ok(
-                        first_then_sole(all, reach, tol, fits, || gap(faces.clone()).into())?
-                            .map(|pc| pc.curve.clone()),
-                    )
+                    Ok(first_then_sole(all, reach, tol, fits, || {
+                        gap(faces.clone(), GapCause::NoCurve { edge: e }).into()
+                    })?
+                    .map(|pc| pc.curve.clone()))
                 })?;
                 let sure = ps.certified();
                 // A section the surfaces' seams cut into pieces that close into one loop (two
@@ -5775,7 +5846,7 @@ impl Work<'_, '_> {
                     if let Some(refused) = ps.loose(e) {
                         return Err(refused);
                     }
-                    return Err(gap(faces).into());
+                    return Err(gap(faces, GapCause::NoCurve { edge: e }).into());
                 };
                 // A tangent meet's piece is its edge's curve as a crossing's is: its vertices
                 // were placed by a crossing where one was found (`vertex`).
@@ -5983,14 +6054,14 @@ impl Work<'_, '_> {
         let zone = self.res.zone().mm();
         let ivl = match Extent1d::new(t0, t1) {
             Some(ivl) if t1 > t0 => ivl,
-            _ => return Err(gap(faces).into()),
+            _ => return Err(gap(faces, GapCause::EdgeVanishes { edge: e }).into()),
         };
         let met = match curve.as_line().and_then(|_| curve.exact_span(&ivl)) {
             Some(span) => span.within(zone),
             None => p0.distance(p1) <= zone,
         };
         if !closed && met {
-            return Err(gap(faces).into());
+            return Err(gap(faces, GapCause::EdgeVanishes { edge: e }).into());
         }
         Ok((curve, ivl))
     }
@@ -6323,8 +6394,8 @@ pub(crate) fn absent(entity: Entity) -> LocalError {
     LocalDefect::Absent(Absent { entity }).into()
 }
 
-fn gap(faces: Vec<FaceId>) -> ReplaceRefusal {
-    ReplaceRefusal::GapDoesNotClose { faces }
+fn gap(faces: Vec<FaceId>, cause: GapCause) -> ReplaceRefusal {
+    ReplaceRefusal::GapDoesNotClose { faces, cause }
 }
 
 /// Parallel plane cuts of a circle have two branches on opposite sides
@@ -6566,7 +6637,14 @@ mod riding_tests {
         // On CD, the piece 8e-5 away is passed over for the one through the vertex, listed
         // after it, and alone it is no end at all.
         let fits = |&d: &f64, r: [f64; 2]| Ok(d <= r[0]);
-        let twice = || LocalError::from(gap(vec![c, d]));
+        let twice = || {
+            LocalError::from(gap(
+                vec![c, d],
+                GapCause::NoCurve {
+                    edge: EdgeId::from_raw(0),
+                },
+            ))
+        };
         let cd = [reach(&[c, d], false), TOL];
         assert_eq!(
             first_then_sole(&[8e-5, 0.0], cd, TOL, fits, twice).unwrap(),
@@ -6585,7 +6663,14 @@ mod riding_tests {
         let ([a, _, c, _], r) = four();
         let ca = [Riding::section_reach(Some(&r), &[c, a], false, TOL), TOL];
         let fits = |&d: &f64, r: [f64; 2]| Ok(d <= r[0]);
-        let twice = || LocalError::from(gap(vec![c, a]));
+        let twice = || {
+            LocalError::from(gap(
+                vec![c, a],
+                GapCause::NoCurve {
+                    edge: EdgeId::from_raw(0),
+                },
+            ))
+        };
         assert_eq!(
             first_then_sole(&[8e-5, 3e-6], ca, TOL, fits, twice).unwrap(),
             Some(&3e-6)

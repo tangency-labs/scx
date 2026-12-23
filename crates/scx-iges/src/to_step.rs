@@ -1443,28 +1443,21 @@ fn held_shells(t: &Tr<'_>) -> BTreeSet<usize> {
     held
 }
 
-/// A shell (514) no solid (186) holds, as `write_bodies` writes a sheet (514 form 2): an
-/// open shell read as a surface model, a shell that closes as a solid (as sewn surfaces
-/// are, [`sew_surfaces`]). Its name and colour are the entity's, as a solid's are.
+/// A shell (514) no solid (186) holds, as `write_bodies` writes a sheet (514 form 2) or a
+/// closed surface (514 form 1): a surface model of it. One that closes is read as a STEP
+/// file's surface model of a closed shell is ([`scx_step::ClosedModels`]: by default the solid
+/// it encloses). Its name and colour are the entity's, as a solid's are.
 fn free_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
     let xf = t.own_xf(seq)?;
-    let (shell, closed) = brep_shell(t, w, seq, true, &xf)?;
-    let item = if closed {
-        Item::Solid(w.add_distinct(Instance::simple(
-            "MANIFOLD_SOLID_BREP",
-            vec![s(name), r(shell)],
-        ))?)
-    } else {
-        Item::Sheet(w.add_distinct(Instance::simple(
-            "SHELL_BASED_SURFACE_MODEL",
-            vec![s(name), refs(&[shell])],
-        ))?)
-    };
+    let (shell, _closed) = brep_shell(t, w, seq, true, &xf)?;
+    let id = w.add_distinct(Instance::simple(
+        "SHELL_BASED_SURFACE_MODEL",
+        vec![s(name), refs(&[shell])],
+    ))?;
     if let Some(c) = colour_of(t, seq) {
-        let (Item::Solid(id) | Item::Sheet(id)) = item;
         t.styles.push((id, c));
     }
-    Ok(item)
+    Ok(Item::Sheet(id))
 }
 
 /// A B-rep shell (514) of vertex lists (502), edge lists (504), loops (508) and faces (510).

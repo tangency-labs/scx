@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point unblended_touch
   note No blend, the flat touching the rim at one point: 4 faces.
@@ -22,7 +22,7 @@ point unblended_touch_nurbs
   pin {"area":82816.29716331654,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":1602067.7915766905}
   expect known
   scx {"area":82816.29728896674,"edges":8,"faces":5,"outcome":"differs","rank":2,"vertices":5,"volume":1602067.7915755392}
-  twin scx PF7110 verdict right=analytic
+  twin scx PF7110 verdict,faces:4/5 right=analytic
   equivalence required the images are the same faces, so the cut must part them alike: 4 faces
 
 point unblended_inside
@@ -46,7 +46,7 @@ point unblended_inside_nurbs
   pin {"area":82663.61565632431,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":1596668.9030733022}
   expect known
   scx {"area":82663.61540486265,"edges":9,"faces":5,"outcome":"differs","rank":2,"vertices":6,"volume":1596668.9030721595}
-  twin scx PF7110 verdict right=analytic
+  twin scx PF7110 verdict,faces:4/5 right=analytic
   equivalence required the images are the same faces, so the cut must part them alike: 4 faces
 
 point unblended_outside

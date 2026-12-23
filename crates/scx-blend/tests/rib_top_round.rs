@@ -190,23 +190,39 @@ fn a_ribs_top_round_past_its_rounded_feet_takes_off_their_slivers() {
     rounds_the_ribs_top(&[2.3, 2.5, 3.0]);
 }
 
-/// The pin's condition on #23834's run-on: a chamfer keeps its end. The rib's top front edge
-/// chamfered by the chord of a ball of radius `r` past the fillets' starts (its feet `r` from
-/// the edge) ends on the sides' planes and takes the rib's triangle only, `r^2 / 2` along the
-/// rib's width 1.2.
+/// Row `PF7133`: the rib's top front edge chamfered `r` past the fillets' starts runs on as the
+/// round does. The rib's side and its foot's fillet are one smooth wall, so the bevel's cut
+/// follows it: the rib's triangle, `r^2 / 2` along the rib's width 1.2, and of each fillet the
+/// sliver over the bevel, `w(x) = 1.25 - sqrt(1.25^2 - (x - 16.75)^2)` wide and `14.5 + r - x`
+/// deep. The pin, asked through solidcore-ops at 6fc7c8262c, removes the same at all four sizes
+/// (2.904, 3.174000417, 3.750261470 and 5.421938805). Asked by its distance (`carry_on.rs`) and by
+/// its section's radius alike. At 2.2 the bevel stops short
+/// of the fillets.
 #[test]
-fn a_ribs_top_chamfer_past_its_rounded_feet_takes_the_ribs_triangle() {
+fn a_ribs_top_chamfer_past_its_rounded_feet_takes_off_their_slivers() {
     let (b, top) = rib_on_wall_with_rounded_feet();
     let before = vol(&b);
-    for r in [2.5, 3.0] {
+    for r in [2.2, 2.3, 2.5, 3.0] {
         let case = format!("chamfer r {r}");
-        let made = blended(&case, &b, vec![top], Size::Radius(mm(r)), Section::Chord);
-        assert_eq!(class(&made), Class::Solid, "{case}");
-        let removed = 1.2 * r * r / 2.0;
-        let took = before - vol(&made);
-        assert!(
-            (took - removed).abs() <= 1e-9 * removed,
-            "{case}: removed {took} against {removed}"
-        );
+        // the sliver's integral over `u = x - 16.75` in 0..s, in closed form
+        let s = (r - 2.25f64).max(0.0);
+        let q = (1.25 * 1.25 - s * s).sqrt();
+        let turn = fmath::asin(s / 1.25);
+        let sliver = 0.625 * s * s - s * 0.5 * (s * q + 1.25 * 1.25 * turn)
+            + (fmath::powi(1.25, 3) - q * q * q) / 3.0;
+        let removed = 0.6 * r * r + 2.0 * sliver;
+        for size in [
+            Size::Chamfer(scx_blend::Chamfer::Equal(mm(r))),
+            Size::Radius(mm(r)),
+        ] {
+            let made = blended(&case, &b, vec![top], size.clone(), Section::Chord);
+            let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+            assert!(report.is_clean() && report.class == Class::Solid, "{case}");
+            let took = before - vol(&made);
+            assert!(
+                (took - removed).abs() <= 1e-9 * removed,
+                "{case} {size:?}: removed {took} against {removed}"
+            );
+        }
     }
 }

@@ -162,8 +162,9 @@ fn ring_rounded() -> (Brep, f64) {
 #[test]
 fn the_mirrored_ring_rounds_its_tab_in_one_call() {
     let (made, v) = ring_rounded();
-    // the pin's 23 faces: four corner patches among them
-    assert_eq!(made.faces().count(), 23);
+    // the pin's 23 faces, four corner patches among them, less one on each side of the ring: the
+    // round there is one face across the ring's seam (row PF7072)
+    assert_eq!(made.faces().count(), 21);
     // The rolled ball's volume (rows PF6243, PF6656): the tab's outline with its long edges
     // rounded, over the ring's outer cylinder, and the canal of the ball 2 off both, as a line
     // and a surface integral (Gauss-Legendre, 16 to 40 points agreeing to 1e-13 of it). The

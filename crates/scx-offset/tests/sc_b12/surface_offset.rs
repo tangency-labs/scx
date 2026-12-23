@@ -359,3 +359,148 @@ fn a_turned_spline_leaving_and_ending_square_to_its_axis_is_offset() {
         }
     }
 }
+
+/// The shells of `b` that hold faces, its edges with one face, and its edges with more than two.
+fn sewn(b: &scx_brep::Brep) -> [usize; 3] {
+    [
+        b.shells().filter(|s| s.faces().next().is_some()).count(),
+        b.edges().filter(|e| e.fins().len() == 1).count(),
+        b.edges().filter(|e| e.fins().len() > 2).count(),
+    ]
+}
+
+/// `faces_meeting_sharply_are_not_sewn_where_their_free_edges_coincide` (#33587): the top and
+/// the front of a 10 x 1 x 1 block moved in by 1. The edge they share goes to (x, 0, 0) on the
+/// top and to (x, 1, 1) on the front; the top's far edge and the front's lower one both land on
+/// (x, 1, 0), but come from two edges, so the faces stay apart.
+#[test]
+fn moved_faces_are_not_sewn_where_edges_of_two_sources_meet() {
+    let b = block([0.0; 3], [10.0, 1.0, 1.0]);
+    let faces = [face_at(&b, [5.0, 0.5, 1.0]), face_at(&b, [5.0, 0.0, 0.5])];
+    let out = offset_copy_ids(&b, &faces, -1.0);
+    near("two faces of 10", area(&out), 20.0, 1e-12);
+    assert_eq!((counts(&out), sewn(&out)), ([2, 8, 8], [2, 8, 0]));
+}
+
+/// `a_blocks_faces_moved_onto_each_other_come_apart` (#33025): all six faces of a 100 x 60 x 20
+/// block moved in by half its height, its height and half its depth. No two moved edges are
+/// images of one edge, whatever they land on: six rectangles, 2 (6000 + 1200 + 2000).
+#[test]
+fn a_blocks_faces_moved_onto_each_other_stay_apart() {
+    let b = block([0.0; 3], [100.0, 60.0, 20.0]);
+    let faces = all_faces(&b);
+    for d in [-10.0, -20.0, -30.0] {
+        let out = offset_copy_ids(&b, &faces, d);
+        near("six faces", area(&out), 18400.0, 1e-12);
+        assert_eq!(
+            (counts(&out), sewn(&out)),
+            ([6, 24, 24], [6, 24, 0]),
+            "moved {d}"
+        );
+    }
+}
+
+/// The app's spiral (`a_smooth_sheet_whose_offset_meets_itself_is_not_welded`), 10 high: lines
+/// and arcs of radius 5, each tangent to the next. Moved in by 1 the last line's end lands on
+/// the first line's face, (1, 1): that is no edge of it, so the last face is not sewn to it. The
+/// four seams are each the image of one edge from both sides, to rounding, and stay sewn, as
+/// they do moved out by 1: one sheet of 5 faces, 20 sides less 2 to a seam free, 12.
+/// The area is 10 (39 + 2 pi 1.5/2 r) with r the arcs' radius, 4 or 6.
+#[test]
+fn a_smooth_sheet_moved_onto_itself_keeps_its_seams_alone() {
+    let p = |x: f64, y: f64| p2(x, y);
+    let ccw = scx_num::frame::Sense::Forward;
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(20.0, 0.0)),
+        Segment::arc(p(20.0, 5.0), p(20.0, 0.0), p(20.0, 10.0), ccw),
+        Segment::line(p(20.0, 10.0), p(5.0, 10.0)),
+        Segment::arc(p(5.0, 5.0), p(5.0, 10.0), p(0.0, 5.0), ccw),
+        Segment::line(p(0.0, 5.0), p(0.0, 1.0)),
+    ];
+    let spiral = with_cx(|cx| {
+        let c = Polycurve::new(segs, cx.doc.resolution()).unwrap();
+        scx_make::extrude_sheet(&c, &at([0.0; 3]), Span::new(mm(0.0), mm(10.0)), cx)
+            .unwrap()
+            .body
+    });
+    let faces = all_faces(&spiral);
+    assert_eq!(faces.len(), 5);
+    let mut radii = Vec::new();
+    for d in [-1.0, 1.0] {
+        let out = offset_copy_ids(&spiral, &faces, d);
+        let r = (area(&out) / 10.0 - 39.0) / (1.5 * PI);
+        radii.push(r.round());
+        assert!(
+            (r - r.round()).abs() < 1e-9,
+            "moved {d}: arcs of radius {r}"
+        );
+        assert_eq!(
+            (counts(&out)[..2].to_vec(), sewn(&out)),
+            (vec![5, 16], [1, 12, 0]),
+            "moved {d}"
+        );
+    }
+    radii.sort_by(f64::total_cmp);
+    assert_eq!(radii, [4.0, 6.0]);
+}
+
+/// The sheet of the chain of lines through `pts` in the xy plane, extruded 40 along z.
+fn folded(pts: &[(f64, f64)]) -> scx_brep::Brep {
+    let segs = pts
+        .windows(2)
+        .map(|w| Segment::line(p2(w[0].0, w[0].1), p2(w[1].0, w[1].1)))
+        .collect();
+    with_cx(|cx| {
+        let c = Polycurve::new(segs, cx.doc.resolution()).unwrap();
+        scx_make::extrude_sheet(&c, &at([0.0; 3]), Span::new(mm(0.0), mm(40.0)), cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// `apart_faces_are_never_sewn_where_one_lands_on_another`: an L of legs 50 (at 45 degrees)
+/// and 80, moved into its wedge. The short leg's free end edge meets the long leg's moved plane
+/// where the move is 50 tan 22.5 deg = 20.7107; within 0.01 of that its corners lie on the long
+/// leg's edges. No edge of both faces is there: two sheets of 4 free edges, none cut.
+#[test]
+fn a_moved_face_landing_inside_another_cuts_no_edge_of_it() {
+    let c = 50.0 / 2.0_f64.sqrt();
+    let l = folded(&[(c, c), (0.0, 0.0), (80.0, 0.0)]);
+    for d in [20.7, 20.705, 20.7107, 20.716, 21.0] {
+        for s in [d, -d] {
+            let out = offset_copy_ids(&l, &all_faces(&l), s);
+            near("both legs", area(&out), 40.0 * (50.0 + 80.0), 1e-12);
+            assert_eq!(
+                (counts(&out), sewn(&out)),
+                ([2, 8, 8], [2, 8, 0]),
+                "moved {s}"
+            );
+        }
+    }
+}
+
+/// Two panels of one plane either side of a notch 0.005 wide, less than the 0.01 they are sewn
+/// within: they share no edge in the sheet, so they stay two sheets, moved or not (the pin's
+/// `Sewing`).
+#[test]
+fn panels_either_side_of_a_notch_thinner_than_the_tolerance_stay_apart() {
+    let b = folded(&[
+        (-50.0, 0.0),
+        (0.0, 0.0),
+        (0.0025, 0.1),
+        (0.005, 0.0),
+        (50.0, 0.0),
+    ]);
+    let panels = [
+        face_at(&b, [-25.0, 0.0, 20.0]),
+        face_at(&b, [25.0, 0.0, 20.0]),
+    ];
+    for d in [0.0, 2.0, -2.0] {
+        let out = offset_copy_ids(&b, &panels, d);
+        assert_eq!(
+            (counts(&out), sewn(&out)),
+            ([2, 8, 8], [2, 8, 0]),
+            "moved {d}"
+        );
+    }
+}

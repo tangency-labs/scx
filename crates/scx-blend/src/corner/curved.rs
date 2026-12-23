@@ -354,6 +354,14 @@ struct Round {
 }
 
 impl Round {
+    /// The unit direction in which its edge leaves the vertex.
+    fn leaves(&self) -> Option<Vec3> {
+        let t = self.start();
+        let [d] = self.curve.jet::<1>(t, self.walked(t)).d;
+        let d = if self.forward { d } else { -d };
+        d.normalized().map(scx_num::math::UnitVec3::as_vec)
+    }
+
     /// The parameter at the vertex.
     const fn start(&self) -> f64 {
         if self.forward {

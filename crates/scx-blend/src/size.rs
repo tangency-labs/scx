@@ -60,9 +60,11 @@
 //! one edge: polynomial pieces in Bernstein form, the first value at the vertex `from` and
 //! the last at the edge's other vertex. One piece is [`EdgeLaw::new`]; a B-spline
 //! ([`EdgeLaw::bspline`], row `PT200`) has a piece per knot span, each over its share of
-//! the edge's parameter. The blend cuts the edge at the breaks (`crate::law_split`), and
+//! the edge's length (row `PF5833`; of its parameter where [`EdgeLaw::reads_length`] says so).
+//! The blend cuts the edge at the breaks (`crate::law_split`), and
 //! on each piece of the edge the law's piece becomes the definition's
-//! [`scx_surface::blend::Law`] over the edge's parameter ([`EdgeLaw::on`]), and the station
+//! [`scx_surface::blend::Law`] over the edge's parameter, read through the edge's arc-length
+//! map ([`EdgeLaw::on`]), and the station
 //! reads it at every point, so every certificate holds the varying size. The trace reaches by
 //! the top of the law's certified range over the edge, refuses a law whose range there is
 //! not above zero ([`SizeError::LawNotPositive`]), and past an open end marches no further
@@ -74,11 +76,17 @@ use core::f64::consts::PI;
 use core::fmt;
 use std::sync::Arc;
 
+use scx_brep::op::LawUnmapped;
 use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_curve::Curve;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_surface::blend::{LAW_VALUES, Law, LawError, LawRound, Measure, Section, Size as DefSize};
+use scx_surface::blend::{
+    ArcLengthMap, LAW_RUN_ON, LAW_VALUES, Law, LawError, LawRound, Measure, Section,
+    Size as DefSize, Unmapped,
+};
 
 /// The size an ask names (module docs).
 ///
@@ -125,7 +133,31 @@ pub struct EdgeLaw {
     /// Where the pieces meet, `0` and `1` included: one more than the pieces.
     breaks: Box<[f64]>,
     from: VertexId,
-    place: Vec<(EdgeId, [f64; 2])>,
+    place: Vec<Place>,
+}
+
+/// Where a law is placed on one edge ([`EdgeLaw::placed`]): the edge parameters at which the
+/// edge's curve, carried on linearly, would be at fractions `0` and `1` of the law, and the
+/// arc-length map the edge reads them through.
+#[derive(Debug, Clone, PartialEq)]
+struct Place {
+    edge: EdgeId,
+    at: [f64; 2],
+    along: Along,
+    /// The law's piece the edge lies on, where the blend's cut decided it.
+    piece: Option<usize>,
+}
+
+/// The arc-length map a placed edge reads its law through (row `PF5833`).
+#[derive(Debug, Clone, PartialEq)]
+enum Along {
+    /// The edge's own, made from its curve over its own interval when the law is read
+    /// ([`EdgeLaw::on`]).
+    Own,
+    /// The map of the original edge this one was cut from (or `None`, the original
+    /// edge's parameter already running with its length): kept across cuts, so a piece
+    /// reads its parent's map and is never normalised afresh.
+    Kept(Option<Arc<ArcLengthMap>>),
 }
 
 impl EdgeLaw {
@@ -158,8 +190,10 @@ impl EdgeLaw {
     /// The B-spline law of `measure` asking for `round` ([`LawRound`]): degree `degree` (one
     /// to three), clamped `knots` (nondecreasing, the first and last `degree + 1` each equal,
     /// no interior knot repeated more than `degree` times) and control values `values`, the
-    /// first at vertex `from` and the knots' range mapped onto the edge by length of
-    /// parameter. Its pieces are its knot spans, each a polynomial in Bernstein form (Bézier
+    /// first at vertex `from` and the knots' range mapped onto the edge, or the chain of edges,
+    /// evenly along its length (row `PF5833`; along an edge with a corner of the law inside it,
+    /// or whose length cannot be measured, evenly in the edge's parameter:
+    /// [`EdgeLaw::reads_length`]). Its pieces are its knot spans, each a polynomial in Bernstein form (Bézier
     /// extraction by knot insertion, Boehm); a knot repeated `degree` times is a corner. A
     /// law of one span, or whose pieces lie on one line, is [`EdgeLaw::new`]'s.
     ///
@@ -314,11 +348,94 @@ impl EdgeLaw {
             .unwrap_or(&[])
     }
 
-    /// Where the pieces meet, as fractions of the edge's parameter from `from` (`0` and `1`
-    /// at the ends included): piece `j` runs from `breaks()[j]` to `breaks()[j + 1]`.
+    /// Where the pieces meet, as fractions of the run from `from` (`0` and `1` at the ends
+    /// included): piece `j` runs from `breaks()[j]` to `breaks()[j + 1]`. A fraction is of the
+    /// length of the edge, or of the chain of edges; inside an edge whose part of the law does
+    /// not read its length ([`EdgeLaw::reads_length`]), of that edge's parameter over its share.
     #[must_use]
     pub fn breaks(&self) -> &[f64] {
         &self.breaks
+    }
+
+    /// Piece `j`'s Bernstein values on the stretch `[a, b]` of the law, millimetres, each
+    /// enclosed with its rounding; the polynomial is read on where the stretch leaves the piece.
+    fn on_stretch(&self, j: usize, [a, b]: [f64; 2]) -> Option<Vec<Ivl>> {
+        let (b0, b1) = (*self.breaks.get(j)?, *self.breaks.get(j + 1)?);
+        let width = Ivl::from(b1) - Ivl::from(b0);
+        let [xa, xb] = [a, b].map(|s| (Ivl::from(s) - Ivl::from(b0)) / width);
+        let n = self.values(j).len();
+        // value `k` is the blossom at `n - 1 - k` copies of `a` and `k` of `b`
+        (0..n)
+            .map(|k| {
+                let mut row: Vec<Ivl> = self.values(j).iter().map(|&v| Ivl::from(v)).collect();
+                for step in 1..n {
+                    let x = if step <= k { xb } else { xa };
+                    row = row
+                        .windows(2)
+                        .filter_map(|w| Some((Ivl::from(1.0) - x) * *w.first()? + x * *w.get(1)?))
+                        .collect();
+                }
+                row.first().copied()
+            })
+            .collect()
+    }
+
+    /// Whether piece `j` may stand for the whole law over the shares `[lo, hi]`: past each of
+    /// its own ends the stretch is within a rounding of a chain's shares ([`BREAK_SLACK`]), and
+    /// everywhere on it `j` read on differs from the law's own piece there by no more than
+    /// [`EdgeLaw::snap`]. That is bounded over the whole stretch, not read at its end: by the
+    /// Bernstein values of the two polynomials' difference, their rounding included, and against
+    /// `j` itself for every piece passed over, so that several short pieces cannot add up. A law
+    /// that falls to zero there (within the same allowance) is never passed over: its round
+    /// closes to a point.
+    fn holds(&self, j: usize, [lo, hi]: [f64; 2]) -> bool {
+        let (Some(&b0), Some(&b1)) = (self.breaks.get(j), self.breaks.get(j + 1)) else {
+            return false;
+        };
+        let snap = self.snap();
+        (0..self.pieces()).filter(|&i| i != j).all(|i| {
+            let (Some(&p), Some(&q)) = (self.breaks.get(i), self.breaks.get(i + 1)) else {
+                return false;
+            };
+            let (a, b) = (p.max(lo), q.min(hi));
+            if a >= b {
+                return true;
+            }
+            let near = if i < j { b0 - a } else { b - b1 } <= BREAK_SLACK;
+            near && self
+                .on_stretch(i, [a, b])
+                .zip(self.on_stretch(j, [a, b]))
+                .is_some_and(|(own, read)| {
+                    own.iter().all(|v| v.lo > snap)
+                        && own.iter().zip(&read).all(|(&v, &r)| (v - r).mag() <= snap)
+                })
+        })
+    }
+
+    /// The most a radius may change where a break is taken as an edge's end, millimetres:
+    /// [`SNAP_SHARE`] of the law's largest value, and never more than [`SNAP_MM`].
+    fn snap(&self) -> f64 {
+        (SNAP_SHARE * self.largest()).min(SNAP_MM)
+    }
+
+    /// The piece an edge's share `[lo, hi]` of the law starts on, and the inner breaks that lie
+    /// inside the share. A break at one of the share's ends is that end, and so is one within a
+    /// rounding of it where the piece beyond the break stands for the law up to the end
+    /// (`holds`); any other is inside, however near: a short piece that runs to a radius of its
+    /// own, or leaves its radius and comes back to it, is never lost.
+    pub(crate) fn breaks_in(&self, [lo, hi]: [f64; 2]) -> (usize, core::ops::Range<usize>) {
+        let last = self.pieces();
+        let b = |j: usize| self.breaks.get(j).copied().unwrap_or(f64::NAN);
+        let from = 1 + (1..last).filter(|&j| b(j) <= lo).count();
+        let to = 1 + (1..last).filter(|&j| b(j) < hi).count();
+        let from = (from..to)
+            .rev()
+            .find(|&j| b(j) - lo <= BREAK_SLACK && self.holds(j, [lo, b(j)]))
+            .map_or(from, |j| j + 1);
+        let to = (from..to)
+            .find(|&j| hi - b(j) <= BREAK_SLACK && self.holds(j - 1, [b(j), hi]))
+            .unwrap_or(to);
+        (from - 1, from..to)
     }
 
     /// Whether the law has a corner at its interior break `j` (from 1): the pieces' slopes
@@ -423,7 +540,7 @@ impl EdgeLaw {
     ) -> Option<Self> {
         self.from = from;
         for slot in &mut self.place {
-            slot.0 = edge(slot.0)?;
+            slot.edge = edge(slot.edge)?;
         }
         Some(self)
     }
@@ -449,12 +566,83 @@ impl EdgeLaw {
     /// breaks (each piece on the same curve). Once placed, the law is on its placed edges
     /// only. Placing an edge again replaces its place.
     #[must_use]
-    pub fn placed(mut self, edge: EdgeId, place: [f64; 2]) -> Self {
-        match self.place.iter_mut().find(|(e, _)| *e == edge) {
-            Some(slot) => slot.1 = place,
-            None => self.place.push((edge, place)),
+    pub fn placed(self, edge: EdgeId, place: [f64; 2]) -> Self {
+        self.placed_on(edge, place, Along::Own, None)
+    }
+
+    /// [`EdgeLaw::placed`], the edge reading the law through `map` (its original edge's
+    /// arc-length map, kept across cuts; `None` where that edge's parameter runs with its
+    /// length, the law does not read the length ([`EdgeLaw::reads_length`]) or no map is made),
+    /// on the law's piece `piece`.
+    #[must_use]
+    pub(crate) fn placed_along(
+        self,
+        edge: EdgeId,
+        place: [f64; 2],
+        map: Option<Arc<ArcLengthMap>>,
+        piece: usize,
+    ) -> Self {
+        self.placed_on(edge, place, Along::Kept(map), Some(piece))
+    }
+
+    fn placed_on(mut self, edge: EdgeId, at: [f64; 2], along: Along, piece: Option<usize>) -> Self {
+        match self.place.iter_mut().find(|p| p.edge == edge) {
+            Some(slot) => {
+                slot.at = at;
+                slot.along = along;
+                slot.piece = piece;
+            }
+            None => self.place.push(Place {
+                edge,
+                at,
+                along,
+                piece,
+            }),
         }
         self
+    }
+
+    /// Whether the law runs along the arc length of an original edge that takes its share
+    /// `share` (either order), before any cut (row `PF5833`, the pin's `set_law_arc_length`
+    /// and `FilletLaw::along_arc_length`, each on the edge's own part of the law): every part
+    /// but a constant one (which reads the same everywhere) and one with a corner inside it
+    /// (which keeps that edge's parameter, as the pin's law with corners does: its pieces carry
+    /// each side's law on past the corner). A corner at the share's end, on the vertex between
+    /// two edges, is inside neither.
+    #[must_use]
+    pub fn reads_length(&self, share: [f64; 2]) -> bool {
+        let (lo, hi) = (share[0].min(share[1]), share[0].max(share[1]));
+        let (first, inner) = self.breaks_in([lo, hi]);
+        let mut values = (first..=first + inner.len()).flat_map(|j| self.values(j).iter());
+        let one = values.next();
+        let varies = values.any(|v| Some(v) != one);
+        let turns = inner.into_iter().any(|j| self.corner(j));
+        varies && !turns
+    }
+
+    /// How the law runs along the original edge `edge`, which takes its share `share` and whose
+    /// length's map is `made`: along the length where the law reads it there
+    /// ([`EdgeLaw::reads_length`]) and the curve's parameter does not run with it.
+    ///
+    /// # Errors
+    ///
+    /// [`SizeError::LawLength`] for an interval or a length no law can be placed on.
+    pub(crate) fn lengthwise(
+        &self,
+        edge: EdgeId,
+        made: Result<Arc<ArcLengthMap>, Unmapped>,
+        share: [f64; 2],
+    ) -> Result<Lengthwise, SizeError> {
+        if !self.reads_length(share) {
+            return Ok(Lengthwise::Own);
+        }
+        match made {
+            Ok(map) => Ok(Lengthwise::Mapped(map)),
+            Err(Unmapped::ConstantSpeed) => Ok(Lengthwise::Own),
+            Err(Unmapped::NoSpeed) => Ok(Lengthwise::NotMade(LawUnmapped::NoSpeed)),
+            Err(Unmapped::NotRefined) => Ok(Lengthwise::NotMade(LawUnmapped::NotRefined)),
+            Err(cause) => Err(SizeError::LawLength { edge, cause }),
+        }
     }
 
     /// The definition's law on `edge`, whose parameter runs over `interval` from its vertex
@@ -472,6 +660,7 @@ impl EdgeLaw {
     pub fn on(
         &self,
         edge: EdgeId,
+        curve: &Curve,
         interval: [f64; 2],
         ends: [VertexId; 2],
     ) -> Result<Law, SizeError> {
@@ -480,38 +669,97 @@ impl EdgeLaw {
             edge,
             from: self.from,
         };
-        let placed = self.place.iter().find(|(e, _)| *e == edge);
+        let placed = self.place.iter().find(|p| p.edge == edge);
         let [tf, to] = match (placed, ends) {
-            (Some(&(_, place)), _) => place,
+            (Some(p), _) => p.at,
             (None, _) if !self.place.is_empty() => return Err(not_on),
             (None, [a, _]) if a == self.from => [ta, tb],
             (None, [_, b]) if b == self.from => [tb, ta],
             (None, _) => return Err(not_on),
         };
+        // the placement read through the edge's arc length (row PF5833): a cut piece reads
+        // the map its original edge kept, an edge never cut its own; the edge's ends are
+        // placed in the law by it, so a piece cut at a break's length lies in its piece
+        let map = match placed.map(|p| &p.along) {
+            Some(Along::Kept(map)) => map.clone(),
+            Some(Along::Own) | None => {
+                let share = [(ta - tf) / (to - tf), (tb - tf) / (to - tf)];
+                if self.reads_length(share) {
+                    let made = ArcLengthMap::for_edge(curve, interval, LAW_RUN_ON);
+                    self.lengthwise(edge, made.map(Arc::new), share)?.map()
+                } else {
+                    None
+                }
+            }
+        };
+        let u = |t: f64| map.as_ref().map_or(t, |m| m.map(t));
         let length = to - tf;
-        let frac = |t: f64| (t - tf) / length;
+        let frac = |t: f64| (u(t) - tf) / length;
         let (fa, fb) = (frac(ta), frac(tb));
         let (lo, hi) = (fa.min(fb), fa.max(fb));
         let mid = 0.5 * (lo + hi);
         let breaks = self.breaks();
-        let j = breaks
-            .iter()
-            .skip(1)
-            .take(self.pieces().saturating_sub(1))
-            .take_while(|&&b| b <= mid)
-            .count();
+        // the piece the cut put the edge on, else the one its middle lies on
+        let decided = placed.and_then(|p| p.piece);
+        let j = decided.unwrap_or_else(|| {
+            breaks
+                .iter()
+                .skip(1)
+                .take(self.pieces().saturating_sub(1))
+                .take_while(|&&b| b <= mid)
+                .count()
+        });
         let (Some(&b0), Some(&b1)) = (breaks.get(j), breaks.get(j + 1)) else {
             return Err(SizeError::LawBreaks { edge });
         };
-        // the edge lies inside its piece, within a rounding of the break
-        let slack = 1e-9;
-        if (j > 0 && lo < b0 - slack) || (j + 1 < self.pieces() && hi > b1 + slack) {
+        // the edge lies inside its piece, but for what the piece may stand for past its ends
+        if !self.holds(j, [lo, hi]) {
             return Err(SizeError::LawBreaks { edge });
         }
         let origin = tf + b0 * length;
         let scale = 1.0 / ((b1 - b0) * length);
-        Law::new(self.measure, self.round, self.values(j), origin, scale)
-            .map_err(|cause| SizeError::Law { cause })
+        let law = Law::new(self.measure, self.round, self.values(j), origin, scale)
+            .map_err(|cause| SizeError::Law { cause })?;
+        Ok(match map {
+            Some(map) => law.along(map),
+            None => law,
+        })
+    }
+}
+
+/// How near a break of a law, in fractions of the law, an edge's end may read as that break
+/// (`EdgeLaw::holds`): the rounding of a chain's shares.
+const BREAK_SLACK: f64 = 1e-9;
+
+/// The share of a law's largest value its radius may change by where a break is taken as an
+/// edge's end (`EdgeLaw::snap`).
+const SNAP_SHARE: f64 = 1e-7;
+
+/// The most that may be, millimetres, however large the law: a tenth of the least distance a body
+/// of ordinary size tells apart (half its zone, 5e-6), as a round's rails move by more than its
+/// radius does where the faces meet sharply.
+const SNAP_MM: f64 = 5e-7;
+
+/// How a law runs along an original edge ([`EdgeLaw::lengthwise`]).
+#[derive(Debug, Clone)]
+pub(crate) enum Lengthwise {
+    /// In the edge's own parameter, as it should: that runs with the length, or the law does
+    /// not read the length there ([`EdgeLaw::reads_length`]).
+    Own,
+    /// Along the edge's length, through this map.
+    Mapped(Arc<ArcLengthMap>),
+    /// In the edge's own parameter because no map could be made: the round is built, not as
+    /// asked, and its caller warns of it.
+    NotMade(LawUnmapped),
+}
+
+impl Lengthwise {
+    /// The map the law is read through, if any.
+    pub(crate) fn map(self) -> Option<Arc<ArcLengthMap>> {
+        match self {
+            Self::Mapped(map) => Some(map),
+            Self::Own | Self::NotMade(_) => None,
+        }
     }
 }
 
@@ -906,7 +1154,7 @@ fn chord_setback(w: Length, wedge: f64) -> Result<f64, SizeError> {
 ///
 /// [`SizeError::NoWedge`] for a wedge not inside `(0, π]`, [`SizeError::LawNotPositive`] for
 /// a value at `t` not above zero.
-pub fn law_at_wedge(law: Law, edge: EdgeId, t: f64, wedge: f64) -> Result<AtWedge, SizeError> {
+pub fn law_at_wedge(law: &Law, edge: EdgeId, t: f64, wedge: f64) -> Result<AtWedge, SizeError> {
     if !(wedge.is_finite() && wedge > 0.0 && wedge <= PI) {
         return Err(SizeError::NoWedge { edge, wedge });
     }
@@ -920,7 +1168,7 @@ pub fn law_at_wedge(law: Law, edge: EdgeId, t: f64, wedge: f64) -> Result<AtWedg
         Measure::ChordWidth => v / (2.0 * fmath::sin(0.5 * wedge)) * half_tan,
     };
     Ok(AtWedge {
-        size: DefSize::Law(law),
+        size: DefSize::Law(law.clone()),
         offsets: [r; 2],
         setbacks: [r / half_tan; 2],
     })
@@ -929,7 +1177,7 @@ pub fn law_at_wedge(law: Law, edge: EdgeId, t: f64, wedge: f64) -> Result<AtWedg
 /// An ask's size at one edge (module docs): the definition's size, how far its centre
 /// stands off each support, and how far back from the edge its feet lie along each, in
 /// the trace's support order.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AtWedge {
     /// The definition's size.
     pub size: DefSize,
@@ -1007,6 +1255,13 @@ pub enum SizeError {
     OffsetsNeedChord {
         /// The section asked.
         section: Section,
+    },
+    /// A law cannot be placed along the edge's length: its interval or its length is none.
+    LawLength {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: Unmapped,
     },
     /// A law's values do not make a [`Law`].
     Law {
@@ -1175,6 +1430,7 @@ impl SizeError {
             Self::LawKnots { .. } => "size_law_knots",
             Self::LawValues { .. } => "size_law_values",
             Self::LawBreaks { .. } => "size_law_breaks",
+            Self::LawLength { .. } => "size_law_length",
             Self::LawChain { .. } => "size_law_chain",
             Self::ChamferThroughFace { .. } => "size_chamfer_through_face",
             Self::AngleNotHeld { .. } => "size_angle_not_held",
@@ -1273,6 +1529,9 @@ impl fmt::Display for SizeError {
                 f,
                 "a B-spline law of {values} control values has more than {LAW_VALUES_MAX}"
             ),
+            Self::LawLength { .. } => {
+                write!(f, "the edge has no length a size law can run along")
+            }
             Self::LawBreaks { .. } => {
                 write!(f, "the edge runs across a break of its size law")
             }
@@ -1336,6 +1595,7 @@ impl scx_brep::Located for SizeError {
             | Self::LawNotPositive { edge, .. }
             | Self::LawEndsApart { edge, .. }
             | Self::LawBreaks { edge }
+            | Self::LawLength { edge, .. }
             | Self::LawChain { edge }
             | Self::AngleNotHeld { edge }
             | Self::ConicNotStraight { edge }
@@ -1367,6 +1627,51 @@ mod tests {
     fn a_size_carries_no_law_storage() {
         assert!(size_of::<Size>() <= 24, "{}", size_of::<Size>());
         assert!(size_of::<EdgeLaw>() <= 128, "{}", size_of::<EdgeLaw>());
+    }
+
+    /// Which breaks an edge's share keeps: one is left out only where the piece beyond it reads
+    /// as the law does up to the share's end, over all of the stretch and in all.
+    #[test]
+    fn a_break_is_left_out_only_where_the_law_reads_the_same_without_it() {
+        use scx_brep::VertexId;
+        use scx_num::units::Length;
+        use scx_surface::blend::{LawRound, Measure};
+        let kept = |degree: usize, inner: &[f64], values: &[f64]| {
+            let knots: Vec<f64> = std::iter::repeat_n(0.0, degree + 1)
+                .chain(inner.iter().copied())
+                .chain(std::iter::repeat_n(1.0, degree + 1))
+                .collect();
+            let mm: Vec<Length> = values.iter().map(|&v| Length::from_mm(v)).collect();
+            let v = VertexId::from_raw(0);
+            let law = EdgeLaw::bspline(
+                Measure::Radius,
+                LawRound::CrossSection,
+                degree,
+                &knots,
+                &mm,
+                v,
+            )
+            .unwrap();
+            let kept = law.breaks_in([0.0, 1.0]).1.len();
+            let back = law.reversed().breaks_in([0.0, 1.0]).1.len();
+            assert_eq!(kept, back, "{inner:?} {values:?}");
+            kept
+        };
+        let b = 1.0 - 1.0 / 2_147_483_648.0;
+        // one value at both ends of the short piece, and 0.6 in its middle
+        assert_eq!(kept(2, &[b, b], &[0.4, 0.4, 0.4, 0.8, 0.4]), 1);
+        // the same piece leaving its radius by less than anything reads
+        assert_eq!(kept(2, &[b, b], &[0.4, 0.4, 0.4, 0.4 + 4e-8, 0.4]), 0);
+        // three short pieces on one steep line, each rising 3e-8 where 4e-8 is allowed: they are
+        // one piece, and the flat one before them does not stand for all three
+        let three = [1.0 - 6e-10, 1.0 - 4e-10, 1.0 - 2e-10];
+        let steps = [0.4, 0.4, 0.4 + 3e-8, 0.4 + 6e-8, 0.4 + 9e-8];
+        assert_eq!(kept(1, &three, &steps), 1);
+        // 2e-6 mm is more than is allowed at any size
+        assert_eq!(kept(1, &[b], &[100.0, 100.0, 100.0 + 2e-6]), 1);
+        assert_eq!(kept(1, &[b], &[100.0, 100.0, 100.0 + 2e-7]), 0);
+        // a law that ends in a point keeps its end, however slight the fall
+        assert_eq!(kept(1, &[b], &[0.4, 1e-9, 0.0]), 1);
     }
 
     /// A law run the other way is its own mirror (row `PF4819`): pieces and values reversed,

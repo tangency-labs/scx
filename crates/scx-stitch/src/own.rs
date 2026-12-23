@@ -31,7 +31,7 @@ use scx_num::vector3d::Point3;
 use crate::error::{StitchDefect, StitchError, StitchRefusal};
 use crate::points::{Group, Item, chained_own, identify_own};
 use crate::report::{Identified, Joined, Left};
-use crate::stitch::{Build, Index, group_of, measured, sheet_items};
+use crate::stitch::{Build, Index, group_of, measured, sheet_items, short_ends};
 
 /// Work charged per edge read.
 const UNIT: u64 = 1;
@@ -65,7 +65,9 @@ pub(crate) struct Own {
 }
 
 /// Sheet `s` (operand `operand`) after its own pass, or `None` when no two of its vertices
-/// lie within coincidence of each other (the sheet is used as it is).
+/// lie within coincidence of each other (the sheet is used as it is). With `squeeze_only` the
+/// two ends of its short edges are merged and nothing else: its open edges are not joined
+/// ([`crate::stitch_along`]).
 ///
 /// # Errors
 ///
@@ -76,7 +78,7 @@ pub(crate) struct Own {
 pub(crate) fn own(
     s: &Brep,
     operand: Operand,
-    gap: Option<f64>,
+    (gap, squeeze_only): (Option<f64>, bool),
     zone: f64,
     doc: Document,
     proofs: Proofs,
@@ -85,7 +87,9 @@ pub(crate) fn own(
 ) -> Result<Option<Own>, StitchError> {
     let at = Operand::from_raw(0);
     let items = sheet_items(s, at, gap, zone);
-    let groups = identify_own(&items, budget, stop).map_err(|e| named(e, operand))?;
+    let sheets = [s];
+    let of = |i, j| !squeeze_only || short_ends(&sheets, &items, i, j);
+    let groups = identify_own(&items, of, budget, stop).map_err(|e| named(e, operand))?;
     if groups.is_empty() {
         return Ok(None);
     }
@@ -97,7 +101,6 @@ pub(crate) fn own(
         start: &start,
         group_of: group_of(items.len(), &groups),
     };
-    let sheets = [s];
     let mut b = Build {
         sheets: &sheets,
         ix: &ix,
@@ -109,6 +112,7 @@ pub(crate) fn own(
         edge_name: BTreeMap::new(),
         face_name: BTreeMap::new(),
         gap,
+        seams: squeeze_only.then_some([].as_slice()),
         own: true,
         proofs,
         marks: Vec::new(),

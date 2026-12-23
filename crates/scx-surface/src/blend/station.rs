@@ -87,14 +87,14 @@ pub(super) enum SizeAt<T> {
 
 /// `size` at `t`: a law evaluated in `t`'s ring (a point, an interval of spine parameters,
 /// or a series over one), every other size lifted.
-pub(super) fn size_at<T: Ring>(size: Size, t: T) -> SizeAt<T> {
-    match size {
+pub(super) fn size_at<T: Ranged>(size: &Size, t: T) -> SizeAt<T> {
+    match *size {
         Size::Constant(l) => SizeAt::Radii(T::lift(l.mm()), T::lift(l.mm())),
         Size::ChordWidth(w) => SizeAt::Width(T::lift(w.mm())),
         Size::Offsets([l1, l2]) => SizeAt::Radii(T::lift(l1.mm()), T::lift(l2.mm())),
         Size::Setbacks([d1, d2]) => SizeAt::Setbacks(T::lift(d1.mm()), T::lift(d2.mm())),
         Size::Chords([d1, d2]) => SizeAt::Chords(T::lift(d1.mm()), T::lift(d2.mm())),
-        Size::Law(law) => {
+        Size::Law(ref law) => {
             let v = law.at(t);
             match law.measure() {
                 Measure::Radius => SizeAt::Radii(v, v),
@@ -574,6 +574,48 @@ fn jet_at(s: &Surface, uv: Point2) -> Option<Jet<f64>> {
     })
 }
 
+/// How far feet are off a station, in the model's unit whatever the spine's speed (row `PF7364`):
+/// the largest of the system's entries `f` there, each as a distance. [`system`] is as it
+/// is solved: its plane's entry, `(F - c) . d`, is a distance times the length of `d`, and a
+/// chord's entry, `(|F - c|^2 - h^2) / 2` in [`chords`], the distance `|F - c| - h` times the
+/// mean of the two, `h` one of `radii` and not negative ([`other_root`]). Newton's steps are
+/// free of both factors; a tolerance is not. Its stops watch the system's own entries. An
+/// estimate, in `f64`. `None` where `d` has no direction (zero or not finite: no plane to be off)
+/// or an entry's distance is not finite.
+fn left(size: &Size, f: [f64; 4], radii: [f64; 2], d: Vec3) -> Option<f64> {
+    let [f0, f1, f2, f3] = f;
+    let [h1, h2] = radii;
+    // over the largest component first: the squares of a very fast or slow `d` leave the range
+    let most = d.x.abs().max(d.y.abs()).max(d.z.abs());
+    if !(most > 0.0 && vec_finite(d)) {
+        return None;
+    }
+    let rest = Vec3::new(d.x / most, d.y / most, d.z / most).length();
+    let plane = |f: f64| f / most / rest;
+    let chord = |f: f64, h: f64| {
+        let sum = (h * h + 2.0 * f).max(0.0).sqrt() + h;
+        // both lengths are zero: no distance between them
+        if sum == 0.0 { 0.0 } else { 2.0 * f / sum }
+    };
+    let entries = if matches!(size, Size::Chords(_)) {
+        [plane(f0), chord(f1, h1), plane(f2), chord(f3, h2)]
+    } else {
+        [f0, f1, f2, plane(f3)]
+    };
+    entries
+        .iter()
+        .all(|x| x.is_finite())
+        .then(|| entries.iter().fold(0.0_f64, |m, x| m.max(x.abs())))
+}
+
+/// Whether feet solve a held chamfer's system by its other root (row `PF7364`): [`chords`] squares
+/// the straight distance `h = d - L + |F - c|` each foot is held at ([`held_at`]), so `|F - c| = -h`
+/// solves it too, and there the section's length `L` is `d + 2 |F - c|`, not the held `d`. `radii`
+/// are the two `h`; no root of any other size.
+fn other_root<T: Ranged>(size: &Size, radii: [T; 2]) -> bool {
+    matches!(size, Size::Chords(_)) && radii.iter().any(|h| h.ends().0 < 0.0)
+}
+
 /// The pair of points of `x = [u1, v1, u2, v2]`.
 fn uvs(x: [f64; 4]) -> [Point2; 2] {
     let [u1, v1, u2, v2] = x;
@@ -772,16 +814,17 @@ fn feet_until(
     let x = root_near(blend, t, start, (c, d), settle)?;
     let undecided = StationError::Undecided { t, residual: None };
     let (feet, centre, v) = value_at(blend, t, x, c, d).ok_or(undecided)?;
-    if !value_finite(&v) {
+    if !value_finite(&v) || other_root(blend.size(), v.radii) {
         return Err(undecided);
     }
+    let residual = left(blend.size(), v.f, v.radii, d).ok_or(undecided)?;
     Ok(FeetNear {
         t,
         uv: uvs(x),
         feet,
         centre,
         offsets: v.radii,
-        residual: v.f.iter().fold(0.0_f64, |m, f| m.max(f.abs())),
+        residual,
     })
 }
 
@@ -961,6 +1004,10 @@ fn proved_from(
             }
         }
     }
+    if at_x.as_ref().is_some_and(|v| other_root(size, v.radii)) {
+        return Err(StationError::Undecided { t, residual: None });
+    }
+    // the system's own entries, enclosed: a bound, in their units and not a distance
     let residual = at_x
         .as_ref()
         .map(|v| v.f.iter().fold(0.0_f64, |m, f| m.max(f.mag())));
@@ -1011,6 +1058,9 @@ fn proved_from(
     if !(bound.is_finite() && r1.is_finite() && r2.is_finite()) {
         return Err(undecided);
     }
+    let Some(residual) = left(size, v.f, v.radii, d) else {
+        return Err(undecided);
+    };
     let station = Station {
         t,
         uv: [h1, h2],
@@ -1020,7 +1070,7 @@ fn proved_from(
         offsets: [r1, r2],
         proved: proof.root,
         bound,
-        residual: v.f.iter().fold(0.0_f64, |m, f| m.max(f.abs())),
+        residual,
     };
     // [`over_met`]'s ending: the system read once more at the root, in piece and finite
     let read = read_over.then(|| {

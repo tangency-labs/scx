@@ -258,7 +258,7 @@ fn a_g2_round_with_one_support_moved_is_reblended_g2_with_contact_of_order_3() {
     );
     let (def, bound) = definition(&out);
     assert_eq!(def.section(), g2());
-    assert_eq!(def.size(), Size::Constant(mm(R)));
+    assert_eq!(*def.size(), Size::Constant(mm(R)));
     assert!(bound.is_finite() && bound < 1e-3, "{bound}");
     for slope in contact_slopes(&out, 10.0 + d, 0.0) {
         assert!((slope - 4.0).abs() < 0.15, "off ~ along^{slope}");
@@ -278,7 +278,7 @@ fn a_conic_round_with_one_support_moved_keeps_its_rho() {
     let out = offset_to(&b, &[(top(&b), 1.0)], 1100.0 - 10.0 * R * R / 6.0, 1e-6);
     let (def, _) = definition(&out);
     assert_eq!(def.section(), Section::Conic(rho));
-    assert_eq!(def.size(), Size::Constant(mm(R)));
+    assert_eq!(*def.size(), Size::Constant(mm(R)));
 }
 
 #[test]

@@ -1015,6 +1015,91 @@ fn a_line_rim_between_other_faces_is_cut_past_the_vertex() {
     }
 }
 
+/// Row `PF7176`, an End nothing caps: [`straight`]'s part with its top bent down along a line
+/// turned by `SLANT` from square to the rim. The rim still runs on, tangent, into a sharp edge of
+/// its own bend at `x = -25`, but between the round side and the bent top, neither of them the
+/// blend's: the End is on those faces, not at a smooth vertex, so nothing caps it. The rail on
+/// the top crosses the smooth line up to `3 tan(SLANT)` past the plane square to the rim there,
+/// short of where the bent top cuts the blend, so that crossing is the rail's own. The solid is
+/// the same whether that crossing is kept or dropped, so this holds the solid, not the rule. What comes
+/// off is the rim's 40 of section and the piece past it, in columns as [`run_on`] takes them,
+/// under the turned top.
+#[test]
+fn a_rail_crosses_onto_its_end_face_past_the_plane_square_to_the_rim() {
+    const SLANT: f64 = 0.3;
+    let bend = 30.0;
+    let q = Point2::new;
+    let (m, end) = (q(-25.0, R), q(-33.0, 6.0));
+    let plan = extrude(
+        vec![
+            Segment::line(q(-33.0, -30.0), q(15.0, -30.0)),
+            Segment::line(q(15.0, -30.0), q(15.0, R)),
+            Segment::line(q(15.0, R), m),
+            Segment::arc(q(-25.0, 0.0), m, end, Sense::Forward),
+            Segment::line(end, q(-33.0, -30.0)),
+        ],
+        R,
+    );
+    let (sin, cos) = (fmath::sin(SLANT), fmath::cos(SLANT));
+    // across the line the top bends along, and along it into the part
+    let (across, along) = (Vec3::new(cos, -sin, 0.0), Vec3::new(-sin, -cos, 0.0));
+    let low = R - bend;
+    let foot = q(-(bend * bend - low * low).sqrt(), 0.0);
+    let front = vec![
+        Segment::line(foot, q(90.0, 0.0)),
+        Segment::line(q(90.0, 0.0), q(90.0, R)),
+        Segment::line(q(90.0, R), q(0.0, R)),
+        Segment::arc(q(0.0, low), q(0.0, R), foot, Sense::Forward),
+    ];
+    let doc = Document::default();
+    let at = Point3::new(-25.0, R, 0.0) - along * 40.0;
+    let frame = Frame::new(at, along, across).unwrap();
+    let region = Region::new(front, vec![], doc.resolution()).unwrap();
+    let front = made::extrude(&region, &frame, Span::new(mm(0.0), mm(100.0)), &doc).unwrap();
+    let part = joined(&plan, &front.body, BooleanOp::Intersect);
+    assert_eq!(counts(&part), (8, 17, 11));
+    let taken = |section: Section, d: f64| {
+        let depth = |s: f64| match section {
+            Section::Circle => d - (d * d - (d - s) * (d - s)).max(0.0).sqrt(),
+            _ => d - s,
+        };
+        let drop = |x: f64, y: f64| {
+            let past = ((y - R) * sin - (x + 25.0) * cos).max(0.0);
+            bend - (bend * bend - past * past).max(0.0).sqrt()
+        };
+        let side = |x: f64| (R * R - (x + 25.0) * (x + 25.0)).max(0.0).sqrt();
+        let column = |x: f64| {
+            let w = side(x) - (R - d);
+            if w <= 0.0 {
+                return 0.0;
+            }
+            let at = |t: f64| {
+                let y = side(x) - w * t * t;
+                (depth(R - y) - drop(x, y)).max(0.0) * 2.0 * w * t
+            };
+            simpson(at, 0.0, 1.0)
+        };
+        let reach = (R * R - (R - d) * (R - d)).sqrt();
+        simpson(column, -25.0 - reach, -25.0) + 40.0 * area(section, d)
+    };
+    for k in KINDS {
+        for d in [1.0, 3.0] {
+            let out = blend(&part, Point3::new(-5.0, R, R), k, d)
+                .unwrap()
+                .done
+                .body;
+            let report = within(|cx| scx_check::check(&out, cx, Scope::Import)).unwrap();
+            assert_eq!(report.class, Class::Solid, "{k:?} {d}: {report:?}");
+            assert_eq!(counts(&out), (9, 21, 14), "{k:?} {d}");
+            let (got, truth) = (mass(&part) - mass(&out), taken(k, d));
+            assert!(
+                (got - truth).abs() < 2e-5 * truth,
+                "{k:?} {d}: {got}, {truth}"
+            );
+        }
+    }
+}
+
 /// The upright of a box whose two top edges are rounded by 5 and 3, rounded itself: the top
 /// edge it runs on into is an arc, tangent there. Past 5 - sqrt(21) = 0.417424 the round ends
 /// on both top rounds, where the crease between them crosses it. Just past it the crease's old

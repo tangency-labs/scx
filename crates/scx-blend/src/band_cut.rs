@@ -357,7 +357,7 @@ fn scaled(size: &Size, f: f64) -> Option<Size> {
 /// `blend` with its size times `f`; `None` for a size with no scale of its own.
 fn shrunk(blend: &Blend, f: f64) -> Option<Blend> {
     let times = |l: Length| Length::from_mm(l.mm() * f);
-    let size = match blend.size() {
+    let size = match *blend.size() {
         DefSize::Constant(l) => DefSize::Constant(times(l)),
         DefSize::ChordWidth(l) => DefSize::ChordWidth(times(l)),
         DefSize::Offsets(o) => DefSize::Offsets(o.map(times)),

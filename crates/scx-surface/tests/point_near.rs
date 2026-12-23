@@ -15,7 +15,9 @@ use scx_num::extent1d::Extent1d;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Procedural, Screw, Surface, Sweep};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::{Procedural, Revolution, Screw, Surface, Sweep};
 
 const TURN: f64 = 6.0 * PI;
 
@@ -84,5 +86,65 @@ fn newton_from_a_near_start_finds_the_point_of_a_screw_path() {
             .unwrap()
             .unwrap();
         assert!((path.point(at) - on).length() < 1e-6, "at {t}");
+    }
+}
+
+fn quadratic() -> KnotVector {
+    KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap()
+}
+
+/// A hairpin: `x = 0.1 t`, `z = 10 (1 - 2 t)^2`, drawn out along `y`. Its two legs, at `t` and
+/// `1 - t`, are under 0.1 apart.
+fn hairpin() -> Surface {
+    let rows = [[0.0, 10.0], [0.05, -10.0], [0.1, 10.0]];
+    let points = rows
+        .iter()
+        .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(3, 2, points).unwrap();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(quadratic(), across, net, None).unwrap(),
+    ))
+}
+
+/// An arc turned about its chord: a cusp on the axis at (0, 0, 10) and at (0, 0, -10).
+fn sharp_spindle() -> Surface {
+    let arc = NurbsCurve::new(
+        quadratic(),
+        vec![[0.0, 0.0, -10.0], [6.0, 0.0, 0.0], [0.0, 0.0, 10.0]],
+        None,
+    )
+    .unwrap();
+    let turned = Revolution::new(
+        &Curve::Nurbs(Arc::new(arc)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Point3::ORIGIN,
+        Vec3::Z,
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(turned).unwrap()))
+}
+
+/// Two samples running, the second on the other leg of a hairpin or past a spindle's cusp:
+/// Newton from the first one's foot stays off the second, and the foot is found all the same.
+#[test]
+fn a_foot_along_a_run_crosses_to_another_sheet_and_over_a_cusp() {
+    let within = 1e-5;
+    let stop = Stop::new();
+    let legs = [Point3::new(0.01, 0.5, 6.4), Point3::new(0.09, 0.5, 6.4)];
+    // on the spindle at height 9, a side of the axis each, clear of its seam: t = 0.95
+    let r = 12.0 * 0.95 * 0.05;
+    let (c, s) = (r * 0.6, r * 0.8);
+    let tip = [Point3::new(c, s, 9.0), Point3::new(-c, -s, 9.0)];
+    for (name, on, [p, q]) in [("hairpin", hairpin(), legs), ("cusp", sharp_spindle(), tip)] {
+        let budget = &mut Budget::unlimited();
+        let from = on.foot_along(p, None, within, budget, &stop).unwrap();
+        assert!((on.point(from) - p).length() < 1e-9, "{name}: {from:?}");
+        // the premise: Newton alone does not reach the second point
+        let alone = on.point_near(q, from, budget, &stop).unwrap().unwrap();
+        assert!((on.point(alone) - q).length() > 1e-3, "{name}: {alone:?}");
+        let at = on.foot_along(q, Some(from), within, budget, &stop).unwrap();
+        assert!((on.point(at) - q).length() < 1e-9, "{name}: {at:?}");
     }
 }

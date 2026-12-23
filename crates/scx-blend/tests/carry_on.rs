@@ -46,6 +46,13 @@ fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut cx)
 }
 
+fn with_promotion_disabled<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
 fn mass(b: &Brep) -> f64 {
     volume(
         b,
@@ -88,18 +95,7 @@ enum Kind {
 
 /// `body` with `kind` of size `d` on `edges` together, checked a valid solid.
 fn blended(body: &Brep, edges: Vec<EdgeId>, kind: Kind, d: f64) -> Brep {
-    let ask = match kind {
-        Kind::Chamfer => BlendAsk {
-            edges,
-            size: Size::Chamfer(Chamfer::Equal(mm(d))),
-            section: Section::Chord,
-        },
-        Kind::Round => BlendAsk {
-            edges,
-            size: Size::Radius(mm(d)),
-            section: Section::Circle,
-        },
-    };
+    let ask = ask(edges, kind, d);
     with_cx(|cx| {
         let out = blend(body, &[ask], cx)
             .unwrap_or_else(|e| panic!("{kind:?} {d}: {e:?}"))
@@ -110,6 +106,21 @@ fn blended(body: &Brep, edges: Vec<EdgeId>, kind: Kind, d: f64) -> Brep {
         scx_check::contract(&out, cx, Contacts::Refused).unwrap();
         out
     })
+}
+
+fn ask(edges: Vec<EdgeId>, kind: Kind, d: f64) -> BlendAsk {
+    match kind {
+        Kind::Chamfer => BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        },
+        Kind::Round => BlendAsk {
+            edges,
+            size: Size::Radius(mm(d)),
+            section: Section::Circle,
+        },
+    }
 }
 
 fn boolean_of(a: &Brep, b: &Brep, how: BooleanOp) -> Brep {
@@ -562,38 +573,93 @@ fn faces_written_as_nurbs_planes_carry_on_as_their_planes() {
 }
 
 /// Row `PF1926`, its rest: with the groove's top written as the NURBS image of its plane, the
-/// top front edges are refused, as the pin refuses them (`TooLarge` at the edges' middle, a
-/// probe on pin 303f928276 with the top, or the front, as a degree-1 spline; the plane top
-/// builds there). Carrying them on would flatten the top, whose edge on the groove's chamfer is
-/// an arc, beyond the pin (filed for later); the refusal is typed and nothing is made (since
-/// the groove's chamfers are measured along the cylinder, pin #25592, the ends' faces cross:
-/// `EndFaces`, a case not supported, where the run-out was refused `Unrolled` before).
+/// top front edges are blended to the grooved block less the blend's prism along the whole line
+/// y = 0, z = 40, as with the plane top. The top's edge on the groove's chamfer is an arc,
+/// proved to stay on the plane the top is put on (row `PF7233`); before it was traced again and
+/// the blend refused. The pin still refuses this top (`TooLarge` at the edges' middle, a probe on
+/// pin 303f928276 with the top, or the front, as a degree-1 spline) and builds the plane one.
 #[test]
-fn a_groove_top_written_as_a_nurbs_plane_keeps_its_refusal_as_the_pins() {
+fn a_groove_top_written_as_a_nurbs_plane_blends_as_the_plane() {
     let grooved = groove(Kind::Chamfer, 0.5);
     let ends = [p(-20.0, 0.0, 40.0), p(20.0, 0.0, 40.0)];
     let top = as_nurbs(&grooved, p(0.0, 0.0, 40.0), Vec3::new(0.0, 0.0, 1.0));
-    for (size, section) in [
-        (Size::Chamfer(Chamfer::Equal(mm(0.5))), Section::Chord),
-        (Size::Radius(mm(1.0)), Section::Circle),
-    ] {
-        let ask = BlendAsk {
-            edges: ends.map(|q| edge_near(&top, q)).to_vec(),
-            size,
-            section,
+    let line = Frame::new(
+        p(31.0, 0.0, 40.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    for (kind, d) in [(Kind::Chamfer, 0.5), (Kind::Round, 1.0)] {
+        let truth_body = boolean_of(
+            &grooved,
+            &prism(&line, kind, d, [0.0, 62.0]),
+            BooleanOp::Subtract,
+        );
+        let truth = mass(&truth_body);
+        let edges = ends.map(|q| edge_near(&top, q)).to_vec();
+        let out = blended(&top, edges.clone(), kind, d);
+        let v = mass(&out);
+        assert!(rel(v, truth) < 1e-9, "{kind:?} {d}: {v} against {truth}");
+        beside_the_kept_arcs(&grooved, &out, &truth_body, &format!("{kind:?} {d}"));
+        // with geometry promotion disabled the top is no plane: nothing is put on one, and the
+        // blend is refused as it was
+        let refused = with_promotion_disabled(|cx| blend(&top, &[ask(edges, kind, d)], cx));
+        let e = refused.map(|_| ()).unwrap_err();
+        assert_eq!(
+            e.kind(),
+            scx_num::error::ErrorKind::Unsupported,
+            "{kind:?} {d}: {e:?}"
+        );
+    }
+}
+
+/// The arcs of the groove's chamfer on the top (z = 40), which the blend keeps: each is there in
+/// `out` on the circle it was on in `grooved`, between the plane top and the same wall, and the
+/// part within 1 of it is `truth`'s.
+fn beside_the_kept_arcs(grooved: &Brep, out: &Brep, truth: &Brep, what: &str) {
+    let arcs = |b: &Brep| -> Vec<(scx_curve::Circle, Point3, bool)> {
+        b.edges()
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(c),
+                    interval,
+                } => {
+                    let q = scx_curve::Curve::Circle(*c).point(interval.mid());
+                    let plane = e
+                        .fins()
+                        .any(|f| matches!(b.face(f.face).unwrap().surface(), Surface::Plane(_)));
+                    Some((*c, q, plane))
+                }
+                _ => None,
+            })
+            .filter(|(c, q, _)| {
+                (q.z - 40.0).abs() < 1e-9 && (c.frame().origin().z - 40.0).abs() < 1e-9
+            })
+            .collect()
+    };
+    let (was, now) = (arcs(grooved), arcs(out));
+    assert!(!was.is_empty(), "{what}: no arc on the top");
+    for (c, _, _) in &was {
+        let kept = now.iter().find(|(k, _, _)| {
+            (k.frame().origin() - c.frame().origin()).length() < 1e-9
+                && (k.radius().mm() - c.radius().mm()).abs() < 1e-9
+        });
+        let Some((_, q, plane)) = kept else {
+            panic!("{what}: the arc {c:?} is gone: {now:?}");
         };
-        let refused = with_cx(|cx| blend(&top, &[ask], cx).map(|_| ()));
-        let Err(e) = refused else {
-            panic!("built");
-        };
-        // refused as the pin refuses it, or a case scx does not build (the ends' faces
-        // crossing): either way typed, and nothing made
+        assert!(*plane, "{what}: the top beside the arc is no plane");
+        let about = made::block(
+            &Frame::new(p(q.x - 1.0, q.y - 1.0, 39.0), Vec3::Z, Vec3::X).unwrap(),
+            [mm(2.0); 3],
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        let near = |b: &Brep| mass(&boolean_of(b, &about, BooleanOp::Intersect));
+        let (v, t) = (near(out), near(truth));
         assert!(
-            matches!(
-                e.kind(),
-                scx_num::error::ErrorKind::Refused | scx_num::error::ErrorKind::Unsupported
-            ),
-            "{e:?}"
+            t > 0.1 && (v - t).abs() < 1e-9,
+            "{what}: {v} against {t} beside {q:?}"
         );
     }
 }

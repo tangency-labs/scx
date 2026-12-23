@@ -3074,7 +3074,10 @@ fn read_as(
         return Ok(None);
     }
     match analytic_reading(own, cx.doc.resolution(), budget, cx.stop) {
-        Ok(r) => Ok(r),
+        // a flat face's net has no pole, so its side is proved whole
+        Ok(r) => Ok(r
+            .filter(scx_surface::Recognized::side_reaches_ends)
+            .map(|r| r.surface)),
         Err(BooleanError::Exhausted { limit }) => Err(Exhausted { limit }.into()),
         Err(BooleanError::Cancelled) => Err(InsertError::Stopped),
         Err(_) => Ok(None),
@@ -3384,7 +3387,7 @@ fn on_rim(
         rim,
         rim_curve: curve(rim)?,
         spine: curve(first)?,
-        size: blend.size(),
+        size: blend.size().clone(),
         section: blend.section(),
         round: None,
     }))
@@ -3454,9 +3457,14 @@ fn on_ring(g: &Groove, of: &crate::MadeFace, at: &OnRingAt) -> Option<crate::Mad
         Side::Back
     };
     let ring = Support::new(Arc::new(at.torus.clone()), side, rail);
-    Blend::new([ring, on_flat], spine, blend.size(), blend.section())
-        .ok()
-        .map(crate::MadeBlend::Rolled)
+    Blend::new(
+        [ring, on_flat],
+        spine,
+        blend.size().clone(),
+        blend.section(),
+    )
+    .ok()
+    .map(crate::MadeBlend::Rolled)
 }
 
 /// The most the normals of one flat face, read off two bodies, differ.
@@ -3500,9 +3508,14 @@ fn on_round(
     };
     let support = Support::new(Arc::new(round.surface().clone()), side, rail);
     let spine = blend.spine().single()?.clone();
-    Blend::new([support, ball], spine, blend.size(), blend.section())
-        .ok()
-        .map(crate::MadeBlend::Rolled)
+    Blend::new(
+        [support, ball],
+        spine,
+        blend.size().clone(),
+        blend.section(),
+    )
+    .ok()
+    .map(crate::MadeBlend::Rolled)
 }
 
 /// The torus's whole turn about its axis between the section's angles `vs` (radians), in the

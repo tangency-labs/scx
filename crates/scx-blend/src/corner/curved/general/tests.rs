@@ -659,3 +659,64 @@ fn an_edge_that_misses_the_vertex_changes_no_other_pair_s_claim() {
     }
     assert_eq!(after[..2], before[..2]);
 }
+
+/// Row `PF6552`: a ball of radius 3 rolling round a cylinder of radius `rho` against a plane
+/// square to its axis. Its contact on the cylinder moves at `1 / (1 - s r k)` of its centre's
+/// speed: `rho / (rho + 3)` outside it, `rho / (rho - 3)` inside, enclosed closely. The rib at a
+/// corner divides by it, so it is refused by name where it is not proved clear of zero: on a
+/// cylinder no thicker than the resolution; and where the ball fills the cylinder its centre
+/// does not move, and no speed is given.
+#[test]
+fn a_contact_that_stands_still_is_refused() {
+    let r = 3.0;
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let side = |surface: Surface, out: f64| Side {
+        id: block().faces().next().unwrap().id(),
+        reach: reach(&surface),
+        surface,
+        out,
+        seed: Point2::new(0.0, 0.0),
+    };
+    let floor = side(Surface::Plane(scx_surface::Plane::new(frame)), 1.0);
+    // `out` 1: the material is inside the cylinder and a concave round's ball outside it
+    let speed = |rho: f64, inside: bool| {
+        let rod = scx_surface::Cylinder::new(frame, Length::from_mm(rho), Sense::Forward).unwrap();
+        let rod = side(Surface::Cylinder(rod), if inside { -1.0 } else { 1.0 });
+        rail_speed(
+            [
+                (&rod, Point2::new(0.3, 2.0)),
+                (&floor, Point2::new(5.0, 1.0)),
+            ],
+            -r,
+            tol(),
+        )
+    };
+    for (rho, inside, want) in [
+        (10.0, false, 10.0 / 13.0),
+        (0.1, false, 0.1 / 3.1),
+        (10.0, true, 10.0 / 7.0),
+        (3.5, true, 7.0),
+    ] {
+        let got = speed(rho, inside).unwrap();
+        assert!(
+            got.lo <= want && want <= got.hi,
+            "{rho} {inside}: {got:?} {want}"
+        );
+        assert!(got.hi - got.lo <= 1e-2 * want, "{rho} {inside}: {got:?}");
+        assert_eq!(moves(Some(got), r, tol()), Ok(()));
+    }
+    let thin = speed(0.5 * tol(), false);
+    assert_eq!(
+        moves(thin, r, tol()),
+        Err(CrossingMiss::Unresolved),
+        "{thin:?}"
+    );
+    let full = speed(r, true);
+    assert_eq!(full, None);
+    assert_eq!(moves(full, r, tol()), Err(CrossingMiss::Unresolved));
+}

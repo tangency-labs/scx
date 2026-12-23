@@ -19,18 +19,21 @@
 //! evaluated apart from it. The controls end on the cube's top at every size: the column on the
 //! plain cube, and the cube's top front cut square instead of rounded, a crease the round does
 //! not run on past.
+//!
+//! Row `PF7133`: a chamfer of the same edge runs on down as the round does ([`chamfer_removes`]).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chain, Chamfer, InsertError, Leave, Size, TraceError, blend_with,
-    leaves, trace,
+    BlendAsk, BlendOptions, Blended, Chain, Chamfer, InsertError, Leave, Size, TraceError,
+    blend_with, leaves, trace,
 };
+use scx_bodyq::PointClass;
 use scx_brep::need::reach;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, RegionId, UseGeom};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -772,31 +775,410 @@ fn the_round_leaves_the_arc_it_carries_on_in_the_arcs_direction() {
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
-/// The same corner bevelled in place of rounded, a control: a chamfer is not tangent to the column's
-/// side face, so neither the round's reading of the far edge nor its strip is for it. It ends on
-/// the cube's top at every size, `r^2 / 2` over the 10 above, as it did before the round's rule.
+/// `edges` of `b` chamfered `d` along both faces under `proofs`, with what the blend says it did
+/// to each entity.
+fn chamfer_in(b: &Brep, edges: &[EdgeId], d: f64, proofs: Proofs) -> Result<Blended, InsertError> {
+    chamfer_by(b, edges, Chamfer::Equal(mm(d)), proofs)
+}
+
+/// [`chamfer_in`] of any chamfer.
+fn chamfer_by(
+    b: &Brep,
+    edges: &[EdgeId],
+    chamfer: Chamfer,
+    proofs: Proofs,
+) -> Result<Blended, InsertError> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Chamfer(chamfer),
+        section: Section::Chord,
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &[ask], &BlendOptions::default(), &mut cx)
+}
+
+/// What a chamfer of `d` removes of case 39's part (row `PF7133`): its triangle, `d^2 / 2`, over
+/// the 10 above the cube's top, and below the top the wedge between the bevel, the column's side
+/// and the cube's round. With `h = d - 1` the bevel's setback past the foot at y 9 and `u = 9 - y`,
+/// the bevel stands `h - u` in from the side and the round `9 - sqrt(81 - u^2)` under the top:
+/// `int_0^h (h - u)(9 - sqrt(81 - u^2)) du`, in closed form with `s = sqrt(81 - h^2)`. Nothing to 1.
+fn chamfer_removes(d: f64) -> f64 {
+    let h = (d - 1.0).max(0.0);
+    let s = (81.0 - h * h).max(0.0).sqrt();
+    let turn = fmath::asin((h / 9.0).min(1.0));
+    5.0 * d * d + 4.5 * h * h - h * (0.5 * h * s + 40.5 * turn) + (729.0 - s * s * s) / 3.0
+}
+
+/// Row `PF7133`: the same corner bevelled in place of rounded runs on down the column's side to
+/// the cube's round as the round does, at every size past 1, where its rail passes the side's
+/// foot, through 10, where it takes the side whole. The first four are held to values worked out
+/// apart from the closed form. No jump at 1 or under 10.
 #[test]
-fn a_chamfer_beside_the_far_edge_is_not_read_as_a_round() {
+fn a_chamfer_runs_down_past_its_foot_as_a_round_does() {
+    for (d, want) in [
+        (2.0, 20.004_635),
+        (5.0, 126.209_940),
+        (9.0, 425.944_194),
+        (10.0, 534.944_739),
+    ] {
+        assert!((chamfer_removes(d) - want).abs() < 1e-6, "{d}");
+    }
     let b = column_on_round();
     let (e, v0) = (upright(&b), vol(&b));
-    for r in [5.0, 9.0, 9.9999, 9.99999, 10.0 - 1e-6, 10.0 - 1e-9, 10.0] {
+    let whole = chamfer_in(&b, &e, 10.0, Proofs::Sample).unwrap().done.body;
+    let whole = whole.edges().count();
+    let mut wrong = Vec::new();
+    for d in [
+        0.5,
+        1.0 - 1e-6,
+        1.0,
+        1.0 + 1e-6,
+        1.01,
+        2.0,
+        5.0,
+        9.0,
+        9.9999,
+        9.99998,
+        9.999_985,
+        9.999_986,
+        9.99999,
+        9.999995,
+        9.999998,
+        10.0 - 1e-6,
+        10.0 - 1e-9,
+        10.0,
+    ] {
         for proofs in [Proofs::Sample, Proofs::Prove] {
-            let ask = BlendAsk {
-                edges: e.clone(),
-                size: Size::Chamfer(Chamfer::Equal(mm(r))),
-                section: Section::Chord,
-            };
-            let doc = Document::default();
-            let settings = Settings::new().with_proofs(proofs);
-            let (mut scratch, stop) = (Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let out = blend_with(&b, &[ask], &BlendOptions::default(), &mut cx)
-                .unwrap()
+            match chamfer_in(&b, &e, d, proofs) {
+                Ok(m) => {
+                    let out = m.done.body;
+                    sound(&format!("chamfer {d} {proofs:?}"), &out);
+                    // within the zone of the side's whole width the bevel ends on its far edge
+                    if d < 10.0 && 10.0 - d <= 0.99e-5 {
+                        assert_eq!(out.edges().count(), whole, "{d} {proofs:?}");
+                    }
+                    let (got, want) = (v0 - vol(&out), chamfer_removes(d));
+                    if (got - want).abs() > 1e-6 {
+                        wrong.push(format!("{d} {proofs:?}: removed {got} against {want}"));
+                    }
+                }
+                Err(x) => wrong.push(format!("{d} {proofs:?}: {x:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The two sizes either side of a strip of one zone, by the doubles as stored: 9.99999 leaves the
+/// column's side 3.8e-16 less than the zone and is taken whole, the double under it leaves
+/// 1.4e-15 more and keeps its strip, one face more. A round, a chamfer and one of two distances.
+/// A body with no strip is Full-clean, and so is one whose strip is 1.002 of the zone. At the double
+/// itself the check finds nothing wrong, but may leave open whether a strip that near the zone is
+/// one: the chamfer of two distances is left so.
+#[test]
+fn a_strip_is_taken_or_kept_by_the_last_bit_of_the_size() {
+    let b = column_on_round();
+    let (e, v0) = (upright(&b), vol(&b));
+    let on = |f: &scx_brep::Face<'_>| {
+        let p = Point3::new(10.0, 5.0, 25.0);
+        scx_bodyq::face_contains(&b, f.id(), p, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    let side = b.faces().find(on).unwrap().id();
+    let mut wrong = Vec::new();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for kind in ["round", "chamfer", "chamfer by 5"] {
+            let sizes = [9.99999, 9.99999_f64.next_down(), 10.0 - 1.002e-5];
+            let [whole, kept, wider] = sizes.map(|d| {
+                let two = Chamfer::Distances {
+                    first: mm(d),
+                    second: mm(5.0),
+                    along: side,
+                };
+                let (made, gone) = match kind {
+                    "round" => (round_in(&b, &e, d, proofs), above(d) + below(d)),
+                    "chamfer" => (
+                        chamfer_in(&b, &e, d, proofs).map(|m| m.done.body),
+                        chamfer_removes(d),
+                    ),
+                    _ => (
+                        chamfer_by(&b, &e, two, proofs).map(|m| m.done.body),
+                        chamfer_removes(d) * 5.0 / d,
+                    ),
+                };
+                match made {
+                    Ok(out) => {
+                        let r = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+                        let clean = if d == sizes[1] {
+                            r.list.is_empty()
+                        } else {
+                            r.is_clean()
+                        };
+                        if !clean || r.class != Class::Solid {
+                            wrong.push(format!("{kind} {d:?} {proofs:?}: {r:?}"));
+                        }
+                        let off = v0 - vol(&out) - gone;
+                        if off.abs() > 1e-6 {
+                            wrong.push(format!("{kind} {d:?} {proofs:?}: {off:e} off"));
+                        }
+                        out.faces().count()
+                    }
+                    Err(x) => {
+                        wrong.push(format!("{kind} {d:?} {proofs:?}: {x:?}"));
+                        0
+                    }
+                }
+            });
+            if [kept, wider] != [whole + 1; 2] {
+                wrong.push(format!("{kind} {proofs:?}: {whole} faces, {kept}, {wider}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Past 10 the bevel crosses the column's front too, and stops on the cube's top as the round
+/// does there: it takes off the column's corner beyond the plane x + y = 20 - d, 10 high.
+#[test]
+fn a_chamfer_past_the_sides_whole_width_ends_on_the_top() {
+    let b = column_on_round();
+    let (e, v0) = (upright(&b), vol(&b));
+    for d in [10.0 + 1e-9, 10.0 + 1e-6, 10.1, 12.0] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let out = chamfer_in(&b, &e, d, proofs).unwrap().done.body;
+            sound(&format!("chamfer {d} {proofs:?}"), &out);
+            let want = 10.0 * (100.0 - 0.5 * (20.0 - d) * (20.0 - d));
+            let got = v0 - vol(&out);
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{d} {proofs:?}: {got} for {want}"
+            );
+        }
+    }
+}
+
+/// A chamfer of two distances, `a` along the side that runs down and `b` along the column's back.
+/// Across the bevel every depth is `b / a` of the equal chamfer's, and so is what it removes.
+#[test]
+fn a_chamfer_of_two_distances_runs_down_too() {
+    let b = column_on_round();
+    let (e, v0) = (upright(&b), vol(&b));
+    let on = |f: &scx_brep::Face<'_>| {
+        let p = Point3::new(10.0, 5.0, 25.0);
+        scx_bodyq::face_contains(&b, f.id(), p, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    let side = b.faces().find(on).unwrap().id();
+    for (along_side, along_back) in [
+        (9.0, 4.0),
+        (9.99999, 5.0),
+        (9.999995, 5.0),
+        (9.999995, 2.0),
+        (10.0, 5.0),
+        (5.0, 10.0),
+    ] {
+        let chamfer = Chamfer::Distances {
+            first: mm(along_side),
+            second: mm(along_back),
+            along: side,
+        };
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let case = format!("{along_side} x {along_back} {proofs:?}");
+            let out = chamfer_by(&b, &e, chamfer, proofs)
+                .unwrap_or_else(|x| unreachable!("{case}: {x:?}"))
                 .done
                 .body;
-            let (v, want) = (vol(&out), v0 - 5.0 * r * r);
-            assert!((v - want).abs() < 1e-6, "{r} {proofs:?}: {v} vs {want}");
+            sound(&case, &out);
+            let want = chamfer_removes(along_side) * along_back / along_side;
+            let got = v0 - vol(&out);
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{case}: removed {got} against {want}"
+            );
         }
+    }
+}
+
+/// The uses of `b` whose pcurve lifts farther from its edge, at 65 places along it, than the use's
+/// record says (with none, than an exact use's fine width, a thousandth of the zone), those with a
+/// record past the zone, and the largest record of a use on the bevel (the one face that leans
+/// from both x and y).
+fn uses_off_their_records(b: &Brep) -> (Vec<String>, f64) {
+    let zone = b.resolution().zone().mm();
+    let (mut wrong, mut widest) = (Vec::new(), 0.0_f64);
+    for e in b.edges() {
+        let EdgeShape::Curve { curve, .. } = e.shape() else {
+            continue;
+        };
+        for u in e.uses() {
+            let UseGeom::Pcurve {
+                curve: pc,
+                interval,
+            } = u.geom()
+            else {
+                continue;
+            };
+            let face = u.face();
+            let off = (0..=64)
+                .map(|i| {
+                    let t = interval.evaluate(f64::from(i) / 64.0);
+                    (face.surface().point(pc.point(t)) - curve.point(t)).length()
+                })
+                .fold(0.0, f64::max);
+            let record = u.bound().map(|r| r.acc.length().mm());
+            if off > record.unwrap_or(zone / 1024.0) || record.is_some_and(|r| r > zone) {
+                wrong.push(format!("{:?}: {off:e} of {record:?}", e.id()));
+            }
+            if let Surface::Plane(p) = face.surface()
+                && p.frame().z().x.abs() > 0.1
+                && p.frame().z().y.abs() > 0.1
+            {
+                widest = widest.max(record.unwrap_or(0.0));
+            }
+        }
+    }
+    (wrong, widest)
+}
+
+/// Beside the side's whole width the bevel keeps the far edge of the strip it took, which stands
+/// off its plane by the strip's width times the sine of the bevel's angle. What the finished body
+/// records of each use covers its pcurve's own lift, the sections run on to that edge among them, and
+/// the far edge's record is that distance and not a guess of the zone.
+#[test]
+fn a_bevel_that_took_a_strip_records_how_far_its_edges_stand() {
+    let b = column_on_round();
+    let e = upright(&b);
+    let on = |f: &scx_brep::Face<'_>| {
+        let p = Point3::new(10.0, 5.0, 25.0);
+        scx_bodyq::face_contains(&b, f.id(), p, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    let side = b.faces().find(on).unwrap().id();
+    for (d, back) in [
+        (9.999_991, 9.999_991),
+        (9.999_995, 9.999_995),
+        (10.0 - 1e-6, 10.0 - 1e-6),
+        (9.999_995, 5.0),
+        (9.999_995, 2.0),
+        (10.0, 10.0),
+        (10.0, 5.0),
+    ] {
+        let chamfer = Chamfer::Distances {
+            first: mm(d),
+            second: mm(back),
+            along: side,
+        };
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let case = format!("{d} x {back} {proofs:?}");
+            let out = chamfer_by(&b, &e, chamfer, proofs).unwrap().done.body;
+            let (wrong, widest) = uses_off_their_records(&out);
+            assert!(wrong.is_empty(), "{case}: {wrong:#?}");
+            // the bevel's angle to the side has the sine back / hypot
+            let off = (10.0 - d) * back / fmath::hypot(d, back);
+            assert!(
+                widest >= off - 1e-12 && widest <= off + 1e-6,
+                "{case}: {widest:e} for {off:e}"
+            );
+        }
+    }
+}
+
+/// The bevel's ends: beside the front cut square, and on the plain cube, the cube's top is the
+/// end of the column's side and the chamfer ends on it, its triangle alone.
+#[test]
+fn a_chamfer_beside_a_square_step_ends_on_the_top() {
+    for (case, b) in [("step", column_on_step()), ("top", column_on_top())] {
+        let (e, v0) = (upright(&b), vol(&b));
+        for d in [2.0, 5.0, 9.0] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let out = chamfer_in(&b, &e, d, proofs).unwrap().done.body;
+                sound(&format!("{case} {d} {proofs:?}"), &out);
+                let got = v0 - vol(&out);
+                assert!(
+                    (got - 5.0 * d * d).abs() < 1e-6,
+                    "{case} {d} {proofs:?}: {got}"
+                );
+            }
+        }
+    }
+}
+
+/// No ledge: just under the cube's old top, in front of the bevel, there is air down to the
+/// cube's round, and behind it the column stands. At 9 the bevel is the plane x + y = 11 and
+/// the round at y 2 is 11 + sqrt(32) = 16.66 high.
+#[test]
+fn a_chamfer_leaves_no_ledge_under_the_cubes_top() {
+    let b = column_on_round();
+    let out = chamfer_in(&b, &upright(&b), 9.0, Proofs::Prove)
+        .unwrap()
+        .done
+        .body;
+    for (p, want) in [
+        ([9.9, 2.0, 19.999], false),
+        ([9.9, 2.0, 16.7], false),
+        ([9.9, 2.0, 16.6], true),
+        ([8.9, 2.0, 19.999], true),
+        ([8.9, 2.0, 25.0], true),
+    ] {
+        let at = Point3::new(p[0], p[1], p[2]);
+        let got =
+            scx_bodyq::classify_point(&out, at, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let material = matches!(got, PointClass::In(r) if r != RegionId::OUTSIDE);
+        assert_eq!(material, want, "{p:?}: {got:?}");
+    }
+}
+
+/// The other way round: the part mirrored in x, so the side that runs on is the edge's other
+/// face, and chamfered it removes the same.
+#[test]
+fn a_chamfer_of_the_mirrored_column_runs_down_too() {
+    let b = block([0.0; 3], [20.0; 3]);
+    let e = edges_at(&b, &[[10.0, 0.0, 20.0]]);
+    let b = union(
+        &round(&b, &e, 9.0).unwrap(),
+        &block([10.0, 0.0, 10.0], [10.0, 10.0, 20.0]),
+    );
+    let (e, v0) = (edges_at(&b, &[[10.0, 10.0, 25.0]]), vol(&b));
+    for d in [1.0, 2.0, 9.0, 10.0] {
+        let out = chamfer_in(&b, &e, d, Proofs::Sample).unwrap().done.body;
+        sound(&format!("mirrored {d}"), &out);
+        let got = v0 - vol(&out);
+        assert!((got - chamfer_removes(d)).abs() < 1e-6, "{d}: {got}");
+    }
+}
+
+/// What a user may pick beside the bevel afterwards: the column's side, narrowed to the strip
+/// `10 - d` wide, is still the face it was while any of it is left, and is gone at 10, where the
+/// cube's round, the cube's top and the column's top are all still themselves.
+#[test]
+fn the_faces_beside_a_chamfer_that_ran_down_are_still_themselves() {
+    let b = column_on_round();
+    let e = upright(&b);
+    let at = |p: [f64; 3]| {
+        let p = Point3::new(p[0], p[1], p[2]);
+        let on = |f: &scx_brep::Face<'_>| {
+            scx_bodyq::face_contains(&b, f.id(), p, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        b.faces().find(on).unwrap().id()
+    };
+    let side = at([10.0, 5.0, 25.0]);
+    let round_z = 11.0 + 0.5f64.sqrt() * 9.0;
+    let rest = [
+        at([15.0, 9.0 - 0.5f64.sqrt() * 9.0, round_z]),
+        at([15.0, 15.0, 20.0]),
+        at([2.0, 2.0, 30.0]),
+    ];
+    for d in [2.0, 9.0, 9.9999, 10.0] {
+        let m = chamfer_in(&b, &e, d, Proofs::Sample).unwrap();
+        let faces = &m.done.changes.faces;
+        for f in rest {
+            assert_eq!(faces.kept(f).len(), 1, "{d}: {f:?}");
+        }
+        assert_eq!(
+            faces.kept(side).len(),
+            usize::from(d < 10.0),
+            "{d}: the side"
+        );
     }
 }
 

@@ -255,6 +255,28 @@ fn edge_radii(face: Face<'_>, cyl: &Cyl) -> Option<(f64, f64)> {
     any.then_some((lo, hi))
 }
 
+/// The least and greatest distance from the line through `o` along the unit `d` of the piece
+/// `e` of a NURBS curve, in box `bx`: its spans' certified radial range
+/// (`NurbsCurve::radial_sq_range`), less and plus rounding. The range is of the squared
+/// distance's own Bernstein coefficients, so a curve that keeps its distance from the line
+/// reads as narrow as it is however long the piece, where the piece's box reads its chord's
+/// sag (PF6170: the rims of a tube coped round another). `None` for any other piece.
+pub(super) fn curve_radii(
+    e: &super::Piece<'_>,
+    bx: &Extent3d,
+    o: Point3,
+    d: Vec3,
+) -> Option<(f64, f64)> {
+    let Some((Curve::Nurbs(n), t0, t1)) = e.span else {
+        return None;
+    };
+    let (u, v) = cross_basis(d)?;
+    let r = n.radial_sq_range(t0, t1, o, u, v)?.sqrt();
+    let round = ROUND * (bx.size().length() + (bx.mid() - o).length());
+    let (lo, hi) = ((r.lo - round).max(0.0), r.hi + round);
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
 /// Least distance from the 2D origin to the segment `a..b`.
 fn origin_to_segment_2d(a: [f64; 2], b: [f64; 2]) -> f64 {
     super::planar::segment_distance_2d([0.0, 0.0], a, b)

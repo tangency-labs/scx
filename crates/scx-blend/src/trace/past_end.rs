@@ -167,7 +167,7 @@ fn march_past(
     let blend = Blend::new(
         [s0.with_rail(r0), s1.with_rail(r1)],
         run.blend.spine().clone(),
-        run.blend.size(),
+        run.blend.size().clone(),
         run.blend.section(),
     )
     .map_err(|cause| TraceError::Blend { cause })?;

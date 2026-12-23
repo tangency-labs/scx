@@ -25,6 +25,13 @@ pub enum WriteError {
         /// The region.
         at: Entity,
     },
+    /// A face that bounds no solid and is no sheet: it lies between two regions without
+    /// material (a closed surface's), for which the model has no form, or the region outside
+    /// the body is stated solid. A model without it would lose it (PF7473).
+    FaceLeftOut {
+        /// The face.
+        at: Entity,
+    },
     /// The shells of a solid region could not be told apart (the certified volume sign).
     Sign(MassError),
     /// A vertex or edge a face names is not in the body (the body is not finished).
@@ -44,7 +51,9 @@ impl WriteError {
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Curve { .. } | Self::Surface { .. } => ErrorKind::Unsupported,
+            Self::Curve { .. } | Self::Surface { .. } | Self::FaceLeftOut { .. } => {
+                ErrorKind::Unsupported
+            }
             Self::NoOuterShell { .. } | Self::Dangling { .. } => ErrorKind::Refused,
             Self::Sign(e) => e.kind(),
         }
@@ -57,6 +66,7 @@ impl WriteError {
             Self::Curve { .. } => "cadir_write_curve",
             Self::Surface { .. } => "cadir_write_surface",
             Self::NoOuterShell { .. } => "cadir_write_no_outer_shell",
+            Self::FaceLeftOut { .. } => "cadir_write_face_left_out",
             Self::Sign(_) => "cadir_write_sign",
             Self::Dangling { .. } => "cadir_write_dangling",
         }
@@ -98,6 +108,11 @@ impl core::fmt::Display for WriteError {
                     word(*at)
                 )
             }
+            Self::FaceLeftOut { at } => write!(
+                f,
+                "{} belongs to no solid and no open sheet, which the model has no form for",
+                word(*at)
+            ),
             Self::Sign(_) => f.write_str("the volume sign of a shell is not decided"),
             Self::Dangling { at } => {
                 write!(f, "{} names an entity the body does not hold", word(*at))
@@ -121,6 +136,7 @@ impl scx_brep::Located for WriteError {
             Self::Curve { at }
             | Self::Surface { at }
             | Self::NoOuterShell { at }
+            | Self::FaceLeftOut { at }
             | Self::Dangling { at } => at.loci(),
             Self::Sign(c0) => c0.loci(),
         }

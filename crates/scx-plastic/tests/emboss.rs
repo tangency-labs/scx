@@ -15,9 +15,9 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_bodyq::{PointClass, classify_point, nurbs_twin};
-use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Finding, Scope, check};
 use scx_make::{Span, Turn, extrude, polyhedron, revolve};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -29,7 +29,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_plastic::FeatureError;
-use scx_plastic::emboss::{DEPTH, Emboss, EmbossCause, emboss, emboss_anchor};
+use scx_plastic::emboss::{DEPTH, Emboss, EmbossCause, Miss, Missed, emboss, emboss_anchor};
 use scx_surface::Surface;
 use scx_testkit::bodies::made::{block, cylinder};
 
@@ -108,6 +108,17 @@ fn cause<T: core::fmt::Debug>(r: Result<T, FeatureError<EmbossCause>>) -> Emboss
     }
 }
 
+/// The one profile a refusal says misses the face, with why, and its point nearest the face.
+fn missed(got: &EmbossCause) -> ((usize, Miss), Point3) {
+    let EmbossCause::NotFitting { profiles } = got else {
+        panic!("{got:?}");
+    };
+    let [Missed { profile, at, why }] = profiles[..] else {
+        panic!("{got:?}");
+    };
+    ((profile, why), at.unwrap())
+}
+
 #[test]
 fn a_raised_rectangle_adds_its_prism_over_the_face() {
     let (body, top) = slab();
@@ -178,10 +189,10 @@ fn two_profiles_are_applied_together() {
     // one of them off the face names it
     let off = [at(-8.0, 6.0, 4.0), at(40.0, 5.0, 5.0)];
     let e = Emboss { regions: &off, ..e };
-    assert_eq!(
-        cause(with_cx(|cx| emboss(&body, &e, cx))),
-        EmbossCause::NotFitting { profiles: vec![2] }
-    );
+    let (which, at) = missed(&cause(with_cx(|cx| emboss(&body, &e, cx))));
+    assert_eq!(which, (2, Miss::Off));
+    near(at.x, 57.5, 1e-6);
+    near(at.z, 10.0, 1e-4);
 }
 
 /// The area of the annular strip `|y| <= w` between circles of radii `r1 < r2` (on one side).
@@ -406,11 +417,9 @@ fn a_profile_wider_than_the_wall_does_not_fit() {
         (Round::Bore, 17.0, 2.0),
     ] {
         for got in on_round(kind, 10.0, width, depth, 0.0) {
-            assert_eq!(
-                got.unwrap_err(),
-                EmbossCause::NotFitting { profiles: vec![1] },
-                "{kind:?} {width} by {depth}"
-            );
+            let (which, at) = missed(&got.unwrap_err());
+            assert_eq!(which, (1, Miss::Wide), "{kind:?} {width} by {depth}");
+            near(at.y.abs(), 0.5 * width, 1e-9);
         }
     }
     // within the floor's circle, of radius 8
@@ -461,10 +470,9 @@ fn a_bore_under_a_boss_of_its_radius_is_another_wall() {
         3.0 * strip(10.0, 11.0, 3.0),
         1e-6,
     );
-    assert_eq!(
-        cause(on(5.0)),
-        EmbossCause::NotFitting { profiles: vec![1] }
-    );
+    let (which, at) = missed(&cause(on(5.0)));
+    assert_eq!(which, (1, Miss::Off));
+    near(at.z, 6.5, 1e-6);
 }
 
 /// A sketch turned on its plane is laid square to the axis, by its x across the wall or along it,
@@ -496,30 +504,26 @@ fn a_turned_sketch_is_read_as_it_is_laid() {
     let want = 18.0 * strip(10.0, 11.0, 6.5);
     for degrees in [0.0, 30.0, -30.0, 180.0] {
         near(raise(13.0, 18.0, degrees).unwrap(), want, 1e-6);
-        assert_eq!(
-            cause(raise(20.4, 1.0, degrees)),
-            EmbossCause::NotFitting { profiles: vec![1] },
-            "{degrees}"
-        );
+        let (which, at) = missed(&cause(raise(20.4, 1.0, degrees)));
+        assert_eq!(which, (1, Miss::Wide), "{degrees}");
+        near(at.y.abs(), 10.2, 1e-9);
     }
     // nearer the axis than across it: the sketch's x runs along the wall
     for degrees in [90.0, 60.0, -90.0, -120.0] {
         near(raise(18.0, 13.0, degrees).unwrap(), want, 1e-6);
-        assert_eq!(
-            cause(raise(1.0, 20.4, degrees)),
-            EmbossCause::NotFitting { profiles: vec![1] },
-            "{degrees}"
-        );
+        let (which, at) = missed(&cause(raise(1.0, 20.4, degrees)));
+        assert_eq!(which, (1, Miss::Wide), "{degrees}");
+        near(at.y.abs(), 10.2, 1e-9);
     }
 }
 
-/// The rod of radius 30 with a hole of radius 0.5 drilled out through its wall along x at (`y`,
-/// 10.8), and each face of its wall.
-fn drilled(kind: Round, y: f64) -> (Brep, Vec<FaceId>) {
+/// The rod of radius 30 with a hole of radius 0.5 drilled along x at (`y`, `z`), from x = `from`
+/// out through its wall, and each face of its wall.
+fn drilled_from(kind: Round, y: f64, z: f64, from: f64) -> (Brep, Vec<FaceId>) {
     let drill = cylinder(
-        &frame([20.0, y, 10.8], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        &frame([from, y, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
         Length::from_mm(0.5),
-        Length::from_mm(20.0),
+        Length::from_mm(40.0 - from),
         &doc(),
     )
     .unwrap()
@@ -538,6 +542,10 @@ fn drilled(kind: Round, y: f64) -> (Brep, Vec<FaceId>) {
     (body, walls)
 }
 
+fn drilled(kind: Round, y: f64) -> (Brep, Vec<FaceId>) {
+    drilled_from(kind, y, 10.8, 20.0)
+}
+
 /// Whether `q` is outside the solid.
 fn open_at(body: &Brep, q: Point3) -> bool {
     classify_point(body, q, &mut Budget::unlimited(), &Stop::new()).unwrap()
@@ -553,12 +561,12 @@ fn void(at: Point2, r: f64) -> Vec<Segment> {
     ]
 }
 
-/// A wide profile sunk over a small hole through the wall, away from its middle and its corners,
-/// removes the ring less the hole, and the hole stays open. A profile with a hole of its own there
+/// A wide profile raised or sunk over a small hole through the wall, away from its middle and its corners,
+/// adds or removes the ring less the hole, and the hole stays open. A profile with a hole of its own there
 /// leaves that part of the wall as it was, raised or sunk. The same whether the wall is one face or
 /// two, with the hole beside the edge the two share or across it.
 #[test]
-fn a_profile_sunk_over_an_opening_leaves_it_open() {
+fn a_profile_over_an_opening_leaves_it_open() {
     for kind in [Round::Rod, Round::Halves] {
         for y in [7.0, 0.0] {
             let (body, walls) = drilled(kind, y);
@@ -583,7 +591,7 @@ fn a_profile_sunk_over_an_opening_leaves_it_open() {
                     let out = out.body.body();
                     let found = with_cx(|cx| check(out, cx, Scope::Full)).unwrap();
                     assert!(found.is_clean(), "{kind:?} {y} {depth}: {found:?}");
-                    for x in [25.0, 28.5, 29.5] {
+                    for x in [25.0, 28.5, 29.5, 30.5] {
                         assert!(open_at(out, p(x, y, 10.8)), "{kind:?} {y} {depth} {x}");
                     }
                     volume(out) - before
@@ -598,8 +606,8 @@ fn a_profile_sunk_over_an_opening_leaves_it_open() {
                     ring_part(Round::Rod, 30.0, 40.0, depth)
                         - depth.signum() * (round_part(b, y, r) - round_part(a, y, r))
                 };
-                near(on(&plain, -1.0), want(-1.0, 0.5), 1e-6);
                 for depth in [1.0, -1.0] {
+                    near(on(&plain, depth), want(depth, 0.5), 1e-6);
                     near(on(&pierced, depth), want(depth, 0.6), 1e-6);
                 }
             }
@@ -607,19 +615,801 @@ fn a_profile_sunk_over_an_opening_leaves_it_open() {
     }
 }
 
-/// The volume under the circle of `radius` along x, over the disc of radius `r` centred `y`
-/// off its axis: the integral over the disc of `sqrt(radius^2 - s^2)`, by the middle rule in the
-/// angle `t` of `s = y + r sin t`, where the integrand is smooth and has a period of half a turn.
-fn round_part(radius: f64, y: f64, r: f64) -> f64 {
-    let n = 400;
-    let step = PI / f64::from(n);
-    (0..n)
+/// Simpson's rule over `[a, b]` in 400 steps.
+fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 400_u32;
+    let step = (b - a) / f64::from(n);
+    let sum: f64 = (0..=n)
         .map(|k| {
-            let (s, c) = (step * (f64::from(k) + 0.5) - FRAC_PI_2).sin_cos();
-            let across = y + r * s;
-            2.0 * r * c * (radius * radius - across * across).sqrt() * r * c * step
+            let weight = match k {
+                0 | 400 => 1.0,
+                _ if k % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            weight * f(a + step * f64::from(k))
         })
-        .sum()
+        .sum();
+    sum * step / 3.0
+}
+
+/// The volume between the circles of radii `r1 < r2` along x, over the part of the disc of radius
+/// `r` centred `y` off their axis that lies below `y + r sin(t1)` and above `y + r sin(t0)`: over
+/// `s = y + r sin(t)` the integrand is smooth in `t`.
+fn disc_part((r1, r2): (f64, f64), y: f64, r: f64, (t0, t1): (f64, f64)) -> f64 {
+    integral(t0, t1, |t| {
+        let (sin, cos) = t.sin_cos();
+        let s = y + r * sin;
+        2.0 * r * cos * r * cos * ((r2 * r2 - s * s).sqrt() - (r1 * r1 - s * s).max(0.0).sqrt())
+    })
+}
+
+/// The volume under the circle of `radius` along x, over the disc of radius `r` centred `y` off its
+/// axis.
+fn round_part(radius: f64, y: f64, r: f64) -> f64 {
+    disc_part((0.0, radius), y, r, (-FRAC_PI_2, FRAC_PI_2))
+}
+
+/// A clipped profile a report names: the profile, the face that cuts it off and where.
+type Clip = (usize, FaceId, Point3);
+
+fn clips(warnings: &[Warning]) -> Vec<Clip> {
+    warnings
+        .iter()
+        .filter_map(|w| match (w.entity, w.kind) {
+            (Entity::Face(by), WarningKind::ProfileClipped { profile, at }) => {
+                Some((profile, by, p(at[0].mm(), at[1].mm(), at[2].mm())))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `e` put on `body`, clean under the full check: the result and its clipped profiles.
+fn built(body: &Brep, e: &Emboss<'_>) -> Result<(Brep, Vec<Clip>), EmbossCause> {
+    match with_cx(|cx| emboss(body, e, cx)) {
+        Ok(out) => {
+            let b = out.body.body().clone();
+            let found = with_cx(|cx| check(&b, cx, Scope::Full)).unwrap();
+            assert!(found.is_clean(), "{found:?}");
+            Ok((b, clips(&out.report.warnings)))
+        }
+        Err(FeatureError::Op { cause, .. }) => Err(cause),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// `w` x `h` put by `depth` on the plane touching the rod of radius 30 at height `z`.
+fn put(
+    body: &Brep,
+    face: FaceId,
+    [w, h]: [f64; 2],
+    z: f64,
+    depth: f64,
+) -> Result<(Brep, Vec<Clip>), EmbossCause> {
+    let r = rect(w, h);
+    let e = Emboss {
+        regions: std::slice::from_ref(&r),
+        plane: frame([30.0, 0.0, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        face,
+        at: p(30.0, 0.0, z),
+        depth,
+    };
+    built(body, &e)
+}
+
+/// The radii the ring raised or sunk by `depth` on the rod of radius 30 lies between.
+fn ring30(depth: f64) -> (f64, f64) {
+    (30.0 + depth.min(0.0), 30.0 + depth.max(0.0))
+}
+
+/// Raised and sunk alike (ruling D105), a profile over a drilled hole covers the wall that is
+/// there, and the hole stays open through the added height and below the floor: with the hole inside
+/// the profile, across its side, and wider than it, which splits the letter in two. Each piece
+/// attaches, the wall beside the hole is raised or sunk, and the warning names the profile, the hole's wall
+/// and a point on it.
+#[test]
+fn a_profile_across_an_opening_covers_the_wall_that_is_there() {
+    // 0.4 = 0.5 sin(t): the strip 0.8 high leaves the disc there
+    let t = 0.6_f64.asin();
+    for depth in [-1.0, 1.0] {
+        let ring = ring30(depth);
+        let part = |h: f64| h * strip(ring.0, ring.1, 2.5);
+        let disc = |y: f64, over: (f64, f64)| disc_part(ring, y, 0.5, over);
+        let wide = 0.8 * strip(ring.0, ring.1, 0.3) + 2.0 * disc(0.0, (t, FRAC_PI_2));
+        for (y, h, z, want, beside) in [
+            (
+                0.0,
+                3.0,
+                10.0,
+                part(3.0) - disc(0.0, (-FRAC_PI_2, FRAC_PI_2)),
+                [-0.7, 0.7],
+            ),
+            (
+                2.5,
+                3.0,
+                10.0,
+                part(3.0) - disc(2.5, (-FRAC_PI_2, 0.0)),
+                [1.8, -1.8],
+            ),
+            (0.0, 0.8, 10.8, part(0.8) - wide, [-0.7, 0.7]),
+        ] {
+            for (kind, from) in [
+                (Round::Rod, 20.0),
+                (Round::Halves, 20.0),
+                (Round::Rod, -40.0),
+            ] {
+                let (body, walls) = drilled_from(kind, y, 10.8, from);
+                for face in walls {
+                    let (out, cut) = put(&body, face, [5.0, h], z, depth).unwrap();
+                    near(volume(&out) - volume(&body), depth * want, 1e-6);
+                    for x in [25.0, 28.5, 29.5, 30.3] {
+                        assert!(open_at(&out, p(x, y, 10.8)), "{kind:?} {y} {x}");
+                    }
+                    for s in beside {
+                        assert_eq!(open_at(&out, p(29.5, s, 10.8)), depth < 0.0);
+                        assert_eq!(open_at(&out, p(30.3, s, 10.8)), depth < 0.0);
+                        assert!(!open_at(&out, p(28.5, s, 10.8)));
+                    }
+                    // on the far side the wall is as it was
+                    assert!(!open_at(&out, p(-29.5, 1.5, 10.0)));
+                    assert!(open_at(&out, p(-30.3, 1.5, 10.0)));
+                    let [(1, by, at)] = cut[..] else {
+                        panic!("{kind:?} {y} {depth}: {cut:?}");
+                    };
+                    let hole = body.face(by).unwrap();
+                    assert!(
+                        matches!(hole.surface(), Surface::Cylinder(c) if c.radius().mm() < 1.0)
+                    );
+                    near((at.y - y).hypot(at.z - 10.8), 0.5, 1e-6);
+                }
+            }
+        }
+    }
+}
+
+/// A hole that grazes the profile's side. From outside it takes nothing, and nothing is named.
+/// From inside it leaves two points of the wall's cusps meeting on the side: sunk, the floor and the hole
+/// are one opening and build; raised, the added material would touch itself along a line, and is
+/// refused there.
+#[test]
+fn a_hole_that_grazes_a_profile_s_side() {
+    for kind in [Round::Rod, Round::Halves] {
+        for depth in [-1.0, 1.0] {
+            let ring = ring30(depth);
+            let whole = 3.0 * strip(ring.0, ring.1, 2.5);
+            let (body, walls) = drilled(kind, 3.0);
+            for face in walls {
+                let (out, cut) = put(&body, face, [5.0, 3.0], 10.0, depth).unwrap();
+                near(volume(&out) - volume(&body), depth * whole, 1e-6);
+                assert_eq!(cut, []);
+                assert!(open_at(&out, p(29.5, 3.0, 10.8)));
+            }
+            let (body, walls) = drilled(kind, 2.0);
+            for face in walls {
+                let got = put(&body, face, [5.0, 3.0], 10.0, depth);
+                if depth < 0.0 {
+                    let (out, cut) = got.unwrap();
+                    let gone = disc_part(ring, 2.0, 0.5, (-FRAC_PI_2, FRAC_PI_2));
+                    near(volume(&body) - volume(&out), whole - gone, 1e-6);
+                    assert_eq!(cut.len(), 1);
+                } else {
+                    let EmbossCause::Unattached { profile: 1, at } = got.unwrap_err() else {
+                        panic!("{kind:?}");
+                    };
+                    near(at.y, 2.5, 1e-5);
+                    near(at.z, 10.8, 1e-5);
+                }
+            }
+        }
+    }
+}
+
+/// A profile wholly in an opening is a missed letter, raised or sunk, and is named beside one that
+/// lands.
+#[test]
+fn a_profile_in_an_opening_misses() {
+    let (body, walls) = drilled(Round::Rod, 0.0);
+    let regions = [rect(5.0, 3.0), rect(0.4, 0.4)];
+    for depth in [1.0, -1.0] {
+        // the square's corner is its point nearest the rim, wherever round it
+        let corner = |at: Point3| {
+            near(
+                (at.y.abs() - 0.2).hypot((at.z - 10.8).abs() - 0.2),
+                0.0,
+                1e-4,
+            );
+        };
+        let (which, at) = missed(&put(&body, walls[0], [0.4, 0.4], 10.8, depth).unwrap_err());
+        assert_eq!(which, (1, Miss::Off));
+        corner(at);
+        let e = Emboss {
+            regions: &regions,
+            plane: frame([30.0, 0.0, 10.8], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            face: walls[0],
+            at: p(30.0, 0.0, 10.8),
+            depth,
+        };
+        let (which, at) = missed(&built(&body, &e).unwrap_err());
+        assert_eq!(which, (2, Miss::Off));
+        corner(at);
+    }
+}
+
+/// Past a rod's or a bore's end a profile is cut off at the end, raised and sunk, and never put on
+/// the end's own face; one wholly past it, or touching it, misses.
+#[test]
+fn a_profile_past_a_rod_s_end_is_cut_off_there() {
+    for kind in [Round::Rod, Round::Halves, Round::Bore] {
+        let body = round(kind, 30.0);
+        let walls: Vec<FaceId> = body
+            .faces()
+            .filter(|f| {
+                matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 30.0).abs() < 1e-9)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        for face in walls {
+            for depth in [-1.0, 1.0] {
+                // outwards from the wall is into the bore's material
+                let added = if kind == Round::Bore { -depth } else { depth };
+                let ring = ring30(added);
+                for (z, left) in [(19.0, 2.5), (20.0, 1.5), (21.0, 0.5)] {
+                    let (out, cut) = put(&body, face, [5.0, 3.0], z, depth).unwrap();
+                    near(
+                        volume(&out) - volume(&body),
+                        depth * left * strip(ring.0, ring.1, 2.5),
+                        1e-6,
+                    );
+                    let x = 30.0 + 0.5 * added;
+                    assert_eq!(open_at(&out, p(x, 0.3, 19.9)), depth < 0.0);
+                    for x in [29.5, 30.5] {
+                        assert!(open_at(&out, p(x, 0.3, 20.05)), "{kind:?} {z} {depth}");
+                        assert_eq!(
+                            open_at(&out, p(-x, 0.3, 19.9)),
+                            open_at(&body, p(-x, 0.3, 19.9))
+                        );
+                    }
+                    let [(1, by, at)] = cut[..] else {
+                        panic!("{kind:?} {z} {depth}: {cut:?}");
+                    };
+                    assert!(matches!(
+                        body.face(by).unwrap().surface(),
+                        Surface::Plane(_)
+                    ));
+                    near(at.z, 20.0, 1e-9);
+                }
+                // touching the end, a strip of 4e-6 past it, and clear of it
+                for (z, why) in [
+                    (21.5, Miss::Sliver),
+                    (21.499_996, Miss::Sliver),
+                    (24.0, Miss::Off),
+                ] {
+                    let got = put(&body, face, [5.0, 3.0], z, depth).unwrap_err();
+                    let (which, at) = missed(&got);
+                    assert_eq!(which, (1, why), "{kind:?} {z} {depth}");
+                    near(at.z, (z - 1.5).max(20.0), 1e-5);
+                }
+            }
+        }
+    }
+}
+
+/// The slab with a hole of radius 1 drilled down through its top at (20, 15), and the top.
+fn drilled_slab() -> (Brep, FaceId) {
+    let drill = cylinder(
+        &frame([20.0, 15.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(1.0),
+        Length::from_mm(12.0),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| boolean(&slab().0, &drill, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let top = body
+        .faces()
+        .find(|f| f.bounding_box().is_some_and(|b| b.min().z > 9.0))
+        .unwrap()
+        .id();
+    (body, top)
+}
+
+/// The area of the disc of radius 1 at x > `u`.
+fn beyond(u: f64) -> f64 {
+    let u = u.clamp(-1.0, 1.0);
+    u.acos() - u * (1.0 - u * u).sqrt()
+}
+
+/// The same rule on a flat face (PF6657), where the sketch looks down on it, up at it from below,
+/// or down at a slant, the profile sliding along x by `tan` as the prism goes up: the hole stays
+/// open, a profile it cuts in two keeps both parts, and past the block's edge it is cut off.
+#[test]
+fn a_flat_face_s_openings_and_edges_cut_a_profile_as_a_wall_s_do() {
+    let (body, top) = drilled_slab();
+    let (sin, cos) = (PI / 6.0).sin_cos();
+    let views = [
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 1.0, 0.0),
+        ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0], 1.0, 0.0),
+        ([sin, 0.0, cos], [cos, 0.0, -sin], cos, sin / cos),
+    ];
+    // the disc of radius 1 between the lines half a unit either side of its middle
+    let band = 0.75_f64.sqrt() + 2.0 * 0.5_f64.asin();
+    for (z, x, stretch, tan) in views {
+        // the profile 6 x `h`, its middle's x on the face, and the faces that cut it off
+        for (h, at, cuts) in [
+            (4.0, 20.0, 1),
+            (4.0, 23.0, 1),
+            (1.0, 20.0, 1),
+            (4.0, 39.0, 1),
+            (4.0, 35.0, 0),
+            (4.0, 10.0, 0),
+        ] {
+            for depth in [-1.0, 1.0] {
+                let r = rect(6.0 * stretch, h);
+                let e = Emboss {
+                    regions: std::slice::from_ref(&r),
+                    plane: frame([at, 15.0, 10.0], z, x),
+                    face: top,
+                    at: p(5.0, 5.0, 10.0),
+                    depth,
+                };
+                let (out, cut) = built(&body, &e)
+                    .unwrap_or_else(|c| panic!("6 x {h} at {at} by {depth}, {tan}: {c:?}"));
+                // the prism's section `s` above the face: 6 x `h` round `at + s tan`
+                let area = |s: f64| {
+                    let (lo, hi) = (at + s * tan - 3.0, at + s * tan + 3.0);
+                    let hole = if h < 2.0 {
+                        band
+                    } else {
+                        beyond(lo - 20.0) - beyond(hi - 20.0)
+                    };
+                    h * (hi.min(40.0) - lo) - hole
+                };
+                let want = integral(depth.min(0.0), depth.max(0.0), area);
+                near(volume(&out) - volume(&body), depth.signum() * want, 1e-6);
+                for z in [5.0, 8.5, 9.5, 10.5] {
+                    assert!(open_at(&out, p(20.0, 15.0, z)), "{h} {at} {z}");
+                }
+                for z in [9.5, 10.5] {
+                    assert!(open_at(&out, p(40.05, 15.0, z)));
+                }
+                assert_eq!(cut.len(), cuts, "{h} at {at} by {depth}: {cut:?}");
+                assert!(cut.iter().all(|c| c.0 == 1));
+            }
+        }
+        for (w, h, at, why) in [
+            (0.5, 0.5, 20.0, Miss::Off),
+            (6.0, 4.0, 43.0, Miss::Sliver),
+            (6.0, 4.0, 42.999_996, Miss::Sliver),
+            (6.0, 4.0, 60.0, Miss::Off),
+        ] {
+            // aslant, the first two pass the hole's rim or the block's edge above or below the face
+            // alone: the face is not under them either
+            for depth in [-1.0, 1.0] {
+                let r = rect(w * stretch, h);
+                let e = Emboss {
+                    regions: std::slice::from_ref(&r),
+                    plane: frame([at, 15.0, 10.0], z, x),
+                    face: top,
+                    at: p(5.0, 5.0, 10.0),
+                    depth,
+                };
+                let (which, by) = missed(&built(&body, &e).unwrap_err());
+                assert_eq!(which, (1, why), "{w} x {h} at {at} by {depth}");
+                assert!((by.y - 15.0).abs() <= 0.5 * h + 1e-9);
+                if at > 40.0 {
+                    // its near side leans by `tan`: the foot of the block's edge on it
+                    let gap = (at - 43.0).max(0.0) / (1.0 + tan * tan);
+                    near(by.x, 40.0 + gap, 1e-3);
+                }
+            }
+        }
+    }
+}
+
+/// A sketch leaning on the face over a hole: the prism lands on one side of the hole and, further
+/// along, passes over or under the far side's face, the hole between the two. Only what stands on the
+/// face is raised, only what lies under it is sunk, and the far side is as it was.
+#[test]
+fn a_leaning_profile_leaves_the_far_side_of_an_opening() {
+    let (body, top) = drilled_slab();
+    let (sin, cos) = (PI / 6.0).sin_cos();
+    let r = rect(3.2 * cos, 0.8);
+    for depth in [-2.0, 2.0] {
+        // the lean that carries the profile towards the hole as it leaves the face
+        let k = -f64::signum(depth);
+        let e = Emboss {
+            regions: std::slice::from_ref(&r),
+            plane: frame(
+                [20.9, 15.0, 10.0],
+                [k * sin, 0.0, cos],
+                [cos, 0.0, -k * sin],
+            ),
+            face: top,
+            at: p(5.0, 5.0, 10.0),
+            depth,
+        };
+        let (out, cut) = built(&body, &e).unwrap();
+        // the strip 0.8 wide from the hole to the far side, which is at 22.5 on the face
+        let hole = 0.4 * 0.84_f64.sqrt() + 0.4_f64.asin();
+        let want = 2.0 * (0.8 * 2.5 - hole) - 0.8 * 2.0 * sin / cos;
+        near(volume(&out) - volume(&body), depth.signum() * want, 1e-6);
+        let z = 10.0 + 0.5 * depth;
+        for (x, there) in [(18.9, depth < 0.0), (21.5, depth > 0.0), (20.0, false)] {
+            assert_eq!(!open_at(&out, p(x, 15.0, z)), there, "{x} by {depth}");
+        }
+        assert_eq!(cut.len(), 1);
+    }
+}
+
+/// The same lean, sunk 2, with the profile's side on the hole's rim at the face, or 4e-6 either side of it: below
+/// the face the side is in the hole, so the pocket and the hole are one opening, and the walls left
+/// on either side of it run out at the rim's one point. The solid touches itself there alone, by the
+/// geometry: it is built whole, the warning says where, and the full check finds that vertex and nothing else.
+/// The pocket's side cuts the hole's wall in an ellipse, which runs past the rim by up to 7e-6 near that point
+/// (PF6779).
+#[test]
+fn a_leaning_side_on_a_hole_s_rim_leaves_a_touch_that_is_named() {
+    let (body, top) = drilled_slab();
+    let (sin, cos) = (PI / 6.0).sin_cos();
+    let r = rect(6.0 * cos, 4.0);
+    // the side is at 21 on the face; at 24.01 it is clear of the rim there, and nothing touches
+    for (at, touch) in [
+        (23.99, false),
+        (23.999_996, true),
+        (24.0, true),
+        (24.000_004, true),
+        (24.01, false),
+    ] {
+        let e = Emboss {
+            regions: std::slice::from_ref(&r),
+            plane: frame([at, 15.0, 10.0], [sin, 0.0, cos], [cos, 0.0, -sin]),
+            face: top,
+            at: p(5.0, 5.0, 10.0),
+            depth: -2.0,
+        };
+        let done = with_cx(|cx| emboss(&body, &e, cx)).unwrap();
+        let out = done.body.body();
+        // 6 x 4 by 2, less the hole's part of it
+        let gone = |s: f64| beyond(at - 23.0 + s * sin / cos);
+        let want = 48.0 - integral(-2.0, 0.0, gone);
+        near(volume(&body) - volume(out), want, 1e-5);
+        let named: Vec<Point3> = done
+            .report
+            .warnings
+            .iter()
+            .filter_map(|w| match w.kind {
+                WarningKind::Pinched { at } => Some(p(at[0].mm(), at[1].mm(), at[2].mm())),
+                _ => None,
+            })
+            .collect();
+        let found = with_cx(|cx| check(out, cx, Scope::Full)).unwrap();
+        if touch {
+            let [Finding::VertexNotManifold { vertex, pieces: 2 }] = found.list[..] else {
+                panic!("{at}: {found:?}");
+            };
+            let v = out.vertex(vertex).unwrap().point();
+            near((v - p(21.0, 15.0, 10.0)).length(), 0.0, 1e-5);
+            assert_eq!(named, [v]);
+            // Off by `t`, the side meets the hole's wall there `t` / tan 30 below the rim, or stands `t` short
+            // of the rim, which bulges past it between two points 0.0028 either side of the vertex. What the
+            // vertex and its edges stand for holds both: each edge ends at the vertex, and the side's edges on
+            // the top are nowhere further than `t` from the arc they stand in for.
+            let t: f64 = at - 24.0;
+            let zone = doc().resolution().zone().mm();
+            let reach = |r: Option<&scx_num::Recorded>| {
+                r.and_then(scx_num::Recorded::stated)
+                    .map_or(zone, |a| a.length().mm().max(zone))
+            };
+            let at_vertex = out.vertex(vertex).unwrap();
+            let holds = reach(at_vertex.accuracy());
+            assert!(holds >= t.abs() * cos / sin && holds >= t.abs(), "{holds}");
+            let mut sides = 0;
+            for edge in at_vertex.edges() {
+                let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    panic!("{:?}", edge.id());
+                };
+                let ends = [interval.min(), interval.max()].map(|s| (curve.point(s) - v).length());
+                assert!(ends[0].min(ends[1]) <= holds, "{ends:?}");
+                let mid = curve.point(0.5 * (interval.min() + interval.max()));
+                if (mid.z - 10.0).abs() < 1e-9 && mid.x > 20.5 {
+                    sides += 1;
+                    near(mid.x, at - 3.0, 1e-9);
+                    assert!(reach(edge.accuracy()) >= t.abs());
+                }
+            }
+            assert_eq!(sides, 2);
+        } else {
+            assert!(found.is_clean(), "{at}: {found:?}");
+            assert_eq!(named, []);
+        }
+        assert!(open_at(out, p(20.0, 15.0, 9.0)) && open_at(out, p(21.0, 15.0, 9.0)));
+        assert!(!open_at(out, p(20.9, 16.2, 9.9)));
+    }
+}
+
+/// `body` cut by the faces of the box from `lo` to `hi`, its solid as it was.
+fn cut_along(body: &Brep, lo: [f64; 3], hi: [f64; 3], how: Imprint) -> Brep {
+    let tool = block(
+        &frame(lo, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]].map(Length::from_mm),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| imprint(body, &tool, how, cx)).unwrap().body
+}
+
+/// The face of `body` for which `of` holds; there is one.
+fn the_face(body: &Brep, of: impl Fn(&scx_brep::Face<'_>) -> bool) -> FaceId {
+    let found: Vec<FaceId> = body.faces().filter(of).map(scx_brep::Face::id).collect();
+    let [one] = found[..] else {
+        panic!("{found:?}");
+    };
+    one
+}
+
+/// The slab of [`drilled_slab`] cut along y = 15, so that its hole's wall is two faces: a profile is said
+/// to be cut off by the half it runs into, by both where it runs into both, each with a point of its cut
+/// over or under that half.
+#[test]
+fn a_hole_s_wall_in_two_faces_is_named_by_the_one_that_cuts() {
+    let body = cut_along(
+        &drilled_slab().0,
+        [-1.0, 15.0, -1.0],
+        [41.0, 32.0, 11.0],
+        Imprint::Edges,
+    );
+    let half = |upper: bool| {
+        the_face(&body, |f| {
+            matches!(f.surface(), Surface::Cylinder(_))
+                && (f.inner_point().unwrap().y > 15.0) == upper
+        })
+    };
+    let (lower, upper) = (half(false), half(true));
+    let tops: Vec<FaceId> = body
+        .faces()
+        .filter(|f| f.bounding_box().unwrap().min().z > 9.0)
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(tops.len(), 2);
+    // the profile's middle and height, and the halves it is cut off by
+    for (x, y, h, by) in [
+        (20.0, 14.0, 1.0, vec![lower]),
+        (20.0, 16.0, 1.0, vec![upper]),
+        (20.0, 15.0, 4.0, vec![lower, upper]),
+        // its side ends on the line between the halves, 4e-6 past it, and 0.01 past it
+        (21.0, 14.5, 1.0, vec![lower]),
+        (21.0, 14.500_004, 1.0, vec![lower]),
+        (21.0, 14.51, 1.0, vec![lower, upper]),
+    ] {
+        for &face in &tops {
+            for depth in [1.0, -1.0] {
+                let r = rect(1.0, h);
+                let e = Emboss {
+                    regions: std::slice::from_ref(&r),
+                    plane: frame([x, y, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                    face,
+                    at: p(5.0, 5.0, 10.0),
+                    depth,
+                };
+                let (_, cut) = built(&body, &e).unwrap();
+                let mut want = by.clone();
+                want.sort();
+                let named: Vec<FaceId> = cut.iter().map(|c| c.1).collect();
+                assert_eq!(named, want, "{x} {y} by {depth}");
+                for (_, by, at) in cut {
+                    near((at.x - 20.0).hypot(at.y - 15.0), 1.0, 1e-9);
+                    assert_eq!(at.y > 15.0, by == upper, "{at:?}");
+                    assert!((at.x - x).abs() < 0.5 + 1e-5 && (at.y - y).abs() < 0.5 * h + 1e-5);
+                    let up = (at.z - 10.0) / depth;
+                    assert!((-1e-9..=1.0 + 1e-9).contains(&up), "{at:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The same of a drilled rod's hole, whose wall the cut along y = 0 leaves in one face on one side and, at its
+/// seam at height 10.8, in two on the other, and of the rod's end in two halves: the hole goes on through the
+/// ring, and the ring's end is one face along both halves.
+#[test]
+fn a_rod_s_end_and_hole_in_several_faces_are_named_by_those_that_cut() {
+    let rod = cut_along(
+        &drilled(Round::Rod, 0.0).0,
+        [-41.0, 0.0, -1.0],
+        [41.0, 41.0, 21.0],
+        Imprint::Edges,
+    );
+    let wall = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 30.0).abs() < 1e-9);
+    let face = rod.faces().find(wall).unwrap().id();
+    assert_eq!(rod.faces().filter(wall).count(), 2);
+    let bore = |at: Point3| {
+        the_face(&rod, |f| {
+            let q = f.inner_point().unwrap();
+            matches!(f.surface(), Surface::Cylinder(_))
+                && !wall(f)
+                && (q.y > 0.0) == (at.y > 0.0)
+                && (at.y < 0.0 || (q.z > 10.8) == (at.z > 10.8))
+        })
+    };
+    let end = |at: Point3| {
+        the_face(&rod, |f| {
+            f.bounding_box().unwrap().min().z > 19.0
+                && (f.inner_point().unwrap().y > 0.0) == (at.y > 0.0)
+        })
+    };
+    // the profile's middle, width and height, and how many faces cut it off
+    for (y, z, w, h, count) in [
+        (0.5, 10.8, 0.5, 0.5, 2),
+        (0.5, 11.05, 0.5, 0.4, 1),
+        (-0.5, 10.8, 0.5, 0.5, 1),
+        (0.0, 10.8, 2.0, 0.5, 3),
+        (2.0, 20.0, 2.0, 3.0, 1),
+        (-2.0, 20.0, 2.0, 3.0, 1),
+        (0.4, 20.0, 2.0, 3.0, 2),
+    ] {
+        for depth in [1.0, -1.0] {
+            let r = rect(w, h);
+            let e = Emboss {
+                regions: std::slice::from_ref(&r),
+                plane: frame([30.0, y, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                face,
+                at: p(30.0, 0.0, z),
+                depth,
+            };
+            let (_, cut) = built(&rod, &e).unwrap();
+            assert_eq!(cut.len(), count, "{y} {z} by {depth}: {cut:?}");
+            for (_, by, at) in cut {
+                let want = if z < 20.0 { bore(at) } else { end(at) };
+                assert_eq!(by, want, "{at:?}");
+            }
+        }
+    }
+}
+
+/// A block's side in two faces under one edge line of its top, which is whole: the slab has one side
+/// along both.
+#[test]
+fn a_block_s_side_in_two_faces_is_named_by_the_one_that_cuts() {
+    let (block, _) = slab();
+    let body = cut_along(
+        &block,
+        [20.0, -5.0, -1.0],
+        [41.0, 0.0, 11.0],
+        Imprint::EdgesAndFaces,
+    );
+    let half = |far: bool| {
+        the_face(&body, |f| {
+            f.bounding_box().unwrap().max().y < 1.0 && (f.inner_point().unwrap().x > 20.0) == far
+        })
+    };
+    let (low, high) = (half(false), half(true));
+    let top = the_face(&body, |f| f.bounding_box().unwrap().min().z > 9.0);
+    for (x, by) in [
+        (15.0, vec![low]),
+        (25.0, vec![high]),
+        (20.0, vec![low, high]),
+    ] {
+        for depth in [1.0, -1.0] {
+            let r = rect(4.0, 4.0);
+            let e = Emboss {
+                regions: std::slice::from_ref(&r),
+                plane: frame([x, 0.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                face: top,
+                at: p(5.0, 5.0, 10.0),
+                depth,
+            };
+            let (out, cut) = built(&body, &e).unwrap();
+            near(volume(&out) - volume(&body), 8.0 * depth, 1e-9);
+            let mut want = by.clone();
+            want.sort();
+            let named: Vec<FaceId> = cut.iter().map(|c| c.1).collect();
+            assert_eq!(named, want, "{x} by {depth}");
+            for (_, by, at) in cut {
+                near(at.y, 0.0, 1e-9);
+                assert_eq!(at.x > 20.0, by == high, "{at:?}");
+                assert!((at.x - x).abs() < 2.0 + 1e-9);
+            }
+        }
+    }
+}
+
+/// A profile whose side runs flush with the face's end and steps out past it is cut off there: the
+/// flush part alone is the profile's own, and the warning is given for the step.
+#[test]
+fn a_step_past_a_flush_side_is_cut_off() {
+    let (body, top) = slab();
+    let shape = |c: &[(f64, f64)]| {
+        let c: Vec<Point2> = c.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+        let sides = (0..c.len())
+            .map(|i| Segment::line(c[i], c[(i + 1) % c.len()]))
+            .collect();
+        Region::new(sides, Vec::new(), doc().resolution()).unwrap()
+    };
+    let step = shape(&[
+        (-3.0, -2.0),
+        (0.0, -2.0),
+        (0.0, 0.0),
+        (2.0, 0.0),
+        (2.0, 2.0),
+        (-3.0, 2.0),
+    ]);
+    // one leg 2 over the face, the other by 4e-6, which is left out
+    let legs = shape(&[
+        (1.0, -1.0),
+        (-0.000_004, -1.0),
+        (-0.000_004, -3.0),
+        (3.0, -3.0),
+        (3.0, 3.0),
+        (-2.0, 3.0),
+        (-2.0, 1.0),
+        (1.0, 1.0),
+    ]);
+    for (r, area) in [(step, 12.0), (legs, 4.0)] {
+        for depth in [-1.0, 1.0] {
+            let e = Emboss {
+                regions: std::slice::from_ref(&r),
+                plane: frame([40.0, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                face: top,
+                at: p(5.0, 5.0, 10.0),
+                depth,
+            };
+            let (out, cut) = built(&body, &e).unwrap();
+            near(volume(&out) - volume(&body), depth * area, 1e-6);
+            let [(1, _, at)] = cut[..] else {
+                panic!("{area} {depth}: {cut:?}");
+            };
+            near(at.x, 40.0, 1e-9);
+        }
+    }
+}
+
+/// A flat side stored as two faces is one wall: a profile across the edge they share is whole,
+/// whichever of them is picked, and is cut off only where the side ends.
+#[test]
+fn a_flat_side_in_two_faces_is_one_wall() {
+    let c = [
+        (0.0, 0.0),
+        (20.0, 0.0),
+        (40.0, 0.0),
+        (40.0, 30.0),
+        (0.0, 30.0),
+    ]
+    .map(|(x, y)| Point2::new(x, y));
+    let sides = (0..5)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 5]))
+        .collect();
+    let outline = Region::new(sides, Vec::new(), doc().resolution()).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+    let upright = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let body = with_cx(|cx| extrude(&outline, &upright, span, cx))
+        .unwrap()
+        .body;
+    let walls: Vec<FaceId> = body
+        .faces()
+        .filter(|f| f.bounding_box().is_some_and(|b| b.max().y < 1.0))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(walls.len(), 2);
+    let r = rect(6.0, 4.0);
+    for face in walls {
+        for depth in [-2.0, 2.0] {
+            for (x, z, area, cuts) in [(21.0, 5.0, 24.0, 0), (21.0, 9.0, 18.0, 1)] {
+                let e = Emboss {
+                    regions: std::slice::from_ref(&r),
+                    plane: frame([x, 0.0, z], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+                    face,
+                    at: p(x, 0.0, z),
+                    depth,
+                };
+                let (out, cut) = built(&body, &e).unwrap();
+                near(volume(&out) - volume(&body), depth * area, 1e-6);
+                assert_eq!(cut.len(), cuts, "{z} {depth}: {cut:?}");
+            }
+        }
+    }
 }
 
 /// A closed polygon.
@@ -1214,6 +2004,87 @@ fn a_flat_net_is_not_read_as_a_plane_where_that_is_off() {
     );
 }
 
+/// What cuts text off past a leaning edge is what ends it. Text wholly on the top is not cut off, 0.1 from the
+/// chamfer or 1 (before, the slab leant with the chamfer and a sunk letter was said to be cut off by it). Sunk
+/// text that ends over the chamfer is whole too, and past it is cut off by the block's side; raised
+/// text ends at the top's edge, and the chamfer is named.
+#[test]
+fn a_letter_is_said_to_be_cut_off_only_where_it_is() {
+    let side = lines(&[(39.0, 0.0), (39.0, 9.0), (38.0, 10.0)]);
+    let (body, top) = sectioned(side);
+    let letter = rect(6.0, 4.0);
+    // the letter's end, and the x of the face that cuts it off raised and sunk
+    for (end, raised, sunk) in [
+        (37.0, None, None),
+        (37.9, None, None),
+        (38.5, Some(38.0), None),
+        (40.0, Some(38.0), Some(39.0)),
+    ] {
+        for (depth, at) in [(2.0, raised), (-2.0, sunk)] {
+            let e = Emboss {
+                regions: std::slice::from_ref(&letter),
+                plane: frame([end - 3.0, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                face: top,
+                at: p(20.0, 15.0, 10.0),
+                depth,
+            };
+            let (_, cut) = built(&body, &e).unwrap();
+            let Some(x) = at else {
+                assert_eq!(cut, [], "{end} {depth}");
+                continue;
+            };
+            let [(1, by, q)] = cut[..] else {
+                panic!("{end} {depth}: {cut:?}");
+            };
+            near(q.x, x, 1e-9);
+            let named = body.face(by).unwrap().bounding_box().unwrap();
+            assert_eq!(named.min().x < 38.5, depth > 0.0, "{end} {depth}");
+        }
+    }
+}
+
+/// A top that bends by a small angle at x = 20, up or down, under a letter 4 before the bend and 2 past
+/// it. Within the resolution over the whole face it is one flat wall. Past that raised text ends at the
+/// bend. Sunk text goes on down under a side that falls, to its depth, and ends at one that rises.
+#[test]
+fn a_shallow_bend_ends_the_wall_past_the_resolution() {
+    let letter = rect(6.0, 4.0);
+    for (rise, one) in [
+        (1e-7, true),
+        (-1e-7, true),
+        (1e-6, false),
+        (-1e-6, false),
+        (1e-3, false),
+        (-1e-3, false),
+        (0.2, false),
+        (-0.2, false),
+    ] {
+        let side = lines(&[(40.0, 0.0), (40.0, 10.0 + 20.0 * rise), (20.0, 10.0)]);
+        let (body, top) = sectioned(side);
+        for depth in [1.0, -1.0] {
+            let e = Emboss {
+                regions: std::slice::from_ref(&letter),
+                plane: frame([19.0, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                face: top,
+                at: p(10.0, 15.0, 10.0),
+                depth,
+            };
+            let (out, cut) = built(&body, &e).unwrap_or_else(|c| panic!("{rise} {depth}: {c:?}"));
+            let on = depth < 0.0 && rise < 0.0;
+            let want = if one {
+                24.0
+            } else if on {
+                24.0 + 8.0 * rise
+            } else {
+                16.0
+            };
+            // the cap or floor of a wall in two faces lies along the picked one's plane: the bend is within 2e-6
+            near(volume(&out) - volume(&body), depth * want, 1e-5);
+            assert_eq!(cut.len(), usize::from(!one && !on), "{rise} {depth}");
+        }
+    }
+}
+
 /// A side within the resolution of square over the letter's depth is square, and one just past it is cut
 /// to its own slope: either way the body is sound and the volume is the letter's on the top.
 #[test]
@@ -1378,74 +2249,11 @@ fn a_leaning_hole_is_open_through_a_letter_wherever_its_rim_starts() {
     }
 }
 
-/// A sketch leaning 30 degrees, sunk 2, its side on the rim of a hole of radius 1 at the face, or 4e-6 either side
-/// of it: below the face the side is in the hole, so the pocket and the hole are one opening, and the walls
-/// left on either side of it run out at the rim's one point. It is built whole, and the full check
-/// finds the touch there and nothing else. The pocket's side cuts the hole's wall in an ellipse, which
-/// runs past the rim by up to 7e-6 near that point.
-#[test]
-fn a_leaning_side_on_a_hole_s_rim_is_built() {
-    let drill = cylinder(
-        &frame([20.0, 15.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
-        Length::from_mm(1.0),
-        Length::from_mm(12.0),
-        &doc(),
-    )
-    .unwrap()
-    .body;
-    let body = with_cx(|cx| boolean(&slab().0, &drill, BooleanOp::Subtract, cx))
-        .unwrap()
-        .body;
-    let top = body
-        .faces()
-        .find(|f| f.bounding_box().is_some_and(|b| b.min().z > 9.0))
-        .unwrap()
-        .id();
-    let (sin, cos) = (PI / 6.0).sin_cos();
-    let r = rect(6.0 * cos, 4.0);
-    // the disc of radius 1 at x > `u`
-    let beyond = |u: f64| {
-        let u = u.clamp(-1.0, 1.0);
-        u.acos() - u * (1.0 - u * u).sqrt()
-    };
-    for (at, touch) in [
-        (23.99, false),
-        (23.999_996, true),
-        (24.0, true),
-        (24.000_004, true),
-        (24.01, false),
-    ] {
-        let e = Emboss {
-            regions: std::slice::from_ref(&r),
-            plane: frame([at, 15.0, 10.0], [sin, 0.0, cos], [cos, 0.0, -sin]),
-            face: top,
-            at: p(5.0, 5.0, 10.0),
-            depth: -2.0,
-        };
-        let out = with_cx(|cx| emboss(&body, &e, cx)).unwrap_or_else(|e| panic!("{at}: {e:?}"));
-        let out = out.body.body();
-        // 6 x 4 by 2, less the hole's part of it: the middle rule over the depth, in steps of 1e-4
-        let gone: f64 = (0..20_000)
-            .map(|k| 1e-4 * beyond(at - 23.0 - 1e-4 * (f64::from(k) + 0.5) * sin / cos))
-            .sum();
-        near(volume(&body) - volume(out), 48.0 - gone, 1e-5);
-        let found = with_cx(|cx| check(out, cx, Scope::Full)).unwrap();
-        if touch {
-            let [Finding::VertexNotManifold { vertex, pieces: 2 }] = found.list[..] else {
-                panic!("{at}: {found:?}");
-            };
-            let v = out.vertex(vertex).unwrap().point();
-            near((v - p(21.0, 15.0, 10.0)).length(), 0.0, 1e-5);
-        } else {
-            assert!(found.is_clean(), "{at}: {found:?}");
-        }
-    }
-}
-
 /// The straight edges of a wall: a trough of radius 15 cut half a turn round along the top of a
 /// block (the pin's `projected_emboss_on_concave_and_convex_cylinders`). A square at its bottom is
 /// whole; one laid past the trough's edge, and one laid short of it whose far side lands past it,
-/// do not fit. Flush with a rod's end, a rectangle fits; 0.01 past it, it does not.
+/// are cut off at the edge. Flush with a rod's end a rectangle is whole; 0.01 past it, 0.01 of it is
+/// cut off.
 #[test]
 fn a_profile_is_held_to_the_wall_s_straight_edges() {
     let cube = block(
@@ -1478,7 +2286,6 @@ fn a_profile_is_held_to_the_wall_s_straight_edges() {
             .collect();
         Region::new(sides, Vec::new(), doc().resolution()).unwrap()
     };
-    let missed = EmbossCause::NotFitting { profiles: vec![1] };
     for depth in [1.0, -1.0] {
         let on = |r: &Region| {
             let e = Emboss {
@@ -1496,8 +2303,28 @@ fn a_profile_is_held_to_the_wall_s_straight_edges() {
             2.0 * ring_part(Round::Bore, 15.0, 6.0, depth),
             1e-6,
         );
-        assert_eq!(cause(on(&shifted(20.0, 26.0))), missed);
-        assert_eq!(cause(on(&shifted(1.0, 23.0))), missed);
+        // The edge is a quarter turn from the bottom, at `limit` from the middle of the profile,
+        // which is `half` wide: the ring there, between the circles of radii `a` and `b`.
+        let (a, b) = if depth > 0.0 {
+            (14.0, 15.0)
+        } else {
+            (15.0, 16.0)
+        };
+        for (x0, x1) in [(20.0, 26.0), (1.0, 23.0)] {
+            let (half, limit) = (0.5 * (x1 - x0), FRAC_PI_2 - 0.5 * (x0 + x1) / 15.0);
+            // where the profile's side and the edge meet, both are read from there
+            let kink = (half / limit.sin()).clamp(a, b);
+            let past = |rho: f64| rho * (half / rho).asin().min(limit);
+            let area = 0.5 * strip(a, b, half) + integral(a, kink, past) + integral(kink, b, past);
+            let out = on(&shifted(x0, x1)).unwrap();
+            near(
+                volume(out.body.body()) - volume(&trough),
+                depth * 6.0 * area,
+                1e-6,
+            );
+            assert_eq!(clips(&out.report.warnings).len(), 1);
+        }
+        assert_eq!(missed(&cause(on(&shifted(30.0, 36.0)))).0, (1, Miss::Off));
     }
     let rod = round(Round::Rod, 10.0);
     let face = rod
@@ -1522,7 +2349,14 @@ fn a_profile_is_held_to_the_wall_s_straight_edges() {
         4.0 * strip(10.0, 11.0, 3.0),
         1e-6,
     );
-    assert_eq!(cause(at(18.01)), missed);
+    assert_eq!(clips(&out.report.warnings), []);
+    let out = at(18.01).unwrap();
+    near(
+        volume(out.body.body()) - volume(&rod),
+        3.99 * strip(10.0, 11.0, 3.0),
+        1e-6,
+    );
+    assert_eq!(clips(&out.report.warnings).len(), 1);
 }
 
 #[test]
@@ -1536,10 +2370,9 @@ fn profiles_that_miss_the_face_are_named() {
         at: p(20.0, 15.0, 10.0),
         depth: 2.0,
     };
-    assert_eq!(
-        cause(with_cx(|cx| emboss(&body, &e, cx))),
-        EmbossCause::NotFitting { profiles: vec![1] }
-    );
+    let (which, at) = missed(&cause(with_cx(|cx| emboss(&body, &e, cx))));
+    assert_eq!(which, (1, Miss::Off));
+    near(at.x, 97.0, 1e-6);
     // and a rectangle beyond the end of a cylinder's wall
     let m = cylinder(
         &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
@@ -1550,15 +2383,14 @@ fn profiles_that_miss_the_face_are_named() {
     .unwrap();
     let e = Emboss {
         regions: std::slice::from_ref(&r),
-        plane: frame([10.0, 0.0, 19.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        plane: frame([10.0, 0.0, 23.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
         face: m.faces.wall,
         at: p(10.0, 0.0, 10.0),
         depth: 1.0,
     };
-    assert_eq!(
-        cause(with_cx(|cx| emboss(&m.body, &e, cx))),
-        EmbossCause::NotFitting { profiles: vec![1] }
-    );
+    let (which, at) = missed(&cause(with_cx(|cx| emboss(&m.body, &e, cx))));
+    assert_eq!(which, (1, Miss::Off));
+    near(at.z, 21.0, 1e-6);
 }
 
 #[test]

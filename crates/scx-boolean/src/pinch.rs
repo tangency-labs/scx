@@ -33,7 +33,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_bodyq::{BodyqError, PointClass, classify_point};
+use scx_bodyq::{BodyqError, PointClass, classify_point_under};
 use scx_brep::op::Scratch;
 use scx_brep::{
     Brep, Document, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, FinOrderError,
@@ -41,6 +41,7 @@ use scx_brep::{
 };
 use scx_curve::{Circle, Curve};
 use scx_mass::{MassError, Sign, volume_sign};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -292,7 +293,7 @@ pub(crate) fn nest(
     shells: &[ShellId],
     mirrored: &[(ShellId, ShellId)],
     known: &BTreeMap<ShellId, Sign>,
-    doc: Document,
+    (doc, proofs): (Document, Proofs),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
@@ -384,13 +385,14 @@ pub(crate) fn nest(
                     [] => return Err(nesting()),
                     [one] => Goes::With(one.shell),
                     many => {
-                        let held = tests.holding(draft, &body, p, many, doc, budget, stop)?;
+                        let held =
+                            tests.holding(draft, &body, p, many, (doc, proofs), budget, stop)?;
                         Goes::With(innermost(&held)?.ok_or_else(nesting)?)
                     }
                 },
                 [one] => Goes::With(one.shell),
                 many => {
-                    let held = tests.holding(draft, &body, p, many, doc, budget, stop)?;
+                    let held = tests.holding(draft, &body, p, many, (doc, proofs), budget, stop)?;
                     Goes::With(innermost(&held)?.ok_or_else(nesting)?)
                 }
             },
@@ -400,7 +402,8 @@ pub(crate) fn nest(
                 if cands.is_empty() {
                     Goes::Outside
                 } else {
-                    let held = tests.holding(draft, &body, p, &cands, doc, budget, stop)?;
+                    let held =
+                        tests.holding(draft, &body, p, &cands, (doc, proofs), budget, stop)?;
                     innermost(&held)?.map_or(Goes::Outside, Goes::With)
                 }
             }
@@ -883,7 +886,7 @@ impl Tests {
         body: &Brep,
         p: &Placed,
         cands: &[Placed],
-        doc: Document,
+        (doc, proofs): (Document, Proofs),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Placed>, BooleanError> {
@@ -900,7 +903,7 @@ impl Tests {
                 v.insert(shell_body(draft, c.shell, doc)?);
             }
             let (b, solid) = self.bodies.get(&c.shell).ok_or_else(defect)?;
-            match classify_point(b, q, budget, stop).map_err(bodyq)? {
+            match classify_point_under(b, q, proofs, budget, stop).map_err(bodyq)? {
                 PointClass::In(r) if r == *solid => held.push(c.clone()),
                 PointClass::In(_) => {}
                 _ => return Err(nesting()),

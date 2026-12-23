@@ -873,3 +873,60 @@ fn walls_crossing_beside_a_joint_recorded_near_the_allowance_are_found() {
         );
     }
 }
+
+/// Row PF7236, the control: a frustum and a rod side by side that run into each other by little more
+/// than the resolution, two solids of one body. Their walls cross, at `atan` of the frustum's slope, and
+/// the lens they share is as narrow across as the asks that a crossing is told from one surface in; both
+/// walls run `sink` deep into the other at the frustum's foot, and the crossing is found.
+#[test]
+fn a_frustum_and_a_rod_a_hair_into_each_other_cross() {
+    use scx_testkit::bodies::made;
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let up = |x: f64, z: f64, turn: f64| {
+        Frame::new(
+            Point3::new(x, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0),
+        )
+        .unwrap()
+    };
+    for (top, rise) in [(4.0, 1.0), (2.0, 0.3), (4.5, 2.0)] {
+        for sink in [2e-5, 1e-4, 1e-3] {
+            for turns in [[1.0, 1.0], [1e-3, -5e-4]] {
+                let cone = made::cone(&up(0.0, 0.0, turns[0]), [mm(5.0), mm(top)], mm(rise), &doc);
+                let turn = PI + turns[1];
+                let rod = made::cylinder(&up(10.0 - sink, -5.0, turn), mm(5.0), mm(10.0), &doc);
+                let (cone, rod) = (cone.unwrap().body, rod.unwrap().body);
+                let (both, _) = scx_brep::compound(&[&cone, &rod], &doc).unwrap();
+                let f = found(&both);
+                let tag = format!("{top} {sink:e} {turns:?}");
+                let kind = |f: &FaceId| both.face(*f).unwrap().surface();
+                let crossing = f.list.iter().find_map(|x| match x {
+                    Finding::FacesCross {
+                        a,
+                        b,
+                        witness,
+                        depth,
+                        ..
+                    } if matches!(kind(a), Surface::Cone(_))
+                        && matches!(kind(b), Surface::Cylinder(_)) =>
+                    {
+                        Some((*witness, *depth))
+                    }
+                    _ => None,
+                });
+                let Some((w, depth)) = crossing else {
+                    panic!("{tag}: {:?} {:?}", f.list, f.undecided);
+                };
+                // the point is on both walls, between the foot and where the lens closes
+                let slope = (5.0 - top) / rise;
+                let off = fmath::hypot(w.x, w.y) - (5.0 - slope * w.z);
+                let off_rod = fmath::hypot(w.x - (10.0 - sink), w.y) - 5.0;
+                assert!(off.abs() < 1e-6 && off_rod.abs() < 1e-6, "{tag}: {w:?}");
+                assert!(w.z > 0.0 && w.z < 1.001 * sink / slope, "{tag}: {w:?}");
+                assert!(depth.lower() > 1e-5, "{tag}: {depth:?}");
+            }
+        }
+    }
+}

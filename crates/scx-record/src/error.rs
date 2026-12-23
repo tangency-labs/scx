@@ -12,7 +12,7 @@ use scx_brep::{FaceId, FinishCause};
 use scx_curve::CurveError;
 use scx_num::error::ErrorKind;
 use scx_num::frame::FrameError;
-use scx_surface::blend::{BlendError, LawError, NetError, SectionError};
+use scx_surface::blend::{BlendError, LawError, NetError, SectionError, Unmapped};
 use scx_surface::{ProceduralError, StandInError, SurfaceError};
 
 /// Bytes or text that did not read: where, and why.
@@ -160,6 +160,11 @@ pub enum ReadCause {
     ///
     /// [`Law::new`]: scx_surface::blend::Law::new
     Law(Box<LawError>),
+    /// A blend's size law's arc-length map as read is no table (row PF5833):
+    /// [`ArcLengthMap::from_table`]'s cause. [`ErrorKind::Refused`].
+    ///
+    /// [`ArcLengthMap::from_table`]: scx_surface::blend::ArcLengthMap::from_table
+    LawMap(Unmapped),
     /// A value spelled in a form its writer never picks for it: a rational NURBS record in
     /// the homogeneous form whose homogeneous points are also each point times its weight,
     /// rounded, which the writer spells by its points. [`ErrorKind::Refused`]: each value has
@@ -243,6 +248,7 @@ impl ReadCause {
             | Self::BadAccuracy
             | Self::BadRemoved
             | Self::BadReads { .. }
+            | Self::LawMap(_)
             | Self::Path(_) => ErrorKind::Refused,
             Self::Invalid(e) => e.kind(),
             Self::StandIn(e) => e.kind(),
@@ -286,6 +292,7 @@ impl ReadCause {
             Self::Path(_) => "bad_path",
             Self::Section(_) => "bad_section",
             Self::Law(_) => "bad_law",
+            Self::LawMap(_) => "bad_law_map",
             Self::NonCanonical { .. } => "non_canonical",
             Self::BadInterval => "bad_interval",
             Self::UnledChords => "unled_chords",
@@ -327,6 +334,7 @@ impl fmt::Display for ReadCause {
             Self::Path(_) => f.write_str("a sweep's path record does not build"),
             Self::Section(_) => f.write_str("a blend section record does not build"),
             Self::Law(_) => f.write_str("a blend size law record does not build"),
+            Self::LawMap(_) => f.write_str("a blend size law's arc-length map is no table"),
             Self::NonCanonical { record } => {
                 write!(f, "a {record} record is not in its canonical form")
             }
@@ -502,6 +510,7 @@ impl scx_brep::Located for ReadCause {
             | Self::Blend(..)
             | Self::Section(..)
             | Self::Law(..)
+            | Self::LawMap(..)
             | Self::NonCanonical { .. }
             | Self::BadInterval
             | Self::UnledChords

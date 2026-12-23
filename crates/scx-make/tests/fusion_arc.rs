@@ -165,7 +165,15 @@ fn a_spots_rim_touches_the_half_turns_wall_at_two_corners() {
         .unwrap();
     let uv = wall.uv_box().unwrap();
     let zone = Document::default().resolution().zone().mm();
-    let (net, gap) = scx_surface::read_as(wall.surface(), &uv, zone);
+    let (net, gap) = scx_surface::read_as(
+        wall.surface(),
+        &uv,
+        zone,
+        scx_num::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert!(matches!(*net, Surface::Nurbs(_)));
     let (hits, ranged) = scx_surface::intersect_curve_ranged(
         &rim.0,

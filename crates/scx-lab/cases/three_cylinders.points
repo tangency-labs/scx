@@ -1,8 +1,8 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point one_linear_02_01
-  note One edge rounded by a radius running from 0.2 at the pole, where its faces are tangent, to 0.1 at the corner: 585.785396925 (flux of the envelope by quadrature, no kernel in it; the radius running along the edge's length; read in the edge's own parameter, as scx does today under PF5833, 585.785376603). scx refuses it as folded balls.
+  note One edge rounded by a radius running from 0.2 at the pole, where its faces are tangent, to 0.1 at the corner: 585.785396925 (flux of the envelope by quadrature, no kernel in it; the radius running along the edge's length; read in the edge's own parameter, as scx did before PF5833, 585.785376603). scx refuses it as folded balls.
   row PF7169
   mode sample
   param R 5.0
@@ -17,7 +17,7 @@ point one_linear_02_01
   scx {"area":null,"kind":"refused","name":"trace_blend","node":5,"outcome":"trace_blend","rank":0,"volume":null}
 
 point one_linear_02_01_nurbs
-  note NURBS twin of one_linear_02_01: One edge rounded by a radius running from 0.2 at the pole, where its faces are tangent, to 0.1 at the corner: 585.785396925 (flux of the envelope by quadrature, no kernel in it; the radius running along the edge's length; read in the edge's own parameter, as scx does today under PF5833, 585.785376603). scx refuses it as folded balls.
+  note NURBS twin of one_linear_02_01: One edge rounded by a radius running from 0.2 at the pole, where its faces are tangent, to 0.1 at the corner: 585.785396925 (flux of the envelope by quadrature, no kernel in it; the radius running along the edge's length; read in the edge's own parameter, as scx did before PF5833, 585.785376603). scx refuses it as folded balls.
   row PF7169
   mode sample
   param R 5.0

@@ -695,6 +695,7 @@ pub(crate) fn solve(
     }
     // the parabola tb to ta on T
     let contact = Contact {
+        on_face_stands: None,
         face: top,
         on_corner: pcurve_of(&curve_t, &face, unit, res).map_err(CornerError::Pcurve)?,
         on_face: pcurve_of(&curve_t, &support, unit, res).map_err(CornerError::Pcurve)?,

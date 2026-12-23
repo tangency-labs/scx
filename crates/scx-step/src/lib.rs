@@ -82,7 +82,7 @@ pub use import::{
     Waits,
 };
 pub use products::{Instance, MAX_PLACED, Part, PlacedBody, ProductTree, Unplaced, Use, World};
-pub use read::{Imported, ImportedBody, ProvedTo, ReadOptions, SolidOrSheet, read};
+pub use read::{ClosedModels, Imported, ImportedBody, ProvedTo, ReadOptions, SolidOrSheet, read};
 pub use report::{
     AssumedUnits, GapKind, ImportReport, ImportWarning, MappedFault, Raise, SkipReason, Skipped,
 };

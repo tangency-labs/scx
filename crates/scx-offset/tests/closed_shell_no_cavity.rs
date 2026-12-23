@@ -16,11 +16,14 @@
 )]
 
 use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, Size, blend_with};
-use scx_brep::{Brep, EdgeId, VertexId};
+use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::{Class, Scope, Undecided};
+use scx_make::{Span, extrude};
 use scx_num::fmath::{cos, hypot, sin};
 use scx_num::frame::Frame;
+use scx_num::vector2d::Point2;
 use scx_offset::{Join, shell};
+use scx_planar::{Region, Segment};
 use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::sc_b11::{inside, mm, solid_shells, vol, with_cx};
@@ -253,4 +256,59 @@ fn a_closed_shell_of_a_cone_whose_rim_law_stays_under_the_wall_has_a_sharp_cavit
         assert!(inside(&made, wall), "wall at {angle}");
         assert!(!inside(&made, cavity), "cavity at {angle}");
     }
+}
+
+/// A changing round of an edge whose parameter does not run with its length (row `PF5833`)
+/// is not moved by an offset: its law's shares are read there as if the length ran with the
+/// parameter, so a shell of it is refused by the size ([`scx_offset::BlendWhy::Size`]) and
+/// never built with another radius. The edge is a quarter ellipse, rounded 1 to 2 and shelled
+/// 0.12 inward; rounded 1 throughout, which no length enters, the same part shells. The
+/// cone's rim above, a circle, is the control of a changing round.
+#[test]
+fn a_shell_refuses_a_changing_round_along_an_ellipse_by_its_size() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let segs = vec![
+        Segment::conic(p(8.0, 0.0), p(8.0, 5.0), p(0.0, 5.0), w).unwrap(),
+        Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
+        Segment::line(p(0.0, 0.0), p(8.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], Document::default().resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(6.0));
+    let body = with_cx(|cx| extrude(&region, &Frame::WORLD, span, cx))
+        .unwrap()
+        .body;
+    let at = |x: f64, y: f64| {
+        body.vertices()
+            .find(|v| {
+                let q = v.point();
+                hypot(q.x - x, q.y - y) < 1e-9 && (q.z - 6.0).abs() < 1e-9
+            })
+            .unwrap()
+            .id()
+    };
+    let ends = [at(8.0, 0.0), at(0.0, 5.0)];
+    let edge = body
+        .edges()
+        .find(|e| ends.iter().all(|v| e.ends().contains(v)))
+        .unwrap()
+        .id();
+    let shelled = |last: f64| {
+        let radii = [mm(1.0), mm(last)];
+        let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &radii, ends[0]).unwrap();
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::law(law),
+            section: Section::Circle,
+        };
+        let round = with_cx(|cx| blend_with(&body, &[ask], &BlendOptions::default(), cx))
+            .unwrap_or_else(|e| panic!("{last}: {e:?}"))
+            .done
+            .body;
+        with_cx(|cx| shell(&round, &[], mm(-0.12), Join::Extend, cx))
+    };
+    let made = shelled(1.0).unwrap_or_else(|e| panic!("{e:?}")).body;
+    assert_eq!(solid_shells(&made), 2);
+    let refused = format!("{:?}", shelled(2.0).unwrap_err());
+    assert!(refused.contains("Size"), "{refused}");
 }

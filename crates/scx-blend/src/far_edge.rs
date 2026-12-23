@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! A round's rail beside the far edge of its plane face (row `PF6353`): how much of the face is
-//! left past the rail, signed, and where the rail leaves the face at that edge's end.
+//! A blend's rail beside the far edge of its plane face (row `PF6353`): how much of the face is
+//! left past the rail, signed, and where the rail leaves the face at that edge's end. A round's,
+//! and a chamfer's alike (row `PF7133`): between planes a chamfer's rails are the feet of the
+//! point that stands off each plane by its offset, as a ball's centre does by its radius.
 //!
 //! A round exactly as wide as its face has its rail on the face's far edge, and which side of
 //! the edge it falls on decides the body: on the face it rolls on down it, off the face it rolls
@@ -19,7 +21,7 @@
 //! width of an enclosure computed on the way never adds to it.
 //!
 //! **What is proved.** Read for a constant size between two planes along a [`Curve::Line`]
-//! spine of one piece, and no other: the ball's centre then runs on the line both planes' offsets
+//! spine of one piece, and no other ([`offsets`]): the ball's centre then runs on the line both planes' offsets
 //! meet on, so the rail is a line, the foot of station `t` at a place affine in `t`. A rail that
 //! looks straight at samples is not one. The rail and the surface across are then a line and a
 //! plane or a cylinder, whose crossing is closed form ([`Wedge::crossing`]).
@@ -263,13 +265,24 @@ pub(crate) struct Crossing {
     pub(crate) contact: Option<Ivl>,
 }
 
-/// Whether `blend` is a round of one radius, its rails where a ball touches: not a chamfer, whose
-/// rails are held from the edge, nor a law's.
+/// How far the point whose feet are the rails stands off each support, the same at every
+/// station: a round's radius twice, a chamfer's two offsets. `None` for a law, a chord width, or
+/// a chamfer held at every station.
+pub(crate) fn offsets(blend: &Blend) -> Option<[f64; 2]> {
+    match blend.size() {
+        Size::Constant(r) => Some([r.mm(); 2]),
+        Size::Offsets(o) => Some(o.map(scx_num::units::Length::mm)),
+        _ => None,
+    }
+}
+
+/// Whether `blend` is a round of one radius, tangent to its supports where a ball touches them:
+/// not a chamfer, nor a law's.
 pub(crate) fn is_round(blend: &Blend) -> bool {
     matches!(blend.size(), Size::Constant(_)) && blend.section() != Section::Chord
 }
 
-/// The two planes of a constant round along a line, seen from the plane its rail `j` is on.
+/// The two planes of a constant blend along a line, seen from the plane its rail `j` is on.
 pub(crate) struct Wedge {
     /// A point of the rail's plane and of the other, and their unit normals as stored.
     origins: [Point3; 2],
@@ -287,23 +300,20 @@ pub(crate) struct Wedge {
     across: [Ivl; 3],
     /// `1` or `-1`: `across` is this times `|n_0|^2 n_1 - (n_0 . n_1) n_0`, normalised.
     sign: f64,
-    radius: f64,
+    /// The centre's offsets off the rail's plane and off the other: a round's radius twice.
+    r: [f64; 2],
     setback: Ivl,
-    /// `1` or `-1`: the setback is `radius |n_0 x n_1| / (|n_0| |n_1| + side n_0 . n_1)`.
+    /// `1` or `-1`: the setback is `(r_1 |n_0| |n_1| - side r_0 n_0 . n_1) / |n_0 x n_1|`.
     side: f64,
 }
 
 impl Wedge {
     /// The wedge of `blend` at its support `j`; `over` leads from the edge to the rail, as a
     /// station reads it. `None` where the rail is not proved a line whose foot runs evenly along
-    /// the spine (the module docs), or for a chamfer, whose rail is held from the edge.
+    /// the spine (the module docs).
     pub(crate) fn of(blend: &Blend, j: usize, over: Vec3) -> Option<Self> {
-        let Size::Constant(radius) = blend.size() else {
-            return None;
-        };
-        if !is_round(blend) {
-            return None;
-        }
+        let r = offsets(blend)?;
+        let other = 1_usize.checked_sub(j)?;
         let Curve::Line(line) = blend.spine().single()? else {
             return None;
         };
@@ -316,12 +326,13 @@ impl Wedge {
                 _ => None,
             }
         };
-        let planes = [plane(j)?, plane(1_usize.checked_sub(j)?)?];
-        Self::between(planes, (line.origin(), line.direction()), radius.mm(), over)
+        let planes = [plane(j)?, plane(other)?];
+        let r = [*r.get(j)?, *r.get(other)?];
+        Self::between(planes, (line.origin(), line.direction()), r, over)
     }
 
-    /// [`Wedge::of`], the rail's side read at the station `t`: `Some` proves the blend a ball of one
-    /// radius between two planes, its rail `j` the line it touches its plane along.
+    /// [`Wedge::of`], the rail's side read at the station `t`: `Some` proves the rail `j` a
+    /// line, and a round ([`is_round`]) a ball of one radius that touches its plane along it.
     pub(crate) fn at(blend: &Blend, j: usize, t: f64) -> Option<Self> {
         let s = blend.supports().get(j)?;
         let foot = s.surface().point(s.rail().point(t));
@@ -332,11 +343,11 @@ impl Wedge {
     }
 
     /// [`Wedge::of`] from the numbers alone: a point and the normal of the rail's plane and of
-    /// the other, the edge's line, and the round's radius.
+    /// the other, the edge's line, and the centre's offsets off the two.
     fn between(
         planes: [(Point3, Vec3); 2],
         line: (Point3, Vec3),
-        r: f64,
+        r: [f64; 2],
         over: Vec3,
     ) -> Option<Self> {
         let n = planes.map(|(_, n)| exact(n));
@@ -366,11 +377,20 @@ impl Wedge {
         let across = raw.map(|c| read(&c).div_ulp(length).by(Ivl::from(sign)));
         // the ball's setback is r tan(a / 2) or r cot(a / 2), `a` the angle between the stored
         // normals, by the side of each plane it lies on: the one the station's foot is at
+        // (a chamfer's unequal offsets, `(r_1 - r_0 cos) / sin`, the same at equal ones)
         let one = root(&own).by(root(&dot(n1, n1)));
         let c = read(&cosine);
         let width = over.length();
+        let back = |c: Ivl| {
+            let [r0, r1] = r;
+            if r0 == r1 {
+                Ivl::from(r0).by(sine.div_ulp(sum(one, c)))
+            } else {
+                sum(Ivl::from(r1).by(one), neg(Ivl::from(r0).by(c))).div_ulp(sine)
+            }
+        };
         let (setback, side) = [(c, 1.0), (neg(c), -1.0)]
-            .map(|(c, side)| (Ivl::from(r).by(sine.div_ulp(sum(one, c))), side))
+            .map(|(c, side)| (back(c), side))
             .into_iter()
             .min_by(|(a, _), (b, _)| (a.mid() - width).abs().total_cmp(&(b.mid() - width).abs()))?;
         if !((setback.mid() - width).abs() <= 1e-6 * width) {
@@ -388,7 +408,7 @@ impl Wedge {
             cosine,
             across,
             sign,
-            radius: r,
+            r,
             setback,
             side,
         })
@@ -410,12 +430,13 @@ impl Wedge {
     fn left_exactly(&self, w: Point3) -> Option<Expansion> {
         let [n0, n1] = &self.n;
         let units = self.cosine.sign() == 0 && [n0, n1, &self.along].into_iter().all(is_unit);
-        // the setback is then the radius, and `across` is `n_1` by the sign
+        // the setback is then the offset off the other plane, and `across` is `n_1` by the sign
         let [_, o1] = self.origins;
+        let [_, r1] = self.r;
         units.then(|| {
             Expansion::of(self.sign)
                 .mul(&dot(n1, &between(w, o1)))
-                .sub(&Expansion::of(self.radius))
+                .sub(&Expansion::of(r1))
         })
     }
 
@@ -431,20 +452,20 @@ impl Wedge {
     /// The depth less the setback and the slack, times `sqrt(A S)`, which is above zero.
     ///
     /// With `A = |n_0|^2`, `B = |n_1|^2`, `C = n_0 . n_1` and `S = |n_0 x n_1|^2 = A B - C^2`, the
-    /// setback is `r (sqrt(A B) - side C) / sqrt(S)`, so it is
+    /// setback is `(r_1 sqrt(A B) - side r_0 C) / sqrt(S)`, so it is
     ///
-    /// `(sign from - r A sqrt(B)) + sqrt(A) (side r C + slack sqrt(S))`.
+    /// `(sign from - r_1 A sqrt(B)) + sqrt(A) (side r_0 C + slack sqrt(S))`.
     ///
     /// Between perpendicular normals (`C = 0`) that is the signed depth against
-    /// `(r - slack) |n_1|`.
+    /// `(r_1 - slack) |n_1|`.
     fn over(&self, from: &Expansion, slack: f64) -> Over {
         let [n0, n1] = &self.n;
         let a = dot(n0, n0);
-        let r = Expansion::of(self.radius);
+        let [r0, r1] = self.r.map(Expansion::of);
         Over {
             p: Expansion::of(self.sign).mul(from),
-            q: r.mul(&a).neg(),
-            u: Expansion::of(self.side).mul(&r).mul(&self.cosine),
+            q: r1.mul(&a).neg(),
+            u: Expansion::of(self.side).mul(&r0).mul(&self.cosine),
             v: Expansion::of(slack),
             c: a.mul(&dot(&self.along, &self.along)),
             a,
@@ -458,8 +479,9 @@ impl Wedge {
     /// With `A`, `B`, `C` and `S` as in [`Wedge::over`], `p_k = n_k . (w - o_k)`, `M = |m|^2` and
     /// `D = m . (A n_1 - C n_0)`, a point of the planes' common line is
     /// `w + ((p_1 C - p_0 B) n_0 + (p_0 C - p_1 A) n_1) / S`, and the rail lies off that line by
-    /// `sign r (sqrt(B) - side C / sqrt(A)) (A n_1 - C n_0) / S`. So the rail's distance `h` from
-    /// the axis along `m` has `S sqrt(M) h = K + sign r D (sqrt(B) - side C sqrt(A) / A)`, with
+    /// `sign (r_1 sqrt(B) - side r_0 C / sqrt(A)) (A n_1 - C n_0) / S`. So the rail's distance `h`
+    /// from the axis along `m` has
+    /// `S sqrt(M) h = K + sign D (r_1 sqrt(B) - side r_0 C sqrt(A) / A)`, with
     /// `K = S m . (w - axis) + (p_1 C - p_0 B) m . n_0 + (p_0 C - p_1 A) m . n_1`, and
     /// `R + most - side_w h` has the sign of itself times `A S sqrt(M)`, a sum of three roots.
     fn within(&self, w: Point3, c: &Cylinder, m: &Exact3, side: f64, most: f64) -> bool {
@@ -477,14 +499,13 @@ impl Wedge {
             .add(&p1.mul(cos).sub(&p0.mul(&b)).mul(&m0))
             .add(&p0.mul(cos).sub(&p1.mul(&a)).mul(&m1));
         let across = a.mul(&m1).sub(&cos.mul(&m0));
-        // `-side_w sign r D`
-        let foot = Expansion::of(-side * self.sign)
-            .mul(&Expansion::of(self.radius))
-            .mul(&across);
+        // `-side_w sign D`
+        let foot = Expansion::of(-side * self.sign).mul(&across);
+        let [r0, r1] = self.r.map(Expansion::of);
         let over = Over {
             p: Expansion::of(-side).mul(&a).mul(&line),
-            q: foot.mul(&a),
-            u: foot.mul(cos).mul(&Expansion::of(-self.side)),
+            q: foot.mul(&r1).mul(&a),
+            u: foot.mul(&r0).mul(cos).mul(&Expansion::of(-self.side)),
             v: Expansion::of(c.radius().mm())
                 .add(&Expansion::of(most))
                 .mul(&s)
@@ -727,7 +748,7 @@ impl Wedge {
         let reach = |i: Ivl| if i.lo == i.hi { 0.0 } else { most(i) };
         let bound = norm3_upper([x, y, z].map(reach));
         // the station whose plane, square to the edge's line, holds the ball's centre there:
-        // the foot, and the centre a radius off it along the normal
+        // the foot, and the centre its offset off it along the normal
         let (origin, rate) = self.line;
         let rate = exact(rate);
         let speed = read(&dot(&rate, &rate));
@@ -739,7 +760,8 @@ impl Wedge {
         let along = if tilt == 0.0 {
             along
         } else {
-            sum(along, within((self.radius * tilt).next_up().next_up()))
+            let [r0, _] = self.r;
+            sum(along, within((r0.abs() * tilt).next_up().next_up()))
         };
         let t = along.div_ulp(speed);
         (t.is_finite() && bound.is_finite()).then_some(Crossing {

@@ -15,8 +15,9 @@
 //! The pin returns `Error::EmptyRefuted` to the caller. The empty answer here means the
 //! pipeline is wrong, not the input, so it is [`BooleanDefect::EmptyRefuted`].
 
-use scx_bodyq::{BodyqError, PointClass, classify_point};
+use scx_bodyq::{BodyqError, PointClass, classify_point_under};
 use scx_brep::Brep;
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 
 use crate::boolean::BooleanOp;
@@ -43,6 +44,7 @@ pub(crate) fn refute_empty(
     b: &Brep,
     op: BooleanOp,
     opened: bool,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
@@ -78,7 +80,7 @@ pub(crate) fn refute_empty(
             if opened && on_film(ops, v) {
                 continue;
             }
-            match classify_point(against, v.point(), budget, stop) {
+            match classify_point_under(against, v.point(), proofs, budget, stop) {
                 Ok(PointClass::In(r)) => {
                     let solid = against.region(r).is_some_and(scx_brep::Region::is_solid);
                     if solid == material {

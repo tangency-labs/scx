@@ -44,7 +44,13 @@
 //!   ([`band`], one law, PF5163); its vertex is where the cap's plane meets the wall's line, or, nearer a
 //!   quarter turn where they meet far off or never, between the two (`turns`, PF3822). A
 //!   bend between walls ([`Cap::Walls`], PF3371) keeps the pin's band only where the
-//!   vertex's move to the walls' meeting stays under the zone.
+//!   vertex's move to the walls' meeting stays under the zone. One exception (PF7330): near a
+//!   half turn a tip `e` short of the axis has its walls' lines meet `e / cos(theta / 2)`
+//!   from it, too far for that vertex, though the tip itself moves by no more than `e`. Between
+//!   two straight legs, the tip between two lines, it stands at the foot of its places on the
+//!   axis instead ([`turns_apart`]): the walls keep their surfaces, the edges to the tip record
+//!   how far off them they run, and the slivers along the turn and the legs are recorded on the
+//!   body. At a half turn, where the legs' lines never part, it is refused.
 //!   It must lie between lines of the outer loop, where an arc's circle touches the axis
 //!   (an outer arc or circle touching it inside itself is split there first: the pin's horn
 //!   bend, [`Wall::Split`], each part's wall a horn torus closing to the touch), or at the
@@ -112,6 +118,7 @@ use crate::extrude::{
     one_curve_kinds, piece_nurbs, ruled_loop, ruled_net, runs_of, segment_nurbs,
 };
 use crate::face_nurbs::face_surface;
+use crate::flat_side::{flattened, level, lies_flat, sizes, square_to};
 use crate::frames::{Corner, FrameError, G1_TANGENTS, Path, Piece, Rotation, Station, Stop};
 use crate::revolve::Wall;
 use crate::screw::arc_nurbs;
@@ -1318,6 +1325,8 @@ impl Plan {
                                 u,
                                 angle,
                             },
+                            drawn: level(joints.iter().take(i).map(|(q, ..)| q), a)
+                                .then_some([x, y]),
                             start: place,
                             tangent: s.tangent.as_vec(),
                             toward,
@@ -1724,6 +1733,23 @@ impl Plan {
                                 at.0 = at.0.max(gap);
                             }
                         }
+                        // a side laid on the plane at its middle height (PF7446): what lies
+                        // between that and its own wall recorded
+                        if let (
+                            Run::Arc {
+                                foot, axis, angle, ..
+                            },
+                            Segment::Line { start, end },
+                            Surface::Plane(_),
+                        ) = (run, s, &surface)
+                            && !(square_to([*start, *end], [x, y], axis)
+                                && level(joints.iter().take(p).map(|(q, ..)| q), axis))
+                        {
+                            let [a, b] = [*start, *end].map(|q| place.point(q));
+                            // each piece before turned the section, and rounded it
+                            let size = sizes(&[foot, place.at, a, b]) * (p + 1) as f64;
+                            removed.insert((p, l, i), flattened([a, b], (foot, axis), angle, size));
+                        }
                         Some(surface)
                     });
                 }
@@ -2021,7 +2047,7 @@ fn wall(
                     let seg = s;
                     // The outward normal of the line in the profile's plane.
                     let out = place.dir((b.y - a.y, a.x - b.x));
-                    if (ha - hb).abs() <= zone {
+                    if lies_flat(ha, hb, zone) {
                         let z = axis * out.dot(axis).signum();
                         return Ok(Surface::Plane(Plane::new(frame(
                             foot + axis * (0.5 * (ha + hb)),
@@ -2215,7 +2241,7 @@ fn tilted_line_wall(
     let (ha, hb) = (va.dot(axis), vb.dot(axis));
     let (wa, wb) = (va - axis * ha, vb - axis * hb);
     let lean = out.dot(axis);
-    if (ha - hb).abs() <= zone && lean != 0.0 {
+    if lies_flat(ha, hb, zone) && lean != 0.0 {
         let Some(x) = wa.normalized().or_else(|| wb.normalized()) else {
             return Ok(None);
         };
@@ -3007,8 +3033,8 @@ pub(super) fn capped(path: &Path, closed: bool, zone: f64, reach: f64) -> Vec<Ca
 /// Past about 2.64 rad the same spread test stops passing short of the axis too, at the same
 /// reach: the band short of it is then never over that reach or the piece's own inner edge's
 /// (below), whichever is larger, so from there the bend sweeps on its true arc rather than
-/// refusing (PF4273; under the inner edge's reach the arc's edge is under the zone across
-/// and the bend is still refused).
+/// refusing (PF4273; under the inner edge's reach the arc's edge is under the zone across,
+/// and a vertex between lines stands at its foot on the axis, PF7330; any other is refused).
 /// A run round the whole of a closed path (`whole`) has no stretch either side and keeps its
 /// vertex at its place (`turns`): the pin's band both sides. A piece of the run turning
 /// `angle` sweeps its inner wall's edge on the true arc only where that edge is wider than
@@ -3182,7 +3208,8 @@ fn keeps_off_axis(radial: f64, magnitudes: f64) -> bool {
 /// the cap's plane and the wall's line, their misses equal. [`Refusal::TightArc`] when the two
 /// lines do not meet within twice the run's own spread (a run turning the path back on
 /// itself), or that reach passes the capture distance ([`Resolution::capture`]; a turn near
-/// a half one).
+/// a half one). Between two legs whose lines meet farther than that, the vertex is the foot of its
+/// places on the axis, where the legs part ([`turns_apart`], PF7330).
 ///
 /// Where it passes only because of places short of the axis by less than the zone between
 /// two arcs, those arcs' walls snap to the horn torus there instead (the 12-12 ruling: a gap
@@ -3213,6 +3240,9 @@ fn turns(
         // that may snap to the horn torus
         let before = outer.get((j + outer.len() - 1) % outer.len().max(1));
         let between_arcs = arc2(s).is_some() && before.and_then(arc2).is_some();
+        let between_lines = [Some(s), before]
+            .iter()
+            .all(|s| matches!(s, Some(Segment::Line { .. })));
         let place = |k: usize| {
             sections
                 .get(k % sections.len().max(1))
@@ -3255,6 +3285,8 @@ fn turns(
             // whether the vertex stays on the plane there of the leg before the run, or of the
             // path's cap; and after it
             let mut legs = [false; 2];
+            // whether it is the foot of its places on their one axis, between two legs
+            let mut on_foot = false;
             let point = if whole {
                 at
             } else if let Some((foot, axis)) = about {
@@ -3322,6 +3354,23 @@ fn turns(
                             }
                         }
                     }
+                    // Between two legs that meet too far off for the test below (a turn near a
+                    // half one: `e / cos(theta / 2)` from the axis), the foot its places turn
+                    // about, which its whole trace keeps `e` from (PF7330). The legs' edges
+                    // leave their planes for it by no more than `e`, and say so.
+                    (Some(Run::Arc { foot, axis, .. }), false, false)
+                        if !spread_of(met)?.passes(zone) =>
+                    {
+                        let f = foot + axis * axis.dot(at - foot);
+                        // (an arc's own wall has no way to say so)
+                        on_foot = between_lines && turns_apart(runs, sections, (a, b), f, zone);
+                        if on_foot {
+                            legs = [false; 2];
+                            f
+                        } else {
+                            met
+                        }
+                    }
                     _ => met,
                 }
             };
@@ -3378,6 +3427,8 @@ fn turns(
                     (p - Point3::ORIGIN).length() + (foot - Point3::ORIGIN).length(),
                 );
                 let rho = (point - centre).length();
+                // on the foot no lines meet: the ring round it is all the trace
+                let off = off && !on_foot;
                 far = far.max(if off { rho.max(e / half) } else { rho } + e);
                 let snaps_here = off && between_arcs && e < zone;
                 snapped = snapped.max(
@@ -3426,10 +3477,23 @@ fn turns(
                     Some(&Run::Arc { foot, axis, .. }) => (foot, axis),
                     _ => return Err(MakeError::Defect(Defect::Interval)),
                 };
-                let moved = (point - at, spread, about.is_some());
+                let moved = (point - at, spread, about.is_some() || on_foot);
+                // the legs whose planes it left thin out along their length too
+                let beside = [(a + n - 1) % n, b % n].into_iter().zip(legs);
+                let mut carried = 0.0;
+                for (leg, on) in beside {
+                    let stands = if leg == b % n {
+                        closed || b < n
+                    } else {
+                        closed || a > 0
+                    };
+                    if stands && !on && matches!(runs.get(leg), Some(Run::Line)) {
+                        carried += (place(leg + 1)?.at - place(leg)?.at).length();
+                    }
+                }
                 let near = |k: usize| flag(a, k % outer.len().max(1));
                 let (removed, thickest) =
-                    collapsed(outer, j, near, place(a)?, axis_of, theta, moved)?;
+                    collapsed(outer, j, near, place(a)?, axis_of, (theta, carried), moved)?;
                 // PF3464: a lone bend's vertex short of the axis by the zone or more (its
                 // edge under the zone across, `lone_short`) moves a segment whose other end
                 // stays by a sliver as thick as the zone: not thinner than the resolution,
@@ -3471,6 +3535,43 @@ fn turns(
         }
     }
     Ok((out, snaps))
+}
+
+/// Whether the arc pieces `a..b` between two legs turn about one axis, through `f`, by less than a
+/// half turn in all, and the legs part: the end of each stands more than the zone from the other's
+/// line, so that two edges from one point on the axis are two (PF7330).
+fn turns_apart(
+    runs: &[Run],
+    sections: &[Place],
+    (a, b): (usize, usize),
+    f: Point3,
+    zone: f64,
+) -> bool {
+    let (n, m) = (runs.len().max(1), sections.len().max(1));
+    let (mut theta, mut first) = (0.0, None);
+    for k in a..b {
+        let Some(&Run::Arc {
+            foot, axis, angle, ..
+        }) = runs.get(k % n)
+        else {
+            return false;
+        };
+        let w = f - foot;
+        let off = (w - axis * w.dot(axis)).length();
+        let magnitudes = (f - Point3::ORIGIN).length() + (foot - Point3::ORIGIN).length();
+        if *first.get_or_insert(axis) != axis || keeps_off_axis(off, magnitudes) {
+            return false;
+        }
+        theta += angle;
+    }
+    let part = |leg: usize| {
+        let ends = (sections.get(leg % m), sections.get((leg + 1) % m));
+        let (Some(Run::Line), (Some(from), Some(to))) = (runs.get(leg), ends) else {
+            return false;
+        };
+        (to.at - from.at).length() * fmath::sin(theta) > zone
+    };
+    theta < PI && part((a + n - 1) % n) && part(b % n)
 }
 
 /// How far a turned vertex stands from its run's places (`spread`, the most from any), and
@@ -3578,7 +3679,8 @@ fn horn_circle(t: &Torus, centre: Point3) -> Result<(Point3, f64), MakeError> {
 /// `theta R l |sin a| w` (`w` 1 or 1/2) and its `bound` that times `spread`, under
 /// `area x resolution` as the band is (for a lone bend's square: the strip of width `w`
 /// past the axis by `e`, `area = theta w e`, `bound = theta w e^2` for the exact wedge
-/// `theta w e^2 / 2`). With it, the thickest sliver of a segment whose far end does not
+/// `theta w e^2 / 2`). A leg the vertex left the planes of (`carried`, the length of such legs)
+/// holds the same slivers along it. With it, the thickest sliver of a segment whose far end does not
 /// turn in place (`spread |sin a|`; `turns` reads it for a lone bend, PF3464).
 fn collapsed(
     outer: &[Segment],
@@ -3586,7 +3688,7 @@ fn collapsed(
     near: impl Fn(usize) -> bool,
     place: &Place,
     (foot, axis): (Point3, Vec3),
-    theta: f64,
+    (theta, carried): (f64, f64),
     (d, spread, exact): (Vec3, f64, bool),
 ) -> Result<(Removed, f64), MakeError> {
     let m = outer.len();
@@ -3621,7 +3723,7 @@ fn collapsed(
             let g = arc2(s).ok_or(MakeError::Defect(Defect::Interval))?;
             (off(g.centre) + g.radius, g.radius * g.sweep.abs(), 1.0)
         };
-        area += theta * (r + spread) * l * sin * w;
+        area += (theta * (r + spread) + carried) * l * sin * w;
         if !near(far) {
             thickest = thickest.max(spread * sin);
         }
@@ -4318,6 +4420,16 @@ impl<'p, 'd> Build<'p, 'd> {
                 .is_some_and(Option::is_none)
     }
 
+    /// Records that face `f` stands in for a wall within the resolution of it, `r` what lies
+    /// between them, and warns of it.
+    fn leave_out(&mut self, f: FaceId, r: Removed) {
+        self.asm.note_removed(r);
+        self.warnings.push(Warning {
+            entity: Entity::Face(f),
+            kind: WarningKind::FeatureRemoved { how: r.how },
+        });
+    }
+
     /// The first section, going back from `k`, that has what `same(piece)` says each arc
     /// piece passed over leaves where it was: a vertex or edge on its axis.
     fn first_section(&self, k: usize, same: impl Fn(usize) -> bool) -> usize {
@@ -4539,11 +4651,7 @@ impl<'p, 'd> Build<'p, 'd> {
                 for i in 0..n {
                     let face = self.wall(p, l, i)?;
                     if let (Some(&r), &Wall::Face(f)) = (self.plan.removed.get(&(p, l, i)), &face) {
-                        self.asm.note_removed(r);
-                        self.warnings.push(Warning {
-                            entity: Entity::Face(f),
-                            kind: WarningKind::FeatureRemoved { how: r.how },
-                        });
+                        self.leave_out(f, r);
                     }
                     let (at, part) = self
                         .plan

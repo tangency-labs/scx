@@ -323,7 +323,7 @@ pub(crate) fn leaves_read(
                     continue;
                 }
                 stop.check()?;
-                // a round's rail along its face's far edge leaves the face where that edge ends
+                // a rail along its face's far edge leaves the face where that edge ends
                 if let Some(l) = at_far_end(body, run, j, end, *bracket, budget, stop)? {
                     out.read.push(l);
                     continue;
@@ -381,8 +381,8 @@ pub(crate) fn leaves_read(
 /// down onto a round of the front) the rail meets it twice, either side of `w`, the two one
 /// double root where the round is exactly as wide as the face.
 ///
-/// Read only where the rail is proved a line ([`Wedge::of`]: a round of one radius between two
-/// planes along a line; a chamfer's rail and any other are crossed as every rail is), on the
+/// Read only where the rail is proved a line ([`Wedge::of`]: a round of one radius, or a chamfer
+/// of constant offsets (row `PF7133`), between two planes along a line), on the
 /// face at `w` as the trace read it ([`crate::far_edge::Left::on_face`]), and the surface across
 /// a plane or a cylinder. The crossing is then closed form ([`Wedge::crossing`]) and
 /// [`Leave::t`] and [`Leave::bound`] enclose it, or where the stored rail is not proved to meet

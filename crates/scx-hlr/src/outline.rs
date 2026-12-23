@@ -48,6 +48,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::{Cx, Event, Trace};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
@@ -59,7 +60,7 @@ use scx_num::vector3d::UnitVec3;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::Curve2;
-use scx_surface::CurveSurfaceHit;
+use scx_surface::{CurveSurfaceHit, Surface};
 
 pub mod sampled;
 
@@ -92,7 +93,8 @@ pub struct Outline {
     /// known.
     pub undecided: Vec<EdgeUndecided>,
     /// The proofs the outline owes: [`Owed::OutlineSampled`] when an edge of a face with no
-    /// closed form was sampled ([`sampled`]).
+    /// closed form was sampled ([`sampled`]), [`Owed::OffsetFit`] when a face was read through a
+    /// net that states an estimate.
     pub owed: Vec<Owed>,
 }
 
@@ -157,11 +159,25 @@ pub enum OutlineUndecided {
 /// refuses a query; [`HlrError::Curve`] when a curve's coordinates overflow.
 pub fn outline(body: &Brep, view: &View, cx: &mut Cx<'_>) -> Result<Outline, HlrError> {
     let mut budget = cx.budget();
-    let found = of_body(&mut Faces::new(body), view, &mut budget, cx.stop, cx.trace)?;
+    let mut faces = Faces::new(body, cx.settings.proofs);
+    let mut found = of_body(&mut faces, view, &mut budget, cx.stop, cx.trace)?;
     for &o in &found.owed {
         cx.scratch.owe(o, None);
     }
+    found.owed.extend(net_owed(body, cx));
     Ok(found)
+}
+
+/// [`Owed::OffsetFit`] where a drawing of `body` that skips proofs reads a face through a net
+/// that states an estimate, noted on `cx` as deferred (row PF7071; under Prove the estimate is
+/// proved first, [`scx_surface::read_as`]).
+pub(crate) fn net_owed(body: &Brep, cx: &mut Cx<'_>) -> Option<Owed> {
+    let proofs = cx.settings.proofs;
+    let stated = |f: Face<'_>| matches!(f.surface(), Surface::Procedural(p) if p.stated_estimate(proofs).is_some());
+    if !body.faces().any(stated) {
+        return None;
+    }
+    cx.defer_at(Owed::OffsetFit, None).deferred()
 }
 
 /// Which way a face's normal out of the material lies against its surface's natural one.
@@ -202,16 +218,24 @@ type Placed<T> = Result<T, OutlineUndecided>;
 /// material side, which do not depend on the view.
 pub(crate) struct Faces<'a> {
     body: &'a Brep,
+    /// How a face's net is read where it states an estimate ([`scx_surface::read_as`]).
+    proofs: Proofs,
     states: BTreeMap<FaceId, Result<FaceState<'a>, Why>>,
 }
 
 impl<'a> Faces<'a> {
     /// None found yet.
-    pub(crate) const fn new(body: &'a Brep) -> Self {
+    pub(crate) const fn new(body: &'a Brep, proofs: Proofs) -> Self {
         Self {
             body,
+            proofs,
             states: BTreeMap::new(),
         }
+    }
+
+    /// How a face's net is read.
+    pub(crate) const fn proofs(&self) -> Proofs {
+        self.proofs
     }
 
     /// The body.
@@ -229,7 +253,8 @@ impl<'a> Faces<'a> {
         Ok(match self.states.entry(face.id()) {
             Entry::Occupied(slot) => slot.into_mut(),
             Entry::Vacant(slot) => {
-                slot.insert(FaceState::of(face, self.body.resolution(), budget, stop)?)
+                let res = self.body.resolution();
+                slot.insert(FaceState::of(face, res, self.proofs, budget, stop)?)
             }
         })
     }
@@ -482,12 +507,12 @@ fn cuts_of(
     let id = s.face.id();
     let frames: Vec<Frame> = match &s.quadric.surface {
         // A NURBS edge's crossings with the contour are found along it.
-        scx_surface::Surface::Torus(t)
+        Surface::Torus(t)
             if matches!(rim.curve, Curve::Nurbs(_)) && !contour::nurbs_on_circle(rim, t) =>
         {
             return contour::nurbs_edge::crossings(rim, t, view, budget, stop);
         }
-        scx_surface::Surface::Torus(t) => match contour::edge_planes(rim, t, view) {
+        Surface::Torus(t) => match contour::edge_planes(rim, t, view) {
             Ok(f) => f,
             Err(u) => return Ok(Err(u)),
         },
@@ -527,6 +552,7 @@ impl<'a> FaceState<'a> {
     pub(crate) fn of(
         face: Face<'a>,
         res: Resolution,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Result<Self, Why>, HlrError> {
@@ -534,6 +560,7 @@ impl<'a> FaceState<'a> {
             face,
             res,
             omitted: &|_| false,
+            proofs,
             budget,
             stop,
         };

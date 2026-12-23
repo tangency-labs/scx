@@ -594,7 +594,8 @@ pub(crate) fn shells(
             }
         }
         let known = signs(&sides, &sets, &all);
-        pinch::nest(&mut m.draft, &all, &mirrored, &known, doc, budget, stop)?;
+        let under = (doc, m.proofs);
+        pinch::nest(&mut m.draft, &all, &mirrored, &known, under, budget, stop)?;
         unused(m, &claimed);
     }
     Ok(())

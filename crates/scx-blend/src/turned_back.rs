@@ -115,16 +115,20 @@ const RUN_ON_SIN: f64 = 0.008_726_535_498_373_935;
 
 /// Row `PF1863` (the pin's `side_edgeuse_across_end_face_run_on`, `blend_corner/end.rs`, and
 /// its `end_face_run_on_rail_face`, `fillet_geom/p2.rs`, #23834): whether the end face `P` of
-/// a turned-back end `tb` runs on tangentially past `W` into a face `H`, so that a convex round
+/// a turned-back end `tb` runs on tangentially past `W` into a face `H`, so that a convex blend
 /// does not turn back there. At `W` stand exactly three edges: `E`, `N` between the rail's
 /// support `S` and `H`, and `T` between `P` and `H`. `S` meets `H` at a sharp `N` (by the pin's
 /// fillet tangency; where `N` is tangent the rail rolls over it, which is not this end), and `P`
 /// runs on into `H` across `T` within the kernel's angle tolerance. `P` and `H` are then one
-/// smooth surface there: a convex round takes material off up to it, so its rail ends on `N`
-/// (the plan's leave onto `H`) and the round is cut by `H` and `P` in turn ([`crate::corner::end_chain`]).
-/// A concave round adds material only up to `P`'s plane, which `H` does not bound, and a
-/// chamfer keeps its end as before (the pin's conditions): `false` for those (`convex_round`
-/// unset).
+/// smooth surface there: a convex blend takes material off up to it, so its rail ends on `N`
+/// (the plan's leave onto `H`) and the blend is cut by `H` and `P` in turn ([`crate::corner::end_chain`]).
+/// A concave blend adds material only up to `P`'s plane, which `H` does not bound: `false` there
+/// (`convex` unset), the pin's condition.
+///
+/// Row `PF7133`: a chamfer runs on as a round does, where the pin's rule here is for rounds
+/// only. solidcore-ops builds the chamfer of #23834's rib run on too, but leaves a column's
+/// standing above the round its side runs down to, or refuses it (docs/12
+/// `chamfer-stops-above-the-face-its-end-runs-on-into`).
 ///
 /// A face whose foot at `W` is refused is read as not tangent, the pin's
 /// `check_tangential_edgeuse_at_vertex` failing to `FALSE` (RD18, [`crate::corner::tangent_at`]):
@@ -137,13 +141,13 @@ const RUN_ON_SIN: f64 = 0.008_726_535_498_373_935;
 pub(crate) fn end_face_runs_on(
     body: &Brep,
     tb: &TurnedBack,
-    convex_round: bool,
+    convex: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<crate::retried::Retried<bool>, crate::TraceError> {
     use crate::retried::Retried;
     let no = Ok(Retried::clean(false));
-    if !convex_round || tb.along.is_some() {
+    if !convex || tb.along.is_some() {
         return no;
     }
     let Some(w) = body.vertex(tb.far) else {

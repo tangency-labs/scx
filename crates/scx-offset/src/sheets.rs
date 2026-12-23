@@ -13,10 +13,11 @@
 //! structure of the pair (both on the axis, a ruling, a meridian), refused by name otherwise
 //! (`certified_image`). The pcurves are
 //! then the exact ones of [`Draft::exact_loops`](scx_brep::Draft::exact_loops) on the new
-//! surface. The sheets are joined by [`scx_stitch::stitch_within`] the caller's tolerance, as
-//! the pin stitches them: faces whose offsets meet along an edge within it (neighbours moved
-//! to the same place, or across a hairline kink) keep sharing it, across a sharp edge they
-//! come apart, and a set of faces that closes up is a solid.
+//! surface. The sheets are joined by [`scx_stitch::stitch_along`] the edges their faces share
+//! in the body, within the caller's tolerance: neighbours whose images of such an edge meet
+//! within it (moved to the same place, or across a hairline kink) keep sharing it, across a
+//! sharp edge they come apart, and a set of faces that closes up is a solid. Edges that only
+//! come to lie on each other are not joined.
 //!
 //! A face whose offset is the [`Defined`](Route::Defined) or [`Identity`](Route::Identity)
 //! route is on a procedural offset: each edge's image is the certified cubic fit of
@@ -45,7 +46,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{
-    NoItems, SolidFault, StitchError, StitchRefusal, StitchReport, Want, stitch_within,
+    NoItems, Seam, SolidFault, StitchError, StitchRefusal, StitchReport, Want, stitch_along,
 };
 
 use scx_surface::{Surface, UvMap, revolution_axis};
@@ -317,8 +318,12 @@ fn absent() -> OffsetSheetsError {
 
 /// The faces `asks` of `body` copied out at their distances (away from the material, as
 /// [`offset_surfaces`]) as one body: each on its offset surface, its edges moved with it, the
-/// results joined and stitched where their edges lie within `aim` (the document's
-/// coincidence at least), as the pin stitches them at the caller's tolerance.
+/// results joined and sewn along the edges the faces share in `body`, each where its images
+/// on them lie within `aim` of each other (the document's coincidence at least).
+///
+/// Which edges are sewn follows from `body`'s own edges, never from where the moved ones happen
+/// to lie: free edges that land on each other, and a face that lands on another, are left as
+/// they are (PF7474, the pin's #33587).
 ///
 /// Neighbours moved to the same place along their shared edge keep sharing it, and so do
 /// neighbours across a kink whose offsets' edges lie within `aim` (a sheet kinked 5e-4 rad,
@@ -357,7 +362,8 @@ pub fn offset_sheets(
     let mut budget = cx.budget();
     // The pin stitches the offsets at the caller's tolerance, the body's own at least
     // (SolidCraft's `kernel-solidcore surfaces::offset_faces`: `stitched_offsets(..,
-    // tolerance.max(brep.tolerance))`, `StitchFaces` at that tolerance): a hairline kink's
+    // tolerance.max(brep.tolerance))`, `StitchFaces` at that tolerance), and undoes what that
+    // sews off the sources' shared edges (its `Sewing`, #33587): a hairline kink's
     // offsets, apart by about the distance times the angle, are one edge again (PF5869).
     let sew = Length::from_mm(aim);
     let aim = aim.min(body.resolution().approx().mm());
@@ -365,21 +371,37 @@ pub fn offset_sheets(
         offset_surfaces(body, asks, aim, &mut budget, cx.stop).map_err(OffsetSheetsError::Faces)?;
     let mut sheets = Vec::with_capacity(made.len());
     let mut sheet_faces = Vec::with_capacity(made.len());
+    // Each source edge's image on each sheet that has it.
+    let mut images: BTreeMap<EdgeId, Vec<(usize, EdgeId)>> = BTreeMap::new();
     for (k, m) in made.iter().enumerate() {
         // The first sheet answers for the features `body` left out; the stitch carries them
         // to the result (PF2821).
-        let (sheet, face) = sheet_of(body, m, aim, k == 0, *cx.doc, &mut budget, cx.stop)?;
+        let (sheet, face, edges) = sheet_of(body, m, aim, k == 0, *cx.doc, &mut budget, cx.stop)?;
+        for (source, image) in edges {
+            images.entry(source).or_default().push((k, image));
+        }
         sheets.push(sheet);
         sheet_faces.push(face);
     }
+    // The images of one edge on the faces it joined, and nothing else, are sewn: a moved edge
+    // or corner that comes to lie on another face's is an accident of the distance (#33587).
+    let mut seams = Vec::new();
+    for on in images.values() {
+        for (n, &(i, a)) in on.iter().enumerate() {
+            seams.extend(on.iter().skip(n + 1).map(|&(j, b)| Seam {
+                sheets: [i, j],
+                edges: [a, b],
+            }));
+        }
+    }
     let refs: Vec<&Brep> = sheets.iter().collect();
-    let (stitched, closed) = match stitch_within(&refs, sew, Want::Solid, cx) {
+    let (stitched, closed) = match stitch_along(&refs, &seams, sew, Want::Solid, cx) {
         Ok(s) => (s, true),
         Err(StitchError::Refused(StitchRefusal::NotSolid {
             why: SolidFault::Open,
             ..
         })) => (
-            stitch_within(&refs, sew, Want::Sheets, cx)
+            stitch_along(&refs, &seams, sew, Want::Sheets, cx)
                 .map_err(|e| OffsetSheetsError::Stitch(Box::new(e)))?,
             false,
         ),
@@ -416,7 +438,7 @@ fn result_face(changes: &Changes, i: usize, sheet_face: FaceId) -> Option<FaceId
 }
 
 /// The face `made` of `body` as a sheet of one face on its offset surface, its edges moved
-/// with it; the sheet and the face's id in it. The `first` sheet carries the features `body`
+/// with it; the sheet, the face's id in it and each source edge's image there. The `first` sheet carries the features `body`
 /// left out.
 fn sheet_of(
     body: &Brep,
@@ -426,7 +448,7 @@ fn sheet_of(
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Brep, FaceId), OffsetSheetsError> {
+) -> Result<(Brep, FaceId, BTreeMap<EdgeId, EdgeId>), OffsetSheetsError> {
     let route = made.offset.route;
     let source = body.face(made.face).ok_or_else(absent)?;
     let rec = source.record();
@@ -516,11 +538,12 @@ fn sheet_of(
     let face = sheet
         .draft
         .add_face(FaceRecord::new(surface, [shell, shell], records))?;
+    let edges = std::mem::take(&mut sheet.edges);
     let (sheet, _) = sheet
         .draft
         .finish(&doc)
         .map_err(|u| OffsetSheetsError::Defect(Box::new(DefectCause::Finish(u.cause))))?;
-    Ok((sheet, face))
+    Ok((sheet, face, edges))
 }
 
 /// A sheet being written: its draft and the source's vertices and edges as the draft has

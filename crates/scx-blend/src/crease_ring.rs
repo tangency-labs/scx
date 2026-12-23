@@ -2294,7 +2294,13 @@ fn creases(
     let sbox = sheet.bounding_box().ok_or_else(not_exact)?;
     // The sheet is procedural (the rolling ball's); the march takes it as the net read within
     // the zone, its gap carried as the operand's accuracy.
-    let (net, gap) = scx_surface::read_as(sf.surface(), &rbox, res.zone().mm());
+    let (zone, proofs) = (res.zone().mm(), cx.settings.proofs);
+    let (net, gap) = scx_surface::read_as(sf.surface(), &rbox, zone, proofs, budget, cx.stop)
+        .map_err(|e| match e {
+            scx_surface::SurfaceError::Exhausted(x) => InsertError::Exhausted(x),
+            scx_surface::SurfaceError::Stopped => InsertError::Stopped,
+            _ => not_exact(),
+        })?;
     let [top, _] = t.faces;
     let rail = &face.rails[0];
     let edges_of = |f: FaceId| -> Vec<EdgeId> {

@@ -1894,10 +1894,11 @@ impl<'a> Assembler<'a> {
             SolidOrSheet::Sheet => {
                 for plan in &self.shells {
                     let s = self.draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
-                    if plan.role == ShellRole::Model {
+                    if matches!(plan.role, ShellRole::Model | ShellRole::Surface) {
                         // A model's shell that closes beside its sheets
-                        // ([`Self::model_closure`]): material of its own, a lump.
-                        let region = self.draft.add_region(true)?;
+                        // ([`Self::model_closure`]): material of its own, a lump; or a
+                        // closed surface, round a region that holds none.
+                        let region = self.draft.add_region(plan.role == ShellRole::Model)?;
                         let m = self.draft.add_shell(ShellRecord::new(region))?;
                         out.push(ShellPair {
                             out: s,
@@ -2444,10 +2445,12 @@ impl<'a> Assembler<'a> {
     /// edge (a whole sphere's face) closes, as the pin counts. The uses are counted on the
     /// faces as read, before a sheet's crowded edges get copies of their own
     /// ([`Self::sheet_copies`]). A body whose every shell closes is a solid, its shells outer
-    /// shells, lumps of their own. Faces built apart to be sewn (`join`) are sheets: the
+    /// shells, lumps of their own. A closed surface's shell ([`ShellRole::Surface`]) is counted
+    /// the same way, and keeps its role where it closes. Faces built apart to be sewn (`join`) are sheets: the
     /// sewing decides.
     fn model_closure(&mut self) {
-        if !self.shells.iter().any(|s| s.role == ShellRole::Model) {
+        let counted = |s: &ShellSpec| matches!(s.role, ShellRole::Model | ShellRole::Surface);
+        if !self.shells.iter().any(counted) {
             return;
         }
         // perf: each surface model's build pays this pass (one count over its faces' uses),
@@ -2471,7 +2474,7 @@ impl<'a> Assembler<'a> {
             open.fill(true);
         }
         for (plan, &open) in self.shells.iter_mut().zip(&open) {
-            if plan.role == ShellRole::Model && open {
+            if counted(plan) && open {
                 plan.role = ShellRole::Sheet;
             }
         }

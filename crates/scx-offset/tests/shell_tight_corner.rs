@@ -2,8 +2,8 @@
 //! Parts with tight corners (row PF971, the pin's
 //! `tight_corner_filleted_parts_shell_in_both_directions`, research 88 "offset-gaps port
 //! slice 5 as built"): a 40 x 20 x 20 box with its upright edges rounded 2 and then its top
-//! edges 5, so each top corner is bridged by a rational biquadratic patch closing to a pole
-//! (the tight corner, PF102), and the #17346 pocket (the box less a 20 x 10 x 10 cut, its
+//! edges 5, so each top corner is the ball of 2 rolled along the crease of the 5 rounds, a rational
+//! patch closing to a pole (the tight corner, PF102 and PF7558), and the #17346 pocket (the box less a 20 x 10 x 10 cut, its
 //! upright edges 2 and its floor's edges 5). A shell reads their rounds first: the rails
 //! running into a patch's pole are proved tangent (`scx_surface::seam_angle`'s cones cut
 //! along the collapsed side), where they ran the budget out before.
@@ -32,6 +32,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, Route, offset_sheets, shell};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_testkit::tight_corner::holds;
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -231,19 +232,19 @@ fn rel(a: f64, b: f64) -> f64 {
 }
 
 /// The pin's `tight_corner_filleted_parts_shell_in_both_directions`: both parts shelled 1 in
-/// and out, open at the bottom, are solids whose walls are within 1e-4 of the rounded
-/// boxes' closed forms with every radius moved by the wall (the tight corners differ), whose
-/// two walls' mean is the closed form of the Steiner formula with the Gauss-Bonnet term
-/// (`A + 6 - 2 pi / 3` for the pocket, `A + 2 pi / 3` for the box, `A` the closed part's
-/// area), and whose corners' departures from the closed forms match between the two parts
-/// (two concave corners against four convex ones, the normal turned).
+/// and out, open at the bottom, are solids whose walls are the rounded boxes' own volumes with
+/// every radius moved by the wall, the corners too: the offset of the band a ball of 2 leaves is
+/// the band of the ball of 1 or 3 on the same way (row `PF7558`; the pin's patch is no ball's, so
+/// its walls are within 1e-4 of these forms only). The two walls' mean is the closed form of the
+/// Steiner formula with the Gauss-Bonnet term (`A + 6 - 2 pi / 3` for the pocket, `A + 2 pi / 3`
+/// for the box, `A` the closed part's area).
 #[test]
 fn tight_corner_parts_shell_in_both_directions() {
     let quarter = 1.0 - 0.25 * PI;
     let v_concave = |lx: f64, ly: f64, lz: f64, px: f64, py: f64, pz: f64, r: f64, big: f64| {
         let base = lx * ly * lz - px * py * pz + 2.0 * pz * quarter * r * r;
         let straight = (px + 2.0 * py - 4.0 * big) * quarter * big * big;
-        let corners = 2.0 * (big / 3.0) * (big * big - quarter * r * r);
+        let corners = 2.0 * holds(big, r, PI / 2.0);
         base + straight + corners
     };
     let vk0 = v_concave(40.0, 20.0, 20.0, 20.0, 10.0, 10.0, 2.0, 5.0);
@@ -254,7 +255,7 @@ fn tight_corner_parts_shell_in_both_directions() {
     let v_convex = |lx: f64, ly: f64, lz: f64, r: f64, big: f64| {
         let base = lx * ly * lz - 4.0 * lz * quarter * r * r;
         let straight = (2.0 * (lx + ly) - 8.0 * big) * quarter * big * big;
-        let corners = 4.0 * (big / 3.0) * (big * big - quarter * r * r);
+        let corners = 4.0 * holds(big, r, PI / 2.0);
         base - straight - corners
     };
     let vc0 = v_convex(40.0, 20.0, 20.0, 2.0, 5.0);
@@ -268,7 +269,7 @@ fn tight_corner_parts_shell_in_both_directions() {
     let kw = [wall(&pocket, -1.0), wall(&pocket, 1.0)];
     for (w, v) in kw.iter().zip(vk) {
         assert!(0.0 < *w && *w < whole);
-        assert!(rel(*w, v) < 1e-4, "{w} against {v}");
+        assert!(rel(*w, v) < 1e-7, "{w} against {v}");
     }
     let steiner = surface_area(&pocket) - 40.0 * 20.0 + 6.0 - (2.0 / 3.0) * PI;
     let mean = 0.5 * (kw[0] + kw[1]);
@@ -279,26 +280,12 @@ fn tight_corner_parts_shell_in_both_directions() {
     let cw = [wall(&rounded, -1.0), wall(&rounded, 1.0)];
     for (w, v) in cw.iter().zip(vc) {
         assert!(0.0 < *w && *w < whole);
-        assert!(rel(*w, v) < 1e-4, "{w} against {v}");
+        assert!(rel(*w, v) < 1e-7, "{w} against {v}");
     }
     let floor = 40.0 * 20.0 - 4.0 * quarter * 4.0;
     let steiner = surface_area(&rounded) - floor + (2.0 / 3.0) * PI;
     let mean = 0.5 * (cw[0] + cw[1]);
     assert!(rel(mean, steiner) < 1e-6, "{mean} against {steiner}");
-
-    // Two concave corners against four convex ones, the normal turned.
-    let (k_in, k_out) = (kw[0] - vk[0], kw[1] - vk[1]);
-    let (c_in, c_out) = (cw[0] - vc[0], cw[1] - vc[1]);
-    assert!(
-        (k_in - 0.5 * c_out).abs() < 1e-3,
-        "{k_in} against {}",
-        0.5 * c_out
-    );
-    assert!(
-        (k_out - 0.5 * c_in).abs() < 1e-3,
-        "{k_out} against {}",
-        0.5 * c_in
-    );
 }
 
 /// The pin's `tight_corner_face_offsets_in_both_directions`: a tight-corner patch copied out
@@ -369,4 +356,33 @@ fn tight_corner_face_offsets_in_both_directions() {
         rel(k_out, c_in) < 1e-6,
         "concave(0.5) {k_out} against convex(-0.5) {c_in}"
     );
+}
+
+/// The block (uprights of 2, top of 5) shelled inward: by 1.5 the corners inside are the ball of
+/// 0.5, which the pin's patch folds before (row `PF7558`). By 2 the ball comes to nothing and by
+/// more there is none: the corner is the top rounds' crease, never a face with no area. A wall
+/// next to that or past it is refused, or the body with the uprights sharp.
+#[test]
+fn a_wall_near_the_corner_s_radius_is_right_or_refused() {
+    let quarter = 1.0 - 0.25 * PI;
+    let rounded = convex();
+    let whole = vol(&rounded);
+    let open = bottom(&rounded);
+    for (t, builds) in [(1.5, true), (1.99, false), (2.0, false), (2.5, false)] {
+        let (r, big) = ((2.0_f64 - t).max(0.0), 5.0 - t);
+        let (x, y, z) = (40.0 - 2.0 * t, 20.0 - 2.0 * t, 20.0 - t);
+        let inside = x * y * z
+            - 4.0 * z * quarter * r * r
+            - (2.0 * (x + y) - 8.0 * big) * quarter * big * big
+            - 4.0 * holds(big, r, PI / 2.0);
+        with_cx(|cx| {
+            let made = shell(&rounded, &[open], mm(-t), Join::Extend, cx);
+            assert!(made.is_ok() || !builds, "{t}: {:?}", made.err());
+            let Ok(made) = made else { return };
+            let found = scx_check::check(&made.body, cx, Scope::Full).unwrap();
+            assert!(found.is_clean(), "{t}: {:?}", found.list);
+            let (got, want) = (vol(&made.body), whole - inside);
+            assert!(rel(got, want) < 1e-7, "{t}: {got} against {want}");
+        });
+    }
 }

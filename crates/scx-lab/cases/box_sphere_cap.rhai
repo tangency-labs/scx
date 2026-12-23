@@ -55,8 +55,11 @@
 //   Centred, R < a sqrt 2: 6 whole rings, 13 faces, while the rings' edge lines on the ball stay
 //   apart: s up to 0.343 rounded and 0.143 chamfered at R 14; past that neighbouring rings cross
 //   and meet in a sharp line (row PF7129; the pin refuses): 20 faces, 12 once nothing is left of
-//   the ball. Not expected as a count: a kernel may keep a ring in
-//   two where the ball's seam crosses its circle (scx has 14 faces, the pin 16, the same solid).
+//   the ball. While they stay apart 13 faces and 21 edges are expected: where the ball's seam
+//   crosses a circle the ring is still one face (row PF7158, Brett's report 3a967623). By edges:
+//   two edge lines and a seam for each ring, one more where the ball's seam ends on an edge line,
+//   and that seam in two pieces. The pin keeps more (16 faces, 29 edges, the same solid; docs/12
+//   seam-split-blend-face).
 //   Off centre: a clean body only. The arcs beside a cube edge left sharp are then at unequal
 //   distances from the ball's centre, so their two blends end at different points of the edge.
 // The pin is the reference (scx and the pin agree to 1e-9 at R 15: round 0.5/1/2
@@ -176,6 +179,9 @@ if blend != "none" {
         } else {
             expect(out, #{ check: "clean" });
         }
+    } else if centred && !touch && left == 0 && past < 0.0 {
+        // whole rings that stay apart
+        expect(out, #{ check: "clean", faces: 13, edges: 21 });
     } else {
         expect(out, #{ check: "clean" });
     }

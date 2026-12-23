@@ -119,6 +119,12 @@ fn facts<'a>(
                     .map_or(Wall::None, |(_, a)| Wall::Ruled(a)),
                 0.0,
             ),
+            // the bound promised is proved: a sampled net's estimate is not one (row PF7071)
+            _ if p.pad_is_estimate() => (
+                Wall::Net(p.net()),
+                p.proved_gap(budget, cx.stop)
+                    .map_err(|e| BodyqError::of_surface(e, face))?,
+            ),
             _ => (Wall::Net(p.net()), p.bound()),
         },
         _ => (Wall::None, 0.0),

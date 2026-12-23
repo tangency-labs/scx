@@ -330,7 +330,7 @@ fn a_circular_block_round_is_certified_and_its_definition_is_the_face() {
         let chain = one_chain(out, &faces_of(&got));
         assert_eq!(chain.how(), Identified::Certified);
         let def = chain.definitions()[0].as_ref().unwrap();
-        assert_eq!(def.size(), DefSize::Constant(mm(r)));
+        assert_eq!(*def.size(), DefSize::Constant(mm(r)));
         assert_eq!(def.section(), Section::Circle);
         let (Surface::Cylinder(x), Surface::Cylinder(y)) = (
             def.exact().unwrap().surface(),
@@ -372,14 +372,14 @@ fn a_g2_block_round_is_read_from_its_stored_definition_and_round_trips() {
     assert!(!chain.closed());
     let def = chain.definitions()[0].clone().unwrap();
     assert_eq!(def.section(), g2());
-    assert_eq!(def.size(), DefSize::Constant(mm(2.0)));
+    assert_eq!(*def.size(), DefSize::Constant(mm(2.0)));
     let back = with_cx(|cx| remove(out, core::slice::from_ref(&chain), cx))
         .unwrap()
         .body;
     solid(&back);
     close(vol(&back), 1000.0);
     assert_eq!(back.faces().len(), 6);
-    let DefSize::Constant(radius) = def.size() else {
+    let DefSize::Constant(radius) = *def.size() else {
         panic!()
     };
     let again = BlendAsk {

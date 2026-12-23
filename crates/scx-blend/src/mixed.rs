@@ -46,6 +46,7 @@ pub(crate) mod algebra;
 pub(crate) mod concave_nxn;
 pub(crate) mod convex_nxn;
 mod flat_gap;
+pub(crate) mod rib_normal;
 pub(crate) mod round;
 pub(crate) mod tangent_sides;
 pub(crate) mod three_two;
@@ -833,6 +834,7 @@ fn finish(
         let on_face =
             pcurve_of(&side.curve, support, side.interval, res).map_err(CornerError::Pcurve)?;
         Ok::<_, CornerError>(Contact {
+            on_face_stands: None,
             face,
             curve: side.curve.clone(),
             over: side.interval,

@@ -375,10 +375,16 @@ pub(crate) fn one_point_set(
 /// ([`ROUND_OFF`] of its farthest coordinate).
 pub(crate) fn round_off(a: Face<'_>, b: Face<'_>) -> Option<(Extent3d, Resolution)> {
     let over = a.bounding_box()?.union(b.bounding_box()?);
+    Some((over, rounding(&over)?))
+}
+
+/// The rounding numbers over the box `over` agree within ([`ROUND_OFF`] of its farthest
+/// coordinate).
+pub(crate) fn rounding(over: &Extent3d) -> Option<Resolution> {
     let far = over
         .max_distance_to_point(Point3::new(0.0, 0.0, 0.0))
         .max(1.0);
-    Some((over, Resolution::new(Length::from_mm(ROUND_OFF * far))?))
+    Resolution::new(Length::from_mm(ROUND_OFF * far))
 }
 
 /// Whether face `f`, on `own`, has the same side out as `to` where `to` meets it: their
@@ -409,13 +415,17 @@ pub(crate) fn side_alike(
 /// approximation tolerance of it and has the same side out. A NURBS face is read over its
 /// `uv` box; a procedural one (a blend's net, row `PF5146`) by its net there, the gap of
 /// its points from the net's ([`scx_surface::Procedural::net_pad`], 0 for a blend's placed
-/// net) added to the bound. Any other kind: `None`.
+/// net) added to the bound. Any other kind, and a net that states an estimate: `None`.
 pub(crate) fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> {
     let kind = Analytic::of(to)?;
     let region = f.uv_box()?;
     let (whole, pad) = match f.surface() {
         Surface::Nurbs(_) => (f.surface().clone(), 0.0),
         Surface::Procedural(p) => {
+            // an estimate bounds nothing, in any mode (row PF7071): no caller asks of an offset
+            if p.pad_is_estimate() {
+                return None;
+            }
             let (net, pad) = p.net_over(&region)?;
             (Surface::Nurbs(Arc::clone(net)), pad)
         }

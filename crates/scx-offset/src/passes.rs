@@ -6,10 +6,11 @@
 
 use scx_brep::FaceId;
 use scx_brep::op::{Cx, Done};
+use scx_local::GapCause;
 use scx_local::passes::PassError;
 use scx_num::units::Length;
 
-use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
+use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, TopologyCause};
 use crate::join::Offset;
 
 pub(crate) use scx_local::passes::closes;
@@ -41,8 +42,11 @@ pub(crate) fn deleted(
 /// body [`OffsetDefect::Finish`], the deletion's own error [`OffsetError::Local`].
 fn offset_error(e: PassError) -> OffsetError {
     match e {
-        PassError::DoesNotClose { faces } => {
-            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces })
+        PassError::DoesNotClose { faces, closes } => {
+            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                faces,
+                cause: Some(TopologyCause::Gap(GapCause::FaceCloses { face: closes })),
+            })
         }
         PassError::Finish(cause) => OffsetError::Defect(OffsetDefect::Finish(cause)),
         PassError::Stopped => OffsetError::Stopped,

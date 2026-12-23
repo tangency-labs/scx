@@ -464,7 +464,9 @@ impl Rolling<'_> {
             );
             let pair = if first { [moved, held] } else { [held, moved] };
             let own = &self.blend;
-            let Ok(blend) = Blend::new(pair, own.spine().clone(), own.size(), own.section()) else {
+            let Ok(blend) =
+                Blend::new(pair, own.spine().clone(), own.size().clone(), own.section())
+            else {
                 continue;
             };
             budget.charge(1)?;

@@ -50,7 +50,7 @@ use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_alo
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, FaceId, RegionId};
 use scx_local::TANGENT_ANGLE;
-use scx_local::blend::stored_supports;
+use scx_local::blend::{Recognised, identify, stored_supports};
 use scx_num::units::Length;
 use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface, collapses_everywhere};
@@ -275,8 +275,9 @@ pub(crate) struct Dropped {
     /// cylinder (`crate::strip`, "Sectors of a band"), empty otherwise. Without its chamfer
     /// the cylinder is an ordinary corner round meeting the bottom in a sharp edge, which the
     /// second step deletes as any round; all at once, the gap spans the corner's sides, top and
-    /// bottom together and is not closed (row `PF4092`). Decided from the faces up front, not
-    /// after a refusal.
+    /// bottom together and is not closed (row `PF4092`). So too the chain of rounds that rides
+    /// on another round dropped ([`riding`], a top's rounds over rounded uprights): without it
+    /// the uprights end on the top. Decided from the faces up front, not after a refusal.
     pub(crate) first: BTreeSet<FaceId>,
 }
 
@@ -294,22 +295,82 @@ impl Dropped {
 ///
 /// # Errors
 ///
-/// Those of [`collapsing`].
+/// Those of [`collapsing`]; [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from a
+/// strip's proof.
 pub(crate) fn dropped(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Dropped, OffsetError> {
     let mut faces = collapsing(body, asks, cx)?;
-    let (strips, with_cylinder) = crate::strip::eliminated(body, asks);
+    let (strips, with_cylinder) = crate::strip::eliminated(body, asks, cx)?;
     // A sector goes with its cylinder only where that cylinder is dropped too.
-    let first = if with_cylinder.iter().any(|f| faces.contains(f)) {
+    let mut first = if with_cylinder.iter().any(|f| faces.contains(f)) {
         strips.clone()
     } else {
         BTreeSet::new()
     };
+    first.extend(riding(body, &faces, cx)?);
     faces.extend(strips);
     Ok(Dropped { faces, first })
+}
+
+/// The chains of `dropped` that ride on another round of it: one of their rounds turns about a
+/// circle and has a dropped round outside its chain as a support (the pin's
+/// `collapsed_round_rim`, #35793: the rounds of a box's top over its rounded uprights). The
+/// ball of such a chain rolled on a body whose uprights were rounded already, so the chain
+/// comes off first. A chain with a round that is not dropped gives no order.
+///
+/// Only one step of order is made. Where a chain named also carries another one (two chains each
+/// riding on the other, or a third riding on one that rides), none is named and all are deleted
+/// at once, as rounds with no order are: a longer line of chains would need a step for each.
+///
+/// # Errors
+///
+/// [`OffsetError::Local`] from the fillet reading.
+fn riding(
+    body: &Brep,
+    dropped: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let mut first = BTreeSet::new();
+    let mut under = BTreeSet::new();
+    // A straight round's supports are planes: only one about a circle rides on another.
+    let turned = |f: &FaceId| {
+        body.face(*f)
+            .is_some_and(|x| !matches!(x.surface(), Surface::Cylinder(_) | Surface::Plane(_)))
+    };
+    if dropped.len() < 2 {
+        return Ok(first);
+    }
+    // perf: one fillet reading for each chain with a round about a circle.
+    let mut read = BTreeSet::new();
+    for &f in dropped.iter().filter(|f| turned(f)) {
+        if read.contains(&f) {
+            continue;
+        }
+        let Recognised::Found(chain) = identify(body, f, cx).map_err(OffsetError::Local)? else {
+            continue;
+        };
+        let faces: BTreeSet<FaceId> = chain.faces().iter().copied().collect();
+        read.extend(faces.iter().copied());
+        let on: BTreeSet<FaceId> = chain
+            .supports()
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|g| dropped.contains(g) && !faces.contains(g))
+            .collect();
+        if !on.is_empty() && faces.is_subset(dropped) {
+            first.extend(faces);
+            under.extend(on);
+        }
+    }
+    if first.is_disjoint(&under) {
+        Ok(first)
+    } else {
+        Ok(BTreeSet::new())
+    }
 }
 
 /// The inward [`Join::Extend`] offset of `body` by `distance`, every face asked but `opened`,

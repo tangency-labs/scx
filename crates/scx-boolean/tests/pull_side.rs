@@ -7,7 +7,7 @@
 
 use core::f64::consts::FRAC_PI_2;
 
-use scx_bodyq::{BodyqError, BodyqRefusal, Catch, NormalsPast, Pull, PullFacts};
+use scx_bodyq::{BodyqError, BodyqRefusal, Catch, Lie, NormalsPast, Pull, PullFacts};
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
@@ -234,6 +234,9 @@ fn a_rod_faces_back_where_its_lowest_ruling_is_on_the_face() {
         let mut of_wall = f.iter().filter(|f| round(f.face)).map(|f| f.catch);
         of_wall.find(|c| *c != Catch::Free).unwrap_or(Catch::Free)
     };
+    let lies: Vec<_> = facts(&rod, &pull(Z)).iter().map(|f| f.lie).collect();
+    let count = |lie| lies.iter().filter(|l| **l == lie).count();
+    assert_eq!((count(Lie::RoundAcross), count(Lie::Along)), (1, 2));
     let Catch::FacesBack { at } = wall(&rod) else {
         panic!("{:?}", wall(&rod))
     };

@@ -13,7 +13,8 @@
 //!
 //! - **Regions and shells.** Region 0 is the kernel's outside. A closed shell (listed by two
 //!   regions) is two kernel shells, one in the region it encloses and one in the region around
-//!   it; an open, wire or vertex shell is one. A face's two sides are those shells: its normal
+//!   it; an open, wire or vertex shell is one, an open shell in pieces that share no vertex
+//!   one per piece ([`Draft::split_sheets`]). A face's two sides are those shells: its normal
 //!   side is the region that is not material (the surrounding one for a solid, the void for a
 //!   void), as the pin's `to_kernel` has it, turned by the oriented face's `forward`.
 //! - **Loops.** Loops are kept as written, relative to the surface's natural normal; the first
@@ -74,7 +75,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{
     Aim, Bracket, GapError, Short, Surface, SurfaceError, TOL_GAP_GAIN, curve_surface_gap_then,
-    pcurve_edge_gap,
+    pcurve_edge_gap, pcurve_of,
 };
 
 use crate::open::{Trust, measured};
@@ -146,7 +147,8 @@ pub struct Index {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShellIds {
     /// The shell in the region the record shell encloses (a closed shell), or the one shell
-    /// of an open, wire or vertex shell, in its region.
+    /// of an open, wire or vertex shell, in its region: of an open shell in pieces, the first
+    /// piece's (the shell of each other piece is after the record's shells, unnamed).
     pub inside: ShellId,
     /// A closed shell's other shell, in the region around it.
     pub outside: Option<ShellId>,
@@ -586,6 +588,12 @@ pub fn build_as(
             after,
         }));
     }
+    // An open shell whose faces share no vertex (a record's shell need not be connected; the
+    // pin takes it as it comes) is one kernel shell per piece, in the same region (PF7470).
+    // Under `Layout::Sheets` every shell is open and the stitch joins what meets.
+    draft
+        .split_sheets()
+        .map_err(|e| BuildError::at(Site::Body, BuildCause::TableFull(e)))?;
     if let Some(&first) = turned.first() {
         let ids: Vec<FaceId> = turned
             .iter()
@@ -1126,7 +1134,7 @@ fn write_loops(
     ends: &BTreeMap<EdgeId, [VertexId; 2]>,
     surface: &Surface,
     loops: &mut [Vec<(EdgeId, Sense)>],
-    (given, face, trust, heals): (&mut [Given], Option<Length>, Trust, &mut Vec<Accuracy>),
+    (given, face, trust, heals): (&mut Vec<Given>, Option<Length>, Trust, &mut Vec<Accuracy>),
     proofs: Proofs,
     raised: &mut Vec<Raise>,
     doc: Document,
@@ -1192,6 +1200,8 @@ fn write_loops(
                         kept_off_surface(draft, edge, surface, doc.resolution(), budget, stop)
                     && let Some(after) = measured(miss)
                     && let Some(rec) = draft.edge_mut(edge)
+                    // Never to less than it states: that holds on its other face too (PF7470).
+                    && rec.accuracy.as_ref().is_none_or(|r| r.acc < after.acc)
                 {
                     let acc = after.acc;
                     let before = rec
@@ -1211,6 +1221,9 @@ fn write_loops(
                 // The heal's raise (86 R22): a trim standing off a curve that lies on the
                 // surface is taken with the gap the writer measured as its use's bound, and
                 // the face written once more with it.
+                if !given.iter().any(|g| g.edge == edge) {
+                    given.extend(exact_givens(draft, edge, surface, loops, doc.resolution()));
+                }
                 let g = given
                     .iter_mut()
                     .find(|g| g.edge == edge && g.bound.is_none())
@@ -1218,10 +1231,45 @@ fn write_loops(
                 let after = measured(gap.upper()).ok_or(Written::Pcurve(e))?;
                 heals.push(after.acc);
                 g.bound = Some(after);
+                // The writer reads the bound only from a pcurve it is handed: a face of exact
+                // forms alone is not handed any before this (PF7470).
+                fitting = true;
             }
             Err(e) => return Err(Written::Pcurve(e)),
         }
     }
+}
+
+/// The uses of `edge` in `loops`, each with the exact form the writer finds for it on
+/// `surface`: for a heal's bound on a use the record's trim was not handed on for (an offset
+/// face whose saved form has its parameters swapped, PF7470). Empty where the edge has none.
+fn exact_givens(
+    draft: &Draft,
+    edge: EdgeId,
+    surface: &Surface,
+    loops: &[Vec<(EdgeId, Sense)>],
+    res: Resolution,
+) -> Vec<Given> {
+    let Some(EdgeShape::Curve { curve, interval }) =
+        draft.edge(edge).and_then(scx_brep::Edge::shape)
+    else {
+        return Vec::new();
+    };
+    let Ok(pcurve) = pcurve_of(curve, surface, *interval, res) else {
+        return Vec::new();
+    };
+    loops
+        .iter()
+        .flatten()
+        .filter(|&&(e, _)| e == edge)
+        .map(|&(edge, sense)| Given {
+            edge,
+            sense,
+            pcurve: pcurve.clone(),
+            interval: *interval,
+            bound: None,
+        })
+        .collect()
 }
 
 /// The tolerance (a diameter, mm) of the record face `f`, as the pin's import gives a face its

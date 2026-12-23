@@ -3132,7 +3132,19 @@ pub(super) fn local(
         let rim = fmath::sin((RIM_DEGREES as f64).to_radians());
         let r = ((claim + allowed) / rim).max(least);
         let zone = body.resolution().zone().mm();
-        return half_space::local([a, b], [sa, sb], k, vertex, v, gap, allowed, r, zone);
+        return half_space::local(
+            [a, b],
+            [sa, sb],
+            k,
+            vertex,
+            v,
+            gap,
+            allowed,
+            r,
+            zone,
+            budget,
+            stop,
+        );
     }
     let Some(mut at) = at_vertex(body, [a, b], [sa, sb], vertex, true, true) else {
         return Local::Open;

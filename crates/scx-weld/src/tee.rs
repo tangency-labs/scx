@@ -9,7 +9,7 @@
 //! are scx-bodyq's.
 
 use scx_bodyq::{
-    BodyqError, PointClass, classify_point, face_contains, face_normal_at, face_uv, pick,
+    BodyqError, PointClass, classify_point_under, face_contains, face_normal_at, face_uv, pick,
 };
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Entity, EntityKind, FaceId, Region};
@@ -144,9 +144,11 @@ fn normal(body: &Brep, face: FaceId, p: Point3, cx: &Cx<'_>) -> Result<Option<Ve
 }
 
 /// Whether `p` lies in `body`'s material, off its boundary.
-fn material_at(body: &Brep, p: Point3, face: FaceId, cx: &Cx<'_>) -> Result<bool, JointError> {
+fn material_at(body: &Brep, p: Point3, face: FaceId, cx: &mut Cx<'_>) -> Result<bool, JointError> {
     let mut budget = cx.budget();
-    let class = classify_point(body, p, &mut budget, cx.stop).map_err(read(face))?;
+    cx.rest_on_nets(body);
+    let class = classify_point_under(body, p, cx.settings.proofs, &mut budget, cx.stop)
+        .map_err(read(face))?;
     Ok(matches!(class, PointClass::In(r) if body.region(r).is_some_and(Region::is_solid)))
 }
 
@@ -161,7 +163,7 @@ fn other_past_foot(
     no: Vec3,
     p: Point3,
     probe: f64,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<bool, JointError> {
     let (body, face) = foot;
     let Some(across) = foot_probe(nf, no, p, probe) else {

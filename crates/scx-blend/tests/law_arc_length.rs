@@ -28,18 +28,19 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, PlainCx};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{LawRound, Measure, Section};
@@ -56,7 +57,7 @@ fn vol(b: &Brep) -> f64 {
     volume(
         b,
         RelAccuracy::new(1e-12).unwrap(),
-        &mut scx_brep::op::Scratch::new(),
+        &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -370,55 +371,487 @@ fn ellipse_foot(x: f64, y: f64) -> f64 {
     t
 }
 
-/// A curved edge whose parameter does not run with its length: the prism 6 high over the
-/// quarter of the ellipse of semi-axes 8 and 5 in the first quadrant (a rational quadratic,
-/// middle weight 1 / sqrt 2), its top elliptic edge rounded 1 to 2 from (8, 0, 6) and 2 to 1.
-/// The pin (#34847) reads the law along the edge's length: 183.549179620518 and
-/// 183.698369662401 (its probe at the pin); read in the rational parameter, scx gives
-/// 183.280232282597 and 183.982163630359. Its constant rounds agree with the pin's to 3e-8
-/// (1: 186.35046, 2: 180.21636). The closed form (module docs): each point of the rail on the
-/// top is `1 + s / L` from the ellipse, `s` its foot's arc length from (8, 0) and `L` the
-/// quarter's (the law from 1 at the start), and `2 - s / L` the other way.
+/// The part 6 high between the axes and `edge`, its curved side from (8, 0) to (0, 5).
+fn quarter(edge: Segment) -> Brep {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    prism(
+        vec![
+            edge,
+            Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
+            Segment::line(p(0.0, 0.0), p(8.0, 0.0)),
+        ],
+        6.0,
+    )
+}
+
+/// A curved edge whose parameter does not run with its length: the quarter ellipse's part, its
+/// top elliptic edge rounded 1 to 2 from (8, 0, 6) and 2 to 1. The edge is a rational quadratic
+/// NURBS curve (middle weight 1 / sqrt 2).
+///
+/// The volumes are integrals outside the kernel: at each height the balls' envelope cuts the
+/// plane in the envelope of circles about the edge's inward offset, whose area is a line
+/// integral, Gauss-Legendre by Chebyshev series; for a constant radius 1 the same integral
+/// gives 186.350462890, scx's to 3e-9. The pin gives 183.549179620518 and 183.698369662401,
+/// 3e-8 and 3e-9 of the whole from them. Read in the edge's own parameter, as before row
+/// PF5833, the first is 183.280.
+///
+/// The rail's closed form (module docs): each of its points on the top is `1 + s / L` from the
+/// ellipse, `s` its foot's arc length from (8, 0) and `L` the quarter's, and `2 - s / L` the
+/// other way.
+///
+/// The body says it rests on the sampled map of the length whatever its trace owes: under
+/// `Proofs::Prove`, and under `Proofs::Sample`, whose traces have a reason of their own.
 #[test]
-#[ignore = "PF5833 slice 2: scx reads a law in a rational edge's own parameter, not its arc length"]
 fn a_variable_round_of_a_quarter_ellipse_runs_with_its_length() {
     let p = |x: f64, y: f64| Point2::new(x, y);
     let w = core::f64::consts::FRAC_1_SQRT_2;
-    let quarter = || {
-        prism(
+    let conic = Segment::conic(p(8.0, 0.0), p(8.0, 5.0), p(0.0, 5.0), w).unwrap();
+    let whole = ellipse_length(0.5 * PI);
+    for (held, edge) in [("ellipse", conic)] {
+        for (radii, truth) in [([1.0, 2.0], 183.549_174_102), ([2.0, 1.0], 183.698_369_147)] {
+            let b = quarter(edge);
+            let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x > 0.1 && q.y > 0.1);
+            let out = round(&b, e, vertex_at(&b, [8.0, 0.0, 6.0]), radii);
+            let v = vol(&out);
+            assert!(rel(v, truth) < 1e-7, "{held} {radii:?}: {v}, not {truth}");
+            let rail = top_points(&out, 6.0, |q| {
+                let t = ellipse_foot(q.x, q.y);
+                let d = fmath::hypot(8.0 * fmath::cos(t) - q.x, 5.0 * fmath::sin(t) - q.y);
+                q.x > 0.1 && q.y > 0.1 && d > 0.5 && d < 2.5
+            });
+            assert!(rail.len() >= 9, "{held} {radii:?}: {}", rail.len());
+            let worst = rail
+                .iter()
+                .map(|q| {
+                    let t = ellipse_foot(q.x, q.y);
+                    let d = fmath::hypot(8.0 * fmath::cos(t) - q.x, 5.0 * fmath::sin(t) - q.y);
+                    let r = radii[0] + (radii[1] - radii[0]) * ellipse_length(t) / whole;
+                    (d - r).abs()
+                })
+                .fold(0.0_f64, f64::max);
+            assert!(worst < 1e-9, "{held} {radii:?}: the rail is {worst} off");
+        }
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let b = quarter(edge);
+            let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x > 0.1 && q.y > 0.1);
+            let owed = owed_by_round(&b, e, vertex_at(&b, [8.0, 0.0, 6.0]), proofs);
+            assert!(
+                owed.contains(&Owed::LawArcLength),
+                "{held} {proofs:?}: {owed:?}"
+            );
+            if proofs == Proofs::Sample {
+                assert!(
+                    owed.len() > 1,
+                    "{held}: the trace's own reason too: {owed:?}"
+                );
+            }
+        }
+    }
+}
+
+/// What the body of `edge` rounded 1 to 2 from `from` under `proofs` says it owes
+/// ([`Brep::noted`]).
+fn owed_by_round(body: &Brep, edge: EdgeId, from: VertexId, proofs: Proofs) -> Vec<Owed> {
+    let law = [mm(1.0), mm(2.0)];
+    let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &law, from).unwrap();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::law(law),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = blend_with(body, &[ask], &BlendOptions::default(), &mut cx).unwrap();
+    got.done
+        .body
+        .noted()
+        .iter()
+        .filter_map(|b| match b {
+            Basis::Sampled { owed } | Basis::Decided { owed } => Some(*owed),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A smooth break of a law on a curved edge whose parameter does not run with its length
+/// (row PF5833, t2's review 1218zzGN): the quarter ellipse above rounded by the quadratic
+/// B-spline law of control radii 1, 1.5, 2, 1.5 over the knots `0 0 0 0.5 1 1 1`, from either
+/// end. scx cuts the edge at the break and blends each piece apart; the law's fraction 0.5 is
+/// half the edge's length, so the cut lies where the edge's arc length is half its whole (the
+/// map's inverse, not the parameter's half way), from the law's start either way the edge
+/// runs. The two pieces meet on the top in one vertex, the ball's foot there square to the
+/// edge at the break, `1.75` from it (the law at its knot).
+#[test]
+fn a_smooth_break_on_a_quarter_ellipse_is_cut_at_half_its_length() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let whole = ellipse_length(0.5 * PI);
+    for start in [[8.0, 0.0, 6.0], [0.0, 5.0, 6.0]] {
+        let b = prism(
             vec![
                 Segment::conic(p(8.0, 0.0), p(8.0, 5.0), p(0.0, 5.0), w).unwrap(),
                 Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
                 Segment::line(p(0.0, 0.0), p(8.0, 0.0)),
             ],
             6.0,
-        )
-    };
-    let whole = ellipse_length(0.5 * PI);
-    for (radii, pin) in [
-        ([1.0, 2.0], 183.549_179_620_518),
-        ([2.0, 1.0], 183.698_369_662_401),
-    ] {
-        let b = quarter();
+        );
         let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x > 0.1 && q.y > 0.1);
-        let out = round(&b, e, vertex_at(&b, [8.0, 0.0, 6.0]), radii);
-        let v = vol(&out);
-        assert!(rel(v, pin) < 1e-9, "{radii:?}: {v} against the pin's {pin}");
-        let rail = top_points(&out, 6.0, |q| {
+        let law = EdgeLaw::bspline(
+            Measure::Radius,
+            LawRound::RollingBall,
+            2,
+            &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+            &[mm(1.0), mm(1.5), mm(2.0), mm(1.5)],
+            vertex_at(&b, start),
+        )
+        .unwrap();
+        let ask = BlendAsk {
+            edges: vec![e],
+            size: Size::law(law),
+            section: Section::Circle,
+        };
+        let got = with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx))
+            .unwrap_or_else(|e| panic!("{start:?}: {e:?}"));
+        assert_eq!(got.made.len(), 2, "{start:?}: one face a piece");
+        let out = got.done.body;
+        let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Import).unwrap().class);
+        assert_eq!(class, Class::Solid, "{start:?}");
+        let gap = |q: Point3| {
             let t = ellipse_foot(q.x, q.y);
-            let d = fmath::hypot(8.0 * fmath::cos(t) - q.x, 5.0 * fmath::sin(t) - q.y);
-            q.x > 0.1 && q.y > 0.1 && d > 0.5 && d < 2.5
+            (
+                t,
+                fmath::hypot(8.0 * fmath::cos(t) - q.x, 5.0 * fmath::sin(t) - q.y),
+            )
+        };
+        let meets: Vec<Point3> = out
+            .vertices()
+            .map(scx_brep::Vertex::point)
+            .filter(|q| (q.z - 6.0).abs() < 1e-9 && q.x > 0.1 && q.y > 0.1)
+            .filter(|q| (0.5..2.5).contains(&gap(*q).1))
+            .collect();
+        assert_eq!(meets.len(), 1, "{start:?}: {meets:?}");
+        let (t, d) = gap(meets[0]);
+        let share = ellipse_length(t) / whole;
+        assert!(
+            (share - 0.5).abs() < 1e-9,
+            "{start:?}: the break at {share} of the length"
+        );
+        assert!(
+            (d - 1.75).abs() < 1e-9,
+            "{start:?}: the ball at the break is {d}"
+        );
+    }
+}
+
+/// The parabola `(8 - 8 q^2, 10 q - 5 q^2)`, `q` from 0 to 1, from (8, 0) to (0, 5), square to
+/// both axes: by `q` itself, or by `s` with `q = 0.8 s + 0.2 s^2` (a quartic, its speed another
+/// function of the same place). One shape, held twice.
+fn parabola(even: bool) -> Segment {
+    if even {
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        return Segment::parabola(p(8.0, 0.0), p(8.0, 5.0), p(0.0, 5.0));
+    }
+    parabola_by(0.8, 0.2)
+}
+
+/// The same parabola by `s`, `q = a s + k s^2` with `a + k = 1`: a quartic.
+fn parabola_by(a: f64, k: f64) -> Segment {
+    // powers of s, then degree 4 Bernstein values: b_i = sum_j C(i, j) / C(4, j) c_j
+    let q2 = [0.0, 0.0, a * a, 2.0 * a * k, k * k];
+    let q1 = [0.0, a, k, 0.0, 0.0];
+    let choose = [
+        [1.0, 0.0, 0.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0, 0.0, 0.0],
+        [1.0, 2.0, 1.0, 0.0, 0.0],
+        [1.0, 3.0, 3.0, 1.0, 0.0],
+        [1.0, 4.0, 6.0, 4.0, 1.0],
+    ];
+    let pts: Vec<Point2> = (0..5)
+        .map(|i| {
+            let at = |c: &dyn Fn(usize) -> f64| -> f64 {
+                (0..=i).map(|j| choose[i][j] / choose[4][j] * c(j)).sum()
+            };
+            let x = 8.0 - 8.0 * at(&|j| q2[j]);
+            Point2::new(x, at(&|j| 10.0 * q1[j] - 5.0 * q2[j]))
+        })
+        .collect();
+    Segment::bezier(&pts).unwrap()
+}
+
+/// The parabola's speed by `q`, and its curvature.
+fn parabola_speed(q: f64) -> (f64, f64) {
+    let v = fmath::hypot(16.0 * q, 10.0 * (1.0 - q));
+    (v, 160.0 / (v * v * v))
+}
+
+/// `f` integrated from 0 to `q` over 32 pieces of 8-point Gauss-Legendre.
+fn integral(q: f64, f: impl Fn(f64) -> f64) -> f64 {
+    const X: [f64; 4] = [
+        0.183_434_642_495_649_8,
+        0.525_532_409_916_329,
+        0.796_666_477_413_626_7,
+        0.960_289_856_497_536_3,
+    ];
+    const W: [f64; 4] = [
+        0.362_683_783_378_362,
+        0.313_706_645_877_887_3,
+        0.222_381_034_453_374_5,
+        0.101_228_536_290_376_3,
+    ];
+    let half = q / 64.0;
+    (0..32)
+        .map(|i| {
+            let mid = half * f64::from(2 * i + 1);
+            let pair = |(x, w): (&f64, f64)| w * (f(mid - half * x) + f(mid + half * x));
+            X.iter().zip(W).map(pair).sum::<f64>() * half
+        })
+        .sum()
+}
+
+/// The `q` of the parabola's point nearest `(x, y)`, and how far.
+fn parabola_foot(x: f64, y: f64) -> (f64, f64) {
+    let gap = |q: f64| (8.0 - 8.0 * q * q - x, 10.0 * q - 5.0 * q * q - y);
+    let far = |q: f64| fmath::hypot(gap(q).0, gap(q).1);
+    let mut q = (0..=1000)
+        .map(|i| f64::from(i) / 1000.0)
+        .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+        .unwrap();
+    for _ in 0..50 {
+        let ((gx, gy), (dx, dy)) = (gap(q), (-16.0 * q, 10.0 - 10.0 * q));
+        q -= (gx * dx + gy * dy) / (dx * dx + dy * dy - 16.0 * gx - 10.0 * gy);
+    }
+    (q, far(q))
+}
+
+/// The parabola's part 6 high, its curved top edge rounded 1 to 2 and 2 to 1 by the rolling
+/// ball: one answer however the edge's curve is held, the volume the outside integral gives
+/// (as for the ellipse above; at a constant radius 1 it gives 197.787218075).
+#[test]
+fn a_round_does_not_depend_on_how_its_edges_curve_is_held() {
+    for (radii, truth) in [([1.0, 2.0], 194.889_389_986), ([2.0, 1.0], 195.034_047_633)] {
+        let v = [true, false].map(|even| {
+            let b = quarter(parabola(even));
+            let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x > 0.1 && q.y > 0.1);
+            vol(&round(&b, e, vertex_at(&b, [8.0, 0.0, 6.0]), radii))
         });
-        assert!(rail.len() >= 9, "{radii:?}: {}", rail.len());
-        let worst = rail
-            .iter()
-            .map(|q| {
-                let t = ellipse_foot(q.x, q.y);
-                let d = fmath::hypot(8.0 * fmath::cos(t) - q.x, 5.0 * fmath::sin(t) - q.y);
-                let r = radii[0] + (radii[1] - radii[0]) * ellipse_length(t) / whole;
-                (d - r).abs()
-            })
-            .fold(0.0_f64, f64::max);
-        assert!(worst < 1e-9, "{radii:?}: the rail is {worst} off 1 + s / L");
+        for x in v {
+            assert!(rel(x, truth) < 1e-7, "{radii:?}: {v:?}, not {truth}");
+        }
+    }
+}
+
+/// One law along a line 4 long and the parabola running on from it (row PF5833): it runs
+/// evenly along the whole chain's length, however the parabola is held and from either end.
+/// Every point of the rail on the top stands the law's radius at its foot's length off the
+/// edge, across the joint and the law's smooth break, so both lie where the length puts them
+/// and the radius changes at one rate per millimetre through the joint.
+///
+/// The rail is the net's fit within the body's resolution, 1e-5, between its stations (it is off
+/// by 5e-6 there): shares by the parameter move it by far more.
+///
+/// The volume is a line integral: each section is square to the edge, and the ball's circle
+/// leaves `d = r - sqrt(r^2 - (r - z)^2)` out at depth `z`, whose strip along an edge of
+/// curvature `k` is `d - k d^2 / 2` a length. Over `z` that is
+/// `(1 - pi / 4) r^2 - k (5 / 3 - pi / 2) r^3 / 2`.
+#[test]
+fn a_law_along_a_chain_runs_evenly_along_its_whole_length() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let top = |q: Point3| (q.z - 6.0).abs() < 1e-9;
+    let curved = integral(1.0, |q| parabola_speed(q).0);
+    let whole = 4.0 + curved;
+    // the quadratic B-spline of these radii over the knots 0 0 0 0.7 1 1 1
+    let radii = [1.0, 1.1, 1.5, 1.4];
+    let radius = |x: f64| {
+        let mix = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        let [a, b, c, d] = radii;
+        let k = 0.7;
+        if x < k {
+            mix(mix(a, b, x / k), mix(b, c, x), x / k)
+        } else {
+            let t = (x - k) / (1.0 - k);
+            mix(mix(b, c, x), mix(c, d, t), t)
+        }
+    };
+    let c1 = 1.0 - 0.25 * PI;
+    let c2 = 0.5 * (5.0 / 3.0 - 0.5 * PI);
+    for even in [true, false] {
+        let b = prism(
+            vec![
+                Segment::line(p(8.0, -4.0), p(8.0, 0.0)),
+                parabola(even),
+                Segment::line(p(0.0, 5.0), p(0.0, -4.0)),
+                Segment::line(p(0.0, -4.0), p(8.0, -4.0)),
+            ],
+            6.0,
+        );
+        let arc = edge_where(&b, |q| top(q) && q.x > 0.1 && q.y > 0.1);
+        let line = edge_where(&b, |q| top(q) && (q.x - 8.0).abs() < 1e-9 && q.y < -0.1);
+        for back in [false, true] {
+            let share = |s: f64| if back { 1.0 - s / whole } else { s / whole };
+            let from = if back {
+                [0.0, 5.0, 6.0]
+            } else {
+                [8.0, -4.0, 6.0]
+            };
+            let law = EdgeLaw::bspline(
+                Measure::Radius,
+                LawRound::CrossSection,
+                2,
+                &[0.0, 0.0, 0.0, 0.7, 1.0, 1.0, 1.0],
+                &radii.map(mm),
+                vertex_at(&b, from),
+            )
+            .unwrap();
+            let ask = BlendAsk {
+                edges: vec![line, arc],
+                size: Size::law(law),
+                section: Section::Circle,
+            };
+            let out = with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx))
+                .unwrap_or_else(|e| panic!("{even} {back}: {e:?}"))
+                .done
+                .body;
+            let removed = integral(4.0, |s| c1 * fmath::powi(radius(share(s)), 2))
+                + integral(1.0, |q| {
+                    let (v, k) = parabola_speed(q);
+                    let r = radius(share(4.0 + integral(q, |q| parabola_speed(q).0)));
+                    (c1 * r * r - c2 * k * r * r * r) * v
+                });
+            // under the line 8 by 4, under the parabola 100 / 3
+            let truth = 6.0 * (32.0 + 100.0 / 3.0) - removed;
+            let v = vol(&out);
+            assert!(rel(v, truth) < 1e-7, "{even} {back}: {v}, not {truth}");
+            let rail = top_points(&out, 6.0, |q| {
+                q.x > 0.1 && q.x < 7.9 && q.y > -3.9 && q.y < 4.9
+            });
+            let (mut before, mut after, mut worst) = (0, 0, 0.0_f64);
+            for q in rail {
+                let (s, d) = if q.y < 0.0 {
+                    before += 1;
+                    (4.0 + q.y, 8.0 - q.x)
+                } else {
+                    after += 1;
+                    let (at, d) = parabola_foot(q.x, q.y);
+                    (4.0 + integral(at, |q| parabola_speed(q).0), d)
+                };
+                worst = worst.max((d - radius(share(s))).abs());
+            }
+            assert!(before >= 8 && after >= 8, "{before} {after}");
+            assert!(worst < 1e-5, "{even} {back}: the rail is {worst} off");
+        }
+    }
+}
+
+/// Each edge of a chain reads the length or keeps its parameter by its own part of the law: a
+/// law with a corner on a straight edge and a smooth break on the quarter ellipse running on
+/// from it still runs with the ellipse's length. The smooth break at 0.7 of the law lies at
+/// `(0.7 - s) / (1 - s)` of the ellipse's length, `s` the line's share, `4` over the whole. Asked from the
+/// other end the same body comes out.
+#[test]
+fn a_corner_on_one_edge_leaves_the_next_running_with_its_length() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let b = prism(
+        vec![
+            Segment::line(p(8.0, -4.0), p(8.0, 0.0)),
+            Segment::conic(p(8.0, 0.0), p(8.0, 5.0), p(0.0, 5.0), w).unwrap(),
+            Segment::line(p(0.0, 5.0), p(0.0, -4.0)),
+            Segment::line(p(0.0, -4.0), p(8.0, -4.0)),
+        ],
+        6.0,
+    );
+    let top = |q: Point3| (q.z - 6.0).abs() < 1e-9;
+    let arc = edge_where(&b, |q| top(q) && q.x > 0.1 && q.y > 0.1);
+    let line = edge_where(&b, |q| top(q) && (q.x - 8.0).abs() < 1e-9 && q.y < -0.1);
+    let s = 4.0 / (4.0 + ellipse_length(0.5 * PI));
+    let expected = (0.7 - s) / (1.0 - s);
+    // degree 2: a corner at 0.2 (a double knot) and a smooth break at 0.7
+    let knots = [0.0, 0.0, 0.0, 0.2, 0.2, 0.7, 1.0, 1.0, 1.0];
+    let radii = [1.0, 1.1, 1.0, 1.2, 1.5, 1.4];
+    let mut volumes = Vec::new();
+    for back in [false, true] {
+        let (from, knots, radii) = if back {
+            let mut k = knots.map(|x| 1.0 - x);
+            let mut r = radii;
+            k.reverse();
+            r.reverse();
+            ([0.0, 5.0, 6.0], k, r)
+        } else {
+            ([8.0, -4.0, 6.0], knots, radii)
+        };
+        let law = EdgeLaw::bspline(
+            Measure::Radius,
+            LawRound::CrossSection,
+            2,
+            &knots,
+            &radii.map(mm),
+            vertex_at(&b, from),
+        )
+        .unwrap();
+        assert!(!law.reads_length([0.0, 1.0]), "a corner inside");
+        let (first, second) = if back { (1.0 - s, 1.0) } else { (0.0, s) };
+        assert!(!law.reads_length([first, second]), "the line's part");
+        // a corner exactly at the end of an edge's part is inside neither edge
+        let at = if back { 0.8 } else { 0.2 };
+        assert!(law.reads_length([0.0, at]) && law.reads_length([1.0, at]));
+        let ask = BlendAsk {
+            edges: vec![line, arc],
+            size: Size::law(law),
+            section: Section::Circle,
+        };
+        let out = with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx))
+            .unwrap_or_else(|e| panic!("{back}: {e:?}"))
+            .done
+            .body;
+        let shares: Vec<f64> = out
+            .vertices()
+            .map(scx_brep::Vertex::point)
+            .filter(|q| top(*q) && q.x > 0.1 && q.y > 0.1)
+            .map(|q| ellipse_length(ellipse_foot(q.x, q.y)) / ellipse_length(0.5 * PI))
+            .filter(|x| (0.05..0.95).contains(x))
+            .collect();
+        assert_eq!(shares.len(), 1, "{back}: {shares:?}");
+        assert!((shares[0] - expected).abs() < 1e-9, "{shares:?} {expected}");
+        volumes.push(vol(&out));
+    }
+    assert!(rel(volumes[0], volumes[1]) < 1e-9, "{volumes:?}");
+}
+
+/// A D prism 6 high, its round side the cubic of controls (0, -5), (4, -5), (7, 2), (0, 5),
+/// its top edge there rounded 1 to 2 from (0, -5, 6) (row PF5856). Its least curvature radius
+/// is 24 / 7, so no ball folds; it leaves the flat side at (0, 5) aslant.
+///
+/// The volume is the outside integral of the ellipse above, which gives 176.278481214 for a
+/// constant radius 2. The pin's 180.727451530810 is 1e-8 of the whole from it; read in the
+/// edge's own parameter it was 180.308. Rounded 2 to 1 the same edge is refused at the aslant
+/// end (`geom_rib_needs_general`), as before row PF5833, where the integral gives 180.710843220
+/// and the pin builds it.
+#[test]
+fn a_variable_round_of_a_cubic_side_builds() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let side = Segment::cubic(p(0.0, -5.0), p(4.0, -5.0), p(7.0, 2.0), p(0.0, 5.0));
+    let b = prism(vec![side, Segment::line(p(0.0, 5.0), p(0.0, -5.0))], 6.0);
+    let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x > 0.1);
+    let v = vol(&round(&b, e, vertex_at(&b, [0.0, -5.0, 6.0]), [1.0, 2.0]));
+    assert!(rel(v, 180.727_449_762) < 1e-7, "{v}");
+}
+
+/// A rim that nearly closes, its ends 0.6 rad apart across a slot to the axis: the round's
+/// surface runs on past both ends, and must not run round into itself. A cylinder of radius 5,
+/// 6 high, rounded 1 to 2. It is its own mirror image in y = 0, so 2 to 1 has the same volume,
+/// the outside integral of the ellipse above.
+#[test]
+fn a_variable_round_of_a_nearly_closed_rim_builds() {
+    let (x, y) = (5.0 * fmath::cos(0.3), 5.0 * fmath::sin(0.3));
+    let (from, to) = (Point2::new(x, y), Point2::new(x, -y));
+    let o = Point2::new(0.0, 0.0);
+    let rim = Segment::ellipse(o, Vec2::new(5.0, 0.0), 1.0, [from, to], Sense::Forward);
+    for radii in [[1.0, 2.0], [2.0, 1.0]] {
+        let b = prism(vec![rim, Segment::line(to, o), Segment::line(o, from)], 6.0);
+        let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x < -4.5);
+        let v = vol(&round(&b, e, vertex_at(&b, [x, y, 6.0]), radii));
+        assert!(rel(v, 413.040_174_791) < 1e-7, "{radii:?}: {v}");
     }
 }

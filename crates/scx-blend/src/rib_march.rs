@@ -40,6 +40,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
+use scx_surface::patch::Patch;
 
 /// The largest turn of a closing chord's pieces ([`close`]), in radians: 0.9 degree, so the
 /// corner of a close's straight piece stays within Full's one degree (PF2117).
@@ -1254,12 +1255,6 @@ impl Graph {
         let (u0, u1) = grown(from.x, du, to.x);
         let (v0, v1) = grown(from.y, dv, to.y);
         let uv = Extent2d::from_corners(Point2::new(u0, v0), Point2::new(u1, v1))?;
-        // a bounded surface past its side has no one formula here
-        if let Some(Some(d)) = pair.dom.get(k)
-            && !(u0 >= d.x_min() && u1 <= d.x_max() && v0 >= d.y_min() && v1 <= d.y_max())
-        {
-            return None;
-        }
         let partials = Partials::over(s, uv)?;
         let rates = |d: Vec3| partials.along(d);
         let map = [rates(c)?, rates(v)?];
@@ -1347,16 +1342,51 @@ enum Partials<'s> {
 }
 
 impl<'s> Partials<'s> {
+    /// Over `uv`. A net is read past its domain as its end piece continued
+    /// ([`Patch`], as [`scx_surface::extend`] continues it): a face cut along a generator has
+    /// its net end on it, and the cut's other end lies there. `None` for a box past the
+    /// domain that also holds a knot line inside it.
     fn over(s: &'s Surface, uv: Extent2d) -> Option<Self> {
-        let knot = |axis, lo, hi| {
-            matches!(s, Surface::Nurbs(_))
-                && s.piece_breaks(axis, lo, hi).is_none_or(|k| !k.is_empty())
-        };
+        let (mut one, mut inside) = (true, true);
+        if let Surface::Nurbs(n) = s {
+            for (axis, x) in [
+                (ParamAxis::U, uv.x_interval()),
+                (ParamAxis::V, uv.y_interval()),
+            ] {
+                let k = n.knot_vector(axis);
+                let d = k.domain();
+                inside = inside && d.min() <= x.min() && x.max() <= d.max();
+                let knot = |k: &f64| *k > x.min().max(d.min()) && *k < x.max().min(d.max());
+                one = one && !k.knots().iter().any(knot);
+            }
+        }
+        // no knot is inside the box, so its middle is in its one piece, but where the middle rounds
+        // to the box's high side that side may be a knot: the piece is the one below it
         let mid = uv.mid();
-        if !knot(ParamAxis::U, uv.x_min(), uv.x_max())
-            && !knot(ParamAxis::V, uv.y_min(), uv.y_max())
-            && let Some(over) = s.jet_over(uv)
-            && let Some(at) = Extent2d::from_corners(mid, mid).and_then(|m| s.jet_over(m))
+        let side = |m: f64, lo: f64, hi: f64| {
+            if lo < hi && m >= hi {
+                Approach::Below
+            } else {
+                Approach::Above
+            }
+        };
+        let sides = [
+            side(mid.x, uv.x_min(), uv.x_max()),
+            side(mid.y, uv.y_min(), uv.y_max()),
+        ];
+        let jet = |u: Ivl, v: Ivl| match s {
+            Surface::Nurbs(_) => Patch::at_from(s, mid, sides)?.jet_tight(u, v),
+            _ => s.jet_over(Extent2d::from_corners(
+                Point2::new(u.lo, v.lo),
+                Point2::new(u.hi, v.hi),
+            )?),
+        };
+        if one
+            && let Some(over) = jet(
+                Ivl::new(uv.x_min(), uv.x_max()),
+                Ivl::new(uv.y_min(), uv.y_max()),
+            )
+            && let Some(at) = jet(Ivl::from(mid.x), Ivl::from(mid.y))
         {
             let half = |m: f64, lo: f64, hi: f64| {
                 let h = Ivl::from(hi)
@@ -1374,7 +1404,7 @@ impl<'s> Partials<'s> {
                 ],
             });
         }
-        s.along_form(uv).map(Self::Whole)
+        inside.then(|| s.along_form(uv).map(Self::Whole)).flatten()
     }
 
     fn second(&self) -> Option<[Vec3<Ivl>; 3]> {
@@ -3999,12 +4029,63 @@ mod tests {
         }
     }
 
+    /// A net is read past its side as its end piece runs on (PF7162): `z = u^2` over `u` in
+    /// `[0, 1]`, read over `[0.9, 1.2]`, slopes as the parabola does. A sheet folded at `u = 1/2`,
+    /// flat below and `z = 2 u - 1` above, is read over a box ending on the fold by the piece
+    /// the box is in, and past its side by the last; a box past the side that holds the fold too
+    /// has no one piece.
+    #[test]
+    fn a_net_is_read_past_its_side_by_its_end_piece() {
+        let net = |degree: usize, knots: Vec<f64>, xz: &[(f64, f64)]| {
+            let row = |&(x, z): &(f64, f64)| [0.0, 1.0].map(|y| [x, y, z]);
+            let points: Vec<[f64; 3]> = xz.iter().flat_map(row).collect();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(
+                    KnotVector::new(degree, knots).unwrap(),
+                    KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                    Net::new(xz.len(), 2, points).unwrap(),
+                    None,
+                )
+                .unwrap(),
+            ))
+        };
+        // the slope up the sheet at the box's middle, and its change
+        let read = |s: &Surface, u0: f64, u1: f64| {
+            let uv = Extent2d::from_corners(Point2::new(u0, 0.2), Point2::new(u1, 0.4)).unwrap();
+            match Partials::over(s, uv) {
+                Some(Partials::Middle { at, second, .. }) => Some((at[0].z, second[0].z)),
+                Some(Partials::Whole(_)) | None => None,
+            }
+        };
+        let holds = |x: Ivl, v: f64| x.lo <= v && v <= x.hi && x.hi - x.lo < 1e-9;
+        let bowl = net(
+            2,
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            &[(0.0, 0.0), (0.5, 0.0), (1.0, 1.0)],
+        );
+        let (slope, bend) = read(&bowl, 0.9, 1.2).unwrap();
+        assert!(holds(slope, 2.1) && holds(bend, 2.0), "{slope:?} {bend:?}");
+        let fold = net(
+            1,
+            vec![0.0, 0.0, 0.5, 1.0, 1.0],
+            &[(0.0, 0.0), (0.5, 0.0), (1.0, 1.0)],
+        );
+        for (u0, u1, want) in [(0.3, 0.5, 0.0), (0.5, 0.7, 2.0), (0.9, 1.2, 2.0)] {
+            let (slope, _) = read(&fold, u0, u1).unwrap();
+            assert!(holds(slope, want), "{u0} {u1}: {slope:?}");
+        }
+        // a box one float wide below the fold: its rounded middle is the fold itself
+        let (slope, _) = read(&fold, 0.5_f64.next_down(), 0.5).unwrap();
+        assert!(holds(slope, 0.0), "{slope:?}");
+        assert!(read(&fold, 0.4, 1.2).is_none());
+    }
+
     /// A rib is held to the sheets its branch was proved on. One net carries two flat walls,
     /// `x = 3 - 1e-4 z` and, folded back, its mirror image `x = 1e-4 z - 3`: each cuts the
-    /// radius 3 cylinder in `z = y^2 / 6e-4`. On the `+x` wall from `y = 0` to `1e-4` the rib
-    /// through the cut's point halfway holds. That point's mirror image is on both surfaces too,
-    /// its two feet together, and has the same place across the first normal, 6 off in height:
-    /// a rib through it is not held.
+    /// radius 3 cylinder in `y^2 = 6e-4 z - 1e-8 z^2`. On the `+x` wall from `y = 0` to `1e-4`
+    /// the rib through the cut's point halfway holds. That point's mirror image is on both
+    /// surfaces too, its two feet together, and has the same place across the first normal, 6
+    /// off in height: a rib through it is not held.
     #[test]
     fn a_rib_through_a_second_sheet_is_not_held() {
         let (a, lean) = (cylinder(3.0), 1e-4_f64);

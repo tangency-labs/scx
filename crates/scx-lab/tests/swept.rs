@@ -531,7 +531,8 @@ fn a_corner_that_sweeps_no_edge_is_refused_by_name() {
 /// The edges along an arc rounded (PF7090): each runs on a circle about the bend's axis, so its
 /// round is a torus and the body a turned section, V = th times the integral of |x - rp| over the
 /// section with a plain fillet in each corner. The tip past the axis (rp 9) counts on its far
-/// side as well; the tip on it (rp 10) sweeps no edge.
+/// side as well; the tip on it (rp 10) sweeps no edge. The walls in their own form and as their
+/// NURBS images (PF7160).
 /// The allowance is the bands' fit: at rp 12 those of the roots stand up to 4.7e-6 mm off the
 /// exact tori, inside the body's 1e-5 resolution, 3.1e-5 of volume in all.
 #[test]
@@ -569,39 +570,46 @@ fn rounds_along_an_arc_are_tori_about_its_axis() {
         let (x, y) = (mx / area, my / area);
         pieces.extend([x, -y, -x, y].map(|x| (sign * area.abs(), x)));
     }
-    for (rp, edges) in [
-        (9.0, "tips"),
-        (9.0, "along"),
-        (10.0, "along"),
-        (12.0, "along"),
-    ] {
-        let point = |edges: &str| {
-            at(&[
+    // each selection's own corners, among the pieces
+    let picks = [
+        ("tips", 0..4),
+        ("roots", 4..12),
+        ("holes", 12..16),
+        ("along", 0..16),
+    ];
+    for rp in [9.0, 10.0, 12.0, 30.0] {
+        let at_rp = |edges: &str, nurbs: &str| {
+            sample(&at(&[
                 ("edges", text(edges)),
+                ("nurbs", text(nurbs)),
                 ("path", text("arc")),
                 ("rp", num(rp)),
-            ])
+            ]))
         };
-        let plain = volume(&sample(&point("none")));
-        // on the axis the tip itself (x 9.7) sweeps no edge
-        let added: f64 = pieces
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| edges == "along" || *i < 4)
-            .filter(|(_, (_, x))| rp != 10.0 || *x < 9.4)
-            .map(|(_, (a, x))| a * (x - rp).abs())
-            .sum();
-        let want = plain + 0.5 * PI * added;
-        let m = sample(&point(edges));
-        let v = volume(&m);
-        assert!(
-            (v - want).abs() <= 1e-4,
-            "rp {rp} {edges}: {v} against {want}: {m:?}"
-        );
-        assert!(
-            m.unmet.is_empty() && m.findings.is_empty() && m.undecided == 0,
-            "rp {rp} {edges}: {m:?}"
-        );
+        let plain = volume(&at_rp("none", "off"));
+        for (edges, corners) in &picks {
+            // on the axis the tip itself (x 9.7) sweeps no edge
+            let added: f64 = pieces
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| corners.contains(i))
+                .filter(|(_, (_, x))| rp != 10.0 || *x < 9.4)
+                .map(|(_, (a, x))| a * (x - rp).abs())
+                .sum();
+            let want = plain + 0.5 * PI * added;
+            for nurbs in ["off", "on"] {
+                let m = at_rp(edges, nurbs);
+                let v = volume(&m);
+                assert!(
+                    (v - want).abs() <= 1e-4,
+                    "rp {rp} {edges} nurbs {nurbs}: {v} against {want}: {m:?}"
+                );
+                assert!(
+                    m.unmet.is_empty() && m.findings.is_empty() && m.undecided == 0,
+                    "rp {rp} {edges} nurbs {nurbs}: {m:?}"
+                );
+            }
+        }
     }
 }
 

@@ -13,7 +13,8 @@
 //! use on the turned wall record how far apart they are.
 //!
 //! A line that rises along the axis by no more than the resolution turns as a plane, at its middle
-//! height, as on every bend ([`super::wall`]); that plane has no pole, and each edge of its
+//! height, as on every bend ([`super::wall`]), what lies between the two recorded
+//! ([`flattened`]); that plane has no pole, and each edge of its
 //! face records how far off it runs. Any other line cut at the axis turns as the cone it is, whose
 //! apex is the cut, however slight its slant: a cylinder would not reach the axis.
 //!
@@ -22,12 +23,13 @@
 //! no more than the resolution, it is three faces, as on a bend the profile only touches.
 
 use crate::assembly::runs_off_by;
+use crate::flat_side::{flattened, lies_flat, sizes, square_to};
 
 use super::{
     AngleAxis, AngleLine2, Arc, Arc2, Arcs, BTreeMap, Build, Curve, Curve2, Defect, EdgeId,
     EdgeUse, Extent1d, FaceId, Length, Line2, LoopRecord, MakeError, Place, Plane, Point2, Point3,
-    Run, Segment, Sense, Spindle, Surface, TAU, Turning, Unsupported, UseGeom, Vec2, Vec3, Verdict,
-    VertexId, Wall, fmath, rail_length, rail_width,
+    Removed, Run, Segment, Sense, Spindle, Surface, TAU, Turning, Unsupported, UseGeom, Vec2, Vec3,
+    Verdict, VertexId, Wall, fmath, rail_length, rail_width,
 };
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -63,6 +65,8 @@ pub(super) struct Sector {
     surface: Surface,
     /// A cone's or a revolution's `v` at the segment's start and end.
     v: Option<[f64; 2]>,
+    /// What laying the segment on a plane leaves out or fills ([`flattened`]).
+    removed: Option<Removed>,
 }
 
 /// An outer segment cut at a bend's axis.
@@ -121,6 +125,9 @@ impl Mitre {
 pub(super) struct Bent {
     pub(super) piece: usize,
     pub(super) run: Run,
+    /// The profile's axes at the path's start, where the turns before the bend are proved to keep
+    /// the axis as it stood to them ([`crate::flat_side::level`]).
+    pub(super) drawn: Option<[Vec3; 2]>,
     pub(super) start: Place,
     pub(super) tangent: Vec3,
     pub(super) toward: (f64, f64),
@@ -379,7 +386,7 @@ impl Bent {
                 }
                 continue;
             }
-            let sectors = self.sectors(&bits, matches!(s, Segment::Circle { .. }), at(i))?;
+            let sectors = self.sectors(&bits, &s, at(i))?;
             for (j, b) in bits.iter_mut().enumerate() {
                 if b.joined.contains(&true) {
                     let wall = sectors.iter().find(|s| s.bits.contains(&j));
@@ -536,16 +543,23 @@ impl Bent {
         Ok(most)
     }
 
-    /// The walls the bits short of the axis turn.
+    /// The walls the bits short of the axis turn, of the segment `given`.
     fn sectors(
         &self,
         bits: &[Bit],
-        whole: bool,
+        given: &Segment,
         at: super::SegmentRef,
     ) -> Result<Vec<Sector>, MakeError> {
-        let Run::Arc { foot, axis, u, .. } = self.run else {
+        let Run::Arc {
+            foot,
+            axis,
+            u,
+            angle,
+        } = self.run
+        else {
             return Err(MakeError::Defect(Defect::Interval));
         };
+        let whole = matches!(given, Segment::Circle { .. });
         let mut groups: Vec<Vec<usize>> = Vec::new();
         for (j, b) in bits.iter().enumerate() {
             if !b.far {
@@ -575,6 +589,7 @@ impl Bent {
                 let ends = [a.segment.start(), b.segment.end()];
                 let surface;
                 let mut v = None;
+                let mut removed = None;
                 let circle = a
                     .circle
                     .map(|g| Arc2::between(g.centre, ends, g.sense, Some(g.radius)));
@@ -602,7 +617,7 @@ impl Bent {
                     // resolution; else its own cone, whose apex is its end on the axis: no
                     // cylinder, however near the axis its other end
                     let height = |q: Point2| (self.start.point(q) - foot).dot(axis);
-                    let flat = (height(ends[0]) - height(ends[1])).abs() <= self.zone;
+                    let flat = lies_flat(height(ends[0]), height(ends[1]), self.zone);
                     surface = super::wall(
                         self.run,
                         (&self.start, false, true),
@@ -621,6 +636,15 @@ impl Bent {
                         at,
                         if flat { self.zone } else { self.pad },
                     )?;
+                    let square = self
+                        .drawn
+                        .is_some_and(|axes| square_to([given.start(), given.end()], axes, axis));
+                    if flat && !square {
+                        let [a, b] = ends.map(|q| self.start.point(q));
+                        let turns = (self.piece + 1) as f64;
+                        let size = sizes(&[foot, self.start.at, a, b]) * turns;
+                        removed = Some(flattened([a, b], (foot, axis), angle, size));
+                    }
                     if let Surface::Cone(c) = &surface {
                         let apex = c.pole().v;
                         let o = c.frame().origin();
@@ -639,6 +663,7 @@ impl Bent {
                     circle,
                     surface,
                     v,
+                    removed,
                 })
             })
             .collect()
@@ -838,7 +863,11 @@ impl Build<'_, '_> {
             let sectors = c.sectors.clone();
             let mut faces = Vec::with_capacity(sectors.len());
             for s in &sectors {
-                faces.push(self.sector(p, i, s)?);
+                let f = self.sector(p, i, s)?;
+                if let Some(r) = s.removed {
+                    self.leave_out(f, r);
+                }
+                faces.push(f);
             }
             return Ok(Some(match faces[..] {
                 [f] => Wall::Face(f),

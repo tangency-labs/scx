@@ -745,7 +745,7 @@ fn the_rounds_by_their_definitions_round_trip() {
         supports.sort_unstable();
         kinds.push(supports);
         assert_eq!(
-            d.base().blend().size(),
+            *d.base().blend().size(),
             scx_surface::blend::Size::Constant(mm(r))
         );
         // the same definition on the way back, evaluating alike bit for bit

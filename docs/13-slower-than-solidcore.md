@@ -1294,8 +1294,12 @@ meets a wall extruded along the side edge. If the default (`Auto`) also swept a 
 rim's joins (blend_replay `a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins`) would cost 7.7x
 (d 0.02 to 0.2: 4.4G to 33.9G) and 2.3x (d 0: 88.8G to 206.9G). They would still build within the case's 1e-6 volume.
 Nearly all of the extra cost is the net-series certification (`scx_surface::blend::net::ser`, `system_series`,
-`de_boor`) of the two long nets. So `Auto` still mitres a turn of two net rounds, and only an asked `Swept` sweeps
-it. Post-parity: make the two-net swept turn cheap, then let `Auto` sweep it. PF1139.
+`de_boor`) of the two long nets. So `Auto` mitred a turn of two net rounds, and only an asked `Swept` swept it.
+2026-12-22 (PF7014): `Auto` sweeps it. Measured again on that branch (release, the blend alone, instructions:u), the extra
+cost is gone: d 0.02 under Sample 624M swept (`Auto`) and 694M mitred (`Mitre`, and `MitreFirst` the same to 0.01%), under
+Prove 2373M and 2445M; d 0.2 under Prove 2396M and 2454M. One of the rim's two joins is swept; at the other no ball
+passes. At d 0 the joins are too near straight to sweep and the three choices cost the same (483M, 1976M). Not measured
+against the pin.
 
 ### The mitre of a cylinder and a spline net (blend-corners5 slice 2, 2026-12-05)
 

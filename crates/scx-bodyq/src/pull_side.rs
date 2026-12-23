@@ -8,6 +8,8 @@
 //!
 //! - **Normals.** The proved range of the outward normals' angles to the pull
 //!   ([`face_normal_angle`]).
+//! - **How it lies.** A surface along the pull, square to it, or with its axis in the plane, in
+//!   closed form ([`Lie`]): a class of the face's surface, whatever its trim.
 //! - **One plane.** Faces whose planes lie within a tolerance of each other everywhere in the
 //!   body's box share the first face of their group, and each lies on that face's plane: never
 //!   a chain of near matches (the pin's `plane_groups`).
@@ -40,13 +42,15 @@ use scx_brep::{Brep, EdgeId, Entity, Face, FaceId, FaceSide, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::eft::two_sum;
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Cylinder, NormalPast, Plane, Surface, SurfaceError, Trim};
+use scx_surface::{Cone, Cylinder, NormalPast, Plane, Surface, SurfaceError, Trim};
 
 use crate::comb::Running;
 use crate::error::{BodyqError, BodyqRefusal};
@@ -86,6 +90,35 @@ pub struct Pull {
     pub direction: Vec3,
     /// How far (mm) from the plane still counts as on it.
     pub on_plane: f64,
+}
+
+/// How a face's surface lies against a pull (the pin's `lie`). It is a class of the whole
+/// surface and says nothing of the trimmed face: not that the face reaches the plane, nor that
+/// it pulls free ([`PullFacts::normals`] and [`PullFacts::catch`] are the face's own).
+///
+/// - **Angles.** A plane's normal or a round's axis, either way round, is along the pull or
+///   square to it where the sine of the angle it is off by is strictly below 1e-6.
+/// - **Places.** A round is in the plane where one point of it is within [`Pull::on_plane`] of
+///   the plane, the bound included: a cone's apex, wherever its frame is along its axis; a
+///   sphere's or a torus's centre; for a cylinder, which has no such point, its frame's origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Lie {
+    /// A plane along the pull, or a cylinder or cone about an axis along it.
+    Along,
+    /// A plane square to the pull.
+    Across,
+    /// A cylinder, cone or torus with its axis square to the pull, or a sphere, whose one point
+    /// above (apex, centre or frame's origin) is within [`Pull::on_plane`] of the plane the pull
+    /// starts from. That is said of the point alone: an axis a little off square leaves the
+    /// plane away from it.
+    CutThroughAxis,
+    /// A cylinder whose axis is square to the pull, off that plane.
+    RoundAcross,
+    /// Any other: a plane or a round at a slant, a cone or torus with its axis square to the
+    /// pull or a sphere, off that plane, a torus about an axis along the pull, a spline or a
+    /// procedural surface.
+    Other,
 }
 
 /// What keeps a face from pulling free.
@@ -139,6 +172,8 @@ pub struct TangentFace {
 pub struct PullFacts {
     /// The face.
     pub face: FaceId,
+    /// How its surface lies against the pull.
+    pub lie: Lie,
     /// The proved range `[lo, hi]` (radians, within `0..=PI`) of the angle between its outward
     /// normals and the pull; `None` where none is proved, or the face has no outward side.
     pub normals: Option<[f64; 2]>,
@@ -273,6 +308,66 @@ fn across(a: Vec3, p: Vec3) -> bool {
     a.dot(p).abs() < SQUARE
 }
 
+/// Whether the apex of `c` is within `pull.on_plane` of the plane, the bound included.
+///
+/// The radius is `r + k v` at the height `v` along the axis `a` from the frame's origin `o`, with
+/// `a` the frame's z turned by the cone's [`Sense`](scx_num::frame::Sense) and `k` the tangent of
+/// the signed half-angle (above zero where the cone opens along `a`), so the apex is
+/// `o - (r / k) a`. A small taper puts it far off, so it is not built: its height times
+/// `k`, `k height(o) - r (a . p)`, is compared with `|k| on_plane`. The two terms can be large
+/// and cancel, and `k` can be as small as a double goes, so both sides are exact
+/// ([`Expansion`]) on the numbers as stored.
+fn apex_in_plane(c: &Cone, pull: &Given) -> bool {
+    let (o, q, a, p) = (
+        c.frame().origin(),
+        pull.origin,
+        c.frame().z().as_vec() * c.sense().sign(),
+        pull.p,
+    );
+    let of = Expansion::of;
+    let dot_p = |[x, y, z]: [Expansion; 3]| {
+        let xy = x.mul(&of(p.x)).add(&y.mul(&of(p.y)));
+        xy.add(&z.mul(&of(p.z)))
+    };
+    let height = dot_p([
+        Expansion::difference(o.x, q.x),
+        Expansion::difference(o.y, q.y),
+        Expansion::difference(o.z, q.z),
+    ]);
+    let lean = dot_p([of(a.x), of(a.y), of(a.z)]);
+    let apex = of(c.slope())
+        .mul(&height)
+        .sub(&of(c.radius().mm()).mul(&lean));
+    let reach = of(c.slope().abs()).mul(&of(pull.on_plane));
+    reach.sub(&apex).sign() >= 0 && reach.add(&apex).sign() >= 0
+}
+
+/// How `s` lies against `pull` ([`Lie`]).
+fn lie(s: &Surface, pull: &Given) -> Lie {
+    let p = pull.p;
+    let cut = |f: &Frame| pull.height(f.origin()).abs() <= pull.on_plane;
+    let axis = |f: &Frame| f.z().as_vec();
+    match s {
+        Surface::Plane(s) if across(axis(s.frame()), p) => Lie::Along,
+        Surface::Plane(s) if along(axis(s.frame()), p) => Lie::Across,
+        Surface::Cylinder(c) if along(axis(c.frame()), p) => Lie::Along,
+        Surface::Cylinder(c) if across(axis(c.frame()), p) => {
+            if cut(c.frame()) {
+                Lie::CutThroughAxis
+            } else {
+                Lie::RoundAcross
+            }
+        }
+        Surface::Cone(c) if along(axis(c.frame()), p) => Lie::Along,
+        Surface::Cone(c) if across(axis(c.frame()), p) && apex_in_plane(c, pull) => {
+            Lie::CutThroughAxis
+        }
+        Surface::Torus(t) if across(axis(t.frame()), p) && cut(t.frame()) => Lie::CutThroughAxis,
+        Surface::Sphere(b) if cut(b.frame()) => Lie::CutThroughAxis,
+        _ => Lie::Other,
+    }
+}
+
 /// `1` where the surface's own normal points out of the face's material, `-1` where into it;
 /// `None` with material on both sides or neither.
 fn outward(f: Face<'_>) -> Option<f64> {
@@ -317,6 +412,7 @@ pub fn pull_side_facts(
         stop.check()?;
         out.push(PullFacts {
             face: f.id(),
+            lie: lie(f.surface(), &pull),
             normals,
             catch: catch(body, *f, &pull, &floors, budget, stop)?,
             tangent,

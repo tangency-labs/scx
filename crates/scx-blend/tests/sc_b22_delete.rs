@@ -145,7 +145,8 @@ fn a_round_on_a_small_boss_deleted_gives_the_sharp_boss() {
 /// `deleting_a_round_between_curved_supports_restores_the_sharp_rim`: a post r4, 6 tall,
 /// under the cap of a ball r5 about (0, 0, 3) above z = 6, the cap turned 1.5 rad about z so
 /// its seam and the post's split the rim between them; the rim's tangent chain rounded r1
-/// (two round faces), both deleted: the sharp part, 96 pi + 52 pi / 3 = 340 pi / 3, with the
+/// (one round face, as with the two seams together: row `PF7072`; the pin's are two), deleted:
+/// the sharp part, 96 pi + 52 pi / 3 = 340 pi / 3, with the
 /// sharp part's faces. (The replay's revolved version, `t_defeature_replay`, has no seam split.)
 #[test]
 fn a_round_between_a_post_and_a_turned_ball_cap_deleted_gives_the_sharp_rim() {
@@ -176,7 +177,7 @@ fn a_round_between_a_post_and_a_turned_ball_cap_deleted_gives_the_sharp_rim() {
             Surface::Torus(_) | Surface::Nurbs(_) | Surface::Procedural(_)
         )
     });
-    assert_eq!(round.len(), 2, "{round:?}");
+    assert_eq!(round.len(), 1, "{round:?}");
     deleted(
         "curved supports",
         &rounded,

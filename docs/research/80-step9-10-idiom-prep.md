@@ -18555,6 +18555,14 @@ The pin moves from SolidCraft 0711cd35e3 to bce254529d, whose `solidcore/` is th
 
 **A c28 leftover.** `pt-34d9b975e8e893d6#0` is refused as unsupported in both modes (PF7327); its two rows said too large.
 
-**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 177 bodies changed (31 ported rows turn partial; the others are noted), 200 rows added, 9 gone.
+**The lab.** All 1091 points are recorded at the pin bce254529d; seven pin answers change with it.
+- `wedge_dimple_notch` `wide_round_1_5`, `wide_round_2` and `wide_round_2_prove`: the pin built all three right and now refuses them (docs/12 `pin-wide-dimple-rounds-refused`). scx builds them at the same volumes.
+- `angled_corner_block` `side_round_nurbs`: the pin now refuses it and still builds the analytic form (docs/12 `breakout-round-on-nurbs-faces-refused`). scx builds both.
+- These four move from `match` to `ahead`, and into the list of points only scx passes at.
+- `spindles` `valleys_half` and `valleys_half_nurbs`: area and volume move by at most 7e-9 of themselves. `cylinder_out_of_nowhere` `f1_5_f2_30_prove_nurbs`: the last digit of its volume.
+- `slanted_cut` `chamfer_4` and its twin only change the number of the step that fails, 5 to 6: the case has one more step since PF7156, not a move of the pin.
+- No answer marked wrong changes, and no body of the pin becomes wrong, so no mark is added.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 177 pin bodies changed. 149 of their rows are annotated: 31 ported rows turn partial, 54 more note a change of behaviour and 64 one of speed, naming or layout. The other 28 have no port to look at again and get no note (24 unmapped, 4 not ported). 200 rows are added, unmapped, and 9 marked stale.
 
 **Tests.** 150 `#[test]` functions under `solidcore/` (129 added, 20 changed, 1 removed) and 535 in SolidCraft outside it (386 added, 145 changed, 4 removed), 445 of them app only.

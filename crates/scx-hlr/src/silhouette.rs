@@ -29,6 +29,7 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Event, Trace};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UvSide};
 use scx_curve::{Circle, Curve, Line};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -47,7 +48,7 @@ use scx_surface::{
 use crate::contour::{self, TorusContour};
 use crate::error::HlrError;
 use crate::freeform::{Refusal, TracedSilhouette};
-use crate::outline::{FaceState, Faces};
+use crate::outline::{FaceState, Faces, net_owed};
 use crate::tolerance::{PARALLEL, ROUNDING, Tolerances};
 use crate::view::{View, place_point, place_vec};
 
@@ -224,7 +225,11 @@ pub enum Undecided {
 /// refuses a query; [`HlrError::Curve`] when a curve's coordinates overflow.
 pub fn silhouettes(body: &Brep, view: &View, cx: &mut Cx<'_>) -> Result<Silhouettes, HlrError> {
     let mut budget = cx.budget();
-    of_body(&mut Faces::new(body), view, &mut budget, cx.stop, cx.trace)
+    let mut faces = Faces::new(body, cx.settings.proofs);
+    let found = of_body(&mut faces, view, &mut budget, cx.stop, cx.trace)?;
+    // a `Silhouettes` has no list of its own: the note on `cx` says it
+    net_owed(body, cx);
+    Ok(found)
 }
 
 /// [`silhouettes`] on a budget shared with other bodies.
@@ -250,7 +255,7 @@ pub(crate) fn of_body_omitting(
     trace: &dyn Trace,
 ) -> Result<Silhouettes, HlrError> {
     trace.event(Event::Phase("hlr.silhouettes"));
-    let body = faces.body();
+    let (body, proofs) = (faces.body(), faces.proofs());
     let total = body.faces().len() as u64;
     let mut out = Silhouettes {
         curves: Vec::new(),
@@ -267,6 +272,7 @@ pub(crate) fn of_body_omitting(
                     face,
                     res: body.resolution(),
                     omitted,
+                    proofs,
                     budget,
                     stop,
                 }
@@ -276,6 +282,7 @@ pub(crate) fn of_body_omitting(
                     face,
                     res: body.resolution(),
                     omitted,
+                    proofs,
                     budget,
                     stop,
                 }
@@ -402,6 +409,8 @@ pub(crate) struct Run<'a, 'b> {
     pub(crate) res: Resolution,
     /// The edges the drawing leaves out ([`of_body_omitting`]).
     pub(crate) omitted: &'b dyn Fn(EdgeId) -> bool,
+    /// How the face's net is read where it states an estimate ([`read_as`]).
+    pub(crate) proofs: Proofs,
     pub(crate) budget: &'b mut Budget,
     pub(crate) stop: &'b Stop,
 }
@@ -470,7 +479,16 @@ impl Run<'_, '_> {
         })?;
         // A procedural face is read through its net, as the Boolean reads it
         // (`scx_surface::read_as`): recognised as a quadric within the net's gap, or freeform.
-        let (read, gap) = read_as(face.surface(), &uv, self.res.zone().mm());
+        let zone = self.res.zone().mm();
+        let (read, gap) = read_as(
+            face.surface(),
+            &uv,
+            zone,
+            self.proofs,
+            self.budget,
+            self.stop,
+        )
+        .map_err(|e| HlrError::surface(id, e))?;
         let (surface, accuracy) = match read.as_ref() {
             Surface::Procedural(_) => return Ok(Err(Why::Freeform)),
             Surface::Nurbs(n) => {

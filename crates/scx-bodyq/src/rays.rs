@@ -5,6 +5,7 @@ use core::f64::consts::PI;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceSide, RegionId, ShellId, UvSide};
 use scx_curve::{Curve, Line};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Licence;
 use scx_num::extent1d::Extent1d;
@@ -16,7 +17,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
     Contact, CurveSurfaceHit, Cylinder, Surface, SurfaceError, intersect_curve,
-    intersect_line_sampled, read_as,
+    intersect_line_sampled, read_as, read_stated,
 };
 
 use crate::error::{BodyqDefect, BodyqError};
@@ -92,16 +93,29 @@ struct Hit {
     clean: Option<RegionId>,
 }
 
-/// Casts the ray `p + t d`, `t` in `[0, len]`, `len` reaching past the body's box.
+/// How a ray reads the faces it meets.
+#[derive(Clone, Copy)]
+pub(crate) enum Rays<'l, 'f> {
+    /// Every crossing certified, a net that states an estimate read as the mode has it
+    /// ([`read_as`]).
+    Certified(Proofs),
+    /// In a sampled arm, under its licence: a NURBS face by the pin's ray fire, a net as it is
+    /// stated ([`read_stated`]).
+    Sampled(&'l Licence<'f>),
+}
+
+/// Casts the ray `p + t d`, `t` in `[0, len]`, `len` reaching past the body's box; `proofs` says
+/// how a net that states an estimate is read ([`read_as`]), every crossing is certified.
 pub(crate) fn cast(
     body: &Brep,
     p: Point3,
     d: Vec3,
     len: f64,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Cast, BodyqError> {
-    cast_in(body, None, p, d, len, budget, stop)
+    cast_read(body, None, p, d, len, Rays::Certified(proofs), budget, stop)
 }
 
 /// [`cast`] against the faces of the shell `only` alone (every face when `None`), `len`
@@ -116,7 +130,16 @@ pub(crate) fn cast_in(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Cast, BodyqError> {
-    cast_read(body, only, p, d, len, None, budget, stop)
+    cast_read(
+        body,
+        only,
+        p,
+        d,
+        len,
+        Rays::Certified(Proofs::Prove),
+        budget,
+        stop,
+    )
 }
 
 /// [`cast`] in the sampled arm of [`Owed::PointClass`](scx_num::cert::Owed::PointClass) (row
@@ -131,10 +154,10 @@ pub(crate) fn cast_sampled(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Cast, BodyqError> {
-    cast_read(body, None, p, d, len, Some(licence), budget, stop)
+    cast_read(body, None, p, d, len, Rays::Sampled(licence), budget, stop)
 }
 
-/// [`cast_in`], each NURBS face read by the pin's ray fire where `sampled` lends the licence.
+/// [`cast_in`], the faces read as `rays` says.
 #[allow(clippy::too_many_arguments)]
 fn cast_read(
     body: &Brep,
@@ -142,7 +165,7 @@ fn cast_read(
     p: Point3,
     d: Vec3,
     len: f64,
-    sampled: Option<&Licence<'_>>,
+    rays: Rays<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Cast, BodyqError> {
@@ -184,13 +207,18 @@ fn cast_read(
             .uv_box()
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
         // A procedural face is cast against its net (`BO32c`), `gap` the net's bound.
-        let (target, gap) = read_as(face.surface(), &se, body.resolution().zone().mm());
+        let zone = body.resolution().zone().mm();
+        let (target, gap) = match rays {
+            Rays::Certified(proofs) => read_as(face.surface(), &se, zone, proofs, budget, stop)
+                .map_err(|e| BodyqError::of_surface(e, face.id()))?,
+            Rays::Sampled(_) => read_stated(face.surface(), &se, zone),
+        };
         let res = body.resolution();
-        let read = match sampled {
-            Some(licence) => {
+        let read = match rays {
+            Rays::Sampled(licence) => {
                 intersect_line_sampled(licence, &curve, &ce, &target, &se, res, budget, stop)
             }
-            None => intersect_curve(&curve, &ce, &target, &se, res, budget, stop),
+            Rays::Certified(_) => intersect_curve(&curve, &ce, &target, &se, res, budget, stop),
         };
         let found = match read {
             Ok(found) => found,

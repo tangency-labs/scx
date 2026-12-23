@@ -18,21 +18,23 @@
     clippy::disallowed_methods
 )]
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
+use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_plastic::FeatureError;
 use scx_plastic::emboss::{
-    CylinderEmboss, EmbossCause, emboss_cylinder, has_cylinder_emboss_wall, infer_cylinder_emboss,
+    CylinderEmboss, EmbossCause, Miss, Missed, emboss_cylinder, has_cylinder_emboss_wall,
+    infer_cylinder_emboss,
 };
 use scx_testkit::bodies::made::{block, cylinder};
 
@@ -520,8 +522,231 @@ fn a_badge_across_a_slanted_flats_edge_is_refused() {
     let past = polygon(&[[-14.0, 8.0], [-10.0, 8.0], [-10.0, 12.0], [-14.0, 12.0]]);
     assert!(matches!(
         wrap(&body, &[badge(), past], sketch(true), 1.0).unwrap_err(),
-        EmbossCause::NotFitting { profiles } if profiles == vec![2]
+        EmbossCause::NotFitting { profiles }
+            if matches!(profiles[..], [Missed { profile: 2, at: Some(_), why: Miss::Off }])
     ));
+}
+
+/// A profile no corner or middle of whose sides is on the wall is said to be off it only where no other
+/// point of it can be: one that runs across the wall, and one drawn round the whole of it, are refused as
+/// crossing it.
+#[test]
+fn a_profile_is_off_a_partial_wall_only_where_none_of_it_can_be_on_it() {
+    let body = slanted_flat();
+    let across = polygon(&[[-2.0, -30.0], [2.0, -30.0], [2.0, 25.0], [-2.0, 25.0]]);
+    let round = polygon(&[[-60.0, -60.0], [60.0, -60.0], [60.0, 50.0], [-60.0, 50.0]]);
+    let clear = polygon(&[[-2.0, 25.0], [2.0, 25.0], [2.0, 30.0], [-2.0, 30.0]]);
+    // 4e-6 short of the wall's end, and 1e-3
+    let close = |gap: f64| {
+        let z = 20.0 + gap;
+        polygon(&[[-2.0, z], [2.0, z], [2.0, 30.0], [-2.0, 30.0]])
+    };
+    for depth in [1.0, -1.0] {
+        for r in [&across, &round, &close(4e-6)] {
+            assert_eq!(
+                wrap(&body, std::slice::from_ref(r), sketch(true), depth).unwrap_err(),
+                EmbossCause::CrossesEdge { profile: 1 }
+            );
+        }
+        for r in [&clear, &close(1e-3)] {
+            let got = wrap(&body, std::slice::from_ref(r), sketch(true), depth).unwrap_err();
+            assert!(
+                matches!(&got, EmbossCause::NotFitting { profiles }
+                    if matches!(profiles[..], [Missed { profile: 1, at: Some(_), why: Miss::Off }])),
+                "{got:?}"
+            );
+        }
+        // beside a profile that is on the wall
+        assert_eq!(
+            wrap(&body, &[badge(), round.clone()], sketch(true), depth).unwrap_err(),
+            EmbossCause::CrossesEdge { profile: 2 }
+        );
+    }
+}
+
+/// The rectangle from `lo` to `hi`, moved `turns` whole turns of the wall round it.
+fn turned(lo: [f64; 2], hi: [f64; 2], turns: f64) -> Region {
+    let x = turns * TAU * R;
+    let [a, b] = [lo[0] + x, hi[0] + x];
+    polygon(&[[a, lo[1]], [b, lo[1]], [b, hi[1]], [a, hi[1]]])
+}
+
+/// A sketch drawn whole turns further round a partial wall lies on the same patch of it, and is built there.
+#[test]
+fn a_profile_any_number_of_turns_round_lands_on_the_wall() {
+    let body = slanted_flat();
+    let v0 = volume(&body);
+    for turns in [1.0, -2.0, 3.0, 10.0, -10.0] {
+        let far = turned([-2.0, 5.0], [2.0, 10.0], turns);
+        for depth in [1.0, -1.0] {
+            let out = wrap(&body, std::slice::from_ref(&far), sketch(true), depth).unwrap();
+            close(
+                (volume(&out) - v0).abs(),
+                wrapped(20.0, R, R + depth),
+                1e-7,
+                &format!("{turns} turns, depth {depth}"),
+            );
+        }
+    }
+}
+
+/// Two profiles on one partial wall a whole turn or more apart are more than one wrap takes. The second is
+/// refused as that, whichever comes first, and not as off the wall.
+#[test]
+fn profiles_on_two_turns_of_a_wall_are_not_off_it() {
+    let body = slanted_flat();
+    for turns in [1.0, -1.0, 10.0] {
+        let above = turned([-2.0, 12.0], [2.0, 14.0], turns);
+        for regions in [[badge(), above.clone()], [above, badge()]] {
+            for depth in [1.0, -1.0] {
+                assert_eq!(
+                    wrap(&body, &regions, sketch(true), depth).unwrap_err(),
+                    EmbossCause::OtherTurn { profile: 2 }
+                );
+            }
+        }
+    }
+    // on one turn, both are built
+    let v0 = volume(&body);
+    let both = [badge(), turned([-2.0, 12.0], [2.0, 14.0], 0.0)];
+    let out = wrap(&body, &both, sketch(true), 1.0).unwrap();
+    close(volume(&out) - v0, wrapped(28.0, R, R + 1.0), 1e-7, "both");
+}
+
+/// Each profile off the wall is named, whichever comes first and beside one that is on it; on the turn it
+/// is drawn on, or on any other.
+#[test]
+fn every_profile_off_a_partial_wall_is_named() {
+    let body = slanted_flat();
+    let off = |turns| turned([-14.0, 8.0], [-10.0, 12.0], turns);
+    for (regions, want) in [
+        (vec![off(0.0), badge()], vec![1]),
+        (vec![badge(), off(7.0)], vec![2]),
+        (vec![off(0.0), badge(), off(-4.0)], vec![1, 3]),
+        (vec![off(3.0), off(0.0)], vec![1, 2]),
+    ] {
+        let got = wrap(&body, &regions, sketch(true), 1.0).unwrap_err();
+        let EmbossCause::NotFitting { profiles } = got else {
+            panic!("{got:?}");
+        };
+        assert!(profiles.iter().all(|m| m.why == Miss::Off));
+        assert_eq!(profiles.iter().map(|m| m.profile).collect::<Vec<_>>(), want);
+    }
+}
+
+/// Two windows in one partial wall, a quarter turn and just over half a turn round it from the sketch's line
+/// of contact: read from there, the one or the other starts on another turn than the wall's outline. A
+/// profile across the side of either crosses an edge, one inside either is off the wall, and one beside
+/// either is built.
+#[test]
+fn a_window_is_seen_on_whichever_turn_its_outline_starts() {
+    let near = cut_box(&slanted_flat(), [-12.0, -1.0, 5.0], [0.0, 1.0, 9.0]);
+    let body = cut_box(&near, [1.0, -12.0, 10.0], [3.0, 0.0, 14.0]);
+    let v0 = volume(&body);
+    // the arc lengths of the windows' first sides
+    let quarter = R * (0.5 * PI - 0.1_f64.asin());
+    let half = R * (PI + 0.1_f64.asin());
+    for (side, z) in [(quarter, 6.0), (half, 11.0)] {
+        let put = |lo: f64, hi: f64| {
+            let r = turned([side + lo, z], [side + hi, z + 2.0], 0.0);
+            wrap(&body, &[r], sketch(true), 1.0)
+        };
+        assert_eq!(
+            put(-0.5, 0.5).unwrap_err(),
+            EmbossCause::CrossesEdge { profile: 1 }
+        );
+        let got = put(0.5, 1.5).unwrap_err();
+        assert!(
+            matches!(&got, EmbossCause::NotFitting { profiles }
+                if matches!(profiles[..], [Missed { profile: 1, why: Miss::Off, .. }])),
+            "{got:?}"
+        );
+        let out = put(-1.5, -0.5).unwrap();
+        close(volume(&out) - v0, wrapped(2.0, R, R + 1.0), 1e-6, "beside");
+    }
+}
+
+/// A profile that passes 1e-3 above the wall's end and comes down past its side is off it. Drawn with a
+/// cubic, bowed up by 1.5e-3, for the long side beside that end, whose pieces are read by a bound on how far they bend, the
+/// halvings run out before that is known: it is undecided, not off the wall and not across its edge.
+#[test]
+fn a_profile_not_told_from_the_wall_s_edge_is_undecided() {
+    let body = slanted_flat();
+    let c = [
+        [-16.0, 5.0],
+        [-14.0, 5.0],
+        [-14.0, 20.001],
+        [5.0, 20.001],
+        [5.0, 25.0],
+        [-16.0, 25.0],
+    ]
+    .map(|[x, y]| Point2::new(x, y));
+    let hook = |curved: bool| {
+        let side = |i: usize| {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            if curved && i == 2 {
+                let bow = |t: f64| a + (b - a) * t + Vec2::new(0.0, 0.002);
+                Segment::cubic(a, bow(1.0 / 3.0), bow(2.0 / 3.0), b)
+            } else {
+                Segment::line(a, b)
+            }
+        };
+        let sides = (0..c.len()).map(side).collect();
+        Region::new(sides, Vec::new(), doc().resolution()).unwrap()
+    };
+    for depth in [1.0, -1.0] {
+        for before in [vec![], vec![badge()]] {
+            let profile = before.len() + 1;
+            let put = |curved| {
+                let regions = [before.clone(), vec![hook(curved)]].concat();
+                wrap(&body, &regions, sketch(true), depth).unwrap_err()
+            };
+            assert_eq!(put(true), EmbossCause::Unsettled { profile, at: None });
+            let got = put(false);
+            assert!(
+                matches!(&got, EmbossCause::NotFitting { profiles }
+                    if matches!(profiles[..], [Missed { profile: of, why: Miss::Off, .. }] if of == profile)),
+                "{got:?}"
+            );
+        }
+    }
+}
+
+/// Stopped, or out of work, while it looks for where a profile lies off the wall, the wrap says so, and does
+/// not call the profile off the wall.
+#[test]
+fn an_interrupted_search_for_a_miss_is_no_miss() {
+    let body = slanted_flat();
+    let past = polygon(&[[-14.0, 8.0], [-10.0, 8.0], [-10.0, 12.0], [-14.0, 12.0]]);
+    for regions in [vec![past.clone()], vec![badge(), past]] {
+        let profile = regions.len();
+        let e = CylinderEmboss {
+            regions: &regions,
+            plane: sketch(true),
+            at: None,
+            depth: 1.0,
+        };
+        let d = doc();
+        let stop = Stop::new();
+        stop.set();
+        let stopped = emboss_cylinder(&body, &e, &mut PlainCx::new().cx_stopping(&d, &stop));
+        let spent = emboss_cylinder(&body, &e, &mut PlainCx::with_budget(0).cx(&d));
+        for (got, want) in [
+            (stopped, BodyqError::Cancelled),
+            (spent, BodyqError::Exhausted { limit: 0 }),
+        ] {
+            let Err(FeatureError::Op { cause, .. }) = got else {
+                panic!("{:?}", got.map(|_| ()));
+            };
+            let EmbossCause::Interrupted {
+                profile: of, why, ..
+            } = cause
+            else {
+                panic!("{cause:?}");
+            };
+            assert_eq!((of, why), (profile, want));
+        }
+    }
 }
 
 #[test]
