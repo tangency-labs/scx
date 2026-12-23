@@ -10,11 +10,36 @@ use scx_num::vector3d::{Point3, Vec3};
 pub(super) enum Event {
     Gone,
     Shorten,
+    Advance(Vec3),
     Inward,
     Lift(FaceId),
 }
 
 const EPS: f64 = 64. * f64::EPSILON;
+
+/// A normal offset fixes the plane, not the position of its chart
+/// along it. Rounding three world coordinates independently can lose
+/// enough of the stroke to miss the next contact. Solve the residual
+/// along each coordinate and use only a strictly closer placement.
+/// Never shift the chart by a zone or change an explicit support.
+pub(super) fn displacement(p: Point3, n: Vec3, d: f64, zone: f64) -> Vec3 {
+    let delta = n * d;
+    let residual = |v: Vec3| d - ((p + v) - p).dot(n);
+    let error = residual(delta);
+    let mut best = delta;
+    for (axis, w) in [(Vec3::X, n.x), (Vec3::Y, n.y), (Vec3::Z, n.z)] {
+        if w != 0. {
+            let correction = error / w;
+            if correction.abs() < zone {
+                let trial = delta + axis * correction;
+                if residual(trial).abs() < residual(best).abs() {
+                    best = trial;
+                }
+            }
+        }
+    }
+    best
+}
 
 /// Compare (x - p) . n + span <= d + slack without losing the last
 /// chord to cancellation. The plane origin can be arbitrarily far
@@ -159,7 +184,23 @@ pub(super) fn event(
             }
         }
     }
-    Some(if gone { Event::Gone } else { Event::Shorten })
+    if gone {
+        return Some(Event::Gone);
+    }
+    // A split builds both solids. Near the last support its discarded
+    // sliver can be thinner than the intersection bands, although the
+    // chord and the elliptic arc on the retained wall are distinct.
+    // Establish the one-chord topology inside its open interval first.
+    // The other flats have just been proved clear for the entire sweep.
+    let end = if up == z.0 { z.1 } else { a.1 };
+    let step = (z.1 - a.1).dot(n).abs().min(d) * 0.25;
+    if change && step > zone && at_support(end, p, n, span, d, step) {
+        // The provisional plane is between one and two steps from
+        // the last support and strictly past the first. Only the
+        // requested plane will be used as the final support.
+        return Some(Event::Advance(-n * step));
+    }
+    Some(Event::Shorten)
 }
 
 /// At first contact a fixed chord can end in a single vertex
@@ -536,5 +577,16 @@ mod tests {
             assert!(!at_support(x, p, n, 2., 1. - 1e-10, 2. * EPS));
             assert!(at_support(x, p, n, 2., 1., 2. * EPS));
         }
+    }
+
+    #[test]
+    fn an_offset_can_recover_displacement_lost_by_rounding_the_chart() {
+        let p = Point3::new(630000., -220500., 693000.);
+        let n = Vec3::new(0.8, 0., 0.6);
+        let d = 0.5;
+        let v = displacement(p, n, d, 1e-5);
+        let error = |u: Vec3| (d - ((p + u) - p).dot(n)).abs();
+        assert!(error(v) < error(n * d));
+        assert!((v - n * d).length() < 1e-9);
     }
 }

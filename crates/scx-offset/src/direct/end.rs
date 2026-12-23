@@ -162,9 +162,21 @@ fn section(
     cx: &mut Cx<'_>,
     mut budget: scx_brep::op::StepBudget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    let made = partition(raised, id, target, behind, cx, &mut budget)?;
+    finish_section(made, id, request, cx, budget)
+}
+
+fn partition(
+    raised: Done<Moved>,
+    id: FaceId,
+    target: &Surface,
+    behind: bool,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_brep::op::StepBudget,
+) -> Result<Done<Moved>, OffsetError> {
     let cut = super::stage(
         cx,
-        &mut budget,
+        budget,
         |cx| {
             scx_boolean::split(&raised.body, &scx_boolean::Tool::Surface(target), cx)
                 .map_err(OffsetError::Boolean)
@@ -203,6 +215,16 @@ fn section(
     if !found || made.body.face(id).is_some() {
         return Err(super::topology(&[id]));
     }
+    Ok(made)
+}
+
+fn finish_section(
+    mut made: Done<Moved>,
+    id: FaceId,
+    request: Option<super::Request<'_>>,
+    cx: &mut Cx<'_>,
+    mut budget: scx_brep::op::StepBudget,
+) -> Result<Option<Done<Moved>>, OffsetError> {
     // The cutter supplies its own plane frame. Reapply an explicit
     // replacement to every retained cap before checking the result.
     if let Some(request) = request {
@@ -265,7 +287,7 @@ pub(super) fn recess(
         }
         _ => return Ok(None),
     };
-    if !d.is_finite() || d.abs() <= b.resolution().zone().mm() {
+    if !d.is_finite() || d == 0. {
         return Ok(None);
     }
     // Both the clearance test and the section must use the same
@@ -277,6 +299,13 @@ pub(super) fn recess(
     }
     let mut budget = cx.budget();
     let event = scan(cx, &mut budget, |tick| flat::event(b, id, p, n, d, tick))?;
+    // Even a sub-zone final stroke can reach the last support.
+    // Only a proved disappearance can bypass the small-move guard.
+    if d.abs() <= b.resolution().zone().mm()
+        && !(d > 0. && matches!(event, Some(flat::Event::Gone)))
+    {
+        return Ok(None);
+    }
     if event.is_none() {
         if d > 0. {
             let result = cx.metered(&mut budget, |cx| {
@@ -298,9 +327,16 @@ pub(super) fn recess(
     let target = if let super::Request::Supports([(_, target)]) = request {
         target
     } else {
+        let delta = if matches!(event, Some(flat::Event::Advance(_)))
+            && matches!(request, super::Request::Motion(Motion::Offset(_)))
+        {
+            flat::displacement(p, n, d, b.resolution().zone().mm())
+        } else {
+            n * d
+        };
         translated = face
             .surface()
-            .transformed(&scx_num::math::Affine::translation(n * d))
+            .transformed(&scx_num::math::Affine::translation(delta))
             .map_err(|_| super::topology(&[id]))?
             .0;
         &translated
@@ -314,8 +350,11 @@ pub(super) fn recess(
         _ => None,
     };
     let remove = lift.unwrap_or(id);
-    let stock = if lift.is_some() || matches!(event, Some(flat::Event::Shorten | flat::Event::Gone))
-    {
+    let mut stock = if lift.is_some()
+        || matches!(
+            event,
+            Some(flat::Event::Shorten | flat::Event::Advance(_) | flat::Event::Gone)
+        ) {
         // Rejoin the wall before cutting. The original plane would
         // truncate the new section on the outward stroke.
         let mut healed = super::stage(
@@ -347,10 +386,18 @@ pub(super) fn recess(
             Report::empty(budget.used()),
         )
     };
-    // Lifting the fixed support reunites the chord on the axial
-    // side. Move the picked support there and trim it back to
-    // the original fixed surface.
-    if remove != id {
+    let advance = if let Some(flat::Event::Advance(by)) = event {
+        let (inside, _) = target
+            .transformed(&scx_num::math::Affine::translation(by))
+            .map_err(|_| super::topology(&[id]))?;
+        stock = partition(stock, id, &inside, behind, cx, &mut budget)?;
+        true
+    } else {
+        false
+    };
+    // Both cases have the final neighbours of the selected flat.
+    // A lifted support still has to be put back after the move.
+    if advance || remove != id {
         let kept = stock.changes.faces.kept(id);
         let [picked] = kept.as_slice() else {
             return Err(super::topology(&[id]));
@@ -368,6 +415,9 @@ pub(super) fn recess(
             },
             |v| Some(&v.report),
         )?;
+        if advance {
+            return finish_section(stock.then(moved), id, Some(request), cx, budget);
+        }
         let cap = b.face(remove).ok_or_else(|| super::topology(&[id]))?;
         return section(
             stock.then(moved),

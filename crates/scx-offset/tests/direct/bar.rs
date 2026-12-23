@@ -472,3 +472,59 @@ fn the_other_flat_can_move_after_the_first_chord_shrinks_to_a_point() {
         }
     }
 }
+
+/// The distance to the last support can be shorter than the
+/// zone even while the segment height and both rails are resolved.
+#[test]
+fn a_short_chord_stays_on_the_asked_plane_until_contact() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for s in [-0.04_f64, 0.04] {
+        let (b, id) = bar(s, cx);
+        let last = 11. * (1. - s * s).sqrt() - 10.5 + 8.5 * s.abs();
+        for gap in [0.00004, 0.00001, 0.000003] {
+            let d = last - gap;
+            let target = b
+                .face(id)
+                .unwrap()
+                .surface()
+                .transformed(&Affine::translation(Vec3::new(-d, 0.3 * d, 0.)))
+                .unwrap()
+                .0;
+            let made = direct::replace_faces(&b, &[(id, target.clone())], cx).unwrap();
+            no_tool(&made.changes);
+            let kept = made.changes.faces.kept(id);
+            let [flat] = kept.as_slice() else {
+                panic!("expected one surviving flat")
+            };
+            let piece = made.body.face(*flat).unwrap();
+            assert_eq!(piece.surface(), &target);
+            assert_eq!(piece.uses().count(), 2);
+            let c = (1. - s * s).sqrt();
+            let width = 2. * ((gap / c) * (22. - gap / c)).sqrt();
+            let chord = piece
+                .uses()
+                .find(|u| {
+                    matches!(
+                        u.edge().shape(),
+                        scx_brep::EdgeShape::Curve {
+                            curve: scx_curve::Curve::Line(_),
+                            ..
+                        }
+                    )
+                })
+                .unwrap()
+                .edge();
+            assert!((chord.start().point().distance(chord.end().point()) - width).abs() < 1e-8);
+            assert!((valid(&made.body, cx) - volume(s, d)).abs() < 1e-6);
+            for by in [gap, gap + 0.01, -0.2] {
+                let next =
+                    direct::move_faces(&made.body, &[*flat], Motion::Offset(mm(by)), cx).unwrap();
+                no_tool(&next.changes);
+                assert_eq!(next.changes.faces.kept(*flat).is_empty(), by >= gap);
+                assert!((valid(&next.body, cx) - volume(s, d + by)).abs() < 1e-6);
+            }
+        }
+    }
+}
