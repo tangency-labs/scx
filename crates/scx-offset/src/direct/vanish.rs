@@ -139,22 +139,20 @@ fn closes(
     // Allow only rounding in the contact calculation, capped at
     // a millionth of the zone, not a zone of normal travel.
     if let Some(RailMeeting { at, ends }) = rail_meeting(b, id, ids, p, n) {
+        let rounding = (128. * f64::EPSILON * at.abs()).min(zone * 1e-6);
         // The source normal tests travel at a single station. Along a
         // long generator, a tilted target can still miss either cap.
         if let (Some(target), Some(ends)) = (target, ends) {
             let m = target.frame().z().as_vec();
             for end in ends {
                 let gap = (end - target.frame().origin()).dot(m) / m.dot(n);
-                if !gap.is_finite() || gap * at.signum() > zone {
+                if !gap.is_finite() || gap * at.signum() > rounding {
                     return Some(false);
                 }
             }
         }
         return Some(
-            at.is_finite()
-                && at * d > 0.
-                && at.abs() > zone
-                && at.abs() - d.abs() <= (128. * f64::EPSILON * at.abs()).min(zone * 1e-6),
+            at.is_finite() && at * d > 0. && at.abs() > zone && at.abs() - d.abs() <= rounding,
         );
     }
     // A shared end can have four incident planes. Recognize it
@@ -1156,6 +1154,11 @@ fn a_tilted_target_must_clear_both_caps_of_a_cylinder() {
     for sign in [-1., 1.] {
         for (tilt, past, expected) in [
             (0., 0., true),
+            // The endpoint miss fits within the normal zone. Near
+            // tangency that is not a bound on remaining rail length.
+            (-9e-16, 0., false),
+            (9e-16, 0., false),
+            (9e-16, 2e-6, true),
             (-1.3e-14, 0., false),
             (1.3e-14, 0., false),
             (1.3e-14, 2e-5, true),
