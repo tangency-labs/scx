@@ -281,7 +281,10 @@ pub(super) fn recess(
                     .is_some_and(|f| f.loops().len() == count + 1) =>
             {
                 cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
-                made.report.work = budget.used();
+                made.report = Report {
+                    work: budget.used(),
+                    ..made.report
+                };
                 return Ok(Some(made));
             }
             Ok(_)

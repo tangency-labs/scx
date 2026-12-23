@@ -573,7 +573,10 @@ fn construct(
     }
     let prior = remaining.used();
     let mut made = window::local(body, faces, request, cx, &mut remaining)?;
-    made.report.work = remaining.used() - prior;
+    made.report = scx_brep::op::Report {
+        work: remaining.used() - prior,
+        ..made.report
+    };
     // The local edit keeps the topology it is given, so a moved face can pass through a face
     // it shares no edge with (row PF6377: a chamfer moved past the rim of a spherical recess
     // cuts the recess behind it). A level move into the material is read for that first, as
