@@ -183,7 +183,7 @@ fn section(
     let mut made = raised
         .then(cut.done.kind())
         .then(Done::new(part, changes, Report::empty(0)));
-    // A cut creates its own plane. It replaces the picked support
+    // A cut creates its own surface. It replaces the original support
     // even when one top loop separates into several islands.
     let mut found = false;
     let bounds = made.body.bounding_box().ok_or(OffsetError::NoSolid)?;
@@ -347,9 +347,9 @@ pub(super) fn recess(
             Report::empty(budget.used()),
         )
     };
-    // Lifting the fixed end reunites the chord on the axial
+    // Lifting the fixed support reunites the chord on the axial
     // side. Move the picked support there and trim it back to
-    // the original fixed plane.
+    // the original fixed surface.
     if remove != id {
         let kept = stock.changes.faces.kept(id);
         let [picked] = kept.as_slice() else {

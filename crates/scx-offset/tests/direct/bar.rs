@@ -230,3 +230,105 @@ fn either_top_plane_can_pass_the_side_chord_and_return() {
     assert_eq!(next.changes.faces.kept(picked).len(), 1);
     assert_eq!(next.changes.faces.kept(fixed).len(), 1);
 }
+
+#[test]
+fn a_flat_end_passes_the_junction_of_an_axial_cut_and_a_conical_rim() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let build = |height: f64, rim: bool, cx: &mut Cx<'_>| {
+        let bar = scx_make::cylinder(&frame(0., 0., 0.), mm(11.), mm(height), cx)
+            .unwrap()
+            .body;
+        let tool = scx_make::block(&frame(-12., -16., -1.), [mm(24.), mm(24.), mm(20.)], cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&bar, &tool, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let mut edges = Vec::new();
+        for e in b.edges() {
+            let x = e.start().point();
+            let y = e.end().point();
+            if (x.y - 8.).abs() > 1e-8 || (y.y - 8.).abs() > 1e-8 {
+                continue;
+            }
+            if rim
+                && (x.z - height).abs() < 1e-8
+                && matches!(
+                    e.shape(),
+                    scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Circle(_),
+                        ..
+                    }
+                )
+                || x.x > 0. && y.x > 0. && (x.z - y.z).abs() > 1.
+            {
+                edges.push(e.id());
+            }
+        }
+        assert_eq!(edges.len(), if rim { 2 } else { 1 });
+        scx_blend::blend(
+            &b,
+            &[BlendAsk {
+                edges,
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.2))),
+                section: Section::Chord,
+            }],
+            cx,
+        )
+        .unwrap()
+        .done
+        .body
+    };
+    let b = build(17., true, cx);
+    let id = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z > 0.99))
+        .unwrap()
+        .id();
+    let edit = direct::move_faces(&b, &[id], Motion::Offset(mm(-0.1)), cx).unwrap();
+    no_tool(&edit.changes);
+    let cap = edit.changes.faces.kept(id);
+    assert_eq!(cap.len(), 1);
+    let back = direct::move_faces(&edit.body, &cap, Motion::Offset(mm(0.1)), cx).unwrap();
+    no_tool(&back.changes);
+    assert!((valid(&b, cx) - valid(&back.body, cx)).abs() < 1e-6);
+    let rim = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cone(_)))
+        .unwrap()
+        .id();
+    // The complete chord at y = 8 disappears too. Its midpoint
+    // is closer to the taper axis than either tip.
+    let up = direct::move_faces(&b, &[id], Motion::Offset(mm(3.)), cx).unwrap();
+    no_tool(&up.changes);
+    assert_eq!(up.changes.faces.kept(rim).len(), 1);
+    let top = up.changes.faces.kept(id);
+    assert_eq!(top.len(), 1);
+    let flat = up.body.face(top[0]).unwrap();
+    assert!(flat.uses().all(|u| matches!(
+        u.edge().shape(),
+        scx_brep::EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(_),
+            ..
+        }
+    )));
+    assert!(valid(&up.body, cx) > valid(&b, cx));
+    let back = direct::move_faces(&up.body, &top, Motion::Offset(mm(-3.)), cx).unwrap();
+    no_tool(&back.changes);
+    assert!((valid(&b, cx) - valid(&back.body, cx)).abs() < 1e-6);
+    for d in [0.2, 0.6] {
+        let moved = direct::move_faces(&edit.body, &cap, Motion::Offset(mm(0.1 - d)), cx).unwrap();
+        no_tool(&moved.changes);
+        let expected = build(17. - d, false, cx);
+        assert!((valid(&moved.body, cx) - valid(&expected, cx)).abs() < 1e-6);
+        assert_eq!(moved.changes.faces.kept(cap[0]).len(), 1);
+        assert!(
+            !moved
+                .body
+                .faces()
+                .any(|f| matches!(f.surface(), Surface::Cone(_)))
+        );
+    }
+}

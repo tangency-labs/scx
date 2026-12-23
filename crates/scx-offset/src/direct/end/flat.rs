@@ -43,6 +43,7 @@ pub(super) fn event(
         let g = b.face(edge.fins().find(|f| f.face != id)?.face)?;
         match g.surface() {
             Surface::Cylinder(c) => cylinder = Some(c),
+            Surface::Cone(_) => return rim(b, id, g, p, n, d, tick),
             Surface::Plane(_) if ends.len() < 3 => ends.push(g.id()),
             Surface::Plane(_) => {}
             _ => return None,
@@ -190,6 +191,131 @@ fn inward(
     }
     convex(b, tick)?;
     Some(Event::Inward)
+}
+
+/// On a convex bar with a tapering end, a cap section is a disk
+/// clipped by fixed axial planes. The radius is affine until the
+/// cylinder is reached. A wall can enter at tangency or at a vertex
+/// shared with another wall. Going out, a chord disappears when
+/// the disk no longer reaches the closest point of that segment.
+fn rim(
+    b: &Brep,
+    id: FaceId,
+    rim: scx_brep::Face<'_>,
+    p: Point3,
+    n: Vec3,
+    d: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Event> {
+    let Surface::Cone(c) = rim.surface() else {
+        return None;
+    };
+    let axis = c.frame().z().as_vec();
+    if axis.cross(n).length() > EPS || c.slope() * axis.dot(n) >= 0. {
+        return None;
+    }
+    let origin = c.frame().origin();
+    let height = (p - origin).dot(n) / axis.dot(n);
+    let o = origin + axis * height;
+    let r = c.radius().mm() + height * c.slope();
+    let target = r + d * c.slope() / axis.dot(n);
+    let zone = b.resolution().zone().mm();
+    if !r.is_finite() || !target.is_finite() || r <= zone || target <= zone {
+        return None;
+    }
+    let noise = (EPS * r).min(zone * 1e-6);
+    let mut hit = false;
+    let mut base = false;
+    let mut barrel = false;
+    for f in b.faces() {
+        tick()?;
+        let sense = match f.surface() {
+            Surface::Cone(_) if f.id() == rim.id() => c.sense().sign(),
+            Surface::Cylinder(s)
+                if s.frame().z().as_vec().cross(n).length() <= EPS
+                    && (s.frame().origin() - o).cross(n).length() <= zone
+                    && s.radius().mm() > r =>
+            {
+                barrel = true;
+                s.sense().sign()
+            }
+            Surface::Plane(_) if f.loops().len() == 1 => {
+                if f.id() == id {
+                    continue;
+                }
+                let (q, m) = outward_plane(f)?;
+                if m.dot(n).abs() <= EPS {
+                    let h = (q - o).dot(m);
+                    if h <= zone {
+                        return None;
+                    }
+                    hit |= d < 0. && h >= r - noise && h <= target + noise;
+                } else if !base
+                    && m.cross(n).length() <= EPS
+                    && m.dot(n) < 0.
+                    && (q - p).dot(n) < d - zone
+                {
+                    base = true;
+                } else {
+                    return None;
+                }
+                continue;
+            }
+            _ => return None,
+        };
+        if f.shell(FaceSide::Front).region().is_solid() == (sense > 0.)
+            || f.shell(FaceSide::Back).region().is_solid() != (sense > 0.)
+        {
+            return None;
+        }
+    }
+    if !base || !barrel {
+        return None;
+    }
+    if d < 0. {
+        // Cone/plane rails need not be ellipses. Their interior
+        // extrema are the tangencies tested above.
+        for v in b.vertices() {
+            tick()?;
+            let h = (v.point() - p).dot(n);
+            hit |= h < -zone && h - d >= -noise;
+            hit |= h.abs() <= noise && v.edges().take(4).count() == 4;
+        }
+    } else {
+        for u in b.face(id)?.uses() {
+            tick()?;
+            let e = u.edge();
+            if e.fins().len() != 2 {
+                return None;
+            }
+            let wall = b.face(e.fins().find(|f| f.face != id)?.face)?;
+            if wall.id() == rim.id() {
+                continue;
+            }
+            let (_, m) = outward_plane(wall)?;
+            let a = e.start().point() - o;
+            let z = e.end().point() - o;
+            let nearest = if (z - a).dot(a) > 0. {
+                a.length()
+            } else if (a - z).dot(z) > 0. {
+                z.length()
+            } else {
+                a.dot(m).abs()
+            };
+            hit |= nearest >= target - noise;
+        }
+    }
+    if !hit {
+        return None;
+    }
+    convex(b, tick)?;
+    // On the way out lift the taper, move the cap over the
+    // reunited walls and section with the very same cone.
+    Some(if d < 0. {
+        Event::Inward
+    } else {
+        Event::Lift(rim.id())
+    })
 }
 
 fn convex(b: &Brep, tick: &mut dyn FnMut() -> Option<()>) -> Option<()> {
