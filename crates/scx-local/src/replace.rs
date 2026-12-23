@@ -3219,8 +3219,22 @@ impl Work<'_, '_> {
         // or flipped.
         let mut decided = fixed.clone();
         decided.extend(splits.iter().map(|s| s.v));
-        let reshape = self.reshape(&changed, &mut vertices, &decided)?;
+        let reshape = self.reshape(&touched, &changed, &mut vertices, &decided)?;
         let gone: BTreeSet<EdgeId> = reshape.gone().collect();
+        // A far end not originally moved can now be part of a
+        // squeeze or a flip. Recut just its incident edges.
+        for e in &gone {
+            for v in body.edge(*e).ok_or_else(|| absent((*e).into()))?.ends() {
+                if moved.insert(v) {
+                    touched.extend(
+                        body.vertex(v)
+                            .ok_or_else(|| absent(v.into()))?
+                            .edges()
+                            .map(scx_brep::Edge::id),
+                    );
+                }
+            }
+        }
         // A kept edge between two kept faces, its curve a traced section that stops short of
         // a moved end (the old cut ended it on the moved face's old surface), is met again
         // over the work box, as a changed edge is: the pin extends both faces and mates the

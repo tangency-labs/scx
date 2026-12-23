@@ -5,7 +5,7 @@
 //! Only a whole patch reducing to a single ridge or apex is removed.
 //! A corner lost from a larger surviving polygon is a different event.
 
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use super::{Brep, Cx, FaceId, Motion, OffsetError, Request, Surface, Vec3};
 use crate::thin::outward_plane;
@@ -39,12 +39,81 @@ fn distance(request: Request<'_>, index: usize, p: Point3, n: Vec3) -> Option<f6
     }
 }
 
+#[derive(Default)]
+struct Contacts {
+    // Junction target and number of its incident moving faces still to see.
+    tips: BTreeMap<FaceId, (Point3, usize)>,
+    // Projected loss of length at each end of a shared spoke.
+    lengths: BTreeMap<scx_brep::EdgeId, [Option<f64>; 2]>,
+}
+
+impl Contacts {
+    // Separate patches can share a spoke even if none of their
+    // selected faces meet. Both kinds of patch report each end.
+    fn spoke(
+        &mut self,
+        e: Edge<'_>,
+        vertex: scx_brep::Vertex<'_>,
+        q: Point3,
+        ids: &BTreeMap<FaceId, usize>,
+        zone: f64,
+        tick: &mut impl FnMut() -> Option<()>,
+    ) -> Option<()> {
+        let from = vertex.point();
+        let far = if e.start().id() == vertex.id() {
+            e.end()
+        } else {
+            e.start()
+        };
+        let delta = far.point() - from;
+        let len = delta.length();
+        let projected = (q - from).dot(delta) / len;
+        if !projected.is_finite() || len - projected <= zone {
+            return None;
+        }
+        if ids.len() < 2 {
+            return Some(());
+        }
+        let mut moves = false;
+        for next in far.edges() {
+            tick()?;
+            if next.fins().len() != 2 {
+                return None;
+            }
+            if next.fins().any(|f| ids.contains_key(&f.face)) {
+                moves = true;
+                break;
+            }
+        }
+        if moves {
+            // Each endpoint may move. Charge only the part of
+            // each journey that shortens the original span.
+            let lost = projected.max(0.);
+            let [a, b] = self.lengths.entry(e.id()).or_default();
+            let (this, other) = if vertex.id() == e.start().id() {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            if this.is_some_and(|prior| (prior - lost).abs() > zone)
+                || other.is_some_and(|prior| prior + lost >= len - zone)
+            {
+                return None;
+            }
+            *this = Some(lost);
+        }
+
+        Some(())
+    }
+}
+
 fn closes(
     b: &Brep,
     id: FaceId,
-    ids: &BTreeSet<FaceId>,
+    ids: &BTreeMap<FaceId, usize>,
     request: Request<'_>,
     index: usize,
+    contacts: &mut Contacts,
     tick: &mut impl FnMut() -> Option<()>,
 ) -> Option<bool> {
     let f = b.face(id)?;
@@ -65,8 +134,88 @@ fn closes(
                 && at.abs() - d.abs() <= (128. * f64::EPSILON * at.abs()).min(zone * 1e-6),
         );
     }
+    // A shared end can have four incident planes. Recognize it
+    // before following the spokes of individual vertices.
+    if f.loops().next()?.uses().len() == 4 {
+        let mut edges = f.loops().next()?.uses();
+        let mut uses = [edges.next()?, edges.next()?, edges.next()?, edges.next()?];
+        let mut joint = None;
+        let mut tip = None;
+        for (i, u) in uses.iter().enumerate() {
+            tick()?;
+            if u.edge().fins().len() != 2 {
+                return None;
+            }
+            let neighbor = u.edge().fins().find(|fin| fin.face != id)?.face;
+            if ids.contains_key(&neighbor) {
+                joint = Some(i);
+                break;
+            }
+            let side = b.face(neighbor)?;
+            if side.loops().len() == 1 && side.loops().next()?.uses().len() == 3 {
+                // A short end patch can separate two selected bevels,
+                // or terminate the chain against the old corner.
+                let mut adjacent = false;
+                for u in side.uses() {
+                    tick()?;
+                    if u.edge().fins().len() != 2 {
+                        return None;
+                    }
+                    adjacent |= u
+                        .edge()
+                        .fins()
+                        .any(|fin| fin.face != id && ids.contains_key(&fin.face));
+                }
+                if adjacent {
+                    joint = Some(i);
+                    continue;
+                }
+                let apex = side
+                    .uses()
+                    .map(scx_brep::Use::start)
+                    .find(|v| v.id() != u.start().id() && v.id() != u.end().id())?;
+                let travel = (apex.point() - p).dot(n);
+                if travel * d > 0. && travel.abs() <= d.abs() + zone {
+                    tip = Some(i);
+                }
+            }
+        }
+        if let Some(i) = joint.or(tip) {
+            // An unrelated triangle may lie along an ordinary moving
+            // polygon. Preserve that event if no spoke hits its far
+            // endpoint before the polygon closes.
+            if joint.is_none()
+                && let Some(closed) = isolated(b, f, ids, n, d, contacts, tick)
+            {
+                return Some(closed);
+            }
+            uses.rotate_left(i);
+            let one;
+            let ids = if ids.is_empty() {
+                one = BTreeMap::from([(id, index)]);
+                &one
+            } else {
+                ids
+            };
+            return joined(b, id, ids, request, uses, contacts, tick);
+        }
+    }
+    isolated(b, f, ids, n, d, contacts, tick)
+}
+
+fn isolated(
+    b: &Brep,
+    f: scx_brep::Face<'_>,
+    ids: &BTreeMap<FaceId, usize>,
+    n: Vec3,
+    d: f64,
+    contacts: &mut Contacts,
+    tick: &mut impl FnMut() -> Option<()>,
+) -> Option<bool> {
+    let id = f.id();
+    let zone = b.resolution().zone().mm();
     let moves = n * d.signum();
-    let mut ring = Vec::new();
+    let mut ring = Vec::with_capacity(f.loops().next()?.uses().len());
     let mut next_vertex = f64::INFINITY;
     for u in f.uses() {
         tick()?;
@@ -74,7 +223,7 @@ fn closes(
         let other = edge.fins().find(|a| a.face != id)?.face;
         if !straight(edge)
             || edge.fins().len() != 2
-            || ids.contains(&other)
+            || ids.contains_key(&other)
             || !matches!(b.face(other)?.surface(), Surface::Plane(_))
         {
             return None;
@@ -106,10 +255,10 @@ fn closes(
         if speed > 0. {
             next_vertex = next_vertex.min(speed);
         }
-        ring.push((v.point(), r / speed));
+        ring.push((v.point(), r / speed, v, spoke));
     }
     let mut first = f64::INFINITY;
-    for (&(a, x), &(b, y)) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+    for (&(a, x, ..), &(b, y, ..)) in ring.iter().zip(ring.iter().cycle().skip(1)) {
         tick()?;
         let along = b - a;
         let rate = along.dot(x - y);
@@ -124,7 +273,7 @@ fn closes(
     // spokes of an oblique cap. Before contact, bound the whole
     // straight rim by its endpoints, including both ridge ends.
     let mut ends = [None, None];
-    for (q, v) in ring {
+    for &(q, v, ..) in &ring {
         tick()?;
         if d.abs() < first && v.length() * (first - d.abs()) > zone {
             return None;
@@ -138,57 +287,100 @@ fn closes(
             *ends.iter_mut().find(|x| x.is_none())? = Some(at);
         }
     }
+    if !ids.is_empty() {
+        for (p, velocity, vertex, edge) in ring {
+            if contacts
+                .spoke(edge, vertex, p + velocity * first, ids, zone, tick)
+                .is_none()
+            {
+                return Some(false);
+            }
+        }
+    }
     Some(true)
 }
 
 /// Face IDs and replacement supports are in the same order. Index
 /// neighbours once, even when the selection contains many separate
 /// patches. A resource limit must propagate through a geometric miss.
-pub(super) fn all(
+pub(super) fn all<'a>(
     body: &Brep,
-    faces: &[FaceId],
+    faces: &'a [FaceId],
     request: Request<'_>,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<bool, OffsetError> {
+) -> Result<Option<Cow<'a, [FaceId]>>, OffsetError> {
     if !matches!(
         request,
         Request::Motion(Motion::Translate(_) | Motion::Offset(_)) | Request::Supports(_)
     ) {
-        return Ok(false);
+        return Ok(None);
     }
-    let mut ids = BTreeSet::new();
+    let mut ids = BTreeMap::new();
     let mut tick = || {
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
         cx.scratch.note_charged(1);
         budget.charge(1).map_err(|_| OffsetError::Exhausted)
     };
     if faces.len() > 1 {
-        for &id in faces {
+        for (i, &id) in faces.iter().enumerate() {
             tick()?;
-            ids.insert(id);
+            ids.insert(id, i);
         }
     }
+    let mut contacts = Contacts::default();
     for (index, &id) in faces.iter().enumerate() {
         tick()?;
         let mut status = Ok(());
-        let closed = closes(body, id, &ids, request, index, &mut || {
-            status = tick();
+        let mut charge = || {
+            if status.is_ok() {
+                status = tick();
+            }
             status.as_ref().ok().copied()
-        });
-        status?;
-        if closed != Some(true) {
-            return Ok(false);
+        };
+        if closes(body, id, &ids, request, index, &mut contacts, &mut charge) != Some(true) {
+            let extra = if ids.len() >= 3 {
+                prism_rim(body, &ids, request, &mut charge)
+            } else {
+                None
+            };
+            status?;
+            return Ok(extra.map(|ends| {
+                let mut all = Cow::Borrowed(faces);
+                if !ends.is_empty() {
+                    all.to_mut().extend(ends);
+                }
+                all
+            }));
         }
+        status?;
     }
-    Ok(!faces.is_empty())
+    if faces.is_empty()
+        || contacts.lengths.values().flatten().any(Option::is_none)
+        || contacts.tips.values().any(|&(_, left)| left != 0)
+    {
+        return Ok(None);
+    }
+    // Only the deletion consumes the additional faces. The motion
+    // and the replacement list still refer to the selection.
+    let mut remove = Cow::Borrowed(faces);
+    if !contacts.tips.is_empty() {
+        remove.to_mut().extend(contacts.tips.into_keys());
+    }
+    Ok(Some(remove))
 }
 
 /// A cylindrical or spherical end can give the bevel a curved boundary and curved
 /// spokes. Its two planar rails still meet on a straight line. Intersect
 /// the supports in a section normal to that line. The ordinary deletion
 /// must then certify the finite ends on the trimmed neighbouring faces.
-fn rail_meeting(b: &Brep, id: FaceId, ids: &BTreeSet<FaceId>, p: Point3, n: Vec3) -> Option<f64> {
+fn rail_meeting(
+    b: &Brep,
+    id: FaceId,
+    ids: &BTreeMap<FaceId, usize>,
+    p: Point3,
+    n: Vec3,
+) -> Option<f64> {
     let f = b.face(id)?;
     let edges = f.loops().next()?.uses();
     if edges.len() != 4 {
@@ -200,7 +392,7 @@ fn rail_meeting(b: &Brep, id: FaceId, ids: &BTreeSet<FaceId>, p: Point3, n: Vec3
     for (i, (rail, u)) in rails.iter_mut().zip(edges).enumerate() {
         let edge = u.edge();
         let other = edge.fins().find(|a| a.face != id)?.face;
-        if edge.fins().len() != 2 || ids.contains(&other) {
+        if edge.fins().len() != 2 || ids.contains_key(&other) {
             return None;
         }
         let face = b.face(other)?;
@@ -233,6 +425,15 @@ fn rail_meeting(b: &Brep, id: FaceId, ids: &BTreeSet<FaceId>, p: Point3, n: Vec3
         (_, Some(b), _, Some(d)) => (b, d),
         _ => return None,
     };
+    planar_meeting(p, n, (x, u), (y, v))
+}
+
+fn planar_meeting(
+    p: Point3,
+    n: Vec3,
+    (x, u): (Point3, Vec3),
+    (y, v): (Point3, Vec3),
+) -> Option<f64> {
     let along = u.cross(v);
     let vv = along.dot(along);
     let eps = 128. * f64::EPSILON;
@@ -246,6 +447,168 @@ fn rail_meeting(b: &Brep, id: FaceId, ids: &BTreeSet<FaceId>, p: Point3, n: Vec3
         return None;
     }
     Some(alpha * (x - p).dot(u) + beta * (y - p).dot(v))
+}
+
+/// For a chain of planar bevels the two rails of each face stay on
+/// fixed supports. A transverse end can itself be moving. At contact
+/// its two vertices must reach one point on every stationary plane
+/// incident at either vertex, including the next bevel's far wall.
+fn joined(
+    body: &Brep,
+    id: FaceId,
+    ids: &BTreeMap<FaceId, usize>,
+    request: Request<'_>,
+    [a, r, b, s]: [scx_brep::Use<'_>; 4],
+    contacts: &mut Contacts,
+    tick: &mut impl FnMut() -> Option<()>,
+) -> Option<bool> {
+    let f = body.face(id)?;
+    let (p, n) = outward_plane(f)?;
+    let d = distance(request, *ids.get(&id)?, p, n)?;
+    let zone = body.resolution().zone().mm();
+    let other = |u: scx_brep::Use<'_>| {
+        let e = u.edge();
+        if e.fins().len() != 2 || !straight(e) {
+            return None;
+        }
+        e.fins().find(|fin| fin.face != id).map(|fin| fin.face)
+    };
+    let fixed = |u| {
+        let k = other(u)?;
+        if ids.contains_key(&k) {
+            return None;
+        }
+        outward_plane(body.face(k)?)
+    };
+    let (x, u) = fixed(r)?;
+    let (y, v) = fixed(s)?;
+    let at = planar_meeting(p, n, (x, u), (y, v))?;
+    if !at.is_finite() || at * d <= 0. || at.abs() <= zone {
+        return None;
+    }
+    let time = at / d;
+    if !time.is_finite() || time <= 0. {
+        return None;
+    }
+    let along = u.cross(v);
+    let mut meet = |end: scx_brep::Use<'_>| {
+        let fid = other(end)?;
+        let (z, w) = outward_plane(body.face(fid)?)?;
+        let shift = if let Some(&j) = ids.get(&fid) {
+            distance(request, j, z, w)? * time
+        } else {
+            0.
+        };
+        let base = end.start().point();
+        let det = along.dot(w);
+        if det.abs() <= 128. * f64::EPSILON {
+            return None;
+        }
+        // Intersect both stationary rails with the transverse
+        // plane at the instant they meet the moving bevel.
+        let q = base
+            + (v.cross(w) * (x - base).dot(u)
+                + w.cross(u) * (y - base).dot(v)
+                + along * ((z - base).dot(w) + shift))
+                / det;
+        let gap = (q - p).dot(n) - at;
+        if !gap.is_finite() || gap.abs() > zone {
+            return None;
+        }
+        // A triangular end vanishes only if its third vertex
+        // is the stationary apex, or both moving sides reach the
+        // same point at the same time. Account for each side once.
+        let mut across = None;
+        let mut tip = false;
+        if !ids.contains_key(&fid) {
+            let face = body.face(fid)?;
+            if face.loops().len() == 1 && face.loops().next()?.uses().len() == 3 {
+                let mut remaining = 0usize;
+                let mut collapse = true;
+                for u in face.uses() {
+                    tick()?;
+                    let edge = u.edge();
+                    if !straight(edge) || edge.fins().len() != 2 {
+                        return None;
+                    }
+                    let neighbor = edge.fins().find(|f| f.face != fid)?.face;
+                    if ids.contains_key(&neighbor) {
+                        remaining += 1;
+                        if neighbor != id {
+                            let (o, m) = outward_plane(body.face(neighbor)?)?;
+                            let travel = distance(request, *ids.get(&neighbor)?, o, m)?;
+                            let gap = (q - o).dot(m) - travel * time;
+                            if !gap.is_finite() || gap.abs() > zone {
+                                return None;
+                            }
+                            across = Some(neighbor);
+                        }
+                    }
+                }
+                if remaining == 1 {
+                    let apex = face
+                        .uses()
+                        .map(scx_brep::Use::start)
+                        .find(|v| v.id() != end.start().id() && v.id() != end.end().id())?;
+                    collapse = (apex.point() - q).length() <= zone;
+                }
+                if collapse {
+                    let (prior, left) = contacts.tips.entry(fid).or_insert((q, remaining));
+                    if remaining == 0 || remaining > 2 || *left == 0 || (*prior - q).length() > zone
+                    {
+                        return None;
+                    }
+                    *left -= 1;
+                    tip = true;
+                }
+            }
+        }
+        // Fixed supports must specify one corner even when the
+        // neighbouring bevel is removed at the same time.
+        let mut pinned = false;
+        for vertex in [end.start(), end.end()] {
+            let from = vertex.point();
+            let mut independent = false;
+            if time > 1. && (q - from).length() * (1. - 1. / time) > zone {
+                return None;
+            }
+            for e in vertex.edges() {
+                tick()?;
+                if e.fins().len() != 2 || !straight(e) {
+                    return None;
+                }
+                let mut fixed = true;
+                for fin in e.fins() {
+                    if ids.contains_key(&fin.face) {
+                        if fin.face != id && fin.face != fid && Some(fin.face) != across {
+                            return None;
+                        }
+                        fixed = false;
+                    } else {
+                        let (o, m) = outward_plane(body.face(fin.face)?)?;
+                        let gap = (q - o).dot(m);
+                        if !gap.is_finite() || gap.abs() > zone {
+                            return None;
+                        }
+                        pinned |= along.dot(m).abs() > 128. * f64::EPSILON;
+                        independent |= n.cross(w).dot(m).abs() > 128. * f64::EPSILON;
+                    }
+                }
+                if fixed && (!tip || !e.fins().any(|f| f.face == fid)) {
+                    contacts.spoke(e, vertex, q, ids, zone, tick)?;
+                }
+            }
+            if !independent {
+                return None;
+            }
+        }
+        pinned.then_some(q)
+    };
+    let ridge = meet(b)? - meet(a)?;
+    Some([r, s].into_iter().zip([ridge, -ridge]).all(|(edge, dir)| {
+        let rail = edge.end().point() - edge.start().point();
+        rail.dot(dir) > zone * rail.length()
+    }))
 }
 
 /// A bevel running along the generator of a cylinder meets a plane
@@ -298,4 +661,349 @@ fn axial_meeting(
         return None;
     }
     Some((to - from).dot(n))
+}
+
+/// A clipped cut has more than two rails and two ends. Look for
+/// a unique cap shared by all cuts before scanning the stock.
+fn common_cap(
+    body: &Brep,
+    ids: &BTreeMap<FaceId, usize>,
+    request: Request<'_>,
+    tick: &mut impl FnMut() -> Option<()>,
+) -> Option<FaceId> {
+    let zone = body.resolution().zone().mm();
+    let mut clipped = false;
+    let mut counts = BTreeMap::new();
+    for (&id, &index) in ids {
+        tick()?;
+        let f = body.face(id)?;
+        let (p, n) = outward_plane(f)?;
+        let d = distance(request, index, p, n)?;
+        if !d.is_finite() || d <= zone || f.loops().len() != 1 {
+            return None;
+        }
+        clipped |= f.loops().next()?.uses().len() > 4;
+        for u in f.uses() {
+            tick()?;
+            let k = u.edge().fins().find(|fin| fin.face != id)?.face;
+            if !ids.contains_key(&k) {
+                *counts.entry(k).or_insert(0usize) += 1;
+            }
+        }
+    }
+    if !clipped {
+        return None;
+    }
+    // Find a single shared support before pairing each sloping face
+    // with an upright. A long clipped outline need not try every pair.
+    let mut caps = counts.into_iter().filter(|&(_, count)| count == ids.len());
+    let lid = caps.next()?.0;
+    if caps.next().is_some() {
+        return None;
+    }
+    Some(lid)
+}
+
+/// Bound roundoff on both rails of the bevel. For a replacement,
+/// evaluate its actual plane, including any residual tilt.
+fn reached_ridge(
+    request: Request<'_>,
+    index: usize,
+    (p, n): (Point3, Vec3),
+    d: f64,
+    at: f64,
+    (top, up): (Point3, Vec3),
+    wall: Vec3,
+    ends: &[Point3; 2],
+    zone: f64,
+    time: &mut Option<f64>,
+) -> Option<()> {
+    let eps = 128. * f64::EPSILON;
+    // Compare both ends of the full restored ridge, including
+    // the part beyond the short edge left after trimming.
+    let (q, m, shift) = match request {
+        Request::Supports(with) => {
+            let (_, Surface::Plane(plane)) = with.get(index)? else {
+                return None;
+            };
+            let z = plane.frame().z().as_vec();
+            (plane.frame().origin(), z * z.dot(n).signum(), 0.)
+        }
+        Request::Motion(_) => (p, n, d),
+    };
+    let rate = m.dot(up).min(m.dot(wall));
+    if rate <= eps {
+        return None;
+    }
+    let scale = top.max_dimension() + p.max_dimension() + at;
+    let noise = (eps * scale).min(zone * rate / 128.);
+    for &end in ends {
+        let gap = ((end - q) + up * (top - end).dot(up)).dot(m) - shift;
+        if !gap.is_finite() || gap > noise {
+            return None;
+        }
+    }
+    // The end panels can vanish as a group only at a
+    // common time on the requested path.
+    let t = at / d;
+    if !t.is_finite() || t <= 0. || time.is_some_and(|first| (t - first).abs() * d > noise) {
+        return None;
+    }
+    time.get_or_insert(t);
+    Some(())
+}
+
+/// A broad bevel can cross a gap before reaching contact. Its five
+/// or more sides need not meet pairwise. Check for a single convex
+/// prism under the cut. Its opposite cap and all its original walls
+/// must still be present. Each destination half-space must contain
+/// that entire prism by a positive combination of two fixed supports.
+fn prism_rim(
+    body: &Brep,
+    ids: &BTreeMap<FaceId, usize>,
+    request: Request<'_>,
+    tick: &mut impl FnMut() -> Option<()>,
+) -> Option<Vec<FaceId>> {
+    use std::collections::BTreeSet;
+    if body.shells().len() != 2
+        || body.regions().len() != 2
+        || body.regions().filter(|r| r.is_solid()).count() != 1
+    {
+        return None;
+    }
+    let zone = body.resolution().zone().mm();
+    let eps = 128. * f64::EPSILON;
+    let lid = common_cap(body, ids, request, tick)?;
+    let (top, up) = outward_plane(body.face(lid)?)?;
+    let mut base = None;
+    for f in body.faces() {
+        tick()?;
+        let Some((p, n)) = outward_plane(f) else {
+            continue;
+        };
+        if f.id() != lid
+            && (n + up).length() <= eps
+            && (top - p).dot(up) > zone
+            && base.replace(f).is_some()
+        {
+            return None;
+        }
+    }
+    let base = base?;
+    // Only the outside loops of the two caps bound the prism.
+    // Isolate interior features at complete inner loops. No face
+    // of one of those features may also touch the edited rim.
+    let mut rims = BTreeSet::new();
+    let mut exterior = BTreeSet::from([lid, base.id()]);
+    for f in [body.face(lid)?, base] {
+        let mut outside = false;
+        for lp in f.loops() {
+            tick()?;
+            let outer = f.loops().len() == 1 || lp.record().is_outer(f.surface())?;
+            if outer && outside {
+                return None;
+            }
+            outside |= outer;
+            for u in lp.uses() {
+                tick()?;
+                if outer {
+                    exterior.insert(u.edge().fins().find(|fin| fin.face != f.id())?.face);
+                } else {
+                    rims.insert(u.edge().id());
+                }
+            }
+        }
+        if !outside {
+            return None;
+        }
+    }
+
+    let mut boundary = BTreeMap::new();
+    for u in base.uses() {
+        tick()?;
+        if rims.contains(&u.edge().id()) {
+            continue;
+        }
+        let k = u.edge().fins().find(|fin| fin.face != base.id())?.face;
+        if ids.contains_key(&k)
+            || body.face(k)?.loops().len() != 1
+            || boundary
+                .insert(k, [u.start().point(), u.end().point()])
+                .is_some()
+            || outward_plane(body.face(k)?)?.1.dot(up).abs() > eps
+        {
+            return None;
+        }
+    }
+    let mut bridges = BTreeSet::new();
+    let mut walls = BTreeSet::new();
+    let mut spans = BTreeMap::new();
+    let mut time: Option<f64> = None;
+    for (&id, &index) in ids {
+        tick()?;
+        if !exterior.contains(&id) {
+            return None;
+        }
+        let f = body.face(id)?;
+        let (p, n) = outward_plane(f)?;
+        let d = distance(request, index, p, n)?;
+        let mut at_lid = None;
+        let mut side = None;
+        let mut neighbours = Vec::new();
+        for u in f.uses() {
+            tick()?;
+            let k = u.edge().fins().find(|fin| fin.face != id)?.face;
+            neighbours.push(k);
+            if k == lid {
+                if at_lid.replace(neighbours.len() - 1).is_some() {
+                    return None;
+                }
+            } else if let Some(ends) = boundary.get(&k) {
+                let wall = outward_plane(body.face(k)?)?;
+                let Some(at) = planar_meeting(p, n, (top, up), wall) else {
+                    continue;
+                };
+                if side.replace(k).is_some() || !walls.insert(k) || !at.is_finite() || at <= zone {
+                    return None;
+                }
+                reached_ridge(
+                    request,
+                    index,
+                    (p, n),
+                    d,
+                    at,
+                    (top, up),
+                    wall.1,
+                    ends,
+                    zone,
+                    &mut time,
+                )?;
+            }
+        }
+        let side = side?;
+        neighbours.rotate_left(at_lid?);
+        let [_, left, interior @ .., right] = neighbours.as_slice() else {
+            return None;
+        };
+        if !interior.contains(&side) || !interior.iter().all(|k| boundary.contains_key(k)) {
+            return None;
+        }
+        // A cut can meet the next one at just one end. At an
+        // exposed end on an original wall require a true common
+        // vertex of the corresponding base edges.
+        for &k in [left, right] {
+            if let Some(ends) = boundary.get(&k)
+                && (k == side || !boundary.get(&side)?.iter().any(|e| ends.contains(e)))
+            {
+                return None;
+            }
+        }
+        spans.insert(id, side);
+    }
+    for f in body.faces() {
+        tick()?;
+        let id = f.id();
+        if !exterior.contains(&id)
+            || id == lid
+            || id == base.id()
+            || ids.contains_key(&id)
+            || boundary.contains_key(&id)
+        {
+            continue;
+        }
+        // A short end panel can separate two cuts. The cap and one
+        // stationary upright bound its opposite edges. Both cuts
+        // must pass the corner at their common transverse plane.
+        let (o, z) = outward_plane(f)?;
+        if z.dot(up).abs() > eps
+            || f.loops().len() != 1
+            || !matches!(f.loops().next()?.uses().len(), 3 | 4)
+        {
+            return None;
+        }
+        let mut sides = Vec::with_capacity(4);
+        for u in f.uses() {
+            tick()?;
+            sides.push(u.edge().fins().find(|fin| fin.face != id)?.face);
+        }
+        let i = sides.iter().position(|&s| s == lid)?;
+        sides.rotate_left(i);
+        // A triangle terminates one bevel at the stationary
+        // corner. A quadrilateral separates two bevels.
+        let (w, cuts) = match *sides.as_slice() {
+            [_, a, w, b] if a != b => (w, [Some(a), Some(b)]),
+            [_, a, w] if ids.contains_key(&a) => (w, [Some(a), None]),
+            [_, w, a] => (w, [Some(a), None]),
+            _ => return None,
+        };
+        let wall_ends = boundary.get(&w)?;
+        let (x, m) = outward_plane(body.face(w)?)?;
+        let along = m.cross(z);
+        let det = along.dot(up);
+        if det.abs() < 1e-6 {
+            return None;
+        }
+        let q = o + (z.cross(up) * (x - o).dot(m) + along * (top - o).dot(up)) / det;
+        let mut corner = false;
+        if cuts[1].is_none() && !f.uses().any(|u| (u.start().point() - q).length() <= zone) {
+            return None;
+        }
+        for k in cuts.into_iter().flatten() {
+            let (p, n) = outward_plane(body.face(k)?)?;
+            let d = distance(request, *ids.get(&k)?, p, n)?;
+            let h = (q - p).dot(n);
+            if !h.is_finite()
+                || h <= zone
+                || h - d > (eps * ((q - Point3::ORIGIN).length() + h)).min(zone / 128.)
+            {
+                return None;
+            }
+            let side = spans.get(&k)?;
+            let (v, t) = outward_plane(body.face(*side)?)?;
+            // The intersection on the transverse plane must be
+            // the actual shared corner, not an extension of either
+            // wall beyond the finite prism.
+            if *side != w && t.cross(m).length() > 1e-6 && (q - v).dot(t).abs() <= zone {
+                let ends = boundary.get(side)?;
+                corner |= wall_ends.iter().any(|&end| {
+                    ends.contains(&end) && ((q - end) - up * (top - end).dot(up)).length() <= zone
+                });
+            }
+        }
+        if !corner {
+            return None;
+        }
+        bridges.insert(id);
+    }
+    // Every re-entrant turn must belong to a proven end panel.
+    // In particular, the base contour and the stationary uprights
+    // must all turn outwards.
+    for e in body.edges() {
+        tick()?;
+        if e.fins().len() != 2 {
+            return None;
+        }
+        let count = e.fins().filter(|fin| exterior.contains(&fin.face)).count();
+        if rims.contains(&e.id()) {
+            if count != 1 {
+                return None;
+            }
+            continue;
+        }
+        if count == 0 {
+            continue;
+        }
+        if count != 2 || !straight(e) {
+            return None;
+        }
+        if !e.fins().any(|fin| bridges.contains(&fin.face))
+            && !matches!(
+                scx_bodyq::convex_mid(body, e.id(), scx_num::math::EFF_ZERO_RAD),
+                Ok(scx_bodyq::Convexity::Convex)
+            )
+        {
+            return None;
+        }
+    }
+    Some(bridges.into_iter().collect())
 }

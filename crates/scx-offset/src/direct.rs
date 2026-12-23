@@ -463,7 +463,7 @@ fn bare(
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
     let scan = budget.used();
     let mut made = cx.metered(&mut budget, |cx| {
-        construct(body, faces, request, closes, cx)
+        construct(body, faces, request, closes.as_deref(), cx)
     })?;
     made.report = made.report.plus_work(scan);
     Ok(made)
@@ -473,16 +473,16 @@ fn construct(
     body: &Brep,
     faces: &[FaceId],
     request: Request<'_>,
-    closes: bool,
+    closes: Option<&[FaceId]>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
-    if closes {
+    if let Some(closed) = closes {
         let mut budget = cx.budget();
         let mut made = stage(
             cx,
             &mut budget,
             |cx| {
-                scx_local::delete_faces(body, faces, cx).map_err(|error| match error {
+                scx_local::delete_faces(body, closed, cx).map_err(|error| match error {
                     scx_local::LocalError::Stopped => OffsetError::Stopped,
                     other => OffsetError::Local(other),
                 })
@@ -802,7 +802,11 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     assert!(recess > strip);
     // Before both, the search for a vanishing patch declines it.
     let mut unmetered = scx_num::budget::Budget::unlimited();
-    assert!(!vanish::all(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered).unwrap());
+    assert!(
+        vanish::all(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered)
+            .unwrap()
+            .is_none()
+    );
     let prior = scan.charged();
     assert!(prior > recess);
     let mut edit = PlainCx::new();
@@ -878,7 +882,11 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     let request = Request::Motion(by);
     let mut scan = PlainCx::new();
     let mut unmetered = scx_num::budget::Budget::unlimited();
-    assert!(!vanish::all(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered).unwrap());
+    assert!(
+        vanish::all(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered)
+            .unwrap()
+            .is_none()
+    );
     let strip = step_bevel::travel(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let recess = end::recess(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
