@@ -644,7 +644,9 @@ pub(crate) fn same_roll(a: &Surface, b: &Surface, tol: f64) -> bool {
         };
         match (s, t) {
             (Surface::Plane(p), Surface::Plane(q)) => plane = Some((p, q)),
-            (Surface::Cylinder(c), Surface::Cylinder(d)) if c == d && c.radius() > radius => {
+            (Surface::Cylinder(c), Surface::Cylinder(d))
+                if c == d && c.radius().mm() > radius.mm() =>
+            {
                 cylinder = Some(c);
             }
             _ => return false,
