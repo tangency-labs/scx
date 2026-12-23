@@ -447,10 +447,13 @@ pub(super) fn cylinder(
             return Some(());
         }
         let hm = half(dm);
-        if (half(delta(v0)) - hm)
-            .abs()
-            .max((half(delta(v1)) - hm).abs())
-            <= tol
+        // Compare both coordinates of the section with the generator.
+        // A narrow overlap can make the two half-chords equal even
+        // when the arc runs across the generator. The radial component
+        // changes by |nz| hh / s, not the plane distance |nz| hh.
+        if ends
+            .iter()
+            .all(|&dl| fmath::hypot(dl - dm, half(dl) - hm) <= tol)
         {
             if s * (r - dm.abs()) <= tol {
                 // The lines no deeper than the tolerance into the cylinder between them

@@ -522,6 +522,25 @@ fn cylinder_sections() {
     assert_eq!(counts(&check("arc", &full, &small, Expect::Truth)), (1, 0));
 }
 
+/// The plane spans less than two zones along the axis. Its section
+/// still moves across the cylinder by hundreds of zones, although
+/// the half-chords at opposite ends have exactly the same length.
+#[test]
+fn a_narrow_plane_strip_across_a_cylinder_keeps_its_arcs() {
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let c = cylinder(world(), 2.0, sense, TURN, [-3.0, 3.0]);
+        for slope in [-0.006, 0.006] {
+            let strip = plane_side(
+                frame(p(0.0, 0.0, 0.0), v(slope, 0.0, 1.0), Vec3::Y),
+                [-2.5, 2.5],
+                [-2e-6, 2e-6],
+            );
+            let got = check("narrow strip", &c, &strip, Expect::Truth);
+            assert_eq!(kinds(&got), vec![(Class::Ellipse, Contact::Transversal); 2]);
+        }
+    }
+}
+
 /// A plane square to a cylinder's axis only within the tolerance (PF2776): the circle of the
 /// cylinder's radius about the axis's point in the plane, written in the plane, its points on
 /// the plane to rounding and within `r s^2 / 2` of the cylinder. Square to the axis instead it
