@@ -2926,3 +2926,328 @@ fn the_return_preserves_the_volume_of_the_spherical_recess() {
 }
 
 mod vanish;
+// A pointed saddle joins two cylindrical rounds of opposite convexity.
+// Restoring only the round on the moving support changes the saddle.
+#[test]
+fn carry_both_rounds_across_a_mixed_corner() {
+    use scx_blend::{BlendOptions, TurnChoice, blend_with};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = scx_record::read_text(
+        include_str!("../../scx-blend/tests/data/mixed_landing.txt"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let ask = BlendAsk {
+        edges: vec![EdgeId::from_raw(25), EdgeId::from_raw(12)],
+        size: Size::Radius(mm(0.25)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    let b = blend_with(&stock, &[ask], &opts, cx).unwrap().done.body;
+    let patch = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap();
+    let Surface::Nurbs(old) = patch.surface() else {
+        panic!()
+    };
+    let check = |body: &Brep, cx: &mut Cx<'_>| {
+        assert_eq!(body.faces().count(), b.faces().count());
+        assert_eq!(body.edges().count(), b.edges().count());
+        let check = scx_check::check(body, cx, scx_check::Scope::Full).unwrap();
+        assert!(check.is_clean(), "{check:?}");
+    };
+    for fi in [6, 0, 11] {
+        let picked = FaceId::from_raw(fi);
+        let turn = direct::prepare(&b, &[picked], cx).unwrap();
+        for amount in [-0.1, 0.2] {
+            let out = turn.apply(Motion::Offset(mm(amount)), cx).unwrap();
+            check(&out.body, cx);
+            let kept = out.changes.faces.kept(patch.id());
+            let &[new] = kept.as_slice() else { panic!() };
+            let back =
+                direct::move_faces(&out.body, &[picked], Motion::Offset(mm(-amount)), cx).unwrap();
+            check(&back.body, cx);
+            let returned = back.changes.faces.kept(new);
+            let &[id] = returned.as_slice() else { panic!() };
+            let Surface::Nurbs(after) = back.body.face(id).unwrap().surface() else {
+                panic!()
+            };
+            assert_eq!(old.weights(), after.weights());
+            for axis in [
+                scx_nurbs_surface::ParamAxis::U,
+                scx_nurbs_surface::ParamAxis::V,
+            ] {
+                assert_eq!(old.knot_vector(axis), after.knot_vector(axis));
+            }
+            assert_eq!(old.points().points().len(), after.points().points().len());
+            for (p, q) in old.points().points().iter().zip(after.points().points()) {
+                assert!(
+                    p.iter()
+                        .zip(q)
+                        .all(|(x, y)| (x - y).abs() < b.resolution().zone().mm() * 0.5)
+                );
+            }
+        }
+    }
+    let pick = FaceId::from_raw(0);
+    let mut changed = old.points().clone();
+    let row = changed.nrows() / 2;
+    let col = changed.ncols() / 2;
+    changed.row_mut(row).unwrap().get_mut(col).unwrap()[2] += 0.01;
+    let mut edit = b.edit();
+    edit.face_mut(patch.id()).unwrap().surface =
+        Surface::Nurbs(std::sync::Arc::new(old.with_points(changed).unwrap()));
+    let other = edit.finish(&doc).unwrap().0;
+    assert!(matches!(
+        direct::prepare(&other, &[pick], cx),
+        Err(scx_offset::OffsetError::Unsupported(
+            scx_offset::OffsetUnsupported::Blend {
+                why: scx_offset::BlendWhy::NotExact,
+                ..
+            }
+        ))
+    ));
+}
+// A plane between a cylindrical round and a rolling blend on a post.
+// Closing the rolling side crosses the cut of a clamped section spline.
+#[test]
+fn carry_a_mixed_corner_on_a_post() {
+    use scx_blend::{BlendOptions, TurnChoice, blend_with};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let sharp = scx_record::read_text(
+        include_str!("data/round_on_post.scx.txt"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let ask = BlendAsk {
+        edges: vec![EdgeId::from_raw(18), EdgeId::from_raw(22)],
+        size: Size::Radius(mm(0.35)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    let b = blend_with(&sharp, &[ask], &opts, cx).unwrap().done.body;
+    let patch = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap();
+    let Surface::Nurbs(old) = patch.surface() else {
+        panic!()
+    };
+    let check = |body: &Brep, cx: &mut Cx<'_>| {
+        assert_eq!(body.faces().count(), b.faces().count());
+        assert_eq!(body.edges().count(), b.edges().count());
+        let check = scx_check::check(body, cx, scx_check::Scope::Full).unwrap();
+        assert!(check.is_clean(), "{check:?}");
+    };
+    // The pole cannot follow the common plane through its stationary
+    // end wall. A separating control hull settles this before healing.
+    let support = FaceId::from_raw(8);
+    let id = patch.id();
+    let shift = Vec3::new(-0.4, 0.12, -0.2);
+    let by = Motion::Translate(shift);
+    let map = Affine::translation(shift);
+    let picks = [id, support];
+    let with = picks.map(|face| {
+        (
+            face,
+            b.face(face).unwrap().surface().transformed(&map).unwrap().0,
+        )
+    });
+    let refused = |e| {
+        matches!(e, scx_offset::OffsetError::Unsupported(
+        scx_offset::OffsetUnsupported::Blend{ face, why: scx_offset::BlendWhy::Supports }
+    ) if face == id)
+    };
+    let count = old.points().points().len() as u64;
+    let mut small = PlainCx::with_budget(count);
+    let err = direct::move_faces(&b, &picks, by, &mut small.cx(&doc)).unwrap_err();
+    assert!(refused(err) && small.charged() <= count);
+    assert!(refused(direct::replace_faces(&b, &with, cx).unwrap_err()));
+    let prepared = direct::prepare(&b, &picks, cx).unwrap();
+    assert!(refused(prepared.apply(by, cx).unwrap_err()));
+    let still = prepared
+        .apply(Motion::Translate(Vec3::new(0., 0., 0.)), cx)
+        .unwrap();
+    check(&still.body, cx);
+    // Taking all three supports permits the same rigid motion.
+    let mut all = [id, support, FaceId::from_raw(2), FaceId::from_raw(6)];
+    let drag = direct::prepare(&b, &all, cx).unwrap();
+    let after = drag.apply(by, cx).unwrap();
+    // Moving the post can merge split edges at its seam. Compare to
+    // the same move driven solely by its three supporting surfaces.
+    let supports = [support, FaceId::from_raw(2), FaceId::from_raw(6)];
+    let reference = direct::move_faces(&b, &supports, by, cx).unwrap();
+    // Independently constructed procedural surfaces have distinct
+    // addresses. Compare the complete records, including edge uses.
+    let record = scx_record::write_text(&after.body).unwrap();
+    assert_eq!(scx_record::write_text(&reference.body).unwrap(), record);
+    let full = scx_check::check(&after.body, cx, scx_check::Scope::Full).unwrap();
+    assert!(full.is_clean() && full.class == scx_check::Class::Solid);
+    all.reverse();
+    let once = direct::move_faces(&b, &all, by, cx).unwrap();
+    assert_eq!(scx_record::write_text(&once.body).unwrap(), record);
+    // Picking both rounds, the pole and their three supports should
+    // give exactly the same solid as moving the supports alone.
+    let cylinder = FaceId::from_raw(9);
+    let rolling = FaceId::from_raw(10);
+    let mut group = [
+        support,
+        FaceId::from_raw(2),
+        FaceId::from_raw(6),
+        cylinder,
+        rolling,
+        id,
+    ];
+    let whole = direct::prepare(&b, &group, cx)
+        .unwrap()
+        .apply(by, cx)
+        .unwrap();
+    assert_eq!(scx_record::write_text(&whole.body).unwrap(), record);
+    for pick in group {
+        assert_eq!(whole.changes.faces.kept(pick).len(), 1);
+    }
+    group.reverse();
+    let moved = direct::move_faces(&b, &group, by, cx).unwrap();
+    assert_eq!(scx_record::write_text(&moved.body).unwrap(), record);
+    let target = |face| {
+        (
+            face,
+            b.face(face).unwrap().surface().transformed(&map).unwrap().0,
+        )
+    };
+    let mut named = group.map(target);
+    let rebuilt = direct::replace_faces(&b, &named, cx).unwrap();
+    let separate = direct::replace_faces(&b, &supports.map(target), cx).unwrap();
+    assert_eq!(
+        scx_record::write_text(&rebuilt.body).unwrap(),
+        scx_record::write_text(&separate.body).unwrap()
+    );
+    // A changed placement cannot be ignored even when size and
+    // tangencies of the rebuilt fillet would otherwise be valid.
+    for pick in [cylinder, rolling] {
+        let wrong = named.iter_mut().find(|(f, _)| *f == pick).unwrap();
+        wrong.1 = b.face(pick).unwrap().surface().clone();
+        assert!(
+            matches!(direct::replace_faces(&b, &named, cx),Err(scx_offset::OffsetError::Unsupported(
+            scx_offset::OffsetUnsupported::Blend{face,why:scx_offset::BlendWhy::Supports}
+        )) if face==pick)
+        );
+        named = group.map(target);
+    }
+    let kept = after.changes.faces.kept(id);
+    let &[new] = kept.as_slice() else { panic!() };
+    let Surface::Nurbs(net) = after.body.face(new).unwrap().surface() else {
+        panic!()
+    };
+    let moved = old.points().points();
+    assert_eq!(moved.len(), net.points().points().len());
+    for (&[x, y, z], &[u, v, w]) in moved.iter().zip(net.points().points()) {
+        assert!(
+            (Point3::new(x, y, z) + shift - Point3::new(u, v, w)).length()
+                < b.resolution().zone().mm()
+        );
+    }
+
+    for (face, amount) in [(8, 0.42), (8, -0.1), (2, 0.01), (6, 0.01)] {
+        let picked = FaceId::from_raw(face);
+        let moved = direct::move_faces(&b, &[picked], Motion::Offset(mm(amount)), cx).unwrap();
+        check(&moved.body, cx);
+        let displacement = |body: &Brep, id| {
+            let f = body.face(id).unwrap();
+            match f.surface() {
+                Surface::Plane(p) => {
+                    (p.frame().origin() - Point3::new(0., 0., 0.)).dot(p.frame().z().as_vec())
+                }
+                Surface::Cylinder(c) => c.radius().mm(),
+                _ => panic!(),
+            }
+        };
+        let kept = moved.changes.faces.kept(patch.id());
+        let &[p] = kept.as_slice() else { panic!() };
+        let moved_ids = moved.changes.faces.kept(picked);
+        let &[new_id] = moved_ids.as_slice() else {
+            panic!()
+        };
+        // Naming the pole as well as a support constrains the whole
+        // rebuilt net. A different requested patch must not be dropped.
+        if face == 8 && amount > 0. {
+            let plane = moved.body.face(new_id).unwrap().surface();
+            let target = moved.body.face(p).unwrap().surface();
+            for swap in [false, true] {
+                let mut with = [(patch.id(), target.clone()), (picked, plane.clone())];
+                if swap {
+                    with.reverse();
+                }
+                let done = direct::replace_faces(&b, &with, cx).unwrap();
+                check(&done.body, cx);
+                let kept = done.changes.faces.kept(patch.id());
+                let &[new] = kept.as_slice() else { panic!() };
+                assert_eq!(done.body.face(new).unwrap().surface(), target);
+                let mut bad = [
+                    (patch.id(), patch.surface().clone()),
+                    (picked, plane.clone()),
+                ];
+                if swap {
+                    bad.reverse();
+                }
+                assert!(matches!(direct::replace_faces(&b, &bad, cx),
+                    Err(scx_offset::OffsetError::Unsupported(
+                        scx_offset::OffsetUnsupported::Blend{ face: rejected, why: scx_offset::BlendWhy::Supports }
+                    )) if rejected == patch.id()
+                ));
+            }
+        }
+        let step = displacement(&moved.body, new_id) - displacement(&b, picked);
+        assert!((step.abs() - amount.abs()).abs() < b.resolution().zone().mm());
+        let back =
+            direct::move_faces(&moved.body, &[new_id], Motion::Offset(mm(-amount)), cx).unwrap();
+        check(&back.body, cx);
+        let kept = back.changes.faces.kept(p);
+        let &[returned] = kept.as_slice() else {
+            panic!()
+        };
+        let Surface::Nurbs(new) = back.body.face(returned).unwrap().surface() else {
+            panic!()
+        };
+        assert_eq!(old.points().points().len(), new.points().points().len());
+        for (p, q) in old.points().points().iter().zip(new.points().points()) {
+            assert!(
+                p.iter()
+                    .zip(q)
+                    .all(|(x, y)| (x - y).abs() < b.resolution().zone().mm() * 0.5)
+            );
+        }
+    }
+
+    // A sculpted interior must not be silently replaced by the nominal blend.
+    let mut controls = old.points().clone();
+    let row = controls.nrows() / 2;
+    let col = controls.ncols() / 2;
+    controls.row_mut(row).unwrap().get_mut(col).unwrap()[2] += 0.01;
+    let altered = old.with_points(controls).unwrap();
+    let mut edit = b.edit();
+    edit.face_mut(patch.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(altered));
+    let other = edit.finish(&doc).unwrap().0;
+    assert!(matches!(
+        direct::prepare(&other, &[FaceId::from_raw(8)], cx),
+        Err(scx_offset::OffsetError::Unsupported(
+            scx_offset::OffsetUnsupported::Blend {
+                why: scx_offset::BlendWhy::NotExact,
+                ..
+            }
+        ))
+    ));
+}

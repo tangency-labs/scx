@@ -126,6 +126,8 @@ enum Picks {
     Read,
     /// A body offset whole, or faces turned: an asked round is offset as the routes say.
     Not,
+    /// Stop at a separately verified end patch of this round.
+    Corner { round: FaceId, patch: FaceId },
 }
 
 impl Picks {
@@ -256,7 +258,13 @@ fn found(
                 _ => None,
             },
             Surface::Cylinder(c) => {
-                analytic(body, f, c.radius(), (&asked, moves, &mut linked, false), cx)?
+                if let Picks::Corner { round, patch } = picks
+                    && round == f
+                {
+                    turn::mixed::cylinder(body, f, patch, c.radius(), cx)?
+                } else {
+                    analytic(body, f, c.radius(), (&asked, moves, &mut linked, false), cx)?
+                }
             }
             // An asked torus is offset as itself (its offset is a torus), as before #22859.
             Surface::Torus(t) if !asked.contains_key(&f) => {
@@ -1500,6 +1508,7 @@ fn follow<K>(
 }
 
 mod turn;
+pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{Turn, heal, prepare_turn};
 
 // When two old round faces share an edge they meet directly. A swept
