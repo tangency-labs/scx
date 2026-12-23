@@ -6,6 +6,8 @@ use crate::OffsetDefect;
 use scx_brep::{FaceSide, Origin, Origins, PartError, op::Report};
 use std::collections::BTreeSet;
 
+mod flat;
+
 fn plan(
     b: &Brep,
     id: FaceId,
@@ -263,12 +265,17 @@ pub(super) fn recess(
     {
         return Ok(None);
     }
-    if d > 0. {
-        return super::return_bevel::restore(b, id, p, n, d, request, cx);
-    }
     let mut budget = cx.budget();
-    if scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))?.is_none() {
-        return Ok(None);
+    let event = scan(cx, &mut budget, |tick| flat::event(b, id, p, n, d, tick))?;
+    if event.is_none() {
+        if d > 0. {
+            return cx.metered(&mut budget, |cx| {
+                super::return_bevel::restore(b, id, p, n, d, request, cx)
+            });
+        }
+        if scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))?.is_none() {
+            return Ok(None);
+        }
     }
     let translated;
     let target = if let super::Request::Supports([(_, target)]) = request {
@@ -285,11 +292,38 @@ pub(super) fn recess(
         return Ok(None);
     };
     let behind = plane.frame().z().as_vec().dot(n) > 0.;
-    let stock = Done::new(
-        b.clone(),
-        scx_brep::Changes::default(),
-        Report::empty(budget.used()),
-    );
+    let stock = if matches!(event, Some(flat::Event::Shorten | flat::Event::Gone)) {
+        // Rejoin the wall before cutting. The original plane would
+        // truncate the new section on the outward stroke.
+        let mut healed = super::stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_local::delete_faces(b, &[id], cx)
+                    .map(Done::kind)
+                    .map_err(|e| match e {
+                        scx_local::LocalError::Stopped => OffsetError::Stopped,
+                        other => OffsetError::Local(other),
+                    })
+            },
+            |v| Some(&v.report),
+        )?;
+        if matches!(event, Some(flat::Event::Gone)) {
+            cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
+            healed.report = Report {
+                work: budget.used(),
+                ..healed.report
+            };
+            return Ok(Some(healed));
+        }
+        healed
+    } else {
+        Done::new(
+            b.clone(),
+            scx_brep::Changes::default(),
+            Report::empty(budget.used()),
+        )
+    };
     section(stock, id, target, behind, cx, budget)
 }
 
