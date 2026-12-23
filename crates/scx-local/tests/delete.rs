@@ -2074,3 +2074,85 @@ fn a_turned_boss_deleted_over_a_cavity_refuses_it_by_name() {
         );
     }
 }
+
+/// The top and bottom arcs must run through the former chord ends.
+/// Reprojecting only the extension can round its axial coordinate
+/// differently from the retained use when the bar is far from zero.
+#[test]
+fn a_deleted_flat_leaves_no_extra_vertex_on_the_turned_bars_rim() {
+    use scx_num::math::Affine;
+    let mut pc = PlainCx::new();
+    let doc = doc();
+    let cx = &mut pc.cx(&doc);
+    let z = Affine::rotation(Point3::ORIGIN, Vec3::Y, 0.04)
+        .unwrap()
+        .apply_vec(Vec3::Z);
+    let frame = Frame::new(Point3::new(-1., 1., 0.) - z * 8.5, z, Vec3::X).unwrap();
+    let bar = scx_make::cylinder(&frame, mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let stock = block_at([-11.5, -11.5, -11.], [23., 23., 22.]);
+    let b = combine(&stock, &bar, BooleanOp::Intersect);
+    let cut = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().x.abs() > 0.99))
+        .unwrap()
+        .id();
+    let mut history = None;
+    let mut volumes = Vec::new();
+    for (scale, angle, d) in [
+        (1., 0., 0.),
+        (1., 0., 630_000.),
+        (1., 0., 1_000_000.),
+        (0.25, 0.23, 630_000.),
+        (0.25, -0.47, 1_000_000.),
+    ] {
+        let mut draft = b.edit();
+        draft
+            .transform(
+                &Affine::rotation(Point3::ORIGIN, Vec3::Y, -0.184).unwrap(),
+                &doc,
+            )
+            .unwrap();
+        draft
+            .transform(
+                &Affine::uniform_scaling(Point3::ORIGIN, scale).unwrap(),
+                &doc,
+            )
+            .unwrap();
+        draft
+            .transform(
+                &Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), angle).unwrap(),
+                &doc,
+            )
+            .unwrap();
+        draft
+            .transform(&Affine::translation(Vec3::new(d, -0.35 * d, 1.1 * d)), &doc)
+            .unwrap();
+        let source = draft.finish(&doc).unwrap().0;
+        assert_eq!(counts(&source), [6, 12, 8]);
+        let result = delete(&source, &[cut]).unwrap();
+        assert_eq!(counts(&result.body), [4, 6, 4], "shift {d}");
+        assert!(result.changes.faces.kept(cut).is_empty());
+        assert_eq!(class(&result.body), Class::Solid);
+        let map = (
+            source
+                .faces()
+                .map(|f| result.changes.faces.kept(f.id()))
+                .collect::<Vec<_>>(),
+            source
+                .edges()
+                .map(|e| result.changes.edges.kept(e.id()))
+                .collect::<Vec<_>>(),
+            source
+                .vertices()
+                .map(|v| result.changes.vertices.kept(v.id()))
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(&map, history.get_or_insert_with(|| map.clone()));
+        volumes.push(vol(&result.body) / (scale * scale * scale));
+    }
+    for v in volumes.iter().skip(1) {
+        close(*v, volumes[0]);
+    }
+}
