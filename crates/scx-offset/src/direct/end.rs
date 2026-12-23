@@ -150,7 +150,7 @@ pub(super) fn trim(
         },
         |d| Some(&d.report),
     )?;
-    section(raised, id, target, behind, cx, budget)
+    section(raised, id, target, behind, None, cx, budget)
 }
 
 fn section(
@@ -158,6 +158,7 @@ fn section(
     id: FaceId,
     target: &Surface,
     behind: bool,
+    request: Option<super::Request<'_>>,
     cx: &mut Cx<'_>,
     mut budget: scx_brep::op::StepBudget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
@@ -201,6 +202,11 @@ fn section(
     }
     if !found || made.body.face(id).is_some() {
         return Err(super::topology(&[id]));
+    }
+    // The cutter supplies its own plane frame. Reapply an explicit
+    // replacement to every retained cap before checking the result.
+    if let Some(request) = request {
+        made = super::support_chart(made, id, request, cx)?;
     }
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     made.report = Report {
@@ -368,11 +374,12 @@ pub(super) fn recess(
             remove,
             cap.surface(),
             cap.shell(FaceSide::Back).region().is_solid(),
+            None,
             cx,
             budget,
         );
     }
-    section(stock, id, target, behind, cx, budget)
+    section(stock, id, target, behind, Some(request), cx, budget)
 }
 
 fn crosses(

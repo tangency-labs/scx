@@ -81,11 +81,14 @@ fn oblique_flat_can_cross_either_end_and_return() {
                 .transformed(&Affine::translation(Vec3::new(-d, 0.3 * d, 0.)))
                 .unwrap()
                 .0;
-            let made = direct::replace_faces(&b, &[(id, target)], cx).unwrap();
+            let made = direct::replace_faces(&b, &[(id, target.clone())], cx).unwrap();
             no_tool(&made.changes);
             assert!((valid(&made.body, cx) - volume(s, d)).abs() < 1e-6);
             let kept = made.changes.faces.kept(id);
             assert_eq!(kept.len(), usize::from(d < last));
+            for &piece in &kept {
+                assert_eq!(made.body.face(piece).unwrap().surface(), &target);
+            }
             if d == 0.5 {
                 for next in [0., last + 0.1] {
                     let again = direct::move_faces(
@@ -198,13 +201,16 @@ fn either_top_plane_can_pass_the_side_chord_and_return() {
         assert_eq!(kept.len(), 1);
         assert_eq!(still.len(), 1);
         let target = b.face(id).unwrap().surface().clone();
-        let back = direct::replace_faces(&made.body, &[(kept[0], target)], cx).unwrap();
+        let back = direct::replace_faces(&made.body, &[(kept[0], target.clone())], cx).unwrap();
         no_tool(&back.changes);
         assert!((valid(&back.body, cx) - valid(&b, cx)).abs() < 1e-6);
         for (face, want) in [(kept[0], n), (still[0], other)] {
             let ids = back.changes.faces.kept(face);
             assert_eq!(ids.len(), 1);
             let g = back.body.face(ids[0]).unwrap();
+            if face == kept[0] {
+                assert_eq!(g.surface(), &target);
+            }
             assert!(
                 matches!(g.surface(), Surface::Plane(t) if (t.frame().z().as_vec()-want).length() < 1e-9)
             );
