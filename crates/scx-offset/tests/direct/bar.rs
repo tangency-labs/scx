@@ -24,14 +24,19 @@ fn bar(s: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
 // Integrate a circular segment along the bar. The fixed Y flat
 // removes the same segment at every station.
 fn volume(s: f64, d: f64) -> f64 {
+    // Use the same half chord in both terms. At contact, computing
+    // the angle from acos(t / r) rounds separately and can leave a
+    // spurious segment at the last representable t below r.
+    let chord = |t: f64| ((11. - t) * (11. + t)).sqrt();
     let segment = |x: f64| {
         let t = x.min(11.);
-        121. * scx_num::fmath::acos(t / 11.) - t * (121. - t * t).sqrt()
+        let h = chord(t);
+        121. * scx_num::fmath::atan2(h, t) - t * h
     };
     let primitive = |x: f64| {
         let t = x.min(11.);
-        let h = (121. - t * t).sqrt();
-        121. * (t * scx_num::fmath::acos(t / 11.) - h) + h * h * h / 3.
+        let h = chord(t);
+        121. * (t * scx_num::fmath::atan2(h, t) - h) + h * h * h / 3.
     };
     let c = (1. - s * s).sqrt();
     let x = 10.5 + d;
@@ -414,6 +419,56 @@ fn the_side_flat_limits_the_last_point_of_an_oblique_end() {
                 );
                 assert!((volume - valid(&clipped, cx)).abs() < 1e-7);
             }
+        }
+    }
+}
+
+#[test]
+fn a_flat_loses_the_same_chords_far_from_the_origin() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let s = scx_num::fmath::sin(0.05);
+    let (bar, id) = bar(s, cx);
+    let limit = 11. * (1. - s * s).sqrt() - 10.5;
+    let first = limit - 8.5 * s;
+    let last = limit + 8.5 * s;
+    let mut draft = bar.edit();
+    let shift = Vec3::new(1e6, -3.5e5, 1.1e6);
+    draft.transform(&Affine::translation(shift), &doc).unwrap();
+    let b = draft.finish(&doc).unwrap().0;
+    for d in [first, last - 0.01, last, last + 0.01] {
+        let made = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx).unwrap();
+        assert_eq!(made.changes.faces.kept(id).is_empty(), d >= last);
+        assert!((valid(&made.body, cx) - volume(s, d)).abs() < 1e-6);
+        no_tool(&made.changes);
+    }
+}
+
+#[test]
+fn the_other_flat_can_move_after_the_first_chord_shrinks_to_a_point() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for s in [0.04_f64, -0.04] {
+        let (b, id) = bar(s, cx);
+        let first = 11. * (1. - s * s).sqrt() - 10.5 - 8.5 * s.abs();
+        let cut = direct::move_faces(&b, &[id], Motion::Offset(mm(first)), cx)
+            .unwrap()
+            .body
+            .compact()
+            .0;
+        let side = cut
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().y.abs() > 0.99))
+            .unwrap()
+            .id();
+        for d in [-0.125, 0.125] {
+            let moved = direct::move_faces(&cut, &[side], Motion::Offset(mm(d)), cx).unwrap();
+            let want = volume(s, first) + volume(0., d) - volume(0., 0.);
+            assert!((valid(&moved.body, cx) - want).abs() < 1e-6);
+            assert_eq!(moved.changes.faces.kept(side).len(), 1);
+            no_tool(&moved.changes);
         }
     }
 }

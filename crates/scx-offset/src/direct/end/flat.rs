@@ -106,10 +106,17 @@ pub(super) fn event(
         if !h.is_finite() || h >= span {
             return None;
         }
-        gone &= h - d <= noise;
-        change |= ends.contains(&cap) && h - d <= noise;
+        // Translating a bar rounds the centre of each disk to world
+        // coordinates before the subtraction above. Account for one
+        // representable step projected onto the normal, never a full
+        // zone. A large translation along the flat must not count.
+        let step = |t: f64| t.abs().next_up() - t.abs();
+        let spacing = step(x.x) * n.x.abs() + step(x.y) * n.y.abs() + step(x.z) * n.z.abs();
+        let reached = h - d <= noise.max(spacing.min(zone * 1e-4));
+        gone &= reached;
+        change |= ends.contains(&cap) && reached;
     }
-    if !change {
+    if !change && !shared_tip(b, id, tick)? {
         return lift(b, id, up, d, (o, r), tick);
     }
     // Other flats must miss the entire swept segment. A point cut
@@ -137,6 +144,42 @@ pub(super) fn event(
         }
     }
     Some(if gone { Event::Gone } else { Event::Shorten })
+}
+
+/// At first contact a fixed chord can end in a single vertex
+/// shared by both patches of the wall. Retrimming only one patch
+/// would read the other end of its trim as a self touch. Section
+/// the cylinder instead, even when the moving chord still fits.
+fn shared_tip(b: &Brep, id: FaceId, tick: &mut dyn FnMut() -> Option<()>) -> Option<bool> {
+    for u in b.face(id)?.uses() {
+        tick()?;
+        let wall = b.face(u.edge().fins().find(|f| f.face != id)?.face)?;
+        if !matches!(wall.surface(), Surface::Cylinder(_)) {
+            continue;
+        }
+        for side in wall.uses() {
+            tick()?;
+            let edge = side.edge();
+            for v in [edge.start(), edge.end()] {
+                if v.edges().take(5).count() != 4 {
+                    continue;
+                }
+                // A four-way corner where several planes meet a
+                // single patch does not split the cylindrical wall.
+                let mut neighbours = v.edges().flat_map(|e| e.fins().map(|f| f.face));
+                if !neighbours.clone().any(|f| f == id)
+                    && neighbours.any(|f| {
+                        f != wall.id()
+                            && b.face(f)
+                                .is_some_and(|g| matches!(g.surface(), Surface::Cylinder(_)))
+                    })
+                {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    Some(false)
 }
 
 /// A plane crossing a vertex or an extremum on a rim cannot in
@@ -186,7 +229,7 @@ fn inward(
             hit |= h < -zone && h - d >= -noise;
         }
     }
-    if !hit || !kept {
+    if !kept || (!hit && !shared_tip(b, id, tick)?) {
         return None;
     }
     convex(b, tick)?;
