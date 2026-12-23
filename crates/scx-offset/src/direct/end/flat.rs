@@ -16,6 +16,21 @@ pub(super) enum Event {
 
 const EPS: f64 = 64. * f64::EPSILON;
 
+/// Compare (x - p) . n + span <= d + slack without losing the last
+/// chord to cancellation. The plane origin can be arbitrarily far
+/// along the plane even when the bar itself is near the origin.
+fn at_support(x: Point3, p: Point3, n: Vec3, span: f64, d: f64, slack: f64) -> bool {
+    use scx_num::expansion::Expansion as E;
+    let term = |a, b, w| E::difference(a, b).mul(&E::of(w));
+    term(x.x, p.x, n.x)
+        .add(&term(x.y, p.y, n.y))
+        .add(&term(x.z, p.z, n.z))
+        .add(&E::difference(span, d))
+        .sub(&E::of(slack))
+        .sign()
+        <= 0
+}
+
 /// Read a single trimmed outer cylinder. Healing on an outward
 /// stroke also needs two square ends.
 /// At a cap centre x the last point in direction n is at signed height
@@ -112,7 +127,8 @@ pub(super) fn event(
         // zone. A large translation along the flat must not count.
         let step = |t: f64| t.abs().next_up() - t.abs();
         let spacing = step(x.x) * n.x.abs() + step(x.y) * n.y.abs() + step(x.z) * n.z.abs();
-        let reached = h - d <= noise.max(spacing.min(zone * 1e-4));
+        let slack = noise.max(spacing.min(zone * 1e-4));
+        let reached = at_support(x, p, n, span, d, slack);
         gone &= reached;
         change |= ends.contains(&cap) && reached;
     }
@@ -504,4 +520,21 @@ fn lift(
         }
     }
     Some(Event::Lift(remove))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_the_plane_origin_along_the_flat_does_not_spend_the_last_chord() {
+        let unit = core::f64::consts::FRAC_1_SQRT_2;
+        let n = Vec3::new(unit, 0., unit);
+        let x = Point3::new(-unit, 0., -unit);
+        for distance in [0., 1e8, -1e8] {
+            let p = Point3::new(distance, 0., -distance);
+            assert!(!at_support(x, p, n, 2., 1. - 1e-10, 2. * EPS));
+            assert!(at_support(x, p, n, 2., 1., 2. * EPS));
+        }
+    }
 }
