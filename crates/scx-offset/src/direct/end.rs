@@ -462,7 +462,10 @@ fn crosses(
         bounds.min() + n * d,
         bounds.max() + n * d,
     )?);
-    for f in b.faces_meeting(swept) {
+    // At planning time the face tree may not exist yet. Inspect
+    // supports one at a time rather than building an index and a
+    // list of all hits before a small allowance can stop the scan.
+    for f in b.faces() {
         tick()?;
         let Surface::Sphere(s) = f.surface() else {
             continue;
@@ -474,6 +477,7 @@ fn crosses(
         let h = (pole - p).dot(n);
         if h < -zone
             && h > d + zone
+            && swept.contains_point(pole, zone)
             && f.contains_uv(s.invert(pole, None).foot().at) == Some(scx_brep::UvSide::Inside)
             && face.contains_uv(plane.invert(pole, None).foot().at)
                 == Some(scx_brep::UvSide::Inside)

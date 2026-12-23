@@ -18,6 +18,7 @@ struct Window {
     other: FaceId,
     flat: usize,
     rim: Mouth,
+    must_reopen: bool,
 }
 
 enum Mouth {
@@ -25,7 +26,7 @@ enum Mouth {
     Cap(BTreeSet<scx_brep::EdgeId>),
 }
 
-/// A moving sphere with a single oblique rim needs that rim as a
+/// A sphere with a single oblique rim can need that rim as a
 /// parallel so the local solver can bound the new loop.
 fn skew_cap(
     b: &Brep,
@@ -229,11 +230,24 @@ fn closing(
                 || r <= zone
                 || m.dot(n) <= f64::EPSILON.sqrt()
                 || h <= zone
-                || (h < r - zone && before < radius - zone)
             {
                 continue;
             }
-            let rim = if lp.len() == 1 && !(sphere_moves && skew_cap(b, other, id, pay)?) {
+            // As a plane moves away from the centre, its circle
+            // can pass the chart pole or leave the meridian before
+            // it disappears. Reframe an oblique cap on its fixed
+            // rim and retrim the shrinking circle there.
+            let open = h < r - zone && before < radius - zone;
+            if open
+                && !(ids.len() == 1
+                    && plane_moves
+                    && h > before
+                    && (m - n).length() <= 64. * f64::EPSILON
+                    && skew_cap(b, other, id, pay)?)
+            {
+                continue;
+            }
+            let rim = if !open && lp.len() == 1 && !(sphere_moves && skew_cap(b, other, id, pay)?) {
                 single_edge(other, edge, pay)?
             } else {
                 Mouth::Cap(lp.uses().map(|u| u.edge().id()).collect())
@@ -243,6 +257,7 @@ fn closing(
                 other: other.id(),
                 flat: i,
                 rim,
+                must_reopen: open,
             });
         }
     }
@@ -519,11 +534,14 @@ pub(super) fn local(
                 draft.remove_edge(edge).ok_or_else(invalid)?;
                 draft.remove_vertex(vertex).ok_or_else(invalid)?;
             }
-            old.insert((w.plane, w.other), w.rim);
+            old.insert((w.plane, w.other), (w.rim, w.must_reopen));
         }
         for (id, removed) in caps {
-            scx_local::restore_sphere_cap(body, &mut draft, id, &removed, cx)
-                .ok_or_else(invalid)?;
+            let doc = cx.doc;
+            super::end::scan(cx, budget, |pay| {
+                scx_local::restore_sphere_cap(body, &mut draft, id, &removed, doc, pay)
+            })?
+            .ok_or_else(invalid)?;
         }
         let (base, changes) = draft.finish(cx.doc).map_err(|_| invalid())?;
         Some(Done::<Moved>::new(base, changes, Report::empty(0)))
@@ -559,6 +577,9 @@ pub(super) fn local(
     for pair in check {
         if let Some(r) = ring(&made.body, &mut draft, &mut by_face, pair, cx, budget)? {
             added.insert(pair, r);
+        } else if matches!(old.get(&pair), Some((_, true))) {
+            // Losing a still-open loop would silently fill the recess.
+            return Err(invalid());
         }
     }
     if !added.is_empty() {
@@ -571,7 +592,7 @@ pub(super) fn local(
         made = made.then(Done::new(out, changes, Report::empty(0)));
         // Preserve the selectable rim when a near window persists.
         for (key, (e, v)) in added {
-            if let Some(rim) = old.get(&key) {
+            if let Some((rim, _)) = old.get(&key) {
                 let (from_edges, from_vertices) = match rim {
                     Mouth::Inner(_, (oe, ov)) => {
                         (vec![Origin::Edge(*oe)], vec![Origin::Vertex(*ov)])
@@ -638,4 +659,78 @@ fn discovery_obeys_the_callers_stop_and_allowance_even_without_a_window() {
         Err(OffsetError::Stopped)
     ));
     assert_eq!(work.used(), 0);
+}
+
+#[test]
+fn restoring_a_split_window_can_stop_before_the_last_write() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::{
+        frame::Frame,
+        units::Length,
+        vector3d::{Point3, Vec3},
+    };
+
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let mm = Length::from_mm;
+    let block = scx_make::block(
+        &Frame::new(Point3::new(-20., -10., -10.), Vec3::Z, Vec3::X).unwrap(),
+        [mm(40.), mm(20.), mm(20.)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let ball = scx_make::sphere(
+        &Frame::new(Point3::new(-8., 5.12, 8.), Vec3::Z, Vec3::Y).unwrap(),
+        mm(5.),
+        cx,
+    )
+    .unwrap()
+    .body;
+    let body = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let plane = body
+        .faces()
+        .find(|f| crate::thin::outward_plane(*f).is_some_and(|(_, n)| n.y > 0.99))
+        .unwrap()
+        .id();
+    let request = Request::Motion(Motion::Offset(mm(0.25)));
+    let holes = closing(&body, &[plane], request, &mut || Some(())).unwrap();
+    let [
+        Window {
+            flat,
+            other,
+            rim: Mouth::Cap(removed),
+            ..
+        },
+    ] = holes.as_slice()
+    else {
+        panic!()
+    };
+    let restore = |budget: &mut Budget, cx: &mut Cx<'_>| {
+        let mut draft = body.edit();
+        draft
+            .edit_face(plane, |f| {
+                f.loops.remove(*flat);
+            })
+            .unwrap();
+        super::end::scan(cx, budget, |pay| {
+            scx_local::restore_sphere_cap(&body, &mut draft, *other, removed, &doc, pay)
+        })
+    };
+    let mut work = Budget::unlimited();
+    assert!(matches!(restore(&mut work, cx), Ok(Some(()))));
+    assert!(work.used() > removed.len() as u64);
+    let mut short = Budget::new(work.used() - 1);
+    assert!(matches!(
+        restore(&mut short, cx),
+        Err(OffsetError::Exhausted)
+    ));
+    assert_eq!(short.used(), work.used());
+    cx.stop.set();
+    let mut none = Budget::unlimited();
+    assert!(matches!(restore(&mut none, cx), Err(OffsetError::Stopped)));
+    assert_eq!(none.used(), 0);
 }

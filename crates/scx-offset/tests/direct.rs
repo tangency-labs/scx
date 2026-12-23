@@ -3320,3 +3320,61 @@ fn the_return_preserves_the_volume_of_the_spherical_recess() {
 }
 
 mod vanish;
+
+/// With the same sphere and two cutting planes, the moving opening
+/// can leave the edge of the block, pass a chart pole, then close.
+/// At each position compare with cutting the new stock from scratch.
+#[test]
+fn a_spherical_notch_becomes_a_window_then_closes_and_returns() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    for (gap, step) in [(0.12, 0.06), (0.3, 0.15), (0.7, 0.45), (1.2, 0.95)] {
+        let (sin, cos) = scx_num::fmath::sin_cos(1.1);
+        let axes = Frame::new(
+            Point3::new(-8., 5. + gap, 8.),
+            Vec3::new(0., -sin, cos),
+            Vec3::X,
+        )
+        .unwrap();
+        let ball = scx_make::sphere(&axes, mm(5.), cx).unwrap().body;
+        let fresh = |at, cx: &mut Cx<'_>| {
+            let block = scx_make::block(
+                &frame(-20., -10., -10.),
+                [mm(40.), mm(20. + at), mm(20.)],
+                cx,
+            )
+            .unwrap()
+            .body;
+            scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        };
+        let mut input = fresh(0., cx);
+        let mut previous = 0.;
+        for at in [step, gap + 0.2, 0.] {
+            let pick = side_at(&input, Vec3::Y);
+            let result =
+                direct::move_faces(&input, &[pick], Motion::Offset(mm(at - previous)), cx).unwrap();
+            let out = result.body;
+            let expect = fresh(at, cx);
+            assert!(
+                (valid(&out, cx) - valid(&expect, cx)).abs() < 1e-6,
+                "{gap} {at}"
+            );
+            let moved = side_at(&out, Vec3::Y);
+            assert_eq!(
+                out.face(moved).unwrap().loops().len(),
+                expect
+                    .face(side_at(&expect, Vec3::Y))
+                    .unwrap()
+                    .loops()
+                    .len()
+            );
+            assert!(result.changes.faces.kept(pick).contains(&moved));
+            let text = scx_record::write_text(&out).unwrap();
+            input = scx_record::read_text(&text, &doc, scx_record::Limits::default()).unwrap();
+            previous = at;
+        }
+    }
+}

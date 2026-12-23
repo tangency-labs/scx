@@ -59,7 +59,10 @@ pub(crate) fn clear(
             continue;
         };
         let mut draft = now.edit();
-        if cap.place(&mut draft, g, cx).is_none() {
+        if cap
+            .place(&mut draft, g, *cx.doc, &mut || cx.stop.check().ok())
+            .is_none()
+        {
             continue;
         }
         let Ok((made, changes)) = draft.finish(cx.doc) else {
@@ -114,7 +117,10 @@ pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<Fa
             continue;
         }
         let mut draft = now.edit();
-        if cap.place(&mut draft, g, cx).is_none() {
+        if cap
+            .place(&mut draft, g, *cx.doc, &mut || cx.stop.check().ok())
+            .is_none()
+        {
             continue;
         }
         let Ok((made, changes)) = draft.finish(cx.doc) else {
@@ -205,26 +211,33 @@ fn frame_of(p: &Plane) -> (Point3, Vec3) {
 /// meridians and poles with their loose vertices. Rebuild just the cap on its new axis.
 /// The caller has already removed the opposite uses of the omitted edges from the
 /// draft and must discard the draft on failure.
+/// Ask `pay` before each unit of rim work. A refused step aborts
+/// the draft just like a failed geometric construction.
 pub fn restore_sphere_cap(
     body: &Brep,
     draft: &mut scx_brep::Draft,
     face: FaceId,
     removed: &BTreeSet<scx_brep::EdgeId>,
-    cx: &Cx<'_>,
+    doc: &scx_brep::Document,
+    pay: &mut dyn FnMut() -> Option<()>,
 ) -> Option<()> {
-    let zone = cx.doc.resolution().zone().mm();
-    let mut cap = Cap::remaining(body, body.face(face)?, zone, removed)?;
-    if removed.is_empty() || !removed.is_subset(&cap.gone) || !cap.poles_clear(body, zone)? {
+    let zone = doc.resolution().zone().mm();
+    let mut cap = Cap::remaining(body, body.face(face)?, zone, removed, pay)?;
+    if removed.is_empty() || !cap.poles_clear(body, zone)? {
         return None;
     }
     for &id in removed {
-        if draft.edge(id)?.fins().any(|f| f.face != face) {
+        pay()?;
+        if !cap.gone.contains(&id) || draft.edge(id)?.fins().any(|f| f.face != face) {
             return None;
         }
     }
     for &v in &cap.loose {
-        if body.vertex(v)?.edges().any(|e| !cap.gone.contains(&e.id())) {
-            return None;
+        for e in body.vertex(v)?.edges() {
+            pay()?;
+            if !cap.gone.contains(&e.id()) {
+                return None;
+            }
         }
     }
     // A cut may reopen on the next edit. Choose an existing rim
@@ -235,6 +248,7 @@ pub fn restore_sphere_cap(
     let d = cap.seam_end.1 - origin;
     let frame = Frame::new(origin, cap.axis, d - cap.axis * d.dot(cap.axis))?;
     for &id in removed {
+        pay()?;
         let EdgeShape::Curve { curve, interval } = body.edge(id)?.shape() else {
             return None;
         };
@@ -243,6 +257,7 @@ pub fn restore_sphere_cap(
     let turn = hull.holds(0.);
     if turn && cap.rim.len() > 1 {
         for (i, u) in cap.rim.iter().enumerate().skip(1) {
+            pay()?;
             let [a, b] = body.edge(u.edge)?.geometry().ends;
             let v = if u.sense == Sense::Forward { a } else { b };
             let p = body.vertex(v)?.point();
@@ -255,12 +270,13 @@ pub fn restore_sphere_cap(
             }
         }
     }
-    cap.place(draft, face, cx)?;
+    cap.place(draft, face, *doc, pay)?;
     if turn
         && cap.rim.len() == 1
         && let Ok(room) = scx_brep::seam::place(&hull, face)
     {
-        scx_brep::seam::turn_seam(draft, face, &room, cx.doc).ok()?;
+        pay()?;
+        scx_brep::seam::turn_seam(draft, face, &room, doc).ok()?;
     }
     Some(())
 }
@@ -351,7 +367,7 @@ impl Cap {
     /// edge of its loops but its seam and its poles' collapsed edges lies on one circle, and
     /// those edges chain end to start round one loop. `None` for any other face.
     fn rims(body: &Brep, face: Face<'_>, zone: f64) -> Option<Self> {
-        Self::remaining(body, face, zone, &BTreeSet::new())
+        Self::remaining(body, face, zone, &BTreeSet::new(), &mut || Some(()))
     }
 
     fn remaining(
@@ -359,6 +375,7 @@ impl Cap {
         face: Face<'_>,
         zone: f64,
         removed: &BTreeSet<scx_brep::EdgeId>,
+        pay: &mut dyn FnMut() -> Option<()>,
     ) -> Option<Self> {
         let Surface::Sphere(sphere) = face.surface() else {
             return None;
@@ -369,6 +386,7 @@ impl Cap {
         for lp in &face.record().loops {
             let mut here: Vec<EdgeUse> = Vec::new();
             for u in &lp.uses {
+                pay()?;
                 let edge = body.edge(u.edge)?;
                 let geom = edge.geometry();
                 match &geom.shape {
@@ -408,6 +426,7 @@ impl Cap {
             })
         };
         for (i, u) in rim.iter().enumerate() {
+            pay()?;
             let c = circle_of(body.edge(u.edge)?.geometry())?;
             let on = (c.frame().origin() - rc).length() <= zone
                 && (c.radius().mm() - rr).abs() <= zone
@@ -423,17 +442,20 @@ impl Cap {
         let axis = rz * (ring.sense().sign() * first.sense.sign() * sphere.sense().sign());
         let start = ends(first)?[0];
         let seam_end = (start, body.vertex(start)?.point());
-        let held: BTreeSet<VertexId> = rim
-            .iter()
-            .filter_map(|u| body.edge(u.edge).map(|e| e.geometry().ends))
-            .flatten()
-            .collect();
-        let loose = gone
-            .iter()
-            .filter_map(|&e| body.edge(e).map(|e| e.geometry().ends))
-            .flatten()
-            .filter(|v| !held.contains(v))
-            .collect();
+        let mut held = BTreeSet::new();
+        for u in &rim {
+            pay()?;
+            held.extend(body.edge(u.edge)?.geometry().ends);
+        }
+        let mut loose = BTreeSet::new();
+        for &e in &gone {
+            pay()?;
+            for v in body.edge(e)?.geometry().ends {
+                if !held.contains(&v) {
+                    loose.insert(v);
+                }
+            }
+        }
         Some(Self {
             sphere: *sphere,
             rim,
@@ -468,7 +490,14 @@ impl Cap {
     /// pole edges out, the new pole and seam in, the loop the new seam down, the rim round,
     /// the seam up and round the new pole, every pcurve written again exactly. `None` where
     /// the frame, the curve or the writer refuses (the draft is then dropped).
-    fn place(&self, draft: &mut scx_brep::Draft, g: FaceId, cx: &Cx<'_>) -> Option<()> {
+    fn place(
+        &self,
+        draft: &mut scx_brep::Draft,
+        g: FaceId,
+        doc: scx_brep::Document,
+        pay: &mut dyn FnMut() -> Option<()>,
+    ) -> Option<()> {
+        pay()?;
         let centre = self.sphere.frame().origin();
         let r = self.sphere.radius();
         let (v, at) = self.seam_end;
@@ -499,7 +528,10 @@ impl Cap {
             .ok()?;
         let at_rest = UseGeom::Point(Point2::new(0.0, 0.0));
         let mut uses = vec![EdgeUse::new(seam, Sense::Reversed, at_rest.clone())];
-        uses.extend(self.rim.iter().cloned());
+        for u in &self.rim {
+            pay()?;
+            uses.push(u.clone());
+        }
         uses.push(EdgeUse::new(seam, Sense::Forward, at_rest.clone()));
         uses.push(EdgeUse::new(cap, Sense::Forward, at_rest));
         draft.edit_face(g, |rec| {
@@ -507,12 +539,18 @@ impl Cap {
             rec.loops = vec![LoopRecord::new(uses)];
         })?;
         for &e in &self.gone {
+            pay()?;
             draft.remove_edge(e)?;
         }
         for &v in &self.loose {
+            pay()?;
             draft.remove_vertex(v)?;
         }
-        draft.write_pcurves(g, cx.doc).ok()
+        // Reserve one step per use before the writer takes the loop.
+        for _ in 0..self.rim.len() + 3 {
+            pay()?;
+        }
+        draft.write_pcurves(g, &doc).ok()
     }
 }
 

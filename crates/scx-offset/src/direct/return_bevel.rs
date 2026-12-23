@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Return a bevel across the rim of a spherical recess. The extra
+//! Return a bevel or a straight end across a spherical recess. The extra
 //! material is a trapezoidal prism between the stationary sides,
 //! less the ball. At the intersection of the sides it becomes a
 //! triangular prism and the bevel disappears (row PF6506: also where
@@ -128,6 +128,26 @@ fn plan(
         return None;
     }
     let ball = ball?;
+    // A recess crossing the outside edge of a planar end can
+    // become an isolated window as the end advances. The same
+    // sweep applies, with two parallel rails and no ridge.
+    let straight = caps.len() == 4 && sides.is_empty();
+    if straight {
+        let reach = b.bounding_box()?.max_dimension().max(p.max_dimension()) + d;
+        if !reach.is_finite() || EPS * reach > zone || face.loops().any(|l| ring(&l)) {
+            return None;
+        }
+        let z = caps.first()?.1;
+        let y = z.cross(n);
+        caps.retain(|&(a, v)| {
+            if v.dot(z).abs() <= EPS && v.cross(y).length() <= EPS {
+                sides.push((a, v));
+                false
+            } else {
+                true
+            }
+        });
+    }
     let &[(base, z), (top, other)] = caps.as_slice() else {
         return None;
     };
@@ -148,7 +168,10 @@ fn plan(
         if v.dot(z).abs() > EPS || t.abs() <= EPS {
             return None;
         }
-        let line = ((a - p).dot(v) / t, -v.dot(n) / t);
+        let line = (
+            (a - p).dot(v) / t,
+            if straight { 0. } else { -v.dot(n) / t },
+        );
         let slot = if t < 0. { &mut l } else { &mut r };
         if let Some((at, slope)) = *slot {
             // A cut through a rail can leave two planar neighbours
@@ -164,10 +187,15 @@ fn plan(
     if c - a <= zone {
         return None;
     }
-    let limit = (c - a) / (da - dc);
-    if !limit.is_finite() || limit <= zone {
-        return None;
-    }
+    let ridge = if straight {
+        None
+    } else {
+        let limit = (c - a) / (da - dc);
+        if !limit.is_finite() || limit <= zone {
+            return None;
+        }
+        Some(limit)
+    };
     // Keep small retrims on the local path. In the moving plane the
     // clipped rectangle changes topology at a sphere tangency to
     // its interior, a rail, or a corner. Squared distance along each
@@ -176,7 +204,8 @@ fn plan(
     // rectangle and its arcs stay on the same sphere. Retrimming
     // those supports thus sweeps exactly the prism minus the ball.
     // Choose once, before constructing either result.
-    let closes = closes_at(d, limit, da, dc, zone);
+    let reached = ridge.filter(|&limit| closes_at(d, limit, da, dc, zone));
+    let closes = reached.is_some();
     if !closes {
         let q = frame.to_local(ball.0.origin());
         let r = ball.1.mm();
@@ -246,7 +275,7 @@ fn plan(
             }
         }
     }
-    let x = if closes { limit } else { d };
+    let x = reached.unwrap_or(d);
     let mut points = vec![Point2::new(0., a), Point2::new(x, a + x * da)];
     if !closes {
         points.push(Point2::new(x, c + x * dc));
