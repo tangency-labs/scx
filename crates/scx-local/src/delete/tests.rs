@@ -1393,4 +1393,30 @@ fn an_incomplete_chain_diagnosis_shares_the_heal_budget() {
         assert_eq!(plain.charged(), left);
         assert_eq!(budget.remaining(), 0);
     }
+    // A nonzero remainder can still be too little for the first
+    // projection on a rational round. Keep the original refusal.
+    let f = body.face(id).unwrap();
+    let Surface::Cylinder(c) = f.surface() else {
+        unreachable!()
+    };
+    let net = c.to_nurbs(&f.uv_box().unwrap()).unwrap();
+    let mut edit = body.edit();
+    edit.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    let rounded = edit.finish(&doc).unwrap().0;
+    assert!(matches!(
+        crate::blend::identify(&rounded, id, &mut PlainCx::with_budget(1).cx(&doc)),
+        Err(LocalError::RailProjectionExhausted(_))
+    ));
+    let mut plain = PlainCx::new();
+    let mut cx = plain.cx(&doc);
+    let mut budget = Budget::new(1);
+    assert_eq!(
+        super::incomplete_chain(&rounded, &gone, &mut budget, &mut cx),
+        Ok(None)
+    );
+    cx.stop.set();
+    assert_eq!(
+        super::incomplete_chain(&rounded, &gone, &mut budget, &mut cx),
+        Err(LocalError::Stopped)
+    );
 }

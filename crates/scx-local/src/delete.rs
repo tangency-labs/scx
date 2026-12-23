@@ -1128,10 +1128,15 @@ fn incomplete_chain(
         if budget.remaining() == 0 {
             return Ok(None);
         }
-        let crate::blend::Recognised::Found(chain) =
-            cx.metered(budget, |cx| crate::blend::identify(body, g, cx))?
-        else {
-            continue;
+        let chain = match cx.metered(budget, |cx| crate::blend::identify(body, g, cx)) {
+            Ok(crate::blend::Recognised::Found(chain)) => chain,
+            Ok(crate::blend::Recognised::NotRecognised { .. }) => continue,
+            // An unfinished scan cannot tell where a chain ends. Keep
+            // the original refusal, just as for an empty allowance.
+            Err(LocalError::RailProjectionExhausted(_) | LocalError::SeamProofExhausted(_)) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
         };
         seen.extend(chain.faces().iter().copied());
         if let Some(&f) = chain.faces().iter().find(|f| !gone.contains(f)) {
