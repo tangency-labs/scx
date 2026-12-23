@@ -447,26 +447,39 @@ fn crosses(
     // without replacing the plane. Every old inner loop must be a
     // window onto a distinct sphere, away from its equator.
     let mut near = BTreeSet::new();
-    let mut isolated = pockets.len() + 1 == face.loops().len()
-        && face.loops().skip(1).all(|lp| {
-            let mut walls = lp
-                .uses()
-                .flat_map(|u| u.edge().fins())
-                .map(|f| f.face)
-                .filter(|&f| f != face.id());
-            let Some(id) = walls.next() else {
-                return false;
-            };
-            let Some(Surface::Sphere(s)) = b.face(id).map(scx_brep::Face::surface) else {
-                return false;
+    let mut isolated = pockets.len() + 1 == face.loops().len();
+    if isolated {
+        'rims: for lp in face.loops().skip(1) {
+            tick()?;
+            let mut wall = None;
+            for u in lp.uses() {
+                tick()?;
+                for fin in u.edge().fins() {
+                    tick()?;
+                    if fin.face != face.id()
+                        && wall.replace(fin.face).is_some_and(|id| id != fin.face)
+                    {
+                        isolated = false;
+                        break 'rims;
+                    }
+                }
+            }
+            let Some((id, Surface::Sphere(s))) =
+                wall.and_then(|id| Some((id, b.face(id)?.surface())))
+            else {
+                isolated = false;
+                break;
             };
             let h = (p - s.frame().origin()).dot(n);
-            pockets.contains(&id)
+            isolated = pockets.contains(&id)
                 && near.insert(id)
-                && walls.all(|f| f == id)
                 && h >= s.radius().mm() - zone
-                && h + d > zone
-        });
+                && h + d > zone;
+            if !isolated {
+                break;
+            }
+        }
+    }
     // A round cavity can first meet the plane in its interior, with no
     // old rim to follow. Test the support point on the *trimmed* sphere
     // and its projection on the selected face, not just their boxes.
@@ -506,11 +519,17 @@ fn crosses(
     }
     // Keep an ordinary bevel on its own local path unless the
     // section also encounters the curved recess behind it.
-    if !pockets.iter().any(|&id| {
-        b.face(id)
+    let mut curved = false;
+    for &id in &pockets {
+        tick()?;
+        if b.face(id)
             .is_some_and(|f| !matches!(f.surface(), Surface::Cone(_)))
-    }) || b.lumps().take(2).count() != 1
-    {
+        {
+            curved = true;
+            break;
+        }
+    }
+    if !curved || b.lumps().take(2).count() != 1 {
         return None;
     }
     // Linear height on a plane peaks on its boundary. The interior

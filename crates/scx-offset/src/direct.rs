@@ -767,6 +767,28 @@ fn rigid(m: Motion) -> Option<Affine> {
 #[path = "../tests/direct/post.rs"]
 mod post;
 
+/// One stationary tree and a moving plane. Count the three pick
+/// scans, the new trim, all visited nodes and every inspected leaf
+/// entry, including boxes rejected before the surface query.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn window_work(before: &Brep, face: scx_brep::Face<'_>) -> u64 {
+    let bx = face.bounding_box().unwrap();
+    let index = before.face_tree();
+    let mut visits = 3 + face.loops().len() + face.uses().count() + index.unboxed().len();
+    let mut pending: Vec<_> = index.root().into_iter().collect();
+    while let Some(node) = pending.pop() {
+        visits += 1;
+        if !node.bounding_box().are_disjoint(&bx, 0.) {
+            match node.children() {
+                Some(pair) => pending.extend(pair),
+                None => visits += node.faces().len(),
+            }
+        }
+    }
+    visits as u64
+}
+
 /// Inspect the report before evaluate replaces it with the scratch delta.
 #[test]
 #[allow(clippy::unwrap_used, clippy::panic)]
@@ -826,10 +848,7 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
         panic!("the small move breaks through nothing");
     };
     crate::join::gate_since(&cut, &mut local.body, &pairs, &clear, &mut gate.cx(&doc)).unwrap();
-    // One simple plane: inspect the pick once on closing, twice
-    // on opening and charge even the rejected tree neighbours.
-    let bx = local.body.face(id).unwrap().bounding_box().unwrap();
-    let discovery = 3 + cut.faces_meeting(bx).count() as u64;
+    let discovery = window_work(&cut, local.body.face(id).unwrap());
     assert_eq!(
         report,
         &local.report.plus_work(prior + gate.charged() + discovery)
@@ -886,10 +905,7 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     assert!(strip.is_none() && end.is_none() && recess.is_none());
     let mut edit = PlainCx::new();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
-    // One simple plane: inspect the pick once on closing, twice
-    // on opening and charge even the rejected tree neighbours.
-    let bx = local.body.face(id).unwrap().bounding_box().unwrap();
-    let discovery = 3 + cut.faces_meeting(bx).count() as u64;
+    let discovery = window_work(&cut, local.body.face(id).unwrap());
     assert_eq!(
         made.report,
         local.report.plus_work(scan.charged() + discovery)

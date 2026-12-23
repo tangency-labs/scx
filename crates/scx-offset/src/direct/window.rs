@@ -408,6 +408,35 @@ fn ring(
     Ok(Some((edge, vertex)))
 }
 
+// The caller deduplicates pairs in a set, so it can consume hits
+// directly in tree order. Charge before descending and before
+// inspecting each leaf entry, without materializing all hits.
+fn visit(
+    node: scx_brep::FaceNode<'_>,
+    bx: scx_num::extent3d::Extent3d,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    hit: &mut impl FnMut(FaceId),
+) -> Result<(), OffsetError> {
+    tick(cx, budget)?;
+    if node.bounding_box().intersect(bx).is_none() {
+        return Ok(());
+    }
+    if let Some(children) = node.children() {
+        for child in children {
+            visit(child, bx, cx, budget, hit)?;
+        }
+    } else {
+        for &(id, bounds) in node.faces() {
+            tick(cx, budget)?;
+            if bounds.intersect(bx).is_some() {
+                hit(id);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Query the original face tree for stationary neighbours. A sphere
 /// and a plane can also both move into a previously empty region. In
 /// that case their new boxes must be compared with each other.
@@ -465,14 +494,24 @@ fn opened(
         if !matches!(f.surface(), Surface::Plane(_) | Surface::Sphere(_)) {
             continue;
         }
+        super::end::scan(cx, budget, |pay| super::end::charge_trim(f, pay))?;
         let Some(bx) = f.bounding_box() else { continue };
-        for g in tree.faces_meeting(bx) {
-            tick(cx, budget)?;
-            match (f.surface(), g.surface()) {
-                (Surface::Plane(_), Surface::Sphere(_)) => consider(id, g.id()),
-                (Surface::Sphere(_), Surface::Plane(_)) => consider(g.id(), id),
-                _ => {}
+        let mut hit = |other| {
+            if let Some(g) = tree.face(other) {
+                match (f.surface(), g.surface()) {
+                    (Surface::Plane(_), Surface::Sphere(_)) => consider(id, other),
+                    (Surface::Sphere(_), Surface::Plane(_)) => consider(other, id),
+                    _ => {}
+                }
             }
+        };
+        let index = tree.face_tree();
+        for &other in index.unboxed() {
+            tick(cx, budget)?;
+            hit(other);
+        }
+        if let Some(root) = index.root() {
+            visit(root, bx, cx, budget, &mut hit)?;
         }
     }
     Ok(())
@@ -652,8 +691,32 @@ fn discovery_obeys_the_callers_stop_and_allowance_even_without_a_window() {
     let ids = [block.faces().next().unwrap().id()];
     let request = Request::Motion(Motion::Offset(Length::from_mm(1.)));
     let mut check = BTreeSet::new();
-    // Both passes over the pick fit. Even the first rejected tree
-    // neighbour must be charged before examining its surface.
+    let root = block.face_tree().root().unwrap();
+    let bounds = root.bounding_box();
+    let mut hits = Vec::new();
+    // A root and its first leaf fit. The first entry does not.
+    visit(root, bounds, cx, &mut Budget::new(2), &mut |id| {
+        hits.push(id);
+    })
+    .unwrap_err();
+    assert!(hits.is_empty());
+    for face in block.faces() {
+        let bx = face.bounding_box().unwrap();
+        hits.clear();
+        visit(root, bx, cx, &mut Budget::unlimited(), &mut |id| {
+            hits.push(id);
+        })
+        .unwrap();
+        hits.sort_unstable();
+        assert_eq!(
+            hits,
+            block
+                .faces_meeting(bx)
+                .map(scx_brep::Face::id)
+                .collect::<Vec<_>>()
+        );
+    }
+    // Both passes over the pick fit, but no boundary scan.
     assert!(matches!(
         opened(&block, &block, &ids, &mut check, cx, &mut Budget::new(2)),
         Err(OffsetError::Exhausted)
