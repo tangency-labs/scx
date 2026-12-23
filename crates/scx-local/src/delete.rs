@@ -8016,7 +8016,7 @@ struct Candidate {
     edges: Vec<NewEdge>,
 }
 
-/// Three runs closing at one point: spoke 0 meets the third face.
+/// Three runs closing at one point: a spoke meets the opposite face.
 fn meet_point(
     work: &mut Work<'_, '_>,
     runs: &[Run],
@@ -8025,11 +8025,35 @@ fn meet_point(
     prior: &BTreeMap<VertexId, Point3>,
 ) -> Result<Option<Candidate>, LocalError> {
     let body = work.body;
-    let j0 = body
-        .vertex(nth(runs, 0)?.junction)
+    // A chord and a cylinder have two intersections. The one
+    // nearest the old end of the chord need not be on the third
+    // spoke, and the run order can change on compaction. Prefer
+    // a transverse line against a plane: only one point of that
+    // spoke can close the corner. All spokes must still reach it.
+    let (mut pick, mut across) = (0, 2);
+    if runs.len() == 3
+        && spokes.len() == 3
+        && !(matches!(nth(spokes, 0)?.1, Curve::Line(_))
+            && matches!(work.surface_of(nth(runs, 2)?.face)?, Surface::Plane(_)))
+    {
+        for (i, (_, curve)) in spokes.iter().enumerate() {
+            let Curve::Line(line) = curve else { continue };
+            let j = (i + 2) % 3;
+            if let Surface::Plane(plane) = work.surface_of(nth(runs, j)?.face)? {
+                let dir = line.direction();
+                let normal = plane.frame().z().as_vec();
+                if dir.dot(normal).abs() > dir.cross(normal).length() {
+                    (pick, across) = (i, j);
+                    break;
+                }
+            }
+        }
+    }
+    let junction = body
+        .vertex(nth(runs, pick)?.junction)
         .ok_or(LocalDefect::Boundary)?;
-    let s2 = work.surface_of(nth(runs, 2)?.face)?.clone();
-    let Some(p) = work.hit(&nth(spokes, 0)?.1, &s2, j0.point(), corners)? else {
+    let opposite = work.surface_of(nth(runs, across)?.face)?.clone();
+    let Some(p) = work.hit(&nth(spokes, pick)?.1, &opposite, junction.point(), corners)? else {
         return Ok(None);
     };
     for r in runs {

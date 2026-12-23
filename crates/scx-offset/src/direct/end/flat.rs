@@ -420,15 +420,45 @@ fn lift(
     // constant. Bound the remaining radial term on the disk.
     let x = o + axis * ((q - o).dot(m) / axis.dot(m));
     let radial = n - m * (n.dot(axis) / m.dot(axis));
-    let limit = (x - p).dot(n) + r * radial.length();
+    let center = (x - p).dot(n);
+    let reach = radial.length();
+    let mut limit = center + r * reach;
     // When both planes already own part of this chord, the
     // oblique cut ends on the side. Lift that cut to recover
     // the complete chord of the square end. Lifting the square
     // end instead can leave two continuations of the side loop.
     let oblique = if id == up { partner } else { id };
     let remove = if shared && !tip { oblique } else { up };
-    if limit <= d && (id == up || remove == id) {
-        return Some(Event::Gone);
+    if id == up || remove == id {
+        // A side flat can exclude the disk's support point. Project
+        // its constraint onto the disk along the partner plane, just
+        // as for n. On the clipped disk the maximum is then at a
+        // chord tip. Each flat alone gives an upper bound, also
+        // when other cuts shorten its chord.
+        for side in b.faces() {
+            if limit - d <= noise {
+                break;
+            }
+            tick()?;
+            let Some((point, w)) = outward_plane(side) else {
+                continue;
+            };
+            if w.dot(axis).abs() > EPS {
+                continue;
+            }
+            let a = w - m * (w.dot(axis) / m.dot(axis));
+            let length = a.length();
+            let h = (point - x).dot(w) / length;
+            let normal = a / length;
+            let along = normal.dot(radial);
+            if h.abs() < r && r * along > h * reach {
+                let half = ((r - h) * (r + h)).sqrt();
+                limit = limit.min(center + h * along + half * normal.cross(radial).length());
+            }
+        }
+        if limit - d <= noise {
+            return Some(Event::Gone);
+        }
     }
     Some(Event::Lift(remove))
 }

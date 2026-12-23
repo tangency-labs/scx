@@ -240,7 +240,7 @@ fn a_flat_end_passes_the_junction_of_an_axial_cut_and_a_conical_rim() {
         let bar = scx_make::cylinder(&frame(0., 0., 0.), mm(11.), mm(height), cx)
             .unwrap()
             .body;
-        let tool = scx_make::block(&frame(-12., -16., -1.), [mm(24.), mm(24.), mm(20.)], cx)
+        let tool = scx_make::block(&frame(-12., -16., -1.), [mm(24.), mm(24.), mm(24.)], cx)
             .unwrap()
             .body;
         let b = scx_boolean::boolean(&bar, &tool, scx_boolean::BooleanOp::Intersect, cx)
@@ -314,7 +314,24 @@ fn a_flat_end_passes_the_junction_of_an_axial_cut_and_a_conical_rim() {
             ..
         }
     )));
-    assert!(valid(&up.body, cx) > valid(&b, cx));
+    // Build the extended bar with the axial chamfer alone.
+    // Intersect it with the fixed cone r(z) = 27.8 - z.
+    let tall = build(20., false, cx);
+    let cone = scx_make::cone(&frame(0., 0., -1.), [mm(28.8), mm(6.8)], mm(22.), cx)
+        .unwrap()
+        .body;
+    let expected = scx_boolean::boolean(&tall, &cone, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    assert!((valid(&up.body, cx) - valid(&expected, cx)).abs() < 1e-6);
+    let target = Surface::Plane(scx_surface::Plane::new(
+        Frame::new(Point3::new(1., 2., 20.), Vec3::Z, Vec3::Y).unwrap(),
+    ));
+    let explicit = direct::replace_faces(&b, &[(id, target.clone())], cx).unwrap();
+    let mapped = explicit.changes.faces.kept(id);
+    assert_eq!(mapped.len(), 1);
+    assert_eq!(explicit.body.face(mapped[0]).unwrap().surface(), &target);
+    assert!((valid(&explicit.body, cx) - valid(&expected, cx)).abs() < 1e-6);
     let back = direct::move_faces(&up.body, &top, Motion::Offset(mm(-3.)), cx).unwrap();
     no_tool(&back.changes);
     assert!((valid(&b, cx) - valid(&back.body, cx)).abs() < 1e-6);
@@ -330,5 +347,67 @@ fn a_flat_end_passes_the_junction_of_an_axial_cut_and_a_conical_rim() {
                 .faces()
                 .any(|f| matches!(f.surface(), Surface::Cone(_)))
         );
+    }
+}
+
+#[test]
+fn the_side_flat_limits_the_last_point_of_an_oblique_end() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let post = scx_make::cylinder(&frame(0., 0., 0.), mm(1.), mm(10.), cx)
+        .unwrap()
+        .body;
+    let clip = |b: &Brep, point: Point3, normal: Vec3, cx: &mut Cx<'_>| {
+        let cut = Frame::new(point, normal, Vec3::Y).unwrap();
+        let at = Frame::new(
+            point - cut.z().as_vec() * 20. - cut.x().as_vec() * 20. - cut.y().as_vec() * 20.,
+            normal,
+            Vec3::Y,
+        )
+        .unwrap();
+        let tool = scx_make::block(&at, [mm(40.), mm(40.), mm(20.)], cx)
+            .unwrap()
+            .body;
+        scx_boolean::boolean(b, &tool, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body
+    };
+    let stock = clip(&post, Point3::new(0.6, 0., 0.), Vec3::new(1., 1., 0.), cx);
+    let b = clip(
+        &stock,
+        Point3::new(0., 0., 10.05),
+        Vec3::new(0.2, 0., 1.),
+        cx,
+    );
+    let dense = b.compact_preserving_ids().0;
+    for b in [&b, &dense] {
+        let id = b
+            .faces()
+            .find(|f| {
+                let Surface::Plane(plane) = f.surface() else {
+                    return false;
+                };
+                let n = plane.frame().z().as_vec();
+                n.x > 0.1 && n.z > 0.9
+            })
+            .unwrap()
+            .id();
+        // x + y = 0.6 meets the unit circle at the last point
+        // below z + 0.2 x = 10 + 0.2 tip.
+        let tip = (0.6 + (2.0 - 0.6_f64 * 0.6).sqrt()) / 2.;
+        let expected = valid(&stock, cx);
+        for x in [tip - 0.05, tip, 0.97] {
+            let distance = (0.2 * x - 0.05) / 1.04_f64.sqrt();
+            let out = direct::move_faces(b, &[id], Motion::Offset(mm(distance)), cx).unwrap();
+            no_tool(&out.changes);
+            assert_eq!(out.changes.faces.kept(id).is_empty(), x >= tip);
+            let volume = valid(&out.body, cx);
+            if x >= tip {
+                assert!((volume - expected).abs() < 1e-7);
+            } else {
+                assert!(volume < expected);
+            }
+        }
     }
 }
