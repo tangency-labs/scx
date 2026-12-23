@@ -2515,7 +2515,23 @@ fn gap_tangent(
         return image_tangent(surface, pcurve, a, b);
     };
     let jet = pcurve.enclose_jet_over(a, b);
-    let (x, y) = (jet.point.x, jet.point.y);
+    // On an iso-line the held coordinate equals its origin for
+    // every parameter. Interval evaluation of the affine expression
+    // can straddle a clamped end, visiting its continuation again
+    // on every subdivision of a long seam.
+    let (mut x, mut y) = (jet.point.x, jet.point.y);
+    if let Curve2::Line(line) = pcurve {
+        let end = |axis, at| {
+            let domain = net.knot_vector(axis).domain();
+            at == domain.min() || at == domain.max()
+        };
+        if line.direction().x == 0. && end(ParamAxis::U, line.origin().x) {
+            x = Ivl::from(line.origin().x);
+        }
+        if line.direction().y == 0. && end(ParamAxis::V, line.origin().y) {
+            y = Ivl::from(line.origin().y);
+        }
+    }
     let uv = Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)?;
     let dom = surface.domain();
     let us = dom.u.wrapped(uv.x_min(), uv.x_max());
@@ -5294,6 +5310,23 @@ mod tests {
             panic!("the surface")
         };
         let s = Surface::Nurbs(Arc::new(n));
+        // A seam has no continuation across its held coordinate.
+        // One cell must suffice, even at either end of the net.
+        for (origin, direction, speed) in [
+            (Point2::new(0., 0.), Vec2::new(0., 1.), 1.),
+            (Point2::new(3., 0.), Vec2::new(0., 1.), 1.),
+            (Point2::new(0., 0.), Vec2::new(1., 0.), 5.),
+            (Point2::new(0., 1.), Vec2::new(1., 0.), 5.),
+        ] {
+            let Ok(line) = scx_curve::Line2::new(origin, direction) else {
+                panic!("the iso-line")
+            };
+            let Some(bound) = gap_tangent(&s, &Curve2::Line(line), 0.25, 0.75, || None) else {
+                panic!("one cell on a seam")
+            };
+            let along = if direction.x == 0. { bound.y } else { bound.x };
+            assert!(along.lo <= speed && along.hi >= speed);
+        }
         let start = 1.0 - 2.0 * f64::EPSILON;
         let Ok(l) = scx_curve::Line2::new(Point2::new(start, 0.5), Vec2::new(2.0, 0.0)) else {
             panic!("the pcurve")
