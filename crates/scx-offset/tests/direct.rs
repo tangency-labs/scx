@@ -3329,7 +3329,15 @@ fn a_spherical_notch_becomes_a_window_then_closes_and_returns() {
     let doc = Document::default();
     let mut plain = PlainCx::new();
     let cx = &mut plain.cx(&doc);
-    for (gap, step) in [(0.12, 0.06), (0.3, 0.15), (0.7, 0.45), (1.2, 0.95)] {
+    for (gap, step) in [
+        (0.12, 0.06),
+        (0.3, 0.15),
+        // The notch is still open on either side of a pole crossing.
+        (0.7, 0.09),
+        (0.7, 0.25),
+        (0.7, 0.45),
+        (1.2, 0.95),
+    ] {
         let (sin, cos) = scx_num::fmath::sin_cos(1.1);
         let axes = Frame::new(
             Point3::new(-8., 5. + gap, 8.),

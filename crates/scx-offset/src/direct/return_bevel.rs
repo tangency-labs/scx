@@ -133,8 +133,7 @@ fn plan(
     // sweep applies, with two parallel rails and no ridge.
     let straight = caps.len() == 4 && sides.is_empty();
     if straight {
-        let reach = b.bounding_box()?.max_dimension().max(p.max_dimension()) + d;
-        if !reach.is_finite() || EPS * reach > zone || face.loops().any(|l| ring(&l)) {
+        if face.loops().len() != 1 {
             return None;
         }
         let z = caps.first()?.1;
@@ -187,6 +186,15 @@ fn plan(
     if c - a <= zone {
         return None;
     }
+    if straight {
+        // Bound the error in treating the rails as parallel over
+        // the swept rectangle. Nothing here depends on the size
+        // of the rest of the solid or needs its spatial index.
+        let reach = p.max_dimension() + a.abs().max(c.abs()) + lo.abs().max(hi.abs()) + d;
+        if !reach.is_finite() || EPS * reach > zone {
+            return None;
+        }
+    }
     let ridge = if straight {
         None
     } else {
@@ -209,7 +217,16 @@ fn plan(
     if !closes {
         let q = frame.to_local(ball.0.origin());
         let r = ball.1.mm();
-        let mut event = false;
+        // An oblique notch can cross a chart pole before it clears
+        // a rail. Even just inside the stock the pole can make the
+        // joined trim hard to certify. Use the sweep for poles on
+        // the removed side or within one cap height of the cut.
+        // This only chooses the construction, never the tolerance.
+        let axis = ball.0.z().as_vec();
+        let height = (r + q.x).max(0.);
+        let mut event = straight
+            && q.x + r * axis.dot(n).abs() >= -height - zone
+            && [n, y, z].iter().all(|&v| axis.cross(v).length() > EPS);
         for (dy, slope) in [(0., 0.), (a - q.y, da), (c - q.y, dc)] {
             for dz in [0., lo - q.z, hi - q.z] {
                 let distance = |x: f64| Vec3::new(x - q.x, dy + slope * x, dz).length();
