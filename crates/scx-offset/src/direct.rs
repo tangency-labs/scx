@@ -466,7 +466,10 @@ fn bare(
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
     if !closes && let Some(mut healed) = rim::heal(body, faces, request, cx, &mut budget)? {
         // Account for both searches and closing the old land once.
-        healed.report.work = budget.used();
+        healed.report = scx_brep::op::Report {
+            work: budget.used(),
+            ..healed.report
+        };
         let moved = cx.metered(&mut budget, |cx| {
             construct(&healed.body, faces, request, false, cx)
         })?;
