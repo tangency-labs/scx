@@ -6,6 +6,8 @@ use super::{
 };
 use scx_curve::Curve;
 
+mod stop;
+
 /// A fixed selection during a drag. The original body stays borrowed by
 /// the caller, so this cannot be reused with a different set of faces.
 #[derive(Debug)]
@@ -35,13 +37,20 @@ pub(crate) fn prepare_turn(
     if carried.is_empty() {
         return Ok(None);
     }
-    let gone = swept_ends(body, &carried);
+    let (outer, _) = stop::layers(body, &carried);
+    let mut gone = swept_ends(body, outer);
+    stop::include(body, outer, faces, &mut gone)?;
     let mut sharp = crate::direct::stage(
         cx,
         &mut budget,
         |cx| scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
+    if gone.len() > 1 {
+        cx.metered(&mut budget, |cx| {
+            stop::uncover(body, &sharp.body, &mut carried, &asks, cx)
+        })?;
+    }
     sharp.settle(cx.scratch, mark);
     Ok(Some(Turn { carried, sharp }))
 }
@@ -159,8 +168,15 @@ fn apply_turn<K>(
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
-    let out = rebuild(body, carried, sharp, bridges, cx, step)?;
+    let (outer, inner) = stop::layers(body, carried);
+    let mut out = rebuild(body, outer, sharp, bridges, cx, |stock, cx| {
+        if inner.is_empty() {
+            return step(stock, cx);
+        }
+        super::follow(stock, inner, cx, step).map(Some)
+    })?;
     for c in carried {
+        stop::restore(body, c, &mut out)?;
         let mut found = false;
         for id in out.changes.faces.kept(c.face) {
             let Some(face) = out.body.face(id) else {
