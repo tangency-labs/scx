@@ -437,9 +437,30 @@ fn a_flat_loses_the_same_chords_far_from_the_origin() {
     let shift = Vec3::new(1e6, -3.5e5, 1.1e6);
     draft.transform(&Affine::translation(shift), &doc).unwrap();
     let b = draft.finish(&doc).unwrap().0;
-    for d in [first, last - 0.01, last, last + 0.01] {
+    for d in [
+        first,
+        last - 0.01,
+        last - 1e-5,
+        last - 3e-6,
+        last,
+        last + 0.01,
+    ] {
         let made = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx).unwrap();
-        assert_eq!(made.changes.faces.kept(id).is_empty(), d >= last);
+        let kept = made.changes.faces.kept(id);
+        assert_eq!(kept.len(), usize::from(d < last));
+        // Volume alone cannot distinguish a very short chord from contact.
+        for &flat in &kept {
+            let face = made.body.face(flat).unwrap();
+            if d > first {
+                assert_eq!(face.uses().count(), 2);
+            }
+            for side in face.uses() {
+                let edge = side.edge();
+                for point in [edge.start().point(), edge.end().point()] {
+                    assert!((point.x - shift.x + 11.5 + d).abs() < 1e-9);
+                }
+            }
+        }
         assert!((valid(&made.body, cx) - volume(s, d)).abs() < 1e-6);
         no_tool(&made.changes);
     }
