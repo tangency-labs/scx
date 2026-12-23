@@ -1218,6 +1218,32 @@ fn a_row_of_its_net_is_bounded_by_its_control_points() {
     holds(b, h);
 }
 
+#[test]
+fn the_four_clamped_boundaries_match_their_extracted_isos() {
+    use scx_curve::Line2;
+    use scx_num::vector2d::Vec2;
+    use scx_nurbs_surface::ParamAxis;
+    let wall = nurbs_of(&sphere(tilted(), 2.0), (0.0, 0.0, 1.0, 1.0));
+    let Surface::Nurbs(n) = &wall else {
+        unreachable!()
+    };
+    for held in [ParamAxis::U, ParamAxis::V] {
+        let (lo, hi) = n.knot_vector(held).ends();
+        for at in [lo, hi] {
+            let iso = n.iso(held, at).unwrap();
+            let span = iso.knot_vector().ends();
+            let p = match held {
+                ParamAxis::U => Line2::new(Point2::new(at, 0.0), Vec2::new(0.0, 1.0)),
+                ParamAxis::V => Line2::new(Point2::new(0.0, at), Vec2::new(1.0, 0.0)),
+            }
+            .unwrap();
+            let edge = Curve::Nurbs(Arc::new(iso));
+            let gap = nurbs::row_gap(n, &Curve2::Line(p), &edge, span).unwrap();
+            assert!(gap < 1e-100, "{held:?} {at}: {gap}");
+        }
+    }
+}
+
 /// `PF34`: an interior row of a net (not a clamped end), the pcurve a line at a parameter
 /// off the knots, is bounded by the net's row there with no search; with a pad its bound
 /// is added inside the box and the row is refused outside it.

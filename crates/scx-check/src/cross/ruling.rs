@@ -126,6 +126,48 @@ fn setup_cost(edge: usize, trim: usize) -> Option<u64> {
     (total <= MAX_KNOTS).then_some(total as u64)
 }
 
+// A knot interval at a time, even on a boundary other than the
+// shared one. Keep just the accumulated range and this span's hull.
+// Include zero so the two ends record excursions from the plane.
+fn heights(
+    curve: &Curve,
+    (a, b): (f64, f64),
+    signed: impl Fn(Point3<Ivl>) -> Ivl,
+    limit: f64,
+    mut step: impl FnMut() -> Option<()>,
+) -> Option<Ivl> {
+    if a >= b {
+        return None;
+    }
+    let ks = match curve {
+        Curve::Nurbs(n) => n.knots(),
+        _ => &[],
+    };
+    let inside = ks.get(ks.partition_point(|&u| u <= a)..ks.partition_point(|&u| u < b))?;
+    let mut from = a;
+    let mut range = Ivl::from(0.);
+    for to in inside.iter().copied().chain([b]) {
+        if to <= from {
+            continue;
+        }
+        step()?;
+        let (points, err) = curve.hull_points(from, to)?;
+        if points.is_empty() || !err.is_finite() {
+            return None;
+        }
+        let pad = Ivl::new(-err, err);
+        for p in points {
+            let h = signed(p.map(|x| Ivl::from(x) + pad));
+            if !h.is_finite() || h.hi > limit || -h.lo > limit {
+                return None;
+            }
+            range = range.hull(h);
+        }
+        from = to;
+    }
+    Some(range)
+}
+
 /// A cylinder or an exact blend net and a spline patch meeting
 /// along a planar trim. Follow a ruling or a monotone parameter
 /// line from a common point towards the spline side. In that
@@ -159,7 +201,7 @@ pub(super) fn near_trim(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    let Curve::Nurbs(trim) = curve else {
+    let Curve::Nurbs(_) = curve else {
         return None;
     };
     if edge.fins().len() != 2 {
@@ -183,31 +225,8 @@ pub(super) fn near_trim(
     let norm = n.map(Ivl::from).norm();
     let origin = o.map(Ivl::from);
     let signed = |p: Point3<Ivl>| (p - origin).dot(n.map(Ivl::from)) / norm;
-    let mut low = 0f64;
-    let mut high = 0f64;
-    let ks = trim.knots();
-    let mut from = a;
-    let inside = ks.get(ks.partition_point(|&u| u <= a)..ks.partition_point(|&u| u < b))?;
-    for to in inside.iter().copied().chain([b]) {
-        if to <= from {
-            continue;
-        }
-        step()?;
-        let (points, err) = curve.hull_points(from, to)?;
-        if points.is_empty() || !err.is_finite() {
-            return None;
-        }
-        let pad = Ivl::new(-err, err);
-        for p in points {
-            let h = signed(p.map(|x| Ivl::from(x) + pad));
-            if !h.is_finite() || h.hi > allowed || -h.lo > allowed {
-                return None;
-            }
-            low = low.max(-h.lo);
-            high = high.max(h.hi);
-        }
-        from = to;
-    }
+    let shared = heights(curve, (a, b), signed, allowed, &mut step)?;
+    let (mut low, mut high) = (-shared.lo, shared.hi);
     for u in wall.uses() {
         step()?;
         if u.edge().id() == id {
@@ -220,19 +239,7 @@ pub(super) fn near_trim(
         let h = if blend {
             // A box loses the correlation of the coordinates on an
             // oblique rim. Bound its signed height on the control hull.
-            let (pts, err) = curve.hull_points(a, b)?;
-            if pts.is_empty() || !err.is_finite() {
-                return None;
-            }
-            let mut range = Ivl::from(0.);
-            for p in pts {
-                let d = signed(p.map(|x| Ivl::from(x) + Ivl::new(-err, err)));
-                if !d.is_finite() {
-                    return None;
-                }
-                range = Ivl::new(range.lo.min(d.lo), range.hi.max(d.hi));
-            }
-            range
+            heights(curve, (a, b), signed, f64::INFINITY, &mut step)?
         } else if matches!(curve, Curve::Line(_)) {
             let x = signed(curve.enclose_over(a, a));
             let y = signed(curve.enclose_over(b, b));
@@ -429,6 +436,32 @@ mod tests {
         assert_eq!(setup_cost(8, 101), Some(109));
         assert_eq!(setup_cost(8, 4096), None);
         assert_eq!(setup_cost(usize::MAX, 8), None);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_partial_boundary_range_proves_nothing() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let knots = KnotVector::new(1, vec![0., 0., 1., 2., 3., 3.]).unwrap();
+        let points = vec![[0., 0., 0.], [1., 0., -1.], [2., 0., 0.], [3., 0., 8.]];
+        let curve = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+        let read = |budget: &mut Budget| {
+            heights(
+                &curve,
+                (0., 3.),
+                |p| p.z,
+                f64::INFINITY,
+                || budget.charge(1).ok(),
+            )
+        };
+        let mut short = Budget::new(2);
+        assert!(read(&mut short).is_none());
+        // Budget includes the refused charge for the last span.
+        assert_eq!(short.used(), 3);
+        let mut full = Budget::new(3);
+        let all = read(&mut full).unwrap();
+        assert_eq!(full.used(), 3);
+        assert!(all.lo <= -1. && all.hi >= 8.);
     }
 
     #[test]

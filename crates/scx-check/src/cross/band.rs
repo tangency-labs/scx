@@ -2483,7 +2483,7 @@ fn gap_by(
         let m = a.midpoint(b);
         let at_m =
             upper_norm(image_at(surface, pcurve, m)? - curve.point_over(Ivl::from(m)).to_vec())?;
-        let di = image_tangent(surface, pcurve, a, b)?;
+        let di = gap_tangent(surface, pcurve, a, b, &mut tick)?;
         let dc = curve.enclose_jet_over(a, b).d[0];
         let term = variation(a, m, b, di - dc)?;
         if settled(at_m, term) || m <= a || m >= b {
@@ -2499,6 +2499,67 @@ fn gap_by(
         }
     }
     Some(worst)
+}
+
+// The derivative fallback can cross an entire wall in one step.
+// Stream its knot cells instead of collecting all their forms under
+// one tick. The enclosing piece already paid for its first cell.
+fn gap_tangent(
+    surface: &Surface,
+    pcurve: &Curve2,
+    a: f64,
+    b: f64,
+    mut tick: impl FnMut() -> Option<()>,
+) -> Option<Vec3<Ivl>> {
+    let Surface::Nurbs(net) = surface else {
+        return image_tangent(surface, pcurve, a, b);
+    };
+    let jet = pcurve.enclose_jet_over(a, b);
+    let (x, y) = (jet.point.x, jet.point.y);
+    let uv = Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)?;
+    let dom = surface.domain();
+    let us = dom.u.wrapped(uv.x_min(), uv.x_max());
+    let vs = dom.v.wrapped(uv.y_min(), uv.y_max());
+    // Match knot_parts, including a continued end outside the domain.
+    let ends = |axis, lo, hi| {
+        let knots = net.knot_vector(axis).knots();
+        let start = knots.partition_point(|&k| k <= lo);
+        knots
+            .iter()
+            .skip(start)
+            .copied()
+            .take_while(move |&k| k < hi)
+            .chain([hi])
+    };
+    let mut out: Option<Vec3<Ivl>> = None;
+    for &(u0, u1) in us.as_deref().unwrap_or(&[(x.lo, x.hi)]) {
+        for &(v0, v1) in vs.as_deref().unwrap_or(&[(y.lo, y.hi)]) {
+            let mut u = u0;
+            for next_u in ends(ParamAxis::U, u0, u1) {
+                if next_u == u && next_u != u1 {
+                    continue;
+                }
+                let mut v = v0;
+                for next_v in ends(ParamAxis::V, v0, v1) {
+                    if next_v == v && next_v != v1 {
+                        continue;
+                    }
+                    if out.is_some() {
+                        tick()?;
+                    }
+                    let cell = Extent2d::from_bounds(u, v, next_u, next_v)?;
+                    let d = tangent_over(surface, cell, jet.d[0].x, jet.d[0].y)?;
+                    out = Some(match out {
+                        None => d,
+                        Some(h) => Vec3::new(h.x.hull(d.x), h.y.hull(d.y), h.z.hull(d.z)),
+                    });
+                    v = next_v;
+                }
+                u = next_u;
+            }
+        }
+    }
+    out
 }
 
 /// The enclosure over `[a, b]` of the tangent `S_u u' + S_v v'` of the image `S(p(t))` of
@@ -5242,6 +5303,17 @@ mod tests {
             panic!("the whole tangent")
         };
         assert!(whole.x.lo <= 6.0 && whole.x.hi >= 10.0, "{whole:?}");
+        // Stop short of the far endpoint so rounding cannot
+        // introduce a third cell across the domain boundary.
+        assert!(gap_tangent(&s, &p, 0.0, 0.75, || None).is_none());
+        let mut extra = 0;
+        let streamed = gap_tangent(&s, &p, 0.0, 0.75, || {
+            extra += 1;
+            Some(())
+        });
+        assert_eq!(extra, 1);
+        assert_eq!(streamed, image_tangent(&s, &p, 0.0, 0.75));
+        assert_eq!(gap_tangent(&s, &p, 0.0, 1.0, || Some(())), Some(whole));
         let Some((tau, extra, split)) = image_tangent_split(&s, &p, 0.0, 1.0) else {
             panic!("the split tangent")
         };
