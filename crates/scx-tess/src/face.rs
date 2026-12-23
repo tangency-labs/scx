@@ -1013,27 +1013,33 @@ fn rounds<T>(
             // The mend may mesh faces again in place: every face is meshed in the next round.
             parts.clear();
             let folds = finish(&mut done, budget)?;
-            let Some(fold) = folds.first() else {
+            // A face remeshed by finish can ask for a shared cut
+            // even when its provisional triangles no longer fold
+            // against the other face. Never publish that round.
+            if let Some(fold) = folds.first() {
+                let face = fold.face;
+                if cuts >= CUT_ROUNDS {
+                    return Err(TessError::Defect(TessDefect::Folded {
+                        face: face_index(face),
+                    }));
+                }
+                let leaned = folds.iter().map(|f| Split {
+                    ends: f.side,
+                    at: 0.5,
+                });
+                done.points.splits.extend(leaned);
+                done.points
+                    .splits
+                    .retain(|s| s.ends.iter().all(|&i| (i as usize) < wire_points));
+                if done.points.splits.is_empty() {
+                    return Err(TessError::Defect(TessDefect::Folded {
+                        face: face_index(face),
+                    }));
+                }
+            } else if cuts >= CUT_ROUNDS
+                || (done.points.splits.is_empty() && done.points.stations.is_empty())
+            {
                 return Ok(done);
-            };
-            let face = fold.face;
-            if cuts >= CUT_ROUNDS {
-                return Err(TessError::Defect(TessDefect::Folded {
-                    face: face_index(face),
-                }));
-            }
-            let leaned = folds.iter().map(|f| Split {
-                ends: f.side,
-                at: 0.5,
-            });
-            done.points.splits.extend(leaned);
-            done.points
-                .splits
-                .retain(|s| s.ends.iter().all(|&i| (i as usize) < wire_points));
-            if done.points.splits.is_empty() {
-                return Err(TessError::Defect(TessDefect::Folded {
-                    face: face_index(face),
-                }));
             }
         }
         let Run {
@@ -1841,8 +1847,9 @@ fn mend<T>(
             continue;
         };
         stop.check()?;
-        run.points.splits.clear();
-        run.points.stations.clear();
+        // Keep cuts requested by every successful repair in this
+        // round. A refused face alone loses its requests.
+        let pending = (run.points.splits.len(), run.points.stations.len());
         run.points.apart.clear();
         run.points.across.clear();
         let flip = flipped(*face);
@@ -1899,6 +1906,8 @@ fn mend<T>(
         run.points.apart.clear();
         run.points.across.clear();
         if let Some(reason) = refused {
+            run.points.splits.truncate(pending.0);
+            run.points.stations.truncate(pending.1);
             run.mesh.chord_bound.retain(|c| c.0 != face_index(id));
             run.points.refused.push(RefusedFace {
                 face: face_index(id),

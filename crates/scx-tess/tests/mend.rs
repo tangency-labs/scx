@@ -1000,6 +1000,16 @@ fn a_thin_bridge_between_round_openings_needs_shorter_shared_chords() {
                     .any(|i| i.index() == f.id().index())
             );
         }
+        // Check the cached triangles themselves. Face coverage alone
+        // would miss a crack along a shared chord.
+        let shown = Mesh {
+            positions: display.positions().to_vec(),
+            triangles: display.triangles().to_vec(),
+            normals: display.normals().to_vec(),
+            face_of: display.face_of().to_vec(),
+            ..Mesh::default()
+        };
+        sound(&shown, chord, area, volume);
         sound(&mesh(&b, &spec).unwrap(), chord, area, volume);
     }
 }
