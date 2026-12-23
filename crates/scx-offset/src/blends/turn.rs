@@ -40,12 +40,25 @@ pub(crate) fn prepare_turn(
     let (outer, _) = stop::layers(body, &carried);
     let mut gone = swept_ends(body, outer);
     stop::include(body, outer, faces, &mut gone)?;
-    let mut sharp = crate::direct::stage(
-        cx,
-        &mut budget,
-        |cx| scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local),
-        |d| Some(&d.report),
-    )?;
+    let mut remove = |b: &Brep, ids: &[FaceId]| {
+        crate::direct::stage(
+            cx,
+            &mut budget,
+            |cx| scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local),
+            |d| Some(&d.report),
+        )
+    };
+    let mut sharp = if let Some((rim, side)) = meeting_rounds(body, outer, &gone) {
+        let first = remove(body, &[rim])?;
+        let kept = first.changes.faces.kept(side);
+        let [next] = kept.as_slice() else {
+            return Err(unsupported(side, BlendWhy::Supports));
+        };
+        let second = remove(&first.body, &[*next])?;
+        first.then(second)
+    } else {
+        remove(body, &gone)?
+    };
     if gone.len() > 1 {
         cx.metered(&mut budget, |cx| {
             stop::uncover(body, &sharp.body, &mut carried, &asks, cx)
@@ -53,6 +66,86 @@ pub(crate) fn prepare_turn(
     }
     sharp.settle(cx.scratch, mark);
     Ok(Some(Turn { carried, sharp }))
+}
+
+// A rim round running into a round along the flat of a cylinder.
+// Taken together their boundary has five runs (the flat occurs twice).
+// Taking off the rim first exposes the end of the upright round on
+// the cap. Each removal can then extend the original supports.
+fn meeting_rounds(body: &Brep, outer: &[Carried], gone: &[FaceId]) -> Option<(FaceId, FaceId)> {
+    let [a, b] = outer else { return None };
+    if gone.len() != 2
+        || !a.linked
+        || !b.linked
+        || !gone.contains(&a.face)
+        || !gone.contains(&b.face)
+    {
+        return None;
+    }
+    let (AskSize::Radius(r), AskSize::Radius(s)) = (&a.size, &b.size) else {
+        return None;
+    };
+    if r != s {
+        return None;
+    }
+    let (rim, side) = if matches!(body.face(a.face)?.surface(), Surface::Torus(_)) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let Surface::Torus(t) = body.face(rim.face)?.surface() else {
+        return None;
+    };
+    if t.major() <= t.minor() || !matches!(body.face(side.face)?.surface(), Surface::Cylinder(_)) {
+        return None;
+    }
+    let supports = |c: &Carried| {
+        let [x, y] = c.supports;
+        match (body.face(x)?.surface(), body.face(y)?.surface()) {
+            (Surface::Cylinder(_), Surface::Plane(_)) => Some((x, y)),
+            (Surface::Plane(_), Surface::Cylinder(_)) => Some((y, x)),
+            _ => None,
+        }
+    };
+    let (wall, cap) = supports(rim)?;
+    let (shared, flat) = supports(side)?;
+    if wall != shared || cap == flat {
+        return None;
+    }
+    // Match the openings by incidence, independently of sense and loop start.
+    let neighbours = |id, n| {
+        let f = body.face(id)?;
+        if f.loops().len() != 1 || f.loops().next()?.len() != n {
+            return None;
+        }
+        f.uses()
+            .map(|u| {
+                let e = u.edge();
+                if e.fins().len() != 2 {
+                    return None;
+                }
+                Some(e.fins().find(|k| k.face != id)?.face)
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    let mut around = neighbours(rim.face, 5)?;
+    let mut expected = [wall, cap, flat, flat, side.face];
+    expected.sort_unstable();
+    around.sort_unstable();
+    if around != expected {
+        return None;
+    }
+    let end = neighbours(side.face, 4)?;
+    let stop = *end
+        .iter()
+        .find(|&&id| ![wall, flat, rim.face].contains(&id))?;
+    if stop == cap
+        || !matches!(body.face(stop)?.surface(), Surface::Plane(_))
+        || ![wall, flat, rim.face].iter().all(|id| end.contains(id))
+    {
+        return None;
+    }
+    Some((rim.face, side.face))
 }
 
 // A swept corner can end both neighbouring cylinders at a single point.
