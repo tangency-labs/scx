@@ -24,7 +24,7 @@ fn straight(edge: Edge<'_>) -> bool {
     )
 }
 
-fn distance(request: Request<'_>, index: usize, p: Point3, n: Vec3) -> Option<f64> {
+pub(super) fn distance(request: Request<'_>, index: usize, p: Point3, n: Vec3) -> Option<f64> {
     match request {
         Request::Motion(Motion::Offset(d)) => Some(d.mm()),
         Request::Motion(Motion::Translate(v)) => Some(v.dot(n)),

@@ -49,6 +49,7 @@ use crate::breakthrough::Read;
 mod end;
 mod feature;
 mod return_bevel;
+mod rim;
 mod shoulder;
 mod slide;
 mod step_bevel;
@@ -463,6 +464,14 @@ fn bare(
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    if !closes && let Some(mut healed) = rim::heal(body, faces, request, cx, &mut budget)? {
+        // Account for both searches and closing the old land once.
+        healed.report.work = budget.used();
+        let moved = cx.metered(&mut budget, |cx| {
+            construct(&healed.body, faces, request, false, cx)
+        })?;
+        return Ok(healed.then(moved));
+    }
     let scan = budget.used();
     let mut made = cx.metered(&mut budget, |cx| {
         construct(body, faces, request, closes, cx)
