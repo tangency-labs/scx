@@ -1504,3 +1504,66 @@ fn a_long_ridge_must_reach_the_actual_plane_at_both_ends() {
         }
     }
 }
+
+/// Two cuts share the lid, the skipped wall and another wall reached
+/// past the original corner. The whole stock follows from its base.
+#[test]
+fn two_overlapping_bevels_can_return_to_their_full_ridges() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let mut points = Vec::new();
+    for z in [0., 10.] {
+        for (x, y) in [
+            (0., 0.),
+            (0.3, 4.8),
+            (-0.6, 9.7),
+            (-2.6, 14.3),
+            (-1.2, -4.5),
+        ] {
+            points.push(Point3::new(x, y, z));
+        }
+    }
+    let mut loops = vec![vec![4, 3, 2, 1, 0], vec![5, 6, 7, 8, 9]];
+    for i in 0..5 {
+        let j = (i + 1) % 5;
+        loops.push(vec![i, j, j + 5, i + 5]);
+    }
+    let stock = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    let want = valid(&stock, cx);
+    let width = 1.8;
+    let mut one = |edge| {
+        let ask = BlendAsk {
+            edges: vec![EdgeId::from_raw(edge)],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+            section: Section::Chord,
+        };
+        scx_blend::blend(&stock, &[ask], cx).unwrap().done.body
+    };
+    let cut = scx_boolean::boolean(&one(5), &one(7), scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+    assert_eq!(ids.len(), 2);
+    for _ in 0..2 {
+        ids.reverse();
+        for factor in [0.99, 1., 1.1] {
+            let distance = mm(width * factor / 2f64.sqrt());
+            let out = direct::move_faces(&cut, &ids, Motion::Offset(distance), cx).unwrap();
+            let v = valid(&out.body, cx);
+            if factor < 1. {
+                assert!(v < want && out.body.faces().count() > stock.faces().count());
+            } else {
+                assert!((v - want).abs() < 1e-8);
+                assert_eq!(out.body.faces().count(), stock.faces().count());
+                for p in stock.vertices() {
+                    assert!(
+                        out.body
+                            .vertices()
+                            .any(|q| q.point().distance(p.point()) < 1e-7)
+                    );
+                }
+            }
+        }
+    }
+}

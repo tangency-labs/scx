@@ -126,19 +126,6 @@ fn closes(
     if !d.is_finite() || d.abs() <= zone || f.loops().len() != 1 {
         return None;
     }
-    // A circular end can run arbitrarily fast near a tangency.
-    // Allow only rounding in the contact calculation, capped at
-    // a millionth of the zone, not a zone of normal travel.
-    if let Some(at) = rail_meeting(b, id, ids, p, n) {
-        return Some(
-            at.is_finite()
-                && at * d > 0.
-                && at.abs() > zone
-                && at.abs() - d.abs() <= (128. * f64::EPSILON * at.abs()).min(zone * 1e-6),
-        );
-    }
-    // A shared end can have four incident planes. Recognize it
-    // before following the spokes of individual vertices.
     let target = match request {
         Request::Supports(with) => {
             let (_, Surface::Plane(plane)) = with.get(index)? else {
@@ -148,6 +135,30 @@ fn closes(
         }
         Request::Motion(_) => None,
     };
+    // A circular end can run arbitrarily fast near a tangency.
+    // Allow only rounding in the contact calculation, capped at
+    // a millionth of the zone, not a zone of normal travel.
+    if let Some(RailMeeting { at, ends }) = rail_meeting(b, id, ids, p, n) {
+        // The source normal tests travel at a single station. Along a
+        // long generator, a tilted target can still miss either cap.
+        if let (Some(target), Some(ends)) = (target, ends) {
+            let m = target.frame().z().as_vec();
+            for end in ends {
+                let gap = (end - target.frame().origin()).dot(m) / m.dot(n);
+                if !gap.is_finite() || gap * at.signum() > zone {
+                    return Some(false);
+                }
+            }
+        }
+        return Some(
+            at.is_finite()
+                && at * d > 0.
+                && at.abs() > zone
+                && at.abs() - d.abs() <= (128. * f64::EPSILON * at.abs()).min(zone * 1e-6),
+        );
+    }
+    // A shared end can have four incident planes. Recognize it
+    // before following the spokes of individual vertices.
     if f.loops().next()?.uses().len() == 4 {
         let mut edges = f.loops().next()?.uses();
         let mut uses = [edges.next()?, edges.next()?, edges.next()?, edges.next()?];
@@ -365,7 +376,7 @@ pub(super) fn all<'a>(
             status.as_ref().ok().copied()
         };
         if closes(body, id, &ids, request, index, &mut contacts, &mut charge) != Some(true) {
-            let extra = if ids.len() >= 3 {
+            let extra = if ids.len() >= 2 {
                 prism_rim(body, &ids, request, &mut charge)
             } else {
                 None
@@ -396,6 +407,11 @@ pub(super) fn all<'a>(
     Ok(Some(remove))
 }
 
+struct RailMeeting {
+    at: f64,
+    ends: Option<[Point3; 2]>,
+}
+
 /// A cylindrical or spherical end can give the bevel a curved boundary and curved
 /// spokes. Its two planar rails still meet on a straight line. Intersect
 /// the supports in a section normal to that line. The ordinary deletion
@@ -406,7 +422,7 @@ fn rail_meeting(
     ids: &BTreeMap<FaceId, usize>,
     p: Point3,
     n: Vec3,
-) -> Option<f64> {
+) -> Option<RailMeeting> {
     let f = b.face(id)?;
     let edges = f.loops().next()?.uses();
     if edges.len() != 4 {
@@ -440,7 +456,7 @@ fn rail_meeting(
     }
     if let Some((wall, q, i)) = generator {
         rails.rotate_left(i);
-        let [None, Some((_, a)), Some(opposite), Some((_, b))] = rails else {
+        let [None, Some(a), Some(opposite), Some(b)] = rails else {
             return None;
         };
         return axial_meeting(wall, q, n, opposite, [a, b]);
@@ -451,7 +467,8 @@ fn rail_meeting(
         (_, Some(b), _, Some(d)) => (b, d),
         _ => return None,
     };
-    planar_meeting(p, n, (x, u), (y, v))
+    let at = planar_meeting(p, n, (x, u), (y, v))?;
+    Some(RailMeeting { at, ends: None })
 }
 
 fn planar_meeting(
@@ -661,8 +678,8 @@ fn axial_meeting(
     q: Point3,
     n: Vec3,
     (x, u): (Point3, Vec3),
-    ends: [Vec3; 2],
-) -> Option<f64> {
+    ends: [(Point3, Vec3); 2],
+) -> Option<RailMeeting> {
     use scx_brep::FaceSide;
     let Surface::Cylinder(c) = wall.surface() else {
         return None;
@@ -670,7 +687,7 @@ fn axial_meeting(
     let axis = c.frame().z().as_vec();
     let origin = c.frame().origin();
     let eps = 128. * f64::EPSILON;
-    if u.dot(axis).abs() > eps || ends.iter().any(|e| e.cross(axis).length() > eps) {
+    if u.dot(axis).abs() > eps || ends.iter().any(|&(_, e)| e.cross(axis).length() > eps) {
         return None;
     }
     let solid = |side| wall.shell(side).region().is_solid();
@@ -700,7 +717,12 @@ fn axial_meeting(
     if !between(from - axis * from.dot(axis)) || !between(to) {
         return None;
     }
-    Some((to - from).dot(n))
+    let foot = origin + to;
+    let ends = ends.map(|(p, w)| foot + axis * ((p - foot).dot(w) / axis.dot(w)));
+    Some(RailMeeting {
+        at: (to - from).dot(n),
+        ends: Some(ends),
+    })
 }
 
 /// A clipped cut has more than two rails and two ends. Look for
@@ -736,12 +758,43 @@ fn common_cap(
     }
     // Find a single shared support before pairing each sloping face
     // with an upright. A long clipped outline need not try every pair.
-    let mut caps = counts.into_iter().filter(|&(_, count)| count == ids.len());
-    let lid = caps.next()?.0;
-    if caps.next().is_some() {
-        return None;
+    let mut caps = counts
+        .into_iter()
+        .filter(|&(_, count)| count == ids.len())
+        .map(|(id, _)| id);
+    let first = caps.next()?;
+    let Some(second) = caps.next() else {
+        return Some(first);
+    };
+    // Two cuts may also share the unpicked wall between them.
+    // A cap must have an opposite base and every cut must rise
+    // towards it. Decline if more than one direction is possible.
+    let eps = 128. * f64::EPSILON;
+    let mut lid = None;
+    'candidate: for id in [first, second].into_iter().chain(caps) {
+        let Some((top, up)) = outward_plane(body.face(id)?) else {
+            continue;
+        };
+        for &cut in ids.keys() {
+            tick()?;
+            if outward_plane(body.face(cut)?)?.1.dot(up) <= eps {
+                continue 'candidate;
+            }
+        }
+        for f in body.faces() {
+            tick()?;
+            if let Some((p, n)) = outward_plane(f)
+                && (n + up).length() <= eps
+                && (top - p).dot(up) > zone
+            {
+                if lid.replace(id).is_some() {
+                    return None;
+                }
+                break;
+            }
+        }
     }
-    Some(lid)
+    lid
 }
 
 /// Bound roundoff on both rails of the bevel. For a replacement,
@@ -875,6 +928,7 @@ fn prism_rim(
             return None;
         }
     }
+    let mut crosses_corner = false;
     let mut bridges = BTreeSet::new();
     let mut walls = BTreeSet::new();
     let mut spans = BTreeMap::new();
@@ -928,14 +982,14 @@ fn prism_rim(
         if !interior.contains(&side) || !interior.iter().all(|k| boundary.contains_key(k)) {
             return None;
         }
-        // A cut can meet the next one at just one end. At an
-        // exposed end on an original wall require a true common
-        // vertex of the corresponding base edges.
+        // A wide cut may reach a more distant wall. That case
+        // requires the full convexity proof below, with no end panels.
         for &k in [left, right] {
-            if let Some(ends) = boundary.get(&k)
-                && (k == side || !boundary.get(&side)?.iter().any(|e| ends.contains(e)))
-            {
-                return None;
+            if let Some(ends) = boundary.get(&k) {
+                if k == side {
+                    return None;
+                }
+                crosses_corner |= !boundary.get(&side)?.iter().any(|e| ends.contains(e));
             }
         }
         spans.insert(id, side);
@@ -950,6 +1004,9 @@ fn prism_rim(
             || boundary.contains_key(&id)
         {
             continue;
+        }
+        if crosses_corner {
+            return None;
         }
         // A short end panel can separate two cuts. The cap and one
         // stationary upright bound its opposite edges. Both cuts
@@ -1046,4 +1103,75 @@ fn prism_rim(
         }
     }
     Some(bridges.into_iter().collect())
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_tilted_target_must_clear_both_caps_of_a_cylinder() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::{frame::Frame, units::Length};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let h = 1e9;
+    let frame = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    let slab = scx_make::block(
+        &frame(-11., -11.5, -h - 2.),
+        [mm(22.), mm(23.), mm(2. * h + 4.)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let post = scx_make::cylinder(&frame(-1., 1., -h), mm(11.), mm(2. * h), cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&slab, &post, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let edge = stock
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let q = v.point();
+                (q.y - 11.5).abs() < 1e-8 && q.x < -1.
+            })
+        })
+        .unwrap();
+    let corner = edge.start().point();
+    let ask = scx_blend::BlendAsk {
+        edges: vec![edge.id()],
+        size: scx_blend::Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
+        section: scx_surface::blend::Section::Chord,
+    };
+    let b = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+    let (id, p, n) = b
+        .faces()
+        .find_map(|f| {
+            let (p, n) = outward_plane(f)?;
+            (n.x.abs() > 0.1 && n.y.abs() > 0.1).then_some((f.id(), p, n))
+        })
+        .unwrap();
+    let q = Point3::new(corner.x, corner.y, p.z);
+    for sign in [-1., 1.] {
+        for (tilt, past, expected) in [
+            (0., 0., true),
+            (-1.3e-14, 0., false),
+            (1.3e-14, 0., false),
+            (1.3e-14, 2e-5, true),
+        ] {
+            let frame = Frame::new(q + n * past, (n + Vec3::Z * tilt) * sign, Vec3::Z).unwrap();
+            let with = [(id, Surface::Plane(scx_surface::Plane::new(frame)))];
+            let remove = all(
+                &b,
+                &[id],
+                Request::Supports(&with),
+                cx,
+                &mut Budget::unlimited(),
+            )
+            .unwrap()
+            .is_some();
+            assert_eq!(remove, expected, "{sign} {tilt} {past}");
+        }
+    }
 }
