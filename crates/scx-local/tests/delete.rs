@@ -2156,3 +2156,36 @@ fn a_deleted_flat_leaves_no_extra_vertex_on_the_turned_bars_rim() {
         close(*v, volumes[0]);
     }
 }
+
+/// Only the lower end is cut. The surviving junction of the two
+/// spokes is not a seam and must disappear with the last chord.
+#[test]
+fn a_one_chord_flat_releases_both_arcs_of_the_same_rim() {
+    let mut pc = PlainCx::new();
+    let doc = doc();
+    let cx = &mut pc.cx(&doc);
+    let axis = Vec3::new(0.04, 0., (1. - 0.04_f64 * 0.04).sqrt());
+    let frame = Frame::new(Point3::new(-1., 1., 0.) - axis * 8.5, axis, Vec3::X).unwrap();
+    let post = scx_make::cylinder(&frame, mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let clip = |x| {
+        let stock = block_at([x, -11.5, -11.], [26., 23., 22.]);
+        combine(&stock, &post, BooleanOp::Intersect)
+    };
+    let base = clip(-14.);
+    let blank = clip(-12.);
+    assert_eq!(counts(&blank), [5, 9, 6]);
+    let cut = blank
+        .faces()
+        .find(|g| matches!(g.surface(), Surface::Plane(t) if t.frame().z().as_vec().x.abs()>0.99))
+        .unwrap()
+        .id();
+    let done = delete(&blank, &[cut]).unwrap();
+    assert_eq!(counts(&done.body), counts(&base));
+    assert_eq!(counts(&base), [4, 6, 4]);
+    assert!(done.changes.faces.kept(cut).is_empty());
+    assert_eq!(done.changes.edges.merged.len(), 1);
+    assert_eq!(class(&done.body), Class::Solid);
+    close(vol(&done.body), vol(&base));
+}

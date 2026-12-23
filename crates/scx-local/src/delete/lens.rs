@@ -193,6 +193,12 @@ pub(super) fn close(
     }
     let patch = patch.ok_or(LocalDefect::NoBox)?;
     collapse_reach(work, faces, runs, &grown, &[], given.0)?;
+    // Both arcs bound the gap, even though only one runs on.
+    // Let the normal heal join them at the surviving junction.
+    // A seam and a whole turn have their own closures above.
+    if matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
+        plan.open.insert(sb);
+    }
     plan.merges.insert(ja, jb);
     plan.spokes.insert(sa, (curve.clone(), new));
     take_runs(runs, plan);

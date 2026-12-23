@@ -9352,11 +9352,11 @@ fn apply(
     }
     for (e, (curve, interval)) in &plan.spokes {
         let geom = draft.edge_mut(*e).ok_or_else(|| absent((*e).into()))?;
+        geom.ends = geom.ends.map(|v| *plan.merges.get(&v).unwrap_or(&v));
         geom.shape = EdgeShape::Curve {
             curve: curve.clone(),
             interval: anchored(body, plan, curve, *interval, geom.ends),
         };
-        geom.ends = geom.ends.map(|v| *plan.merges.get(&v).unwrap_or(&v));
         scx_brep::op::rewrite(&mut geom.accuracy, None);
     }
     for (absorbed, survivor) in &plan.merges {
@@ -9604,7 +9604,7 @@ fn anchored(
         _ => return interval,
     };
     let at = |v, t: f64| {
-        if plan.points.contains_key(&v) {
+        if plan.points.contains_key(&v) || plan.merges.contains_key(&v) {
             return None;
         }
         body.vertex(v)?.edges().find_map(|e| {
