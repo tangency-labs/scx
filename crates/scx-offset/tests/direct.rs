@@ -532,6 +532,7 @@ fn replacing_a_trimmed_support_keeps_the_round_and_both_rails() {
         let reference = build(20. + d, cx);
         assert!((valid(&edit.body, cx) - valid(&reference, cx)).abs() < 1e-6);
         assert_eq!(edit.changes.faces.kept(round), vec![wall(&edit.body)]);
+        let mut rails = Vec::new();
         for u in b.face(round).unwrap().uses() {
             let e = u.edge();
             if matches!(
@@ -543,15 +544,16 @@ fn replacing_a_trimmed_support_keeps_the_round_and_both_rails() {
             ) {
                 let ids = edit.changes.edges.kept(e.id());
                 assert_eq!(ids.len(), 1);
-                assert!(
-                    edit.body
-                        .edge(ids[0])
-                        .unwrap()
-                        .fins()
-                        .any(|n| n.face == wall(&edit.body))
-                );
+                let support = e.fins().find(|n| n.face != round).unwrap().face;
+                let peers = edit.changes.faces.kept(support);
+                let rail = edit.body.edge(ids[0]).unwrap();
+                assert!(rail.fins().any(|n| n.face == wall(&edit.body)));
+                assert!(rail.fins().any(|n| peers.contains(&n.face)));
+                rails.push(ids[0]);
             }
         }
+        assert_eq!(rails.len(), 2);
+        assert_ne!(rails[0], rails[1]);
     }
 }
 
