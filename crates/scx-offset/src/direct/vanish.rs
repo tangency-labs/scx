@@ -139,6 +139,15 @@ fn closes(
     }
     // A shared end can have four incident planes. Recognize it
     // before following the spokes of individual vertices.
+    let target = match request {
+        Request::Supports(with) => {
+            let (_, Surface::Plane(plane)) = with.get(index)? else {
+                return None;
+            };
+            Some(plane)
+        }
+        Request::Motion(_) => None,
+    };
     if f.loops().next()?.uses().len() == 4 {
         let mut edges = f.loops().next()?.uses();
         let mut uses = [edges.next()?, edges.next()?, edges.next()?, edges.next()?];
@@ -188,7 +197,7 @@ fn closes(
             // polygon. Preserve that event if no spoke hits its far
             // endpoint before the polygon closes.
             if joint.is_none()
-                && let Some(closed) = isolated(b, f, ids, n, d, contacts, tick)
+                && let Some(closed) = isolated(b, f, ids, n, d, target, contacts, tick)
             {
                 return Some(closed);
             }
@@ -203,7 +212,7 @@ fn closes(
             return joined(b, id, ids, request, uses, contacts, tick);
         }
     }
-    isolated(b, f, ids, n, d, contacts, tick)
+    isolated(b, f, ids, n, d, target, contacts, tick)
 }
 
 fn isolated(
@@ -212,6 +221,7 @@ fn isolated(
     ids: &BTreeMap<FaceId, usize>,
     n: Vec3,
     d: f64,
+    target: Option<&scx_surface::Plane>,
     contacts: &mut Contacts,
     tick: &mut impl FnMut() -> Option<()>,
 ) -> Option<bool> {
@@ -278,10 +288,23 @@ fn isolated(
     let mut ends = [None, None];
     for &(q, v, ..) in &ring {
         tick()?;
-        if d.abs() < first && v.length() * (first - d.abs()) > zone {
-            return None;
-        }
         let at = q + v * first;
+        // Intersect each spoke with the requested support. Even an
+        // almost parallel target can stop short at the far end of
+        // a long ridge. A reversed plane frame gives the same gap.
+        let short = if let Some(plane) = target {
+            let m = plane.frame().z().as_vec();
+            let rate = v.dot(m);
+            if rate * moves.dot(m) <= 0. {
+                return Some(false);
+            }
+            (at - plane.frame().origin()).dot(m) / rate
+        } else {
+            first - d.abs()
+        };
+        if !short.is_finite() || (short > 0. && v.length() * short > zone) {
+            return Some(false);
+        }
         if ends
             .iter()
             .flatten()

@@ -1459,3 +1459,48 @@ fn an_offset_passes_the_fixed_end_of_a_stationary_ridge() {
         }
     }
 }
+
+#[test]
+fn a_long_ridge_must_reach_the_actual_plane_at_both_ends() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let mut points = Vec::new();
+    for x in [-1e9, 1e9] {
+        for (y, z) in [
+            (-10., -10.),
+            (10., -10.),
+            (10., 10.),
+            (-8., 10.),
+            (-10., 8.),
+        ] {
+            points.push(Point3::new(x, y, z));
+        }
+    }
+    let mut loops = vec![vec![4, 3, 2, 1, 0], vec![5, 6, 7, 8, 9]];
+    for i in 0..5 {
+        let j = (i + 1) % 5;
+        loops.push(vec![i, j, j + 5, i + 5]);
+    }
+    let b = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    let f = b.faces().find(sloped).unwrap();
+    let Surface::Plane(s) = f.surface() else {
+        panic!()
+    };
+    let n = s.frame().z().as_vec();
+    let q = s.frame().origin() + Vec3::Z * 2.;
+    // Travel at the stored origin is identical in all three cases.
+    // At the other end the residual is over twice the model zone.
+    for tilt in [0., 1.3e-14, -1.3e-14] {
+        let frame = Frame::new(q, n + Vec3::X * tilt, Vec3::X).unwrap();
+        let target = Surface::Plane(scx_surface::Plane::new(frame));
+        let result = direct::replace_faces(&b, &[(f.id(), target)], cx);
+        if tilt > 0. {
+            if let Ok(out) = result {
+                assert!(out.body.faces().any(|f| sloped(&f)));
+            }
+        } else {
+            assert_eq!(result.unwrap().body.faces().len(), 6);
+        }
+    }
+}
