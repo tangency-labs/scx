@@ -577,7 +577,7 @@ pub(super) fn prepare(
     )? {
         return Err(unsupported(c.patch, BlendWhy::NotExact));
     }
-    sharp.report.work = sharp.report.work.saturating_add(budget.used() - before);
+    sharp.report = sharp.report.plus_work(budget.used() - before);
     Ok(Some(Turn {
         carried,
         sharp,
