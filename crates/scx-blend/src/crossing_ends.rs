@@ -188,30 +188,28 @@ fn meeting_end(
     Some((t, inward, pick.size / sine))
 }
 
-/// Whether the candidate's bands reach past each other across its edge, locally: each
+enum Meeting {
+    OnEdge,
+    Past(EdgeId),
+}
+
+/// How the bands meet across the unpicked edge. Each
 /// edge runs away from the other's band, and the reaches along the edge add up to more
 /// than its length by more than the body's resolution.
-fn meets(body: &Brep, picks: &[Pick], c: &Candidate, roundoff: f64) -> bool {
+fn meeting(body: &Brep, picks: &[Pick], c: &Candidate, roundoff: f64) -> Option<Meeting> {
     let [i, j] = c.picks;
     let [vi, vj] = c.at;
-    let (Some(p), Some(q)) = (picks.get(i), picks.get(j)) else {
-        return false;
-    };
-    let (Some((tp, mp, reach_p)), Some((tq, mq, reach_q))) = (
-        meeting_end(body, p, vi, c.e, c.face, roundoff),
-        meeting_end(body, q, vj, c.e, c.face, roundoff),
-    ) else {
-        return false;
-    };
+    let (p, q) = (picks.get(i)?, picks.get(j)?);
+    let (tp, mp, reach_p) = meeting_end(body, p, vi, c.e, c.face, roundoff)?;
+    let (tq, mq, reach_q) = meeting_end(body, q, vj, c.e, c.face, roundoff)?;
     if !(tp.dot(mq) > roundoff && tq.dot(mp) > roundoff) {
-        return false;
+        return None;
     }
-    let (Some(a), Some(b)) = (body.vertex(vi), body.vertex(vj)) else {
-        return false;
-    };
-    let overlap = reach_p + reach_q - (b.point() - a.point()).length();
+    let (a, b) = (body.vertex(vi)?, body.vertex(vj)?);
+    let length = (b.point() - a.point()).length();
+    let overlap = reach_p + reach_q - length;
     if !(overlap.is_finite() && overlap > body.resolution().approx().mm()) {
-        return false;
+        return None;
     }
     // local: each rail has left the other's band by its edge's far end (the rails part
     // linearly, so the overlap stays by the corner); a top whose bands overlap along its
@@ -224,7 +222,22 @@ fn meets(body: &Brep, picks: &[Pick], c: &Candidate, roundoff: f64) -> bool {
             .and_then(|&w| body.vertex(w));
         far.is_some_and(|f| (f.point() + m * pick.size - from).dot(n) >= width)
     };
-    leaves(p, vi, mp, b.point(), mq, q.size) && leaves(q, vj, mq, a.point(), mp, p.size)
+    if !leaves(p, vi, mp, b.point(), mq, q.size) || !leaves(q, vj, mq, a.point(), mp, p.size) {
+        return None;
+    }
+    let past = length + body.resolution().approx().mm();
+    Some(if reach_p > past {
+        Meeting::Past(p.edge)
+    } else if reach_q > past {
+        Meeting::Past(q.edge)
+    } else {
+        Meeting::OnEdge
+    })
+}
+
+pub(crate) struct Passes {
+    pub(crate) turns: Vec<Vec<BlendAsk>>,
+    pub(crate) past: Option<EdgeId>,
 }
 
 /// `asks` split into the passes of chamfers whose Ends meet across an edge not asked (the
@@ -244,7 +257,7 @@ pub(crate) fn passes(
     facet: bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Vec<Vec<BlendAsk>>>, PlanError> {
+) -> Result<Option<Passes>, PlanError> {
     let mut picks: Vec<Pick> = Vec::new();
     for a in asks {
         let Size::Chamfer(Chamfer::Equal(d)) = a.size else {
@@ -282,9 +295,15 @@ pub(crate) fn passes(
     }
     let roundoff = gamma(64);
     let mut meetings: Vec<[usize; 2]> = Vec::new();
+    let mut past = None;
     for c in &candidates {
-        if meets(body, &picks, c, roundoff) && !meetings.contains(&c.picks) {
-            meetings.push(c.picks);
+        if let Some(meeting) = meeting(body, &picks, c, roundoff) {
+            if let Meeting::Past(edge) = meeting {
+                past = Some(edge);
+            }
+            if !meetings.contains(&c.picks) {
+                meetings.push(c.picks);
+            }
         }
     }
     if meetings.is_empty() {
@@ -445,7 +464,7 @@ pub(crate) fn passes(
     if turns.iter().any(Vec::is_empty) {
         return Ok(None);
     }
-    Ok(Some(turns))
+    Ok(Some(Passes { turns, past }))
 }
 
 /// Each pick's run, named by its first member: picks sharing a vertex (the pairs `adjacent`)

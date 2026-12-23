@@ -4933,6 +4933,85 @@ fn turned_over_in_turns(
     in_turns(body, asks, &turns, budget.used(), false, opts, cx)
 }
 
+// Carry the faces and history of a tool built on the original stock
+// into a cut of an intermediate body. The tool may be the whole pass
+// or just its removed region.
+fn project_cut(
+    at: &Brep,
+    alone: &Blended,
+    cut: &Done<scx_boolean::NoItems>,
+    via: impl Fn(Entity) -> Vec<Origin>,
+) -> (Changes, Vec<MadeFace>, Vec<MadeFill>) {
+    let tool = scx_brep::Operand::from_raw(1);
+    // the pieces of a face of the round alone, in the cut
+    let pieces = |f: FaceId| -> Vec<FaceId> {
+        cut.changes
+            .faces
+            .created
+            .iter()
+            .filter(|(p, os)| {
+                cut.body.face(*p).is_some()
+                    && os.iter().any(|o| match *o {
+                        Origin::Operand(op, x) if op.raw() == 1 => {
+                            via(x).contains(&Origin::Operand(tool, Entity::Face(f)))
+                        }
+                        _ => false,
+                    })
+            })
+            .map(|(p, _)| *p)
+            .collect()
+    };
+    let mut carried: Vec<MadeFace> = Vec::new();
+    for m in &alone.made {
+        for face in pieces(m.face) {
+            carried.push(MadeFace { face, ..m.clone() });
+        }
+    }
+    let mut carried_fills = alone.fills.clone();
+    for fill in &mut carried_fills {
+        fill.faces = fill.faces.iter().flat_map(|&f| pieces(f)).collect();
+    }
+    // the round alone's and the body asked's entities stand for the body's they came
+    // from, where the passes left them
+    let live = |x: &Origin| -> Origin {
+        let here = match *x {
+            Origin::Face(f) => at.face(f).is_some(),
+            Origin::Edge(g) => at.edge(g).is_some(),
+            Origin::Vertex(v) => at.vertex(v).is_some(),
+            _ => false,
+        };
+        if here { *x } else { Origin::Free }
+    };
+    let of_alone = |e: Entity| -> Vec<Origin> {
+        let created = match e {
+            Entity::Face(x) => alone.done.changes.faces.origins(x),
+            Entity::Edge(x) => alone.done.changes.edges.origins(x),
+            Entity::Vertex(x) => alone.done.changes.vertices.origins(x),
+            _ => None,
+        };
+        match created {
+            Some(os) => os.iter().map(live).collect(),
+            None => vec![live(&match e {
+                Entity::Face(x) => Origin::Face(x),
+                Entity::Edge(x) => Origin::Edge(x),
+                Entity::Vertex(x) => Origin::Vertex(x),
+                _ => Origin::Free,
+            })],
+        }
+    };
+    let of_tool = |e: Entity| -> Vec<Origin> {
+        via(e)
+            .iter()
+            .flat_map(|o| match *o {
+                Origin::Operand(_, x) => of_alone(x),
+                o => vec![live(&o)],
+            })
+            .collect()
+    };
+    let mapped = crate::keep_features::operand_origins(cut.changes.clone(), of_tool);
+    (mapped, carried, carried_fills)
+}
+
 /// (pin #19065, `blend_corner::crossing_ends`) Equal chamfers whose Ends meet across an
 /// edge not asked ([`crate::crossing_ends::passes`]: a box's top edges after its upright
 /// edges were chamfered past the upright chamfers' short top edges) built in turns, two or
@@ -4965,7 +5044,72 @@ fn crossing_ends_in_turns(
     let Some(turns) = turns.map_err(InsertError::Plan)? else {
         return Ok(None);
     };
-    in_turns(body, asks, &turns, budget.used(), false, opts, cx)
+    if let Some(edge) = turns.past {
+        return intersect_turns(body, asks, &turns.turns, edge, opts, &mut budget, cx);
+    }
+    in_turns(body, asks, &turns.turns, budget.used(), false, opts, cx)
+}
+
+// Past the other end of the connector the first cut can change the
+// next rail's end face. Cutting the shortened edge can leave a false
+// cap, or refuse a valid chamfer. Build each pass on the original
+// supports and intersect the solids, once per additional pass.
+fn intersect_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    turns: &[Vec<BlendAsk>],
+    edge: EdgeId,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let mut built: Option<Blended> = None;
+    let mut chains = 0;
+    for turn in turns {
+        let mut pass = cx.metered(budget, |cx| blend_seams(body, turn, opts, cx))?;
+        let mut next = chains;
+        for m in &mut pass.made {
+            m.chain += chains;
+            next = next.max(m.chain + 1);
+            if let Some(i) = asks.iter().position(|a| a.edges.contains(&m.edge)) {
+                m.ask = i;
+            }
+        }
+        chains = next;
+        let Some(mut first) = built.take() else {
+            built = Some(pass);
+            continue;
+        };
+        let cut = cx
+            .metered(budget, |cx| {
+                boolean(&first.done.body, &pass.done.body, BooleanOp::Intersect, cx)
+            })
+            .map_err(|e| match e.kind() {
+                ErrorKind::Cancelled => InsertError::Stopped,
+                ErrorKind::Exhausted => InsertError::Exhausted(Exhausted {
+                    limit: budget.limit(),
+                }),
+                _ => InsertError::RunOutDefect {
+                    edge,
+                    cause: Box::new(e.into()),
+                },
+            })?;
+        let tool = scx_brep::Operand::from_raw(1);
+        let (mapped, made, fills) = project_cut(&first.done.body, &pass, &cut, |x| {
+            vec![Origin::Operand(tool, x)]
+        });
+        crate::keep_features::carry_made(&mut first.made, &mut first.fills, &mapped, &cut.body);
+        first.made.extend(made);
+        first.fills.extend(fills);
+        first.done.changes = first.done.changes.then(mapped, &cut.body, |o| o);
+        first.done.body = cut.body;
+        built = Some(first);
+    }
+    let Some(mut made) = built else {
+        return Ok(None);
+    };
+    made.done.report = reported(&made.done.body, budget.used());
+    Ok(Some(made))
 }
 
 /// `ask` of an earlier body as it is asked of `at`, which the edits `before` made of it: an
@@ -5653,6 +5797,9 @@ fn in_turns(
             made: m,
             fills: f,
         } = done;
+        // A later chamfer may retrim or split a face of an earlier
+        // pass even when both rails meet on the original connector.
+        crate::keep_features::carry_made(&mut made, &mut fills, &done.changes, &done.body);
         let next = chains + m.iter().map(|x| x.chain + 1).max().unwrap_or(0);
         for mut x in m {
             x.ask = places.get(x.ask).copied().flatten().unwrap_or(x.ask);
@@ -10299,78 +10446,12 @@ fn carry_swallowed(
         {
             return Err(refuse(edge, SwallowedWhy::Adds));
         }
-        // the pieces of a face of the round alone, in the cut
-        let pieces = |f: FaceId| -> Vec<FaceId> {
-            cut.changes
-                .faces
-                .created
-                .iter()
-                .filter(|(p, os)| {
-                    cut.body.face(*p).is_some()
-                        && os.iter().any(|o| match *o {
-                            Origin::Operand(op, x) if op.raw() == 1 => {
-                                via(x).contains(&Origin::Operand(tool, Entity::Face(f)))
-                            }
-                            _ => false,
-                        })
-                })
-                .map(|(p, _)| *p)
-                .collect()
-        };
-        let mut carried: Vec<MadeFace> = Vec::new();
-        for m in &alone.made {
-            for face in pieces(m.face) {
-                carried.push(MadeFace {
-                    face,
-                    edge,
-                    chain: chain_of(i).unwrap_or(m.chain),
-                    ask: i,
-                    blend: m.blend.clone(),
-                });
-            }
+        let (mapped, mut carried, carried_fills) = project_cut(&at, &alone, &cut, via);
+        for m in &mut carried {
+            m.edge = edge;
+            m.chain = chain_of(i).unwrap_or(m.chain);
+            m.ask = i;
         }
-        let mut carried_fills = alone.fills.clone();
-        for fill in &mut carried_fills {
-            fill.faces = fill.faces.iter().flat_map(|&f| pieces(f)).collect();
-        }
-        // the round alone's and the body asked's entities stand for the body's they came
-        // from, where the passes left them
-        let live = |x: &Origin| -> Origin {
-            let here = match *x {
-                Origin::Face(f) => at.face(f).is_some(),
-                Origin::Edge(g) => at.edge(g).is_some(),
-                Origin::Vertex(v) => at.vertex(v).is_some(),
-                _ => false,
-            };
-            if here { *x } else { Origin::Free }
-        };
-        let of_alone = |e: Entity| -> Vec<Origin> {
-            let created = match e {
-                Entity::Face(x) => alone.done.changes.faces.origins(x),
-                Entity::Edge(x) => alone.done.changes.edges.origins(x),
-                Entity::Vertex(x) => alone.done.changes.vertices.origins(x),
-                _ => None,
-            };
-            match created {
-                Some(os) => os.iter().map(live).collect(),
-                None => vec![live(&match e {
-                    Entity::Face(x) => Origin::Face(x),
-                    Entity::Edge(x) => Origin::Edge(x),
-                    Entity::Vertex(x) => Origin::Vertex(x),
-                    _ => Origin::Free,
-                })],
-            }
-        };
-        let of_tool = |e: Entity| -> Vec<Origin> {
-            via(e)
-                .iter()
-                .flat_map(|o| match *o {
-                    Origin::Operand(_, x) => of_alone(x),
-                    o => vec![live(&o)],
-                })
-                .collect()
-        };
-        let mapped = crate::keep_features::operand_origins(cut.changes.clone(), of_tool);
         crate::keep_features::carry_made(&mut made, &mut fills, &mapped, &cut.body);
         if carried.is_empty() {
             empty.push(edge);

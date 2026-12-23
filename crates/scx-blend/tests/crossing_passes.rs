@@ -412,3 +412,84 @@ fn top_chamfers_of_other_distances_after_an_upright_chamfer_build_as_all_at_once
         }
     }
 }
+
+/// When a band reaches beyond the whole connecting edge, the end
+/// of the next chamfer on the shortened stock can acquire a false cap.
+#[test]
+fn crossing_shallow_turns_keep_the_original_ends() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::PlainCx;
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = prism(
+        &[
+            [0., 0.],
+            [0.3, 4.8],
+            [-0.6, 9.7],
+            [-2.6, 14.3],
+            [-1.2, -4.5],
+        ],
+        10.,
+    );
+    let a = edge_at(&stock, [0.15, 2.4, 10.]);
+    let b = edge_at(&stock, [-1.6, 12., 10.]);
+    let measure = |s: &Brep| {
+        volume(
+            s,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    };
+    let mut previous = measure(&stock);
+    for width in [1., 1.74, 1.75, 1.8, 2., 2.5] {
+        let build = |edges: Vec<EdgeId>, cx: &mut Cx<'_>| {
+            let ask = BlendAsk {
+                edges,
+                size: Size::Chamfer(Chamfer::Equal(Length::from_mm(width))),
+                section: Section::Chord,
+            };
+            blend_with(&stock, &[ask], &BlendOptions::default(), cx).unwrap()
+        };
+        let x = build(vec![a], cx);
+        let y = build(vec![b], cx);
+        let want = boolean(&x.done.body, &y.done.body, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let expected = measure(&want);
+        assert!(expected < previous);
+        previous = expected;
+        for picks in [[a, b], [b, a]] {
+            let made = build(picks.to_vec(), cx);
+            let body = &made.done.body;
+            assert!(
+                close(measure(body), expected),
+                "{width} {picks:?}: {} vs {expected}",
+                measure(body)
+            );
+            assert_eq!(body.vertices().count(), want.vertices().count());
+            for v in want.vertices() {
+                assert!(
+                    body.vertices()
+                        .any(|w| v.point().distance(w.point()) < 1e-7)
+                );
+            }
+            assert_eq!(
+                scx_check::check(body, cx, Scope::Full).unwrap().class,
+                Class::Solid
+            );
+            scx_check::contract(body, cx, Contacts::Refused).unwrap();
+            for e in picks {
+                assert!(
+                    made.made
+                        .iter()
+                        .any(|m| m.edge() == e && m.ask() == 0 && body.face(m.face()).is_some())
+                );
+            }
+        }
+    }
+}
