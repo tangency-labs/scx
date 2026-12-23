@@ -64,40 +64,66 @@ fn along_blend(
     {
         return None;
     }
-    // Reserve the knot rectangles before the enclosure allocates its
-    // work list. The stopping predicate runs on each rectangle.
-    let spans = |axis, a: f64, b: f64| {
-        let mut count = 1u64;
-        for (t, _) in net.knot_vector(axis).breakpoints_from(a) {
+    // Read one knot rectangle at a time. In particular a refused
+    // tick must not first count or allocate the remaining grid.
+    let mut jet: Option<scx_surface::patch::Jet1> = None;
+    let ends = |axis, lo, hi| {
+        net.knot_vector(axis)
+            .breakpoints_from(lo)
+            .map(|(t, _)| t)
+            .take_while(move |&t| t < hi)
+            .filter(move |&t| t > lo)
+            .chain([hi])
+    };
+    let mut u = uv.x_min();
+    for x in ends(ParamAxis::U, u, uv.x_max()) {
+        let mut v = uv.y_min();
+        for y in ends(ParamAxis::V, v, uv.y_max()) {
             stop.check().ok()?;
-            if t >= b {
-                break;
-            }
-            if t > a {
-                count = count.checked_add(1)?;
+            budget.charge(1).ok()?;
+            let at = scx_num::vector2d::Point2::new(u, v);
+            let piece =
+                scx_surface::patch::Patch::at(s, at)?.jet1_tight(Ivl::new(u, x), Ivl::new(v, y))?;
+            jet = Some(jet.map_or(piece, |h| h.hull(&piece)));
+            v = y;
+        }
+        u = x;
+    }
+    let jet = jet?;
+    // Continuity also reads the part of a knot vector beyond the trim.
+    let mut continuous = |axis| {
+        let knots = net.knot_vector(axis);
+        let d = knots.domain();
+        for (at, mult) in knots.breakpoints() {
+            stop.check().ok()?;
+            budget.charge(1).ok()?;
+            if d.min() < at && at < d.max() && mult > knots.degree() {
+                return Some(false);
             }
         }
-        Some(count)
+        Some(true)
     };
-    let us = spans(ParamAxis::U, uv.x_min(), uv.x_max())?;
-    let vs = spans(ParamAxis::V, uv.y_min(), uv.y_max())?;
-    budget.charge(us.checked_mul(vs)?).ok()?;
-    let jet = s.jet1_over_unless(uv, |_| stop.is_set())?;
     let normal = n.map(Ivl::from);
     let mut best = f64::INFINITY;
     for (axis, derivative) in [(ParamAxis::U, jet.su), (ParamAxis::V, jet.sv)] {
         let d = derivative.dot(normal);
         let speed = derivative.norm().hi;
         let rate = d.lo.max(-d.hi);
-        if d.is_finite()
-            && rate > 0.
-            && speed.is_finite()
-            && net.knot_vector(axis).check_continuous().is_ok()
-        {
+        if d.is_finite() && rate > 0. && speed.is_finite() && continuous(axis)? {
             best = best.min((Ivl::from(speed) * n.map(Ivl::from).norm() / Ivl::from(rate)).hi);
         }
     }
     best.is_finite().then(|| Ivl::from(best))
+}
+
+// The gap search can copy and sort both knot sequences before
+// its first stop check. Keep this optional setup bounded even on
+// unlimited calls. Longer traces use the interruptible derivative
+// proof below. This is a work cap, not a geometric tolerance.
+fn setup_cost(edge: usize, trim: usize) -> Option<u64> {
+    const MAX_KNOTS: usize = 4096;
+    let total = edge.checked_add(trim)?;
+    (total <= MAX_KNOTS).then_some(total as u64)
 }
 
 /// A cylinder or an exact blend net and a spline patch meeting
@@ -297,11 +323,18 @@ pub(super) fn near_trim(
         // back to the derivative bound on the remaining budget.
         if let (Some(goal), Curve::Nurbs(edge)) = (target, curve)
             && goal > 0.
+            && let Some(work) = setup_cost(
+                edge.knots().len(),
+                match q {
+                    scx_curve::Curve2::Nurbs(trim) => trim.knots().len(),
+                    _ => 0,
+                },
+            )
+            && work <= budget.remaining()
         {
             let count = u64::try_from(edge.knots().len()).ok()?;
-            // Even a boundary row settled without subdivision reads
-            // the knot vector and the controls.
-            budget.charge(count).ok()?;
+            stop.check().ok()?;
+            budget.charge(work).ok()?;
             let mut search = Budget::new(count.min(budget.remaining()));
             let proved = scx_surface::pcurve_edge_gap(
                 surface,
@@ -388,6 +421,14 @@ mod tests {
         });
         assert!(matches!(result, Err(super::super::Halt::Cancelled)));
         assert_eq!(budget.used(), 2);
+    }
+
+    #[test]
+    fn knot_setup_includes_the_independent_trim() {
+        assert_eq!(setup_cost(8, 0), Some(8));
+        assert_eq!(setup_cost(8, 101), Some(109));
+        assert_eq!(setup_cost(8, 4096), None);
+        assert_eq!(setup_cost(usize::MAX, 8), None);
     }
 
     #[test]
