@@ -523,17 +523,18 @@ fn cylinder_sections() {
 }
 
 /// The plane spans less than two zones along the axis. Its section
-/// still moves across the cylinder by hundreds of zones, although
-/// the half-chords at opposite ends have exactly the same length.
+/// has equal half-chords at opposite ends. In the first case the
+/// arc crosses hundreds of zones. In the second it stays close to
+/// the generator but the clipped generator leaves the plane.
 #[test]
 fn a_narrow_plane_strip_across_a_cylinder_keeps_its_arcs() {
     for sense in [Sense::Forward, Sense::Reversed] {
         let c = cylinder(world(), 2.0, sense, TURN, [-3.0, 3.0]);
-        for slope in [-0.006, 0.006] {
+        for (slope, width) in [(-0.006, 2e-6), (0.006, 2e-6), (-0.6, TOL), (0.6, TOL)] {
             let strip = plane_side(
                 frame(p(0.0, 0.0, 0.0), v(slope, 0.0, 1.0), Vec3::Y),
                 [-2.5, 2.5],
-                [-2e-6, 2e-6],
+                [-width, width],
             );
             let got = check("narrow strip", &c, &strip, Expect::Truth);
             assert_eq!(kinds(&got), vec![(Class::Ellipse, Contact::Transversal); 2]);

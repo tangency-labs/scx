@@ -451,9 +451,14 @@ pub(super) fn cylinder(
         // A narrow overlap can make the two half-chords equal even
         // when the arc runs across the generator. The radial component
         // changes by |nz| hh / s, not the plane distance |nz| hh.
-        if ends
-            .iter()
-            .all(|&dl| fmath::hypot(dl - dm, half(dl) - hm) <= tol)
+        // Conversely, clipping a generator to the plane uses its
+        // projection. At height vm + h the foot is at vm + s^2 h,
+        // between vm and the point, hence in both height intervals.
+        // Bound the plane distance |nz h| over that longer line too.
+        if nz.abs() * hh <= tol * s * s
+            && ends
+                .iter()
+                .all(|&dl| fmath::hypot(dl - dm, half(dl) - hm) <= tol)
         {
             if s * (r - dm.abs()) <= tol {
                 // The lines no deeper than the tolerance into the cylinder between them
