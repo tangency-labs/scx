@@ -591,7 +591,7 @@ pub(super) fn prepare(
 // intersect in a single ellipse. Identical oriented supports and sides
 // therefore fix the rolling circle, including beyond the original trim.
 pub(crate) fn same_roll(a: &Surface, b: &Surface, tol: f64) -> bool {
-    use scx_num::math::Affine;
+    use scx_num::{math::Affine, vector3d::Vec3};
     use scx_surface::{
         Definition,
         blend::{Section, Size},
@@ -617,7 +617,7 @@ pub(crate) fn same_roll(a: &Surface, b: &Surface, tol: f64) -> bool {
         return false;
     }
     let mut plane = None;
-    let mut axis = None;
+    let mut cylinder = None;
     for (p, q) in old.supports().iter().zip(new.supports()) {
         if p.side() != q.side() || p.lead().is_some() || q.lead().is_some() {
             return false;
@@ -626,7 +626,14 @@ pub(crate) fn same_roll(a: &Surface, b: &Surface, tol: f64) -> bool {
             if !matches!(s, Surface::Plane(_) | Surface::Cylinder(_)) {
                 return None;
             }
-            if *t != Affine::translation(t.translation_part()) {
+            // A proper rigid placement carries both the radius and
+            // the signed sides. Compare the supports in world space.
+            if !t.keeps_sizes()
+                || t.apply_vec(Vec3::X)
+                    .cross(t.apply_vec(Vec3::Y))
+                    .dot(t.apply_vec(Vec3::Z))
+                    <= 0.
+            {
                 return None;
             }
             s.transformed(t).ok().map(|(surface, _)| surface)
@@ -635,22 +642,50 @@ pub(crate) fn same_roll(a: &Surface, b: &Surface, tol: f64) -> bool {
         else {
             return false;
         };
-        if s != t {
-            return false;
-        }
-        match s {
-            Surface::Plane(p) => plane = Some(p.frame().z().as_vec()),
-            Surface::Cylinder(c) if c.radius() > radius => axis = Some(c.frame().z().as_vec()),
+        match (s, t) {
+            (Surface::Plane(p), Surface::Plane(q)) => plane = Some((p, q)),
+            (Surface::Cylinder(c), Surface::Cylinder(d)) if c == d && c.radius() > radius => {
+                cylinder = Some(c);
+            }
             _ => return false,
         }
     }
-    let (Some(n), Some(z)) = (plane, axis) else {
+    let (Some((p, q)), Some(c)) = (plane, cylinder) else {
         return false;
     };
-    let dot = Ivl::from(n.x) * Ivl::from(z.x)
-        + Ivl::from(n.y) * Ivl::from(z.y)
-        + Ivl::from(n.z) * Ivl::from(z.z);
-    dot.lo > 0. || dot.hi < 0.
+    let z = c.frame().z().as_vec();
+    let dot = |n: Vec3| {
+        Ivl::from(n.x) * Ivl::from(z.x)
+            + Ivl::from(n.y) * Ivl::from(z.y)
+            + Ivl::from(n.z) * Ivl::from(z.z)
+    };
+    let n = p.frame().z().as_vec();
+    let m = q.frame().z().as_vec();
+    let slope = dot(n).hull(dot(m)).mig();
+    if slope <= 0. {
+        return false;
+    }
+    if p == q {
+        return true;
+    }
+
+    // Re-reading a stored frame can change the last bits of its normal.
+    // Bound the displacement over the entire ellipse, not just the trim.
+    // At fixed cylinder azimuth the centre moves only along z. Its axial
+    // height relative to the cylinder origin is at most (span + r)/slope.
+    let component = |d: f64| Ivl::outward_ulp(0., d.abs());
+    let norm = |d: Vec3| component(d.x) + component(d.y) + component(d.z);
+    let r = Ivl::from(radius.mm());
+    let slope = Ivl::from(slope);
+    let span = norm(p.frame().origin() - c.frame().origin()) + Ivl::from(c.radius().mm()) + r;
+    let reach = span + (span + r) / slope;
+    let tilt = norm(n - m);
+    let centre = (norm(p.frame().origin() - q.frame().origin()) + reach * tilt) / slope;
+    // Each section sweeps from the same signed radial direction to
+    // the signed plane normal. Their linear interpolation has length
+    // at least slope/2. Normalizing it costs at most 4/slope in drift.
+    let arc = Ivl::from(4.) * r * tilt / slope;
+    (Ivl::from(x.bound()) + Ivl::from(y.bound()) + centre + arc).hi <= tol
 }
 
 #[cfg(test)]

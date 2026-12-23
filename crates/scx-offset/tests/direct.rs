@@ -3135,6 +3135,22 @@ fn carry_a_mixed_corner_on_a_post() {
         scx_record::write_text(&rebuilt.body).unwrap(),
         scx_record::write_text(&separate.body).unwrap()
     );
+    // A rigid turn carries the placed rolling surface as well as
+    // both of its walls. Naming it must leave the construction alone.
+    let turn = Motion::Rotate {
+        point: Point3::ORIGIN,
+        axis: Vec3::Y.normalized().unwrap(),
+        angle: -0.01,
+    };
+    let saved = scx_record::write_text(&b).unwrap();
+    let loaded = scx_record::read_text(&saved, &doc, scx_record::Limits::default()).unwrap();
+    let reference = direct::move_faces(&loaded, &supports, turn, cx).unwrap();
+    let carried = direct::move_faces(&loaded, &group, turn, cx).unwrap();
+    assert_eq!(
+        scx_record::write_text(&reference.body).unwrap(),
+        scx_record::write_text(&carried.body).unwrap()
+    );
+    assert_eq!(carried.changes.faces.kept(rolling).len(), 1);
     // A changed placement cannot be ignored even when size and
     // tangencies of the rebuilt fillet would otherwise be valid.
     for pick in [cylinder, rolling] {
