@@ -888,6 +888,31 @@ fn adjacent_bevels_can_lose_their_shared_ends_together() {
                 assert_eq!(out.body.faces().len(), 6);
                 assert!((valid(&out.body, cx) - 8000.).abs() < 1e-7);
             }
+            // Translating the frame along the ridge leaves a parallel
+            // target unchanged. A tiny tilt at that distant origin
+            // can instead leave one bevel short at both ends.
+            if count == 2 {
+                let mut remote = with.clone();
+                let Surface::Plane(plane) = &with[0].1 else {
+                    panic!()
+                };
+                let normal = plane.frame().z().as_vec();
+                let axis = normal.cross(Vec3::Z);
+                let origin = plane.frame().origin() + axis * 1e12;
+                for tilt in [0., 1.0e-14] {
+                    let frame =
+                        Frame::new(origin, normal - axis * (tilt * normal.z.signum()), axis)
+                            .unwrap();
+                    remote[0].1 = Surface::Plane(scx_surface::Plane::new(frame));
+                    let result = direct::replace_faces(&cut, &remote, cx);
+                    if tilt == 0. {
+                        assert_eq!(result.unwrap().body.faces().len(), 6);
+                    } else if let Ok(out) = result {
+                        assert!(out.body.faces().any(|f| sloped(&f)));
+                        assert!(valid(&out.body, cx) < 8000.);
+                    }
+                }
+            }
             // One neighbour has only travelled half as far.
             let (id, support) = &mut with[0];
             *support = cut

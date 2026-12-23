@@ -32,8 +32,11 @@ fn distance(request: Request<'_>, index: usize, p: Point3, n: Vec3) -> Option<f6
             let (_, Surface::Plane(q)) = with.get(index)? else {
                 return None;
             };
-            (q.frame().z().as_vec().cross(n).length() <= 64. * f64::EPSILON)
-                .then(|| (q.frame().origin() - p).dot(n))
+            // Intersect the source normal with the actual target. An
+            // almost parallel plane can have a very distant origin.
+            let m = q.frame().z().as_vec();
+            (m.cross(n).length() <= 64. * f64::EPSILON)
+                .then(|| (q.frame().origin() - p).dot(m) / m.dot(n))
         }
         Request::Motion(_) => None,
     }
@@ -514,6 +517,20 @@ fn joined(
         let gap = (q - p).dot(n) - at;
         if !gap.is_finite() || gap.abs() > zone {
             return None;
+        }
+        // Both finite ends must reach their requested plane at the
+        // predicted meeting time. A residual tilt can matter on a
+        // long ridge even when the travel at the origin is exact.
+        if let Request::Supports(with) = request {
+            let (_, Surface::Plane(target)) = with.get(*ids.get(&id)?)? else {
+                return None;
+            };
+            let m = target.frame().z().as_vec();
+            let left = (q - target.frame().origin()).dot(m) / m.dot(n);
+            let gap = (1. - time) * (q - p).dot(n) + time * left;
+            if !gap.is_finite() || gap.abs() > zone {
+                return None;
+            }
         }
         // A triangular end vanishes only if its third vertex
         // is the stationary apex, or both moving sides reach the
