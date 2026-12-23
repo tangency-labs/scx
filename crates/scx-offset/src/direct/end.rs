@@ -365,6 +365,22 @@ enum Cut {
     Windows(usize),
 }
 
+/// Reserve a traversal of the trim before a B-rep query can
+/// populate boundary caches. A face with many surviving loops
+/// still pays for their uses when only one opening is edited.
+pub(super) fn charge_trim(
+    face: scx_brep::Face<'_>,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<()> {
+    for lp in face.loops() {
+        tick()?;
+        for _ in 0..lp.len() {
+            tick()?;
+        }
+    }
+    Some(())
+}
+
 fn crosses(
     b: &Brep,
     face: scx_brep::Face<'_>,
@@ -457,6 +473,7 @@ fn crosses(
     let Surface::Plane(plane) = face.surface() else {
         return None;
     };
+    charge_trim(face, tick)?;
     let bounds = face.bounding_box()?;
     let swept = bounds.union(scx_num::extent3d::Extent3d::from_corners(
         bounds.min() + n * d,
@@ -475,13 +492,15 @@ fn crosses(
         }
         let pole = s.frame().origin() + n * s.radius().mm();
         let h = (pole - p).dot(n);
-        if h < -zone
-            && h > d + zone
-            && swept.contains_point(pole, zone)
-            && f.contains_uv(s.invert(pole, None).foot().at) == Some(scx_brep::UvSide::Inside)
-            && face.contains_uv(plane.invert(pole, None).foot().at)
-                == Some(scx_brep::UvSide::Inside)
-        {
+        if !(h < -zone && h > d + zone && swept.contains_point(pole, zone)) {
+            continue;
+        }
+        charge_trim(f, tick)?;
+        if f.contains_uv(s.invert(pole, None).foot().at) != Some(scx_brep::UvSide::Inside) {
+            continue;
+        }
+        charge_trim(face, tick)?;
+        if face.contains_uv(plane.invert(pole, None).foot().at) == Some(scx_brep::UvSide::Inside) {
             pockets.insert(f.id());
         }
     }
@@ -524,11 +543,13 @@ fn crosses(
             continue;
         }
         let local = f.id() == face.id() || walls.contains(&f.id());
-        if !local
-            && f.bounding_box()
+        if !local {
+            charge_trim(f, tick)?;
+            if f.bounding_box()
                 .is_some_and(|bx| bx.span_along(p, n)[1] < d - zone)
-        {
-            continue;
+            {
+                continue;
+            }
         }
         // A trimmed cone is ruled. Even if its world box reaches
         // into the sweep, height along each generator is linear.

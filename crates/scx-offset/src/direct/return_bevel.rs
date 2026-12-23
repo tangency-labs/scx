@@ -32,16 +32,23 @@ fn closes_at(d: f64, limit: f64, da: f64, dc: f64, zone: f64) -> bool {
 /// off its face: in front of a plane whose whole circle on the sphere bounds `g`. The
 /// face, in the material behind that wall, has none of the sphere in front of it. Then the
 /// face reaches farthest toward `q` on its boundary.
-fn opens_at(b: &Brep, g: scx_brep::Face<'_>, q: Point3, zone: f64) -> bool {
+fn opens_at(
+    b: &Brep,
+    g: scx_brep::Face<'_>,
+    q: Point3,
+    zone: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<bool> {
     let Surface::Sphere(s) = g.surface() else {
-        return false;
+        return Some(false);
     };
     if g.shell(FaceSide::Front).region().is_solid() != (s.sense().sign() > 0.) {
-        return false;
+        return Some(false);
     }
     // The arcs of each wall's circle on the ball: whole when they go once round.
     let mut round = std::collections::BTreeMap::new();
     for u in g.uses() {
+        tick()?;
         let e = u.edge();
         if let scx_brep::EdgeShape::Curve {
             curve: scx_curve::Curve::Circle(_),
@@ -52,12 +59,17 @@ fn opens_at(b: &Brep, g: scx_brep::Face<'_>, q: Point3, zone: f64) -> bool {
             *round.entry(wall).or_insert(0.) += interval.max() - interval.min();
         }
     }
-    round.into_iter().any(|(wall, arc)| {
-        arc >= core::f64::consts::TAU * (1. - EPS)
+    for (wall, arc) in round {
+        tick()?;
+        if arc >= core::f64::consts::TAU * (1. - EPS)
             && b.face(wall)
                 .and_then(outward_plane)
                 .is_some_and(|(at, v)| (q - at).dot(v) > zone)
-    })
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn plan(
@@ -72,17 +84,28 @@ fn plan(
     let face = b.face(id)?;
     // A recess wholly inside the bevel leaves a ring in it. Its other
     // boundary is one loop.
-    let ring = |l: &scx_brep::Loop<'_>| {
-        l.uses().all(|u| {
-            u.edge().fins().filter(|f| f.face != id).all(|f| {
-                matches!(
-                    b.face(f.face).map(scx_brep::Face::surface),
-                    Some(Surface::Sphere(_))
-                )
-            })
-        })
-    };
-    if face.loops().filter(|l| !ring(l)).count() != 1 {
+    let mut outside = false;
+    for lp in face.loops() {
+        tick()?;
+        let mut ring = true;
+        for u in lp.uses() {
+            tick()?;
+            if u.edge().fins().any(|f| {
+                f.face != id
+                    && !matches!(
+                        b.face(f.face).map(scx_brep::Face::surface),
+                        Some(Surface::Sphere(_))
+                    )
+            }) {
+                ring = false;
+                break;
+            }
+        }
+        if !ring && core::mem::replace(&mut outside, true) {
+            return None;
+        }
+    }
+    if !outside {
         return None;
     }
     let mut circle = false;
@@ -261,6 +284,7 @@ fn plan(
         if local.contains(&g.id()) {
             continue;
         }
+        super::end::charge_trim(g, tick)?;
         if g.bounding_box()
             .is_some_and(|bx| bx.span_along(p, n)[1] < -zone)
         {
@@ -271,7 +295,7 @@ fn plan(
             Surface::Plane(_) => true,
             Surface::Sphere(s) => {
                 let pole = s.frame().origin() + n * s.radius().mm();
-                (pole - p).dot(n) < -zone || opens_at(b, g, pole, zone)
+                (pole - p).dot(n) < -zone || opens_at(b, g, pole, zone, tick)?
             }
             _ => false,
         };
@@ -424,12 +448,25 @@ mod tests {
             uses.filter(|u| u.edge().fins().any(|f| f.face != id))
                 .count()
         };
-        let read = |b: &Brep, id, q| opens_at(b, b.face(id).unwrap(), q, 1e-5);
+        let read =
+            |b: &Brep, id, q| opens_at(b, b.face(id).unwrap(), q, 1e-5, &mut || Some(())).unwrap();
         // out of y = 20 by 1: the seam is on the +x side, clear of the wall
         let (b, id) = recessed([10., 18., 10.]);
         assert_eq!(rim(&b, id), 1);
         assert!(read(&b, id, Point3::new(10., 21., 10.)));
         assert!(!read(&b, id, Point3::new(10., 15., 10.)));
+        let face = b.face(id).unwrap();
+        let mut visits = face.uses().count();
+        let at = Point3::new(10., 21., 10.);
+        // Even after scanning the arcs, reading the wall costs work.
+        assert_eq!(
+            opens_at(&b, face, at, 1e-5, &mut || {
+                visits = visits.checked_sub(1)?;
+                Some(())
+            }),
+            None
+        );
+        assert_eq!(visits, 0);
         // out of x = 20 by 1: the seam crosses the rim twice
         let (b, id) = recessed([18., 10., 10.]);
         assert_eq!(rim(&b, id), 2);

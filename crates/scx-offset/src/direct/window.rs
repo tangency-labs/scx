@@ -503,6 +503,7 @@ pub(super) fn local(
             }
         }
         for w in &holes {
+            tick(cx, budget)?;
             if let Mouth::Inner(j, rim) = w.rim {
                 if let Some(edges) = caps.get_mut(&w.other) {
                     edges.insert(rim.0);
@@ -514,6 +515,19 @@ pub(super) fn local(
         // Keep the enclosures of surviving loops and update fins once
         // per face, even when many openings close in one move.
         for (f, removed) in retired {
+            // edit_face reads the old fins, the surviving fins and
+            // their loop positions. Reserve both lists before mutation.
+            let face = body.face(f).ok_or_else(invalid)?;
+            for (i, lp) in face.loops().enumerate() {
+                tick(cx, budget)?;
+                let kept = !removed.contains(&i);
+                for _ in 0..lp.len() {
+                    tick(cx, budget)?;
+                    if kept {
+                        tick(cx, budget)?;
+                    }
+                }
+            }
             draft
                 .edit_face(f, |rec| {
                     let mut i = 0;
@@ -528,6 +542,7 @@ pub(super) fn local(
                 .ok_or_else(invalid)?;
         }
         for w in holes {
+            tick(cx, budget)?;
             if let Mouth::Inner(_, (edge, vertex)) = w.rim
                 && !caps.contains_key(&w.other)
             {
