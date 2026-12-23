@@ -4187,6 +4187,8 @@ pub(super) const RIM_ULPS: f64 = 64.0;
 /// on a segment sharing a length of the port's own whose arc is of no length (a piece the
 /// curve only grazes at its corner). No port is taken for being the nearest: where none, or more than one, is across
 /// the edge, or the one that is has been matched already, the crossing is refused.
+/// When only the cell across the other edge of a grazed corner is present, this
+/// end stays loose. The caller must account for it before accepting the chain.
 /// A port inside a box of `touched` (sliver floors proved touches) ends its chain there, as
 /// one on the rim does. A refusal of `link` is [`StallWhy::Unresolved`] at a port (in uv)
 /// with a size.
@@ -4269,6 +4271,11 @@ pub(super) fn link(
     let ends: Vec<usize> = (0..keys.len())
         .filter(|&i| degree.get(i) == Some(&1) && info(i).is_some_and(|(k, _)| outer(&k)))
         .collect();
+    let shares = |a: [f64; 2], s: [f64; 2]| {
+        let lo = a[0].min(a[1]).max(s[0].min(s[1]));
+        let hi = a[0].max(a[1]).min(s[0].max(s[1]));
+        lo < hi
+    };
     for &i in &ends {
         let Some((ki, (pi, si, span_i))) = info(i) else {
             continue;
@@ -4334,11 +4341,6 @@ pub(super) fn link(
             // match when it is the only one; at a node, where every arc leaves the corner,
             // the crossing is refused as before (PF1131).
             if found.len() > 1 {
-                let shares = |s: [f64; 2]| {
-                    let lo = span_i[0].min(span_i[1]).max(s[0].min(s[1]));
-                    let hi = span_i[0].max(span_i[1]).min(s[0].max(s[1]));
-                    lo < hi
-                };
                 let grazes = |j: usize, pj: Point2| {
                     let end = other.get(j).copied().flatten().and_then(info);
                     end.is_some_and(|(_, (q, _, _))| same_bits(q, pj))
@@ -4346,7 +4348,9 @@ pub(super) fn link(
                 let through: Vec<usize> = found
                     .iter()
                     .copied()
-                    .filter(|&j| info(j).is_some_and(|(_, (pj, _, s))| shares(s) && grazes(j, pj)))
+                    .filter(|&j| {
+                        info(j).is_some_and(|(_, (pj, _, s))| shares(span_i, s) && grazes(j, pj))
+                    })
                     .collect();
                 if through.len() == 1 {
                     found = through;
@@ -4358,7 +4362,7 @@ pub(super) fn link(
                     let across: Vec<usize> = found
                         .iter()
                         .copied()
-                        .filter(|&j| info(j).is_some_and(|(_, (_, _, s))| shares(s)))
+                        .filter(|&j| info(j).is_some_and(|(_, (_, _, s))| shares(span_i, s)))
                         .collect();
                     if across.len() == 1 {
                         found = across;
@@ -4471,6 +4475,25 @@ pub(super) fn link(
                     }
                 }
             }
+        }
+        // A cell just grazed at a knot has two ends at one point.
+        // If the cell across one side was screened out, the sole
+        // candidate can belong to the other side of this same arc.
+        // Leave this end loose for the field trim. A loose end on
+        // the face still refuses the chain.
+        if let [j] = found.as_slice()
+            && let Some((kj, (pj, _, sj))) = info(*j)
+            && ki.horizontal != kj.horizontal
+            && same_bits(pi, pj)
+            && let Some((km, (pm, _, sm))) = other.get(i).copied().flatten().and_then(info)
+            && km.cell == ki.cell
+            && km.horizontal == kj.horizontal
+            && km.line != kj.line
+            && outer(&km)
+            && same_bits(pm, pj)
+            && shares(sm, sj)
+        {
+            continue;
         }
         match found.as_slice() {
             [] => {}

@@ -160,3 +160,51 @@ fn a_larger_round_s_strip_curve_is_not_taken_for_its_touch() {
         }
     }
 }
+
+/// The plane meets the inner equator at a knot of both parameters,
+/// just beyond the window. The two crossings *in* the window must
+/// still be traced, one on each side of y = 0.
+#[test]
+fn a_grazed_knot_just_outside_a_plane_strip_leaves_both_cuts() {
+    let plane = Surface::Plane(Plane::new(frame(Point3::ORIGIN, Vec3::Z, Vec3::X)));
+    let torus = Surface::Torus(
+        Torus::new(
+            frame(Point3::ORIGIN, Vec3::new(-0.02, 0., 1.), Vec3::X),
+            Length::from_mm(7.),
+            Length::from_mm(2.),
+            Sense::Forward,
+        )
+        .unwrap_or_else(|e| panic!("torus: {e:?}")),
+    );
+    let ae = Extent2d::from_bounds(-0.100_01, -6., -0.1, 6.).unwrap_or_else(|| panic!("strip"));
+    let be = Extent2d::from_bounds(0., -0.6, 1., -0.01).unwrap_or_else(|| panic!("torus box"));
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap_or_else(|| panic!("resolution"));
+    for (a, x, b, y) in [(&plane, &ae, &torus, &be), (&torus, &be, &plane, &ae)] {
+        let t = intersect(
+            a,
+            x,
+            b,
+            y,
+            [Accuracy::ZERO; 2],
+            res,
+            Length::from_mm(1e-6),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(t.nodes.is_empty() && t.touches.is_empty());
+        assert_eq!(t.branches.len(), 2);
+        let mut sides = [false; 2];
+        for branch in &t.branches {
+            let d = branch.curve.domain();
+            let [x, y, z] = branch
+                .curve
+                .point(d.mid(), Approach::Below)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            assert!((-0.100_02..=-0.099_99).contains(&x) && z.abs() <= 1e-5);
+            assert!((y.abs() - 5.).abs() < 0.002);
+            sides[usize::from(y > 0.)] = true;
+        }
+        assert_eq!(sides, [true, true]);
+    }
+}

@@ -285,6 +285,27 @@ fn a_curve_touching_a_knot_line_at_a_corner_links_across_the_edges() {
         "{at:?}"
     );
     assert!(at.iter().all(|p| p.y <= 0.5), "{at:?}");
+
+    // Only one column survived the field's box screen. The other
+    // end of its grazing arc is loose, never another bridge over
+    // the same edge. Either column can be the one retained.
+    for column in [0..2, 2..4] {
+        let mut subset = BTreeMap::new();
+        let pieces = arcs.get(column).unwrap();
+        for arc in pieces {
+            for key in arc.ports {
+                subset.insert(key, *ports.get(&key).unwrap());
+            }
+        }
+        let chains = link(&ne, pieces, &subset, &[]).unwrap();
+        let [only] = chains.as_slice() else {
+            panic!("expected one chain")
+        };
+        assert!(matches!(
+            only.ends,
+            Some([Open::Rim, Open::Loose] | [Open::Loose, Open::Rim])
+        ));
+    }
 }
 
 /// One rim edge's field, its Bernstein coefficients exact.
