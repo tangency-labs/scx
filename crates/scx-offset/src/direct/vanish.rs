@@ -139,7 +139,15 @@ fn closes(
     // Allow only rounding in the contact calculation, capped at
     // a millionth of the zone, not a zone of normal travel.
     if let Some(RailMeeting { at, ends }) = rail_meeting(b, id, ids, p, n) {
-        let rounding = (128. * f64::EPSILON * at.abs()).min(zone * 1e-6);
+        // After translation the coordinates of the two supports
+        // have already been rounded. Count only the components
+        // seen along the motion normal. A long cylinder by itself
+        // must not relax the test for a tilted plane at either end.
+        let scale = ends.map_or(0., |ends| {
+            let projected = |q: Point3| q.to_vec().map(f64::abs).dot(n.map(f64::abs));
+            ends.into_iter().map(projected).fold(projected(p), f64::max)
+        });
+        let rounding = (f64::EPSILON * (128. * at.abs() + 2. * scale)).min(zone * 1e-6);
         // The source normal tests travel at a single station. Along a
         // long generator, a tilted target can still miss either cap.
         if let (Some(target), Some(ends)) = (target, ends) {
@@ -1103,15 +1111,10 @@ fn prism_rim(
     Some(bridges.into_iter().collect())
 }
 
-#[test]
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
-fn a_tilted_target_must_clear_both_caps_of_a_cylinder() {
-    use scx_brep::{Document, op::PlainCx};
+fn beveled_post(h: f64, cx: &mut Cx<'_>) -> (Brep, FaceId, Point3, Vec3, Point3) {
     use scx_num::{frame::Frame, units::Length};
-    let doc = Document::default();
-    let mut pc = PlainCx::new();
-    let cx = &mut pc.cx(&doc);
-    let h = 1e9;
     let frame = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
     let mm = Length::from_mm;
     let slab = scx_make::block(
@@ -1151,6 +1154,48 @@ fn a_tilted_target_must_clear_both_caps_of_a_cylinder() {
         })
         .unwrap();
     let q = Point3::new(corner.x, corner.y, p.z);
+    (b, id, p, n, q)
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn translated_bevel_closes_at_the_same_station() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::{frame::Frame, math::Affine, units::Length};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, id, p, n, q) = beveled_post(8.5, cx);
+    let travel = (q - p).dot(n);
+    for shift in [Vec3::Y * 100., Vec3::X * 1000., Vec3::Y * 1000.] {
+        let mut draft = b.edit();
+        draft.transform(&Affine::translation(shift), &doc).unwrap();
+        let moved = draft.finish(&doc).unwrap().0;
+        for (past, expected) in [(-1e-8, false), (0., true), (1e-8, true)] {
+            let frame = Frame::new(q + shift + n * past, n, Vec3::Z).unwrap();
+            let with = [(id, Surface::Plane(scx_surface::Plane::new(frame)))];
+            for ask in [
+                Request::Supports(&with),
+                Request::Motion(Motion::Offset(Length::from_mm(travel + past))),
+            ] {
+                let remove = all(&moved, &[id], ask, cx, &mut Budget::unlimited())
+                    .unwrap()
+                    .is_some();
+                assert_eq!(remove, expected, "{shift:?} {past}");
+            }
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_tilted_target_must_clear_both_caps_of_a_cylinder() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::frame::Frame;
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, id, _, n, q) = beveled_post(1e9, cx);
     for sign in [-1., 1.] {
         for (tilt, past, expected) in [
             (0., 0., true),
