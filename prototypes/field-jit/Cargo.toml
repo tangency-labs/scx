@@ -1,0 +1,13 @@
+# Written for solidcorex. Apache-2.0.
+[package]
+name = "field-jit"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+scx-field = { path = "../../crates/scx-field" }
+scx-field-eval = { path = "../../crates/scx-field-eval" }
+scx-num = { path = "../../crates/scx-num" }

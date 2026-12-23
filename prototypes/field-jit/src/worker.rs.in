@@ -1,0 +1,84 @@
+// Written for solidcorex. Apache-2.0.
+//! A persistent, single-expression native worker.
+#![forbid(unsafe_code)]
+#![allow(dead_code, unused_imports)]
+use scx_field::{BoxField, Error, Field, Sphere};
+use std::io::{self, Read, Write};
+
+fn finite(v: f64) -> Result<f64, Error> {
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err(Error::Unknown)
+    }
+}
+
+// Equality, including signed zero, retains the left operand.
+fn smaller(a: f64, b: f64) -> f64 {
+    if b < a { b } else { a }
+}
+fn larger(a: f64, b: f64) -> f64 {
+    if b > a { b } else { a }
+}
+
+fn transform(p: [f64; 3], r: [[f64; 3]; 3], t: [f64; 3]) -> Result<[f64; 3], Error> {
+    let [x, y, z] = [p[0] - t[0], p[1] - t[1], p[2] - t[2]];
+    let axis = |i: usize| finite(r[0][i] * x + r[1][i] * y + r[2][i] * z);
+    Ok([axis(0)?, axis(1)?, axis(2)?])
+}
+
+fn sample(p0: [f64; 3]) -> Result<f64, Error> {
+    if !p0.into_iter().all(f64::is_finite) {
+        return Err(Error::Invalid);
+    }
+    /* EXPRESSION */
+}
+
+fn main() -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let mut points = Vec::new();
+    let mut values = Vec::new();
+    loop {
+        let mut count = [0; 4];
+        if let Err(e) = input.read_exact(&mut count) {
+            return if e.kind() == io::ErrorKind::UnexpectedEof {
+                Ok(())
+            } else {
+                Err(e)
+            };
+        }
+        let n = u32::from_le_bytes(count) as usize;
+        if n > 4096 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        points.resize(24 * n, 0);
+        input.read_exact(&mut points)?;
+        values.clear();
+        let mut status = 0;
+        for point in points.as_chunks::<24>().0 {
+            let p = point.as_chunks::<8>().0;
+            match sample([
+                f64::from_le_bytes(p[0]),
+                f64::from_le_bytes(p[1]),
+                f64::from_le_bytes(p[2]),
+            ]) {
+                Ok(v) => values.extend_from_slice(&v.to_le_bytes()),
+                Err(Error::Invalid) => {
+                    status = 1;
+                    break;
+                }
+                Err(Error::Unknown) => {
+                    status = 2;
+                    break;
+                }
+                Err(_) => return Err(io::ErrorKind::InvalidData.into()),
+            }
+        }
+        output.write_all(&[status])?;
+        if status == 0 {
+            output.write_all(&values)?;
+        }
+        output.flush()?;
+    }
+}
