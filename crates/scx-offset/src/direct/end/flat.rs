@@ -84,13 +84,13 @@ pub(super) fn event(
         }
     }
     if d < 0. {
-        return inward(b, p, n, d, noise, tick);
+        return inward(b, id, p, n, d, noise, tick);
     }
     let [Some(a), Some(z)] = caps else {
         return None;
     };
+    let up = if n.dot(axis) > 0. { z.0 } else { a.0 };
     if ends.len() > 2 || ends.iter().any(|&e| e != a.0 && e != z.0) {
-        let up = if n.dot(axis) > 0. { z.0 } else { a.0 };
         return lift(b, id, up, d, (o, r), tick);
     }
     if span <= zone {
@@ -109,7 +109,7 @@ pub(super) fn event(
         change |= ends.contains(&cap) && h - d <= noise;
     }
     if !change {
-        return None;
+        return lift(b, id, up, d, (o, r), tick);
     }
     // Other flats must miss the entire swept segment. A point cut
     // by both planes would exceed the disk's support in their summed
@@ -145,6 +145,7 @@ pub(super) fn event(
 /// the normals are never parallel on a transverse section.
 fn inward(
     b: &Brep,
+    id: FaceId,
     p: Point3,
     n: Vec3,
     d: f64,
@@ -167,6 +168,14 @@ fn inward(
             return None;
         }
         kept |= low < d - zone;
+        // A chord tip can already be incident to four faces.
+        // Leaving it changes the neighbourhood without crossing
+        // another vertex. Only inspect the selected boundary.
+        if !hit && e.fins().any(|f| f.face == id) {
+            hit = [e.start(), e.end()]
+                .iter()
+                .any(|v| v.edges().take(4).count() == 4);
+        }
         for h in [
             low,
             high,
@@ -229,36 +238,71 @@ fn lift(
         let g = b.face(e.fins().find(|f| f.face != id)?.face)?;
         if let Some((q, m)) = outward_plane(g) {
             if m.dot(axis).abs() <= EPS {
-                ends.extend([e.start().point(), e.end().point()]);
+                ends.push([e.start(), e.end()]);
             } else if m.dot(axis) > m.cross(axis).length()
-                && other.replace((g.id(), q, m)).is_some()
+                && other
+                    .replace((g.id(), q, m, [e.start(), e.end()]))
+                    .is_some()
             {
                 return None;
             }
         }
     }
-    let (partner, q, m) = other?;
+    let (partner, q, m, seam) = other?;
     if id != up && partner != up {
         return None;
     }
     let shift = axis * (d / n.dot(axis));
+    let (o, r) = disk;
+    let noise = (EPS * r).min(zone * 1e-6);
     let mut passed = false;
-    for x in ends {
-        tick()?;
-        passed |= (x - q).dot(m) < -zone && (x + shift - q).dot(m) > zone;
+    let mut shared = false;
+    // At a tip one plane owns the full chord. The other meets
+    // the side only at this vertex, with no common edge yet.
+    let mut tip = false;
+    for v in seam {
+        let mut wall = false;
+        let mut side = false;
+        for e in v.edges() {
+            tick()?;
+            if e.fins().len() != 2 {
+                return None;
+            }
+            for fin in e.fins() {
+                let g = b.face(fin.face)?;
+                wall |= matches!(g.surface(), Surface::Cylinder(_));
+                side |= outward_plane(g).is_some_and(|(_, w)| w.dot(axis).abs() <= EPS);
+            }
+        }
+        tip |= wall && side;
     }
-    if !passed {
+    for pair in ends {
+        tick()?;
+        if pair.iter().any(|v| {
+            let h = (v.point() - q).dot(m);
+            h < -zone && h + shift.dot(m) >= -noise
+        }) {
+            passed = true;
+            shared |= pair.iter().any(|v| seam.iter().any(|w| w.id() == v.id()));
+        }
+    }
+    if !passed && !tip {
         return None;
     }
     convex(b, tick)?;
     // On the partner plane the component of n along m is
     // constant. Bound the remaining radial term on the disk.
-    let (o, r) = disk;
     let x = o + axis * ((q - o).dot(m) / axis.dot(m));
     let radial = n - m * (n.dot(axis) / m.dot(axis));
     let limit = (x - p).dot(n) + r * radial.length();
-    if id == up && limit <= d {
+    // When both planes already own part of this chord, the
+    // oblique cut ends on the side. Lift that cut to recover
+    // the complete chord of the square end. Lifting the square
+    // end instead can leave two continuations of the side loop.
+    let oblique = if id == up { partner } else { id };
+    let remove = if shared && !tip { oblique } else { up };
+    if limit <= d && (id == up || remove == id) {
         return Some(Event::Gone);
     }
-    Some(Event::Lift(up))
+    Some(Event::Lift(remove))
 }

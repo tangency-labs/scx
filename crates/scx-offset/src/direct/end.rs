@@ -304,7 +304,7 @@ pub(super) fn recess(
     };
     let behind = plane.frame().z().as_vec().dot(n) > 0.;
     let lift = match event {
-        Some(flat::Event::Lift(up)) => Some(up),
+        Some(flat::Event::Lift(end)) => Some(end),
         _ => None,
     };
     let remove = lift.unwrap_or(id);
@@ -341,9 +341,9 @@ pub(super) fn recess(
             Report::empty(budget.used()),
         )
     };
-    // The oblique plane was picked. Removing the square end
-    // reunites its chord on the axial side. Move the oblique
-    // support there and trim it back to the untouched square end.
+    // Lifting the fixed end reunites the chord on the axial
+    // side. Move the picked support there and trim it back to
+    // the original fixed plane.
     if remove != id {
         let kept = stock.changes.faces.kept(id);
         let [picked] = kept.as_slice() else {

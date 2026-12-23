@@ -173,7 +173,17 @@ fn either_top_plane_can_pass_the_side_chord_and_return() {
             matches!(g.surface(), Surface::Plane(t) if (t.frame().z().as_vec() - n).length() < 1e-9)
         }).unwrap().id()
     };
+    // The intersection of the end planes sweeps across the
+    // axial flat, stopping at either tip and in its interior.
+    let half = (121_f64 - 10.375 * 10.375).sqrt();
+    let near = 8.85 - 8.5 * axis.z - s * half;
+    let far = near + 2. * s * half;
     for (n, other, d, z, h) in [
+        (axis, Vec3::Z, near / axis.z, 9.25, 17. + near / axis.z),
+        (axis, Vec3::Z, 0.35, 9.25, 17.35),
+        (Vec3::Z, axis, -near, 9.25 - near, 17.),
+        (Vec3::Z, axis, -0.35, 8.9, 17.),
+        (Vec3::Z, axis, -far, 9.25 - far, 17.),
         (axis, Vec3::Z, 0.55, 9.25, 17.55),
         (Vec3::Z, axis, -0.55, 8.7, 17.),
     ] {
@@ -200,4 +210,17 @@ fn either_top_plane_can_pass_the_side_chord_and_return() {
             );
         }
     }
+
+    // Stop inside the chord and continue with the other plane.
+    let square = find(axis);
+    let cut = find(Vec3::Z);
+    let first = direct::move_faces(&b, &[cut], Motion::Offset(mm(-0.35)), cx).unwrap();
+    let picked = first.changes.faces.kept(square)[0];
+    let fixed = first.changes.faces.kept(cut)[0];
+    let next = direct::move_faces(&first.body, &[picked], Motion::Offset(mm(0.3)), cx).unwrap();
+    let expected = clipped(11.5, 11.375, 8.9, 17.3, cx);
+    no_tool(&next.changes);
+    assert!((valid(&next.body, cx) - valid(&expected, cx)).abs() < 1e-6);
+    assert_eq!(next.changes.faces.kept(picked).len(), 1);
+    assert_eq!(next.changes.faces.kept(fixed).len(), 1);
 }
