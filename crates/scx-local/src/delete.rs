@@ -7398,6 +7398,11 @@ fn fuse_tip(
     }
     plan.open.extend(spokes.iter().map(|(e, _)| *e));
     plan.open.extend(rim);
+    // As for kept_corner, the face incident only at the fixed
+    // junction is part of the closure. Here both retained rim arcs
+    // identify that same axial cap. Its bounding box can overlap the
+    // patch at the tip even though the cap itself does not move.
+    plan.ridges.insert(top);
     plan.fuse.push((a.face, c.face));
     Ok(Some(patch))
 }

@@ -2239,16 +2239,46 @@ fn a_flat_at_the_small_end_of_a_taper_heals_both_rims() {
     };
     let reference = clip(-15.);
     let pick = |b: &Brep, n: Vec3| {
-        b.faces().find(|f|matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().dot(n).abs()>0.99)).unwrap().id()
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n).abs() > 0.99))
+            .unwrap()
+            .id()
     };
-    for x in [-9.99, -10., -10.01] {
-        let stock = clip(x);
+    for (x, k) in [
+        (-9.99, 1.),
+        (-10., 1.),
+        (-10.01, 1.),
+        (-10., 0.25),
+        (-10., 4.),
+    ] {
+        let mut draft = clip(x).edit();
+        let scale = scx_num::math::Affine::uniform_scaling(Point3::ORIGIN, k).unwrap();
+        draft.transform(&scale, &doc()).unwrap();
+        let stock = draft.finish(&doc()).unwrap().0;
+        let cap = stock
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if p.frame().z().as_vec().z.abs() > 0.99 && p.frame().origin().z > 0.)
+            })
+            .unwrap()
+            .id();
         let cut = pick(&stock, Vec3::X);
-        let first = healed(&stock, &[cut], vol(&reference));
+        let first = healed(&stock, &[cut], vol(&reference) * scx_num::fmath::powi(k, 3));
+        let kept = first.changes.faces.kept(cap);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            first.body.face(kept[0]).unwrap().surface(),
+            stock.face(cap).unwrap().surface()
+        );
         assert_eq!(counts(&first.body), counts(&reference));
         assert!(first.changes.faces.kept(cut).is_empty());
         let other = pick(&first.body, Vec3::Y);
-        let whole = healed(&first.body, &[other], vol(&taper));
+        let whole = healed(
+            &first.body,
+            &[other],
+            vol(&taper) * scx_num::fmath::powi(k, 3),
+        );
         assert_eq!(counts(&whole.body), [3, 3, 2]);
         let solid = &whole.body;
         let seam = solid
