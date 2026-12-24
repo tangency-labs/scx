@@ -7599,14 +7599,37 @@ fn fuse_pair(
     let prior = placed(plan);
     let moved = runs.iter().any(|r| prior.contains_key(&r.junction))
         || carried.iter().any(|x| prior.contains_key(&x.vertex));
-    // A neighbouring collapse may have extended the other end of a
-    // straight spoke. shared_ok checked which end it took. This fuse
-    // keeps its own junction and adds a new edge there, leaving the
-    // spoke's interval alone. A changed curve or turn is still refused.
+    // shared_ok checked that a neighbouring collapse took only the opposite end.
+    // This fuse leaves the spoke alone and adds an edge at its fixed end.
+    // A circle must still cover the original arc in the same parameter window,
+    // with that end unchanged. A re-trim across a turn is not such an extension.
     let conflict = spokes.iter().any(|(e, curve)| {
-        plan.spokes
-            .get(e)
-            .is_some_and(|(prior, _)| !matches!(curve, Curve::Line(_)) || prior != curve)
+        let Some((previous, span)) = plan.spokes.get(e) else {
+            return false;
+        };
+        if previous != curve {
+            return true;
+        }
+        match curve {
+            Curve::Line(_) => false,
+            Curve::Circle(_) => {
+                let Some(edge) = body.edge(*e) else {
+                    return true;
+                };
+                let EdgeShape::Curve { interval, .. } = edge.shape() else {
+                    return true;
+                };
+                let [start, end] = edge.ends();
+                let fixed = (runs.iter().any(|r| r.junction == end)
+                    && span.max() == interval.max()
+                    && span.min() <= interval.min())
+                    || (runs.iter().any(|r| r.junction == start)
+                        && span.min() == interval.min()
+                        && span.max() >= interval.max());
+                !fixed || span.max() - span.min() >= std::f64::consts::TAU
+            }
+            _ => true,
+        }
     });
     if moved || conflict {
         return Err(DeleteUnsupported::Interacting {
@@ -9364,6 +9387,74 @@ fn lift(e: LocalError) -> LocalError {
     }
 }
 
+/// Which edges to merge across first on a conical wall closed round by several
+/// flats. At near tangency a hyperbola can stop short of its measured vertex.
+/// As a periodic seam it can then overlap the other end of the chart; even
+/// at exact tangency it cannot follow the rim to a slightly smaller radius.
+///
+/// For an axial section, r² = b² + y², with b the hyperbola's second semi-axis.
+/// Leave the section with the smallest limiting radius b for the seam. Only
+/// reorder a closed ring. An open chain has no choice of seam.
+fn cone_joins(
+    draft: &Draft,
+    kept: &BTreeSet<EdgeId>,
+    group: impl Fn(FaceId) -> FaceId,
+) -> Vec<EdgeId> {
+    #[derive(Default)]
+    struct Ring {
+        degree: BTreeMap<FaceId, usize>,
+        cuts: Vec<(EdgeId, f64)>,
+    }
+    let mut rings = BTreeMap::<FaceId, Ring>::new();
+    for &id in kept {
+        let Some(edge) = draft.edge(id) else {
+            continue;
+        };
+        let EdgeShape::Curve {
+            curve: Curve::Hyperbola(h),
+            ..
+        } = &edge.geometry().shape
+        else {
+            continue;
+        };
+        let mut fins = edge.fins();
+        let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
+            continue;
+        };
+        let (a, b) = (a.face, b.face);
+        if a == b || group(a) != group(b) {
+            continue;
+        }
+        let Some(Surface::Cone(s)) = draft.face(a).map(scx_brep::Face::surface) else {
+            continue;
+        };
+        if s.frame()
+            .z()
+            .as_vec()
+            .cross(h.frame().x().as_vec())
+            .length()
+            > 64. * f64::EPSILON
+        {
+            continue;
+        }
+        let ring = rings.entry(group(a)).or_default();
+        for f in [a, b] {
+            *ring.degree.entry(f).or_default() += 1;
+        }
+        ring.cuts.push((id, h.semi_y().mm()));
+    }
+    let mut joins = Vec::new();
+    for mut ring in rings.into_values() {
+        if ring.degree.values().any(|&n| n != 2) {
+            continue;
+        }
+        ring.cuts.sort_by(|x, y| y.1.total_cmp(&x.1));
+        ring.cuts.pop();
+        joins.extend(ring.cuts.into_iter().map(|(id, _)| id));
+    }
+    joins
+}
+
 /// Builds the plan in one draft.
 fn apply(
     body: &Brep,
@@ -9696,9 +9787,30 @@ fn apply(
         let regions = crate::remove::Regions::merged(body, &plan.opened);
         crate::remove::reshell_draft(&mut draft, &regions)?;
     }
+    if plan.kept.len() > 1 {
+        for edge in cone_joins(&draft, &plan.kept, |f| find(&root, f)) {
+            cx.stop.check().map_err(|_| LocalError::Stopped)?;
+            budget.charge(1).map_err(CurveError::Exhausted)?;
+            // A previous merge may have taken a twin with it. A declined
+            // preference changes nothing; the regular heal still follows.
+            if draft.edge(edge).is_none() {
+                continue;
+            }
+            match draft.merge_faces_across(edge, &protected, cx.doc) {
+                Ok(_) | Err(scx_brep::Refusal::Left(_) | scx_brep::Refusal::NotACandidate) => {}
+                Err(scx_brep::Refusal::Absent(e)) => return Err(LocalDefect::Absent(e).into()),
+                Err(_) => return Err(LocalDefect::Boundary.into()),
+            }
+        }
+    }
     let healed = draft
         .heal(&protected, cx.doc)
         .map_err(LocalDefect::Absent)?;
+    // Only exact curve joints already accepted by the heal apart from
+    // their pcurves, at the ends of removed cuts. A rim can depend on
+    // its opposite closing first. Revisit deferred joints on that seam
+    // after the other joins, without running a second body heal.
+    let mut pending = BTreeSet::new();
     for left in healed.left {
         if let scx_brep::Left {
             at: scx_brep::Entity::Vertex(v),
@@ -9707,9 +9819,18 @@ fn apply(
             && body
                 .vertex(v)
                 .is_some_and(|old| old.edges().any(|e| edges.contains(&e.id())))
-            && can_rewrite_joint(&draft, v, &protected).is_some()
         {
-            // This is optional. The exact writer leaves the draft unchanged on refusal.
+            if can_rewrite_joint(&draft, v, &protected, &BTreeSet::new()).is_some() {
+                let _join = draft.join_edges_at_anew(v, cx.doc);
+            } else {
+                pending.insert(v);
+            }
+        }
+    }
+    for &v in &pending {
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        budget.charge(1).map_err(CurveError::Exhausted)?;
+        if can_rewrite_joint(&draft, v, &protected, &pending).is_some() {
             let _join = draft.join_edges_at_anew(v, cx.doc);
         }
     }
@@ -9791,7 +9912,12 @@ fn anchored(
 /// joints already accepted by the strict link test (same 3D curve, running
 /// intervals and fins), and never bridge a chart wrap or a seam. A spline
 /// can have a real break at a knot on the very same curve.
-fn can_rewrite_joint(draft: &Draft, v: VertexId, protected: &BTreeSet<EdgeId>) -> Option<()> {
+fn can_rewrite_joint(
+    draft: &Draft,
+    v: VertexId,
+    protected: &BTreeSet<EdgeId>,
+    pending: &BTreeSet<VertexId>,
+) -> Option<()> {
     let mut edges = draft.vertex(v)?.edges();
     let (a, b) = (edges.next()?, edges.next()?);
     if edges.next().is_some() || protected.contains(&a.id()) || protected.contains(&b.id()) {
@@ -9800,7 +9926,7 @@ fn can_rewrite_joint(draft: &Draft, v: VertexId, protected: &BTreeSet<EdgeId>) -
     let (a, b) = if a.end()?.id() == v { (a, b) } else { (b, a) };
     // Leave a full turn anchored on a seam to the periodic writer
     // unless it is a circular rim on a frustum. In that case require
-    // the existing seam to run to the opposite closed rim. The exact
+    // the seam to reach the opposite full rim, possibly in two arcs. The exact
     // writer keeps that seam and its two distinct endpoints.
     let far = a.start()?;
     if far.id() == b.end()?.id() {
@@ -9826,16 +9952,22 @@ fn can_rewrite_joint(draft: &Draft, v: VertexId, protected: &BTreeSet<EdgeId>) -
                 || !a.fins().any(|f| f.face == x.face)
                 || !matches!(draft.face(x.face)?.surface(), Surface::Cone(_))
                 || !opposite.edges().any(|e| {
-                    e.start().map(scx_brep::Vertex::id) == Some(opposite.id())
-                        && e.end().map(scx_brep::Vertex::id) == Some(opposite.id())
-                        && matches!(
-                            e.shape(),
-                            Some(EdgeShape::Curve {
-                                curve: Curve::Circle(_),
-                                ..
-                            })
-                        )
-                        && e.fins().any(|f| f.face == x.face)
+                    let Some(a) = e.start() else {return false;};
+                    let Some(b) = e.end() else {return false;};
+                    if !matches!(e.shape(),Some(EdgeShape::Curve{curve: Curve::Circle(_),..})) || !e.fins().any(|f| f.face==x.face) {return false;}
+                    if a.id()==b.id(){return true;}
+                    // Two arcs may themselves be waiting on this rim. The
+                    // common vertex must have passed the same link test.
+                    let mid=if a.id()==opposite.id(){b}else{a};
+                    if !pending.contains(&mid.id()){return false;}
+                    let mut around=mid.edges();
+                    let (Some(j),Some(k),None)=(around.next(),around.next(),around.next()) else{return false};
+                    let other=if j.id()==e.id(){k}else{j};
+                    !protected.contains(&j.id()) && !protected.contains(&k.id()) &&
+                    other.fins().any(|f|f.face==x.face) &&
+                    other.start().map(scx_brep::Vertex::id)==Some(b.id()) &&
+                    other.end().map(scx_brep::Vertex::id)==Some(a.id()) &&
+                    matches!((e.shape(),other.shape()), (Some(EdgeShape::Curve{curve:p,..}),Some(EdgeShape::Curve{curve:q,..})) if p==q)
                 })
             {
                 return None;

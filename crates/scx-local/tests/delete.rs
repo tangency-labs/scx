@@ -2297,3 +2297,90 @@ fn a_flat_at_the_small_end_of_a_taper_heals_both_rims() {
         );
     }
 }
+
+#[test]
+fn a_near_tangent_flat_does_not_become_the_seam_of_a_healed_cone() {
+    let frame = Frame::new(Point3::new(0., 0., -8.5), Vec3::Z, Vec3::X).unwrap();
+    let outer = block_at([-20.; 3], [40.; 3]);
+    for radii in [[11., 10.], [10., 11.]] {
+        let cone = with_cx(|cx| scx_make::cone(&frame, radii.map(mm), mm(17.), cx))
+            .unwrap()
+            .body;
+        let want = vol(&outer) - vol(&cone);
+        // One side of tangency extends a shared circular spoke; on the
+        // other side the cut leaves a short trim at the measured tip.
+        for delta in [-0.000005, 0., 0.000005, 0.01] {
+            let clip = block_at([-10. + delta, -9.6, -15.], [30. - delta, 19.1, 30.]);
+            let pocket = combine(&cone, &clip, BooleanOp::Intersect);
+            let cuts: Vec<_> = pocket.faces()
+                .filter(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs()<0.01))
+                .map(scx_brep::Face::id).collect();
+            assert_eq!(cuts.len(), 3);
+            if radii[0] > radii[1] {
+                let restored = healed(&pocket, &cuts, vol(&cone)).body;
+                let top = restored.faces()
+                    .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z>0.99))
+                    .unwrap().id();
+                let extended = with_cx(|cx| {
+                    scx_local::move_faces(
+                        &restored,
+                        &[top],
+                        scx_local::Motion::Offset(mm(0.125)),
+                        cx,
+                    )
+                })
+                .unwrap()
+                .body;
+                assert_eq!(class(&extended), Class::Solid);
+                let h = 17.125;
+                let r = 11. - h / 17.;
+                close(
+                    vol(&extended),
+                    std::f64::consts::PI * h * (121. + 11. * r + r * r) / 3.,
+                );
+            }
+            // In a rotated chart both rims can need fresh pcurves at once.
+            let rotation =
+                scx_num::math::Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.36)
+                    .unwrap();
+            let mut placed = pocket.edit();
+            placed.transform(&rotation, &doc()).unwrap();
+            let placed = placed.finish(&doc()).unwrap().0;
+            let rotated = healed(&placed, &cuts, vol(&cone)).body;
+            assert_eq!(
+                (
+                    rotated.faces().len(),
+                    rotated.edges().len(),
+                    rotated.vertices().len()
+                ),
+                (3, 3, 2)
+            );
+            let stock = combine(&outer, &pocket, BooleanOp::Subtract);
+            let mut flats = faces_in(
+                &stock,
+                Extent3d::hull([Point3::new(-15., -15., -15.), Point3::new(15., 15., 15.)])
+                    .unwrap(),
+            );
+            flats.retain(|&f| matches!(stock.face(f).unwrap().surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs()<0.01));
+            assert_eq!(flats.len(), 3);
+            for _ in 0..2 {
+                let done = healed(&stock, &flats, want);
+                for &f in &flats {
+                    assert!(done.changes.faces.kept(f).is_empty());
+                }
+                let wall = done
+                    .body
+                    .faces()
+                    .find(|f| matches!(f.surface(), Surface::Cone(_)))
+                    .unwrap();
+                assert_eq!(
+                    wall.uses()
+                        .filter(|u| u.edge().fins().all(|f| f.face == wall.id()))
+                        .count(),
+                    2
+                );
+                flats.reverse();
+            }
+        }
+    }
+}
