@@ -108,3 +108,29 @@ fn a_stop_set_while_the_check_runs_cancels_it() {
     });
     assert_eq!(cancelled, CheckError::Cancelled);
 }
+
+/// A post of radius 10 and height 17, with a 0.75 chamfer tilted by
+/// 0.001 radians after placing the post obliquely. The cylinder ends
+/// below 16.27 along its axis. The loose chart box reaches past 21,
+/// across the top cap. Checking the extension used up the pair share.
+#[test]
+fn a_charted_cylinder_stops_short_of_the_cap() {
+    let doc = Document::default();
+    let body = scx_record::read_text(
+        include_str!("data/tilted_chamfer.scx.txt"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let wall = body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap();
+    assert!(wall.uv_box().unwrap().y_max() > 17.);
+    assert!(wall.uv_enclosure().unwrap().y_max() < 16.27);
+    let (found, charged) = run(&body, &doc, &Settings::new(), &Stop::new());
+    let found = found.unwrap();
+    assert!(found.is_clean(), "{found:?}");
+    assert_eq!(found.class, scx_check::Class::Solid);
+    assert_eq!(charged, found.spent.work);
+}

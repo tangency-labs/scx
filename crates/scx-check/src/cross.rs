@@ -724,14 +724,26 @@ mod wedge;
 /// loosely, and the box then passes the cone's end (row `PF6786`, by 0.263 of a height of 5). Past
 /// it the walls may meet as they do not on the face: a rod's far crossing of a cone runs on there
 /// into the crescent beside their shared ruling, and the pair had no closed form.
-/// perf: the extent of each pcurve of a cone's or such a torus's face, once a face; other kinds
-/// keep their box.
+/// On a cylinder, pulling a space curve's box back through a rotated frame can
+/// overstate the axial range by more than the gap to a cap. The extended cylinder
+/// then meets the cap plane beyond the trim. Request the region enclosure for
+/// these charted curves too. Ordinary angle and line trims keep their box.
+/// perf: the pcurve extents are cached per face.
 fn asked_box(f: Face<'_>) -> Option<Extent2d> {
     let bx = f.uv_box()?;
     // a turn is 1 in both directions; past it by more than its rounding
     let past = |w: f64| w - 1.0 > 1e-9;
     let loose = match f.surface() {
         Surface::Cone(_) => true,
+        Surface::Cylinder(_) => f.uses().any(|u| {
+            matches!(
+                u.geom(),
+                UseGeom::Pcurve {
+                    curve: Curve2::OnChart(_),
+                    ..
+                }
+            )
+        }),
         Surface::Torus(_) => past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()),
         _ => false,
     };
