@@ -1058,3 +1058,52 @@ fn the_bridge_between_round_openings_meshes_in_every_mode_and_as_nurbs() {
         }
     }
 }
+
+/// The two rims of the bevel on a cylinder of radius ten meet
+/// at one vertex. At a chord of 0.1 the first triangle folded
+/// between the unmatched first samples of the two curves.
+#[test]
+fn a_tangent_bevel_resolves_the_first_rung() {
+    let b = read(include_str!("data/touching_bevel.txt"));
+    check_contact(&b, &[0.1, 0.05, 0.025, 0.01, 0.1]);
+}
+
+fn check_contact(b: &Brep, chords: &[f64]) {
+    let (area, volume) = measure(b);
+    let mut cache = scx_tess::DisplayCache::default();
+    for &chord in chords {
+        let spec = TessSpec::new(mm(chord), b.resolution()).unwrap();
+        let (display, stats) = scx_tess::display_mesh_cached(
+            b,
+            &spec,
+            &mut cache,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let cold =
+            scx_tess::display_mesh(b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert_eq!(cold.0, display);
+        assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
+        assert!(stats.lenient.is_empty());
+        for f in b.faces() {
+            assert!(
+                display
+                    .face_of()
+                    .iter()
+                    .any(|i| i.index() == f.id().index())
+            );
+        }
+        // Check the cached triangles themselves. Face coverage alone
+        // would miss a crack along a shared chord.
+        let shown = Mesh {
+            positions: display.positions().to_vec(),
+            triangles: display.triangles().to_vec(),
+            normals: display.normals().to_vec(),
+            face_of: display.face_of().to_vec(),
+            ..Mesh::default()
+        };
+        sound(&shown, chord, area, volume);
+        sound(&mesh(b, &spec).unwrap(), chord, area, volume);
+    }
+}
