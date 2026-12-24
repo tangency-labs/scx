@@ -5,7 +5,10 @@
 
 use super::{Brep, FaceId, FaceSide, Surface};
 use crate::thin::outward_plane;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::{
+    expansion::Expansion,
+    vector3d::{Point3, Vec3},
+};
 
 pub(super) mod net;
 mod ring;
@@ -47,17 +50,24 @@ pub(super) fn displacement(p: Point3, n: Vec3, d: f64, zone: f64) -> Vec3 {
     best
 }
 
-/// Compare (x - p) . n + span <= d + slack without losing the last
-/// chord to cancellation. The plane origin can be arbitrarily far
-/// along the plane even when the bar itself is near the origin.
-fn at_support(x: Point3, p: Point3, n: Vec3, span: f64, d: f64, slack: f64) -> bool {
-    use scx_num::expansion::Expansion as E;
-    let term = |a, b, w| E::difference(a, b).mul(&E::of(w));
+// A plane's chart origin can lie far along it. Carry the differences
+// and products together until the comparison or the axial division.
+fn projection(x: Point3, p: Point3, n: Vec3) -> Expansion {
+    let term = |a, b, w| Expansion::difference(a, b).mul(&Expansion::of(w));
     term(x.x, p.x, n.x)
         .add(&term(x.y, p.y, n.y))
         .add(&term(x.z, p.z, n.z))
-        .add(&E::difference(span, d))
-        .sub(&E::of(slack))
+}
+
+fn cap_centre(o: Point3, axis: Vec3, p: Point3, n: Vec3) -> Point3 {
+    o + axis * projection(p, o, n).quotient(&Expansion::of(axis.dot(n)))
+}
+
+/// Compare (x - p) . n + span <= d + slack without losing the last chord.
+fn at_support(x: Point3, p: Point3, n: Vec3, span: f64, d: f64, slack: f64) -> bool {
+    projection(x, p, n)
+        .add(&Expansion::difference(span, d))
+        .sub(&Expansion::of(slack))
         .sign()
         <= 0
 }
@@ -239,7 +249,7 @@ pub(super) fn event(
         // Use the same final disk and support comparison as below.
         // Subtracting the stroke from an already rounded centre can
         // classify the same contact differently after a translation.
-        let centre = o + axis * ((destination - o).dot(n) / axis.dot(n));
+        let centre = cap_centre(o, axis, destination, n);
         for &side in &ends {
             let (q, m) = outward_plane(b.face(side)?)?;
             if m.dot(n) < -EPS
@@ -273,7 +283,7 @@ pub(super) fn event(
                     continue;
                 }
                 if m.cross(axis).length() <= EPS {
-                    let centre = |p: Point3| o + axis * ((p - o).dot(m) / axis.dot(m));
+                    let centre = |p: Point3| cap_centre(o, axis, p, m);
                     let x = if let Some((end, target)) = moving
                         && g.id() == end
                     {
@@ -739,6 +749,21 @@ fn lift(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cap_centre_is_independent_of_the_chart_origin() {
+        let u = core::f64::consts::FRAC_1_SQRT_2;
+        let axis = Vec3::new(u, 0., u);
+        let o = Point3::new(-1., 0., 0.);
+        let target = Point3::new(-0.5, 0., 0.5);
+        for d in [0., 1e9, -1e9] {
+            let p = Point3::new(d, 0., -d);
+            for n in [axis, -axis] {
+                let centre = cap_centre(o, axis, p, n);
+                assert!((centre - target).length() <= 4. * f64::EPSILON);
+            }
+        }
+    }
 
     #[test]
     fn moving_the_plane_origin_along_the_flat_does_not_spend_the_last_chord() {

@@ -809,6 +809,25 @@ fn a_cylinder_written_as_two_rational_patches_loses_its_flat_at_contact() {
         )
         .unwrap();
     let b = draft.finish(&doc).unwrap().0;
+    // With promotion off the ordinary edit can keep the nets or
+    // decline the request, but may not turn them into cylinders.
+    let settings = cx.settings.with_geometry_promotion_disabled(true);
+    let mut plain = Cx::new(&doc, &settings, cx.scratch, cx.stop, cx.trace);
+    if let Ok(moved) = direct::move_faces(&b, &[cut], Motion::Offset(mm(1.5)), &mut plain) {
+        assert!(
+            !moved
+                .body
+                .faces()
+                .any(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        );
+        assert!(
+            moved
+                .body
+                .faces()
+                .any(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        );
+        valid(&moved.body, &mut plain);
+    }
     let reference = clip(-15., cx);
     for d in [1.5, 1.51] {
         let moved = direct::move_faces(&b, &[cut], Motion::Offset(mm(d)), cx).unwrap();

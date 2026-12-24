@@ -5,7 +5,7 @@ use super::super::{Brep, Cx, FaceId, OffsetError, Surface, scan};
 use scx_brep::{Changes, EdgeShape};
 use scx_curve::Curve;
 use scx_num::{
-    budget::{Budget, Stop},
+    budget::Budget,
     error::ErrorKind,
     frame::Sense,
     math::Affine,
@@ -80,7 +80,7 @@ fn agrees(
     c: Cylinder,
     zone: f64,
     budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
     let Surface::Nurbs(net) = s else {
         return Ok(false);
@@ -98,15 +98,18 @@ fn agrees(
     ) else {
         return Ok(false);
     };
-    match StandIn::proved(
+    let before = budget.used();
+    let proof = StandIn::proved(
         &patch,
         claim,
         net.domain(),
         accuracy,
         accuracy,
         budget,
-        stop,
-    ) {
+        cx.stop,
+    );
+    cx.scratch.note_charged(budget.used() - before);
+    match proof {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == ErrorKind::Exhausted => Err(OffsetError::Exhausted),
         Err(e) if e.kind() == ErrorKind::Cancelled => Err(OffsetError::Stopped),
@@ -120,6 +123,9 @@ pub(in super::super) fn stock(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<(Brep, Changes)>, OffsetError> {
+    if cx.settings.disable_geometry_promotion {
+        return Ok(None);
+    }
     let Some((sides, c)) = scan(cx, budget, |tick| flanks(b, id, tick))? else {
         return Ok(None);
     };
@@ -128,7 +134,7 @@ pub(in super::super) fn stock(
         let Some(f) = b.face(face) else {
             return Ok(None);
         };
-        if !agrees(f.surface(), c, b.resolution().zone().mm(), budget, cx.stop)? {
+        if !agrees(f.surface(), c, b.resolution().zone().mm(), budget, cx)? {
             return Ok(None);
         }
         let Some(rec) = draft.face_mut(face) else {
@@ -144,31 +150,45 @@ pub(in super::super) fn stock(
 
 #[test]
 fn an_interior_pole_off_the_circle_prevents_extension() {
-    use scx_num::{extent2d::Extent2d, frame::Frame, units::Length};
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::{budget::Stop, extent2d::Extent2d, frame::Frame, units::Length};
     let c = Cylinder::new(Frame::WORLD, Length::from_mm(11.), Sense::Forward).unwrap();
     let domain = Extent2d::from_bounds(23., 0., 28., 17.).unwrap();
     let net = Surface::Cylinder(c).to_nurbs(&domain).unwrap();
     let zone = 1e-5;
     let original = Surface::Nurbs(std::sync::Arc::new(net.clone()));
+    let mut pc = PlainCx::new();
+    let doc = Document::default();
     let stopped = Stop::new();
     stopped.set();
     assert!(matches!(
-        agrees(&original, c, zone, &mut Budget::unlimited(), &stopped),
-        Err(OffsetError::Stopped)
-    ));
-    assert!(matches!(
-        agrees(&original, c, zone, &mut Budget::new(0), &Stop::new()),
-        Err(OffsetError::Exhausted)
-    ));
-    let check = |n| {
         agrees(
-            &Surface::Nurbs(std::sync::Arc::new(n)),
+            &original,
             c,
             zone,
             &mut Budget::unlimited(),
-            &Stop::new(),
+            &mut pc.cx_stopping(&doc, &stopped)
+        ),
+        Err(OffsetError::Stopped)
+    ));
+    assert!(matches!(
+        agrees(&original, c, zone, &mut Budget::new(0), &mut pc.cx(&doc)),
+        Err(OffsetError::Exhausted)
+    ));
+    let mut check = |n| {
+        let mut budget = Budget::unlimited();
+        let before = pc.charged();
+        let ok = agrees(
+            &Surface::Nurbs(std::sync::Arc::new(n)),
+            c,
+            zone,
+            &mut budget,
+            &mut pc.cx(&doc),
         )
-        .unwrap()
+        .unwrap();
+        assert!(budget.used() > 0);
+        assert_eq!(pc.charged() - before, budget.used());
+        ok
     };
     assert!(check(net.clone()));
     let mut index = 0;
