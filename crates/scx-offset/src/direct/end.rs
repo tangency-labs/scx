@@ -398,6 +398,11 @@ fn with_cap(
     {
         return Ok(None);
     }
+    if let Some(flat::Event::Ring(draft)) = event {
+        let (body, changes) = draft.finish(cx.doc).map_err(|_| super::topology(&[id]))?;
+        cx.metered(&mut budget, |cx| crate::join::gate(&body, cx))?;
+        return Ok(Some(Done::new(body, changes, Report::empty(budget.used()))));
+    }
     if let Some(flat::Event::PastFlat(side)) = event {
         let target = if let Some(s) = moved {
             s.clone()

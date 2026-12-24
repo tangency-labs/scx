@@ -674,7 +674,7 @@ fn an_end_reaches_a_stationary_flat_at_the_same_point_on_a_distant_bar() {
 }
 
 #[test]
-fn a_plane_leaves_a_taper_or_a_ball_at_its_own_last_support() {
+fn a_plane_leaves_round_stock_at_its_own_last_support() {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
@@ -683,7 +683,8 @@ fn a_plane_leaves_a_taper_or_a_ball_at_its_own_last_support() {
         .unwrap()
         .body;
     let ball = scx_make::sphere(&origin, mm(11.), cx).unwrap().body;
-    for stock in [&cone, &ball] {
+    let ring = scx_make::torus(&origin, mm(8.), mm(3.), cx).unwrap().body;
+    for (stock, is_ring) in [(&cone, false), (&ball, false), (&ring, true)] {
         let clip = |x: f64, cx: &mut Cx<'_>| {
             let block =
                 scx_make::block(&frame(x, -15., -15.), [mm(15. - x), mm(24.5), mm(30.)], cx)
@@ -709,7 +710,12 @@ fn a_plane_leaves_a_taper_or_a_ball_at_its_own_last_support() {
             .unwrap()
             .id();
         let drag = direct::prepare(&b, &[side], cx).unwrap();
-        for d in [0.4999, 0.5, 0.5001, 1.49, 1.5, 1.51, 0.25] {
+        let steps: &[f64] = if is_ring {
+            &[1.49, 1.5, 1.51]
+        } else {
+            &[0.4999, 0.5, 0.5001, 1.49, 1.5, 1.51, 0.25]
+        };
+        for &d in steps {
             let reference = clip(if d < 1.5 { -9.5 - d } else { -15. }, cx);
             let moved = drag.apply(Motion::Offset(mm(d)), cx).unwrap();
             let g = &moved.body;
@@ -720,6 +726,32 @@ fn a_plane_leaves_a_taper_or_a_ball_at_its_own_last_support() {
             assert_eq!(g.edges().len(), reference.edges().len());
             assert_eq!(g.vertices().len(), reference.vertices().len());
             assert!((valid(g, cx) - valid(&reference, cx)).abs() < 1e-6);
+            if is_ring && d == 1.5 {
+                // Both pieces of the equatorial seam must resolve to one
+                // edge. Only the ends belonging to this cut disappear.
+                let edge = b.face(side).unwrap().uses().next().unwrap().edge();
+                let seam = |v: scx_brep::Vertex<'_>| {
+                    assert!(moved.changes.vertices.kept(v.id()).is_empty());
+                    let e = v
+                        .edges()
+                        .find(|e| e.fins().all(|f| f.face != side))
+                        .unwrap();
+                    let kept = moved.changes.edges.kept(e.id());
+                    assert_eq!(kept.len(), 1);
+                    kept
+                };
+                assert_eq!(seam(edge.start()), seam(edge.end()));
+                let last = direct::move_faces(
+                    g,
+                    &moved.changes.faces.kept(other),
+                    Motion::Offset(mm(1.51)),
+                    cx,
+                )
+                .unwrap();
+                assert_eq!(last.body.faces().len(), 1);
+                assert_eq!(last.body.edges().len(), ring.edges().len());
+                assert!((valid(&last.body, cx) - valid(&ring, cx)).abs() < 1e-6);
+            }
         }
     }
 }

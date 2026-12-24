@@ -7,7 +7,10 @@ use super::{Brep, FaceId, FaceSide, Surface};
 use crate::thin::outward_plane;
 use scx_num::vector3d::{Point3, Vec3};
 
+mod ring;
+
 pub(super) enum Event {
+    Ring(Box<scx_brep::Draft>),
     Gone,
     Shorten,
     Advance(Vec3),
@@ -198,6 +201,9 @@ pub(super) fn event(
         }
         let g = b.face(edge.fins().find(|f| f.face != id)?.face)?;
         match g.surface() {
+            Surface::Torus(_) if moving.is_none() => {
+                return ring::restore(b, id, g, p, n, d, tick).map(|r| Event::Ring(Box::new(r)));
+            }
             Surface::Cylinder(c) => cylinder = Some(c),
             Surface::Cone(c)
                 if moving.is_none() && c.frame().z().as_vec().cross(n).length() <= EPS =>
