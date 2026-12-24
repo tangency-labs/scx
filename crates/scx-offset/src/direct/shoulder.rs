@@ -66,10 +66,81 @@ fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
     Some(Levels { next, treads })
 }
 
+/// A round opening can intercept the wall before the next parallel
+/// plane. A box overlap only routes the edit to the solid operation,
+/// which decides the actual intersection.
+fn meets_rim(
+    side: scx_brep::Use<'_>,
+    shift: scx_num::vector3d::Vec3,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    let swept = side.edge().bounding_box().and_then(|edge| {
+        let moved =
+            scx_num::extent3d::Extent3d::from_corners(edge.min() + shift, edge.max() + shift)?;
+        Some(edge.union(moved))
+    });
+    // A bounded planar face has the outside loop first.
+    for ring in side.face().loops().skip(1) {
+        if ring.index() == side.lp().index() {
+            continue;
+        }
+        for other in ring.uses() {
+            super::tick(cx, budget)?;
+            if let (Some(a), Some(b)) = (swept, other.edge().bounding_box())
+                && a.intersect(b).is_none()
+            {
+                continue;
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// An inside loop can meet the outside loop of the same planar face.
+/// The local move would keep both loops and reject their crossing.
+/// Before a parallel level, only consider contact with another opening.
+fn on_opening(
+    end: Face<'_>,
+    short: Option<scx_num::vector3d::Vec3>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    let minimum = if short.is_some() { 3 } else { 2 };
+    for u in end.uses() {
+        super::tick(cx, budget)?;
+        for side in u.edge().uses_on(|f| {
+            f.id() != end.id()
+                && matches!(f.surface(), Surface::Plane(_))
+                && f.loops().len() >= minimum
+        }) {
+            let ring = side.lp();
+            if ring.index() == 0 {
+                continue;
+            }
+            for _ in ring.uses() {
+                super::tick(cx, budget)?;
+            }
+            if ring.record().is_outer(side.face().surface()) != Some(false) {
+                continue;
+            }
+            if let Some(shift) = short
+                && !meets_rim(side, shift, cx, budget)?
+            {
+                continue;
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn advance(
     b: &Brep,
     id: FaceId,
     distance: f64,
+    opening: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Done<Moved>, OffsetError> {
@@ -150,7 +221,11 @@ fn advance(
             m.absorbed.sort_unstable();
         }
     }
-    if faces.kept(id).is_empty() || made.body.face(id).is_some() {
+    // Opposite normals consume the web. There is no new cap at
+    // a complete breakthrough, and no face to select past it.
+    if made.body.face(id).is_some()
+        || (faces.kept(id).is_empty() && !(opening && faces.removed.contains(&id)))
+    {
         return Err(invalid());
     }
     Ok(super::own(made))
@@ -229,10 +304,15 @@ pub(super) fn move_end(
     else {
         return Ok(None);
     };
-    if treads.is_empty() || travel + zone < first {
+    let short = travel + zone < first;
+    let mut budget = cx.budget();
+    let opening = direction < 0.
+        && matches!(request, Request::Motion(Motion::Offset(_)))
+        && on_opening(end, short.then_some(out * signed), cx, &mut budget)?;
+    if !opening && (short || treads.is_empty()) {
         return Ok(None);
     }
-    let mut budget = cx.budget();
+
     if direction > 0. {
         // A tread within the zone of the end of the travel is landed on.
         let rise = treads
@@ -240,11 +320,12 @@ pub(super) fn move_end(
             .filter(|z| (z - travel).abs() <= zone)
             .min_by(|a, b| (a - travel).abs().total_cmp(&(b - travel).abs()))
             .unwrap_or(travel);
-        let made = advance(b, id, rise, cx, &mut budget)?;
+        let made = advance(b, id, rise, false, cx, &mut budget)?;
         cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
         return Ok(Some(made));
     }
-    let mut made = advance(b, id, first * direction, cx, &mut budget)?;
+    let first = if short { travel } else { first };
+    let mut made = advance(b, id, first * direction, opening && !short, cx, &mut budget)?;
     // Compare before subtraction. (step + zone) - step can round
     // above the zone and spuriously request a zero-thickness tool.
     let remaining = |total: f64, step: f64| {
@@ -256,28 +337,41 @@ pub(super) fn move_end(
     };
     travel = remaining(travel, first);
     for _ in 0..b.faces().len() {
-        if travel <= zone {
+        let kept = made.changes.faces.kept(id);
+        if travel <= zone || (opening && kept.is_empty()) {
             cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
             return Ok(Some(made));
         }
-        let kept = made.changes.faces.kept(id);
-        let [next] = kept.as_slice() else {
+        if !opening && kept.len() != 1 {
             return Err(invalid());
-        };
-        let Levels { next: until, .. } = level(
-            made.body.face(*next).ok_or_else(invalid)?,
-            &made.body,
-            direction,
-        )
-        .ok_or_else(invalid)?;
-        // A disappearing wall can uncover a new rail on the other
-        // side of a post. Continue with the actual joined footprint,
-        // even on the last interval, where the old rails need not
-        // extend to the requested support.
-        let distance = if travel + zone < until { travel } else { until };
-        let step = advance(&made.body, *next, distance * direction, cx, &mut budget)?;
+        }
+        // A narrower opening can leave several parts of the same
+        // moving wall. Take all of them to the earliest event before
+        // reading their descendants again. A joined wall travels once.
+        let mut until = f64::INFINITY;
+        for &piece in &kept {
+            let levels = level(
+                made.body.face(piece).ok_or_else(invalid)?,
+                &made.body,
+                direction,
+            )
+            .ok_or_else(invalid)?;
+            until = until.min(levels.next);
+        }
+        let contact = travel + zone >= until;
+        let distance = if contact { until } else { travel };
+        for piece in kept {
+            let step = advance(
+                &made.body,
+                piece,
+                distance * direction,
+                opening && contact,
+                cx,
+                &mut budget,
+            )?;
+            made = join_steps(made, piece, step);
+        }
         travel = remaining(travel, distance);
-        made = join_steps(made, *next, step);
     }
     Err(invalid())
 }

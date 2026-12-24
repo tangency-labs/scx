@@ -3746,3 +3746,127 @@ fn a_tread_raised_past_two_shoulders_leaves_both() {
         }
     }
 }
+
+/// Cut a square opening, optionally with a narrower opening in its path
+/// or a second arm beyond the outside wall.
+fn channel_stock(floor: f64, narrow: bool, fork: bool, cx: &mut Cx<'_>) -> Brep {
+    let block = |x, y, z, w, h, t, cx: &mut Cx<'_>| {
+        scx_make::block(&frame(x, y, z), [mm(w), mm(h), mm(t)], cx)
+            .unwrap()
+            .body
+    };
+    let cut = |b: &Brep, tool: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(b, tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let mut b = block(0., 0., 0., if fork { 40. } else { 30. }, 20., 5., cx);
+    if fork {
+        b = cut(&b, &block(30., 3., -1., 6., 18., 8., cx), cx);
+    }
+    b = cut(&b, &block(8., 7., floor, 6., 6., 8., cx), cx);
+    if narrow {
+        b = cut(&b, &block(19., 8., -1., 4., 4., 8., cx), cx);
+    }
+    b
+}
+
+fn channel_wall(b: &Brep, axis: Vec3, at: f64) -> FaceId {
+    b.faces()
+        .find(|f| {
+            let Surface::Plane(p) = f.surface() else {
+                return false;
+            };
+            let frame = p.frame();
+            frame.z().as_vec().dot(axis).abs() > 0.99
+                && ((frame.origin() - Point3::ORIGIN).dot(axis) - at).abs() < 1e-7
+        })
+        .unwrap()
+        .id()
+}
+
+#[test]
+fn a_pocket_wall_stops_at_the_first_open_side() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for (floor, fork) in [(-1., false), (2., false), (-1., true)] {
+        let b = channel_stock(floor, false, fork, cx);
+        let wall = channel_wall(&b, Vec3::X, 14.);
+        let far = fork.then(|| channel_wall(&b, Vec3::X, 36.));
+        let depth = if floor < 0. { 5. } else { 3. };
+        let start = valid(&b, cx);
+        let zone = b.resolution().zone().mm();
+        for travel in [15.99, 16. - zone / 2., 16., 16. + zone / 2., 17., 50.] {
+            let made = direct::move_faces(&b, &[wall], Motion::Offset(mm(-travel)), cx).unwrap();
+            let open = travel + zone >= 16.;
+            let removed = 6. * depth * if open { 16. } else { travel };
+            assert!((valid(&made.body, cx) - (start - removed)).abs() < 1e-7);
+            assert_eq!(made.changes.faces.kept(wall).is_empty(), open);
+            if let Some(f) = far {
+                assert_eq!(made.changes.faces.kept(f), [f]);
+            }
+            no_tool(&made.changes);
+            if open && travel > 16.5 {
+                let saved = scx_record::write_text(&made.body).unwrap();
+                let slot =
+                    scx_record::read_text(&saved, &doc, scx_record::Limits::default()).unwrap();
+                let flank = channel_wall(&slot, Vec3::Y, 7.);
+                let wider =
+                    direct::move_faces(&slot, &[flank], Motion::Offset(mm(-1.)), cx).unwrap();
+                assert!((valid(&wider.body, cx) - (start - removed - 22. * depth)).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pocket_wall_can_split_rejoin_and_open_in_one_move() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = channel_stock(-1., true, false, cx);
+    let wall = channel_wall(&b, Vec3::X, 14.);
+    let plan = direct::prepare(&b, &[wall], cx).unwrap();
+    for (travel, pieces, volume) in [
+        (5., 2, 2590.),
+        (6., 2, 2580.),
+        (9., 1, 2550.),
+        (10., 1, 2520.),
+        (16., 0, 2340.),
+        (40., 0, 2340.),
+        (1., 1, 2710.),
+    ] {
+        let made = plan.apply(Motion::Offset(mm(-travel)), cx).unwrap();
+        assert_eq!(made.changes.faces.kept(wall).len(), pieces);
+        assert!((valid(&made.body, cx) - volume).abs() < 1e-7);
+        no_tool(&made.changes);
+    }
+}
+
+#[test]
+fn a_pocket_crosses_a_round_opening_before_the_outside_wall() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = channel_stock(-1., false, false, cx);
+    let tool = scx_make::cylinder(&frame(20., 10., -1.), mm(1.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&b, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let wall = channel_wall(&b, Vec3::X, 14.);
+    let bore_volume = 5. * core::f64::consts::PI;
+    for (travel, pieces, volume) in [
+        (4., 1, 2700. - bore_volume),
+        (6., 2, 2640. - 0.5 * bore_volume),
+        (8., 1, 2580.),
+        (20., 0, 2340.),
+    ] {
+        let made = direct::move_faces(&b, &[wall], Motion::Offset(mm(-travel)), cx).unwrap();
+        assert_eq!(made.changes.faces.kept(wall).len(), pieces);
+        assert!((valid(&made.body, cx) - volume).abs() < 1e-7);
+        no_tool(&made.changes);
+    }
+}
