@@ -65,7 +65,7 @@ pub(crate) fn prepare_turn(
         return Err(unsupported(patch, BlendWhy::Chain));
     }
     stop::collect_bevels(body, faces, &mut carried);
-    let (outer, _) = stop::layers(body, &carried);
+    let outer = stop::layers(body, &carried).outer;
     let mut gone = swept_ends(body, &outer);
     stop::include(body, &outer, faces, &mut gone)?;
     let mut sharp = crate::direct::stage(
@@ -222,12 +222,22 @@ fn apply_turn<K>(
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
-    let (outer, inner) = stop::layers(body, carried);
+    let stop::Layers {
+        outer,
+        middle,
+        inner,
+    } = stop::layers(body, carried);
     let mut out = rebuild(body, &outer, sharp, bridges, cx, |stock, cx| {
         if inner.is_empty() {
             return step(stock, cx);
         }
-        super::follow(stock, &inner, cx, step).map(Some)
+        if middle.is_empty() {
+            return super::follow(stock, &inner, cx, step).map(Some);
+        }
+        super::follow(stock, &middle, cx, |base, cx| {
+            super::follow(base, &inner, cx, step).map(Some)
+        })
+        .map(Some)
     })?;
     for c in carried {
         stop::restore(body, c, &mut out)?;
@@ -268,8 +278,8 @@ fn bevel(body: &Brep, id: FaceId, picks: &[FaceId]) -> Option<Carried> {
         .filter_map(|u| {
             let e = u.edge();
             let EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
+                curve: Curve::Line(line),
+                interval,
             } = e.shape()
             else {
                 return None;
@@ -278,12 +288,14 @@ fn bevel(body: &Brep, id: FaceId, picks: &[FaceId]) -> Option<Carried> {
             let Surface::Plane(p) = body.face(other)?.surface() else {
                 return None;
             };
-            let a = e.start().point();
+            // The stored vertex can be off the exact line by its
+            // recorded accuracy, especially at a tangential contact.
+            // Read both direction and setback on the straight rail.
             Some((
                 other,
                 p.frame(),
-                a,
-                (e.end().point() - a).normalized()?.as_vec(),
+                line.point(interval.mid()),
+                line.direction().normalized()?.as_vec(),
             ))
         })
         .collect();

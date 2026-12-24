@@ -3966,3 +3966,88 @@ fn a_blend_on_a_round_follows_the_floor_of_a_notch() {
         }
     }
 }
+
+/// The last chamfer ends on a round which itself sits on the first
+/// chamfer. Moving both side walls must keep all three in that order.
+#[test]
+fn a_round_on_a_chamfer_can_support_a_second_chamfer() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let edge = |body: &Brep, test: &dyn Fn(Point3) -> bool| {
+        body.edges()
+            .find(|e| [e.start(), e.end()].iter().all(|v| test(v.point())))
+            .unwrap()
+            .id()
+    };
+    let dress = |s: f64, d: f64, cx: &mut Cx<'_>| {
+        let b = scx_make::block(&frame(s, s, 0.), [mm(20. - s), mm(20. - s), mm(20.)], cx)
+            .unwrap()
+            .body;
+        let bevel = |x| Size::Chamfer(scx_blend::Chamfer::Equal(mm(x)));
+        let put = |b: &Brep, id, size, section, cx: &mut Cx<'_>| {
+            scx_blend::blend(
+                b,
+                &[BlendAsk {
+                    edges: vec![id],
+                    size,
+                    section,
+                }],
+                cx,
+            )
+            .unwrap()
+            .done
+            .body
+        };
+        let id = edge(&b, &|p| (p.x - s).abs() < 1e-7 && (p.z - 20.).abs() < 1e-7);
+        let b = put(&b, id, bevel(4.), Section::Chord, cx);
+        let id = edge(&b, &|p| {
+            (p.y - s).abs() < 1e-7 && (p.z - p.x + s - 16.).abs() < 1e-7
+        });
+        let b = put(&b, id, Size::Radius(mm(1.)), Section::Circle, cx);
+        let id = edge(&b, &|p| (p.y - s).abs() < 1e-7 && (p.z - 20.).abs() < 1e-7);
+        put(&b, id, bevel(d), Section::Chord, cx)
+    };
+    for d in [0.5, 1., 2.] {
+        let b = dress(0., d, cx);
+        let expected = dress(-0.1, d, cx);
+        let mut walls = Vec::new();
+        let mut bevels = Vec::new();
+        for face in b.faces() {
+            let Surface::Plane(p) = face.surface() else {
+                continue;
+            };
+            let n = p.frame().z().as_vec();
+            if n.z.abs() > 0.6 && n.z.abs() < 0.9 {
+                bevels.push(face.id());
+            } else if n.z.abs() < 1e-7 && (p.frame().origin() - Point3::ORIGIN).dot(n).abs() < 1e-7
+            {
+                walls.push(face.id());
+            }
+        }
+        let [a, b2] = bevels[..] else {
+            panic!("two bevels")
+        };
+        assert_eq!(walls.len(), 2);
+        for order in [[a, b2], [b2, a]] {
+            let edit = direct::prepare_with_chamfers(&b, &walls, &order, cx)
+                .unwrap()
+                .apply(Motion::Translate(Vec3::new(-0.1, -0.1, 0.)), cx)
+                .unwrap();
+            let got = &edit.body;
+            assert!((valid(got, cx) - valid(&expected, cx)).abs() < 1e-7);
+            assert_eq!(got.faces().len(), expected.faces().len());
+            assert_eq!(got.edges().len(), expected.edges().len());
+            assert_eq!(got.vertices().len(), expected.vertices().len());
+            for v in expected.vertices() {
+                assert!(
+                    got.vertices()
+                        .any(|w| (v.point() - w.point()).length() < doc.resolution().zone().mm())
+                );
+            }
+            for f in order {
+                assert_eq!(edit.changes.faces.kept(f).len(), 1);
+            }
+        }
+    }
+}

@@ -8,6 +8,7 @@ use super::{AskSize, BlendWhy, Brep, Carried, Done, FaceId, OffsetError, Surface
 use scx_brep::{EdgeId, EdgeShape, Origin, Origins};
 use scx_curve::Curve;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 struct End {
     face: FaceId,
@@ -208,10 +209,13 @@ pub(super) fn restore<K>(b: &Brep, c: &Carried, out: &mut Done<K>) -> Result<(),
 
 // When the adjacent round must follow too, its rail defines the
 // stopping vertex. Restore that round before laying out the bevel.
-pub(super) fn layers<'a>(
-    body: &Brep,
-    carried: &'a [Carried],
-) -> (Cow<'a, [Carried]>, Cow<'a, [Carried]>) {
+pub(super) struct Layers<'a> {
+    pub(super) outer: Cow<'a, [Carried]>,
+    pub(super) middle: Vec<Carried>,
+    pub(super) inner: Cow<'a, [Carried]>,
+}
+
+pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Layers<'a> {
     if let [round, bevel] = carried
         && matches!(round.size, AskSize::Radius(_))
         && matches!(bevel.size, AskSize::Chamfer(_))
@@ -219,10 +223,11 @@ pub(super) fn layers<'a>(
             .iter()
             .any(|end| end.wall == round.face)
     {
-        return (
-            Cow::Borrowed(core::slice::from_ref(bevel)),
-            Cow::Borrowed(core::slice::from_ref(round)),
-        );
+        return Layers {
+            outer: Cow::Borrowed(core::slice::from_ref(bevel)),
+            middle: Vec::new(),
+            inner: Cow::Borrowed(core::slice::from_ref(round)),
+        };
     }
     // A stored blend can sit on a round that follows the same edit. Taking
     // both off in one pass loses the edge between the round and the other
@@ -239,15 +244,14 @@ pub(super) fn layers<'a>(
                 )
         })
     {
-        let ids: std::collections::BTreeSet<_> = carried.iter().map(|c| c.face).collect();
-        let round = |id: FaceId| {
-            ids.contains(&id)
-                && matches!(
-                    body.face(id).map(scx_brep::Face::surface),
-                    Some(Surface::Cylinder(_))
-                )
-        };
-        let depends = |c: &Carried| {
+        let depends = |c: &Carried, ids: &BTreeSet<FaceId>| {
+            let round = |id: FaceId| {
+                ids.contains(&id)
+                    && matches!(
+                        body.face(id).map(scx_brep::Face::surface),
+                        Some(Surface::Cylinder(_))
+                    )
+            };
             if c.supports.iter().any(|&f| f != c.face && ids.contains(&f)) {
                 return true;
             }
@@ -270,23 +274,42 @@ pub(super) fn layers<'a>(
                     })
                 })
         };
-        let top: std::collections::BTreeSet<_> = carried
-            .iter()
-            .filter(|c| depends(c))
-            .map(|c| c.face)
-            .collect();
-        // Only two independent layers. A cycle or a third level cannot
-        // be solved by the single inner pass.
-        if !top.is_empty()
-            && !carried
+        // A chamfer can stop on a round whose own support is a
+        // carried bevel. Use the same dependency rule at every depth,
+        // including stops that are not among the two support planes.
+        let above = |ids: &BTreeSet<FaceId>| -> BTreeSet<FaceId> {
+            carried
                 .iter()
-                .any(|c| c.supports.iter().any(|f| top.contains(f)))
-        {
-            let (outer, inner) = carried.iter().cloned().partition(|c| top.contains(&c.face));
-            return (Cow::Owned(outer), Cow::Owned(inner));
+                .filter(|c| depends(c, ids))
+                .map(|c| c.face)
+                .collect()
+        };
+        let top = above(&carried.iter().map(|c| c.face).collect());
+        if !top.is_empty() {
+            let tips = above(&top);
+            // Only peel independent groups. Leave cycles and deeper
+            // chains to the ordinary joint rebuild.
+            if tips.is_empty() || !carried.iter().any(|c| depends(c, &tips)) {
+                let (nested, inner): (Vec<_>, Vec<_>) =
+                    carried.iter().cloned().partition(|c| top.contains(&c.face));
+                let (outer, middle) = if tips.is_empty() {
+                    (nested, Vec::new())
+                } else {
+                    nested.into_iter().partition(|c| tips.contains(&c.face))
+                };
+                return Layers {
+                    outer: Cow::Owned(outer),
+                    middle,
+                    inner: Cow::Owned(inner),
+                };
+            }
         }
     }
-    (Cow::Borrowed(carried), Cow::Borrowed(&[]))
+    Layers {
+        outer: Cow::Borrowed(carried),
+        middle: Vec::new(),
+        inner: Cow::Borrowed(&[]),
+    }
 }
 
 // The square stop can split the tangent rail between the support
@@ -312,7 +335,7 @@ pub(super) fn uncover(
         sharp,
         asks,
         super::Moves::Turned,
-        (super::Picks::Not, &std::collections::BTreeSet::new()),
+        (super::Picks::Not, &BTreeSet::new()),
         cx,
     )?;
     if let Some(round) = adjacent.pop() {
