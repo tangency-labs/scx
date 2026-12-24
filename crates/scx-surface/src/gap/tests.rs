@@ -4003,7 +4003,11 @@ fn both_ways(p: Point3, c: &Curve, o: (f64, f64), w: f64) -> [(Bracket, u64); 2]
     let q = [Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z)];
     let stop = Stop::new();
     let (mut all, mut few) = (Budget::unlimited(), Budget::unlimited());
-    let field = Nearest { p: q, curve: c };
+    let field = Nearest {
+        p: q,
+        curve: c,
+        fine_point: false,
+    };
     let cuts = cuts_of(o.0, o.1, &knots3(c));
     let a = nearest_from(
         &field,
@@ -4485,6 +4489,7 @@ fn a_pieces_bound_from_its_points_marks_is_its_bound_from_fresh_values() {
         }
         let p = at(&f, 0.5, -0.2, 1.0);
         let field = Nearest {
+            fine_point: false,
             p: [Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z)],
             curve: c,
         };

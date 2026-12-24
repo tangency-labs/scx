@@ -3904,6 +3904,8 @@ pub(crate) fn point_point_gap(a: Point3, b: Point3) -> Result<Bracket, GapError>
 /// allowance never reads a point's lower end that low (row PF5215).
 #[derive(Clone, Copy, Debug)]
 struct Ask {
+    /// An explicit width below the rounding floor of an inner search.
+    fine_point: bool,
     width: f64,
     allowance: Option<f64>,
     enough: Option<f64>,
@@ -3913,6 +3915,7 @@ impl Ask {
     /// Narrowed to `width`, but a bracket whose upper end is at most `enough` ends at once.
     const fn enough(width: f64, enough: Option<f64>) -> Self {
         Self {
+            fine_point: false,
             width,
             allowance: None,
             enough,
@@ -3945,6 +3948,7 @@ impl Ask {
 /// The nearest distance from the points of a box `p` to `curve` over its parameters, as
 /// `sup -d`: a mark is the parameter, so the nearest's place comes back with it.
 struct Nearest<'a> {
+    fine_point: bool,
     p: [Ivl; 3],
     curve: &'a Curve,
 }
@@ -3974,7 +3978,9 @@ impl Field for Nearest<'_> {
         // the open piece still bounds its second derivative. Rounding a
         // distant spline in world coordinates here can keep every child
         // wider than the requested bracket, even at a single parameter.
-        let (lower, d) = if let Curve::Nurbs(n) = self.curve {
+        let (lower, d) = if self.fine_point
+            && let Curve::Nurbs(n) = self.curve
+        {
             let e = sub3(n.point_enclosed_at(t, Approach::Above), self.p);
             let [x, y, z] = e;
             ((x.square() + y.square() + z.square()).lo, norm(e))
@@ -4038,7 +4044,11 @@ fn nearest(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Bracket, f64), Short> {
-    let field = Nearest { p, curve };
+    let field = Nearest {
+        p,
+        curve,
+        fine_point: ask.fine_point,
+    };
     // A guess at the nearest parameter is one more point, not a cut: a point near the
     // nearest at once gives the bracket its lower end, which is what the search otherwise
     // halves towards (where the curves meet, that ends it), and the pieces stay the same.
@@ -4217,11 +4227,10 @@ pub fn point_curve_gap(
     let aim = aim.check()?;
     let r = range(over)?;
     let p = [Ivl::from(point.x), Ivl::from(point.y), Ivl::from(point.z)];
+    let scale = point.x.abs().max(point.y.abs()).max(point.z.abs());
     let width = match aim {
         Aim::Width(w) => w,
-        Aim::Against(_) | Aim::Decide { .. } | Aim::Bound { .. } => {
-            aim.inner(point.x.abs().max(point.y.abs()).max(point.z.abs()))
-        }
+        Aim::Against(_) | Aim::Decide { .. } | Aim::Bound { .. } => aim.inner(scale),
     };
     let undecided = |reached, why| GapError::Undecided { reached, why };
     if matches!(curve, Curve::Line(_)) {
@@ -4246,7 +4255,11 @@ pub fn point_curve_gap(
         Aim::Decide { allowance, .. } => Some(allowance),
         Aim::Width(_) | Aim::Against(_) | Aim::Bound { .. } => None,
     };
+    // Only a direct width request can ask for more than the working
+    // precision at this placement. Keep the same endpoint arithmetic
+    // for decisions and curve pairs as for their piece bounds.
     let ask = Ask {
+        fine_point: width < point_floor(scale),
         width,
         allowance,
         enough: None,
