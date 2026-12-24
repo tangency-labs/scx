@@ -1739,7 +1739,7 @@ fn on_chart_image(
     uv: &UvMap,
     a: &Affine,
 ) -> core::result::Result<Option<OnChart>, CurveError> {
-    let [[p, q], [r, s]] = uv.matrix();
+    let [[_, q], [r, _]] = uv.matrix();
     let Some(chart) = surface.chart() else {
         return Ok(None);
     };
@@ -1754,8 +1754,10 @@ fn on_chart_image(
     let Some((frame, handedness)) = on.chart().frame().transformed(a) else {
         return Ok(None);
     };
-    if matches!(surface, Surface::Plane(_)) && p != s && frame != *chart.frame() {
-        // An anisotropic scale can be diagonal in only one frame.
+    if matches!(surface, Surface::Plane(_)) && frame != *chart.frame() {
+        // Even equal scales in the image plane say nothing about
+        // a shear along its normal acting on the earlier frame.
+        // Rebuild on the placed plane from the actual moved edge.
         return Ok(None);
     }
     let sense = match handedness {

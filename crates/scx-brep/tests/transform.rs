@@ -1638,36 +1638,7 @@ fn an_on_chart_use_survives_a_scale_after_a_rigid_motion() {
         taper,
         body(Kind::Cylinder, 1, 1),
     ] {
-        let mut draft = b.edit();
-        let mut changed = 0;
-        for face in b.faces() {
-            let chart = face.surface().chart().unwrap();
-            let record = draft.face_mut(face.id()).unwrap();
-            for u in record.loops.iter_mut().flat_map(|l| &mut l.uses) {
-                let UseGeom::Pcurve { curve, interval } = &u.geom else {
-                    continue;
-                };
-                let EdgeShape::Curve {
-                    curve: c,
-                    interval: over,
-                } = b.edge(u.edge).unwrap().shape()
-                else {
-                    continue;
-                };
-                if over != interval || !matches!(c, Curve::Line(_)) {
-                    continue;
-                }
-                let ends = [curve.point(over.min()), curve.point(over.max())];
-                let on = scx_curve::OnChart::new(c.clone(), chart, *over, ends).unwrap();
-                u.geom = UseGeom::Pcurve {
-                    curve: Curve2::OnChart(Arc::new(on)),
-                    interval: *over,
-                };
-                changed += 1;
-            }
-        }
-        assert!(changed > 0);
-        let b = draft.finish(&doc()).unwrap().0;
+        let b = chart_lines(&b);
         let t = Affine::translation(Vec3::new(64000., -31000., 17000.));
         for a in [
             t,
@@ -1686,5 +1657,57 @@ fn an_on_chart_use_survives_a_scale_after_a_rigid_motion() {
                 assert_eq!(result.edges().len(), b.edges().len());
             }
         }
+    }
+}
+
+fn chart_lines(b: &Brep) -> Brep {
+    let mut draft = b.edit();
+    let mut changed = 0;
+    for face in b.faces() {
+        let chart = face.surface().chart().unwrap();
+        let record = draft.face_mut(face.id()).unwrap();
+        for u in record.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                continue;
+            };
+            let EdgeShape::Curve {
+                curve: c,
+                interval: over,
+            } = b.edge(u.edge).unwrap().shape()
+            else {
+                continue;
+            };
+            if over != interval || !matches!(c, Curve::Line(_)) {
+                continue;
+            }
+            let ends = [curve.point(over.min()), curve.point(over.max())];
+            let on = scx_curve::OnChart::new(c.clone(), chart, *over, ends).unwrap();
+            u.geom = UseGeom::Pcurve {
+                curve: Curve2::OnChart(Arc::new(on)),
+                interval: *over,
+            };
+            changed += 1;
+        }
+    }
+    assert!(changed > 0);
+    draft.finish(&doc()).unwrap().0
+}
+
+#[test]
+fn a_shear_can_scale_the_placed_sheet_equally_but_not_its_original_chart() {
+    let sheet = chart_lines(&body(Kind::QuadSheet, 0, 1));
+    let turn = Affine::from_axes(Vec3::X, Vec3::Z, -Vec3::Y, Point3::ORIGIN);
+    let shear = Affine::from_axes(
+        Vec3::X * 2.,
+        (Vec3::Y + Vec3::Z) * 2.,
+        Vec3::Z * 2.,
+        Point3::ORIGIN,
+    );
+    let result = moved(&moved(&sheet, &turn).0, &shear).0;
+    for v in sheet.vertices() {
+        assert_eq!(
+            result.vertex(v.id()).unwrap().point(),
+            shear.apply(turn.apply(v.point()))
+        );
     }
 }
