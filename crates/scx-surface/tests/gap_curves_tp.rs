@@ -405,3 +405,32 @@ fn one_arc_at_two_parameters_is_no_gap_apart_within_a_few_thousand_points() {
         }
     }
 }
+
+/// A straight cubic, optionally reparameterised by unequal weights.
+/// Its nearest point is interior at distance exactly one.
+#[test]
+fn a_distant_spline_keeps_a_tight_point_distance() {
+    for x in [0., 630_000., -1_000_000.] {
+        for weights in [None, Some(vec![1., 0.5, 0.5, 1.])] {
+            let y = -x;
+            let c = nurbs(
+                3,
+                &[0., 0., 0., 0., 1., 1., 1., 1.],
+                &[(x, y), (x + 1., y), (x + 2., y), (x + 3., y)],
+                weights,
+            );
+            let width = 2.5e-9;
+            let gap = point_curve_gap(
+                Point3::new(x + 1.15, y + 1., 0.),
+                &c,
+                &over(0., 1.),
+                Aim::Width(width),
+                &mut Budget::new(256),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(gap.lower() <= 1. && 1. <= gap.upper());
+            assert!(gap.upper() - gap.lower() <= width);
+        }
+    }
+}

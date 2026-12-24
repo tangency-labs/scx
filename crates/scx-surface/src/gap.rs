@@ -3970,13 +3970,24 @@ impl Field for Nearest<'_> {
 
     fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, f64), Short> {
         budget.charge(1).map_err(Short::Exhausted)?;
-        let (q, d) = self.q(Ivl::from(t));
+        // Only the value enters the chord at an endpoint. The jet on
+        // the open piece still bounds its second derivative. Rounding a
+        // distant spline in world coordinates here can keep every child
+        // wider than the requested bracket, even at a single parameter.
+        let (lower, d) = if let Curve::Nurbs(n) = self.curve {
+            let e = sub3(n.point_enclosed_at(t, Approach::Above), self.p);
+            let [x, y, z] = e;
+            ((x.square() + y.square() + z.square()).lo, norm(e))
+        } else {
+            let (q, d) = self.q(Ivl::from(t));
+            (q.f.lo, d)
+        };
         Ok((
             Bracket {
                 lower: -d.hi,
                 upper: -d.lo.max(0.0),
             },
-            q.f.lo,
+            lower,
         ))
     }
 

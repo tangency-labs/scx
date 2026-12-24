@@ -21,6 +21,7 @@
 //!
 //! [`Ivl`]: scx_num::interval::Ivl
 
+use scx_num::interval::Ivl;
 use scx_num::trig::Ranged;
 
 use crate::basis::{FULL, SMALL};
@@ -69,9 +70,9 @@ impl<const D: usize> NurbsCurve<D> {
             join,
             |u, span| {
                 if self.degree() < SMALL {
-                    self.point_span::<T, SMALL>(u, span)
+                    self.point_span::<T, SMALL>(u, span, false)
                 } else {
-                    self.point_span::<T, FULL>(u, span)
+                    self.point_span::<T, FULL>(u, span, false)
                 }
             },
             |s0, s1| self.run_hull::<T, 0>(s0, s1).map(|j| j.0),
@@ -462,7 +463,7 @@ impl<const D: usize> NurbsCurve<D> {
         if K > 1 || self.weights().is_some() {
             return None;
         }
-        T::from_ivl(scx_num::interval::Ivl::from(0.0))?;
+        T::from_ivl(Ivl::from(0.0))?;
         let first = s0.checked_sub(self.degree())?;
         if let Some((p, d1)) = match self.run_boxes(s0, s1) {
             crate::run_tree::Run::Boxes(b) => Some(b),
@@ -504,15 +505,44 @@ impl<const D: usize> NurbsCurve<D> {
         Some((point, d))
     }
 
+    /// Enclose a single point, accumulating the basis sum about a nearby
+    /// control point even at a singleton parameter. This keeps the
+    /// roundoff in a distance search local on a translated curve.
+    /// At a knot only the piece selected by `side` contributes.
+    #[must_use]
+    pub fn point_enclosed_at(&self, u: f64, side: Approach) -> [Ivl; D] {
+        if !u.is_finite() {
+            return [Ivl::undefined(); D];
+        }
+        let span = self.knot_vector().span_of(u, side);
+        let t = Ivl::from(u);
+        let value = if self.degree() < SMALL {
+            self.point_span::<Ivl, SMALL>(t, span, true)
+        } else {
+            self.point_span::<Ivl, FULL>(t, span, true)
+        };
+        value.unwrap_or_else(|| [Ivl::undefined(); D])
+    }
+
     /// `C(u)` on the piece `span`, with scratch width `N > p`: [`NurbsCurve::point`]'s
     /// `point_n` over `T`.
-    fn point_span<T: Ranged, const N: usize>(&self, u: T, span: usize) -> Option<[T; D]> {
+    fn point_span<T: Ranged, const N: usize>(
+        &self,
+        u: T,
+        span: usize,
+        local_sum: bool,
+    ) -> Option<[T; D]> {
         let p = self.degree();
         let zero = T::lift(0.0);
         let mut n = [zero; N];
         values_over(self.knot_vector().window(span)?, u, &mut n);
         let local = span - p..=span;
-        let o = origin(u, self.points().get(local.clone())?);
+        let points = self.points().get(local.clone())?;
+        let o = if local_sum {
+            derivative_origin(points)
+        } else {
+            origin(u, points)
+        };
         let mut c = [zero; D];
         let (Some(weighted), Some(weights)) = (self.weighted_points(), self.weights()) else {
             for (&alpha, q) in n.iter().zip(self.points().get(local)?) {
