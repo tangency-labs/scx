@@ -727,15 +727,17 @@ mod wedge;
 /// On a cylinder, pulling a space curve's box back through a rotated frame can
 /// overstate the axial range by more than the gap to a cap. The extended cylinder
 /// then meets the cap plane beyond the trim. Request the region enclosure for
-/// these charted curves too. Ordinary angle and line trims keep their box.
+/// these charted curves against a plane only. Changing the domain
+/// against another curved surface can move a branch endpoint at a
+/// contact or a pole. Preserve those domains and ordinary line trims.
 /// perf: the pcurve extents are cached per face.
-fn asked_box(f: Face<'_>) -> Option<Extent2d> {
+fn asked_box(f: Face<'_>, against_plane: bool) -> Option<Extent2d> {
     let bx = f.uv_box()?;
     // a turn is 1 in both directions; past it by more than its rounding
     let past = |w: f64| w - 1.0 > 1e-9;
     let loose = match f.surface() {
         Surface::Cone(_) => true,
-        Surface::Cylinder(_) => f.uses().any(|u| {
+        Surface::Cylinder(_) if against_plane => f.uses().any(|u| {
             matches!(
                 u.geom(),
                 UseGeom::Pcurve {
@@ -2193,8 +2195,12 @@ fn pair<'n, 'b: 'n>(
         allowed: Length::from_mm(allowed),
         why,
     };
-    let (Some(ea), Some(eb), Some(ba), Some(bb)) = (asked_box(a), asked_box(b), bounds_a, bounds_b)
-    else {
+    let (Some(ea), Some(eb), Some(ba), Some(bb)) = (
+        asked_box(a, matches!(b.surface(), Surface::Plane(_))),
+        asked_box(b, matches!(a.surface(), Surface::Plane(_))),
+        bounds_a,
+        bounds_b,
+    ) else {
         out.undecided.push(open(Why::Enclosure));
         return Ok(());
     };
