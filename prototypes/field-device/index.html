@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SCX · Field studio</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1219;color:#eaf0f1;font:14px 'Segoe UI',sans-serif}
+main{height:100dvh;display:grid;grid-template-rows:68px 1fr 48px}header,footer,nav,.line{display:flex;align-items:center;gap:14px}
+header,footer{padding:0 3vw;border-bottom:1px solid #2c3942;justify-content:space-between}
+header strong{font-size:23px;letter-spacing:-1px;font-style:italic}header span{color:#a1b0ba;border-left:1px solid #3e4954;padding-left:15px}
+footer{border-top:1px solid #2c3942;color:#97a9b2;font:12px Consolas,monospace}#status{color:#88dbcf}
+section{display:grid;grid-template-columns:minmax(0,1fr) 285px;min-height:0}
+aside{padding:21px 24px;border-left:1px solid #2c3942;overflow:auto}#stage{position:relative;overflow:hidden;background:radial-gradient(ellipse at center,#213440 0%,#111d28 57%,#0b1219)}
+#stage:before{content:"";position:absolute;inset:0;background:radial-gradient(#607d883d .8px,transparent 1px) 50% 50% / 24px 24px}
+canvas{position:absolute;width:100%;height:100%;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+h1{font-size:clamp(24px,3vw,44px);font-weight:450;letter-spacing:-1.6px;margin:5px 0}
+.tag,label{font:11px Consolas,monospace;letter-spacing:1.4px;color:#96b2c1;text-transform:uppercase}
+.tag{color:#72dcca}#caption,#help{position:absolute;left:4%;top:5%;pointer-events:none}#help{top:auto;bottom:5%;font-size:12px;color:#a5b6c0}
+button,select{font:inherit;color:inherit;background:#192731;border:1px solid #324651;border-radius:7px;padding:9px 12px;cursor:pointer}
+button:hover,select:hover{border-color:#71ccbd}button:disabled{opacity:.55;cursor:wait}
+select,aside>button,input[type=range]{width:100%}select{margin:10px 0 24px}
+nav{gap:6px;margin:10px 0 25px}nav button{flex:1;font-size:13px;padding:8px}
+.line{justify-content:space-between}output{color:#ffbf76;font-family:Consolas,monospace}
+input{accent-color:#80dfce}input[type=range]{margin:14px 0 20px}
+aside>button{margin:9px 0}#check{background:#95e6d5;color:#092522;font-weight:600}
+hr{border:0;border-top:1px solid #2c3942;margin:15px 0}
+p{font-size:13px;color:#9eafb9;line-height:1.6}pre{white-space:pre-wrap;color:#a4e1d6;font-size:12px;line-height:1.55}
+#problem{position:absolute;left:5%;right:5%;top:33%;color:#ffc587;background:#151f29;white-space:pre-wrap;max-height:60%;overflow:auto}
+@media(max-width:750px){section{grid-template-columns:1fr;grid-template-rows:minmax(310px,53vh) auto}main{height:auto}header span,#help,footer span:last-child{display:none}aside{border-top:1px solid #2c3942}header,footer{padding:0 5vw}}
+</style></head><body><main>
+<header><div class="line"><strong>SCX</strong><span>Field studio</span></div><div id="status">Connecting to WebGPU…</div></header>
+<section><div id="stage"><canvas></canvas><div id="caption"><div class="tag" id="kind">Implicit surface</div><h1 id="name">Delta wing</h1></div>
+<div id="help">Drag to orbit &nbsp;·&nbsp; Scroll to zoom &nbsp;·&nbsp; Double-click to reset</div>
+<pre hidden id="problem"></pre></div>
+<aside><label for="fixture">Field graph</label><select id="fixture"><option>Delta wing</option><option>Boolean study</option></select>
+<label>Camera</label><nav><button id="iso">Iso</button><button id="top">Top</button><button id="edge">Side</button></nav>
+<div class="line"><label for="cut">Section · Y</label><output id="value">Off</output></div>
+<input type="range" min="-100" max="100" value="100" id="cut">
+<div class="line"><span>Surface grid</span><input type="checkbox" id="grid" checked aria-label="Surface grid"></div>
+<hr><label for="quality">Ray samples</label><select id="quality"><option>96</option><option>192</option><option selected>384</option></select>
+<button id="check" disabled>Run GPU checks</button><pre id="report" aria-live="polite"></pre>
+<p>Sampled preview in millimeters. Thin features can disappear between samples. Pink marks invalid evaluations.</p>
+</aside></section><footer><span id="stats">Waiting for adapter</span><span>SCX &nbsp; / &nbsp; f32 &nbsp; / &nbsp; WGSL</span></footer>
+</main><script>
+"use strict";
+const vectors=/*VECTORS*/;
+const surface=`/*surface.wgsl*/`;
+/*test.js*/
+/*studio.js*/
+</script></body></html>
