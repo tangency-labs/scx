@@ -3500,6 +3500,23 @@ pub(crate) fn refine(
                         if cap.is_some() && inner_sides_short(&c, chord.mm()) {
                             continue;
                         }
+                        // An interior point cannot shorten a fixed chord.
+                        // When a failing triangle already has an interior
+                        // corner closer than the boundary side's sag,
+                        // bisect that side on both incident faces.
+                        if round > 0 && cap.is_none() && s.cut_folds && s.unresolved.is_empty() {
+                            let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
+                            for (p, q, r) in [(t0, t1, t2), (t1, t2, t0), (t2, t0, t1)] {
+                                if s.mesh.get(r as usize).is_some_and(Option::is_none)
+                                    && let Some(ends) = crate::shape::cuttable(s, p, q, zone)
+                                    && on.binary_search(&[p.min(q), p.max(q)]).is_ok()
+                                    && sags_past(s, surface, [p, q], s.at.get(r as usize).copied())
+                                        .ok_or_else(lost)?
+                                {
+                                    cuts.push(ends);
+                                }
+                            }
+                        }
                         // A fold against a crease needs the chord split (PF2880). The same
                         // obstruction can persist on a forward-facing patch after a centroid
                         // round: more centroids approach the chord without changing it.

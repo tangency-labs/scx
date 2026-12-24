@@ -979,18 +979,36 @@ fn runs(t: [u32; 3], p: u32, q: u32) -> bool {
 #[test]
 fn a_thin_bridge_between_round_openings_needs_shorter_shared_chords() {
     let b = read(include_str!("data/neighbouring_round_openings.txt"));
-    let (area, volume) = measure(&b);
+    check_chords(&b, &[0.05, 0.025, 0.01, 0.05]);
+}
+
+/// Radius 10 at z = 0, unit slope, clipped below a plane inclined
+/// 0.05 radians about a horizontal direction, with a clearance of
+/// 0.003 at the closest point of the lower rim. The ellipse stays
+/// separate from the circle. Refining only the interior used to
+/// repeat a centroid against a chord of the ellipse.
+#[test]
+fn a_shallow_conical_band_needs_both_sides_of_the_chord_cut() {
+    let b = read(include_str!("data/shallow_conical_band.txt"));
+    check_chords(&b, &[0.05, 0.025, 0.01, 0.005, 0.05]);
+}
+
+fn check_chords(b: &Brep, chords: &[f64]) {
+    let (area, volume) = measure(b);
     let mut cache = scx_tess::DisplayCache::default();
-    for chord in [0.05, 0.025, 0.01, 0.05] {
+    for &chord in chords {
         let spec = TessSpec::new(mm(chord), b.resolution()).unwrap();
         let (display, stats) = scx_tess::display_mesh_cached(
-            &b,
+            b,
             &spec,
             &mut cache,
             &mut Budget::unlimited(),
             &Stop::new(),
         )
         .unwrap();
+        let cold =
+            scx_tess::display_mesh(b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert_eq!(cold.0, display);
         assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
         assert!(stats.lenient.is_empty());
         for f in b.faces() {
@@ -1011,7 +1029,7 @@ fn a_thin_bridge_between_round_openings_needs_shorter_shared_chords() {
             ..Mesh::default()
         };
         sound(&shown, chord, area, volume);
-        sound(&mesh(&b, &spec).unwrap(), chord, area, volume);
+        sound(&mesh(b, &spec).unwrap(), chord, area, volume);
     }
 }
 
