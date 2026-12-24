@@ -2729,6 +2729,80 @@ fn a_circle_off_a_cone_is_not_taken_for_its_parallel() {
     }
 }
 
+/// A quarter of the unit sphere, pole to pole, whose first side is a circle that starts at the
+/// south pole and ends `d` = 1.6e-5 beside the north one: past the zone (1e-5), within the sum
+/// (2e-5), so near enough to stand for the meridian at `u = 0`. It ends a quarter turn round
+/// the pole from that meridian, and its vertex there decides the form:
+///
+/// - with no record the vertex stands clear of the pole. The other side leaves it along the
+///   meridian at a quarter turn, so the circle must end there too: it is fitted;
+/// - recorded 1.7e-5 it reaches the pole. A collapsed edge makes the quarter turn, so the
+///   circle must end on the pole: it is the meridian, where a fit would stop short.
+#[test]
+fn a_circle_beside_a_pole_is_the_meridian_only_where_its_vertex_reaches_the_pole() {
+    let (d, half_turn) = (1.6e-5, core::f64::consts::PI);
+    let ball = Surface::Sphere(Sphere::new(Frame::WORLD, mm(1.0), FWD).unwrap());
+    let south = Point3::new(0.0, 0.0, -1.0);
+    let end = Point3::new(0.0, fmath::sin(d), fmath::cos(d));
+    // The circle whose diameter runs from the south pole to the end, by way of +x.
+    let half = (south - end) * 0.5;
+    let beside = Curve::Circle(
+        Circle::new(
+            Frame::new(end + half, half.cross(Vec3::X), half).unwrap(),
+            mm(half.length()),
+            FWD,
+        )
+        .unwrap(),
+    );
+    assert!((beside.point(0.0) - south).length() < 1e-15);
+    assert!((beside.point(half_turn) - end).length() < 1e-15);
+    assert!(beside.point(FRAC_PI_2).x > 0.9);
+    let side = mer_at(Frame::WORLD, FRAC_PI_2);
+    for merged in [false, true] {
+        let (mut dr, _) = solid();
+        let bottom = vertex(&mut dr, south);
+        let mut top = VertexRecord::new(end);
+        if merged {
+            top.accuracy = Accuracy::new(mm(1.7e-5)).map(|acc| {
+                let basis = Basis::Measured;
+                Arc::new(Recorded { acc, basis })
+            });
+        }
+        let top = dr.add_vertex(top).unwrap();
+        let first = edge(&mut dr, beside.clone(), span(0.0, half_turn), [bottom, top]);
+        let to = if merged { FRAC_PI_2 } else { FRAC_PI_2 - d };
+        let up = edge(&mut dr, side.clone(), span(-FRAC_PI_2, to), [bottom, top]);
+        let mut turn = |v| {
+            dr.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+                .unwrap()
+        };
+        let mut uses = vec![(turn(bottom), FWD), (up, FWD)];
+        if merged {
+            uses.push((turn(top), FWD));
+        }
+        uses.push((first, REV));
+        let (_, fitted) = dr
+            .fitted_loops(
+                &ball,
+                &[uses],
+                &[],
+                &doc(),
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|err| panic!("merged {merged}: {err:?}"));
+        let f = *fitted
+            .iter()
+            .find(|f| f.edge == first)
+            .unwrap_or_else(|| panic!("merged {merged}: {fitted:?}"));
+        // The meridian is an exact form, no fits, and stands `d` off the circle at its end; a
+        // fit follows the circle.
+        assert_eq!(f.fits == 0, merged, "{f:?}");
+        assert_eq!(f.bound >= d * (1.0 - 1e-6), merged, "{f:?}");
+    }
+}
+
 /// Half a cone round its apex: the face between two rulings half a turn apart, its base
 /// arc and its apex's collapsed edge. The pole pass runs half a turn, which rounds to a whole
 /// period either way ([`f64::round`] of a half): where its side of the pole's line was read

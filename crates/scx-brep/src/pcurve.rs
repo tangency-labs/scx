@@ -71,7 +71,7 @@ use scx_nurbs::fit::FitError;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    Aim, Bracket, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
+    Aim, Bracket, Closest, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
     PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
     flat_projection, is_chart_image, lifts_in_kind, pcurve_edge_gap, pcurve_edge_gap_then,
     pcurve_gap_route, pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing,
@@ -1296,7 +1296,10 @@ impl Draft {
                                     PcurveError::NoClosedForm { .. }
                                         if matches!(curve, Curve::Circle(_)) =>
                                     {
-                                        fitter.near(edge, curve, surface, interval, target)
+                                        let held = [view.start(), view.end()].map(|v| {
+                                            v.map(|v| (v.point(), reach(v.accuracy(), zone)))
+                                        });
+                                        fitter.near(edge, curve, surface, interval, target, held)
                                     }
                                     _ => None,
                                 };
@@ -3304,6 +3307,71 @@ fn ends_at_pole(surface: &Surface, curve: &Curve, interval: Extent1d, reach: f64
         .any(|p| ends.iter().any(|e| e.distance(p.point) <= reach))
 }
 
+/// Whether `pc`, a form standing off `curve` by up to D10's sum (`t`'s reach and zone) at the
+/// same parameters, moves an end of it that stands beside a pole of `surface` further round
+/// the pole than a loop's joint there can take up.
+///
+/// A form off its curve by less than the sum closes a loop in space wherever it ends. Beside a
+/// pole it need not close it in uv: an end 2e-5 from a ball's pole, moved 1.6e-5, stands an
+/// eighth of a turn round it, and `joint` holds the two uses there to the surface's larger speed.
+/// So an end is held to the same measure: its uv gap from the curve's own foot, taken to space
+/// by that speed, within the sum, the use's own part of the joint's budget.
+///
+/// An end whose vertex (`held`, each end's point and reach) reaches the pole is at it, however
+/// far beside it the curve stops: a merge that took a cube's corner and a ball's pole for one
+/// vertex records how far apart they stood. The collapsed edge there makes the turn, and the
+/// form must end on the pole for it, where a fit would stop short. An end with no vertex is at
+/// the pole within the zone. An end farther off than the budget of a joint of two such uses,
+/// each with its bound (the sum), its edge's reach and its vertex's zone, is held in space
+/// alone (`joint_off_pole`).
+// perf: two curve points per use; a foot, a lift and a jet only for an end beside a pole.
+fn turns_beside_pole(
+    surface: &Surface,
+    curve: &Curve,
+    pc: &Curve2,
+    interval: Extent1d,
+    t: Target,
+    held: [Option<(Point3, f64)>; 2],
+) -> bool {
+    let sum = t.re + t.zone;
+    let budget = 2.0 * (sum + t.re + t.zone);
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    let ends = [interval.min(), interval.max()];
+    ends.into_iter().zip(held).any(|(s, held)| {
+        let p = curve.point(s);
+        let (vertex, reach) = held.unwrap_or((p, t.zone));
+        let beside = poles(surface)
+            .into_iter()
+            .flatten()
+            .any(|pole| p.distance(pole.point) <= budget && vertex.distance(pole.point) > reach);
+        if !beside {
+            return false;
+        }
+        let closest = match surface {
+            Surface::Sphere(k) => k.closest(p),
+            Surface::Cone(k) => k.closest(p),
+            Surface::Torus(k) => k.closest(p),
+            // No other kind has both a near form and a pole.
+            _ => return false,
+        };
+        // On the axis every angle is the end's own.
+        let Closest::One(foot) = closest else {
+            return false;
+        };
+        let end = pc.point(s);
+        let gap = end - foot.at;
+        let m = whole(gap, periods);
+        let du = gap.x - m[0] * periods[0].unwrap_or(0.0);
+        let dv = gap.y - m[1] * periods[1].unwrap_or(0.0);
+        let jet = surface.jet::<1>(end, [Approach::Above; 2]);
+        let len =
+            |d: Option<scx_num::vector3d::Vec3>| d.map_or(0.0, scx_num::vector3d::Vec3::length);
+        let speed = len(jet.get(1, 0)).max(len(jet.get(0, 1)));
+        du.abs().max(dv.abs()) * speed > sum
+    })
+}
+
 /// The surface's poles: a sphere's two, a cone's apex, a horn torus's touch on its axis.
 pub(crate) fn poles(surface: &Surface) -> [Option<Pole>; 2] {
     match surface {
@@ -4502,8 +4570,10 @@ impl Fitter<'_> {
     /// tolerance at every sample but with no form on the surface, off its nearest exact
     /// form by more than `NEAR` (PF2899: a ball's seam on a ball 5.623e-6 beside it, the
     /// meridian's gap the centres' distance). The writer picks this from that cause up
-    /// front; it is not tried after a projection. `None` where there is no such circle or
-    /// its gap is not certified within the sum; the caller fits.
+    /// front; it is not tried after a projection. `None` where there is no such circle, where
+    /// it would turn an end beside a pole ([`turns_beside_pole`], asked before the gap's
+    /// search), or where its gap is not certified within the sum; the caller fits. `held` is
+    /// the point and reach of the vertex at each end of `interval`.
     fn near(
         &mut self,
         edge: EdgeId,
@@ -4511,11 +4581,15 @@ impl Fitter<'_> {
         surface: &Surface,
         interval: Extent1d,
         t: Target,
+        held: [Option<(Point3, f64)>; 2],
     ) -> Option<Fit> {
         if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
             return Some(done.clone());
         }
         let pc = scx_surface::near_form(curve, surface, interval, Length::from_mm(t.re + t.zone))?;
+        if turns_beside_pole(surface, curve, &pc, interval, t, held) {
+            return None;
+        }
         self.certified(edge, curve, surface, interval, pc, t)
     }
 
