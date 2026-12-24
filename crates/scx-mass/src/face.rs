@@ -1960,6 +1960,44 @@ pub(crate) const FIRST_WORK: u64 = 200_000;
 /// ([`InnerError::Noise`]): such a wall took 486 million to give up, and half a million after.
 const ANY_FIRST_WORK: u64 = 50 * FIRST_WORK;
 
+/// Evaluate a spline trim in the chart's own frame on a stalled face. A point
+/// near an angular seam can otherwise round onto the seam or either side of it
+/// as the basis sum rounds at world scale. Keep the lift, parameters, weights
+/// and axes. Each subtraction must be exact and keep or reduce the magnitude.
+fn local_trim(curve: &Curve2) -> Option<Curve2> {
+    let Curve2::OnChart(on) = curve else {
+        return None;
+    };
+    let Curve::Nurbs(c) = on.curve() else {
+        return None;
+    };
+    let chart = on.chart();
+    let frame = chart.frame();
+    let o = frame.origin();
+    if o == Point3::ORIGIN {
+        return None;
+    }
+    let (moved, off) = c.less([o.x, o.y, o.z]).ok()?;
+    if off != 0.0
+        || moved
+            .points()
+            .iter()
+            .flatten()
+            .zip(c.points().iter().flatten())
+            .any(|(q, x)| q.abs() > x.abs())
+    {
+        return None;
+    }
+    let axes =
+        scx_num::frame::Frame::from_axes(Point3::ORIGIN, frame.x().as_vec(), frame.z().as_vec())
+            .ok()?;
+    let local = scx_curve::Chart::new(axes, chart.sense(), chart.kind()).ok()?;
+    let carried = on
+        .carried(Curve::Nurbs(Arc::new(moved)), local, |uv| uv)
+        .ok()?;
+    Some(Curve2::OnChart(Arc::new(carried)))
+}
+
 /// The face's `set` integrals about its reference, each piece held to `accuracy / 10`.
 ///
 /// Where the coordinates' own rounding (`eps` of the distance from the origin, over the
@@ -2290,6 +2328,20 @@ fn attempt(
     let rail = (set != Set::Area && pieces.iter().any(|p| p.strip.is_some()))
         .then(|| near.rail(surface, shift));
     for (p, (_, len)) in pieces.iter().zip(&sampled) {
+        let moved = match p.path {
+            Path::Curve { curve, .. } if inner_error == InnerError::Noise || reported > 0.0 => {
+                local_trim(curve)
+            }
+            _ => None,
+        };
+        let mut piece = *p;
+        if let Some(curve) = &moved {
+            piece.path = Path::Curve {
+                curve,
+                sign: p.sign(),
+            };
+        }
+        let p = &piece;
         let mut ends = vec![p.lo, p.hi];
         ends.extend(p.breaks());
         // The crossings are searched span by span (the pin's `trim_curve_breaks`); the
@@ -2666,6 +2718,61 @@ mod tests {
     use super::*;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
+
+    /// A rational quarter circle starts at the seam of a translated cylinder.
+    /// A small positive angle gets lost if the world point rounds onto the seam
+    /// before subtracting the chart origin.
+    #[test]
+    fn a_charted_spline_keeps_the_side_of_a_far_cylinder_seam() {
+        use scx_curve::{Chart, ChartKind};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+
+        let frame = Frame::from_axes(
+            Point3::new(0.0, -262_144.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let chart = Chart::new(
+            frame,
+            Sense::Forward,
+            ChartKind::Cylinder {
+                radius: Length::from_mm(1.0),
+            },
+        )
+        .unwrap();
+        let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let points = vec![
+            [1., -262_144., 0.],
+            [1., -262_143., 0.],
+            [0., -262_143., 0.],
+        ];
+        let weights = vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0];
+        let spline = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        let trim = OnChart::new(
+            Curve::Nurbs(Arc::new(spline)),
+            chart,
+            Extent1d::new(0., 1.).unwrap(),
+            [
+                Point2::new(0., 0.),
+                Point2::new(core::f64::consts::FRAC_PI_2, 0.),
+            ],
+        )
+        .unwrap();
+        let lifted = Curve2::OnChart(Arc::new(trim.shifted([1.0, 0.0]).unwrap()));
+        let curve = Curve2::OnChart(Arc::new(trim));
+        let local = local_trim(&curve).unwrap();
+        let t = 1e-12;
+        let jet = local.jet::<1>(t, Approach::Above);
+        let expected = core::f64::consts::FRAC_PI_2;
+        assert!((jet.point.x - expected * t).abs() < f64::EPSILON, "{jet:?}");
+        assert!((jet.d[0].x - expected).abs() < 1e-10);
+        assert_eq!(jet.point.y, 0.0);
+        let shifted = local_trim(&lifted).unwrap();
+        assert!((shifted.point(0.5).x - local.point(0.5).x - core::f64::consts::TAU).abs() < 1e-14);
+    }
 
     /// PF2015: a face whose trim reaches a crease knot at its extent's end (the thickened hood
     /// corner's offset face, along its net's last knot `u = 1`) bounds its windows' cell with
