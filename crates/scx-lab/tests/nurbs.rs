@@ -187,6 +187,32 @@ fn fillet_top_rounds_the_four_edges_of_the_boxs_top() {
     );
 }
 
+/// PF5973: the union of two crossing cylinders, the round's input, has a cylinder face whose
+/// loops sit either side of its seam (its uv box past one turn). The twin converts it too,
+/// over one whole period closed across its ends: every face NURBS, nothing kept, and the
+/// volume and area of the union as built.
+#[test]
+fn a_face_past_one_turn_is_converted_exactly() {
+    let off = load(TWO_CYLINDERS, &Point::new()).unwrap_or_else(|e| unreachable!("{}", e.message));
+    let on = load(TWO_CYLINDERS, &at(&[("nurbs", "on")]))
+        .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let inputs = final_inputs(&on, Mode::Sample).unwrap_or_else(|e| unreachable!("{e:?}"));
+    assert_eq!(inputs.len(), 1);
+    let (_, converted, report) = &inputs[0];
+    assert!(report.inexact.is_empty(), "{report:?}");
+    assert_eq!(report.exact, report.faces, "{report:?}");
+    let kinds = surfaces(converted);
+    assert_eq!(kinds.keys().collect::<Vec<_>>(), ["nurbs"], "{kinds:?}");
+    let (built, _) = blend_targets(&off, 3, Mode::Sample).unwrap_or_else(|e| unreachable!("{e:?}"));
+    let ((v0, _), (a0, _)) = measures(&built);
+    let (v, a) = measures(converted);
+    near("union volume", v, v0);
+    near("union area", a, a0);
+    // and the converted union is the union as built, sampled both ways
+    let d = scx_lab::deviation::deviation(&built, converted);
+    assert!(d.same(), "{}", d.json().line());
+}
+
 /// The shape comparison reads geometry, not kinds: a body and its NURBS twin are the same
 /// shape; a body and one 1e-3 mm larger are not.
 #[test]

@@ -1675,10 +1675,6 @@ fn to_nurbs(m: &Made, node: usize) -> Result<(Made, Converted), String> {
                 f.to_string(),
                 "kept: the face has no bounded uv box".to_string(),
             )),
-            scx_bodyq::Kept::PastTurn => c.inexact.push((
-                f.to_string(),
-                "kept: the face's uv box runs past one turn".to_string(),
-            )),
         }
     }
     // scx's twin rewrites surfaces only: the edges keep their curves
