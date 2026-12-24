@@ -66,7 +66,7 @@ pub(super) fn event(
     id: FaceId,
     p: Point3,
     n: Vec3,
-    d: f64,
+    (d, destination): (f64, Point3),
     moving: Option<(FaceId, Point3)>,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Event> {
@@ -100,11 +100,24 @@ pub(super) fn event(
     if ends.is_empty() {
         return None;
     }
+    let noise = (EPS * r).min(zone * 1e-6);
+    let slack = |x: Point3, n: Vec3| {
+        // Translating a bar rounds the centre of each disk to world
+        // coordinates before the support comparison. Account for one
+        // representable step projected onto the normal, never a full
+        // zone. A large translation along the flat must not count.
+        let step = |t: f64| t.abs().next_up() - t.abs();
+        let spacing = step(x.x) * n.x.abs() + step(x.y) * n.y.abs() + step(x.z) * n.z.abs();
+        noise.max(spacing.min(zone * 1e-4))
+    };
     // The same contact can occur in a later edit of the cap alone.
     // If its disk loses an oblique flat's chord, evaluate the flat
     // against the moved disk with its own support held still.
     if moving.is_none() && d > zone && axis.cross(n).length() <= EPS {
-        let centre = o + axis * ((p - o).dot(n) / axis.dot(n));
+        // Use the same final disk and support comparison as below.
+        // Subtracting the stroke from an already rounded centre can
+        // classify the same contact differently after a translation.
+        let centre = o + axis * ((destination - o).dot(n) / axis.dot(n));
         for &side in &ends {
             let (q, m) = outward_plane(b.face(side)?)?;
             if m.dot(n) < -EPS
@@ -114,15 +127,14 @@ pub(super) fn event(
                     q,
                     m,
                     r * axis.cross(m).length(),
-                    -d * m.dot(n),
-                    EPS * r,
+                    0.,
+                    slack(centre, m),
                 )
             {
                 return Some(Event::PastFlat(side));
             }
         }
     }
-    let noise = (EPS * r).min(zone * 1e-6);
     let mut caps = [None; 2];
     let mut original = None;
     for g in b.faces() {
@@ -189,14 +201,7 @@ pub(super) fn event(
         if !h.is_finite() || h >= span {
             return None;
         }
-        // Translating a bar rounds the centre of each disk to world
-        // coordinates before the subtraction above. Account for one
-        // representable step projected onto the normal, never a full
-        // zone. A large translation along the flat must not count.
-        let step = |t: f64| t.abs().next_up() - t.abs();
-        let spacing = step(x.x) * n.x.abs() + step(x.y) * n.y.abs() + step(x.z) * n.z.abs();
-        let slack = noise.max(spacing.min(zone * 1e-4));
-        let reached = at_support(x, p, n, span, d, slack);
+        let reached = at_support(x, p, n, span, d, slack(x, n));
         gone &= reached;
         change |= ends.contains(&cap) && reached;
     }

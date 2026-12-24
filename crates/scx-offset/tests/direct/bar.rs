@@ -634,3 +634,41 @@ fn a_moving_cap_and_flat_lose_the_chord_at_their_final_station() {
         assert!((valid(&done.body, cx) - volume_between(s.abs(), h, -8.5 - h, 8.5)).abs() < 1e-6);
     }
 }
+
+#[test]
+fn an_end_reaches_a_stationary_flat_at_the_same_point_on_a_distant_bar() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let s = scx_num::fmath::sin(0.04);
+    let c = (1. - s * s).sqrt();
+    let (bar, side) = bar(s, cx);
+    let cap = bar
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(t)
+        if t.frame().z().as_vec().z.abs() > 0.99 && t.frame().origin().z < -8.)
+        })
+        .unwrap()
+        .id();
+    let h = 0.1 * c;
+    let d = 11. * c - 10.5 - (8.5 + h) * s;
+    for at in [0., 630000., 1000000.] {
+        let mut draft = bar.edit();
+        draft
+            .transform(
+                &Affine::translation(Vec3::new(at, -0.35 * at, 1.1 * at)),
+                &doc,
+            )
+            .unwrap();
+        let b = draft.finish(&doc).unwrap().0;
+        let first = direct::move_faces(&b, &[side], Motion::Offset(mm(d)), cx).unwrap();
+        let end = first.changes.faces.kept(cap);
+        for (by, edges) in [(h - 0.0025, 12), (h, 11), (h + 0.0025, 9)] {
+            let made = direct::move_faces(&first.body, &end, Motion::Offset(mm(by)), cx).unwrap();
+            let g = &made.body;
+            assert_eq!(g.edges().len(), edges, "{at} {by}");
+            assert!((valid(g, cx) - volume_between(s, d, -8.5 - by, 8.5)).abs() < 1e-5);
+        }
+    }
+}

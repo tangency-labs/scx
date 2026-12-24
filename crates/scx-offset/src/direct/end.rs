@@ -383,8 +383,12 @@ fn with_cap(
         Some(_) => return Ok(None),
         None => None,
     };
+    let destination = match moved {
+        Some(Surface::Plane(t)) => t.frame().origin(),
+        _ => p + n * d,
+    };
     let event = scan(cx, &mut budget, |tick| {
-        flat::event(b, id, p, n, d, moving, tick)
+        flat::event(b, id, p, n, (d, destination), moving, tick)
     })?;
     if cap.is_some()
         && !matches!(
