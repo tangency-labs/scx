@@ -1420,3 +1420,22 @@ fn an_incomplete_chain_diagnosis_shares_the_heal_budget() {
         Err(LocalError::Stopped)
     );
 }
+
+#[test]
+fn cap_separation_is_strict_through_contact_and_respects_the_band() {
+    let cap = Frame::new(Point3::new(0., 0., 8.), Vec3::Z, Vec3::X).unwrap();
+    let apart = |height, tol| {
+        let other = Frame::new(Point3::new(0., 0., height), -Vec3::Z, Vec3::X).unwrap();
+        super::cap_misses_plane(Point3::ORIGIN, 10., &cap, false, &other, tol).is_some()
+    };
+    // The test direction is 2Z and its support is 20.
+    assert!(!apart(9., 0.));
+    assert!(!apart(12., 0.));
+    assert!(!apart(12.000001, 1e-6));
+    assert!(apart(12.001, 1e-6));
+    let contact = Frame::new(Point3::new(6., 0., 0.), Vec3::X, Vec3::Y).unwrap();
+    assert!(super::cap_misses_plane(Point3::ORIGIN, 10., &cap, false, &contact, 0.).is_none());
+    // Intersecting perpendicular cuts cannot separate on the diagonal.
+    let crossing = Frame::new(Point3::new(5., 0., 0.), Vec3::X, Vec3::Y).unwrap();
+    assert!(super::cap_misses_plane(Point3::ORIGIN, 10., &cap, false, &crossing, 1e-6).is_none());
+}

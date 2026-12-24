@@ -1667,6 +1667,7 @@ fn plan(
                 plan.apart.extend(rests.into_iter().map(|n| (n, Some(f))));
             } else if net_apart(work, f, &reached, touch)?
                 || flat_apart(body, f, &added.pieces, &faces, zone, work.tol)
+                || apart_on_ball(body, &faces, f, work.tol).is_some()
                 || rim_apart(body, f, held, &hull, zone, work.tol).unwrap_or(false)
                 || outside_trim(work, f, held, &hull)?
             {
@@ -2482,6 +2483,90 @@ fn toward_origin(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
         0.0
     };
     (a.0 + t * dx, a.1 + t * dy)
+}
+
+/// Restoring a single circular flat on the outside of a ball adds
+/// only the spherical cap beyond the flat. In coordinates about the
+/// ball centre, a point of that cap on a second plane would satisfy
+/// x.(n+m) >= h+k, with n directed out of the solid and m towards
+/// the second plane. Even overlapping boxes are safe to separate
+/// when this exceeds the support of the whole ball. Leave a band on
+/// both planes and the radius, and compare squared lengths exactly.
+fn apart_on_ball(body: &Brep, gone: &[FaceId], other: FaceId, tol: f64) -> Option<()> {
+    let [id] = gone else { return None };
+    let flat = body.face(*id)?;
+    let Surface::Plane(p) = flat.surface() else {
+        return None;
+    };
+    let Surface::Plane(q) = body.face(other)?.surface() else {
+        return None;
+    };
+    let mut uses = flat.uses();
+    let rim = uses.next()?.edge();
+    if uses.next().is_some()
+        || rim.start().id() != rim.end().id()
+        || !matches!(
+            rim.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let wall = body.face(rim.fins().find(|f| f.face != *id)?.face)?;
+    let Surface::Sphere(s) = wall.surface() else {
+        return None;
+    };
+    let front = |f: scx_brep::Face<'_>| f.shell(FaceSide::Front).region().is_solid();
+    let back = |f: scx_brep::Face<'_>| f.shell(FaceSide::Back).region().is_solid();
+    if front(wall) == (s.sense().sign() > 0.)
+        || front(wall) == back(wall)
+        || front(flat) == back(flat)
+    {
+        return None;
+    }
+    cap_misses_plane(
+        s.frame().origin(),
+        s.radius().mm(),
+        p.frame(),
+        front(flat),
+        q.frame(),
+        tol,
+    )
+}
+
+/// Separate the cap of the given ball by a strict supporting plane.
+/// A false negative only sends the pair on to the other checks.
+fn cap_misses_plane(
+    centre: Point3,
+    radius: f64,
+    p: &Frame,
+    reverse: bool,
+    q: &Frame,
+    tol: f64,
+) -> Option<()> {
+    let band = Expansion::of(tol);
+    let support = |f: &Frame, reverse: bool| {
+        let z = f.z().as_vec();
+        let v = dot_from(f, centre);
+        if reverse {
+            (-z, v.sub(&band))
+        } else {
+            (z, Expansion::of(0.).sub(&v).sub(&band))
+        }
+    };
+    let (n, h) = support(p, reverse);
+    let (m, k) = support(q, dot_from(q, centre).sign() > 0);
+    if h.sign() <= 0 || k.sign() <= 0 {
+        return None;
+    }
+    let square = |v: Expansion| v.mul(&v);
+    let comp = |a, b| square(Expansion::of(a).add(&Expansion::of(b)));
+    let norm = comp(n.x, m.x).add(&comp(n.y, m.y)).add(&comp(n.z, m.z));
+    let r = Expansion::of(radius).add(&band);
+    (square(h.add(&k)).sub(&norm.mul(&square(r))).sign() > 0).then_some(())
 }
 
 /// Whether plane face `f` keeps apart from the heal where the closure built its patch as faces
