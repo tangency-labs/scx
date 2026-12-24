@@ -1426,7 +1426,7 @@ fn cap_separation_is_strict_through_contact_and_respects_the_band() {
     let cap = Frame::new(Point3::new(0., 0., 8.), Vec3::Z, Vec3::X).unwrap();
     let apart = |height, tol| {
         let other = Frame::new(Point3::new(0., 0., height), -Vec3::Z, Vec3::X).unwrap();
-        super::cap_misses_plane(Point3::ORIGIN, 10., &cap, false, &other, tol).is_some()
+        super::cap_misses_plane(&Frame::WORLD, 10., &cap, false, &other, tol).is_some()
     };
     // The test direction is 2Z and its support is 20.
     assert!(!apart(9., 0.));
@@ -1434,8 +1434,21 @@ fn cap_separation_is_strict_through_contact_and_respects_the_band() {
     assert!(!apart(12.000001, 1e-6));
     assert!(apart(12.001, 1e-6));
     let contact = Frame::new(Point3::new(6., 0., 0.), Vec3::X, Vec3::Y).unwrap();
-    assert!(super::cap_misses_plane(Point3::ORIGIN, 10., &cap, false, &contact, 0.).is_none());
+    assert!(super::cap_misses_plane(&Frame::WORLD, 10., &cap, false, &contact, 0.).is_none());
     // Intersecting perpendicular cuts cannot separate on the diagonal.
     let crossing = Frame::new(Point3::new(5., 0., 0.), Vec3::X, Vec3::Y).unwrap();
-    assert!(super::cap_misses_plane(Point3::ORIGIN, 10., &cap, false, &crossing, 1e-6).is_none());
+    assert!(super::cap_misses_plane(&Frame::WORLD, 10., &cap, false, &crossing, 1e-6).is_none());
+}
+
+#[test]
+fn cap_clearance_uses_the_plane_spanned_by_the_recorded_axes() {
+    let h = 707_106_781_186.547_6;
+    let cap = Frame::from_axes(Point3::new(0., 0., h), Vec3::X, Vec3::Z).unwrap();
+    let apart = |skew| {
+        let plane =
+            Frame::from_axes(Point3::new(h, 0., 0.), Vec3::new(skew, 0., 1.), Vec3::X).unwrap();
+        super::cap_misses_plane(&Frame::WORLD, 1e12, &cap, false, &plane, 2e-5).is_some()
+    };
+    assert!(apart(0.));
+    assert!(!apart(-1.5e-15));
 }

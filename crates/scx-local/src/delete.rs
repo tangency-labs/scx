@@ -2528,7 +2528,7 @@ fn apart_on_ball(body: &Brep, gone: &[FaceId], other: FaceId, tol: f64) -> Optio
         return None;
     }
     cap_misses_plane(
-        s.frame().origin(),
+        s.frame(),
         s.radius().mm(),
         p.frame(),
         front(flat),
@@ -2540,7 +2540,7 @@ fn apart_on_ball(body: &Brep, gone: &[FaceId], other: FaceId, tol: f64) -> Optio
 /// Separate the cap of the given ball by a strict supporting plane.
 /// A false negative only sends the pair on to the other checks.
 fn cap_misses_plane(
-    centre: Point3,
+    ball: &Frame,
     radius: f64,
     p: &Frame,
     reverse: bool,
@@ -2548,25 +2548,59 @@ fn cap_misses_plane(
     tol: f64,
 ) -> Option<()> {
     let band = Expansion::of(tol);
-    let support = |f: &Frame, reverse: bool| {
-        let z = f.z().as_vec();
-        let v = dot_from(f, centre);
-        if reverse {
-            (-z, v.sub(&band))
+    let square = |x: &Expansion| x.mul(x);
+    let norm2 = |[x, y, z]: &[Expansion; 3]| square(x).add(&square(y)).add(&square(z));
+    let support = |f: &Frame, flip: Option<bool>| {
+        // A recorded frame can preserve a few ulps of skew. The
+        // plane is spanned by X and Y, so use their exact cross
+        // product, not the stored Z, even for very distant origins.
+        let (x, y) = (*f.x(), *f.y());
+        let det = |a, b, c, d| {
+            Expansion::of(a)
+                .mul(&Expansion::of(b))
+                .sub(&Expansion::of(c).mul(&Expansion::of(d)))
+        };
+        let n = [
+            det(x.y, y.z, x.z, y.y),
+            det(x.z, y.x, x.x, y.z),
+            det(x.x, y.y, x.y, y.x),
+        ];
+        let (o, c) = (f.origin(), ball.origin());
+        let [a, b, d] = &n;
+        let h = a
+            .mul(&Expansion::difference(o.x, c.x))
+            .add(&b.mul(&Expansion::difference(o.y, c.y)))
+            .add(&d.mul(&Expansion::difference(o.z, c.z)));
+        // For an unnormalised normal, (1 + |n|²)/2 bounds |n|.
+        let pad = norm2(&n)
+            .add(&Expansion::of(1.))
+            .mul(&Expansion::of(0.5))
+            .mul(&band);
+        if flip.unwrap_or_else(|| h.sign() < 0) {
+            (n.map(|v| v.neg()), h.neg().sub(&pad))
         } else {
-            (z, Expansion::of(0.).sub(&v).sub(&band))
+            (n, h.sub(&pad))
         }
     };
-    let (n, h) = support(p, reverse);
-    let (m, k) = support(q, dot_from(q, centre).sign() > 0);
-    if h.sign() <= 0 || k.sign() <= 0 {
+    let ([a, b, c], h) = support(p, Some(reverse));
+    let ([i, j, k], height) = support(q, None);
+    if h.sign() <= 0 || height.sign() <= 0 {
         return None;
     }
-    let square = |v: Expansion| v.mul(&v);
-    let comp = |a, b| square(Expansion::of(a).add(&Expansion::of(b)));
-    let norm = comp(n.x, m.x).add(&comp(n.y, m.y)).add(&comp(n.z, m.z));
-    let r = Expansion::of(radius).add(&band);
-    (square(h.add(&k)).sub(&norm.mul(&square(r))).sign() > 0).then_some(())
+    let dir = [a.add(&i), b.add(&j), c.add(&k)];
+    // Bound both the round ball and its stored frame's image.
+    let [x, y, z] = &dir;
+    let projected = [ball.x(), ball.y(), ball.z()].map(|v| {
+        x.mul(&Expansion::of(v.x))
+            .add(&y.mul(&Expansion::of(v.y)))
+            .add(&z.mul(&Expansion::of(v.z)))
+    });
+    let reach = square(&h.add(&height));
+    let r2 = square(&Expansion::of(radius).add(&band));
+    [dir, projected]
+        .iter()
+        .all(|d| reach.sub(&norm2(d).mul(&r2)).sign() > 0)
+        .then_some(())
 }
 
 /// Whether plane face `f` keeps apart from the heal where the closure built its patch as faces
