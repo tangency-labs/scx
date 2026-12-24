@@ -1613,3 +1613,73 @@ fn sc_a_box_splits_by_a_cone_narrowing_along_its_axis() {
         close(side_volume(&s.done.body, &s.front), 48000.0 - inside);
     }
 }
+
+/// The high rim touches the cutter at the wall seam. The wall
+/// section must reach that vertex from both directions, even after
+/// the rim and the tool have been placed separately far from zero.
+#[test]
+fn a_tangent_rim_does_not_clip_the_wall_section_short() {
+    use scx_num::math::Affine;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let body = cylinder(&frame([0.; 3], [0., 0., 1.]), mm(10.), mm(17.), &doc)
+        .unwrap()
+        .body;
+    let cone = Surface::Cone(
+        Cone::new(
+            frame([0., 0., 16.25], [0., 0., 1.]),
+            mm(10.),
+            -PI / 4.,
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.7).unwrap();
+    for distance in [0., 630_000.] {
+        let shift = Affine::translation(Vec3::new(distance, -0.35 * distance, 1.1 * distance));
+        let mut draft = body.edit();
+        draft.transform(&turn, &doc).unwrap();
+        draft.transform(&shift, &doc).unwrap();
+        let input = draft.finish(&doc).unwrap().0;
+        let tool = cone
+            .transformed(&turn)
+            .unwrap()
+            .0
+            .transformed(&shift)
+            .unwrap()
+            .0;
+        let Surface::Cone(c) = &tool else {
+            unreachable!()
+        };
+        for (offset, expected) in [
+            (0.75, (4, 4, 2)),
+            (0.74998, (4, 5, 3)),
+            (0.75002, (4, 6, 4)),
+        ] {
+            let by = Affine::translation(c.frame().x().as_vec() * offset);
+            let cutter = tool.transformed(&by).unwrap().0;
+            let sides = cut(&input, &Tool::Surface(&cutter)).unwrap();
+            let part = sides.done.body.part(&sides.back, &doc).unwrap().0;
+            assert_eq!(
+                (
+                    part.faces().len(),
+                    part.edges().len(),
+                    part.vertices().len()
+                ),
+                expected,
+                "{distance} {offset}"
+            );
+            // At first touch the discarded ring pinches to zero thickness.
+            // The portion inside the cone is a manifold at all three positions.
+            let check = run(|cx| scx_check::check(&part, cx, scx_check::Scope::Import)).unwrap();
+            assert!(check.is_clean(), "{:?}", check.list);
+            assert_eq!(check.class, scx_check::Class::Solid);
+            if offset != 0.75 {
+                closed_parts(&sides);
+            }
+            if offset == 0.75 {
+                close(volume(&part), 5_314.645_217_324);
+            }
+        }
+    }
+}
