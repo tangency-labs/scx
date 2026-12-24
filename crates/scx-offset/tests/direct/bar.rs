@@ -741,6 +741,60 @@ fn a_plane_leaves_round_stock_at_its_own_last_support() {
                     kept
                 };
                 assert_eq!(seam(edge.start()), seam(edge.end()));
+                // Enlarging a body can give its exact seam uses an
+                // explicit accuracy. Recheck both uses on the joined span.
+                let mut draft = b.edit();
+                draft
+                    .transform(&Affine::uniform_scaling(Point3::ORIGIN, 4.).unwrap(), &doc)
+                    .unwrap();
+                let big = draft.finish(&doc).unwrap().0;
+                let result = direct::move_faces(&big, &[side], Motion::Offset(mm(6.)), cx).unwrap();
+                no_tool(&result.changes);
+                assert!(result.changes.faces.kept(side).is_empty());
+                assert_eq!(result.body.edges().len(), g.edges().len());
+                assert!((valid(&result.body, cx) / 64. - valid(g, cx)).abs() < 1e-6);
+                let joined = seam(edge.start())[0];
+                let wall = result
+                    .body
+                    .faces()
+                    .find(|f| matches!(f.surface(), Surface::Torus(_)))
+                    .unwrap();
+                let uses = wall
+                    .uses()
+                    .filter(|u| u.edge().id() == joined)
+                    .collect::<Vec<_>>();
+                assert_eq!(uses.len(), 2);
+                for u in uses {
+                    let old = big
+                        .face(wall.id())
+                        .unwrap()
+                        .uses()
+                        .find(|v| v.edge().id() == joined && v.record().sense == u.record().sense)
+                        .unwrap();
+                    assert!(old.record().bound.is_some());
+                    // The exact chart inherits the enlarged edge's
+                    // recorded accuracy, not the document's default.
+                    assert_eq!(u.record().bound.as_deref(), u.edge().accuracy());
+                    let scx_brep::EdgeShape::Curve { interval, .. } = u.edge().shape() else {
+                        panic!("expected an equatorial arc");
+                    };
+                    assert!(matches!(
+                        &u.record().geom,
+                        scx_brep::UseGeom::Pcurve { interval: span, .. } if span == interval
+                    ));
+                }
+
+                let near = direct::move_faces(&big, &[side], Motion::Offset(mm(5.96)), cx).unwrap();
+                let continued = direct::move_faces(
+                    &near.body,
+                    &near.changes.faces.kept(side),
+                    Motion::Offset(mm(0.08)),
+                    cx,
+                )
+                .unwrap();
+                assert_eq!(continued.body.edges().len(), g.edges().len());
+                assert!((valid(&continued.body, cx) / 64. - valid(g, cx)).abs() < 1e-6);
+
                 let last = direct::move_faces(
                     g,
                     &moved.changes.faces.kept(other),

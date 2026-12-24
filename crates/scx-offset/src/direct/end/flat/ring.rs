@@ -109,6 +109,9 @@ pub(super) fn restore(
         return None;
     }
     let mut draft = b.edit();
+    let doc = scx_brep::Document::with_resolution(b.resolution());
+    let mut kept = draft.kept_uses(wall.id(), &doc)?;
+    kept.forget(left.id());
     draft.remove_face(id)?;
     let g = draft.edge_mut(left.id())?;
     g.ends[1] = right.end().id();
@@ -121,7 +124,7 @@ pub(super) fn restore(
             rec,
             [first.id(), second.id()],
             [left.id(), right.id()],
-            [i, j, span],
+            [i, j],
             tick,
         )
     })??;
@@ -131,6 +134,10 @@ pub(super) fn restore(
     for v in ends {
         draft.remove_vertex(v)?;
     }
+    // Scaling may record an explicit bound on each half and a
+    // subsequent edit may certify them independently. Neither bound
+    // covers the full turn. Resolve both uses on the joined interval.
+    draft.write_pcurves_kept(wall.id(), &doc, &mut kept).ok()?;
     Some(draft)
 }
 
@@ -138,11 +145,11 @@ fn extend(
     rec: &mut scx_brep::FaceRecord,
     [first, second]: [scx_brep::EdgeId; 2],
     [left, right]: [scx_brep::EdgeId; 2],
-    [i, j, span]: [Extent1d; 3],
+    [i, j]: [Extent1d; 2],
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<()> {
-    // Each side of the seam has a different constant V. Extend
-    // both existing exact angle maps, preserving unrelated uses.
+    // Each side of the seam has a different constant V. Require
+    // matching angle maps before asking the writer to join them.
     for l in &mut rec.loops {
         let uses = &mut l.uses;
         for u in uses.iter() {
@@ -167,25 +174,11 @@ fn extend(
             else {
                 return None;
             };
-            if a != b
-                || a.axis() != AngleAxis::U
-                || a.rate() != 0.
-                || *s != i
-                || *t != j
-                || u.bound.is_some()
-                || other.bound.is_some()
-            {
+            if a != b || a.axis() != AngleAxis::U || a.rate() != 0. || *s != i || *t != j {
                 return None;
             }
         }
         uses.retain(|u| u.edge != first && u.edge != second && u.edge != right);
-        for u in uses {
-            if u.edge == left
-                && let UseGeom::Pcurve { interval, .. } = &mut u.geom
-            {
-                *interval = span;
-            }
-        }
     }
     Some(())
 }
