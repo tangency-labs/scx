@@ -277,7 +277,12 @@ mod tests {
         let faces: Vec<_> = body.faces().filter(|f| on(f.surface())).collect();
         let fill = |f: &&Face<'_>| {
             let rim = crate::cross::bounds(**f).unwrap();
-            fills(&rim, crate::cross::asked_box(**f, false).unwrap())
+            fills(
+                &rim,
+                crate::cross::asked_box(**f, false, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+                    .unwrap(),
+            )
         };
         [faces.iter().filter(fill).count(), faces.len()]
     }

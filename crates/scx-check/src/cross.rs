@@ -731,8 +731,15 @@ mod wedge;
 /// against another curved surface can move a branch endpoint at a
 /// contact or a pole. Preserve those domains and ordinary line trims.
 /// perf: the pcurve extents are cached per face.
-fn asked_box(f: Face<'_>, against_plane: bool) -> Option<Extent2d> {
-    let bx = f.uv_box()?;
+fn asked_box(
+    f: Face<'_>,
+    against_plane: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, CheckError> {
+    let Some(bx) = f.uv_box() else {
+        return Ok(None);
+    };
     // a turn is 1 in both directions; past it by more than its rounding
     let past = |w: f64| w - 1.0 > 1e-9;
     let loose = match f.surface() {
@@ -750,9 +757,15 @@ fn asked_box(f: Face<'_>, against_plane: bool) -> Option<Extent2d> {
         _ => false,
     };
     if loose {
-        return f.uv_enclosure().or(Some(bx));
+        return match f.uv_enclosure_within(budget, stop) {
+            Ok(tight) => Ok(tight.or(Some(bx))),
+            Err(CurveError::Stopped) => Err(CheckError::Cancelled),
+            // Do not retry a spent search with the loose box. The pair
+            // driver names the caller or pair limit from the failed charge.
+            Err(_) => Ok(None),
+        };
     }
-    Some(bx)
+    Ok(Some(bx))
 }
 
 /// The most work units one pair of faces may spend, whatever the check's budget (whose default
@@ -2196,8 +2209,8 @@ fn pair<'n, 'b: 'n>(
         why,
     };
     let (Some(ea), Some(eb), Some(ba), Some(bb)) = (
-        asked_box(a, matches!(b.surface(), Surface::Plane(_))),
-        asked_box(b, matches!(a.surface(), Surface::Plane(_))),
+        asked_box(a, matches!(b.surface(), Surface::Plane(_)), budget, stop)?,
+        asked_box(b, matches!(a.surface(), Surface::Plane(_)), budget, stop)?,
         bounds_a,
         bounds_b,
     ) else {
@@ -9769,6 +9782,38 @@ mod tests {
 
     /// Row PF6377: a pair is granted its share of the caller's budget or the cap, the less, and
     /// the grant keeps which: at the cap itself a larger budget grants no more.
+    #[test]
+    fn the_plane_pair_must_fund_the_charted_search() {
+        let body = scx_record::read_text(
+            include_str!("../tests/data/tilted_chamfer.scx.txt"),
+            &Document::default(),
+            scx_record::Limits::default(),
+        )
+        .unwrap();
+        let wall = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let stop = Stop::new();
+        let mut none = Budget::new(0);
+        assert_eq!(
+            asked_box(wall, false, &mut none, &stop).unwrap(),
+            wall.uv_box()
+        );
+        assert_eq!(none.used(), 0);
+        assert_eq!(asked_box(wall, true, &mut none, &stop).unwrap(), None);
+        assert_eq!(none.used(), 1);
+        let mut all = Budget::unlimited();
+        let tight = asked_box(wall, true, &mut all, &stop).unwrap();
+        assert_eq!(tight, wall.uv_enclosure());
+        assert!(all.used() > 1);
+        stop.set();
+        assert!(matches!(
+            asked_box(wall, true, &mut all, &stop),
+            Err(CheckError::Cancelled)
+        ));
+    }
+
     #[test]
     fn a_grant_keeps_whose_limit_it_is() {
         let grant = |units, limit| Grant { units, limit };

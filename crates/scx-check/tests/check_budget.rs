@@ -134,3 +134,58 @@ fn a_charted_cylinder_stops_short_of_the_cap() {
     assert_eq!(found.class, scx_check::Class::Solid);
     assert_eq!(charged, found.spent.work);
 }
+
+#[test]
+fn a_charted_extent_replays_its_search_and_never_caches_an_interruption() {
+    use scx_curve::CurveError;
+    let doc = Document::default();
+    let read = || {
+        scx_record::read_text(
+            include_str!("data/tilted_chamfer.scx.txt"),
+            &doc,
+            scx_record::Limits::default(),
+        )
+        .unwrap()
+    };
+    let body = read();
+    let cylinder = body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let stop = Stop::new();
+    let cancelled = Stop::new();
+    cancelled.set();
+    let wall = body.face(cylinder).unwrap();
+    let mut all = Budget::unlimited();
+    let expected = wall.uv_enclosure_within(&mut all, &stop).unwrap();
+    assert!(expected.unwrap().y_max() < 16.27);
+    let work = all.used();
+    assert!(work > 1);
+    for warm in [false, true] {
+        for grant in [0, work / 2, work - 1, work] {
+            let fresh = read();
+            let f = fresh.face(cylinder).unwrap();
+            if warm {
+                assert_eq!(f.uv_enclosure(), expected);
+            }
+            let mut budget = Budget::new(grant);
+            assert!(matches!(
+                f.uv_enclosure_within(&mut budget, &cancelled),
+                Err(CurveError::Stopped)
+            ));
+            assert_eq!(budget.used(), 0);
+            let got = f.uv_enclosure_within(&mut budget, &stop);
+            if grant < work {
+                assert!(matches!(got, Err(CurveError::Exhausted(_))));
+                assert_eq!(budget.used(), grant + 1);
+            } else {
+                assert_eq!(got.unwrap(), expected);
+                assert_eq!(budget.used(), work);
+            }
+            let mut retry = Budget::new(work);
+            assert_eq!(f.uv_enclosure_within(&mut retry, &stop).unwrap(), expected);
+            assert_eq!(retry.used(), work);
+        }
+    }
+}

@@ -220,7 +220,13 @@ fn fill(body: &Brep, s: &Ids) {
     assert_eq!(f.bounding_box(), None);
     // The uv extent's cell, filled by the first read, answers what the record's own search
     // finds, every read.
-    let found = f.record().find_uv_extent();
+    let found = f
+        .record()
+        .find_uv_extent(
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
     assert_eq!((f.uv_extent(), f.uv_extent()), (found, found));
     // The enclosure holds the extent and lies within the uv box, where there is one.
     if let (Some(e), Some(loose)) = (found, f.uv_box()) {
