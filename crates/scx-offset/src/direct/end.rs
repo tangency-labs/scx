@@ -156,15 +156,59 @@ pub(super) fn trim(
     section(raised, id, target, behind, None, cx, budget)
 }
 
+/// A disconnected boss can project above the new plane as well.
+/// Locate the offcut against the original bevel, or the ridge exposed
+/// by healing it. Reject missing or ambiguous ownership.
+fn offcut(
+    stock: &Done<Moved>,
+    id: FaceId,
+    cut: &scx_boolean::Sides,
+    front: &[scx_brep::RegionId],
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<scx_brep::RegionId> {
+    let mut owner = None;
+    let mut note = |face: FaceId| {
+        let f = cut.done.body.face(face)?;
+        for side in [FaceSide::Front, FaceSide::Back] {
+            let part = f.shell(side).region().id();
+            if front.binary_search(&part).is_ok()
+                && owner.replace(part).is_some_and(|old| old != part)
+            {
+                return None;
+            }
+        }
+        Some(())
+    };
+    if stock.body.face(id).is_some() {
+        for fid in cut.done.changes.faces.kept(id) {
+            tick()?;
+            note(fid)?;
+        }
+    } else {
+        for (edge, _) in &stock.changes.edges.created {
+            tick()?;
+            for next in cut.done.changes.edges.kept(*edge) {
+                tick()?;
+                for fin in cut.done.body.edge(next)?.fins() {
+                    tick()?;
+                    note(fin.face)?;
+                }
+            }
+        }
+    }
+    owner
+}
+
 fn section(
     raised: Done<Moved>,
     id: FaceId,
     target: &Surface,
     behind: bool,
-    request: Option<super::Request<'_>>,
+    cap: Option<(super::Request<'_>, bool)>,
     cx: &mut Cx<'_>,
     mut budget: scx_brep::op::StepBudget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    let (request, isolated) = cap.map_or((None, false), |(ask, local)| (Some(ask), local));
     let cut = super::stage(
         cx,
         &mut budget,
@@ -174,18 +218,47 @@ fn section(
         },
         |s| Some(&s.done.report),
     )?;
-    let keep = if behind { &cut.back } else { &cut.front };
+    let (keep, front) = if behind {
+        (&cut.back, &cut.front)
+    } else {
+        (&cut.front, &cut.back)
+    };
     if keep.is_empty() {
         return Err(OffsetError::NoSolid);
     }
-    let (part, changes) = cut.done.body.part(keep, cx.doc).map_err(|e| match e {
+    // Selecting both sides of a remote cut would leave an internal
+    // partition. Only subtract the solid attached to this selection.
+    let selected;
+    let take = if isolated {
+        selected = [scan(cx, &mut budget, |tick| {
+            offcut(&raised, id, &cut, front, tick)
+        })?
+        .ok_or_else(|| super::topology(&[id]))?];
+        &selected[..]
+    } else {
+        keep.as_slice()
+    };
+    let (part, changes) = cut.done.body.part(take, cx.doc).map_err(|e| match e {
         PartError::TableFull(t) => OffsetError::Defect(OffsetDefect::Table(t)),
         PartError::Unfinished(u) => OffsetError::Defect(OffsetDefect::Finish(u.cause)),
         _ => OffsetError::NoSolid,
     })?;
-    let mut made = raised
-        .then(cut.done.kind())
-        .then(Done::new(part, changes, Report::empty(0)));
+    let mut made = if isolated {
+        let clipped = super::stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_boolean::boolean(&raised.body, &part, scx_boolean::BooleanOp::Subtract, cx)
+                    .map_err(OffsetError::Boolean)
+            },
+            |d| Some(&d.report),
+        )?;
+        raised.then(clipped.kind())
+    } else {
+        raised
+            .then(cut.done.kind())
+            .then(Done::new(part, changes, Report::empty(0)))
+    };
     // A cut creates its own plane. It replaces the picked support
     // even when one top loop separates into several islands.
     let mut found = false;
@@ -320,47 +393,50 @@ pub(super) fn recess(
             return Ok(None);
         }
     }
+    let isolated = matches!(event, Some(flat::Event::Isolated));
     let lift = match &event {
         Some(flat::Event::Lift(end) | flat::Event::Clear(end, ..)) => Some(*end),
         _ => None,
     };
     let remove = lift.unwrap_or(id);
-    let stock =
-        if lift.is_some() || matches!(event, Some(flat::Event::Shorten | flat::Event::Gone(_))) {
-            // Rejoin the wall before cutting. The original plane would
-            // truncate the new section on the outward stroke.
-            let mut healed = super::stage(
-                cx,
-                &mut budget,
-                |cx| {
-                    scx_local::delete_faces(b, &[remove], cx)
-                        .map(Done::kind)
-                        .map_err(|e| match e {
-                            scx_local::LocalError::Stopped => OffsetError::Stopped,
-                            other => OffsetError::Local(other),
-                        })
-                },
-                |v| Some(&v.report),
-            )?;
-            if let Some(flat::Event::Gone(left)) = event {
-                if let Some(left) = left {
-                    healed = without(healed, id, left, cx)?;
-                }
-                cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
-                healed.report = Report {
-                    work: budget.used(),
-                    ..healed.report
-                };
-                return Ok(Some(healed));
+    let stock = if lift.is_some()
+        || (isolated && d > 0.)
+        || matches!(event, Some(flat::Event::Shorten | flat::Event::Gone(_)))
+    {
+        // Rejoin the wall before cutting. The original plane would
+        // truncate the new section on the outward stroke.
+        let mut healed = super::stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_local::delete_faces(b, &[remove], cx)
+                    .map(Done::kind)
+                    .map_err(|e| match e {
+                        scx_local::LocalError::Stopped => OffsetError::Stopped,
+                        other => OffsetError::Local(other),
+                    })
+            },
+            |v| Some(&v.report),
+        )?;
+        if let Some(flat::Event::Gone(left)) = event {
+            if let Some(left) = left {
+                healed = without(healed, id, left, cx)?;
             }
-            healed
-        } else {
-            Done::new(
-                b.clone(),
-                scx_brep::Changes::default(),
-                Report::empty(budget.used()),
-            )
-        };
+            cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
+            healed.report = Report {
+                work: budget.used(),
+                ..healed.report
+            };
+            return Ok(Some(healed));
+        }
+        healed
+    } else {
+        Done::new(
+            b.clone(),
+            scx_brep::Changes::default(),
+            Report::empty(budget.used()),
+        )
+    };
     // Lifting the fixed end reunites the chord on the axial
     // side. Move the picked support there and trim it back to
     // the original fixed plane.
@@ -411,7 +487,15 @@ pub(super) fn recess(
             (made, _) => Ok(made),
         };
     }
-    section(stock, id, target, behind, Some(request), cx, budget)
+    section(
+        stock,
+        id,
+        target,
+        behind,
+        Some((request, isolated)),
+        cx,
+        budget,
+    )
 }
 
 /// `healed` with the segment under the resolution that the moved flat
