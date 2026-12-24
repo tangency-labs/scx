@@ -1465,6 +1465,13 @@ fn replace_core(
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok((Done::new(same, changes, Report::empty(0)), BTreeSet::new()));
     }
+    if matches!(known.finish, Finish::Oriented)
+        && work.given.is_empty()
+        && work.images.is_empty()
+        && known.open.is_empty()
+    {
+        crate::seams::align_rims(&mut work, with)?;
+    }
     let planned = match work.plan() {
         // A continued surface far from its patch can be too loose to certify a trace there (a
         // fitted net's polynomial continuation, say): the sections are cut over the surfaces'

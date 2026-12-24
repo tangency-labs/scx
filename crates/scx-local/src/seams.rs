@@ -14,7 +14,8 @@
 //! rim of several edges) is left on its input seam, and the replacement runs on it as it did
 //! before the step: any refusal is the replacement's own.
 //!
-//! A replaced face is not turned: its new surface, the caller's, carries its own seam.
+//! A replaced face normally takes its supplied seam. Two joined ruling seams
+//! at an eccentric rim need the same vertex (see [`fixed_rulings`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,6 +40,134 @@ use scx_surface::{Cone, CurveSurfaceHit, Plane, Surface, intersect_curve};
 
 pub(crate) mod poles;
 mod rim;
+
+/// A complete band with one straight seam and two closed rims.
+/// At a junction between two such walls, the seam of the fixed wall
+/// determines the start of the section, not the old seam azimuth of
+/// the wall being moved. A plane cap imposes no such constraint.
+fn fixed_rulings<'a>(
+    body: &'a Brep,
+    face: Face<'a>,
+    moved: &BTreeMap<FaceId, Surface>,
+) -> Option<Vec<(&'a Curve, Point3)>> {
+    let [lp] = &face.record().loops[..] else {
+        return None;
+    };
+    if lp.uses.len() != 4 || !wraps(face) {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for u in face.uses() {
+        let e = u.edge();
+        let [a, b] = e.ends();
+        if a != b {
+            if !e.fins().all(|f| f.face == face.id())
+                || !matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                )
+            {
+                return None;
+            }
+            continue;
+        }
+        let peer = e.fins().find(|f| f.face != face.id())?.face;
+        let other = body.face(peer)?;
+        if matches!(other.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        if moved.contains_key(&peer)
+            || !matches!(other.surface(), Surface::Cylinder(_) | Surface::Cone(_))
+        {
+            return None;
+        }
+        let junction = body.vertex(a)?;
+        if junction.edges().count() != 3 {
+            return None;
+        }
+        let seam = junction.edges().find(|edge| {
+            edge.id() != e.id() && edge.fins().len() == 2 && edge.fins().all(|f| f.face == peer)
+        })?;
+        let EdgeShape::Curve {
+            curve: curve @ Curve::Line(_),
+            ..
+        } = seam.shape()
+        else {
+            return None;
+        };
+        lines.push((curve, junction.point()));
+    }
+    (!lines.is_empty()).then_some(lines)
+}
+
+/// Make both ruling seams end at the same vertex. Intersect the fixed
+/// line with the new support by the same rule that places the vertex,
+/// then turn the moving chart to that ray before tracing the section.
+/// A single seam must serve both ends of the band.
+pub(crate) fn align_rims(
+    work: &mut crate::replace::Work<'_, '_>,
+    with: &[(FaceId, Surface)],
+) -> Result<(), LocalError> {
+    let body = work.body;
+    let mut corners = None;
+    'wall: for (id, new) in with {
+        let Some(face) = body.face(*id) else { continue };
+        let frame = match (face.surface(), new) {
+            (Surface::Cylinder(_), Surface::Cylinder(c)) => c.frame(),
+            (Surface::Cone(_), Surface::Cone(c)) => c.frame(),
+            _ => continue,
+        };
+        if !work.new.contains_key(id) || coaxial(face.surface(), new, work.tol) {
+            continue;
+        }
+        let Some(lines) = fixed_rulings(body, face, &work.new) else {
+            continue;
+        };
+        let mut target: Option<Vec3> = None;
+        let axis = frame.z().as_vec();
+        for (line, old) in lines {
+            let bounds = if let Some(b) = corners {
+                b
+            } else {
+                let b = work.work_box(&BTreeSet::new())?;
+                corners = Some(b);
+                b
+            };
+            let Some(point) = work.hit(line, new, old, &bounds)? else {
+                continue 'wall;
+            };
+            let v = point - frame.origin();
+            let Some((r, x)) = (v - axis * v.dot(axis)).length_and_unit() else {
+                continue 'wall;
+            };
+            let x = x.as_vec();
+            if r <= work.tol || (old - frame.origin()).dot(x) <= work.tol {
+                continue 'wall;
+            }
+            if let Some(old) = target
+                && (x - old).length() * r > work.tol
+            {
+                continue 'wall;
+            }
+            if (x - frame.x().as_vec()).length() * r <= work.tol {
+                continue 'wall;
+            }
+            target = Some(x);
+        }
+        if let Some(surface) = target.and_then(|x| with_seam(new, x)) {
+            work.new.insert(*id, surface);
+            // A rigid carry would put the old seam back. Reintersect
+            // this wall instead, including its other rim.
+            if let Some(held) = &mut work.carry {
+                held.faces.remove(id);
+            }
+        }
+    }
+    Ok(())
+}
 
 /// A body with its asked faces' seams turned clear of their loops.
 pub(crate) struct Cleared {
