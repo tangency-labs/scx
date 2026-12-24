@@ -248,6 +248,21 @@ fn face_cells_empty(t: &tables::Tables, f: FaceId) -> bool {
 }
 
 #[test]
+fn a_closed_form_extent_does_not_charge_on_a_warm_read() {
+    use scx_num::budget::{Budget, Stop};
+
+    let sh = sheet();
+    let (body, _) = sh.draft.finish(&Document::default()).unwrap();
+    let face = body.face(sh.face).unwrap();
+    let mut spent = Budget::new(0);
+    assert!(spent.charge(1).is_err());
+    let stop = Stop::new();
+    let cold = face.uv_enclosure_within(&mut spent, &stop).unwrap();
+    assert_eq!(face.uv_enclosure_within(&mut spent, &stop).unwrap(), cold);
+    assert_eq!(spent.used(), 1);
+}
+
+#[test]
 fn a_vertex_or_edge_write_copies_no_face() {
     let sh = sheet();
     let s = ids(&sh);

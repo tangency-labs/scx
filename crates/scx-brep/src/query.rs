@@ -111,11 +111,19 @@ impl FaceRecord {
         stop.check()?;
         let slot = UvExtent::slot(&self.cells);
         if let Some(value) = slot.get() {
-            budget.charge(value.1.min(budget.remaining().saturating_add(1)))?;
+            // Even charge(0) fails on an already overdrawn budget.
+            // A closed-form cold read never charges it at all.
+            if value.1 != 0 {
+                budget.charge(value.1.min(budget.remaining().saturating_add(1)))?;
+            }
             return Ok(value.0);
         }
         let before = budget.used();
         let extent = self.find_uv_extent(budget, stop)?;
+        // A saturated counter cannot tell us the cost to replay.
+        if budget.used() == u64::MAX {
+            return Ok(extent);
+        }
         // A concurrent reader can only have stored the same completed search.
         Ok(slot
             .get_or_init(|| Box::new(UvExtent(extent, budget.used() - before)))

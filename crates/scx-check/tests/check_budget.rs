@@ -162,6 +162,19 @@ fn a_charted_extent_replays_its_search_and_never_caches_an_interruption() {
     assert!(expected.unwrap().y_max() < 16.27);
     let work = all.used();
     assert!(work > 1);
+    // Saturation of an unlimited caller's counter must not turn
+    // a real search into a free read for the next caller.
+    let fresh = read();
+    let f = fresh.face(cylinder).unwrap();
+    let mut saturated = Budget::unlimited();
+    saturated.record(u64::MAX);
+    assert_eq!(
+        f.uv_enclosure_within(&mut saturated, &stop).unwrap(),
+        expected
+    );
+    let mut retry = Budget::new(work);
+    assert_eq!(f.uv_enclosure_within(&mut retry, &stop).unwrap(), expected);
+    assert_eq!(retry.used(), work);
     for warm in [false, true] {
         for grant in [0, work / 2, work - 1, work] {
             let fresh = read();
