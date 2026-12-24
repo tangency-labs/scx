@@ -536,6 +536,7 @@ use scx_brep::{Brep, CellSides, Edge, EdgeId, EdgeShape, Face, FaceId, UseGeom, 
 use scx_curve::plane_of::{PlaneOf, plane_of};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::UvDomain;
 use scx_num::eft;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -1039,6 +1040,52 @@ impl Strip {
         out
     }
 
+    /// The band, a tube's boxes also moved by one period of `domain` each way to where they meet
+    /// `bx`: a face's pcurve past its seam, whose box is one turn. Every point of a copy is a
+    /// point of the tube one exact period on ([`turned_inside`]), the same point of the
+    /// surface, so what is proved of the tube holds there. A strip farther than one turn out
+    /// has no copy, nor has one with more than [`MOST_TURNED`] boxes that reach outside `bx`
+    /// (those inside it are not counted): the ordinary check has it. A
+    /// copy is cut by the boxes before it, so they stay disjoint. A side band is a side of the
+    /// face's own box and stays.
+    // perf: a few comparisons a box; a copy only where a box reaches out of `bx`.
+    pub(super) fn turned_into(self, domain: UvDomain, bx: Extent2d) -> Self {
+        let Self::Tube(mut boxes, dropped, runs) = self else {
+            return self;
+        };
+        let inside = |b: &Extent2d| {
+            b.x_min() >= bx.x_min()
+                && b.x_max() <= bx.x_max()
+                && b.y_min() >= bx.y_min()
+                && b.y_max() <= bx.y_max()
+        };
+        let mut past: Vec<Extent2d> = boxes.iter().copied().filter(|b| !inside(b)).collect();
+        if past.len() > MOST_TURNED {
+            return Self::Tube(boxes, dropped, runs);
+        }
+        let own = past.len();
+        for (axis, period) in [domain.u.period(), domain.v.period()]
+            .into_iter()
+            .enumerate()
+        {
+            let Some(period) = period else { continue };
+            let from = past.clone();
+            for turn in [Turn::Back, Turn::On] {
+                past.extend(
+                    from.iter()
+                        .filter_map(|b| turned_inside(*b, axis, period, turn)),
+                );
+                past.extend(joints(&from, axis, period, turn));
+            }
+        }
+        let copies = past.iter().skip(own).filter_map(|c| c.intersect(bx));
+        for c in copies.filter(|c| c.x_min() < c.x_max() && c.y_min() < c.y_max()) {
+            let left = super::corner::less_all(c, &boxes);
+            boxes.extend(left);
+        }
+        Self::Tube(boxes, dropped, runs)
+    }
+
     /// The band's parts of `bx`, disjoint.
     pub(super) fn within(&self, bx: Extent2d) -> Vec<Extent2d> {
         match self {
@@ -1126,7 +1173,7 @@ impl Strip {
     }
 }
 
-/// The most boxes [`laps`] copies: [`joints`] compares each with each. A tube has a box a piece,
+/// The most boxes [`laps`] and [`Strip::turned_into`] copy: [`joints`] compares each with each. A tube has a box a piece,
 /// [`MAX_PIECES`] of them, and more where they are cut to be disjoint.
 const MOST_TURNED: usize = 4 * MAX_PIECES;
 
@@ -4027,6 +4074,8 @@ fn reach_of(ties: &[Tie]) -> Option<(f64, f64)> {
 
 #[cfg(test)]
 mod tests {
+    use scx_num::domain::ParamDomain;
+
     use super::*;
 
     fn at(t: (f64, f64), laps: [i8; 2]) -> Piece {
@@ -5423,6 +5472,96 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A tube whose pcurve runs on past the seam (row PF6147) covers the strip where the one
+    /// turn asked holds it: below the turn, above it, and across either end; on an open
+    /// direction it stays. What is inside and what is left tile the box.
+    #[test]
+    fn a_tube_past_the_seam_is_read_in_the_turn_asked() {
+        let b = |x0, y0, x1, y1| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let area = |e: &Extent2d| e.x_length() * e.y_length();
+        let turn = |p: f64| ParamDomain::periodic(p, 0.0).unwrap_or_else(|| unreachable!());
+        let open = ParamDomain::Bounded(Extent1d::new(0.0, 5.0).unwrap_or_else(|| unreachable!()));
+        let (round, flat) = (UvDomain::new(turn(8.0), open), UvDomain::new(open, open));
+        let bx = b(0.0, 0.0, 8.0, 5.0);
+        for (laid, want) in [
+            (b(-2.0, 1.0, -1.0, 3.0), vec![b(6.0, 1.0, 7.0, 3.0)]),
+            (b(9.0, 1.0, 10.0, 3.0), vec![b(1.0, 1.0, 2.0, 3.0)]),
+            (
+                b(-1.0, 1.0, 2.0, 3.0),
+                vec![b(0.0, 1.0, 2.0, 3.0), b(7.0, 1.0, 8.0, 3.0)],
+            ),
+            (b(3.0, 1.0, 4.0, 3.0), vec![b(3.0, 1.0, 4.0, 3.0)]),
+        ] {
+            let tube = || Strip::Tube(vec![laid], [0.0; 2], [None; 2]);
+            let moved = tube().turned_into(round, bx);
+            let inside = moved.within(bx);
+            assert_eq!(inside, want, "{laid:?}");
+            let rest = beyond_all(core::iter::once((&moved, [].as_slice())), bx);
+            let total: f64 = inside.iter().chain(&rest).map(area).sum();
+            assert!((total - area(&bx)).abs() < 1e-12, "{laid:?}: {total}");
+            let stays = tube().turned_into(flat, bx).within(bx);
+            assert_eq!(stays, tube().within(bx), "{laid:?}");
+        }
+    }
+
+    /// Row PF6147: a copy holds only points of the tube moved by the exact period. The lower side
+    /// `-1/4 + 2^-55` one turn on is no double and rounds to 3/4, a place the tube does not
+    /// reach; so do sides on either axis, up and down. Two boxes that share such a side leave
+    /// no strip between their copies, and a tube two turns out has none.
+    #[test]
+    fn a_tube_moved_a_turn_holds_only_what_was_proved() {
+        let b = |x0, y0, x1, y1| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let turn = ParamDomain::periodic(1.0, 0.0).unwrap_or_else(|| unreachable!());
+        let round = UvDomain::new(turn, turn);
+        let bx = b(0.0, 0.0, 1.0, 1.0);
+        let copies = |own: &[Extent2d]| {
+            let tube = Strip::Tube(own.to_vec(), [0.0; 2], [None; 2]);
+            tube.turned_into(round, bx).within(bx)
+        };
+        // whether `x` less the exact period is in `lo..hi`: the sum's remainder decides a tie
+        let held = |x: f64, lo: f64, hi: f64| {
+            [-1.0, 0.0, 1.0].into_iter().any(|by| {
+                let (s, e) = eft::two_sum(x, by);
+                (s > lo || (s == lo && e >= 0.0)) && (s < hi || (s == hi && e <= 0.0))
+            })
+        };
+        let tiny = 0.125 * f64::EPSILON;
+        for shift in [tiny, -tiny, 3.0 * tiny] {
+            for (lo, hi) in [(-0.25 + shift, -0.125 + shift), (-0.125 + shift, 0.25)] {
+                for along_v in [false, true] {
+                    let own = if along_v {
+                        b(0.25, lo, 0.5, hi)
+                    } else {
+                        b(lo, 0.25, hi, 0.5)
+                    };
+                    let got = copies(&[own]);
+                    assert!(!got.is_empty(), "{own:?}");
+                    for c in got {
+                        let sides = if along_v {
+                            [c.y_min(), c.y_max()]
+                        } else {
+                            [c.x_min(), c.x_max()]
+                        };
+                        assert!(sides.iter().all(|x| held(*x, lo, hi)), "{own:?}: {c:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            copies(&[b(-0.25 + tiny, 0.25, -0.125, 0.5)]),
+            [b(0.75_f64.next_up(), 0.25, 0.875, 0.5)]
+        );
+        let shared = -0.25 + tiny;
+        let two = copies(&[b(-0.5, 0.25, shared, 0.5), b(shared, 0.25, -0.125, 0.5)]);
+        let left = super::super::corner::less_all(b(0.5, 0.25, 0.875, 0.5), &two);
+        assert!(left.is_empty(), "{left:?}");
+        assert!(copies(&[b(-1.75, 0.25, -1.5, 0.5)]).is_empty());
     }
 
     /// Row PF7435: on a window of 1.25 turns asked over its first turn, a band past that turn's end

@@ -2290,23 +2290,38 @@ fn write_all_fitting(
     let (face, s) = surface;
     draft.edit_face(face, |r| r.surface = s);
     for &f in core::iter::once(&face).chain(neighbours) {
-        let cause = match (draft.write_pcurves_under(f, &doc, proofs), fit.as_mut()) {
-            (Ok(()), _) => continue,
-            (Err(cause @ PcurveWriteError::NeedsFit { .. }), Some((budget, stop))) => {
-                match draft.write_pcurves_fitting(f, &doc, Proofs::Prove, budget, stop) {
-                    Ok(fitted) if fitted.iter().all(|u| u.proved && u.raise.is_none()) => {
-                        continue;
-                    }
-                    Ok(_) => cause,
-                    Err(other) => other,
-                }
-            }
-            (Err(cause), _) => cause,
-        };
-        saved.restore(draft);
-        return Err(SeamError::Pcurves { face: f, cause });
+        let fit = fit.as_mut().map(|(budget, stop)| (&mut **budget, *stop));
+        if let Err(cause) = write_one_fitting(draft, f, doc, proofs, fit) {
+            saved.restore(draft);
+            return Err(SeamError::Pcurves { face: f, cause });
+        }
     }
     Ok(())
+}
+
+/// The pcurves of face `f` written exactly, or, where the exact writer asks for a fit and `fit`
+/// gives its budget, by the fitting writer, every fitted use proved with no raise
+/// ([`write_all_fitting`]'s rule); else the refusal, the face possibly written.
+fn write_one_fitting(
+    draft: &mut Draft,
+    f: FaceId,
+    doc: Document,
+    proofs: Proofs,
+    fit: Option<(&mut Budget, &Stop)>,
+) -> Result<(), PcurveWriteError> {
+    let cause = match draft.write_pcurves_under(f, &doc, proofs) {
+        Err(cause @ PcurveWriteError::NeedsFit { .. }) => cause,
+        done => return done,
+    };
+    let Some((budget, stop)) = fit else {
+        return Err(cause);
+    };
+    let fitted = draft.write_pcurves_fitting(f, &doc, Proofs::Prove, budget, stop)?;
+    if fitted.iter().all(|u| u.proved && u.raise.is_none()) {
+        Ok(())
+    } else {
+        Err(cause)
+    }
 }
 
 /// Turns `face`'s seam as `room` places it: the surface's frame turned about its axis and
@@ -3303,7 +3318,8 @@ pub struct SeamCut {
 /// split, the seam's stretches inside the holes dropped, each hole's loop merged into the
 /// seam's loop. The crossings are decided before anything is written ([`across`]). A split
 /// keeps each use's pcurve as the restriction of the one it had, so the faces across the
-/// holes keep theirs; the face's own are written again on its surface. A stretch whose two ends
+/// holes keep theirs; the face's own are written again on its surface, exactly or, where an edge
+/// has no exact pcurve there (a rail on a net, PF6147), by a fit proved with no raise. A stretch whose two ends
 /// both lie on two loops of the face cannot be kept on one face and is left out, and an edge the
 /// seam ended on there is whole again. Not cut, the draft unchanged, where the face has no seam or
 /// nothing crosses it.
@@ -3311,8 +3327,8 @@ pub struct SeamCut {
 /// # Errors
 ///
 /// [`SeamError::Undecided`] where a crossing is not decided or the cut would part the face,
-/// those of [`across`]'s writer, and [`SeamError::Pcurves`] where the exact writer refuses
-/// the face's pcurves again; the draft is then unchanged.
+/// those of [`across`]'s writer, and [`SeamError::Pcurves`] where the face's pcurves are
+/// refused again; the draft is then unchanged.
 pub fn cut_across_holes(
     draft: &mut Draft,
     face: FaceId,
@@ -3347,7 +3363,8 @@ pub fn cut_across_holes(
     };
     let mut next = draft.clone();
     let left = across::write(&mut next, face, &a)?;
-    next.write_pcurves(face, doc)
+    // perf: a fit of each edge the cut face's surface has no exact pcurve of (a rail on a net)
+    write_one_fitting(&mut next, face, *doc, Proofs::Prove, Some((budget, stop)))
         .map_err(|cause| SeamError::Pcurves { face, cause })?;
     chain::join_inner(&mut next, &left, *doc);
     *draft = next;
