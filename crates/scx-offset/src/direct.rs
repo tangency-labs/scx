@@ -553,6 +553,14 @@ fn construct(
             return Ok(include(own(made), prior));
         }
     }
+    if let [a, b] = faces {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            end::paired(body, [*a, *b], request, cx)
+        })? {
+            return Ok(include(own(made), prior));
+        }
+    }
     if let Request::Supports([a, b]) = request
         && matches!((&a.1, &b.1), (Surface::Plane(_), Surface::Plane(_)))
     {

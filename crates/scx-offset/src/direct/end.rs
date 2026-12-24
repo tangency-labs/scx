@@ -261,6 +261,75 @@ pub(super) fn scan<T>(
     Ok(out)
 }
 
+// A cap and a side flat can cross their common chord in a single
+// edit. Keep the target planes together, including their chart frames.
+// Do not infer a flat from which of the two faces was picked first.
+pub(super) fn paired(
+    b: &Brep,
+    ids: [FaceId; 2],
+    request: super::Request<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let read = |i: usize, id| {
+        let f = b.face(id)?;
+        let (p, n) = crate::thin::outward_plane(f)?;
+        let target = match request {
+            super::Request::Supports(with) => {
+                let (_, plane @ Surface::Plane(_)) = with.get(i)? else {
+                    return None;
+                };
+                plane.clone()
+            }
+            super::Request::Motion(by) => {
+                let v = match by {
+                    Motion::Offset(d) => n * d.mm(),
+                    Motion::Translate(v) => v,
+                    _ => return None,
+                };
+                f.surface()
+                    .transformed(&scx_num::math::Affine::translation(v))
+                    .ok()?
+                    .0
+            }
+        };
+        let Surface::Plane(t) = &target else {
+            return None;
+        };
+        let d = (t.frame().origin() - p).dot(n);
+        if !d.is_finite()
+            || d.abs() <= b.resolution().zone().mm()
+            || t.frame().z().as_vec().cross(n).length() > 64. * f64::EPSILON
+            || !super::parallel_target(b, f.surface(), &target, n * d)
+        {
+            return None;
+        }
+        Some(((id, target), n, d))
+    };
+    let [a, z] = ids;
+    let (Some(left), Some(right)) = (read(0, a), read(1, z)) else {
+        return Ok(None);
+    };
+    let mut budget = cx.budget();
+    let (left, right) = if a < z { (left, right) } else { (right, left) };
+    if left.1.cross(right.1).length() <= 64. * f64::EPSILON {
+        return Ok(None);
+    }
+    // At most one choice of end has its normal along the cylinder.
+    // A failed construction is final. Only a declined plan can pass.
+    for ((side, _, d), (end, _, _)) in [(&left, &right), (&right, &left)] {
+        if *d <= 0. {
+            continue;
+        }
+        let single = super::Request::Supports(std::slice::from_ref(side));
+        if let Some(done) = cx.metered(&mut budget, |cx| {
+            with_cap(b, side.0, single, Some(&side.1), Some(end), cx)
+        })? {
+            return Ok(Some(done));
+        }
+    }
+    Ok(None)
+}
+
 /// An inward plane can run into a new rim on a neighbouring wall.
 /// Extending only the old rails would then leave a self-crossing
 /// loop. Split only if the moving face supports the whole cap and
@@ -270,6 +339,17 @@ pub(super) fn recess(
     id: FaceId,
     request: super::Request<'_>,
     moved: Option<&Surface>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    with_cap(b, id, request, moved, None, cx)
+}
+
+fn with_cap(
+    b: &Brep,
+    id: FaceId,
+    request: super::Request<'_>,
+    moved: Option<&Surface>,
+    cap: Option<&(FaceId, Surface)>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let Some(face) = b.face(id) else {
@@ -287,7 +367,7 @@ pub(super) fn recess(
         }
         _ => return Ok(None),
     };
-    if !d.is_finite() || d == 0. {
+    if !d.is_finite() || (d == 0. && cap.is_none()) {
         return Ok(None);
     }
     // Both the clearance test and the section must use the same
@@ -298,10 +378,51 @@ pub(super) fn recess(
         return Ok(None);
     }
     let mut budget = cx.budget();
-    let event = scan(cx, &mut budget, |tick| flat::event(b, id, p, n, d, tick))?;
+    let moving = match cap {
+        Some((end, Surface::Plane(q))) => Some((*end, q.frame().origin())),
+        Some(_) => return Ok(None),
+        None => None,
+    };
+    let event = scan(cx, &mut budget, |tick| {
+        flat::event(b, id, p, n, d, moving, tick)
+    })?;
+    if cap.is_some()
+        && !matches!(
+            event,
+            Some(flat::Event::Shorten | flat::Event::Advance(_) | flat::Event::Gone)
+        )
+    {
+        return Ok(None);
+    }
+    if let Some(flat::Event::PastFlat(side)) = event {
+        let target = if let Some(s) = moved {
+            s.clone()
+        } else {
+            face.surface()
+                .transformed(&scx_num::math::Affine::translation(n * d))
+                .map_err(|_| super::topology(&[id]))?
+                .0
+        };
+        let plane = b
+            .face(side)
+            .ok_or_else(|| super::topology(&[id]))?
+            .surface();
+        let fixed = [(side, plane.clone())];
+        return cx.metered(&mut budget, |cx| {
+            with_cap(
+                b,
+                side,
+                super::Request::Supports(&fixed),
+                Some(plane),
+                Some(&(id, target)),
+                cx,
+            )
+        });
+    }
     // Even a sub-zone final stroke can reach the last support.
     // Only a proved disappearance can bypass the small-move guard.
-    if d.abs() <= b.resolution().zone().mm()
+    if cap.is_none()
+        && d.abs() <= b.resolution().zone().mm()
         && !(d > 0. && matches!(event, Some(flat::Event::Gone)))
     {
         return Ok(None);
@@ -370,6 +491,26 @@ pub(super) fn recess(
             },
             |v| Some(&v.report),
         )?;
+        if let Some((end, target)) = cap {
+            let kept = healed.changes.faces.kept(*end);
+            let [e] = kept.as_slice() else {
+                return Err(super::topology(&[id, *end]));
+            };
+            let shifted = super::stage(
+                cx,
+                &mut budget,
+                |cx| {
+                    scx_local::replace_faces(&healed.body, &[(*e, target.clone())], cx)
+                        .map(Done::kind)
+                        .map_err(|e| match e {
+                            scx_local::LocalError::Stopped => OffsetError::Stopped,
+                            other => OffsetError::Local(other),
+                        })
+                },
+                |done| Some(&done.report),
+            )?;
+            healed = healed.then(shifted);
+        }
         if matches!(event, Some(flat::Event::Gone)) {
             cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
             healed.report = Report {

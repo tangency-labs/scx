@@ -13,6 +13,7 @@ pub(super) enum Event {
     Advance(Vec3),
     Inward,
     Lift(FaceId),
+    PastFlat(FaceId),
 }
 
 const EPS: f64 = 64. * f64::EPSILON;
@@ -66,6 +67,7 @@ pub(super) fn event(
     p: Point3,
     n: Vec3,
     d: f64,
+    moving: Option<(FaceId, Point3)>,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Event> {
     let face = b.face(id)?;
@@ -83,7 +85,7 @@ pub(super) fn event(
         let g = b.face(edge.fins().find(|f| f.face != id)?.face)?;
         match g.surface() {
             Surface::Cylinder(c) => cylinder = Some(c),
-            Surface::Cone(_) => return rim(b, id, g, p, n, d, tick),
+            Surface::Cone(_) if moving.is_none() => return rim(b, id, g, p, n, d, tick),
             Surface::Plane(_) if ends.len() < 3 => ends.push(g.id()),
             Surface::Plane(_) => {}
             _ => return None,
@@ -98,8 +100,31 @@ pub(super) fn event(
     if ends.is_empty() {
         return None;
     }
+    // The same contact can occur in a later edit of the cap alone.
+    // If its disk loses an oblique flat's chord, evaluate the flat
+    // against the moved disk with its own support held still.
+    if moving.is_none() && d > zone && axis.cross(n).length() <= EPS {
+        let centre = o + axis * ((p - o).dot(n) / axis.dot(n));
+        for &side in &ends {
+            let (q, m) = outward_plane(b.face(side)?)?;
+            if m.dot(n) < -EPS
+                && m.cross(n).length() > EPS
+                && at_support(
+                    centre,
+                    q,
+                    m,
+                    r * axis.cross(m).length(),
+                    -d * m.dot(n),
+                    EPS * r,
+                )
+            {
+                return Some(Event::PastFlat(side));
+            }
+        }
+    }
     let noise = (EPS * r).min(zone * 1e-6);
     let mut caps = [None; 2];
+    let mut original = None;
     for g in b.faces() {
         tick()?;
         match g.surface() {
@@ -114,7 +139,15 @@ pub(super) fn event(
                     continue;
                 }
                 if m.cross(axis).length() <= EPS {
-                    let x = o + axis * ((q - o).dot(m) / axis.dot(m));
+                    let centre = |p: Point3| o + axis * ((p - o).dot(m) / axis.dot(m));
+                    let x = if let Some((end, target)) = moving
+                        && g.id() == end
+                    {
+                        original = Some(centre(q));
+                        centre(target)
+                    } else {
+                        centre(q)
+                    };
                     let end = caps.get_mut(usize::from(m.dot(axis) > 0.))?;
                     if end.replace((g.id(), x)).is_some() {
                         return None;
@@ -130,6 +163,16 @@ pub(super) fn event(
     let [Some(a), Some(z)] = caps else {
         return None;
     };
+    // Both chord tests use the *final* axial interval. The old
+    // end also participates in the clearance test below.
+    if moving.is_some_and(|(end, _)| !ends.contains(&end))
+        || moving.is_some()
+            && (original.is_none()
+                || (z.1 - a.1).dot(axis) <= zone
+                || ends.iter().any(|&e| e != a.0 && e != z.0))
+    {
+        return None;
+    }
     let up = if n.dot(axis) > 0. { z.0 } else { a.0 };
     if ends.len() > 2 || ends.iter().any(|&e| e != a.0 && e != z.0) {
         return lift(b, id, up, d, (o, r), tick);
@@ -157,6 +200,9 @@ pub(super) fn event(
         gone &= reached;
         change |= ends.contains(&cap) && reached;
     }
+    if !change && moving.is_some() {
+        return None;
+    }
     if !change && !shared_tip(b, id, tick)? {
         return lift(b, id, up, d, (o, r), tick);
     }
@@ -174,7 +220,7 @@ pub(super) fn event(
             // normals. Cross multiply to avoid dividing by a small sine.
             let separate = |u: f64, v: f64| {
                 let reach = r * axis.cross(n * u + m * v).length();
-                [a.1, z.1].into_iter().all(|x| {
+                [a.1, z.1].into_iter().chain(original).all(|x| {
                     let gap = (p - x).dot(n) * u + (q - x).dot(m) * v - reach;
                     gap.is_finite() && gap > zone
                 })
