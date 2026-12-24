@@ -361,7 +361,7 @@ fn trimmed(
         let mut faces_kept = Vec::new();
         let flip = nth(&rings, kept.len())?.flip;
         for f in b.faces() {
-            let sides = sides(b, f.id(), flip)?;
+            let (sides, collapsed) = sides(b, f.id(), flip)?;
             let mut marked = Vec::with_capacity(sides.len());
             let mut on = false;
             for s in sides {
@@ -370,7 +370,22 @@ fn trimmed(
                 marked.push((s, g));
             }
             if on {
-                parts.push(work.held.face(f, zone).ok_or(LocalDefect::NoBox)?);
+                // A ring can reach a cone apex or a sphere pole on a
+                // discarded piece. A point cannot cover a gap interval.
+                // A kept piece still needs every side for the join.
+                if collapsed {
+                    return Ok(None);
+                }
+                // A turned UV rectangle includes parts of the extension
+                // that the cut removed. Bound a ruled piece by its actual
+                // rim as for a deleted face, in the same frame and with
+                // the recorded edge and use errors.
+                let bounds = if !work.held.is_world() && super::ruled(f.surface()) {
+                    super::gap_box(b, work.held, f.id())?
+                } else {
+                    work.held.face(f, zone).ok_or(LocalDefect::NoBox)?
+                };
+                parts.push(bounds);
                 faces_kept.push(f.id());
                 pieces.push(marked);
             }
@@ -2768,13 +2783,19 @@ pub(crate) fn grown(surface: &Surface, uv: Extent2d, ext: f64, round: bool) -> O
 
 /// The sides of piece `f` of a cut ring, along its loops read the way out: each reversed
 /// where the ring's front is not (`flip`).
-fn sides(b: &Brep, f: FaceId, flip: bool) -> Result<Vec<Side>, LocalError> {
+/// Report point sides separately: only curves can lie along the gap.
+fn sides(b: &Brep, f: FaceId, flip: bool) -> Result<(Vec<Side>, bool), LocalError> {
+    let mut collapsed = false;
     let face = b.face(f).ok_or_else(|| absent(f.into()))?;
     let mut out = Vec::new();
     for l in &face.record().loops {
         for u in &l.uses {
             let edge = b.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
             let g = edge.geometry();
+            if matches!(g.shape, EdgeShape::Collapsed) {
+                collapsed = true;
+                continue;
+            }
             let EdgeShape::Curve { curve, interval } = &g.shape else {
                 return Err(LocalDefect::Boundary.into());
             };
@@ -2797,5 +2818,5 @@ fn sides(b: &Brep, f: FaceId, flip: bool) -> Result<Vec<Side>, LocalError> {
             });
         }
     }
-    Ok(out)
+    Ok((out, collapsed))
 }

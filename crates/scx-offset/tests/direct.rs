@@ -139,6 +139,100 @@ fn check_hole(replace: bool) {
     }
 }
 #[test]
+fn a_discarded_cone_apex_does_not_block_removing_two_rounds() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let plane = |b: &Brep, n: Vec3| {
+        b.faces()
+            .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().dot(n)>0.99))
+            .unwrap()
+            .id()
+    };
+    let b = scx_make::block(
+        &frame(-10., -11.25, -10.25),
+        [mm(20.), mm(22.5), mm(20.5)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let picks = b
+        .edges()
+        .filter(|e| {
+            let on = |n| e.fins().any(|f| f.face == plane(&b, n));
+            on(-Vec3::Z) && (on(-Vec3::X) || on(-Vec3::Y))
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let r = scx_blend::blend(
+        &b,
+        &[BlendAsk {
+            edges: picks,
+            size: Size::Radius(mm(0.3)),
+            section: Section::Circle,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let arc = r
+        .edges()
+        .find(|e| {
+            e.fins().any(|f| f.face == plane(&r, Vec3::Y))
+                && e.fins()
+                    .any(|f| matches!(r.face(f.face).unwrap().surface(), Surface::Cylinder(_)))
+        })
+        .unwrap()
+        .id();
+    let c = scx_blend::blend(
+        &r,
+        &[BlendAsk {
+            edges: vec![arc],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.15))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let rounds = c
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect::<Vec<_>>();
+
+    let before = valid(&c, cx);
+    assert_eq!(rounds.len(), 2);
+    for angle in [0., 0.41] {
+        let mut draft = c.edit();
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), angle).unwrap();
+        draft.transform(&turn, &d).unwrap();
+        let placed = draft.finish(&d).unwrap().0;
+        let done = scx_local::delete_faces(&placed, &rounds, cx).unwrap();
+        let volume = valid(&done.body, cx);
+        // Only the conical chamfer remains. Its depth in the corner square
+        // [0,r]^2 is max(hypot(x,z) - h, 0), measured from the cone axis.
+        let (r, h) = (0.3_f64, 0.15_f64);
+        let integral = r * r * r * (2_f64.sqrt() + scx_num::fmath::ln(1. + 2_f64.sqrt())) / 3.;
+        let removed = integral - r * r * h + std::f64::consts::PI * h * h * h / 12.;
+        assert!(volume > before);
+        assert!((volume - (20. * 22.5 * 20.5 - removed)).abs() < 1e-7);
+        assert_eq!(
+            done.body
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Cone(_)))
+                .count(),
+            1
+        );
+        for &id in &rounds {
+            assert!(done.changes.faces.kept(id).is_empty());
+        }
+    }
+}
+
+#[test]
 fn the_wall_of_a_subtracted_bore_can_leave_the_stock() {
     check_hole(false);
 }
