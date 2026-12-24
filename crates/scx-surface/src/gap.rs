@@ -5412,6 +5412,37 @@ pub fn seam_angle(
     ))
 }
 
+/// Whether the proof in [`seam_angle`] establishes that the largest acute
+/// angle is at most `limit` radians. A negative answer does not certify a
+/// crease. Use [`seam_angle`] when a witness to exceeding the limit matters.
+///
+/// # Errors
+///
+/// As [`seam_angle`] with [`Aim::Against`], including cancellation and
+/// exhaustion. An inconclusive initial point bound gives `Ok(false)`.
+pub fn seam_proved_within(
+    curve: &Curve,
+    over: &Extent1d,
+    sides: [&NurbsSurface<3>; 2],
+    limit: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GapError> {
+    let aim = Aim::Against(limit).check()?;
+    let (lo, hi) = range(over)?;
+    let field = seam::Seam::new(curve, sides, aim.fine());
+    let cuts = cuts_of(lo, hi, &knots3(curve));
+    let mut search = Search::start(&field, &[cuts], None, budget, stop)?;
+    // The upper end at the stations can only rise. Once it exceeds
+    // the allowance no cut can establish the requested upper bound.
+    // perf: a nearly collapsed end of a blend otherwise keeps the
+    // search cutting for a counterexample that the caller never uses.
+    if search.upper_pts > limit {
+        return Ok(false);
+    }
+    Ok(search.run(aim, budget, stop)?.0.exceeds(limit) == Some(false))
+}
+
 pub use sheet::{CellPlace, Region, SheetGap, WholeCell, sheet_surface_gap};
 
 pub use sampled::{

@@ -327,3 +327,47 @@ fn an_apex_is_regular_only_where_its_normal_has_a_limit() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(!found[0].regular, "{found:?}");
 }
+
+/// A positive proof and the search for a counterexample have different
+/// stopping points. At x = 1 the last row is very short, not collapsed.
+/// The point bound is open and cutting the whole seam cannot change it.
+#[test]
+fn a_station_can_preclude_a_rail_proof_without_proving_a_crease() {
+    let k = || KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+    let plane = |width| {
+        let points = vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., width, 0.]];
+        NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap()
+    };
+    let test = |width, budget: &mut Budget, stop: &Stop| {
+        crate::seam_proved_within(
+            &x_axis(),
+            &over(0., 1.),
+            [&plane(1.), &plane(width)],
+            5. * PI / 180.,
+            budget,
+            stop,
+        )
+    };
+    let stop = Stop::new();
+    assert!(!test(1e-16, &mut Budget::new(500), &stop).unwrap());
+    // Both an ordinary trapezoid and an exactly collapsed, regular
+    // apex can still be proved over the entire interval.
+    for width in [0.25, 0.] {
+        assert!(test(width, &mut Budget::new(500), &stop).unwrap());
+    }
+    assert!(matches!(
+        test(1e-16, &mut Budget::new(0), &stop),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(_),
+            ..
+        })
+    ));
+    stop.set();
+    assert!(matches!(
+        test(1e-16, &mut Budget::unlimited(), &stop),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        })
+    ));
+}
