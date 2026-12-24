@@ -3191,3 +3191,60 @@ fn a_tread_raised_past_two_shoulders_leaves_both() {
         }
     }
 }
+
+#[test]
+fn translating_a_recess_and_its_lip_past_a_side_wall() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = |by: Vec3, cx: &mut Cx<'_>| {
+        let block = scx_make::block(
+            &frame(-10.5, -11.875, -9.5),
+            [mm(21.), mm(23.75), mm(19. + by.z)],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let tool = scx_make::sphere(&frame(6. + by.x, 5. + by.y, 8. + by.z), mm(7.), cx)
+            .unwrap()
+            .body;
+        scx_boolean::boolean(&block, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let b = stock(Vec3::new(0., 0., 0.), cx);
+    let cap = b
+        .faces()
+        .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().z>0.99))
+        .unwrap()
+        .id();
+    let ball = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().y>0.99))
+        .unwrap();
+    let by = Vec3::new(-0.5, 0.15, -0.25);
+    let reference = stock(by, cx);
+    let volume = valid(&reference, cx);
+    for ids in [[cap, ball], [ball, cap]] {
+        let before = cx.scratch.charged();
+        let moved = direct::move_faces(&b, &ids, Motion::Translate(by), cx).unwrap();
+        assert_eq!(moved.report.work, cx.scratch.charged() - before);
+        no_tool(&moved.changes);
+        assert_eq!(moved.changes.faces.kept(cap).len(), 2);
+        assert_eq!(moved.changes.faces.kept(ball).len(), 1);
+        let keep = moved.changes.faces.kept(wall.id());
+        let [id] = keep.as_slice() else {
+            panic!("lost stationary wall")
+        };
+        assert_eq!(moved.body.face(*id).unwrap().surface(), wall.surface());
+        assert_eq!(moved.body.faces().len(), reference.faces().len());
+        assert!((valid(&moved.body, cx) - volume).abs() < 1e-6);
+        let next = direct::move_faces(&moved.body, &keep, Motion::Offset(mm(-0.1)), cx).unwrap();
+        assert!(valid(&next.body, cx) < volume);
+    }
+}
