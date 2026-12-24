@@ -65,15 +65,44 @@ pub(crate) fn prepare_turn(
         return Err(unsupported(patch, BlendWhy::Chain));
     }
     stop::collect_bevels(body, faces, &mut carried);
-    let outer = stop::layers(body, &carried).outer;
+    let stop::Layers {
+        outer,
+        middle,
+        inner,
+    } = stop::layers(body, &carried);
+    // The end triangles of nested bevels stay until their own layer.
+    // Refuse an explicitly picked triangle before any layer is removed.
+    let mut nested = Vec::new();
+    stop::include(body, &middle, faces, &mut nested)?;
+    stop::include(body, &inner, faces, &mut nested)?;
     let mut gone = swept_ends(body, &outer);
     stop::include(body, &outer, faces, &mut gone)?;
-    let mut sharp = crate::direct::stage(
-        cx,
-        &mut budget,
-        |cx| scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local),
-        |d| Some(&d.report),
-    )?;
+    let mut remove = |b: &Brep, ids: &[FaceId]| {
+        crate::direct::stage(
+            cx,
+            &mut budget,
+            |cx| scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local),
+            |d| Some(&d.report),
+        )
+    };
+    let mut sharp = remove(body, &gone)?;
+    // A square end can hide a round on a split tangent rail. With
+    // a bevel under another blend the rail is still split after
+    // the first removal. Read it on the stock below that bevel.
+    if let [bevel] = inner.as_ref()
+        && middle.is_empty()
+        && !nested.is_empty()
+    {
+        let mut layer = vec![bevel.clone()];
+        nested.push(bevel.face);
+        let bare = remove(&sharp.body, &nested)?;
+        cx.metered(&mut budget, |cx| {
+            stop::uncover(&sharp.body, &bare.body, &mut layer, &asks, cx)
+        })?;
+        if layer.len() == 2 {
+            carried.push(layer.remove(0));
+        }
+    }
     if gone.len() > 1 {
         cx.metered(&mut budget, |cx| {
             stop::uncover(body, &sharp.body, &mut carried, &asks, cx)
@@ -231,11 +260,20 @@ fn apply_turn<K>(
         if inner.is_empty() {
             return step(stock, cx);
         }
+        // Recognize stops on the original body, just as restore does.
+        // Removing an outer blend can change the shape of a neighbour.
+        let removal = |layer: &[Carried]| -> Result<Vec<FaceId>, OffsetError> {
+            let mut ids: Vec<_> = layer.iter().map(|c| c.face).collect();
+            stop::include(body, layer, &[], &mut ids)?;
+            Ok(ids)
+        };
+        let inside = removal(&inner)?;
         if middle.is_empty() {
-            return super::follow(stock, &inner, cx, step).map(Some);
+            return super::follow_removing(stock, &inner, &inside, cx, step).map(Some);
         }
-        super::follow(stock, &middle, cx, |base, cx| {
-            super::follow(base, &inner, cx, step).map(Some)
+        let between = removal(&middle)?;
+        super::follow_removing(stock, &middle, &between, cx, |base, cx| {
+            super::follow_removing(base, &inner, &inside, cx, step).map(Some)
         })
         .map(Some)
     })?;

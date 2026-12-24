@@ -1594,9 +1594,19 @@ fn follow<K>(
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
-    let mark = cx.scratch.owed_mark();
     let gone: Vec<_> = carried.iter().map(|c| c.face).collect();
-    let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
+    follow_removing(body, carried, &gone, cx, step)
+}
+
+fn follow_removing<K>(
+    body: &Brep,
+    carried: &[Carried],
+    gone: &[FaceId],
+    cx: &mut Cx<'_>,
+    step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
+) -> Result<Done<K>, OffsetError> {
+    let mark = cx.scratch.owed_mark();
+    let removed = scx_local::delete_faces(body, gone, cx).map_err(OffsetError::Local)?;
     let mut done = rebuild(body, carried, removed.kind(), &[], cx, step)?;
     done.settle(cx.scratch, mark);
     Ok(done)

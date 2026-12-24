@@ -190,6 +190,14 @@ pub(super) fn restore<K>(b: &Brep, c: &Carried, out: &mut Done<K>) -> Result<(),
             .find(|(id, _)| *id == to.face)
             .ok_or_else(bad)?;
         *origin = Origins::new(vec![Origin::Face(from.face)]);
+        // An enclosing rebuild may already have composed the end
+        // into a split of the bevel. It has its own origin now.
+        out.changes.faces.split.retain_mut(|split| {
+            if split.from != from.face {
+                split.pieces.retain(|&face| face != to.face);
+            }
+            split.pieces.len() >= 2
+        });
         for (edge, source) in to.edges.into_iter().zip(from.edges) {
             let (_, origin) = out
                 .changes
