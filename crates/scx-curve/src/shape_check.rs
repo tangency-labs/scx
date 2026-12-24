@@ -1539,13 +1539,30 @@ fn joint_tangents(c: &NurbsCurve<3>, k: f64, r: usize, held: usize) -> Option<[V
     }
     let knots = c.knots();
     let (lo, hi) = (*knots.get(r.checked_sub(1)?)?, *knots.get(r + p)?);
-    let points = c.points();
-    let (a, m, b) = (
-        points.get(r.checked_sub(2)?)?,
-        points.get(r - 1)?,
-        points.get(r)?,
-    );
     let i = Ivl::from;
+    let points = c.points();
+    let origin = *points.get(r - 1)?;
+    // The jet uses Cartesian P, while the point evaluator uses the stored
+    // numerator H. On a short leg H/w can differ enough from P to change a
+    // corner verdict. Enclose both relative to the same nearby origin.
+    let control = |j: usize| {
+        let point = points.get(j)?;
+        let Some(weights) = c.weights() else {
+            return Some(point.map(i));
+        };
+        let w = *weights.get(j)?;
+        let (h, error) = scx_nurbs::less_point(*c.weighted_points()?.get(j)?, Some(w), origin);
+        if !error.is_finite() || !h.iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        let off = Ivl::new(-error, error);
+        let mut local = point.map(i);
+        for ((x, o), num) in local.iter_mut().zip(origin).zip(h) {
+            *x = (*x - i(o)).hull(i(num) / i(w) + off);
+        }
+        Some(local)
+    };
+    let (a, m, b) = (control(r.checked_sub(2)?)?, control(r - 1)?, control(r)?);
     let (wb, wa) = match c.weights() {
         None => (i(1.0), i(1.0)),
         Some(w) => {
@@ -1554,11 +1571,11 @@ fn joint_tangents(c: &NurbsCurve<3>, k: f64, r: usize, held: usize) -> Option<[V
         }
     };
     let pf = i(p as f64);
-    let leg = |from: &[f64; 3], to: &[f64; 3], by: Ivl| {
+    let leg = |from: [Ivl; 3], to: [Ivl; 3], by: Ivl| {
         Vec3::new(
-            (i(to[0]) - i(from[0])) * by,
-            (i(to[1]) - i(from[1])) * by,
-            (i(to[2]) - i(from[2])) * by,
+            (to[0] - from[0]) * by,
+            (to[1] - from[1]) * by,
+            (to[2] - from[2]) * by,
         )
     };
     Some([
@@ -2942,6 +2959,32 @@ mod tests {
             let open = matches!(v, ShapeVerdict::Undecided { test: t, .. } if t == test);
             assert!(open, "degree {p}: {v:?}");
         }
+    }
+
+    #[test]
+    fn a_rational_joint_encloses_both_control_representations() {
+        // 441000 / 0.7 rounds to 630000, hiding the outgoing leg's rise of
+        // about 4e-11 over 1e-9. The homogeneous curve turns by more than 2 degrees.
+        let c = NurbsCurve::from_homogeneous(
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 2., 2., 2.]).unwrap(),
+            vec![
+                [-1., 630_000., 0.],
+                [-1e-9, 630_000., 0.],
+                [0., 630_000., 0.],
+                [7e-10, 441_000., 0.],
+                [1., 630_000., 0.],
+            ],
+            vec![1., 1., 1., 0.7, 1.],
+        )
+        .unwrap();
+        assert_eq!(c.points()[2][1], c.points()[3][1]);
+        let [left, right] = joint_tangents(&c, 1., 3, 2).unwrap();
+        assert!(right.y.lo <= 0.0 && right.y.hi >= 5.59e-11);
+        assert!(matches!(
+            tangents_corner(left, right),
+            Corner::Undecided(ShapeTest::Kink)
+        ));
+        assert_eq!(unsmooth_corners(&Curve::Nurbs(Arc::new(c))), [1.]);
     }
 
     /// PF3663: at an inner knot held the degree times, [`joint_tangents`] (read from the
