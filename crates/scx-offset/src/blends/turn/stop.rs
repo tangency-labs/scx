@@ -7,6 +7,7 @@
 use super::{AskSize, BlendWhy, Brep, Carried, Done, FaceId, OffsetError, Surface, unsupported};
 use scx_brep::{EdgeId, EdgeShape, Origin, Origins};
 use scx_curve::Curve;
+use std::borrow::Cow;
 
 struct End {
     face: FaceId,
@@ -207,7 +208,10 @@ pub(super) fn restore<K>(b: &Brep, c: &Carried, out: &mut Done<K>) -> Result<(),
 
 // When the adjacent round must follow too, its rail defines the
 // stopping vertex. Restore that round before laying out the bevel.
-pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> (&'a [Carried], &'a [Carried]) {
+pub(super) fn layers<'a>(
+    body: &Brep,
+    carried: &'a [Carried],
+) -> (Cow<'a, [Carried]>, Cow<'a, [Carried]>) {
     if let [round, bevel] = carried
         && matches!(round.size, AskSize::Radius(_))
         && matches!(bevel.size, AskSize::Chamfer(_))
@@ -215,9 +219,42 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> (&'a [Carried],
             .iter()
             .any(|end| end.wall == round.face)
     {
-        return (core::slice::from_ref(bevel), core::slice::from_ref(round));
+        return (
+            Cow::Borrowed(core::slice::from_ref(bevel)),
+            Cow::Borrowed(core::slice::from_ref(round)),
+        );
     }
-    (carried, &[])
+    // A stored blend can sit on a round that follows the same edit. Taking
+    // both off in one pass loses the edge between the round and the other
+    // support. Peel the dependent faces first, then reblend in reverse.
+    // Ordinary neighbours sharing only an end belong in the same pass.
+    if carried.len() > 1
+        && carried.iter().any(|c| {
+            matches!(
+                body.face(c.face).map(scx_brep::Face::surface),
+                Some(Surface::Procedural(_) | Surface::Cone(_))
+            )
+        })
+    {
+        let ids: std::collections::BTreeSet<_> = carried.iter().map(|c| c.face).collect();
+        let depends = |c: &Carried| c.supports.iter().any(|&f| f != c.face && ids.contains(&f));
+        let top: std::collections::BTreeSet<_> = carried
+            .iter()
+            .filter(|c| depends(c))
+            .map(|c| c.face)
+            .collect();
+        // Only two independent layers. A cycle or a third level cannot
+        // be solved by the single inner pass.
+        if !top.is_empty()
+            && !carried
+                .iter()
+                .any(|c| c.supports.iter().any(|f| top.contains(f)))
+        {
+            let (outer, inner) = carried.iter().cloned().partition(depends);
+            return (Cow::Owned(outer), Cow::Owned(inner));
+        }
+    }
+    (Cow::Borrowed(carried), Cow::Borrowed(&[]))
 }
 
 // The square stop can split the tangent rail between the support
@@ -256,4 +293,126 @@ pub(super) fn uncover(
         carried.insert(0, round);
     }
     Ok(())
+}
+
+/// A normal end bevel has no stored blend definition. Only consider
+/// the circular ends of the cylindrical rounds already being carried.
+pub(super) fn collect_bevels(b: &Brep, picks: &[FaceId], carried: &mut Vec<Carried>) {
+    let mut ends = Vec::new();
+    for round in carried.iter() {
+        let Some(wall) = b.face(round.face) else {
+            continue;
+        };
+        if !matches!(wall.surface(), Surface::Cylinder(_))
+            || round.section != super::Section::Circle
+        {
+            continue;
+        }
+        for u in wall.uses() {
+            let edge = u.edge();
+            if !matches!(
+                edge.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            ) {
+                continue;
+            }
+            if let Some(other) = edge.fins().find(|f| f.face != round.face)
+                && let Some(end) = end_bevel(b, round, other.face)
+                && !picks.contains(&end.face)
+                && !carried.iter().any(|c| c.face == end.face)
+            {
+                ends.push(end);
+            }
+        }
+    }
+    carried.extend(ends);
+}
+
+/// At a normal cut across a round, an equal setback bevel reduces
+/// to a cone. Its arcs are on the round and the end plane. Its two
+/// hyperbolas must run on the same two walls as the round.
+fn end_bevel(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
+    let patch = b.face(id)?;
+    let Surface::Cone(cone) = patch.surface() else {
+        return None;
+    };
+    let Surface::Cylinder(cyl) = b.face(round.face)?.surface() else {
+        return None;
+    };
+    let zone = b.resolution().zone().mm();
+    let axis = cyl.frame().z().as_vec();
+    let on_axis =
+        |p: scx_num::vector3d::Point3| (p - cyl.frame().origin()).cross(axis).length() <= zone;
+    if patch.loops().len() != 1
+        || patch.uses().take(5).count() != 4
+        || (cone.slope().abs() - 1.).abs() > scx_local::TANGENT_ANGLE
+        || !on_axis(cone.frame().origin())
+        || axis.cross(cone.frame().z().as_vec()).length() > scx_local::TANGENT_ANGLE
+    {
+        return None;
+    }
+    let mut near = None;
+    let mut far = None;
+    let mut sides = [false; 2];
+    for u in patch.uses() {
+        let edge = u.edge();
+        if edge.fins().len() != 2 {
+            return None;
+        }
+        let other = edge.fins().find(|f| f.face != id)?.face;
+        let EdgeShape::Curve { curve, .. } = edge.shape() else {
+            return None;
+        };
+        if let Some(i) = round.supports.iter().position(|&f| f == other) {
+            if !matches!(curve, Curve::Hyperbola(_))
+                || !matches!(b.face(other)?.surface(), Surface::Plane(_))
+            {
+                return None;
+            }
+            *sides.get_mut(i)? = true;
+            continue;
+        }
+        let Curve::Circle(c) = curve else {
+            return None;
+        };
+        if !on_axis(c.frame().origin())
+            || axis.cross(c.frame().z().as_vec()).length() > scx_local::TANGENT_ANGLE
+        {
+            return None;
+        }
+        if other == round.face {
+            if (c.radius().mm() - cyl.radius().mm()).abs() > zone {
+                return None;
+            }
+            near = Some(c.frame().origin());
+        } else {
+            let Surface::Plane(pl) = b.face(other)?.surface() else {
+                return None;
+            };
+            if axis.cross(pl.frame().z().as_vec()).length() > scx_local::TANGENT_ANGLE {
+                return None;
+            }
+            far = Some((other, c.frame().origin(), c.radius().mm()));
+        }
+    }
+    let (cap, at, radius) = far?;
+    let d = (at - near?).dot(axis).abs();
+    if sides != [true, true] || d <= zone || (radius - cyl.radius().mm() - d).abs() > zone {
+        return None;
+    }
+    // At a right angle the setback is the ball radius. Preserve it
+    // just like a stored chord when a tilt changes the wedge.
+    Some(Carried {
+        face: id,
+        supports: [round.face, cap],
+        size: AskSize::Radius(super::Length::from_mm(d)),
+        section: super::Section::Chord,
+        route: super::super::Route::Reblend,
+        linked: false,
+        picked: false,
+        stretches: None,
+    })
 }

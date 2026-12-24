@@ -3746,3 +3746,160 @@ fn a_tread_raised_past_two_shoulders_leaves_both() {
         }
     }
 }
+
+/// A bevel or a second round on the arc at the end of a round uses
+/// that cylinder as one support. Moving the floor carries both.
+#[test]
+fn a_blend_on_a_round_follows_the_floor_of_a_notch() {
+    let mut plain = PlainCx::new();
+    let doc = Document::default();
+    let cx = &mut plain.cx(&doc);
+    let base = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    for (lean, section, by) in [
+        (0.06, Section::Chord, Motion::Offset(mm(0.125))),
+        (
+            0.06,
+            Section::Circle,
+            Motion::Rotate {
+                point: Point3::new(12., 12., 0.),
+                axis: Vec3::Y.normalized().unwrap(),
+                angle: 0.025,
+            },
+        ),
+        (
+            0.,
+            Section::Chord,
+            Motion::Rotate {
+                point: Point3::new(12., 12., 0.),
+                axis: Vec3::Y.normalized().unwrap(),
+                angle: -0.025,
+            },
+        ),
+    ] {
+        let at = Frame::new(
+            Point3::new(12., 12., -2.),
+            Vec3::new(-lean, 0., 1.),
+            Vec3::new(1., 0., lean),
+        )
+        .unwrap();
+        let tool = scx_make::block(&at, [mm(25.); 3], cx).unwrap().body;
+        let blank = scx_boolean::boolean(&base, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let floor = blank
+            .faces()
+            .find(|f| {
+                let Surface::Plane(p) = f.surface() else {
+                    return false;
+                };
+                p.frame().z().as_vec().z.abs() > 0.99 && p.frame().origin().z.abs() < 1e-8
+            })
+            .unwrap()
+            .id();
+        let dress = |b: &Brep, size: Size, cx: &mut Cx<'_>| {
+            let put = |b: &Brep, id: EdgeId, size, section, cx: &mut Cx<'_>| {
+                let ask = BlendAsk {
+                    edges: vec![id],
+                    size,
+                    section,
+                };
+                scx_blend::blend(b, &[ask], cx).unwrap().done.body
+            };
+            let edge = b
+                .face(floor)
+                .unwrap()
+                .uses()
+                .map(scx_brep::Use::edge)
+                .find(|e| {
+                    [e.start(), e.end()]
+                        .iter()
+                        .all(|v| (v.point().y - 12.).abs() < 1e-8)
+                })
+                .unwrap()
+                .id();
+            let round = put(b, edge, Size::Radius(mm(0.15)), Section::Circle, cx);
+            let arc = round
+                .edges()
+                .find(|e| {
+                    [e.start(), e.end()]
+                        .iter()
+                        .all(|v| (v.point() - Point3::new(12., 12., 0.)).length() < 0.5)
+                })
+                .unwrap()
+                .id();
+
+            put(&round, arc, size, section, cx)
+        };
+        let ask = if section == Section::Chord {
+            Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.1)))
+        } else {
+            Size::Radius(mm(0.025))
+        };
+        let before = dress(&blank, ask.clone(), cx);
+        let expected = if lean == 0. {
+            Size::Radius(mm(0.1))
+        } else {
+            ask
+        };
+        let shifted = direct::move_faces(&blank, &[floor], by, cx).unwrap();
+        let reference = dress(&shifted.body, expected, cx);
+        let edit = direct::move_faces(&before, &[floor], by, cx).unwrap();
+        let result = &edit.body;
+        assert!((valid(result, cx) - valid(&reference, cx)).abs() < 1e-6);
+        assert_eq!(result.faces().len(), reference.faces().len());
+        assert_eq!(result.edges().len(), reference.edges().len());
+        assert_eq!(result.vertices().len(), reference.vertices().len());
+        for v in reference.vertices() {
+            assert!(
+                result
+                    .vertices()
+                    .any(|w| (w.point() - v.point()).length() < doc.resolution().zone().mm())
+            );
+        }
+        for f in before.faces().filter(|f| {
+            matches!(
+                f.surface(),
+                Surface::Cylinder(_) | Surface::Procedural(_) | Surface::Cone(_)
+            )
+        }) {
+            let ids = edit.changes.faces.kept(f.id());
+            let [id] = ids.as_slice() else {
+                panic!("lost blend {:?}", f.id())
+            };
+            let new = result.face(*id).unwrap();
+            if matches!(f.surface(), Surface::Cylinder(_)) {
+                assert!(matches!(new.surface(), Surface::Cylinder(_)));
+            } else {
+                assert!(matches!(new.surface(), Surface::Procedural(_)));
+            }
+        }
+        no_tool(&edit.changes);
+        // The cone became a procedural chord. On returning to the
+        // right angle it must recover the original setback.
+        if lean == 0.
+            && let Motion::Rotate { point, axis, angle } = by
+        {
+            let back = direct::move_faces(
+                result,
+                &[floor],
+                Motion::Rotate {
+                    point,
+                    axis,
+                    angle: -angle,
+                },
+                cx,
+            )
+            .unwrap();
+            assert!((valid(&back.body, cx) - valid(&before, cx)).abs() < 1e-6);
+            for v in before.vertices() {
+                assert!(
+                    back.body
+                        .vertices()
+                        .any(|w| (w.point() - v.point()).length() < doc.resolution().zone().mm())
+                );
+            }
+        }
+    }
+}

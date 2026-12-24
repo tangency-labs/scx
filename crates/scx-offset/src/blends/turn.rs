@@ -64,9 +64,10 @@ pub(crate) fn prepare_turn(
     if let Picks::Corner { patch, .. } = picks {
         return Err(unsupported(patch, BlendWhy::Chain));
     }
+    stop::collect_bevels(body, faces, &mut carried);
     let (outer, _) = stop::layers(body, &carried);
-    let mut gone = swept_ends(body, outer);
-    stop::include(body, outer, faces, &mut gone)?;
+    let mut gone = swept_ends(body, &outer);
+    stop::include(body, &outer, faces, &mut gone)?;
     let mut sharp = crate::direct::stage(
         cx,
         &mut budget,
@@ -222,11 +223,11 @@ fn apply_turn<K>(
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
     let (outer, inner) = stop::layers(body, carried);
-    let mut out = rebuild(body, outer, sharp, bridges, cx, |stock, cx| {
+    let mut out = rebuild(body, &outer, sharp, bridges, cx, |stock, cx| {
         if inner.is_empty() {
             return step(stock, cx);
         }
-        super::follow(stock, inner, cx, step).map(Some)
+        super::follow(stock, &inner, cx, step).map(Some)
     })?;
     for c in carried {
         stop::restore(body, c, &mut out)?;
