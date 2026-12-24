@@ -1644,7 +1644,7 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
 /// `Apart` once nothing meets; `Near` once two pieces of different loops that meet are both
 /// no wider than the zone; `NearItself` the same for two pieces of one loop apart along
 /// it; `Unchecked` for neighbours (or one edge's two uses a period apart) no run shows
-/// apart at that size, past [`MAX_BOX_PIECES`], or for a non-finite box.
+/// apart at that size, past [`MAX_BOX_PIECES`], or for a box still unbounded after subdivision.
 pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
     let pad = 0.5 * zone;
     let domain = face.surface().domain();
@@ -1774,16 +1774,33 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
         periods.get(d).copied().flatten().is_some()
             && (!seamed.get(d).copied().unwrap_or(false) || wraps(d))
     });
+    let unbounded = |p: &Piece<'_>| {
+        ![p.bx.x0, p.bx.x1, p.bx.y0, p.bx.y1]
+            .iter()
+            .all(|v| v.is_finite())
+    };
+    // A chart projection can lose its bound over a wide interval even
+    // when the whole trim is regular. Give only those intervals a few
+    // cuts. A true singularity must still prevent a proof.
+    let mut retries = 3;
     loop {
         let total: usize = rings.iter().map(|r| r.pieces.len()).sum();
-        if total > MAX_BOX_PIECES
-            || rings.iter().flat_map(|r| &r.pieces).any(|p| {
-                ![p.bx.x0, p.bx.x1, p.bx.y0, p.bx.y1]
-                    .iter()
-                    .all(|v| v.is_finite())
-            })
-        {
+        if total > MAX_BOX_PIECES {
             return BoxVerdict::Unchecked;
+        }
+        if rings.iter().flat_map(|r| &r.pieces).any(unbounded) {
+            if retries == 0 {
+                return BoxVerdict::Unchecked;
+            }
+            retries -= 1;
+            let marked = rings
+                .iter()
+                .map(|r| r.pieces.iter().map(unbounded).collect())
+                .collect();
+            if !bisect(&mut rings, marked, sc, pad) {
+                return BoxVerdict::Unchecked;
+            }
+            continue;
         }
         let small =
             |r: &Piece<'_>| r.bx.x1 - r.bx.x0 <= 2.0 * zone && r.bx.y1 - r.bx.y0 <= 2.0 * zone;
@@ -1904,29 +1921,37 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
         if !suspect.iter().flatten().any(|&s| s) {
             return BoxVerdict::Apart;
         }
-        for (r, sv) in rings.iter_mut().zip(suspect) {
-            let old = core::mem::take(&mut r.pieces);
-            let old_joined = core::mem::take(&mut r.joined);
-            for ((p, s), j) in old.into_iter().zip(sv).zip(old_joined) {
-                if !s {
-                    r.pieces.push(p);
-                    r.joined.push(j);
-                    continue;
-                }
-                let m = 0.5 * (p.a + p.b);
-                if !(p.a < m && m < p.b) {
-                    return BoxVerdict::Unchecked;
-                }
-                let lo = boxed(p.edge, p.curve, p.a, m, p.rev, p.off);
-                let hi = boxed(p.edge, p.curve, m, p.b, p.rev, p.off);
-                let (first, second) = if p.rev { (hi, lo) } else { (lo, hi) };
-                r.pieces.push(first);
-                r.joined.push(true);
-                r.pieces.push(second);
-                r.joined.push(j);
-            }
+        if !bisect(&mut rings, suspect, sc, pad) {
+            return BoxVerdict::Unchecked;
         }
     }
+}
+
+/// Split marked pieces in use order, keeping the joint at the far end.
+fn bisect(rings: &mut [Ring<'_>], suspect: Vec<Vec<bool>>, sc: [f64; 2], pad: f64) -> bool {
+    for (r, sv) in rings.iter_mut().zip(suspect) {
+        let old = core::mem::take(&mut r.pieces);
+        let old_joined = core::mem::take(&mut r.joined);
+        for ((p, s), j) in old.into_iter().zip(sv).zip(old_joined) {
+            if !s {
+                r.pieces.push(p);
+                r.joined.push(j);
+                continue;
+            }
+            let m = 0.5 * (p.a + p.b);
+            if !(p.a < m && m < p.b) {
+                return false;
+            }
+            let lo = piece(p.edge, p.curve, [p.a, m], p.rev, p.off, sc, pad);
+            let hi = piece(p.edge, p.curve, [m, p.b], p.rev, p.off, sc, pad);
+            let (first, second) = if p.rev { (hi, lo) } else { (lo, hi) };
+            r.pieces.push(first);
+            r.joined.push(true);
+            r.pieces.push(second);
+            r.joined.push(j);
+        }
+    }
+    true
 }
 
 #[cfg(test)]

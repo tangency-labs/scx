@@ -3139,3 +3139,48 @@ fn the_return_preserves_the_volume_of_the_spherical_recess() {
 }
 
 mod vanish;
+
+#[test]
+fn offset_the_island_inside_a_tilted_ring_groove() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let block = scx_make::block(
+        &frame(-11., -11.625, -9.5),
+        [mm(22.), mm(23.25), mm(19.)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let (s, c) = scx_num::fmath::sin_cos(0.06);
+    let axes = Frame::new(
+        Point3::new(1., 0., 9.),
+        Vec3::new(-s, 0., c),
+        Vec3::new(c, 0., s),
+    )
+    .unwrap();
+    let tool = scx_make::torus(&axes, mm(7.), mm(2.), cx).unwrap().body;
+    let b = scx_boolean::boolean(&block, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let island = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().z > 0.99)
+                && f.loops().count() == 1
+        })
+        .unwrap()
+        .id();
+    let initial = valid(&b, cx);
+    let moved = scx_local::move_faces(&b, &[island], Motion::Offset(mm(-0.5)), cx).unwrap();
+    assert_eq!(moved.body.faces().len(), b.faces().len());
+    let removed = initial - valid(&moved.body, cx);
+    // Over this half millimetre the island contains a disk of radius 4.9
+    // and lies inside a disk of radius 5.5.
+    let area = |r: f64| 0.5 * core::f64::consts::PI * r * r;
+    assert!((area(4.9)..area(5.5)).contains(&removed));
+    let ids = moved.changes.faces.kept(island);
+    assert_eq!(ids.len(), 1);
+    let back = scx_local::move_faces(&moved.body, &ids, Motion::Offset(mm(0.5)), cx).unwrap();
+    assert!((valid(&back.body, cx) - initial).abs() < 1e-6);
+}
