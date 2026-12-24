@@ -863,3 +863,63 @@ fn a_cylinder_written_as_two_rational_patches_loses_its_flat_at_contact() {
     assert_eq!(again.body.edges().len(), reference.edges().len());
     assert!((valid(&again.body, cx) - valid(&reference, cx)).abs() < 1e-5);
 }
+
+#[test]
+fn a_distant_plane_origin_does_not_erase_the_last_chord() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let u = 0.5_f64.sqrt();
+    let n = Vec3::new(u, 0., u);
+    let t = Vec3::new(u, 0., -u);
+    let bar = scx_make::cylinder(
+        &Frame::new(Point3::new(0., -8.5, 0.), Vec3::Y, Vec3::X).unwrap(),
+        mm(11.),
+        mm(17.),
+        cx,
+    )
+    .unwrap()
+    .body;
+    let block = scx_make::block(
+        &Frame::new(Point3::ORIGIN + n * 10.5 - t * 20. - Vec3::Y * 20., n, t).unwrap(),
+        [mm(40.), mm(40.), mm(5.)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let b = scx_boolean::boolean(&bar, &block, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let face=b.faces().find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n).abs()>0.99)).unwrap();
+    let id = face.id();
+    let Surface::Plane(plane) = face.surface() else {
+        panic!()
+    };
+    let p = plane.frame();
+
+    for x in [-1e6, 1e6] {
+        let replace = |h: f64, cx: &mut Cx<'_>| {
+            let point = Point3::new(x + h, 0., -x + h);
+            let chart = Frame::new(point, p.z().as_vec(), p.x().as_vec()).unwrap();
+            direct::replace_faces(
+                &b,
+                &[(id, Surface::Plane(scx_surface::Plane::new(chart)))],
+                cx,
+            )
+        };
+        // The stored coordinates put the plane about 7.8e-11 short of
+        // support. A refusal is safe here, losing the flat is not.
+        if let Ok(out) = replace(11. * u, cx) {
+            assert_eq!(out.changes.faces.kept(id).len(), 1);
+            assert_eq!(out.body.faces().len(), b.faces().len());
+            valid(&out.body, cx);
+        }
+        let before = replace(10.9999 * u, cx).unwrap();
+        assert_eq!(before.changes.faces.kept(id).len(), 1);
+        valid(&before.body, cx);
+        let beyond = replace(11.0001 * u, cx).unwrap();
+        assert!(beyond.changes.faces.kept(id).is_empty());
+        assert_eq!(beyond.body.faces().len(), bar.faces().len());
+        valid(&beyond.body, cx);
+    }
+}

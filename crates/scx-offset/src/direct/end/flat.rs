@@ -59,6 +59,13 @@ fn projection(x: Point3, p: Point3, n: Vec3) -> Expansion {
         .add(&term(x.z, p.z, n.z))
 }
 
+/// Subtracting world coordinates first can round a short chord away
+/// when a replacement chart starts far along the plane. Round only
+/// the normal component, after the tangential terms cancel.
+pub(super) fn travel(target: Point3, old: Point3, n: Vec3) -> f64 {
+    projection(target, old, n).quotient(&Expansion::of(1.))
+}
+
 fn cap_centre(o: Point3, axis: Vec3, p: Point3, n: Vec3) -> Point3 {
     o + axis * projection(p, o, n).quotient(&Expansion::of(axis.dot(n)))
 }

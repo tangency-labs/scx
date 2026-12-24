@@ -295,7 +295,7 @@ pub(super) fn paired(
         let Surface::Plane(t) = &target else {
             return None;
         };
-        let d = (t.frame().origin() - p).dot(n);
+        let d = flat::travel(t.frame().origin(), p, n);
         if !d.is_finite()
             || d.abs() <= b.resolution().zone().mm()
             || t.frame().z().as_vec().cross(n).length() > 64. * f64::EPSILON
@@ -363,7 +363,7 @@ fn with_cap(
         (_, Some(Surface::Plane(t)))
             if t.frame().z().as_vec().cross(n).length() <= 64. * f64::EPSILON =>
         {
-            (t.frame().origin() - p).dot(n)
+            flat::travel(t.frame().origin(), p, n)
         }
         _ => return Ok(None),
     };
