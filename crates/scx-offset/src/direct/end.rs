@@ -388,7 +388,7 @@ fn with_cap(
         _ => p + n * d,
     };
     let event = scan(cx, &mut budget, |tick| {
-        flat::event(b, id, p, n, (d, destination), moving, tick)
+        flat::event(b, id, p, n, (d, destination, false), moving, tick)
     })?;
     if cap.is_some()
         && !matches!(
@@ -398,6 +398,29 @@ fn with_cap(
     {
         return Ok(None);
     }
+    // Extending the trimmed net first can leave an extra spline span
+    // on each side. Carry the proved circular supports through the
+    // entire outward stroke, including a stop just before contact.
+    let (event, recovered) = if matches!(event, Some(flat::Event::Net)) {
+        let mut found = (None, None);
+        if let Some((stock, changes)) = flat::net::stock(b, id, cx, &mut budget)? {
+            let contact = scan(cx, &mut budget, |tick| {
+                flat::event(&stock, id, p, n, (d, destination, true), None, tick)
+            })?;
+            if matches!(
+                contact,
+                Some(flat::Event::Gone | flat::Event::Shorten | flat::Event::Advance(_))
+            ) {
+                found = (
+                    contact,
+                    Some(Done::<Moved>::new(stock, changes, Report::empty(0))),
+                );
+            }
+        }
+        found
+    } else {
+        (event, None)
+    };
     if let Some(flat::Event::Ring(draft)) = event {
         let (body, changes) = draft.finish(cx.doc).map_err(|_| super::topology(&[id]))?;
         cx.metered(&mut budget, |cx| crate::join::gate(&body, cx))?;
@@ -491,15 +514,22 @@ fn with_cap(
             cx,
             &mut budget,
             |cx| {
-                scx_local::delete_faces(b, &[remove], cx)
-                    .map(Done::kind)
-                    .map_err(|e| match e {
-                        scx_local::LocalError::Stopped => OffsetError::Stopped,
-                        other => OffsetError::Local(other),
-                    })
+                scx_local::delete_faces(
+                    recovered.as_ref().map_or(b, |done| &done.body),
+                    &[remove],
+                    cx,
+                )
+                .map(Done::kind)
+                .map_err(|e| match e {
+                    scx_local::LocalError::Stopped => OffsetError::Stopped,
+                    other => OffsetError::Local(other),
+                })
             },
             |v| Some(&v.report),
         )?;
+        if let Some(before) = recovered {
+            healed = before.then(healed);
+        }
         if let Some((end, target)) = cap {
             let kept = healed.changes.faces.kept(*end);
             let [e] = kept.as_slice() else {

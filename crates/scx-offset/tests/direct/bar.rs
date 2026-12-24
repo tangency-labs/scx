@@ -755,3 +755,92 @@ fn a_plane_leaves_round_stock_at_its_own_last_support() {
         }
     }
 }
+
+#[test]
+fn a_cylinder_written_as_two_rational_patches_loses_its_flat_at_contact() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let bar = scx_make::cylinder(&frame(0., 0., -8.5), mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let clip = |x: f64, cx: &mut Cx<'_>| {
+        let tool = scx_make::block(&frame(x, -15., -15.), [mm(15. - x), mm(24.5), mm(30.)], cx)
+            .unwrap()
+            .body;
+        scx_boolean::boolean(&bar, &tool, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body
+    };
+    let stock = clip(-9.5, cx);
+    let mut draft = stock.edit();
+    for f in stock
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+    {
+        let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+        draft.face_mut(f.id()).unwrap().surface =
+            Surface::Nurbs(std::sync::Arc::new(net).with_smooth_periods());
+        draft
+            .write_pcurves_fitting(
+                f.id(),
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+    }
+    let cut = stock
+        .faces()
+        .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().x.abs()>0.99))
+        .unwrap()
+        .id();
+    draft
+        .transform(
+            &Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.23).unwrap(),
+            &doc,
+        )
+        .unwrap();
+    draft
+        .transform(
+            &Affine::translation(Vec3::new(630000., -220500., 693000.)),
+            &doc,
+        )
+        .unwrap();
+    let b = draft.finish(&doc).unwrap().0;
+    let reference = clip(-15., cx);
+    for d in [1.5, 1.51] {
+        let moved = direct::move_faces(&b, &[cut], Motion::Offset(mm(d)), cx).unwrap();
+        no_tool(&moved.changes);
+        assert!(moved.changes.faces.kept(cut).is_empty());
+        for f in b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        {
+            let ids = moved.changes.faces.kept(f.id());
+            assert_eq!(ids.len(), 1);
+            assert!(matches!(
+                moved.body.face(ids[0]).unwrap().surface(),
+                Surface::Cylinder(_)
+            ));
+        }
+        let out = &moved.body;
+        assert_eq!(out.faces().len(), reference.faces().len());
+        assert_eq!(out.edges().len(), reference.edges().len());
+        assert_eq!(out.vertices().len(), reference.vertices().len());
+        assert!((valid(out, cx) - valid(&reference, cx)).abs() < 1e-5);
+    }
+    // Committing just before tangency must leave the plane usable.
+    let step = direct::move_faces(&b, &[cut], Motion::Offset(mm(1.49)), cx).unwrap();
+    no_tool(&step.changes);
+    let kept = step.changes.faces.kept(cut);
+    assert_eq!(kept.len(), 1);
+    let middle = clip(-10.99, cx);
+    assert!((valid(&step.body, cx) - valid(&middle, cx)).abs() < 1e-5);
+    let again = direct::move_faces(&step.body, &kept, Motion::Offset(mm(0.02)), cx).unwrap();
+    no_tool(&again.changes);
+    assert!(again.changes.faces.kept(kept[0]).is_empty());
+    assert_eq!(again.body.edges().len(), reference.edges().len());
+    assert!((valid(&again.body, cx) - valid(&reference, cx)).abs() < 1e-5);
+}

@@ -7,9 +7,11 @@ use super::{Brep, FaceId, FaceSide, Surface};
 use crate::thin::outward_plane;
 use scx_num::vector3d::{Point3, Vec3};
 
+pub(super) mod net;
 mod ring;
 
 pub(super) enum Event {
+    Net,
     Ring(Box<scx_brep::Draft>),
     Gone,
     Shorten,
@@ -183,7 +185,7 @@ pub(super) fn event(
     id: FaceId,
     p: Point3,
     n: Vec3,
-    (d, destination): (f64, Point3),
+    (d, destination, recovered): (f64, Point3, bool),
     moving: Option<(FaceId, Point3)>,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Event> {
@@ -201,6 +203,7 @@ pub(super) fn event(
         }
         let g = b.face(edge.fins().find(|f| f.face != id)?.face)?;
         match g.surface() {
+            Surface::Nurbs(_) if moving.is_none() && d > 0. => return Some(Event::Net),
             Surface::Torus(_) if moving.is_none() => {
                 return ring::restore(b, id, g, p, n, d, tick).map(|r| Event::Ring(Box::new(r)));
             }
@@ -327,7 +330,7 @@ pub(super) fn event(
     if !change && moving.is_some() {
         return None;
     }
-    if !change && !shared_tip(b, id, tick)? {
+    if !change && !recovered && !shared_tip(b, id, tick)? {
         return lift(b, id, up, d, (o, r), tick);
     }
     // Other flats must miss the entire swept segment. A point cut
