@@ -4,7 +4,7 @@
 //! stationary corner and the other stays on the same circular branch.
 //! The material gained or lost is the extrusion of the strip between
 //! these sections, including the circular arc, over the common height.
-use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface, Vec3};
+use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface, Vec3, tick};
 use crate::thin::outward_plane;
 use scx_brep::{Edge, EdgeShape, Face, FaceSide, Origin, Origins};
 use scx_curve::Curve;
@@ -295,14 +295,6 @@ fn plan(
     })
 }
 
-fn tick(cx: &mut Cx<'_>, budget: &mut scx_num::budget::Budget) -> Result<(), OffsetError> {
-    if cx.stop.is_set() {
-        return Err(OffsetError::Stopped);
-    }
-    cx.scratch.note_charged(1);
-    budget.charge(1).map_err(|_| OffsetError::Exhausted)
-}
-
 // Query only branches of the face tree whose boxes can reach the
 // strip. A rotated planar face can have a loose world box; its exact
 // directional extrema occur on its finite edges.
@@ -482,7 +474,7 @@ pub(super) fn travel(
             made = made.then(Done::new(body, changes, scx_brep::op::Report::empty(0)));
         }
     }
-    made = super::support_chart(made, id, request, cx)?;
+    made = super::support_chart(made, id, request, cx, &mut budget)?;
     crate::join::gate_in(&made.body, cx, &mut budget)?;
     // stage has already included any boolean work reported but
     // not charged to scratch. Include the final gate exactly once.

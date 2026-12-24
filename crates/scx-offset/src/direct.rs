@@ -653,6 +653,14 @@ fn own(mut made: Done<Moved>) -> Done<Moved> {
     made
 }
 
+fn tick(cx: &mut Cx<'_>, budget: &mut scx_num::budget::Budget) -> Result<(), OffsetError> {
+    if cx.stop.is_set() {
+        return Err(OffsetError::Stopped);
+    }
+    cx.scratch.note_charged(1);
+    budget.charge(1).map_err(|_| OffsetError::Exhausted)
+}
+
 // A tool's cap describes the material, but its chart is incidental.
 // For an explicit support, put the surviving pieces back in that
 // chart. Reversing the natural normal also exchanges the shells and
@@ -661,7 +669,8 @@ fn support_chart(
     made: Done<Moved>,
     id: FaceId,
     request: Request<'_>,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
 ) -> Result<Done<Moved>, OffsetError> {
     let Request::Supports([(_, target @ Surface::Plane(plane))]) = request else {
         return Ok(made);
@@ -673,9 +682,9 @@ fn support_chart(
     let invalid = || topology(&[id]);
     let mut draft = made.body.edit();
     for piece in kept {
-        if cx.stop.is_set() {
-            return Err(OffsetError::Stopped);
-        }
+        // The draft only sees the document. Charge each chart rewrite
+        // here so the next edit inherits the remaining allowance.
+        tick(cx, budget)?;
         let Surface::Plane(old) = made.body.face(piece).ok_or_else(invalid)?.surface() else {
             return Err(invalid());
         };
@@ -697,6 +706,7 @@ fn support_chart(
             .ok_or_else(invalid)?;
         draft.write_pcurves(piece, cx.doc).map_err(|_| invalid())?;
     }
+    tick(cx, budget)?;
     let (body, changes) = draft.finish(cx.doc).map_err(|_| invalid())?;
     Ok(made.then(Done::new(body, changes, scx_brep::op::Report::empty(0))))
 }
@@ -791,6 +801,42 @@ fn rigid(m: Motion) -> Option<Affine> {
 #[cfg(test)]
 #[path = "../tests/direct/post.rs"]
 mod post;
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn writing_one_chart_and_finishing_the_draft_cost_two_steps() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::budget::Budget;
+
+    let doc = Document::default();
+    let (cut, id) = post::bevelled(&mut PlainCx::new().cx(&doc));
+    for limit in 0..=2 {
+        let moved = scx_local::move_faces(
+            &cut,
+            &[id],
+            Motion::Offset(Length::from_mm(0.1)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        let target = [(id, moved.body.face(id).unwrap().surface().clone())];
+        let mut budget = Budget::new(limit);
+        let mut work = PlainCx::new();
+        let result = support_chart(
+            moved,
+            id,
+            Request::Supports(&target),
+            &mut work.cx(&doc),
+            &mut budget,
+        );
+        assert_eq!(budget.used(), work.charged());
+        if limit == 2 {
+            result.unwrap();
+            assert_eq!(budget.used(), 2);
+        } else {
+            assert!(matches!(result, Err(OffsetError::Exhausted)));
+        }
+    }
+}
 
 /// Inspect the report before evaluate replaces it with the scratch delta.
 #[test]

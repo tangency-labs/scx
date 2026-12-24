@@ -117,7 +117,7 @@ pub(super) fn pair(
             .iter()
             .any(|&f| cut.body.face(f).is_none_or(|g| g.surface() != s))
     }) {
-        super::support_chart(cut, id, ask, cx)?
+        super::support_chart(cut, id, ask, cx, &mut budget)?
     } else {
         cut
     };

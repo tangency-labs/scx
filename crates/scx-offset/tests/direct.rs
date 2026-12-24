@@ -2898,7 +2898,15 @@ fn separated_caps_keep_every_piece_when_a_recess_opens_on_a_wall() {
                     .0,
             )
         });
+        let before = cx.scratch.charged();
         let made = direct::replace_faces(&b, &targets, cx).unwrap();
+        let work = cx.scratch.charged() - before;
+        assert_eq!(made.report.work, work);
+        let mut short = PlainCx::with_budget(work - 1);
+        assert!(matches!(
+            direct::replace_faces(&b, &targets, &mut short.cx(&doc)),
+            Err(scx_offset::OffsetError::Exhausted)
+        ));
         no_tool(&made.changes);
         for (id, s) in targets {
             let kept = made.changes.faces.kept(id);
