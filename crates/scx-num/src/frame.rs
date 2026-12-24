@@ -393,6 +393,18 @@ impl Frame {
             return None;
         };
         if let Some(frame) = self.square_image(origin, ax, ay, az, sense) {
+            // A positive scalar matrix cannot turn either axis. Dividing
+            // the scaled directions by their measured lengths can still
+            // change a component by one rounding, enough to move a seam
+            // whose angle is carried only between identical frames.
+            let k = a.x_axis().x;
+            if k > 0.0
+                && a.x_axis() == Vec3::X * k
+                && a.y_axis() == Vec3::Y * k
+                && a.z_axis() == Vec3::Z * k
+            {
+                return Some((Self { origin, ..*self }, sense));
+            }
             return Some((frame, sense));
         }
         Some((Self::new(origin, normal, ax)?, sense))
@@ -752,6 +764,21 @@ mod tests {
             let (h, back) = g.transformed(&m).unwrap();
             assert_eq!(back, Sense::Reversed, "each mirror reverses once more");
             assert!(near(*h.x(), *f.x(), 1e-13) && near(*h.z(), *f.z(), 1e-13));
+        }
+    }
+
+    #[test]
+    fn a_positive_uniform_scale_keeps_the_directions_exact() {
+        let mut r = Rng::new(0xecee_0019);
+        for _ in 0..256 {
+            let f = random_frame(&mut r);
+            for k in [0.9875, 0.998, 1.002, 1.005, 3.0] {
+                let a = Affine::uniform_scaling(Point3::new(1., 2., 3.), k).unwrap();
+                let (g, sense) = f.transformed(&a).unwrap();
+                assert_eq!(sense, Sense::Forward);
+                assert_eq!(g.origin(), a.apply(f.origin()));
+                assert_eq!((g.x(), g.z()), (f.x(), f.z()));
+            }
         }
     }
 
