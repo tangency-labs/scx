@@ -1395,7 +1395,10 @@ fn plan(
     if bounds.is_empty() {
         return Err(DeleteRefusal::NoNeighbours.into());
     }
-    let cycles = cycles(&bounds)?;
+    let cycles = match touching_rims(body, gone, &bounds) {
+        Some(rims) => rims,
+        None => cycles(&bounds)?,
+    };
     let rebuilds = cycle_rebuilds(body, &cycles, rebuild, loops)?;
     let piece = pieces(body, gone)?;
     let mut by_piece: BTreeMap<usize, Vec<Vec<Bound>>> = BTreeMap::new();
@@ -2932,6 +2935,48 @@ fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, Lo
     Ok(out)
 }
 
+/// At first contact the circular rim of a taper and its wall trim
+/// share a vertex, but neither continues along the other. Require the
+/// entire plane rim to be one closed edge and the remaining bounds to
+/// form one simple cycle on a single cylinder. Leave every other pinch
+/// to the ordinary refusal. The ring planner still proves closure.
+fn touching_rims(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    bounds: &[Bound],
+) -> Option<Vec<Vec<Bound>>> {
+    if gone.len() != 1 || !matches!(body.face(*gone.first()?)?.surface(), Surface::Cone(_)) {
+        return None;
+    }
+    let lid = *bounds.iter().find(|b| {
+        b.from == b.to
+            && body
+                .face(b.face)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    })?;
+    let wall = bounds
+        .iter()
+        .find(|b| b.face != lid.face && b.from == lid.from)?
+        .face;
+    if !matches!(body.face(wall)?.surface(), Surface::Cylinder(_)) {
+        return None;
+    }
+    let rest = bounds
+        .iter()
+        .copied()
+        .filter(|b| b.face == wall)
+        .collect::<Vec<_>>();
+    if rest.len() + 1 != bounds.len() {
+        return None;
+    }
+    let mut rings = cycles(&rest).ok()?;
+    if rings.len() != 1 {
+        return None;
+    }
+    rings.insert(usize::from(wall < lid.face), vec![lid]);
+    Some(rings)
+}
+
 /// The bounds chained end to start into closed cycles, each from its lowest bound.
 fn cycles(bounds: &[Bound]) -> Result<Vec<Vec<Bound>>, LocalError> {
     let mut by_from: BTreeMap<VertexId, usize> = BTreeMap::new();
@@ -4124,6 +4169,11 @@ fn ring(
                     return Err(DeleteUnsupported::Junction { vertex: x.from }.into());
                 };
                 let curve = &spoke_curve(work, s, curve, *interval)?;
+                // Two tangent cycles may start at the very same seam
+                // endpoint. That one spoke is checked and extended once.
+                if spokes.iter().any(|q| q.0 == s && q.2 == x.from) {
+                    continue;
+                }
                 if spokes.iter().any(|q| q.0 == s) || !shared_ok(body, plan, s, x.from)? {
                     return Err(DeleteUnsupported::Junction { vertex: x.from }.into());
                 }

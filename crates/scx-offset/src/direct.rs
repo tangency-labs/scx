@@ -729,10 +729,12 @@ fn construct(
             return Ok(include(own(made), prior));
         }
     }
-    if let [a, z] = faces {
+    if (faces.len() <= 2 && body.faces().len() == 4)
+        || ((2..=3).contains(&faces.len()) && body.faces().len() == 5)
+    {
         let prior = remaining.used();
         if let Some(made) = cx.metered(&mut remaining, |cx| {
-            end::taper::trim(body, [*a, *z], request, cx)
+            end::taper::trim(body, faces, request, cx)
         })? {
             return Ok(include(own(made), prior));
         }

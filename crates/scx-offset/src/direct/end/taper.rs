@@ -11,21 +11,50 @@ struct Plan {
     bevel: FaceId,
     cut: Surface,
     behind: bool,
-    rim: EdgeId,
+    second: Option<FaceId>,
+    rims: Vec<EdgeId>,
 }
 
 fn plan(
     b: &Brep,
-    [a, z]: [FaceId; 2],
+    ids: &[FaceId],
     request: Request<'_>,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Plan> {
-    let (lid, bevel) = match (b.face(a)?.surface(), b.face(z)?.surface()) {
-        (Surface::Plane(_), Surface::Cone(_)) => (a, z),
-        (Surface::Cone(_), Surface::Plane(_)) => (z, a),
-        _ => return None,
-    };
-    tick()?;
+    // On oblique stock the plane circle can cross the wall four
+    // times, leaving two separate pieces of the same bevel.
+    let mut bands = Vec::new();
+    let mut lid = None;
+    for &id in ids {
+        tick()?;
+        match b.face(id)?.surface() {
+            Surface::Plane(_) if lid.replace(id).is_none() => {}
+            Surface::Cone(_) => bands.push(id),
+            _ => return None,
+        }
+    }
+    if bands.len() + 3 != b.faces().len() {
+        return None;
+    }
+    bands.sort_unstable();
+    let bevel = *bands.first()?;
+    let second = bands.get(1).copied();
+    // A lateral drag leaves the supporting plane invariant. It
+    // need not be listed among the changed faces.
+    for &id in &bands {
+        for fin in b.face(id)?.uses() {
+            tick()?;
+            for other in fin.edge().fins() {
+                if matches!(b.face(other.face)?.surface(), Surface::Plane(_)) {
+                    if lid.is_some_and(|old| old != other.face) {
+                        return None;
+                    }
+                    lid = Some(other.face);
+                }
+            }
+        }
+    }
+    let lid = lid?;
     let target = |id| match request {
         Request::Motion(Motion::Translate(v)) if v.is_finite() => Some(
             b.face(id)?
@@ -42,7 +71,22 @@ fn plan(
     let Surface::Cone(before) = band.surface() else {
         return None;
     };
-    let (end, cut) = (target(lid)?, target(bevel)?);
+    let end = if ids.contains(&lid) {
+        target(lid)?
+    } else {
+        cap.surface().clone()
+    };
+    let cut = target(bevel)?;
+    if let Some(other) = second {
+        let face = b.face(other)?;
+        if face.surface() != band.surface()
+            || face.shell(FaceSide::Front).region().is_solid()
+                != band.shell(FaceSide::Front).region().is_solid()
+            || target(other)? != cut
+        {
+            return None;
+        }
+    }
     let (Surface::Plane(old), Surface::Plane(p), Surface::Cone(c)) = (cap.surface(), &end, &cut)
     else {
         return None;
@@ -62,7 +106,7 @@ fn plan(
     {
         return None;
     }
-    let other = |f: scx_brep::Face<'_>| f.id() != lid && f.id() != bevel;
+    let other = |f: scx_brep::Face<'_>| f.id() != lid && !bands.contains(&f.id());
     let side = b
         .faces()
         .find(|f| other(*f) && matches!(f.surface(), Surface::Cylinder(_)))?;
@@ -109,19 +153,39 @@ fn plan(
     let d = (tip - w.frame().origin()).cross(u).length();
     let inner = radius * n.dot(u).abs();
     let mut meets = false;
-    let mut rim = None;
+    let mut rims = Vec::new();
     for fin in cap.uses() {
         tick()?;
         let e = fin.edge();
         match e.fins().find(|f| f.face != lid)?.face {
             id if id == side.id() => meets = true,
-            id if id == bevel && rim.replace(e.id()).is_none() => {}
+            id if bands.contains(&id) => rims.push((id, e.id())),
             _ => return None,
+        }
+    }
+    // At exact tangency the cap and cylinder have a vertex in common,
+    // with no arc between them. Read it from incidence, including seams.
+    rims.sort_unstable();
+    if !rims.iter().map(|x| x.0).eq(bands) {
+        return None;
+    }
+    let rim = rims.first()?.1;
+    let mut touches = false;
+    if !meets {
+        for edge in b.edge(rim)?.start().edges() {
+            tick()?;
+            if edge.fins().any(|f| f.face == side.id()) {
+                touches = true;
+                break;
+            }
         }
     }
     let closes = d + radius < r - zone;
     let crosses = d + inner > r + zone && d < r - zone && r + d > radius + zone;
-    if (meets && !closes) || (!meets && !crosses) {
+    // The section, not this bound, decides the contact. For axial
+    // stock the projected rim is a circle even at first touch.
+    let tangent = n.cross(u).length() <= eps && d > zone && (d + radius - r).abs() <= zone;
+    if !((meets || touches) && closes || !meets && crosses || !touches && tangent) {
         return None;
     }
     let behind = c.sense().sign() > 0.;
@@ -131,24 +195,22 @@ fn plan(
         bevel,
         cut,
         behind,
-        rim: rim?,
+        second,
+        rims: rims.into_iter().map(|x| x.1).collect(),
     })
 }
 
 pub(in crate::direct) fn trim(
     b: &Brep,
-    ids: [FaceId; 2],
+    ids: &[FaceId],
     request: Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    if b.faces().len() != 4 {
-        return Ok(None);
-    }
     let mut budget = cx.budget();
     let Some(p) = super::scan(cx, &mut budget, |tick| plan(b, ids, request, tick))? else {
         return Ok(None);
     };
-    let invalid = || super::super::topology(&ids);
+    let invalid = || super::super::topology(ids);
     // Restore the cylinder before moving its end. The section discards
     // the outer part and carries the old bevel as the cutter's origin.
     let healed = stage(
@@ -157,33 +219,62 @@ pub(in crate::direct) fn trim(
         |cx| scx_local::delete_faces(b, &[p.bevel], cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
+    // The two patches are disconnected. Close their separate
+    // boundaries in order, following the surviving face.
+    let healed = if let Some(id) = p.second {
+        let [next] = healed.changes.faces.kept(id)[..] else {
+            return Err(invalid());
+        };
+        let rest = stage(
+            cx,
+            &mut budget,
+            |cx| scx_local::delete_faces(&healed.body, &[next], cx).map_err(OffsetError::Local),
+            |d| Some(&d.report),
+        )?;
+        healed.then(rest)
+    } else {
+        healed
+    };
     let [face] = healed.changes.faces.kept(p.lid)[..] else {
         return Err(invalid());
     };
-    let moved = stage(
-        cx,
-        &mut budget,
-        |cx| {
-            scx_local::replace_faces(&healed.body, &[(face, p.end)], cx).map_err(OffsetError::Local)
-        },
-        |d| Some(&d.report),
-    )?;
-    let stock = healed.kind::<Moved>().then(moved.kind());
+    let stock = if ids.contains(&p.lid) {
+        let moved = stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_local::replace_faces(&healed.body, &[(face, p.end)], cx)
+                    .map_err(OffsetError::Local)
+            },
+            |d| Some(&d.report),
+        )?;
+        healed.kind::<Moved>().then(moved.kind())
+    } else {
+        healed.kind::<Moved>()
+    };
     let Some(mut made) = super::section(stock, p.bevel, &p.cut, p.behind, None, cx, budget)? else {
         return Err(invalid());
     };
     let [cap] = made.changes.faces.kept(p.lid)[..] else {
         return Err(invalid());
     };
-    let [cone] = made.changes.faces.kept(p.bevel)[..] else {
+    let cones = made.changes.faces.kept(p.bevel);
+    if cones.is_empty() {
         return Err(invalid());
-    };
+    }
+    if let Some(other) = p.second {
+        for (id, origins) in &mut made.changes.faces.created {
+            if cones.contains(id) {
+                *origins = Origins::new(vec![Origin::Face(p.bevel), Origin::Face(other)]);
+            }
+        }
+    }
     // Only the intersection of these two supports continues the
     // original rim. The new arc on the cylinder is a different edge.
     for (id, origins) in &mut made.changes.edges.created {
         let edge = made.body.edge(*id).ok_or_else(invalid)?;
-        if edge.fins().any(|u| u.face == cap) && edge.fins().any(|u| u.face == cone) {
-            *origins = Origins::new(vec![Origin::Edge(p.rim)]);
+        if edge.fins().any(|u| u.face == cap) && edge.fins().any(|u| cones.contains(&u.face)) {
+            *origins = Origins::new(p.rims.iter().copied().map(Origin::Edge).collect());
         }
     }
     Ok(Some(made))
