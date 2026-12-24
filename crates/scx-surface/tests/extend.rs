@@ -35,7 +35,7 @@ use scx_surface::{
     Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
     distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
     extend_by_side_margins, extend_offset_by_distance, extend_sides, extend_sides_over,
-    extend_sides_over_by,
+    extend_sides_over_by, grown_to_hold,
 };
 
 fn frame() -> Frame {
@@ -2900,4 +2900,47 @@ fn an_exact_rational_meridian_is_even_far_from_the_origin() {
             assert!(even.unwrap(), "{side:?} by {d}");
         }
     }
+}
+
+/// A box grown to hold what is within a margin of it along the surface does, over a ball's pole
+/// too, and there is none where the box cannot grow (a cone's apex).
+#[test]
+fn a_box_grown_to_hold_reaches_past_every_side_or_is_none() {
+    let f = Frame::new(Point3::new(1.0, 2.0, 3.0), Vec3::Z, Vec3::X).unwrap();
+    let (r, margin) = (2.0, 0.75);
+    let cyl = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+    let torus = Surface::Torus(Torus::new(f, mm(6.0), mm(r), Sense::Forward).unwrap());
+    let turn = core::f64::consts::TAU;
+    for (s, from) in [
+        (&cyl, boxed(0.2, 0.0, 0.4, 3.0)),
+        (&torus, boxed(0.2, 0.1, 0.4, 0.3)),
+    ] {
+        let to = grown_to_hold(s, from, margin).unwrap();
+        // On the cylinder's arc, and on the torus's inmost circle the box reaches.
+        let u = margin / (turn * r) * (1.0 - 1e-12);
+        let across = (from.min().x - to.min().x).min(to.max().x - from.max().x);
+        assert!(
+            across
+                >= if matches!(s, Surface::Cylinder(_)) {
+                    u
+                } else {
+                    margin / (turn * 8.0)
+                }
+        );
+        let up = (from.min().y - to.min().y).min(to.max().y - from.max().y);
+        let v = if matches!(s, Surface::Cylinder(_)) {
+            margin
+        } else {
+            margin / (turn * r)
+        };
+        assert!(up >= v * (1.0 - 1e-12), "{up} for {v}");
+    }
+    let ball = Surface::Sphere(Sphere::new(f, mm(r), Sense::Forward).unwrap());
+    let to = grown_to_hold(&ball, boxed(0.3, 0.8, 0.5, 1.0), margin).unwrap();
+    assert_eq!([to.min().y, to.max().y], [0.0, 1.0]);
+    assert!((to.max().x - to.min().x - 1.0).abs() <= f64::EPSILON);
+    let half = 0.3;
+    let cone = Surface::Cone(Cone::new(f, mm(r), half, Sense::Forward).unwrap());
+    let apex = -r / fmath::tan(half);
+    assert!(grown_to_hold(&cone, boxed(0.1, apex, 0.3, 1.0), margin).is_none());
 }

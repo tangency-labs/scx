@@ -434,6 +434,7 @@ impl Rolling<'_> {
             exits: None,
             exit_past_end: None,
             proofs: self.run.proofs(),
+            creased: None,
         };
         let face = pick(self.faces, first);
         let other = pick(self.faces, !first);

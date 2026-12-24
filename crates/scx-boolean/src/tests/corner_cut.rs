@@ -1,23 +1,25 @@
 // Written for solidcorex. Apache-2.0.
-//! PF3718: which two crossings of a section cut a corner of a face off
-//! ([`crate::faceface::cuts_off_corner`]), on the corner at the origin of a unit block, where
-//! three edges and three faces meet, and which of a section's cuts they are
-//! ([`crate::faceface::cut_off`], the choice `faceface::sections` makes). The Boolean the rule is
-//! for is `tests/wedge_tip.rs`.
+//! PF3718, PF7023: when a section cut only obliquely at a corner of a face passes that corner by
+//! ([`crate::faceface::passed_by`], the choice `faceface::sections` makes): on the corner at the
+//! origin of a unit block, where three edges and three faces meet, and on the corner of a disc whose
+//! arc the section crosses twice. The Booleans the rule is for are `tests/wedge_tip.rs` and
+//! `tests/bowed_tip.rs`.
 
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, VertexId};
 use scx_curve::{Curve, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Cylinder, Plane, Sphere, Surface};
 use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
 use super::{pt, unit};
-use crate::contact::On;
-use crate::faceface::{cut_off, cuts_off_corner, on_edge_from};
-use crate::geom::Operands;
+use crate::contact::{On, passes_beside};
+use crate::faceface::passed_by;
 use crate::points::Point;
 
 fn vertex_at(body: &Brep, p: Point3) -> VertexId {
@@ -52,58 +54,6 @@ fn inside(edge: EdgeId, t: f64) -> On {
     On::Edge { edge, t }
 }
 
-#[test]
-fn a_crossing_on_each_of_a_corner_s_two_edges_cuts_it_off() {
-    let body = unit(Document::default());
-    let corner = [On::Vertex(vertex_at(&body, pt([0.0; 3])))];
-    let [x, y, _] = [0, 1, 2].map(|i| axis_edge(&body, i));
-    let face = face_of(&body, 0, 1);
-    let (on_x, on_y) = ([inside(x, 0.2)], [inside(y, 0.2)]);
-    assert!(cuts_off_corner(face, &corner, [&on_x, &on_y]));
-    assert!(cuts_off_corner(face, &corner, [&on_y, &on_x]));
-}
-
-/// A bowed edge can cross the section twice: that cuts a stretch of the edge off and leaves
-/// the corner, whichever of the two edges it is.
-#[test]
-fn two_crossings_of_one_edge_do_not_cut_its_corner_off() {
-    let body = unit(Document::default());
-    let corner = [On::Vertex(vertex_at(&body, pt([0.0; 3])))];
-    let face = face_of(&body, 0, 1);
-    for i in [0, 1] {
-        let e = axis_edge(&body, i);
-        let (near, far) = ([inside(e, 0.2)], [inside(e, 0.7)]);
-        assert!(!cuts_off_corner(face, &corner, [&near, &far]), "edge {i}");
-    }
-    // One crossing at both edges and one more on the first: the second edge has none of its own.
-    let [x, y] = [0, 1].map(|i| axis_edge(&body, i));
-    let (both, on_x) = ([inside(x, 0.2), inside(y, 0.2)], [inside(x, 0.7)]);
-    assert!(!cuts_off_corner(face, &corner, [&both, &on_x]));
-}
-
-/// Two edges that end at the vertex but bound different corners there: the pair is a corner of
-/// one of the three faces only. Nor is a crossing at the vertex's edge and one on none.
-#[test]
-fn crossings_on_edges_of_two_corners_cut_neither_off() {
-    let body = unit(Document::default());
-    let corner = [On::Vertex(vertex_at(&body, pt([0.0; 3])))];
-    let [x, y, z] = [0, 1, 2].map(|i| axis_edge(&body, i));
-    let (on_x, on_y, on_z) = ([inside(x, 0.2)], [inside(y, 0.2)], [inside(z, 0.2)]);
-    let bottom = face_of(&body, 0, 1);
-    assert!(!cuts_off_corner(bottom, &corner, [&on_x, &on_z]));
-    assert!(!cuts_off_corner(bottom, &corner, [&on_z, &on_y]));
-    assert!(cuts_off_corner(
-        face_of(&body, 0, 2),
-        &corner,
-        [&on_x, &on_z]
-    ));
-    // The operand has a crossing on one side only; the other is on the other operand.
-    assert!(!cuts_off_corner(bottom, &corner, [&on_x, &[]]));
-    // The crossings are on the corner's edges, but the point cut obliquely is another vertex.
-    let other = [On::Vertex(vertex_at(&body, pt([1.0, 0.0, 0.0])))];
-    assert!(!cuts_off_corner(bottom, &other, [&on_x, &on_y]));
-}
-
 /// A merged point at `at` on `on` of the first operand, and in a face of the second.
 fn point(at: Point3, on: On, gap: f64) -> Point {
     Point {
@@ -125,8 +75,9 @@ fn foot(curve: &Curve, p: Point3) -> f64 {
 /// The coincidence the sections are cut at.
 const REACH: f64 = 1e-5;
 
-/// Whether the line from `from` to `to` cuts `corner` off, `hits` the points it is cut at.
-fn line_cuts_off(
+/// Whether the line from `from` to `to`, run on 1 either way, passes `corner` by, `hits` the
+/// points it is cut at.
+fn line_passes(
     faces: [Face<'_>; 2],
     [from, to]: [Point3; 2],
     corner: &Point,
@@ -139,90 +90,99 @@ fn line_cuts_off(
         .enumerate()
         .map(|(i, p)| (foot(&line, p.at), i))
         .collect();
-    cut_off(faces, [&points, &[]], &line, REACH, at[0], &at[1..])
+    passed_by(
+        faces,
+        [&points, &[]],
+        (&line, Extent1d::new(-1.0, 1.0).unwrap()),
+        REACH,
+        at[0],
+        &at[1..],
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
 }
 
-/// Two hits at one place on the section, one on it and one held there by its gap, are neither
-/// of them the next one along it: the cut at the corner stands, whichever way the
-/// section runs and whichever side of the corner they are on.
+/// `p` with the operands swapped.
+fn swapped(p: &Point) -> Point {
+    let mut p = p.clone();
+    p.on.reverse();
+    p
+}
+
+/// The block's corner at the origin and the crossings of the line `x + y = d` with its two bottom
+/// edges there; the line's two ways along.
+fn across(body: &Brep, d: f64) -> (Point, [Point; 2], [[Point3; 2]; 2]) {
+    let origin = pt([0.0; 3]);
+    let corner = point(origin, On::Vertex(vertex_at(body, origin)), 0.0);
+    let [x, y] = [0, 1].map(|i| axis_edge(body, i));
+    let hits = [
+        point(pt([d, 0.0, 0.0]), inside(x, d), 0.0),
+        point(pt([0.0, d, 0.0]), inside(y, d), 0.0),
+    ];
+    let ends = [pt([2.0 * d, -d, 0.0]), pt([-d, 2.0 * d, 0.0])];
+    (corner, hits, [ends, [ends[1], ends[0]]])
+}
+
+/// A crossing cut on each of the corner's two edges: the section passes the corner, whichever way it
+/// runs, whichever operand holds the corner, and whatever else cuts it beside a crossing or at the
+/// corner's own place.
 #[test]
-fn two_hits_at_one_place_leave_the_corner_s_cut_either_way_along() {
+fn a_cut_on_each_of_the_two_edges_crossed_passes_the_corner() {
     let body = unit(Document::default());
     let bottom = face_of(&body, 0, 1);
-    let [x, y] = [0, 1].map(|i| axis_edge(&body, i));
-    // The line x + y = d across the corner at the origin, which stands d / sqrt 2 off it.
-    let d = 4e-5;
-    let corner = point(
-        pt([0.0; 3]),
-        On::Vertex(vertex_at(&body, pt([0.0; 3]))),
-        0.0,
-    );
-    let on_x = point(pt([d, 0.0, 0.0]), inside(x, d), 0.0);
-    let on_y = point(pt([0.0, d, 0.0]), inside(y, d), 0.0);
-    let uv = Point2::new(0.5, 0.5);
-    let ends = [pt([2.0 * d, -d, 0.0]), pt([-d, 2.0 * d, 0.0])];
-    for (way, ends) in [("one way", ends), ("the other", [ends[1], ends[0]])] {
-        let off = |hits: &[Point]| line_cuts_off([bottom, bottom], ends, &corner, hits);
-        assert!(off(&[on_x.clone(), on_y.clone()]), "{way}");
-        for (at, name) in [(&on_x, "x"), (&on_y, "y")] {
-            // Off the line square to it, so its foot is the same place; on a face alone.
-            let beside = point(
-                at.at + Vec3::new(0.0, 0.0, 3.0 * REACH),
-                On::Face {
-                    face: bottom.id(),
-                    uv,
-                },
-                3.0 * REACH,
-            );
-            for hits in [
-                [on_x.clone(), on_y.clone(), beside.clone()],
-                [beside, on_x.clone(), on_y.clone()],
-            ] {
-                assert!(!off(&hits), "{way}, beside {name}");
-            }
+    let (corner, [on_x, on_y], ways) = across(&body, 4e-5);
+    let on_face = On::Face {
+        face: bottom.id(),
+        uv: Point2::new(0.5, 0.5),
+    };
+    let above = |p: &Point| point(p.at + Vec3::Z * (3.0 * REACH), on_face, 3.0 * REACH);
+    for ends in ways {
+        let passes = |hits: &[Point]| line_passes([bottom, bottom], ends, &corner, hits);
+        assert!(passes(&[on_x.clone(), on_y.clone()]));
+        assert!(passes(&[on_y.clone(), on_x.clone()]));
+        for beside in [above(&on_x), above(&on_y), above(&corner)] {
+            assert!(passes(&[beside.clone(), on_x.clone(), on_y.clone()]));
+            assert!(passes(&[on_x.clone(), on_y.clone(), beside]));
+        }
+        let turned = [swapped(&on_x), swapped(&on_y)];
+        assert!(line_passes(
+            [bottom, bottom],
+            ends,
+            &swapped(&corner),
+            &turned
+        ));
+    }
+}
+
+/// A crossing with no cut of its own leaves the corner's cut standing for it: none on that edge, one
+/// on it elsewhere, one there on another edge or on the other operand.
+#[test]
+fn a_crossing_with_no_cut_of_its_own_leaves_the_corner_s() {
+    let body = unit(Document::default());
+    let bottom = face_of(&body, 0, 1);
+    let (corner, [on_x, on_y], ways) = across(&body, 4e-5);
+    let elsewhere = point(pt([-0.5, 0.5, 0.0]), inside(axis_edge(&body, 1), 0.5), 0.0);
+    let another = point(on_y.at, inside(axis_edge(&body, 2), 0.5), 0.0);
+    for ends in ways {
+        let passes = |hits: &[Point]| line_passes([bottom, bottom], ends, &corner, hits);
+        assert!(!passes(&[]));
+        assert!(!passes(std::slice::from_ref(&on_x)));
+        assert!(!passes(std::slice::from_ref(&on_y)));
+        for no in [&elsewhere, &another, &swapped(&on_y)] {
+            assert!(!passes(&[on_x.clone(), no.clone()]));
         }
     }
 }
 
-/// A hit that has nothing to do with the corner, held by its gap at the very place on the section
-/// where the corner's oblique cut is, is on neither side of it: the cut stands, whichever way
-/// the section runs. Without that hit the same two crossings cut the corner off.
+/// A corner within the reach of the section is where the section is.
 #[test]
-fn a_hit_at_the_corner_s_own_place_leaves_the_corner_s_cut() {
+fn a_corner_within_the_reach_keeps_its_cut() {
     let body = unit(Document::default());
     let bottom = face_of(&body, 0, 1);
-    let [x, y] = [0, 1].map(|i| axis_edge(&body, i));
-    let d = 4e-5;
-    let corner = point(
-        pt([0.0; 3]),
-        On::Vertex(vertex_at(&body, pt([0.0; 3]))),
-        0.0,
-    );
-    let on_x = point(pt([d, 0.0, 0.0]), inside(x, d), 0.0);
-    let on_y = point(pt([0.0, d, 0.0]), inside(y, d), 0.0);
-    // Straight above the corner, square to the line: the foot is the corner's own.
-    let up = pt([0.0, 0.0, 1.5 * REACH]);
-    let ends = [pt([2.0 * d, -d, 0.0]), pt([-d, 2.0 * d, 0.0])];
-    for (way, ends) in [("one way", ends), ("the other", [ends[1], ends[0]])] {
-        let line = Curve::Line(Line::through(ends[0], ends[1]).unwrap());
-        let t = foot(&line, corner.at);
-        assert_eq!(foot(&line, up).to_bits(), t.to_bits(), "{way}");
-        let centred = point(
-            up,
-            On::Face {
-                face: bottom.id(),
-                uv: Point2::new(0.5, 0.5),
-            },
-            up.distance(line.point(t)),
-        );
-        let off = |hits: &[Point]| line_cuts_off([bottom, bottom], ends, &corner, hits);
-        assert!(off(&[on_x.clone(), on_y.clone()]), "{way}");
-        for hits in [
-            [on_x.clone(), on_y.clone(), centred.clone()],
-            [centred, on_y.clone(), on_x.clone()],
-        ] {
-            assert!(!off(&hits), "{way}");
-        }
+    let (corner, hits, ways) = across(&body, 1.2 * REACH);
+    for ends in ways {
+        assert!(!line_passes([bottom, bottom], ends, &corner, &hits));
     }
 }
 
@@ -259,12 +219,11 @@ fn bowed(tip: f64) -> (Brep, [Point3; 3]) {
     (body, [Point3::new(0.0, tip, 1.0), on[0], on[1]])
 }
 
-/// The section `y = 0` crosses the arc either side of a corner past it, and nothing says that
-/// it crosses the corner's other edge: the corner keeps its cut, in either operand and either
-/// way along. Each crossing alone lies on an edge from the corner, so asking the
-/// two apart from each other ([`on_edge_from`], the first form of the rule) dropped it.
+/// The section `y = 0` crosses the arc `10 tip` from the corner and again on its far side, and
+/// the chord nowhere: with a cut at both crossings it passes the corner, in either operand and either way
+/// along. Without the near one the corner's cut stands for it.
 #[test]
-fn a_bowed_edge_crossed_twice_leaves_the_corner_s_cut() {
+fn a_bowed_edge_crossed_twice_passes_the_corner_its_other_edge_leaves() {
     let (body, [tip, left, right]) = bowed(2e-5);
     let other = unit(Document::default());
     let v = vertex_at(&body, tip);
@@ -295,20 +254,75 @@ fn a_bowed_edge_crossed_twice_leaves_the_corner_s_cut() {
         .unwrap();
     let corner = point(tip, On::Vertex(v), 0.0);
     let hits = [left, right].map(|p| point(p, inside(arc, 0.5), 0.0));
-    let ops = Operands {
-        a: &body,
-        b: &other,
-    };
-    assert!(hits.iter().all(|q| on_edge_from(ops, &corner, q)));
     let far = other.faces().next().unwrap();
-    let swapped = |p: &Point| {
-        let mut p = p.clone();
-        p.on.reverse();
-        p
-    };
     for ends in [[left, right], [right, left]] {
-        assert!(!line_cuts_off([top, far], ends, &corner, &hits));
+        assert!(line_passes([top, far], ends, &corner, &hits));
+        assert!(!line_passes([top, far], ends, &corner, &hits[1..]));
         let turned = hits.each_ref().map(swapped);
-        assert!(!line_cuts_off([far, top], ends, &swapped(&corner), &turned));
+        assert!(line_passes([far, top], ends, &swapped(&corner), &turned));
     }
+}
+
+/// PF7023: which corners stand beside a crossing ([`crate::contact::passes_beside`]), each `5e-6`
+/// off the other surface.
+#[test]
+fn a_wall_passes_a_face_beside_a_corner_only_where_it_crosses_it_and_goes_on() {
+    let plane = |tilt: f64| {
+        let n = Vec3::new(0.0, -tilt, 1.0);
+        Surface::Plane(Plane::new(Frame::new(Point3::ORIGIN, n, Vec3::X).unwrap()))
+    };
+    let mm = Length::from_mm;
+    // A ball or a rod along x whose highest place stands `up` over `z = 0`.
+    let at = |r: f64, up: f64, z: Vec3, x: Vec3| Frame::new(pt([0.0, 0.0, up - r]), z, x).unwrap();
+    let ball = |r: f64, up: f64| {
+        Surface::Sphere(Sphere::new(at(r, up, Vec3::Z, Vec3::X), mm(r), Sense::Forward).unwrap())
+    };
+    let rod = |r: f64, up: f64| {
+        Surface::Cylinder(
+            Cylinder::new(at(r, up, Vec3::X, Vec3::Y), mm(r), Sense::Forward).unwrap(),
+        )
+    };
+    let passes = |wall: &Surface, p: [f64; 3]| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        passes_beside(wall, &plane(0.0), pt(p), (REACH, 0.0), &mut budget, &stop)
+    };
+    // A plane leaning by `a` crosses `z = 0` at `h / a`, whether the height is over it or under.
+    for a in [0.05, 0.1] {
+        assert!(passes(&plane(a), [0.0, 5e-6 / a, 5e-6]));
+        assert!(passes(&plane(a), [0.0, -5e-6 / a, -5e-6]));
+    }
+    // Readings that may stand as far from their faces as the corner does prove nothing.
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (wall, flat, corner) = (plane(0.1), plane(0.0), pt([0.0, 5e-5, 5e-6]));
+    for (read, want) in [(1e-7, true), (5e-6, false)] {
+        let got = passes_beside(&wall, &flat, corner, (REACH, read), &mut budget, &stop);
+        assert_eq!(got, want, "{read}");
+    }
+    // A point off the coincidence is no corner beside a crossing: 3e-5 over the plane on one at 30
+    // degrees, it would step 4e-5 and still stand 1e-5 over (t2 1222zA). At the reach it is one.
+    let lean = 1.0 / 3.0_f64.sqrt();
+    for (h, want) in [(3e-5, false), (1.1e-5, false), (1e-5, true)] {
+        for h in [h, -h] {
+            assert_eq!(passes(&plane(lean), [0.0, h / lean, h]), want, "{h}");
+        }
+    }
+    // The crossing within the reach of the corner, and a corner on both.
+    assert!(!passes(&plane(1.0), [0.0, 5e-6, 5e-6]));
+    assert!(!passes(&plane(0.1), [0.0, 0.0, 0.0]));
+    // Tops a hair over and under the plane: they turn back within the coincidence, at the top and
+    // beside it.
+    for up in [5e-6, -5e-6] {
+        assert!(!passes(&ball(5.0, up), [0.0, 0.0, up]));
+        assert!(!passes(&rod(5.0, up), [0.0, 0.0, up]));
+    }
+    let y = 5e-3;
+    let beside = 5.0 - (25.0_f64 - y * y).sqrt();
+    assert!(!passes(&ball(5.0, 7e-6), [0.0, y, 7e-6 - beside]));
+    // A wall as bent whose top stands 0.1 over the plane crosses it at a real angle.
+    let y = (25.0_f64 - (4.9 + 5e-6) * (4.9 + 5e-6)).sqrt();
+    assert!(passes(&rod(5.0, 0.1), [0.0, y, 5e-6]));
+    // No bound is read on a net.
+    let twin = scx_bodyq::nurbs_twin(&unit(Document::default()), &[]).unwrap();
+    let net = twin.body.faces().next().unwrap().surface().clone();
+    assert!(!passes(&net, [0.0, 0.0, 5e-6]));
 }

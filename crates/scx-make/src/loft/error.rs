@@ -73,6 +73,17 @@ impl DraftMiss {
     }
 }
 
+/// What a [`LoftRefusal::WallsCross`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Crossed {
+    /// Two walls that would go through each other.
+    Walls,
+    /// One flat wall that turns round, its own two rails changing places: what is beside it was
+    /// not looked at.
+    Width,
+}
+
 /// Why the input of a loft is refused: the caller can change it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -463,11 +474,14 @@ pub enum LoftRefusal {
         /// About where across the sections, in the skin's parameter.
         at: f64,
     },
-    /// Two neighbouring walls of a solid loft change places along the rail they share, so they
-    /// would cross beside it (PF6872).
+    /// Walls of a loft would cross between the sections: neighbours that change places along the
+    /// rail they share (PF6872), the walls either side of a straight one that turns round, its
+    /// width passing through 0, or in walls alone such a flat wall itself (PF7471).
     WallsCross {
-        /// Where on the skin: the rail along the sections, and across them.
+        /// About where on the skin: along the sections, and across them.
         at: [f64; 2],
+        /// What crosses.
+        how: Crossed,
     },
     /// A section of a solid loft reaches an end section's plane inside that section, so the
     /// wall would lie on the end face or go through it (PF3287).
@@ -1160,10 +1174,16 @@ impl fmt::Display for LoftError {
                 f,
                 "the loft would turn inside out between its sections, at v = {at}"
             ),
-            Self::Refused(LoftRefusal::WallsCross { at: [u, v] }) => write!(
-                f,
-                "two neighbouring walls of the loft would cross beside the rail they share, at u = {u}, v = {v}"
-            ),
+            Self::Refused(LoftRefusal::WallsCross { at: [u, v], how }) => match how {
+                Crossed::Walls => write!(
+                    f,
+                    "the loft walls cross between sections, near u = {u}, v = {v}"
+                ),
+                Crossed::Width => write!(
+                    f,
+                    "a flat wall of the loft turns round between sections: its width goes through 0, near u = {u}, v = {v}"
+                ),
+            },
             Self::Refused(LoftRefusal::InsideOut) => write!(
                 f,
                 "the loft is inside out: its first step runs against the rest of it"

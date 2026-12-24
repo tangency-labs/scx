@@ -765,14 +765,16 @@ fn mid_rad(x: Ivl) -> (f64, f64) {
 ///   finite bound and is halved ([`adaptive_spans`]).
 /// - The pieces: the 3-D curve's knots inside the run, where it may stop being smooth.
 ///
-/// A pcurve on another chart than the face's surface's is [`FaceRefusal::NoExactImage`].
+/// The chart's frame may be another than the face's: a body moved keeps the pcurve in the frame
+/// it was made in (row PF7850), and only the curve's place in that frame is read. A pcurve on a
+/// chart of another kind or size than the face's surface's is [`FaceRefusal::NoExactImage`].
 fn on_chart_edge(
     chart: &FaceChart,
     on: &OnChart,
     [a, b]: [f64; 2],
     target: f64,
 ) -> Result<FlatEdge, FaceRefusal> {
-    if chart.surface().chart().as_ref() != Some(on.chart()) {
+    if chart.surface().chart().map(|c| c.kind()) != Some(on.chart().kind()) {
         return Err(FaceRefusal::NoExactImage);
     }
     if !(a.is_finite() && b.is_finite() && a != b && target > 0.0) {
@@ -2576,6 +2578,37 @@ mod tests {
             flat_edge(&chart, &piece, 1e-9),
             Err(FaceRefusal::NoExactImage)
         );
+    }
+
+    // PF7850: a body moved keeps an `OnChart` pcurve in the frame it was made in. The face lies
+    // flat all the same, bit for bit as before the move, after a turn and shift and after a
+    // mirror: it was refused.
+    #[test]
+    fn a_moved_faces_on_chart_section_lies_flat_as_before() {
+        use scx_num::math::Affine;
+        use scx_num::vector3d::{Point3, Vec3};
+        let f = tilted();
+        let ef = Frame::new(
+            in_frame(&f, [0.0, 0.0, 0.5]),
+            dir_in(&f, [-0.75, 0.0, 1.0]),
+            dir_in(&f, [1.0, 0.0, 0.75]),
+        )
+        .unwrap();
+        let (long, short) = (Length::from_mm(2.5), Length::from_mm(2.0));
+        let e = scx_curve::Ellipse::new(ef, long, short, Sense::Forward).unwrap();
+        let s = Surface::Cylinder(Cylinder::new(f, short, Sense::Forward).unwrap());
+        let piece = on_chart(scx_curve::Curve::Ellipse(e), &s, [0.2, 1.4]);
+        let still = flat_edge(&FaceChart::of(&s, 0.0).unwrap(), &piece, 1e-9).unwrap();
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, -0.5), 0.9).unwrap();
+        let mirror = Affine::reflection(Point3::ORIGIN, Vec3::new(0.3, -1.0, 0.8)).unwrap();
+        for a in [
+            Affine::translation(Vec3::new(40.0, -7.0, 3.0)) * turn,
+            mirror,
+        ] {
+            let (moved, _) = s.transformed(&a).unwrap();
+            let chart = FaceChart::of(&moved, 0.0).unwrap();
+            assert_eq!(flat_edge(&chart, &piece, 1e-9).unwrap(), still);
+        }
     }
 
     fn line_curve(a: [f64; 2], b: [f64; 2]) -> NurbsCurve<2> {

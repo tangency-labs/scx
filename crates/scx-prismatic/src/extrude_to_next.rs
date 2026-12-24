@@ -8,8 +8,8 @@
 //! prism less the bodies (the profile in air) and the prism within them (the profile
 //! inside). Of each, the lumps holding a piece of the start cap are kept; both holding one is
 //! [`UpToCause::Mixed`]. Every face of a kept lump that is a piece of a body must face away
-//! from the start all over: its outward normal's proved angle with `along`
-//! ([`scx_bodyq::face_normal_angle`]) within a right angle. Then the only faces facing back
+//! from the start all over: its outward normals proved nowhere past a right angle from `along`
+//! ([`scx_bodyq::normals_past`]). Then the only faces facing back
 //! are the start cap's, so each line along `along` runs through the lump in one stretch from
 //! the start to the first face it meets, which is the To Next answer line by line. A lump
 //! that fails it holds material beyond the first face somewhere and is refused
@@ -25,7 +25,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{BodyqError, edge_middle, face_normal_angle};
+use scx_bodyq::{BodyqError, NormalsPast, edge_middle, face_normal_angle, normals_past};
 use scx_boolean::{BooleanError, Faces, Membership, NoItems, Rule, merge};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Carry, Changes, EdgeId, FaceId, FaceSide, Operand, RegionId, Touch, carry};
@@ -631,14 +631,25 @@ pub fn prism_to_next(
             return Err(select(UpToCause::Build));
         };
         let b = body_of(b).ok_or_else(|| select(UpToCause::Build))?;
-        match face_normal_angle(&done.body, f, along, &mut budget, cx.stop)
-            .map_err(|e| select(of_bodyq(e)))?
-        {
-            None => return Err(select(UpToCause::Unproved { body: b, face: bf })),
-            Some([_, hi]) if hi > BLOCKING_ANGLE => {
+        // Asked of the normals themselves, not of cones about them: a net that ends square to
+        // the way run, a round's crest, passes no right angle (row PF7480).
+        let past = normals_past(
+            &done.body,
+            &[f],
+            along,
+            BLOCKING_ANGLE,
+            &mut budget,
+            cx.stop,
+        )
+        .map_err(|e| select(of_bodyq(e)))?;
+        match past.first() {
+            Some(NormalsPast::Nowhere) => {}
+            Some(NormalsPast::Somewhere { .. }) => {
                 return Err(select(UpToCause::RunsOnPast { body: b, face: bf }));
             }
-            Some(_) => {}
+            Some(NormalsPast::Unknown) | None => {
+                return Err(select(UpToCause::Unproved { body: b, face: bf }));
+            }
         }
     }
 

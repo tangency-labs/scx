@@ -62,6 +62,7 @@ use scx_surface::{
 };
 
 use crate::corner::{At, CornerError};
+use crate::pole_fault::over_pole;
 use crate::retried::Retried;
 use crate::rib_march::Miss;
 use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
@@ -307,6 +308,21 @@ pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         return false;
     };
     net.faces().get(1 - j).and_then(|f| body.face(*f)).is_some()
+}
+
+/// The NURBS wall two nets' stepped turn at `corner` shares (row `PF7233`): both runs nets,
+/// their side rails leaving apart across the one sharp edge ([`stepped`]). `None` for any other
+/// turn.
+pub(crate) fn nets_on_a_wall(body: &Brep, plan: &Plan, corner: &Corner) -> Option<FaceId> {
+    let s = sides(body, plan, corner)?;
+    let [shared, other] = s.shared;
+    (shared == other
+        && s.exact.iter().all(Option::is_none)
+        && body
+            .face(shared)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        && stepped(body, plan, corner))
+    .then_some(shared)
 }
 
 /// Which of the supports `a` and which of `b` lie on one surface ([`on_one`]): the only such
@@ -973,7 +989,7 @@ pub(crate) fn trim(
             {
                 rail.on_support.clone()
             }
-            Err(e) => return Err(CornerError::Pcurve(e)),
+            Err(e) => return Err(over_pole(support, &rail.curve, res, e)),
         };
     }
     rail.over = over;
@@ -1015,7 +1031,8 @@ fn run_on_to(
     .filter(|x| x.length() > 0.0)
     .ok_or(bad)?;
     let support = body.face(rail.face).ok_or(bad)?.surface();
-    rail.on_support = pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
+    rail.on_support = pcurve_of(&rail.curve, support, over, res)
+        .map_err(|e| over_pole(support, &rail.curve, res, e))?;
     rail.over = over;
     Ok(())
 }

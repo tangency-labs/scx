@@ -25,6 +25,8 @@ pub(crate) struct Net {
     pub(crate) w: Bernstein2,
     /// A bound of `|H / W - S|` at every uv of the piece, `S` the surface's own point.
     pub(crate) delta: f64,
+    /// A bound of the distance of each coefficient of `h` and of `w` from the surface's own.
+    pub(crate) err: [f64; 2],
 }
 
 impl Net {
@@ -82,8 +84,10 @@ impl Net {
             .flatten()
             .fold(0.0_f64, |m, x| m.max(x.abs()));
         let size = up(3.0_f64.sqrt() * h_max * (1.0 + gamma(2)) + reach * w_max);
-        let delta = up(gamma(32 + 8 * (p + q)) * size / w_min);
-        delta.is_finite().then_some(Self { h, w, delta })
+        let unit = gamma(32 + 8 * (p + q));
+        let delta = up(unit * size / w_min);
+        let err = [up(unit * h_max), up(unit * w_max)];
+        delta.is_finite().then_some(Self { h, w, delta, err })
     }
 
     /// The weight raised to `k`, with its rounding bound.

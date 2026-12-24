@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Refuses to build the recorder against anything but the pin: the solidcore checkout it
 //! links (`../../.scx-pin`) must be at commit
-//! bce254529d8210d0415ab8e32fc9e29b6aade6bb (or have the same `solidcore/` tree) with no
+//! c72e97cac71f68bc803810ef8b4b2cf04eebd583 (or have the same `solidcore/` tree) with no
 //! change to a tracked or untracked file. Reruns when the checkout's HEAD or index changes or
 //! a file under solidcore's crate directory does (cargo scans a directory named by
 //! `rerun-if-changed` recursively). Also writes the pin's `geom/krawczyk.rs` items, made
@@ -19,7 +19,7 @@ use difftest::PIN;
 
 /// The tree of `solidcore/` at [`PIN`]. A checkout rebuilt from the public mirror (CI) has a
 /// different commit hash and this same tree, which is the same content.
-const PIN_TREE: &str = "0a1781e36fa3c7ebc3b437cbf82e855805c131ab";
+const PIN_TREE: &str = "fce92d00ac2098c356cebe0923efb3d116dc3dab";
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")

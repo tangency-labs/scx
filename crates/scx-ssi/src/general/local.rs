@@ -133,6 +133,10 @@ impl Local {
                 kind,
             },
             SsiError::Uncertified { at } => SsiError::Uncertified { at: self.point(at) },
+            SsiError::Refuted { at, gap } => SsiError::Refuted {
+                at: self.point(at),
+                gap,
+            },
             SsiError::Untraced { at } => SsiError::Untraced { at: self.point(at) },
             other => other,
         }

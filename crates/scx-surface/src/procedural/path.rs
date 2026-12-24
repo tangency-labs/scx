@@ -411,8 +411,10 @@ impl PathMotion {
         }))
     }
 
-    /// Whether the range of `u` is the path's own (not run on past it, [`Self::spanned_to`]).
-    fn on_path(&self) -> bool {
+    /// Whether the range of `u` is the path's own (not run on past its ends, as
+    /// [`extend`](crate::extend) leaves a wall).
+    #[must_use]
+    pub fn on_path(&self) -> bool {
         let total = self.path.length();
         let own = if self.flip {
             [-total, 0.0]

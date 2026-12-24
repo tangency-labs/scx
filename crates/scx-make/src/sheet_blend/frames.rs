@@ -249,8 +249,10 @@ pub fn section_frames_across(
 /// the tangent plane, or square to the chain on that direction's side (the pin's
 /// `bridge::Leave`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Leave {
+pub enum Leave {
+    /// Along the given direction.
     Along,
+    /// Square to the chain, on the given direction's side.
     Across,
 }
 
@@ -277,31 +279,11 @@ fn frames_leaving(
     // at the first edge's middle); a chain along several faces (a tube's rim along the halves of
     // its wall) takes, for each edge, the face of its own that keeps most of `leave` at that
     // edge's middle (the pin's `support_faces`).
-    let keeps_at = |f: FaceId, s: &Station| -> Option<f64> {
-        let (surface, uv, _) = walk.on_face(body, f, s).ok()?;
-        let n = Vec3::from(surface.normal(uv, [Approach::Above; 2])?);
-        Some((leave - n * leave.dot(n)).length())
-    };
-    let pick = |from: &[FaceId], s: &Station| -> Result<FaceId, SheetBlendError> {
-        let mut best: Option<(f64, FaceId)> = None;
-        for &f in from {
-            let Some(keeps) = keeps_at(f, s) else {
-                continue;
-            };
-            if best.is_none_or(|(b, _)| keeps > b) {
-                best = Some((keeps, f));
-            }
-        }
-        match best {
-            Some((keeps, f)) if keeps >= min_in_plane && keeps > 0.0 => Ok(f),
-            _ => Err(refused(SheetBlendRefusal::NoSupport)),
-        }
-    };
     let stations = walk.stations(stations)?;
     let common = if walk.faces.is_empty() {
         None
     } else {
-        Some(pick(&walk.faces, &walk.first_middle())?)
+        Some(walk.support(body, &walk.faces, &walk.first_middle(), leave, min_in_plane)?)
     };
     let mut chosen: Vec<Option<FaceId>> = vec![None; walk.runs.len()];
     stations
@@ -314,16 +296,7 @@ fn frames_leaving(
                     why: "a station's run",
                 })?;
                 if slot.is_none() {
-                    let run = walk.runs.get(s.run).ok_or(SheetBlendError::Defect {
-                        why: "a station's run",
-                    })?;
-                    let t = 0.5 * (run.interval.min() + run.interval.max());
-                    let middle = Station {
-                        run: s.run,
-                        t,
-                        p: run.curve.point(t),
-                    };
-                    *slot = Some(pick(&run.faces, &middle)?);
+                    *slot = Some(walk.own_support(body, s.run, leave, min_in_plane)?);
                 }
                 slot.ok_or(SheetBlendError::Defect {
                     why: "a support face",
@@ -343,7 +316,7 @@ fn frames_leaving(
 /// plane, on the side `toward` (projected into that plane) points to (the pin's
 /// `frames_on` across reading). `toward` normal to the surface, or a tangent along the normal,
 /// has no such side or direction.
-fn across(
+pub(super) fn across(
     surface: &Surface,
     uv: Point2,
     tangent: Vec3,
@@ -433,12 +406,12 @@ pub(super) fn outward(surface: &Surface, uv: Point2, tangent: Vec3) -> Option<Ve
 
 /// One edge of a walked chain.
 #[derive(Debug, Clone)]
-struct Run {
-    edge: EdgeId,
-    curve: Curve,
-    interval: Extent1d,
+pub(super) struct Run {
+    pub(super) edge: EdgeId,
+    pub(super) curve: Curve,
+    pub(super) interval: Extent1d,
     /// Whether the chain runs against the edge's direction.
-    backwards: bool,
+    pub(super) backwards: bool,
     /// The faces bounding this edge, in id order.
     faces: Vec<FaceId>,
     /// The arc length at each piece's end, from the run's start in the chain's direction.
@@ -448,14 +421,14 @@ struct Run {
 /// A station of a chain: its run, the edge's parameter and the point.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Station {
-    run: usize,
-    t: f64,
+    pub(super) run: usize,
+    pub(super) t: f64,
     pub(super) p: Point3,
 }
 
 /// An edge chain walked for its stations.
 pub(super) struct Walk {
-    runs: Vec<Run>,
+    pub(super) runs: Vec<Run>,
     /// The faces bounding every edge, in id order (none when the chain runs along several
     /// faces, each edge bounded by its own).
     pub(super) faces: Vec<FaceId>,
@@ -532,6 +505,55 @@ impl Walk {
                 (t, r.curve.point(t))
             });
         Station { run: 0, t, p }
+    }
+
+    /// The face of `from` whose tangent plane at `s` keeps most of the unit `leave`, at least
+    /// `min_in_plane` of it.
+    pub(super) fn support(
+        &self,
+        body: &Brep,
+        from: &[FaceId],
+        s: &Station,
+        leave: Vec3,
+        min_in_plane: f64,
+    ) -> Result<FaceId, SheetBlendError> {
+        let mut best: Option<(f64, FaceId)> = None;
+        for &f in from {
+            let keeps = self.on_face(body, f, s).ok().and_then(|(surface, uv, _)| {
+                let n = Vec3::from(surface.normal(uv, [Approach::Above; 2])?);
+                Some((leave - n * leave.dot(n)).length())
+            });
+            let Some(keeps) = keeps else {
+                continue;
+            };
+            if best.is_none_or(|(b, _)| keeps > b) {
+                best = Some((keeps, f));
+            }
+        }
+        match best {
+            Some((keeps, f)) if keeps >= min_in_plane && keeps > 0.0 => Ok(f),
+            _ => Err(refused(SheetBlendRefusal::NoSupport)),
+        }
+    }
+
+    /// [`Walk::support`] of run `run` among its own faces, at its middle.
+    pub(super) fn own_support(
+        &self,
+        body: &Brep,
+        run: usize,
+        leave: Vec3,
+        min_in_plane: f64,
+    ) -> Result<FaceId, SheetBlendError> {
+        let r = self.runs.get(run).ok_or(SheetBlendError::Defect {
+            why: "a station's run",
+        })?;
+        let t = 0.5 * (r.interval.min() + r.interval.max());
+        let middle = Station {
+            run,
+            t,
+            p: r.curve.point(t),
+        };
+        self.support(body, &r.faces, &middle, leave, min_in_plane)
     }
 
     /// The total arc length.
@@ -611,7 +633,26 @@ impl Walk {
 }
 
 impl Run {
-    const fn chain_start(&self) -> f64 {
+    /// Its arc length.
+    pub(super) fn length(&self) -> f64 {
+        self.lengths.last().copied().unwrap_or(0.0)
+    }
+
+    /// The arc length from its chain start to the parameter `t` ([`Run::parameter_at`]'s
+    /// inverse).
+    pub(super) fn length_to(&self, t: f64) -> f64 {
+        let mut before = 0.0;
+        for (k, &l) in self.lengths.iter().enumerate() {
+            let (a, b) = piece_ends(self.interval, self.backwards, k);
+            if (t - a) * (t - b) <= 0.0 {
+                return before + arc(&self.curve, a, t);
+            }
+            before = l;
+        }
+        before
+    }
+
+    pub(super) const fn chain_start(&self) -> f64 {
         if self.backwards {
             self.interval.max()
         } else {
@@ -619,7 +660,7 @@ impl Run {
         }
     }
 
-    const fn chain_end(&self) -> f64 {
+    pub(super) const fn chain_end(&self) -> f64 {
         if self.backwards {
             self.interval.min()
         } else {
@@ -628,7 +669,7 @@ impl Run {
     }
 
     /// The parameter `length` along the run from its chain start.
-    fn parameter_at(&self, length: f64) -> f64 {
+    pub(super) fn parameter_at(&self, length: f64) -> f64 {
         let piece = self
             .lengths
             .iter()
@@ -693,6 +734,16 @@ pub(super) fn frame_at(
     p: Point3,
     leave: Vec3,
 ) -> Result<SectionFrame, SheetBlendError> {
+    frame_and_sides(surface, uv, p, leave).map(|(f, _)| f)
+}
+
+/// [`frame_at`], with the sides of the two parameters it was read on.
+pub(super) fn frame_and_sides(
+    surface: &Surface,
+    uv: Point2,
+    p: Point3,
+    leave: Vec3,
+) -> Result<(SectionFrame, [Approach; 2]), SheetBlendError> {
     let mut sides = [Approach::Above; 2];
     for _ in 0..4 {
         let j = surface.jet::<3>(uv, sides);
@@ -742,12 +793,13 @@ pub(super) fn frame_at(
         if !(finite(bend) && finite(bend_change)) {
             return Err(refused(SheetBlendRefusal::NotFinite));
         }
-        return Ok(SectionFrame {
+        let frame = SectionFrame {
             p,
             leave: w,
             bend,
             bend_change,
-        });
+        };
+        return Ok((frame, sides));
     }
     Err(SheetBlendError::Defect {
         why: "no outgoing span is consistent",

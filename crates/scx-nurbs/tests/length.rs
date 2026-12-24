@@ -475,3 +475,63 @@ fn the_widest_tangent_sets_the_cone_in_either_direction() {
         pts.reverse();
     }
 }
+
+/// PF7428. One factor of all weights is no part of a curve: a quarter circle of radius 2 is as long, and
+/// bracketed in as many pieces, whatever it is.
+#[test]
+fn a_factor_of_all_weights_changes_no_length() {
+    let at = |factor: f64| {
+        let q = quarter(2.0, 0.0, 0.0);
+        let weights = q.weights().unwrap().iter().map(|w| w * factor).collect();
+        let c = NurbsCurve::new(q.knot_vector().clone(), q.points().to_vec(), Some(weights));
+        let c = c.unwrap();
+        c.length_bracket(c.domain(), 1e-9).unwrap()
+    };
+    let plain = at(1.0);
+    // Wrong from 1e-80 and 1e80 on before, and right at 1e-70 and 1e70.
+    for factor in [1e-250, 1e-155, 1e-80, 1e-70, 1e70, 1e80, 1e155, 1e250] {
+        let b = at(factor);
+        assert!(b.lower <= PI && PI <= b.upper, "{factor:e}: {b:?}");
+        assert!(b.upper - b.lower <= 1e-9, "{factor:e}: {b:?}");
+        assert_eq!(b.pieces, plain.pieces, "{factor:e}: {b:?}, {plain:?}");
+    }
+}
+
+/// Review 1232G. The length of one segment of a chain whose weights run from `2^-400` to `2^800`, the
+/// first two of one weight: its own, 1.25, whatever the far tail weighs. A segment with weights `2^240` apart
+/// has no bracket that leaves its length out.
+#[test]
+fn a_far_heavy_tail_changes_no_length_of_a_light_segment() {
+    let chain = |exponents: &[i32]| {
+        let n = exponents.len();
+        let mut knots: Vec<f64> = (0..n).map(|i| i as f64).collect();
+        knots.insert(0, 0.0);
+        knots.push((n - 1) as f64);
+        let points = (0..n).map(|i| [0.75 * i as f64, i as f64, 0.0]);
+        let weights = exponents.iter().map(|k| 2.0_f64.powi(*k)).collect();
+        NurbsCurve::new(
+            KnotVector::new(1, knots).unwrap(),
+            points.collect(),
+            Some(weights),
+        )
+        .unwrap()
+    };
+    let first = Extent1d::new(0.0, 1.0).unwrap();
+    let holds = |c: &NurbsCurve<3>| {
+        c.length_bracket(first, 1e-9).map(|b| {
+            (
+                b.lower <= 1.25 && 1.25 <= b.upper,
+                b.upper - b.lower <= 1e-9,
+            )
+        })
+    };
+    for exponents in [
+        &[-400, -400, -250, -100, 50, 200, 350, 500, 650, 800][..],
+        &[1023, 1023],
+        &[-900, -900],
+    ] {
+        assert_eq!(holds(&chain(exponents)), Ok((true, true)), "{exponents:?}");
+    }
+    let apart = holds(&chain(&[60, -180]));
+    assert!(!matches!(apart, Ok((false, _))), "{apart:?}");
+}

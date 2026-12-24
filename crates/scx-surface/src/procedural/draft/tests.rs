@@ -637,7 +637,7 @@ fn a_polynomial_walls_net_is_ruled_between_its_offset_rows() {
         assert!(bound <= aim, "{t} {hs:?}: {bound}");
         net_within(&s);
         // placed: the unplaced net mapped, its bound grown by the map
-        let placed = Procedural::new(w.transformed(&a)).unwrap();
+        let placed = Procedural::new(w.placed(a)).unwrap();
         assert!(placed.bound() <= 4.0 * aim, "{}", placed.bound());
         net_within(&placed);
         // a window: its own rows at its own heights

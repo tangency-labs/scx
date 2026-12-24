@@ -501,6 +501,25 @@ impl Offset {
         defined_past(&base, &poles, over, regular, budget, stop)
     }
 
+    /// Whether the net [`Offset::new`] fits to an offset of `base` is only continuous, its
+    /// tangent plane free to turn, across a knot line of `base` strictly inside `over` (a box
+    /// of the base's uv): a line across which a partial of the base of order up to 2 steps by
+    /// more than rounding ([`NurbsSurface::steps`]), where the fit takes a knot three times.
+    /// The fit's own decision, read from the base before anything is fitted; `false` for a
+    /// base that is no net. For choosing a route, never a premise of a bound.
+    ///
+    /// The exact offset is tangent continuous there. The net's two sides are fitted apart, each
+    /// within the aim, so their tangent planes differ by about the aim over a span's length.
+    #[must_use]
+    pub fn creased(base: &Surface, over: Extent2d) -> bool {
+        [
+            (ParamAxis::U, over.x_interval()),
+            (ParamAxis::V, over.y_interval()),
+        ]
+        .into_iter()
+        .any(|(axis, along)| !joints(base, axis, along).1.is_empty())
+    }
+
     /// The pin's implicit offset surface (`BSplineSurface::create_offset_surface`): `base`
     /// moved by `distance` along its normal over `over`, read from the definition alone.
     /// Nothing is fitted and no fold is checked: its net is the base's own over `over`, the

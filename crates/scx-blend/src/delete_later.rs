@@ -61,7 +61,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::{BlendAsk, BlendOptions, Size, TurnChoice, blend_with};
+use crate::{BlendAsk, BlendOptions, Size, TurnChoice, blend_step};
 
 /// `body` less `faces`, the gap closed ([`scx_local::delete_faces`]), and where that is refused
 /// because a deleted round ends in a later round's corner patch, the later round taken off,
@@ -419,7 +419,7 @@ fn through_later_round(
         voids: crate::Voids::Keep,
         ..BlendOptions::default()
     };
-    let rounded = match blend_with(sb, &[ask], &opts, cx) {
+    let rounded = match blend_step(sb, &[ask], &opts, cx) {
         Ok(b) => b.done.kind::<Deleted>(),
         Err(_) if cx.stop.check().is_err() => return Err(LocalError::Stopped),
         Err(_) => return Ok(None),

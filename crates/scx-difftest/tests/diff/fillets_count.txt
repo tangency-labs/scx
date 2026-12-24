@@ -99,7 +99,7 @@
 219-pattern-of-filleted-pockets#3 built truth pin=built -
 21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076#2 refused truth pin=refused plan_into_the_part fits 0.0000000
 21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4#2 refused truth pin=refused plan_into_the_part fits 0.0000000
-21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2 unsupported - pin=refused BL16: blend_unrolled NotLine
+21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2 unsupported - pin=refused BL16: blend_unrolled WallFoot
 22151-fillet-wing-cusps-tangent-chain-r2#5 built truth pin=built -
 22186-free-caps-on-a-through-opening#0 built truth pin=built -
 22186-inside-edge-at-rounded-pocket-opening#0 built truth pin=built -
@@ -327,7 +327,7 @@ every-chamfer-pocket-rim-5-5-past-the-floor#3 built truth pin=built - differs=1e
 every-chamfer-pocket-rim-5-full-depth#3 built truth pin=built -
 every-chamfer-pocket-rim-two-distances-2-1#3 built truth pin=built -
 every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain#3 refused truth pin=refused trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
-every-fillet-after-fillet-curvature-front-then-side-r3#3 refused truth pin=refused trace_too_tight (the face curves tighter than the offset 3 off it at the edge; no size shown to build is named: the geometry limits the radius to 1.8108650312362589 mm, and a smaller size may still fail)
+every-fillet-after-fillet-curvature-front-then-side-r3#3 refused truth pin=refused trace_too_tight (the face curves tighter than the offset 3 off it at the edge; no size shown to build is named: the geometry limits the radius to 1.810865031236259 mm, and a smaller size may still fail)
 every-fillet-after-fillet-front-r3-then-vertical-r2#3 built truth pin=built -
 every-fillet-after-fillet-front-then-vertical-r2#3 built truth pin=built -
 every-fillet-after-fillet-vertical-then-front-r2#3 built truth pin=built -

@@ -532,7 +532,7 @@ fn a_blend_between_offset_strips_is_the_cubic_hermite_strip() {
         let w = f64::from(i) / 8.0;
         for j in 0..=10 {
             let u = f64::from(j) / 10.0;
-            let q = at(&out.blend, u, w);
+            let q = at(&out.faces[0].blend, u, w);
             let (y, z) = bezier(u);
             assert!(
                 (q.y - y).abs() < 1e-9 && (q.z - z).abs() < 1e-9,
@@ -543,8 +543,9 @@ fn a_blend_between_offset_strips_is_the_cubic_hermite_strip() {
         for u in [0.0, 1.0] {
             let du = if u == 0.0 { h } else { -h };
             let dw = if w < 1.0 { h } else { -h };
-            let q = at(&out.blend, u, w);
-            let n = (at(&out.blend, u + du, w) - q).cross(at(&out.blend, u, w + dw) - q);
+            let q = at(&out.faces[0].blend, u, w);
+            let n = (at(&out.faces[0].blend, u + du, w) - q)
+                .cross(at(&out.faces[0].blend, u, w + dw) - q);
             let n = n.normalized().unwrap();
             assert!(n.z.abs() > 1.0 - 1e-8, "at ({u}, {w}): {n:?}");
         }
@@ -595,10 +596,17 @@ fn a_blend_between_offset_tubes_reads_stations_on_the_walls_seams() {
         let zone = doc().resolution().zone().mm();
         let gap = out.gap.upper();
         assert!(gap <= zone, "{order:?}: gap {gap} past the zone {zone}");
-        assert!(out.stations > 41, "{order:?}: {} stations", out.stations);
+        assert!(
+            out.faces[0].stations > 41,
+            "{order:?}: {} stations",
+            out.faces[0].stations
+        );
         for i in 0..=40 {
             let w = f64::from(i) / 40.0;
-            let (q0, q1) = (at(&out.blend, 0.0, w), at(&out.blend, 1.0, w));
+            let (q0, q1) = (
+                at(&out.faces[0].blend, 0.0, w),
+                at(&out.faces[0].blend, 1.0, w),
+            );
             let gap0 = (fmath::hypot(q0.x, q0.y) - 10.0)
                 .abs()
                 .max((q0.z - 30.0).abs());

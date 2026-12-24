@@ -177,6 +177,14 @@ pub enum LocalDefect {
     Surface(SurfaceError),
     /// A face's pcurves could not be written.
     Pcurves(PcurveWriteError),
+    /// A sphere face taken to be run on over the flats that cut it off, whose cap could not be
+    /// written ([`crate::cap_run_on`]).
+    Cap {
+        /// The sphere face.
+        face: FaceId,
+        /// The stage that failed.
+        cause: Box<LocalDefect>,
+    },
     /// The body has no box.
     NoBox,
     /// A part of the dome failed.
@@ -378,6 +386,15 @@ impl From<SurfaceError> for LocalError {
     }
 }
 
+impl From<scx_surface::one_to_one::Halted> for LocalError {
+    fn from(e: scx_surface::one_to_one::Halted) -> Self {
+        match e {
+            scx_surface::one_to_one::Halted::Exhausted(x) => SurfaceError::Exhausted(x).into(),
+            scx_surface::one_to_one::Halted::Stopped => Self::Stopped,
+        }
+    }
+}
+
 impl From<TableFull> for LocalError {
     fn from(e: TableFull) -> Self {
         Self::Defect(LocalDefect::Full(e))
@@ -571,6 +588,9 @@ impl fmt::Display for LocalDefect {
             Self::Curve(e) => write!(f, "a curve was refused: {e}"),
             Self::Surface(e) => write!(f, "a surface query was refused: {e}"),
             Self::Pcurves(e) => write!(f, "a face's pcurves could not be written: {e}"),
+            Self::Cap { face, cause } => {
+                write!(f, "{face}: could not be run on over its flats: {cause}")
+            }
             Self::NoBox => f.write_str("the body has no box"),
             Self::Dome(d) => write!(f, "a part of the dome failed: {d}"),
             Self::Tangency(e) => write!(f, "a tangency proof failed on a valid body: {e}"),
@@ -950,6 +970,9 @@ impl fmt::Display for ExtendRefusal {
             Self::Flips(_) => "an edge's moved ends meet or cross",
             Self::Crosses(_) => "a face's grown loops cross or touch",
             Self::Laps(_) => "a grown face would run the whole way round its surface, onto itself",
+            Self::RunsBack(_) => {
+                "the extension would run back through the face it extends: extend it a shorter distance, or by another continuation"
+            }
             Self::Folds(_) => {
                 "the edge's offset along its face folds over itself: the distance is past the edge's radius of curvature on the surface"
             }
@@ -989,7 +1012,7 @@ impl fmt::Display for ExtendRefusal {
 impl fmt::Display for ExtendUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Surface(_) => "a procedural face, or a NURBS face with holes, beside faces other than planes or with several picks, has no distance across it built",
+            Self::Surface(_) => "a face whose surface has no net to grow by, or a NURBS face with holes or several picks, has no distance across it built",
             Self::Curve(_) => "an edge's curves at the distance are not known in closed form on this face",
             Self::Neighbour(_) => "a NURBS neighbour edge would leave a curved surface",
             Self::Kinked(_) => "the picked edge turns at a corner within it: its offsets either side do not meet",
@@ -997,6 +1020,8 @@ impl fmt::Display for ExtendUnsupported {
             Self::Vertex(_) => "a vertex has an arrangement of edges this build does not follow",
             Self::Continuation(_) => "a NURBS face continues other than naturally only past the end of its net",
             Self::NotSide(_) => "the picked edge is not all of one side of the NURBS face's whole box",
+            Self::FlatRunOff(_) => "the surface bends across the picked edge, so a flat run-off is not on it: build the strip from the edge",
+            Self::RunBackUndecided(_) => "whether the extension runs back through the face it extends is not proved either way",
             Self::NotExact(_) => "the length across the NURBS face's side is not measured to the stop",
             Self::Offset(_) => "a curved edge on a plane has no offset proved within a tenth of the tolerance",
             Self::Unchecked(_) => "a planar face has an edge other than a line, an arc, an ellipse arc or a polynomial cubic, so its loops are not checked",
@@ -1036,6 +1061,7 @@ impl fmt::Display for ReplaceUnsupported {
             Self::NodeRunPastLimit { .. } => f.write_str("a vertex at a crossing node would need an accuracy past the ratio limit to hold the node run"),
             Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close"),
             Self::KeptEdgeUnproved { .. } => f.write_str("a recorded edge kept on its curve is not proved within the ratio limit of its faces over its new run"),
+            Self::EdgeMoves { .. } => f.write_str("an edge that must stay where it is would leave its curve past the tolerance"),
             Self::Collapsed { .. } => f.write_str("a collapsed edge at a vertex must be met by a curve"),
             Self::NonManifold { .. } => f.write_str("an edge has a number of fins this build does not handle"),
             Self::Seam { .. } => f.write_str("a seam or lone vertex on a new surface has no iso-line rule"),
@@ -1086,6 +1112,7 @@ impl scx_brep::Located for LocalDefect {
             Self::Tangency(c0) | Self::Query(c0) | Self::Corner(c0) => c0.loci(),
             Self::Reverse(c0) => c0.loci(),
             Self::Editable(c0) => c0.loci(),
+            Self::Cap { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::Full(..)
             | Self::Boundary
             | Self::Curve(..)

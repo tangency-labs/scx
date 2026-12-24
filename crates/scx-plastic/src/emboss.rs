@@ -565,7 +565,7 @@ pub fn emboss(
             Lies::Unread(_) | Lies::Curved => vec![e.face],
         },
     };
-    let slab = slab::slab(body, &wall, plane, e.depth, cx)?;
+    let slab = slab::slab(body, &wall, plane, &BTreeSet::new(), e.depth, cx)?;
 
     if let Surface::Cylinder(c) = face.surface() {
         let (o, a, r) = (

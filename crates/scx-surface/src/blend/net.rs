@@ -120,6 +120,7 @@ use super::{
 };
 use crate::Surface;
 
+mod clear;
 mod coarse;
 mod definition;
 mod lines;

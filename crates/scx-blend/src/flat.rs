@@ -33,23 +33,30 @@
 //! does with no net. Every vertex and edge of a flattened face stays within the body's
 //! resolution of where it was ([`flatten`]), and the result's [`Changes`] name each.
 
+use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, UseGeom, VertexId};
-use scx_curve::{Curve, Curve2, Line};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FitCause, PcurveWriteError, UseGeom, VertexId,
+};
+use scx_curve::{Curve, Curve2, CurveError, Line};
+use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
+use scx_num::predicates::orient3d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize, recognize_kinds,
+    Definition, Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize,
+    recognize_kinds,
 };
 
 use crate::{Corner, CornerRoute, InsertError, Plan, SetbackWhy};
@@ -73,6 +80,15 @@ impl From<Halt> for InsertError {
     fn from(h: Halt) -> Self {
         match h {
             Halt::Exhausted(e) => e.into(),
+            Halt::Stopped => Self::Stopped,
+        }
+    }
+}
+
+impl From<Halt> for crate::runout::Missed {
+    fn from(h: Halt) -> Self {
+        match h {
+            Halt::Exhausted(e) => Self::Exhausted(e),
             Halt::Stopped => Self::Stopped,
         }
     }
@@ -116,6 +132,166 @@ pub(crate) fn proved_plane(
         return Ok(None);
     };
     plane_over(s, &over, acc, budget, stop)
+}
+
+/// [`proved_plane`] with the proved bound on the surface's distance from it over the face, zero
+/// for a plane as it is.
+///
+/// # Errors
+///
+/// As [`proved_plane`].
+pub(crate) fn plane_bound(
+    body: &Brep,
+    face: FaceId,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Plane, Length)>, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let s = f.surface();
+    match (s, patch(f)) {
+        (Surface::Plane(p), _) => Ok(Some((*p, Length::ZERO))),
+        (Surface::Nurbs(_), Some(over)) => plane_bound_over(s, &over, acc, budget, stop),
+        _ => Ok(None),
+    }
+}
+
+/// The unit natural normal (`S_u x S_v`) of the plane `face`'s surface is exactly, over the face
+/// and past it: a plane, or a polynomial net all of whose control points lie in the plane of three
+/// of its corners, compared exactly ([`orient3d`]). `None` for any other, one within a tolerance of
+/// a plane ([`proved_plane`]) among them: that says nothing of the net past the face's uv box.
+///
+/// The corners give the plane, not its side: a regular patch can turn past a half turn between
+/// them, `(1 + v)(1 - u^2, 2 u, 0)` over `u` in `[-2, 2]` (t2's review 1222zB). The side is the
+/// one [`natural_side`] proves over the face's uv box; `None` where it proves none.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn exact_plane(
+    body: &Brep,
+    face: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let s = f.surface();
+    let n = match s {
+        Surface::Plane(p) => return Ok(Some(Vec3::from(p.frame().z()))),
+        Surface::Nurbs(n) => n,
+        _ => return Ok(None),
+    };
+    let Some(normal) = corners_plane(n) else {
+        return Ok(None);
+    };
+    let Some(over) = f.uv_box().and_then(|b| clipped(s, b)) else {
+        return Ok(None);
+    };
+    Ok(match natural_side(s, over, normal, budget, stop)? {
+        Some(true) => Some(normal),
+        Some(false) => Some(-normal),
+        None => None,
+    })
+}
+
+/// The most pieces [`natural_side`] reads: a net of a plane as makers write it is settled whole,
+/// the patch of [`exact_plane`]'s doc in 5.
+const SIDE_PIECES: usize = 256;
+
+/// Whether the natural normal of `s`, a plane of unit normal `n`, is `n` (`true`) or its opposite
+/// everywhere over `over`: of each piece, quartered until it is, a cone proved to hold every
+/// normal ([`Surface::normal_cone_over`]), so `s` is regular there. `None` where a piece is not
+/// settled within [`SIDE_PIECES`], or two pieces differ.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn natural_side(
+    s: &Surface,
+    over: Extent2d,
+    n: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, Halt> {
+    let (mut left, mut side, mut read) = (vec![over], None, 0);
+    while let Some(r) = left.pop() {
+        budget.charge(1).map_err(Halt::Exhausted)?;
+        stop.check().map_err(|_| Halt::Stopped)?;
+        read += 1;
+        // the normals are `n` or `-n`, one of them within the cone's half angle of its axis,
+        // which is below a quarter turn: the side is the axis's, read where rounding cannot turn it
+        let along = s.normal_cone_over(r).map(|(axis, _)| axis.dot(n));
+        if let Some(a) = along.filter(|a| a.abs() > 1e-6) {
+            if side.is_some_and(|x| x != (a > 0.0)) {
+                return Ok(None);
+            }
+            side = Some(a > 0.0);
+            continue;
+        }
+        let (u, v) = (
+            [r.x_min(), 0.5 * (r.x_min() + r.x_max()), r.x_max()],
+            [r.y_min(), 0.5 * (r.y_min() + r.y_max()), r.y_max()],
+        );
+        let halves = |x: [f64; 3]| [[x[0], x[1]], [x[1], x[2]]];
+        for [u0, u1] in halves(u) {
+            for [v0, v1] in halves(v) {
+                let Some(q) = Extent2d::from_bounds(u0, v0, u1, v1) else {
+                    return Ok(None);
+                };
+                left.push(q);
+            }
+        }
+        if read + left.len() > SIDE_PIECES {
+            return Ok(None);
+        }
+    }
+    Ok(side)
+}
+
+/// A unit normal of the plane all of the control points of the polynomial net `n` lie in
+/// exactly ([`orient3d`]), either way round; `None` where they lie in none, or for a rational net.
+fn corners_plane(n: &NurbsSurface<3>) -> Option<Vec3> {
+    if n.weights().is_some() {
+        return None;
+    }
+    let points = n.points();
+    let (rows, columns) = (points.nrows(), points.ncols());
+    let at = |i: usize, j: usize| points.get(i, j).map(|&[x, y, z]| Point3::new(x, y, z));
+    let (o, a, b) = (
+        at(0, 0)?,
+        at(rows.checked_sub(1)?, 0)?,
+        at(0, columns.checked_sub(1)?)?,
+    );
+    let (u, v) = (a - o, b - o);
+    let normal = u.cross(v);
+    let size = normal.length();
+    // corners in a line, or so nearly that their normal carries more than rounding
+    if size.is_nan() || size <= 1e-3 * u.length() * v.length() {
+        return None;
+    }
+    let flat = (0..rows).all(|i| {
+        (0..columns).all(|j| at(i, j).is_some_and(|p| orient3d(o, a, b, p) == Ordering::Equal))
+    });
+    flat.then(|| normal * (1.0 / size))
+}
+
+/// The direction `face`'s surface is swept along exactly, over the face and past it: a
+/// cylinder's axis, an extrusion's, or that of a net whose rulings are one translation
+/// ([`scx_nurbs_surface::NurbsSurface::extrusion_axis`]). `None` for any other.
+pub(crate) fn extruded_along(body: &Brep, face: FaceId) -> Option<Vec3> {
+    match body.face(face)?.surface() {
+        Surface::Cylinder(c) => Some(Vec3::from(c.frame().z())),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Extrusion(e) => Some(e.along()),
+            _ => None,
+        },
+        Surface::Nurbs(n) => n.extrusion_axis(),
+        _ => None,
+    }
 }
 
 /// `face`'s surface as what it is over the face: a NURBS surface proved within `tol` of a
@@ -190,7 +366,7 @@ pub(crate) fn whole_plane(
 
 /// The patch of `f`'s surface [`proved_plane`] proves: the face's uv box clipped to the
 /// surface's own domain. `None` where there is no box, or nothing is left of it.
-fn patch(f: Face<'_>) -> Option<Extent2d> {
+pub(crate) fn patch(f: Face<'_>) -> Option<Extent2d> {
     f.uv_box().and_then(|b| clipped(f.surface(), b))
 }
 
@@ -330,6 +506,17 @@ fn plane_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Plane>, Halt> {
+    Ok(plane_bound_over(s, over, acc, budget, stop)?.map(|(p, _)| p))
+}
+
+/// [`plane_over`] with the proved bound.
+fn plane_bound_over(
+    s: &Surface,
+    over: &Extent2d,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Plane, Length)>, Halt> {
     match recognize_kinds(s, over, acc, RecognizeKinds::Plane, budget, stop) {
         Ok(Some(
             ref r @ Recognized {
@@ -337,7 +524,33 @@ fn plane_over(
                 deviation,
                 ..
             },
-        )) if deviation <= acc.length() && r.side_reaches_ends() => Ok(Some(p)),
+        )) if deviation <= acc.length() && r.side_reaches_ends() => Ok(Some((p, deviation))),
+        Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
+        Err(SurfaceError::Stopped) => Err(Halt::Stopped),
+        Ok(_) | Err(_) => Ok(None),
+    }
+}
+
+/// The surface of `kinds` the net `s` may be replaced by over `over`: within `acc` of it, and its
+/// normals proved on the net's own side over all of `over`. [`scx_surface::recognize`] also
+/// answers where that side is left owed on a piece, or on the strip beside an end drawn to a
+/// point by rounding alone ([`scx_surface::Recognized::short`]): a net may turn over there however
+/// near the surface it stays (t2 1224S), so such an answer is `None` here. Reading a net's place
+/// alone does not need this ([`plane_over`]).
+fn sided(
+    s: &Surface,
+    over: &Extent2d,
+    acc: Accuracy,
+    kinds: RecognizeKinds,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, Halt> {
+    match recognize_kinds(s, over, acc, kinds, budget, stop) {
+        Ok(Some(r))
+            if r.deviation <= acc.length() && r.owed.is_empty() && r.side_reaches_ends() =>
+        {
+            Ok(Some(r.surface))
+        }
         Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
         Err(SurfaceError::Stopped) => Err(Halt::Stopped),
         Ok(_) | Err(_) => Ok(None),
@@ -511,8 +724,9 @@ pub(crate) struct Flats {
 
 impl Flats {
     /// The plane `face`'s surface is, for `chain`: a plane as it is, or a NURBS surface
-    /// proved within the approximation tolerance of one over the face's uv box (clipped to
-    /// the surface's own domain). `None` where none is proved.
+    /// proved within the approximation tolerance of one, on the net's own side, over the
+    /// face's uv box (clipped to the surface's own domain): the face may be put on it
+    /// ([`sided`]). `None` where none is proved.
     ///
     /// # Errors
     ///
@@ -543,14 +757,14 @@ impl Flats {
         let Some(acc) = Accuracy::new(cx.doc.resolution().approx()) else {
             return Ok(None);
         };
-        let p = match proved_plane(body, face, acc, budget, cx.stop) {
-            Ok(p) => p,
-            Err(Halt::Exhausted(e)) => return Err(e.into()),
-            Err(Halt::Stopped) => {
-                cx.stop.check()?;
-                None
-            }
+        let p = match patch(f) {
+            Some(over) => sided(s, &over, acc, RecognizeKinds::Plane, budget, cx.stop)?,
+            None => None,
         };
+        let p = p.and_then(|s| match s {
+            Surface::Plane(p) => Some(p),
+            _ => None,
+        });
         self.read.insert(face, (chain, p));
         Ok(p)
     }
@@ -565,14 +779,7 @@ impl Flats {
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<(), InsertError> {
-        let beside: BTreeSet<FaceId> = edges
-            .iter()
-            .filter_map(|e| body.edge(*e))
-            .flat_map(|e| [e.start(), e.end()])
-            .flat_map(|v| v.edges().collect::<Vec<_>>())
-            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
-            .collect();
-        self.planes_of(body, beside, with, budget, cx)
+        self.planes_of(body, faces_at_ends(body, edges), with, budget, cx)
     }
 
     /// Adds to `with` the NURBS planes at `vertex`, each with its plane, as [`Self::at_ends`].
@@ -660,6 +867,61 @@ impl Flats {
         Ok(surfaces(with))
     }
 
+    /// The cylinder or sphere the NURBS face `face` is put on (row `PF7233`): proved within the
+    /// approximation tolerance of one over the face's uv box ([`scx_surface::recognize`]'s
+    /// certificate, its side proved all over: [`sided`]), its frame turned to the face's own seam and pole
+    /// ([`turned_to`]), every edge of the face a line or circle proved to stay on it
+    /// ([`stays_on`]) and recording no accuracy, so the face is put there without tracing an
+    /// edge again. `None` where any of it is not proved, and with promotion disabled.
+    ///
+    /// perf: a recognition per NURBS face at the ends of rounds put on planes, beside a turn of
+    /// two nets on it, or beside a closed rim whose blend leaves its face.
+    fn wall(
+        body: &Brep,
+        face: FaceId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Surface>, InsertError> {
+        let Some(f) = body
+            .face(face)
+            .filter(|f| cx.promotes() && matches!(f.surface(), Surface::Nurbs(_)))
+        else {
+            return Ok(None);
+        };
+        budget.charge(1)?;
+        let res = cx.doc.resolution().approx();
+        let tol = res.mm();
+        let (Some(over), Some(acc)) = (patch(f), Accuracy::new(res)) else {
+            return Ok(None);
+        };
+        let kinds = RecognizeKinds::UpToCylinder;
+        let Some(s @ (Surface::Cylinder(_) | Surface::Sphere(_))) =
+            sided(f.surface(), &over, acc, kinds, budget, cx.stop)?
+        else {
+            return Ok(None);
+        };
+        let Some(s) = turned_to(body, face, &s) else {
+            return Ok(None);
+        };
+        let stays = f.uses().all(|u| {
+            body.edge(u.record().edge).is_some_and(|e| {
+                e.accuracy().is_none()
+                    && match (e.shape(), &s) {
+                        (EdgeShape::Curve { curve, interval }, _) => {
+                            stays_on(curve, *interval, &s, 0.5 * tol)
+                        }
+                        // the pole, which the frame was turned to
+                        (EdgeShape::Collapsed, Surface::Sphere(b)) => {
+                            let d = e.start().point() - b.frame().origin();
+                            (d.length() - b.radius().mm()).abs() <= 0.5 * tol
+                        }
+                        (EdgeShape::Collapsed, _) => false,
+                    }
+            })
+        });
+        Ok(stays.then_some(s))
+    }
+
     /// Whether `face` has been read, as a NURBS face.
     pub(crate) fn tried(&self, face: FaceId) -> bool {
         self.read.contains_key(&face)
@@ -683,6 +945,103 @@ impl Flats {
         }
         (with, first)
     }
+}
+
+/// The cylinder or sphere `s`, the same points, its frame turned so its seam is the seam edge
+/// `face` has (used by it twice) and, on a sphere, its axis runs through the pole the face has
+/// (its collapsed edge): a net's recognized frame starts anywhere round its axis, and a face
+/// put on it would cross that seam away from its own edge. As it is where the face has none.
+/// `None` for another kind, or a frame that cannot be made.
+fn turned_to(body: &Brep, face: FaceId, s: &Surface) -> Option<Surface> {
+    let (frame, radius) = match s {
+        Surface::Cylinder(c) => (c.frame(), c.radius()),
+        Surface::Sphere(b) => (b.frame(), b.radius()),
+        _ => return None,
+    };
+    let origin = frame.origin();
+    let edges: Vec<EdgeId> = body.face(face)?.uses().map(|u| u.record().edge).collect();
+    let mut z: Vec3 = frame.z().into();
+    if matches!(s, Surface::Sphere(_))
+        && let Some(pole) = edges
+            .iter()
+            .filter_map(|e| body.edge(*e))
+            .find(|e| matches!(e.shape(), EdgeShape::Collapsed))
+    {
+        // the axis' own sense is kept where it can be, so the stored pcurves turn least
+        let to = (pole.start().point() - origin).normalized()?.as_vec();
+        z = if to.dot(z) < 0.0 { to * -1.0 } else { to };
+    }
+    let seam = edges.iter().enumerate().find_map(|(i, e)| {
+        if !edges.iter().skip(i + 1).any(|o| o == e) {
+            return None;
+        }
+        match body.edge(*e)?.shape() {
+            EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+            EdgeShape::Collapsed => None,
+        }
+    });
+    let x: Vec3 = match seam {
+        Some(q) => {
+            let d = q - origin;
+            d - z * d.dot(z)
+        }
+        None => frame.x().into(),
+    };
+    // a pole's axis away from the recognized one leaves its x along it at worst
+    if x.length() <= 1e-3 * radius.mm().min(1.0) {
+        return None;
+    }
+    let turned = Frame::new(origin, z, x)?;
+    match s {
+        Surface::Cylinder(c) => scx_surface::Cylinder::new(turned, radius, c.sense())
+            .ok()
+            .map(Surface::Cylinder),
+        Surface::Sphere(b) => scx_surface::Sphere::new(turned, radius, b.sense())
+            .ok()
+            .map(Surface::Sphere),
+        _ => None,
+    }
+}
+
+/// The edges of `plan`'s one closed convex chain, where its rails leave their face or are off
+/// it from the start (row `PF7241`): a ball pocket's rim chamfered past the plate's
+/// side. Empty for any other plan.
+fn leaving_rim(body: &Brep, plan: &Plan) -> BTreeSet<EdgeId> {
+    let [one] = plan.chains() else {
+        return BTreeSet::new();
+    };
+    let leaves = !plan.overflows().is_empty()
+        && plan.overflows().iter().all(|o| {
+            matches!(
+                o,
+                crate::Overflow::Leaves { .. } | crate::Overflow::Off { .. }
+            )
+        });
+    if !(leaves && one.chain().is_closed() && one.bend() == crate::Bend::Convex) {
+        return BTreeSet::new();
+    }
+    let links = one.chain().links().iter().flat_map(|l| l.pieces().iter());
+    links.filter(|e| body.edge(*e).is_some()).collect()
+}
+
+/// The faces of `edges`.
+fn faces_beside(body: &Brep, edges: &BTreeSet<EdgeId>) -> BTreeSet<FaceId> {
+    edges
+        .iter()
+        .filter_map(|e| body.edge(*e))
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .collect()
+}
+
+/// The faces at the ends of `edges`.
+fn faces_at_ends(body: &Brep, edges: &BTreeSet<EdgeId>) -> BTreeSet<FaceId> {
+    edges
+        .iter()
+        .filter_map(|e| body.edge(*e))
+        .flat_map(|e| [e.start(), e.end()])
+        .flat_map(|v| v.edges().collect::<Vec<_>>())
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .collect()
 }
 
 /// Whether a corner so routed is one the flattened body may build: sent to the setback as
@@ -727,7 +1086,7 @@ fn convex_on_planes(body: &Brep, plan: &Plan, corner: &Corner, route: &CornerRou
         && !crate::mixed::convex_nxn::crossing_class(body, plan, corner)
 }
 
-/// NURBS faces to put on their planes, and the corner they are asked for by.
+/// NURBS faces to put on their planes, cylinders and spheres, and the corner they are asked for by.
 pub(crate) struct CornerFlats {
     /// The first corner whose faces are among them, in the plan's order.
     pub vertex: VertexId,
@@ -736,7 +1095,7 @@ pub(crate) struct CornerFlats {
     /// `PF6552`), is among the corners whose faces these are: the planes replace that route, and
     /// it is not tried after them.
     pub replaces: bool,
-    /// Each face with its plane.
+    /// Each face with its surface.
     pub with: OnPlanes,
 }
 
@@ -751,6 +1110,13 @@ pub(crate) struct CornerFlats {
 /// cliff join refused (row `PT17`) the NURBS planes at its vertex are put on their planes,
 /// whatever its edges ([`Flats::at_vertex`]): the pin reads a planar B-spline face there as
 /// its plane (`plane_of`, WR-635), and the cliff shapes take planes.
+///
+/// With the planes go the walls at those rounds' ends that are cylinders ([`Flats::wall`],
+/// row `PF7233`): a round between two planes beside one whose wall is still a net is a turn no
+/// builder takes. A turn of two nets on one such wall, its side rails apart, asks for the
+/// cylinder itself: the closed forms stop the shallower round's rail on the deeper round,
+/// where the nets' mitre left the floor's corner 0.081 past the slot's wall.
+///
 /// Sorted by face, each once. `None` where no corner adds a face. What the answer says of the
 /// corners is read from those that added one, whatever the plan's order: a corner left on its
 /// nets decides nothing.
@@ -771,12 +1137,21 @@ pub(crate) fn corner_flats<R>(
     let mut flats = Flats::default();
     let mut with: BTreeMap<FaceId, Plane> = BTreeMap::new();
     let mut edges = BTreeSet::new();
+    let mut walls: BTreeMap<FaceId, Surface> = BTreeMap::new();
     for (corner, (_, route)) in plan.corners().iter().zip(routes) {
         // a corner with a route of its own on its nets, which the planes replace
         let replaces = convex_on_planes(body, plan, corner, route)
             || crate::corner::turns_on_nets(body, plan, asks, corner, route);
         // a crowded end is its caller's to leave to the planes (row `PF6955`)
         if !replaces && !flattens(route) && !crate::free_cap::crowded_nets(body, corner) {
+            // row PF7233: a turn of two nets on one curved wall that is a cylinder
+            if let Some(shared) = crate::turn::nets_on_a_wall(body, plan, corner)
+                && let Some(s) = Flats::wall(body, shared, budget, cx)?
+            {
+                walls.insert(shared, s);
+                edges.extend(corner.blended());
+                from.push((corner.vertex(), true));
+            }
             continue;
         }
         if cliff_refused(route) {
@@ -823,13 +1198,52 @@ pub(crate) fn corner_flats<R>(
             edges.extend(corner.blended());
         }
     }
-    if !with.is_empty() {
-        flats.at_ends(body, &edges, &mut with, budget, cx)?;
+    // row PF7241: a rim on a ball that is a net. Its blend past the face is no closed form's
+    // while the ball is a net, and the traced sheet has no certified net over the ball; on
+    // the sphere it is the analytic rim. Other walls keep the traced sheet (row PF6115)
+    let rim = leaving_rim(body, plan);
+    for face in faces_beside(body, &rim) {
+        if let Some(s @ Surface::Sphere(_)) = Flats::wall(body, face, budget, cx)? {
+            walls.insert(face, s);
+            edges.extend(rim.iter().copied());
+            if let Some(e) = rim.first().and_then(|e| body.edge(*e)) {
+                from.push((e.start().id(), true));
+            }
+        }
     }
+    if !with.is_empty() || !walls.is_empty() {
+        flats.at_ends(body, &edges, &mut with, budget, cx)?;
+        for face in faces_at_ends(body, &edges) {
+            if !with.contains_key(&face)
+                && !walls.contains_key(&face)
+                && let Some(s) = Flats::wall(body, face, budget, cx)?
+            {
+                walls.insert(face, s);
+            }
+        }
+    }
+    // a rim's blend runs over the plate's sides and to their far edges, each read by the crease
+    // trim: the planes beside the rim's faces and beside the faces its rails leave onto
+    if !rim.is_empty() && !walls.is_empty() {
+        let mut beside = faces_beside(body, &rim);
+        beside.extend(plan.overflows().iter().filter_map(|o| match o {
+            crate::Overflow::Leaves { leave, .. } => Some(leave.onto()),
+            _ => None,
+        }));
+        let edges: BTreeSet<EdgeId> = beside
+            .iter()
+            .filter_map(|f| body.face(*f))
+            .flat_map(|f| f.uses().map(|u| u.record().edge).collect::<Vec<_>>())
+            .collect();
+        flats.planes_of(body, faces_beside(body, &edges), &mut with, budget, cx)?;
+    }
+    let mut on = surfaces(with);
+    on.extend(walls);
+    on.sort_by_key(|(f, _)| *f);
     Ok(from.first().map(|&(vertex, _)| CornerFlats {
         vertex,
         replaces: from.iter().any(|&(_, replaces)| replaces),
-        with: surfaces(with),
+        with: on,
     }))
 }
 
@@ -901,6 +1315,32 @@ pub(crate) fn run_on_flats(
     Ok(surfaces(with))
 }
 
+/// The NURBS planes a blend of `edges` meets where it runs into a wall (row `PF6951`): each
+/// face of the edges, and each face across an edge of those, the walls standing on them, where
+/// one is proved.
+///
+/// # Errors
+///
+/// [`InsertError`] where the budget runs out or the call is stopped.
+pub(crate) fn wall_flats(
+    body: &Brep,
+    edges: impl IntoIterator<Item = EdgeId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<OnPlanes, InsertError> {
+    let faces: BTreeSet<FaceId> = edges
+        .into_iter()
+        .filter_map(|e| body.edge(e))
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .filter_map(|f| body.face(f))
+        .flat_map(|f| f.uses().map(scx_brep::Use::edge).collect::<Vec<_>>())
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .collect();
+    let mut with = BTreeMap::new();
+    Flats::default().planes_of(body, faces, &mut with, budget, cx)?;
+    Ok(surfaces(with))
+}
+
 fn surfaces(with: BTreeMap<FaceId, Plane>) -> OnPlanes {
     with.into_iter()
         .map(|(f, p)| (f, Surface::Plane(p)))
@@ -908,37 +1348,100 @@ fn surfaces(with: BTreeMap<FaceId, Plane>) -> OnPlanes {
 }
 
 /// `body` with each face of `with` (from [`corner_flats`]) put on its plane, and the edit's
-/// changes; `None` where a vertex of such a face would move past `tol` (two near-parallel
-/// planes), or an edge of it past twice that (the resolution: [`edge_stays`]), so the corner
-/// keeps its refusal.
+/// changes.
 ///
 /// # Errors
 ///
-/// The [`scx_local::LocalError`] of a replacement that does not finish.
+/// The [`scx_local::LocalError`] of a replacement that does not finish; an unsupported one
+/// ([`ReplaceUnsupported::EdgeMoves`]) where a vertex of such a face
+/// would move past `tol` (two near-parallel planes), or an edge of it past twice that (the
+/// resolution: [`edge_stays`]).
 pub(crate) fn flatten(
     body: &Brep,
     with: &[(FaceId, Surface)],
     tol: f64,
     cx: &mut Cx<'_>,
-) -> Result<Option<(Brep, Changes)>, scx_local::LocalError> {
-    let given = kept_lines(body, with, tol);
-    let done = scx_local::replace_faces_given(body, with, given, cx)?;
-    if with.iter().any(|(face, _)| {
-        crate::crease::moved(body, &done.body, *face, tol)
-            || body.face(*face).is_none_or(|f| {
-                f.uses()
-                    .any(|u| !edge_stays(body, &done.body, u.record().edge, tol))
-            })
-    }) {
-        return Ok(None);
+) -> Result<(Brep, Changes), LocalError> {
+    // row PF7233: the walls first, on the body as it is: no edge or vertex moves
+    let (walls, planes): (Vec<_>, Vec<_>) = with
+        .iter()
+        .cloned()
+        .partition(|(_, s)| !matches!(s, Surface::Plane(_)));
+    let put = if walls.is_empty() {
+        None
+    } else {
+        Some(put_on(body, &walls, cx)?)
+    };
+    let (on, first) = match put {
+        Some(put) if planes.is_empty() => return Ok(put),
+        Some((b, first)) => (Some(b), Some(first)),
+        None => (None, None),
+    };
+    let with = planes.as_slice();
+    let on = on.as_ref().unwrap_or(body);
+    let given = kept_lines(on, with, tol);
+    let mut done = scx_local::replace_faces_given(on, with, given, cx)?;
+    if let Some(first) = first {
+        done.changes = first.then(done.changes, &done.body, |o| o);
     }
-    Ok(Some((done.body, done.changes)))
+    for (face, _) in with {
+        let moved = crate::crease::moved(body, &done.body, *face, tol);
+        let mut edges = body
+            .face(*face)
+            .into_iter()
+            .flat_map(|f| f.uses().map(|u| u.record().edge).collect::<Vec<_>>());
+        if let Some(edge) = edges.find(|e| moved || !edge_stays(body, &done.body, *e, tol)) {
+            return Err(ReplaceUnsupported::EdgeMoves { edge }.into());
+        }
+    }
+    Ok((done.body, done.changes))
 }
 
-/// The lines of the edges between a face of `with` and a face left a net, where the line is
-/// still on both: taken as they are instead of traced again ([`flatten`], and the crease trim's
-/// own replacement). A trace of such a line has thousands of control points, and every later
-/// step reads them all. Where the line is the net's own side, the plane is off it by rounding:
+/// `body` with each face of `walls` on the cylinder or sphere [`Flats::wall`] proved it, and the
+/// edit's changes. Every edge of such a face is proved to stay on it, so none is met again: the
+/// surface is changed and the face's pcurves are written again from its edges, which with every
+/// vertex stay as they are.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`] where the call is stopped, the budget's where a fit runs out of it,
+/// and the writer's or the finish's own cause where a pcurve is not written or the body does
+/// not finish.
+fn put_on(
+    body: &Brep,
+    walls: &[(FaceId, Surface)],
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
+    let mut budget = cx.budget();
+    let mut d = body.edit();
+    for (face, s) in walls {
+        d.face_mut(*face)
+            .ok_or(LocalRefusal::NoFace(*face))?
+            .surface = s.clone();
+        d.write_pcurves_fitting(*face, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
+            .map_err(|e| match e {
+                _ if cx.stop.is_set() => LocalError::Stopped,
+                PcurveWriteError::Fit {
+                    cause: FitCause::Stopped,
+                    ..
+                } => LocalError::Stopped,
+                PcurveWriteError::Fit {
+                    cause: FitCause::Exhausted(e),
+                    ..
+                } => CurveError::Exhausted(e).into(),
+                e => LocalDefect::Pcurves(e).into(),
+            })?;
+    }
+    d.finish(cx.doc)
+        .map_err(|u| LocalDefect::Finish(u.cause).into())
+}
+
+/// The lines and circles of the edges between a face of `with` and a face left on another kind
+/// than a plane, where the curve is still on the new plane: taken as they are instead of traced
+/// again ([`flatten`], and the crease trim's own replacement). A circle (a post's top rim
+/// beside its wall, row `PF7233`) traced again is not the curve it was, which [`edge_stays`]
+/// refuses; it is kept where all of it is within `tol / 2` of the plane ([`stays_on`]). A trace
+/// of such a line has thousands of control points, and every later step reads them all. Where the line is the net's own side, the plane is off it by rounding:
 /// the two may cross partway along it, and a trace ends there, short of the edge's end.
 ///
 /// Every distance is proved over the whole edge, none is read at samples. The curve is in the
@@ -954,8 +1457,8 @@ pub(crate) fn kept_lines(
 ) -> BTreeMap<EdgeId, Curve> {
     let on: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let mut given = BTreeMap::new();
-    for (&face, s) in &on {
-        let (Some(f), Surface::Plane(p)) = (body.face(face), s) else {
+    for &face in on.keys() {
+        let Some(f) = body.face(face) else {
             continue;
         };
         for u in f.uses() {
@@ -963,41 +1466,131 @@ pub(crate) fn kept_lines(
             let Some(e) = body.edge(id).filter(|e| e.accuracy().is_none()) else {
                 continue;
             };
-            let beside_net = e.fins().any(|x| {
-                !on.contains_key(&x.face)
-                    && body
-                        .face(x.face)
-                        .is_some_and(|g| matches!(g.surface(), Surface::Nurbs(_)))
-            });
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 continue;
             };
-            if !beside_net {
+            // two planes meet in their line again; beside any other surface the curve the edge
+            // has is taken
+            let takes = e.fins().any(|x| {
+                !on.contains_key(&x.face)
+                    && body
+                        .face(x.face)
+                        .is_some_and(|g| !matches!(g.surface(), Surface::Plane(_)))
+            });
+            if !takes {
                 continue;
             }
-            let Some((a, dir)) = line_of(curve, *interval, 0.5 * tol) else {
-                continue;
+            let read = match curve {
+                Curve::Circle(_) => Some(curve.clone()),
+                _ => line_of(curve, *interval, 0.5 * tol).and_then(|(a, dir)| match curve {
+                    Curve::Line(_) => Some(curve.clone()),
+                    _ => Line::new(a, dir).ok().map(Curve::Line),
+                }),
             };
-            let z: Vec3 = p.frame().z().into();
-            let near = |q: Point3| (q - p.frame().origin()).dot(z).abs() <= 0.5 * tol;
-            if !near(a) || !near(curve.point(interval.max())) {
-                continue;
-            }
-            let line = match curve {
-                Curve::Line(l) => Some(*l),
-                _ => Line::new(a, dir).ok(),
+            // the old curve's own ends decide: it is within half the tolerance of its line
+            let stays = |s: &Surface| match (curve, s) {
+                (Curve::Line(_) | Curve::Circle(_), _) => stays_on(curve, *interval, s, 0.5 * tol),
+                (_, Surface::Plane(p)) => {
+                    let z: Vec3 = p.frame().z().into();
+                    [interval.min(), interval.max()]
+                        .into_iter()
+                        .all(|t| (curve.point(t) - p.frame().origin()).dot(z).abs() <= 0.5 * tol)
+                }
+                _ => false,
             };
-            if let Some(l) = line {
-                given.insert(id, Curve::Line(l));
+            if let Some(read) = read
+                && e.fins().filter_map(|x| on.get(&x.face)).all(|s| stays(s))
+            {
+                given.insert(id, read);
             }
         }
     }
     given
 }
 
+/// Whether the line or circle `curve`, over `over`, is proved within `tol` of the plane,
+/// cylinder or sphere `s` all along (row `PF7233`), in closed form: a line where both its ends are
+/// (their heights over a plane; on a cylinder both ends off its axis by its radius, on one
+/// ruling), a circle by its centre, tilt and radius (on a sphere by its axis' distance from the
+/// centre, its height and radius). `false` for any other pair.
+fn stays_on(curve: &Curve, over: Extent1d, s: &Surface, tol: f64) -> bool {
+    match (curve, s) {
+        (Curve::Line(_), Surface::Plane(p)) => {
+            let z: Vec3 = p.frame().z().into();
+            [over.min(), over.max()]
+                .into_iter()
+                .all(|t| (curve.point(t) - p.frame().origin()).dot(z).abs() <= tol)
+        }
+        (Curve::Circle(c), Surface::Plane(p)) => {
+            // the farthest point of the whole circle from the plane
+            let z: Vec3 = p.frame().z().into();
+            let tilt = c.frame().z().as_vec().cross(z).length();
+            let lift = (c.frame().origin() - p.frame().origin()).dot(z).abs();
+            lift + c.radius().mm() * tilt <= tol
+        }
+        (Curve::Line(_), Surface::Cylinder(cy)) => {
+            // the two ends' vectors off the axis: near each other and of the radius' length,
+            // so every point between them is as near the ruling through the first
+            let z: Vec3 = cy.frame().z().into();
+            let off = |t: f64| {
+                let d = curve.point(t) - cy.frame().origin();
+                d - z * d.dot(z)
+            };
+            let (a, b) = (off(over.min()), off(over.max()));
+            (a.length() - cy.radius().mm()).abs() + (a - b).length() <= tol
+        }
+        (Curve::Circle(c), Surface::Cylinder(cy)) => {
+            // each point is off the cylinder by no more than the centre is off the axis, the
+            // radii differ, and the tilt shortens the circle across the axis
+            let z: Vec3 = cy.frame().z().into();
+            let d = c.frame().origin() - cy.frame().origin();
+            let tilt = c.frame().z().as_vec().cross(z).length();
+            (d - z * d.dot(z)).length()
+                + (c.radius().mm() - cy.radius().mm()).abs()
+                + c.radius().mm() * tilt * tilt
+                <= tol
+        }
+        (Curve::Circle(c), Surface::Sphere(b)) => {
+            // a point is off the centre by the hypotenuse of the circle's radius and height,
+            // give or take how far the circle's axis passes the centre
+            let n: Vec3 = c.frame().z().into();
+            let d = c.frame().origin() - b.frame().origin();
+            let h = d.dot(n);
+            let aside = (d - n * h).length();
+            let r = c.radius().mm();
+            ((r * r + h * h).sqrt() - b.radius().mm()).abs() + aside <= tol
+        }
+        _ => false,
+    }
+}
+
+/// Whether `a` and `b` are one circle over one arc: starts, turns apart or not, and lengths
+/// within `tol` along it. A kept circle's ends are read again from the vertices, so its
+/// interval may round differently or start a turn on.
+fn same_arc(a: &EdgeShape, b: &EdgeShape, tol: f64) -> bool {
+    let (
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval: i,
+        },
+        EdgeShape::Curve {
+            curve: Curve::Circle(d),
+            interval: j,
+        },
+    ) = (a, b)
+    else {
+        return false;
+    };
+    let apart = j.min() - i.min();
+    let turns = (apart / core::f64::consts::TAU).round() * core::f64::consts::TAU;
+    let r = c.radius().mm();
+    c == d && r * (apart - turns).abs() <= tol && r * (j.length() - i.length()).abs() <= tol
+}
+
 /// Whether `edge`, its ends within `tol` of where they were, is within `2 tol` of its old
-/// curve all along: the same curve, or both proved within `tol / 2` of the lines through
-/// their ends ([`line_of`]), which are within `tol` of each other as their ends are.
+/// curve all along: the same curve, one circle over one arc ([`same_arc`]), or both proved
+/// within `tol / 2` of the lines through their ends ([`line_of`]), which are within `tol` of
+/// each other as their ends are.
 fn edge_stays(before: &Brep, after: &Brep, edge: EdgeId, tol: f64) -> bool {
     let shape = |b: &Brep| b.edge(edge).map(|e| e.shape().clone());
     let line = |s: &EdgeShape| {
@@ -1005,7 +1598,7 @@ fn edge_stays(before: &Brep, after: &Brep, edge: EdgeId, tol: f64) -> bool {
             if line_of(curve, *interval, 0.5 * tol).is_some())
     };
     match (shape(before), shape(after)) {
-        (Some(a), Some(b)) => a == b || (line(&a) && line(&b)),
+        (Some(a), Some(b)) => a == b || same_arc(&a, &b, tol) || (line(&a) && line(&b)),
         _ => false,
     }
 }
@@ -1021,7 +1614,6 @@ mod tests {
     use scx_make::Span;
     use scx_num::budget::Stop;
     use scx_num::cert::{Basis, Recorded};
-    use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector2d::Vec2;
     use scx_nurbs::{KnotVector, NurbsCurve};
@@ -1157,6 +1749,81 @@ mod tests {
             }
         }
         assert_eq!(first_bowed, [true; 2], "both orders");
+    }
+
+    /// The net of `rows`, each of the points and weights of a clamped Bezier in `v`.
+    fn bezier(rows: &[Vec<([f64; 3], f64)>]) -> Surface {
+        let ends = |n: usize| {
+            let knots = [vec![0.0; n], vec![1.0; n]].concat();
+            KnotVector::new(n - 1, knots).unwrap()
+        };
+        let (nu, nv) = (rows.len(), rows[0].len());
+        let (points, weights) = rows.iter().flatten().copied().unzip();
+        let net = NurbsSurface::new(
+            ends(nu),
+            ends(nv),
+            Net::new(nu, nv, points).unwrap(),
+            Some(Net::new(nu, nv, weights).unwrap()),
+        );
+        Surface::Nurbs(Arc::new(net.unwrap()))
+    }
+
+    /// The plane net `(u (v - e), v, 1)` (t2 1224S): its signed area is `v - e`.
+    fn planar_strip(e: f64) -> Surface {
+        let row = |u: f64| vec![([-u * e, 0.0, 1.0], 1.0), ([u * (1.0 - e), 1.0, 1.0], 1.0)];
+        bezier(&[row(0.0), row(1.0)])
+    }
+
+    /// An eighth of the ball of `r` about the origin, a quarter turn in `u` and its meridian in
+    /// `v`, whose last point is `-e` off the axis: past the pole for `e > 0`.
+    fn ball_strip(r: f64, e: f64) -> Surface {
+        let mid = 0.5_f64.sqrt();
+        let meridian = [(r, 0.0, 1.0), (r, r, mid), (-e, r, 1.0)];
+        let turn = [(1.0, 0.0, 1.0), (1.0, 1.0, mid), (0.0, 1.0, 1.0)];
+        let rows = turn.map(|(x, y, w)| {
+            meridian
+                .map(|(r, z, m)| ([r * x, r * y, z], w * m))
+                .to_vec()
+        });
+        bezier(&rows)
+    }
+
+    /// t2 1224S (PF7233): a net within the tolerance of a plane or a sphere, but turned over in
+    /// a strip beside a side drawn to a point by rounding, is not put there: `recognize` names
+    /// the surface and leaves that strip's side unread. Drawn to the point exactly, it is: the
+    /// ball of 8, whose pole's products are exact.
+    #[test]
+    fn a_net_turned_over_beside_a_rounded_pole_is_not_put_on_its_surface() {
+        let acc = Accuracy::new(Length::from_mm(TOL)).unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let read = |s: &Surface| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let kinds = RecognizeKinds::UpToCylinder;
+            let named = recognize_kinds(s, &over, acc, kinds, &mut budget, &stop).unwrap();
+            let put = sided(s, &over, acc, kinds, &mut budget, &stop).unwrap();
+            (named, put)
+        };
+        for (what, s) in [
+            ("plane", planar_strip(1e-17)),
+            ("plane", planar_strip(f64::EPSILON)),
+            ("ball", ball_strip(8.0, 1e-17)),
+            ("ball", ball_strip(8.0, 1e-15)),
+            // a ball itself, but its pole's products `w P` round apart: not told from the one
+            // above, so refused too (row PF7505)
+            ("ball", ball_strip(10.0, 0.0)),
+        ] {
+            let (named, put) = read(&s);
+            // either not named, or named with the strip left out of what its side is proved over
+            assert!(
+                named.is_none_or(|r| !r.side_reaches_ends()),
+                "{what}: named"
+            );
+            assert_eq!(put, None, "{what}");
+        }
+        for (what, s) in [("plane", planar_strip(0.0)), ("ball", ball_strip(8.0, 0.0))] {
+            let (_, put) = read(&s);
+            assert!(put.is_some(), "{what}");
+        }
     }
 
     /// A block of 10, its front (y = 0) a bilinear net, and the edge of its top and front,

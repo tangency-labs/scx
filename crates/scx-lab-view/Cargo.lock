@@ -2327,6 +2327,7 @@ dependencies = [
  "scx-make",
  "scx-mass",
  "scx-num",
+ "scx-nurbs",
  "scx-paths",
  "scx-planar",
  "scx-record",

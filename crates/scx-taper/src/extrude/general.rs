@@ -245,6 +245,7 @@ pub(super) fn solid(
         ends: end.into_iter().collect(),
         walls,
         corners,
+        warnings: Vec::new(),
     })
 }
 

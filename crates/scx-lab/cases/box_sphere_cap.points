@@ -402,8 +402,7 @@ point caps_cross_chamfer_nurbs
   equivalence required the images are the same faces, so the blend is one solid: scx builds it from the analytic faces and does not read the images' arcs and sphere as circles and a ball; the pin refuses both ways
 
 point caps_cross_round
-  note R 13.4, round 2: past 1.792 neighbouring rounds cross and meet in a sharp line, 7378.600553 (by integration). Known, a measured failure: scx refuses it (the two rounds' tori, PF6453); the pin refuses.
-  row PF6453
+  note R 13.4, round 2: past 1.792 neighbouring rounds cross and meet in a sharp line: 20 faces, 7378.600553 (by integration); the pin refuses. Under Prove it is still refused (PF6453).
   mode sample
   param R 13.4
   param blend round
@@ -414,11 +413,10 @@ point caps_cross_round
   param y 0.0
   param z 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_crease","node":3,"outcome":"blend_crease","rank":0,"volume":null}
+  expect ahead
 
 point caps_cross_round_nurbs
-  note NURBS twin of caps_cross_round: R 13.4, round 2: past 1.792 neighbouring rounds cross and meet in a sharp line, 7378.600553 (by integration); the pin refuses.
+  note NURBS twin of caps_cross_round: R 13.4, round 2: past 1.792 neighbouring rounds cross and meet in a sharp line: 20 faces, 7378.600553 (by integration); the pin refuses.
   row PF6508
   mode sample
   param R 13.4
@@ -432,6 +430,8 @@ point caps_cross_round_nurbs
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
+  twin scx PF6508 verdict right=analytic
+  equivalence required the images are the same faces, so the blend is one solid: scx builds it from the analytic faces and does not read the images' arcs and sphere as circles and a ball; the pin refuses both ways
 
 point caps_cross_ball_gone
   note R 14.1, chamfer 2.5: past 2.438 nothing is left of the ball and three chamfers meet at each corner: 7125.115510 (by integration); the pin refuses.

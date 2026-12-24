@@ -4815,6 +4815,35 @@ enum CornerVolume {
     /// pin's faces there are the same tori (within 2.1e-15, row `PF2308`'s probe), so the gap
     /// to the pin is the curved-`T` corner's.
     Own { scx: f64, pin: f64 },
+    /// Row `PF7279`: the volume the rolled ball leaves, from outside the kernel (scx-blend's
+    /// `odd_edge`), within `1e-7` of it (`3e-5` under Sample); the pin's `pin` recorded only, its patch no ball's.
+    Ball { truth: f64, pin: f64 },
+}
+
+/// The edges of the faces of `done` whose surface is `T`: within `1e-9` of it by `off` at nine
+/// points of the face's parameter box, wherever its fitted edges lie.
+fn edges_of(done: &Brep, off: &dyn Fn(Point3) -> f64) -> Vec<(scx_curve::Curve, f64, f64)> {
+    let on = |f: scx_brep::Face<'_>| {
+        f.uv_box().is_some_and(|uv| {
+            (0..9).all(|i| {
+                let part = |j: i32| 0.1 + 0.4 * f64::from(j);
+                let at = Point2::new(
+                    uv.x_min() + uv.x_length() * part(i % 3),
+                    uv.y_min() + uv.y_length() * part(i / 3),
+                );
+                off(f.surface().point(at)) < 1e-9
+            })
+        })
+    };
+    done.edges()
+        .filter(|e| e.uses().any(|u| on(u.face())))
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                Some((curve.clone(), interval.min(), interval.max()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Row `PF1664`: a concave N x N corner on a curved `T` as the pin builds it: `done` is a
@@ -4851,6 +4880,18 @@ fn on_curved_t_near(
             (v - scx).abs() <= 1e-6,
             "{at}: {v} against scx's own {scx} (the pin's {pin})"
         ),
+        CornerVolume::Ball { truth, pin } => {
+            // a deferred round's fit under Sample moves the body by its tolerance over the strip
+            let within = if crate::proofs::proofs().defers() {
+                3e-5
+            } else {
+                1e-7
+            };
+            assert!(
+                (v - truth).abs() <= within,
+                "{at}: {v} against the ball's {truth} (the pin's {pin})"
+            );
+        }
     }
     // the edges on T within `within`: the side within 1e-9, a rail within the accuracy of
     // a net round's traced rail
@@ -4867,7 +4908,15 @@ fn on_curved_t_near(
             })
             .collect()
     };
-    let (on_side, rails) = (on_t(1e-9), on_t(1e-6));
+    // a deferred round's edge on `T` is its fit, not within 1e-9 of it: `T`'s edges are then the
+    // ones its own face uses
+    let fitted = matches!(want, CornerVolume::Ball { .. }) && crate::proofs::proofs().defers();
+    let (on_side, rails) = if fitted {
+        let edges = edges_of(done, off);
+        (edges.clone(), edges)
+    } else {
+        (on_t(1e-9), on_t(1e-6))
+    };
     let sides: Vec<_> = on_side
         .iter()
         .filter(|(c, a, z)| {
@@ -5416,28 +5465,55 @@ fn a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route() {
     }
 }
 
-/// Row `PF1664` rest: the concave N x N corner on a sphere `T` (`sphere_step`), as the pin
-/// builds it (its probe at 303f928276, through `calc_rail_rail_interpolation_with_solvers`;
-/// `on_curved_t`). It was refused `concave_nxn_faces` (`T` not a plane or a cylinder). The
-/// sphere of radius 12 with `K` 1.0 asserts scx's own volume (row `PF1716`, 1.17e-5 over
-/// the pin: the corner face's interior).
+/// Row `PF7279` (first `PF1664`): the concave N x N corner on a sphere `T` (`sphere_step`):
+/// `K`'s round goes first and the ball of the other rounds rolls round it, at the ball's
+/// volume. The pin's probe (303f928276) builds a patch that is no ball's
+/// (bug:pin-step-edge-on-a-curved-wall-not-rolled).
 #[test]
-fn a_concave_nxn_corner_on_a_sphere_takes_the_pins_route() {
-    use CornerVolume::{Own, Pin};
+fn a_concave_nxn_corner_on_a_sphere_is_the_rolled_ball() {
+    use CornerVolume::Ball;
     // (radius of the sphere, K, the volume)
     for (rr, k, want) in [
-        (20.0, 0.3, Pin(861.735_168_886_786)),
-        (20.0, 1.0, Pin(862.733_400_428_521)),
-        (12.0, 0.3, Pin(838.787_142_237_680)),
+        (
+            20.0,
+            0.3,
+            Ball {
+                truth: 861.737_598_538,
+                pin: 861.735_168_886_786,
+            },
+        ),
+        (
+            20.0,
+            1.0,
+            Ball {
+                truth: 862.708_377_970,
+                pin: 862.733_400_428_521,
+            },
+        ),
+        (
+            12.0,
+            0.3,
+            Ball {
+                truth: 838.790_038_470,
+                pin: 838.787_142_237_680,
+            },
+        ),
         (
             12.0,
             1.0,
-            Own {
-                scx: 839.790_428_754,
+            Ball {
+                truth: 839.757_767_235,
                 pin: 839.779_235_853_533,
             },
         ),
-        (8.0, 0.3, Pin(805.255_789_652_348)),
+        (
+            8.0,
+            0.3,
+            Ball {
+                truth: 805.259_304_480,
+                pin: 805.255_789_652_348,
+            },
+        ),
     ] {
         let done = sphere_step(rr, k, 0.5).unwrap_or_else(|e| panic!("{rr} {k}: {e}"));
         let off = |p: Point3| ((p - Point3::new(5.0 - rr, 0.0, 0.0)).length() - rr).abs();
@@ -5496,34 +5572,45 @@ fn turned_step(shape: &str, k: f64, r: f64) -> Result<Brep, String> {
 /// builds it (its probe at 303f928276, through `calc_rail_rail_interpolation_with_solvers`;
 /// `on_curved_t`). A round beside `T` is a net round there (plane `y = 1` x cone, a
 /// hyperbola; plane x torus, a spiric curve; on the torus about `y` the plane `z = 0`
-/// through its axis, a meridian), whose NURBS rail stopped the corner at `Crossing`. `K` 1.0
-/// bodies assert scx's own volume: they sit 1.04e-5 to 1.46e-5 over the pin, the corner
-/// face's interior, as the sphere's (row `PF1716`).
+/// through its axis, a meridian), whose NURBS rail stopped the corner at `Crossing`. The tori
+/// are the rolled ball, at its volume, as the sphere (row `PF7279`); the cone keeps the
+/// one-pass patch, whose own volume `K` 1.0 asserts (row `PF7525`).
 #[test]
 fn a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route() {
-    use CornerVolume::{Own, Pin};
+    use CornerVolume::{Ball, Own, Pin};
     let (c0, rr, s) = (5.0 - 12.0 - 8.0, 20.0, 0.25);
     type Off = fn(Point3, f64, f64, f64) -> f64;
     let cone: Off = |p, _, rr, s| ((p.x - (5.0 - rr)).hypot(p.y) - (rr - s * p.z)).abs();
     let torusz: Off = |p, c0, _, _| (((p.x - c0).hypot(p.y) - 12.0).hypot(p.z + 1.0) - 8.0).abs();
     let torusy: Off = |p, c0, _, _| (((p.x - c0).hypot(p.z) - 12.0).hypot(p.y) - 8.0).abs();
     let own = |scx, pin| Own { scx, pin };
+    let ball = |truth, pin| Ball { truth, pin };
     // (T, K, the volume, T's distance)
     for (shape, k, want, off) in [
         ("cone", 0.3, Pin(890.709_315_361_820), cone),
         ("cone", 1.0, own(891.705_563_226, 891.694_916_309_750), cone),
-        ("torusz", 0.3, Pin(834.924_045_816_211), torusz),
+        (
+            "torusz",
+            0.3,
+            ball(834.927_144_740, 834.924_045_816_211),
+            torusz,
+        ),
         (
             "torusz",
             1.0,
-            own(835.914_813_905, 835.901_203_587_074),
+            ball(835.881_109_503, 835.901_203_587_074),
             torusz,
         ),
-        ("torusy", 0.3, Pin(835.907_853_177_272), torusy),
+        (
+            "torusy",
+            0.3,
+            ball(835.910_864_443, 835.907_853_177_272),
+            torusy,
+        ),
         (
             "torusy",
             1.0,
-            own(836.906_255_006, 836.893_554_950_153),
+            ball(836.872_686_041, 836.893_554_950_153),
             torusy,
         ),
     ] {
@@ -6201,9 +6288,81 @@ fn a_concave_nxn_corner_on_an_offset_face_matches_the_pins_volume() {
     }
 }
 
+/// The largest angle between the two faces of an edge of `done` with an end where `near` holds,
+/// at 99 points of each, and how many such edges there are: the joins of a corner that is no one
+/// face, among themselves and to their neighbours, along each to its other end (row `PF7279`).
+fn joins(done: &Brep, near: &dyn Fn(Point3) -> bool) -> (f64, usize) {
+    let (mut worst, mut edges) = (0.0_f64, 0);
+    for e in done.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let at = |i: i32| {
+            curve.point(interval.min() + (interval.max() - interval.min()) * f64::from(i) / 100.0)
+        };
+        if !near(at(0)) && !near(at(100)) {
+            continue;
+        }
+        edges += 1;
+        for i in 1..=99 {
+            let p = at(i);
+            let n: Vec<Vec3> = e
+                .uses()
+                .map(|u| {
+                    let face = u.face();
+                    let s = face.surface();
+                    let uv = s
+                        .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                        .unwrap()
+                        .into_foot()
+                        .at;
+                    s.normal(uv, [scx_nurbs::Approach::Below; 2])
+                        .unwrap()
+                        .as_vec()
+                })
+                .collect();
+            assert_eq!(n.len(), 2, "an edge of two faces at {p:?}");
+            worst = worst.max(n[0].cross(n[1]).length().min(1.0).asin());
+        }
+    }
+    (worst, edges)
+}
+
+/// [`joins`] of the rolled corner on the twisted wall, where `near` holds: smooth to `1e-6` rad
+/// (measured 1.4e-7), and to `1e-4` under Sample, whose rounds are fits (1.0e-5). The pin's fill
+/// kinks by 2.7e-4 and 4.4e-4 there (docs/12 `concave-nxn-fitted-t-fill-seam`).
+fn smooth_joins(done: &Brep, at: &str, near: &dyn Fn(Point3) -> bool) {
+    let (worst, edges) = joins(done, near);
+    let within = if crate::proofs::proofs().defers() {
+        1e-4
+    } else {
+        1e-6
+    };
+    assert!(edges >= 9, "{at}: {edges} edges at the corner");
+    assert!(worst < within, "{at}: seam angle {worst:.3e}");
+}
+
+/// How near its truth a rolled body on the twisted wall is asked to be, as a share of it: under
+/// Sample a round's fit moves the body by its tolerance over the strip (3e-5 mm3).
+fn rolled_share() -> f64 {
+    if crate::proofs::proofs().defers() {
+        3e-5 / 850.0
+    } else {
+        1e-9
+    }
+}
+
+/// The `Full` check lists nothing on `done`: every face, seam and pair of the rolled corner, which
+/// has no one corner face to look at (row `PF7279`).
+fn nothing_found_in_full(done: &Brep, at: &str) {
+    let doc = Document::default();
+    let f = scx_check::check(done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+    assert!(f.list.is_empty(), "{at}: {:?}", f.list);
+}
+
 /// Row `PF1664` close-out (blend-rails-6): the concave N x N corner on a twisted sweep `T`
-/// (`twisted_wall(0.1)`) with `K` 1.0 builds; scx's own volume is asserted, because the pin's
-/// 899.349563507793 (probe at ba1011fe0d) fails the pin's own check, 2.1e-5 over.
+/// (`twisted_wall(0.1)`) with `K` 1.0 is the rolled ball, at its volume from outside the kernel
+/// (row `PF7279`). The pin's 899.349563507793 (probe at ba1011fe0d) fails the pin's own check.
 #[test]
 fn a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1() {
     let done = curved_side(
@@ -6213,17 +6372,18 @@ fn a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1() {
         0.5,
     )
     .unwrap_or_else(|e| panic!("sweep 1.0: {e}"));
-    clean_solid_near(&done, "sweep 1.0", 899.330_444_751_867, 1e-9);
+    clean_solid_near(&done, "sweep 1.0", 899.296_316_285, rolled_share());
     no_trim_findings(&done, "sweep 1.0");
+    let near = |p: Point3| p.x > 2.0 && (0.0..3.5).contains(&p.y) && (-1.0..2.5).contains(&p.z);
+    smooth_joins(&done, "sweep 1.0", &near);
 }
 
 /// Row `PF2526`: the twisted sweep `T` with `K` 0.3. The pin builds 898.330385663955 (valid;
 /// probe at ba1011fe0d). scx refused it at the corner's twists (`TwistsIncompatible`,
 /// residual 3.4e-7 against the bar 7.0e-8): a cubic window image of `T` held its `S_uu` to
 /// only 6.6e-6. On the quintic window image the twists agree to 2e-12. The exact fill
-/// builds a clean solid, G1 to every side (5.9e-13 rad; the pin's fill as scx ports it:
-/// 5.9e-3 rad, docs/12 `concave-nxn-fitted-t-fill-seam`). Its own volume is
-/// 898.332144504794, within 1e-5 of the pin's (2.0e-6 over): the fill's interior differs.
+/// built a clean solid, G1 to every side. Since row `PF7279` `K`'s round goes first and the
+/// volume is the rolled ball's, from outside the kernel, 2.0e-6 of it over the pin's.
 #[test]
 fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
     let done = curved_side(
@@ -6233,14 +6393,11 @@ fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
         0.5,
     )
     .unwrap_or_else(|e| panic!("sweep 0.3: {e}"));
-    clean_solid_near(&done, "sweep 0.3", 898.332_144_504_794, 1e-9);
+    clean_solid_near(&done, "sweep 0.3", 898.332_177_987, rolled_share());
     no_trim_findings(&done, "sweep 0.3");
+    nothing_found_in_full(&done, "sweep 0.3");
     let near = |p: Point3| p.x > 2.0 && (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
-    let worst = corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
-    assert!(
-        worst < scx_num::consts::PARALLEL_ANGLE_RAD,
-        "sweep 0.3: seam angle {worst:.3e}"
-    );
+    smooth_joins(&done, "sweep 0.3", &near);
 }
 
 /// Row `PF2527`: `PT67h` on a procedural `T`, every edge of the twisted-sweep L-step
@@ -6248,29 +6405,22 @@ fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
 /// is parametrised up to 8.6e-6 apart from the traced rail; its pcurve is now fitted by
 /// inversion), then at 1.5 at the corner (`SideLeavesTangentPlane`: the side on `T` crossed
 /// three of the window image's knots and `compose` kept one cut, docs/12
-/// `mx-compose-unsorted-cuts`). Both build solids, G1 at the corner (3.4e-11 / 9.0e-11 rad).
-/// scx's own volumes are asserted (1.5's moved 2.1e-6 when the twisted wall's net went to
-/// its goal, row PF3083). The pin builds 880.391891145404 and 851.851713991602 (44
-/// faces, valid; probe at ba1011fe0d). Split by six boxes about `T`'s corners, both bodies
-/// agree within 7e-11 in every box but the `K` x `T` corner's, which holds the whole gap. That
-/// corner's fill has no unique truth, and the pin's kinks against its neighbour by 4.4e-4 /
+/// `mx-compose-unsorted-cuts`). Both build solids with nothing in the `Full` check.
+/// The volumes are the rolled ball's, from outside the kernel (row `PF7279`). The pin builds 880.391891145404 and 851.851713991602 (44
+/// faces, valid; probe at ba1011fe0d), and its fill kinks against its neighbour by 4.4e-4 /
 /// 2.7e-4 rad (docs/12 `concave-nxn-fitted-t-fill-seam`).
 #[test]
 fn pf2527_the_pt67h_fill_on_a_twisted_sweep_face_builds() {
     let blk = bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]);
     let side = twisted_wall(0.1);
-    for (r, scx) in [(1.0, 880.408_893_623_753), (1.5, 851.633_089_058_940)] {
+    for (r, scx) in [(1.0, 880.472_933_195), (1.5, 851.851_669_073)] {
         let done =
             curved_side(&blk, &side, r, r).unwrap_or_else(|e| panic!("PT67h sweep {r}: {e}"));
-        clean_solid_near(&done, &format!("PT67h sweep {r}"), scx, 1e-9);
+        clean_solid_near(&done, &format!("PT67h sweep {r}"), scx, rolled_share());
+        nothing_found_in_full(&done, &format!("PT67h sweep {r}"));
         let near =
             |p: Point3| p.x > 2.0 && (-1.0..3.5).contains(&p.y) && (-2.0..2.0).contains(&p.z);
-        let worst =
-            corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
-        assert!(
-            worst < scx_num::consts::PARALLEL_ANGLE_RAD,
-            "PT67h sweep {r}: seam angle {worst:.3e}"
-        );
+        smooth_joins(&done, &format!("PT67h sweep {r}"), &near);
     }
 }
 

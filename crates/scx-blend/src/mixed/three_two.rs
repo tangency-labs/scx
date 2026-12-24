@@ -121,6 +121,7 @@ use super::{
 };
 use crate::corner::{At, Contact, CornerError, CornerFace, SidesFrom, ends_at, face_at};
 use crate::plan::{Bend, Character};
+use crate::pole_fault::over_pole;
 use crate::rib_march::Miss;
 use crate::{FaceEnd, Plan, Rib};
 
@@ -586,7 +587,8 @@ pub(crate) fn corner(
         un.pcurve_on(re.side, fv2, fv0, tol, budget, stop)
             .ok_or_else(|| refuse(ThreeTwoStep::NoRoom))?
     } else {
-        pcurve_of(&curve_l, &support, unit, res).map_err(CornerError::Pcurve)?
+        pcurve_of(&curve_l, &support, unit, res)
+            .map_err(|e| over_pole(&support, &curve_l, res, e))?
     };
     let on = [
         Some((
@@ -2255,7 +2257,8 @@ pub(crate) fn after(
         un.pcurve_on(side, fv2, fv0, tol, budget, stop)
             .ok_or_else(|| refuse(ThreeTwoStep::NoRoom))?
     } else {
-        pcurve_of(&curve_l, &support, unit, res).map_err(CornerError::Pcurve)?
+        pcurve_of(&curve_l, &support, unit, res)
+            .map_err(|e| over_pole(&support, &curve_l, res, e))?
     };
     let on_c = pcurve_of(&curve_c, &round_surface, unit, res).map_err(CornerError::Pcurve)?;
     let on = [

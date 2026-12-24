@@ -183,6 +183,14 @@ pub enum MeshRefusal {
         /// The shell's least triangle.
         triangle: TriangleId,
     },
+    /// Every triangle left once needles were turned out still has its third corner within the
+    /// resolution of its longest side, and the mesh is no thicker than the resolution in the
+    /// mean (twice its volume over its area, all shells together): no body. A mesh with one
+    /// wider triangle, or thicker in the mean, is never refused as this.
+    OnlyNeedles {
+        /// The mesh's triangle count.
+        triangles: usize,
+    },
     /// A vertex of one shell lies on a triangle of another: the shells touch.
     ShellsMeet {
         /// The vertex.
@@ -253,6 +261,7 @@ impl MeshError {
             Self::Refused(MeshRefusal::PrecisionNotPositive) => "precision_not_positive",
             Self::Refused(MeshRefusal::ShortEdge { .. }) => "short_edge",
             Self::Refused(MeshRefusal::NoVolume { .. }) => "no_volume",
+            Self::Refused(MeshRefusal::OnlyNeedles { .. }) => "only_needles",
             Self::Refused(MeshRefusal::ShellsMeet { .. }) => "shells_meet",
             Self::Refused(MeshRefusal::InsideOut { .. }) => "inside_out",
             Self::Refused(MeshRefusal::TooManyTriangles { .. }) => "too_many_triangles",
@@ -337,6 +346,12 @@ impl fmt::Display for MeshError {
             }
             Self::Refused(MeshRefusal::ShortEdge { a, b }) => {
                 write!(f, "edge {a}-{b}: no longer than its accuracy")
+            }
+            Self::Refused(MeshRefusal::OnlyNeedles { triangles }) => {
+                write!(
+                    f,
+                    "the mesh's {triangles} triangles and the mesh itself are no thicker than the resolution"
+                )
             }
             Self::Refused(MeshRefusal::NoVolume { triangle }) => {
                 write!(f, "the shell of {triangle}: bounds no volume")

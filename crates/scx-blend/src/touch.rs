@@ -336,7 +336,11 @@ pub(crate) fn meetings<'s>(
         };
         match judge(a, b, || surface(a.on.face()), join) {
             Ok(Some(met)) => {
-                match surface(a.on.face()).and_then(|on| lens(a, b, &met, on, reach)) {
+                let pair = match surface(a.on.face()) {
+                    Some(on) => lens(a, b, &met, on, reach, budget, stop)?,
+                    None => None,
+                };
+                match pair {
                     Some(pair) => out.at.extend(pair),
                     None => out.at.push(Meeting {
                         proved: once || only_touch(a, b, met.point, join, stop)?,
@@ -930,20 +934,11 @@ pub(crate) fn rail_in_band(
     stop: &Stop,
 ) -> Result<Vec<InBand>, TouchError> {
     let apart = 10.0 * tol;
-    let nearest = |c: &Curve, over: Extent1d, q: Point3, budget: &mut Budget| {
-        budget.charge(1).map_err(TouchError::Exhausted)?;
-        match c.invert_within(q, Some(&over), budget, stop) {
-            Ok(found) => Ok(Some(c.foot_within(&over, q, found))),
-            Err(CurveError::Exhausted(x)) => Err(TouchError::Exhausted(x)),
-            Err(CurveError::Stopped) => Err(TouchError::Stopped),
-            Err(_) => Ok(None),
-        }
-    };
     // the foot on the run: the nearest of its edges' feet, with the edge's index
     let on_run = |q: Point3, budget: &mut Budget| {
         let mut best: Option<(usize, Foot)> = None;
         for (j, x) in run.iter().enumerate() {
-            let Some(f) = nearest(x.curve, x.over, q, budget)? else {
+            let Some(f) = nearest_within(x.curve, x.over, q, budget, stop)? else {
                 return Ok(None);
             };
             if best.as_ref().is_none_or(|(_, b)| f.distance < b.distance) {
@@ -1021,7 +1016,7 @@ pub(crate) fn rail_in_band(
         if at_run_end && past_end.is_none() {
             continue;
         }
-        let Some(on_rail) = nearest(band.curve(), kept, p, budget)? else {
+        let Some(on_rail) = nearest_within(band.curve(), kept, p, budget, stop)? else {
             continue;
         };
         let r = on_rail.point;
@@ -1067,7 +1062,7 @@ pub(crate) fn rail_in_band(
         let width = chord.length();
         // (#16654) the rail's point nearest `p` spans this band only near the rail's point
         // across from `e`
-        if let Some(across) = nearest(band.curve(), kept, e, budget)?
+        if let Some(across) = nearest_within(band.curve(), kept, e, budget, stop)?
             && width > 2.0 * (across.point - e).length() + apart
         {
             continue;
@@ -1841,6 +1836,24 @@ fn refine(
     (Some(met), true)
 }
 
+/// The point of `c` over `over` nearest `q`, of every kind of curve ([`Curve::invert_within`]).
+/// `None` where the curve has no certified search (a weight that is not positive).
+fn nearest_within(
+    c: &Curve,
+    over: Extent1d,
+    q: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Foot>, TouchError> {
+    budget.charge(1).map_err(TouchError::Exhausted)?;
+    match c.invert_within(q, Some(&over), budget, stop) {
+        Ok(found) => Ok(Some(c.foot_within(&over, q, found))),
+        Err(CurveError::Exhausted(x)) => Err(TouchError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(TouchError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Row `PF4355`: the two crossings of rails `a` and `b` that meet at `met` across a lens, each
 /// a meeting inside both rails from which the two run together (the pin's `curve_contacts`
 /// stretch, which its stitch and `fillet_brep_pieces_along` make one edge). Rails whose
@@ -1850,7 +1863,9 @@ fn refine(
 /// two pieces between are one edge ([`crate::insert`]'s parting, row `PF972`). `None` where
 /// the rails lie within `reach` at the meeting (one meeting is one vertex there), where a
 /// crossing is not found within two quarter samples of it on each side, or lies within
-/// `reach` of an end of either rail.
+/// `reach` of an end of either rail. A net's rail is a NURBS curve, whose foot takes the
+/// certified search (row `PF7677`): read as "no crossing", its refusal by [`Curve::invert`]
+/// left one meeting where two are needed.
 // perf: up to 2 x (16 + HALVE) offsets and two inversions per meeting whose rails lie
 // further apart than the reach (row PF4355)
 fn lens(
@@ -1859,15 +1874,19 @@ fn lens(
     met: &Meeting,
     on: &Surface,
     reach: f64,
-) -> Option<[Meeting; 2]> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Meeting; 2]>, TouchError> {
     /// Eighth steps out from the meeting, two quarter samples each way.
     const OUT: usize = 16;
     if met.a.end.is_some() || met.b.end.is_some() || 2.0 * met.gap <= reach {
-        return None;
+        return Ok(None);
     }
     let closed = (b.curve.point(b.over.min()) - b.curve.point(b.over.max())).length() <= reach;
     let off = |t: f64| offset(b, on, closed, met.b.t, a.curve.point(t));
-    let mid = off(met.a.t)?;
+    let Some(mid) = off(met.a.t) else {
+        return Ok(None);
+    };
     let side = mid > 0.0;
     let step = a.over.length() / ((SAMPLES - 1) as f64) / 4.0;
     let crossing = |sign: f64| -> Option<f64> {
@@ -1893,20 +1912,22 @@ fn lens(
         }
         None
     };
-    let (t0, t1) = (crossing(-1.0)?, crossing(1.0)?);
+    let (Some(t0), Some(t1)) = (crossing(-1.0), crossing(1.0)) else {
+        return Ok(None);
+    };
     let inside = |s: &Sampled<'_>, p: Point3| {
         [s.over.min(), s.over.max()]
             .iter()
             .all(|&t| (s.curve.point(t) - p).length() > reach)
     };
-    let at = |t: f64| -> Option<Meeting> {
+    let mut at = |t: f64| -> Result<Option<Meeting>, TouchError> {
         let p = a.curve.point(t);
-        let Ok(Inversion::Inside(foot)) = b.curve.invert(p, Some(&b.over)) else {
-            return None;
+        let Some(foot) = nearest_within(b.curve, b.over, p, budget, stop)? else {
+            return Ok(None);
         };
         let q = b.curve.point(foot.at);
         if foot.distance > reach || !inside(a, p) || !inside(b, q) {
-            return None;
+            return Ok(None);
         }
         let rail = |s: &Sampled<'_>, t: f64| RailAt {
             chain: s.chain,
@@ -1915,16 +1936,19 @@ fn lens(
             t,
             end: None,
         };
-        Some(Meeting {
+        Ok(Some(Meeting {
             a: rail(a, t),
             b: rail(b, foot.at),
             point: p + (q - p) * 0.5,
             gap: 0.5 * foot.distance,
             proved: false,
             along: true,
-        })
+        }))
     };
-    Some([at(t0)?, at(t1)?])
+    let (Some(first), Some(second)) = (at(t0)?, at(t1)?) else {
+        return Ok(None);
+    };
+    Ok(Some([first, second]))
 }
 
 /// One side of the run about a nearest point ([`run_middle`]).
@@ -2019,8 +2043,8 @@ fn run_middle(
 #[cfg(test)]
 mod tests {
     use super::{
-        Extent1d, FaceId, FaceRail, Meeting, Point3, RunEdge, Sampled, Stop, Surface, Vec3,
-        band_width_bound, in_corner_wedge, judge, misses_line, one_circle, only_touch,
+        Extent1d, FaceId, FaceRail, Meeting, Point3, RunEdge, Sampled, Stop, Surface, TouchError,
+        Vec3, band_width_bound, in_corner_wedge, judge, lens, misses_line, one_circle, only_touch,
         rail_in_band, reach_band_clear, runs_along, straight_band_clear,
     };
     use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
@@ -2079,6 +2103,61 @@ mod tests {
         let two = judge(&t, &s, || Some(&plane), REACH);
         assert_eq!(one.is_err(), two.is_err(), "{one:?} {two:?}");
         one
+    }
+
+    /// Row `PF7677`: a rail bulging `d` past a straight one crosses it at `y = +-sqrt(R^2 -
+    /// (R - d)^2)`. The two crossings are found with either rail given as a net's, to the
+    /// answer of the line and the circle, and a search stopped by its budget is no "no crossing".
+    #[test]
+    fn a_nets_rail_crosses_at_both_ends_of_a_lens() {
+        const D: f64 = 3e-5;
+        const VERTEX: f64 = 1e-6;
+        let net = |r: &FaceRail| {
+            let c = r.curve().nurbs_over(r.over()).unwrap();
+            let d = c.domain();
+            rail(Curve::Nurbs(c.into()), d.min(), d.max())
+        };
+        let round = arc(0.0, -0.9, 1.1);
+        let wall = line(p(10.0 - D, -10.0), p(10.0 - D, 11.0));
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let y = (D * (20.0 - D)).sqrt();
+        let stop = Stop::new();
+        for (a, b) in [
+            (wall.clone(), round.clone()),
+            (wall.clone(), net(&round)),
+            (net(&wall), net(&round)),
+            (round.clone(), net(&wall)),
+            (net(&round), net(&wall)),
+        ] {
+            let (s, t) = (Sampled::of([0; 3], &a), Sampled::of([1, 0, 0], &b));
+            let met = judge(&s, &t, || Some(&plane), REACH).unwrap().unwrap();
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let pair = lens(&s, &t, &met, &plane, VERTEX, &mut budget, &stop)
+                .unwrap()
+                .expect("two crossings");
+            let mut at = pair.map(|m| m.point);
+            at.sort_by(|p, q| p.y.total_cmp(&q.y));
+            for (got, want) in at.iter().zip([-y, y]) {
+                // the offset across is known to its rounding, and the rails cross at y / R
+                let near = 1e-14 / (y / 10.0);
+                assert!(
+                    (*got - p(10.0 - D, want)).length() < 4.0 * near,
+                    "{got:?} {want}"
+                );
+            }
+            if matches!(b.curve(), Curve::Nurbs(_)) {
+                let out = lens(
+                    &s,
+                    &t,
+                    &met,
+                    &plane,
+                    VERTEX,
+                    &mut scx_num::budget::Budget::new(1),
+                    &stop,
+                );
+                assert!(matches!(out, Err(TouchError::Exhausted(_))), "{out:?}");
+            }
+        }
     }
 
     /// Two circles meet at `(0, 8)` and `(0, -8)`; their arcs leave the first together.

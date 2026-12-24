@@ -528,10 +528,14 @@ impl NurbsSurface<3> {
     }
 }
 
+mod cell;
+mod curved;
 mod local;
 mod overlap;
 mod planar;
 mod regular;
+mod steps;
+pub use curved::CurvedFold;
 pub use planar::{PlanarFold, TrimSide};
 pub use regular::{MAX_REGULARITY_PATCHES, Regularity};
 

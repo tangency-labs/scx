@@ -1676,6 +1676,29 @@ fn hermite(a: &RailKnot, b: &RailKnot, t: f64) -> [f64; 4] {
     })
 }
 
+/// The feet's parameters at `mid` and at `ends`, and the radii about `mid`'s of the box a
+/// stretch between them is tried on.
+fn seeds(mid: &Station, ends: [&Station; 2]) -> ([[f64; 4]; 3], [f64; 4]) {
+    let x = |s: &Station| {
+        let [p, q] = s.uv();
+        [p.x, p.y, q.x, q.y]
+    };
+    let (m, [a, b]) = (x(mid), ends.map(x));
+    let radius = core::array::from_fn(|i| {
+        let c = at4(m, i);
+        sweep((at4(a, i) - c).abs().max((at4(b, i) - c).abs()), c)
+    });
+    ([m, a, b], radius)
+}
+
+/// Whether the parameters `y` lie in the box `region`.
+fn inside(region: [Ivl; 4], y: [f64; 4]) -> bool {
+    (0..4).all(|i| {
+        let (r, v) = (at4i(region, i), at4(y, i));
+        r.lo <= v && v <= r.hi
+    })
+}
+
 impl Blend {
     /// Row `PF2590` (c): the ball's centre enclosed at every `t` of `[lo, hi]` on the one
     /// branch of stations through `ends` and `mid` (stations at `lo`, `hi` and between):
@@ -1694,24 +1717,26 @@ impl Blend {
         if !(lo < hi) {
             return None;
         }
-        let x = |s: &Station| {
-            let [p, q] = s.uv();
-            [p.x, p.y, q.x, q.y]
-        };
-        let (m, [a, b]) = (x(mid), ends.map(x));
-        let radius: [f64; 4] = core::array::from_fn(|i| {
-            let c = at4(m, i);
-            sweep((at4(a, i) - c).abs().max((at4(b, i) - c).abs()), c)
-        });
+        let ([m, a, b], radius) = seeds(mid, ends);
         let (centre, region) = station::centre_over(self, Ivl::new(lo, hi), m, radius)?;
-        let inside = |y: [f64; 4]| {
-            (0..4).all(|i| {
-                let r = at4i(region, i);
-                let v = at4(y, i);
-                r.lo <= v && v <= r.hi
-            })
-        };
-        (inside(a) && inside(b)).then_some(centre)
+        (inside(region, a) && inside(region, b)).then_some(centre)
+    }
+
+    /// The stretch of stations [`Self::centre_over`] proves one branch: its parameters, the
+    /// feet's at `mid` and the box they are proved in; `None` where it is not proved.
+    pub(super) fn stretch(
+        &self,
+        [lo, hi]: [f64; 2],
+        mid: &Station,
+        ends: [&Station; 2],
+    ) -> Option<(Ivl, [f64; 4], Over)> {
+        if !(lo < hi) {
+            return None;
+        }
+        let ([m, a, b], radius) = seeds(mid, ends);
+        let ts = Ivl::new(lo, hi);
+        let ov = station::over_box(self, ts, m, radius)?;
+        (inside(ov.region, a) && inside(ov.region, b)).then_some((ts, m, ov))
     }
 
     /// The station at `t` with Newton started at `seed` (each support's uv) in place of the

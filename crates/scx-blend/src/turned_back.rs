@@ -44,15 +44,19 @@
 //! planes along a line, reads it: a few closed forms, one point's classification in `S`, and
 //! `S`'s edges' enclosures.
 
+use std::collections::BTreeMap;
+
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::interval::Ivl;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Plane, Surface, SurfaceError};
 
 use crate::Run;
+use crate::flat::Halt;
 
 /// A rail that ends past its side edge's far end (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,35 +82,73 @@ pub(crate) struct TurnedBack {
     pub(crate) along: Option<EdgeId>,
 }
 
+/// The planes of `run`'s supports and of `end_face`, each with the proved bound on its face's
+/// distance from it: a plane as it is, or a net proved within the approximation tolerance of one
+/// over the face ([`crate::flat::plane_bound`]), as the pin's `is_planar` reads it (row
+/// `PF7332`). A face that is neither is left out. Nothing is put on a plane: the faces keep
+/// their nets.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+// perf: PF7332: at each end on one end face, one recognition per net among the three faces
+pub(crate) fn planes_at(
+    body: &Brep,
+    run: &Run,
+    end_face: FaceId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<FaceId, (Plane, Length)>, Halt> {
+    let mut planes = BTreeMap::new();
+    let Some(acc) = Accuracy::new(Length::from_mm(tol)) else {
+        return Ok(planes);
+    };
+    for f in run.faces().into_iter().chain([end_face]) {
+        if let Some(p) = crate::flat::plane_bound(body, f, acc, budget, stop)? {
+            planes.insert(f, p);
+        }
+    }
+    Ok(planes)
+}
+
 /// The rail of `run` that ends past its side edge's far end at corner `v`, whose end face
 /// is `end_face` and whose other edges are `others` (module docs), within `tol` or the
-/// body's resolution, the larger; `None` where neither does.
+/// body's resolution, the larger; `None` where neither does. `planes` are the planes the faces
+/// are ([`planes_at`]).
 pub(crate) fn turned_back(
     body: &Brep,
     run: &Run,
     v: VertexId,
     end_face: FaceId,
     others: &[EdgeId],
+    planes: &BTreeMap<FaceId, (Plane, Length)>,
     tol: f64,
-) -> Option<TurnedBack> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<TurnedBack>, Halt> {
+    let plane = |f: FaceId| planes.get(&f).map(|(p, _)| *p);
     // the body's tolerance, as the pin's: a cap edge no longer than it is no edge (a rail
     // ending within it of W ends on E as before)
     let tol = tol.max(body.resolution().zone().mm());
     let blend = run.blend();
     if matches!(blend.size(), scx_surface::blend::Size::Law(_))
         || !matches!(blend.spine().single(), Some(Curve::Line(_)))
-        || !blend
-            .supports()
-            .iter()
-            .all(|s| matches!(s.surface(), Surface::Plane(_)))
+        || !run.faces().iter().all(|&f| plane(f).is_some())
     {
-        return None;
+        return Ok(None);
     }
-    (0..2).find_map(|k| {
-        others
-            .iter()
-            .find_map(|&e| at_rail(body, run, v, k, e, end_face, tol))
-    })
+    for k in 0..2 {
+        for &e in others {
+            let Some(at) = at_rail(body, run, v, k, e, end_face, &plane, tol) else {
+                continue;
+            };
+            if ends_inside(body, &at, budget, stop)? {
+                return Ok(Some(at.0));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The sine of the kernel's angle tolerance (the pin's `ANG_TOL_DEG`, 0.5 degrees), within
@@ -202,6 +244,7 @@ pub(crate) fn end_face_runs_on(
 }
 
 /// [`turned_back`] for rail `k` and side edge `e`.
+#[allow(clippy::too_many_arguments)]
 fn at_rail(
     body: &Brep,
     run: &Run,
@@ -209,19 +252,17 @@ fn at_rail(
     k: usize,
     e: EdgeId,
     p_face: FaceId,
+    plane: &impl Fn(FaceId) -> Option<Plane>,
     tol: f64,
-) -> Option<TurnedBack> {
+) -> Option<(TurnedBack, SegmentFrame)> {
     let s_face = *run.faces().get(k)?;
     let support = run.blend().supports().get(k)?;
     // E: a line from v to W, between S and P
     let edge = body.edge(e)?;
-    let EdgeShape::Curve {
-        curve: Curve::Line(_),
-        ..
-    } = edge.shape()
-    else {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
+    crate::flat::line_of(curve, *interval, tol)?;
     let far = match (edge.start().id(), edge.end().id()) {
         (a, b) if a == v && b != v => b,
         (a, b) if b == v && a != v => a,
@@ -233,14 +274,11 @@ fn at_rail(
     if faces.len() != 2 || !faces.contains(&s_face) || !faces.contains(&p_face) {
         return None;
     }
-    let s = body.face(s_face)?;
     let p = body.face(p_face)?;
-    let Surface::Plane(s_plane) = s.surface() else {
-        return None;
-    };
-    let p_cylinder = match p.surface() {
-        Surface::Plane(_) => None,
-        other => Some(cylinder_of(other)?),
+    let s_plane = plane(s_face)?;
+    let p_cylinder = match plane(p_face) {
+        Some(_) => None,
+        None => Some(cylinder_of(p.surface())?),
     };
     // the rail, a line in the spine's parameter: o + t d
     let [lo, hi] = *run.rails().get(k)?;
@@ -293,20 +331,6 @@ fn at_rail(
     if !stops {
         return None;
     }
-    // R inside S, away from its boundary
-    let foot = s
-        .surface()
-        .invert(
-            r,
-            None,
-            s.uv_box().as_ref(),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .ok()?;
-    if s.contains_uv(foot.foot().at) != Some(UvSide::Inside) {
-        return None;
-    }
     // the cap edge from R to W on S: no boundary edge of S crosses it
     let across = *s_plane.frame().z().cross(u).normalized()?;
     let frame = SegmentFrame {
@@ -316,20 +340,7 @@ fn at_rail(
         length: (r - w).dot(u),
         tol,
     };
-    let mut edges: Vec<EdgeId> = s
-        .loops()
-        .flat_map(scx_brep::Loop::uses)
-        .map(|x| x.edge().id())
-        .collect();
-    edges.sort_unstable();
-    edges.dedup();
-    if !edges
-        .iter()
-        .all(|&x| edge_clear_of_segment(body, x, far, &frame))
-    {
-        return None;
-    }
-    Some(TurnedBack {
+    let tb = TurnedBack {
         rail: k,
         side: e,
         far,
@@ -338,7 +349,48 @@ fn at_rail(
         t,
         point: r,
         along: None,
-    })
+    };
+    Some((tb, frame))
+}
+
+/// Whether the end [`at_rail`] read lies inside its support, away from the boundary, and no
+/// boundary edge of the support crosses the cap edge. A net's foot is a search, so it is charged
+/// to `budget`; a foot not found is not inside.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn ends_inside(
+    body: &Brep,
+    (tb, frame): &(TurnedBack, SegmentFrame),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let Some(s) = body.face(tb.support) else {
+        return Ok(false);
+    };
+    let foot = match s
+        .surface()
+        .invert(tb.point, None, s.uv_box().as_ref(), budget, stop)
+    {
+        Ok(foot) => foot,
+        Err(SurfaceError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
+        Err(_) => return Ok(false),
+    };
+    if s.contains_uv(foot.foot().at) != Some(UvSide::Inside) {
+        return Ok(false);
+    }
+    let mut edges: Vec<EdgeId> = s
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(|x| x.edge().id())
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    Ok(edges
+        .iter()
+        .all(|&x| edge_clear_of_segment(body, x, tb.far, frame)))
 }
 
 /// A rolled rail's end inside the face it rolled onto (the pin's `rolled_rail_turns_back`,
@@ -846,7 +898,7 @@ mod tests {
             Point3::new(2.0 + 1e-5, 0.0, 1.0),
         );
         assert!(!c.holds_segment(off.0, off.1, tol));
-        let plane = Surface::Plane(scx_surface::Plane::new(frame));
+        let plane = Surface::Plane(Plane::new(frame));
         assert!(cylinder_of(&plane).is_none());
     }
 }

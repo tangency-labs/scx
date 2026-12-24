@@ -362,6 +362,13 @@ pub enum RollWhy {
         /// The wall's face.
         face: FaceId,
     },
+    /// A rail is off its face from the start, and whether its band there runs over a wall's foot,
+    /// a concave edge of that face along a curve or on a face no plane, is not decided (row
+    /// `PF6951`): built on, the blend could cut the wall from below.
+    WallFoot {
+        /// The wall's foot.
+        edge: EdgeId,
+    },
     /// The rails of a closed chain leave `face`, a face of every link (a hole's wall under
     /// a rim chamfered past the wall's foot), partway round the chain at `at` onto `onto`,
     /// or off it from the start (`None` for both, [`Overflow::Off`]) (row `PF5366`): the
@@ -653,6 +660,10 @@ impl fmt::Display for RollWhy {
             Self::Cap { .. } => {
                 write!(f, "a rail does not end on the end face at the vertex")
             }
+            Self::WallFoot { .. } => write!(
+                f,
+                "whether the blend runs in under the wall standing at the edge is not decided"
+            ),
             Self::Short { .. } => write!(f, "the edge is too short for its end planes"),
             Self::Folds { .. } => write!(
                 f,
@@ -3066,6 +3077,7 @@ impl scx_brep::Located for RollWhy {
             }
             Self::NotLine { edge }
             | Self::FarEdge { edge }
+            | Self::WallFoot { edge }
             | Self::Short { edge }
             | Self::RunsInto { edge }
             | Self::PastAxis { edge }

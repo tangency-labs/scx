@@ -32,6 +32,7 @@
 //! - [`fillet_sheets`] is the round between two sheets along the edge they share, and
 //!   [`fillet_crossing`] between two sheets that cross, from the sides chosen.
 
+mod chain;
 mod crossing;
 mod definition;
 mod edges;
@@ -41,13 +42,14 @@ mod frames;
 mod nurbs_face;
 mod trim;
 
+pub use chain::{ChainLine, ChainPoint, CornerLeave};
 pub use crossing::{FilletCrossing, SheetSide, fillet_crossing};
 pub use definition::SectionBlendDefinition;
 pub use edges::{BlendSide, EdgeBlend, Seam, SeamGap, blend_edges};
 pub use error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported};
 pub use fillet::{Contact, Fillet, FilletSheets, Round, fillet_sheets};
 pub use frames::{
-    open_section_turns, point_frames, section_frames, section_frames_across,
+    Leave, open_section_turns, point_frames, section_frames, section_frames_across,
     section_frames_outward, section_positions,
 };
 

@@ -19,6 +19,11 @@
 //!   `a`'s faces, nothing added or removed);
 //! - `revolved(frame, profile)`, a profile turned the whole way round the frame's z, its points
 //!   `[distance from the axis, height along it]` ([`crate::revolved`], PF7134);
+//! - `extruded(frame, profile, height)`, a profile pulled straight up, and `raised(shape, point,
+//!   normal, height)`, the outline of `shape`'s one flat face in that plane, read back from its
+//!   edges, pulled up from it ([`crate::extruded`], PF7661);
+//! - `chord_round(body, edges, width)`, a round sized by its chord, and `curvature_round(body,
+//!   edges, radius)`, a curvature-continuous one (PF7661), with `round`'s options but a law;
 //! - `turned(shape, point, axis, deg)`, a copy of a shape turned about the line through `point`
 //!   along `axis`, right-handed ([`crate::revolved::Turned`], PF7134);
 //! - `sheet(frame, path, width)`, a `line` or `arc_path` (as `swept` takes) pulled `width` along
@@ -61,15 +66,18 @@
 //!   of all their edges), and an optional
 //!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
-//!   `keep_edges` on both, when not given); a round's options may also give it a radius law,
-//!   `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
+//!   `keep_edges` on both, when not given) or `#{ wall_foot: "stop" | "cut_under" }` (what it does
+//!   where a wall stands on its face inside its band: scx's option, `stop` when not given; the
+//!   pin's rounds stop and its chamfers cut under, whatever is asked); a round's options may also
+//!   give it a radius law, `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
 //!   each: bool }`, `radius` then its
 //!   radius at the start, `along` one law round edges that meet at sharp corners, `each` the
 //!   whole law on every edge by itself, from its own end nearest the start
 //!   ([`crate::law`], PF6354); and `setback: d` (without a law) sets every corner where
 //!   three or more of the edges meet `d` back along each of them, the corner then filled
 //!   (each kernel's own default when not given);
-//! - `expect(shape, #{check: "clean", faces, edges, vertices, rails, smooth, reduced})`, `show(shape)`,
+//! - `expect(shape, #{check: "clean", faces, edges, vertices, seams, rails, smooth, reduced})`, `show(shape)`,
+//!   `seams` how many edges lie inside one smooth surface, proved G2, every other one a crease ([`crate::case::Expect::seams`]),
 //!   `rails` a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis,
 //!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `smooth` a free corner's tangency gate
 //!   `#{ near: [x, y, z], within: mm, angle: degrees }` ([`crate::case::SmoothNear`]), `reduced` why the shape is held to
@@ -94,8 +102,8 @@ use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position
 use scx_num::fmath;
 
 use crate::case::{
-    Bend, BlendKind, Case, Edges, Expect, FaceName, NURBS, Node, Op, Overflow, Param, Pick, Place,
-    Point, Range, SmoothNear, Sweep, Value,
+    Bend, BlendKind, Case, Edges, Expect, FaceName, Foot, NURBS, Node, Op, Overflow, Param, Pick,
+    Place, Point, Range, SmoothNear, Sweep, Value,
 };
 use crate::law::{Law, Piece, Rails};
 
@@ -322,7 +330,7 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                 "clean" => e.clean = true,
                 other => return fail(format!("expect check: {other} is not \"clean\"")),
             },
-            "faces" | "edges" | "vertices" => {
+            "faces" | "edges" | "vertices" | "seams" => {
                 let n = v
                     .as_int()
                     .ok()
@@ -331,6 +339,7 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                 match k.as_str() {
                     "faces" => e.faces = Some(n),
                     "edges" => e.edges = Some(n),
+                    "seams" => e.seams = Some(n),
                     _ => e.vertices = Some(n),
                 }
             }
@@ -536,13 +545,17 @@ fn stations_of(name: &str, d: &Dynamic) -> Fallible<Vec<[f64; 2]>> {
 /// What a blend's options map asks for: the overflow law, if any, and a round's radius law
 /// (`law`, `smooth`, `start`, `along`, `each`; [`crate::law`]) from `size`, its radius at the start, and
 /// the setback of its corners.
-fn options_of(
-    name: &str,
-    kind: BlendKind,
-    m: &Map,
-    size: f64,
-) -> Fallible<(Option<Overflow>, Option<Law>, Option<f64>)> {
-    let (mut overflow, mut setback) = (None, None);
+#[derive(Default)]
+struct Options {
+    overflow: Option<Overflow>,
+    wall_foot: Option<Foot>,
+    law: Option<Law>,
+    setback: Option<f64>,
+}
+
+/// The [`Options`] of the map `m`, given to the blend `name` of size `size`.
+fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Options> {
+    let (mut overflow, mut wall_foot, mut setback) = (None, None, None);
     let (mut stations, mut smooth, mut start) = (None, None, None);
     let (mut along, mut each) = (None, None);
     for (k, v) in m {
@@ -551,6 +564,12 @@ fn options_of(
                 let law = v.to_string();
                 overflow = Some(Overflow::named(&law).ok_or_else(|| {
                     format!("{name} overflow: {law} is not \"keep_edges\" or \"roll_past\"")
+                })?);
+            }
+            "wall_foot" => {
+                let foot = v.to_string();
+                wall_foot = Some(Foot::named(&foot).ok_or_else(|| {
+                    format!("{name} wall_foot: {foot} is not \"stop\" or \"cut_under\"")
                 })?);
             }
             "law" => stations = Some(stations_of(name, v)?),
@@ -614,7 +633,22 @@ fn options_of(
     if law.is_some() && setback.is_some() {
         return fail(format!("{name}: a setback does not go with a radius law"));
     }
-    Ok((overflow, law, setback))
+    Ok(Options {
+        overflow,
+        wall_foot,
+        law,
+        setback,
+    })
+}
+
+/// A height above 0.
+fn height_of(d: &Dynamic, what: &str) -> Fallible<f64> {
+    let h = finite(num(d, what)?, what)?;
+    if h > 0.0 {
+        Ok(h)
+    } else {
+        fail(format!("{what}: {h} is not above 0"))
+    }
 }
 
 /// Declares a blend node: `round` or `chamfer` of `body` over the joints given, with the
@@ -630,9 +664,14 @@ fn blend(
 ) -> Fallible<Shape> {
     let joints = joints_of(name, joints)?;
     let size = finite(num(size, "blend size")?, "blend size")?;
-    let (overflow, law, setback) = match opts {
+    let Options {
+        overflow,
+        wall_foot,
+        law,
+        setback,
+    } = match opts {
         Some(m) => options_of(name, kind, m, size)?,
-        None => (None, None, None),
+        None => Options::default(),
     };
     let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
     let body = st.known(body)?;
@@ -647,6 +686,7 @@ fn blend(
         kind,
         size,
         overflow,
+        wall_foot,
         law,
         setback,
     }))
@@ -895,6 +935,34 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             s.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(Node::Revolved(crate::revolved::Revolved { at, profile }))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "extruded",
+        move |at: Place, profile: crate::taper::Profile, height: Dynamic| -> Fallible<Shape> {
+            let height = height_of(&height, "extruded height")?;
+            Ok(s.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Node::Extruded(crate::extruded::Extruded {
+                    at,
+                    profile,
+                    height,
+                })))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "raised",
+        move |body: Shape, point: Array, normal: Array, height: Dynamic| -> Fallible<Shape> {
+            let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let node = Node::Raised(crate::extruded::Raised {
+                body: st.known(body)?,
+                point: vec3(&point, "raised point")?,
+                normal: vec3(&normal, "raised normal")?,
+                height: height_of(&height, "raised height")?,
+            });
+            Ok(st.push(node))
         },
     );
     let s = Rc::clone(state);
@@ -1171,7 +1239,12 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             }))
         },
     );
-    for (name, kind) in [("round", BlendKind::Round), ("chamfer", BlendKind::Chamfer)] {
+    for (name, kind) in [
+        ("round", BlendKind::Round),
+        ("chamfer", BlendKind::Chamfer),
+        ("chord_round", BlendKind::Chord),
+        ("curvature_round", BlendKind::Curvature),
+    ] {
         let s = Rc::clone(state);
         e.register_fn(
             name,

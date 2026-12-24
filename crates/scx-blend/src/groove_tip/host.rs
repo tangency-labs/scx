@@ -143,7 +143,7 @@ pub(super) fn option_f(
         };
         // the blend's own chamfer of the wall's whole rim (row PF6269 holds its setbacks)
         let chamfered = cx.metered(&mut budget, |cx| {
-            crate::insert::blend_with(&alone, &[whole], opts, cx)
+            crate::insert::blend_step(&alone, &[whole], opts, cx)
         })?;
         let ring = booled(
             &alone,

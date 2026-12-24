@@ -31,3 +31,4 @@ boss_over_edge
 cone_flat_rim
 three_cylinders
 column_on_round
+two_ovals

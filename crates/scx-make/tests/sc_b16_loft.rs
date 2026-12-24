@@ -26,8 +26,8 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI, TAU};
 
 use scx_boolean::{BooleanOp, Tool, boolean, split};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
-use scx_check::{Class, Scope};
+use scx_brep::{Brep, Document, FaceId};
+use scx_check::{Class, Scope, Undecided, Why};
 use scx_make::loft::{
     Loft, MatchedSection, Section, loft, loft_open, loft_piecewise, matched_sections,
 };
@@ -39,6 +39,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 
 fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -1115,7 +1116,7 @@ fn arc_then_line() -> ([Piece; 2], f64, [(&'static str, Frame); 2]) {
 /// followed by a line 2.4 degrees off its end tangent, swept by discs of diameter 1 to 30 from
 /// planes square to the arc's start (two choices of their x axis): valid, the volume `pi r^2 L`
 /// (the small mitre takes on one side what it gives on the other) to the application's 1e-3.
-/// (Case 2 is `a_pipe_round_a_square_corner_between_arcs_builds_at_every_diameter`.)
+/// (Case 2 is `a_pipe_round_a_corner_of_rounded_points_builds_at_every_diameter`.)
 #[test]
 #[ignore = "PF3093: the corner after a 3D arc leaves the full check undecided"]
 fn sweep_pipe_3d_corner_after_arc_builds_at_every_diameter() {
@@ -1196,9 +1197,149 @@ fn the_corner_after_a_3d_arc_builds_where_its_rims_cross_midway() {
     }
 }
 
-/// The second case of SolidCraft's `sweep_pipe_3d_corner_after_arc_builds_at_every_diameter`
-/// (#30355): a line, a quarter arc of radius 50, a square corner, a line and a quarter arc,
-/// swept by discs of diameter 40 to 80: valid, the volume growing with the diameter.
+/// The second path of SolidCraft's `sweep_pipe_3d_corner_after_arc_builds_at_every_diameter`
+/// (#30355), each arc through the three points given there. They are rounded to 1e-3: the
+/// first arc's centre is 1.6e-3 off (100, 0, 50) and it ends 2.3e-5 rad off square to the
+/// next line, and the last arc is no quarter circle but one of radius 1046, 43 degrees off the
+/// line before it.
+fn rounded_corner_path() -> [Piece; 4] {
+    [
+        Piece::Line {
+            from: Point3::ORIGIN,
+            to: p3(100.0, 0.0, 0.0),
+        },
+        arc3(
+            p3(100.0, 0.0, 0.0),
+            p3(135.355, 0.0, 14.645),
+            p3(150.0, 0.0, 50.0),
+        ),
+        Piece::Line {
+            from: p3(150.0, 0.0, 50.0),
+            to: p3(150.0, 80.0, 50.0),
+        },
+        arc3(
+            p3(150.0, 80.0, 50.0),
+            p3(150.0, 95.355, 64.645),
+            p3(150.0, 130.0, 100.0),
+        ),
+    ]
+}
+
+/// The diameters of SolidCraft's test and the volume at each: the pin's body's (54472e42f5), which
+/// an integral made without a kernel gives too at 58 to 70 (to 1e-9: `mitre_reach.rs` says how).
+/// At 80 the first corner's mitre plane reaches the path's first line, the corner keeps every
+/// swept point (PF6806) and the volume is the swept tubes' union, integrated on a grid to about 2;
+/// the pin gouges that line up to its cutter's end (1,647,740).
+const ROUNDED_CORNER: [(f64, f64); 15] = [
+    (40.0, 413_698.562_735_8),
+    (44.0, 500_545.989_708_8),
+    (46.0, 547_065.280_750_4),
+    (48.0, 595_646.988_261_6),
+    (50.0, 646_289.920_362_9),
+    (51.0, 672_383.915_184_9),
+    (52.0, 698_992.668_405_4),
+    (54.0, 753_753.556_057_3),
+    (56.0, 810_570.570_063_2),
+    (58.0, 869_441.262_932_5),
+    (60.0, 930_362.610_434_2),
+    (62.0, 993_330.791_504_8),
+    (64.0, 1_058_340.822_934_2),
+    (70.0, 1_265_532.823_485_1),
+    (80.0, 1_654_498.0),
+];
+
+/// Either side of where the first corner's mitre stops, by the same integrals: the rounded
+/// bend's mitre plane passes the first line's pipe from 70.71232 on. Past it, the
+/// mitred integral and, on the grid, what the mitre would take (1,460.8).
+const ROUNDED_CORNER_TURN: [(f64, f64); 2] = [(70.7, 1_290_876.426_5), (70.73, 1_293_428.6)];
+
+/// What the full check does not decide of [`rounded_corner_builds`]' bodies, by name: the
+/// tubes' faces where they meet at a tangent corner (the bend, the next line, the last arc);
+/// one face pair at 50 to 52, whose search reaches its own limit, and the loops of the last
+/// corner's plane ledge at 40, 54, 56 and 70.73, whose halvings reach their limit; and,
+/// at 80 alone, two pairs of the last corner that are not traced within the check's bar.
+fn known_undecided(body: &Brep, d: f64, u: &Undecided) -> bool {
+    let tube = |f: FaceId| {
+        let face = body.face(f).unwrap();
+        matches!(face.surface(), Surface::Torus(_) | Surface::Cylinder(_))
+    };
+    match *u {
+        Undecided::FacesCross { a, b, ref why, .. } if tube(a) && tube(b) => match why {
+            Why::TangentCorner { .. } => true,
+            Why::AtAllowance => d >= 70.0,
+            Why::Ceiling => (50.0..=52.0).contains(&d),
+            _ => false,
+        },
+        // the ledge left on the last corner's mitre plane, between the line's pipe and the
+        // last bend's: its two edges end in one vertex beside each other
+        Undecided::LoopsCross { face, ref why, .. } => {
+            matches!(body.face(face).unwrap().surface(), Surface::Plane(_))
+                && matches!(why, Why::Ceiling)
+                && [40.0, 54.0, 56.0, 70.73].contains(&d)
+        }
+        Undecided::SsiRefused {
+            a, b, ref cause, ..
+        } if tube(a) && tube(b) => d == 80.0 && matches!(cause, SsiError::Unresolved { .. }),
+        _ => false,
+    }
+}
+
+/// [`rounded_corner_path`] swept by discs of those diameters of [`ROUNDED_CORNER`] that
+/// `asked` takes: each builds a solid of the volume there, the check finds nothing wrong, and it
+/// leaves undecided only what [`known_undecided`] names, at most three entries.
+fn rounded_corner_builds(asked: impl Fn(f64) -> bool) {
+    let plane = square_to(Point3::ORIGIN, Vec3::X);
+    let mut failed = Vec::new();
+    let sizes = ROUNDED_CORNER.into_iter().chain(ROUNDED_CORNER_TURN);
+    for (d, want) in sizes.filter(|(d, _)| asked(*d)) {
+        let what = format!("d = {d}");
+        let swept = swept(&disc(d * 0.5), &plane, &rounded_corner_path());
+        let Some(b) = built(&what, swept, &mut failed) else {
+            continue;
+        };
+        let r = run(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+        let lost = r.undecided.iter().filter(|u| !known_undecided(&b, d, u));
+        let lost: Vec<_> = lost.collect();
+        if !r.list.is_empty() || r.class != Class::Solid {
+            failed.push(format!("{what}: {:?} {:?}", r.class, r.list));
+        }
+        if !lost.is_empty() || r.undecided.len() > 3 {
+            failed.push(format!("{what}: undecided {:?}", r.undecided));
+        }
+        let v = volume(&b);
+        // the grid's accuracy where every swept point is kept
+        let rel = match d {
+            80.0 => 5e-6,
+            70.73 => 2e-6,
+            _ => 1e-9,
+        };
+        if (v - want).abs() > want * rel {
+            failed.push(format!("{what}: volume {v}, want {want}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Case 2 of SolidCraft's test at a refused size. The first arc's torus and the next line's
+/// cylinder are of one radius and touch at the two points `d / 2` from where their centre lines
+/// meet; at 56 to 64 and at 80 the touch was lost to rounding and the pair refused (`SsiPair`,
+/// `Unresolved`; PF5102).
+#[test]
+fn a_pipe_round_a_corner_of_rounded_points_builds() {
+    rounded_corner_builds(|d| d == 58.0);
+}
+
+/// Case 2 of SolidCraft's test at its every size, and either side of where its mitre stops.
+#[test]
+#[ignore = "slow: eight to twenty minutes, the full check of seventeen bodies"]
+fn a_pipe_round_a_corner_of_rounded_points_builds_at_every_diameter() {
+    rounded_corner_builds(|_| true);
+}
+
+/// A line, a quarter arc of radius 50, a square corner, a line and a quarter arc, swept by
+/// discs of diameter 40 to 80: valid, the volume an integral made without the kernel
+/// (`mitre_reach.rs`): mitred to 70, every swept point at 80. The exact form of the first corner
+/// of SolidCraft's case 2 (#30355), whose own points are [`rounded_corner_path`].
 #[test]
 fn a_pipe_round_a_square_corner_between_arcs_builds_at_every_diameter() {
     let (mut undecided, mut failed) = (Vec::new(), Vec::new());
@@ -1225,9 +1366,22 @@ fn a_pipe_round_a_square_corner_between_arcs_builds_at_every_diameter() {
         },
     ];
     let plane = square_to(Point3::ORIGIN, Vec3::X);
-    let mut before = 0.0;
-    for d in [
-        40.0, 44.0, 46.0, 48.0, 50.0, 51.0, 52.0, 54.0, 56.0, 58.0, 60.0, 62.0, 64.0, 70.0, 80.0,
+    for (d, want) in [
+        (40.0, 423_522.524),
+        (44.0, 512_433.464),
+        (46.0, 560_058.278),
+        (48.0, 609_794.695),
+        (50.0, 661_641.528),
+        (51.0, 688_355.924),
+        (52.0, 715_597.378),
+        (54.0, 771_660.574),
+        (56.0, 829_829.112),
+        (58.0, 890_100.551),
+        (60.0, 952_471.875),
+        (62.0, 1_016_939.272),
+        (64.0, 1_083_497.766),
+        (70.0, 1_295_630.699),
+        (80.0, 1_693_818.6),
     ] {
         let what = format!("case 2 d = {d}");
         let Some(b) = built(&what, swept(&disc(d * 0.5), &plane, &path2), &mut failed) else {
@@ -1235,8 +1389,9 @@ fn a_pipe_round_a_square_corner_between_arcs_builds_at_every_diameter() {
         };
         sound(&what, &b, &mut undecided, &mut failed);
         let v = volume(&b);
-        assert!(v > before, "{what}: {v} did not grow past {before}");
-        before = v;
+        if (v - want).abs() > want * if d == 80.0 { 5e-6 } else { 1e-8 } {
+            failed.push(format!("{what}: volume {v}, want {want}"));
+        }
     }
     assert!(
         failed.is_empty() && undecided.is_empty(),

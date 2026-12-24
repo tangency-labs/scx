@@ -19,8 +19,10 @@
 //! unrolled, and the trace's seam refusal stands.
 
 use scx_curve::Curve2;
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
@@ -258,6 +260,120 @@ pub(crate) fn home_gap(s: &Surface) -> Option<f64> {
     }
 }
 
+/// How many pieces [`past_copies`] cuts a rail into at most.
+const CUTS: u32 = 4096;
+
+/// How many roundings of the larger end of the copies [`past_copies`] charges a piece rather than cut it
+/// further: about what the read of a cubic there rounds by (de Casteljau's six steps on four
+/// controls, each way).
+const ROUNDINGS: f64 = 64.0;
+
+/// Row `PF7289`: a certified bound on how far `rail`, over `over`, stands from `face` where it
+/// leaves the copies of `face`'s surface that `support` is ([`unrolled`]): `0` where it is proved
+/// to stay on them, or `support` is not unrolled. `None` where no bound is found.
+///
+/// Past the last copy's end `support` is its end span's polynomial continued, no part of the face.
+/// A rail there is named on the face a whole length back, past the other end `L` away, where the
+/// two surfaces have the same point: so at `by` past the end they are apart by at most what each
+/// moves over `by` from it ([`NurbsSurface::strip_shift_bound`]), the first continued, the second
+/// within its copy. (How far the copies are from one another is [`copy_gap`]'s.)
+///
+/// The rail's own pieces are enclosed, not read at points: a cubic may leave between its knots and
+/// come back. One whose enclosure is on the copies is done. Any other is halved, widest first,
+/// until its enclosure is on the net across the axis and past the end by at most twice the
+/// furthest the rail has been read past it, or by a rounding of the ends: an enclosure of a wide
+/// piece is several times too wide, and beside a crossing no piece is seen on either side of it.
+/// All that is not proved on the copies is charged, by its enclosure, those left when the cuts are
+/// spent too.
+// perf: one enclosure of each rail on an unrolled support, halved only where it is across an end
+// of the copies, which no rail within a lap of its start is; each piece charged, and read at its
+// middle too where it is not inside
+pub(crate) fn past_copies(
+    face: &Surface,
+    support: &Surface,
+    rail: &Curve2,
+    over: Extent1d,
+    budget: &mut Budget,
+) -> Result<Option<f64>, Exhausted> {
+    let (Some((axis, _, own)), Surface::Nurbs(n)) = (closed_on(face), support) else {
+        return Ok(Some(0.0));
+    };
+    let all = n.knot_vector(axis).domain();
+    if !(all.min() < own.min() && own.max() < all.max()) {
+        return Ok(Some(0.0));
+    }
+    let side = match axis {
+        ParamAxis::U => n.knot_vector(ParamAxis::V).domain(),
+        ParamAxis::V => n.knot_vector(ParamAxis::U).domain(),
+    };
+    let read = |t: Ivl| {
+        let p = rail.point_over(t);
+        match axis {
+            ParamAxis::U => (p.x, p.y),
+            ParamAxis::V => (p.y, p.x),
+        }
+    };
+    let past_ends = |x: Ivl| [Ivl::from(all.min()) - x, x - Ivl::from(all.max())];
+    // per end, how far past it the rail goes at most, and the other parameter there
+    let mut past: [Option<(f64, Ivl)>; 2] = [None; 2];
+    // per end, twice the furthest a point of the rail is past it, at least a rounding of the ends
+    let mut near = [ROUNDINGS * f64::EPSILON * all.min().abs().max(all.max().abs()); 2];
+    let mut left = CUTS;
+    let mut todo = std::collections::VecDeque::from([(over.min(), over.max())]);
+    while let Some((a, b)) = todo.pop_front() {
+        budget.charge(1)?;
+        let (x, y) = read(Ivl::new(a, b));
+        if x.lo >= all.min() && x.hi <= all.max() {
+            continue;
+        }
+        let m = 0.5 * (a + b);
+        for (near, at) in near.iter_mut().zip(past_ends(read(Ivl::from(m)).0)) {
+            *near = near.max(2.0 * at.lo);
+        }
+        let beyond = past_ends(x);
+        let settled = y.lo >= side.min()
+            && y.hi <= side.max()
+            && beyond.iter().zip(near).all(|(d, near)| d.hi <= near);
+        if !settled && left > 0 && a < m && m < b {
+            left -= 1;
+            todo.extend([(a, m), (m, b)]);
+            continue;
+        }
+        for (d, slot) in beyond.into_iter().zip(&mut past) {
+            // one that is no number is past the end by any distance: no bound is found
+            let hi = if d.hi.is_nan() { f64::INFINITY } else { d.hi };
+            if hi > 0.0 {
+                *slot = Some(slot.map_or((hi, y), |(by, w)| (by.max(hi), w.hull(y))));
+            }
+        }
+    }
+    let mut gap = 0.0;
+    for (low, slot) in [true, false].into_iter().zip(past) {
+        let Some((by, across)) = slot else { continue };
+        if by >= own.length() {
+            return Ok(None);
+        }
+        let strips = if low {
+            [
+                [(Ivl::from(all.min()) - Ivl::from(by)).lo, all.min()],
+                [(Ivl::from(all.max()) - Ivl::from(by)).lo, all.max()],
+            ]
+        } else {
+            [
+                [all.max(), (Ivl::from(all.max()) + Ivl::from(by)).hi],
+                [all.min(), (Ivl::from(all.min()) + Ivl::from(by)).hi],
+            ]
+        };
+        for along in strips {
+            let Ok(moved) = n.strip_shift_bound(axis, along, [across.lo, across.hi], by) else {
+                return Ok(None);
+            };
+            gap += moved * (1.0 + fmath_tiny());
+        }
+    }
+    Ok(Some(gap * (1.0 + fmath_tiny())))
+}
+
 /// The number of control lines across `axis`: rows for `U`, columns for `V`.
 fn line_count(n: &NurbsSurface<3>, axis: ParamAxis) -> usize {
     match axis {
@@ -345,6 +461,7 @@ fn tile<P: Copy>(net: &Net<P>, axis: ParamAxis, order: &[usize]) -> Option<Net<P
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::interval::round_up;
     use scx_nurbs::Approach;
 
     /// A bicubic tube: a closed u ring of control rows (the last the first), two v rows.
@@ -479,5 +596,207 @@ mod tests {
     fn a_ring_on_exact_knots_has_no_copy_gap() {
         let n = ring(0.0);
         assert_eq!(copy_gap(&n, ParamAxis::U, 4.0), Some(0.0));
+    }
+
+    /// [`ring`] with a kink at its seam, on weights or not, closing along `axis`: continued past
+    /// its end it parts from itself a length back by the first power of the distance (`ring`,
+    /// smooth there, only by the square).
+    fn turned(axis: ParamAxis, weighted: bool) -> NurbsSurface<3> {
+        let n = ring(0.0);
+        let mut bent = n.points().points().to_vec();
+        for p in &mut bent[10..12] {
+            p[0] = 7.0;
+        }
+        let bent = Net::new(7, 2, bent).unwrap();
+        let row = [1.0, 0.8, 0.9, 1.1, 0.7, 0.8, 1.0];
+        let w =
+            weighted.then(|| Net::new(7, 2, row.iter().flat_map(|&w| [w, w]).collect()).unwrap());
+        let (u, v) = (
+            n.knot_vector(ParamAxis::U).clone(),
+            n.knot_vector(ParamAxis::V).clone(),
+        );
+        match axis {
+            ParamAxis::U => NurbsSurface::new(u, v, bent, w).unwrap(),
+            ParamAxis::V => {
+                fn across<P: Copy>(m: &Net<P>) -> Net<P> {
+                    let mut out = Vec::new();
+                    for j in 0..m.ncols() {
+                        out.extend(m.column(j).unwrap().copied());
+                    }
+                    Net::new(m.ncols(), m.nrows(), out).unwrap()
+                }
+                NurbsSurface::new(v, u, across(&bent), w.as_ref().map(across)).unwrap()
+            }
+        }
+    }
+
+    /// Row `PF7289` (t2 1229R): the guard reads the rail's own cubics over the rail's run, not
+    /// its knots. The control: a cubic whose controls along the closed axis are
+    /// `U + a [-1, 5/3, 5/3, -1]` past the last copy's end `U`, the other parameter linear. It is
+    /// `U + a (8 s (1 - s) - 1)`: inside by `a` at both ends, outside by `a` half way. Along `u`
+    /// and `v`, past the last copy's end and the first's, with weights and without, as the first
+    /// piece of the rail and as the second (a closing piece follows its spans so,
+    /// [`scx_surface::blend::rail_curve_closed`]).
+    #[test]
+    fn a_rail_that_leaves_the_copies_between_its_knots_is_charged_what_it_leaves_by() {
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for weighted in [false, true] {
+                let own = turned(axis, weighted);
+                let (on, l) = closed_axis(&own).unwrap();
+                assert_eq!((on, l), (axis, 4.0));
+                let net = unrolled(&own, axis, l).unwrap();
+                let (face, support) = (
+                    Surface::Nurbs(std::sync::Arc::new(own)),
+                    Surface::Nurbs(std::sync::Arc::new(net)),
+                );
+                for high in [true, false] {
+                    for second in [false, true] {
+                        rail_cases((&face, &support), axis, high, second);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Row `PF7289` (t2 1235M): a net's row 1e-6 off its support takes the closed form of the row
+    /// under it, whose gap is left to be read at the insert; the rail also passes the last copy's
+    /// end by 1e-12. Its record holds both, not the second alone, and a gap that was measured is
+    /// not measured again.
+    #[test]
+    fn a_closed_form_past_the_copies_is_charged_its_own_gap_too() {
+        use crate::geom::charged;
+        use scx_curve::Curve;
+        use scx_num::budget::Stop;
+        use scx_num::units::Resolution;
+        use scx_surface::{Standing, pcurve_standing};
+        use std::sync::Arc;
+
+        for weighted in [false, true] {
+            let own = turned(ParamAxis::U, weighted);
+            let net = unrolled(&own, ParamAxis::U, 4.0).unwrap();
+            let row = net.iso(ParamAxis::V, 0.5).unwrap();
+            let moved = row.points().iter().map(|p| [p[0] + 1e-6, p[1], p[2]]);
+            let weights = row.weights().map(<[f64]>::to_vec);
+            let row =
+                scx_nurbs::NurbsCurve::new(row.knot_vector().clone(), moved.collect(), weights);
+            let curve = Curve::Nurbs(Arc::new(row.unwrap()));
+            let (face, support) = (Surface::Nurbs(Arc::new(own)), Surface::Nurbs(Arc::new(net)));
+            let on = Extent1d::new(5.0, 8.0).unwrap();
+            let (pc, standing) =
+                pcurve_standing(&curve, &support, on, Resolution::DEFAULT).unwrap();
+            assert_eq!(standing, Standing::Near, "{weighted}");
+
+            let over = Extent1d::new(5.0, 8.0 + 1e-12).unwrap();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let past = past_copies(&face, &support, &pc, over, &mut budget);
+            let past = past.unwrap().unwrap();
+            let far = (0..=300)
+                .map(|i| over.min() + over.length() * f64::from(i) / 300.0)
+                .map(|t| (support.point(pc.point(t)) - curve.point(t)).length())
+                .fold(0.0, f64::max);
+            assert!(far > 5e-7, "{weighted}: {far:e}");
+            assert!(0.0 < past && past < 0.01 * far, "{weighted}: {past:e}");
+
+            let mut ask = |closed: bool, bound: Option<f64>, more: f64| {
+                let (rail, run) = ((&pc, closed, bound), (&curve, over));
+                charged(&support, rail, run, more, 1e-5, &mut budget, &stop).unwrap()
+            };
+            let got = ask(true, Some(0.0), past);
+            let Ok(Some(record)) = crate::insert::use_bound(got) else {
+                panic!("{weighted}: {got:?} not recorded");
+            };
+            let held = record.acc.length().mm();
+            assert!(held >= far + past, "{weighted}: {held:e} under {far:e}");
+            assert!(held <= 1.1 * far, "{weighted}: {held:e} for {far:e}");
+            // nothing to add: still to be read at the insert
+            assert_eq!(ask(true, Some(0.0), 0.0), Some(0.0));
+            // measured: the sum
+            assert_eq!(ask(true, Some(2e-6), past), Some(round_up(2e-6 + past)));
+            assert_eq!(ask(false, Some(0.0), past), Some(round_up(past)));
+            assert_eq!(ask(true, None, past), None);
+        }
+    }
+
+    fn rail_cases(
+        (face, support): (&Surface, &Surface),
+        axis: ParamAxis,
+        high: bool,
+        second: bool,
+    ) {
+        let (end, out) = if high { (8.0, 1.0) } else { (-4.0, -1.0) };
+        let what = format!("{axis:?} high {high} second {second}");
+        let at = |x: f64, y: f64| match axis {
+            ParamAxis::U => [x, y],
+            ParamAxis::V => [y, x],
+        };
+        // the cubic with its controls along the axis `past` times `out` past the end, over
+        // `[1, 2]`, a straight piece before it over `[0, 1]` or after it over `[2, 3]`
+        let rail = |past: [f64; 4]| {
+            let own = [0, 1, 2, 3].map(|i| at(end + out * past[i], 0.2 + 0.2 * i as f64));
+            let flat = [0, 1, 2].map(|_| at(end - out * 0.1, 0.5));
+            let (points, knots) = if second {
+                let points = flat.into_iter().chain(own).collect();
+                (
+                    points,
+                    [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0],
+                )
+            } else {
+                let points = own.into_iter().chain(flat).collect::<Vec<_>>();
+                (
+                    points,
+                    [1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0],
+                )
+            };
+            let knots = KnotVector::new(3, knots.to_vec()).unwrap();
+            let rail = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+            Curve2::Nurbs(std::sync::Arc::new(rail))
+        };
+        let control = |a: f64| rail([-a, 5.0 / 3.0 * a, 5.0 / 3.0 * a, -a]);
+        let ask = |rail: &Curve2, support: &Surface, over: [f64; 2]| {
+            let over = Extent1d::new(over[0], over[1]).unwrap();
+            past_copies(face, support, rail, over, &mut Budget::unlimited()).unwrap()
+        };
+        let whole = [1.0, 2.0];
+        // how far the rail on the support and on the face, named a length back, are apart
+        let apart = |rail: &Curve2, t: f64| {
+            let uv = rail.point(t);
+            let back = match axis {
+                ParamAxis::U => Point2::new(uv.x - 12.0 * out, uv.y),
+                ParamAxis::V => Point2::new(uv.x, uv.y - 12.0 * out),
+            };
+            (support.point(uv) - support.point(back)).length()
+        };
+        for a in [1e-9, 1e-3, 0.1] {
+            let r = control(a);
+            let x = |t: f64| match axis {
+                ParamAxis::U => r.point(t).x,
+                ParamAxis::V => r.point(t).y,
+            };
+            assert!((x(1.0) - end) * out < 0.0 && (x(2.0) - end) * out < 0.0);
+            let true_gap = apart(&r, 1.5);
+            assert!(true_gap > 0.1 * a, "{what} {a}: {true_gap}");
+            match ask(&r, support, whole) {
+                // bounded, and by no more than the net's crude speed `p D (1 + R) / (h w_min)`
+                // ([`copy_gap`]) allows: 3 * 9.3 * 10.5 / 0.7, under 425, on each of the two
+                // surfaces, over a distance taken as at most twice the excursion
+                Some(gap) => {
+                    assert!(gap >= true_gap, "{what} {a}: {gap} under {true_gap}");
+                    assert!(gap <= 4.0 * 425.0 * a, "{what} {a}: {gap}");
+                }
+                None => assert!(a > 1e-3, "{what} {a}: no bound"),
+            }
+            // the rail's run ends before it leaves, at `(1 - 1 / sqrt 2) / 2` of the piece, or
+            // starts after it is back
+            assert_eq!(ask(&r, support, [1.0, 1.14]), Some(0.0), "{what} {a}");
+            assert_eq!(ask(&r, support, [1.86, 2.0]), Some(0.0), "{what} {a}");
+            assert_ne!(ask(&r, support, [1.0, 1.15]), Some(0.0), "{what} {a}");
+            // on the face's own surface no copy is left
+            assert_eq!(ask(&r, face, whole), Some(0.0), "{what} {a}");
+            // controls past the end, the curve short of it by a 40th of `a`
+            let near = rail([-a, 0.3 * a, 0.3 * a, -a]);
+            assert_eq!(ask(&near, support, whole), Some(0.0), "{what} {a}");
+        }
+        // past the end by more than a length there is no copy to name it on
+        assert_eq!(ask(&control(5.0), support, whole), None, "{what}");
     }
 }

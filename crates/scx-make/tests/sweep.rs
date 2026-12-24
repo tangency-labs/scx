@@ -9908,6 +9908,7 @@ fn a_tip_turned_in_place_records_how_far_its_edges_leave_their_walls() {
         (1000.0, 1.0, 1e-5),
         (1000.0, 0.3, 1.5e-5),
         (2.0, 0.05, 1e-5),
+        (2.0, 3.0, 3e-6),
     ] {
         let (s, c) = fmath::sin_cos(theta);
         let legs = |x: f64, toward: f64, foot: f64| {
@@ -10003,6 +10004,19 @@ fn short_tip(short: f64, theta: f64, legs: [bool; 2], y: f64, toward: f64) -> Br
 
 /// [`short_tip`] with the bend's start at `o`.
 fn short_tip_from(short: f64, theta: f64, legs: [bool; 2], o: Point3, toward: f64) -> Brep {
+    let points = [
+        [-4.0, -3.0],
+        [1.0, -3.0],
+        [2.0 - short, 0.0],
+        [1.0, 3.0],
+        [-4.0, 3.0],
+    ];
+    bar_from(&points, theta, legs, o, toward)
+}
+
+/// The bar of section `points` swept round a bend of radius 2 and turn `theta` starting at `o`, the
+/// axis at `x = 2` in the section, with the legs asked for, 10 long; `toward` -1 mirrors it.
+fn bar_from(points: &[[f64; 2]], theta: f64, legs: [bool; 2], o: Point3, toward: f64) -> Brep {
     let (s, c) = fmath::sin_cos(theta);
     let end = p3(o.x + toward * (2.0 - 2.0 * c), o.y, o.z + 2.0 * s);
     let mut pieces = vec![Piece::Arc {
@@ -10018,13 +10032,6 @@ fn short_tip_from(short: f64, theta: f64, legs: [bool; 2], o: Point3, toward: f6
         let to = p3(end.x + toward * 10.0 * s, o.y, end.z + 10.0 * c);
         pieces.push(line(end, to));
     }
-    let points = [
-        [-4.0, -3.0],
-        [1.0, -3.0],
-        [2.0 - short, 0.0],
-        [1.0, 3.0],
-        [-4.0, 3.0],
-    ];
     let mut seen: Vec<[f64; 2]> = points.iter().map(|p| [toward * p[0], p[1]]).collect();
     if toward < 0.0 {
         seen.reverse();
@@ -10039,7 +10046,7 @@ fn short_tip_from(short: f64, theta: f64, legs: [bool; 2], o: Point3, toward: f6
         &PLAIN,
         &mut PlainCx::new().cx(&doc()),
     )
-    .unwrap_or_else(|e| panic!("{short:e} {theta} {legs:?} from {o:?}: {e:?}"))
+    .unwrap_or_else(|e| panic!("{points:?} {theta} {legs:?} from {o:?}: {e:?}"))
     .body
 }
 
@@ -10536,4 +10543,142 @@ fn a_revolved_tip_put_on_the_axis_records_the_volume_it_gains() {
         assert_eq!(tip > 0.0, bound > 0.0);
         assert!(tip == 0.0 || off.abs() > 1e-6, "{off:e}");
     }
+}
+
+/// Row `PF7330`: a tip short of the axis of a turn near a half one, between two legs: their lines
+/// meet `e / cos(theta / 2)` from the axis, too far for one vertex (refused `TightArc`), so it
+/// stands at the foot of its places on the axis. The legs' edges leave their planes for it by up
+/// to `e`, and their records and the cones' say so. The pin builds the bar with 17 faces.
+#[test]
+fn a_tip_near_a_half_turn_stands_on_the_axis() {
+    for (short, theta) in [(3e-6, 3.0), (4.5e-6, 2.9), (3e-6, 3.1)] {
+        for (y, toward) in [(0.0, 1.0), (0.0, -1.0), (1000.0, 1.0)] {
+            let what = format!("{short:e} {theta} {y} {toward}");
+            let b = short_tip(short, theta, [true; 2], y, toward);
+            assert_full(&b, &what);
+            let on = |v: Point3| (v - p3(toward * 2.0, v.y, 0.0)).length() < 1e-12;
+            assert_eq!(b.vertices().filter(|v| on(v.point())).count(), 1, "{what}");
+            let (mut cones, mut planes) = (0, 0);
+            for (f, k, off, bound) in off_their_walls(&b) {
+                assert!(
+                    off <= bound + 1e-11,
+                    "{what}, {f:?} {k}: {off:e} of {bound:e}"
+                );
+                assert!(bound <= 1.01 * short, "{what}, {f:?} {k}: {bound:e}");
+                if bound > 0.3 * short {
+                    match b.face(f).unwrap().surface() {
+                        Surface::Cone(_) => cones += 1,
+                        _ => planes += 1,
+                    }
+                }
+            }
+            // two cones with two rims each; two planes on each leg, the rail and the rim of each
+            assert_eq!((cones, planes), (4, 8), "{what}");
+            // the section's area 6 (5 + 6) / 2 - 6 e / 2, its middle's distance from the axis
+            let points = [
+                [-4.0, -3.0],
+                [1.0, -3.0],
+                [2.0 - short, 0.0],
+                [1.0, 3.0],
+                [-4.0, 3.0],
+            ];
+            let [area, near, _] = about_line(&points, 2.0);
+            let want = 20.0 * area + theta * near;
+            let got = measure_to(&b, 1e-13).unwrap().volume;
+            assert!((got - want).abs() < 1e-9, "{what}: {got} of {want}");
+            let left: f64 = b.removed().iter().map(|r| r.bound).sum();
+            assert!(left > 0.0 && left < 1e-2, "{what}: {left:e}");
+        }
+    }
+}
+
+/// Row `PF7330`: the tip's lower side runs to 42 from the axis, rising by `rise`. Within the
+/// resolution it turns on its middle plane, which moves `theta rise l^2 / 12`, 0.004 mm3 (row
+/// `PF7446`): the tip's own allowance is 2e-4 at most, so only the side's record holds it. Over the
+/// resolution it is its cone, and the volume is exact.
+#[test]
+fn a_tip_near_a_half_turn_beside_a_nearly_square_side_records_what_its_plane_moves() {
+    let theta = 3.0;
+    let mut faults = Vec::new();
+    for (short, rise) in [(3e-6, 9e-6), (1e-6, 9e-6), (3e-6, 1.1e-5), (3e-6, 0.0)] {
+        for toward in [1.0, -1.0] {
+            let points = [[-40.0, -rise], [2.0 - short, 0.0], [1.0, 3.0], [-40.0, 3.0]];
+            let what = format!("{short:e} {rise:e} {toward}");
+            let b = bar_from(&points, theta, [true; 2], Point3::ORIGIN, toward);
+            assert_full(&b, &what);
+            let bad = violations(&b.edit(), Tolerance::default());
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+            for (f, k, off, bound) in off_their_walls(&b) {
+                if off > bound + 1e-11 {
+                    faults.push(format!("{what}, {f:?} {k}: {off:e} of {bound:e}"));
+                }
+            }
+            let [area, near, _] = about_line(&points, 2.0);
+            let truth = 20.0 * area + theta * near;
+            let mass = measure_to(&b, 1e-13).unwrap();
+            let (off, slack) = (
+                mass.volume - truth,
+                mass.error.volume + 32.0 * f64::EPSILON * truth,
+            );
+            let l = 42.0 - short;
+            let flat = rise > 0.0 && rise <= 1e-5;
+            let moved = if flat {
+                theta * rise * l * l / 12.0
+            } else {
+                0.0
+            };
+            let most = b.removed().iter().map(|r| r.bound).fold(0.0, f64::max);
+            // the side's own record holds it, not the sum's other terms
+            let held = (off + moved).abs() <= slack + 1e-3 * moved
+                && if flat {
+                    moved <= most && most <= 3.03 * moved
+                } else {
+                    most <= 3e-4
+                };
+            if !held {
+                faults.push(format!(
+                    "{what}: off {off:e} of {moved:e}, slack {slack:e}, {:?}",
+                    b.removed()
+                ));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// A half turn's legs run side by side: no point holds a tip short of its axis, whatever the legs.
+#[test]
+fn a_short_tip_is_refused_at_a_half_turn() {
+    let points = polygon(&[
+        [-4.0, -3.0],
+        [1.0, -3.0],
+        [2.0 - 3e-6, 0.0],
+        [1.0, 3.0],
+        [-4.0, 3.0],
+    ]);
+    let pieces = [
+        line(p3(0.0, 0.0, -10.0), p3(0.0, 0.0, 0.0)),
+        Piece::Arc {
+            centre: p3(2.0, 0.0, 0.0),
+            axis: unit(0.0, 1.0, 0.0),
+            start: p3(0.0, 0.0, 0.0),
+            angle: PI,
+        },
+        line(p3(4.0, 0.0, 0.0), p3(4.0, 0.0, -10.0)),
+    ];
+    let start = plain();
+    let at = p3(0.0, 0.0, -10.0);
+    let start = Frame::new(at, start.z().as_vec(), start.x().as_vec()).unwrap();
+    let made = sweep(
+        &region(&[points]),
+        &start,
+        &path(&pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    );
+    let e = made.map(|m| m.body.faces().len()).unwrap_err();
+    assert!(
+        matches!(e, MakeError::Refused(Refusal::TightArc { piece: 1, .. })),
+        "{e:?}"
+    );
 }

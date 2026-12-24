@@ -2,11 +2,12 @@
 //! What a failed node's kernel error names (row `PF5779`): the entities of its inputs the
 //! viewer marks, each in the input whose body holds it. One small case per kind of failure:
 //! a round and a chamfer too large for the step they run along, and a subtraction leaving a
-//! slab, and a bore leaving a wall, thinner than the resolution; and a blend refused at a
-//! corner.
+//! slab, and a wide bore leaving a wall, thinner than the resolution; and a blend refused at a
+//! corner. A narrower bore's walls are left out, and the result says so.
 
+use scx_brep::op::Removal;
 use scx_brep::{Brep, EdgeId, Entity, FaceId};
-use scx_lab::run::{Mode, NotMade, blend_targets, shown_body};
+use scx_lab::run::{Mode, NotMade, blend_targets, run_mode_body, shown_body};
 use scx_lab::{Point, load};
 
 /// A 2 x 2 x 1 block `a` with a 1 x 1 x 1 block `b` standing on the middle of its top (0.5
@@ -127,17 +128,64 @@ fn a_boolean_thinner_than_the_resolution_names_each_operands_face() {
     }
 }
 
-/// A 2 x 2 x 2 block bored through by a cylinder 2e-6 short of its sides' radius: the wall
-/// left at each side is thinner than the resolution, refused, naming a side of the block
-/// (node 0, a plane 1 from the axis) and the bore's wall (node 1, its cylinder).
-#[test]
-fn a_bore_leaving_a_wall_under_the_resolution_names_the_side_and_the_bore() {
-    let (case, fails) = failed(
-        "describe(\"wall\", \"a block bored to a wall under the resolution\");\n\
-         let a = box(frame([-1.0, -1.0, 0.0], [0.0, 0.0, 1.0]), 2.0, 2.0, 2.0);\n\
-         let b = cylinder(frame([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]), 0.999998, 4.0);\n\
+/// A block 2 high whose sides stand `r` from the axis, less a bore 2e-6 short of them.
+fn bored(r: f64) -> String {
+    format!(
+        "describe(\"wall\", \"a block bored to walls under the resolution\");\n\
+         let a = box(frame([{:?}, {:?}, 0.0], [0.0, 0.0, 1.0]), {:?}, {:?}, 2.0);\n\
+         let b = cylinder(frame([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]), {:?}, 4.0);\n\
          show(subtract(a, b));",
-    );
+        -r,
+        -r,
+        2.0 * r,
+        2.0 * r,
+        r - 2e-6
+    )
+}
+
+/// The wall left at each side of [`bored`]`(1)` is 2e-6 thin at the middle and reaches the
+/// resolution `z` a half width `w` from it, `w^2 = (1 - 2e-6)^2 - (1 - z)^2`: each is proved
+/// thinner than the resolution (row PF7222) and left out, so the four corner posts stand, and
+/// the result says so: four pieces opened, each `2 w` by 2 on its side. By hand the cut leaves
+/// `2 (4 - pi (1 - 2e-6)^2)` and the four strips 2.9867e-7 of it.
+#[test]
+fn a_bore_leaving_walls_under_the_resolution_leaves_the_posts_and_names_what_went() {
+    let case = load(&bored(1.0), &Point::new()).unwrap_or_else(|e| panic!("{}", e.message));
+    let (r, z) = (1.0 - 2e-6_f64, 1e-5);
+    let half = ((r - 1.0 + z) * (r + 1.0 - z)).sqrt();
+    let left = 2.0 * (4.0 - core::f64::consts::PI * r * r) - 2.9867e-7;
+    for mode in Mode::BOTH {
+        let (report, body) = run_mode_body(&case, mode);
+        let tag = format!("{mode:?}: {report:?}");
+        let body = body.unwrap_or_else(|| panic!("{tag}"));
+        assert!(report.findings.is_empty() && report.undecided == 0, "{tag}");
+        assert_eq!(report.warnings, ["FeatureRemoved"], "{tag}");
+        let (volume, _) = report.volume.unwrap_or_else(|| panic!("{tag}"));
+        assert!((volume - left).abs() < 1e-9, "{tag}: not {left}");
+        assert_eq!(body.regions().filter(|g| g.is_solid()).count(), 4, "{tag}");
+        assert_eq!(body.removed().len(), 4, "{tag}: {:?}", body.removed());
+        for gone in body.removed() {
+            assert_eq!(gone.how, Removal::Opened, "{tag}: {gone:?}");
+            let area = 4.0 * half;
+            assert!(
+                (gone.area - area).abs() < 1e-6 * area,
+                "{tag}: {gone:?}, {area}"
+            );
+            assert!(
+                (gone.bound - gone.area * z).abs() < 1e-12 * z,
+                "{tag}: {gone:?}"
+            );
+        }
+    }
+}
+
+/// The same wall in a bore of radius 200, whose strip is nearer the resolution at its ends
+/// than the bound's own rounding (docs/88 PF7222: proved to a radius between 120 and 150): it
+/// is refused, naming a side of the block (node 0, a plane 200 from the axis) and the bore's
+/// wall (node 1, its cylinder).
+#[test]
+fn a_wide_bore_leaving_a_wall_under_the_resolution_names_the_side_and_the_bore() {
+    let (case, fails) = failed(&bored(200.0));
     for (mode, e) in fails {
         let tag = format!("{mode:?}: {e:?}");
         assert_eq!(
@@ -150,7 +198,7 @@ fn a_bore_leaving_a_wall_under_the_resolution_names_the_side_and_the_bore() {
         };
         let block = body_of(&case, 0, mode);
         let (x, y) = (span(&block, *side, 0), span(&block, *side, 1));
-        let flat = |s: (f64, f64)| s.0 == s.1 && (s.0.abs() - 1.0).abs() < 1e-12;
+        let flat = |s: (f64, f64)| s.0 == s.1 && (s.0.abs() - 200.0).abs() < 1e-9;
         assert!(flat(x) != flat(y), "{tag}: {side} spans x {x:?}, y {y:?}");
         let tube = body_of(&case, 1, mode);
         let kind = tube

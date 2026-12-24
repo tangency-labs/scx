@@ -1194,8 +1194,11 @@ impl Series {
         Self::Trig([k0, k1, k2, z, z])
     }
 
-    /// `k` times the series.
+    /// `k` times the series; the series itself for one, with no rounding.
     fn scaled(&self, k: Ivl) -> Self {
+        if k == Ivl::from(1.0) {
+            return *self;
+        }
         match *self {
             Self::Poly(p) => Self::Poly(p.map(|x| x * k)),
             Self::Trig(p) => Self::Trig(p.map(|x| x * k)),
@@ -1261,13 +1264,96 @@ fn conic_series(curve: &Curve) -> Option<[Series; 3]> {
     ])
 }
 
-/// The local coordinates of a curve point and the squares the closed forms take.
+/// Where a kind's distance is measured from: a centre or an origin, and the line along the frame's
+/// `z` through it.
+///
+/// A frame keeps axes some roundings off unit and square, and coordinates along them are lengths of
+/// another shape: `2^20` up a cylinder's axis, an `x` leaning `2^-51` along it moves the wall by
+/// 4.7e-10. So `x` and `y` are not read, and the length of `z` is divided out: every distance is one
+/// in space, as [`curve_point_past`] compares it.
+#[derive(Clone, Copy, Debug)]
+struct About {
+    o: Point3,
+    z: Vec3,
+    /// [`radii`], and one over the square of the length they carry.
+    radii: [Vec3; 3],
+    over: Ivl,
+    /// One over the length of `z`.
+    unit: Ivl,
+}
+
+impl About {
+    fn new(kind: Kind, axes: &Axes) -> Self {
+        let one = Ivl::from(1.0);
+        let over = one.div_ulp(exact_dot(axes.z, axes.z).enclosed());
+        let ball = matches!(kind, Kind::Sphere { .. });
+        Self {
+            o: axes.o,
+            z: axes.z,
+            radii: radii(kind, axes.z),
+            over: if ball { one } else { over },
+            unit: if over == one { one } else { over.sqrt_ulp() },
+        }
+    }
+
+    /// The local coordinates of a point `d` from the origin.
+    fn loc(&self, d: [Jet2; 3]) -> Loc {
+        let along = |w: Vec3| {
+            let [x, y, z] = d;
+            let by = |j: Jet2, c: f64| {
+                let c = Ivl::from(c);
+                Jet2::new(j.f * c, j.d1 * c, j.d2 * c)
+            };
+            by(x, w.x) + by(y, w.y) + by(z, w.z)
+        };
+        let z = times(along(self.z), self.unit);
+        let [x, y, w] = self.radii.map(along);
+        let rr = times(x * x + y * y + w * w, self.over);
+        Loc {
+            z,
+            rr,
+            q: rr + z * z,
+            plane: None,
+        }
+    }
+}
+
+/// The directions the squares of whose coordinates sum to the squared distance from a sphere's
+/// centre, those of space, or from the axis along `z`: the rows of `v x z`, which sum to it times
+/// `z . z`.
+fn radii(kind: Kind, z: Vec3) -> [Vec3; 3] {
+    if matches!(kind, Kind::Sphere { .. }) {
+        return [Vec3::X, Vec3::Y, Vec3::Z];
+    }
+    [
+        Vec3::new(0.0, z.z, -z.y),
+        Vec3::new(-z.z, 0.0, z.x),
+        Vec3::new(z.y, -z.x, 0.0),
+    ]
+}
+
+/// `a . b`, exactly.
+fn exact_dot(a: Vec3, b: Vec3) -> Expansion {
+    let by = |p: f64, q: f64| <Expansion as Exact>::of(p).times(&<Expansion as Exact>::of(q));
+    by(a.x, b.x).plus(&by(a.y, b.y)).plus(&by(a.z, b.z))
+}
+
+/// `j` times `k`; `j` itself for one, with no rounding.
+fn times(j: Jet2, k: Ivl) -> Jet2 {
+    if k == Ivl::from(1.0) {
+        return j;
+    }
+    Jet2::new(j.f * k, j.d1 * k, j.d2 * k)
+}
+
+/// The local coordinates of a curve point and the squares the closed forms take, lengths in space
+/// ([`About`]).
 #[derive(Clone, Copy, Debug)]
 struct Loc {
     z: Jet2,
-    /// `x^2 + y^2`.
-    qxy: Jet2,
-    /// `x^2 + y^2 + z^2`.
+    /// The squared distance from the axis, or from a sphere's centre.
+    rr: Jet2,
+    /// `rr + z^2`: from the origin, for a kind with an axis.
     q: Jet2,
     /// The curve's coordinates across the axis in a plane through it ([`Plane`]).
     plane: Option<Plane<Jet2>>,
@@ -1288,26 +1374,20 @@ struct Plane<T> {
 enum Source<'a> {
     Series {
         z: Series,
-        qxy: Series,
+        rr: Series,
         q: Series,
         plane: Option<Box<Plane<Series>>>,
     },
     Jet {
         curve: &'a Curve,
-        axes: Axes,
+        about: About,
     },
 }
 
 impl<'a> Source<'a> {
-    fn new(curve: &'a Curve, axes: Axes) -> Self {
-        let dot = |v: [Ivl; 3], w: Vec3| {
-            v[0] * Ivl::from(w.x) + v[1] * Ivl::from(w.y) + v[2] * Ivl::from(w.z)
-        };
-        let o = [
-            Ivl::from(axes.o.x),
-            Ivl::from(axes.o.y),
-            Ivl::from(axes.o.z),
-        ];
+    fn new(curve: &'a Curve, kind: Kind, about: About) -> Self {
+        let dot = |v: [Ivl; 3], w: [Ivl; 3]| v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
+        let o = [about.o.x, about.o.y, about.o.z].map(Ivl::from);
         let at = |t: Ivl| ivl3(curve.point_over(t));
         // The coefficient vectors, each an enclosure from the curve's own formula at exact or
         // enclosed parameters (a line is affine, a circle or ellipse `c + a cos + b sin`).
@@ -1323,56 +1403,64 @@ impl<'a> Source<'a> {
             _ => None,
         };
         let Some((trig, [c, a, b])) = coeffs else {
-            return Self::Jet { curve, axes };
+            return Self::Jet { curve, about };
         };
-        let along = |w: Vec3| {
+        let along = |w: [Ivl; 3]| {
             let k = [dot(c, w), dot(a, w), dot(b, w)];
             if trig {
-                let z = Ivl::from(0.0);
-                Series::Trig([k[0], k[1], k[2], z, z])
+                Series::trig(k[0], k[1], k[2])
             } else {
                 Series::Poly(k)
             }
         };
-        let (x, y, z) = (along(axes.x), along(axes.y), along(axes.z));
-        let qxy = x.times(&x).plus(&y.times(&y));
-        let q = qxy.plus(&z.times(&z));
-        // `e`: the widest of the coefficient vectors across the axis, so a curve in a plane
-        // through the axis has `off` zero to rounding; divided by its enclosed length, so
-        // `along^2 + off^2` encloses `x^2 + y^2` (any `e` is sound, a poor one only loose).
+        let z = along(vec3(about.z)).scaled(about.unit);
+        let [x, y, w] = about.radii.map(|w| {
+            let x = along(vec3(w));
+            x.times(&x)
+        });
+        let rr = x.plus(&y).plus(&w).scaled(about.over);
+        let q = rr.plus(&z.times(&z));
+        // `e`: along the part across the axis of the widest there of the coefficient vectors, so a
+        // curve in a plane through the axis has `off` zero to rounding. `(k x z) x z` over its
+        // enclosed length is square to `z` whatever the first product rounds to; the other
+        // direction is `e x z`. So `along^2 + off^2` encloses `rr` (any `e` is sound, a poor one
+        // only loose).
+        // perf: for the kinds that read it alone ([`Kind::planar`], [`Kind::cone_planar`]).
+        let reads = matches!(kind, Kind::Cone { .. } | Kind::Torus { .. });
         let wide = [c, a, b]
-            .map(|k| (dot(k, axes.x).mid(), dot(k, axes.y).mid()))
+            .map(|k| Vec3::new(k[0].mid(), k[1].mid(), k[2].mid()).cross(about.z))
             .into_iter()
-            .max_by(|p, q| (p.0 * p.0 + p.1 * p.1).total_cmp(&(q.0 * q.0 + q.1 * q.1)));
-        let plane = wide.and_then(|(ex, ey)| {
-            let (ex, ey) = (Ivl::from(ex), Ivl::from(ey));
-            let len = (ex * ex + ey * ey).sqrt();
+            .max_by(|p, q| p.length_squared().total_cmp(&q.length_squared()))
+            .filter(|_| reads);
+        let plane = wide.and_then(|k| {
+            let [u, v, w] = about.radii.map(|r| exact_dot(k, r).enclosed());
+            let len = (u * u + v * v + w * w).sqrt();
             (len.lo > 0.0).then(|| {
-                let (ex, ey) = (ex / len, ey / len);
+                let e = [u / len, v / len, w / len];
                 Box::new(Plane {
-                    along: x.scaled(ex).plus(&y.scaled(ey)),
-                    off: y.scaled(ex).plus(&x.scaled(Ivl::from(0.0) - ey)),
+                    along: along(e),
+                    off: along(about.radii.map(|r| dot(e, vec3(r)))).scaled(about.unit),
                 })
             })
         });
-        Self::Series { z, qxy, q, plane }
+        Self::Series { z, rr, q, plane }
     }
 
-    /// Whether a conic's series loses more than half its digits to cancellation in `x^2 +
-    /// y^2` at `t`: a circle far larger than its distance from the axis (a short arc of a
+    /// Whether a conic's series loses more than half its digits to cancellation in the
+    /// squared distance from the axis at `t`: a circle far larger than its distance from the axis (a short arc of a
     /// 7000 mm circle along a 0.2 mm cylinder) sums terms of `R^2` to `rho^2`, so its
     /// brackets cannot narrow past about `eps R^2 / rho` (PF2034), where the curve's own jet,
     /// whose coordinates are `rho` to `eps R`, can. Lines are not asked: their cancellation
     /// at the axis is the plane coordinates' ([`Kind::cone_planar`]).
     fn cancels(&self, t: f64) -> bool {
         let Self::Series {
-            qxy: qxy @ Series::Trig(_),
+            rr: rr @ Series::Trig(_),
             ..
         } = self
         else {
             return false;
         };
-        let f = qxy.jet(Ivl::from(t)).f;
+        let f = rr.jet(Ivl::from(t)).f;
         // NaN (an enclosure that holds nothing) cancels too.
         let kept = f.hi - f.lo <= f.mag() * f64::EPSILON.sqrt();
         !kept
@@ -1391,42 +1479,30 @@ impl<'a> Source<'a> {
 
     fn loc(&self, t: Ivl) -> Loc {
         match self {
-            Self::Series { z, qxy, q, plane } => Loc {
+            Self::Series { z, rr, q, plane } => Loc {
                 z: z.jet(t),
-                qxy: qxy.jet(t),
+                rr: rr.jet(t),
                 q: q.jet(t),
                 plane: plane.as_ref().map(|p| Plane {
                     along: p.along.jet(t),
                     off: p.off.jet(t),
                 }),
             },
-            Self::Jet { curve, axes } => {
+            Self::Jet { curve, about } => {
                 // `C''` over a piece met with its centred form, as the NURBS gap fields take it
                 // (research 80, EC2d; PF2338): the basis form of a NURBS curve's `C''` over a
                 // piece far shorter than its span is as wide as its control points over the
                 // span squared, and the chord bound on the gap scales with it (SD242). A point
                 // is read as it is.
                 let j = nurbs::jet2_centred(curve, t);
-                let o = [
-                    Ivl::from(axes.o.x),
-                    Ivl::from(axes.o.y),
-                    Ivl::from(axes.o.z),
-                ];
+                let o = [about.o.x, about.o.y, about.o.z].map(Ivl::from);
                 let d = sub3(ivl3(j.point), o);
                 let (d1, d2) = (ivl3v(j.d[0]), ivl3v(j.d[1]));
-                let along = |w: Vec3| {
-                    let w = [Ivl::from(w.x), Ivl::from(w.y), Ivl::from(w.z)];
-                    let dot = |v: [Ivl; 3]| v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
-                    Jet2::new(dot(d), dot(d1), dot(d2))
-                };
-                let (x, y, z) = (along(axes.x), along(axes.y), along(axes.z));
-                let qxy = x * x + y * y;
-                Loc {
-                    z,
-                    qxy,
-                    q: qxy + z * z,
-                    plane: None,
-                }
+                about.loc([
+                    Jet2::new(d[0], d1[0], d2[0]),
+                    Jet2::new(d[1], d1[1], d2[1]),
+                    Jet2::new(d[2], d1[2], d2[2]),
+                ])
             }
         }
     }
@@ -1466,15 +1542,14 @@ impl Kind {
     fn dist(self, l: &Loc) -> Dist {
         match self {
             Self::Plane => Dist::Exact(l.z),
-            Self::Sphere { r } => Dist::Exact(l.q.sqrt() - Jet2::lift(r)),
-            Self::Cylinder { r } => Dist::Exact(l.qxy.sqrt() - Jet2::lift(r)),
+            Self::Sphere { r } | Self::Cylinder { r } => Dist::Exact(l.rr.sqrt() - Jet2::lift(r)),
             Self::Torus { major, minor } => {
-                let rho = l.qxy.sqrt();
+                let rho = l.rr.sqrt();
                 let tube = l.q - rho.scale(2.0 * major) + Jet2::lift(major * major);
                 Dist::Exact(tube.sqrt() - Jet2::lift(minor))
             }
             Self::Cone { r, k } => {
-                let rho = l.qxy.sqrt();
+                let rho = l.rr.sqrt();
                 let s = (1.0 + k * k).sqrt();
                 let perp = (rho - Jet2::lift(r) - l.z.scale(k)) / Jet2::lift(s);
                 let v = ((rho - Jet2::lift(r)).scale(k) + l.z) / Jet2::lift(k * k + 1.0);
@@ -1937,12 +2012,205 @@ pub fn curve_surface_gap_then(
         let a = met(first)?;
         return Ok((a, if carry_on(a) { Some(met(then)?) } else { None }));
     }
-    let src = Source::new(curve, axes);
+    let about = About::new(kind, &axes);
+    let src = Source::new(curve, kind, about);
     let alt = src
         .cancels(lo + (hi - lo) / 2.0)
-        .then_some(Source::Jet { curve, axes });
+        .then_some(Source::Jet { curve, about });
     let field = ToSurface { src, alt, kind };
     staged(field, &cuts, (first, then, carry_on), 0.0, budget, stop)
+}
+
+/// The distances of `curve` from `surface` (the kind's whole surface) at the two ends of `over`, where
+/// the largest over all of `over` is proved to be at one of them; `None` where it is not proved,
+/// and [`curve_surface_gap`] answers.
+///
+/// Proved from the derivative of the signed distance, enclosed over the whole of `over` with its
+/// rounding: where it is nowhere negative or nowhere positive the signed distance only grows or only
+/// falls, so its size is largest at an end, a crossing between them or not. No turning point is
+/// looked for, so none can be missed; a turn, or an enclosure too wide to tell, is `None`. Each end is
+/// a bracket of its own: near an allowance the caller sees which end is not decided, where the one
+/// bracket of the search does not say.
+///
+/// `None` too for the pairs [`curve_surface_gap`] reads in closed form (a line against a plane, a sphere or
+/// a cylinder, a circle square to a cylinder), whose brackets are the narrower; for a NURBS or
+/// procedural surface; and where a knot lies inside `over`.
+///
+/// perf: [`CLOSED_FORM_POINTS`] budget units: one enclosure over `over`, one at each end where that proves
+/// it.
+///
+/// # Errors
+///
+/// [`GapError::Undecided`] when the budget runs out or `stop` is set; [`GapError::NotFinite`] for an
+/// infinite range.
+pub fn curve_surface_end_gaps(
+    curve: &Curve,
+    over: &Extent1d,
+    surface: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Bracket; 2]>, GapError> {
+    let (lo, hi) = range(over)?;
+    let Some((kind, axes)) = kind_of(surface) else {
+        return Ok(None);
+    };
+    if line_closed_form_applies(curve, kind)
+        || square_circle_applies(curve, kind, &axes)
+        || knots3(curve).iter().any(|&k| lo < k && k < hi)
+    {
+        return Ok(None);
+    }
+    let undecided = |why| GapError::Undecided {
+        reached: Bracket {
+            lower: 0.0,
+            upper: f64::INFINITY,
+        },
+        why,
+    };
+    stop.check().map_err(|_| undecided(Short::Stopped))?;
+    budget
+        .charge(1)
+        .map_err(|e| undecided(Short::Exhausted(e)))?;
+    let about = About::new(kind, &axes);
+    let src = Source::new(curve, kind, about);
+    let alt = src
+        .cancels(lo + (hi - lo) / 2.0)
+        .then_some(Source::Jet { curve, about });
+    let field = ToSurface { src, alt, kind };
+    let one_way = |src: &Source<'_>| {
+        let d = match kind.dist(&src.loc(Ivl::new(lo, hi))) {
+            Dist::Exact(g) => g.d1,
+            // Off the nappe's own feet the distance is the apex's.
+            Dist::Cone { perp, w, .. } if w.lo > 0.0 => perp.d1,
+            Dist::Cone { .. } => return false,
+        };
+        d.is_finite() && (d.lo >= 0.0 || d.hi <= 0.0)
+    };
+    if !(one_way(&field.src) || field.alt.as_ref().is_some_and(one_way)) {
+        return Ok(None);
+    }
+    let (a, _) = field.at(lo, budget, stop).map_err(undecided)?;
+    let (b, _) = field.at(hi, budget, stop).map_err(undecided)?;
+    Ok(Some([a, b]))
+}
+
+/// Whether the point of `curve` at `t` is farther than `within` from `surface` (the kind's whole
+/// surface): the comparison of an end that [`curve_surface_end_gaps`]'s bracket leaves open. For a circle or an
+/// ellipse against a plane, a sphere or a cylinder; `None` for any other pair, and where this
+/// reading too leaves it open.
+///
+/// The surface is the kind's own point set: at the radius from the centre, or from the line along the
+/// frame's `z`, or square to it at the origin, distances measured in space, as the gap search
+/// measures them ([`About`]). The frame's axes are not taken for unit or square: a sphere is read in
+/// the coordinates of space, and `z` is divided out.
+///
+/// Read from the stored numbers, summed exactly from the surface's origin on, so neither the
+/// roundings of a double nor the place of the two in space is in it: only the sine and cosine
+/// round, at `2^-150`, and what is dropped of a coordinate past its three leading doubles. A
+/// point at `within` exactly is not past it.
+///
+/// perf: a sine and a cosine at 256 bits and some hundred exact sums, for an end at the
+/// allowance to rounding alone.
+#[must_use]
+pub fn curve_point_past(curve: &Curve, t: f64, surface: &Surface, within: f64) -> Option<bool> {
+    let (kind, axes) = kind_of(surface)?;
+    let (frame, a, b, sense) = match curve {
+        Curve::Circle(c) => (c.frame(), c.radius(), c.radius(), c.sense()),
+        Curve::Ellipse(c) => (c.frame(), c.semi_x(), c.semi_y(), c.sense()),
+        _ => return None,
+    };
+    if !(t.is_finite() && within.is_finite()) {
+        return None;
+    }
+    let (a, b) = (a.mm(), b.mm() * sense.sign());
+    let of = <Expansion as Exact>::of;
+    let sum = |v: [f64; 3]| v.iter().fold(of(0.0), |s, &x| s.plus(&of(x)));
+    let (sin, cos) = fmath::sin_cos_terms(t);
+    let (sin, cos) = (sum(sin).times(&of(b)), sum(cos).times(&of(a)));
+    let dot = |v: [Expansion; 3], w: Vec3| {
+        let [x, y, z] = v;
+        x.times(&of(w.x))
+            .plus(&y.times(&of(w.y)))
+            .plus(&z.times(&of(w.z)))
+    };
+    let (o, about) = (frame.origin(), axes.o);
+    let from = [
+        <Expansion as Exact>::difference(o.x, about.x),
+        <Expansion as Exact>::difference(o.y, about.y),
+        <Expansion as Exact>::difference(o.z, about.z),
+    ];
+    let plain = |v: Vec3| [of(v.x), of(v.y), of(v.z)];
+    let (ex, ey) = (plain(frame.x().as_vec()), plain(frame.y().as_vec()));
+    // `2^-140`, over every relative rounding below.
+    let eps = fmath::powi(2.0, -140);
+    // A coordinate along `w`, and how far it may be off: the sine's and cosine's share, and
+    // what its three leading doubles leave.
+    let along = |w: Vec3| {
+        let whole = dot(from.clone(), w)
+            .plus(&dot(ex.clone(), w).times(&cos))
+            .plus(&dot(ey.clone(), w).times(&sin));
+        let (mut kept, mut rest) = (of(0.0), whole);
+        for _ in 0..3 {
+            let head = of(rest.quotient(&of(1.0)));
+            (kept, rest) = (kept.plus(&head), rest.minus(&head));
+        }
+        let dropped = if rest.sign() == 0 {
+            0.0
+        } else {
+            kept.enclosed().mag() * eps
+        };
+        let turned = if t == 0.0 {
+            0.0
+        } else {
+            2.0 * (a + b.abs()) * eps
+        };
+        (kept, dropped + turned)
+    };
+    // Whether `f`, off by `err` at most, is above zero.
+    let above = |f: &Expansion, err: f64| {
+        let v = f.enclosed();
+        if v.lo > err {
+            Some(true)
+        } else if v.hi < -err {
+            Some(false)
+        } else {
+            (err == 0.0).then(|| f.sign() > 0)
+        }
+    };
+    // No distance is under zero.
+    if within < 0.0 {
+        return Some(true);
+    }
+    // The distance from the plane, the centre or the axis, squared, is the sum of the squares of the
+    // coordinates along these, over `scale`, the square of the length of `z` where they carry it:
+    // the plane's is along `z`, and the cylinder's are the parts of the product with `z`.
+    let z = axes.z;
+    let (r, coordinates, scale) = match kind {
+        Kind::Plane => (0.0, vec![z], exact_dot(z, z)),
+        Kind::Sphere { r } => (r, radii(kind, z).to_vec(), of(1.0)),
+        Kind::Cylinder { r } => (r, radii(kind, z).to_vec(), exact_dot(z, z)),
+        Kind::Cone { .. } | Kind::Torus { .. } => return None,
+    };
+    let (mut square, mut err) = (of(0.0), 0.0);
+    for w in coordinates {
+        let (x, off) = along(w);
+        // `(x + e)^2 - x^2` for `|e| <= off`, doubled over its own rounding.
+        err += 2.0 * off * (2.0 * x.enclosed().mag() + off);
+        square = square.plus(&x.times(&x));
+    }
+    let far = of(r).plus(&of(within));
+    let past = above(&square.minus(&far.times(&far).times(&scale)), err);
+    let near = of(r).minus(&of(within));
+    let short = if near.sign() > 0 {
+        above(&near.times(&near).times(&scale).minus(&square), err)
+    } else {
+        Some(false)
+    };
+    match (past, short) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
 }
 
 /// A number [`line_closed_form`] reads its gap in: an interval (cheap, the rounding of each
@@ -2026,8 +2294,7 @@ fn square_circle_applies(curve: &Curve, kind: Kind, axes: &Axes) -> bool {
 /// Two cylinders overlapping by the zone (acid-4 stage 4) leave the arcs of one's rims
 /// inside the lens `1.0000000003e-5` off the other's wall, under an allowance `1.4e-13`
 /// past it; the search's enclosure of `rho^2` at that scale is `3e-13` wide and cannot
-/// decide it. Here, in the cylinder's axes (read as exact, as [`line_closed_form`] reads
-/// them), the circle's point at `t` is `p(t) = C + cos t U + sin t V` across the axis: `C`
+/// decide it. Here, across the cylinder's axis ([`About`]), the circle's point at `t` is `p(t) = C + cos t U + sin t V` across the axis: `C`
 /// its centre's offset, `U` and `V` its frame's x and y scaled by its radius and sense
 /// (`R` long, square, to the frame's rounding). So `rho^2 = |C|^2 + R^2 + e(t) + 2 h(t)`,
 /// with `e` the frame's defect, everywhere within
@@ -2052,24 +2319,27 @@ fn square_circle_closed_form(
     };
     let f = circle.frame();
     let rad = circle.radius().mm();
-    let across = |v: [Ivl; 3]| {
-        let on = |w: Vec3| v[0] * Ivl::from(w.x) + v[1] * Ivl::from(w.y) + v[2] * Ivl::from(w.z);
-        [on(axes.x), on(axes.y)]
+    let about = About::new(kind, axes);
+    // One ulp outward for each step and none for an exact zero or one: along an axis of space
+    // the third coordinate, zero, then widens nothing.
+    let dot = |a: [Ivl; 3], b: [Ivl; 3]| {
+        let [x, y, z] = each(a, b, Ivl::mul_ulp);
+        x.add_ulp(y).add_ulp(z)
     };
+    let across = |v: [Ivl; 3]| about.radii.map(|w| dot(v, vec3(w)).mul_ulp(about.unit));
     let rel = |p: Point3<Ivl>| {
         across([
-            p.x - Ivl::from(axes.o.x),
-            p.y - Ivl::from(axes.o.y),
-            p.z - Ivl::from(axes.o.z),
+            p.x.sub_ulp(Ivl::from(axes.o.x)),
+            p.y.sub_ulp(Ivl::from(axes.o.y)),
+            p.z.sub_ulp(Ivl::from(axes.o.z)),
         ])
     };
-    let lift = |w: Vec3, k: f64| [w.x, w.y, w.z].map(|x| Ivl::from(x) * Ivl::from(k));
+    let lift = |w: Vec3, k: f64| [w.x, w.y, w.z].map(|x| Ivl::from(x).mul_ulp(Ivl::from(k)));
     let q = f.origin();
     let c = rel(Point3::new(Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z)));
     let u = across(lift(f.x().as_vec(), rad));
     let v = across(lift(f.y().as_vec(), rad * circle.sense().sign()));
-    let dot = |a: [Ivl; 2], b: [Ivl; 2]| a[0] * b[0] + a[1] * b[1];
-    let rr = Ivl::from(rad) * Ivl::from(rad);
+    let rr = Ivl::from(rad).mul_ulp(Ivl::from(rad));
     let delta = (dot(u, u) - rr).mag() + (dot(v, v) - rr).mag() + 2.0 * dot(u, v).mag();
     let delta = round_up(delta * (1.0 + f64::EPSILON));
     let delta = Ivl::new(-delta, delta);
@@ -2158,11 +2428,12 @@ const CLOSED_FORM_POINTS: u64 = 3;
 /// units of its own last place, and in intervals about as wide as the search's floor, at a
 /// fraction of its cost. A plane's height `z` is affine along the line, so its largest `|z|`
 /// is at an end. A sphere's distance from its centre (world coordinates: no frame) and a
-/// cylinder's from its axis (its frame's `x` and `y`, read as exact, as the kinds' closed
-/// forms read them) are `rho = |c + a t|`, convex in `t`: `rho - r` is largest at an end and
+/// cylinder's from its axis (the product with its frame's `z`, [`radii`]) are `rho = |c + a t|`, convex in `t`: `rho - r` is largest at an end and
 /// least at `t* = -c.a / a.a` where that lies inside, `rho^2 = (c.c a.a - (c.a)^2) / a.a`
 /// there. Each `rho - r` is read as `(rho^2 - r^2) / (rho + r)`, the numerator in `N`, so in
-/// exact sums a gap far below `r` keeps its digits. The gap is the larger of the largest
+/// exact sums a gap far below `r` keeps its digits. A plane's and a cylinder's lengths come out
+/// `|z|` times those in space and are divided by it where the stored `z` is not exactly unit
+/// ([`About`]). The gap is the larger of the largest
 /// `rho - r` and the largest `r - rho`.
 fn line_closed_form<N: Exact>(
     curve: &Curve,
@@ -2185,23 +2456,38 @@ fn line_closed_form<N: Exact>(
             .plus(&v[1].times(&N::of(w.y)))
             .plus(&v[2].times(&N::of(w.z)))
     };
+    // `z . z` where it is not 1 exactly: the plane's and the cylinder's lengths below are `|z|`
+    // times those in space.
+    let z = axes.z;
+    let squared = || {
+        let one = <Expansion as Exact>::of(1.0);
+        let off = exact_dot(z, z).minus(&one);
+        (off.sign() != 0).then(|| on(z, &[N::of(z.x), N::of(z.y), N::of(z.z)]))
+    };
+    let in_space = |b: Bracket, zz: Option<N>| match zz {
+        None => Some(b),
+        Some(zz) => {
+            let b = Ivl::new(b.lower, b.upper).div_ulp(zz.enclosed().sqrt_ulp());
+            Bracket::new(b.lo.max(0.0), b.hi)
+        }
+    };
     let b = match kind {
         Kind::Plane => {
-            let (c, a) = (on(axes.z, &rel), on(axes.z, &dir));
+            let (c, a) = (on(z, &rel), on(z, &dir));
             let z = |t: f64| c.plus(&a.times(&N::of(t))).enclosed();
             let (za, zb) = (z(lo), z(hi));
             if !(za.is_finite() && zb.is_finite()) {
                 return None;
             }
-            Bracket::new(za.mig().max(zb.mig()), za.mag().max(zb.mag()))
+            let b = Bracket::new(za.mig().max(zb.mig()), za.mag().max(zb.mag()))?;
+            in_space(b, squared())
         }
-        Kind::Sphere { r } => radial(&rel, &dir, r, (lo, hi)),
-        Kind::Cylinder { r } => radial(
-            &[on(axes.x, &rel), on(axes.y, &rel)],
-            &[on(axes.x, &dir), on(axes.y, &dir)],
-            r,
-            (lo, hi),
-        ),
+        Kind::Sphere { r } => radial(&rel, &dir, r, None, (lo, hi)),
+        Kind::Cylinder { r } => {
+            let (zz, rows) = (squared(), radii(kind, z));
+            let (c, a) = (rows.map(|w| on(w, &rel)), rows.map(|w| on(w, &dir)));
+            in_space(radial(&c, &a, r, zz.as_ref(), (lo, hi))?, zz)
+        }
         Kind::Cone { .. } | Kind::Torus { .. } => None,
     }?;
     b.upper.is_finite().then_some(b)
@@ -2210,15 +2496,24 @@ fn line_closed_form<N: Exact>(
 /// [`line_closed_form`]'s gap of `rho = |c + a t|` from `r` over `[lo, hi]`, or `None` where
 /// an enclosure is not finite. Where the sign that places `t*` inside or outside the range
 /// is not decided, or `a.a` may be zero (in intervals), the least is read over the whole
-/// range at once.
-fn radial<N: Exact>(c: &[N], a: &[N], r: f64, (lo, hi): (f64, f64)) -> Option<Bracket> {
+/// range at once. With `scale`, `c` and `a` are its square root times as long as in space, and
+/// so is the gap returned.
+fn radial<N: Exact>(
+    c: &[N],
+    a: &[N],
+    r: f64,
+    scale: Option<&N>,
+    (lo, hi): (f64, f64),
+) -> Option<Bracket> {
     let dot = |u: &[N], v: &[N]| {
         u.iter()
             .zip(v)
             .fold(N::of(0.0), |s, (p, q)| s.plus(&p.times(q)))
     };
-    let r_ = Ivl::from(r);
-    let r2 = N::of(r).times(&N::of(r));
+    let (mut r_, mut r2) = (Ivl::from(r), N::of(r).times(&N::of(r)));
+    if let Some(s) = scale {
+        (r_, r2) = (r_ * s.enclosed().sqrt(), r2.times(s));
+    }
     // `rho - r` at `t`: `(rho^2 - r^2) / (rho + r)`.
     let at = |t: f64| {
         let tt = N::of(t);

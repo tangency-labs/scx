@@ -32,7 +32,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-use super::field::{bounds, grow, slack, within};
+use super::field::{bounds, grow, leans, slack, within};
 use super::implicit::Implicit;
 use super::net::Net;
 use super::pieces::breaks;
@@ -269,7 +269,9 @@ fn affine(
     }))
 }
 
-/// Whether every Bézier cell of `ns` over `ne` is proved within the coincidence of `form`.
+/// Whether every Bézier cell of `ns` over `ne` is proved within the coincidence of `form`, and
+/// none proved to stand at an angle to it ([`leans`], row PF7642): a strip no wider across its
+/// lean than the coincidence allows lies within it at any angle.
 fn lies_on(
     ns: &Surface,
     ne: &Extent2d,
@@ -294,8 +296,9 @@ fn lies_on(
                 let net = Net::of(ns, &uv)?;
                 let g = form.field(&net)?;
                 let wk = net.weight_power(form.degree())?;
-                let b = bounds(form, &ns.box_over(uv)?, &net, tol)?;
-                Some(within(&g, &wk, b.coincident))
+                let bbox = ns.box_over(uv)?;
+                let b = bounds(form, &bbox, &net, tol)?;
+                Some(within(&g, &wk, b.coincident) && !leans(ns, form, uv, &bbox, tol))
             });
             if on != Some(true) {
                 return Ok(false);

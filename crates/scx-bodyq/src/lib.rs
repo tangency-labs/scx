@@ -280,8 +280,8 @@ pub use pick_points::{PickRule, PointPicks, Tie, apart as pick_apart, pick_by_po
 pub use planes_flush::{faces_flush_with, planes_flush};
 pub use project::{OnFace, STEPS, project_curve_onto_body};
 pub use pull_side::{
-    Catch, Lie, NormalsPast, OnPullPlane, Pull, PullFacts, TangentFace, faces_on_pull_plane,
-    normals_past, pull_side_facts,
+    Catch, Lie, NormalsPast, OnPullPlane, Pull, PullFacts, TangentFace, Unresolved, UnresolvedFace,
+    faces_on_pull_plane, normals_past, pull_side_facts,
 };
 pub use range_along::{box_along, face_range_along};
 pub use rays::RAYS;

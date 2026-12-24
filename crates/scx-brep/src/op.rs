@@ -1272,6 +1272,25 @@ pub enum WarningKind {
         /// How far the end moved, at most.
         by: Mm,
     },
+    /// A chamfer or round took a stretch out of an edge nobody picked and so parted what is left
+    /// of it into separate pieces (row `PF6853`, ruling D109: a blend that breaks out through an
+    /// edge is built). One for each stretch; the entity is the edge of the result before it,
+    /// along the edge cut. The edge is read through seams' vertices and splits. One taken away
+    /// whole, shortened to one of its ends, or closed and left as one arc (a hole's rim a round
+    /// runs over) is not named.
+    BlendCutEdge {
+        /// The edge cut, an edge of the body as given.
+        edge: EdgeId,
+        /// Where it stops on either side of the stretch, x, y and z, in the order it runs:
+        /// vertices of the result.
+        at: [[Mm; 3]; 2],
+    },
+    /// The operation's budget ran out while its finished blend was read for edges it cuts in two
+    /// ([`WarningKind::BlendCutEdge`]): the blend is complete, and whether it parts an edge nobody
+    /// picked is not known (row `PF6853`). One for the operation; the entity is the edge of the
+    /// body as given the read had come to, which may be gone from the result. It and the edges
+    /// after it were not checked; what was found before it is named as usual.
+    BlendCutsUnread,
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
     /// The entity was identified with one of the other operand within coincidence.
@@ -1345,6 +1364,14 @@ pub enum WarningKind {
     /// whose walls just meet, the cavity flat (row `PF3289`). With a face open, each open
     /// face is named instead ([`NotHonoured::ShellCavityGone`], [`NotHonoured::ShellWallsMeet`]).
     CavityGone,
+    /// A cylinder round asked open in a shell went all the way across: the walls beside it are so
+    /// thick that they meet each other before either reaches the round, and each ends square
+    /// where the round begins. Under that thickness each wall runs on to the round and leaves a
+    /// strip of it standing, so the opening jumps there: for a quarter round of radius `r`
+    /// between equal walls at `r (1 - 1 / sqrt 2)`. The entity is the face asked open (of the
+    /// operand; its id may be gone from the result), each piece of a split round named (row
+    /// `PF7356`).
+    RoundOpenedAcross,
     /// The entity is a pick of the operation's ask (an entity of the operand, its id kept in
     /// the result where it survives) that no geometry honours: the operation built the rest
     /// of the ask, as if the pick had not been made, and says so here (12-12 pick-warnings
@@ -1420,6 +1447,59 @@ pub enum WarningKind {
         /// Where, x, y and z.
         at: [Mm; 3],
     },
+    /// The face, one of the operand (an id of the body given, as
+    /// [`FeatureRemoved`](WarningKind::FeatureRemoved)'s), was used up: its neighbours met
+    /// over it before the move, offset or draft had gone its whole way, so no face of the
+    /// result is made of it (row `PF7500`, Brett's D128). The part still ends where it was
+    /// asked to; an end that was itself asked for and not reached is
+    /// [`EndedShort`](WarningKind::EndedShort) instead, never both. One warning for the faces
+    /// that go at one distance and touch each other, naming the first by id; the changes
+    /// list every one as removed.
+    FaceUsedUp {
+        /// Where the finished body closes over it, x, y and z.
+        at: [Mm; 3],
+        /// How far the operation had gone when the face closed: the distance asked, or the
+        /// height over a draft's neutral plane. `None` where no closed form gives it.
+        after: Option<Mm>,
+        /// How far the finished body stands back, at `at`, from the plane the face lay on:
+        /// zero where the face closes exactly at the end of the move. `None` for a face
+        /// that is no plane.
+        clear: Option<Mm>,
+        /// How many more faces went with it.
+        others: usize,
+    },
+    /// The part, or a piece of it, ends short of where it was asked to: its walls meet first
+    /// (row `PF7500`, Brett's D128). Said once for each end asked for. The entity is the
+    /// vertex of the result where they meet, one end of the ridge where they meet along one,
+    /// or the outside region where the result holds no such vertex. An end reached within
+    /// the resolution is not short.
+    EndedShort {
+        /// Where the walls meet, the middle of a ridge: x, y and z.
+        at: [Mm; 3],
+        /// The height or distance reached there, along what was asked. `None` where it is
+        /// not known.
+        reached: Option<Mm>,
+        /// The height or distance asked.
+        asked: Mm,
+        /// The face of the operand that lay at the end and is gone, `None` for a body made
+        /// new.
+        lost: Option<FaceId>,
+        /// What of the part ends there.
+        what: Ended,
+    },
+}
+
+/// What ends short ([`WarningKind::EndedShort`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Ended {
+    /// The part as a whole: none of it reaches the end asked for, and this is as far as it
+    /// goes.
+    Part,
+    /// A piece of the part (an arm), while the rest goes on to the end asked for.
+    Arm,
+    /// An opening (a hole or a slot): it closes there and is blind, while the part goes on.
+    Opening,
 }
 
 /// Why a pick is not honoured ([`WarningKind::PickNotHonoured`]).
@@ -1453,6 +1533,15 @@ pub enum NotHonoured {
     /// flat, a set of no volume, so the body less it is the body, returned as it was (row
     /// `PF3129`, research 74 §93).
     ShellWallsMeet,
+    /// A shell's open face the cavity does not reach: the other faces' walls close it on the
+    /// way (a ball's round a flat cut near its pole, a rib as thin as two walls). The body is the
+    /// right one, a cavity sealed inside it, and the face is as it was (row `PF7356`).
+    ShellSealed,
+    /// A shell's open face is as it was, and why is not known: the other faces' walls may have
+    /// closed the cavity on the way ([`Self::ShellSealed`]), or the face may have been given a
+    /// wall nobody asked for. Said where that wall cannot be told: a face on a net, whose offset
+    /// is fitted afresh each time, or a wall that another face's may be (row `PF7356`).
+    ShellNotOpened,
     /// The pick (a face asked open) is not opened: the shell's whole cavity lies within the
     /// resolution of the axis of `face`, a wall whose size the wall leaves at most the
     /// resolution, so it is thinner than the resolution at every point and gone (the owner's

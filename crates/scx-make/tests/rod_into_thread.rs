@@ -525,6 +525,17 @@ fn a_rod_seamed_aslant_moved_back_reads_the_seams_crossing_as_the_corner() {
 /// route), at the moved quadrature's volume, with no collapsed sliver recorded.
 #[test]
 fn a_rod_moved_back_past_the_crossings_uncertainty_keeps_its_crossing() {
+    moved_back_past_builds(Proofs::Prove);
+}
+
+/// The same answers under Sample, where the walls' section ends at the touch it turns aside at
+/// (row PF7392) in place of running on along the rim.
+#[test]
+fn a_rod_moved_back_past_the_crossings_uncertainty_builds_sampled() {
+    moved_back_past_builds(Proofs::Sample);
+}
+
+fn moved_back_past_builds(proofs: Proofs) {
     let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
     for dx in [-2.5e-6, -3e-6, -4e-6] {
         let common = overlap_at([dx, 0.0]);
@@ -543,7 +554,7 @@ fn a_rod_moved_back_past_the_crossings_uncertainty_keeps_its_crossing() {
             };
             let mut scratch = Scratch::new();
             let stop = Stop::new();
-            let settings = Settings::new();
+            let settings = Settings::new().with_proofs(proofs);
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let done =
                 boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("dx {dx} {op:?}: {e:?}"));

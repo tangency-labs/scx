@@ -375,27 +375,28 @@ fn round_with(body: &Brep, e: EdgeId, r: f64, proofs: Proofs) -> Result<(), Inse
 /// into the material below the pocket's floor. The pin refuses it `TooLarge`
 /// (`RoundIntoMaterial`), naming the wall's height less its fit margin at the foot; so does
 /// Sample (row PF4475, `OffChainOverflowJudged`), its margin the body's zone (1.99; the pin's
-/// 1.999 on the drop is its edge tolerance's). Prove keeps the crease trim's refusal, the region
-/// run past the plate's bottom. Without the hole off the boss's axis the analytic roll builds
+/// 1.999 on the drop is its edge tolerance's), and Prove, which does not decide the foot and
+/// names the size that fits (row PF6951). Without the hole off the boss's axis the analytic roll builds
 /// the round instead, in every mode, by the cliff-overflow rule of docs/12
 /// `cliff-overflow-round-into-wall-refused`. At 1.5 it builds in every mode.
 #[test]
-fn a_boss_rim_round_taller_than_the_boss_is_too_large_under_sample() {
+fn a_boss_rim_round_taller_than_the_boss_is_too_large() {
     let (body, e) = boss_in_a_pocket();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         assert!(round_with(&body, e, 1.5, proofs).is_ok(), "{proofs:?}");
     }
-    assert!(matches!(
-        round_with(&body, e, 4.378, Proofs::Prove),
-        Err(InsertError::Unrolled { .. })
-    ));
-    match round_with(&body, e, 4.378, Proofs::Sample) {
-        Err(InsertError::TooLarge { edge, fits, site }) => {
-            assert_eq!(edge, e);
-            assert!((fits - 1.99).abs() < 1e-9, "{fits}");
-            let at = site.and_then(|s| s.at).unwrap();
-            assert!((at - p(22.0, 0.0, 2.0)).length() < 1e-9, "{at:?}");
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        match round_with(&body, e, 4.378, proofs) {
+            Err(InsertError::TooLarge { edge, fits, site }) => {
+                assert_eq!(edge, e);
+                assert!((fits - 1.99).abs() < 1e-9, "{proofs:?}: {fits}");
+                let at = site.and_then(|s| s.at).unwrap();
+                assert!(
+                    (at - p(22.0, 0.0, 2.0)).length() < 1e-9,
+                    "{proofs:?}: {at:?}"
+                );
+            }
+            other => panic!("{proofs:?}: {other:?}"),
         }
-        other => panic!("{other:?}"),
     }
 }

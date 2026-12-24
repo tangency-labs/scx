@@ -22,14 +22,15 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::Held;
 use super::flat::Flat;
 use super::{
-    Band, Distances, RING_PIECES, arc_between, keeps_out, misses_boxes, net_apart, outside_trim,
-    planning, surface_pieces, within,
+    Band, Distances, Plan, RING_PIECES, Stretch, anchored, arc_between, keeps_out, misses_boxes,
+    nearest_run, net_apart, outside_trim, planning, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError};
 
@@ -761,7 +762,7 @@ fn closed(
         faces,
         &cycles,
         (&BTreeMap::new(), true),
-        &mut super::Plan::default(),
+        &mut Plan::default(),
         &mut PlainCx::new().cx(&doc),
     );
     (n, out)
@@ -1419,4 +1420,316 @@ fn an_incomplete_chain_diagnosis_shares_the_heal_budget() {
         super::incomplete_chain(&rounded, &gone, &mut budget, &mut cx),
         Err(LocalError::Stopped)
     );
+}
+
+/// A new arc takes an old edge's end parameter at a vertex that stays ([`super::anchored`]) on
+/// the very same circle and within what the vertex states, on the turn it was built in; never
+/// from a circle one rounding away, nor where the vertex moves.
+#[test]
+fn a_new_arc_starts_at_the_old_ones_end_only_within_the_vertex_s_reach() {
+    use scx_brep::EdgeShape;
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    let doc = Document::default();
+    let made = scx_make::cylinder(&upright(), mm(10.0), mm(4.0), &mut PlainCx::new().cx(&doc));
+    let body = made.unwrap().body;
+    let rim = body
+        .edges()
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            ) && e.start().point().z == 0.0
+        })
+        .unwrap();
+    let EdgeShape::Curve { curve, .. } = rim.shape().clone() else {
+        unreachable!()
+    };
+    let mut d = body.edit();
+    let (v, _) = d.split_edge(rim.id(), 1.0).unwrap();
+    // The vertex `off` along the rim from the arcs' end, stating `acc`.
+    let with = |off: f64, acc: Option<f64>| {
+        let mut d = d.clone();
+        let r = d.vertex_mut(v).unwrap();
+        r.point = curve.point(1.0 + off / 10.0);
+        r.accuracy = acc.map(|a| {
+            Arc::new(Recorded {
+                acc: Accuracy::new(mm(a)).unwrap(),
+                basis: Basis::Stated,
+            })
+        });
+        d.finish(&doc).unwrap().0
+    };
+    let end = |b: &Brep, plan: &Plan, c: &Curve, t: f64| {
+        let far = b.edges().map(|e| e.end().id()).find(|&w| w != v).unwrap();
+        let ivl = Extent1d::new(t, t + 1.0).unwrap();
+        let got = anchored(b, plan, c, ivl, [v, far]);
+        assert_eq!(got.max(), ivl.max(), "the far end is on no such arc there");
+        got.min()
+    };
+    let stays = Plan::default();
+    let exact = with(0.0, None);
+    let turn = core::f64::consts::TAU;
+    assert_eq!(end(&exact, &stays, &curve, 1.0 + 1e-13), 1.0);
+    assert_eq!(end(&exact, &stays, &curve, 1.0 + turn + 1e-13), 1.0 + turn);
+
+    // Further along the curve than two zones: another place.
+    let t = 1.0 + 3e-6;
+    assert_eq!(end(&exact, &stays, &curve, t), t);
+
+    // A circle one rounding wider is another curve.
+    let t = 1.0 + 1e-13;
+    let wider =
+        Curve::Circle(Circle::new(upright(), mm(10.0_f64.next_up()), Sense::Forward).unwrap());
+    assert_ne!(wider, curve);
+    assert_eq!(end(&exact, &stays, &wider, t), t);
+
+    // The vertex moves, or goes into another.
+    let mut moved = Plan::default();
+    moved.points.insert(v, exact.vertex(v).unwrap().point());
+    assert_eq!(end(&exact, &moved, &curve, t), t);
+    let mut merged = Plan::default();
+    merged.merges.insert(v, rim.start().id());
+    assert_eq!(end(&exact, &merged, &curve, t), t);
+
+    // The old end 1.5 zones off its vertex: the vertex states one zone, or two.
+    let t = 1.0 + 1.5e-6;
+    assert_eq!(end(&with(1.5e-5, None), &stays, &curve, t), t);
+    assert_eq!(end(&with(1.5e-5, Some(2e-5)), &stays, &curve, t), 1.0);
+    assert_eq!(end(&with(0.5e-5, None), &stays, &curve, 1.0 + 0.5e-6), 1.0);
+}
+
+/// The circle of radius 10 about the origin as an exact closed net clamped at the angle `cut`,
+/// over `[0, 1]`: no period, its start and end one point.
+fn clamped_circle(cut: f64) -> Curve {
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for k in 0..8 {
+        let (r, w) = if k % 2 == 0 {
+            (10.0, 1.0)
+        } else {
+            (10.0 / half, half)
+        };
+        let a = cut + f64::from(k) * core::f64::consts::FRAC_PI_4;
+        points.push([r * fmath::cos(a), r * fmath::sin(a), 0.0]);
+        weights.push(w);
+    }
+    points.push(points[0]);
+    weights.push(1.0);
+    let knots = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    let knots = KnotVector::new(2, knots).unwrap();
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points, Some(weights)).unwrap(),
+    ))
+}
+
+/// A stretch of two fifths of a closed section, from .8 to .2 of a turn, holds the one from .85
+/// to .95 and shares nothing with the one from .4 to .6, wherever the section is cut and
+/// whichever way it and the edges run. Two that share an end are apart on a circle; a net's
+/// section may cross itself for all its parameters say, so there it is not shown.
+#[test]
+fn stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over() {
+    let doc = Document::default();
+    let made = scx_make::cylinder(&upright(), mm(10.0), mm(4.0), &mut PlainCx::new().cx(&doc));
+    let body = made.unwrap().body;
+    let face = body.faces().next().unwrap().id();
+    let res = doc.resolution();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    // in turns, from a direction off the axes
+    let angle = |t: f64| 0.3 + t * core::f64::consts::TAU;
+    let on = |t: f64| {
+        let a = angle(t);
+        Point3::new(10.0 * fmath::cos(a), 10.0 * fmath::sin(a), 0.0)
+    };
+    let circle = Curve::Circle(Circle::new(upright(), mm(10.0), Sense::Forward).unwrap());
+    let mut sections = vec![circle];
+    // the cut in the long stretch, in the one inside it, in the one across, and in none
+    sections.extend([0.0, 0.9, 0.5, 0.3].map(|t| clamped_circle(angle(t))));
+    let (long, inside, across, next) = ([0.8, 1.2], [0.85, 0.95], [0.4, 0.6], [0.2, 0.3]);
+    for c in sections.iter().flat_map(|c| [c.clone(), c.reversed()]) {
+        let conic = matches!(c, Curve::Circle(_));
+        for turned in [false, true] {
+            let mut stretch = |[a, b]: [f64; 2]| {
+                let (from, to) = if turned {
+                    (on(b), on(a))
+                } else {
+                    (on(a), on(b))
+                };
+                let middle = on(0.5 * (a + b));
+                let (run, against) = nearest_run(&mut work, &c, from, to, &[middle])
+                    .unwrap()
+                    .unwrap();
+                let edge = run.build(&mut work).unwrap().unwrap();
+                assert!(edge.0.point(edge.1.mid()).distance(middle) < 1.0);
+                let ends = if against { [to, from] } else { [from, to] };
+                Stretch::of(&mut work, face, &c, edge, ends).unwrap()
+            };
+            let [l, i, a, n] = [long, inside, across, next].map(&mut stretch);
+            for (s, o, want) in [(&l, &i, false), (&l, &a, true), (&l, &n, conic)] {
+                assert_eq!(s.clear_of(o, &work.held).unwrap(), want, "{c:?} {turned}");
+                assert_eq!(o.clear_of(s, &work.held).unwrap(), want, "{c:?} {turned}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cap_separation_is_strict_through_contact_and_respects_the_band() {
+    let cap = Frame::new(Point3::new(0., 0., 8.), Vec3::Z, Vec3::X).unwrap();
+    let apart = |height, tol| {
+        let other = Frame::new(Point3::new(0., 0., height), -Vec3::Z, Vec3::X).unwrap();
+        super::cap_misses_plane(&Frame::WORLD, 10., &cap, false, &other, tol).is_some()
+    };
+    // The test direction is 2Z and its support is 20.
+    assert!(!apart(9., 0.));
+    assert!(!apart(12., 0.));
+    assert!(!apart(12.000001, 1e-6));
+    assert!(apart(12.001, 1e-6));
+    let contact = Frame::new(Point3::new(6., 0., 0.), Vec3::X, Vec3::Y).unwrap();
+    assert!(super::cap_misses_plane(&Frame::WORLD, 10., &cap, false, &contact, 0.).is_none());
+    // Intersecting perpendicular cuts cannot separate on the diagonal.
+    let crossing = Frame::new(Point3::new(5., 0., 0.), Vec3::X, Vec3::Y).unwrap();
+    assert!(super::cap_misses_plane(&Frame::WORLD, 10., &cap, false, &crossing, 1e-6).is_none());
+}
+
+#[test]
+fn cap_clearance_uses_the_plane_spanned_by_the_recorded_axes() {
+    let h = 707_106_781_186.547_6;
+    let cap = Frame::from_axes(Point3::new(0., 0., h), Vec3::X, Vec3::Z).unwrap();
+    let apart = |skew| {
+        let plane =
+            Frame::from_axes(Point3::new(h, 0., 0.), Vec3::new(skew, 0., 1.), Vec3::X).unwrap();
+        super::cap_misses_plane(&Frame::WORLD, 1e12, &cap, false, &plane, 2e-5).is_some()
+    };
+    assert!(apart(0.));
+    assert!(!apart(-1.5e-15));
+}
+
+/// Sound for every frame a record may hold: the axes lean and stretch by up to the eight
+/// roundings `Frame::from_axes` takes, the ball is up to 1e15, the planes' origins lie far
+/// along them, and the two planes' line runs just inside, on and just outside the ball. The
+/// truth is that line's distance from the centre, by exact arithmetic on the stored spans.
+#[test]
+fn cap_separation_never_passes_a_plane_that_crosses_the_cap() {
+    use scx_num::expansion::Expansion;
+    let of = Expansion::of;
+    let span = |f: &Frame| {
+        let (x, y) = (*f.x(), *f.y());
+        let minor = |a, b, c, d| of(a).mul(&of(d)).sub(&of(b).mul(&of(c)));
+        [
+            minor(x.y, x.z, y.y, y.z),
+            minor(x.z, x.x, y.z, y.x),
+            minor(x.x, x.y, y.x, y.y),
+        ]
+    };
+    let dot = |a: &[Expansion; 3], b: &[Expansion; 3]| {
+        let mut out = of(0.0);
+        for (a, b) in a.iter().zip(b) {
+            out = out.add(&a.mul(b));
+        }
+        out
+    };
+    let place = |f: &Frame| f.origin().to_vec().to_array().map(of);
+    // The line is nearer the centre than `radius`.
+    let crosses = |p: &Frame, q: &Frame, radius: f64| {
+        let (n, m) = (span(p), span(q));
+        let (h, k) = (dot(&n, &place(p)), dot(&m, &place(q)));
+        let (nn, mm, nm) = (dot(&n, &n), dot(&m, &m), dot(&n, &m));
+        let near = h.mul(&h).mul(&mm).add(&k.mul(&k).mul(&nn));
+        let near = near.sub(&h.mul(&k).mul(&nm).mul(&of(2.0)));
+        let sine = nn.mul(&mm).sub(&nm.mul(&nm));
+        near.sub(&of(radius).mul(&of(radius)).mul(&sine)).sign() < 0
+    };
+    let lean = 7.0 * f64::EPSILON;
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let (mut crossed, mut passed) = (0, 0);
+    for radius in [0.25, 10.0, 1e6, 1e9, 1e12, 1e15] {
+        for past in [
+            -1e-3, -1e-9, -1e-12, -1e-14, -1e-15, -3e-16, 0.0, 3e-16, 1e-15, 1e-14, 1e-12, 1e-9,
+            1e-3,
+        ] {
+            let d = radius * half * (1.0 + past);
+            for (a, b) in [-lean, 0.0, lean]
+                .into_iter()
+                .flat_map(|a| [-lean, 0.0, lean].map(|b| (a, b)))
+            {
+                for (slide, long) in [(0.0, 1.0), (1e3, 1.0), (-1e3, 1.0), (0.0, 1.0 + lean / 2.0)]
+                {
+                    let (x, z) = (Vec3::new(1.0, 0.0, a), Vec3::Z * long);
+                    let o = Point3::ORIGIN + Vec3::Z * d + x * (slide * radius);
+                    let p = Frame::from_axes(o, x, z).unwrap();
+                    let (x, z) = (Vec3::new(b, 0.0, 1.0), Vec3::X * long);
+                    let o = Point3::ORIGIN + Vec3::X * d + x * (slide * radius);
+                    let q = Frame::from_axes(o, x, z).unwrap();
+                    let apart = super::cap_misses_plane(&Frame::WORLD, radius, &p, false, &q, 2e-5)
+                        .is_some();
+                    let meets = crosses(&p, &q, radius);
+                    assert!(!(apart && meets), "{radius} {past} {a} {b} {slide} {long}");
+                    crossed += usize::from(meets);
+                    passed += usize::from(apart);
+                    if past == 1e-3 && radius > 1.0 {
+                        assert!(apart, "clear of it: {radius} {a} {b} {slide} {long}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(crossed > 1000 && passed > 180, "{crossed} {passed}");
+}
+
+/// Two flats 0.04 clear of each other on a ball, off its seam, are apart, but not where the rim of the one
+/// deleted states 0.05: its cap may start that much lower.
+#[test]
+fn a_cap_starts_as_low_as_its_rim_states() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    let doc = Document::default();
+    let mut body = scx_make::sphere(&Frame::WORLD, mm(10.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    for corner in [
+        Point3::new(-20.0, -20.0, 8.0),
+        Point3::new(-46.2, -20.0, -20.0),
+    ] {
+        let at = Frame::new(corner, Vec3::Z, Vec3::X).unwrap();
+        let tool = scx_make::block(&at, [mm(40.0); 3], &mut PlainCx::new().cx(&doc)).unwrap();
+        let cut = boolean(
+            &body,
+            &tool.body,
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        );
+        body = cut.unwrap().body;
+    }
+    let flat = |b: &Brep, n: Vec3| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n).abs() > 0.99))
+            .unwrap()
+            .id()
+    };
+    let (top, side) = (flat(&body, Vec3::Z), flat(&body, Vec3::X));
+    assert!(super::apart_on_ball(&body, &[top], side, 1e-5).is_some());
+    assert!(super::apart_on_ball(&body, &[side], top, 1e-5).is_some());
+    let rim = body.face(top).unwrap().uses().next().unwrap().edge().id();
+    let mut d = body.edit();
+    d.edge_mut(rim).unwrap().accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(mm(0.05)).unwrap(),
+        basis: Basis::Stated,
+    }));
+    let stated = d.finish(&doc).unwrap().0;
+    assert!(super::apart_on_ball(&stated, &[top], side, 1e-5).is_none());
+    assert!(super::apart_on_ball(&stated, &[side], top, 1e-5).is_none());
 }

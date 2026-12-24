@@ -4005,6 +4005,50 @@ fn a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bo
     }
 }
 
+/// Row PF6951: a slot's five edges with the bore under it rounded 1, where a strip of the bore's
+/// face 0.5 wide is all there is between the slot and the bore's end wall (#22150, its call 7):
+/// too large in both modes, as the pin refuses it, and the size the refusal names under Sample
+/// builds a solid with no Full-check finding.
+#[test]
+fn the_size_named_beside_the_bore_s_strip_builds() {
+    let dir = bt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let name = "22150-fillet-slot-rim-in-bore-beside-a-0-5-strip-r1";
+    let cs = calls_in(&dir, |n| n == name);
+    let c = cs.iter().find(|c| c.index == 7).expect("the case's call 7");
+    let Ok(o) = open(&c.record) else {
+        panic!("{name}: its body does not open");
+    };
+    let Ok((mut asks, opts)) = asks(c, &o) else {
+        panic!("{name}: its asks are not read");
+    };
+    let doc = Document::default();
+    let settings = crate::proofs::settings(BUDGET).with_proofs(scx_brep::op::Proofs::Sample);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let fits = match scx_blend::blend_with(&o.body, &asks, &opts, &mut cx) {
+        Err(InsertError::TooLarge { fits, .. }) => fits,
+        Err(e) => panic!("{name}: {e:?}"),
+        Ok(_) => panic!("{name}: builds"),
+    };
+    assert!(fits > 0.4 && fits < 0.5, "{name}: names {fits}");
+    for a in &mut asks {
+        a.size = scx_blend::Size::Radius(mm(fits));
+    }
+    let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
+        .unwrap_or_else(|e| panic!("{name} at {fits}: {e:?}"));
+    let found = scx_check::check(&b.done.body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        found.class == scx_check::Class::Solid && found.list.is_empty(),
+        "{name} at {fits}: {:?}",
+        found.list
+    );
+    let took = scx_volume(&o.body).unwrap() - scx_volume(&b.done.body).unwrap();
+    assert!(took > 0.0, "{name} at {fits}: takes {took}");
+}
+
 /// Row PF2221: the pin's #26424 test (`sequential_fillet_over_acute_convex_mitre_seam`) on its
 /// own input bodies: the right-kite prism's two top legs rounded `r = 2` with the mitre turn,
 /// then the upright apex edge and the mitre seam rounded `R` in one call. The pin's bodies
@@ -4575,16 +4619,16 @@ fn form_twin_fillets() {
         );
     }
     let cs = crate::form_twin::in_shard(cs);
-    let rows = crate::form_twin::pass(&cs, |key, c, watch| {
+    let rows = crate::form_twin::pass(&cs.items, |key, c, watch| {
         let plain = format!("{}#{}", c.case, c.index);
         if HANGS.iter().any(|(k, _)| *k == plain) || c.op == "blend_setback_open" {
-            return None;
+            return Err("left out of the pass".to_owned());
         }
-        let o = open(&c.record).ok()?;
+        let o = open(&c.record)?;
         let run = |b: &[Brep], stop: &Stop| blend_on(c, &b[0], &o.index, stop);
         crate::form_twin::judge(key, std::slice::from_ref(&o.body), run, watch)
     });
-    let report = crate::form_twin::gate("fillets", &rows, TWIN_COUNT, TWIN_COUNT_FILE);
+    let report = crate::form_twin::gate("fillets", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
     eprintln!("{report}");
 }
 

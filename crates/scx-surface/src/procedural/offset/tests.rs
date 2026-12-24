@@ -892,6 +892,15 @@ fn a_joint_where_the_base_is_once_differentiable_is_a_kink_of_the_net() {
     assert!(least >= 1.0 / 64.0, "a span of {least}");
 }
 
+/// [`Offset::creased`] says before the fit where its net takes a knot three times: across a line
+/// the box holds inside it, not one it stops short of (row PF7687).
+#[test]
+fn a_kink_inside_the_box_creases_the_offset() {
+    let bent = bend_then_straight();
+    assert!(Offset::creased(&bent, boxed(0.0, 0.0, 2.0, 1.0)));
+    assert!(!Offset::creased(&bent, boxed(0.0, 0.0, 0.9, 1.0)));
+}
+
 /// A ruled continuation of a curved net past its side is only once differentiable at the old
 /// side, so the offset of the continued net has a kink there (PF1511).
 #[test]

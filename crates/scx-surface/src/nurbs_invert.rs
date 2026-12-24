@@ -89,10 +89,15 @@ use std::collections::{BinaryHeap, HashMap};
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Licence;
+use scx_num::certified::gamma;
+use scx_num::eft::two_sum;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::{Ivl, norm3_upper};
+use scx_num::jet::SurfaceJet;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::About;
 use scx_nurbs_surface::patch_tree::{PatchBox, PatchTree};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
@@ -178,8 +183,17 @@ pub(crate) fn invert_gapped(
         invert::foot(p, uv, Point3::new(s[0], s[1], s[2]))
     };
     let foot = point_at(uv);
-    let inv = invert::invert(Closest::One(foot), Periods::NONE, domain, point_at);
-    Ok((held_in_domain(inv, n, domain, gap, point_at), gap))
+    let inv = held_in_domain(
+        invert::invert(Closest::One(foot), Periods::NONE, domain, point_at),
+        n,
+        domain,
+        gap,
+        point_at,
+    );
+    // A foot held in the domain may be farther than the search's by up to its gap: the gap
+    // stated is the held foot's own (row PF7015).
+    let over = inv.into_foot().distance - foot.distance;
+    Ok((inv, if over > 0.0 { up(gap + up(over)) } else { gap }))
 }
 
 /// `inv`, but a foot outside `domain` whose place clamped into the domain (and the surface's
@@ -274,6 +288,7 @@ fn sampled_nearest(
         best_uv: n.domain().min(),
         eps: 0.0,
         slack: 0.0,
+        enough_sq: 0.0,
         stop,
         seq: 0,
     };
@@ -332,6 +347,7 @@ pub(crate) fn local_foot(
         best_uv: start,
         eps: 0.0,
         slack: 0.0,
+        enough_sq: 0.0,
         stop,
         seq: 0,
     };
@@ -393,6 +409,354 @@ pub(crate) fn farther_than(
     Ok(Some(true))
 }
 
+/// The foot [`invert`] finds for `p`, by Newton from `from` alone, where it is proved that
+/// foot ([`sole_foot`]), to [`FOOT_OFF`]; `None` where it is not, or `p` or `from` is not
+/// finite.
+pub(crate) fn proved_foot(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    from: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point2>, SurfaceError> {
+    if !(from.x.is_finite() && from.y.is_finite()) {
+        return Ok(None);
+    }
+    let Some((uv, _)) = local_foot(n, p, from, budget, stop)? else {
+        return Ok(None);
+    };
+    Ok(sole_foot(n, p, uv, budget, stop)?.then_some(uv))
+}
+
+/// The parts of a knot span each way about a foot that [`sole_foot`] tries as the box the
+/// foot is alone in, widest first: a wide one leaves less of the surface to prove far.
+const ALONE: [f64; 3] = [0.125, 0.03125, 0.0078125];
+
+/// The most pieces [`sole_foot`] tests before it gives up.
+const SOLE_PIECES: usize = 64;
+
+/// How far a foot [`sole_foot`] passes may be from the nearest point (a ten-thousandth of the
+/// resolution), and the most the normal may turn between the two (its sine).
+const FOOT_OFF: f64 = 1e-9;
+
+/// Whether `uv` is proved the foot of `p`: the surface has one nearest point, and `uv` is at it
+/// to [`FOOT_OFF`]. Three things are proved of a box about `uv` inside one knot span each way:
+/// - half the squared distance from `p` is strictly convex over it (its second partials,
+///   enclosed over the box, make a positive definite matrix), so it has one minimum there;
+/// - `uv` is at that minimum ([`Convex::settled`]): where Newton stopped is not taken for it;
+/// - every point of the surface outside the box is farther from `p` than the point at `uv` is,
+///   its rounding included (the bounds of the search), so the minimum is the surface's. A part
+///   of it is in the box where all its parameters are ([`Ends`]), and one that may be as near
+///   and has no floating point parameter to halve it at is not shown farther.
+///
+/// `false` proves nothing: beside a pole, a fold, a seam or a crease one or the other fails.
+fn sole_foot(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    uv: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let axes = [(ParamAxis::U, uv.x), (ParamAxis::V, uv.y)];
+    let mut span = [0; 2];
+    let mut cell = [(0.0, 0.0); 2];
+    for ((axis, t), (i, c)) in axes.into_iter().zip(span.iter_mut().zip(&mut cell)) {
+        let k = n.knot_vector(axis);
+        let Ok(at) = k.span(t, Approach::Above) else {
+            return Ok(false);
+        };
+        let (Some(&lo), Some(&hi)) = (n.knots(axis).get(at), n.knots(axis).get(at + 1)) else {
+            return Ok(false);
+        };
+        (*i, *c) = (at, (lo, hi));
+    }
+    let about = |part: f64| {
+        let side = |t: f64, (lo, hi): (f64, f64)| {
+            let w = part * (hi - lo);
+            Ivl::new((t - w).max(lo), (t + w).min(hi))
+        };
+        [side(uv.x, cell[0]), side(uv.y, cell[1])]
+    };
+    let mut alone = None;
+    for part in ALONE {
+        budget.charge(1).map_err(Halt::Exhausted)?;
+        stop.check().map_err(|_| Halt::Stopped)?;
+        let over = about(part);
+        if over.iter().any(|t| t.lo > t.hi) {
+            return Ok(false);
+        }
+        if let Some(convex) = Convex::over(n, p, span, over) {
+            alone = Some(convex);
+            break;
+        }
+    }
+    let Some(convex) = alone else {
+        return Ok(false);
+    };
+    let Some(d_sq) = convex.settled(n, p, span, uv) else {
+        return Ok(false);
+    };
+    let [u, v] = convex.over;
+
+    let tree = n.patch_tree();
+    if tree.nodes().is_empty() {
+        return Ok(false);
+    }
+    let index = Index::new(n, tree, p);
+    let mut nodes = vec![0];
+    let mut work = Vec::new();
+    while let Some(node) = nodes.pop() {
+        budget.charge(1).map_err(Halt::Exhausted)?;
+        stop.check().map_err(|_| Halt::Stopped)?;
+        if index.node_sq(node) > d_sq {
+            continue;
+        }
+        if let Some(halves) = index.halves(node) {
+            nodes.extend(halves.map(|(half, _)| half));
+            continue;
+        }
+        let run = tree.nodes().get(node).map_or(0..0, |nd| nd.run.clone());
+        for at in run {
+            if index.patch_sq(at) > d_sq {
+                continue;
+            }
+            let Some(patch) = n.kept_patch(at) else {
+                return Ok(false);
+            };
+            if work.len() >= SOLE_PIECES {
+                return Ok(false);
+            }
+            let piece = Piece::of_patch(&patch, p)?;
+            work.push((Ends::of_patch(&piece), piece));
+        }
+    }
+    let mut tested = 0_usize;
+    while let Some((ends, piece)) = work.pop() {
+        budget.charge(1).map_err(Halt::Exhausted)?;
+        stop.check().map_err(|_| Halt::Stopped)?;
+        if piece.lb_sq > d_sq || ends.within(convex.over) {
+            continue;
+        }
+        tested += 1;
+        // A point of the surface as near, outside the box: another foot, or a box too small.
+        let nearer = |&(sq, at): &(f64, Point2)| {
+            sq <= d_sq && !(u.lo <= at.x && at.x <= u.hi && v.lo <= at.y && at.y <= v.hi)
+        };
+        // A piece that would collapse leaves out all it holds between its two edges.
+        if tested > SOLE_PIECES || piece.collapses() || piece.corners().iter().any(nearer) {
+            return Ok(false);
+        }
+        let parts = piece.split()?;
+        if parts.is_empty() {
+            return Ok(false);
+        }
+        work.extend(
+            parts
+                .into_iter()
+                .map(|part| (ends.of_part(&piece, &part), part)),
+        );
+    }
+    Ok(true)
+}
+
+/// Where a piece's ends are in `u` and `v`. Its net is halved at exactly 1/2 and its `lo` and
+/// `hi` at the midpoint rounded, so past one inexact halving they are not where the net ends:
+/// these enclose that.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ends {
+    lo: [Ivl; 2],
+    hi: [Ivl; 2],
+}
+
+impl Ends {
+    /// A patch ends at its knots.
+    fn of_patch(b: &Piece) -> Self {
+        let at = |t: f64| Ivl::new(t, t);
+        Self {
+            lo: [at(b.lo.x), at(b.lo.y)],
+            hi: [at(b.hi.x), at(b.hi.y)],
+        }
+    }
+
+    /// The ends of `part`, one of the parts `whole`, of these ends, is split to by halving
+    /// (not to its edges, [`Piece::collapses`]): an end it does not share with `whole` is the
+    /// middle.
+    fn of_part(&self, whole: &Piece, part: &Piece) -> Self {
+        // Exact unless the sum was rounded, or its half was (in the subnormals).
+        let middle = |a: Ivl, b: Ivl| {
+            let ((s, e), (t, f)) = (two_sum(a.lo, b.lo), two_sum(a.hi, b.hi));
+            let (lo, hi) = (0.5 * s, 0.5 * t);
+            let (under, over) = (e < 0.0 || 2.0 * lo > s, f > 0.0 || 2.0 * hi < t);
+            Ivl {
+                lo: if under { lo.next_down() } else { lo },
+                hi: if over { hi.next_up() } else { hi },
+            }
+        };
+        let (mu, mv) = (
+            middle(self.lo[0], self.hi[0]),
+            middle(self.lo[1], self.hi[1]),
+        );
+        let or = |same: bool, end: Ivl, mid: Ivl| if same { end } else { mid };
+        Self {
+            lo: [
+                or(part.lo.x == whole.lo.x, self.lo[0], mu),
+                or(part.lo.y == whole.lo.y, self.lo[1], mv),
+            ],
+            hi: [
+                or(part.hi.x == whole.hi.x, self.hi[0], mu),
+                or(part.hi.y == whole.hi.y, self.hi[1], mv),
+            ],
+        }
+    }
+
+    /// Whether all between the ends is in the box `over`.
+    fn within(&self, over: [Ivl; 2]) -> bool {
+        let [u, v] = over;
+        u.lo <= self.lo[0].lo
+            && self.hi[0].hi <= u.hi
+            && v.lo <= self.lo[1].lo
+            && self.hi[1].hi <= v.hi
+    }
+}
+
+/// A box over which half the squared distance from a point to a surface's piece is proved
+/// strictly convex.
+struct Convex {
+    over: [Ivl; 2],
+    /// The partials of the surface over the box, its points less the query.
+    jet: SurfaceJet<[Ivl; 3], 2>,
+    /// Over the box, the least second partial of the half square in u and in v (positive).
+    least: [f64; 2],
+    /// Over the box, the most of its mixed partial over the root of `least`'s product: under 1.
+    skew: f64,
+}
+
+/// The inner product of the partials `(a, b)` and `(c, d)`.
+fn jet_dot(
+    j: &SurfaceJet<[Ivl; 3], 2>,
+    (a, b): (usize, usize),
+    (c, d): (usize, usize),
+) -> Option<Ivl> {
+    let (x, y) = (j.get(a, b)?, j.get(c, d)?);
+    Some(x[0] * y[0] + x[1] * y[1] + x[2] * y[2])
+}
+
+impl Convex {
+    /// `None` where the convexity from `p` of the piece of `n` on `span` over `over` is not
+    /// proved.
+    fn over(n: &NurbsSurface<3>, p: Point3, span: [usize; 2], over: [Ivl; 2]) -> Option<Self> {
+        let jet = n
+            .partials_over_piece::<2>(span, over, About::Point([p.x, p.y, p.z]))
+            .ok()?;
+        let second = |i, k, at| Some(jet_dot(&jet, i, k)? + jet_dot(&jet, (0, 0), at)?);
+        let a = second((1, 0), (1, 0), (2, 0))?.lo;
+        let b = second((1, 0), (0, 1), (1, 1))?.mag();
+        let c = second((0, 1), (0, 1), (0, 2))?.lo;
+        if !(a > 0.0 && c > 0.0) {
+            return None;
+        }
+        // Past the roundings of the two roots, their product and the quotient.
+        let skew = up(b / (a.sqrt() * c.sqrt()) * (1.0 + gamma(8)));
+        (skew < 1.0).then_some(Self {
+            over,
+            jet,
+            least: [a, c],
+            skew,
+        })
+    }
+
+    /// The squared distance from `p` of the point at `uv`, in the box, rounding included, where
+    /// `uv` is proved within [`FOOT_OFF`] of the box's nearest point, along the surface and in
+    /// the normal's turn; `None` where it is not.
+    ///
+    /// With `e` from the minimum to `uv` and `g` the partials at `uv` of the half square, less
+    /// any that points out of the box at its bound, convexity gives
+    /// `a e_u^2 - 2 b |e_u e_v| + c e_v^2 <= |g_u e_u| + |g_v e_v|` with `a`, `b`, `c` bounds of
+    /// the second partials over the box. In `(sqrt a e_u, sqrt c e_v)`, each parameter on its
+    /// own scale, that is `|e| <= |(g_u / sqrt a, g_v / sqrt c)| / (1 - skew)`.
+    fn settled(&self, n: &NurbsSurface<3>, p: Point3, span: [usize; 2], uv: Point2) -> Option<f64> {
+        let here = [Ivl::new(uv.x, uv.x), Ivl::new(uv.y, uv.y)];
+        let at = n
+            .partials_over_piece::<2>(span, here, About::Point([p.x, p.y, p.z]))
+            .ok()?;
+        // The descent out of the box at its bound is not one within it.
+        let within = |g: Ivl, t: f64, over: Ivl| match (t <= over.lo, t >= over.hi) {
+            (true, true) => 0.0,
+            (true, false) => (-g.lo).max(0.0),
+            (false, true) => g.hi.max(0.0),
+            (false, false) => g.mag(),
+        };
+        let [u, v] = self.over;
+        let gu = within(jet_dot(&at, (1, 0), (0, 0))?, uv.x, u);
+        let gv = within(jet_dot(&at, (0, 1), (0, 0))?, uv.y, v);
+        let [ra, rc] = self.least.map(f64::sqrt);
+        let wide = 1.0 + gamma(32);
+        let (gu, gv) = (gu / ra, gv / rc);
+        let most = (gu * gu + gv * gv).sqrt() / (1.0 - self.skew) * wide;
+        let (eu, ev) = (most / ra * wide, most / rc * wide);
+
+        let size = |j: &SurfaceJet<[Ivl; 3], 2>, a, b| {
+            let x = j.get(a, b)?;
+            Some(norm3_upper([x[0].mag(), x[1].mag(), x[2].mag()]))
+        };
+        let part = |a, b| size(&self.jet, a, b);
+        let (su, sv, suv) = (part(1, 0)?, part(0, 1)?, part(1, 1)?);
+        let moved = (su * eu + sv * ev) * wide;
+        // The cross of the first partials, and the most it differs by between the two points.
+        let ([x0, x1, x2], [y0, y1, y2]) = (at.get(1, 0)?, at.get(0, 1)?);
+        let cross = [x1 * y2 - x2 * y1, x2 * y0 - x0 * y2, x0 * y1 - x1 * y0];
+        let least = (cross[0].square() + cross[1].square() + cross[2].square())
+            .lo
+            .max(0.0)
+            .sqrt();
+        let differs =
+            ((part(2, 0)? * eu + suv * ev) * sv + su * (suv * eu + part(0, 2)? * ev)) * wide;
+        // Written so that a NaN fails.
+        (moved <= FOOT_OFF && least > 0.0 && differs <= FOOT_OFF * least).then_some(up(jet_dot(
+            &at,
+            (0, 0),
+            (0, 0),
+        )?
+        .hi))
+    }
+}
+
+/// Whether every point of `n` is proved farther than `d` from `p`: the search of [`invert`]
+/// with `d` as its incumbent, so a region is opened only where its bound is within `d`, and none
+/// any more once a point within `d` is found. `false` where one was found, a piece closed at its
+/// rounding, or `p` or `d` is not finite.
+pub(crate) fn all_farther_than(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    d: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && d.is_finite() && d >= 0.0) {
+        return Ok(false);
+    }
+    // Past the roundings of the square, its root and the target's square.
+    let d_sq = up(d * d * (1.0 + gamma(8)));
+    let tree = n.patch_tree();
+    if tree.nodes().is_empty() {
+        return Ok(false);
+    }
+    let mut search = Search {
+        surface: n,
+        domain: n.domain(),
+        q: p,
+        best_sq: d_sq,
+        best_uv: n.domain().min(),
+        eps: 0.0,
+        slack: 0.0,
+        enough_sq: d_sq,
+        stop,
+        seq: 0,
+    };
+    Index::new(n, tree, p).search(&mut search, 0, budget)?;
+    Ok(search.best_sq >= d_sq && search.slack <= 0.0)
+}
+
 /// The `uv` of the nearest point of `n` to `p` (finite), and the gap the search certified,
 /// at least `wide` ([`invert_gapped`]).
 fn nearest(
@@ -414,6 +778,7 @@ fn nearest(
         best_uv: n.domain().min(),
         eps: 0.0,
         slack: 0.0,
+        enough_sq: 0.0,
         stop,
         seq: 0,
     };
@@ -733,6 +1098,21 @@ impl Piece {
         .collect())
     }
 
+    /// The midpoint of the piece's `uv` rectangle, rounded, and whether it is inside it in `u`
+    /// and in `v`: where it is not the parameter is not halved.
+    fn middle(&self) -> (Point2, [bool; 2]) {
+        let m = Point2::new(0.5 * (self.lo.x + self.hi.x), 0.5 * (self.lo.y + self.hi.y));
+        let u = self.lo.x < m.x && m.x < self.hi.x;
+        (m, [u, self.lo.y < m.y && m.y < self.hi.y])
+    }
+
+    /// Whether [`Self::split`] would leave only the piece's two edges in a parameter, and
+    /// nothing of what the surface holds between them.
+    fn collapses(&self) -> bool {
+        let (_, [u, v]) = self.middle();
+        (!u && self.lo.x < self.hi.x) || (!v && self.lo.y < self.hi.y)
+    }
+
     /// The piece halved in the parameter along which its control polygon is more than twice
     /// as long as along the other, else quartered. A parameter whose interval holds no
     /// floating point value inside is not halved: the piece is its two edges in that
@@ -744,9 +1124,7 @@ impl Piece {
 
     /// [`Self::split`]'s parts [`Self::below`] `target_sq`: a part dropped would not be.
     fn split_below(&self, target_sq: Option<f64>) -> Result<Vec<Self>, Halt> {
-        let m = Point2::new(0.5 * (self.lo.x + self.hi.x), 0.5 * (self.lo.y + self.hi.y));
-        let mut su = self.lo.x < m.x && m.x < self.hi.x;
-        let mut sv = self.lo.y < m.y && m.y < self.hi.y;
+        let (m, [mut su, mut sv]) = self.middle();
         if !su && self.lo.x < self.hi.x {
             return self.edges(true, target_sq);
         }
@@ -1210,6 +1588,9 @@ struct Search<'a> {
     /// The most a piece closed at its rounding ([`Piece::rounding`]) may hold a point nearer
     /// than the incumbent: the certified gap is the larger of this and `eps`.
     slack: f64,
+    /// An incumbent nearer than this (squared) ends the search: no nearer one is asked for. 0
+    /// asks for the nearest.
+    enough_sq: f64,
     stop: &'a Stop,
     seq: u64,
 }
@@ -1222,8 +1603,11 @@ impl Search<'_> {
     }
 
     /// The squared distance a region must beat to matter: `(best - eps)^2`, 0 once the
-    /// incumbent is within `eps` of the query.
+    /// incumbent is within `eps` of the query, or near enough.
     fn target_sq(&self) -> f64 {
+        if self.best_sq < self.enough_sq {
+            return 0.0;
+        }
         let t = self.best_sq.sqrt() - self.eps;
         if t > 0.0 { t * t } else { 0.0 }
     }
@@ -1370,7 +1754,7 @@ impl Search<'_> {
                 if sq < self.best_sq {
                     let gain = self.best_sq.sqrt() - sq.sqrt();
                     self.take(sq, uv);
-                    if gain > self.eps {
+                    if gain > self.eps && self.best_sq >= self.enough_sq {
                         self.newton(uv, budget)?;
                     }
                 }

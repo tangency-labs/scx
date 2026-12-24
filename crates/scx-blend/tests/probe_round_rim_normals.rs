@@ -38,7 +38,6 @@ fn rounds(b: &Brep) -> Vec<FaceId> {
 /// degrees (proved clear). The same round on the bottom rim: normals level or down, the upper
 /// end past it (measured).
 #[test]
-#[ignore = "PF4983: the top round's normal-angle interval is [0, 1.5943], past the pin's proved-clear bound pi/2 + 0.05 deg = 1.5717"]
 fn a_round_on_a_cylinders_top_rim_is_proved_clear_and_the_bottom_rims_is_not() {
     let limit = FRAC_PI_2 + 0.05_f64.to_radians();
     let disc = cylinder([0.0; 3], [0.0, 0.0, 1.0], 10.0, 10.0);

@@ -375,8 +375,8 @@ type On<'a> = &'a dyn Fn(&Brep) -> Vec<EdgeId>;
 /// rail meets the mouth, and the trimmed face kept its loop outside itself, a body that passed
 /// the check with the hole's volume wrong. Where the mouth lies strictly inside the band the
 /// round opens the hole, as drilling after it does (the blend keeps the cut, row `PT202`;
-/// row `PF809`). A mouth touching the contact line, and a hole through the block (its wall
-/// not cut off by the one rim), are still refused `Consumed`. A hole across the rail and one
+/// row `PF809`), and so where it touches the contact line (row `PF7372`). A hole through the
+/// block (its wall not cut off by the one rim) is still refused `Consumed`. A hole across the rail and one
 /// clear of the strip build, to the body drilled after the round.
 #[test]
 fn a_hole_in_the_strip_a_round_takes_is_not_lost() {
@@ -405,7 +405,7 @@ fn a_hole_in_the_strip_a_round_takes_is_not_lost() {
             &shaft,
             &rim,
             drill([0.0, 10.0, 58.5], y, 0.5, 20.0),
-            false,
+            true,
         ),
         (
             "top",
@@ -471,6 +471,390 @@ fn a_hole_in_the_strip_a_round_takes_is_not_lost() {
                 assert!(matches!(e, InsertError::Consumed { .. }), "{what}: {e:?}");
             }
         }
+    }
+}
+
+/// Simpson's rule on `f` over `[a, b]`, 4000 spans.
+fn simpson(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 4000_u32;
+    let h = (b - a) / f64::from(n);
+    let mid: f64 = (1..n)
+        .map(|i| if i % 2 == 1 { 4.0 } else { 2.0 } * f(a + h * f64::from(i)))
+        .sum();
+    (f(a) + mid + f(b)) * h / 3.0
+}
+
+/// The integral over the disc of radius `r` about `c` of `f(s, w)`, `s` across the contact line
+/// at `s = contact` and `w` the disc's half-width there, cut at the contact line, where the
+/// round's section has a jump of curvature.
+fn over_disc(c: f64, r: f64, contact: f64, f: impl Fn(f64, f64) -> f64) -> f64 {
+    let g = |t: f64| {
+        let w = r * fmath::cos(t);
+        f(c + r * fmath::sin(t), w) * w
+    };
+    let cut = fmath::asin(((contact - c) / r).clamp(-1.0, 1.0));
+    simpson(-0.5 * PI, cut, g) + simpson(cut, 0.5 * PI, g)
+}
+
+/// The shaft r 20 x 60 with its top rim rounded r 2, less a drill of radius `r` along y from
+/// y = 10 outward at height `zc`: the round's radius at height z is `18 + sqrt(4 - (z - 58)^2)`
+/// above 58, and the void at height z is `sqrt(R^2 - x^2) - 10` deep, integrated across the
+/// drill's width in closed form.
+fn drilled_shaft(zc: f64, r: f64) -> f64 {
+    let radius = |z: f64| {
+        let h = (z - 58.0).max(0.0);
+        18.0 + (4.0 - h * h).sqrt()
+    };
+    let rounded = PI * 400.0 * 58.0 + PI * (2.0 * 324.0 + 36.0 * PI + 16.0 / 3.0);
+    rounded
+        - over_disc(zc, r, 58.0, |z, w| {
+            let q = radius(z);
+            w * (q * q - w * w).sqrt() + q * q * fmath::asin(w / q) - 20.0 * w
+        })
+}
+
+/// The block 30 x 20 x 10 with its top edge along x (at y = 0) rounded r 2, less a blind hole of
+/// radius `r` from z = 5 up at `y = yc`: the round is `2 - sqrt(4 - (2 - y)^2)` deep at y < 2.
+fn drilled_block(yc: f64, r: f64) -> f64 {
+    6000.0
+        - 30.0 * (4.0 - PI)
+        - over_disc(yc, r, 2.0, |y, w| {
+            let h = (2.0 - y).max(0.0);
+            2.0 * w * (3.0 + (4.0 - h * h).sqrt())
+        })
+}
+
+/// A blind drill from `o` along y (`up` false) or z, its start vertex `turn` about its axis.
+fn turned_drill(o: [f64; 3], up: bool, r: f64, turn: f64) -> Brep {
+    let (x, y, z) = (
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let (axis, a, b) = if up { (z, x, y) } else { (y, z, x) };
+    let seam = a * fmath::cos(turn) + b * fmath::sin(turn);
+    let frame = Frame::new(Point3::new(o[0], o[1], o[2]), axis, seam).unwrap();
+    let mut plain = PlainCx::new();
+    let doc = Document::default();
+    cylinder(&frame, mm(r), mm(20.0), &mut plain.cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// The places of a mouth's start vertex: at the touch, across from it, and between.
+const TURNS: [f64; 7] = [0.0, 1.0, 0.5 * PI, 2.0, 3.0, PI, 1.5 * PI];
+
+/// `body`'s rim or edge `edges` rounded r 2 opens the drilled hole: `want`, Full-clean. The
+/// volume is asked to 1e-11: at 1e-12 the integrator gives up (`StepControl`) on the shaft with
+/// the hole r 0.3 at a quarter turn, 1e-5 short, also where it is rounded first and then drilled.
+fn opens(body: &Brep, edges: Vec<EdgeId>, want: f64, what: &str) {
+    let out = run(body, &[round(edges, 2.0)]).done.body;
+    let v = volume(
+        &out,
+        RelAccuracy::new(1e-11).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((v - want).abs() < 1e-6, "{what}: {v} for {want}");
+    full(&out);
+}
+
+/// Row `PF7372`: a hole whose mouth touches the round's contact line from the strip the round
+/// takes opens into the round, wherever the drill's start vertex lies, just past the line, on
+/// it and just short of it (`off` along the wall, towards the rim), as it does clear of the line
+/// either way. From 1.5e-5 past the line to 1e-5 short of it the hole's wall was left standing
+/// through the round at most turns (0.0636 mm3 short for r 0.5), and refused at the others. The
+/// pin refuses the touching mouth; its shaft rounded first and then drilled has the volume
+/// 75284.973326143 at r 0.5.
+#[test]
+fn a_mouth_touching_a_rim_round_s_contact_opens_at_every_turn() {
+    assert!((drilled_shaft(58.5, 0.5) - 75_284.973_326_143).abs() < 1e-7);
+    let shaft = cyl(20.0, 0.0, 60.0);
+    for (r, offs) in [
+        (0.5, [-1.5e-5, 0.0, 1e-5].as_slice()),
+        (0.3, &[-4e-5, -1.5e-5, 0.0, 1e-5, 4e-5]),
+    ] {
+        for (turn, off) in TURNS
+            .iter()
+            .flat_map(|t| offs.iter().map(move |o| (*t, *o)))
+        {
+            let zc = 58.0 + r + off;
+            let tool = turned_drill([0.0, 10.0, zc], false, r, turn);
+            let body = combine(&shaft, &tool, BooleanOp::Subtract);
+            let what = format!("r {r}, turn {turn}, off {off:e}");
+            opens(
+                &body,
+                rims(&body, 20.0, &[60.0]),
+                drilled_shaft(zc, r),
+                &what,
+            );
+        }
+    }
+}
+
+/// The same beside a straight round on a block, a blind hole r 0.4 (0.026 mm3 short on main).
+#[test]
+fn a_mouth_touching_a_straight_round_s_contact_opens_at_every_turn() {
+    let block = rect(0.0, 0.0, 30.0, 20.0, 0.0, 10.0);
+    for turn in TURNS {
+        for off in [-4e-5, -1.5e-5, 0.0, 1e-5, 4e-5] {
+            let yc = 1.6 - off;
+            let tool = turned_drill([9.0, yc, 5.0], true, 0.4, turn);
+            let body = combine(&block, &tool, BooleanOp::Subtract);
+            let on = edges_where(&body, |q| q.y.abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9);
+            let what = format!("turn {turn}, off {off:e}");
+            opens(&body, on, drilled_block(yc, 0.4), &what);
+        }
+    }
+}
+
+/// The solid of the profile `pts` (y, z) run along x from 0 to 30.
+fn run_along_x(pts: &[[f64; 2]]) -> Brep {
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    extruded(polygon(pts), &frame, 0.0, 30.0)
+}
+
+/// The drill of radius `r` at `at` (x, y) up from z = 5 to `top`.
+fn drill_to(at: [f64; 2], r: f64, top: f64) -> Brep {
+    let frame = Frame::new(
+        Point3::new(at[0], at[1], 5.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let doc = Document::default();
+    cylinder(&frame, mm(r), mm(top - 5.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// The block's edge along x at y = 0, z = 10.
+fn front_edge(body: &Brep) -> Vec<EdgeId> {
+    edges_where(body, |q| q.y.abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9)
+}
+
+/// Row `PF7372` (review 1231J): a shelf over a kept hole's mouth, joined to the block away from
+/// the round or a solid of its own, is not drilled: 32 zones of air above the mouth, less than
+/// a kept cut's void is run out by, under a shelf thicker than that run and one thinner than
+/// what is left of it, and 100 zones, past the run. The hole touches the contact line, or lies
+/// whole in the band. The block's own closed form and the shelf's boxes; a run left in the
+/// shelf took 0.000161 mm3 of it.
+#[test]
+fn a_shelf_over_a_kept_hole_s_mouth_is_not_drilled() {
+    for (gap, thick) in [(32e-5, 2.0), (32e-5, 16e-5), (100e-5, 2.0)] {
+        let (low, high) = (10.0 + gap, 10.0 + gap + thick);
+        let joined = run_along_x(&[
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, high],
+            [1.0, high],
+            [1.0, low],
+            [10.0, low],
+            [10.0, 10.0],
+            [0.0, 10.0],
+        ]);
+        let apart = combine(
+            &rect(0.0, 0.0, 30.0, 20.0, 0.0, 10.0),
+            &rect(0.0, 1.0, 30.0, 20.0, low, high),
+            BooleanOp::Union,
+        );
+        let shelf = 30.0 * 19.0 * thick;
+        for (part, more, name) in [
+            (&joined, shelf + 30.0 * 10.0 * gap, "joined"),
+            (&apart, shelf, "apart"),
+        ] {
+            for yc in [1.6, 1.5] {
+                let tool = drill_to([9.0, yc], 0.4, 10.0 + 0.5 * gap);
+                let body = combine(part, &tool, BooleanOp::Subtract);
+                let what = format!("{name}, gap {gap:e}, shelf {thick:e}, hole at {yc}");
+                opens(
+                    &body,
+                    front_edge(&body),
+                    drilled_block(yc, 0.4) + more,
+                    &what,
+                );
+            }
+        }
+    }
+}
+
+/// The same of a mouth whose walls lean out (a countersink r 0.4 at the mouth, 4 across to 1 up),
+/// touching the contact line, with a wall 32 zones past it: run out past the mouth the cut would
+/// notch the wall's foot. The wall is the part's own, or the face of a chamfer the same call puts
+/// in the corner at its foot. And under a shelf. Against the part rounded first and drilled
+/// after with one tool, ending in the air before it reaches either: volume and counts.
+#[test]
+fn a_leaning_mouth_beside_a_wall_or_under_a_shelf_cuts_only_itself() {
+    let gap = 32e-5;
+    let above = 4e-5;
+    let cone = |z0: f64, top: f64| {
+        let r = |z: f64| 0.4 + 4.0 * (z - 10.0);
+        let frame = Frame::new(
+            Point3::new(9.0, 1.6, z0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let doc = Document::default();
+        scx_make::cone(
+            &frame,
+            [mm(r(z0)), mm(r(top))],
+            mm(top - z0),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let wall = |y: f64| {
+        run_along_x(&[
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 14.0],
+            [y, 14.0],
+            [y, 10.0],
+            [0.0, 10.0],
+        ])
+    };
+    let shelf = run_along_x(&[
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 12.0],
+        [1.0, 12.0],
+        [1.0, 10.0 + gap],
+        [10.0, 10.0 + gap],
+        [10.0, 10.0],
+        [0.0, 10.0],
+    ]);
+    for (part, foot, name) in [
+        (wall(2.0 + gap), None, "wall"),
+        (wall(3.0 + gap), Some(3.0 + gap), "chamfer"),
+        (shelf, None, "shelf"),
+    ] {
+        let asks = |b: &Brep| {
+            let mut asks = vec![round(front_edge(b), 2.0)];
+            if let Some(y) = foot {
+                let on = edges_where(b, |q| (q.y - y).abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9);
+                asks.push(ask(
+                    on,
+                    &Size::Chamfer(Chamfer::Equal(mm(1.0))),
+                    Section::Chord,
+                ));
+            }
+            asks
+        };
+        let tool = cone(9.95, 10.0 + above);
+        let after = combine(
+            &run(&part, &asks(&part)).done.body,
+            &tool,
+            BooleanOp::Subtract,
+        );
+        let body = combine(&part, &tool, BooleanOp::Subtract);
+        let got = run(&body, &asks(&body)).done.body;
+        let (v, want) = (vol(&got), vol(&after));
+        assert!((v - want).abs() < 1e-8, "{name}: {v} for {want}");
+        let counts = |b: &Brep| (b.faces().len(), b.edges().len(), b.vertices().len());
+        assert_eq!(counts(&got), counts(&after), "{name}");
+        full(&got);
+    }
+}
+
+/// Several cuts kept in one call: two touching on the top, under a shelf, and one touching on the
+/// front, each run out at its own mouth.
+#[test]
+fn several_kept_cuts_open_each_at_its_own_mouth() {
+    let gap = 32e-5;
+    let holed = drilled_block(1.6, 0.4);
+    let plain = 6000.0 - 30.0 * (4.0 - PI);
+    let shelf = run_along_x(&[
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 12.0],
+        [1.0, 12.0],
+        [1.0, 10.0 + gap],
+        [10.0, 10.0 + gap],
+        [10.0, 10.0],
+        [0.0, 10.0],
+    ]);
+    let mut body = shelf;
+    for x in [9.0, 13.0] {
+        let tool = drill_to([x, 1.6], 0.4, 10.0 + 0.5 * gap);
+        body = combine(&body, &tool, BooleanOp::Subtract);
+    }
+    // the front's: the top's mirrored in the edge's bisector, 5 deep
+    let frame = Frame::new(
+        Point3::new(21.0, 5.0, 8.4),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let doc = Document::default();
+    let front = cylinder(&frame, mm(0.4), mm(6.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    body = combine(&body, &front, BooleanOp::Subtract);
+    let over = 30.0 * (10.0 * gap + 19.0 * (2.0 - gap));
+    opens(
+        &body,
+        front_edge(&body),
+        plain + 3.0 * (holed - plain) + over,
+        "three under a shelf",
+    );
+}
+
+/// A kept blind cut, whole in the band or touching the contact line, beside a concave round of
+/// the same call, whose fill stays, and beside a hole through the block under that fill, whose
+/// plug is no blind cut's void to run out.
+#[test]
+fn a_kept_cut_leaves_a_concave_round_of_its_call_its_fill() {
+    let step = run_along_x(&[
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 20.0],
+        [10.0, 20.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+    ]);
+    let fill = 30.0 * (4.0 - PI);
+    let edges = |b: &Brep| {
+        let foot = edges_where(b, |q| {
+            (q.y - 10.0).abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9
+        });
+        [front_edge(b), foot].concat()
+    };
+    let through = cylinder(
+        &Frame::new(
+            Point3::new(20.0, 9.0, -1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        mm(0.4),
+        mm(12.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    // the fill over the bore, `s` from the wall
+    let bored = over_disc(1.0, 0.4, 2.0, |s, w| {
+        2.0 * w * (2.0 - (4.0 - (2.0 - s) * (2.0 - s)).sqrt())
+    });
+    for yc in [1.5, 1.6] {
+        let want = drilled_block(yc, 0.4) + 3000.0 + fill;
+        let tool = drill_to([9.0, yc], 0.4, 11.0);
+        let blind = combine(&step, &tool, BooleanOp::Subtract);
+        let what = format!("hole at {yc}, beside a fill");
+        opens(&blind, edges(&blind), want, &what);
+        let both = combine(&blind, &through, BooleanOp::Subtract);
+        let what = format!("hole at {yc}, beside a bore through a fill");
+        opens(&both, edges(&both), want - PI * 0.16 * 10.0 - bored, &what);
     }
 }
 

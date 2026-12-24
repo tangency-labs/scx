@@ -471,7 +471,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::arc_length::point_rounding;
-use scx_nurbs_surface::{ParamAxis, PoleFactor};
+use scx_nurbs_surface::{Boundary, ParamAxis, PoleFactor};
 use scx_ssi::general;
 use scx_surface::Surface;
 
@@ -746,8 +746,14 @@ fn leaving(
         return None;
     }
     // The parameter, measured from the vertex's end, where each piece starts; the last piece
-    // ends at the other end.
-    let from_end = |x: f64| if at_start { t0 + x } else { t1 - x };
+    // ends at the other end itself, which `t0 + (t1 - t0)` rounds past or short of (row `PF6988`:
+    // over `[-1, 2^-54]` it is 0, and a return after it was not seen).
+    let from_end = |x: f64| match at_start {
+        true if x >= span => t1,
+        true => (t0 + x).min(t1),
+        false if x >= span => t0,
+        false => (t1 - x).max(t0),
+    };
     let mut cuts = vec![0.0];
     let mut len = first;
     while let Some(&last) = cuts.last()
@@ -776,7 +782,12 @@ fn leaving(
         && let (Some(&x0), Some(&x1)) = (cuts.get(pieces - 1), cuts.last())
         && x1 - x0 > finest
     {
-        cuts.insert(pieces, 0.5 * (x0 + x1));
+        let m = 0.5 * (x0 + x1);
+        // Neighbouring numbers are not cut: the run takes every piece.
+        if m <= x0 || m >= x1 {
+            break;
+        }
+        cuts.insert(pieces, m);
         pieces += 1;
         run = (0..pieces).take_while(|&k| near(&cuts, k)).count();
     }
@@ -800,6 +811,10 @@ fn leaving(
                 return false;
             }
             let m = 0.5 * (y0 + y1);
+            // Neighbouring numbers are not cut: the piece is not proved past `r`.
+            if m <= y0 || m >= y1 {
+                return false;
+            }
             stack.push((y0, m));
             stack.push((m, y1));
         }
@@ -810,9 +825,9 @@ fn leaving(
     }
     let reach = *cuts.get(run)?;
     let (a, b) = if at_start {
-        (t0, t0 + reach)
+        (t0, from_end(reach))
     } else {
-        (t1 - reach, t1)
+        (from_end(reach), t1)
     };
     // The run's directions, piece by piece (row `PF2939`): one box of the derivative over a
     // run along which the edge turns holds every direction between its turned ends and far
@@ -1995,7 +2010,7 @@ const NEAR_HALVINGS: u32 = 4;
 /// halving.
 // perf: up to four image enclosures per cell the ball's sphere crosses, per halving (row
 // PF2380).
-fn near_part(s: &Surface, bx: Extent2d, c: Point3, reach: f64) -> Option<Extent2d> {
+pub(super) fn near_part(s: &Surface, bx: Extent2d, c: Point3, reach: f64) -> Option<Extent2d> {
     let mut kept: Option<Extent2d> = None;
     let mut cells = vec![(bx, 0_u32)];
     while let Some((cell, depth)) = cells.pop() {
@@ -6482,6 +6497,71 @@ pub(super) fn collapsed_along(f: Face<'_>, vertex: VertexId) -> Option<ParamAxis
         })
 }
 
+/// `uv`, the box face `f` is asked over, taken all round each pole of its net at one of `ends`,
+/// the ends of the edges it shares with `other` (`cross` module doc, "Round a net's pole", row
+/// `PF4788`): over the net's whole domain along the collapsed side, and out to that side. `uv`
+/// itself where `f` is no net, its loop passes none of `ends` across a collapsed edge, or
+/// `other`'s does too there; and where `own`, the face's box before its rim strips and narrow
+/// ends are cut off, reaches the side and `uv` does not: that end was cut off because it scores
+/// within the allowance, and the pole with it. Where `own` runs the whole side, `uv` keeps its
+/// range along it. It always holds `uv`.
+pub(super) fn round_poles(
+    f: Face<'_>,
+    other: Face<'_>,
+    ends: &[VertexId],
+    own: Extent2d,
+    uv: Extent2d,
+) -> Extent2d {
+    let Surface::Nurbs(net) = f.surface() else {
+        return uv;
+    };
+    let whole = net.domain();
+    ends.iter()
+        .filter(|&&v| !collapsed_at(other, v))
+        .filter_map(|&v| Some((collapsed_along(f, v)?, foot(f, v)?)))
+        .fold(uv, |uv, (along, at)| {
+            // The pole's side as a point of its own line: the end across that the foot is nearer.
+            let mid = whole.mid();
+            let (side, corner) = match along {
+                ParamAxis::U if at.y < mid.y => (Boundary::VMin, whole.min()),
+                ParamAxis::U => (Boundary::VMax, whole.max()),
+                ParamAxis::V if at.x < mid.x => (Boundary::UMin, whole.min()),
+                ParamAxis::V => (Boundary::UMax, whole.max()),
+            };
+            if !f.surface().collapsed_side(side) {
+                return uv;
+            }
+            // The pole's end of the face, cut off the box: nothing is asked there.
+            let reaches = |b: Extent2d| match along {
+                ParamAxis::U => b.y_interval().contains_value(corner.y, 0.0),
+                ParamAxis::V => b.x_interval().contains_value(corner.x, 0.0),
+            };
+            if reaches(own) && !reaches(uv) {
+                return uv;
+            }
+            // How far the box is asked along the side.
+            let run = |own: Extent1d, whole: Extent1d, uv: Extent1d| {
+                if own.min() <= whole.min() && own.max() >= whole.max() {
+                    uv
+                } else {
+                    whole
+                }
+            };
+            let line = match along {
+                ParamAxis::U => {
+                    let x = run(own.x_interval(), whole.x_interval(), uv.x_interval());
+                    [x.min(), x.max()].map(|x| Point2::new(x, corner.y))
+                }
+                ParamAxis::V => {
+                    let y = run(own.y_interval(), whole.y_interval(), uv.y_interval());
+                    [y.min(), y.max()].map(|y| Point2::new(corner.x, y))
+                }
+            };
+            let [p, q] = line;
+            Extent2d::from_corners(p, q).map_or(uv, |side| uv.union(side))
+        })
+}
+
 /// The least uv box holding `foot` and every box of `toward` (a tube's dropped end runs'
 /// pcurve enclosures at the vertex, row `PF2307`), cut to `uv`. A hole that holds it leaves
 /// no part of a dropped run outside it. `None` where `toward` is empty.
@@ -6864,8 +6944,9 @@ pub(super) fn less(bx: Extent2d, hole: Extent2d) -> Vec<Extent2d> {
 /// free stretches across it are what the holes crossing it leave, and a stretch carried on
 /// unchanged from one slab to the next is one box. The axis giving fewer boxes is taken
 /// (`u` on a tie). A tube's pieces along a pcurve leave about two boxes a piece, where
-/// cutting the box by each hole in turn ([`less`]) leaves more. The boxes are disjoint but
-/// for shared sides and cover `bx` less the holes' insides exactly.
+/// cutting the box by each hole in turn ([`less`]) leaves more. The boxes lie in `bx` and
+/// cover it less the holes' insides; they are disjoint but for shared sides and the slabs of
+/// a rounding's width [`unslivered`] gives to both neighbours.
 pub(super) fn less_all(bx: Extent2d, holes: &[Extent2d]) -> Vec<Extent2d> {
     let cut: Vec<Extent2d> = holes
         .iter()
@@ -6875,7 +6956,13 @@ pub(super) fn less_all(bx: Extent2d, holes: &[Extent2d]) -> Vec<Extent2d> {
     if cut.is_empty() {
         return vec![bx];
     }
-    fewest([0, 1].map(|axis| swept(bx, &cut, axis, false)))
+    // the axis by the sweeps as cut, then the slivers of the one taken: left out before the count
+    // they turned the sweep, and another cut of the face was asked (PF7012: a coil through a
+    // cylinder's wall, 118 s, over 300 s)
+    let [by_u, by_v] = [0, 1].map(|axis| slabs(bx, &cut, axis, false));
+    let axis = usize::from(joined(&by_v, 1).len() < joined(&by_u, 0).len());
+    let taken = if axis == 0 { by_u } else { by_v };
+    joined(&unslivered(taken, bx, axis), axis)
 }
 
 /// `bx` less every box of `holes`, as [`less_all`] but always swept along `axis` (0 for `u`):
@@ -6895,7 +6982,7 @@ pub(super) fn less_along(bx: Extent2d, holes: &[Extent2d], axis: usize) -> Vec<E
     if cut.is_empty() {
         return vec![bx];
     }
-    swept(bx, &cut, axis, false)
+    joined(&unslivered(slabs(bx, &cut, axis, false), bx, axis), axis)
 }
 
 /// The union of `boxes` as disjoint boxes (but for shared sides), as few as the sweep of
@@ -6910,7 +6997,7 @@ pub(super) fn union_of(boxes: &[Extent2d]) -> Vec<Extent2d> {
     let Some(hull) = kept.iter().copied().reduce(Extent2d::union) else {
         return Vec::new();
     };
-    fewest([0, 1].map(|axis| swept(hull, &kept, axis, true)))
+    fewest([0, 1].map(|axis| joined(&slabs(hull, &kept, axis, true), axis)))
 }
 
 /// The shorter of the two sweeps, the first on a tie.
@@ -6918,43 +7005,32 @@ fn fewest([by_u, by_v]: [Vec<Extent2d>; 2]) -> Vec<Extent2d> {
     if by_v.len() < by_u.len() { by_v } else { by_u }
 }
 
-/// The sweep of [`less_all`] along `axis` (0 for `u`), with `boxes` within `bx` and not empty:
-/// the stretches the boxes leave free in each slab, or those they cover when `covered`.
-fn swept(bx: Extent2d, boxes: &[Extent2d], axis: usize, covered: bool) -> Vec<Extent2d> {
-    // (along, across) of a box: its range along the sweep and across it
-    let span = |e: &Extent2d| {
-        if axis == 0 {
-            ((e.x_min(), e.x_max()), (e.y_min(), e.y_max()))
-        } else {
-            ((e.y_min(), e.y_max()), (e.x_min(), e.x_max()))
-        }
-    };
-    let make = |(a0, a1): (f64, f64), (c0, c1): (f64, f64)| {
-        if axis == 0 {
-            Extent2d::from_bounds(a0, c0, a1, c1)
-        } else {
-            Extent2d::from_bounds(c0, a0, c1, a1)
-        }
-    };
-    let (along, across) = span(&bx);
+/// The ranges of `e` along `axis` (0 for `u`), the sweep's, and across it.
+fn along_and_across(e: &Extent2d, axis: usize) -> ((f64, f64), (f64, f64)) {
+    let (u, v) = ((e.x_min(), e.x_max()), (e.y_min(), e.y_max()));
+    if axis == 0 { (u, v) } else { (v, u) }
+}
+
+/// The slabs of [`less_all`]'s sweep along `axis` (0 for `u`), with `boxes` within `bx` and not
+/// empty: the stretches the boxes leave free in each, or those they cover when `covered`.
+fn slabs(bx: Extent2d, boxes: &[Extent2d], axis: usize, covered: bool) -> Vec<Slab> {
+    let (along, across) = along_and_across(&bx, axis);
+    let mut slabs: Vec<Slab> = Vec::new();
     let mut cuts: Vec<f64> = boxes
         .iter()
         .flat_map(|h| {
-            let (a, _) = span(h);
+            let (a, _) = along_and_across(h, axis);
             [a.0, a.1]
         })
         .chain([along.0, along.1])
         .collect();
     cuts.sort_by(f64::total_cmp);
     cuts.dedup();
-    let mut done = Vec::new();
-    // the stretches open from earlier slabs: (across, where the box began along)
-    let mut open: Vec<((f64, f64), f64)> = Vec::new();
     for (&s0, &s1) in cuts.iter().zip(cuts.iter().skip(1)) {
         // the boxes over this slab (every box's sides are cuts, so it covers it whole)
         let mut over: Vec<(f64, f64)> = boxes
             .iter()
-            .map(&span)
+            .map(|h| along_and_across(h, axis))
             .filter(|(a, _)| a.0 < s1 && a.1 > s0)
             .map(|(_, c)| c)
             .collect();
@@ -6983,24 +7059,118 @@ fn swept(bx: Extent2d, boxes: &[Extent2d], axis: usize, covered: bool) -> Vec<Ex
             }
             free
         };
-        let next: Vec<((f64, f64), f64)> = stretches
-            .into_iter()
-            .map(|f| {
-                (
-                    f,
-                    open.iter().find(|(o, _)| *o == f).map_or(s0, |&(_, b)| b),
-                )
+        slabs.push(Slab {
+            along: (s0, s1),
+            stretches,
+        });
+    }
+    slabs
+}
+
+/// The boxes of the slabs `slabs` of a sweep along `axis`: a stretch carried on unchanged from
+/// one slab to the next is one box.
+fn joined(slabs: &[Slab], axis: usize) -> Vec<Extent2d> {
+    let make = |(a0, a1): (f64, f64), (c0, c1): (f64, f64)| {
+        if axis == 0 {
+            Extent2d::from_bounds(a0, c0, a1, c1)
+        } else {
+            Extent2d::from_bounds(c0, a0, c1, a1)
+        }
+    };
+    let mut done = Vec::new();
+    // the stretches open from earlier slabs: (across, the box's range along so far)
+    let mut open: Vec<((f64, f64), (f64, f64))> = Vec::new();
+    for Slab {
+        along: (s0, s1),
+        stretches,
+    } in slabs
+    {
+        let (s0, s1) = (*s0, *s1);
+        let next: Vec<((f64, f64), (f64, f64))> = stretches
+            .iter()
+            .map(|&f| {
+                let from = open
+                    .iter()
+                    .find(|(o, _)| *o == f)
+                    .map_or(s0, |&(_, (b, _))| b);
+                (f, (from, s1))
             })
             .collect();
-        for &(o, b) in &open {
+        for &(o, a) in &open {
             if !next.iter().any(|(f, _)| *f == o) {
-                done.extend(make((b, s0), o));
+                done.extend(make(a, o));
             }
         }
         open = next;
     }
-    done.extend(open.into_iter().filter_map(|(o, b)| make((b, along.1), o)));
+    done.extend(open.into_iter().filter_map(|(o, a)| make(a, o)));
     done
+}
+
+/// A slab of a sweep ([`slabs`]): its range along the sweep, and its stretches across it, in order and
+/// apart.
+struct Slab {
+    along: (f64, f64),
+    stretches: Vec<(f64, f64)>,
+}
+
+/// The width of a sliver, over the box a sweep cuts ([`unslivered`]): the root of the rounding
+/// unit, far over a cut's rounding, which is no fixed number of ulps (two edges' tubes on one round,
+/// cut at the same parameters near `u` 0.1, stood 3e-14 to 1e-12 apart, the more the flatter
+/// their curves ran there). On a large face it can be more than the resolution. It decides
+/// what is asked together, never what is asked: a slab left out is asked in its neighbours.
+const SLIVER: f64 = 1.490_116_119_384_765_6e-8;
+
+/// The free slabs `slabs` of a sweep of `bx` along `axis` without the slivers (row `PF7012`). Two
+/// boxes cut from one face at what is one place (the two ends of a rim's tube beside its vertex,
+/// the pieces of two edges' tubes cut at the same parameter) have sides a rounding apart, and the
+/// sweep lays the strip between them as a slab: asked by itself, a box that wide across the rim,
+/// which the intersector cannot resolve. Such a slab ([`SLIVER`] of `bx`) is left out where its
+/// neighbours' stretches together hold each of its own, and both are carried over it: every
+/// point it held is in one of them, and the boxes only grow, so nothing is left unasked. Where
+/// they do not hold it, it stays.
+fn unslivered(slabs: Vec<Slab>, bx: Extent2d, axis: usize) -> Vec<Slab> {
+    let ((from, to), _) = along_and_across(&bx, axis);
+    let sliver = SLIVER * (to - from);
+    let thin = |(lo, hi): (f64, f64)| hi - lo <= sliver;
+    if !slabs.iter().any(|s| thin(s.along)) {
+        return slabs;
+    }
+    let mut kept: Vec<Slab> = Vec::with_capacity(slabs.len());
+    // where the slabs left out since the last kept one begin
+    let mut from = None;
+    let mut rest = slabs.into_iter().peekable();
+    while let Some(mut slab) = rest.next() {
+        if thin(slab.along) {
+            let mut beside: Vec<(f64, f64)> = kept
+                .last()
+                .into_iter()
+                .chain(rest.peek())
+                .flat_map(|s| s.stretches.iter().copied())
+                .collect();
+            beside.sort_by(|p, q| p.0.total_cmp(&q.0));
+            let mut joined: Vec<(f64, f64)> = Vec::new();
+            for (c0, c1) in beside {
+                match joined.last_mut() {
+                    Some(last) if c0 <= last.1 => last.1 = last.1.max(c1),
+                    _ => joined.push((c0, c1)),
+                }
+            }
+            let held = |&(c0, c1): &(f64, f64)| joined.iter().any(|j| j.0 <= c0 && c1 <= j.1);
+            if slab.stretches.iter().all(held) {
+                if let Some(before) = kept.last_mut() {
+                    before.along.1 = slab.along.1;
+                }
+                from.get_or_insert(slab.along.0);
+                continue;
+            }
+        }
+        if let Some(lo) = from.take() {
+            slab.along.0 = lo;
+        }
+        kept.push(slab);
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -7480,6 +7650,42 @@ mod tests {
         }
         let back = Extent1d::new(t0, t0 + core::f64::consts::TAU - 0.001).unwrap();
         assert!(leaving(&c, back, true, v, r).is_none());
+    }
+
+    /// Row PF6988: an edge over `[-1, hi]` that leaves the ball before 0 and is back at the vertex
+    /// between 0 and `hi` has no run there, though `hi` is 2^-54 and `-1 + (hi - -1)` is 0; one that
+    /// goes on out has one. From its start, and from its end with its knots reflected.
+    #[test]
+    fn an_edge_that_comes_back_past_its_rounded_length_has_no_run() {
+        use scx_num::extent1d::Extent1d;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let v = Point3::new(0.0, 0.0, 3.0);
+        let mut wrong = Vec::new();
+        for hi in [fmath::powi(2.0, -54), 1.0] {
+            for at_start in [true, false] {
+                let of = |third: [f64; 3]| {
+                    let mut knots = vec![-1.0, -1.0, 0.0, 0.5 * hi, hi, hi];
+                    let mut points = vec![[0.0, 0.0, 3.0], [0.2, 0.2, 3.1], third, [0.4, 0.4, 3.1]];
+                    let mut over = Extent1d::new(-1.0, hi).unwrap();
+                    if !at_start {
+                        knots.reverse();
+                        for t in &mut knots {
+                            *t = -*t;
+                        }
+                        points.reverse();
+                        over = Extent1d::new(-hi, 1.0).unwrap();
+                    }
+                    let knots = KnotVector::new(1, knots).unwrap();
+                    let c = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+                    leaving(&c, over, at_start, v, 0.01)
+                };
+                let got = [[0.0, 0.0, 3.0], [0.3, 0.3, 3.1]].map(|p| of(p).is_some());
+                if got != [false, true] {
+                    wrong.push((hi, at_start, got));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[test]
@@ -9047,6 +9253,52 @@ mod tests {
             stairs.len()
         );
         assert!(union_of(&[]).is_empty());
+    }
+
+    /// Row `PF7012`: holes whose sides stand an ulp apart leave no box an ulp wide, and what is
+    /// left still covers the box less the holes. First the two ends of one tube, whose far sides
+    /// differ; then two tubes, one above the other, each cut in two at the same place but for an
+    /// ulp; both across either axis.
+    #[test]
+    fn holes_cut_an_ulp_apart_leave_no_box_that_wide() {
+        let c = 25.561_303_249_441_36_f64;
+        for d in [c.next_up().next_up(), c + 1e-12, c + 1e-9] {
+            holes_cut_apart_leave_no_sliver(c, d);
+        }
+    }
+
+    fn holes_cut_apart_leave_no_sliver(c: f64, d: f64) {
+        let ends = [[1.0, 1.0, c, 3.0], [1.0, 6.0, d, 8.0]];
+        let tubes = [
+            [1.0, 1.0, c, 3.0],
+            [c, 1.5, 40.0, 3.5],
+            [1.0, 6.5, d, 8.0],
+            [d, 6.0, 40.0, 7.5],
+        ];
+        for turned in [false, true] {
+            let put = |[a, b, c, d]: [f64; 4]| {
+                let e = if turned { [b, a, d, c] } else { [a, b, c, d] };
+                Extent2d::from_bounds(e[0], e[1], e[2], e[3]).unwrap_or_else(|| panic!("a box"))
+            };
+            for holes in [&ends[..], &tubes[..]] {
+                let holes: Vec<Extent2d> = holes.iter().map(|&h| put(h)).collect();
+                let whole = put([0.0, 0.0, 50.0, 10.0]);
+                for parts in [
+                    less_all(whole, &holes),
+                    less_along(whole, &holes, 0),
+                    less_along(whole, &holes, 1),
+                ] {
+                    for p in &parts {
+                        assert!(p.x_length().min(p.y_length()) > 0.4, "{p:?} of {parts:?}");
+                    }
+                    // what neither the holes nor the parts hold: nothing
+                    let left = holes.iter().chain(&parts).fold(vec![whole], |l, &h| {
+                        l.into_iter().flat_map(|x| less(x, h)).collect()
+                    });
+                    assert!(left.is_empty(), "{left:?}");
+                }
+            }
+        }
     }
 
     /// Boxes past a joint's end (row `PF3438`): nested on the side `v = 0` and narrowing toward

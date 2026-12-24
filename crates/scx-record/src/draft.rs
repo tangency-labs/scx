@@ -15,10 +15,10 @@
 //! (`taper_walls::wall_curve`, `sm_DraftWall`); here the definition is the surface and the
 //! net follows from it.
 //!
-//! A face whose definition, built again and placed, does not give the same bits (a wall
-//! moved twice, its net mapped twice, can differ in the last bit from the net mapped once by
-//! the composite) is [`WriteCause::NoRecord`]: nothing is written that would not read back
-//! to the bit.
+//! A wall moved more than once keeps its unplaced surface and maps that once by the whole
+//! placement, as the reader does, so it reads back too (row PF7730). A face whose
+//! definition, built again and placed, does not give the same bits is
+//! [`WriteCause::NoRecord`]: nothing is written that would not read back to the bit.
 
 use std::sync::Arc;
 

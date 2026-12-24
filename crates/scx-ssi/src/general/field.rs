@@ -196,8 +196,10 @@ use scx_curve::{Curve2, INNER_POLE_ZONE};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::invert::Inversion;
 use scx_num::units::Length;
@@ -210,6 +212,7 @@ use scx_surface::{Pole, Sector, Surface};
 
 use super::coincide;
 use super::flat::FlatEdges;
+use super::form_runs::FormRun;
 use super::implicit::Implicit;
 use super::lens::{Around, Lenses, open_lens, seam_loops, seams, shallow};
 use super::march::Rule;
@@ -242,11 +245,15 @@ const NEWTON_STEPS: usize = 8;
 /// the surface point it is centred at.
 const ROUNDING: f64 = 1e-6;
 
-/// The most times a valley floor's or shoulder's zone is halved on each side to prove it off
-/// the field side's face ([`FieldRules::zone_apart`]): parts 256 times smaller across than the
+/// The most times a valley floor's or shoulder's zone, or a rim contact's square, is halved on
+/// each side to prove it off the field side's face ([`FieldRules::zone_apart`], [`zeros_miss`]): parts 256 times smaller across than the
 /// zone. A work cap only: a floor not proved off by then is kept and chained as before. Only
 /// the parts not yet proved are cut, each charged to the budget.
 const FLOOR_CUT_DEPTH: u32 = 8;
+
+/// The most parts of the field side's face tried to prove one rim contact's zeros off it
+/// ([`zeros_miss`]). A work cap only: past it the zeros are not proved off.
+const MISS_PARTS: u32 = 4096;
 
 /// A box grown by `r` on every side, rounded outward.
 pub(super) fn grow(b: &Extent3d, r: f64) -> Option<Extent3d> {
@@ -461,9 +468,13 @@ fn sliver_box(
 /// The strip along a side of [`FieldRules::rim_graph_test`] where the side's restriction `h`
 /// is convex, `h'' >= lambda > 0`, from its least point `x` found (`h` and `h'` there, with
 /// their rounding): `h <= t` only on `|x' - c| <= r`, `c = x - h' / lambda`, as the disc of
-/// the critical test (`x` on an end with the centre past it costs only `sqrt q`). The strip's
-/// half-width about `x`, a lower bound of `h` over the side, and whether no point of the side
-/// is at or below `t`.
+/// the critical test. Where `x` is on an end with the centre past it, the parabola that bounds `h`
+/// from below grows from `x` over the whole side (`h` itself need not: the sign of `h'` at `x` may be
+/// within its rounding), so `h` is at least that parabola's value at `x`, and the strip costs only
+/// `sqrt q` (read as the parabola's own least value, past the side, the bound put zeros in a gap: row
+/// PF7317). The
+/// strip's half-width about `x`, a lower bound of `h` over the side, and whether no point of the
+/// side is at or below `t`.
 fn along_convex(x: f64, h: Ivl, h1: Ivl, lambda: f64, t: Ivl) -> (f64, Ivl, bool) {
     // `h'` at its middle, the rest `eps` over the side's unit length.
     let m1 = h1.mid();
@@ -475,11 +486,12 @@ fn along_convex(x: f64, h: Ivl, h1: Ivl, lambda: f64, t: Ivl) -> (f64, Ivl, bool
     let m1i = Ivl::from(m1);
     let q2 = (Ivl::from(2.0) * (t - a0) / lam).hi.max(0.0);
     let d = Ivl::from(0.0) - m1i / lam;
-    let dr = if (x >= 1.0 && d.lo >= 0.0) || (x <= 0.0 && d.hi <= 0.0) {
-        0.0
-    } else {
-        d.mag()
-    };
+    if (x >= 1.0 && d.lo >= 0.0) || (x <= 0.0 && d.hi <= 0.0) {
+        let empty = (t - a0).hi < 0.0;
+        let rho = if empty { 0.0 } else { Ivl::from(q2).sqrt().hi };
+        return (rho, a0, empty);
+    }
+    let dr = d.mag();
     let r2 = m1i * m1i / (lam * lam) + Ivl::from(2.0) * (t - a0) / lam;
     let rho = if r2.hi < 0.0 {
         0.0
@@ -504,6 +516,42 @@ pub(super) fn signed_past(g: &Bounded, wk: &Bounded, c: f64) -> bool {
 pub(super) fn slack(s: &Surface, e: &Extent2d, tol: f64) -> f64 {
     s.to_nurbs(e)
         .map_or(0.0, |n| scx_surface::no_width::slack(&n, e, tol))
+}
+
+/// Whether the net side `ns` over `uv` (its box `bbox`) is proved to lean from the form's
+/// surface, everywhere over `uv`, by more than the angle two directions are read as parallel
+/// within ([`PARALLEL_ANGLE_RAD`], row PF7642): the net side's normals lie in a cone, and every
+/// gradient of the form over the box is farther than that angle from the cone and from its
+/// reverse. `false` is "not proved".
+///
+/// Asked only of a piece already proved within the coincidence. Past the angle a flat piece
+/// wider across the lean than 230 coincidences (two over the angle's sine) leaves it, so only
+/// smaller ones are told apart by this. Under the angle a piece within the coincidence is
+/// coincident, as it was: its sheets part by no more than the coincidence anywhere over it.
+/// perf: one normal cone and one gradient box a piece, only for a whole piece within the
+/// coincidence.
+pub(super) fn leans(
+    ns: &Surface,
+    form: &Implicit,
+    uv: Extent2d,
+    bbox: &Extent3d,
+    tol: f64,
+) -> bool {
+    let Some((axis, half)) = ns.normal_cone_over(uv) else {
+        return false;
+    };
+    let least = PARALLEL_ANGLE_RAD + half;
+    let Some(wide) = grow(bbox, tol).filter(|_| least < core::f64::consts::FRAC_PI_2) else {
+        return false;
+    };
+    let grad = form.grad(Vec3::new(
+        Ivl::new(wide.x_min(), wide.x_max()),
+        Ivl::new(wide.y_min(), wide.y_max()),
+        Ivl::new(wide.z_min(), wide.z_max()),
+    ));
+    let axis = axis.map(Ivl::from);
+    let sine = up(fmath::sin(least) * (1.0 + gamma(4)));
+    axis.cross(grad).norm().lo > (axis.norm() * grad.norm() * Ivl::from(sine)).hi
 }
 
 /// Whether `|g| < c W^k` over the square.
@@ -623,7 +671,11 @@ impl Rules for FieldRules<'_> {
             // A whole piece within the coincidence is a coincident patch; a part of one is
             // a touch or a node (the critical tests), else where the surfaces run tangent
             // within it or touch to a higher order, refused.
+            // A piece small against the coincidence lies within it at any angle, so a whole
+            // piece proved to stand at an angle to the form is no patch of it (row PF7642): its
+            // crossing, if it has one, is traced as any square's within the margin.
             if q.level == 0
+                && !leans(self.ns, self.form, uv, &bbox, self.tol)
                 && let Some(o) = self.overlap(&uv, budget, stop).map_err(Halt::Rule)?
             {
                 return Ok(Screen::Take(o));
@@ -1034,19 +1086,28 @@ impl FieldRules<'_> {
         if !(lambda > 0.0 && lambda.is_finite()) {
             return None;
         }
-        // The least point of `sigma g` by Newton from the middle, kept in the square: any
-        // point serves the bound, a good one makes it tight.
+        // The least point of `sigma g` over the square by Newton from the middle, kept in it: any
+        // point serves the bound, the least one says whether the zero set crosses the square's
+        // side. On a side `sigma g` falls out across, the step is taken along the side alone: a
+        // step of both parameters, cut back to the square, stops at a corner the side's own
+        // least point is not at (row PF7317).
         let at = |b: &Bounded, y: [f64; 2]| b.f.eval(y[0], y[1]);
         let mut y = [0.5_f64, 0.5];
         for _ in 0..NEWTON_STEPS {
             let (fs, ft) = (at(&gs, y), at(&gt, y));
             let (fss, fst, ftt) = (at(&gss, y), at(&gst, y), at(&gtt, y));
-            let d = fss * ftt - fst * fst;
-            if !(d.abs() > 0.0 && d.is_finite()) {
-                break;
-            }
-            let ds = (ftt * fs - fst * ft) / d;
-            let dt = (fss * ft - fst * fs) / d;
+            let held = |y: f64, slope: f64| {
+                (y <= 0.0 && sigma * slope > 0.0) || (y >= 1.0 && sigma * slope < 0.0)
+            };
+            let (ds, dt) = match (held(y[0], fs), held(y[1], ft)) {
+                (true, true) => break,
+                (true, false) => (0.0, ft / ftt),
+                (false, true) => (fs / fss, 0.0),
+                (false, false) => {
+                    let d = fss * ftt - fst * fst;
+                    ((ftt * fs - fst * ft) / d, (fss * ft - fst * fs) / d)
+                }
+            };
             let next = [(y[0] - ds).clamp(0.0, 1.0), (y[1] - dt).clamp(0.0, 1.0)];
             if !(next[0].is_finite() && next[1].is_finite()) || next == y {
                 break;
@@ -1105,9 +1166,17 @@ impl FieldRules<'_> {
             proved,
             rim,
         };
+        // Whether `y` is on a side on the rim of the traced extent that `sigma g` is proved to fall
+        // out across: the least point over the closed extent then has no neighbour (`Near::rim`,
+        // row PF2112), whether or not a slope is strictly signed over the whole square.
+        let sides = cell.rim_sides(q);
+        let past_rim = [(hs, y[0], 0), (ht, y[1], 2)].iter().any(|(d, at, lo)| {
+            (*at <= 0.0 && d.lo > 0.0 && sides.get(*lo) == Some(&true))
+                || (*at >= 1.0 && d.hi < 0.0 && sides.get(lo + 1) == Some(&true))
+        });
         if r2.hi < 0.0 {
             return Some(if proved {
-                Critical::Touch(near(None, false, true, false))
+                Critical::Touch(near(None, false, true, past_rim))
             } else {
                 Critical::Clear
             });
@@ -1155,14 +1224,15 @@ impl FieldRules<'_> {
         // `y` (Newton clamps it there). The zero set then touches the rim at most there,
         // and a touch proved within the coincidence at `y` is the answer, as inside.
         let rim_least = graph && {
-            let sides = cell.rim_sides(q);
-            // `sigma g` falls toward `s = 0` where its `s` slope is positive.
-            let falls = |sign: Option<i8>, lo: usize, at: f64| match sign {
-                None => true,
+            // `sigma g` falls toward `s = 0` where its `s` slope is positive. One of no strict
+            // sign over the square may still be proved to fall from `y` into it: `y` is then not
+            // the least point (row PF7317).
+            let falls = |sign: Option<i8>, lo: usize, at: f64, slope: Ivl| match sign {
+                None => !((at < 1.0 && slope.hi < 0.0) || (at > 0.0 && slope.lo > 0.0)),
                 Some(k) if f64::from(k) * sigma > 0.0 => sides.get(lo) == Some(&true) && at <= 0.0,
                 Some(_) => sides.get(lo + 1) == Some(&true) && at >= 1.0,
             };
-            falls(su, 0, y[0]) && falls(sv, 2, y[1])
+            falls(su, 0, y[0], hs) && falls(sv, 2, y[1], ht)
         };
         if !(reach.is_finite() && 2.0 * reach <= self.tol) {
             // Wider than the tolerance. When the field is not proved below the exact
@@ -1199,7 +1269,6 @@ impl FieldRules<'_> {
         // claim at `y` is the slope of a contact in a neighbour (row PF2874). A
         // least point on the side itself (a contact on the grid line) leaves the slope
         // unproved there, and both squares claim it outright, as before.
-        let sides = cell.rim_sides(q);
         let out = |d: Ivl, at: f64, lo: usize| {
             (at <= 0.0 && d.lo > 0.0 && sides.get(lo) != Some(&true))
                 || (at >= 1.0 && d.hi < 0.0 && sides.get(lo + 1) != Some(&true))
@@ -1212,13 +1281,13 @@ impl FieldRules<'_> {
         Some(match zeros {
             Some(z) if proved => Critical::Touch(Near {
                 claim,
-                ..near(Some(z), false, true, false)
+                ..near(Some(z), false, true, past_rim)
             }),
             Some(_) if graph => return None,
             Some(_) => Critical::Refine,
             None if proved => Critical::Touch(Near {
                 claim,
-                ..near(None, false, true, false)
+                ..near(None, false, true, past_rim)
             }),
             None => Critical::Clear,
         })
@@ -1932,8 +2001,30 @@ struct Placed {
     /// that chord's ends' bound (the vertex itself within it plus the chain's sag, which
     /// every span adds).
     err: f64,
-    /// The foot's distance from the point on the field side.
+    /// The foot's distance from the point on the field side: no less than the point's own
+    /// distance from it, but for its rounding, and more by as much as the foot's search left
+    /// open. What a claim of nearness is read from.
     residual: f64,
+    /// A proved lower bound on the point's distance from the field side: what shows that the
+    /// point is off it ([`Out::beside`], [`off_the_field`]). A NURBS side's, the foot's
+    /// distance less the gap its search certified ([`Surface::invert_gapped`]); 0 where none is
+    /// known, an analytic side's or a point moved since (row PF7015).
+    apart: f64,
+}
+
+impl Placed {
+    /// What [`Self::apart`] proves of `p`: the distance to a surface changes by no more than
+    /// the way gone.
+    fn apart_at(&self, p: Point3) -> f64 {
+        let way = up((p - self.p).length());
+        below(self.apart - up(way + gamma(16) * p.max_dimension().max(self.p.max_dimension())))
+    }
+}
+
+/// `x`, a difference just rounded, down to what it is at least, and to 0 where that is not
+/// above it (or not a number).
+fn below(x: f64) -> f64 {
+    if x > 0.0 { x.next_down() } else { 0.0 }
 }
 
 /// How an output branch ends before it is oriented.
@@ -1985,11 +2076,34 @@ impl Out<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Placed, SsiError> {
+        self.place_near(uv, None, err, budget, stop)
+    }
+
+    /// [`Self::place`], a NURBS field side's foot searched from `near` first: a start for the
+    /// search, which changes its work and not what it certifies ([`Surface::invert`]).
+    fn place_near(
+        &self,
+        uv: Point2,
+        near: Option<Point2>,
+        err: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Placed, SsiError> {
         let p = self.ns.point(uv);
-        let inv = self
+        let refused = |_| unresolved_at(p, 0.0);
+        let (inv, gap) = match self
             .fs
-            .invert(p, None, Some(self.fe), budget, stop)
-            .map_err(|_| unresolved_at(p, 0.0))?;
+            .invert_gapped(p, near, Some(self.fe), budget, stop)
+            .map_err(refused)?
+        {
+            Some((inv, gap)) => (inv, Some(gap)),
+            None => (
+                self.fs
+                    .invert(p, near, Some(self.fe), budget, stop)
+                    .map_err(refused)?,
+                None,
+            ),
+        };
         // A cone's implicit form has the other nappe too. The foot of a point there is the
         // apex, which the cone's extent may end at, so it reads as inside; it is not on the
         // surface (#24728).
@@ -2032,6 +2146,10 @@ impl Out<'_> {
             past,
             err,
             residual: foot.distance,
+            // The foot and its distance are evaluated, each to the rounding of the size.
+            apart: gap.map_or(0.0, |gap| {
+                below(foot.distance - up(gap + gamma(64) * p.max_dimension()))
+            }),
         })
     }
 
@@ -2061,6 +2179,29 @@ impl Out<'_> {
         )
     }
 
+    /// Whether `v`, its foot no farther from a side of a NURBS field side than `v` is from
+    /// the foot, is proved farther from that field side than the vertex's own bound
+    /// ([`Placed::apart`]: a foot the search left poor proves nothing). The form's zero set holds the patch, and
+    /// a point of it lies within that bound of `v`: farther from the patch than that, it is a
+    /// point where the form has run on past the side, whatever way the offset from the foot
+    /// leans ([`past_end`] reads that, and at a corner may find it a rounding off both sides,
+    /// row PF7015). `v`'s bound is to hold for `v` itself, a chord's sag in it.
+    fn beside(&self, v: &Placed) -> bool {
+        matches!(self.fs, Surface::Nurbs(_))
+            && v.apart > up(v.err + gamma(16) * v.p.max_dimension())
+            && {
+                let (e, q, foot) = (self.fe, v.q, self.fs.point(v.q));
+                [
+                    Point2::new(e.x_min(), q.y),
+                    Point2::new(e.x_max(), q.y),
+                    Point2::new(q.x, e.y_min()),
+                    Point2::new(q.x, e.y_max()),
+                ]
+                .iter()
+                .any(|s| (self.fs.point(*s) - foot).length() <= v.residual)
+            }
+    }
+
     /// The last inside point on the chord from `a` (inside) to `b` (outside), by
     /// bisection; its field uv clamped to the extent.
     ///
@@ -2088,8 +2229,13 @@ impl Out<'_> {
         let mut best = *a;
         for _ in 0..CLIP_STEPS {
             let mid = 0.5 * (lo + hi);
-            let p = self.place(at(mid), err, budget, stop)?;
-            if p.inside {
+            // perf: the foot is searched from the last inside point's, carried on along the
+            // chord. On a thin skewed patch the search's own start stalled 2e-7 from the rim
+            // and one foot took 1.3 million pieces (row PF7015).
+            let ahead = if lo > 0.0 { mid / lo } else { 1.0 };
+            let near = a.q + (best.q - a.q) * ahead;
+            let p = self.place_near(at(mid), Some(near), err, budget, stop)?;
+            if p.inside && !self.beside(&p) {
                 lo = mid;
                 best = p;
             } else {
@@ -2155,6 +2301,7 @@ impl Out<'_> {
                         p,
                         q,
                         residual: gap.length(),
+                        apart: 0.0,
                         ..*from
                     },
                 );
@@ -2216,10 +2363,7 @@ fn past_side(
     b: &Extent3d,
     margin: f64,
 ) -> Option<u8> {
-    let size = [b.min(), b.max()]
-        .iter()
-        .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
-        .fold(0.0, f64::max);
+    let size = largest(&[b.min(), b.max()]);
     let Surface::Nurbs(n) = ns else {
         // An analytic kind's point: a few products and sums of the frame and its cosine and
         // sine, well within `gamma(16)` of the size ([`past_end`] reads it so). Its squares
@@ -2236,6 +2380,21 @@ fn past_side(
         };
     };
     let widen = point_rounding(n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 2, size);
+    past_extent(fs, fe, sector, b, widen, margin)
+}
+
+/// The side of `fe`, as [`past_side`] gives it, that the foot on `fs` of every point within `widen`
+/// of the box `b` on each coordinate lies past by more than `margin`, whatever surface the points are
+/// on: read over a plane's `u` and `v`, a cylinder's height ([`Surface::foot_over`]) and a `sector`'s
+/// angle; `None` elsewhere, and where no side is proved.
+fn past_extent(
+    fs: &Surface,
+    fe: &Extent2d,
+    sector: Option<&Sector>,
+    b: &Extent3d,
+    widen: f64,
+    margin: f64,
+) -> Option<u8> {
     let [u, v] = fs.foot_over(b, widen);
     let beyond = |f: Option<Ivl>, lo: f64, hi: f64, bits: [u8; 2]| match f {
         Some(f) if (Ivl::from(lo) - Ivl::from(f.hi)).lo > margin => Some(bits[0]),
@@ -2263,10 +2422,7 @@ fn sides_reached(
     b: &Extent3d,
     margin: f64,
 ) -> u32 {
-    let size = [b.min(), b.max()]
-        .iter()
-        .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
-        .fold(0.0, f64::max);
+    let size = largest(&[b.min(), b.max()]);
     let Surface::Nurbs(n) = ns else {
         return match ns {
             Surface::Plane(_)
@@ -2306,11 +2462,18 @@ fn past_apex(fs: &Surface, p: Point3, bar: f64) -> bool {
 }
 
 /// The sides of the NURBS surface `fs`'s domain, as [`rim_sides`]' bits, that `p` lies past,
-/// its foot on `fs` being `foot` at `q`: those `q` is on along whose outward tangent `p`'s
-/// offset from the foot is above its rounding, as an analytic kind's foot, its closed form
-/// past any extent, reads as outside there by its parameter alone. A point on a side, its
-/// foot there too (a crossing that runs along the face's rim), is past only the sides it
-/// leaves. None for another kind.
+/// its foot on `fs` being `foot` at `q`: those `q` is on along whose outward tangent, or
+/// square to which in the tangent plane, `p`'s offset from the foot is above its rounding, as
+/// an analytic kind's foot, its closed form past any extent, reads as outside there by its
+/// parameter alone. A point on a side, its foot there too (a crossing that runs along the
+/// face's rim), is past only the sides it leaves. None for another kind.
+///
+/// The tangent alone misses a point beside a skewed patch (row PF7015): the nearest point's
+/// offset is square to the side, so along the side's outward partial it is only the sine of
+/// the partials' angle of itself, 0 to rounding where the two are nearly one direction. Square
+/// to the side it is the offset's whole part in the tangent plane. At a corner of angle `a`
+/// the offset lies between the two sides' outward squares, and the two partials between
+/// those: one of the four is within 45 degrees of it.
 fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> u8 {
     let Surface::Nurbs(n) = fs else {
         return 0;
@@ -2336,10 +2499,23 @@ fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> u8 {
             Approach::Above
         };
         let j = fs.jet::<1>(q, [toward; 2]);
-        let t = if axis == 0 { j.get(1, 0) } else { j.get(0, 1) };
-        if t.and_then(Vec3::normalized)
-            .is_some_and(|t| off.dot(Vec3::from(t)) * out > rounding)
-        {
+        let (t, w) = if axis == 0 {
+            (j.get(1, 0), j.get(0, 1))
+        } else {
+            (j.get(0, 1), j.get(1, 0))
+        };
+        let leaves = |t: Vec3| {
+            t.normalized()
+                .is_some_and(|t| off.dot(Vec3::from(t)) * out > rounding)
+        };
+        // The outward partial less its part along the side; none where rounding is all that
+        // is left of it.
+        let square = |t: Vec3| {
+            let w = Vec3::from(w?.normalized()?);
+            let c = t - w * t.dot(w);
+            (c.length() > gamma(64) * t.length()).then_some(c)
+        };
+        if t.is_some_and(|t| leaves(t) || square(t).is_some_and(leaves)) {
             past |= 1 << bit;
         }
     }
@@ -2784,12 +2960,13 @@ fn rim_touch(
     if sides.any(|s| s != side) || run.iter().any(|v| off_side(out, v, side)) {
         return None;
     }
-    middle(out, run)
+    middle(out, run, tol)
 }
 
-/// The run's middle vertex as a point of the answer ([`rim_touch`], [`at_corner`]).
-fn middle(out: &Out<'_>, run: &[Placed]) -> Option<Touch> {
-    let mid = run.get(run.len() / 2)?;
+/// The run's middle vertex as a point of the answer ([`rim_touch`], [`at_corner`]); none where
+/// its foot on the field side is past the coincidence `tol`, as for any touch (PF7015).
+fn middle(out: &Out<'_>, run: &[Placed], tol: f64) -> Option<Touch> {
+    let mid = run.get(run.len() / 2).filter(|v| v.residual <= tol)?;
     Some(Touch {
         point: mid.p,
         uv: if out.nside == 0 {
@@ -3153,6 +3330,7 @@ fn seam_cut(
             past: 0,
             err: up(a.err.max(b.err) + sag),
             residual: up((p - pole.point).length().max(dist)),
+            apart: a.apart_at(p).max(b.apart_at(p)),
         };
         let start = Placed {
             q: clamp_to(Point2::new(b.q.x, pole.v), out.fe),
@@ -3211,6 +3389,7 @@ fn seam_cut(
         past: 0,
         err,
         residual,
+        apart: a.apart_at(p).max(b.apart_at(p)),
     };
     let start = Placed {
         q: clamp_to(q_after, fe),
@@ -3704,6 +3883,7 @@ fn on_seams(
                 past: v.past,
                 err: up(v.err + (at.p - v.p).length()),
                 residual: v.residual.max(at.gap),
+                apart: 0.0,
             };
         }
     }
@@ -4086,9 +4266,38 @@ fn collapse_pole_spans(vs: &mut Vec<Placed>, bar: f64, sag: f64) {
 /// the chords' were.
 const PROVED_SHARE: f64 = 8.0;
 
+/// Whether a crossing run lies off a NURBS field side the whole way, so that no point of the
+/// two surfaces' intersection is on it (row PF7015): a form that holds the patch may have
+/// another sheet, which the net side crosses too, with every foot inside the patch and none
+/// near (two blends' patches, 1.3 mm off). A point of the form's zero set the run stands for
+/// is within the ends' bound plus the sag of its chord; the distance to the patch changes by
+/// no more than the way gone, so along a chord it is at least half of what the two ends'
+/// distances have over the chord's length. Those are the ends' proved lower bounds
+/// ([`Placed::apart`]), never their feet's distances, which are upper ones. Where that is more
+/// than the bound on every chord, none of those points is on the patch. A run part of which
+/// may be on it is kept.
+fn off_the_field(out: &Out<'_>, vs: &[Placed], sag: f64) -> bool {
+    matches!(out.fs, Surface::Nurbs(_))
+        && vs.len() > 1
+        && vs.windows(2).all(|w| match w {
+            [a, b] => {
+                let ends = below(a.apart + b.apart);
+                let near = 0.5 * below(ends - up((b.p - a.p).length()));
+                let size = a.p.max_dimension().max(b.p.max_dimension());
+                near > up(up(a.err.max(b.err) + sag) + gamma(64) * size)
+            }
+            _ => false,
+        })
+}
+
 /// One output branch from a run's vertices `vs` and `ends` ([`prepared`]), on a chord-length
 /// parameter, with its certificate: `claim` of the bound its vertices' errors and the chords'
 /// sag give (a contact chain's vertices are within the coincidence of the field side).
+///
+/// # Errors
+///
+/// [`SsiError::Refuted`] at the vertex farthest from the field side, where a crossing's
+/// vertex is farther from it than the bound: a crossing, not placed, is no contact.
 #[allow(clippy::needless_pass_by_value)] // Built for its own run, as `prepared` hands it on.
 fn branch(
     out: &Out<'_>,
@@ -4199,6 +4408,41 @@ fn branch(
         Some((away, whole)) if whole < dist => (whole, Some(away)),
         _ => (dist, None),
     };
+    // A point of the curve within its bound of the intersection is that near the field side,
+    // so a vertex whose foot there is farther refutes the bound (row PF7015: the form's zero
+    // set runs on past a patch's rim). A crossing so refuted is refused there: its curve is
+    // not placed, and its distance to the surfaces alone would read as a contact's. A
+    // contact's claim is that distance, and is widened to it. The converse is no proof: a
+    // near foot says nothing of the intersection.
+    let bound = |v: &Placed| match &away {
+        Some(a)
+            if !a
+                .balls
+                .iter()
+                .flatten()
+                .any(|(c, r)| (v.p - *c).length() <= r.mm()) =>
+        {
+            a.within.mm()
+        }
+        _ => dist,
+    };
+    let refuted = vs
+        .iter()
+        .filter(|v| v.residual > bound(v))
+        .max_by(|a, b| a.residual.total_cmp(&b.residual));
+    let (curve_bound, away) = match (refuted, claim(Length::from_mm(dist))) {
+        (None, claimed) => (claimed, away),
+        (Some(v), CurveBound::ToIntersection(_)) => {
+            return Err(SsiError::Refuted {
+                at: v.p,
+                gap: Length::from_mm(v.residual),
+            });
+        }
+        (Some(_), CurveBound::ToSurfaces(_)) => {
+            let far = dist.max(on_n).max(on_f);
+            (CurveBound::ToSurfaces(Length::from_mm(far)), None)
+        }
+    };
     let kv = KnotVector::new(3, cubic.knots).map_err(bad)?;
     let curve = NurbsCurve::new(kv.clone(), cubic.p3, None).map_err(bad)?;
     let cn = NurbsCurve::new(kv.clone(), cubic.pn, None).map_err(bad)?;
@@ -4217,7 +4461,7 @@ fn branch(
         pcurves: [Curve2::Nurbs(Arc::new(pa)), Curve2::Nurbs(Arc::new(pb))],
         ends,
         certificate: Certificate {
-            curve: claim(Length::from_mm(dist)),
+            curve: curve_bound,
             on_surface: [
                 OnSurface::Within(Length::from_mm(oa)),
                 OnSurface::Within(Length::from_mm(ob)),
@@ -4313,6 +4557,10 @@ fn away_from_nodes(
 /// lie within the coincidence of each other are one contact, answered at its deepest point;
 /// one whose zeros span more than the coincidence, that a traced arc enters, or whose point
 /// lies outside the field side's extent is refused where it lies.
+///
+/// The exception is a contact whose every square has its least point on the rim of the net side
+/// ([`Near::rim`], row PF2112), with the deepest point's foot past the field side's extent
+/// ([`rim_contact`]). A foot on the face but farther than the tolerance is refused, rim or not.
 fn touches(
     out: &Out<'_>,
     near: &[Near],
@@ -4374,12 +4622,19 @@ fn touches(
         // fitted form runs on past the patch (the curves' gap of "ssi port slice 16 as
         // built"), so the foot's distance is checked here, as a seam loop's touch is.
         let p = out.place(deepest.uv, 0.0, budget, stop)?;
-        if !p.inside || p.residual > tol {
-            if members.iter().all(|n| n.rim) {
-                continue;
+        let p = if p.inside && p.residual <= tol {
+            p
+        } else {
+            // On the face but too far from it, the field and the surfaces disagree; off the rim,
+            // a neighbour may hold the contact's other half. Neither says that the faces miss.
+            if p.inside || !members.iter().all(|n| n.rim) {
+                return Err(unresolved_at(p.p, tol));
             }
-            return Err(unresolved_at(p.p, tol));
-        }
+            match rim_contact(out, near, &group, tol, budget, stop)? {
+                Some(p) => p,
+                None => continue,
+            }
+        };
         out_touches.push(Touch {
             point: p.p,
             uv: if out.nside == 0 {
@@ -4390,6 +4645,150 @@ fn touches(
         });
     }
     Ok(out_touches)
+}
+
+/// The point of a contact on the net side's rim (`group` of `near`) whose deepest point misses the
+/// field side's face; `None` where the contact is proved to be none of the faces. The rim bounds the
+/// net side alone: the least point has no neighbour there, but the zeros beside it, or another
+/// square of the group, may still be on the face (row PF7317). In turn:
+/// - the deepest square whose proved point is on the face;
+/// - no contact, where the zeros of every square of the group, its slopes' too, are proved off the
+///   face ([`zeros_miss`]; a square with none has nothing to lose);
+/// - the square whose proved point is nearest the face's edge, within the tolerance of it: the
+///   zeros may reach the face there, and the point is as near both faces as any touch answered.
+///
+/// # Errors
+///
+/// [`SsiError::Unresolved`] where none of these holds, the budget's exhaustion and the stop's.
+fn rim_contact(
+    out: &Out<'_>,
+    near: &[Near],
+    group: &[usize],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Placed>, SsiError> {
+    let squares = || group.iter().filter_map(|&k| near.get(k));
+    let mut on: Option<(f64, Placed)> = None;
+    let mut by: Option<(f64, Placed)> = None;
+    for n in squares().filter(|n| n.proved && n.claim == Claim::Contact) {
+        let p = out.place(n.uv, 0.0, budget, stop)?;
+        if p.inside && p.residual <= tol {
+            if on.as_ref().is_none_or(|(d, _)| n.depth < *d) {
+                on = Some((n.depth, p));
+            }
+        } else {
+            // `q` is the foot taken back to the face's edge.
+            let off = (out.fs.point(p.q) - p.p).length();
+            if off <= tol && by.as_ref().is_none_or(|(d, _)| off < *d) {
+                by = Some((off, p));
+            }
+        }
+    }
+    if let Some((_, p)) = on {
+        return Ok(Some(p));
+    }
+    for n in squares() {
+        if let Some(z) = &n.zeros
+            && !zeros_miss(out, n, z, budget, stop)?
+        {
+            return by.map_or_else(|| Err(unresolved(z)), |(_, p)| Ok(Some(p)));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether no zero of the square `n`, all of them in the box `z`, is on the field side's face: every
+/// point of the square in `z` is off the face, its foot past a side of the extent ([`past_extent`])
+/// or its box clear of the face ([`face_clear`]). Read part by part, the square cut in quarters up
+/// to [`FLOOR_CUT_DEPTH`] times: the square's own box may reach the face where its points do not.
+/// `false` where that is not proved within [`MISS_PARTS`]. The distance to the foot of the square's
+/// point ([`Out::place`]) is no proof: a NURBS search's foot is the nearest only to a gap that grows
+/// with the whole net, its part past the face included.
+fn zeros_miss(
+    out: &Out<'_>,
+    n: &Near,
+    z: &Extent3d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    let widen = gamma(16) * largest(&[z.min(), z.max()]);
+    let mut left = MISS_PARTS;
+    let mut parts = vec![(n.rect, 0)];
+    while let Some((q, depth)) = parts.pop() {
+        budget.charge(1)?;
+        stop.check()?;
+        // The part's points in `z`, all that may be zeros.
+        let at = match out.ns.box_over(q) {
+            Some(b) => match b.intersect(*z) {
+                Some(b) => b,
+                None => continue,
+            },
+            None => *z,
+        };
+        if past_extent(out.fs, out.fe, out.sector, &at, widen, 0.0).is_some()
+            || face_clear(out.fs, out.fe, &at, &mut left, budget, stop)?
+        {
+            continue;
+        }
+        if depth == FLOOR_CUT_DEPTH || left == 0 {
+            return Ok(false);
+        }
+        let Some(cut) = quarters(&q) else {
+            return Ok(false);
+        };
+        parts.extend(cut.map(|e| (e, depth + 1)));
+    }
+    Ok(true)
+}
+
+/// Whether no point of `s` over `e` is in the box `b`: `e` cut in quarters until every part's
+/// certified box ([`Surface::box_over`]) misses `b`. `false` where a point of the surface found is
+/// in `b`, or `left` parts (taken from it, each charged) do not prove it.
+fn face_clear(
+    s: &Surface,
+    e: &Extent2d,
+    b: &Extent3d,
+    left: &mut u32,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    let mut parts = vec![*e];
+    while let Some(q) = parts.pop() {
+        if *left == 0 {
+            return Ok(false);
+        }
+        *left -= 1;
+        budget.charge(1)?;
+        stop.check()?;
+        if s.box_over(q).is_some_and(|x| x.intersect(*b).is_none()) {
+            continue;
+        }
+        if b.contains_point(s.point(q.mid()), 0.0) {
+            return Ok(false);
+        }
+        let Some(cut) = quarters(&q) else {
+            return Ok(false);
+        };
+        parts.extend(cut);
+    }
+    Ok(true)
+}
+
+/// `q` cut in quarters at its middle; `None` where a side is too short to halve.
+fn quarters(q: &Extent2d) -> Option<[Extent2d; 4]> {
+    let m = q.mid();
+    let halves = |lo: f64, m: f64, hi: f64| lo < m && m < hi;
+    if !(halves(q.x_min(), m.x, q.x_max()) && halves(q.y_min(), m.y, q.y_max())) {
+        return None;
+    }
+    let part = Extent2d::from_bounds;
+    Some([
+        part(q.x_min(), q.y_min(), m.x, m.y)?,
+        part(q.x_min(), m.y, m.x, q.y_max())?,
+        part(m.x, q.y_min(), q.x_max(), m.y)?,
+        part(m.x, m.y, q.x_max(), q.y_max())?,
+    ])
 }
 
 /// A touch group's member to answer when none has its coincidence proved by the field:
@@ -4791,6 +5190,7 @@ pub(crate) fn trace_by(
         (f, form),
         crossings,
         rule,
+        None,
         budget,
         stop,
     )
@@ -5073,7 +5473,7 @@ fn split_at_joins(chains: &mut Vec<Chain>, tangent: &[Chain], abouts: &[Extent2d
             {
                 continue;
             }
-            let near = |p: Point2| scx_num::fmath::hypot(p.x - tip.0.x, p.y - tip.0.y);
+            let near = |p: Point2| fmath::hypot(p.x - tip.0.x, p.y - tip.0.y);
             let at = chains
                 .iter()
                 .enumerate()
@@ -5363,7 +5763,25 @@ fn joined_at(e: &Extent2d, chains: &[Chain], abouts: &[Extent2d], base: usize) -
     })
 }
 
-/// [`trace`] by the field path, `side` the field side and its form.
+/// A run [`traced`] gave no curve for: where the field side refutes it farthest off and by how
+/// much, or none where its chain was not cut.
+pub(super) type Unplaced = (Option<(Point3, Length)>, FormRun);
+
+/// The vertices `vs` as a [`FormRun`], the first surface's uv first.
+fn form_run(vs: &[Placed], nside: usize, closed: bool, cut: bool) -> FormRun {
+    FormRun {
+        points: vs
+            .iter()
+            .map(|v| (if nside == 0 { [v.uv, v.q] } else { [v.q, v.uv] }, v.p))
+            .collect(),
+        closed,
+        cut,
+    }
+}
+
+/// [`trace`] by the field path, `side` the field side and its form. A crossing its field side
+/// refutes ([`branch`]) ends the trace, or, with a list of them asked for (a fitted form's,
+/// row PF7015), is put on it, and the trace goes on for the others.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn traced(
     found: &Candidates<'_>,
@@ -5374,6 +5792,7 @@ pub(super) fn traced(
     (f, form): (usize, Implicit),
     crossings: &[super::RimCrossing],
     rule: Rule,
+    mut refuted: Option<&mut Vec<Unplaced>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -5973,7 +6392,7 @@ pub(super) fn traced(
                 continue;
             }
         }
-        for (run, cuts, closed) in runs(
+        let cut = runs(
             &out,
             chain,
             knot_id,
@@ -5981,10 +6400,28 @@ pub(super) fn traced(
             &mut crossings,
             budget,
             stop,
-        )? {
+        );
+        let cut = match (cut, refuted.as_deref_mut()) {
+            // Past a refuted run the trace answers nothing: a chain that is not cut is held to
+            // by what is known of it, its vertices inside.
+            (Err(e), Some(list))
+                if !list.is_empty() && !matches!(e, SsiError::Budget(_) | SsiError::Stopped) =>
+            {
+                let placed = placed_skipping(&out, chain, budget, stop)?;
+                list.extend(
+                    placed
+                        .split(|v| !v.inside)
+                        .filter(|vs| !vs.is_empty())
+                        .map(|vs| (None, form_run(vs, nside, false, false))),
+                );
+                continue;
+            }
+            (cut, _) => cut?,
+        };
+        for (run, cuts, closed) in cut {
             let point = rim_touch(&out, &run, cuts, closed, chain.sag, tol).or_else(|| {
                 at_corner(&run, cuts, closed, chain.sag, out.floor, tol)
-                    .then(|| middle(&out, &run))
+                    .then(|| middle(&out, &run, tol))
                     .flatten()
             });
             if let Some(t) = point {
@@ -6000,6 +6437,9 @@ pub(super) fn traced(
             let Some((vs, ends)) = prepared(&out, run, cuts, closed) else {
                 continue;
             };
+            if off_the_field(&out, &vs, chain.sag) {
+                continue;
+            }
             let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
             let refused = match proved(&out, &vs, ends, closed, &traced.nodes, budget, stop)? {
                 Proof::Proved(b) => {
@@ -6052,7 +6492,8 @@ pub(super) fn traced(
                 *slot = touch_end([sa, sb], [ea, eb], v.p, 0.0, out.floor, budget, stop)?
                     .and_then(|(t, c)| (c == NodeContact::Crossing).then_some(t));
             }
-            if let Some(b) = branch(
+            let kept = refuted.as_ref().map(|_| form_run(&vs, nside, closed, true));
+            let written = branch(
                 &out,
                 vs,
                 ends,
@@ -6060,7 +6501,15 @@ pub(super) fn traced(
                 chain,
                 CurveBound::ToIntersection,
                 nodes,
-            )? {
+            );
+            let written = match (written, refuted.as_deref_mut(), kept) {
+                (Err(SsiError::Refuted { at, gap }), Some(list), Some(run)) => {
+                    list.push((Some((at, gap)), run));
+                    continue;
+                }
+                (written, ..) => written?,
+            };
+            if let Some(b) = written {
                 if refused {
                     // Owed::ScxRetry (PF1216, scx's own; the pin has no twin): the march's
                     // proof of this run refused (a vertex it could not solve, `Uncertified`)

@@ -501,20 +501,26 @@ fn a_round_whose_wall_runs_on_as_a_plane_over_the_band_carries_the_walls_foot() 
     }
 }
 
-/// Row PF3898's wall guard (12-14): a cylinder of radius 41.9 stands inside the arm's back arc,
-/// so the face at the touch point is the arm's own side face (0 to 2 high): no wall stands
-/// over the band there, and the round under the open ring top is refused, not cut short.
+/// A cylinder of radius 41.9 stands inside the arm's back arc (rows PF3898 and PF6951): the face
+/// at the touch point is the arm's own side face (0 to 2 high), and a ring of the top 0.1 wide
+/// runs on past it, between that side and the wall's foot.
+///
+/// At radius 1 the round stops on the wall carried down, as the round of the same arm with no
+/// wall cut off there: it takes `1 - sqrt(1 - (1 - d)^2)`, `d` from the edge, over the band
+/// `d < 1` outside the radius 41.9. That is 9.643939079849 beside the two edges (Simpson's rule
+/// about the arc's centre and along the line; with 42 for 41.9 it gives [`closed_form`]) and
+/// 0.127979628108 where the arc runs on past the touch point to the radius 42, as it does on the
+/// arm alone (10.262915870 there, of which 9.889437732 beside the edges). At radius 0.5 the end
+/// on the arm's side is not built, and is refused, not cut short.
 #[test]
-fn a_round_whose_end_face_is_the_arms_own_side_is_refused() {
+fn a_round_beside_the_arms_own_side_stops_on_the_wall_or_is_refused() {
     let body = arm_with(&cylinder_wall(41.9, TALL));
     let edges = arc_and_line(&body, &Frame::WORLD);
-    for r in [0.5, 1.0] {
-        let got = with_cx(|cx| blend(&body, &[ask(&edges, r)], cx));
-        let Err(e) = got else {
-            panic!("r {r}: built");
-        };
-        assert_eq!(e.kind(), ErrorKind::Unsupported, "r {r}: {e:?}");
-    }
+    let took = vol(&body) - vol(&rounded(&body, &edges, 1.0));
+    let truth = 9.643_939_079_849 + 0.127_979_628_108;
+    assert!((took - truth).abs() < 1e-7, "{took}, not {truth}");
+    let e = with_cx(|cx| blend(&body, &[ask(&edges, 0.5)], cx)).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:?}");
 }
 
 /// Row PF3898's wall guard (12-14) keeps the whole walls: a taller cylinder (50 high) takes off

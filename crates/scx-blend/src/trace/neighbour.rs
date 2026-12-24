@@ -248,6 +248,7 @@ pub(super) fn on_neighbour(
             exits: tracer.exits,
             exit_past_end: None,
             proofs: tracer.proofs,
+            creased: tracer.creased,
         };
         let reading = Reading {
             faces,

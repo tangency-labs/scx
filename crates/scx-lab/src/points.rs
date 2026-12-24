@@ -1370,9 +1370,10 @@ pub enum Dim {
     /// The merged topology's patch count ([`crate::split`]: faces joined across seams, poles
     /// and edges between faces on one surface, as the pin's `merged_topology` merges them).
     Patches,
-    /// The same patches in another number of faces, `[off, on]` as read back: one body parts a
-    /// patch the other keeps whole, a face more to pick (row `PF6495`). The pair is part of the
-    /// dimension, so a line recorded for one difference does not stand for another.
+    /// Equal merged patch counts, different raw face counts, `[off, on]` as read back (row
+    /// `PF6495`). It says nothing of the patches' shapes, which are their own dimension. The
+    /// pair is part of the dimension, so a line recorded for one difference does not stand for
+    /// another.
     Faces([usize; 2]),
     /// The volumes, past the warning threshold ([`twin_compare`]).
     Volume,
@@ -1838,7 +1839,8 @@ fn standing(p: &TestPoint, kernel: Kernel, made: bool) -> Standing {
         None => {}
     }
     let apart = |d: &Dim| matches!(d, Dim::Verdict | Dim::Volume | Dim::Shape);
-    // the same patches, or those in another number of faces: no evidence against the solid
+    // merged patch counts apart, or equal with different raw face counts: by itself no evidence
+    // against the solid. Every dimension has to be one of these
     let patches = |d: &Dim| matches!(d, Dim::Patches | Dim::UndecidedPatches | Dim::Faces(_));
     // each row's line (a kernel's dimensions may be two rows'): one that says wrong is enough
     let twins = || p.twin_known.iter().filter(|t| t.kernel == kernel);

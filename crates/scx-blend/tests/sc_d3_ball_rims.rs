@@ -13,11 +13,15 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{InsertError, PlanError, SizeError, TraceError};
+use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend};
 use scx_boolean::BooleanOp;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
+use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 use crate::sc::{
     block, chain, chamfer, cut, edge_at, frame, mm, refused, rel, round, sound, union, vol, with_cx,
@@ -161,6 +165,86 @@ fn a_chamfer_of_a_ball_socket_open_at_a_plate_s_side_builds_between_sizes_that_d
     }
 }
 
+/// SolidCraft's design of #32012 (row `PF7241`): a 40 x 30 x 10 plate with a ball's pocket of
+/// radius 5 in its top, 6 from its side, the whole rim chamfered 2, so past the side. It takes
+/// off the cone cut off at the side ([`open_socket_chamfer`]): 62.128810801355 with 2 along
+/// each face (ruling D59; the pocket's meridian section swept over the angle inside the side
+/// gives the same to 1e-12). SolidCraft's test holds 62.454944260573, the same integral with
+/// a straight 2 on the ball. The same at 0.8 of the size takes off 0.512 of it.
+///
+/// The NURBS twin is put on its ball and takes off the same where the ball's pole is one point as
+/// numbers: at radius 4, about the origin and x 2048, whose products `w P` are exact. At radius 5
+/// they round apart, so the net's side is not proved beside the pole and the twin is refused by
+/// name (row `PF7505`); so is every twin with geometry promotion disabled.
+#[test]
+fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
+    let formula = open_socket_chamfer(5.0, 6.0, 2.0);
+    assert!((formula - 62.128_810_801_355).abs() < 1e-7, "{formula}");
+    for (x, r, builds) in [
+        (0.0, 5.0, false),
+        (2000.0, 5.0, false),
+        (0.0, 4.0, true),
+        (2048.0, 4.0, true),
+    ] {
+        let k = r / 5.0;
+        let want = 62.128_810_801_355 * k * k * k;
+        let plate = block(
+            [x - 20.0 * k, -24.0 * k, -10.0 * k],
+            [40.0 * k, 30.0 * k, 10.0 * k],
+        );
+        let plain = cut(&plate, &ball([x, 0.0, 0.0], r));
+        let twin = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
+        for (form, b, promoted, builds) in [
+            ("analytic", &plain, true, true),
+            ("analytic", &plain, false, true),
+            ("NURBS", &twin, true, builds),
+            ("NURBS", &twin, false, false),
+        ] {
+            let case = format!("{form} of {r} at x {x}, promotion {promoted}");
+            let edges: Vec<EdgeId> = b
+                .edges()
+                .filter(|e| {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return false;
+                    };
+                    [interval.min(), interval.min() + 0.37 * interval.length()]
+                        .into_iter()
+                        .all(|t| {
+                            let q = curve.point(t);
+                            (fmath::hypot(q.x - x, q.y) - r).abs() < 1e-7 && q.z.abs() < 1e-7
+                        })
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert!(!edges.is_empty(), "{case}: no rim");
+            let doc = scx_brep::Document::default();
+            let settings = Settings::new().with_geometry_promotion_disabled(!promoted);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let ask = BlendAsk {
+                edges,
+                size: Size::Chamfer(Chamfer::Equal(mm(2.0 * k))),
+                section: Section::Chord,
+            };
+            let done = blend(b, &[ask], cx).map(|b| b.done.body);
+            if !builds {
+                let e = refused(done);
+                assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
+                continue;
+            }
+            let after = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &after);
+            let taken = vol(b) - vol(&after);
+            assert!((taken - want).abs() < 1e-6, "{case}: {taken}");
+            // the pocket is the ball itself in both, put there on the twin
+            let ball = after.faces().any(
+                |f| matches!(f.surface(), Surface::Sphere(s) if (s.radius().mm() - r).abs() < 1e-6),
+            );
+            assert!(ball, "{case}: the pocket is no sphere");
+        }
+    }
+}
+
 /// The first positive root of `(1 + x) cos x = 1`: the line of a chamfer `x` times a ball's
 /// radius, each foot its size along its face (ruling D59), touches the ball at its foot there.
 /// The foot on the plate is `r + d` from the ball's centre, the one on the ball seen from it
@@ -189,7 +273,7 @@ fn refused_past_the_touch(case: &str, b: &Brep, edges: &[EdgeId], r: f64, d: f64
         panic!("{case}: {err:?}");
     };
     let on = b.face(face).unwrap().surface();
-    assert!(matches!(on, scx_surface::Surface::Sphere(_)), "{case}");
+    assert!(matches!(on, Surface::Sphere(_)), "{case}");
     let fits = fits.mm();
     assert!((fits - TOUCHES * r).abs() < 1e-9 * r, "{case}: {fits}");
     let named = format!("a chamfer of {fits} mm clears it");

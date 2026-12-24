@@ -93,6 +93,7 @@ pub(crate) use swept::swept_turn;
 
 use crate::flat::Halt;
 use crate::mixed::MixedError;
+use crate::pole_fault::over_pole;
 use crate::retried::Retried;
 use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
@@ -4377,17 +4378,47 @@ pub(crate) const NEAREST_APPROACH_STEPS: usize = 60;
 ///
 /// perf: 65 side-edge samples, each read against every span end of the run, and two golden
 /// sections: once per run-out end with an end face whose rail ran out (not measured apart).
-pub(crate) fn missed_side_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
-    let f = crate::runout::plain_end_face(body, plan, v, e)?;
-    let (run, seam) = planned_of(plan, e)?.run_ending(e, v)?;
-    if seam.is_some() || !run.covers(e) || run.closes().iter().any(Option::is_some) {
-        return None;
+///
+/// # Errors
+///
+/// [`Halt`] where `budget` runs out or the call is stopped: each foot on an end face written as
+/// a net is a certified inversion, and a rail that stays clear of it is read all along (row
+/// `PF7662`).
+pub(crate) fn missed_side_cap(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Cap>, Halt> {
+    match missed_side(body, plan, v, e, budget, stop) {
+        Ok(cap) => Ok(Some(cap)),
+        Err(None) => Ok(None),
+        Err(Some(halt)) => Err(halt),
     }
-    let edge = body.edge(e)?;
+}
+
+/// [`missed_side_cap`]'s cap, or `None` as the error where the end takes none.
+fn missed_side(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Cap, Option<Halt>> {
+    let f = crate::runout::plain_end_face(body, plan, v, e).ok_or(None)?;
+    let (run, seam) = planned_of(plan, e)
+        .and_then(|x| x.run_ending(e, v))
+        .ok_or(None)?;
+    if seam.is_some() || !run.covers(e) || run.closes().iter().any(Option::is_some) {
+        return Err(None);
+    }
+    let edge = body.edge(e).ok_or(None)?;
     let end = usize::from(edge.start().id() != v);
-    let point = body.vertex(v)?.point();
+    let point = body.vertex(v).ok_or(None)?.point();
     let tol = body.resolution().approx().mm();
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     // one rail ran out at this end, the other left its face: where both ran out the pin
     // refuses past the side edges first (`!both_miss`)
     let out = |k: usize| {
@@ -4400,7 +4431,7 @@ pub(crate) fn missed_side_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) 
             })
     };
     if out(0).is_some() == out(1).is_some() {
-        return None;
+        return Err(None);
     }
     let t_v = match edge.shape() {
         EdgeShape::Curve { interval, .. } => {
@@ -4410,7 +4441,7 @@ pub(crate) fn missed_side_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) 
                 interval.max()
             }
         }
-        EdgeShape::Collapsed => return None,
+        EdgeShape::Collapsed => return Err(None),
     };
     let reach = 4.0 * tol + run.bound();
     let mut missed = false;
@@ -4422,7 +4453,11 @@ pub(crate) fn missed_side_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) 
         // the pin's last resort: the rail crosses neither its side edge nor its line past the
         // far end (scx's end-face crossing finds none), so the other routes of a run-out end
         // have not taken it (`end_refusal_past_side_edge` found nothing)
-        let inner = *run.rails().get(k)?.get(1 - end)?;
+        let inner = *run
+            .rails()
+            .get(k)
+            .and_then(|x| x.get(1 - end))
+            .ok_or(None)?;
         let crossed = crate::runout::crossing(
             body,
             run,
@@ -4432,23 +4467,28 @@ pub(crate) fn missed_side_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) 
             [t_v, reached, inner],
             reach,
             false,
-            &mut budget,
-            &stop,
+            budget,
+            stop,
         );
-        if crossed.retried.is_some()
-            || !matches!(crossed.value, Err(crate::runout::Missed::NoCrossing))
-        {
-            return None;
+        match crossed.value {
+            Err(crate::runout::Missed::NoCrossing) if crossed.retried.is_none() => {}
+            Err(x) => return Err(missed_halt(x)),
+            Ok(_) => return Err(None),
         }
-        let face = *run.faces().get(k)?;
-        let side = body.vertex(v)?.edges().find(|x| {
-            x.id() != e && x.fins().any(|g| g.face == face) && x.fins().any(|g| g.face == f)
-        })?;
+        let face = *run.faces().get(k).ok_or(None)?;
+        let side = body
+            .vertex(v)
+            .ok_or(None)?
+            .edges()
+            .find(|x| {
+                x.id() != e && x.fins().any(|g| g.face == face) && x.fins().any(|g| g.face == f)
+            })
+            .ok_or(None)?;
         let EdgeShape::Curve { curve, interval } = side.shape() else {
-            return None;
+            return Err(None);
         };
         let rail = |t: f64| s.surface().point(s.rail().point(t));
-        let [lo, hi] = run.rails().get(k).copied()?;
+        let [lo, hi] = run.rails().get(k).copied().ok_or(None)?;
         let mut ts: Vec<f64> = run
             .spans()
             .iter()
@@ -4458,7 +4498,7 @@ pub(crate) fn missed_side_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) 
         ts.sort_by(f64::total_cmp);
         ts.dedup();
         if ts.len() < 2 {
-            return None;
+            return Err(None);
         }
         // the distance from `p` to the rail: least over the span ends, then a golden section
         // between that end's neighbours
@@ -4483,7 +4523,8 @@ pub(crate) fn missed_side_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) 
                 let t = (t0 + step * i as f64).min(t1);
                 (t, gap(curve.point(t)))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .ok_or(None)?;
         let at = golden_arg(
             |t| gap(curve.point(t)),
             [(best - step).max(t0), (best + step).min(t1)],
@@ -4492,13 +4533,13 @@ pub(crate) fn missed_side_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) 
         // the side edge touching the rail (the pin snaps the rail's end there) or nearest it
         // away from the vertex is not this end
         if gap(q) <= tol || q.distance(point) > tol {
-            return None;
+            return Err(None);
         }
         // the side edge of the round's convexity (the pin's `same_convexity_edges`), read at
         // the rail's distance from the edge
         let size = (rail(if end == 0 { lo.min(hi) } else { lo.max(hi) }) - point).length();
         let size = size.max(tol);
-        let ce = crate::plan::character(body, e, size, &mut budget, &stop).ok()?;
+        let ce = crate::plan::character(body, e, size, budget, stop).map_err(plan_halt)?;
         // not an End of mixed convexity (the pin's `make_nx1_corner_topology`, `mixed`):
         // every rail's side edge on the end face bends as the round does, or its faces meet
         // tangentially at the vertex (`tangent_sides_same_convexity`, which counts that as
@@ -4506,35 +4547,71 @@ pub(crate) fn missed_side_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) 
         // the end face continued (`RailXExtendedEdgeuse`), not on its side edge, and never
         // reaches this branch. A tangency read that fell back (RD18) takes no cap
         for g in run.faces() {
-            let side = body.vertex(v)?.edges().find(|x| {
-                x.id() != e && x.fins().any(|h| h.face == g) && x.fins().any(|h| h.face == f)
-            })?;
-            let tangent = tangent_at(body, side.id(), v, &mut budget, &stop).ok()?;
+            let side = body
+                .vertex(v)
+                .ok_or(None)?
+                .edges()
+                .find(|x| {
+                    x.id() != e && x.fins().any(|h| h.face == g) && x.fins().any(|h| h.face == f)
+                })
+                .ok_or(None)?;
+            let tangent = tangent_at(body, side.id(), v, budget, stop).map_err(trace_halt)?;
             if tangent.retried.is_some() {
-                return None;
+                return Err(None);
             }
             if tangent.value {
                 continue;
             }
-            let cs = crate::plan::character(body, side.id(), size, &mut budget, &stop).ok()?;
+            let cs =
+                crate::plan::character(body, side.id(), size, budget, stop).map_err(plan_halt)?;
             if ce != cs {
-                return None;
+                return Err(None);
             }
         }
         // the pin's order: the End refused past its side edge's far end, naming the radius
         // whose rail reaches it, comes first; the cap only where that finds nothing
         // (`end_refusal_past_side_edge`, taken on `Ok(None)` only)
         let accuracy = crate::chain::accuracy(body, edge);
-        match crate::runout::past_side_fit(body, run, k, f, v, t_v, accuracy, &mut budget, &stop) {
+        match crate::runout::past_side_fit(body, run, k, f, v, t_v, accuracy, budget, stop) {
             Ok(None) => {}
-            Ok(Some(_)) | Err(_) => return None,
+            Ok(Some(_)) => return Err(None),
+            Err(x) => return Err(missed_halt(x)),
         }
         missed = true;
     }
     if !missed {
-        return None;
+        return Err(None);
     }
-    smooth_cap(body, plan, v, e).filter(|c| spokes_hold(body, c))
+    smooth_cap(body, plan, v, e)
+        .filter(|c| spokes_hold(body, c))
+        .ok_or(None)
+}
+
+/// The halt a rail's end was not read for, if that was why.
+fn missed_halt(x: crate::runout::Missed) -> Option<Halt> {
+    match x {
+        crate::runout::Missed::Exhausted(x) => Some(Halt::Exhausted(x)),
+        crate::runout::Missed::Stopped => Some(Halt::Stopped),
+        _ => None,
+    }
+}
+
+/// The halt an edge's character was not read for, if that was why.
+fn plan_halt(x: PlanError) -> Option<Halt> {
+    match x {
+        PlanError::Exhausted(x) => Some(Halt::Exhausted(x)),
+        PlanError::Stopped => Some(Halt::Stopped),
+        _ => None,
+    }
+}
+
+/// The halt a tangency was not read for, if that was why.
+fn trace_halt(x: TraceError) -> Option<Halt> {
+    match x {
+        TraceError::Exhausted(x) => Some(Halt::Exhausted(x)),
+        TraceError::Stopped => Some(Halt::Stopped),
+        _ => None,
+    }
 }
 
 /// The golden-section least of `f` over `[a, b]` ([`NEAREST_APPROACH_STEPS`] steps).
@@ -5194,7 +5271,8 @@ fn hermite_ends(
                     found = Some(t);
                     break;
                 }
-                Err(crate::runout::Missed::NoCrossing) => {}
+                // (one rail's crossing is never a second)
+                Err(crate::runout::Missed::NoCrossing | crate::runout::Missed::SecondFar) => {}
                 Err(crate::runout::Missed::Exhausted(x)) => {
                     return Err(crate::GeomError::Exhausted(x));
                 }
@@ -7299,6 +7377,16 @@ pub enum CornerError {
     Shape,
     /// A rib has no closed-form pcurve.
     Pcurve(PcurveError),
+    /// A rail on a ball's face runs through that face's pole, where it has no one pcurve (row
+    /// `PF7287`).
+    OverPole {
+        /// The ball's centre.
+        centre: Point3,
+        /// The pole.
+        pole: Point3,
+        /// The rail's parameter there.
+        at: f64,
+    },
     /// A face at a turn of curved supports is not its blend's net (row `BL9n`).
     NotNet {
         /// The round's edge.
@@ -7417,6 +7505,7 @@ impl fmt::Display for CornerError {
             Self::Wide => write!(f, "the ball's feet span a hemisphere"),
             Self::Shape => write!(f, "a rib or ball has no closed form"),
             Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c}"),
+            Self::OverPole { .. } => write!(f, "a rail runs through a pole of a ball's face"),
             Self::NotNet { .. } => write!(f, "the face of the edge is not a net"),
             Self::Leaves { .. } => write!(
                 f,
@@ -7754,8 +7843,8 @@ pub(crate) fn retrim(
         rail.on_blend = pcurve_of(&rail.curve, surface, over, res).map_err(CornerError::Pcurve)?;
     }
     if !nurbs || rail.closed_form {
-        rail.on_support =
-            pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
+        rail.on_support = pcurve_of(&rail.curve, support, over, res)
+            .map_err(|e| over_pole(support, &rail.curve, res, e))?;
     }
     rail.over = over;
     Ok(())
@@ -10055,6 +10144,7 @@ impl scx_brep::Located for CornerError {
             | Self::Wide
             | Self::Shape
             | Self::Pcurve(..)
+            | Self::OverPole { .. }
             | Self::Fit { .. }
             | Self::TeeUnanswered
             | Self::TeeRuns { .. }
@@ -11090,5 +11180,104 @@ mod creased {
             }
         }
         assert_eq!(seen, 2);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod missed_side_halts {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_surface::blend::Section;
+    use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+    use super::*;
+    use crate::{BlendAsk, Size};
+
+    /// A plate under `z = 0` whose side is an arc of radius 25, its top edge rounded by 2, with
+    /// a plate 10 high standing on the flat that is left, every face a net.
+    fn stood_on_a_round(doc: Document) -> Brep {
+        let p = Point2::new;
+        let plate = |r: f64, z0: f64, z1: f64| {
+            let k = p(38.0, (r * r - 225.0).sqrt());
+            let segs = vec![
+                Segment::line(p(0.0, 0.0), p(38.0, 0.0)),
+                Segment::line(p(38.0, 0.0), k),
+                Segment::arc(p(23.0, 0.0), k, p(23.0, r), Sense::Forward),
+                Segment::line(p(23.0, r), p(0.0, r)),
+                Segment::line(p(0.0, r), p(0.0, 0.0)),
+            ];
+            let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+            let span = Span::new(Length::from_mm(z0), Length::from_mm(z1));
+            made::extrude(&region, &Frame::WORLD, span, &doc)
+                .unwrap()
+                .body
+        };
+        let lower = plate(25.0, -10.0, 0.0);
+        let half = 0.5 * fmath::asin(0.6);
+        let tops = [
+            Point3::new(23.0 + 25.0 * fmath::sin(half), 25.0 * fmath::cos(half), 0.0),
+            Point3::new(11.5, 25.0, 0.0),
+        ];
+        let ask = BlendAsk {
+            edges: tops.map(|q| nearest(&lower, q)).to_vec(),
+            size: Size::Radius(Length::from_mm(2.0)),
+            section: Section::Circle,
+        };
+        let mut own = PlainCx::new();
+        let cx = &mut own.cx(&doc);
+        let lower = crate::blend(&lower, &[ask], cx).unwrap().done.body;
+        let whole = boolean(&lower, &plate(23.0, 0.0, 10.0), BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        scx_bodyq::nurbs_twin(&whole, &[]).unwrap().body
+    }
+
+    /// The edge whose middle is nearest `q`.
+    fn nearest(b: &Brep, q: Point3) -> EdgeId {
+        let off = |g: &scx_brep::Edge<'_>| match g.shape() {
+            EdgeShape::Curve { curve, interval } => (curve.point(interval.mid()) - q).length(),
+            EdgeShape::Collapsed => f64::INFINITY,
+        };
+        b.edges()
+            .min_by(|a, b| off(a).total_cmp(&off(b)))
+            .unwrap()
+            .id()
+    }
+
+    /// Row PF7662: the search for a side edge's nearest approach to a rail that missed it, here
+    /// on the net of the lower plate's round, spends the caller's budget and hears its stop, and
+    /// hands both up: neither reads as an end that takes no cap.
+    #[test]
+    fn the_search_beside_a_missed_side_edge_ends_with_the_budget_and_the_stop() {
+        let doc = Document::default();
+        let b = stood_on_a_round(doc);
+        let e = nearest(&b, Point3::new(38.0, 304.0_f64.sqrt(), 5.0));
+        let ask = BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(Length::from_mm(0.5)),
+            section: Section::Circle,
+        };
+        let tol = b.resolution().approx();
+        let go = Stop::new();
+        let plan = crate::plan::plan(&b, &[ask], tol, &mut Budget::unlimited(), &go).unwrap();
+        let edge = b.edge(e).unwrap();
+        let v = [edge.start(), edge.end()]
+            .into_iter()
+            .find(|v| v.point().z.abs() < 1e-6)
+            .unwrap()
+            .id();
+        for limit in [0, 10, 1000] {
+            let got = missed_side_cap(&b, &plan, v, e, &mut Budget::new(limit), &go);
+            assert!(matches!(got, Err(Halt::Exhausted(_))), "{limit}: {got:?}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = missed_side_cap(&b, &plan, v, e, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(Halt::Stopped)), "{got:?}");
     }
 }

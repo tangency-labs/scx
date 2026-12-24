@@ -791,6 +791,9 @@ fn selected(
     let wedges = wedge::find(ops, &m, cls, ops.a.resolution().zone().mm());
     // A spur folded at a wedge's end is that wedge's, recorded with it.
     m.spurs.retain(|(ends, _, _)| !wedges.ends.contains(ends));
+    // PF6815: the films between matched pieces of two nets read as one place, proved piece
+    // against piece before the selection removes any.
+    let nets = crate::film::net_films(ops, ff, &m, cls, rule, labels, budget, stop)?;
     // PF2783: each lone piece lying on a face of the other side, and each strip, read before
     // the selection removes it: where it is a side of a film, its vertices and its area.
     // A strip's pair of pieces ([`Classes::strips`]) is asked the same way, at `a`'s piece.
@@ -1165,6 +1168,17 @@ fn selected(
                             off.insert(g, bound);
                             continue;
                         }
+                        // perf: one more corner read, for a flat piece across a cylinder.
+                        if let Some(bound) =
+                            crate::guard::flat_within_wall(face.surface(), piece, zone)
+                        {
+                            off.insert(g, bound);
+                            continue;
+                        }
+                        if let Some(bound) = nets.of_piece(side, f, g).filter(|&b| b < zone) {
+                            off.insert(g, bound);
+                            continue;
+                        }
                         // PF3987: a procedural piece or face across, by the certified sheet
                         // bound: the lens strips of a thread turned 1e-9 into a rod, dropped
                         // as a pair, within 2.8e-6 of the other's face.
@@ -1304,7 +1318,14 @@ fn selected(
             // The lump on this side of the crossing is no thicker than the resolution (else
             // it is no film of the pair).
             let toward = dent.normal.map(|n| if i == 0 { n } else { -n });
-            if crate::guard::pair_depth(ops, dent.faces, toward) >= zone {
+            let other = match side {
+                Side::A => dent.faces[1],
+                Side::B => dent.faces[0],
+            };
+            let by_piece = on
+                .iter()
+                .all(|&p| nets.of_piece(side, p, other).is_some_and(|b| b < zone));
+            if !by_piece && crate::guard::pair_depth(ops, dent.faces, toward) >= zone {
                 continue;
             }
             let named = |p: &FaceId| warnings.iter().any(|w| w.entity == Entity::Face(*p));
@@ -1395,6 +1416,7 @@ fn selected(
         labels,
         &solid_cell,
         &cls.strip_edges,
+        &nets,
         budget,
         stop,
     )?;
@@ -1489,6 +1511,11 @@ fn selected(
     let films = thin.films;
     // PF2819: the guard passed, so each lens found above is left out of the result.
     let mut necks: Vec<(Removed, LinePiece, [FaceId; 2])> = Vec::new();
+    let walls_recorded: Vec<bool> = thin
+        .pinched
+        .iter()
+        .map(|(faces, seats)| crate::removed::walls_recorded(&lenses, *faces, seats))
+        .collect();
     for (lens, named) in lenses {
         // PF6251: a lens with no proved figure is named, and the result owes the figure.
         if lens.bound.is_none() {
@@ -1529,9 +1556,11 @@ fn selected(
     // pair's kept pieces beside the pinch are named and the result records it as the lost
     // pairs are, area at most the smaller face's, bound that times the zone.
     let zone = ops.a.resolution().zone().mm();
-    let lost = thin.lost.iter().map(|f| (f, false));
-    let pinched = thin.pinched.iter().map(|f| (f, true));
-    for (faces, pinch) in lost.chain(pinched) {
+    let lost = thin.lost.iter().map(|f| (f, false, false));
+    let pinched = (thin.pinched.iter())
+        .zip(&walls_recorded)
+        .map(|((f, _), &r)| (f, true, r));
+    for (faces, pinch, wall_recorded) in lost.chain(pinched) {
         let named = |p: &FaceId| warnings.iter().any(|w| w.entity == Entity::Face(*p));
         let pieces: Vec<FaceId> = [Side::A, Side::B]
             .into_iter()
@@ -1540,6 +1569,13 @@ fn selected(
             .filter(|p| kept.contains_key(p) == pinch)
             .collect();
         if !pieces.is_empty() && pieces.iter().all(named) {
+            continue;
+        }
+        // PF6507: no kept piece is pinched there, and the lens the wall was is recorded above
+        // with its own bound (a ring sunk a hair into a plate, a lump of it kept elsewhere).
+        // Only where each contact the wall was read at is such a lens's, with a proved figure:
+        // another is a wall of its own ([`crate::removed::walls_recorded`]).
+        if pieces.is_empty() && wall_recorded {
             continue;
         }
         // PF4210: the solid read lost between a wedge's faces is the wedge, recorded.

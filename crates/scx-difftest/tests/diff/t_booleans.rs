@@ -1826,20 +1826,19 @@ fn form_twin_booleans() {
         cs.extend(set.into_iter().map(|c| (format!("{tag}{}", c.key), c)));
     }
     let cs = crate::form_twin::in_shard(cs);
-    let rows = crate::form_twin::pass(&cs, |key, c, watch| {
+    let rows = crate::form_twin::pass(&cs.items, |key, c, watch| {
         if c.bad.is_some() || HANGS.iter().any(|(k, _)| *k == c.key) {
-            return None;
+            return Err("left out of the pass".to_owned());
         }
         let Ok(srcs) = &c.operands else {
-            return None;
+            return Err("its operands do not read".to_owned());
         };
         let doc = Document::default();
         let bodies = crate::form_twin::guarded(|| {
             srcs.iter()
                 .map(|s| scx_build(s, &doc).map_err(|l| l.why()))
                 .collect::<Result<Vec<_>, _>>()
-        })
-        .ok()?;
+        })?;
         let run = |b: &[Brep], stop: &Stop| {
             let settings = crate::proofs::settings(BUDGET);
             let mut scratch = Scratch::new();
@@ -1850,6 +1849,89 @@ fn form_twin_booleans() {
         };
         crate::form_twin::judge(key, &bodies, run, watch)
     });
-    let report = crate::form_twin::gate("booleans", &rows, TWIN_COUNT, TWIN_COUNT_FILE);
+    let report = crate::form_twin::gate("booleans", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
     eprintln!("{report}");
+}
+
+/// The pin's Boolean tests whose twins' round walls are read as one place by the proof of
+/// `scx_ssi`'s `same_place` (rows PF4990, PF6896, PF7571), and the pin's volume of each result.
+const WALL_TWINS: [(&str, f64); 7] = [
+    ("08838a7e14f71445", 31_312.830_345_854_145),
+    ("384cedd8ccd0cded", 3_952.060_726_362_889),
+    ("cfb58fcc71e16979", 31_312.830_345_854_138),
+    ("405955f24fc9845b", 913.156_265_397_415_5),
+    ("66127c775c6afb84", 913.156_272_183_255_5),
+    ("bbb0b2c8e29857dc", 913.156_264_869_627_9),
+    ("fd771e2272d2e5af", 913.156_340_041_659_5),
+];
+
+/// PF7571: seven Booleans build, Full clean and with the pin's volume, on their operands and on the
+/// NURBS twins of them, in place and `2000` off, in both modes, and in either order of the operands
+/// where the kind takes one. The form-twin pass asks one mode and place, and passed a change that
+/// refused eight of these: a lattice step that ends `1.6e-10` of a parameter past a knot shows in
+/// some only.
+#[test]
+fn twins_that_share_a_round_wall_build_in_every_place_order_and_mode() {
+    let (mut asked, mut bad) = (0, Vec::new());
+    for c in pt_calls() {
+        let Some((_, volume)) = WALL_TWINS.iter().find(|(k, _)| c.key.contains(k)) else {
+            continue;
+        };
+        asked += 1;
+        let doc = Document::default();
+        let bodies: Vec<Brep> = c
+            .operands
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|s| scx_build(s, &doc).map_err(|l| l.why()).unwrap())
+            .collect();
+        let there = scx_testkit::relations::Map {
+            name: "2000 off",
+            affine: scx_num::math::Affine::translation(scx_num::vector3d::Vec3::new(
+                2000.0, 0.0, 0.0,
+            )),
+            scale: 1.0,
+        };
+        let moved: Vec<Brep> = bodies
+            .iter()
+            .map(|b| scx_testkit::relations::moved(b, &there).unwrap())
+            .collect();
+        for (place, own) in [("in place", bodies), ("2000 off", moved)] {
+            let twins = crate::form_twin::twins(&own).unwrap().0;
+            for (form, given) in [("own", own), ("twin", twins)] {
+                let mut orders = vec![given.clone()];
+                if c.kind != BooleanOp::Subtract {
+                    orders.push(given.into_iter().rev().collect());
+                }
+                for (order, b) in orders.iter().enumerate() {
+                    for p in [Proofs::Prove, Proofs::Sample] {
+                        let ran = crate::proofs::under(p, || {
+                            let settings = crate::proofs::settings(BUDGET);
+                            let mut scratch = Scratch::new();
+                            let stop = Stop::new();
+                            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                            rig(&c.op, &kind_params(c.kind), b, &mut cx)
+                                .map(|r| r.body)
+                                .map_err(|l| l.why())
+                        });
+                        let read = ran.and_then(|b| {
+                            crate::form_twin::full(&b, &Stop::new())?;
+                            let v = scx_testkit::relations::measure(&b)?.volume;
+                            if (v - volume).abs() <= 1e-9 * volume {
+                                Ok(())
+                            } else {
+                                Err(format!("volume {v}, not {volume}"))
+                            }
+                        });
+                        if let Err(e) = read {
+                            bad.push(format!("{} {form} {place} order {order} {p:?}: {e}", c.key));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(asked, WALL_TWINS.len());
+    assert!(bad.is_empty(), "{}:\n{}", bad.len(), bad.join("\n"));
 }

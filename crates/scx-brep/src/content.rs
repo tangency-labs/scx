@@ -751,6 +751,14 @@ impl Face<'_, Finished> {
     pub fn same_content(self, other: Face<'_, Finished>) -> bool {
         same_face(self.rec, other.rec)
     }
+
+    /// Whether `other` lies on the same surface to the bit, whatever its loops: `==` on
+    /// surfaces takes `-0.0` for `0.0`, and points read off two such surfaces can differ in a
+    /// zero's sign.
+    #[must_use]
+    pub fn same_surface(self, other: Face<'_, Finished>) -> bool {
+        same_surface(&self.rec.surface, &other.rec.surface)
+    }
 }
 
 impl Edge<'_, Finished> {

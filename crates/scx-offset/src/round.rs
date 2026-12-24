@@ -158,7 +158,7 @@ pub(crate) fn round(
         ..BlendOptions::default()
     };
     let blended =
-        scx_blend::blend_with(&ext.body, &blend_asks, &opts, cx).map_err(|e| match e {
+        scx_blend::blend_step(&ext.body, &blend_asks, &opts, cx).map_err(|e| match e {
             InsertError::BreaksThrough(b) => {
                 let faces = match b.by() {
                     Breaker::Round { edge, .. } => {

@@ -1732,7 +1732,9 @@ pub(super) fn use_image(
 /// traced NURBS curve on a cylinder, `NoClosedForm`). It reads the curve through the chart
 /// as a made pcurve does, so it is carried as [`Carried::Remade`]. `None` (made again by
 /// `pcurve_of`) where the map shifts the 3-D curve's parameter, the image surface has no
-/// chart, or `uv` has a shear or an offset (a plane under a map that is not a similarity).
+/// chart, `uv` has a shear or an offset (a plane under a map that is not a similarity), or a
+/// plane's pcurve is held in another frame than the face's, as a placement before this one that
+/// kept the pcurve leaves it (row PF7850).
 fn on_chart_image(
     on: &OnChart,
     surface: &Surface,
@@ -1746,6 +1748,25 @@ fn on_chart_image(
     if q != 0.0 || r != 0.0 || uv.offset() != [0.0, 0.0] {
         return Ok(None);
     }
+    // A previous rigid motion with identity UV kept this pcurve
+    // verbatim. Its embedded curve and inverse chart still live in
+    // that earlier frame. Carry them together, using only the image
+    // surface's sizes. Pairing the old curve with the current face's
+    // frame would apply the earlier motion to just one of them.
+    let Some((frame, handedness)) = on.chart().frame().transformed(a) else {
+        return Ok(None);
+    };
+    if matches!(surface, Surface::Plane(_)) && frame != *chart.frame() {
+        // Even equal scales in the image plane say nothing about
+        // a shear along its normal acting on the earlier frame.
+        // Rebuild on the placed plane from the actual moved edge.
+        return Ok(None);
+    }
+    let sense = match handedness {
+        Sense::Forward => on.chart().sense(),
+        Sense::Reversed => on.chart().sense().reversed(),
+    };
+    let chart = scx_curve::Chart::new(frame, sense, chart.kind())?;
     let (curve, shift) = on.curve().transformed(a)?;
     if shift != ParamShift::NONE {
         return Ok(None);

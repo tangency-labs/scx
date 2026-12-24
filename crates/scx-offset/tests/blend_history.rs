@@ -1,0 +1,277 @@
+// Written for solidcorex. Apache-2.0.
+//! Which old round or chamfer each rebuilt one is (row PF7668): on a box whose `x` side leans, at
+//! either end, on either side, in both proof modes. Volumes are integrals of the shapes worked
+//! out apart from the kernel.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use scx_blend::{BlendAsk, Chamfer, Size};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Changes, Document, EdgeId, FaceId, FaceSide};
+use scx_local::Motion;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, direct, offset_faces};
+use scx_surface::{Surface, blend::Section};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// `f` under both proof modes.
+fn modes(f: impl Fn(&mut Cx<'_>)) {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(proofs),
+            Scratch::new(),
+            Stop::new(),
+        );
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace));
+    }
+}
+
+/// The outward normal of a flat face.
+fn normal(b: &Brep, f: FaceId) -> Option<Vec3> {
+    let f = b.face(f)?;
+    let Surface::Plane(p) = f.surface() else {
+        return None;
+    };
+    let n = p.frame().z().as_vec();
+    let inside = f.shell(FaceSide::Front).region().is_solid();
+    Some(if inside { -n } else { n })
+}
+
+/// The flat face looking along `n`, to the lean of the side.
+fn facing(b: &Brep, n: Vec3) -> FaceId {
+    let mut on = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|&f| normal(b, f).is_some_and(|m| m.dot(n) > 0.99));
+    let found = on.next().unwrap();
+    assert!(on.next().is_none());
+    found
+}
+
+fn between(b: &Brep, f: FaceId, g: FaceId) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| [f, g].iter().all(|&s| e.fins().any(|n| n.face == s)))
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// The box of 20 about the origin, its side towards `x` leant by `lean` about the `y` axis.
+fn leant(x: Vec3, lean: f64, cx: &mut Cx<'_>) -> Brep {
+    let f = Frame::new(Point3::new(-10., -10., -10.), Vec3::Z, Vec3::X).unwrap();
+    let b = scx_make::block(&f, [mm(20.); 3], cx).unwrap().body;
+    let turn = Motion::Rotate {
+        point: Point3::new(0., 0., 0.),
+        axis: Vec3::Y.normalized().unwrap(),
+        angle: lean * x.x,
+    };
+    direct::move_faces(&b, &[facing(&b, x)], turn, cx)
+        .unwrap()
+        .body
+}
+
+fn blend(b: &Brep, edges: Vec<EdgeId>, size: Size, cx: &mut Cx<'_>) -> (Brep, Vec<FaceId>) {
+    let section = match size {
+        Size::Chamfer(_) => Section::Chord,
+        _ => Section::Circle,
+    };
+    let ask = BlendAsk {
+        edges,
+        size,
+        section,
+    };
+    let out = scx_blend::blend(b, &[ask], cx).unwrap();
+    let made = out.made.iter().map(scx_blend::MadeFace::face).collect();
+    (out.done.body, made)
+}
+
+fn chamfer(t: f64) -> Size {
+    Size::Chamfer(Chamfer::Equal(mm(t)))
+}
+
+fn holds(b: &Brep, want: f64, cx: &mut Cx<'_>) {
+    let c = scx_check::check(b, cx, scx_check::Scope::Full).unwrap();
+    assert!(c.is_clean() && c.class == scx_check::Class::Solid, "{c:?}");
+    let v = scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((v - want).abs() < 1e-6, "{v} for {want}");
+}
+
+/// The one face `f` is now.
+fn one(c: &Changes, f: FaceId) -> FaceId {
+    let kept = c.faces.kept(f);
+    let [now] = kept.as_slice() else {
+        panic!("{f:?}: {kept:?}")
+    };
+    *now
+}
+
+const SIDES: [(Vec3, Vec3); 4] = [
+    (Vec3::X, Vec3::Y),
+    (Vec3::X, Vec3::new(0., -1., 0.)),
+    (Vec3::new(-1., 0., 0.), Vec3::Y),
+    (Vec3::new(-1., 0., 0.), Vec3::new(0., -1., 0.)),
+];
+
+/// The round on the leaning side's top edge and the chamfer on its upright edge. Main left the
+/// round without a name (`NoEdge` in a direct edit), or, moving the end, gave it to the leaning
+/// side as well, which had none left.
+#[test]
+fn a_round_beside_a_chamfer_and_their_leaning_side_keep_their_names() {
+    modes(|cx| {
+        for (x, y) in SIDES {
+            let b = leant(x, 0.01, cx);
+            let edge = between(&b, facing(&b, x), facing(&b, Vec3::Z));
+            let (b, round) = blend(&b, edge, Size::Radius(mm(0.25)), cx);
+            let edge = between(&b, facing(&b, x), facing(&b, y));
+            let (b, _) = blend(&b, edge, chamfer(0.15), cx);
+            let round = round[0];
+            let named = |c: &Changes, body: &Brep| {
+                assert!(matches!(
+                    body.face(one(c, round)).unwrap().surface(),
+                    Surface::Cylinder(_)
+                ));
+                for n in [x, y, Vec3::Z] {
+                    assert_eq!(one(c, facing(&b, n)), facing(body, n));
+                }
+            };
+            let lid = facing(&b, Vec3::Z);
+            for (d, want) in [(-0.5, 7_798.727_326_931_9), (0.5, 8_200.726_143_455_4)] {
+                let up = Motion::Translate(Vec3::Z * d);
+                let out = direct::move_faces(&b, &[lid], up, cx).unwrap();
+                holds(&out.body, want, cx);
+                named(&out.changes, &out.body);
+                let out = offset_faces(&b, &[(lid, mm(d))], Join::Extend, cx).unwrap();
+                holds(&out.body, want, cx);
+                named(&out.changes, &out.body);
+            }
+        }
+    });
+}
+
+/// Two chamfers meeting on the leaning side, asked in either order: each goes on as itself.
+#[test]
+fn two_chamfers_of_a_leaning_side_are_told_apart_by_their_edges() {
+    modes(|cx| {
+        for (x, y) in SIDES {
+            let b = leant(x, 0.03, cx);
+            let side = facing(&b, x);
+            let edges = [Vec3::Z, y].map(|n| between(&b, side, facing(&b, n))[0]);
+            for swapped in [false, true] {
+                let mut asked = edges.to_vec();
+                if swapped {
+                    asked.reverse();
+                }
+                let (b, bevels) = blend(&b, asked, chamfer(0.2), cx);
+                let plan = direct::prepare_with_chamfers(&b, &[side], &bevels, cx).unwrap();
+                let out = plan.apply(Motion::Offset(mm(0.5)), cx).unwrap();
+                holds(&out.body, 8_201.093_374_994_9, cx);
+                let now = [bevels[0], bevels[1]].map(|f| one(&out.changes, f));
+                assert_ne!(now[0], now[1]);
+                for (was, is) in bevels.iter().zip(now) {
+                    let (n, m) = (normal(&b, *was).unwrap(), normal(&out.body, is).unwrap());
+                    assert!((n - m).length() < 1e-9);
+                }
+            }
+        }
+    });
+}
+
+/// A pocket parts the edge, and each piece is rounded alike: two rounds between the same two
+/// faces. Each keeps its own name; both went to the first of them, and a direct edit refused.
+#[test]
+fn alike_rounds_on_the_two_pieces_of_one_edge_keep_their_names() {
+    modes(|cx| {
+        let b = leant(Vec3::X, 0.01, cx);
+        let f = Frame::new(Point3::new(9., -1., 5.), Vec3::Z, Vec3::X).unwrap();
+        let tool = scx_make::block(&f, [mm(4.), mm(3.), mm(7.)], cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&b, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let side = |b: &Brep| {
+            let mut on = b
+                .faces()
+                .filter(|f| normal(b, f.id()).is_some_and(|m| m.dot(Vec3::X) > 0.99 && m.z != 0.));
+            on.next().unwrap().id()
+        };
+        let lid = |b: &Brep| {
+            let mut on: Vec<_> = b
+                .faces()
+                .filter(|f| normal(b, f.id()).is_some_and(|m| m.dot(Vec3::Z) > 0.99))
+                .map(scx_brep::Face::id)
+                .collect();
+            on.retain(|&f| b.face(f).unwrap().bounding_box().unwrap().max().z > 9.);
+            on[0]
+        };
+        let edges = between(&b, side(&b), lid(&b));
+        assert_eq!(edges.len(), 2);
+        let (b, rounds) = blend(&b, edges, Size::Radius(mm(0.5)), cx);
+        let middle = |b: &Brep, f: FaceId| {
+            let on = b.face(f).unwrap().bounding_box().unwrap();
+            0.5 * (on.min().y + on.max().y)
+        };
+        let named = |c: &Changes, body: &Brep| {
+            for &r in &rounds {
+                assert!((middle(&b, r) - middle(body, one(c, r))).abs() < 1e-6);
+            }
+        };
+        let (top, wall) = (lid(&b), side(&b));
+        for (face, d, want) in [
+            (top, -0.5, 7_783.800_920_985_3),
+            (top, 0.5, 8_182.509_478_008_4),
+            (wall, -0.5, 7_790.624_323_387_5),
+            (wall, 0.5, 8_175.643_574_189_6),
+        ] {
+            let out = direct::move_faces(&b, &[face], Motion::Offset(mm(d)), cx).unwrap();
+            holds(&out.body, want, cx);
+            named(&out.changes, &out.body);
+            let out = offset_faces(&b, &[(face, mm(d))], Join::Extend, cx).unwrap();
+            holds(&out.body, want, cx);
+            named(&out.changes, &out.body);
+        }
+    });
+}
+
+/// Three chamfers meet at a corner of the leaning side and the side moves: the two on it are
+/// made again and the third stands. The later chamfer cuts the earlier one's new face again, so
+/// the blend's own list no longer names it; its origins do.
+#[test]
+fn a_chamfer_cut_again_by_the_next_at_a_corner_keeps_its_name() {
+    let down = Vec3::new(0., 0., -1.);
+    modes(|cx| {
+        let b = leant(Vec3::X, 0.01, cx);
+        let on = |n: Vec3, m: Vec3| between(&b, facing(&b, n), facing(&b, m))[0];
+        let edges = vec![on(Vec3::X, down), on(Vec3::X, Vec3::Y), on(down, Vec3::Y)];
+        let (b, bevels) = blend(&b, edges, chamfer(2.), cx);
+        let side = facing(&b, Vec3::X);
+        let near: Vec<FaceId> = bevels
+            .iter()
+            .copied()
+            .filter(|&f| !between(&b, f, side).is_empty())
+            .collect();
+        assert_eq!((bevels.len(), near.len()), (3, 2));
+        let plan = direct::prepare_with_chamfers(&b, &[side], &near, cx).unwrap();
+        for (d, want) in [(-0.5, 7_687.375_730_671_5), (0.5, 8_085.395_631_500_7)] {
+            let out = plan.apply(Motion::Offset(mm(d)), cx).unwrap();
+            holds(&out.body, want, cx);
+            for &f in &bevels {
+                let (n, m) = (normal(&b, f), normal(&out.body, one(&out.changes, f)));
+                assert!((n.unwrap() - m.unwrap()).length() < 1e-9);
+            }
+        }
+    });
+}

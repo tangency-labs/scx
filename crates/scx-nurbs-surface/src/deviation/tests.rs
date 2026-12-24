@@ -653,3 +653,32 @@ fn a_piece_is_quartered_at_its_middle() {
         ]
     );
 }
+
+/// The curves' `knots_further_apart_than_the_floating_range_are_refused`, extruded: a knot
+/// difference past the floating range gives no mixing factor.
+#[test]
+fn knots_further_apart_than_the_floating_range_are_refused() {
+    let extruded = |l: f64, x: f64| {
+        let u = KnotVector::new(3, vec![-l, -l, -l, 0.0, 1.0, l, l, l]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let rows = [[0.0, 0.0], [0.0, 1.0], [x, 2.0], [0.0, 3.0]];
+        let points = rows.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]]);
+        let points = Net::new(4, 2, points.collect()).unwrap();
+        let weights = vec![1.0, 1.0, 1.0, 1.0, 1.5, 1.5, 1.0, 1.0];
+        NurbsSurface::new(u, v, points, Some(Net::new(4, 2, weights).unwrap())).unwrap()
+    };
+    let far = [extruded(1e308, 2e4), extruded(1e308, 0.0)];
+    let near = [extruded(8e307, 2e4), extruded(8e307, 0.0)];
+    for (i, j) in [(0, 1), (1, 0)] {
+        assert!(matches!(
+            far[i].distance(&far[j]),
+            Err(NurbsSurfaceError::Deviation {
+                cause: DeviationError::BoundOverflows,
+                ..
+            })
+        ));
+        // the length just inside the range: the bound holds the gap
+        let d = near[i].distance(&near[j]).unwrap();
+        assert!((11_999.999..6e4).contains(&d), "{d}");
+    }
+}

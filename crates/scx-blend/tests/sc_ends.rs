@@ -168,33 +168,16 @@ fn a_blend_ends_on_a_boss_of_any_seam_and_radius() {
             .unwrap_or_else(|e| panic!("{what}: {e:?}"))
             .done
             .body;
-            // the plate's top against the boss's wall is not decided on the radius 12 twin, before
-            // the blend or after it: that one pair and nothing else
-            let known = nurbs && r == 12.0;
+            // the radius 12 twin's plate top against its wall was left undecided, before the blend
+            // and after it, by an ask a rounding wide across the wall's foot (row PF7012)
             for (b, when) in [(body, "before"), (&out, "after")] {
                 let found =
                     with_cx_on(promotes, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
-                assert!(found.list.is_empty(), "{what} {when}: {found:?}");
-                assert_eq!(found.class, Class::Solid, "{what} {when}");
-                assert_eq!(
-                    found.undecided.len(),
-                    usize::from(known),
+                assert!(
+                    found.list.is_empty() && found.undecided.is_empty(),
                     "{what} {when}: {found:?}"
                 );
-                for u in &found.undecided {
-                    let Undecided::SsiRefused { a, b: other, .. } = u else {
-                        panic!("{what} {when}: {u:?}");
-                    };
-                    let heights = [*a, *other].map(|f| {
-                        let at = b.face(f).unwrap().bounding_box().unwrap();
-                        [at.min().z.round(), at.max().z.round()]
-                    });
-                    assert!(
-                        heights == [[20.0, 20.0], [0.0, 40.0]]
-                            || heights == [[0.0, 40.0], [20.0, 20.0]],
-                        "{what} {when}: {heights:?} {u:?}"
-                    );
-                }
+                assert_eq!(found.class, Class::Solid, "{what} {when}");
             }
             let removed = v0 - vol(&out);
             // the run on under the wall would add at least 9e-6 (the round, radius 60)

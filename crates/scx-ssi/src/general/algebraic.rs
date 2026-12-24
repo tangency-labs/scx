@@ -31,7 +31,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-use super::field::{field_side, traced};
+use super::field::{Unplaced, field_side, traced};
+use super::form_runs::Refuted;
 use super::implicit::Implicit;
 use super::key;
 use super::loops::Survey;
@@ -201,6 +202,8 @@ fn ipow(v: Ivl, e: usize) -> Ivl {
 /// # Errors
 ///
 /// [`SsiError::Budget`] and [`SsiError::Stopped`]: the survey's and the trace's.
+/// [`SsiError::Refuted`]: a crossing found that the patch refutes, in a trace that then ended
+/// before it had every run.
 pub(super) fn trace(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],
@@ -210,7 +213,7 @@ pub(super) fn trace(
     tangent: bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Traced>, SsiError> {
+) -> Result<Option<Formed>, SsiError> {
     if field_side([a, b], [ae, be], 0.0).is_some() {
         return Ok(None);
     }
@@ -255,9 +258,19 @@ pub(super) fn trace(
     form_traced(a, ae, b, be, acc, res, within, (f, implicit), budget, stop)
 }
 
+/// What a form's trace gives ([`trace`]).
+pub(super) enum Formed {
+    /// The answer.
+    Whole(Traced),
+    /// Crossings its patch refutes (row PF7015), with the rest of the trace: no answer, and
+    /// what another must hold.
+    Refuted(Box<Refuted>),
+}
+
 /// The pair traced by the field path against side `f`'s form `implicit`. A survey or trace
 /// that refuses leaves the pair to the next step: the form gives a field, and the pair may
-/// still have no answer from it.
+/// still have no answer from it. A crossing it could not place ([`Formed::Refuted`]) is no
+/// such case: a later step might answer the pair without it.
 #[expect(
     clippy::too_many_arguments,
     reason = "the pair and the tracing's settings"
@@ -273,7 +286,8 @@ fn form_traced(
     (f, implicit): (usize, Implicit),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Traced>, SsiError> {
+) -> Result<Option<Formed>, SsiError> {
+    let mut refuted: Vec<Unplaced> = Vec::new();
     let answer = Survey::new(a, ae, b, be, acc, res, budget, stop).and_then(|survey| {
         let candidates = survey.candidates();
         traced(
@@ -285,29 +299,44 @@ fn form_traced(
             (f, implicit),
             &[],
             super::march::Rule::CERTIFIED,
+            Some(&mut refuted),
             budget,
             stop,
         )
     });
+    let worst = refuted
+        .iter()
+        .filter_map(|(at, _)| *at)
+        .max_by(|a, b| a.1.mm().total_cmp(&b.1.mm()));
     match answer {
         Ok(mut t) => {
             // The field path bounds a curve against the form's zero set, which holds the
             // patch but runs on past its extent: a contact's curve may wander past the
             // patch's side, as far as the square root of the tolerance. The curve's distance
-            // from the patch is its pcurve's claim there where that is the larger, and is
-            // then only a touch's claim.
+            // from the patch is its pcurve's claim there where that is the larger. A crossing
+            // keeps its own claim: a wider pcurve refutes no distance to the intersection,
+            // and a vertex off the patch by more than it was refused (`refuted`).
             for br in &mut t.branches {
                 if let Some(OnSurface::Within(l)) = br.certificate.on_surface.get(f)
-                    && l.mm() > br.certificate.curve.to_surfaces().mm()
+                    && let CurveBound::ToSurfaces(d) = &mut br.certificate.curve
+                    && *l > *d
                 {
-                    br.certificate.curve = CurveBound::ToSurfaces(*l);
-                    br.certificate.away = None;
+                    *d = *l;
                 }
             }
-            Ok(Some(t))
+            Ok(Some(match worst {
+                None => Formed::Whole(t),
+                Some((at, gap)) => Formed::Refuted(Box::new(Refuted {
+                    at,
+                    gap,
+                    runs: refuted.into_iter().map(|(_, run)| run).collect(),
+                    rest: t,
+                })),
+            }))
         }
         Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
-        Err(_) => Ok(None),
+        // The runs after it are not known.
+        Err(_) => worst.map_or(Ok(None), |(at, gap)| Err(SsiError::Refuted { at, gap })),
     }
 }
 

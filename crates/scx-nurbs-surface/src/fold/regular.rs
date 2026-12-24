@@ -661,8 +661,10 @@ impl NurbsSurface<3> {
 }
 
 /// The most halvings of a join's line whose dot product its coefficients do not decide
-/// ([`NurbsSurface::certify_unfolded`]).
-const MAX_JOIN_SPLITS: usize = 6;
+/// ([`NurbsSurface::certify_unfolded`]). A limit on the work, not a proof. A line that runs from a
+/// ring of radius `R` to one of `r` asks about `log2(R / r)` of them beside the small ring, 10
+/// for the round of 9.99 on a rim of 10 (row PF7564).
+const MAX_JOIN_SPLITS: usize = 16;
 
 /// The reduced partial across `axis` of `patch`, for every net within `within` of its own:
 /// `P_a`, or `w P_a - w_a P` for a rational patch (`w^2 S_a`, a positive multiple of the
@@ -715,12 +717,21 @@ fn side(f: &Bounded, axis: ParamAxis, high: bool) -> Option<Bounded> {
     Some(Bounded { f: f2, err: f.err })
 }
 
-/// Whether the form `d`, of degree 0 in one parameter, is above its bound on the whole line:
-/// every coefficient less the bound positive, halving the line where not, at most
-/// [`MAX_JOIN_SPLITS`] times along each branch.
-fn positive_on_line(d: &Bounded) -> bool {
-    let mut stack = vec![(d.clone(), 0usize)];
-    while let Some((d, depth)) = stack.pop() {
+/// Whether the dot product of `a` and `b`, two partials along one line (degree 0 in the other
+/// parameter), is above its bound on the whole line: every coefficient less the bound positive,
+/// halving the line where not, at most [`MAX_JOIN_SPLITS`] times along each branch.
+///
+/// The partials are halved and their product formed on each piece, not the product halved: its
+/// bound is their own times the largest of their coefficients, so on a line from a wide ring to
+/// a narrow one the whole line's is the wide ring's, and stays above the narrow ring's product
+/// however often that is halved (row PF7564).
+// perf: a product per piece where one product was halved; a line decided whole costs the same.
+fn turn_acute(a: Bounded3, b: Bounded3) -> bool {
+    let mut stack = vec![(a, b, 0usize)];
+    while let Some((a, b, depth)) = stack.pop() {
+        let Ok(d) = a.dot(&b) else {
+            return false;
+        };
         if !d.is_finite() {
             return false;
         }
@@ -737,7 +748,10 @@ fn positive_on_line(d: &Bounded) -> bool {
         } else {
             [(Half::Lower, Half::Lower), (Half::Upper, Half::Lower)]
         };
-        stack.extend(halves.map(|(u, v)| (d.quarter(u, v), depth + 1)));
+        stack.extend(halves.map(|(u, v)| {
+            let of = |p: &Bounded3| p.map(|f| f.quarter(u, v));
+            (of(&a), of(&b), depth + 1)
+        }));
     }
     true
 }
@@ -825,10 +839,8 @@ impl NurbsSurface<3> {
                             side(&d.z, axis, high)?,
                         ))
                     };
-                    let dot = edge(below, true)
-                        .zip(edge(above, false))
-                        .and_then(|(b, a)| b.dot(&a).ok());
-                    if !dot.is_some_and(|d| positive_on_line(&d)) {
+                    let sides = edge(below, true).zip(edge(above, false));
+                    if !sides.is_some_and(|(b, a)| turn_acute(b, a)) {
                         return Ok(Regularity::NotCertified);
                     }
                 }
@@ -840,6 +852,8 @@ impl NurbsSurface<3> {
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::FRAC_1_SQRT_2;
+
     use super::*;
     use scx_nurbs::KnotVector;
 
@@ -1056,6 +1070,55 @@ mod tests {
         }
     }
 
+    /// Row PF7564: a cone from a ring of 10 to one of 0.01, its circle four exact arcs, turns back
+    /// nowhere, and is proved so within half the zone: at each joint of two arcs the partials
+    /// along the circle agree, in proportion to the radius, so the narrow ring's product is a
+    /// millionth of the wide ring's. With one arc's side turned back at the joint it is not
+    /// proved, nor with the narrow ring no wider than the zone.
+    #[test]
+    fn a_wide_ring_run_to_a_narrow_one_is_proved_unfolded_at_its_joints() {
+        let cone = |r: f64, back: bool| {
+            let ku = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+            let kv = vec![0.0, 0.0, 1.0, 1.0];
+            let ring = [
+                [1.0, 0.0],
+                [1.0, 1.0],
+                [0.0, 1.0],
+                [-1.0, 1.0],
+                [-1.0, 0.0],
+                [-1.0, -1.0],
+                [0.0, -1.0],
+                [1.0, -1.0],
+                [1.0, 0.0],
+            ];
+            let mut points = Vec::new();
+            let mut weights = Vec::new();
+            for (i, [x, y]) in ring.into_iter().enumerate() {
+                // the second arc leaves the joint at (0, 1) the way the first came
+                let x = if back && i == 3 { 1.0 } else { x };
+                let w = if i % 2 == 0 { 1.0 } else { FRAC_1_SQRT_2 };
+                points.extend([[10.0 * x, 10.0 * y, 0.0], [r * x, r * y, 10.0]]);
+                weights.extend([w, w]);
+            }
+            NurbsSurface::new(
+                KnotVector::new(2, ku).unwrap(),
+                KnotVector::new(1, kv).unwrap(),
+                Net::new(9, 2, points).unwrap(),
+                Some(Net::new(9, 2, weights).unwrap()),
+            )
+            .unwrap()
+        };
+        let asked = |s: &NurbsSurface<3>| {
+            s.certify_unfolded(&[ParamAxis::U], 5e-6, &Stop::new())
+                .unwrap()
+        };
+        assert_eq!(asked(&cone(0.01, false)), Regularity::Regular);
+        assert_eq!(asked(&cone(5.0, false)), Regularity::Regular);
+        assert_eq!(asked(&cone(0.01, true)), Regularity::NotCertified);
+        assert_eq!(asked(&cone(5.0, true)), Regularity::NotCertified);
+        assert_eq!(asked(&cone(1e-6, false)), Regularity::NotCertified);
+    }
+
     /// A strip whose section turns back on itself (`b = -a`) has a cusp along `u = 1/2`
     /// (`N' = 0` there): no direction separates it and it is not certified.
     #[test]
@@ -1079,7 +1142,7 @@ mod tests {
     #[test]
     fn a_point_not_above_zero_ends_the_offset_test() {
         use crate::pole_factor::tests::rational;
-        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let h = FRAC_1_SQRT_2;
         let quarter = rational(
             2,
             1,
@@ -1153,7 +1216,7 @@ mod tests {
     #[test]
     fn a_cylinder_offset_is_regular_short_of_its_axis() {
         use crate::pole_factor::tests::rational;
-        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let h = FRAC_1_SQRT_2;
         let quarter = rational(
             2,
             1,

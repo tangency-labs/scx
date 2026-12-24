@@ -160,6 +160,22 @@
 //! the tolerance, leaves the pair to the solve as before. The split only changes which pairs
 //! are asked, never what is answered: every part is surveyed by the same proofs.
 //!
+//! # Whole rulings beside the sweep
+//!
+//! A cone and a cylinder of its own bend, lying along one ruling but for a small turn about it,
+//! have nearly parallel normals along the whole ruling and no critical point. The solve
+//! excludes a box there once it is as narrow as their offset square to the ruling, and as it
+//! halves the ruling too it takes the ruling's length over that offset in boxes (2.3 million
+//! at a turn of 3e-6 over a length of 9, row PF7646). A cone's and a cylinder's normal turns
+//! only across their rulings, so a sweep that has taken [`SWEEP`] boxes stands still while the
+//! pair is halved across the rulings alone, each box holding them whole
+//! ([`Survey::apart_by_rulings`]). A box is dropped where one of the normals' two equations excludes
+//! 0 at one height of each piece, as it is or by its mean value form: `S_u x S_v` of a cone is its radius times a
+//! vector of the angle alone, and so is `S_u`, and no radius is 0 over a graph, so what is not 0
+//! at one height is not 0 at any. Or where the offset square to the ruling does over the whole box, which a move
+//! along either ruling changes at second order. When every box is dropped the pair has no critical point,
+//! which is what the sweep would prove; else the sweep goes on from where it stood.
+//!
 //! # A crest off the intersection
 //!
 //! A sheet whose crest line has its tangent planes parallel to the other surface's, away from
@@ -1378,7 +1394,7 @@ impl<'s> Survey<'s> {
                 {
                     return Ok(Err(larger(p)));
                 }
-                match self.critical_roots(&sys, start, &mut stalled, budget, stop) {
+                match self.swept(&sys, start, &mut stalled, budget, stop) {
                     Err(SsiError::Unresolved { .. })
                         if stalled.is_some_and(|gap: f64| size > gap.max(floor)) =>
                     {
@@ -1515,6 +1531,94 @@ impl<'s> Survey<'s> {
             });
             Ok(None)
         })
+    }
+
+    /// [`Survey::critical_roots`] of a pair past its trial, with [`Survey::apart_by_rulings`]
+    /// asked once the sweep has taken [`SWEEP`] boxes without an answer. The sweep goes on
+    /// from where it stopped, so what it answers is what one run gives.
+    fn swept(
+        &self,
+        sys: &Crit<'_>,
+        start: [Ivl; 4],
+        stalled: &mut Option<f64>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<ProvedRoot<4>>, SsiError> {
+        let mut solving = Solving::new(start);
+        // A caller's budget below the sweep's part is the limit, so running out there is the
+        // caller's.
+        let mut part = Budget::new(SWEEP.min(budget.remaining()));
+        let tried = self.critical_roots_going_on(&mut solving, sys, stalled, &mut part, stop);
+        let past = matches!(tried, Err(SsiError::Budget(_))) && part.limit() == SWEEP;
+        budget.charge(if past { SWEEP } else { part.used() })?;
+        if !past {
+            return tried;
+        }
+        // perf: at most RULINGS boxes on top of the SWEEP taken, a sixteenth, where it proves nothing.
+        if self.apart_by_rulings(sys, start, budget, stop)? {
+            return Ok(Vec::new());
+        }
+        self.critical_roots_going_on(&mut solving, sys, stalled, budget, stop)
+    }
+
+    /// Whether two cones or cylinders are proved to have no critical point over `start`, in at
+    /// most [`RULINGS`] boxes (module docs, "Whole rulings beside the sweep"). `false` proves
+    /// nothing. Both pieces are graphs across one direction, so no radius over them is 0.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`]: one unit per box.
+    fn apart_by_rulings(
+        &self,
+        sys: &Crit<'_>,
+        start: [Ivl; 4],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SsiError> {
+        let ruled = |s: &&Surface| matches!(s, Surface::Cylinder(_) | Surface::Cone(_));
+        if !self.surfaces.iter().all(ruled) {
+            return Ok(false);
+        }
+        let mut stack = vec![start];
+        for _ in 0..RULINGS {
+            let Some(x) = stack.pop() else {
+                return Ok(true);
+            };
+            budget.charge(1)?;
+            stop.check()?;
+            let m = x.map(Ivl::mid);
+            // The normals' two equations at one height of each piece: another scales them only.
+            let [u, _, s, _] = x;
+            let one = [u, Ivl::from(m[1]), s, Ivl::from(m[3])];
+            let (Some(at), Some(normals), Some(over)) =
+                (sys.over(&m.map(Ivl::from)), sys.over(&one), sys.over(&x))
+            else {
+                return Ok(false);
+            };
+            // The offset square to the first surface's ruling in the plane of `e1` and `e2`,
+            // which neither ruling moves much.
+            let [_, [a1, a2, ..], ..] = at.columns;
+            let square = [-a2.mid(), a1.mid(), 0.0, 0.0];
+            if normals.f.iter().skip(2).any(|f| excludes_zero(*f))
+                || [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0]]
+                    .iter()
+                    .any(|r| solve::apart_by(r, &at, &normals, &m, &one))
+                || over.f.iter().any(|f| excludes_zero(*f))
+                || solve::apart_by(&square, &at, &over, &m, &x)
+            {
+                continue;
+            }
+            // Across the rulings only.
+            let halves = solve::halve_by(&x, |i, side| {
+                (i % 2 == 0).then(|| over.columns.get(i).map(|c| solve::reach(side, c)))?
+            });
+            let Some([lo, hi]) = halves else {
+                return Ok(false);
+            };
+            stack.push(hi);
+            stack.push(lo);
+        }
+        Ok(stack.is_empty())
     }
 
     /// A lower bound of the gap `|S_A - S_B|` at a critical point the search finds from the
@@ -2077,6 +2181,14 @@ const TRIAL: u64 = 256;
 /// `scx-check`, row PF6737), so no survey the check would let run is stopped here. A valid
 /// swept body's check needs over 2^22.
 pub const SURVEY_WORK: u64 = 1 << 24;
+
+/// The boxes a sweep past its trial takes before the pair is halved across its rulings alone
+/// (module docs, "Whole rulings beside the sweep"): sixteen times what that may take.
+const SWEEP: u64 = RULINGS << 4;
+
+/// The most boxes [`Survey::apart_by_rulings`] takes. It takes some 25 more for each halving of
+/// the offset between the rulings: 423 at a turn of 3e-5, 627 at 1e-6.
+const RULINGS: u64 = 1 << 10;
 
 /// The most boxes the critical solve outside a flat valley's box may take (module docs, "Flat
 /// contacts"): past it the valley's refusal stands. An isolated contact of order 4 in a pair of
@@ -3966,5 +4078,135 @@ mod tests {
             seeds(&proved),
             proved.len()
         );
+    }
+
+    /// Over the first eighth of a turn from the ruling of the cone `0.5 - 0.05 z` in the plane `y = 0`, and the
+    /// rod of radius 0.5 inside it along that ruling, its axis turned about the ruling by
+    /// `turn` and leaning by `lean` to the cone's normal there: `ask` of the survey, the critical
+    /// system and the pair's box.
+    fn beside_a_ruling<T>(
+        turn: f64,
+        lean: f64,
+        ask: impl Fn(&Survey<'_>, &Crit<'_>, [Ivl; 4]) -> T,
+    ) -> T {
+        use core::f64::consts::FRAC_PI_4;
+        use scx_num::fmath;
+        use scx_num::frame::{Frame, Sense};
+        use scx_surface::{Cone as ConeSurface, Cylinder};
+        let mm = Length::from_mm;
+        let (k, r) = (-0.05, 0.5);
+        let c = 1.0 / fmath::hypot(k, 1.0);
+        let (d, n) = (Vec3::new(k * c, 0.0, c), Vec3::new(c, 0.0, -k * c));
+        let (sin, cos) = fmath::sin_cos(turn);
+        let side = n * cos + Vec3::new(0.0, sin, 0.0);
+        let cone = ConeSurface::new(Frame::WORLD, mm(r), fmath::atan(k), Sense::Forward).unwrap();
+        let foot = Point3::new(r, 0.0, 0.0) + side * -r;
+        let frame = Frame::new(foot, d + n * lean, side).unwrap();
+        let rod = Cylinder::new(frame, mm(r), Sense::Forward).unwrap();
+        let over = |to: &dyn Fn(Point2) -> Point2, h: [f64; 2]| {
+            Extent2d::spanning(to(Point2::new(0.0, h[0])), to(Point2::new(FRAC_PI_4, h[1])))
+                .unwrap()
+        };
+        let ae = over(&|p| cone.from_step(p), [-0.5, 4.0]);
+        let be = over(&|p| rod.from_step(p), [-1.0, 5.0]);
+        let (a, b) = (Surface::Cone(cone), Surface::Cylinder(rod));
+        let acc = Accuracy::new(mm(1e-5)).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let survey = Survey::new(
+            &a,
+            &ae,
+            &b,
+            &be,
+            [acc; 2],
+            Resolution::DEFAULT,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let found = survey.candidates();
+        let pair = PiecePair::new(found.piece_of_a(ae).unwrap(), found.piece_of_b(be).unwrap());
+        let (pa, pb, [ca, cb], _) = survey.cones(&pair).unwrap();
+        let sign = if ca.axis.dot(cb.axis) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let (e1, e2) = across((ca.axis + cb.axis * sign).normalized().unwrap().as_vec());
+        let sys = Crit::new(pa, pb, e1, e2);
+        ask(
+            &survey,
+            &sys,
+            [ivl_u(&ae), ivl_v(&ae), ivl_u(&be), ivl_v(&be)],
+        )
+    }
+
+    #[test]
+    fn a_cone_and_a_rod_turned_a_hair_about_their_ruling_are_proved_by_whole_rulings() {
+        // PF7646: no point of parallel normals, which the sweep alone took 2.3 million boxes to say.
+        let stop = Stop::new();
+        for turn in [3e-6, 4.714e-6, 1e-5, -1e-5, 3e-5, -3e-5] {
+            beside_a_ruling(turn, 0.0, |survey, sys, start| {
+                let mut budget = Budget::unlimited();
+                let roots = survey.swept(sys, start, &mut None, &mut budget, &stop);
+                assert!(roots.unwrap().is_empty(), "{turn}");
+                assert!(
+                    budget.used() <= SWEEP + RULINGS,
+                    "{turn}: {}",
+                    budget.used()
+                );
+            });
+        }
+        // Nearer each other yet the sweep stalls at the resolution in its first hundred boxes, and
+        // that refusal stands; the rulings are told apart all the same.
+        for turn in [1e-6, -1e-6, -3e-6] {
+            beside_a_ruling(turn, 0.0, |survey, sys, start| {
+                let budget = &mut Budget::unlimited();
+                assert!(survey.apart_by_rulings(sys, start, budget, &stop).unwrap());
+                let roots = survey.swept(sys, start, &mut None, budget, &stop);
+                assert!(matches!(roots, Err(SsiError::Unresolved { .. })), "{turn}");
+            });
+        }
+        // Where the sweep is short enough to run whole it says the same.
+        for turn in [1e-2, -1e-2] {
+            beside_a_ruling(turn, 0.0, |survey, sys, start| {
+                let budget = &mut Budget::unlimited();
+                assert!(
+                    survey.apart_by_rulings(sys, start, budget, &stop).unwrap(),
+                    "{turn}"
+                );
+                let roots = survey.critical_roots(sys, start, &mut None, budget, &stop);
+                assert!(roots.unwrap().is_empty(), "{turn}");
+            });
+        }
+    }
+
+    #[test]
+    fn whole_rulings_prove_nothing_of_a_pair_with_a_critical_point() {
+        let stop = Stop::new();
+        // Not turned, the two touch all along the ruling, every point of it critical.
+        beside_a_ruling(0.0, 0.0, |survey, sys, start| {
+            let budget = &mut Budget::unlimited();
+            assert!(!survey.apart_by_rulings(sys, start, budget, &stop).unwrap());
+            assert!(budget.used() <= RULINGS);
+        });
+        // Leaning by -1e-3 the rod's normal is the cone's `0.2` of a turn's angle off the ruling (`0.05 (1 -
+        // cos u) = 1e-3`), and they stand over each other where the cone's radius is `0.5 cos`
+        // of its half angle, 0.012 up: one point.
+        beside_a_ruling(0.0, -1e-3, |survey, sys, start| {
+            let budget = &mut Budget::unlimited();
+            assert!(!survey.apart_by_rulings(sys, start, budget, &stop).unwrap());
+            let roots = survey.swept(sys, start, &mut None, budget, &stop).unwrap();
+            assert_eq!(roots.len(), 1);
+        });
+        // A caller's own smaller limit stays the caller's.
+        beside_a_ruling(3e-6, 0.0, |survey, sys, start| {
+            for limit in [100, SWEEP + 100] {
+                let budget = &mut Budget::new(limit);
+                match survey.swept(sys, start, &mut None, budget, &stop) {
+                    Err(SsiError::Budget(e)) => assert_eq!(e.limit, limit),
+                    r => assert!(r.is_err(), "{limit}"),
+                }
+            }
+        });
     }
 }

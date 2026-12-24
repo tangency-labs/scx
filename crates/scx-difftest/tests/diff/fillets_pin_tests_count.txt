@@ -665,7 +665,7 @@ pt-63e1ba784c0bce65#0 built sampled pin=built owed=RibTangentEnd
 pt-6400d41748114592#0 built - pin=built -
 pt-641ebe9be4ffa493#0 built sampled pin=built owed=TraceContraction
 pt-6431e16cd9777ac8#0 built - pin=built -
-pt-64d300740cfa1179#0 refused - pin=refused blend_too_large
+pt-64d300740cfa1179#0 refused - pin=built blend_too_large
 pt-64fce2926517c4a2#0 built - pin=built -
 pt-650647f8ed16b745#0 built - pin=built -
 pt-6583785d37c8f657#0 built - pin=refused -
@@ -1146,7 +1146,7 @@ pt-aa90e47d52ca1a2a#0 built sampled pin=built owed=RailBand
 pt-aa93a83b26358649#0 built - pin=built -
 pt-aac9a175300f2db0#0 built - pin=built -
 pt-ab10f2c187e98a2c#0 built sampled pin=built owed=RibTrace
-pt-ab51d64378bb9f2a#0 refused - pin=refused blend_too_large
+pt-ab51d64378bb9f2a#0 refused - pin=refused geom_past_side_edge fits 1.7800397
 pt-ab71f1360a99a6cb#0 built - pin=built -
 pt-ab8fa786d4d19d7a#0 built - pin=built -
 pt-aba2dfb55b01aa7d#0 built - pin=built -
@@ -1425,7 +1425,7 @@ pt-d2ac03ddd1e5476d#0 built - pin=built -
 pt-d2b2604bcc07dba2#0 built - pin=built -
 pt-d2c8784184fdaed1#0 built sampled pin=built owed=VanishingNet
 pt-d2cef5ea897953b2#0 built - pin=built -
-pt-d30e6338096b58f7#0 refused - pin=refused blend_too_large
+pt-d30e6338096b58f7#0 refused - pin=built blend_too_large
 pt-d3245f0460c846b5#0 built - pin=built -
 pt-d35549516be9439c#0 built - pin=built -
 pt-d35a8916bd957438#0 built sampled pin=built owed=RibTrace

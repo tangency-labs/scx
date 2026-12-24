@@ -1620,3 +1620,128 @@ fn a_cylinder_s_wall_and_rims_scale_together() {
         );
     }
 }
+
+/// A rigid motion can keep the pcurve intact, including its original
+/// 3-D frame. A later scale must carry both parts of that pcurve.
+#[test]
+fn an_on_chart_use_survives_a_scale_after_a_rigid_motion() {
+    let taper = scx_testkit::bodies::made::cone(
+        &Frame::WORLD,
+        [Length::from_mm(11.), Length::from_mm(10.)],
+        Length::from_mm(17.),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    for b in [
+        body(Kind::QuadSheet, 1, 1),
+        taper,
+        body(Kind::Cylinder, 1, 1),
+    ] {
+        let b = chart_lines(&b);
+        let t = Affine::translation(Vec3::new(64000., -31000., 17000.));
+        for a in [
+            t,
+            t * Affine::rotation(Point3::ORIGIN, Vec3::Z, 0.23).unwrap(),
+            t * Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap(),
+        ] {
+            let mut draft = b.edit();
+            draft.transform(&a, &doc()).unwrap();
+            let placed = draft.finish(&doc()).unwrap().0;
+            for k in [0.25, 4.] {
+                let mut draft = placed.edit();
+                draft
+                    .transform(&Affine::uniform_scaling(Point3::ORIGIN, k).unwrap(), &doc())
+                    .unwrap();
+                let result = draft.finish(&doc()).unwrap().0;
+                assert_eq!(result.edges().len(), b.edges().len());
+            }
+        }
+    }
+}
+
+fn chart_lines(b: &Brep) -> Brep {
+    let mut draft = b.edit();
+    let mut changed = 0;
+    for face in b.faces() {
+        let chart = face.surface().chart().unwrap();
+        let record = draft.face_mut(face.id()).unwrap();
+        for u in record.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                continue;
+            };
+            let EdgeShape::Curve {
+                curve: c,
+                interval: over,
+            } = b.edge(u.edge).unwrap().shape()
+            else {
+                continue;
+            };
+            if over != interval || !matches!(c, Curve::Line(_)) {
+                continue;
+            }
+            let ends = [curve.point(over.min()), curve.point(over.max())];
+            let on = scx_curve::OnChart::new(c.clone(), chart, *over, ends).unwrap();
+            u.geom = UseGeom::Pcurve {
+                curve: Curve2::OnChart(Arc::new(on)),
+                interval: *over,
+            };
+            changed += 1;
+        }
+    }
+    assert!(changed > 0);
+    draft.finish(&doc()).unwrap().0
+}
+
+#[test]
+fn a_shear_can_scale_the_placed_sheet_equally_but_not_its_original_chart() {
+    let sheet = chart_lines(&body(Kind::QuadSheet, 0, 1));
+    let turn = Affine::from_axes(Vec3::X, Vec3::Z, -Vec3::Y, Point3::ORIGIN);
+    let shear = Affine::from_axes(
+        Vec3::X * 2.,
+        (Vec3::Y + Vec3::Z) * 2.,
+        Vec3::Z * 2.,
+        Point3::ORIGIN,
+    );
+    let result = moved(&moved(&sheet, &turn).0, &shear).0;
+    for v in sheet.vertices() {
+        assert_eq!(
+            result.vertex(v.id()).unwrap().point(),
+            shear.apply(turn.apply(v.point()))
+        );
+    }
+}
+
+/// A box stood on its side by a quarter turn, then stretched by 2 along x and z and not along y.
+/// The faces that lay along z = 0 now lie along x and z, so both their directions double, though
+/// their pcurves are held in a frame along x and y, where one of the two would. Each edge's lift
+/// is on it, and each corner of the 8 x 6 x 4 box where the maps take it: (x, y, z) to
+/// (2 x, -z, 2 y).
+#[test]
+fn a_box_turned_and_then_stretched_keeps_its_lifts_on_its_edges() {
+    let size = [8.0, 6.0, 4.0].map(Length::from_mm);
+    let b = scx_testkit::bodies::made::block(&Frame::WORLD, size, &doc())
+        .unwrap()
+        .body;
+    let b = chart_lines(&b);
+    let quarter = Affine::from_axes(Vec3::X, Vec3::Z, -Vec3::Y, Point3::ORIGIN);
+    let wide = Affine::from_axes(Vec3::X * 2.0, Vec3::Y, Vec3::Z * 2.0, Point3::ORIGIN);
+    let m = moved(&moved(&b, &quarter).0, &wide).0;
+    for (v, w) in b.vertices().zip(m.vertices()) {
+        let p = v.point();
+        assert_eq!(w.point(), Point3::new(2.0 * p.x, -p.z, 2.0 * p.y));
+    }
+    for f in m.faces() {
+        for u in f.uses() {
+            let (UseGeom::Pcurve { curve, interval }, EdgeShape::Curve { curve: c, .. }) =
+                (u.geom(), u.edge().shape())
+            else {
+                panic!("a box's use without a pcurve");
+            };
+            for t in [interval.min(), interval.mid(), interval.max()] {
+                let off = (f.surface().point(curve.point(t)) - c.point(t)).length();
+                assert!(off <= 1e-13, "{:?}: {off}", f.id());
+            }
+        }
+    }
+}

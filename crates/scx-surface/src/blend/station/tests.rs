@@ -21,6 +21,7 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::{Blend, KnotLine, Section, Side, Size, Support};
+use super::left;
 use crate::patch::Patch;
 use crate::{Plane, Surface};
 
@@ -862,5 +863,25 @@ fn the_offset_tangent_covers_both_senses_of_a_turned_cylinder() {
                 }
             }
         }
+    }
+}
+
+/// Row `PF7364`: each entry of the system as a distance: a foot 0.5 from the spine's point and held
+/// at 1 is 0.5 off, one 0.25 off the station's plane is that at any length of the plane's normal,
+/// the squares of which leave the range here. With no direction there is no distance.
+#[test]
+fn what_is_left_of_a_station_is_a_distance() {
+    let held = Size::Chords([Length::from_mm(1.0); 2]);
+    let f = [0.0, (0.25 - 1.0) / 2.0, 0.0, 0.0];
+    assert_eq!(left(&held, f, [1.0, 1.0], Vec3::X), Some(0.5));
+    let ball = Size::Constant(Length::from_mm(1.0));
+    for speed in [1e-200, 1.0, 1e200] {
+        let d = Vec3::new(3.0, 0.0, -4.0) * speed;
+        let off = left(&ball, [0.0, 0.0, 0.0, 1.25 * speed], [1.0, 1.0], d).unwrap();
+        assert!((off - 0.25).abs() < 1e-15, "{speed}: {off}");
+    }
+    for x in [0.0, f64::INFINITY, f64::NAN] {
+        let d = Vec3::new(x, 0.0, 0.0);
+        assert_eq!(left(&ball, [0.0; 4], [1.0, 1.0], d), None, "{x}");
     }
 }

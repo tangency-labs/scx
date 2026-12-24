@@ -300,7 +300,8 @@ point chamfer_both_nurbs
   expect match
 
 point round_convex
-  note The cubes' own 44 convex edges rounded 1 at the exact turn: scx builds (220 faces: 40 planes, 44 cylinders, 16 corner spheres, 120 NURBS patches at the 10 crossings); the pin refuses CornerUnsupported.
+  note The cubes' own 44 convex edges rounded 1 at the exact turn: scx builds (220 faces: 40 planes, 44 cylinders, 16 corner spheres, 120 NURBS patches at the 10 crossings); the pin refuses CornerUnsupported. Known, a measured failure: 8 of the 16 corner patches turn back over themselves (the Full check proves the folds since PF7027; nets evaluated outside the kernel agree).
+  row PF7557
   mode sample
   param blend round
   param edges convex
@@ -308,10 +309,12 @@ point round_convex
   param off 0.0
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect ahead
+  expect known
+  scx {"area":2802.065499759353,"edges":516,"faces":220,"outcome":"invalid","rank":1,"vertices":298,"volume":9915.150241999887}
 
 point round_convex_nurbs
-  note NURBS twin of round_convex: The cubes' own 44 convex edges rounded 1 at the exact turn: scx builds (220 faces: 40 planes, 44 cylinders, 16 corner spheres, 120 NURBS patches at the 10 crossings); the pin refuses CornerUnsupported.
+  note NURBS twin of round_convex: the cubes' own 44 convex edges rounded 1 at the exact turn. scx builds the same 220 faces and the pin refuses CornerUnsupported. Known, a measured failure, as on planes: 8 of the 16 corner patches turn back over themselves (the Full check proves the folds since PF7027; nets evaluated outside the kernel agree).
+  row PF7557
   mode sample
   param blend round
   param edges convex
@@ -319,7 +322,8 @@ point round_convex_nurbs
   param off 0.0
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect ahead
+  expect known
+  scx {"area":2802.065499759353,"edges":516,"faces":220,"outcome":"invalid","rank":1,"vertices":298,"volume":9915.150241999887}
 
 point round_both_reported
   note All 64 edges rounded 0.87, turned -1e-4 deg (lab report d67d9ad3).

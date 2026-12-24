@@ -35,7 +35,8 @@ fn ends(p: &Piece) -> [[f64; 2]; 2] {
     match *p {
         Piece::Line { start, end }
         | Piece::Arc { start, end, .. }
-        | Piece::Cubic { start, end, .. } => [start, end],
+        | Piece::Cubic { start, end, .. }
+        | Piece::Conic { start, end, .. } => [start, end],
         Piece::Circle { .. } => unreachable!(),
     }
 }

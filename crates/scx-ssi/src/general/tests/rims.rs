@@ -994,3 +994,44 @@ fn a_curved_side_met_by_the_pins_seeds_crosses_where_the_certified_search_finds_
         }
     }
 }
+
+/// PF4990: a floor within a wider one, `0.3` of the tolerance over it, whose parameter along `x`
+/// bows: the line between the feet of a side's ends stands `0.6` of the tolerance off the side at
+/// the same parameter, past the approximation's half, and a fit stands `0.3`. The side has the
+/// fit, not the loose line.
+#[test]
+fn a_loose_line_does_not_stand_in_for_a_fit() {
+    each(
+        |f| {
+            let bowed = patch(f, [-1.0, 2.0], [-1.0, 2.0], |i, j| {
+                let bow = if i == 1 { 9.4 * TOL } else { 0.0 };
+                [line([-1.0, 2.0], i) + bow, line([-1.0, 2.0], j), 0.0]
+            });
+            [floor(f, [0.0, 1.0], [0.0, 1.0], 0.3 * TOL), bowed]
+        },
+        |_, _, _, r| {
+            assert_eq!((r.stretches.len(), r.films.len()), (4, 0));
+            for s in &r.stretches {
+                let reach = s.reach.map(scx_num::units::Length::mm);
+                assert!(reach.iter().all(|d| *d <= 0.501 * TOL), "{reach:?}");
+            }
+        },
+    );
+}
+
+/// PF4990: a floor `0.75` of the tolerance over a wider one has no pcurve on it within the
+/// approximation: its sides are proposed as films, and are no stretches.
+#[test]
+fn a_side_off_by_more_than_the_approximation_is_a_film() {
+    each(
+        |f| {
+            [
+                floor(f, [0.0, 1.0], [0.0, 1.0], 0.75 * TOL),
+                floor(f, [-1.0, 2.0], [-1.0, 2.0], 0.0),
+            ]
+        },
+        |_, _, _, r| {
+            assert_eq!((r.stretches.len(), r.films.len()), (0, 4));
+        },
+    );
+}

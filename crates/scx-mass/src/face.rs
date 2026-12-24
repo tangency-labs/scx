@@ -39,7 +39,6 @@ use scx_curve::{Curve, Curve2, OnChart};
 use scx_num::cert::Owed;
 use scx_num::frame::Sense;
 use scx_num::jet::CurveJet;
-use scx_num::math::Affine;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -52,7 +51,7 @@ use crate::breaks::{
     Dir, Extent, SHORT, base_v, cell_lines, crossing_samples, crossings, curve_breaks, excursions,
     surface_breaks,
 };
-use crate::closure::{self, Strip};
+use crate::closure::{self, EdgeRail, FaceRail, Strip};
 use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::integrand::Set;
 use crate::kronrod::{self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Rule, Tol};
@@ -505,8 +504,10 @@ fn net_of(surface: &Surface) -> Option<&NurbsSurface<3>> {
 /// `c` is the middle of the net's extent truncated to a multiple of `4 s`, `s` the least
 /// power of two at least that extent, as the general intersector's local frame (74 §85.2):
 /// each coordinate is then within a few `s` of a multiple of `s` no smaller than its own
-/// last place, so the move is exact. It is checked, not assumed: every moved coordinate's
-/// two-sum error is zero, or there is no move.
+/// last place, so a polynomial net's move is exact as a rule. A rational net's is not:
+/// its surface is that of its stored numerators `w P`, which are moved themselves
+/// ([`NurbsSurface::less`]), not formed again from the moved points (that is another surface, by
+/// the world's rounding of `w P`: PF7347). What the move rounds is carried, whichever net it is.
 struct Local {
     /// The local origin, in the world.
     c: Vec3,
@@ -514,13 +515,15 @@ struct Local {
     net: Surface,
     /// Its largest moved control-point coordinate: what its points round at.
     far: f64,
+    /// How far at most a point of it lies from its exact place.
+    off: f64,
 }
 
 impl Local {
     /// The local frame of a face on `surface` with reference `reference`: a NURBS surface or
     /// a blend's face read as its net (74 §89.2). `None` for every other kind, for a net
     /// within [`LOCAL_REACH`] times its extent of the origin (in place: its world points are
-    /// already of its size) and where the move would not be exact.
+    /// already of its size) and where the reference would not move exactly.
     fn of(surface: &Surface, reference: Point3) -> Option<Self> {
         let net = net_of(surface)?;
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -551,31 +554,29 @@ impl Local {
         if c == [0.0; 3] || !c.iter().all(|x| x.is_finite()) {
             return None;
         }
-        let d = [-c[0], -c[1], -c[2]];
-        let exact = |p: [f64; 3], q: [f64; 3]| {
-            p.iter()
-                .zip(&q)
-                .zip(&d)
-                .all(|((x, y), d)| *y == *x + d && two_sum_error(*x, *d, *y) == 0.0)
-        };
-        // The face's reference moves with it, exactly too.
+        // The face's reference moves with it, exactly.
         let r = [reference.x, reference.y, reference.z];
-        if !exact(r, [r[0] + d[0], r[1] + d[1], r[2] + d[2]]) {
+        if !r.iter().zip(&c).all(|(x, c)| {
+            let y = x - c;
+            y.is_finite() && two_sum_error(*x, -c, y) == 0.0
+        }) {
             return None;
         }
-        let c = Vec3::new(c[0], c[1], c[2]);
-        let moved = net.transformed(&Affine::translation(-c)).ok()?;
-        let mut far = 0.0_f64;
-        for (p, q) in net.points().points().iter().zip(moved.points().points()) {
-            if !exact(*p, *q) {
-                return None;
-            }
-            far = q.iter().fold(far, |m, y| larger(y.abs(), m));
+        let (moved, off) = net.less(c).ok()?;
+        if !off.is_finite() {
+            return None;
         }
+        let far = moved
+            .points()
+            .points()
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |m, y| larger(y.abs(), m));
         Some(Self {
-            c,
+            c: Vec3::new(c[0], c[1], c[2]),
             net: Surface::Nurbs(Arc::new(moved)),
             far,
+            off,
         })
     }
 
@@ -587,8 +588,54 @@ impl Local {
     }
 }
 
+/// How a face is read about its reference, decided from where it lies before it is integrated:
+/// one reading for every attempt.
+struct Near {
+    /// The face's net moved, for its integral and its closure.
+    net: Option<Local>,
+    /// An analytic surface moved, for its closure, and how far the move rounded its points.
+    surface: Option<(Surface, Vec3)>,
+    /// Whether the closure moves its edges' curves.
+    edges: bool,
+}
+
+impl Near {
+    /// Everything read in the world.
+    const WORLD: Self = Self {
+        net: None,
+        surface: None,
+        edges: false,
+    };
+
+    /// The reading of a face of longest side `size` on `surface`: its closure is read about
+    /// `reference` where that lies more than [`LOCAL_REACH`] sizes out.
+    fn of(surface: &Surface, set: Set, reference: Point3, size: f64) -> Self {
+        let shift = reference - Point3::new(0.0, 0.0, 0.0);
+        let far = set != Set::Area && max_abs(shift) > LOCAL_REACH * size;
+        Self {
+            net: Local::of(surface, reference),
+            surface: far
+                .then(|| closure::surface_about(surface, shift))
+                .flatten(),
+            edges: far,
+        }
+    }
+
+    /// The surface as the closure reads it, `shift` the face's reference.
+    fn rail<'a>(&'a self, surface: &'a Surface, shift: Vec3) -> FaceRail<'a> {
+        let still = Vec3::new(0.0, 0.0, 0.0);
+        let read = match (&self.net, &self.surface) {
+            // the reference moves exactly ([`Local::of`] checks it)
+            (Some(l), _) => Some((&l.net, shift - l.c, Vec3::new(l.off, l.off, l.off))),
+            (None, Some((s, off))) => Some((s, still, *off)),
+            (None, None) => None,
+        };
+        FaceRail::of(surface, shift, read)
+    }
+}
+
 /// The exact error `(x + d) - y` of `y = fl(x + d)` (Knuth's two-sum).
-fn two_sum_error(x: f64, d: f64, y: f64) -> f64 {
+pub(crate) fn two_sum_error(x: f64, d: f64, y: f64) -> f64 {
     let dd = y - x;
     let xx = y - dd;
     (x - xx) + (d - dd)
@@ -697,11 +744,12 @@ struct Inner<'n> {
     /// then a piece whose rules differ by no more than it passes, the rounding added to
     /// its error, as the outer rule does for a pcurve's polygon (74 `MR2a` as built).
     counted: bool,
-    /// A net read in place by a stuck face's last attempt: its `u` derivative's polygon
-    /// rounding is bounded over the span at each inner integral's `u`, not the face's whole
-    /// `u` range, so one short span (a blend's net ending a station gap short of its run)
-    /// states its own noise and no other's (88 `PF99`).
-    polygon: Option<(&'n NurbsSurface<3>, Polygon)>,
+    /// A moved net, or one read in place by a stuck face's last attempt: its terms where each
+    /// sample reads it, in place of `terms`. The one in place has its `u` slope bounded over the
+    /// span at each inner integral's `u` alone, not the face's whole `u` range, so one short span
+    /// (a blend's net ending a station gap short of its run) states its own noise and no other's
+    /// (88 `PF99`).
+    net: Option<NetRead<'n>>,
     /// An exact offset read by a stuck face's last attempt (row `PF2951`): its rounding at
     /// each sample bounded by the offset's own enclosure there ([`Terms::Enclosed`]), in
     /// place of its fitted net's polygon, which is not what is evaluated.
@@ -936,6 +984,12 @@ pub(crate) const EVAL_ROUNDINGS: u32 = 10;
 /// rounding times the weight's derivative: each over the least weight. The largest over
 /// the spans `[a, b]` meets.
 fn derivative_rounding<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) -> f64 {
+    derivative_error(curve, (a, b), 0.0)
+}
+
+/// [`derivative_rounding`] of a curve moved with its control points each off by up to `off`
+/// ([`NurbsCurve::less`]): as [`Polygon::moved`], over the same spans.
+fn derivative_error<const D: usize>(curve: &NurbsCurve<D>, (a, b): (f64, f64), off: f64) -> f64 {
     let p = curve.degree();
     let knots = curve.knots();
     let points = curve.points();
@@ -945,7 +999,7 @@ fn derivative_rounding<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) ->
     };
     let domain = curve.domain();
     let (a, b) = (a.max(domain.min()), b.min(domain.max()));
-    let mut most = 0.0_f64;
+    let (mut most, mut moved) = (0.0_f64, 0.0_f64);
     // The knots do not fall, so the spans `[a, b]` meets start at the last knot not past
     // `a` and stop at the first not before `b`: found by search, not by a walk from the
     // first span, so a pcurve of many spans cut into many windows costs each window its
@@ -972,7 +1026,10 @@ fn derivative_rounding<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) ->
             .iter()
             .fold(0.0_f64, |m, q| q.iter().fold(m, |m, x| m.max(x.abs())));
         let bound = match weights.and_then(|w| w.get(s - p..=s)) {
-            None => reach * size,
+            None => {
+                moved = moved.max(off * reach);
+                reach * size
+            }
             Some(w) => {
                 let (least, largest) = w
                     .iter()
@@ -980,12 +1037,19 @@ fn derivative_rounding<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) ->
                 let weighted = near.iter().zip(w).fold(0.0_f64, |m, (q, x)| {
                     q.iter().fold(m, |m, c| m.max((c * x).abs()))
                 });
+                moved = moved.max(2.0 * off * reach * (1.0 + largest / least));
                 reach * (weighted + size * largest) * (1.0 + largest / least) / least
             }
         };
         most = most.max(bound);
     }
-    gamma(rounds) * most
+    gamma(rounds) * most + moved
+}
+
+/// [`derivative_error`] at the one place `t`, read from above.
+pub(crate) fn derivative_error_at<const D: usize>(curve: &NurbsCurve<D>, t: f64, off: f64) -> f64 {
+    let d = curve.domain();
+    derivative_error(curve, beside((d.min(), d.max()), t, Approach::Above), off)
 }
 
 /// The rounding of an exact pcurve's `u` derivative ([`OnChart`]: a 3-D curve through an
@@ -1144,30 +1208,44 @@ impl<'c> ChartNoise<'c> {
 /// derivative, each over the least weight. The polygon's largest point and weight stand
 /// for every span's (a bound, not the least one).
 fn polygon_rounding(net: &NurbsSurface<3>, axis: ParamAxis, range: (f64, f64)) -> f64 {
-    Polygon::of(net).map_or(f64::INFINITY, |p| p.along(net, axis, range))
+    Polygon::of(net).along(net, axis, range)
 }
 
-/// Where along `u` a line of `net` at `u` read from `side` is evaluated, as a range for
-/// [`Polygon::along`]: just above `u`, or just below it read from below, and at or past
-/// either end of the domain the end span, which the line reads there. No span lies past an
-/// end, and over none the bound would read nothing: the last attempt then stopped at a blend
-/// net's end at 1e-12, the rounding of its short spans' partials unread. A line read from
-/// below on a knot is the span that ends there (`Cell::read`): read from above it took the
-/// next span's gap, and a sliver span below (a shrunk fold's cut 3e-8 short of a knot,
-/// PF3666) rounded at its own polygon over its gap unread, its inner rules apart by that
-/// to the piece bound.
-fn read_span(net: &NurbsSurface<3>, u: f64, side: Approach) -> (f64, f64) {
-    let d = net.domain();
-    let (first, last) = (d.min().x, d.max().x);
-    if u >= last {
+/// The place `x` read from `side`, as a range inside the one span of `[first, last]` it is read
+/// on: the end span at or past either end.
+fn beside((first, last): (f64, f64), x: f64, side: Approach) -> (f64, f64) {
+    if x >= last {
         (last.next_down(), last)
-    } else if u <= first {
+    } else if x <= first {
         (first, first.next_up())
     } else if side == Approach::Below {
-        (u.next_down(), u)
+        (x.next_down(), x)
     } else {
-        (u, u.next_up())
+        (x, x.next_up())
     }
+}
+
+/// The ends of `net`'s domain along `axis`.
+fn ends_of(net: &NurbsSurface<3>, axis: ParamAxis) -> (f64, f64) {
+    let d = net.domain();
+    match axis {
+        ParamAxis::U => (d.min().x, d.max().x),
+        ParamAxis::V => (d.min().y, d.max().y),
+    }
+}
+
+/// Where along `axis` a line of `net` at `u` read from `side` is evaluated, as a range for
+/// [`Polygon::along`]: taken into the domain where the net repeats, then just above `u`, or just
+/// below it read from below, and at or past either end of the domain the end span, which the line
+/// reads there. No span lies past an end, and over none the bound would read nothing: the last
+/// attempt then stopped at a blend net's end at 1e-12, the rounding of its short spans' partials
+/// unread. A line read from below on a knot is the span that ends there (`Cell::read`): read from
+/// above it took the next span's gap, and a sliver span below (a shrunk fold's cut 3e-8 short of a
+/// knot, PF3666) rounded at its own polygon over its gap unread, its inner rules apart by that to
+/// the piece bound.
+fn read_span(net: &NurbsSurface<3>, axis: ParamAxis, u: f64, side: Approach) -> (f64, f64) {
+    let (u, side) = net.home(axis, u, side);
+    beside(ends_of(net, axis), u, side)
 }
 
 /// What [`polygon_rounding`] reads of a whole net, once: its roundings and its polygon's
@@ -1178,15 +1256,15 @@ struct Polygon {
     g: f64,
     /// The largest control-point coordinate.
     size: f64,
-    /// A rational net's `weighted + size * largest`, `1 + largest / least` and `least`.
-    rational: Option<(f64, f64, f64)>,
+    /// A rational net's `weighted + size * largest`, `1 + largest / least`, `least`, and
+    /// `largest / least` rounded up.
+    rational: Option<(f64, f64, f64, f64)>,
 }
 
 impl Polygon {
-    /// `None` where the roundings overflow a count: then no bound.
-    fn of(net: &NurbsSurface<3>) -> Option<Self> {
-        let rounds =
-            u32::try_from(4 * (net.degree(ParamAxis::U) + net.degree(ParamAxis::V)) + 8).ok()?;
+    /// Without bound where the roundings overflow a count.
+    fn of(net: &NurbsSurface<3>) -> Self {
+        let rounds = u32::try_from(4 * (net.degree(ParamAxis::U) + net.degree(ParamAxis::V)) + 8);
         let size = net
             .points()
             .points()
@@ -1202,19 +1280,26 @@ impl Polygon {
                     .points()
                     .iter()
                     .fold(0.0_f64, |m, q| q.iter().fold(m, |m, x| m.max(x.abs())));
-                Some((weighted + size * largest, 1.0 + largest / least, least))
+                let ratio = largest / least;
+                Some((
+                    weighted + size * largest,
+                    1.0 + ratio,
+                    least,
+                    ratio.next_up(),
+                ))
             }
             _ => None,
         };
-        Some(Self {
-            g: gamma(rounds),
+        Self {
+            g: rounds.map_or(f64::INFINITY, gamma),
             size,
             rational,
-        })
+        }
     }
 
-    /// The bound along `axis` over the spans `[lo, hi]` meets.
-    fn along(self, net: &NurbsSurface<3>, axis: ParamAxis, (lo, hi): (f64, f64)) -> f64 {
+    /// The most `Σ |N'_i|` along `axis` is over the spans `[lo, hi]` meets: `2 p / g`, `g` their
+    /// least gap; zero where it meets none.
+    fn reach(net: &NurbsSurface<3>, axis: ParamAxis, (lo, hi): (f64, f64)) -> f64 {
         let p = net.degree(axis);
         let knots = net.knots(axis);
         if p == 0 {
@@ -1239,12 +1324,186 @@ impl Polygon {
         if gap == f64::INFINITY {
             return 0.0;
         }
-        let reach = 2.0 * p as f64 / gap;
+        2.0 * p as f64 / gap
+    }
+
+    /// The bound along `axis` over the spans `range` meets.
+    fn along(self, net: &NurbsSurface<3>, axis: ParamAxis, range: (f64, f64)) -> f64 {
+        let reach = Self::reach(net, axis, range);
+        if reach == 0.0 {
+            return 0.0;
+        }
         let bound = match self.rational {
-            Some((a, b, least)) => reach * a * b / least,
+            Some((a, b, least, _)) => reach * a * b / least,
             None => reach * self.size,
         };
         self.g * bound
+    }
+
+    /// How far the first derivative along `axis` moves over the spans `range` meets, each point
+    /// the control points stand for (`P`, or `w P` over `w`) off by up to `off` per axis.
+    ///
+    /// The surface moves by `D`, the net's own mean of those errors `e`: `|D| <= off`. So its
+    /// derivative `Σ N'_i N_j e_ij` is at most `off Σ |N'_i|`, and a rational net's,
+    /// `Σ N'_i N_j w_ij (e_ij - D) / w`, at most `2 off Σ |N'_i|` times the largest weight over
+    /// the least.
+    fn moved(self, net: &NurbsSurface<3>, axis: ParamAxis, range: (f64, f64), off: f64) -> f64 {
+        if off == 0.0 {
+            return 0.0;
+        }
+        let weights = self.rational.map_or(1.0, |(_, b, ..)| 2.0 * b);
+        off * Self::reach(net, axis, range) * weights
+    }
+}
+
+/// No range at all: every line is read on its own span.
+const NOWHERE: (f64, f64) = (f64::INFINITY, f64::NEG_INFINITY);
+
+/// A net's terms where it is read. They are bounded over the face's sampled extent once, and at a
+/// place outside it over the span read there too: a trim may run past its samples' extent between
+/// two of them, and on a knot at the extent's end a sample may be read from the span beyond. Such
+/// a span may be a millionth of the others, and its derivatives' errors a million times theirs
+/// (PF7347).
+#[derive(Clone, Copy)]
+pub(crate) struct NetRead<'n> {
+    net: &'n NurbsSurface<3>,
+    polygon: Polygon,
+    /// How far the net's move put its points off.
+    off: f64,
+    /// The terms over `within`, the extent in `u` and in `v` inside the net's domain.
+    terms: Terms,
+    within: [(f64, f64); 2],
+}
+
+impl<'n> NetRead<'n> {
+    /// `net`, its points off by up to `off`, over the extent `u` by `v` ([`NOWHERE`]: at each
+    /// line's own span).
+    fn of(net: &'n NurbsSurface<3>, off: f64, u: (f64, f64), v: (f64, f64)) -> Self {
+        let inside = |axis, (lo, hi): (f64, f64)| {
+            let (first, last) = ends_of(net, axis);
+            (lo.max(first), hi.min(last))
+        };
+        Self {
+            net,
+            polygon: Polygon::of(net),
+            off,
+            terms: Terms::hull(net)
+                .with_polygon(net, u, v)
+                .with_move(net, u, v, off),
+            within: [inside(ParamAxis::U, u), inside(ParamAxis::V, v)],
+        }
+    }
+
+    /// The net of `surface`, where it has one, its points off by up to `off`: each place bounded
+    /// over its own span.
+    pub(crate) fn on(surface: &'n Surface, off: f64) -> Option<Self> {
+        net_of(surface).map(|n| Self::of(n, off, NOWHERE, NOWHERE))
+    }
+
+    /// The terms at `uv`, read from above.
+    pub(crate) fn at(&self, uv: Point2) -> Terms {
+        let line = self.line(uv.x, Approach::Above);
+        self.node(line, uv.y)
+    }
+
+    /// The terms on the line at `u` read from `side`, and how far past the net's end it lies.
+    fn line(&self, u: f64, side: Approach) -> (Terms, f64) {
+        self.over(self.terms, ParamAxis::U, u, side)
+    }
+
+    /// The terms at `v`, read from above, on a [`Self::line`].
+    fn node(&self, (terms, past_u): (Terms, f64), v: f64) -> Terms {
+        let (terms, past_v) = self.over(terms, ParamAxis::V, v, Approach::Above);
+        if past_u == 0.0 && past_v == 0.0 {
+            return terms;
+        }
+        let (point, slope) = self.growth(past_u, past_v);
+        terms.grown(point, slope)
+    }
+
+    /// `terms` with the slope along `axis` bounded over the span read at `x` from `side` too, and
+    /// how far `x` lies past the net's end, of its end span.
+    fn over(&self, terms: Terms, axis: ParamAxis, x: f64, side: Approach) -> (Terms, f64) {
+        let (x, side) = self.net.home(axis, x, side);
+        let [u, v] = self.within;
+        let (lo, hi) = match axis {
+            ParamAxis::U => u,
+            ParamAxis::V => v,
+        };
+        let covered = match side {
+            Approach::Below => lo < x && x <= hi,
+            Approach::Above => lo <= x && x < hi,
+        };
+        if covered {
+            return (terms, 0.0);
+        }
+        let ends = ends_of(self.net, axis);
+        let span = read_span(self.net, axis, x, side);
+        let slope = self.polygon.along(self.net, axis, span)
+            + self.polygon.moved(self.net, axis, span, self.off);
+        let terms = terms.with_slope(axis, slope);
+        let out = (ends.0 - x).max(x - ends.1);
+        if out > 0.0 {
+            let span = self.end_span(axis, x >= ends.1).next_down();
+            (terms, (out.next_up() / span).next_up())
+        } else {
+            (terms, 0.0)
+        }
+    }
+
+    /// The width of the net's last (or first) span along `axis`.
+    fn end_span(&self, axis: ParamAxis, last: bool) -> f64 {
+        let knots = self.net.knots(axis);
+        let (first, end) = ends_of(self.net, axis);
+        let other = if last {
+            knots.partition_point(|&k| k < end).checked_sub(1)
+        } else {
+            Some(knots.partition_point(|&k| k <= first))
+        };
+        match other.and_then(|i| knots.get(i)) {
+            Some(&k) if last => end - k,
+            Some(&k) => k - first,
+            None => 0.0,
+        }
+    }
+
+    /// The most the terms grow where the net's end pieces run on past its ends, by the parts `u`
+    /// and `v` of their spans: the point's and its move's, and the first derivatives'. Infinite
+    /// (no bound) where the weight read there is not certainly positive.
+    ///
+    /// Each de Boor step's two shares leave `[0, 1]` by at most `past`, so the shares sum to 1,
+    /// the negative ones to at most `n` in size and all to at most `a = 1 + 2 n`. `n` is summed
+    /// itself, rounded up: taken from `a` it is lost below a rounding of 1, where weights far
+    /// apart still make it count. With `r` the largest weight over the least, the weight is at
+    /// least `low = 1 - n (r - 1)` of the least one, and the weighted shares' sizes sum to at
+    /// most `m = 1 + 2 n r / low` times it. So the weight read is off by at most `lost = g a m`
+    /// of itself, `g` its roundings (a knot difference summed from its two parts rounds at up
+    /// to `a` times its size). A mean of errors is at most `m` times them; a quotient takes the
+    /// weight's error at a point itself up to `m` times the polygon's size; and a slope is
+    /// divided by the weight once more, `low` of the least one its terms are over.
+    fn growth(&self, u: f64, v: f64) -> (f64, f64) {
+        let (p, q) = (self.net.degree(ParamAxis::U), self.net.degree(ParamAxis::V));
+        let steps = std::iter::repeat_n(u, p).chain(std::iter::repeat_n(v, q));
+        let n = steps.fold(0.0_f64, |n, past| {
+            (n + (past * (1.0 + 2.0 * n).next_up()).next_up()).next_up()
+        });
+        let a = (1.0 + 2.0 * n).next_up();
+        let Some((_, _, _, r)) = self.polygon.rational else {
+            return (a * a, a * a);
+        };
+        let low = (1.0 - (n * (r - 1.0).next_up()).next_up()).next_down();
+        if low.is_nan() || low <= 0.0 {
+            return (f64::INFINITY, f64::INFINITY);
+        }
+        let m = (1.0 + 2.0 * ((n * r).next_up() / low).next_up()).next_up();
+        // per step six for a share and its sum, and the net's own sums
+        let g = u32::try_from(8 * (p + q) + 8).map_or(f64::INFINITY, gamma);
+        let kept = (1.0 - ((g * a).next_up() * m).next_up()).next_down();
+        if kept.is_nan() || kept <= 0.0 {
+            return (f64::INFINITY, f64::INFINITY);
+        }
+        let by = a * a * m * m / kept;
+        (by, by / (low * kept))
     }
 }
 
@@ -1286,7 +1545,7 @@ fn max_abs(v: Vec3) -> f64 {
     v.x.abs().max(v.y.abs()).max(v.z.abs())
 }
 
-fn abs3(v: Vec3) -> Vec3 {
+pub(crate) fn abs3(v: Vec3) -> Vec3 {
     Vec3::new(v.x.abs(), v.y.abs(), v.z.abs())
 }
 
@@ -1317,6 +1576,8 @@ pub(crate) enum Terms {
         rounds: u32,
         du: f64,
         dv: f64,
+        /// How far a point of it lies from its exact place, the net moved ([`Local`]).
+        off: f64,
     },
     /// A kind this crate does not know: the point's largest axis, on every axis.
     Unknown,
@@ -1371,6 +1632,7 @@ impl Terms {
             rounds,
             du: 0.0,
             dv: 0.0,
+            off: 0.0,
         }
     }
 
@@ -1378,29 +1640,75 @@ impl Terms {
     /// over `[u_lo, u_hi] x [v_lo, v_hi]` ([`polygon_rounding`]); other terms as they are.
     fn with_polygon(self, net: &NurbsSurface<3>, u: (f64, f64), v: (f64, f64)) -> Self {
         match self {
-            Self::Hull { size, rounds, .. } => Self::Hull {
+            Self::Hull {
+                size, rounds, off, ..
+            } => Self::Hull {
                 size,
                 rounds,
                 du: polygon_rounding(net, ParamAxis::U, u),
                 dv: polygon_rounding(net, ParamAxis::V, v),
+                off,
             },
             terms => terms,
         }
     }
 
-    /// The terms with the `u` derivative's polygon rounding `du` ([`Terms::Hull`] only).
-    fn with_du(self, du: f64) -> Self {
+    /// A moved net's terms ([`Terms::with_polygon`]) with its move's rounding `off` in its point
+    /// and, by [`Polygon::moved`], in its first derivatives over the same spans.
+    fn with_move(self, net: &NurbsSurface<3>, u: (f64, f64), v: (f64, f64), by: f64) -> Self {
         match self {
             Self::Hull {
-                size, rounds, dv, ..
-            } => Self::Hull {
                 size,
                 rounds,
                 du,
                 dv,
-            },
+                off,
+            } => {
+                let slope = |axis, over| Polygon::of(net).moved(net, axis, over, by);
+                Self::Hull {
+                    size,
+                    rounds,
+                    du: du + slope(ParamAxis::U, u),
+                    dv: dv + slope(ParamAxis::V, v),
+                    off: off + by,
+                }
+            }
             terms => terms,
         }
+    }
+
+    /// The terms with the first derivative along `axis` off by at least `slope`
+    /// ([`Terms::Hull`] only).
+    fn with_slope(mut self, axis: ParamAxis, slope: f64) -> Self {
+        if let Self::Hull { du, dv, .. } = &mut self {
+            let d = match axis {
+                ParamAxis::U => du,
+                ParamAxis::V => dv,
+            };
+            *d = d.max(slope);
+        }
+        self
+    }
+
+    /// The terms, the point's and its move's `by` times as large and the first derivatives'
+    /// `slope` times ([`Terms::Hull`] only). An infinite `by` leaves no bound of any, also of
+    /// those that are 0.
+    fn grown(mut self, by: f64, slope: f64) -> Self {
+        if let Self::Hull {
+            size, du, dv, off, ..
+        } = &mut self
+        {
+            if !(by.is_finite() && slope.is_finite()) {
+                *size = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+                [*du, *dv, *off] = [f64::INFINITY; 3];
+                return self;
+            }
+            *size *= by;
+            *off *= by;
+            *du *= slope;
+            *dv *= slope;
+        }
+        self
     }
 
     /// Per axis, the rounding of the point `s` and of the derivatives `su`, `sv`; `None`
@@ -1432,10 +1740,12 @@ impl Terms {
                 rounds,
                 du,
                 dv,
+                off,
             } => {
                 let g = gamma(rounds);
                 let s = abs3(s);
-                let point = Vec3::new(size.x.max(s.x), size.y.max(s.y), size.z.max(s.z)) * g;
+                let point = Vec3::new(size.x.max(s.x), size.y.max(s.y), size.z.max(s.z)) * g
+                    + Vec3::new(off, off, off);
                 let (a, b) = ((max_abs(su) * g).max(du), (max_abs(sv) * g).max(dv));
                 (point, Some((Vec3::new(a, a, a), Vec3::new(b, b, b))))
             }
@@ -1471,7 +1781,8 @@ impl Inner<'_> {
         let dp = point + abs3(p) * gamma(1);
         let (a, b) = (abs3(su), abs3(sv));
         // Each axis of `su x sv` is two products less one another: their rounding, and the
-        // derivatives' carried through them. Exact derivatives (a plane's stored axes)
+        // derivatives' carried through them, their errors' own product with them: on a short
+        // span both may be above the derivatives they are of. Exact derivatives (a plane's stored axes)
         // carry nothing, and their zero terms are left out: every term is a finite size,
         // so adding `+0` would leave the same bits.
         let g2 = gamma(2);
@@ -1482,14 +1793,18 @@ impl Inner<'_> {
         );
         let dn = match derivatives {
             None => own,
-            Some((du, dv)) => Vec3::new(
-                own.x + du.y * b.z + a.y * dv.z + du.z * b.y + a.z * dv.y,
-                own.y + du.z * b.x + a.z * dv.x + du.x * b.z + a.x * dv.z,
-                own.z + du.x * b.y + a.x * dv.y + du.y * b.x + a.y * dv.x,
-            ),
+            Some((du, dv)) => {
+                Vec3::new(
+                    own.x + du.y * b.z + a.y * dv.z + du.z * b.y + a.z * dv.y,
+                    own.y + du.z * b.x + a.z * dv.x + du.x * b.z + a.x * dv.z,
+                    own.z + du.x * b.y + a.x * dv.y + du.y * b.x + a.y * dv.x,
+                ) + closure::cross_sizes(du, dv)
+            }
         };
+        // read at the far end of the move, where a component changes most
+        let far = (abs3(p) + dp, abs3(n) + dn);
         self.set
-            .rounding((p, n), (dp, dn), su, gamma(EVAL_ROUNDINGS), error, along);
+            .rounding(far, (dp, dn), su, gamma(EVAL_ROUNDINGS), error, along);
     }
 
     /// `G(u, v) = ∫_base^v F(u, s) ds` into `g` and its error into `ge`, and into `peak` the
@@ -1524,14 +1839,7 @@ impl Inner<'_> {
         let n = self.set.len();
         // (u is fixed here: a turned kind's axes and trig at u are built once, XT13)
         let mut line = jets.iso_u(u, side);
-        // The span the line is read on.
-        let terms = match self.polygon {
-            Some((net, polygon)) => {
-                self.terms
-                    .with_du(polygon.along(net, ParamAxis::U, read_span(net, u, side)))
-            }
-            None => self.terms,
-        };
+        let on_net = self.net.map(|n| (n, n.line(u, side)));
         let mut ends = Vec::new();
         ends.push(lo);
         let first = self.v_breaks.partition_point(|&b| b <= lo);
@@ -1595,9 +1903,10 @@ impl Inner<'_> {
                         let mut along = [0.0; MAX_COMPONENTS];
                         let along = along.get_mut(..out.rounding.len()).unwrap_or_default();
                         let at = (point, p);
-                        let terms = match self.offset {
-                            Some(o) => Terms::enclosed(o, (u, side), s, (point, su, sv)),
-                            None => terms,
+                        let terms = match (self.offset, &on_net) {
+                            (Some(o), _) => Terms::enclosed(o, (u, side), s, (point, su, sv)),
+                            (None, Some((n, line))) => n.node(*line, s),
+                            (None, None) => self.terms,
                         };
                         self.sample_rounding(terms, at, (su, sv), nrm, out.rounding, along);
                         for (d, a) in peak.du.iter_mut().zip(along.iter()) {
@@ -1662,8 +1971,8 @@ const ANY_FIRST_WORK: u64 = 50 * FIRST_WORK;
 /// coordinates allow never reaches the second attempt and its result is the same bits as
 /// without it.
 ///
-/// A net face far out ([`LOCAL_REACH`]) is first moved to its own origin ([`Local`]),
-/// exactly, and the test is made on the moved coordinates: it then integrates as it does in
+/// A net face far out ([`LOCAL_REACH`]) is first moved to its own origin ([`Local`]), what
+/// that rounds stated, and the test is made on the moved coordinates: it then integrates as it does in
 /// place (74 `MR1t` as built). Every other face is evaluated where it is, as before.
 ///
 /// Where the outer rule still gives up, or takes more work than any face that converges
@@ -1693,7 +2002,7 @@ pub(crate) fn integrate(
             set,
             accuracy / 10.0,
             0.0,
-            None,
+            &Near::WORLD,
             InnerError::Carried,
             meter,
         );
@@ -1702,25 +2011,24 @@ pub(crate) fn integrate(
     let far = pcurve_far(face);
     // A net face far out is evaluated about its own origin, where its terms round at its
     // size; then only what that frame still cannot give is the coordinates'.
-    let local = Local::of(face.surface(), reference(b.mid(), size));
-    let noise = match &local {
+    let near = &Near::of(face.surface(), set, reference(b.mid(), size), size);
+    let noise = match &near.net {
         Some(l) => l.reachable(far, min, max, size),
         None => reachable_on(face.surface(), far, min, max, size),
     };
-    let local = local.as_ref();
     let held = accuracy / 10.0;
     let (first, held, reported) = if noise <= held {
         meter.allow(Some(ANY_FIRST_WORK));
-        let first = attempt(face, set, held, 0.0, local, InnerError::Carried, meter);
+        let first = attempt(face, set, held, 0.0, near, InnerError::Carried, meter);
         meter.allow(None);
         (first, held, 0.0)
     } else {
         meter.allow(Some(FIRST_WORK));
-        let first = attempt(face, set, held, 0.0, local, InnerError::Carried, meter);
+        let first = attempt(face, set, held, 0.0, near, InnerError::Carried, meter);
         meter.allow(None);
         let first = match first {
             Err(MassError::Defect(MassDefect::StepControl { .. })) => {
-                attempt(face, set, noise, noise, local, InnerError::Carried, meter).map(retried)
+                attempt(face, set, noise, noise, near, InnerError::Carried, meter).map(retried)
             }
             done => done,
         };
@@ -1728,7 +2036,7 @@ pub(crate) fn integrate(
     };
     match first {
         Err(MassError::Defect(MassDefect::StepControl { .. })) => {
-            attempt(face, set, held, reported, local, InnerError::Noise, meter).map(retried)
+            attempt(face, set, held, reported, near, InnerError::Noise, meter).map(retried)
         }
         done => done,
     }
@@ -1757,18 +2065,80 @@ enum InnerError {
     Noise,
 }
 
+/// Adds the fan at `corner` to the face's `value`, and to its `error` the fan's own and the
+/// closure's model of a corner. The ends are read as the strips beside it read them: the
+/// surface on `rail`, each edge's curve about the reference `shift` and moved there where
+/// `edges` says. So the fan and a strip bound one exact point, each within what it states.
+fn close_corner(
+    set: Set,
+    Corner { from, to }: &Corner<'_>,
+    rail: &FaceRail<'_>,
+    (shift, edges): (Vec3, bool),
+    size: f64,
+    value: &mut [f64],
+    error: &mut [f64],
+) -> Result<(), Fail> {
+    let (_, leave) = from.params();
+    let (enter, _) = to.params();
+    let on_face = |q: Point2, p: &Piece<'_>| rail.point(q, point_rounding(q, p.build()));
+    let on_edge = |p: &Piece<'_>, t: f64| p.strip.map(|s| EdgeRail::of(&s, shift, edges).point(t));
+    let q_end = on_face(from.end(), from)?;
+    let q_start = on_face(to.start(), to)?;
+    let e_end = on_edge(from, leave).unwrap_or(q_end);
+    let e_start = on_edge(to, enter).unwrap_or(q_start);
+    let Some(vertex) = from
+        .strip
+        .map(|s| s.end)
+        .or_else(|| to.strip.map(|s| s.start))
+    else {
+        return Ok(());
+    };
+    let vertex = closure::vertex_about(vertex, shift);
+    let tol = from
+        .strip
+        .iter()
+        .chain(&to.strip)
+        .fold(0.0_f64, |m, s| m.max(s.tol));
+    let tol = [
+        (q_end, e_end),
+        (q_start, e_start),
+        (e_end, vertex),
+        (e_start, vertex),
+    ]
+    .iter()
+    .fold(tol, |m, (a, b)| m.max((a.0 - b.0).length()));
+    let polygon = [q_end, e_end, vertex, e_start, q_start];
+    let (points, off) = (polygon.map(|p| p.0), polygon.map(|p| p.1));
+    let n = set.len();
+    let mut fan = [0.0; MAX_COMPONENTS];
+    closure::fan(set, &points, &mut fan);
+    closure::fan_rounding(set, &points, &off, error);
+    for ((v, e), f) in value.iter_mut().zip(error.iter_mut()).zip(&fan).take(n) {
+        *v += f;
+        *e += gamma(1) * v.abs();
+    }
+    closure::model_error(
+        set,
+        4.0 / 3.0 * std::f64::consts::PI * tol * tol * tol,
+        size,
+        error,
+    );
+    Ok(())
+}
+
 /// One attempt of [`integrate`]: each piece held to `held`, `reported` times the scale added
-/// to the error, the surface evaluated about `local`'s origin where there is one, the inner
-/// integrals' error read by the outer rule as `inner_error` says.
+/// to the error, the surface evaluated about `near`'s net where there is one and the closure as
+/// it says, the inner integrals' error read by the outer rule as `inner_error` says.
 fn attempt(
     face: Face<'_>,
     set: Set,
     held: f64,
     reported: f64,
-    local: Option<&Local>,
+    near: &Near,
     inner_error: InnerError,
     meter: &mut Meter<'_>,
 ) -> Result<FaceIntegral, MassError> {
+    let local = near.net.as_ref();
     let id: FaceId = face.id();
     let at = Entity::from(id);
     let bbox = face
@@ -1838,7 +2208,8 @@ fn attempt(
     for (d, s) in density.iter_mut().zip(&scale) {
         *d = s / uv_area;
     }
-    // About `c`, the reference is `reference - c`, exact ([`Local::of`] checks it).
+    // About `c`, the reference is `reference - c`, exact ([`Local::of`] checks it); what the net's
+    // own move rounds is in its terms ([`NetRead`]).
     let (evaluated, origin) = match local {
         Some(l) => (&l.net, Point3::new(0.0, 0.0, 0.0) + l.c),
         None => (surface, Point3::new(0.0, 0.0, 0.0)),
@@ -1858,13 +2229,12 @@ fn attempt(
         (None, InnerError::Noise) if offset.is_none() => net_of(surface),
         _ => None,
     };
-    let terms = match (local, in_place) {
-        (Some(_), _) => net_of(evaluated).map_or_else(
-            || Terms::of(evaluated),
-            |n| Terms::hull(n).with_polygon(n, (u_lo, u_hi), (v_lo, v_hi)),
-        ),
-        (None, Some(n)) => Terms::hull(n).with_polygon(n, (u_lo, u_hi), (v_lo, v_hi)),
-        (None, None) => Terms::of(evaluated),
+    let net = match (local, in_place) {
+        (Some(l), _) => {
+            net_of(evaluated).map(|n| NetRead::of(n, l.off, (u_lo, u_hi), (v_lo, v_hi)))
+        }
+        (None, Some(n)) => Some(NetRead::of(n, 0.0, NOWHERE, (v_lo, v_hi))),
+        (None, None) => None,
     };
     // The normal of a net of degrees `(p, q)` is a polynomial of degrees `2p - 1` and `2q - 1`.
     let along = |axis: ParamAxis| Watch {
@@ -1887,9 +2257,9 @@ fn attempt(
         along_u: along(ParamAxis::U),
         set,
         reference: reference - origin,
-        terms,
+        terms: Terms::of(evaluated),
         counted: local.is_some() || in_place.is_some() || offset.is_some(),
-        polygon: in_place.and_then(|n| Some((n, Polygon::of(n)?))),
+        net,
         offset,
         plane: PlaneAxes::of(evaluated),
         low: matches!(
@@ -1914,6 +2284,11 @@ fn attempt(
     let mut bands = Bands::new(base, &inner.v_breaks);
     let n = set.len();
     let total = if total > 0.0 { total } else { 1.0 };
+    let shift = reference - Point3::new(0.0, 0.0, 0.0);
+    // Far out the closure is read about the reference (a net as the face reads it), so a strip
+    // is the gap and not the coordinates' rounding (PF7347).
+    let rail = (set != Set::Area && pieces.iter().any(|p| p.strip.is_some()))
+        .then(|| near.rail(surface, shift));
     for (p, (_, len)) in pieces.iter().zip(&sampled) {
         let mut ends = vec![p.lo, p.hi];
         ends.extend(p.breaks());
@@ -2102,14 +2477,12 @@ fn attempt(
             .map_err(|f| fail(at, f))?;
         }
         p.pass(&mut bands, (band, 0), p.hi);
-        let shift = reference - Point3::new(0.0, 0.0, 0.0);
-        if let Some(strip) = p.strip.filter(|_| set != Set::Area) {
+        if let (Some(strip), Some(rail)) = (p.strip, &rail) {
             let sign = match p.path {
                 Path::Curve { sign, .. } => sign,
                 Path::Segment { .. } => 1.0,
             };
-            // The strip runs on the surface in place, not a moved net ([`Local`]).
-            let strip_terms = Terms::of(surface);
+            let edge = EdgeRail::of(&strip, shift, near.edges);
             let mut ends = ends.clone();
             if let Curve::Nurbs(c) = strip.edge {
                 ends.extend(c.knots().iter().copied().filter(|&k| p.lo < k && k < p.hi));
@@ -2140,10 +2513,16 @@ fn attempt(
                     error.get_mut(..n).unwrap_or_default(),
                     meter,
                     |t, out, _| {
-                        let rounding = out.rounds.then_some((strip_terms, out.rounding));
+                        let rounding = out.rounds.then_some(out.rounding);
                         let at = p.at(t);
                         let w = closure::strip_at(
-                            set, surface, &strip, sign, shift, at, t, out.value, rounding,
+                            set,
+                            (rail, &edge),
+                            sign,
+                            at,
+                            t,
+                            out.value,
+                            rounding,
                         )?;
                         wide = wide.max(w);
                         Ok(())
@@ -2252,49 +2631,19 @@ fn attempt(
             *e += f * (hi - lo) * band.off;
         }
     }
-    for Corner { from, to } in corners {
-        if set == Set::Area {
-            break;
+    if let Some(rail) = &rail {
+        for corner in &corners {
+            close_corner(
+                set,
+                corner,
+                rail,
+                (shift, near.edges),
+                size,
+                &mut value,
+                &mut error,
+            )
+            .map_err(|f| fail(at, f))?;
         }
-        let (_, leave) = from.params();
-        let (enter, _) = to.params();
-        let q_end = surface.point(from.end());
-        let q_start = surface.point(to.start());
-        let e_end = from.strip.map_or(q_end, |s| s.edge.point(leave));
-        let e_start = to.strip.map_or(q_start, |s| s.edge.point(enter));
-        let Some(vertex) = from
-            .strip
-            .map(|s| s.end)
-            .or_else(|| to.strip.map(|s| s.start))
-        else {
-            continue;
-        };
-        let tol = from
-            .strip
-            .iter()
-            .chain(&to.strip)
-            .fold(0.0_f64, |m, s| m.max(s.tol));
-        let tol = [
-            (q_end, e_end),
-            (q_start, e_start),
-            (e_end, vertex),
-            (e_start, vertex),
-        ]
-        .iter()
-        .fold(tol, |m, (a, b)| m.max((*a - *b).length()));
-        let polygon = [q_end, e_end, vertex, e_start, q_start].map(|p| p - reference);
-        let mut fan = [0.0; MAX_COMPONENTS];
-        closure::fan(set, &polygon, &mut fan);
-        for ((v, e), f) in value.iter_mut().zip(error.iter_mut()).zip(&fan).take(n) {
-            *v += f;
-            *e += gamma(1) * v.abs();
-        }
-        closure::model_error(
-            set,
-            4.0 / 3.0 * std::f64::consts::PI * tol * tol * tol,
-            size,
-            &mut error,
-        );
     }
     if reported > 0.0 {
         for (e, s) in error.iter_mut().zip(&scale).take(n) {
@@ -2308,6 +2657,9 @@ fn attempt(
         owed: None,
     })
 }
+
+#[cfg(test)]
+mod closure_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2684,7 +3036,7 @@ mod tests {
             1.0_f64.next_up(),
         ] {
             for side in [Approach::Above, Approach::Below] {
-                let span = read_span(&surface, u, side);
+                let span = read_span(&surface, ParamAxis::U, u, side);
                 assert_eq!(polygon_rounding(&surface, ParamAxis::U, span), whole, "{u}");
             }
         }
@@ -2707,12 +3059,12 @@ mod tests {
         let below = polygon_rounding(
             &surface,
             ParamAxis::U,
-            read_span(&surface, 0.5, Approach::Below),
+            read_span(&surface, ParamAxis::U, 0.5, Approach::Below),
         );
         let above = polygon_rounding(
             &surface,
             ParamAxis::U,
-            read_span(&surface, 0.5, Approach::Above),
+            read_span(&surface, ParamAxis::U, 0.5, Approach::Above),
         );
         assert!(below >= 1e6 * above, "{below} against {above}");
         let sliver = polygon_rounding(&surface, ParamAxis::U, (lo, 0.5));

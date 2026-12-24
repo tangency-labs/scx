@@ -14,8 +14,8 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, plain, total_area, with_cx};
-use scx_brep::op::Done;
-use scx_brep::{Brep, FaceId};
+use scx_brep::op::{Done, Ended, Mm, WarningKind};
+use scx_brep::{Brep, Entity, FaceId};
 use scx_check::Class;
 use scx_local::{Drafted, LocalError, LocalRefusal, ReplaceRefusal, draft_faces};
 use scx_make::Span;
@@ -236,4 +236,154 @@ fn sides_that_close_just_past_the_top_keep_it() {
     );
     assert_eq!(done.body.faces().len(), 6);
     assert_eq!(class(&done.body), Class::Solid);
+}
+
+/// A 10 x 10 x 50 box, four sides drafted about its floor (row `PF7500`, Brett's D128). Its
+/// walls meet at 5 / tan of the draft: at 20 degrees 13.737 up, the top 36.263 short, one
+/// warning. At `atan(5 / 50)` they meet on the top, which is used up and nothing is short.
+/// At 5 degrees the top stands and nothing is said. An L with three peaks has one top, so one
+/// warning, at the highest.
+#[test]
+fn a_lost_top_is_said_once() {
+    let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let (b, sides) = prism(&square, 50.0);
+    let top = b
+        .faces()
+        .find(|f| f.uses().all(|u| (u.start().point().z - 50.0).abs() < 1e-9))
+        .unwrap()
+        .id();
+    let near = |at: [Mm; 3], h: f64| {
+        for (x, y) in at.iter().zip([5.0, 5.0, h]) {
+            assert!((x.mm() - y).abs() < 1e-9, "{at:?}");
+        }
+    };
+    let done = draft(&b, &sides, 20.0 * DEG).unwrap();
+    let h = 5.0 / fmath::tan(20.0 * DEG);
+    let [w] = done.report.warnings[..] else {
+        panic!("{:?}", done.report.warnings)
+    };
+    let WarningKind::EndedShort {
+        at,
+        reached: Some(reached),
+        asked,
+        lost,
+        what: Ended::Part,
+    } = w.kind
+    else {
+        panic!("{w:?}")
+    };
+    near(at, h);
+    close(reached.mm(), h);
+    close(asked.mm(), 50.0);
+    assert_eq!(lost, Some(top));
+    assert!(matches!(w.entity, Entity::Vertex(v)
+        if (done.body.vertex(v).unwrap().point().z - h).abs() < 1e-9));
+    assert_eq!(done.changes.faces.removed, [top]);
+
+    let done = draft(&b, &sides, fmath::atan(0.1)).unwrap();
+    let [w] = done.report.warnings[..] else {
+        panic!("{:?}", done.report.warnings)
+    };
+    assert_eq!(w.entity, Entity::Face(top));
+    let WarningKind::FaceUsedUp {
+        at,
+        after: Some(after),
+        clear: Some(clear),
+        others: 0,
+    } = w.kind
+    else {
+        panic!("{w:?}")
+    };
+    near(at, 50.0);
+    close(after.mm(), 50.0);
+    assert!(clear.mm() < 1e-9);
+
+    let done = draft(&b, &sides, 5.0 * DEG).unwrap();
+    assert_eq!(done.report.warnings, []);
+
+    let l = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 10.0],
+        [16.0, 10.0],
+        [16.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let (b, sides) = prism(&l, 50.0);
+    let done = draft(&b, &sides, 45.0 * DEG).unwrap();
+    let highest = done
+        .body
+        .vertices()
+        .map(|v| v.point().z)
+        .fold(0.0, f64::max);
+    let [w] = done.report.warnings[..] else {
+        panic!("{:?}", done.report.warnings)
+    };
+    assert!(
+        matches!(w.kind, WarningKind::EndedShort { reached: Some(r), .. }
+        if (r.mm() - highest).abs() < 1e-9)
+    );
+}
+
+/// A U whose two arms are 10 wide and as high as each other at 45 degrees (5), its base 6
+/// wide (3): one warning, on one arm's ridge at x = 5 or 35, not between them.
+#[test]
+fn a_lost_top_with_two_equal_ridges_is_said_on_one() {
+    let u = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 30.0],
+        [30.0, 30.0],
+        [30.0, 6.0],
+        [10.0, 6.0],
+        [10.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let (b, sides) = prism(&u, 50.0);
+    let done = draft(&b, &sides, 45.0 * DEG).unwrap();
+    let [w] = done.report.warnings[..] else {
+        panic!("{:?}", done.report.warnings)
+    };
+    let (WarningKind::EndedShort { at, .. }, Entity::Vertex(v)) = (w.kind, w.entity) else {
+        panic!("{w:?}")
+    };
+    let peak = done.body.vertex(v).unwrap().point();
+    let [x, y, z] = at.map(Mm::mm);
+    close(z, 5.0);
+    close(peak.z, 5.0);
+    close(x, peak.x);
+    assert!((x - 5.0).abs() < 1e-9 || (x - 35.0).abs() < 1e-9, "{x}");
+    assert!(y > 5.0 && y < 25.0, "{y}");
+}
+
+/// An L with arms 10 wide drafted at 45 degrees: its ridge turns at (5, 5), from (35, 5) round
+/// to (5, 35), all 5 up. The place is the middle of one of the two halves, not of the three
+/// points, (15, 15), which is over the L's notch. Exactly 5 high the top is used up; 50 high
+/// it is missed.
+#[test]
+fn a_lost_top_over_a_ridge_that_turns_is_shown_on_it() {
+    let l = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 10.0],
+        [10.0, 10.0],
+        [10.0, 40.0],
+        [0.0, 40.0],
+    ];
+    for high in [5.0, 50.0] {
+        let (b, sides) = prism(&l, high);
+        let done = draft(&b, &sides, 45.0 * DEG).unwrap();
+        let [w] = done.report.warnings[..] else {
+            panic!("{:?}", done.report.warnings)
+        };
+        let at = match w.kind {
+            WarningKind::FaceUsedUp { at, .. } if high == 5.0 => at,
+            WarningKind::EndedShort { at, .. } if high == 50.0 => at,
+            _ => panic!("{high}: {w:?}"),
+        };
+        let [x, y, z] = at.map(Mm::mm);
+        close(z, 5.0);
+        let on = |x: f64, y: f64| (x - 20.0).abs() < 1e-9 && (y - 5.0).abs() < 1e-9;
+        assert!(on(x, y) || on(y, x), "{high}: {at:?}");
+    }
 }

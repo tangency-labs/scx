@@ -369,6 +369,9 @@ fn magic_and_version() {
 
     for (version, kind) in [
         (0u16, ErrorKind::Refused),
+        // reserved for formats not in this code yet (rows PF1992, PF5361)
+        (29, ErrorKind::Unsupported),
+        (30, ErrorKind::Unsupported),
         (FORMAT_VERSION + 1, ErrorKind::Unsupported),
         (u16::MAX, ErrorKind::Unsupported),
     ] {

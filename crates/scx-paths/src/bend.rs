@@ -49,6 +49,22 @@ use crate::space_path::PathSeg;
 /// The first search's gap, as a part of the curvature limit (module docs): `2^-13`, so a span
 /// bending at 0.999 of the limit is cleared without the fine search.
 const COARSE_GAP: f64 = 1.0 / 8192.0;
+/// The gap of the search before it, as a part of the curvature limit, where the bound itself is
+/// not read ([`Bound::Limit`]): a span bending at under 3/4 of the limit is cleared by it.
+const ROUGH_GAP: f64 = 0.25;
+
+/// What a caller of [`search`] reads of a piece's curvature bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bound {
+    /// Its value: within [`COARSE_GAP`] of the curvature met.
+    Value,
+    /// Whether it is under the limit for the whole of the reach ([`Reach::most`]): the answer is
+    /// that of [`Bound::Value`], and the bound as much proved, but it may be a quarter of the
+    /// limit over the curvature met, so what it does not prove is no refusal (PF7602: the
+    /// curvature of a bend near an arc hardly changes along it, and a bound within the coarse
+    /// gap took 78 M instructions a bend).
+    Limit,
+}
 
 /// What [`clear_of_bends`] found: the folds let through, and each piece's curvature bound.
 #[derive(Debug, Clone, PartialEq)]
@@ -221,6 +237,7 @@ pub(crate) fn clear_of_bends(
     reach: f64,
     zone: f64,
     fold: SweepFold,
+    bound_read: Bound,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Bends, PathSweepCause> {
@@ -229,6 +246,7 @@ pub(crate) fn clear_of_bends(
         segs,
         Reach::Round(reach),
         zone,
+        bound_read,
         budget,
         stop,
         &mut |f, _| match fold {
@@ -259,11 +277,13 @@ pub(crate) fn search(
     segs: &[PathSeg],
     reach: Reach,
     zone: f64,
+    bound_read: Bound,
     budget: &mut Budget,
     stop: &Stop,
     tight: &mut dyn FnMut(Fold, f64) -> Result<(), PathSweepCause>,
 ) -> Result<Vec<f64>, PathSweepCause> {
     let mut most = Vec::with_capacity(segs.len());
+    let whole = reach;
     for (i, seg) in segs.iter().enumerate() {
         match *seg {
             PathSeg::Line { .. } => most.push(0.0),
@@ -328,9 +348,24 @@ pub(crate) fn search(
                             .map_err(PathSweepCause::Bend)
                             .map(|found| (found, gap))
                     };
-                    let (found, gap) = match greatest((COARSE_GAP * limit).max(fine))? {
-                        (found, gap) if found.value + gap < limit => (found, gap),
-                        _ => greatest(fine)?,
+                    let coarse = (COARSE_GAP * limit).max(fine);
+                    // The greatest curvature is under the rough bound, and the coarse search's
+                    // bound at most the coarse gap over that: with room for it (twice, for
+                    // rounding) under the lesser limit both answers are the coarse search's.
+                    let least = 1.0 / (whole.most() + zone);
+                    let rough = match bound_read {
+                        Bound::Limit if ROUGH_GAP * least > coarse => {
+                            Some(greatest(ROUGH_GAP * least)?)
+                                .filter(|(found, gap)| found.value + gap + 2.0 * coarse < least)
+                        }
+                        _ => None,
+                    };
+                    let (found, gap) = match rough {
+                        Some(rough) => rough,
+                        None => match greatest(coarse)? {
+                            (found, gap) if found.value + gap < limit => (found, gap),
+                            _ => greatest(fine)?,
+                        },
                     };
                     bound = bound.max(found.value + gap);
                     if found.value.is_nan() || found.value + gap >= limit {
@@ -518,4 +553,81 @@ pub(crate) fn one_plane(segs: &[PathSeg]) -> Option<UnitVec3> {
             .is_some_and(|u| u.as_vec().cross(k).length() <= gamma(64))
     });
     (on && square).then_some(normal)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::space_path::SpaceBezier;
+
+    /// A quarter turn of radius `r` and one of `1.1 r` on from it.
+    fn turns(r: f64) -> Vec<PathSeg> {
+        let turn = |x: f64, r: f64| {
+            let h = r * 0.552_284_749_830_793_4;
+            let ctrl = [
+                Point3::new(x, 0.0, 0.0),
+                Point3::new(x + h, 0.0, 0.0),
+                Point3::new(x + r, r - h, 0.0),
+                Point3::new(x + r, r, 0.0),
+            ];
+            PathSeg::Bezier(SpaceBezier::cubic(ctrl).unwrap())
+        };
+        vec![turn(0.0, r), turn(3.0 * r, 1.1 * r)]
+    }
+
+    /// PF7602: where a caller reads only whether a bend is under the limit, the rough search
+    /// gives the coarse one's answers: the same stretches tight, and the same bends under the
+    /// limit for the whole reach, at every reach from far under the radius to past it; and a
+    /// bend far under is read with a tenth of the enclosures.
+    #[test]
+    fn a_bound_read_only_against_the_limit_gives_the_same_answers() {
+        const ZONE: f64 = 1.0e-5;
+        let segs = turns(10.0);
+        let found = |reach: Reach, read: Bound| {
+            let (mut folds, mut budget) = (Vec::new(), Budget::unlimited());
+            let most = search(
+                &segs,
+                reach,
+                ZONE,
+                read,
+                &mut budget,
+                &Stop::new(),
+                &mut |f, x| {
+                    folds.push((f, x));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let past = most.iter().map(|k| k * (reach.most() + ZONE) >= 1.0);
+            ((folds, past.collect::<Vec<_>>()), budget.used())
+        };
+        let normal = Vec3::new(0.0, 0.0, 1.0);
+        let mut tight = 0;
+        for share in [
+            0.1, 0.5, 0.7, 0.74, 0.76, 0.9, 0.99, 0.997, 0.9999, 1.0, 1.05, 1.2,
+        ] {
+            let r = 10.0 * share;
+            for reach in [
+                Reach::Round(r),
+                Reach::Sided {
+                    normal,
+                    sides: [r, 0.3 * r],
+                },
+                Reach::Sided {
+                    normal,
+                    sides: [0.3 * r, r],
+                },
+            ] {
+                let (value, _) = found(reach, Bound::Value);
+                let (limit, _) = found(reach, Bound::Limit);
+                assert_eq!(value, limit, "{reach:?}");
+                tight += value.0.len();
+            }
+        }
+        assert!(tight > 6, "{tight}");
+        let cost = |read| found(Reach::Round(1.0), read).1;
+        assert!(10 * cost(Bound::Limit) < cost(Bound::Value));
+    }
 }

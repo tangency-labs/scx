@@ -22,6 +22,7 @@ mod apex;
 mod blends;
 mod breakthrough;
 mod by_shell;
+mod capped;
 mod closes;
 mod coincident;
 mod consumed;

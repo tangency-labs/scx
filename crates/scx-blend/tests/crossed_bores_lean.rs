@@ -26,7 +26,7 @@ use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, RollWhy, Size, ble
 use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, RegionId};
+use scx_brep::{Brep, Document, EdgeId, FaceId, RegionId};
 use scx_check::{Scope, Undecided};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -35,6 +35,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -71,6 +72,11 @@ fn op(a: &Brep, b: &Brep, how: BooleanOp) -> Brep {
 
 /// The cube less both bores, the second of radius `rb` leaning `lean` degrees from z.
 fn bored(rb: f64, lean: f64) -> Brep {
+    bored_turned(rb, lean, 0.0)
+}
+
+/// [`bored`] with the leaning bore's seam turned `turn` degrees about its axis.
+fn bored_turned(rb: f64, lean: f64, turn: f64) -> Brep {
     let mm = Length::from_mm;
     let cube = in_mode(Proofs::Sample, |cx| {
         scx_make::block(
@@ -83,7 +89,13 @@ fn bored(rb: f64, lean: f64) -> Brep {
     .body;
     let (s, c) = (fmath::sin(lean.to_radians()), fmath::cos(lean.to_radians()));
     let a = cylinder([0.0, 0.0, -11.0], [0.0, 0.0, 1.0], R, 22.0);
-    let b = cylinder([0.0, -20.0 * s, -20.0 * c], [0.0, s, c], rb, 40.0);
+    let (p, q) = (fmath::cos(turn.to_radians()), fmath::sin(turn.to_radians()));
+    let from = frame([0.0, -20.0 * s, -20.0 * c], [0.0, s, c], [p, q * c, -q * s]);
+    let b = in_mode(Proofs::Sample, |cx| {
+        scx_make::cylinder(&from, mm(rb), mm(40.0), cx)
+    })
+    .unwrap()
+    .body;
     op(&op(&cube, &a, BooleanOp::Subtract), &b, BooleanOp::Subtract)
 }
 
@@ -494,30 +506,239 @@ fn smaller_bores_build() {
     }
 }
 
-/// The same smaller bores with their faces written as NURBS surfaces are refused, with
-/// geometry promotion and without: the pin builds them (row PF7262).
-#[test]
-fn smaller_bores_written_as_nets_are_refused() {
-    let body = bored(5.5, 63.5);
+/// `body` rounded (or chamfered) by `r` along `edges` with geometry promotion on or off.
+fn blend_nets(
+    body: &Brep,
+    edges: &[EdgeId],
+    (kind, r): (Kind, f64),
+    proofs: Proofs,
+    promote: bool,
+) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(!promote);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [ask(edges.to_vec(), kind, r)];
+    blend_with(body, &asks, &BlendOptions::default(), &mut cx).map(|b| b.done.body)
+}
+
+/// The walls of `edges` written as NURBS surfaces, each once.
+fn net_walls(b: &Brep, edges: &[EdgeId]) -> Vec<FaceId> {
+    let mut out: Vec<FaceId> = Vec::new();
+    for f in edges.iter().flat_map(|&e| {
+        b.edge(e)
+            .unwrap()
+            .fins()
+            .map(|f| f.face)
+            .collect::<Vec<_>>()
+    }) {
+        if matches!(b.face(f).unwrap().surface(), Surface::Nurbs(_)) && !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// Smaller second bores with their faces written as NURBS surfaces give the body the
+/// cylinders and planes do, geometry promotion off, and each wall keeps its net (row
+/// `PF7262`): `turn` turns the leaning bore's seam, which decides which of its faces has a
+/// net at all.
+fn nets_give_the_same(rb: f64, turn: f64, how: (Kind, f64), nets: usize, proofs: Proofs) {
+    let what = format!("rb {rb} turn {turn} {how:?} {proofs:?}");
+    let body = bored_turned(rb, 63.5, turn);
     // the edges keep their ids in the twin
     let edges = between(&body);
     let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
-    assert!(
-        twin.faces()
-            .any(|f| matches!(f.surface(), Surface::Nurbs(_))),
-        "nothing rewritten"
+    assert_eq!(net_walls(&twin, &edges).len(), nets, "{what}");
+    let exact = blend_nets(&body, &edges, how, proofs, false).unwrap();
+    let b = blend_nets(&twin, &edges, how, proofs, false).unwrap_or_else(|e| panic!("{what}: {e}"));
+    sound(&b, proofs, &what);
+    assert_eq!(
+        neck_gone(rb, 63.5, &b),
+        neck_gone(rb, 63.5, &exact),
+        "{what}"
     );
-    for off in [false, true] {
-        let doc = Document::default();
-        let settings = Settings::new()
-            .with_proofs(Proofs::Sample)
-            .with_geometry_promotion_disabled(off);
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let asks = [ask(edges.clone(), Kind::Round, 1.0)];
-        let e = blend_with(&twin, &asks, &BlendOptions::default(), &mut cx).unwrap_err();
-        assert_ne!(e.kind(), ErrorKind::Defect, "promotion off {off}: {e:?}");
+    let (got, want, room) = (vol(&b), vol(&exact), reach(&b) + reach(&exact));
+    assert!((got - want).abs() <= room, "{what}: {got}, exact {want}");
+    let planes = |b: &Brep| {
+        b.faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .count()
+    };
+    assert_eq!(planes(&b), 0, "{what}: a plane in place of a net");
+}
+
+/// The points the pin builds, and the one both rounds of which pass the face.
+#[test]
+fn smaller_bores_written_as_nets_build() {
+    for (rb, r) in [(5.5, 1.0), (5.9, 0.5), (5.9, 1.5)] {
+        nets_give_the_same(rb, 0.0, (Kind::Round, r), 1, Proofs::Sample);
     }
+}
+
+#[test]
+fn a_smaller_bore_written_as_nets_builds_proved() {
+    nets_give_the_same(5.5, 0.0, (Kind::Round, 1.0), 1, Proofs::Prove);
+}
+
+#[test]
+fn a_nearly_equal_bore_written_as_nets_builds_proved() {
+    nets_give_the_same(5.9, 0.0, (Kind::Round, 0.5), 1, Proofs::Prove);
+}
+
+#[test]
+fn a_round_that_takes_the_neck_of_nets_builds_proved() {
+    nets_give_the_same(5.9, 0.0, (Kind::Round, 1.5), 1, Proofs::Prove);
+}
+
+#[test]
+fn both_walls_of_an_edge_written_as_nets_build_proved() {
+    nets_give_the_same(5.5, 45.0, (Kind::Round, 1.0), 2, Proofs::Prove);
+}
+
+#[test]
+fn a_chamfer_on_a_wall_written_as_a_net_builds_proved() {
+    nets_give_the_same(5.5, 0.0, (Kind::Chamfer, 1.0), 1, Proofs::Prove);
+}
+
+#[test]
+fn a_chamfer_on_two_walls_written_as_nets_builds_proved() {
+    nets_give_the_same(5.5, 45.0, (Kind::Chamfer, 1.0), 2, Proofs::Prove);
+}
+
+/// A net that stops short of its face's trim. By less than the resolution (2e-8 mm) the part is
+/// sound and the blend is the cylinders'. By more it is no part: the kernel closes no body whose
+/// edges stand off their face, so no blend is ever asked for one.
+#[test]
+fn a_trim_past_its_nets_end_builds_right_or_is_no_part() {
+    let body = bored(5.5, 63.5);
+    let edges = between(&body);
+    let how = (Kind::Round, 1.0);
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let [wall] = net_walls(&twin, &edges)[..] else {
+        panic!("one wall is a net");
+    };
+    let Surface::Nurbs(n) = twin.face(wall).unwrap().surface() else {
+        panic!("a net");
+    };
+    let d = n.domain();
+    let cut = |short: f64| {
+        let at = d.y_min() + (d.y_max() - d.y_min()) * short;
+        let (_, rest) = n.split(ParamAxis::V, at).unwrap();
+        let mut draft = twin.edit();
+        draft.face_mut(wall).unwrap().surface = Surface::Nurbs(rest.into());
+        draft.finish(&Document::default()).map(|(b, _)| b)
+    };
+    for short in [1e-6, 1e-2] {
+        assert!(cut(short).is_err(), "{short}");
+    }
+    let part = cut(1e-9).unwrap();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let plain = blend_nets(&body, &edges, how, proofs, false).unwrap();
+        let b = blend_nets(&part, &edges, how, proofs, false).unwrap();
+        sound(&b, proofs, "short");
+        let (got, want, room) = (vol(&b), vol(&plain), reach(&b) + reach(&plain));
+        assert!((got - want).abs() <= room, "{proofs:?}: {got}, {want}");
+    }
+}
+
+/// The leaning bore's seam at 45 degrees: one of its faces is a net too, so both walls of an
+/// edge are.
+#[test]
+fn both_walls_of_an_edge_written_as_nets_build() {
+    nets_give_the_same(5.5, 45.0, (Kind::Round, 1.0), 2, Proofs::Sample);
+}
+
+#[test]
+fn a_chamfer_on_a_wall_written_as_a_net_builds() {
+    nets_give_the_same(5.5, 0.0, (Kind::Chamfer, 1.0), 1, Proofs::Sample);
+}
+
+#[test]
+fn a_chamfer_on_two_walls_written_as_nets_builds() {
+    nets_give_the_same(5.5, 45.0, (Kind::Chamfer, 1.0), 2, Proofs::Sample);
+}
+
+/// A wall that is no cylinder: the upright bore's net dented where no edge runs, opposite its
+/// seam. The blend keeps the dent, so the net is what it was built on: the volume differs
+/// from the plain one's by the dent's own.
+#[test]
+fn a_dented_net_wall_keeps_its_dent() {
+    let body = bored(5.5, 63.5);
+    let edges = between(&body);
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let [wall] = net_walls(&twin, &edges)[..] else {
+        panic!("one wall is a net");
+    };
+    let Surface::Nurbs(n) = twin.face(wall).unwrap().surface() else {
+        panic!("a net");
+    };
+    // straight along the bore: of degree 3, so that the dent is smooth
+    let mut n = n.elevate(ParamAxis::V, 2).unwrap();
+    let d = n.domain();
+    for (axis, lo, hi, at) in [
+        (
+            ParamAxis::U,
+            d.x_min(),
+            d.x_max(),
+            vec![0.46, 0.48, 0.52, 0.54],
+        ),
+        (
+            ParamAxis::V,
+            d.y_min(),
+            d.y_max(),
+            vec![0.3, 0.4, 0.45, 0.55, 0.6, 0.7],
+        ),
+    ] {
+        for t in at {
+            n = n.insert_knot(axis, lo + (hi - lo) * t, 1).unwrap();
+        }
+    }
+    // the points whose reach in the parameters is clear of every edge
+    let inner = |axis: ParamAxis, k: usize, lo: f64, hi: f64| {
+        let (p, t) = (n.degree(axis), n.knots(axis));
+        t[k] >= lo - 1e-9 && t[k + p + 1] <= hi + 1e-9
+    };
+    let share = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    let (us, vs) = (
+        [0.46, 0.54].map(|t| share(d.x_min(), d.x_max(), t)),
+        [0.3, 0.7].map(|t| share(d.y_min(), d.y_max(), t)),
+    );
+    let (rows, cols) = (n.points().nrows(), n.points().ncols());
+    let mut moved = 0;
+    let points = (0..rows)
+        .flat_map(|i| (0..cols).map(move |j| (i, j)))
+        .map(|(i, j)| {
+            let [x, y, z] = *n.points().get(i, j).unwrap();
+            if inner(ParamAxis::U, i, us[0], us[1]) && inner(ParamAxis::V, j, vs[0], vs[1]) {
+                moved += 1;
+                [0.95 * x, 0.95 * y, z]
+            } else {
+                [x, y, z]
+            }
+        })
+        .collect();
+    assert!(moved > 0, "nothing dented");
+    let dented = NurbsSurface::new(
+        n.knot_vector(ParamAxis::U).clone(),
+        n.knot_vector(ParamAxis::V).clone(),
+        Net::new(rows, cols, points).unwrap(),
+        n.weights().cloned(),
+    )
+    .unwrap();
+    let mut draft = twin.edit();
+    draft.face_mut(wall).unwrap().surface = Surface::Nurbs(dented.into());
+    let (part, _) = draft.finish(&Document::default()).unwrap();
+    let how = (Kind::Round, 1.0);
+    let plain = blend_nets(&body, &edges, how, Proofs::Sample, false).unwrap();
+    let b = blend_nets(&part, &edges, how, Proofs::Sample, false).unwrap();
+    sound(&b, Proofs::Sample, "dented");
+    let (got, dent) = (vol(&b) - vol(&plain), vol(&part) - vol(&body));
+    let room = reach(&b) + reach(&plain);
+    assert!(dent.abs() > 5.0 * room, "a dent of {dent}, {room} to spare");
+    assert!((got - dent).abs() <= room, "{got}, the dent {dent}");
 }
 
 /// The reported round under `limit` units: its reported work or its error, and what the
@@ -530,7 +751,8 @@ fn under(body: &Brep, limit: u64) -> (Result<u64, InsertError>, u64) {
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let asks = [ask(between(body), Kind::Round, 1.5)];
-    let made = blend_with(body, &asks, &BlendOptions::default(), &mut cx);
+    // the blend alone: the read after it for cut edges refuses nothing (row PF6853)
+    let made = scx_blend::blend_step(body, &asks, &BlendOptions::default(), &mut cx);
     (made.map(|b| b.done.report.work), scratch.charged())
 }
 

@@ -895,7 +895,7 @@ fn merge_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran,
 
 /// `extend_sheet` (`edge`, `distance`, `how`) of one operand: `scx_local::extend_sheet` of
 /// the picked boundary edge, grown `distance` outward across its face, continued as `how`
-/// says (`natural`, `tangent` or `curvature`; an analytic surface continues as itself for each),
+/// says (`natural`, `tangent`, `curvature` or `ruled`; an analytic surface continues as itself for each but `ruled`),
 /// the distance met as `measure` says (`all_along`, also where the call names none, or
 /// `at_middle`).
 fn extend_sheet(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
@@ -907,6 +907,7 @@ fn extend_sheet(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran
         Some("natural") => Continuation::Natural,
         Some("tangent") => Continuation::Tangent,
         Some("curvature") => Continuation::Curvature,
+        Some("ruled") => Continuation::Ruled,
         _ => return Err(input("extend_sheet", "how")),
     };
     let measure = match get(p, "measure") {

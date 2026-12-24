@@ -13,7 +13,7 @@
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId, Origin, Touch};
 use scx_check::{Class, Scope};
 use scx_make::{Turn, Wall};
@@ -99,7 +99,7 @@ fn owes_retry(b: &Brep) -> bool {
     scx_brep::op::sampled_warnings(b).iter().any(|w| {
         matches!(
             w.kind,
-            scx_brep::op::WarningKind::Sampled {
+            WarningKind::Sampled {
                 owed: scx_num::cert::Owed::ScxRetry
             }
         )
@@ -857,8 +857,8 @@ fn walls_that_just_meet_leave_the_body() {
         done.report.warnings,
         [scx_brep::op::Warning {
             entity: Entity::Face(m.faces.top),
-            kind: scx_brep::op::WarningKind::PickNotHonoured {
-                why: scx_brep::op::NotHonoured::ShellWallsMeet,
+            kind: WarningKind::PickNotHonoured {
+                why: NotHonoured::ShellWallsMeet,
             },
         }]
     );
@@ -1000,7 +1000,24 @@ fn a_ball_whose_wall_seals_its_opening() {
     );
     // The faces' offset changes the topology and the plane reading builds the shell after it:
     // scx's own retry, owed (RD54, PF1221).
-    assert!(owes_retry(&shelled(&b, &top, -1.0).unwrap().body));
+    let done = shelled(&b, &top, -1.0).unwrap();
+    assert!(owes_retry(&done.body));
+    // The flat asked open stays whole, and says so (row PF7356).
+    let sealed: Vec<_> = done
+        .report
+        .warnings
+        .iter()
+        .filter(|w| {
+            matches!(
+                w.kind,
+                WarningKind::PickNotHonoured {
+                    why: NotHonoured::ShellSealed
+                }
+            )
+        })
+        .map(|w| w.entity)
+        .collect();
+    assert_eq!(sealed, [Entity::Face(top[0])]);
 }
 
 #[test]

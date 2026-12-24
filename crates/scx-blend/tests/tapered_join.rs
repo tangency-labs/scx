@@ -110,6 +110,12 @@ fn cone(x: f64, foot: Vec<Segment>, cx: &mut Cx<'_>) -> Brep {
 
 const ALL: [BooleanOp; 3] = [BooleanOp::Intersect, BooleanOp::Union, BooleanOp::Subtract];
 
+/// The cone off a whole circle of the loft's radius, its axis `by` beside the loft's.
+fn cone_beside(by: f64, cx: &mut Cx<'_>) -> Brep {
+    let foot = Segment::circle_seamed_at(p(by, 0.0), 100.0, p(100.0 + by, 0.0), Sense::Forward);
+    cone(0.0, vec![foot.unwrap()], cx)
+}
+
 /// Each of `ops` Full clean at the quadrature's volume, with every edge known
 /// within the resolution's zone (as marched the walls' second curves were known to `3.2e-4`).
 fn holds(walls: &Brep, cone: &Brep, ops: &[BooleanOp], cx: &mut Cx<'_>) {
@@ -155,6 +161,29 @@ fn a_cone_off_a_lofts_own_round_end_is_joined_common_and_cut() {
 fn a_cone_off_the_lofts_whole_circle_is_cut_out_of_it() {
     with_proofs(Proofs::Sample, |cx| {
         let (w, c) = (walls(0.0, cx), cone(0.0, vec![rim()], cx));
+        holds(&w, &c, &[BooleanOp::Subtract], cx);
+    });
+}
+
+/// Row PF7392: the cone's axis 3e-6 beside the loft's, so the two circles are apart within the
+/// resolution and the node where the walls touch stands 5.7e-7 off each. Refused before
+/// (`AfterFoot`, a loose section). The volume moves with the square of the shift: the
+/// quadrature gives 6151107.197766218 here, 8e-9 less than at none. solidcore: 6151107.197766212.
+#[test]
+fn a_cone_beside_the_lofts_circle_within_the_resolution_is_common_with_it() {
+    with_proofs(Proofs::Sample, |cx| {
+        let (w, c) = (walls(0.0, cx), cone_beside(3e-6, cx));
+        holds(&w, &c, &[BooleanOp::Intersect], cx);
+    });
+}
+
+/// The same cone cut out of the loft: the walls' second curve ends at the touch and splits the
+/// circle there, where the two faces change sides. Run on past it, the body had them in the
+/// wrong order round the circle's arc.
+#[test]
+fn a_cone_beside_the_lofts_circle_within_the_resolution_is_cut_out_of_it() {
+    with_proofs(Proofs::Sample, |cx| {
+        let (w, c) = (walls(0.0, cx), cone_beside(3e-6, cx));
         holds(&w, &c, &[BooleanOp::Subtract], cx);
     });
 }

@@ -812,6 +812,17 @@ fn swept(
     };
     // whether the walls are already proved clear of each other all along the path
     let mut walls_clear = false;
+    // a profile kept upright reads the curvature itself ([`Walk::held_upright`]); any other only
+    // where a bound this rough does not prove an oblique one clear of itself (below)
+    let bound = match frame {
+        PathFrame::Shaped(shape)
+            if !matches!(shape.orientation, scx_make::Orientation::Direction { .. }) =>
+        {
+            crate::bend::Bound::Limit
+        }
+        _ => crate::bend::Bound::Value,
+    };
+    let mut rough = None;
     let (folds, curvature) = match frame {
         PathFrame::Shaped(_) if lean > 1.0 => {
             let limit = lean * (1.0 + gamma(4));
@@ -849,11 +860,18 @@ fn swept(
             let mut back = crate::bend::tight_at_a_start(&segs, fold_reach, zone).map(|f| (f, 0.0));
             let mut most = Vec::new();
             if back.is_none() {
-                most =
-                    crate::bend::search(&segs, fold_reach, zone, budget, cx.stop, &mut |f, x| {
+                most = crate::bend::search(
+                    &segs,
+                    fold_reach,
+                    zone,
+                    bound,
+                    budget,
+                    cx.stop,
+                    &mut |f, x| {
                         back = back.or(Some((f, x)));
                         Ok(())
-                    })?;
+                    },
+                )?;
             }
             // the walls' own proof, on an open smooth path in one plane (module `turned_back`)
             let mut standing = |at: (usize, f64)| match across {
@@ -886,13 +904,21 @@ fn swept(
                 // that does not clear the guard refuses, naming the places
                 walls_clear = standing((0, 0.0))? == Standing::Clear;
             }
+            rough = (bound == crate::bend::Bound::Limit).then_some(fold_reach);
             (Vec::new(), most)
         }
         PathFrame::Shaped(shape)
             if !matches!(shape.orientation, scx_make::Orientation::Parallel { .. }) =>
         {
-            let bends =
-                crate::bend::clear_of_bends(&segs, reach * most, zone, fold, budget, cx.stop)?;
+            let bends = crate::bend::clear_of_bends(
+                &segs,
+                reach * most,
+                zone,
+                fold,
+                bound,
+                budget,
+                cx.stop,
+            )?;
             (bends.folds, bends.most)
         }
         _ => (Vec::new(), Vec::new()),
@@ -1003,7 +1029,23 @@ fn swept(
         && matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN)
     {
         let spread = across.map(|a| a.spread);
-        walk.clear_of_itself(&runs, plane, start, (reach, &curvature, spread), zone)?;
+        let clear = |curvature: &[f64]| {
+            walk.clear_of_itself(&runs, plane, start, (reach, curvature, spread), zone)
+        };
+        // the rough bounds prove it clear, or the sharp ones decide (PF7602): no refusal is
+        // theirs
+        // perf: a path not proved clear by the rough bounds is read twice
+        if let Err(met) = clear(&curvature) {
+            let Some(reach) = rough else {
+                return Err(met);
+            };
+            let value = crate::bend::Bound::Value;
+            let sharp =
+                crate::bend::search(&segs, reach, zone, value, budget, cx.stop, &mut |_, _| {
+                    Ok(())
+                })?;
+            clear(&sharp)?;
+        }
     }
     // round a closed path that closes smoothly the skin closes smoothly too (PF3568)
     let mut smooth = walk.closed && !walk.closes_on_corner();

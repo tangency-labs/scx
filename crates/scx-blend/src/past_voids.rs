@@ -40,6 +40,7 @@ use scx_brep::{
 use scx_num::extent3d::Extent3d;
 
 use crate::keep_features::{KeepError, carry_made, operand_origins};
+use crate::pole_fault::unfinished;
 use crate::size::Chamfer;
 use crate::{BlendAsk, Blended, InsertError, Size};
 
@@ -213,7 +214,7 @@ fn drop_walls(d: &mut Draft, v: &Void) {
 fn finished(d: Draft, cx: &Cx<'_>) -> Result<Brep, InsertError> {
     d.finish(cx.doc)
         .map(|(b, _)| b)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))
+        .map_err(unfinished(cx.doc.resolution()))
 }
 
 /// `body` with each of `voids` filled.

@@ -344,12 +344,13 @@ fn bad_sections_are_refused() {
         refused(&[drop([1.0; 4], 0.0), drop([1.0, 1.0, 1.0, 2.0], 5.0)], 1),
         LoftRefusal::Seam { section: 1 }
     );
-    // A section that runs against the other: the pin builds it (bug:loft-sheet-crosses-itself).
+    // A section that runs against the other, so that the flat wall's width goes through 0: the pin
+    // builds it (bug:loft-sheet-crosses-itself).
     let back = vec![line([10.0, 0.0, 5.0], [0.0, 0.0, 5.0])];
     let forward = vec![line([0.0, 0.0, 0.0], [10.0, 0.0, 0.0])];
     assert!(matches!(
         refused(&[forward, back], 1),
-        LoftRefusal::Folded { .. }
+        LoftRefusal::WallsCross { .. }
     ));
     // A point between two sections.
     assert_eq!(
@@ -893,7 +894,7 @@ fn walls_alone_that_cross_are_refused() {
             matches!(
                 e,
                 Err(MakeError::Loft(LoftError::Refused(
-                    LoftRefusal::Folded { .. }
+                    LoftRefusal::WallsCross { .. }
                 )))
             ),
             "{second}: {e:?}"

@@ -664,7 +664,8 @@ fn both_blends_are_on_one_budget() {
         let doc = Document::default();
         let (settings, mut scratch) = (Settings::new().with_budget(limit), Scratch::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-        blend_with(&body, &asks, &BlendOptions::default(), &mut cx)
+        // the blend alone: the read after it for cut edges refuses nothing (row PF6853)
+        scx_blend::blend_step(&body, &asks, &BlendOptions::default(), &mut cx)
     };
     let work = on(u64::MAX, &Stop::new()).unwrap().done.report.work;
     let far = run(

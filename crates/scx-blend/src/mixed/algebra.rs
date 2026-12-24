@@ -421,7 +421,7 @@ pub fn breaks_merge(back: f64, t: f64) -> bool {
 fn union(a: &[f64], b: &[f64]) -> Vec<f64> {
     let mut u = a.to_vec();
     u.extend_from_slice(b);
-    u.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+    u.sort_by(f64::total_cmp);
     let mut r: Vec<f64> = Vec::new();
     for t in u {
         match r.last() {
@@ -2134,6 +2134,19 @@ mod tests {
                 point(Point3::new(b[0], b[1], b[2]), 1.0),
             ]],
         }
+    }
+
+    /// The pin's `union_does_not_panic_on_nan_breaks` (#35841): a sort that calls NaN equal
+    /// to every number has no total order and may panic.
+    #[test]
+    fn a_union_of_breaks_with_nan_does_not_panic() {
+        let mut a: Vec<f64> = (0..24).rev().map(|i| f64::from(i) * 0.1).collect();
+        a.insert(12, f64::NAN);
+        a.insert(5, f64::NAN);
+        let got = union(&a, &[0.5]);
+        let finite: Vec<f64> = got.into_iter().filter(|x| x.is_finite()).collect();
+        assert_eq!(finite.len(), 24);
+        assert!(finite.windows(2).all(|w| w[0] <= w[1]));
     }
 
     #[test]

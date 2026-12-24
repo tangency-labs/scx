@@ -59,6 +59,7 @@ use scx_surface::Surface;
 
 use crate::insert::{InsertError, MadeFace};
 use crate::own_splits::{BUDGET, one_point_set, put, round_off, side_alike};
+use crate::pole_fault::unfinished;
 
 /// `out` (the pass's result from `input`, with `changes`) with its blend faces on one surface
 /// merged across the edges between them (module docs), the changes carried on and `made`
@@ -202,7 +203,7 @@ pub(crate) fn merged(
     }
     let (body, next) = draft
         .finish(cx.doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+        .map_err(unfinished(cx.doc.resolution()))?;
     let changes = changes.then(next, &body, |o| o);
     Ok((body, changes))
 }

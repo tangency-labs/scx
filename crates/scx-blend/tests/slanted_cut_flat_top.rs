@@ -18,8 +18,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, InsertError, KeepError, Size,
-    blend, blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, InsertError, Size, blend,
+    blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, Origin};
@@ -197,6 +197,7 @@ fn both_edges_past_the_rims_end() {
         (Post::Cone, 27.0, 0.3, ball(6.0), 19_213.454_50, true),
         (Post::Cone, 21.0, 0.5, ball(2.0), 17_266.214_87, true),
         (Post::Cone, 21.0, 0.8, ball(3.5), 16_619.685_37, true),
+        (Post::Cone, 23.0, 0.8, flat(3.0), 14_910.483_1, false),
         (Post::Cone, 25.0, 0.1, ball(2.0), 19_187.209_46, true),
         (Post::Cone, 25.0, 0.8, ball(6.0), 18_128.448_79, true),
         (Post::Cylinder, 40.0, 0.3, ball(4.0), 12_255.759_14, true),
@@ -214,6 +215,29 @@ fn both_edges_past_the_rims_end() {
             near(&name, &out, truth, 1e-3);
             let top = if post == Post::Cone { 25.0 } else { 40.0 };
             assert_eq!(has_flat(&out, top), flat_left, "{name}");
+        }
+    }
+}
+
+/// A cylinder's seam at the crease's end (row `PF7317`): the flat's plane meets the ring's band
+/// beside its seam in a second branch, from the seam to the rail (0.21 mm at round 3), and without
+/// it these sizes were refused, their neighbours built. The volumes with the seam at 90 degrees are
+/// the same to 1e-10, up to 7e-4 from the integral.
+#[test]
+fn the_ring_with_its_seam_at_the_creases_end() {
+    for (r, truth) in [
+        (2.27, 12_338.291_078),
+        (2.5, 12_331.375_532),
+        (3.0, 12_312.390_430),
+    ] {
+        for seam in [0.0, 180.0] {
+            let s = slanted(Post::Cylinder, 40.0, 0.3, seam);
+            let name = format!("round {r} seam {seam}");
+            for proofs in MODES {
+                let out = built(&name, &s.body, s.around(), ball(r), proofs);
+                near(&name, &out, truth, 1e-3);
+                assert!(has_flat(&out, 40.0), "{name}");
+            }
         }
     }
 }
@@ -407,15 +431,17 @@ fn past_the_slanted_face_is_refused_by_size() {
     let (rim, turn) = (s.wall[1], fmath::cos(fmath::atan(0.3)));
     let most = rim / (2.0 * turn);
     assert!((most - 6.388).abs() < 5e-4, "{most}");
-    // under it the trace's planes stop cutting the band one to one at the ellipse's tight ends
-    // (row PF7256): a limit of the method, which names no size
-    for how in [flat(6.0), ball(12.0)] {
-        match run(&s.body, s.around(), how.clone(), Proofs::Sample) {
-            Err(InsertError::WholeRim {
-                cause: KeepError::Planes { .. },
-                ..
-            }) => {}
-            x => panic!("{how:?}: {:?}", x.err()),
+    // under it the ball passes the tightest bend of the ellipse, where planes square to the edge
+    // stop cutting the band one to one, and the band is traced on the ball's centre ellipse (row
+    // PF7256). Volumes by the integral
+    for (how, truth) in [(flat(6.0), 17_088.498_0), (ball(12.0), 18_304.105_9)] {
+        for proofs in MODES {
+            let out = built("large", &s.body, s.around(), how.clone(), proofs);
+            let v = vol(&out);
+            assert!(
+                (v - truth).abs() < 2e-3,
+                "{how:?} {proofs:?}: {v}, not {truth}"
+            );
         }
     }
     // nor is a smaller size named as the largest just under it, whatever the trace refuses there
@@ -427,12 +453,12 @@ fn past_the_slanted_face_is_refused_by_size() {
             made.err()
         );
     }
-    // past it, near or far: too large, at the place where the two feet meet. No size is named: the
-    // largest that leaves some of the face is one the trace does not build (row PF7256)
+    // past it, near or far: too large, at the place where the two feet meet, and the size named is
+    // the largest just under it, which builds (row PF7256)
     for over in [most + 0.05, 9.0] {
         match run(&s.body, s.around(), flat(over), Proofs::Sample) {
             Err(InsertError::TooLarge { fits, site, .. }) => {
-                assert!(fits == 0.0, "{over}: {fits}");
+                assert!(fits < most && fits > most - 0.01, "{over}: {fits}");
                 let at = site.unwrap().at.unwrap();
                 assert!((at.y - 0.5 * rim).abs() < 1e-3, "{over}: {at:?}");
             }

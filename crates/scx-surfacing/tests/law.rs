@@ -20,8 +20,10 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use scx_boolean::{BooleanError, BooleanRefusal, Tool, TrimRefusal};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_local::{Continuation, ExtendRefusal, LocalError, LocalRefusal, Measure, extend_sheet};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -630,7 +632,7 @@ fn law_extensions_up_to_refused() {
 /// Whether `b` records the pin's retry (`Owed::PinRetry`) on some entity.
 fn retried(b: &Brep) -> bool {
     let kind = scx_brep::op::WarningKind::Sampled {
-        owed: scx_num::cert::Owed::PinRetry,
+        owed: Owed::PinRetry,
     };
     scx_brep::op::sampled_warnings(b)
         .iter()
@@ -689,7 +691,7 @@ fn cuboid(lo: Point3, size: [f64; 3]) -> Brep {
 }
 
 /// Whether `b` records `owed` on some entity.
-fn owes(b: &Brep, owed: scx_num::cert::Owed) -> bool {
+fn owes(b: &Brep, owed: Owed) -> bool {
     let kind = scx_brep::op::WarningKind::Sampled { owed };
     scx_brep::op::sampled_warnings(b)
         .iter()
@@ -710,7 +712,7 @@ fn a_law_extension_up_to_a_whole_body() {
     let wall = cuboid(p(13.0, -5.0, -5.0), [7.0, 20.0, 10.0]);
     let out = up_to_body(&s, &e, 0.0, &wall).unwrap();
     assert!(rel(area_of(&out), 130.0) < 1e-9, "{}", area_of(&out));
-    assert!(!owes(&out, scx_num::cert::Owed::ExtensionSide));
+    assert!(!owes(&out, Owed::ExtensionSide));
     let out = up_to_body(&s, &e, 30.0, &wall).unwrap();
     let want = 100.0 + 30.0 / fmath::cos(30f64.to_radians());
     assert!(
@@ -782,7 +784,7 @@ fn a_turning_law_extension_up_to_a_whole_body() {
     let out = up_to_body(&c, &top, 0.0, &slab).unwrap();
     assert!(rel(area_of(&out), 115.0 * PI) < 1e-9, "{}", area_of(&out));
     assert!((vertex_box(&out).1.z - 23.0).abs() < 1e-9);
-    assert!(owes(&out, scx_num::cert::Owed::ExtensionSide));
+    assert!(owes(&out, Owed::ExtensionSide));
     let part = cuboid(p(-1.0, -1.0, 23.0), [6.0, 15.0, 7.0]);
     let out = up_to_body(&c, &top, 0.0, &part).unwrap();
     assert!(
@@ -834,7 +836,7 @@ fn a_law_extension_off_a_straight_nurbs_edge_up_to_a_body_is_proved() {
     let wall = cuboid(p(13.0, -5.0, -5.0), [7.0, 20.0, 10.0]);
     let out = up_to_body(&s, &[e], 0.0, &wall).unwrap();
     assert!(rel(area_of(&out), 130.0) < 1e-9, "{}", area_of(&out));
-    assert!(!owes(&out, scx_num::cert::Owed::ExtensionSide));
+    assert!(!owes(&out, Owed::ExtensionSide));
     let out = up_to_body(&s, &[e], 30.0, &wall).unwrap();
     let want = 100.0 + 30.0 / fmath::cos(30f64.to_radians());
     assert!(
@@ -842,7 +844,7 @@ fn a_law_extension_off_a_straight_nurbs_edge_up_to_a_body_is_proved() {
         "{} vs {want}",
         area_of(&out)
     );
-    assert!(!owes(&out, scx_num::cert::Owed::ExtensionSide));
+    assert!(!owes(&out, Owed::ExtensionSide));
 }
 
 /// A body `a` united with `b`.
@@ -1363,4 +1365,195 @@ fn an_extension_rebuilt_past_a_body_spends_one_budget() {
     let work = reports_its_whole_work(|cx| law_up_to_body(&s, &e, 0.0, &level, cx));
     let one = with_cx(|cx| law_extend(&s, &e, 0.0, 5.0, cx)).unwrap();
     assert!(work > 2 * one.report.work, "{work} {}", one.report.work);
+}
+
+/// A sheet over 0..10 square whose lower and right sides bulge out as cubic splines meeting at a
+/// crease at V = (10, 0): `y = 0.006 x^3 - 0.45 x` to the middle (5, -1.5) and its mirror past it,
+/// and the same up the right side. Off the two spans that end at V stand law strips, 30 degrees and
+/// 5 long, 15 degrees and 4 long (row PF7487).
+fn strips_at_a_spline_corner() -> Brep {
+    let q = Point2::new;
+    // the mirrored half, from (5, -1.5) to (10, 0)
+    let [a, b, c, e] = [
+        q(5.0, -1.5),
+        q(5.0 + 5.0 / 3.0, -1.5),
+        q(10.0 - 5.0 / 3.0, -0.75),
+        q(10.0, 0.0),
+    ];
+    let cubic = |start, c1, c2, end| Segment::Cubic { start, c1, c2, end };
+    let mirrored = |s: Point2| q(10.0 - s.x, s.y);
+    let up = |s: Point2| q(10.0 - s.y, s.x);
+    let d = Document::default();
+    let r = Region::new(
+        vec![
+            cubic(mirrored(e), mirrored(c), mirrored(b), a),
+            cubic(a, b, c, e),
+            cubic(up(mirrored(e)), up(mirrored(c)), up(mirrored(b)), up(a)),
+            cubic(up(a), up(b), up(c), up(e)),
+            Segment::line(q(10.0, 10.0), q(0.0, 10.0)),
+            Segment::line(q(0.0, 10.0), q(0.0, 0.0)),
+        ],
+        Vec::new(),
+        d.resolution(),
+    )
+    .unwrap();
+    let base = with_cx(|cx| scx_make::sheet(&[r], &Frame::WORLD, cx))
+        .unwrap()
+        .body;
+    let one = law(&base, &[edge_at(&base, p(7.5, -1.03125, 0.0))], 30.0, 5.0).unwrap();
+    law(&one, &[edge_at(&one, p(11.03125, 2.5, 0.0))], 15.0, 4.0).unwrap()
+}
+
+/// The 15 degree strip's end edge at V pushed 2 on (SolidCraft's
+/// `a_strip_extended_free_past_a_spline_corner_saved_by_0_67_0_reopens_unchanged`): the base's next
+/// edge there carries the other strip, so the strip grows alone, its side running on free past V,
+/// which stays. It was refused, the strip a net beside a plane and another net.
+///
+/// The sheet before: the region 100 + 2 x 9.375; a strip `d` long at angle `t` off a span of length
+/// L that turns by f = atan 0.45 is `d L + d^2/2 cos t f`. Past V the strip is a polynomial's
+/// run-on, 2 long across its middle: 8 for a strip whose far edge is the exact offset, here a
+/// fitted one. Solidcore builds 181.94713292036383 in all.
+#[test]
+fn a_strip_extends_free_past_a_spline_corner() {
+    let s = strips_at_a_spline_corner();
+    let (len, turn) = (5.260_383_241_847_8, fmath::atan(0.45));
+    let c = |deg: f64| fmath::cos(deg.to_radians());
+    let before = 118.75 + 9.0 * len + (12.5 * c(30.0) + 8.0 * c(15.0)) * turn;
+    // the far edges are fitted, off the exact offsets by 1e-4 in area
+    assert!((area_of(&s) - before).abs() < 1e-3, "{}", area_of(&s));
+    let end = edge_at(&s, p(11.7617, -0.7928, 0.5176));
+    let grown = |by: Measure| {
+        with_cx(|cx| extend_sheet(&s, &[end], mm(2.0), Continuation::Natural, by, cx))
+    };
+    let out = grown(Measure::AtMiddle)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .body;
+    // all along, the strip's rows differ, so one step past it is not one distance
+    assert!(matches!(
+        grown(Measure::AllAlong).unwrap_err(),
+        LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::UnevenInSheet(_)))
+    ));
+    assert!(
+        (area_of(&out) - 181.947_132_920_363_8).abs() < 1e-6,
+        "{}",
+        area_of(&out)
+    );
+    assert_eq!(out.faces().count(), 3);
+    assert_eq!(out.edges().count(), s.edges().count() + 1);
+    assert_eq!(out.vertices().count(), s.vertices().count() + 1);
+    let v = p(10.0, 0.0, 0.0);
+    let at = out.vertices().filter(|x| x.point().distance(v) < 1e-9);
+    // the two seams, the other strip's end edge, and the free side past V
+    assert_eq!(at.map(|x| x.edges().count()).collect::<Vec<_>>(), [4]);
+    let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
+}
+
+/// The strip grown free past V is checked against the faces it shares nothing with: a small level
+/// plate across its way, 2/5 a side out of a point of the strip past V, is named; the same plate
+/// 2 higher is not met.
+#[test]
+fn a_net_strip_grown_free_does_not_cross_a_face_unnoticed() {
+    let s = strips_at_a_spline_corner();
+    let plate = |z: f64| {
+        let at = [(10.8, -1.8), (11.6, -1.8), (11.6, -1.0), (10.8, -1.0)];
+        let r = Region::new(polygon(&at), Vec::new(), Document::default().resolution()).unwrap();
+        let frame = Frame::new(
+            p(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        with_cx(|cx| scx_make::sheet(&[r], &frame, cx))
+            .unwrap()
+            .body
+    };
+    // past V the strip rises tan 15 for each unit out, here 1.67 out
+    let z = 0.447;
+    for (z, crosses) in [(z, true), (z + 2.0, false)] {
+        let both = with_cx(|cx| scx_stitch::gather(&[&s, &plate(z)], cx).unwrap()).body;
+        let end = edge_at(&both, p(11.7617, -0.7928, 0.5176));
+        let by = Measure::AtMiddle;
+        let got = with_cx(|cx| extend_sheet(&both, &[end], mm(2.0), Continuation::Natural, by, cx));
+        match got {
+            Ok(out) => {
+                assert!(!crosses, "the plate at {z} is crossed");
+                assert_eq!(out.body.faces().count(), 4);
+            }
+            Err(e) => {
+                let of = LocalRefusal::Extend(ExtendRefusal::CrossesFace(
+                    both.faces().last().unwrap().id(),
+                ));
+                assert!(
+                    crosses && matches!(&e, LocalError::Refused(r) if *r == of),
+                    "{e}"
+                );
+            }
+        }
+    }
+}
+
+/// A sheet of one face, an offset 1 up from a flat net 100 square, fitted and grown under
+/// `proofs`. Its new edges lie on the offset's net. The net before is an estimate under Sample; the
+/// grown one is fitted again and proved in either mode, so the grown sheet owes nothing for it.
+#[test]
+fn a_grown_offset_s_net_is_proved_in_either_mode() {
+    use scx_brep::iso_face::{box_loops, iso_sheet};
+    use scx_num::extent2d::Extent2d;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Offset, Procedural, WholeBox};
+    use std::sync::Arc;
+
+    let doc = Document::default();
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for (proofs, estimated) in [(Proofs::Prove, false), (Proofs::Sample, true)] {
+        let kv = || KnotVector::new(4, [[0.0; 5], [1.0; 5]].concat()).unwrap();
+        let at = |i: u32, j: u32| [25.0 * f64::from(i), 25.0 * f64::from(j), 0.0];
+        let points = (0..5).flat_map(|i| (0..5).map(move |j| at(i, j)));
+        let net = Net::new(5, 5, points.collect()).unwrap();
+        let offset = Offset::regular_on(
+            Surface::Nurbs(Arc::new(NurbsSurface::new(kv(), kv(), net, None).unwrap())),
+            mm(1.0),
+            whole,
+            (whole, &WholeBox),
+            (1e-5, proofs),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let on = Arc::new(Procedural::new(offset).unwrap());
+        assert_eq!(on.pad_is_estimate(), estimated, "{proofs:?}");
+        let flat = iso_sheet(
+            &Surface::Nurbs(Arc::clone(on.shared_net())),
+            on.net(),
+            box_loops(&on.net().domain()).unwrap(),
+            true,
+            &mut Budget::unlimited(),
+            doc,
+        )
+        .unwrap()
+        .0;
+        let face = flat.faces().next().unwrap().id();
+        let mut draft = flat.into_draft();
+        draft.face_mut(face).unwrap().surface = Surface::Procedural(on);
+        let sheet = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let side = edge_at(&sheet, p(100.0, 50.0, 1.0));
+        let (settings, mut scratch) = (Settings::new().with_proofs(proofs), Scratch::new());
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let by = Measure::AtMiddle;
+        let grown = extend_sheet(&sheet, &[side], mm(5.0), Continuation::Natural, by, &mut cx)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e}"));
+        assert!((area_of(&grown.body) - 10_500.0).abs() < 1e-3);
+        let Surface::Procedural(net) = grown.body.faces().next().unwrap().surface() else {
+            panic!("{proofs:?}: no offset")
+        };
+        assert!(!net.pad_is_estimate(), "{proofs:?}");
+        let owed = scx_brep::op::deferred(&grown.body);
+        assert!(owed.iter().all(|&(_, o)| o != Owed::OffsetFit), "{owed:?}");
+    }
 }

@@ -16,12 +16,12 @@
 
 use scx_brep::op::Removal;
 use scx_brep::{Brep, EdgeShape, Face, FaceId, LinePiece};
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::general::SharedRegion;
@@ -32,7 +32,7 @@ use crate::classify::{Class, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::{Coincidence, FaceFace, Section};
 use crate::geom::{Operands, Side, surface_foot};
-use crate::guard::{feet_rounding, slab};
+use crate::guard::{Seat, feet_rounding, slab};
 
 /// A coincident pair whose film the selection leaves out.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -641,13 +641,37 @@ pub(crate) struct Lens {
     pub(crate) how: Removal,
     /// An upper bound on its area, in mm², on one of the faces (infinite where no bound is
     /// claimed), and the most its sides stand apart, in mm. `None` for a pair neither
-    /// [`closest_cap`] nor [`strip_bound`] reads: named on its faces, but no record claims a
+    /// [`closest_cap`] nor [`line_bound`] reads: named on its faces, but no record claims a
     /// figure for it, and the result owes one ([`scx_num::cert::Owed::LensBound`], PF6251).
     pub(crate) bound: Option<(f64, f64)>,
     /// The contact a union's neck is collapsed into ([`Removal::Collapsed`]), where it is
     /// straight: the section or lying piece it was read on, end to end, which the record keeps
     /// with the result's edges along it ([`scx_brep::Brep::removed_on`]).
     pub(crate) line: Option<LinePiece>,
+    /// The contacts it stands for: the one it was read on and, where `bound` holds the lens all
+    /// along its line, the pair's other pieces of that line ([`seats_on`]); for a crescent, the
+    /// pieces within its stretch. None for a point's.
+    pub(crate) seats: Vec<Seat>,
+}
+
+/// Whether the walls `faces` lose at `seats` are all recorded: each contact is one of the wall's
+/// own lenses' ([`Lens::seats`]), with a proved figure: a lens that owes its figure
+/// ([`Lens::bound`] `None`) records no area, so the wall's own record stands. How many lenses the
+/// pair has says nothing of it: two may stand for one contact, or one for a point, and another
+/// contact have none (PF6507).
+pub(crate) fn walls_recorded(
+    found: &[(Lens, Vec<FaceId>)],
+    faces: [FaceId; 2],
+    seats: &[Seat],
+) -> bool {
+    let own = found
+        .iter()
+        .map(|(l, _)| l)
+        .filter(|l| l.faces == faces && l.how == Removal::Opened)
+        .filter(|l| l.bound.is_some_and(|(area, _)| area.is_finite()));
+    seats
+        .iter()
+        .all(|s| own.clone().any(|l| l.seats.contains(s)))
 }
 
 /// Whether `a` and `b` are a plane and a torus, either way round.
@@ -658,13 +682,30 @@ fn plane_torus(a: &Surface, b: &Surface) -> bool {
     )
 }
 
-/// Whether `a` and `b` are two cylinders, whatever their axes, or a cylinder and a plane: the
-/// pairs that touch along a rod's line.
+/// Whether `a` and `b` are two cylinders, whatever their axes, or a cylinder or a cone and a
+/// plane: the pairs that touch along a rod's line, or along the generator of a cone lying on
+/// its side (PF6507).
 fn rods(a: &Surface, b: &Surface) -> bool {
-    use Surface::{Cylinder, Plane};
+    use Surface::{Cone, Cylinder, Plane};
     matches!(
         (a, b),
-        (Cylinder(_), Cylinder(_) | Plane(_)) | (Plane(_), Cylinder(_))
+        (Cylinder(_), Cylinder(_) | Plane(_))
+            | (Cone(_), Plane(_))
+            | (Plane(_), Cylinder(_) | Cone(_))
+    )
+}
+
+/// Whether one of `a` and `b` is a torus and the other a surface that can touch it round a
+/// ring: the pairs that touch along a circle whatever their depth under the zone (a ball in a
+/// bore or a cone is read as crossing it, PF3112).
+pub(crate) fn ringed(a: &Surface, b: &Surface) -> bool {
+    use Surface::{Cone, Cylinder, Plane, Sphere, Torus};
+    matches!(
+        (a, b),
+        (
+            Torus(_),
+            Plane(_) | Cylinder(_) | Cone(_) | Sphere(_) | Torus(_)
+        ) | (Plane(_) | Cylinder(_) | Cone(_) | Sphere(_), Torus(_))
     )
 }
 
@@ -690,21 +731,26 @@ struct Along<'a> {
     t: Extent1d,
     /// The crescent's widest chord, for such a stretch ([`crate::crescent`]).
     crescent: Option<f64>,
+    /// The contacts read along it: one, but for a crescent's stretch.
+    seats: Vec<Seat>,
 }
+
+type SeamLine<'a> = ([FaceId; 2], &'a Curve, Extent1d, usize);
 
 /// The seams lying on the other operand's face where a rod touches another or a plane along that
 /// seam (PF4035 lean-lens-fix-2): the closed form's touch line runs on the seam, stage 4 reads
 /// it along the edge and keeps no section, so the lens it stands for would go unnamed. Each is
-/// `a`'s face then `b`'s, the seam's curve and its piece's parameters. Where a tangent section
+/// `a`'s face then `b`'s, the seam's curve, its piece's parameters and place in
+/// [`FaceFace::lying`]. Where a tangent section
 /// of the pair is kept the lens is read from that, and where the pair crosses (acid-4's rods
 /// sunk by the zone itself, PF6251) there is no touch: the seam lies within reach of the other
 /// wall inside a lens the sections build.
 ///
 /// perf: one pass over the lying pieces, reading edges only for such a pair with no
 /// section.
-fn seam_lines<'a>(ops: Operands<'a>, ff: &FaceFace) -> Vec<([FaceId; 2], &'a Curve, Extent1d)> {
-    let mut out: Vec<([FaceId; 2], &'a Curve, Extent1d)> = Vec::new();
-    for l in &ff.lying {
+fn seam_lines<'a>(ops: Operands<'a>, ff: &FaceFace) -> Vec<SeamLine<'a>> {
+    let mut out: Vec<SeamLine<'a>> = Vec::new();
+    for (i, l) in ff.lying.iter().enumerate() {
         let Some(ed) = ops.of(l.side).edge(l.edge) else {
             continue;
         };
@@ -727,11 +773,22 @@ fn seam_lines<'a>(ops: Operands<'a>, ff: &FaceFace) -> Vec<([FaceId; 2], &'a Cur
         };
         // PF6251: parallel ones too (acid-4's rods touch on the first one's seam), except a
         // coincident pair, whose film is read whole ([`films`]).
-        if !rods(fa.surface(), fb.surface()) || ff.coincident.iter().any(|c| c.faces == faces) {
+        // PF6507: and a torus's seam round a wall about its axis (a ring in its bore).
+        let ring = ringed(fa.surface(), fb.surface())
+            && matches!(
+                ed.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            );
+        if !(ring || rods(fa.surface(), fb.surface()))
+            || ff.coincident.iter().any(|c| c.faces == faces)
+        {
             continue;
         }
         if let EdgeShape::Curve { curve, .. } = ed.shape() {
-            out.push((faces, curve, l.t));
+            out.push((faces, curve, l.t, i));
         }
     }
     out
@@ -755,14 +812,13 @@ fn seam_lines<'a>(ops: Operands<'a>, ff: &FaceFace) -> Vec<([FaceId; 2], &'a Cur
 /// surfaces cross around the contact where `K` bends against `s` in every direction across
 /// it: at a touch both of `K`'s principal values, at a tangent section the value square to
 /// the line. The lens's footprint then is the ellipse `x^T K x <= 2 |s|`, area
-/// `2 pi |s| / sqrt(k1 k2)`, or along a section the band `2 sqrt(2 |s| / k)` wide over the
-/// section's length (its offset read at its middle and ends, the widest taken). The
+/// `2 pi |s| / sqrt(k1 k2)`, or along a section a band. The
 /// recorded area is a proved bound: at a touch for planes, spheres and cylinders
-/// ([`closest_cap`]), along a line for a rod and a rod or a plane ([`strip_bound`]). Elsewhere
+/// ([`closest_cap`]), along a line or round a ring for the pairs [`line_bound`] reads. Elsewhere
 /// the second-order model says only that there is a lens: it is named, and its figure owed.
 ///
 /// Its work is nothing for a contact whose lens would not be left out either way; else
-/// two feet (six at a section), and three normal curvatures per surface where the offset
+/// two feet, and three normal curvatures per surface where the offset
 /// passes the feet's rounding and gives a kind.
 ///
 /// # Errors
@@ -782,10 +838,11 @@ pub(crate) fn lenses(
         .map(|t| (t.faces, t.at))
         .chain(ff.clipped.iter().copied())
         .map(|(faces, at)| (faces, at, None));
-    let tangent: Vec<&Section> = ff
+    let tangent: Vec<(usize, &Section)> = ff
         .sections
         .iter()
-        .filter(|s| s.contact == scx_ssi::analytic::Contact::Tangent)
+        .enumerate()
+        .filter(|(_, s)| s.contact == scx_ssi::analytic::Contact::Tangent)
         .collect();
     // PF3410, PF3990: a cone and a cylinder read as one touch along their shared generator, the
     // rest of their section past the tolerance beside it: the crescent between them is the lens
@@ -814,22 +871,27 @@ pub(crate) fn lenses(
                 curve,
                 t: *t,
                 crescent: Some(*chord),
+                seats: crate::crescent::seats(ops, ff, *faces, *t),
             }),
         )
     });
-    let tangents = tangent.iter().filter(|s| !beside_crescent(s)).map(|s| {
-        (
-            s.faces,
-            s.curve.point(s.t.mid()),
-            Some(Along {
-                curve: &s.curve,
-                t: s.t,
-                crescent: None,
-            }),
-        )
-    });
+    let tangents = tangent
+        .iter()
+        .filter(|(_, s)| !beside_crescent(s))
+        .map(|&(i, s)| {
+            (
+                s.faces,
+                s.curve.point(s.t.mid()),
+                Some(Along {
+                    curve: &s.curve,
+                    t: s.t,
+                    crescent: None,
+                    seats: vec![Seat::Section(i)],
+                }),
+            )
+        });
     let lying = seam_lines(ops, ff);
-    let seams = lying.iter().map(|(faces, curve, t)| {
+    let seams = lying.iter().map(|(faces, curve, t, i)| {
         (
             *faces,
             curve.point(t.mid()),
@@ -837,6 +899,7 @@ pub(crate) fn lenses(
                 curve,
                 t: *t,
                 crescent: None,
+                seats: vec![Seat::Lying(*i)],
             }),
         )
     });
@@ -863,8 +926,9 @@ pub(crate) fn lenses(
         // unmade, named and recorded as the 12-14 PF4056 ruling has a subtraction's lens).
         // PF3553: so do a plane and a torus's outer half read as one touch by the depth rule
         // (`scx_ssi`'s torus section), at the touch or clipped off the plane face.
+        // PF6507: and along a ring the torus touches round.
         let dents = if along.is_some() {
-            rods(face_a.surface(), face_b.surface())
+            rods(face_a.surface(), face_b.surface()) || ringed(face_a.surface(), face_b.surface())
         } else {
             plane_torus(face_a.surface(), face_b.surface())
         };
@@ -919,6 +983,7 @@ pub(crate) fn lenses(
                     // The crescent was read as one touch: within the pair's coincidence.
                     bound: Some((area, ops.coincidence(face_a.accuracy(), face_b.accuracy()))),
                     line: None,
+                    seats: sec.seats.clone(),
                 });
             }
             continue;
@@ -926,9 +991,9 @@ pub(crate) fn lenses(
         if !may_lens(face_a.surface(), face_b.surface(), at, across, &how) {
             continue;
         }
-        // perf: two feet per contact (six at a tangent section) and six normal curvatures,
-        // only where the selection would leave a lens out one way or the other and the
-        // closed forms do not rule a lens out (PF2819).
+        // perf: two feet per contact and six normal curvatures, only where the selection would
+        // leave a lens out one way or the other and the closed forms do not rule a lens out
+        // (PF2819).
         let Some(read) = read_at(face_a, face_b, at, budget, stop)? else {
             continue;
         };
@@ -991,12 +1056,8 @@ pub(crate) fn lenses(
                 continue;
             }
         }
-        let strip = along
-            .as_ref()
-            .and_then(|_| strip_bound([face_a, face_b], at, rounding));
         let bound = match &along {
-            _ if strip.is_some() => strip,
-            Some(_) => None,
+            Some(sec) => line_bound([face_a, face_b], sec.curve, at, rounding),
             None if closed_cap(face_a.surface()) && closed_cap(face_b.surface()) => {
                 let depth = s.abs() + rounding;
                 let Some(cap) = closest_cap(face_a.surface(), face_b.surface(), depth) else {
@@ -1030,6 +1091,12 @@ pub(crate) fn lenses(
                 None
             }
         };
+        // The bounds along a line hold the lens past the piece it was read on.
+        let mut seats = along.as_ref().map_or_else(Vec::new, |x| x.seats.clone());
+        if let Some(x) = along.as_ref().filter(|_| bound.is_some()) {
+            let within = ops.coincidence(face_a.accuracy(), face_b.accuracy());
+            seats.extend(seats_on(ops, ff, faces, x.curve, within));
+        }
         out.push(Lens {
             faces,
             uv: read.uv,
@@ -1038,9 +1105,79 @@ pub(crate) fn lenses(
             line: (along.as_ref())
                 .filter(|_| how == Removal::Collapsed)
                 .and_then(|x| LinePiece::of(x.curve, x.t)),
+            seats,
         });
     }
     Ok(out)
+}
+
+/// The pair's tangent sections and lying pieces that lie on `curve`, a line or a circle, all along
+/// to `within`: pieces of the one contact line [`line_bound`]'s figure holds the whole lens of.
+///
+/// perf: a pass over the sections and the lying pieces per lens along a line.
+fn seats_on(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    faces: [FaceId; 2],
+    curve: &Curve,
+    within: f64,
+) -> Vec<Seat> {
+    seats_of(ops, ff, faces)
+        .filter(|(_, c, t)| on_line(curve, c, *t, within))
+        .map(|(s, _, _)| s)
+        .collect()
+}
+
+/// The pair's tangent sections, and the pieces of either face's edges lying along the other, each
+/// with its curve and its piece.
+pub(crate) fn seats_of<'a>(
+    ops: Operands<'a>,
+    ff: &'a FaceFace,
+    faces: [FaceId; 2],
+) -> impl Iterator<Item = (Seat, &'a Curve, Extent1d)> {
+    let sections = ff
+        .sections
+        .iter()
+        .enumerate()
+        .filter(move |(_, s)| s.faces == faces && s.contact == scx_ssi::analytic::Contact::Tangent)
+        .map(|(i, s)| (Seat::Section(i), &s.curve, s.t));
+    let lying = ff.lying.iter().enumerate().filter_map(move |(i, l)| {
+        let ed = ops.of(l.side).edge(l.edge)?;
+        let [mine, theirs] = match l.side {
+            Side::A => faces,
+            Side::B => [faces[1], faces[0]],
+        };
+        if l.face != theirs || !ed.fins().any(|f| f.face == mine) {
+            return None;
+        }
+        match ed.shape() {
+            EdgeShape::Curve { curve, .. } => Some((Seat::Lying(i), curve, l.t)),
+            EdgeShape::Collapsed => None,
+        }
+    });
+    sections.chain(lying)
+}
+
+/// Whether the piece `t` of `c` lies on `line` to `within`: both ends of a straight piece on a
+/// line, as the distance to a line is convex; a circle's by its centre, radius and axis, which
+/// move no point of it further than their sum. `false` for every other pair of kinds.
+fn on_line(line: &Curve, c: &Curve, t: Extent1d, within: f64) -> bool {
+    match (line, c) {
+        (Curve::Line(l), Curve::Line(_)) => [t.min(), t.max()].iter().all(|&t| {
+            let (w, d) = (c.point(t) - l.point(0.0), l.direction());
+            w.cross(d).length() <= within * d.length()
+        }),
+        (Curve::Circle(p), Curve::Circle(q)) => {
+            let ([m, n], [r, s]) = (
+                [p, q].map(|k| k.frame().z().as_vec()),
+                [p, q].map(|k| k.radius().mm()),
+            );
+            let turn = (m - n).length().min((m + n).length());
+            let moved = p.frame().origin().distance(q.frame().origin());
+            moved + (r - s).abs() + turn * s <= within
+        }
+        _ => false,
+    }
 }
 
 /// How far the records of `body`'s `face` leave its wall open all along a straight contact, in
@@ -1218,6 +1355,224 @@ fn crosses_round(gap: [f64; 3], own: [[f64; 3]; 2]) -> bool {
     mean - half - gamma(64) * size > 0.0
 }
 
+/// The bound a lens along the touch line `line` through `at` is recorded with, by the pair's
+/// kinds: round a circle [`ring_bound`]; along a line [`cone_strip_bound`] for a cone on a
+/// plane, else [`strip_bound`]. `None` for a pair none of them reads (two cones along a
+/// generator, a NURBS wall): its lens is named on its faces and claims no figure (PF6507).
+fn line_bound(faces: [Face<'_>; 2], line: &Curve, at: Point3, rounding: f64) -> Option<(f64, f64)> {
+    let surfaces = faces.map(Face::surface);
+    match (line, surfaces) {
+        (Curve::Circle(ring), _) => ring_bound(surfaces, ring, rounding),
+        (_, [Surface::Cone(_), Surface::Plane(_)] | [Surface::Plane(_), Surface::Cone(_)]) => {
+            cone_strip_bound(faces, rounding)
+        }
+        _ => strip_bound(faces, at, rounding),
+    }
+}
+
+/// The curve a surface of revolution about a ring's axis has in a half plane from that axis,
+/// across and up from the ring's centre: a line, or the circle of `radius` about `centre`.
+#[derive(Clone, Copy, Debug)]
+enum Profile {
+    Line { through: Vec2, along: Vec2 },
+    Circle { centre: Vec2, radius: f64 },
+}
+
+/// The [`Profile`] of `s` moved onto `ring`'s axis, and how far that moves any point of it
+/// within `near` of the ring: its axis's offset, and the chord of its turn times the reach
+/// from its own origin (from where the axis meets it, for a plane). `None` for a surface that
+/// is no revolution, or a plane along the axis.
+fn profile(s: &Surface, ring: &Circle, near: f64) -> Option<(Profile, f64)> {
+    let (c, n) = (ring.frame().origin(), ring.frame().z().as_vec());
+    let rho = ring.radius().mm();
+    let off = |o: Point3| {
+        let w = o - c;
+        (w - n * w.dot(n)).length()
+    };
+    let up = |o: Point3| (o - c).dot(n);
+    let turn = |z: Vec3| (z - n).length().min((z + n).length());
+    let axial = |o: Point3, z: Vec3| off(o) + turn(z) * (rho + near + up(o).abs() + off(o));
+    let line = |through: Vec2, along: Vec2| {
+        let along = along * (1.0 / along.length());
+        Profile::Line { through, along }
+    };
+    Some(match s {
+        Surface::Plane(k) => {
+            let z = k.frame().z().as_vec();
+            let level = (k.frame().origin() - c).dot(z) / n.dot(z);
+            if !level.is_finite() {
+                return None;
+            }
+            (
+                line(Vec2::new(0.0, level), Vec2::new(1.0, 0.0)),
+                turn(z) * (rho + near + level.abs()),
+            )
+        }
+        Surface::Cylinder(k) => (
+            line(Vec2::new(k.radius().mm(), 0.0), Vec2::new(0.0, 1.0)),
+            axial(k.frame().origin(), k.frame().z().as_vec()),
+        ),
+        Surface::Cone(k) => {
+            let (o, z) = (k.frame().origin(), k.frame().z().as_vec());
+            (
+                line(
+                    Vec2::new(k.radius().mm(), up(o)),
+                    Vec2::new(k.slope(), z.dot(n).signum()),
+                ),
+                axial(o, z),
+            )
+        }
+        Surface::Sphere(k) => (
+            Profile::Circle {
+                centre: Vec2::new(0.0, up(k.frame().origin())),
+                radius: k.radius().mm(),
+            },
+            off(k.frame().origin()),
+        ),
+        Surface::Torus(k) => (
+            Profile::Circle {
+                centre: Vec2::new(k.major().mm(), up(k.frame().origin())),
+                radius: k.minor().mm(),
+            },
+            axial(k.frame().origin(), k.frame().z().as_vec()),
+        ),
+        _ => return None,
+    })
+}
+
+/// PF6507: an upper bound on the area (mm², on one of the faces) and the depth (mm) of the lens
+/// two surfaces of revolution about the axis of `ring` share round it (a ring torus on a
+/// plate, or round a rod). `None` for any other pair, and where the lens at the ring is no
+/// thin one.
+///
+/// Proof. Every half plane through the axis cuts both surfaces, moved onto the axis, in the
+/// same two curves, a line or a circle each ([`profile`]), so the lens is one plane lens turned
+/// about the axis. Moving a surface by `m` keeps it within the one whose circle is `m` wider
+/// (or narrower, for the one round the other) or whose line is `m` further in, so the lens
+/// lies in the one so widened, and is no larger. A line `d` inside a circle of radius `r` cuts
+/// a chord of half length `w = sqrt(d (2 r - d)) <= sqrt(2 r d)`. Two circles overlapping by
+/// `d` share a chord of half length `w` whose sagittas make up `d` (one circle inside the
+/// other, differ by it); a sagitta is at least `w^2 / 2 r`, and the narrower circle's passes
+/// the wider's by at least `w^2 (1 / r - 1 / R) / 2` (every later term of the series is
+/// positive), so `w <= sqrt(2 d / k)`, `k` the sum (the difference) of the curvatures. The
+/// side on a line is `2 w` long, on the narrower circle the arc `2 r asin(w / r)`. Turned, a
+/// side sweeps its length times the way round at its mean radius (Pappus), at most `2 pi` its
+/// largest: no point of the lens is further than `w + d` from where the line of centres meets
+/// it. The lens's volume is at most the same area times `d`.
+fn ring_bound(surfaces: [&Surface; 2], ring: &Circle, rounding: f64) -> Option<(f64, f64)> {
+    // How far from the ring the lens may reach: checked below.
+    let near = ring.radius().mm();
+    let [(p, ma), (q, mb)] = [
+        profile(surfaces[0], ring, near)?,
+        profile(surfaces[1], ring, near)?,
+    ];
+    let moved = ma + mb;
+    let low = 1.0 - gamma(16);
+    // The depth, the curvatures' sum, the circle the side lies on, and the point of the
+    // deepest line across the lens.
+    let (d, k, arc, deep) = match (p, q) {
+        (Profile::Line { .. }, Profile::Line { .. }) => return None,
+        (Profile::Line { through, along }, Profile::Circle { centre, radius })
+        | (Profile::Circle { centre, radius }, Profile::Line { through, along }) => {
+            let foot = through + along * (centre - through).dot(along);
+            let r = radius + moved;
+            (r - (centre - foot).length(), 1.0 / r * low, None, foot)
+        }
+        (
+            Profile::Circle {
+                centre: c1,
+                radius: r1,
+            },
+            Profile::Circle {
+                centre: c2,
+                radius: r2,
+            },
+        ) => {
+            let ((small, r), (wide, big)) = if r1 <= r2 {
+                ((c1, r1), (c2, r2))
+            } else {
+                ((c2, r2), (c1, r1))
+            };
+            let apart = (small - wide).length();
+            let deep = wide + (small - wide) * (big / apart);
+            let r = r + moved;
+            if apart > big {
+                let big = big + moved;
+                (r + big - apart, (1.0 / r + 1.0 / big) * low, Some(r), deep)
+            } else {
+                let big = big - moved;
+                // The chord must lie past the narrower circle's centre, its arc the short one.
+                if big * big <= apart * apart + r * r {
+                    return None;
+                }
+                (apart + r - big, inside_bend(r, big)?, Some(r), deep)
+            }
+        }
+    };
+    // The profiles' own rounding: sums of lengths no longer than these.
+    let far = [p, q].map(|x| match x {
+        Profile::Line { through, .. } => through.length(),
+        Profile::Circle { centre, radius } => centre.length() + radius,
+    });
+    let d = (d + rounding + gamma(64) * (far[0] + far[1] + near)) * (1.0 + gamma(32));
+    let w = (2.0 * d / k).sqrt() * (1.0 + gamma(32));
+    let reach = w + d + moved;
+    let at_ring = (deep - Vec2::new(ring.radius().mm(), 0.0)).length() <= reach;
+    // A NaN fails every one of these.
+    if !(k > 0.0 && d > 0.0 && w < arc.unwrap_or(1.0 / k) && reach < near && at_ring) {
+        return None;
+    }
+    let side = arc.map_or(2.0 * w, |r| 2.0 * r * scx_num::fmath::asin(w / r));
+    let area = core::f64::consts::TAU * (deep.x.abs() + reach) * side * (1.0 + gamma(32));
+    area.is_finite().then_some((area, d))
+}
+
+/// A lower bound on `1 / r - 1 / big`, how much closer the circle of radius `r` bends than the
+/// one round it; `None` where it is not known to. Both radii are taken as rounded sums of lengths
+/// no longer than they are: `r` is rounded up and `big` down before they are subtracted, which is
+/// then one rounding however near they are (the rounded reciprocals' difference is off by
+/// `big / (big - r)` roundings).
+fn inside_bend(r: f64, big: f64) -> Option<f64> {
+    let (r, big) = (r * (1.0 + gamma(4)), big * (1.0 - gamma(4)));
+    (big > r).then(|| (big - r) / (r * big) * (1.0 - gamma(16)))
+}
+
+/// PF6507: [`strip_bound`] for a cone and a plane, along the cone's generator. `None` for any
+/// other pair, and where the lens is no thin strip.
+///
+/// Proof. Square to the cone's axis at a height `h` of its face the cone is a circle of radius
+/// `r(h)` and the plane a line `D(h)` from the axis, both linear in `h`: so the overlap `r - D`
+/// is at most its larger value at the face's two ends, `d`, and `r` at most its larger value
+/// there, `R`. While the plane stays on one side of the axis the half chord is
+/// `sqrt((r - D)(r + D)) <= sqrt(2 R d) = w`. The plane's side of the lens is made of those
+/// chords, stacked along the plane's steepest way up the axis, which climbs `sin g` a unit, `g`
+/// the angle of the plane's normal to the axis: its area is at most `2 w H / sin g`, `H` the
+/// face's height. The volume is at most `2 w d H`, under that area times `d`.
+fn cone_strip_bound(faces: [Face<'_>; 2], rounding: f64) -> Option<(f64, f64)> {
+    let (face, c, p) = match (faces[0].surface(), faces[1].surface()) {
+        (Surface::Cone(c), Surface::Plane(p)) => (faces[0], c, p),
+        (Surface::Plane(p), Surface::Cone(c)) => (faces[1], c, p),
+        _ => return None,
+    };
+    let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+    let n = p.frame().z().as_vec();
+    let sin = n.cross(z).length();
+    let v = face.uv_box()?.y_interval();
+    let heights = [v.min(), v.max()];
+    let radii = heights.map(|h| c.radius().mm() + c.slope() * h);
+    let offs = heights.map(|h| (o + z * h - p.frame().origin()).dot(n) / sin);
+    let most = radii[0].max(radii[1]);
+    let d = (radii[0] - offs[0].abs()).max(radii[1] - offs[1].abs());
+    // The heights' own rounding: each is a few products of lengths no longer than these.
+    let far = (o - p.frame().origin()).length() + heights[0].abs().max(heights[1].abs()) + most;
+    let d = (d + (rounding + gamma(32) * far) / sin) * (1.0 + gamma(32));
+    let w = (2.0 * most * d).sqrt() * (1.0 + gamma(32));
+    let area = 2.0 * w * (heights[1] - heights[0]).abs() / sin * (1.0 + gamma(32));
+    // One nappe, the plane on one side of the axis; a NaN fails.
+    let whole = radii[0].min(radii[1]) >= 0.0 && offs[0] * offs[1] >= 0.0;
+    (whole && d > 0.0 && w < most && area.is_finite()).then_some((area, d))
+}
+
 /// PF6251: an upper bound on the area (mm², on one of the faces) and the depth (mm) of the
 /// whole lens two cylinders, or a cylinder and a plane, share along the touch line through
 /// `at`, not only over the line's own piece (a slanted cap carries the lens past the line's
@@ -1360,9 +1715,12 @@ fn strip_section(
 /// generator at a small angle `theta` and part again along the rest: across the line `b`
 /// stands `theta x + k x^2 / 2` off `a` along `a`'s normal, `k` the relative normal curvature
 /// across (as [`lenses`]), so the crescent, between `x = 0` and the rest at `-2 theta / k`,
-/// lies on the side `-sign k` of `a`, whatever `theta`. Its footprint lies within the chord
-/// of the generator, over the section's length and a chord past each end: at most the chord
-/// times that, rounded up. `None` where the selection keeps the crescent's cells alike (no
+/// lies on the side `-sign k` of `a`, whatever `theta`. Its side on the cylinder lies within
+/// the arc over the chord from the generator, `2 r asin(chord / 2 r)`, over the section's
+/// length and a chord past each end: at most the arc times that, rounded up (PF6507: the
+/// chord itself is too little on a rod longer than about `48 r² / chord`). A quarter turn's
+/// arc, `pi / 2` chords, stands in for a pair without a cylinder. `None` where the selection
+/// keeps the crescent's cells alike (no
 /// feature is removed) or `k` gives no side.
 // perf: two feet and two normal curvatures per such section, only where the selection
 // would leave a lens out one way or the other.
@@ -1404,8 +1762,26 @@ fn crescent_lens(
         .curve
         .length_bracket(sec.t, ops.a.resolution().zone().mm())
         .map_or(f64::INFINITY, |b| b.upper);
-    let area = chord * (length + 2.0 * chord) * (1.0 + gamma(16));
+    let rod = [face_a, face_b]
+        .into_iter()
+        .find_map(|f| match f.surface() {
+            Surface::Cylinder(c) => Some(c.radius().mm()),
+            _ => None,
+        });
+    let area = crescent_area(rod, chord, length);
     Ok(Some((read.uv, removal, area)))
+}
+
+/// A bound on the area of a crescent's side over a chord of at most `chord` on a rod of radius
+/// `rod` (a quarter turn's arc where there is none), `length` long and a chord past each end.
+fn crescent_area(rod: Option<f64>, chord: f64, length: f64) -> f64 {
+    let arc = rod
+        .map(|r| 2.0 * r)
+        .filter(|wide| chord < *wide)
+        .map_or(core::f64::consts::FRAC_PI_2 * chord, |wide| {
+            wide * scx_num::fmath::asin(chord / wide)
+        });
+    arc * (length + 2.0 * chord) * (1.0 + gamma(32))
 }
 
 /// The two faces' surfaces near a point: each foot's uv, the natural unit normals there,
@@ -1572,6 +1948,7 @@ mod tests {
     use core::f64::consts::TAU;
 
     use scx_num::frame::{Frame, Sense};
+    use scx_num::interval::Ivl;
     use scx_num::units::Length;
     use scx_surface::Cylinder;
 
@@ -1788,6 +2165,137 @@ mod tests {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let own = own_near(&body, face, &contact, &mut budget, &stop).unwrap();
             assert_eq!(own, if k > 0.0 { 0.0 } else { 5e-6 }, "{k}");
+        }
+    }
+
+    /// A lens of the pair `faces`, left out as `how`, standing for `seats`.
+    fn lens(faces: [FaceId; 2], how: Removal, seats: &[Seat]) -> (Lens, Vec<FaceId>) {
+        let lens = Lens {
+            faces,
+            uv: [Point2::new(0.0, 0.0); 2],
+            how,
+            bound: Some((1.0, 1e-6)),
+            line: None,
+            seats: seats.to_vec(),
+        };
+        (lens, Vec::new())
+    }
+
+    /// PF6507: two contacts A and B on one pair. A's lens found twice (its line parted, or read
+    /// at a section and again at a seam), and a lens at a point, stand for A alone: a wall at B is
+    /// not recorded, though the pair has as many lenses as contacts. With a lens of B's own it
+    /// is. In every order.
+    #[test]
+    fn a_wall_is_recorded_only_by_a_lens_at_its_own_contact() {
+        let pair = [FaceId::from_raw(3), FaceId::from_raw(5)];
+        let (a, a2, b) = (Seat::Section(0), Seat::Lying(4), Seat::Section(1));
+        let of = |seats: &[Seat]| lens(pair, Removal::Opened, seats);
+        let ask = |found: &[(Lens, Vec<FaceId>)], seats: &[Seat]| {
+            let back: Vec<_> = found.iter().rev().cloned().collect();
+            let turned: Vec<_> = seats.iter().rev().copied().collect();
+            let said = walls_recorded(found, pair, seats);
+            for (f, s) in [(found, &turned[..]), (&back, seats), (&back, &turned)] {
+                assert_eq!(walls_recorded(f, pair, s), said, "{found:?} {seats:?}");
+            }
+            said
+        };
+        for twice in [
+            vec![of(&[a]), of(&[a])],
+            vec![of(&[a, a2]), of(&[a2, a])],
+            vec![of(&[a, a2]), of(&[])],
+        ] {
+            assert!(ask(&twice, &[a]));
+            assert!(!ask(&twice, &[b]));
+            assert!(!ask(&twice, &[a, b]));
+            let both: Vec<_> = twice.into_iter().chain([of(&[b])]).collect();
+            assert!(ask(&both, &[a, b]));
+            assert_eq!(ask(&both, &[a, a2, b]), both[0].0.seats.contains(&a2));
+        }
+        // B's own lens found, its figure owed: no record holds B's wall until it is proved.
+        for bound in [None, Some((f64::INFINITY, 1e-6))] {
+            let mut owing = of(&[b]);
+            owing.0.bound = bound;
+            assert!(!ask(&[of(&[a]), owing.clone()], &[a, b]));
+            assert!(ask(&[of(&[a]), owing.clone()], &[a]));
+            assert!(ask(&[of(&[a]), owing, of(&[b])], &[a, b]));
+        }
+        // Another pair's lens, a gap's at the same contact, and a wall no lens is read at.
+        let other = [FaceId::from_raw(3), FaceId::from_raw(6)];
+        assert!(!ask(&[lens(other, Removal::Opened, &[b])], &[b]));
+        assert!(!ask(&[lens(pair, Removal::Closed, &[b])], &[b]));
+        assert!(!ask(&[of(&[a, b])], &[a, Seat::Other]));
+    }
+
+    /// PF6507: a lens's line holds the parted pieces of itself, and no piece beside it.
+    #[test]
+    fn a_line_holds_its_own_pieces_alone() {
+        let line = |y: f64, lean: f64| {
+            let d = Vec3::new(1.0, lean, 0.0);
+            Curve::Line(scx_curve::Line::new(Point3::new(-3.0, y, 0.0), d).unwrap())
+        };
+        let circle = |x: f64, r: f64, up: f64| {
+            let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::new(0.0, 0.0, up), Vec3::X);
+            let r = Length::from_mm(r);
+            Curve::Circle(Circle::new(at.unwrap(), r, Sense::Forward).unwrap())
+        };
+        let over = |lo, hi| Extent1d::new(lo, hi).unwrap();
+        let on = |l: &Curve, c: &Curve, t| on_line(l, c, t, 1e-5);
+        assert!(on(&line(0.0, 0.0), &line(0.0, 0.0), over(7.0, 9.0)));
+        assert!(!on(&line(0.0, 0.0), &line(0.1, 0.0), over(7.0, 9.0)));
+        // Leaning through the line at its start, 2e-5 off it at 20.
+        assert!(on(&line(0.0, 0.0), &line(0.0, 1e-6), over(0.0, 9.0)));
+        assert!(!on(&line(0.0, 0.0), &line(0.0, 1e-6), over(0.0, 20.0)));
+        assert!(on(
+            &circle(0.0, 4.0, 1.0),
+            &circle(0.0, 4.0, -1.0),
+            over(1.0, 2.0)
+        ));
+        assert!(!on(
+            &circle(0.0, 4.0, 1.0),
+            &circle(0.0, 2.0, 1.0),
+            over(1.0, 2.0)
+        ));
+        assert!(!on(
+            &circle(0.0, 4.0, 1.0),
+            &circle(2e-5, 4.0, 1.0),
+            over(1.0, 2.0)
+        ));
+        assert!(!on(&circle(0.0, 4.0, 1.0), &line(4.0, 0.0), over(0.0, 1.0)));
+    }
+
+    /// PF6507: how much closer a circle bends than one just round it is bounded from below. The
+    /// difference of the rounded reciprocals, which it replaces, passes the exact value past
+    /// `gamma(32)` of it. `big - r` is exact here, so the exact value is `(big - r) / (r big)`.
+    #[test]
+    fn a_ring_s_bend_inside_its_bore_is_bounded_from_below() {
+        let mut worst = 0.0_f64;
+        for k in 1..200_u32 {
+            let r = 1.0 + f64::from(k) / 777.0;
+            for gap in [1e-5, 1e-3] {
+                let big = r + gap;
+                let exact = Ivl::from(big - r) / (Ivl::from(r) * Ivl::from(big));
+                let got = inside_bend(r, big).unwrap();
+                assert!(got <= exact.lo, "{r} in {big}: {got:e}");
+                assert!(got >= exact.lo * (1.0 - 1e-9), "{r} in {big}: {got:e}");
+                worst = worst.max((1.0 / r - 1.0 / big) / exact.hi - 1.0);
+            }
+        }
+        assert!(worst > 100.0 * gamma(32), "{worst:e}");
+        assert!(inside_bend(1.0, 1.0).is_none());
+    }
+
+    /// PF6507: a crescent 1.5e-3 wide along a rod of radius 1, past the 32 m where the chord's
+    /// strip with a chord over each end falls short of the arc's: a control for both.
+    #[test]
+    fn a_crescent_s_area_holds_the_arc_along_a_long_generator() {
+        let (r, chord) = (1.0_f64, 1.5e-3_f64);
+        // The arc's series, `chord^3 / 24 r^2` past the chord, to a part in 1e12.
+        let arc = chord + chord * chord * chord / (24.0 * r * r);
+        for (length, chord_holds) in [(10.0, true), (1e5, false)] {
+            let side = arc * length;
+            assert_eq!(chord * (length + 2.0 * chord) >= side, chord_holds);
+            let got = crescent_area(Some(r), chord, length);
+            assert!(side <= got && got <= side + 2.1 * chord * chord, "{length}");
         }
     }
 }

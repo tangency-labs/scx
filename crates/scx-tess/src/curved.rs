@@ -35,6 +35,9 @@
 //! triangle lies in the convex hull of the cap the circle cuts). A triangle that fails gets
 //! its centroid as a new point and the face is triangulated again, at most [`ROUNDS`] times.
 
+mod history;
+pub(crate) use history::{Bounds as TriangleBounds, Checks, Samples};
+
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
@@ -936,8 +939,15 @@ impl Reader<'_> {
         let mut c = corners(s, t)?;
         if self.rims {
             let on = boundary.get_or_insert_with(|| boundary_sides(s));
-            for (r, (p, q)) in c.rim.iter_mut().zip([(t0, t1), (t1, t2), (t2, t0)]) {
-                *r = on.binary_search(&[p.min(q), p.max(q)]).is_ok();
+            // Boundary pairs are sorted with the smaller index first.
+            // Lattice points usually follow the entire wire. A triangle
+            // past the last possible first endpoint has no boundary side.
+            if let Some(&[last, _]) = on.last()
+                && t0.min(t1).min(t2) <= last
+            {
+                for (r, (p, q)) in c.rim.iter_mut().zip([(t0, t1), (t1, t2), (t2, t0)]) {
+                    *r = on.binary_search(&[p.min(q), p.max(q)]).is_ok();
+                }
             }
         }
         // A boundary point has its mesh index from the start; an inner one is the surface's
@@ -1442,6 +1452,43 @@ impl Seed {
     }
 }
 
+// A bound can compare several sags with the chord before it returns.
+// The shared bound callback is read synchronously by the refinement walk.
+pub(crate) struct Comparisons {
+    passed: AtomicU64,
+    failed: AtomicU64,
+}
+
+impl Comparisons {
+    fn new() -> Self {
+        Self {
+            passed: AtomicU64::new(0),
+            failed: AtomicU64::new(f64::INFINITY.to_bits()),
+        }
+    }
+
+    fn reset(&self) {
+        self.passed.store(0, Ordering::Relaxed);
+        self.failed
+            .store(f64::INFINITY.to_bits(), Ordering::Relaxed);
+    }
+
+    fn limits(&self) -> crate::sampled::Limits {
+        crate::sampled::Limits {
+            passed: f64::from_bits(self.passed.load(Ordering::Relaxed)),
+            failed: f64::from_bits(self.failed.load(Ordering::Relaxed)),
+        }
+    }
+
+    fn include(&self, sag: f64, held: bool) {
+        if held && sag.to_bits() > self.passed.load(Ordering::Relaxed) {
+            self.passed.store(sag.to_bits(), Ordering::Relaxed);
+        } else if !held && sag.to_bits() < self.failed.load(Ordering::Relaxed) {
+            self.failed.store(sag.to_bits(), Ordering::Relaxed);
+        }
+    }
+}
+
 /// With an unchanged boundary, these are the remaining decisions of
 /// a structured display. Record both accepted and rejected refinements.
 #[derive(Clone, Copy, Debug)]
@@ -1568,13 +1615,18 @@ fn chart_of(rules: &Rules, lo: Point2, hi: Point2, (su, sv): (f64, f64), sampled
 /// The inputs here are the actual chart points, after scaling and warping.
 #[derive(Default)]
 pub(crate) struct Interior {
+    division: Option<Arc<Division>>,
+    pub(crate) samples: usize,
+    indices: Vec<u16>,
+    pub(crate) previous: Option<Arc<Checks>>,
+    pub(crate) checks: Option<Arc<Checks>>,
     pub(crate) allowance: usize,
     pub(crate) prior: Option<Arc<crate::cdt::InsertionCache>>,
     pub(crate) made: Option<Arc<crate::cdt::InsertionCache>>,
 }
 
 impl Interior {
-    pub(crate) fn initial(
+    pub(crate) fn initial_flat(
         &mut self,
         xy: &[Point2],
         segments: &[[u32; 2]],
@@ -1659,6 +1711,10 @@ pub(crate) struct Points {
     /// The boundary segments, by their edge points' mesh indices, that the folded triangles of
     /// the last [`unfold`] lean on.
     pub(crate) leaned: Vec<Split>,
+    /// The faces of this round left unfinished for a cut they asked: no mesh of theirs, or one
+    /// with triangles past the chord or folded, which its bound does not tell. None is given
+    /// out: each is meshed again, whether the cut is made or not ([`crate::face`]'s `rounds`).
+    pub(crate) awaiting: Vec<FaceId>,
     /// The cusp strips of the face's loops ([`strips`]): their edges are cut so that their
     /// points face each other before the face is meshed ([`stations`]).
     pub(crate) strips: Vec<Strip>,
@@ -1779,9 +1835,7 @@ impl Points {
         // no copy of the triangulation.
         const MAX_SEED: usize = 2048;
         if self.xy.len() > MAX_SEED || self.segments.len() > MAX_SEED {
-            return self
-                .interior
-                .initial(&self.xy, &self.segments, self.lenient, budget)
+            return Triangulation::new(&self.xy, &self.segments, self.lenient, budget)
                 .map(Arc::new);
         }
         let seed = self.seed.get_or_insert_default();
@@ -1795,11 +1849,12 @@ impl Points {
             return Ok(Arc::clone(&step.cdt));
         }
         let start = budget.used();
-        let cdt =
-            Arc::new(
-                self.interior
-                    .initial(&self.xy, &self.segments, self.lenient, budget)?,
-            );
+        let cdt = Arc::new(Triangulation::new(
+            &self.xy,
+            &self.segments,
+            self.lenient,
+            budget,
+        )?);
         if !same {
             seed.xy.clone_from(&self.xy);
             seed.segments.clone_from(&self.segments);
@@ -2500,6 +2555,8 @@ pub(crate) fn curved_face(
     }
     let chart = scale(rules, lo, hi).ok_or_else(lost)?;
 
+    let first = s.uv.len();
+    s.interior.division = None;
     lattice(rules, surface, lo, hi, chart, s);
     // A structured cylinder already has its rows. Scale its chart by the
     // longest accepted interval, not the body's continuously moving cap.
@@ -2530,22 +2587,29 @@ pub(crate) fn curved_face(
     // Whether a triangle facing away was held by its sag ([`sampled_bound`], the Sample arm of
     // the display fold's decision site), in any reading of the face.
     let folded = OnceLock::new();
-    // Refinement shares a read-only callback. Record only extrema, with
-    // no locks or allocations in the per-triangle path. Sag is nonnegative.
-    let passed = AtomicU64::new(0);
-    let failed = AtomicU64::new(f64::INFINITY.to_bits());
+    // Structured grids already keep chord thresholds across calls:
+    // they need every reading, including intermediate failed sag tests.
+    if sampled
+        && !rules.shaped
+        && !rules.ask.is_set()
+        && s.spacing.is_none()
+        && s.creases.is_empty()
+    {
+        Checks::prepare(s, surface, first, TriangleBounds::analytic(rules));
+    }
+    let tests = Comparisons::new();
     // A virtual meridian also depends on the pole step, even though
     // gather never asked for it. Structured spacing alone cannot certify
     // that the pole rows or meridian keep their counts at another chord.
     let track = s.spacing.is_some() && pole_read.get().is_none() && !s.pole.contains(&true);
+    // Structured grids need one interval for the entire chart. Other
+    // analytic charts can keep separate comparisons for each triangle.
+    let per_triangle = s.interior.checks.as_ref().is_some_and(|c| c.has_patch());
+    let record = track || per_triangle;
     let holds = |sag: f64| {
         let held = sag <= rules.chord * (1.0 + SLACK);
-        if track && sag > 0. {
-            if held && sag.to_bits() > passed.load(Ordering::Relaxed) {
-                passed.fetch_max(sag.to_bits(), Ordering::Relaxed);
-            } else if !held && sag.to_bits() < failed.load(Ordering::Relaxed) {
-                failed.fetch_min(sag.to_bits(), Ordering::Relaxed);
-            }
+        if record && sag > 0. {
+            tests.include(sag, held);
         }
         held
     };
@@ -2594,6 +2658,7 @@ pub(crate) fn curved_face(
         chord,
         bound,
         &side,
+        per_triangle.then_some(&tests),
         sampled,
         rules.zone,
         fallback,
@@ -2605,6 +2670,7 @@ pub(crate) fn curved_face(
     if let Some(o) = s.over.as_mut() {
         o.basis = rules.cap_basis.as_deref().copied();
     }
+    let tests = tests.limits();
     if track && let Some(spacing) = s.spacing {
         s.structured = Some(Structured {
             lo,
@@ -2612,11 +2678,13 @@ pub(crate) fn curved_face(
             rho: rho_max,
             chart: scale,
             spacing,
-            tests: crate::sampled::Limits {
-                passed: f64::from_bits(passed.into_inner()),
-                failed: f64::from_bits(failed.into_inner()),
-            },
+            tests,
         });
+    }
+    // An accepted fold also sets a face-wide mark. Never replay it
+    // without the marking side effect of sampled_bound.
+    if folded.get().is_some() {
+        s.interior.checks = None;
     }
     s.folded |= folded.get().is_some();
     Ok(())
@@ -2976,10 +3044,18 @@ struct Live {
     /// The points placed, made the first round that adds any.
     placed: Option<Placed>,
     /// This round's triangles that passed, taken into `passed` once the round adds points (a
-    /// face done in one round keeps no map).
-    fresh: Vec<((u32, u32, u32), Held)>,
+    /// face done in one round keeps no map). Keep the original corner order
+    /// for display history and turn only when entering a refinement map.
+    fresh: Vec<([u32; 3], Held)>,
     /// The boundary's sides ([`boundary_sides`]), read once: a round adds no segment.
     boundary: Option<Vec<[u32; 2]>>,
+}
+
+impl Live {
+    fn accept(&mut self) {
+        self.passed
+            .extend(self.fresh.drain(..).map(|(t, h)| (turned(t), h)));
+    }
 }
 
 /// A single unconstrained cylinder ring, still in boundary order.
@@ -3156,6 +3232,7 @@ pub(crate) fn refine(
     chord: Length,
     bound: &dyn Fn(&Corners) -> Option<Held>,
     side: &SideFails<'_>,
+    comparisons: Option<&Comparisons>,
     rims: bool,
     zone: f64,
     fallback: Option<&dyn Fn(&mut Points)>,
@@ -3243,6 +3320,7 @@ pub(crate) fn refine(
         let asked = stations(s, zone);
         if !asked.is_empty() {
             s.stations.extend(asked);
+            s.awaiting.push(id);
             return Ok(());
         }
     }
@@ -3273,6 +3351,8 @@ pub(crate) fn refine(
     // any was added, the triangles of the last round read that failed, and whether the cap
     // ended the rounds.
     let seeds = s.uv.len();
+    let mut initial = s.interior.checks.take();
+    let mut pass = comparisons.and_then(|_| history::Pass::take(s, &mut initial, size));
     let mut failing: Vec<[u32; 3]> = Vec::new();
     let mut capped;
     'mesh: loop {
@@ -3317,6 +3397,19 @@ pub(crate) fn refine(
                 s.chart_triangles(cdt).map_err(failed)?
             };
             let strip = l.cdt.is_none();
+            // A restarted walk can shift points or edit constrained sides.
+            // Keep the first walk only while each round appends points.
+            if held == 0
+                && pass.as_ref().is_some_and(history::Pass::started)
+                && let Some(v) = pass.take()
+            {
+                v.finish(s);
+            }
+            if let Some(v) = pass.as_mut()
+                && v.extend(s).is_none()
+            {
+                pass = None;
+            }
             let mut added = Vec::new();
             let mut crease_sides = None;
             worst = 0.0;
@@ -3324,27 +3417,60 @@ pub(crate) fn refine(
             failing.clear();
             tris.retain(|t| !pole_pair(s, *t));
             tris.extend_from_slice(&s.fans);
+            // Match only the first triangulation, before refinement can
+            // split sides, move points or change boundary membership.
+            let mut record = initial.take();
+            let mut writer = record.as_mut().and_then(Arc::get_mut);
+            let earlier = writer
+                .as_ref()
+                .and_then(|w| w.match_rows(s.interior.previous.as_deref()?));
+            let cached = !l.passed.is_empty() || !kept.is_empty();
+            if !cached {
+                l.fresh.reserve(tris.len());
+            }
             for t in &tris {
                 // A triangle read in an earlier round of this triangulation passed then, and
                 // its reading is a function of its corners (and of the boundary's sides,
                 // which a round does not change).
                 let [t0, t1, t2] = *t;
-                let key = turned(*t);
-                let known = l.passed.get(&key).copied().or_else(|| {
-                    let h = kept.get(&placed_key(s, key)?).copied()?;
-                    l.fresh.push((key, h));
-                    Some(h)
-                });
-                if let Some(h) = known {
-                    worst = worst.max(h.sag);
-                    if h.leans {
-                        leaning.push(*t);
+                if cached {
+                    let key = turned(*t);
+                    let known = l.passed.get(&key).copied().or_else(|| {
+                        let h = kept.get(&placed_key(s, key)?).copied()?;
+                        l.fresh.push((*t, h));
+                        Some(h)
+                    });
+                    if let Some(h) = known {
+                        worst = worst.max(h.sag);
+                        if h.leans {
+                            leaning.push(*t);
+                        }
+                        continue;
                     }
-                    continue;
                 }
-                match reader.read(s, *t, &mut l.boundary).ok_or_else(lost)? {
+                let decision = if let (Some(v), Some(tests)) = (pass.as_mut(), comparisons) {
+                    let (reading, interval) = if let Some(hit) = v.get(*t) {
+                        hit
+                    } else {
+                        // A cone may reject a midpoint before a tighter
+                        // bound passes. Keep both tests with this triangle.
+                        tests.reset();
+                        let read = reader.read(s, *t, &mut l.boundary).ok_or_else(lost)?;
+                        (read, tests.limits())
+                    };
+                    v.keep(*t, &reading, interval);
+                    reading
+                } else if let (Some(old), Some(w)) = (&earlier, writer.as_mut())
+                    && let Some(h) = old.lookup(w, *t)
+                {
+                    w.hits += 1;
+                    Read::Holds(h)
+                } else {
+                    reader.read(s, *t, &mut l.boundary).ok_or_else(lost)?
+                };
+                match decision {
                     Read::Holds(h) => {
-                        l.fresh.push((key, h));
+                        l.fresh.push((*t, h));
                         worst = worst.max(h.sag);
                         if h.leans {
                             leaning.push(*t);
@@ -3419,6 +3545,10 @@ pub(crate) fn refine(
                     }
                 }
             }
+            if let Some(w) = writer {
+                w.record(&l.fresh);
+                s.interior.checks = record;
+            }
             // Two failing triangles on one side both put its middle: once.
             if cap.is_some() {
                 added.sort_unstable_by_key(|g| (g.x.to_bits(), g.y.to_bits()));
@@ -3436,6 +3566,7 @@ pub(crate) fn refine(
                 cuts.dedup();
                 s.splits
                     .extend(cuts.drain(..).map(|ends| Split { ends, at: 0.5 }));
+                s.awaiting.push(id);
                 break 'mesh;
             }
             // Under a cap ([`Capping`]), past its points or rounds no point is added and no side
@@ -3452,6 +3583,9 @@ pub(crate) fn refine(
                 added.clear();
             }
             if !halve.is_empty() {
+                if let Some(v) = pass.take() {
+                    v.finish(s);
+                }
                 halve.sort_unstable();
                 halve.dedup();
                 let first = s.uv.len();
@@ -3470,7 +3604,7 @@ pub(crate) fn refine(
                     Arc::make_mut(cdt).split(side, xy, budget).map_err(failed)?;
                 }
                 halve.clear();
-                l.passed.extend(l.fresh.drain(..));
+                l.accept();
                 l.boundary = None;
                 // The other failing triangles' centroids go in with the halves, as they would
                 // the round after; where one repeats a point, they are all left to that round.
@@ -3537,7 +3671,7 @@ pub(crate) fn refine(
                 continue;
             }
             if in_place || strip {
-                l.passed.extend(l.fresh.drain(..));
+                l.accept();
                 // A strip starts with just edge samples. Their measured
                 // chord can be zero even when a rung needs refinement.
                 let tol = if strip { s.tol } else { chord.mm() };
@@ -3579,7 +3713,7 @@ pub(crate) fn refine(
             // centroid: added again it would repeat it, and no point added mends the face, folded
             // against its boundary (the TESS TANGENT CUSP ruling, PF727). Decided where the
             // triangulation would have refused the repeated point.
-            l.passed.extend(l.fresh.drain(..));
+            l.accept();
             let placed = l.placed.get_or_insert_with(|| Placed::of(s, chart));
             if !added.iter().all(|g| placed.add(*g, chart)) {
                 // Under the cap (PF4476) the face is kept as it is, as the pin's
@@ -3593,12 +3727,26 @@ pub(crate) fn refine(
                     capped = true;
                     break;
                 }
+                // The first mend can leave a repeated centroid on a
+                // sliver between disjoint trims. If the fold identified
+                // cuttable boundary chords, shorten those on both faces
+                // before declaring a cusp. The next wire must still
+                // pass the full sag and fold checks.
+                if unfolds > 0 && s.cut_folds && s.unresolved.is_empty() && !s.leaned.is_empty() {
+                    s.splits.append(&mut s.leaned);
+                    s.awaiting.push(id);
+                    break 'mesh;
+                }
                 return Err(defect(TessDefect::Folded {
                     face: face_index(id),
                 }));
             }
             for g in added {
-                s.push(g, surface.point(g), None, false);
+                let at = pass
+                    .as_ref()
+                    .and_then(|v| v.point(g))
+                    .unwrap_or_else(|| surface.point(g));
+                s.push(g, at, None, false);
             }
         }
         if let Some(min) = shaping {
@@ -3661,7 +3809,7 @@ pub(crate) fn refine(
         kept = live.take().map_or_else(Kept::default, |l| {
             l.passed
                 .into_iter()
-                .chain(l.fresh)
+                .chain(l.fresh.into_iter().map(|(t, h)| (turned(t), h)))
                 .filter_map(|(k, h)| Some((placed_key(s, k)?, h)))
                 .collect()
         });
@@ -3699,11 +3847,15 @@ pub(crate) fn refine(
                 }
                 let asked = s.leaned.drain(..);
                 s.splits.extend(asked);
+                s.awaiting.push(id);
                 break;
             }
         }
     }
 
+    if let Some(v) = pass.take() {
+        v.finish(s);
+    }
     if let Some(min) = s.shape {
         unshaped(s, &tris, min, zone).ok_or_else(lost)?;
     }
@@ -3745,9 +3897,14 @@ pub(crate) fn refine(
     // PF2729): a point is the corner of about six triangles, and on a procedural face each
     // read is the definition's jet. On a face with creases (`s.sided`) a corner is read from
     // the side its triangle is on, so those reads were made per triangle, half the display
-    // mesh's jets on a degree 10 corner patch (PF4133). Four slots a point (160 bytes), for
-    // this face's run.
-    let mut above: Vec<[Option<Option<Vec3>>; 4]> = vec![[None; 4]; s.uv.len()];
+    // mesh's jets on a degree 10 corner patch (PF4133). Only creased faces need four slots per point.
+    let stride = if s.sided { 4 } else { 1 };
+    let mut above = vec![None; s.uv.len() * stride];
+    if !s.sided
+        && let (Some(new), Some(prev)) = (&s.interior.checks, &s.interior.previous)
+    {
+        new.restore_normals(s, prev, &mut above);
+    }
     for t in tris {
         let mut ids = [0u32; 3];
         let mut normals = [Vec3::ZERO; 3];
@@ -3824,8 +3981,8 @@ pub(crate) fn refine(
                 // sides, read the first time a triangle asks.
                 let k = usize::from(sides[0] == Approach::Below) * 2
                     + usize::from(sides[1] == Approach::Below);
-                let slot = above.get_mut(l).and_then(|a| a.get_mut(k));
-                read_once(slot, read)
+                let slot = above.get_mut(if s.sided { l * 4 + k } else { l });
+                read_once(slot, || NormalRead(read())).0
             }
             .or_else(|| {
                 surface
@@ -3893,6 +4050,11 @@ pub(crate) fn refine(
             mesh.normals.push([na, nb, nc]);
         }
         mesh.face_of.push(face_index(id));
+    }
+    if !s.sided
+        && let Some(new) = s.interior.checks.as_mut().and_then(Arc::get_mut)
+    {
+        new.keep_normals(&s.uv, &above);
     }
     average_poles(mesh, from, &averaged).ok_or_else(lost)?;
     mesh.chord_bound
@@ -3992,6 +4154,7 @@ fn unfold(
     if folded.is_empty() {
         return Some(Unfold::None);
     }
+    s.leaned.clear();
     if first && drop_inner(s, leaning, &folded)? {
         return Some(Unfold::Moved);
     }
@@ -4003,7 +4166,6 @@ fn unfold(
         .collect();
     segments.sort_unstable();
     let mut cut = Vec::with_capacity(folded.len());
-    s.leaned.clear();
     for &k in &folded {
         let t = *leaning.get(k)?;
         let matched = strip_cuts(s, t, &segments, zone, chart)?;
@@ -5267,6 +5429,17 @@ fn structured(
     Some(out)
 }
 
+// The division lines depend on the surface and its exact parameter
+// box. A trim can change inside the box without changing those lines.
+// The boundary crossings and clearances are still checked on every row.
+#[derive(Debug)]
+struct Division {
+    bounds: [u64; 4],
+    spacing: crate::sampled::Spacing,
+    u: Box<[f64]>,
+    v: Box<[f64]>,
+}
+
 /// A display mesh's inner points of a face over the box `[lo, hi]`: the crossings of the
 /// pin's division lines in `u` and `v` ([`crate::sampled::Reads::divide`], thinned past the
 /// pin's grid cap as [`structured`]'s), each kept where it is clear of the boundary by
@@ -5280,12 +5453,49 @@ fn division_grid(rules: &Rules, surface: &Surface, lo: Point2, hi: Point2, s: &m
         angle: rules.angle,
         floor: rules.floor,
     };
-    let mut us = crate::sampled::Reads::new(surface, ParamAxis::U, (lo.y, hi.y))
-        .divide((lo.x, hi.x), &limits);
-    let mut vs = crate::sampled::Reads::new(surface, ParamAxis::V, (lo.x, hi.x))
-        .divide((lo.y, hi.y), &limits);
-    // perf: thinned only past the pin's grid cap (150 000 crossings), as the pin's division.
+    let bounds = [lo.x, lo.y, hi.x, hi.y].map(f64::to_bits);
+    if limits.angle.is_none()
+        && let Some(d) = s
+            .interior
+            .previous
+            .as_ref()
+            .and_then(|c| c.division(surface))
+            .filter(|d| {
+                d.bounds == bounds
+                    && d.spacing.accepts(limits.longest)
+                    && d.spacing.accepts_chord(limits.chord)
+            })
+            .cloned()
+    {
+        seed_division(surface, &d.u, &d.v, s);
+        if d.u.len() + d.v.len() <= s.uv.len() {
+            s.interior.division = Some(d);
+        }
+        return;
+    }
+    let mut x = crate::sampled::Reads::new(surface, ParamAxis::U, (lo.y, hi.y));
+    let mut us = x.divide((lo.x, hi.x), &limits);
+    let mut y = crate::sampled::Reads::new(surface, ParamAxis::V, (lo.x, hi.x));
+    let mut vs = y.divide((lo.y, hi.y), &limits);
     let _ = crate::sampled::thin(&mut us, &mut vs);
+    seed_division(surface, &us, &vs, s);
+    // Keep at most one line per site in the bounded chart history.
+    if limits.angle.is_none()
+        && (history::MIN_SITES..=s.interior.allowance).contains(&s.uv.len())
+        && us.len() + vs.len() <= s.uv.len()
+    {
+        let mut spacing = x.spacing;
+        spacing.combine(y.spacing);
+        s.interior.division = Some(Arc::new(Division {
+            bounds,
+            spacing,
+            u: us.into_boxed_slice(),
+            v: vs.into_boxed_slice(),
+        }));
+    }
+}
+
+fn seed_division(surface: &Surface, us: &[f64], vs: &[f64], s: &mut Points) {
     // Each inner line with the narrower of its gaps to its neighbours.
     let inner = |xs: &[f64]| -> Vec<(f64, f64)> {
         xs.windows(3)
@@ -5295,10 +5505,11 @@ fn division_grid(rules: &Rules, surface: &Surface, lo: Point2, hi: Point2, s: &m
             })
             .collect()
     };
-    let (lu, lv) = (inner(&us), inner(&vs));
+    let (lu, lv) = (inner(us), inner(vs));
     if lu.is_empty() || lv.is_empty() {
         return;
     }
+    let mut samples = Samples::new(s, surface);
     let mut near = Vec::new();
     for &(y, gv) in &lv {
         let cv = CLEAR * gv;
@@ -5314,7 +5525,7 @@ fn division_grid(rules: &Rules, surface: &Surface, lo: Point2, hi: Point2, s: &m
                 && clear_of(&s.uv, &near, Point2::new(x, y), (CLEAR * gu, cv))
             {
                 let uv = Point2::new(x, y);
-                s.push(uv, surface.point(uv), None, false);
+                samples.push(s, uv);
             }
         }
     }
@@ -5431,6 +5642,7 @@ fn place(
     s: &mut Points,
 ) {
     let span_u = phi1 - phi0;
+    let mut samples = Samples::new(s, surface);
     let mut near = Vec::new();
     for (r, &(y, dy, dphi)) in rows.iter().enumerate() {
         let dphi = if rules.ask.is_set() {
@@ -5465,7 +5677,7 @@ fn place(
                 && clear_of(&s.uv, &near, Point2::new(x, y), (cu, cv))
             {
                 let uv = Point2::new(x, y);
-                s.push(uv, surface.point(uv), None, false);
+                samples.push(s, uv);
             }
         }
     }
@@ -5549,6 +5761,11 @@ fn meets_box(p: Point2, q: Point2, c: Point2, (hu, hv): (f64, f64)) -> bool {
     }
     t0 < t1
 }
+
+// A surface may have no normal here. Cache that result as well;
+// the fallback then depends on the individual triangle's middle.
+#[derive(Clone, Copy)]
+struct NormalRead(Option<Vec3>);
 
 /// `read()` kept in `slot` the first time and its copy after; read every time with no slot.
 fn read_once<T: Copy>(slot: Option<&mut Option<T>>, read: impl FnOnce() -> T) -> T {
@@ -6020,6 +6237,24 @@ mod tests {
         );
         assert_eq!(first.len(), 6);
         assert_eq!(s.chart_triangles(&first).unwrap(), before);
+    }
+
+    #[test]
+    fn large_curved_charts_skip_recording_even_with_space_left() {
+        let mut s = Points::default();
+        s.interior.allowance = 2048;
+        for i in 0..600_u32 {
+            let t = f64::from(i) * TAU / 600.;
+            let r = if i % 2 == 0 { 1. } else { 1.01 };
+            s.xy.push(Point2::new(r * cos(t), r * sin(t)));
+            s.segments.push([i, (i + 1) % 600]);
+        }
+        let mut work = Budget::unlimited();
+        let triangles = s.initial(&mut work).unwrap().triangles().unwrap();
+        assert_eq!(triangles.len(), 598);
+        assert!(s.interior.made.is_none());
+        let mut short = Budget::new(work.used() - 1);
+        assert!(s.initial(&mut short).is_err());
     }
 
     #[test]
@@ -6732,6 +6967,7 @@ mod tests {
                     rules.bound(surface, c)
                 },
                 &|c, i, j| rules.side_fails(surface, c, i, j),
+                None,
                 false,
                 rules.zone,
                 None,
@@ -6838,6 +7074,7 @@ mod tests {
                 mm(chord),
                 &bound,
                 reader.side,
+                None,
                 sampled,
                 rules.zone,
                 Some(&|_| panic!("a strip never lays the lattice")),
@@ -6849,10 +7086,12 @@ mod tests {
             .unwrap();
             if sampled {
                 assert!(s.over.is_some_and(|o| !o.capped && o.sag <= chord));
+                assert!(s.awaiting.is_empty());
             } else if chord == 0.004 {
                 // In the proved mesh a rim segment that misses by itself
                 // asks for a shared edge cut, never a lattice.
                 assert!(!s.splits.is_empty());
+                assert_eq!(s.awaiting, [face.id()]);
                 assert_eq!(mesh.triangles, strip);
                 continue;
             }
@@ -7330,6 +7569,72 @@ mod tests {
     /// division: no line across the tube (it sags far under the chord), so no inner point,
     /// where rows spaced by the tube's own radius laid 85 735. The proved lattice keeps its
     /// rows (it is held to its proved bound).
+    #[test]
+    fn division_rechecks_the_trim_box_surface_and_spacing() {
+        let ball = |r| {
+            Surface::from(
+                scx_surface::Sphere::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap(),
+            )
+        };
+        let surface = ball(10.);
+        let ask = |chord| {
+            let spec =
+                TessSpec::new(Length::from_mm(chord), scx_num::units::Resolution::DEFAULT).unwrap();
+            Rules::of(&surface, &spec).unwrap().with_most(2.)
+        };
+        let lo = Point2::new(0.1, 0.2);
+        let hi = Point2::new(0.9, 0.8);
+        let build = |surface: &Surface,
+                     rules: &Rules,
+                     hi: Point2,
+                     notch: bool,
+                     old: Option<Arc<Checks>>| {
+            let mut s = Points::default();
+            s.interior.allowance = 8192;
+            s.interior.previous = old;
+            let mut border = vec![lo, Point2::new(hi.x, lo.y), hi];
+            if notch {
+                border.extend([
+                    Point2::new(0.6, hi.y),
+                    Point2::new(0.6, 0.5),
+                    Point2::new(0.4, 0.5),
+                    Point2::new(0.4, hi.y),
+                ]);
+            }
+            border.push(Point2::new(lo.x, hi.y));
+            for (i, p) in (0u32..).zip(border) {
+                s.push(p, surface.point(p), Some(i), false);
+            }
+            let n = s.uv.len() as u32;
+            s.segments = (0..n).map(|i| [i, (i + 1) % n]).collect();
+            division_grid(rules, surface, lo, hi, &mut s);
+            Checks::prepare(&mut s, surface, n as usize, TriangleBounds::analytic(rules));
+            (s.uv, s.at, s.interior.checks.unwrap())
+        };
+        let rules = ask(0.025);
+        let (original, _, prior) = build(&surface, &rules, hi, false, None);
+        let first = prior.division(&surface).unwrap();
+        for (next, spec, upper, reuse) in [
+            (&surface, rules.clone(), hi, true),
+            (&surface, ask(0.01), hi, false),
+            (&surface, rules.clone(), Point2::new(0.91, hi.y), false),
+            (&ball(11.), rules.clone(), hi, false),
+        ] {
+            let (uv, at, kept) = build(next, &spec, upper, true, Some(prior.clone()));
+            let (plain, points, _) = build(next, &spec, upper, true, None);
+            assert_eq!(uv, plain);
+            assert_eq!(at, points);
+            assert_eq!(Arc::ptr_eq(first, kept.division(next).unwrap()), reuse);
+            if reuse {
+                assert!(uv.len() < original.len());
+            }
+        }
+        let mut angle = rules;
+        angle.angle = Some(0.4);
+        let (_, _, held) = build(&surface, &angle, hi, true, Some(prior.clone()));
+        assert!(held.division(&surface).is_none());
+    }
+
     #[test]
     fn a_thin_tubes_display_lattice_is_the_pins_division() {
         let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();

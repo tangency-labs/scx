@@ -26,7 +26,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{PlanarError, Region, Segment};
 use scx_taper::{
     Corner, FootedError, Span, Taper, TaperError, TaperFaces, TaperRefusal, TaperUnsupported,
     extrude, extrude_footed_joined, extrude_joined,
@@ -788,6 +788,27 @@ fn traced_nurbs_pieces_taper_as_their_offset_integral() {
             close(volume(&body, frame.origin()), want, rel);
         }
     }
+}
+
+/// The pin's `an_offset_trim_whose_solve_runs_past_the_branch_bound_is_refused` (#36091, a
+/// panic-fuzz case that ran for minutes): an ellipse of radii 0.95 and 6.73 centred at
+/// x = 1e15, to be drafted 36 degrees over 1e12. The pin refuses it in the offset's trim; here
+/// the profile is out of range and never reaches a draft.
+#[test]
+fn an_ellipse_too_far_out_to_draft_is_no_region() {
+    let c = p(1e15, 4.550_510_229_637_899);
+    let (rx, ry) = (0.952_436_106_859_052_4, 6.732_762_202_420_514);
+    let m = Vec2::new(0.0, ry);
+    let (n, s) = (p(c.x, c.y + ry), p(c.x, c.y - ry));
+    let ring = vec![
+        Segment::ellipse(c, m, rx / ry, [n, s], Sense::Forward),
+        Segment::ellipse(c, m, rx / ry, [s, n], Sense::Forward),
+    ];
+    let got = Region::new(ring, Vec::new(), doc().resolution());
+    assert!(
+        matches!(got, Err(PlanarError::OutOfRange { .. })),
+        "{got:?}"
+    );
 }
 
 // ---- PF1473: sharp corners of Béziers (the pin's offset method) ----------------------------

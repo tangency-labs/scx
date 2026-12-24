@@ -437,11 +437,11 @@ impl DraftWall {
         }
     }
 
-    /// The wall with `a` applied after it (the fold check kept: an invertible map keeps a
-    /// regular surface regular).
-    pub(crate) fn transformed(&self, a: &Affine) -> Self {
+    /// The wall placed by `place` in place of its own placement (the fold check kept: an
+    /// invertible map keeps a regular surface regular).
+    pub(super) fn placed(&self, place: Affine) -> Self {
         Self {
-            place: *a * self.place,
+            place,
             ..self.clone()
         }
     }

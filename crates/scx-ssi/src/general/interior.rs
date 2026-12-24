@@ -20,7 +20,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::EFF_ZERO_SQ;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
@@ -37,6 +37,15 @@ const STEPS: usize = 20;
 /// The pin's most times a step may stop at a side of an extent before the solve gives up
 /// (`BoundaryHandler::TotalBoundaryHits`, 3).
 const SIDE_HITS: usize = 3;
+
+/// The pin's most far steps out of an extent before its curve solve gives up
+/// (`BoundaryHandler::TotalBoundaryHits`, 6, `cs_intersect_local_solve`).
+const RIM_HITS: usize = 6;
+
+/// The part of a parameter's range a step out of it is counted from (the pin's `1.0e-3 *
+/// ext.length()`, `LocalSolveNd::solve_it`): a crossing at a corner of the extents is stepped
+/// about by less, time after time.
+const FAR_STEP: f64 = 1e-3;
 
 /// The pin's node tolerance as a part of the coincidence (`distance_tolerance / 100.0`).
 const NODE_TOL: f64 = 0.01;
@@ -102,9 +111,18 @@ pub(super) fn start(
 /// middles of a leaf pair of the two): the point where the side of piece `on` (0 or 1) at its
 /// `u` (`along_u` false) or `v` (`along_u` true) fixed at `at` meets the other piece's
 /// surface, by Newton's method from the side's middle and the other piece's middle, as
-/// [`start`] solves (the same steps, side hits and node tolerance), the side's fixed
-/// parameter held. `None` where the solve does not converge. Not a proof: a rim crossing
-/// that no leaf's solve lands on is not found, as in the pin.
+/// [`start`] solves (the same steps), the side's fixed parameter held. A step out of the
+/// extents is held at the bounds or cut to them, whichever comes nearer, and only a far one
+/// counts to giving up ([`RIM_HITS`], [`FAR_STEP`]): counted every time, the solve gave up at a
+/// crossing at a corner of both windows. (The pin also cuts a step that makes the gap grow, by
+/// tens; not ported.)
+///
+/// As the pin's own curve solve (`cs_intersect_local_solve`, to a tenth of `SM_EFF_ZERO`), it
+/// goes on until the points come no nearer each other, not only to the node tolerance: where
+/// the surfaces are nearly tangent a point within that tolerance of both lies far along the rim
+/// from the crossing (row PF6453: 3.4e-4 at two ring tori, and the march stalled there).
+/// `None` where the nearest pair is not within the node tolerance. Not a proof: a rim
+/// crossing that no leaf's solve lands on is not found, as in the pin.
 pub(super) fn rim_start(
     s: [&Surface; 2],
     e: [&Extent2d; 2],
@@ -132,12 +150,20 @@ pub(super) fn rim_start(
     let held = 2 * on + usize::from(along_u);
     let near = NODE_TOL * tol;
     let mut hits = 0;
-    for _ in 0..STEPS {
+    let mut best: Option<(f64, Point3, [Point2; 2])> = None;
+    for _ in 0..=STEPS {
         let (pa, au, av) = frame(sa, uv[0])?;
         let (pb, bu, bv) = frame(sb, uv[1])?;
         let gap = pa - pb;
-        if gap.length() <= near {
-            return Some((pa + gap * -0.5, uv));
+        let off = gap.length();
+        if best.is_some_and(|(b, ..)| b <= near && off >= b) {
+            break;
+        }
+        if best.is_none_or(|(b, ..)| off < b) {
+            best = Some((off, pa + gap * -0.5, uv));
+        }
+        if off == 0.0 {
+            break;
         }
         let mut last = [0.0; 5];
         if let Some(x) = last.get_mut(held) {
@@ -149,25 +175,47 @@ pub(super) fn rim_start(
             [au.z, av.z, -bu.z, -bv.z, -gap.z],
             last,
         ];
-        let [du, dv, ds, dt] = solve4(m)?;
-        let next = [
-            inside(e[0], Point2::new(uv[0].x + du, uv[0].y + dv)),
-            inside(e[1], Point2::new(uv[1].x + ds, uv[1].y + dt)),
-        ];
-        if next[0].1 || next[1].1 {
-            hits += 1;
-            if hits > SIDE_HITS {
-                return None;
+        let Some([du, dv, ds, dt]) = solve4(m) else {
+            break;
+        };
+        let d = [Vec2::new(du, dv), Vec2::new(ds, dt)];
+        // How far along the step the extents reach, the least over the parameters.
+        let mut part = 1.0_f64;
+        for ((e, q), d) in e.iter().zip(&uv).zip(&d) {
+            for (x, d, [lo, hi]) in [
+                (q.x, d.x, [e.x_min(), e.x_max()]),
+                (q.y, d.y, [e.y_min(), e.y_max()]),
+            ] {
+                let to = x + d;
+                if to < lo || to > hi {
+                    hits += usize::from(d.abs() > FAR_STEP * (hi - lo));
+                    part = part.min((to.clamp(lo, hi) - x) / d);
+                }
             }
         }
-        uv = [next[0].0, next[1].0];
+        if hits > RIM_HITS {
+            break;
+        }
+        let to = |part: f64| {
+            let ([ea, eb], [qa, qb], [da, db]) = (e, uv, d);
+            [inside(ea, qa + da * part).0, inside(eb, qb + db * part).0]
+        };
+        let mut next = to(1.0);
+        // The pin's two ways to stay inside: each parameter held at its bound, or the whole step
+        // cut to where it leaves; the nearer pair of points.
+        if 0.0 < part && part < 1.0 {
+            let cut = to(part);
+            let off = |uv: [Point2; 2]| (sa.point(uv[0]) - sb.point(uv[1])).length();
+            if off(cut) < off(next) {
+                next = cut;
+            }
+        }
+        uv = next;
         if let Some(q) = uv.get_mut(on) {
             *q = fix(*q);
         }
     }
-    let (pa, _, _) = frame(sa, uv[0])?;
-    let gap = pa - sb.point(uv[1]);
-    (gap.length() <= near).then(|| (pa + gap * -0.5, uv))
+    best.and_then(|(off, p, uv)| (off <= near).then_some((p, uv)))
 }
 
 /// Whether the pin passes over `pair` as near a curve found: one of `branches` runs through

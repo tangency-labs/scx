@@ -325,9 +325,19 @@ fn apart_along<S: System<N>, const N: usize>(
     m: &[f64; N],
     x: &[Ivl; N],
 ) -> bool {
-    let Some(r) = sys.combination(at) else {
-        return false;
-    };
+    sys.combination(at)
+        .is_some_and(|r| apart_by(&r, at, over, m, x))
+}
+
+/// Whether the combination `r` of the equations excludes 0 over `x`, by the mean value form
+/// about `m` ([`apart_along`]).
+pub(crate) fn apart_by<const N: usize>(
+    r: &[f64; N],
+    at: &Enclosed<N>,
+    over: &Enclosed<N>,
+    m: &[f64; N],
+    x: &[Ivl; N],
+) -> bool {
     let dot = |v: &[Ivl; N]| {
         r.iter()
             .zip(v)

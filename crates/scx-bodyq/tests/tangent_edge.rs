@@ -812,3 +812,75 @@ fn tangent_between_reads_a_folded_net_on_the_side_its_use_is_on() {
         }
     }
 }
+
+/// A net level at `x = k` and steep about it, `S(u, v) = (64 d, v, 32 d^2 / h)` with `d = u - k`
+/// within `h = 2^-17`, against the level plane: the angle at `u` is `atan(d / h)`. The edge's
+/// pcurve on it is rational, `(k, 0), (k, 1/2), (k, 1)` with weights 1, 3, 1. At `k = 1e8` the
+/// weighted points hold `u = k` exactly and the two are tangent. At `k = 100000000.1`, `3 k` is
+/// stored `2^-25` short, so at the middle, where the weights sum to 2, `d = -2^-27` and the angle
+/// is `atan(1 / 1024)`, over twice the one asked: equal control points are no proof that the
+/// curve holds `u = k`.
+#[test]
+fn a_rational_pcurve_is_held_to_its_weighted_points() {
+    use scx_bodyq::tangent_between;
+    use scx_brep::FaceId;
+    use scx_curve::{Curve, Curve2, Line};
+    use scx_num::expansion::Expansion;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Plane, Surface};
+    use std::sync::Arc;
+    let h = 1.0 / 131_072.0;
+    let bezier = |lo: f64, hi: f64| KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).unwrap();
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let edge = Curve::Line(Line::new(Point3::ORIGIN, Vec3::Y).unwrap());
+    let span = Extent1d::new(0.0, 1.0).unwrap();
+    for (k, short) in [(1e8, 0.0), (100_000_000.1, 1.0 / 33_554_432.0)] {
+        let rows = [
+            (-64.0 * h, 32.0 * h),
+            (0.0, -32.0 * h),
+            (64.0 * h, 32.0 * h),
+        ];
+        let rows = rows.iter().flat_map(|&(x, z)| [[x, 0.0, z], [x, 1.0, z]]);
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, 2, rows.collect()).unwrap();
+        let net = NurbsSurface::new(bezier(k - h, k + h), v, net, None).unwrap();
+        let net = Surface::Nurbs(Arc::new(net));
+        let points = vec![[k, 0.0], [k, 0.5], [k, 1.0]];
+        let image = NurbsCurve::new(bezier(0.0, 1.0), points, Some(vec![1.0, 3.0, 1.0])).unwrap();
+        let stored = image.weighted_points().unwrap()[1][0];
+        let off = Expansion::of(3.0)
+            .mul(&Expansion::of(k))
+            .sub(&Expansion::of(stored));
+        assert_eq!(off.exact_double(), Some(short), "{k}");
+        let image = Curve2::Nurbs(Arc::new(image));
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for swapped in [false, true] {
+                let mut faces = [
+                    (&net, FaceId::from_raw(0), false),
+                    (&plane, FaceId::from_raw(1), false),
+                ];
+                let mut images = [Some((&image, sense)), None];
+                if swapped {
+                    faces.reverse();
+                    images.reverse();
+                }
+                let got = tangent_between(
+                    &edge,
+                    span,
+                    faces,
+                    images,
+                    4.472_136e-4,
+                    &mut Budget::new(100_000),
+                    &Stop::new(),
+                )
+                .unwrap();
+                let tangent = matches!(got, Tangency::Tangent { .. });
+                assert_eq!(tangent, short == 0.0, "{k} {sense:?} {swapped}: {got:?}");
+            }
+        }
+    }
+}

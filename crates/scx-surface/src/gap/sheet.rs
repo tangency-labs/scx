@@ -70,10 +70,9 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::nurbs::{chain, partials, point_over, short};
 use super::{
-    Bracket, Dist, GapError, Kind, Loc, Short, arcs_of, bracket_of, eval_ivl, eval_jet,
+    About, Bracket, Dist, GapError, Kind, Loc, Short, arcs_of, bracket_of, eval_ivl, eval_jet,
     extrusion_arcs, kind_of, sub3, through_net,
 };
-use crate::common::Axes;
 use crate::nurbs_invert::{self, GAP_REL};
 use crate::procedural::{Definition, Generator, Procedural};
 use crate::surface::Surface;
@@ -184,14 +183,17 @@ pub fn sheet_surface_gap(
 /// How the distance to `to` is read.
 enum To<'a> {
     /// An analytic kind's closed form.
-    Kind { kind: Kind, axes: Axes },
+    Kind { kind: Kind, about: About },
     /// A correspondence through feet on the surface.
     Feet(&'a Surface),
 }
 
 impl<'a> To<'a> {
     fn of(s: &'a Surface) -> Self {
-        kind_of(s).map_or(Self::Feet(s), |(kind, axes)| Self::Kind { kind, axes })
+        kind_of(s).map_or(Self::Feet(s), |(kind, axes)| {
+            let about = About::new(kind, &axes);
+            Self::Kind { kind, about }
+        })
     }
 }
 
@@ -450,8 +452,8 @@ impl Sheet<'_> {
         let p = point_at(self.from, uv);
         let whole = Ivl::whole();
         let c = match &self.to {
-            To::Kind { kind, axes } => {
-                let l = loc(&p.map(Jet2::lift_ivl), axes);
+            To::Kind { kind, about } => {
+                let l = loc(&p.map(Jet2::lift_ivl), about);
                 let d = kind.dist(&l);
                 let b = bracket_of(&d);
                 let (g, perp) = match d {
@@ -515,8 +517,8 @@ impl Sheet<'_> {
             return Ok(None);
         }
         let lower = match &self.to {
-            To::Kind { kind, axes } => {
-                let l = loc(&c.p.map(Jet2::lift_ivl), axes);
+            To::Kind { kind, about } => {
+                let l = loc(&c.p.map(Jet2::lift_ivl), about);
                 bracket_of(&kind.dist(&l)).lower
             }
             To::Feet(t) => match t {
@@ -557,7 +559,7 @@ impl Sheet<'_> {
         };
         let h = (round_up(u.hi - u.lo), round_up(hi.y - lo.y));
         let mut b = match &self.to {
-            To::Kind { kind, axes } => self.kind_bound(*kind, axes, (u, v), h, c),
+            To::Kind { kind, about } => self.kind_bound(*kind, about, (u, v), h, c),
             To::Feet(t) => self.feet_bound(t, (u, v), h, c),
         };
         if let Some(pad) = self.coaxial {
@@ -584,19 +586,19 @@ impl Sheet<'_> {
     fn kind_bound(
         &self,
         kind: Kind,
-        axes: &Axes,
+        about: &About,
         (u, v): (Ivl, Ivl),
         h: (f64, f64),
         c: &[Corner; 4],
     ) -> Bound {
         let Some((ju, jv)) = self.sheet_jets((u, v)) else {
             return Bound {
-                upper: self.kind_direct(kind, axes, (u, v)),
+                upper: self.kind_direct(kind, about, (u, v)),
                 ..Bound::NONE
             };
         };
-        let dv = kind.dist(&loc(&jv, axes));
-        let du = ju.map(|j| kind.dist(&loc(&j, axes)));
+        let dv = kind.dist(&loc(&jv, about));
+        let du = ju.map(|j| kind.dist(&loc(&j, about)));
         let zero = || Jet2::lift_ivl(Ivl::from(0.0));
         let has_u = du.is_some();
         // Each function the kind's distance is bounded by, along both directions: `(along
@@ -639,11 +641,11 @@ impl Sheet<'_> {
     }
 
     /// The kind's distance over `from`'s box of the cell, where its jets are not had.
-    fn kind_direct(&self, kind: Kind, axes: &Axes, (u, v): (Ivl, Ivl)) -> f64 {
+    fn kind_direct(&self, kind: Kind, about: &About, (u, v): (Ivl, Ivl)) -> f64 {
         let Some(b) = box_of(self.from, u, v) else {
             return f64::INFINITY;
         };
-        bracket_of(&kind.dist(&loc(&b.map(Jet2::lift_ivl), axes))).upper
+        bracket_of(&kind.dist(&loc(&b.map(Jet2::lift_ivl), about))).upper
     }
 
     fn feet_bound(&self, t: &Surface, (u, v): (Ivl, Ivl), h: (f64, f64), c: &[Corner; 4]) -> Bound {
@@ -874,31 +876,11 @@ fn mid3(p: [Ivl; 3]) -> Point3 {
     Point3::new(p[0].mid(), p[1].mid(), p[2].mid())
 }
 
-/// A point's coordinates in `axes`' frame, with their squares, as the kinds' distances read
-/// them.
-fn loc(p: &[Jet2; 3], axes: &Axes) -> Loc {
-    let o = [
-        Ivl::from(axes.o.x),
-        Ivl::from(axes.o.y),
-        Ivl::from(axes.o.z),
-    ];
-    let d = [
-        p[0] - Jet2::lift_ivl(o[0]),
-        p[1] - Jet2::lift_ivl(o[1]),
-        p[2] - Jet2::lift_ivl(o[2]),
-    ];
-    let along = |w: Vec3| {
-        let w = [Ivl::from(w.x), Ivl::from(w.y), Ivl::from(w.z)];
-        d[0] * Jet2::lift_ivl(w[0]) + d[1] * Jet2::lift_ivl(w[1]) + d[2] * Jet2::lift_ivl(w[2])
-    };
-    let (x, y, z) = (along(axes.x), along(axes.y), along(axes.z));
-    let qxy = x * x + y * y;
-    Loc {
-        z,
-        qxy,
-        q: qxy + z * z,
-        plane: None,
-    }
+/// A point's coordinates about a kind's origin and `z`, with their squares, as the kinds'
+/// distances read them.
+fn loc(p: &[Jet2; 3], about: &About) -> Loc {
+    let o = [about.o.x, about.o.y, about.o.z].map(|c| Jet2::lift_ivl(Ivl::from(c)));
+    about.loc([p[0] - o[0], p[1] - o[1], p[2] - o[2]])
 }
 
 /// The certified nearest distance of `p` from the NURBS surface `n` enclosed below, padded

@@ -17,8 +17,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use super::{
-    COPIES, CUTS, Contacts, EndOn, Event, FLAT, Halt, Line, OnWall, ROUGH_CUTS, STEPS, SeamPiece,
-    Stand, Turn, part, part_over, root, rounding, sign, spread, turned_back,
+    CLOSE, COPIES, CUTS, Contacts, EndOn, Event, FLAT, Halt, Line, MORE, OnWall, ROUGH_CUTS, STEPS,
+    SeamPiece, Stand, Turn, part, part_over, root, rounding, sign, spread, turned_back,
 };
 
 /// Parts a stretch is measured in.
@@ -102,10 +102,34 @@ pub(super) struct Walk<'a> {
     pub gap: f64,
     /// How far the seam may stand from its own pcurves: 0 to read them as the seam.
     pub own: f64,
+    /// Whether the pcurves are read in the chart alone: only what rounding leaves counts as on the line.
+    pub chart: bool,
     /// Stretches with a closer bound of their own ([`Walk::measured`]).
     pub tight: Vec<([f64; 2], f64)>,
     /// Set once the wall's speed is sampled in this reading.
     pub sampled: &'a OnceLock<()>,
+}
+
+/// `pcurve`'s knot strictly inside `[a, b]` nearest its middle.
+pub(super) fn knot_in(pcurve: &Curve2, a: f64, b: f64) -> Option<f64> {
+    let mid = 0.5 * (a + b);
+    let near = |knots: &[f64]| {
+        let i = knots.partition_point(|&k| k < mid);
+        [i.checked_sub(1), Some(i)]
+            .into_iter()
+            .flatten()
+            .filter_map(|i| knots.get(i).copied())
+            // A knot met several times: the next other one too.
+            .chain(knots.iter().copied().find(|&k| k > a))
+            .chain(knots.iter().rev().copied().find(|&k| k < b))
+            .filter(|&k| a < k && k < b)
+            .min_by(|x, y| (x - mid).abs().total_cmp(&(y - mid).abs()))
+    };
+    match pcurve {
+        Curve2::Nurbs(n) => near(n.knots()),
+        Curve2::OnChart(c) => c.knots().and_then(|(k, _)| near(&k)),
+        _ => None,
+    }
 }
 
 impl Walk<'_> {
@@ -134,6 +158,9 @@ impl Walk<'_> {
 
     /// The share of `c` over a stretch, `c` and `w` ranging so, that counts as on the line.
     fn flat(&self, c: Ivl, w: Ivl) -> f64 {
+        if self.chart {
+            return self.rounding();
+        }
         let c = c.hull(Ivl::from(self.at));
         let whole = self.piece.speed(self.line.across, c, w, self.sampled).whole;
         let flat = if whole > 0.0 {
@@ -228,7 +255,7 @@ impl Walk<'_> {
         let mut out = Band {
             c: f64::INFINITY,
             w: f64::INFINITY,
-            rough: first.off.lo < 0.5 * first.off.hi,
+            rough: first.off.lo < CLOSE * first.off.hi,
         };
         if !(dc.is_finite() && dw.is_finite()) {
             return out;
@@ -272,7 +299,7 @@ impl Walk<'_> {
             self.rail.pcurve.enclose_derivs_over::<2>(Ivl::new(a, b)).d[1],
             k,
         );
-        if self.knot_in(a, b).is_none() && bend.is_finite() && bend.mig() > 0.0 {
+        if knot_in(self.rail.pcurve, a, b).is_none() && bend.is_finite() && bend.mig() > 0.0 {
             // It bends one way: it runs one way on each side of its one turn.
             let ends = [
                 self.slope(a, Approach::Above),
@@ -302,28 +329,6 @@ impl Walk<'_> {
             return Some((arc(a, b, Kind::Beside, band), None));
         }
         (!long).then_some((arc(a, b, Kind::Lost, band), None))
-    }
-
-    /// The pcurve's knot strictly inside `[a, b]` nearest its middle.
-    fn knot_in(&self, a: f64, b: f64) -> Option<f64> {
-        let mid = 0.5 * (a + b);
-        let near = |knots: &[f64]| {
-            let i = knots.partition_point(|&k| k < mid);
-            [i.checked_sub(1), Some(i)]
-                .into_iter()
-                .flatten()
-                .filter_map(|i| knots.get(i).copied())
-                // A knot met several times: the next other one too.
-                .chain(knots.iter().copied().find(|&k| k > a))
-                .chain(knots.iter().rev().copied().find(|&k| k < b))
-                .filter(|&k| a < k && k < b)
-                .min_by(|x, y| (x - mid).abs().total_cmp(&(y - mid).abs()))
-        };
-        match self.rail.pcurve {
-            Curve2::Nurbs(n) => near(n.knots()),
-            Curve2::OnChart(c) => c.knots().and_then(|(k, _)| near(&k)),
-            _ => None,
-        }
     }
 
     /// The curve cut into stretches, in order.
@@ -359,7 +364,7 @@ impl Walk<'_> {
                 });
                 continue;
             }
-            let m = self.knot_in(a, b).unwrap_or(0.5 * (a + b));
+            let m = knot_in(self.rail.pcurve, a, b).unwrap_or(0.5 * (a + b));
             if depth >= CUTS || m <= a || m >= b {
                 if !self.clear(a, b) {
                     return Err(Halt::Undecided(self.point(a)));
@@ -694,9 +699,10 @@ impl Walk<'_> {
                     continue;
                 }
                 Halt::charge(budget, stop)?;
-                // A little past both ends, where the curve is out of the band as it was: what is
-                // left beside the stretch does not start on that band's edge.
-                let more = 0.0625 * (b - a);
+                // A little past both ends, where the curve is out of the band as it was, and out
+                // of the one the stretch beside is read in ([`CLOSE`]): what is left there would else
+                // be a touch of its own.
+                let more = MORE * (b - a);
                 let over = self.rail.over;
                 let wide = [(a - more).max(over.min()), (b + more).min(over.max())];
                 let own = self.measured(wide[0], wide[1]);

@@ -5,7 +5,7 @@
 //! everywhere the exact crossing may be, in outward intervals, the same in every proof mode;
 //! what is not shown is answered `false`, and the end is left as it was without the rule.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceSide, VertexId};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_up};
@@ -92,9 +92,7 @@ pub(crate) fn tighter_than_ball(
     let Some(region) = face.uv_enclosure() else {
         return Ok(false);
     };
-    // the ball is on the inner side of a convex edge's faces, the outer side of a concave one's
-    let outward = !face.shell(FaceSide::Front).region().is_solid();
-    let along = outward == (bend == Bend::Concave);
+    let along = ball_along(&face, bend);
     tighter_near(
         face.surface(),
         region,
@@ -102,6 +100,39 @@ pub(crate) fn tighter_than_ball(
         (least, along),
         budget,
     )
+}
+
+/// Whether the face the crossing `l` is onto is shown to hold a ball of radius `radius` there,
+/// on the ball's side: everywhere the crossing may be it curves no tighter than the ball by
+/// more than [`FOCAL`] ([`no_tighter_near`]).
+pub(crate) fn holds_ball(
+    body: &Brep,
+    l: &Leave,
+    radius: f64,
+    bend: Option<&Bend>,
+    budget: &mut Budget,
+) -> Result<bool, Exhausted> {
+    let (Some(face), Some(&bend), Some(reach)) = (body.face(l.onto()), bend, reach(body, l)) else {
+        return Ok(false);
+    };
+    let Some(region) = face.uv_enclosure() else {
+        return Ok(false);
+    };
+    let along = ball_along(&face, bend);
+    no_tighter_near(
+        face.surface(),
+        region,
+        (l.point(), reach),
+        (radius, along),
+        budget,
+    )
+}
+
+/// Whether the ball of an edge of `bend` is on the side of `face` its surface's normal
+/// `S_u x S_v` points to: the inner side of a convex edge's faces, the outer of a concave one's.
+pub(crate) fn ball_along(face: &Face<'_>, bend: Bend) -> bool {
+    let outward = !face.shell(FaceSide::Front).region().is_solid();
+    outward == (bend == Bend::Concave)
 }
 
 /// A lower bound on the ball's radius at the exact crossing `l`: from its centre, enclosed
@@ -148,6 +179,36 @@ fn tighter_near(
     (radius, along): (f64, bool),
     budget: &mut Budget,
 ) -> Result<bool, Exhausted> {
+    // a cell larger than this hides its curvature behind the face's own turn
+    let tight = |j: &Jet| curves_tighter(j, radius, along);
+    all_near(surface, region, (p, reach), CELL * radius, tight, budget)
+}
+
+/// Whether `surface` is shown, wherever a point of it over `region` is within `reach` of `p`, to
+/// curve toward the side `along` names by no more than `(1 + FOCAL) / radius` in any tangent
+/// direction ([`curves_no_tighter`]): a ball of that radius touches it there from that side.
+fn no_tighter_near(
+    surface: &Surface,
+    region: Extent2d,
+    near: (Point3, f64),
+    (radius, along): (f64, bool),
+    budget: &mut Budget,
+) -> Result<bool, Exhausted> {
+    let flat = |j: &Jet| curves_no_tighter(j, radius, along);
+    all_near(surface, region, near, f64::INFINITY, flat, budget)
+}
+
+/// Whether `holds` is shown of the jets of `surface` over a cover of every place over `region`
+/// within `reach` of `p`, one such place at least: `region` is halved into cells until each is
+/// farther than `reach` from `p`, or its box is no longer than `side` and `holds` of its jet.
+fn all_near(
+    surface: &Surface,
+    region: Extent2d,
+    (p, reach): (Point3, f64),
+    side: f64,
+    holds: impl Fn(&Jet) -> bool,
+    budget: &mut Budget,
+) -> Result<bool, Exhausted> {
     // a blend's face is its net, exactly
     let net = match surface {
         Surface::Procedural(q) => q.exact_shared_net().map(|n| Surface::Nurbs(Arc::clone(n))),
@@ -164,14 +225,12 @@ fn tighter_near(
         let Some(b) = surface.box_over(cell) else {
             return Ok(false);
         };
-        let side = b.size();
+        let size = b.size();
         if round_up(reach) < b.min_distance_to_point(p) * (1.0 - 1e-12) {
             continue;
         }
-        if side.x.max(side.y).max(side.z) <= CELL * radius
-            && surface
-                .swept_jet_over(cell)
-                .is_some_and(|j| curves_tighter(&j, radius, along))
+        if size.x.max(size.y).max(size.z) <= side
+            && surface.swept_jet_over(cell).is_some_and(|j| holds(&j))
         {
             shown = true;
             continue;
@@ -229,6 +288,52 @@ fn curves_tighter(j: &Jet, radius: f64, along: bool) -> bool {
     (toward * Ivl::from(radius)).lo > need.hi
 }
 
+/// Whether no direction of the surface has, for any jet `j` holds, `II radius` over
+/// `(1 + FOCAL) I` toward the side `along` names: the form `(1 + FOCAL) I |n| - radius II . n`
+/// is positive on the plane of two directions `T_1`, `T_2` of the parameters, read square and
+/// of unit length on the surface at the box's middle ([`square_frame`]). In that frame a long
+/// shear of the parameters is taken out of the metric before it is squared.
+fn curves_no_tighter(j: &Jet, radius: f64, along: bool) -> bool {
+    let Some([p, q]) = square_frame(j.su.map(Ivl::mid), j.sv.map(Ivl::mid)) else {
+        return false;
+    };
+    let [p, q] = [p, q].map(|d| d.map(Ivl::from));
+    let tangent = |[a, b]: [Ivl; 2]| j.su * a + j.sv * b;
+    let bent = |[a, b]: [Ivl; 2], [c, d]: [Ivl; 2]| {
+        j.suu * (a * c) + j.suv * (a * d + b * c) + j.svv * (b * d)
+    };
+    let (t1, t2) = (tangent(p), tangent(q));
+    // `T_1 x T_2` is `S_u x S_v` times the frame's determinant, which is positive
+    let n = t1.cross(t2);
+    let long = (n.x.square() + n.y.square() + n.z.square()).sqrt();
+    let turned = Ivl::from(if along { radius } else { -radius });
+    let room =
+        |i: Ivl, ii: Vec3<Ivl>| i * long * (Ivl::from(1.0) + FOCAL.into()) - ii.dot(n) * turned;
+    let square = |t: Vec3<Ivl>| t.x.square() + t.y.square() + t.z.square();
+    let (a, b, c) = (
+        room(square(t1), bent(p, p)),
+        room(t1.dot(t2), bent(p, q)),
+        room(square(t2), bent(q, q)),
+    );
+    a.lo > 0.0 && (a * c - b.square()).lo > 0.0
+}
+
+/// Two directions of the parameters whose images on the surface of partials `su`, `sv` are of
+/// unit length and square to each other, the first along `su`; `None` where there are none.
+/// The metric `E G - F^2` is never formed: a long shear of the parameters rounds it away.
+pub(crate) fn square_frame(su: Vec3, sv: Vec3) -> Option<[[f64; 2]; 2]> {
+    let (long, e1) = su.length_and_unit()?;
+    let e1 = e1.as_vec();
+    let lean = sv.dot(e1);
+    let (wide, _) = (sv - e1 * lean).length_and_unit()?;
+    let frame = [[1.0 / long, 0.0], [-lean / (long * wide), 1.0 / wide]];
+    frame
+        .iter()
+        .flatten()
+        .all(|c| c.is_finite())
+        .then_some(frame)
+}
+
 /// The direction of the parameters, of unit length on the surface, in which the jet at the
 /// middle of `j` curves most toward the side `along` names: read in a frame square on the
 /// surface, in `f64`; it proves nothing.
@@ -237,13 +342,7 @@ fn tightest(j: &Jet, along: bool) -> Option<[f64; 2]> {
     let (su, sv) = (mid(j.su), mid(j.sv));
     let n = su.cross(sv).normalized()?.as_vec();
     let n = if along { n } else { -n };
-    let (long, e1) = su.length_and_unit()?;
-    let e1 = e1.as_vec();
-    let lean = sv.dot(e1);
-    let (wide, _) = (sv - e1 * lean).length_and_unit()?;
-    // e1 and the unit square to it, each in the parameters
-    let p = [1.0 / long, 0.0];
-    let q = [-lean / (long * wide), 1.0 / wide];
+    let [p, q] = square_frame(su, sv)?;
     let (uu, uv, vv) = (mid(j.suu).dot(n), mid(j.suv).dot(n), mid(j.svv).dot(n));
     let form = |[a, b]: [f64; 2], [c, d]: [f64; 2]| uu * a * c + uv * (a * d + b * c) + vv * b * d;
     let (h11, h12, h22) = (form(p, p), form(p, q), form(q, q));
@@ -263,49 +362,79 @@ fn tightest(j: &Jet, along: bool) -> Option<[f64; 2]> {
     d.iter().all(|c| c.is_finite()).then_some(d)
 }
 
+/// How far the crossing `l` of a rail of the run on `e` lies before the End's plane at `v`,
+/// square to `e` there, back along the run (less than zero past it): every value it can have
+/// with the crossing within its bound and the plane within `within` of the vertex's point. `None` without the
+/// vertex or the edge's direction there.
+pub(crate) fn ahead_of_cap(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    l: &Leave,
+    within: f64,
+) -> Option<Ivl> {
+    let into = into_run(body, e, v)?;
+    let at = body.vertex(v)?.point();
+    before_plane((l.point(), l.bound()), (at, within), into)
+}
+
 /// Whether the crossing `l` of a rail of the run on `e` is shown to lie past the End's plane
-/// at `v`, square to `e` there, by more than the approximation tolerance.
+/// at `v`, square to `e` there, by more than the approximation tolerance, wherever the vertex
+/// is within its accuracy: the end faces that cut the round there meet at the vertex itself.
 pub(crate) fn past_end_plane(body: &Brep, e: EdgeId, v: VertexId, l: &Leave) -> bool {
-    let (Some(edge), Some(vertex)) = (body.edge(e), body.vertex(v)) else {
+    let Some(vertex) = body.vertex(v) else {
         return false;
     };
+    let zone = body.resolution().zone().mm();
+    let within = vertex
+        .accuracy()
+        .map_or(zone, |r| r.acc.length().mm().max(zone));
+    ahead_of_cap(body, e, v, l, within).is_some_and(|a| a.hi < -body.resolution().approx().mm())
+}
+
+/// The direction in which `e` leaves its end `v`, back along the run, of any length.
+fn into_run(body: &Brep, e: EdgeId, v: VertexId) -> Option<Vec3<Ivl>> {
+    let edge = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return false;
+        return None;
     };
-    // the edge leaving `v` points back along the run
     let (t, side, back) = if edge.start().id() == v {
         (interval.min(), Approach::Above, 1.0)
     } else if edge.end().id() == v {
         (interval.max(), Approach::Below, -1.0)
     } else {
-        return false;
+        return None;
     };
     let [d] = curve.jet_over::<Ivl, 1>(Ivl::from(t), side).d;
-    let zone = body.resolution().zone().mm();
-    let vertex_within = vertex
-        .accuracy()
-        .map_or(zone, |r| r.acc.length().mm().max(zone));
-    past_plane(
-        (l.point(), l.bound()),
-        (vertex.point(), vertex_within),
-        d * Ivl::from(back),
-        body.resolution().approx().mm(),
-    )
+    Some(d * Ivl::from(back))
 }
 
-/// Whether every point within `p`'s bound lies past the plane through every point within
-/// `v`'s bound, square to any direction `into` holds, by more than `tol` (`into` points to the
-/// side before the plane, of any length).
-fn past_plane(
+/// How far a point within `p`'s bound may lie before the plane through a point within `v`'s
+/// bound, square to any direction `into` holds (`into` points to the side before the plane, of
+/// any length); `None` where `into` may be zero.
+fn before_plane(
     (p, p_within): (Point3, f64),
     (v, v_within): (Point3, f64),
     into: Vec3<Ivl>,
-    tol: f64,
-) -> bool {
+) -> Option<Ivl> {
+    let long = (into.x.square() + into.y.square() + into.z.square()).sqrt();
+    if long.lo.is_nan() || long.lo <= 0.0 {
+        return None;
+    }
     let off = lifted(p - Point3::ORIGIN) - lifted(v - Point3::ORIGIN);
-    let slack = Ivl::from(p_within) + Ivl::from(v_within) + Ivl::from(tol);
-    // over the direction's length, which is positive where this holds
-    (off.dot(into) + slack * Ivl::from(longest(into))).hi < 0.0
+    let slack = (Ivl::from(p_within) + Ivl::from(v_within)).hi;
+    Some(off.dot(into) / long + Ivl::new(-slack, slack))
+}
+
+/// Whether `e` and `o` are shown not to run on into each other at `v`: they do not leave it
+/// opposite ways within the angle whose sine is `sin` ([`crate::plan`]'s `continues_at`).
+pub(crate) fn turns_at(body: &Brep, e: EdgeId, o: EdgeId, v: VertexId, sin: f64) -> bool {
+    let (Some(a), Some(b)) = (into_run(body, e, v), into_run(body, o, v)) else {
+        return false;
+    };
+    let square = |t: Vec3<Ivl>| t.x.square() + t.y.square() + t.z.square();
+    let cos = (Ivl::from(1.0) - Ivl::from(sin).square()).sqrt();
+    (a.dot(b) + cos * (square(a) * square(b)).sqrt()).lo > 0.0
 }
 
 #[cfg(test)]

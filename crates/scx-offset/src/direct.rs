@@ -18,14 +18,24 @@
 //! on one sphere (two faces in all), cylinder or cone (at most four
 //! faces, all others planar). A cylindrical notch can close again on
 //! an extrusion with just two end planes and two planar neighbours of
-//! the notch between them. A planar end takes a parallel shoulder
-//! with it after closing the step between them.
+//! the notch between them.
+//!
+//! The rule for a planar end moved past a parallel shoulder holds for
+//! these direct moves of a solid. An end that grows the solid moves
+//! alone: it adds its own footprint swept the whole way, and the
+//! shoulder it passes stays (row PF7508). They are one face only where
+//! the two are level. An end pulled back into the stock still takes the
+//! shoulder with it once the step between them has closed.
+//!
 //! A single bore may cross straight or circular risers and open corners
 //! in stock with a common interior section (up to two supports at
 //! each height). A partially exposed
 //! floor keeps its depth when the wall moves across the step.
 //! A planar patch whose stationary sides meet in one ridge or
 //! apex is healed when the parallel motion reaches that event.
+//! On a round bar with square ends, a shallow side flat can lose
+//! or recover a chord at either end, or disappear at the last one.
+//! Other flats must stay clear of its sweep.
 //! Other inputs go to the local operator.
 //!
 //! Changes are relative to the original body, including re-created faces.
@@ -56,6 +66,9 @@ mod vanish;
 
 /// Move a selection as one operation, preserving the sizes of recognised
 /// adjacent rounds. Use the same input for each sample of a drag.
+/// Each round or pole of a mixed corner picked with a support must follow the rigid
+/// motion itself. A nonzero normal offset of the singular corner
+/// has no certified replacement. Select the supports to reblend it.
 ///
 /// # Errors
 ///
@@ -92,7 +105,12 @@ pub fn delete_faces(
 /// the fixed hinge and the moved edge. Its old finite boundary is not a
 /// limit on the extension of the adjacent faces. A cylinder supplied
 /// with its plane in a closed chain of rounds sets the new radius.
-/// The rebuilt round must lie on that cylinder.
+/// The rebuilt round must lie on that cylinder. A round on an open
+/// chain goes where its cylinder is put, as any other face: it is cut
+/// at a wall it no longer touches, or a step closes the gap between
+/// them. If a mixed corner is selected with a support, its full
+/// replacement surface must agree with the corner rebuilt on the
+/// selected supports.
 ///
 /// # Errors
 ///
@@ -152,8 +170,42 @@ fn edit(
     validate(body, faces, cx)?;
     evaluate(cx, |cx| {
         let mut budget = cx.budget();
+        let corner = crate::blends::named_corner(body, faces);
+        if let Some((named, rest)) = &corner {
+            match request {
+                Request::Motion(by) => {
+                    let targets = corner_targets(body, named, rest, by, cx, &mut budget)?;
+                    let turn = cx
+                        .metered(&mut budget, |cx| {
+                            crate::blends::prepare_turn(body, rest, &[], cx)
+                        })?
+                        .ok_or_else(|| {
+                            named
+                                .first()
+                                .copied()
+                                .map_or_else(|| topology(faces), invalid_corner)
+                        })?;
+                    let out = cx.metered(&mut budget, |cx| {
+                        turn.once(body, cx, |b, cx| bare(b, rest, request, cx))
+                    })?;
+                    return check_targets(out, &targets, cx, &mut budget);
+                }
+                Request::Supports(with) => {
+                    for (id, target) in with.iter().filter(|(id, _)| named.contains(id)) {
+                        crate::blends::require_reach(body, *id, rest, target, cx, &mut budget)?;
+                    }
+                }
+            }
+        }
         if let Request::Supports(with) = request
-            && let Some(out) = cx.metered(&mut budget, |cx| replace_chain(body, with, cx))?
+            && let Some(out) = cx.metered(&mut budget, |cx| {
+                replace_chain(
+                    body,
+                    with,
+                    corner.as_ref().map_or(&[], |(ids, _)| ids.as_slice()),
+                    cx,
+                )
+            })?
         {
             return Ok(out);
         }
@@ -209,22 +261,118 @@ fn closed_rails(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeSet<FaceId> {
     rounds
 }
 
-/// A named cylinder on a closed chain cannot stay behind when its
+fn invalid_corner(patch: FaceId) -> OffsetError {
+    crate::blends::unsupported(patch, crate::BlendWhy::Supports)
+}
+
+// A corner rebuilt from its supports must still match the whole
+// selected patch. One vertex or one contact curve is not sufficient.
+fn check_corner(
+    mut out: Done<Moved>,
+    patch: FaceId,
+    target: &Surface,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    let kept = out.changes.faces.kept(patch);
+    let &[new] = kept.as_slice() else {
+        return Err(invalid_corner(patch));
+    };
+    let f = out.body.face(new).ok_or_else(|| invalid_corner(patch))?;
+    let before = budget.used();
+    let agrees = if matches!(target, Surface::Procedural(_)) {
+        crate::blends::same_roll(target, f.surface(), out.body.resolution().zone().mm())
+    } else if matches!(target, Surface::Cylinder(_)) {
+        f.bounding_box().is_some_and(|over| {
+            scx_surface::same_surface(f.surface(), target, &over, out.body.resolution())
+        })
+    } else {
+        crate::blends::same_patch(
+            target,
+            f.surface(),
+            out.body.resolution().zone().mm(),
+            cx,
+            budget,
+        )?
+    };
+    if !agrees {
+        return Err(invalid_corner(patch));
+    }
+    out.report = out.report.plus_work(budget.used() - before);
+    Ok(out)
+}
+
+fn check_targets(
+    mut out: Done<Moved>,
+    targets: &[(FaceId, Surface)],
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    for (id, s) in targets {
+        out = check_corner(out, *id, s, cx, budget)?;
+    }
+    Ok(out)
+}
+
+fn corner_targets(
+    body: &Brep,
+    named: &[FaceId],
+    rest: &[FaceId],
+    by: Motion,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Vec<(FaceId, Surface)>, OffsetError> {
+    named
+        .iter()
+        .map(|&id| {
+            let target = corner_target(body, id, by)?;
+            crate::blends::require_reach(body, id, rest, &target, cx, budget)?;
+            Ok((id, target))
+        })
+        .collect()
+}
+
+fn corner_target(body: &Brep, patch: FaceId, by: Motion) -> Result<Surface, OffsetError> {
+    let original = body
+        .face(patch)
+        .ok_or_else(|| invalid_corner(patch))?
+        .surface();
+    let target = match by {
+        Motion::Offset(d) if d.mm() == 0. => original.clone(),
+        // There is no certified normal offset at a collapsed pole,
+        // and its two rounds must retain their common radius.
+        Motion::Offset(_) => {
+            return Err(crate::blends::unsupported(patch, crate::BlendWhy::NotExact));
+        }
+        _ => {
+            original
+                .transformed(&rigid(by).ok_or_else(|| invalid_corner(patch))?)
+                .map_err(|_| invalid_corner(patch))?
+                .0
+        }
+    };
+    Ok(target)
+}
+
+/// Named rounds and poles constrain the rebuilt corner. A named
+/// cylinder on a closed chain cannot stay behind when its
 /// neighbours come off. Rebuild the chain on the new supports, then
 /// check the whole cylinder: a radius alone does not fix its axis.
 fn replace_chain(
     body: &Brep,
     with: &[(FaceId, Surface)],
+    corner: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let rails = closed_rails(body, with);
-    if rails.is_empty() {
+    if rails.is_empty() && corner.is_empty() {
         return Ok(None);
     }
     let mut budget = cx.budget();
     let mut constrained = BTreeSet::new();
     for (id, new) in with {
-        if rails.contains(id)
+        if !corner.contains(id)
+            && rails.contains(id)
             && matches!(new, Surface::Cylinder(_))
             && body
                 .face(*id)
@@ -238,6 +386,7 @@ fn replace_chain(
             constrained.insert(*id);
         }
     }
+    constrained.extend(corner);
     let Some(&first) = constrained.first() else {
         return Ok(None);
     };
@@ -255,16 +404,22 @@ fn replace_chain(
         .ok_or_else(|| invalid(first))?;
     let targets = || with.iter().filter(|(id, _)| constrained.contains(id));
     for (id, s) in targets() {
-        if let Surface::Cylinder(c) = s {
+        if !corner.contains(id)
+            && let Surface::Cylinder(c) = s
+        {
             turn.set_radius(*id, c.radius())?;
         }
     }
-    let out = cx.metered(&mut budget, |cx| {
+    let mut out = cx.metered(&mut budget, |cx| {
         turn.once(body, cx, |b, cx| {
             bare(b, &ids, Request::Supports(&remaining), cx)
         })
     })?;
     for (id, s) in targets() {
+        if corner.contains(id) {
+            out = check_corner(out, *id, s, cx, &mut budget)?;
+            continue;
+        }
         let kept = out.changes.faces.kept(*id);
         if kept.is_empty()
             || !kept.iter().all(|&f| {
@@ -330,6 +485,7 @@ pub struct Prepared<'a> {
     faces: Vec<FaceId>,
     chamfers: Vec<FaceId>,
     turn: Option<crate::blends::Turn>,
+    corner: Vec<FaceId>,
 }
 
 /// Read the selected faces and heal their recognised blends once.
@@ -348,7 +504,9 @@ pub fn prepare<'a>(
 /// As [`prepare`], also preserving the equal setbacks of named planar
 /// chamfers. An untagged flat bevel is otherwise an ordinary plane:
 /// geometry alone cannot decide which inclined faces are design bevels.
-/// The kernel infers both supports and measures the setback.
+/// The kernel infers both supports and measures the setback. A chamfer that stops square on a
+/// cylindrical round ends in a three-sided face, which follows with it; one of those in `faces`
+/// is refused.
 ///
 /// # Errors
 ///
@@ -360,10 +518,23 @@ pub fn prepare_with_chamfers<'a>(
     cx: &mut Cx<'_>,
 ) -> Result<Prepared<'a>, OffsetError> {
     validate(body, faces, cx)?;
-    let turn = crate::blends::prepare_turn(body, faces, chamfers, cx)?;
+    let (corner, faces) = if chamfers.is_empty()
+        && let Some((named, rest)) = crate::blends::named_corner(body, faces)
+    {
+        (named, rest)
+    } else {
+        (Vec::new(), faces.to_vec())
+    };
+    let turn = crate::blends::prepare_turn(body, &faces, chamfers, cx)?;
+    if let Some(&patch) = corner.first()
+        && turn.is_none()
+    {
+        return Err(invalid_corner(patch));
+    }
     Ok(Prepared {
         body,
-        faces: faces.to_vec(),
+        corner,
+        faces,
         chamfers: chamfers.to_vec(),
         turn,
     })
@@ -385,6 +556,13 @@ impl Prepared<'_> {
         let step = |b: &Brep, cx: &mut Cx<'_>| bare(b, &self.faces, Request::Motion(by), cx);
         evaluate(cx, |cx| {
             let mut budget = cx.budget();
+            if let Some(&patch) = self.corner.first() {
+                let turn = self.turn.as_ref().ok_or_else(|| invalid_corner(patch))?;
+                let targets =
+                    corner_targets(self.body, &self.corner, &self.faces, by, cx, &mut budget)?;
+                let out = cx.metered(&mut budget, |cx| turn.apply(self.body, cx, step))?;
+                return check_targets(out, &targets, cx, &mut budget);
+            }
             if let Some(done) = cx.metered(&mut budget, |cx| {
                 slide::slide(
                     self.body,

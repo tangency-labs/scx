@@ -11,13 +11,13 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{CornerKind, EndKind, InsertError};
+use scx_blend::InsertError;
 use scx_brep::{Brep, Document};
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made;
 
-use crate::sc::{block, chamfer, chamfer_cut_under, cut, edge_at, mm, refused, sound, union, vol};
+use crate::sc::{block, chamfer, chamfer_cut_under, cut, edge_at, mm, sound, union, vol};
 
 /// A block x -30..60, y 0..30, z 0..20 with an overhang `out` deep (y -out..0) over x -30..40
 /// above the plane P, `z = x t - y`: for x in 0..40 the side shows a wedge between the bottom
@@ -153,19 +153,28 @@ fn either_order(body: &Brep, picks: &[[f64; 3]]) -> [Result<Brep, InsertError>; 
     [first, chamfer(body, &edges, 1.0)]
 }
 
+/// What the chamfer of 1 along the overhang's own lower outer edge takes, `out` out over the
+/// slope `t`. Its legs in a plane of constant x are `a = (1 + t^2) / sqrt(1 + t^2 + (1 +
+/// t^2)^2)` in from the edge, down the leaning plane (a unit square to the edge), and `h =
+/// sqrt(1 + t^2)` up the front: the triangle `a h / 2` over the edge's 70. Less what of it
+/// lies under z = 0, where the overhang ends: its lowest point is at `out - a + x t`, and `s`
+/// under z = 0 it leaves `s^2 h / (h + a) / 2`, over x from -30.
+fn outer_edge_takes(t: f64, out: f64) -> f64 {
+    let q = 1.0 + t * t;
+    let (a, h) = (q / (q + q * q).sqrt(), q.sqrt());
+    let under = (30.0 * t - (out - a)).max(0.0);
+    35.0 * a * h - under * under * under / (6.0 * t) * h / (h + a)
+}
+
 /// t2's 1221zzZX: the overhang's own lower outer edge, on the leaning plane P, chamfered with
-/// the bottom's edge. Where it stands clear of the band (10 and 5 out) both are cut, each as
-/// alone: that edge's section is the triangle of unit legs at the angle between P and the
-/// overhang's front, `sin / 2`, along the edge's length `70 sqrt(1 + t^2)`:
-/// `35 (1 + t^2) / sqrt(2 + t^2)`. At 2 out it stands within two sizes of the face, where the
-/// wall given back whole would give its edge back uncut: refused, never built without its
-/// chamfer.
+/// the bottom's edge: both are cut, each as alone, clear of the band (10 and 5 out) and within
+/// two sizes of the face (2 out, row PF6819: that edge is cut first, on the part as drawn).
 #[test]
-fn a_pick_on_the_leaning_wall_itself_is_cut_or_refused() {
+fn a_pick_on_the_leaning_wall_itself_is_cut() {
     for (t, takes) in UNDER {
-        for out in [10.0, 5.0] {
+        for out in [10.0, 5.0, 2.0] {
             let body = overhung_block(t, out);
-            let takes = takes + 35.0 * (1.0 + t * t) / (2.0 + t * t).sqrt();
+            let takes = takes + outer_edge_takes(t, out);
             for made in either_order(&body, &[[30.0, 0.0, 0.0], [0.0, -out, out]]) {
                 let made = made.unwrap_or_else(|e| panic!("t {t} out {out}: {e:?}"));
                 sound(&format!("t {t} out {out}"), &made);
@@ -175,10 +184,6 @@ fn a_pick_on_the_leaning_wall_itself_is_cut_or_refused() {
                     "t {t} out {out}: {got}, not {takes}"
                 );
             }
-        }
-        let body = overhung_block(t, 2.0);
-        for made in either_order(&body, &[[30.0, 0.0, 0.0], [0.0, -2.0, 2.0]]) {
-            refused(made);
         }
     }
 }
@@ -202,11 +207,10 @@ fn wedges_on_both_sides_are_cut_in_either_order() {
     }
 }
 
-/// t2's 1221zzZX: a second smooth end no leaning wall is planned for (an overhang 2 out on the
-/// other side, its own lower edge picked too) keeps its refusal beside an overhang that builds
-/// alone, whichever is picked first.
+/// t2's 1221zzZX: an overhang 2 out on the other side, its own lower edge picked too, alone
+/// and beside the one 5 out, in both orders: each edge is cut as alone (row PF6819).
 #[test]
-fn another_smooth_end_s_refusal_stands_beside_the_overhang() {
+fn a_second_overhang_s_edges_are_cut_as_alone() {
     let t = 0.05;
     let rib = cut(
         &block([-30.0, 30.0, 0.0], [70.0, 2.0, 20.0]),
@@ -216,20 +220,13 @@ fn another_smooth_end_s_refusal_stands_beside_the_overhang() {
     chamfer_takes("the overhang alone", &body, [50.0, 0.0, 0.0], UNDER[1].1);
     let other = [[50.0, 30.0, 0.0], [0.0, 32.0, 2.0]];
     let with = [[50.0, 0.0, 0.0], other[0], other[1]];
-    for made in either_order(&body, &other)
-        .into_iter()
-        .chain(either_order(&body, &with))
-    {
-        let e = refused(made);
-        assert!(
-            matches!(
-                e,
-                InsertError::Corner {
-                    kind: CornerKind::End(EndKind::AtSmooth { .. }),
-                    ..
-                }
-            ),
-            "{e:?}"
-        );
+    let both = UNDER[1].1 + outer_edge_takes(t, 2.0);
+    for (picks, takes) in [(&other[..], both), (&with[..], both + UNDER[1].1)] {
+        for made in either_order(&body, picks) {
+            let made = made.unwrap_or_else(|e| panic!("{picks:?}: {e:?}"));
+            sound("two overhangs", &made);
+            let got = vol(&body) - vol(&made);
+            assert!((got - takes).abs() < 1e-7, "{picks:?}: {got}, not {takes}");
+        }
     }
 }

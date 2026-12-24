@@ -20,8 +20,9 @@
 use core::cmp::Ordering;
 use std::sync::Arc;
 
-use scx_curve::Curve;
+use scx_curve::{Curve, INNER_POLE_ZONE};
 use scx_num::domain::ParamDomain;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -594,6 +595,98 @@ impl Spine {
         (self, moved)
     }
 
+    /// The spine with the last joint past its top (`after`, else past its bottom) on a knot that
+    /// either curve has within the curve check's inner pole zone ([`INNER_POLE_ZONE`]) of it, the
+    /// nearest (row `PF7282`: the first pass cuts its intersection curve at a vertex `3e-13` from
+    /// the curve's own knot, and the second pass's spine joins at the vertex). Joint and knot are
+    /// each a break of the spine, and the net's span between them would be one point of a rail.
+    ///
+    /// Speeds, scale and tangents are read again at the new place, each curve from its own side.
+    /// The joint stays where a speed there is zero or not finite, the curves stand further apart
+    /// than its gap or turn by `most` or more, the place is a joint already (on either side), or
+    /// either curve would be cut back or run on by more than the zone, a bound of its length.
+    #[must_use]
+    pub fn last_joint_on_break(mut self, after: bool, most: f64) -> Self {
+        let pieces = if after {
+            &mut self.after
+        } else {
+            &mut self.before
+        };
+        let Some(p) = pieces.pop() else {
+            return self;
+        };
+        let moved = self.on_break(&p, after, most);
+        let p = match moved {
+            Some((joint, at, scale)) => Piece {
+                joint,
+                at,
+                scale,
+                ..p
+            },
+            None => p,
+        };
+        if after {
+            self.after.push(p);
+        } else {
+            self.before.push(p);
+        }
+        self
+    }
+
+    /// The joint, the piece's parameter there and its scale once `p`, joined to this spine, is
+    /// joined on a knot ([`Spine::last_joint_on_break`]); `None` where it stays.
+    fn on_break(&self, p: &Piece, after: bool, most: f64) -> Option<(f64, f64, f64)> {
+        let (side, beyond) = if after {
+            (Approach::Below, Approach::Above)
+        } else {
+            (Approach::Above, Approach::Below)
+        };
+        let near = |breaks: Vec<f64>, t: f64| -> f64 {
+            breaks
+                .into_iter()
+                .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+                .unwrap_or(t)
+        };
+        let next = Self::from(p.curve.clone());
+        // where to look, by the speeds at the joint; the lengths moved are bounded below
+        let w = INNER_POLE_ZONE / self.jet::<1>(p.joint, side).d[0].length();
+        let wn = w * p.scale.abs();
+        let joint = near(self.breaks(p.joint - w, p.joint + w), p.joint);
+        let at = near(next.breaks(p.at - wn, p.at + wn), p.at);
+        if (joint == p.joint && at == p.at) || self.joints().contains(&joint) {
+            return None;
+        }
+        let past = if after {
+            self.after.last().is_none_or(|q| joint > q.joint)
+        } else {
+            self.before.last().is_none_or(|q| joint < q.joint)
+        };
+        let short = |spine: &Self, a: f64, b: f64| {
+            let d = spine
+                .enclose_derivs_over::<1>(Ivl::new(a.min(b), a.max(b)))
+                .d[0];
+            let width = Ivl::new(b, b) - Ivl::new(a, a);
+            (d.norm() * width).mag() <= INNER_POLE_ZONE
+        };
+        if !past
+            || (joint != p.joint && !short(self, p.joint, joint))
+            || (at != p.at && !short(&next, p.at, at))
+        {
+            return None;
+        }
+        let here = self.jet::<1>(joint, side);
+        let there = p.curve.jet::<1>(at, flip(beyond, p.scale));
+        let (s, n) = (here.d[0].length(), there.d[0].length());
+        if !(s > 0.0 && n > 0.0 && s.is_finite() && n.is_finite()) {
+            return None;
+        }
+        let scale = (s / n).copysign(p.scale);
+        let on = there.d[0] * scale;
+        let turn = fmath::atan2(here.d[0].cross(on).length(), here.d[0].dot(on));
+        let apart = (here.point - there.point).length();
+        (apart <= p.gap && turn < most).then_some((joint, at, scale))
+    }
+
     /// The curve and its parameter at spine parameter `t`, read from `side` at a joint: at the
     /// image of a piece's knot ([`Spine::breaks`]) that knot, so each side's derivatives there
     /// are its own.
@@ -1102,7 +1195,7 @@ mod tests {
     fn a_short_first_span_does_not_bend_a_piece_made_tangent() {
         let ends = [0.0, 3e-3, 0.4, 0.8, 1.0];
         let at = |t: f64| {
-            let (sn, c) = scx_num::fmath::sin_cos(t);
+            let (sn, c) = fmath::sin_cos(t);
             (Point3::new(sn, 1.0 - c, 0.0), Vec3::new(c, sn, 0.0))
         };
         let (mut knots, mut pts) = (vec![0.0; 4], vec![at(0.0).0]);
@@ -1138,6 +1231,136 @@ mod tests {
                 let bend = j.d[0].cross(j.d[1]).length() / (speed * speed * speed);
                 assert!((bend - 1.0).abs() < 0.02, "{t}: {bend}");
             }
+        }
+    }
+
+    /// Row `PF7282`: a joint a hair from a knot of either curve is on the knot, so the spine has
+    /// one break there, both ways along it; a knot past the inner pole zone keeps its own break,
+    /// and so does one where the two curves stand further apart than the gap.
+    #[test]
+    fn a_joint_beside_a_knot_is_on_it() {
+        // the line along x, as cubics of three spans with double knots, `x` its parameter
+        let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0, 1.0];
+        let kv = scx_nurbs::KnotVector::new(3, knots.to_vec()).unwrap();
+        let pts = (1..9)
+            .map(|i| [knots[i..i + 3].iter().sum::<f64>() / 3.0, 0.0, 0.0])
+            .collect();
+        let curve = Curve::Nurbs(Arc::new(scx_nurbs::NurbsCurve::new(kv, pts, None).unwrap()));
+        let line = |x: f64, y: f64| {
+            Curve::Line(Line::new(Point3::new(x, y, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap())
+        };
+        for after in [false, true] {
+            for (off, y, breaks) in [
+                (3e-13, 0.0, 1),
+                (-3e-13, 0.0, 1),
+                (5e-7, 0.0, 1),
+                (1e-3, 0.0, 2),
+                (5e-7, 1e-12, 2),
+            ] {
+                let off = if after { -off } else { off };
+                let joint = 0.5 - off;
+                let gap = if y > 0.0 { 1e-10 } else { 1e-6 };
+                let s = Spine::from(curve.clone())
+                    .joined(after, joint, line(joint, y), 0.0, after, gap)
+                    .unwrap()
+                    .last_joint_on_break(after, 1e-5);
+                let found = s.breaks(0.3, 0.7);
+                assert_eq!(found.len(), breaks, "{after} {off} {y}: {found:?}");
+                let on = if breaks == 1 { 0.5 } else { joint };
+                assert_eq!(s.joints(), [on], "{after} {off} {y}");
+            }
+        }
+        // the piece's own knot beside the place it is read from
+        let s = Spine::from(line(0.0, 0.0))
+            .joined(true, 0.5, curve, 0.5 - 3e-13, true, 1e-6)
+            .unwrap()
+            .last_joint_on_break(true, 1e-5);
+        assert_eq!(s.breaks(0.3, 0.7), [0.5]);
+    }
+
+    /// A curve ending at `0` at unit speed along x, its last knot `h` before the end: past the
+    /// knot `(t - f t^2 / 2h, -b t^2 / 2h)`, before it the tangent line there, of speed `1 + f`
+    /// along x and `b` along y. Turned about for `!after`: it starts at `0`.
+    fn ending(h: f64, f: f64, b: f64, after: bool) -> Spine {
+        let line = |t: f64| {
+            let u = t + h;
+            [-h - f * h / 2.0 + (1.0 + f) * u, b * (u - h / 2.0), 0.0]
+        };
+        let mut pts = vec![
+            line(-1.0),
+            line((-1.0 - h) / 2.0),
+            [-h / 2.0, 0.0, 0.0],
+            [0.0; 3],
+        ];
+        let mut knots = vec![-1.0, -1.0, -1.0, -h, 0.0, 0.0, 0.0];
+        if !after {
+            pts.reverse();
+            for x in pts.iter_mut().flatten() {
+                *x = -*x;
+            }
+            knots.reverse();
+            for k in &mut knots {
+                *k = -*k;
+            }
+        }
+        let kv = scx_nurbs::KnotVector::new(2, knots).unwrap();
+        Spine::from(Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(kv, pts, None).unwrap(),
+        )))
+    }
+
+    /// Row `PF7282` (review 1233D): a joint put on a knot takes the speeds and tangents there, and
+    /// stays where the join would not hold there, both ways along the spine and with the line
+    /// joined run either way.
+    #[test]
+    fn a_joint_on_a_knot_joins_as_the_curves_do_there() {
+        for (after, along) in [(true, true), (true, false), (false, true), (false, false)] {
+            let x = if along { 1.0 } else { -1.0 };
+            let line = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(x, 0.0, 0.0)).unwrap();
+            let joined = |h: f64, f: f64, b: f64, most: f64| {
+                ending(h, f, b, after)
+                    .joined(after, 0.0, Curve::Line(line), 0.0, after == along, 1e-5)
+                    .unwrap()
+                    .last_joint_on_break(after, most)
+            };
+            let knot = |h: f64| if after { -h } else { h };
+            let sides = |s: &Spine| {
+                let j = s.joints()[0];
+                [Approach::Below, Approach::Above].map(|a| s.jet::<1>(j, a).d[0])
+            };
+            // twice as fast at the knot as at the end: the scale is the knot's
+            let s = joined(2e-7, 1.0, 0.0, 2e-5);
+            assert_eq!(s.joints(), [knot(2e-7)], "{after} {along}");
+            let [a, b] = sides(&s);
+            assert!((a - b).length() < 1e-9, "{after} {along}: {a:?} {b:?}");
+            // tangent at the end and turned by 0.001 at the knot: the joint stays
+            for h in [2e-7, 5e-7] {
+                let s = joined(h, 0.0, 1e-3, 2e-5);
+                assert_eq!(s.joints(), [0.0], "{after} {along} {h}");
+                let [a, b] = sides(&s);
+                assert!((a - b).length() < 1e-9, "{after} {along} {h}: {a:?} {b:?}");
+            }
+            // the same turn allowed: it moves
+            assert_eq!(joined(2e-7, 0.0, 1e-3, 2e-3).joints(), [knot(2e-7)]);
+            // a knot within the zone by the end's speed, 1.35e-6 along the curve: it stays
+            assert_eq!(joined(9e-7, 1.0, 0.0, 2e-5).joints(), [0.0]);
+        }
+    }
+
+    // Three lines end to end along x, the middle one `5e-7` long: neither has a knot, and the only
+    // break near the last joint is the joint at the other end, which is not a place for it.
+    #[test]
+    fn a_joint_is_not_put_on_the_joint_at_the_other_end() {
+        let line = || Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap());
+        for after in [true, false] {
+            let t = if after { 5e-7 } else { -5e-7 };
+            let s = Spine::from(line())
+                .joined(!after, 0.0, line(), 0.0, !after, 1e-6)
+                .unwrap()
+                .joined(after, t, line(), t, after, 1e-6)
+                .unwrap();
+            assert_eq!(s.joints().len(), 2, "{after}");
+            assert_eq!(s.clone().last_joint_on_break(after, 1e-5), s, "{after}");
         }
     }
 
@@ -1211,7 +1434,7 @@ mod tests {
             let n = scx_nurbs::NurbsCurve::new(kv.clone(), p, Some(w)).unwrap();
             Curve::Nurbs(Arc::new(n))
         };
-        let (sn, c) = scx_num::fmath::sin_cos(1e-5);
+        let (sn, c) = fmath::sin_cos(1e-5);
         for after in [true, false] {
             // travelling towards the piece past the top, away from it past the bottom
             let along = Vec3::new(c, sn, 0.0) * if after { 1.0 } else { -1.0 };

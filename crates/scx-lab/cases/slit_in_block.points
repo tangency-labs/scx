@@ -121,8 +121,7 @@ point run_on
   expect match
 
 point run_on_nurbs
-  note NURBS twin of run_on: s 3 > e 2: D59's plane runs on and cuts the side face (lowered to z 9); 11280 - 60*(3^2 - (3-2)^2/2) = 10770 (exact). With geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 3 (PF6003).
-  row PF6003
+  note NURBS twin of run_on: s 3 > e 2: D59's plane runs on and cuts the side face (lowered to z 9); 11280 - 60*(3^2 - (3-2)^2/2) = 10770 (exact).
   mode sample
   param H 10.0
   param L 60.0
@@ -136,10 +135,7 @@ point run_on_nurbs
   param s 3.0
   param w 3.0
   pin {"area":4143.264068711927,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10770.0}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6003 verdict right=analytic
-  equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both.
+  expect match
 
 point run_on_prove
   note run_on under Prove: 10770 (exact).
@@ -159,8 +155,7 @@ point run_on_prove
   expect match
 
 point run_on_prove_nurbs
-  note NURBS twin of run_on_prove: run_on under Prove: 10770 (exact). With geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 3 (PF6003).
-  row PF6003
+  note NURBS twin of run_on_prove: run_on under Prove: 10770 (exact).
   mode prove
   param H 10.0
   param L 60.0
@@ -174,10 +169,7 @@ point run_on_prove_nurbs
   param s 3.0
   param w 3.0
   pin {"area":4143.26406871193,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10770.0}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6003 verdict right=analytic
-  equivalence required the box's NURBS twin is the same solid as the analytic block, so the chamfer must give the same body on both.
+  expect match
 
 point blind_only
   note Blind slit, ends 3 from the end faces, no blend: 12000 - 54*3*4 = 11352.

@@ -31,6 +31,13 @@
 //! kept only where that proof comes within it, and a net surely farther is refused. A path
 //! sweep's net whose bound is not finite has nothing to prove and is written as before.
 //!
+//! A path sweep's wall may run on past its path's ends (row PF7718, format 31: a round or a
+//! chamfer along a side edge carries the walls beside it on, by [`Sweep::run_on`]'s rule).
+//! Its range of `u` is then wider than the path, and is stated once, by the net: a net's
+//! domain is its sweep's box to the bit. The reader runs the path on to the net's domain,
+//! then proves the net against that definition as any other. One whose bound is not finite
+//! would be written with no net to state its range, and is refused.
+//!
 //! Earlier versions wrote a path sweep as its definition alone (the tag `path`), fitted again
 //! on read, and a placed one (the tag `placed_path`, row `PF1484`) as that record, then the
 //! placement and the placed net and its bound. Both still read, neither is written while the
@@ -259,7 +266,16 @@ fn net_form(q: &Procedural) -> bool {
     let Ok((read, at)) = take_path_definition(&mut r, 0) else {
         return false;
     };
+    // the range of `u` is the net's, as `take_sweep` reads it
+    let Ok(read) = read.run_on(net_turn(q.net())) else {
+        return false;
+    };
     read == unplaced && same_bits(&at, &place)
+}
+
+/// The range of `u` a net form states: its net's domain.
+fn net_turn(net: &NurbsSurface<3>) -> Extent1d {
+    net.domain().x_interval()
 }
 
 /// Whether two maps are the same to the bit.
@@ -308,7 +324,9 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
 fn put_sweep<S: Sink>(w: &mut S, s: &Sweep, q: &Procedural) -> Result<(), WriteError> {
     let screw = match s.motion() {
         Motion::Screw(screw) => screw,
-        Motion::Path(m) if !m.flipped() => {
+        // these tags state no range of `u`: a path run on past its ends would read back
+        // narrower than it is, so it falls to the refusal below
+        Motion::Path(m) if !m.flipped() && m.on_path() => {
             put_generator(w, s)?;
             if *m.place() == Affine::IDENTITY {
                 return put_path(w, m, MotionTag::Path);
@@ -508,8 +526,9 @@ fn take_sweep<R: Source>(r: &mut R, at: usize) -> Result<(Procedural, bool), Rea
                     },
                 ));
             }
-            let sweep =
-                Sweep::from_generator(&generator, range, Motion::Path(m)).map_err(refused)?;
+            let sweep = Sweep::from_generator(&generator, range, Motion::Path(m))
+                .and_then(|s| s.run_on(net_turn(&net)))
+                .map_err(refused)?;
             return Procedural::path_written(&sweep, place, net, stated, ended)
                 .map(|p| (p, true))
                 .map_err(refused);

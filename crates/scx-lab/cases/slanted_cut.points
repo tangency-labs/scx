@@ -122,7 +122,7 @@ point body_across_base_nurbs
   pin {"area":2342.8500775962725,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":3557.263436721952}
   expect match
   twin scx PF6548 faces:3/4 right=undecided
-  equivalence required the same cut of the same cone, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and the twin has one more face, as the pin has in both forms (PF6548; cause not checked)
+  equivalence required the same cut of the same cone, so the NURBS twin is the same solid with the same faces to pick; equal merged patch counts, different raw face counts, the twin one more, as the pin has in both forms (PF6548; cause not checked)
 
 point round_1_across_base
   note Both edges rounded 1: 3345.5949 by the rounds' integral. Refused under Sample until 12-22 at 0.5, 1, 1.5 and 2, not at the sizes beside them.
@@ -596,8 +596,7 @@ point flat_left_rim_round_4_5_nurbs
   equivalence required the two hold the same faces, so the blend is one solid
 
 point flat_left_low_round_1
-  note The rim's and the crease's bands cross where both touch the slanted face, on the border of both; the intersector refuses it. Volume by an integral apart from either kernel: 17956.928139.
-  row PF7255
+  note The rim's and the crease's bands cross where both touch the slanted face, on the border of both. Volume by an integral apart from either kernel: 17956.928139. Under Prove it is still refused (PF7255).
   mode sample
   param angle 20.0
   param blend round
@@ -609,11 +608,10 @@ point flat_left_low_round_1
   param seam 0.0
   param t 0.3
   pin {"area":null,"kind":"pin","name":"ContinuesInto","node":6,"outcome":"ContinuesInto","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_whole_rim","node":6,"outcome":"blend_whole_rim","rank":0,"volume":null}
+  expect ahead
 
 point flat_left_low_round_1_nurbs
-  note NURBS twin of flat_left_low_round_1: The rim's and the crease's bands cross where both touch the slanted face, on the border of both; the intersector refuses it. Volume by an integral apart from either kernel: 17956.928139.
+  note NURBS twin of flat_left_low_round_1: The rim's and the crease's bands cross where both touch the slanted face, on the border of both. Volume by an integral apart from either kernel: 17956.928139.
   row PF7257
   mode sample
   param angle 20.0
@@ -628,10 +626,11 @@ point flat_left_low_round_1_nurbs
   pin {"area":null,"kind":"pin","name":"ContinuesInto","node":6,"outcome":"ContinuesInto","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":6,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  twin scx PF7257 verdict right=analytic
+  equivalence required the two hold the same faces, so the blend is one solid
 
 point flat_left_round_12
-  note The trace reads the band on planes square to the picked edge, which past a ball of about 11 no longer meet it once each at the ellipse's tight ends. A limit of the method: the shape goes on to 15.93.
-  row PF7256
+  note The ball is past the tightest bend of the ellipse (about 11), where planes square to the picked edge no longer meet the band once each: it is traced on the ball's centre ellipse. The shape goes on to 15.93. Volume by an integral apart from either kernel: 18304.105903.
   mode sample
   param angle 20.0
   param blend round
@@ -643,11 +642,10 @@ point flat_left_round_12
   param seam 0.0
   param t 0.3
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_whole_rim","node":6,"outcome":"blend_whole_rim","rank":0,"volume":null}
+  expect ahead
 
 point flat_left_round_12_nurbs
-  note NURBS twin of flat_left_round_12: The trace reads the band on planes square to the picked edge, which past a ball of about 11 no longer meet it once each at the ellipse's tight ends. A limit of the method: the shape goes on to 15.93.
+  note NURBS twin of flat_left_round_12: The ball is past the tightest bend of the ellipse (about 11), where planes square to the picked edge no longer meet the band once each: it is traced on the ball's centre ellipse. The shape goes on to 15.93. Volume by an integral apart from either kernel: 18304.105903.
   row PF7257
   mode sample
   param angle 20.0
@@ -662,10 +660,11 @@ point flat_left_round_12_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":6,"outcome":"blend_via_setback","rank":0,"volume":null}
+  twin scx PF7257 verdict right=analytic
+  equivalence required the two hold the same faces, so the blend is one solid
 
 point flat_left_chamfer_6
   note As flat_left_round_12, its ball 11.955. The shape goes on to 6.388. Volume by an integral apart from either kernel: 17088.498470.
-  row PF7256
   mode sample
   param angle 20.0
   param blend chamfer
@@ -677,8 +676,7 @@ point flat_left_chamfer_6
   param seam 0.0
   param t 0.3
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_whole_rim","node":6,"outcome":"blend_whole_rim","rank":0,"volume":null}
+  expect ahead
 
 point flat_left_chamfer_6_nurbs
   note NURBS twin of flat_left_chamfer_6: As flat_left_round_12, its ball 11.955. The shape goes on to 6.388. Volume by an integral apart from either kernel: 17088.498470.
@@ -696,10 +694,11 @@ point flat_left_chamfer_6_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_corner","node":6,"outcome":"blend_corner","rank":0,"volume":null}
+  twin scx PF7257 verdict right=analytic
+  equivalence required the two hold the same faces, so the blend is one solid
 
 point flat_left_cylinder_round_2_27
-  note A cylinder with its seam exactly at the crease's end: cutting the ring by the flat's plane gives the wall both an inside and an outside seed. Moved 0.01 degrees or 0.01 mm it builds. Volume by an integral apart from either kernel: 12338.291078.
-  row PF7317
+  note A cylinder with its seam exactly at the crease's end: the flat's plane meets the ring's band in a second, short branch beside the seam. Volume by an integral apart from either kernel: 12338.291078.
   mode sample
   param angle 20.0
   param blend round
@@ -711,11 +710,10 @@ point flat_left_cylinder_round_2_27
   param seam 0.0
   param t 0.3
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_whole_rim","node":6,"outcome":"blend_whole_rim","rank":0,"volume":null}
+  expect ahead
 
 point flat_left_cylinder_round_2_27_nurbs
-  note NURBS twin of flat_left_cylinder_round_2_27: A cylinder with its seam exactly at the crease's end: cutting the ring by the flat's plane gives the wall both an inside and an outside seed. Moved 0.01 degrees or 0.01 mm it builds. Volume by an integral apart from either kernel: 12338.291078.
+  note NURBS twin of flat_left_cylinder_round_2_27: A cylinder with its seam exactly at the crease's end: the flat's plane meets the ring's band in a second, short branch beside the seam. Volume by an integral apart from either kernel: 12338.291078.
   row PF7257
   mode sample
   param angle 20.0
@@ -730,3 +728,5 @@ point flat_left_cylinder_round_2_27_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":6,"outcome":"blend_via_setback","rank":0,"volume":null}
+  twin scx PF7257 verdict right=analytic
+  equivalence required the two hold the same faces, so the blend is one solid

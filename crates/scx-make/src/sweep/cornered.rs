@@ -30,18 +30,23 @@
 //!   `non_coplanar_arc_corner_trims_cleanly_along_corner_axis`). Past a half turn an arc
 //!   comes back round into its lead's strip, and the cutter is kept short of the arc's far
 //!   end where the arc sweeps every point the lead holds beyond it
-//!   ([`Section::short_of_far_end`], PF3571), and every mitre's cut is kept to the joint's
-//!   half of its own arc ([`Section::joint_half`]), so a mitre takes nothing of the run's
-//!   far side. A run going on through a corner past the one it is cut at keeps each mitre's
+//!   ([`Section::short_of_far_end`], PF3571), and every mitre's cut next to an
+//!   arc turning in the corner's own plane is kept to the joint's half of that arc
+//!   ([`Section::joint_half`]), so there a mitre takes nothing of the run's far side. A run going on through a corner past the one it is cut at keeps each mitre's
 //!   cut to its own piece's side of the plane halving that joint (`kept_to`, sweep-review-1
 //!   FIX 1): the box's face on one mitre plane reaches across the next mitre into the other
 //!   piece's sweep (the sector's arc ends' mitres past its apex); a piece split by where a
 //!   closed path starts (two lines, or two arcs of one circle, `one_piece`) is one piece
 //!   here. Where a corner's mitre line misses the circle the section's nearest point sweeps
-//!   about an arc of more than a half turn, the section reaches that arc's axis, a mitre
-//!   cut leans too far across that joint's plane to be kept to its side, or a mitre cut
-//!   would reach a third piece's sweep where that piece keeps it (on its side of its own
-//!   ends' planes, by more than the zone), the mitre does not say how far it cuts: that
+//!   about an arc of more than a half turn, the section reaches that arc's axis, or a mitre
+//!   cut would reach a third piece's sweep where that piece keeps it (on its side of its own
+//!   ends' planes, by more than a touch), the mitre does not say how far it cuts. The cutter
+//!   only rules such a piece out: whether it is reached is the section's own answer against
+//!   the mitre plane ([`super::touch`], PF6845: a disc on a line and a bend, mitred at the
+//!   bend's far end about an axis along the line, reaches the line from a diameter of
+//!   `sqrt 2` bend radii, not from where the box's padding does), and a piece past the cut
+//!   corner at the run's other end is asked too, where the cutter cannot be kept to that
+//!   corner's plane (PF6806: a kink of 2.3e-5 rad between the line and the bend). Then that
 //!   corner keeps its leads' parts past the plane, the swept points and its outer wedge,
 //!   decided before any sweep and named by a `CornerNotMitred` warning
 //!   ([`Section::mitre_misses_inner_circle`], PF3722). The route is decided before any run
@@ -145,11 +150,12 @@ use super::bent;
 use super::ends::{kept, taken};
 use super::gap;
 use super::started;
+use super::touch::Route;
 use super::walls::{self, CornerFaces, Profile, SweepFaces, reach, renamed};
 use crate::Made;
 use crate::block::block;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
-use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Station, Stop, frames};
+use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Station, Stop, corner_turn, frames};
 use crate::revolve::Wall;
 use crate::sheet::sheet;
 
@@ -1105,6 +1111,27 @@ impl Section<'_> {
         (self.origin - from).dot(d) + reach(self.outer, (self.x.dot(d), self.y.dot(d)), self.zone)
     }
 
+    /// How far the section, placed at the start of `piece`, stands off square to it along its
+    /// tangent, before or behind: its hulls ([`Section::band`], [`Section::arc_hulls`]) end
+    /// square to a line, and to an arc where this is within the zone, so its sweep may stand
+    /// out of them by as much. Without bound for a piece of no direction.
+    fn lean(&self, piece: &Piece) -> f64 {
+        let (at, along) = match *piece {
+            Piece::Line { from, to } => (from, to - from),
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                ..
+            } => (start, axis.as_vec().cross(start - centre)),
+            Piece::Helix { .. } => return f64::INFINITY,
+        };
+        along.normalized().map_or(f64::INFINITY, |t| {
+            let t = t.as_vec();
+            self.reach(at, t).max(self.reach(at, -t)).max(0.0)
+        })
+    }
+
     /// How far a run goes on straight past the cut corner `m` (SolidCraft's
     /// `corner_mitre_lead`): `behind / cos(angle / 2)` takes the section's point farthest
     /// short of the mitre plane to it, with SolidCraft's margin, a tenth more and a
@@ -1824,6 +1851,44 @@ fn prisms_apart(a: (Vec<Point3>, Vec<Vec3>), b: (Vec<Point3>, Vec<Vec3>), zone: 
         let ((alo, ahi), (blo, bhi)) = (span(&ca, k), span(&cb, k));
         ahi < blo - zone || bhi < alo - zone
     })
+}
+
+/// Whether the hull `b` is apart from the cutter `a` by more than the rounding of the places
+/// both are read in: so near a cutter's face, on its mitre plane, only the section tells
+/// (`super::touch`, PF6845). A corner is a place and three products, a span three more, each
+/// of some units in the last place of the greatest coordinate: 64 of them hold all. `lean` is
+/// how far the sweep may stand out of its hull ([`Section::lean`]).
+fn clear_of(a: &Hull, b: Hull, lean: f64) -> bool {
+    let far = a.0.iter().chain(&b.0).fold(0.0_f64, |m, p| {
+        m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())
+    });
+    prisms_apart(a.clone(), b, 64.0 * f64::EPSILON * far + lean)
+}
+
+/// What the frames of closed `path` turn by the way round, back at the start of its first piece:
+/// its pieces and corners, the closing joint read by the path's own rule as [`Path::alike`]
+/// reads it in a run that goes on through it.
+///
+/// # Errors
+///
+/// A [`Defect`] for a path whose stations do not place; [`Refusal::Path`] for one that doubles
+/// back where it closes, as the walls refuse it.
+fn turn_round(path: &Path) -> Result<Rotation, MakeError> {
+    let end = frames(path, &[Stop::At(1.0)]).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
+    let end = end.first().ok_or(MakeError::Defect(Defect::Interval))?;
+    let (first, _, _) = path
+        .joints()
+        .next()
+        .ok_or(MakeError::Defect(Defect::Interval))?;
+    let start = first
+        .tangents()
+        .ok_or(MakeError::Defect(Defect::Interval))?
+        .0;
+    if (start.as_vec() - end.tangent.as_vec()).length() <= path.smooth() {
+        return Ok(end.turn);
+    }
+    let (_, turn, _) = corner_turn(end.tangent, start, end.at, 0)?;
+    Ok(turn.after(&end.turn))
 }
 
 /// One run: its given pieces in order, the corner it leaves and the one it arrives at.
@@ -2571,23 +2636,28 @@ fn swept(
         } => Some((centre, axis, angle)),
         Piece::Line { .. } | Piece::Helix { .. } => None,
     };
-    // a given piece's sweep (piece `i`, placed at its station) held in convex prisms, as
+    // a given piece's sweep, the section `sec` at its start, held in convex prisms, as
     // [`prisms_apart`] takes them: a line's band across `u`, an arc's annulus sectors
-    let sweep_hulls =
-        |i: usize, piece: &Piece, u: Vec3, through: bool| -> Result<Vec<Hull>, MakeError> {
-            let st = stations.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
-            let sec = section((st.at, st.turn.apply(x), st.turn.apply(y)));
-            Ok(match *piece {
-                Piece::Line { from, to } => sec.band(from, to, u).into_iter().collect(),
-                Piece::Arc {
-                    centre,
-                    axis,
-                    start,
-                    angle,
-                } => sec.arc_hulls(centre, axis, start, angle, through),
-                Piece::Helix { .. } => Vec::new(),
-            })
-        };
+    let sweep_hulls = |sec: &Section<'_>, piece: &Piece, u: Vec3, through: bool| -> Vec<Hull> {
+        match *piece {
+            Piece::Line { from, to } => sec.band(from, to, u).into_iter().collect(),
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => sec.arc_hulls(centre, axis, start, angle, through),
+            Piece::Helix { .. } => Vec::new(),
+        }
+    };
+    let round = path.is_closed(res);
+    let before = |i: usize| i.checked_sub(1).or_else(|| round.then(|| n - 1));
+    let after = |i: usize| (i + 1 < n).then_some(i + 1).or_else(|| round.then_some(0));
+    let route_asked = Route::of(path, round, outer, (plane.origin(), x, y));
+    // what a run on through the close of a closed path turns by the way round, back at the
+    // start: such a run sweeps each piece past the close with the section turned so before the
+    // piece's own station turns it
+    let way_round = if round { Some(turn_round(path)?) } else { None };
     // each run's route (its leads and given pieces), frame, whether it sweeps by sides, and its
     // cutters, for every run before any is swept: a run refused for its cutters
     // ([`bent::tight`]) costs no sweep
@@ -2699,10 +2769,92 @@ fn swept(
                     } else {
                         joint_bound(&p.given, own.1, false)
                     };
-                    if let Some(plane) = neighbour {
+                    // whether the cut `part` takes any of the given piece `i`'s sweep: the
+                    // cutter only rules a piece out, the section against the mitre plane
+                    // itself decides (PF6845: the box's padding is no part of the shape)
+                    let past = if exit { m.frame()?.0 } else { -m.frame()?.0 };
+                    let joint = if exit {
+                        p.run.pieces.last().copied().and_then(after)
+                    } else {
+                        p.run.pieces.first().copied()
+                    };
+                    let crosses = |i: usize| joint.is_none_or(|j| route_asked.reaches(i, j, exit));
+                    let reached = |i: usize, part: &[Point2]| -> Result<bool, MakeError> {
+                        let Some((q, _)) = pieces.get(i) else {
+                            return Ok(false);
+                        };
+                        let cut = prism(&c.frame, part, c.height);
+                        // a line's band is square to it: across the corner's axis, or, where the line
+                        // runs along that axis, across the mitre plane
+                        let axis = c.frame.z().as_vec();
+                        let across = match *q {
+                            Piece::Line { from, to } => {
+                                let t = (to - from)
+                                    .normalized()
+                                    .map_or(Vec3::ZERO, UnitVec3::as_vec);
+                                let square = |v: Vec3| v - t * t.dot(v);
+                                let (u, n) = (square(axis), square(past));
+                                let most = if u.length() >= n.length() { u } else { n };
+                                most.normalized().map_or(axis, UnitVec3::as_vec)
+                            }
+                            _ => axis,
+                        };
+                        // a hull that may be into the cutter at all is not ruled out: the
+                        // section says whether it only touches. The runs are not settled yet,
+                        // so each way the piece may be swept is held: as the profile's plane is
+                        // carried to it, and round the close of a closed path; the plane itself
+                        // may stand `offset` off the path
+                        let st = stations.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
+                        let near = |(x, y): (Vec3, Vec3)| {
+                            let sec = section((st.at, st.turn.apply(x), st.turn.apply(y)));
+                            let off = sec.lean(q) + offset;
+                            sweep_hulls(&sec, q, across, by_sides)
+                                .into_iter()
+                                .any(|h| !clear_of(&cut, h, off))
+                        };
+                        let turned = way_round.map(|w| (w.apply(x), w.apply(y)));
+                        Ok((near((x, y)) || turned.is_some_and(near)) && crosses(i))
+                    };
+                    // the piece the run's own piece meets at its other end, in this run or past
+                    // the cut corner there (PF6806: a kink of 2.3e-5 rad where a line meets a
+                    // bend cuts the path, and hides no piece from this mitre)
+                    let (own_end, side) = if exit { (own.0, 0) } else { (own.1, 1) };
+                    let [first, last] = piece_bounds(&p.given, own_end, p.entry, p.exit);
+                    if let Some(plane) = if exit { first } else { last } {
                         match kept_to(&whole, &c, &m, exit, plane, zone)? {
-                            Some(kept) => whole = kept,
-                            None => undefined = true,
+                            // past a cut corner the run ends on that corner's mitre already
+                            Some(kept) if neighbour.is_some() => whole = kept,
+                            Some(_) => {}
+                            // the cutter cannot follow that plane: whole, unless it takes some
+                            // of what lies past it, a split piece counted whole
+                            None => {
+                                let step = |i: usize| if side == 0 { before(i) } else { after(i) };
+                                let own_at = |k: usize| p.run.pieces.get(k).copied();
+                                let mut at = own_at(own_end).and_then(step);
+                                for _ in 0..n {
+                                    let Some(i) = at else { break };
+                                    if (own.0..=own.1).any(|k| own_at(k) == Some(i)) {
+                                        break;
+                                    }
+                                    let helix =
+                                        matches!(pieces.get(i), Some((Piece::Helix { .. }, _)));
+                                    if helix || reached(i, &whole)? {
+                                        undefined = true;
+                                        break;
+                                    }
+                                    let on = step(i);
+                                    let (a, b) = if side == 0 {
+                                        (on, Some(i))
+                                    } else {
+                                        (Some(i), on)
+                                    };
+                                    let piece = |j: Option<usize>| pieces.get(j?).map(|q| q.0);
+                                    at = match (piece(a), piece(b)) {
+                                        (Some(a), Some(b)) if one_piece(&a, &b, zone) => on,
+                                        _ => None,
+                                    };
+                                }
+                            }
                         }
                     }
                     // and it may meet no other piece's sweep of the run where that piece
@@ -2729,12 +2881,7 @@ fn swept(
                             else {
                                 continue;
                             };
-                            let cut = prism(&c.frame, &part, c.height);
-                            let i = p.run.pieces.get(k).copied().unwrap_or(s);
-                            if sweep_hulls(i, other, c.frame.z().as_vec(), by_sides)?
-                                .into_iter()
-                                .any(|h| !prisms_apart(cut.clone(), h, -zone))
-                            {
+                            if reached(p.run.pieces.get(k).copied().unwrap_or(s), &part)? {
                                 undefined = true;
                                 break;
                             }
@@ -2884,7 +3031,7 @@ fn swept(
                     let hulls = if by_sides && matches!(piece, Piece::Arc { .. }) {
                         Vec::new()
                     } else {
-                        sweep_hulls(i, piece, c.frame.z().as_vec(), false)?
+                        sweep_hulls(&sec, piece, c.frame.z().as_vec(), false)
                     };
                     let meets = |cut: &(Vec<Point3>, Vec<Vec3>)| {
                         hulls
@@ -4091,6 +4238,244 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
+
+    /// The cutter's face lies on its mitre plane, so what is a hair past the plane is a hair
+    /// into the cutter: 2.5e-10 of it is lost to the coordinates' rounding on these planes some
+    /// ten million mm out, and there the cutter may not rule the piece out before the section is
+    /// asked (PF6845). Each: the plane's normal in y and z, a point of it from the line's start
+    /// in y and z (exact as stored), the line's start.
+    #[test]
+    fn a_piece_a_hair_into_a_cutter_far_out_is_not_ruled_out() {
+        type Case = ([f64; 2], [f64; 2], [f64; 3]);
+        let cases: [Case; 16] = [
+            (
+                [24.0, 32.0],
+                [67.0, 64.0],
+                [
+                    -6_099_116.788_756_438,
+                    5_930_503.392_025_411,
+                    6_967_114.605_203_226,
+                ],
+            ),
+            (
+                [24.0, 9.0],
+                [95.0, 20.0],
+                [
+                    416_072.280_905_552_2,
+                    -3_513_405.543_431_682_5,
+                    -2_787_679.819_590_348,
+                ],
+            ),
+            (
+                [6.0, 14.0],
+                [13.0, 29.0],
+                [
+                    2_832_993.709_126_385,
+                    -7_311_054.372_071_619,
+                    -7_346_279.998_366_309,
+                ],
+            ),
+            (
+                [31.0, 19.0],
+                [63.0, 39.0],
+                [
+                    3_365_303.673_861_019_3,
+                    5_907_583.843_382_75,
+                    7_478_690.894_035_157,
+                ],
+            ),
+            (
+                [12.0, 16.0],
+                [47.0, 54.0],
+                [
+                    -634_488.892_873_071_1,
+                    -7_994_819.013_307_881,
+                    -7_857_552.004_165_087,
+                ],
+            ),
+            (
+                [6.0, 12.0],
+                [30.0, 75.0],
+                [
+                    -3_284_510.787_220_423,
+                    -8_101_005.904_267_48,
+                    -7_598_309.343_364_393,
+                ],
+            ),
+            (
+                [36.0, 8.0],
+                [97.0, 14.0],
+                [
+                    -6_024_888.314_158_699,
+                    -8_337_775.602_613_149,
+                    -5_353_622.212_061_362,
+                ],
+            ),
+            (
+                [11.0, 30.0],
+                [73.0, 12.0],
+                [
+                    2_547_173.221_165_672,
+                    2_575_686.448_041_016_2,
+                    8_394_434.474_771_604,
+                ],
+            ),
+            (
+                [37.0, 26.0],
+                [12.0, 73.0],
+                [
+                    -2_301_730.475_333_261_3,
+                    8_500_787.264_177_71,
+                    3_980_998.106_198_199,
+                ],
+            ),
+            (
+                [49.0, 48.0],
+                [5.0, 29.0],
+                [
+                    253_300.668_450_986_97,
+                    3_106_024.795_044_955,
+                    4_262_957.769_600_857,
+                ],
+            ),
+            (
+                [21.0, 42.0],
+                [96.0, 77.0],
+                [
+                    -553_580.463_801_277_8,
+                    8_552_954.204_958_744,
+                    7_334_319.116_477_825,
+                ],
+            ),
+            (
+                [37.0, 57.0],
+                [86.0, 88.0],
+                [
+                    -6_132_011.531_142_054,
+                    -5_334_645.853_812_892,
+                    -8_580_154.584_744_442,
+                ],
+            ),
+            (
+                [48.0, 8.0],
+                [82.0, 79.0],
+                [
+                    596_647.000_403_547_7,
+                    -8_587_009.976_265_224,
+                    -1_737_127.595_158_247_3,
+                ],
+            ),
+            (
+                [1.0, 41.0],
+                [12.0, 7.0],
+                [
+                    4_429_624.069_647_063,
+                    1_012_119.011_668_846,
+                    -8_619_132.141_232_05,
+                ],
+            ),
+            (
+                [21.0, 53.0],
+                [65.0, 74.0],
+                [
+                    -1_579_313.546_072_613_4,
+                    -8_699_827.518_414_965,
+                    -7_023_940.559_404_638,
+                ],
+            ),
+            (
+                [54.0, 60.0],
+                [91.0, 83.0],
+                [
+                    321_346.839_270_344,
+                    8_718_683.633_341_01,
+                    7_263_406.877_171_915,
+                ],
+            ),
+        ];
+        let kept = cases.map(|([a, b], [y, z], [x0, y0, z0])| {
+            let from = Point3::new(x0, y0, z0);
+            let off = Vec3::new(0.0, y, z);
+            let n = Vec3::new(0.0, a, b).normalized().unwrap().as_vec();
+            let disc = [Segment::circle(
+                Point2::new(0.0, 0.0),
+                (a * y + b * z) / fmath::hypot(a, b) + 2.5e-10,
+                scx_num::frame::Sense::Forward,
+            )];
+            let sec = Section {
+                outer: &disc,
+                origin: from,
+                x: Vec3::Y,
+                y: Vec3::Z,
+                zone: 1e-5,
+            };
+            // the plane's normal is the box's width, the line its height
+            let face = Frame::new(from + off, Vec3::X, n).unwrap();
+            let past = [(0.0, -200.0), (90.0, -200.0), (90.0, 200.0), (0.0, 200.0)]
+                .map(|(x, y)| Point2::new(x, y));
+            let band = sec.band(from, from + Vec3::X * 100.0, n).unwrap();
+            !clear_of(&prism(&face, &past, 100.0), band, 0.0)
+        });
+        assert_eq!(kept, [true; 16]);
+    }
+
+    /// A disc of 20 leaning 8e-9 at the free start of a line and of a bend stands 1.6e-7 out of
+    /// hulls that end square to them: a cutter's face 8e-8 out is not ruled out by the hulls,
+    /// one 2e-7 out is (the review's 1230P).
+    #[test]
+    fn a_leaning_section_past_its_hull_is_not_ruled_out() {
+        let (sin, cos) = fmath::sin_cos(8e-9);
+        let disc = [Segment::circle(
+            Point2::new(0.0, 0.0),
+            20.0,
+            scx_num::frame::Sense::Forward,
+        )];
+        let sec = Section {
+            outer: &disc,
+            origin: Point3::ORIGIN,
+            x: Vec3::new(-sin, cos, 0.0),
+            y: Vec3::Z,
+            zone: 1e-5,
+        };
+        let line = Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(100.0, 0.0, 0.0),
+        };
+        let (centre, axis) = (Point3::new(0.0, 100.0, 0.0), UnitVec3::Z);
+        let bend = Piece::Arc {
+            centre,
+            axis,
+            start: Point3::ORIGIN,
+            angle: core::f64::consts::FRAC_PI_2,
+        };
+        let band = sec.band(Point3::ORIGIN, Point3::new(100.0, 0.0, 0.0), Vec3::Z);
+        let sectors = sec.arc_hulls(
+            centre,
+            axis,
+            Point3::ORIGIN,
+            core::f64::consts::FRAC_PI_2,
+            false,
+        );
+        // the cutter's face square to the path, `out` before its start, all else behind it
+        let kept = |hulls: &[Hull], lean: f64, out: f64| {
+            let face = Frame::new(Point3::new(-out, 0.0, -50.0), Vec3::Z, -Vec3::X).unwrap();
+            let past = [(0.0, -200.0), (90.0, -200.0), (90.0, 200.0), (0.0, 200.0)]
+                .map(|(x, y)| Point2::new(x, y));
+            let cut = prism(&face, &past, 100.0);
+            hulls.iter().any(|h| !clear_of(&cut, h.clone(), lean))
+        };
+        for (piece, hulls) in [
+            (line, band.into_iter().collect::<Vec<_>>()),
+            (bend, sectors),
+        ] {
+            let lean = sec.lean(&piece);
+            assert!((lean - 1.6e-7).abs() < 1e-14, "{lean}");
+            assert!(kept(&hulls, lean, 8e-8), "{piece:?}");
+            assert!(!kept(&hulls, lean, 2e-7), "{piece:?}");
+            // the hulls alone lose it
+            assert!(!kept(&hulls, 0.0, 8e-8), "{piece:?}");
+        }
+    }
 
     fn boxed(at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Made<crate::BlockFaces> {
         let frame = Frame::new(

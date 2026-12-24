@@ -24,9 +24,11 @@
 //! Where to look is read from samples; what is found is proved.
 //!
 //! **Not there.** Where one orientation is proved nowhere to cover a disc wider than the zone
-//! ([`super::planar`], paths) there is no such pair: [`Overlap::Shallow`]. Neither proved is
-//! [`Overlap::Open`]; that includes a sheet both of whose orientations are wide and lie beside
-//! each other, which is a surface with a pinch and not one that lies over itself.
+//! ([`super::planar`], paths) there is no such pair: [`Overlap::Shallow`]. Nor is there where
+//! that holds of the pieces of one orientation whose images may meet those of the other: a
+//! branch over a disc the other covers lies in them. That is [`Overlap::Beside`]: a sheet whose
+//! two sides are wide and lie beside each other, a pinch, or one that turns back by less than the
+//! zone where only a part of it is asked. Neither found nor excluded is [`Overlap::Open`].
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -35,9 +37,10 @@ use scx_num::fmath::atan2;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
+use super::cell::{Shadow, other};
 use super::planar::{
-    Lines, MAX_PIECES, MAX_SEGMENT_SPLITS, Piece, Segment, Stretch, TrimSide, Turn, axes, boundary,
-    charge, flattened, met, other, shallow,
+    Lines, MAX_SEGMENT_SPLITS, Piece, Segment, Stretch, TrimSide, Turn, axes, boundary, charge,
+    flattened, met, shallow, shallow_across,
 };
 use crate::{NurbsSurfaceError, ParamAxis, Result};
 
@@ -53,6 +56,10 @@ pub(super) struct Ask<'a> {
     pub(super) n: Vec3,
     pub(super) zone: f64,
     pub(super) stop: &'a Stop,
+    /// The most pieces examined past those given.
+    pub(super) pieces: usize,
+    /// Whether to ask [`Overlap::Beside`].
+    pub(super) beside: bool,
 }
 
 /// The answer.
@@ -61,6 +68,8 @@ pub(super) enum Overlap {
     Shallow,
     /// One disc is covered by both; about these two points, rounded after the proof.
     Folds([Point2; 2]),
+    /// Both may be, but where the two lie over each other one is nowhere wider than the zone.
+    Beside,
     Open,
 }
 
@@ -86,7 +95,7 @@ pub(super) fn overlap(
     side: &mut dyn FnMut(Extent2d) -> TrimSide,
     budget: &mut Budget,
 ) -> Result<Overlap> {
-    let limit = open.len() + 2 * MAX_PIECES;
+    let limit = open.len() + ask.pieces;
     let mut examined = 0;
     let (mut along, mut against): (Vec<Piece>, Vec<Piece>) = (Vec::new(), Vec::new());
     // pieces of one orientation that meet the trims, parted once there is some of the other
@@ -99,7 +108,7 @@ pub(super) fn overlap(
             examined += 1;
             charge(budget, 1)?;
             if !piece.inside {
-                match piece.around(piece.at()).map(&mut *side) {
+                match piece.cell.around(piece.cell.at).map(&mut *side) {
                     Some(TrimSide::Outside) => continue,
                     Some(TrimSide::Inside) => piece.inside = true,
                     Some(TrimSide::Near) | None => {}
@@ -127,6 +136,15 @@ pub(super) fn overlap(
                     return Ok(Overlap::Shallow);
                 }
             }
+        }
+        if ask.beside
+            && beside(
+                mixed.iter().chain(&idle).chain(&along).chain(&against),
+                ask,
+                budget,
+            )?
+        {
+            return Ok(Overlap::Beside);
         }
         // a piece at the trims matters where it may lie over the other orientation
         let reach = |turn: Turn, sheet: &[Piece]| {
@@ -168,13 +186,93 @@ pub(super) fn overlap(
     }
 }
 
+/// Whether the sheets of the two orientations, both held by `pieces`, are proved to lie over
+/// each other nowhere that is wider than the zone (module docs): of each only the pieces whose
+/// image, seen along `n`, may meet that of a piece of the other.
+fn beside<'a>(
+    pieces: impl Iterator<Item = &'a Piece>,
+    ask: &Ask<'_>,
+    budget: &mut Budget,
+) -> Result<bool> {
+    let pieces: Vec<&Piece> = pieces.collect();
+    charge(budget, pieces.len())?;
+    let Some(from) = pieces.first().map(|p| p.cell.base) else {
+        return Ok(true);
+    };
+    // first along the way they reach farthest, so that few stand beside each other in order
+    let reach = pieces.iter().map(|p| {
+        let d = flattened(p.cell.base - from, ask.n);
+        (d.length_squared(), d)
+    });
+    let far = reach.fold((0.0, Vec3::ZERO), |a, b| if b.0 > a.0 { b } else { a });
+    let e = match flattened(far.1, ask.n).normalized() {
+        Some(e) => e.as_vec(),
+        None => ask.n.any_perp().as_vec(),
+    };
+    let frame = [e, ask.n.cross(e)];
+    let held = |turn: Turn| -> Vec<(Shadow, &'a Piece)> {
+        let of = pieces.iter().filter(|p| p.may_hold(turn));
+        let mut held: Vec<_> = of.map(|&p| (p.cell.shadow(frame, from), p)).collect();
+        held.sort_by(|a, b| a.0[0].0.total_cmp(&b.0[0].0));
+        held
+    };
+    let (along, against) = (held(Turn::Along), held(Turn::Against));
+    let narrowed = |few: &[(Shadow, &'a Piece)],
+                    many: &[(Shadow, &'a Piece)],
+                    budget: &mut Budget|
+     -> Result<Vec<&'a Piece>> {
+        // the farthest any of `many` up to each reaches, so that none further back can meet
+        let mut far = f64::NEG_INFINITY;
+        let reach: Vec<f64> = many
+            .iter()
+            .map(|(s, _)| {
+                far = far.max(s[0].1);
+                far
+            })
+            .collect();
+        let mut out = Vec::new();
+        for (s, p) in few {
+            let end = many.partition_point(|(o, _)| o[0].0 <= s[0].1);
+            let mut met = 0;
+            for k in (0..end).rev() {
+                met += 1;
+                if reach.get(k).is_none_or(|&r| r < s[0].0) {
+                    break;
+                }
+                let held = many
+                    .get(k)
+                    .is_some_and(|(o, _)| s.iter().zip(o).all(|(a, b)| a.0 <= b.1 && b.0 <= a.1));
+                if held {
+                    out.push(*p);
+                    break;
+                }
+            }
+            // a comparison is a small part of a piece's work
+            charge(budget, 1 + met / 16)?;
+        }
+        Ok(out)
+    };
+    for (few, many) in [(&along, &against), (&against, &along)] {
+        let held = narrowed(few, many, budget)?;
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            if shallow(&held, axis, ask.zone, budget)? {
+                return Ok(true);
+            }
+        }
+        if shallow_across(&held, ask.zone, budget)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// About the box that holds the images of some pieces.
 struct Reach([(f64, f64); 3]);
 
 impl Reach {
     /// The box of `pieces`, `more` wider each way; `None` for none.
     fn of<'a>(pieces: impl Iterator<Item = &'a Piece>, more: f64) -> Option<Self> {
-        let joined = pieces.map(Piece::extents).reduce(|a, b| {
+        let joined = pieces.map(|p| p.cell.extents()).reduce(|a, b| {
             let [ax, ay, az] = a;
             let [bx, by, bz] = b;
             [(ax, bx), (ay, by), (az, bz)].map(|(a, b)| (a.0.min(b.0), a.1.max(b.1)))
@@ -183,7 +281,7 @@ impl Reach {
     }
 
     fn meets(&self, piece: &Piece) -> bool {
-        let mut each = self.0.iter().zip(piece.extents());
+        let mut each = self.0.iter().zip(piece.cell.extents());
         each.all(|(a, b)| a.0 <= b.1 && b.0 <= a.1)
     }
 }
@@ -194,8 +292,8 @@ fn parts(pieces: &[&Piece], budget: &mut Budget) -> Result<Vec<usize>> {
     let mut lows: [Lines; 2] = Default::default();
     for (i, p) in pieces.iter().enumerate() {
         for (axis, line) in [ParamAxis::U, ParamAxis::V].into_iter().zip(&mut lows) {
-            let (low, _) = p.part(axis).ends();
-            let (a, b) = p.part(other(axis)).ends();
+            let (low, _) = p.cell.part(axis).ends();
+            let (a, b) = p.cell.part(other(axis)).ends();
             line.entry(low).or_default().push((a, b, i));
         }
     }
@@ -211,8 +309,8 @@ fn parts(pieces: &[&Piece], budget: &mut Budget) -> Result<Vec<usize>> {
     };
     for (i, p) in pieces.iter().enumerate() {
         for (axis, line) in [ParamAxis::U, ParamAxis::V].into_iter().zip(&lows) {
-            let (_, high) = p.part(axis).ends();
-            let (a, b) = p.part(other(axis)).ends();
+            let (_, high) = p.cell.part(axis).ends();
+            let (a, b) = p.cell.part(other(axis)).ends();
             for &(_, _, k) in met(line, high, a, b) {
                 charge(budget, 1)?;
                 let (x, y) = (root(&part, i), root(&part, k));
@@ -302,7 +400,7 @@ impl<'a> Sheet<'a> {
 /// The image of one stretch of the boundary, from `from`.
 fn segment(pieces: &[Piece], s: &Stretch, from: Point3) -> Option<Segment> {
     let &(i, axis, high, a, b) = s;
-    pieces.get(i)?.side(axis, high, a, b, from)
+    pieces.get(i)?.cell.side(axis, high, a, b, from)
 }
 
 /// A disc wider than the zone proved covered by both sheets, joined through the pieces
@@ -322,7 +420,7 @@ fn witness(
     } else {
         (against, along)
     };
-    let Some(from) = few.first().map(|p| p.base) else {
+    let Some(from) = few.first().map(|p| p.cell.base) else {
         return Ok(None);
     };
     let (Some(a), Some(b)) = (
@@ -349,13 +447,14 @@ fn witness(
         return Ok(None);
     };
     // the proof, from the point's own piece: what lies near is read as closely as it stands
-    let from = p.base;
-    let (fa, ea) = p.image(at.shares[0], at.shares[1], from);
+    let from = p.cell.base;
+    let (fa, ea) = p.cell.image(at.shares[0], at.shares[1], from);
     let clear = (r + ea) * (1.0 + gamma(8));
     let proved = stands_within(q, lift.shares, (fa, ea), from, ask, budget)?
         && a.clear(fa, from, n, clear, budget)?
         && b.clear(fa, from, n, clear, budget)?;
-    let [pa, pb] = [(p, at), (q, lift)].map(|(p, at)| p.parameters(at.shares[0], at.shares[1]));
+    let [pa, pb] =
+        [(p, at), (q, lift)].map(|(p, at)| p.cell.parameters(at.shares[0], at.shares[1]));
     Ok(proved.then_some(if turned { [pa, pb] } else { [pb, pa] }))
 }
 
@@ -373,7 +472,7 @@ fn stands_within(
     let mut q = q.clone();
     loop {
         charge(budget, 1)?;
-        let (image, eb) = q.image(s, t, from);
+        let (image, eb) = q.cell.image(s, t, from);
         let step = image - at;
         let apart = flattened(step, ask.n).length() + gamma(16) * step.length();
         if (apart + ea + eb) * (1.0 + gamma(8)) < 0.5 * ask.zone {
@@ -412,7 +511,7 @@ fn middle(
         let Some(p) = a.pieces.get(at.piece) else {
             return 0.0;
         };
-        let (image, _) = p.image(at.shares[0], at.shares[1], from);
+        let (image, _) = p.cell.image(at.shares[0], at.shares[1], from);
         let first = a.room(image, n, floor);
         if first <= floor {
             return first;
@@ -482,9 +581,9 @@ fn lifted(
     let Some(p) = a.pieces.get(at.piece) else {
         return Ok(None);
     };
-    let from = p.base;
-    let (want, _) = p.image(at.shares[0], at.shares[1], from);
-    let off = |q: &Piece, [s, t]: [f64; 2]| flattened(want - q.image(s, t, from).0, n);
+    let from = p.cell.base;
+    let (want, _) = p.cell.image(at.shares[0], at.shares[1], from);
+    let off = |q: &Piece, [s, t]: [f64; 2]| flattened(want - q.cell.image(s, t, from).0, n);
     charge(budget, b.pieces.len())?;
     let starts = [0.0, 0.5, 1.0].map(|s| [0.0, 0.5, 1.0].map(|t| [s, t]));
     let mut near: Vec<(f64, usize, [f64; 2])> = b
@@ -495,7 +594,7 @@ fn lifted(
         .filter_map(|(k, q)| {
             let from_each = starts.iter().flatten().map(|&c| (off(q, c).length(), k, c));
             let (d, k, c) = from_each.min_by(|x, y| x.0.total_cmp(&y.0))?;
-            let size = q.extents().map(|(lo, hi)| hi - lo);
+            let size = q.cell.extents().map(|(lo, hi)| hi - lo);
             Some((d / size.into_iter().fold(0.0, f64::max), k, c))
         })
         .collect();

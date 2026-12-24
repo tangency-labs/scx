@@ -1,7 +1,15 @@
 // Written for solidcorex. Apache-2.0.
 //! Advance a planar support through a step. At contact the adjacent
-//! treads become one face. Past it the *whole* joined area advances.
-//! Between successive levels the side surfaces are invariant. Use
+//! treads become one face.
+//!
+//! A support that grows the solid sweeps its own footprint the whole
+//! way: past the contact the tread it met, which nobody picked, stays
+//! where it is (row PF7508; what ruling D108 says of growing a sheet,
+//! read for direct moves of a solid). The body is united with that
+//! prism once.
+//!
+//! A support pulled back into the stock recedes with the *whole* joined
+//! area. Between successive levels the side surfaces are invariant. Use
 //! the current footprint only as far as the next change of section.
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
@@ -17,13 +25,20 @@ fn neighbours(face: Face<'_>) -> BTreeSet<FaceId> {
         .collect()
 }
 
-/// Positive distance to the next parallel end, on either side of the
-/// material. A side can disappear as well as join another tread.
-fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<(f64, bool)> {
+/// The parallel ends across the walls beside a support, ahead of it.
+struct Levels {
+    /// Positive distance to the next one, on either side of the material.
+    /// A side can disappear as well as join another tread.
+    next: f64,
+    /// The distances to those that face as the support does.
+    treads: Vec<f64>,
+}
+
+fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
     let (p, out) = outward_plane(end)?;
     let eps = 64. * f64::EPSILON;
     let mut next = f64::INFINITY;
-    let mut tread = false;
+    let mut treads = Vec::new();
     for w in neighbours(end) {
         let wall = b.face(w)?;
         match wall.surface() {
@@ -42,13 +57,13 @@ fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<(f64, bool)> {
             if n.cross(out).length() <= eps && z > b.resolution().zone().mm() {
                 next = next.min(z);
                 if n.dot(out) > 0. {
-                    tread = true;
+                    treads.push(z);
                 }
             }
         }
     }
     // On a fresh gesture a side may vanish before the next tread.
-    Some((next, tread))
+    Some(Levels { next, treads })
 }
 
 fn advance(
@@ -207,13 +222,28 @@ pub(super) fn move_end(
     if !travel.is_finite() || travel <= zone {
         return Ok(None);
     }
-    let Some((first, true)) = level(end, b, direction) else {
+    let Some(Levels {
+        next: first,
+        treads,
+    }) = level(end, b, direction)
+    else {
         return Ok(None);
     };
-    if travel + zone < first {
+    if treads.is_empty() || travel + zone < first {
         return Ok(None);
     }
     let mut budget = cx.budget();
+    if direction > 0. {
+        // A tread within the zone of the end of the travel is landed on.
+        let rise = treads
+            .into_iter()
+            .filter(|z| (z - travel).abs() <= zone)
+            .min_by(|a, b| (a - travel).abs().total_cmp(&(b - travel).abs()))
+            .unwrap_or(travel);
+        let made = advance(b, id, rise, cx, &mut budget)?;
+        cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+        return Ok(Some(made));
+    }
     let mut made = advance(b, id, first * direction, cx, &mut budget)?;
     // Compare before subtraction. (step + zone) - step can round
     // above the zone and spuriously request a zero-thickness tool.
@@ -234,7 +264,7 @@ pub(super) fn move_end(
         let [next] = kept.as_slice() else {
             return Err(invalid());
         };
-        let (until, _) = level(
+        let Levels { next: until, .. } = level(
             made.body.face(*next).ok_or_else(invalid)?,
             &made.body,
             direction,

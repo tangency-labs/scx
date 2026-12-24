@@ -38,12 +38,12 @@
 
 use scx_blend::rolling_corner::RollingBallWhy;
 use scx_blend::{
-    BlendAsk, BlendOptions, CornerAt, CornerChoice, CornerError, CornerRoute, FillError, GeomError,
+    BlendAsk, BlendOptions, CornerAt, CornerChoice, CornerError, CornerRoute, FillError,
     InsertError, SetBack, SetbackStyleWhy, Size, blend_with, classify, plan,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, Located, UseGeom, VertexId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom, VertexId};
 use scx_check::{Class, Contacts, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -714,7 +714,7 @@ fn nets_with_a_wing_drafted_in_round_as_their_planes() {
 /// `16 c_k s (1 - s) t (1 - t)` along the normal, a net of degree 2, `c_k = c (1 + 0.3 k)`: no two alike, so
 /// no symmetry makes two sides of a corner agree. It adds `16 c_k A / 36` of its area `A`, out
 /// of the material or into it. At `V`, a corner of the rectangle, its bend is all twist.
-fn bowed(body: &Brep, c: f64) -> (Brep, f64) {
+fn bowed(body: &Brep, c: f64, least: u8) -> (Brep, f64) {
     let v = vertex_at(body, Point3::new(5.0, 5.0, 10.0));
     let twin = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
     let mut draft = twin.edit();
@@ -774,7 +774,7 @@ fn bowed(body: &Brep, c: f64) -> (Brep, f64) {
         .unwrap();
         draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(s));
     }
-    assert!(any >= 3, "{any} faces bowed");
+    assert!(any >= least, "{any} faces bowed");
     (draft.finish(&Document::default()).unwrap().0, added)
 }
 
@@ -884,13 +884,13 @@ fn flux(b: &Brep, cut: u32) -> f64 {
 ///
 /// The rib is the round's own only at its ends, and deeper bows take it off the round between
 /// them ([`a_rib_off_its_round_between_its_ends_is_refused_by_name`]).
-fn bowed_walls_round(deg: [f64; 3], c: f64) -> Brep {
+fn bowed_walls_round(deg: [f64; 3], c: f64, proofs: Proofs) -> Brep {
     let flat = drafted(deg);
-    let (body, added) = bowed(&flat, c);
+    let (body, added) = bowed(&flat, c, 3);
     let sharp = vol(&flat) + added;
     let read = flux(&body, 0);
     assert!((read - sharp).abs() <= 1e-8 * sharp, "{read} {sharp}");
-    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let settings = Settings::new().with_proofs(proofs);
     let got = run_as(&body, &all_six(&body), &BlendOptions::default(), settings).unwrap();
     let plain = run_in(
         &flat,
@@ -902,7 +902,7 @@ fn bowed_walls_round(deg: [f64; 3], c: f64) -> Brep {
     assert_eq!(got.faces().count(), plain.faces().count());
     let (coarse, fine) = (flux(&got, 1), flux(&got, 2));
     let made = vol(&got);
-    println!("{deg:?} bow {c}: volume {made} flux {coarse} {fine}");
+    println!("{deg:?} bow {c} {proofs:?}: volume {made} flux {coarse} {fine}");
     assert!((made - fine).abs() <= 1e-6 * made, "{made} {fine} {coarse}");
     got
 }
@@ -910,14 +910,20 @@ fn bowed_walls_round(deg: [f64; 3], c: f64) -> Brep {
 /// Nothing on these walls is left undecided.
 #[test]
 fn six_rounds_on_shallow_bowed_walls_build() {
-    sound(&bowed_walls_round([0.0; 3], 0.002), Proofs::Sample);
+    sound(
+        &bowed_walls_round([0.0; 3], 0.002, Proofs::Sample),
+        Proofs::Sample,
+    );
 }
 
 /// Under a tower drafted 5 degrees the ribs run obliquely, and leave their rounds sooner: by
 /// 1.3e-6 between their ends at this bow, and past the tolerance of 5e-6 at 0.005.
 #[test]
 fn six_rounds_on_bowed_walls_under_a_drafted_tower_build() {
-    sound(&bowed_walls_round([5.0, 0.0, 0.0], 0.001), Proofs::Sample);
+    sound(
+        &bowed_walls_round([5.0, 0.0, 0.0], 0.001, Proofs::Sample),
+        Proofs::Sample,
+    );
 }
 
 /// Deeper, the check may leave a round undecided against the wall it is tangent to, and only
@@ -925,11 +931,27 @@ fn six_rounds_on_bowed_walls_under_a_drafted_tower_build() {
 /// of each end of a contact.
 #[test]
 fn six_rounds_on_bowed_walls_build() {
-    let got = bowed_walls_round([0.0; 3], 0.02);
+    sound_but_at_the_uprights_ends(&bowed_walls_round([0.0; 3], 0.02, Proofs::Sample));
+}
+
+/// The same six rounds proved (row `PF7126`), the sampled body's volume within the nets' fits.
+/// Their ribs on the bowed end faces run past the rounds' ends, so each round must be run on
+/// past its own (row `PF7460`); before, they were refused `RibNeedsGeneral`.
+#[test]
+fn six_rounds_on_bowed_walls_build_proved() {
+    let proved = bowed_walls_round([0.0; 3], 0.02, Proofs::Prove);
+    sound_but_at_the_uprights_ends(&proved);
+    let sampled = bowed_walls_round([0.0; 3], 0.02, Proofs::Sample);
+    let within = 500.0 * proved.resolution().approx().mm();
+    let (p, s) = (vol(&proved), vol(&sampled));
+    assert!((p - s).abs() < within, "{p} {s}");
+}
+
+fn sound_but_at_the_uprights_ends(got: &Brep) {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let report = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
+    let report = scx_check::check(got, &mut cx, Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     assert!(report.list.is_empty(), "{:?}", report.list);
     let ends = [Point3::new(5.0, 2.0, 20.0), Point3::new(5.0, 8.0, 0.0)];
@@ -948,32 +970,137 @@ fn six_rounds_on_bowed_walls_build() {
     assert!(seen.iter().all(|&n| n <= 1), "{:?}", report.undecided);
 }
 
-/// Row `PF7126`: under Prove a round's rib on a bowed end face needs the general route, not
-/// built: a refusal that names its edge and its face, and no defect.
+/// The distance of `c` from the surface `s`: the least at a point where the way to `c` is
+/// square to both its partials, by Newton's method on those two from the nearest of a grid.
+fn distance_to(s: &Surface, over: scx_num::extent2d::Extent2d, c: Point3) -> f64 {
+    let at = |i: u32, j: u32| {
+        let f = |a: f64, b: f64, k: u32| a + (b - a) * f64::from(k) / 16.0;
+        Point2::new(
+            f(over.x_min(), over.x_max(), i),
+            f(over.y_min(), over.y_max(), j),
+        )
+    };
+    let mut uv = (0..=16)
+        .flat_map(|i| (0..=16).map(move |j| (i, j)))
+        .map(|(i, j)| at(i, j))
+        .min_by(|a, b| {
+            let d = |q: &Point2| (s.point(*q) - c).length();
+            d(a).total_cmp(&d(b))
+        })
+        .unwrap();
+    let (hu, hv) = (
+        1e-5 * (over.x_max() - over.x_min()),
+        1e-5 * (over.y_max() - over.y_min()),
+    );
+    // half the square of the distance, its gradient and second differences
+    let g = |u: f64, v: f64| {
+        let w = s.point(Point2::new(u, v)) - c;
+        0.5 * w.dot(w)
+    };
+    for _ in 0..20 {
+        let (u, v) = (uv.x, uv.y);
+        let (gu, gv) = (
+            (g(u + hu, v) - g(u - hu, v)) / (2.0 * hu),
+            (g(u, v + hv) - g(u, v - hv)) / (2.0 * hv),
+        );
+        let guu = (g(u + hu, v) - 2.0 * g(u, v) + g(u - hu, v)) / (hu * hu);
+        let gvv = (g(u, v + hv) - 2.0 * g(u, v) + g(u, v - hv)) / (hv * hv);
+        // the walls bow by a hundredth: the mixed partial is left to the iteration
+        uv = Point2::new(u - gu / guu, v - gv / gvv);
+    }
+    (s.point(uv) - c).length()
+}
+
+/// Row `PF7126`: the one concave round of 3 along (5, 5, 10)-(5, -5, 10) of a box with a tower
+/// on it and a wing beside it, the tower's wall and the wing's top bowed, certified and sampled.
+/// Its rib on the end net at `y = 5` runs past the round's end. The body is a solid with no
+/// finding, its volume the quadrature's, and its round the ball's: 3 in from each of its
+/// points along the normal stands a centre 3 from the tower's wall and 3 from the wing's top.
 #[test]
-fn bowed_walls_are_refused_proved_where_a_rib_needs_the_general_route() {
-    let (body, _) = bowed(&drafted([0.0; 3]), 0.02);
-    let settings = Settings::new().with_proofs(Proofs::Prove);
-    let got = run_as(&body, &all_six(&body), &BlendOptions::default(), settings);
-    let Err(e) = got else {
-        panic!("built: row PF7126 is done, assert the body");
-    };
-    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:?}");
-    let InsertError::Geom {
-        cause: GeomError::RibNeedsGeneral { edge, face },
-        ..
-    } = e
-    else {
-        panic!("{e:?}");
-    };
-    assert!(body.edge(edge).is_some() && body.face(face).is_some());
-    assert!(!e.loci().is_empty(), "{e:?}");
+fn a_round_between_bowed_walls_whose_rib_runs_past_its_end_builds() {
+    let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+    let core = frustum(Point3::ORIGIN, [x, y], [5.0, 5.0], 10.0, 0.0);
+    let tower = frustum(Point3::new(0.0, 0.0, 10.0), [x, y], [5.0, 5.0], 10.0, 0.0);
+    let wing = frustum(Point3::new(5.0, 0.0, 5.0), [y, z], [5.0, 5.0], 10.0, 0.0);
+    let (body, _) = bowed(&union(&union(&core, &tower), &wing), 0.02, 2);
+    let ends = [5.0, -5.0].map(|y| vertex_at(&body, Point3::new(5.0, y, 10.0)));
+    let edge = edges_at(&body, ends[0])
+        .into_iter()
+        .find(|&e| body.edge(e).unwrap().ends().contains(&ends[1]))
+        .unwrap();
+    let walls: Vec<_> = body
+        .edge(edge)
+        .unwrap()
+        .uses()
+        .map(|u| {
+            let Surface::Nurbs(n) = u.face().surface() else {
+                panic!("a wall is no net");
+            };
+            (u.face().surface().clone(), n.domain())
+        })
+        .collect();
+    assert_eq!(walls.len(), 2);
+    let ask = [BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(mm(3.0)),
+        section: Section::Circle,
+    }];
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(true);
+        let got = run_as(&body, &ask, &BlendOptions::default(), settings).unwrap();
+        sound(&got, proofs);
+        assert_eq!(got.faces().count(), body.faces().count() + 1, "{proofs:?}");
+        let (made, read) = (vol(&got), flux(&got, 2));
+        assert!(
+            (made - read).abs() <= 1e-6 * made,
+            "{proofs:?}: {made} {read}"
+        );
+        let new: Vec<_> = got
+            .faces()
+            .filter(|f| body.faces().all(|b| b.surface() != f.surface()))
+            .collect();
+        let [round] = new.as_slice() else {
+            panic!("{proofs:?}: {} new faces", new.len());
+        };
+        // points round its trims, and between them
+        let trims: Vec<Point2> = round
+            .uses()
+            .flat_map(|u| {
+                let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                    panic!("a use has no pcurve");
+                };
+                let at = |k: u32| interval.min() + interval.length() * f64::from(k) / 6.0;
+                (0..6).map(|k| curve.point(at(k))).collect::<Vec<_>>()
+            })
+            .collect();
+        let mut worst = 0.0_f64;
+        for (i, a) in trims.iter().enumerate() {
+            for b in trims.iter().skip(i) {
+                let uv = Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+                let p = round.surface().point(uv);
+                let n: Vec3 = round
+                    .surface()
+                    .normal(uv, [Approach::Above; 2])
+                    .unwrap()
+                    .into();
+                // the ball is on the air's side, up and out of the corner
+                let n = if n.x + n.z > 0.0 { n } else { -n };
+                for (wall, over) in &walls {
+                    let d = distance_to(wall, *over, p + n * 3.0);
+                    worst = worst.max((d - 3.0).abs());
+                }
+            }
+        }
+        assert!(worst < 2e-5, "{proofs:?}: {worst}");
+    }
 }
 
 /// The corner at `(5, 5, 10)` on walls [`bowed`] by `c` is refused as unsupported, and for a rib
 /// off its round, named by an edge that was asked for.
 fn a_rib_is_off_its_round(deg: [f64; 3], c: f64) {
-    let (body, _) = bowed(&drafted(deg), c);
+    let (body, _) = bowed(&drafted(deg), c, 3);
     let v = vertex_at(&body, Point3::new(5.0, 5.0, 10.0));
     let asks = all_six(&body);
     let settings = Settings::new().with_proofs(Proofs::Sample);

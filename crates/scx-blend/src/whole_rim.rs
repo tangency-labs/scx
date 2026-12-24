@@ -47,10 +47,8 @@
 //!
 //! **Left to the other paths:** an end where `F`'s rim continues the picked edge within the
 //! pin's fillet tangency and the crease is not picked (the square end of
-//! [`crate::EndKind::AtSmooth`]), at every size; the wall's edge alone at a size the arc's own
-//! plan refuses (a steep flat on a shaft, `tests/open_shaft_flat.rs`: the pin refuses those sizes
-//! too, though the whole band's cut is a body there); a wall that is not a cylinder or cone about
-//! `F`'s normal; any other face of the body reaching into the prism.
+//! [`crate::EndKind::AtSmooth`]), at every size; a wall that is not a cylinder or cone about `F`'s
+//! normal; any other face of the body reaching into the prism.
 
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -80,7 +78,7 @@ use scx_surface::Surface;
 use scx_surface::blend::{Section, Size as DefSize};
 
 use crate::flat::line_of;
-use crate::insert::{FitSite, blend_with, reported};
+use crate::insert::{FitSite, blend_step, reported};
 use crate::keep_features::{KeepError, carry_made, operand_origins};
 use crate::plan::{Bend, Character, character, continues_at};
 use crate::{
@@ -293,7 +291,7 @@ pub(crate) fn ahead(
         }
     }
     let ball = match size {
-        Size::Radius(r) if found.asks.1.is_some() => Some(Ivl::from(r.mm())),
+        Size::Radius(r) => Some(Ivl::from(r.mm())),
         _ => planned_ball(body, asks, size, &found, &mut budget, cx)?,
     };
     cx.scratch.note_charged(budget.used());
@@ -741,18 +739,15 @@ impl WholeRim {
             size: ask.size.clone(),
             section: ask.section,
         };
-        let made = blend_with(&wedge, &[alone], &BlendOptions::default(), cx)?.made;
+        let made = blend_step(&wedge, &[alone], &BlendOptions::default(), cx)?.made;
         Ok((body, face, made.first().map(|m| m.blend.clone())))
     }
 }
 
-/// The ball `size` rolls along the picked arc, from the arc's own plan. An equal chamfer's is in
-/// proportion to its size (the distance over the tangent of half the angle at the station), so
-/// with the crease picked it is read at a size small against the wall ([`READ`]) and scaled: read
-/// near the largest, the plan's trace refuses, and nothing would say why. With the wall's edge
-/// alone it is read at the size asked, and `None` where that plan does not read: the sizes the
-/// blend refuses there for the band's end past the flat's edge, naming the largest that ends on
-/// it, stay refused so (a shaft's steep flat, `tests/open_shaft_flat.rs`). `None` too where the
+/// The ball an equal chamfer of `size` rolls along the picked arc, from the arc's own plan. It is
+/// in proportion to its size (the distance over the tangent of half the angle at the station), so
+/// it is read at a size small against the wall ([`READ`]) and scaled: read near the largest, the
+/// plan's trace refuses, and nothing would say why. `None` where that plan does not read or the
 /// arc's runs do not roll one ball.
 fn planned_ball(
     body: &Brep,
@@ -763,11 +758,7 @@ fn planned_ball(
     cx: &Cx<'_>,
 ) -> Result<Option<Ivl>, InsertError> {
     let asked = size.scale().mm();
-    let read = if found.asks.1.is_some() {
-        asked.min(READ * found.form.radius.mid())
-    } else {
-        asked
-    };
+    let read = asked.min(READ * found.form.radius.mid());
     let small: Vec<BlendAsk> = asks
         .iter()
         .map(|a| BlendAsk {
@@ -809,7 +800,7 @@ fn planned_ball(
 ///
 /// # Errors
 ///
-/// [`InsertError::WholeRim`] where a step does not finish, and [`blend_with`]'s errors of the
+/// [`InsertError::WholeRim`] where a step does not finish, and [`blend_step`]'s errors of the
 /// body run on over the flat end face.
 pub(crate) fn ring(
     body: &Brep,
@@ -862,7 +853,7 @@ pub(crate) fn ring(
         done,
         mut made,
         mut fills,
-    } = blend_with(&whole_body, &[whole], opts, cx).map_err(|e| found.off_planes(e))?;
+    } = blend_step(&whole_body, &[whole], opts, cx).map_err(|e| found.off_planes(e))?;
     work += done.report.work;
     for m in &mut made {
         if !found.rim.contains(&m.edge) {

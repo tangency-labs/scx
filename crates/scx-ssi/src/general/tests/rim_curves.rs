@@ -41,6 +41,7 @@ fn ask(a: &Patch, b: &Patch) -> Option<Traced> {
         &stop,
     )
     .unwrap()
+    .ok()
     .map(|(t, _)| t)
 }
 

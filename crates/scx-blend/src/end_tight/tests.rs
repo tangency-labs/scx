@@ -25,6 +25,14 @@ fn shown(s: &Surface, p: Point3, radius: f64, along: bool) -> bool {
     shown_within(s, (p, 1e-9), radius, along)
 }
 
+/// Whether `s` over its unit square is shown to hold a ball of radius `radius` near `p` on the
+/// side `S_u x S_v` points to, or else the other.
+fn held(s: &Surface, p: Point3, radius: f64, along: bool) -> bool {
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let mut budget = Budget::unlimited();
+    no_tighter_near(s, whole, (p, 1e-9), (radius, along), &mut budget).unwrap()
+}
+
 /// [`shown`], the crossing's place within the given reach of the point.
 fn shown_within(s: &Surface, near: (Point3, f64), radius: f64, along: bool) -> bool {
     let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
@@ -55,6 +63,16 @@ fn a_shear_of_the_parameters_changes_nothing() {
         assert!(!shown(&sheet, p, 1.0, true), "h = {h}, radius 1");
         assert!(shown(&sheet, p, 1.5, true), "h = {h}, radius 1.5");
         assert!(!shown(&sheet, p, 1.5, false), "h = {h}, the other side");
+        assert!(held(&sheet, p, 1.0, true), "h = {h}, radius 1 is held");
+        assert!(!held(&sheet, p, 1.5, true), "h = {h}, radius 1.5 is not");
+        assert!(
+            held(&sheet, p, 1.5, false),
+            "h = {h}, held on the other side"
+        );
+        // the plan's `f64` reading, turned to the ball's side
+        let uv = Point2::new(0.5, 0.0);
+        let k = crate::trace::curvature_toward(&sheet, uv, Vec3::new(0.0, 0.0, 1.0));
+        assert!((k - 0.8).abs() < 1e-9, "h = {h}: {k}");
     }
 }
 
@@ -68,6 +86,9 @@ fn a_crossing_on_a_knot_line_answers_for_both_sides() {
     assert!(shown(&sheet, at(0.4), 1.0, true), "the tighter side");
     assert!(!shown(&sheet, at(0.6), 1.0, true), "the flatter side");
     assert!(shown(&sheet, at(0.5), 1.5, true), "both sides tighter");
+    assert!(!held(&sheet, at(0.5), 1.0, true), "nor held, on the line");
+    assert!(held(&sheet, at(0.6), 1.0, true), "held on the flatter side");
+    assert!(held(&sheet, at(0.5), 0.8, true), "both sides flatter");
 }
 
 /// The sheet of [`a_crossing_on_a_knot_line_answers_for_both_sides`].
@@ -120,7 +141,7 @@ fn a_crossing_is_past_the_plane_only_beyond_every_error() {
     let edge = tol + p_within + v_within;
     let past = |by: f64, into: Vec3<Ivl>| {
         let p = v + Vec3::new(-by, 5.0, 0.0);
-        past_plane((p, p_within), (v, v_within), into, tol)
+        before_plane((p, p_within), (v, v_within), into).is_some_and(|a| a.hi < -tol)
     };
     for long in [1.0, 40.0] {
         let into = lifted(Vec3::new(long, 0.0, 0.0));

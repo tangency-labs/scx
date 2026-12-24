@@ -56,6 +56,7 @@ struct At {
     splits: usize,
     stations: usize,
     unresolved: usize,
+    awaiting: usize,
 }
 
 impl At {
@@ -72,6 +73,7 @@ impl At {
             splits: points.splits.len(),
             stations: points.stations.len(),
             unresolved: points.unresolved.len(),
+            awaiting: points.awaiting.len(),
         }
     }
 }
@@ -80,6 +82,7 @@ impl At {
 /// its edges are cut (`splits`, `stations`), and the face's own notes the closure reads.
 #[derive(Clone, Debug)]
 struct Notes {
+    checks: Option<std::sync::Arc<crate::curved::Checks>>,
     interior: Option<std::sync::Arc<crate::cdt::InsertionCache>>,
     flat_areas: Option<crate::face::FlatAreas>,
     structured: Option<Box<crate::curved::Structured>>,
@@ -100,6 +103,7 @@ struct Notes {
 impl Notes {
     fn of(at: At, points: &Points, made: Result<(), TessError>) -> Option<Self> {
         Some(Self {
+            checks: points.interior.checks.clone(),
             interior: points.interior.made.clone(),
             flat_areas: points.flat_areas,
             structured: points.structured.map(Box::new),
@@ -358,6 +362,10 @@ impl Parts {
         for m in made {
             let slot = m.face.index();
             if touched.get(slot) != Some(&false) {
+                continue;
+            }
+            // A face left unfinished for a cut is never put back, its cut made or not.
+            if m.end.awaiting != m.at.awaiting {
                 continue;
             }
             let Some(mut part) = Part::of(m, mesh, points) else {

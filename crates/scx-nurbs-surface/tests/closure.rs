@@ -825,6 +825,111 @@ fn end_weights_apart_past_rounding_are_refused() {
     ));
 }
 
+/// The gap at the cut of a net that repeats (row `PF7262`): nothing for end rows equal to the
+/// bit; with a weight of one end apart by 1e-6, the derived bound of 2e-6 on rows 1 tall, and no
+/// less than the ends are apart, along either axis.
+#[test]
+fn the_gap_at_a_cut_bounds_how_far_its_ends_are_apart() {
+    assert_eq!(cylinder_top_weight(1.0).cut_gap(ParamAxis::U), Some(0.0));
+    let c = cylinder_top_weight(1.0 + 1e-6);
+    let gap = c.cut_gap(ParamAxis::U).unwrap();
+    assert!((2.0e-6..2.1e-6).contains(&gap), "{gap}");
+    assert_eq!(c.swapped().cut_gap(ParamAxis::V), Some(gap));
+    let most = (0..=100)
+        .map(|i| {
+            let v = f64::from(i) / 100.0;
+            let [p, q] = [0.0, 1.0].map(|u| {
+                Vec3::from_array(c.point([u, v], [scx_nurbs::Approach::Above; 2]).unwrap())
+            });
+            (p - q).length()
+        })
+        .fold(0.0_f64, f64::max);
+    assert!(0.0 < most && most <= gap, "{most} {gap}");
+}
+
+/// `2^40` and the spacing of the floats there, `2^-12`: a coordinate 2^40 mm out, stored over a
+/// weight of 1.5, takes numerators whose quotients round to one point.
+const FAR: f64 = 1_099_511_627_776.0;
+const STEP: f64 = 1.0 / 4096.0;
+
+/// A loop of four flat sides, linear both ways, given by its homogeneous end rows: `x` and the
+/// weights of the first and the last row at the two ends across, `y` 0 and `z` from 0 to 1
+/// times `tall` there.
+fn loop_with_ends(x: [[f64; 2]; 2], w: [[f64; 2]; 2], tall: f64) -> NurbsSurface<3> {
+    let end = |k: usize| [0, 1].map(|j| [x[k][j], 0.0, tall * j as f64 * w[k][j]]);
+    let side = |dx: f64, y: f64| [0.0, 1.0].map(|z| [1.5 * (FAR + dx), 1.5 * y, 1.5 * tall * z]);
+    let rows = [
+        end(0),
+        side(8.0, 0.0),
+        side(8.0, 8.0),
+        side(0.0, 8.0),
+        end(1),
+    ];
+    let weights = [w[0], [1.5; 2], [1.5; 2], [1.5; 2], w[1]];
+    NurbsSurface::from_homogeneous(
+        kv(1, &[0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]),
+        kv(1, &[0.0, 0.0, 1.0, 1.0]),
+        Net::new(5, 2, rows.concat()).unwrap(),
+        Net::new(5, 2, weights.concat()).unwrap(),
+    )
+    .unwrap()
+}
+
+/// The gap of `s` at its cut, the same along either axis.
+fn gap_both_ways(s: &NurbsSurface<3>) -> f64 {
+    let gap = s.cut_gap(ParamAxis::U).unwrap();
+    assert_eq!(s.swapped().cut_gap(ParamAxis::V), Some(gap));
+    gap
+}
+
+/// Review 1239J: the end rows of a net made from homogeneous points may store one row of control
+/// points and be two curves (row `PF7262`). Numerators `1.5 C + d` and `1.5 C + 2 d` over 1.5
+/// both store `C + d`; the curves are `d / 1.5` apart, and the period is proved all the same.
+#[test]
+fn the_gap_at_a_cut_reads_the_homogeneous_points() {
+    let (one, two) = (1.5 * FAR + STEP, 1.5 * FAR + 2.0 * STEP);
+    let s = loop_with_ends([[one; 2], [two; 2]], [[1.5; 2]; 2], 1.0);
+    for j in 0..2 {
+        assert_eq!(s.points().get(0, j), s.points().get(4, j));
+    }
+    let apart = STEP / 1.5;
+    let gap = gap_both_ways(&s);
+    assert!(apart <= gap && gap <= apart * (1.0 + 1e-12), "{gap}");
+    let gap = gap_both_ways(&s.with_period(ParamAxis::U).unwrap());
+    assert!(apart <= gap, "{gap}");
+    // the same homogeneous rows: nothing, though the quotient is no float
+    let s = loop_with_ends([[one; 2]; 2], [[1.5; 2]; 2], 1.0);
+    assert_eq!(gap_both_ways(&s), 0.0);
+}
+
+/// The same with weights that differ. One numerator over 1.5 and over the float below it: the
+/// quotients are `2 d / 3` apart (to a relative 1e-15) and store one point. And quotients equal
+/// pair by pair, `C + 2 d / 3` and `C + 4 d / 3`, all stored `C + d`: only the row's own length
+/// tells the curves apart, `d / 9` halfway across, where weights 1.5 and 3 take `10 d / 9` and
+/// equal ones `d`.
+#[test]
+fn the_gap_at_a_cut_reads_the_homogeneous_points_under_unequal_weights() {
+    let stored_as_one = |s: &NurbsSurface<3>| {
+        for (i, j) in [(0, 0), (0, 1), (4, 0), (4, 1)] {
+            assert_eq!(s.points().get(i, j).unwrap()[0], FAR + STEP);
+        }
+    };
+    let one = 1.5 * FAR + STEP;
+    let below = 1.5_f64.next_down();
+    let s = loop_with_ends([[one; 2]; 2], [[1.5; 2], [below; 2]], 1.0);
+    stored_as_one(&s);
+    let gap = gap_both_ways(&s);
+    // each quotient is enclosed to a float either side
+    assert!((0.66 * STEP..6.0 * STEP).contains(&gap), "{gap}");
+
+    let two = 1.5 * FAR + 2.0 * STEP;
+    let s = loop_with_ends([[one, 2.0 * two], [one, two]], [[1.5, 3.0], [1.5; 2]], 0.0);
+    stored_as_one(&s);
+    let gap = gap_both_ways(&s);
+    // the bound: the last weight half its twin, so twice the row's length of `2 d / 3`
+    assert!((4.0 / 3.0 * STEP..8.0 * STEP).contains(&gap), "{gap}");
+}
+
 /// The cylinder with its u knots scaled to `[a, b]` (`a + t (b - a)` for the circle's `t`).
 fn cylinder_over(a: f64, b: f64) -> NurbsSurface<3> {
     let (rows, ws) = cylinder_rows(2.0);

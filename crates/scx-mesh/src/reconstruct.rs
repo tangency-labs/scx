@@ -12,6 +12,10 @@
 //!    prisms and solids of revolution, joined by Booleans (ME-mix).
 //! 6. [`crate::faceted`]: planar faces through the mesh's own vertices.
 //!
+//! Triangles no higher than the resolution over their longest side are taken out first
+//! (`needles`, row `PF7346`): every form reads the mesh without them, the proof answers for
+//! the mesh given, and a [`WarningKind::FeatureRemoved`](scx_brep::op::WarningKind) says so.
+//!
 //! A form that is not recognised (a typed reason) passes to the next, and its reason
 //! rides on the form that was; any error stops the whole. The fit is a request for the
 //! proof, at least the resolution (04 Q5): it never widens a coincidence test, and the
@@ -25,6 +29,7 @@
 use scx_brep::op::{Cx, Outcome};
 use scx_brep::{Brep, Changes};
 use scx_make::Span;
+use scx_num::budget::Budget;
 use scx_num::frame::Frame;
 use std::borrow::Cow;
 
@@ -35,6 +40,7 @@ use crate::extrusion::{NotExtrusion, Recognised, extrusion_on};
 use crate::faceted::{FaceSource, faceted_on};
 use crate::mesh::TriMesh;
 use crate::mixed::{Assembly, NotMixed, mixed_on};
+use crate::needles::threaded;
 use crate::parts::{Cut, MAX_TRIANGLES, NotParts, Piece, parts_on};
 use crate::revolution::{NotRevolution, revolution_on};
 use crate::sources::sources;
@@ -158,6 +164,8 @@ pub enum Form {
 /// - [`MeshRefusal::DeviationBelowResolution`]: the fit's deviation is not finite or is
 ///   below the document's resolution (R13).
 /// - [`MeshRefusal::Empty`]: no triangles; the mesh's own refusals when it is not closed.
+/// - [`MeshRefusal::OnlyNeedles`]: every triangle a needle, and the mesh no thicker than the
+///   resolution.
 /// - [`MeshRefusal::TooManyTriangles`]: more than [`MAX_TRIANGLES`] (the shoulder search's
 ///   bound, refused rather than skipped so the order of forms holds for every mesh).
 /// - [`crate::MeshDefect::FitExceeded`]: no form, the faceted body last, is within the fit.
@@ -180,9 +188,36 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
         }));
     }
     let mut budget = cx.budget();
-    let extrusion = match extrusion_on(mesh, fit, cx, &mut budget)? {
+    let Some(clean) = threaded(mesh, zone, &mut budget, cx.stop)? else {
+        return recognised(mesh, &[], fit, cx, &mut budget);
+    };
+    let mut made = recognised(
+        &clean.mesh,
+        &clean.turned,
+        clean.fit(fit, zone),
+        cx,
+        &mut budget,
+    )?;
+    made.proof = clean.proof(made.proof, fit);
+    let (body, warning) = clean.noted(made.body, *cx.doc)?;
+    made.body = body;
+    made.warnings.extend(warning);
+    Ok(made)
+}
+
+/// [`reconstruct`] of a closed mesh with no needles and a checked fit, charged to `budget`; the
+/// triangles `turned` for a needle are seeds last ([`faceted_on`]).
+fn recognised(
+    mesh: &TriMesh,
+    turned: &[u32],
+    fit: Fit,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Reconstructed, MeshError> {
+    let deviation = fit.deviation.mm();
+    let extrusion = match extrusion_on(mesh, fit, cx, budget)? {
         Recognised::Found(e) => {
-            let faces = sources(mesh, &e.made.body, deviation, &mut budget, cx.stop)?;
+            let faces = sources(mesh, &e.made.body, deviation, budget, cx.stop)?;
             return Ok(Reconstructed {
                 body: e.made.body,
                 form: Form::Extrusion {
@@ -196,9 +231,9 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
         }
         Recognised::NotRecognised { why } => why,
     };
-    let parts = match parts_on(mesh, fit, cx, &mut budget)? {
+    let parts = match parts_on(mesh, fit, cx, budget)? {
         Recognised::Found(p) => {
-            let faces = sources(mesh, &p.body, deviation, &mut budget, cx.stop)?;
+            let faces = sources(mesh, &p.body, deviation, budget, cx.stop)?;
             return Ok(Reconstructed {
                 body: p.body,
                 form: Form::Parts {
@@ -213,9 +248,9 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
         }
         Recognised::NotRecognised { why } => why,
     };
-    let crossed = match crossed_on(mesh, fit, cx, &mut budget)? {
+    let crossed = match crossed_on(mesh, fit, cx, budget)? {
         Recognised::Found(c) => {
-            let faces = sources(mesh, &c.body, deviation, &mut budget, cx.stop)?;
+            let faces = sources(mesh, &c.body, deviation, budget, cx.stop)?;
             return Ok(Reconstructed {
                 body: c.body,
                 form: Form::Crossed {
@@ -230,9 +265,9 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
         }
         Recognised::NotRecognised { why } => why,
     };
-    let revolution = match revolution_on(mesh, fit, cx, &mut budget)? {
+    let revolution = match revolution_on(mesh, fit, cx, budget)? {
         Recognised::Found(v) => {
-            let faces = sources(mesh, &v.made.body, deviation, &mut budget, cx.stop)?;
+            let faces = sources(mesh, &v.made.body, deviation, budget, cx.stop)?;
             return Ok(Reconstructed {
                 body: v.made.body,
                 form: Form::Revolution {
@@ -248,9 +283,9 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
         }
         Recognised::NotRecognised { why } => why,
     };
-    let mixed = match mixed_on(mesh, fit, cx, &mut budget)? {
+    let mixed = match mixed_on(mesh, fit, cx, budget)? {
         Recognised::Found(m) => {
-            let faces = sources(mesh, &m.body, deviation, &mut budget, cx.stop)?;
+            let faces = sources(mesh, &m.body, deviation, budget, cx.stop)?;
             return Ok(Reconstructed {
                 body: m.body,
                 form: Form::Mixed {
@@ -267,7 +302,7 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
         }
         Recognised::NotRecognised { why } => why,
     };
-    let f = faceted_on(mesh, fit, cx, &mut budget)?;
+    let f = faceted_on(mesh, turned, fit, cx, budget)?;
     Ok(Reconstructed {
         body: f.made.body,
         form: Form::Faceted {

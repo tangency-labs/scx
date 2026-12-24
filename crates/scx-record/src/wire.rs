@@ -128,7 +128,18 @@ use crate::tag::{SlotKind, Tag};
 ///   varying law read along its edge's arc length, `Law::arc_length`), the law's fields then
 ///   its map's interval, normalisation and table. Earlier versions wrote none (no law had a
 ///   map), so their layout is the same. Size tag 8 is row PF1992's.
-pub const FORMAT_VERSION: u16 = 28;
+/// - 31: a path sweep's net form (`path_net`) may run on past its path's ends (row PF7718: a
+///   wall a round or a chamfer along a side edge carried on, kept as its support): the range of `u` is its net's
+///   domain. Earlier versions wrote only the path's own range, so their layout and meaning are
+///   the same. Versions 29 and 30 are reserved for formats this reader does not know
+///   ([`UNKNOWN_VERSIONS`]).
+pub const FORMAT_VERSION: u16 = 31;
+
+/// Versions below [`FORMAT_VERSION`] this reader does not know: 29 (row PF1992) and 30 (row
+/// PF5361), reserved for formats not in this code yet. A record of either is
+/// [`ReadCause::BadVersion`], kind `Unsupported`. The row that adds its format takes its number
+/// off this list.
+pub(crate) const UNKNOWN_VERSIONS: [u16; 2] = [29, 30];
 
 /// Who wrote a record, where the caller knows it. A record names its format version, not the
 /// code that wrote it, and under format version 23 the two decide different things: a support
@@ -354,12 +365,12 @@ pub trait Source {
     fn finish(self) -> Result<(), ReadError>;
 
     /// Read a top-level record's header: `magic`, then the version, refused when it is 0
-    /// or newer than [`FORMAT_VERSION`]. Returns the version, for the record's `match`.
+    /// or newer than [`FORMAT_VERSION`], or one of [`UNKNOWN_VERSIONS`]. Returns the version, for the record's `match`.
     fn header(&mut self, magic: Magic) -> Result<u16, ReadError> {
         self.magic(magic)?;
         let at = self.at();
         match self.u16()? {
-            found @ 1..=FORMAT_VERSION => {
+            found @ 1..=FORMAT_VERSION if !UNKNOWN_VERSIONS.contains(&found) => {
                 self.set_version(found);
                 Ok(found)
             }

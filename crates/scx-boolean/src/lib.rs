@@ -59,6 +59,7 @@ pub mod curve_sweep;
 mod error;
 mod faceface;
 mod filled;
+mod film;
 mod foot_along;
 mod geom;
 mod given;

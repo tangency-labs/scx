@@ -96,9 +96,17 @@ pub fn refit(
 /// root of that bar away: on a loft's flat wall and a cone off its round end, from uv `1.6e-6`
 /// apart on the two, it stopped `3.1e-6` from the node on one body and `3.0e-4` on another
 /// whose cone's axis stands `5.5e-12` beside the loft's (row PF7191). Where the node is on both
-/// surfaces within the bar a solved end is held to and they touch at the end's own feet
-/// ([`feet`], [`touches`]), it is a solution as it stands and the end is the node, its direction
-/// the branch's own, owing `Owed::TangentContact`; else it is solved as any other end. The pin ends such a trace the same way: at the shared side's
+/// surfaces within `tol` and they touch at the end's own feet ([`feet`], [`touches`]), the end is
+/// the node: on the shared side it is a solution as it stands, and where the two sides are apart
+/// within the coincidence (a cone's circle `3e-6` beside a loft's, the node `5.7e-7` off each,
+/// row PF7392) it is where the other curves end, its distance from the two recorded. Its direction is
+/// the branch's own; else it is solved as any other end. That direction is sampled, not proved,
+/// and the answer says so in [`Taken`]: it owes `Owed::TangentContact`. What the edge then
+/// records depends on why the boolean's `Found::traced` asked for the refit. A branch re-traced
+/// because its certificate is loose keeps that debt. One already within the bar, re-traced only
+/// into the pin's Hermite form (`pin_form`, under Sample), takes from the refit its deviation
+/// alone and records the march's own sampled decision (`Basis::Decided`, `Owed::MarchCert`),
+/// which covers the kept end too. The pin ends such a trace the same way: at the shared side's
 /// point, with the tangent it came with (`shared_boundary_end`,
 /// `intersect/surface_intersector/p3.rs`).
 ///
@@ -596,7 +604,7 @@ fn ends_at(
 /// end lies inside spans the branch's certificate proved against the walls) the end is in
 /// the strip whatever its reach (PF3776, ruling 12-13). With `node` (an end of a crossing
 /// branch at a node on a side both surfaces share, [`refit_keeping`]) the point is the
-/// branch's own, not solved, where it lies on both surfaces within the bar and they touch there.
+/// branch's own, not solved, where it lies on both surfaces within `tol` and they touch there.
 #[allow(clippy::too_many_arguments)]
 fn onto(
     e: Ends3,
@@ -661,8 +669,11 @@ fn onto(
     // at the end's own feet, not at the node's stored uv: the walls may read parallel at that and
     // cross at a small angle here, where the solve is regular (`rod_into_thread`'s rods moved
     // three microns down: the sine of their normals 7.5e-6; at a loft's node 3.5e-9).
+    // Held to `tol`, as the pin holds its junction (`shared_boundary_end`), not to the bar of a
+    // solved end: the side is shared within the coincidence, so the node stands off the surfaces
+    // by what the two sides are apart (row PF7392), and that distance is the end's residual.
     if node
-        && let Some((at, residual)) = feet(x0, uv, surfaces).filter(|f| f.1 <= tol / 16.0)
+        && let Some((at, residual)) = feet(x0, uv, surfaces).filter(|f| f.1 <= tol)
         && touches(at, surfaces) == Some(true)
     {
         let d1 = [
@@ -2669,8 +2680,12 @@ mod tests {
     /// A ball of radius 3 about the origin and a rod of radius `1 - thin` along z about (2, 0)
     /// touch from inside at (3, 0, 0), where their one curve `(2 + cos t, sin t,
     /// 2 sqrt(2) sin(t / 2))` crosses itself, its two arms not square to each other. The refit
-    /// of the arm from that node on, the node's end told as one where they touch.
-    fn refit_from_the_touch(thin: f64) -> Option<(NurbsCurve<3>, [Curve2; 2], Taken)> {
+    /// of the arm from that node on, the node's end told as one where they touch and its first
+    /// `proved` of 32 spans as proved against both walls, looser than the bar, so re-traced.
+    fn refit_from_the_touch(
+        thin: f64,
+        proved: usize,
+    ) -> Option<(NurbsCurve<3>, [Curve2; 2], Taken)> {
         use scx_num::fmath::{cos, sin};
         use scx_num::frame::{Frame, Sense};
         use scx_num::units::Length;
@@ -2728,11 +2743,19 @@ mod tests {
             chain(&spans, |s| s.uv.1).unwrap(),
         ]
         .map(|c| Curve2::Nurbs(Arc::new(c)));
+        let walls: Vec<([Point3; 2], f64)> = spans
+            .iter()
+            .take(proved)
+            .map(|s| {
+                let [p, .., q] = s.space.map(|[x, y, z]| Point3::new(x, y, z));
+                ([p, q], 6e-6)
+            })
+            .collect();
         refit_keeping(
             &curve,
             &uv,
             Contact::Transversal,
-            &[],
+            &walls,
             [&a, &b],
             5e-6,
             None,
@@ -2748,11 +2771,25 @@ mod tests {
     /// the bit, and owes the tangent proof.
     #[test]
     fn an_end_at_a_shared_side_s_touch_is_the_node() {
-        let (curve, _, taken) = refit_from_the_touch(0.0).unwrap();
+        let (curve, _, taken) = refit_from_the_touch(0.0, 0).unwrap();
         let [x, y, z] = curve.point(curve.domain().min(), Approach::Above).unwrap();
         let off = Point3::new(x, y, z).distance(Point3::new(3.0, 0.0, 0.0));
         assert!(off < 1e-12, "{off:e}");
         assert!(taken.dev <= 5e-6, "{:e}", taken.dev);
+        assert_eq!(taken.owed, Owed::TangentContact);
+    }
+
+    /// Row PF7392: with the rod `1e-6` thinner the node stands that far off it, past the bar of a
+    /// solved end (`tol / 16`, 3.1e-7) and within `tol`, and the crossing passes beside it, so
+    /// the march proves the spans there against the walls. The end is still the node, and the
+    /// answer's deviation counts the distance.
+    #[test]
+    fn an_end_at_a_node_the_sides_stand_apart_at_is_the_node() {
+        let (curve, _, taken) = refit_from_the_touch(1e-6, 4).unwrap();
+        let [x, y, z] = curve.point(curve.domain().min(), Approach::Above).unwrap();
+        let off = Point3::new(x, y, z).distance(Point3::new(3.0, 0.0, 0.0));
+        assert!(off < 1e-12, "{off:e}");
+        assert!((1e-6..=5e-6).contains(&taken.dev), "{:e}", taken.dev);
         assert_eq!(taken.owed, Owed::TangentContact);
     }
 
@@ -2761,6 +2798,6 @@ mod tests {
     /// still finds no end and gives nothing.
     #[test]
     fn an_end_said_to_be_a_node_where_the_surfaces_stand_apart_is_refused() {
-        assert!(refit_from_the_touch(2e-5).is_none());
+        assert!(refit_from_the_touch(2e-5, 4).is_none());
     }
 }

@@ -583,9 +583,38 @@ fn a_post_of_unlike_sizes() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// On nets, a post's uprights and foot of unlike sizes. Its top is not asked: a corner of one
-/// bend and unlike sizes is a setback's fill on nets, not the torus
-/// (row `PF7351`).
+/// On nets, a post with its top asked too (rows `PF7351`, `PF7566`). Each upright's top corner is
+/// one of one bend with the larger round odd, and its foot, on the same edge, a mixed corner
+/// below the fold (2, 1, 1) or past it (2.5, 1, 1): each corner keeps its own passes and the body
+/// is the closed form. Uprights smaller than the top are the tight corner, refused by name at a
+/// top vertex.
+#[test]
+fn a_post_on_nets_with_larger_uprights_is_rolled_top_and_foot() {
+    let body = posted(&slab(40.0), [0.0, 0.0]);
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let picks = [None, Some(0.0), Some(8.0)].map(|z| over(&twin, [0.0; 2], 3.0, z));
+    assert_eq!(picks.each_ref().map(Vec::len), [4; 3]);
+    let asks = |sizes: [f64; 3]| -> Vec<BlendAsk> {
+        (picks.iter().zip(sizes))
+            .map(|(e, r)| round(e.clone(), r))
+            .collect()
+    };
+    for sizes in [[2.0, 1.0, 1.0], [2.5, 1.0, 1.0]] {
+        let truth = 8000.0 + square_holds(sizes);
+        all_right(&[(format!("nets, {sizes:?}"), &twin, &asks(sizes), truth, 1e-5)]);
+    }
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let got = blended(&twin, &asks([1.0, 1.5, 1.5]), proofs);
+        let Err(InsertError::ViaSetback { vertex, why, .. }) = got else {
+            panic!("{proofs:?}: {got:?}");
+        };
+        assert_eq!(why, scx_blend::SetbackWhy::UnequalSizes, "{proofs:?}");
+        let z = twin.vertex(vertex).unwrap().point().z;
+        assert!((z - 8.0).abs() < 1e-9, "{proofs:?}: at height {z}");
+    }
+}
+
+/// On nets, a post's uprights and foot of unlike sizes, its top not asked.
 #[test]
 fn a_post_s_foot_on_nets_of_another_size_than_its_uprights() {
     let body = posted(&slab(40.0), [0.0, 0.0]);

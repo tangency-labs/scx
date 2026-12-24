@@ -14,7 +14,7 @@ use scx_num::fmath::{cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::block;
+use scx_testkit::bodies::made::{block, cylinder};
 
 use super::{cuboid, pt};
 use crate::contact::{Contact, Member, On, Touched};
@@ -70,11 +70,10 @@ fn contact(a: (On, Point3), b: (On, Point3), reach: f64, tangent: bool) -> Conta
 /// A merged point as the tests compare it: the vertex anchoring it, if any, and where.
 type Seen = (Option<(Side, VertexId)>, Point3);
 
-/// `b`: the block 1.5 by 1 by 1 from its corner at x = 0.5, turned by `turn` radians about z
-/// there.
-fn b_block(turn: f64, doc: scx_brep::Document) -> Brep {
+/// `b`: the block 1.5 by 1 by 1 from its corner, turned by `turn` radians about z there.
+fn b_block(corner: Point3, turn: f64, doc: scx_brep::Document) -> Brep {
     let frame = Frame::new(
-        pt([0.5, 0.0, 0.0]),
+        corner,
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(cos(turn), sin(turn), 0.0),
     )
@@ -87,18 +86,32 @@ fn b_block(turn: f64, doc: scx_brep::Document) -> Brep {
 /// along `b`'s bottom front edge from the corner, `tangent` or not, with `a` `a_hi` long in x
 /// and `b` turned by `turn` about z at its corner.
 fn merged(far: f64, tangent: bool, a_hi: f64, turn: f64) -> Result<Vec<Seen>, BooleanError> {
+    merged_across(far, tangent, a_hi, turn, 0.0, false)
+}
+
+/// [`merged`] with `b` standing `off` along y from `a`'s edge at its corner, and the operands
+/// the other way round where `swap`.
+fn merged_across(
+    far: f64,
+    tangent: bool,
+    a_hi: f64,
+    turn: f64,
+    off: f64,
+    swap: bool,
+) -> Result<Vec<Seen>, BooleanError> {
     let doc = scx_brep::Document::default();
     let r = doc.resolution().zone().mm();
     let a = cuboid([0.0; 3], [a_hi, 1.0, 1.0], doc);
-    let b = b_block(turn, doc);
-    let corner = pt([0.5, 0.0, 0.0]);
-    let hit_b = pt([0.5 + far * r * cos(turn), far * r * sin(turn), 0.0]);
+    let foot = pt([0.5, 0.0, 0.0]);
+    let corner = pt([0.5, off, 0.0]);
+    let b = b_block(corner, turn, doc);
+    let hit_b = pt([0.5 + far * r * cos(turn), off + far * r * sin(turn), 0.0]);
     let hit = pt([hit_b.x, 0.0, 0.0]);
     let ea = edge_between(&a, pt([0.0; 3]), pt([a_hi, 0.0, 0.0]));
     let gb = edge_between(
         &b,
         corner,
-        pt([0.5 + 1.5 * cos(turn), 1.5 * sin(turn), 0.0]),
+        pt([0.5 + 1.5 * cos(turn), off + 1.5 * sin(turn), 0.0]),
     );
     let vb = vertex_at(&b, corner);
     let on_a = |p: Point3| {
@@ -110,9 +123,13 @@ fn merged(far: f64, tangent: bool, a_hi: f64, turn: f64) -> Result<Vec<Seen>, Bo
             p,
         )
     };
+    let ordered = |of_a, of_b, tangent| {
+        let (x, y) = if swap { (of_b, of_a) } else { (of_a, of_b) };
+        contact(x, y, r, tangent)
+    };
     let contacts = [
-        contact(on_a(corner), (On::Vertex(vb), corner), r, false),
-        contact(
+        ordered(on_a(foot), (On::Vertex(vb), corner), false),
+        ordered(
             on_a(hit),
             (
                 On::Edge {
@@ -121,11 +138,14 @@ fn merged(far: f64, tangent: bool, a_hi: f64, turn: f64) -> Result<Vec<Seen>, Bo
                 },
                 hit_b,
             ),
-            r,
             tangent,
         ),
     ];
-    let ops = Operands { a: &a, b: &b };
+    let ops = if swap {
+        Operands { a: &b, b: &a }
+    } else {
+        Operands { a: &a, b: &b }
+    };
     let points = merge(
         ops,
         &Touched::default(),
@@ -147,7 +167,7 @@ fn merged(far: f64, tangent: bool, a_hi: f64, turn: f64) -> Result<Vec<Seen>, Bo
 #[test]
 fn a_tangent_hit_along_an_edge_running_along_it_is_refused_undecided() {
     let doc = scx_brep::Document::default();
-    let b = b_block(0.0, doc);
+    let b = b_block(pt([0.5, 0.0, 0.0]), 0.0, doc);
     let vb = vertex_at(&b, pt([0.5, 0.0, 0.0]));
     let Err(BooleanError::Refused(BooleanRefusal::TouchUndecided {
         operand, vertex, ..
@@ -173,12 +193,81 @@ fn a_tangent_hit_past_the_shared_stretch_stays_its_own_point() {
     assert_eq!(merged(8.7, true, 0.5 + 4.0 * r, 0.0).unwrap().len(), 2);
 }
 
-/// `b`'s edge leaving the corner at 0.05 radians to `a`'s: the hit 8.7 resolutions along it is
-/// within reach of `a`'s edge (0.43 of a resolution off), but the two edges cross at the
-/// corner at the same angle as at the hit, not proved smaller there, so the hit's tangency
-/// (if any) is not the corner's and the hit stays a point of its own (as PF983's 4.003 ledge
-/// round: arcs 7.5e-4 radians apart at the wall's corner, parallel at the hit 1e-3 along).
+/// `b`'s edge leaving the corner at 0.05 radians to `a`'s: 8.7 resolutions along it the two are
+/// 0.43 of a resolution apart and have been parting since the corner. The distance is
+/// proved to grow from the corner on past the hit, so a hit there is the touch of one with a face the other bounds, and the
+/// corner is where the two meet: one point (PF7439; two points cut `a`'s edge at a place no
+/// edge running along it is cut at).
 #[test]
-fn a_tangent_hit_on_an_edge_crossing_at_the_corner_stays_its_own_point() {
-    assert_eq!(merged(8.7, true, 1.0, 0.05).unwrap().len(), 2);
+fn a_tangent_hit_on_an_edge_crossing_at_the_corner_is_the_corner() {
+    assert_eq!(merged(8.7, true, 1.0, 0.05).unwrap().len(), 1);
+    // 21.7 of a resolution off is past the reach: a place of its own
+    assert_eq!(merged(434.0, true, 1.0, 0.05).unwrap().len(), 2);
+}
+
+/// The same two edges, `b` moved off along y so that its corner stands 0.43 of a resolution from
+/// `a`'s edge and the edges meet at the hit: their directions are those of the pair above, and
+/// every place between is as near. The corner is within its coincidence of the edge, but the two
+/// come together at the hit, a point of its own, whichever operand is first.
+#[test]
+fn two_edges_that_meet_at_the_hit_and_not_at_the_corner_keep_both_points() {
+    let r = scx_brep::Document::default().resolution().zone().mm();
+    let meets = |along: f64| -along * r * sin(0.05);
+    for swap in [false, true] {
+        let seen = |off| {
+            merged_across(8.7, true, 1.0, 0.05, off, swap)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(seen(meets(8.7)), 2, "swap {swap}");
+        // meeting halfway, past the corner's reach along the edge
+        assert_eq!(seen(meets(4.35)), 2, "swap {swap}");
+        // meeting within the corner's reach, or behind it: the corner's touch
+        assert_eq!(seen(meets(0.5)), 1, "swap {swap}");
+        assert_eq!(seen(-meets(0.5)), 1, "swap {swap}");
+    }
+}
+
+/// PF983's shape: `b`'s rim of radius 1 crosses `a`'s edge at the rim's seam vertex, 8.7e-5
+/// radians to it, and runs parallel to it 8.7 resolutions along, 3.8e-9 off. The hit there is a
+/// tangency of the two edges, with an angle proved at the corner: it stays its own point.
+#[test]
+fn a_tangency_of_an_edge_crossing_at_the_corner_stays_its_own_point() {
+    let doc = scx_brep::Document::default();
+    let r = doc.resolution().zone().mm();
+    let a = cuboid([0.0; 3], [1.0; 3], doc);
+    let turn = 8.7 * r;
+    let corner = pt([0.5, 0.0, 0.0]);
+    let centre = pt([0.5 + sin(turn), cos(turn), 0.0]);
+    let frame = Frame::new(centre, Vec3::new(0.0, 0.0, 1.0), corner - centre).unwrap();
+    let b = cylinder(&frame, Length::from_mm(1.0), Length::from_mm(1.0), &doc)
+        .unwrap()
+        .body;
+    let vb = b
+        .vertices()
+        .find(|v| v.point().distance(corner) <= 1e-12)
+        .unwrap()
+        .id();
+    let rim = b.edges().find(|e| e.ends() == [vb, vb]).unwrap().id();
+    let ea = edge_between(&a, pt([0.0; 3]), pt([1.0, 0.0, 0.0]));
+    let on = |body: &Brep, edge: EdgeId, p: Point3| {
+        let t = t_on(body, edge, p);
+        (On::Edge { edge, t }, p)
+    };
+    let hit = pt([centre.x, 0.0, 0.0]);
+    let low = pt([centre.x, centre.y - 1.0, 0.0]);
+    let contacts = [
+        contact(on(&a, ea, corner), (On::Vertex(vb), corner), r, false),
+        contact(on(&a, ea, hit), on(&b, rim, low), r, true),
+    ];
+    let points = merge(
+        Operands { a: &a, b: &b },
+        &Touched::default(),
+        &contacts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .points;
+    assert_eq!(points.len(), 2);
 }

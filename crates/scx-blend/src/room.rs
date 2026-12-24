@@ -38,11 +38,14 @@
 //! takes off a face is met by no rail, so the trimmed face would keep its loop outside its
 //! own boundary. The crossing test above does not see it where the hole's wall and the blend
 //! are a pair it leaves undecided. So each face across a new face's edges is asked directly
-//! ([`swallowed`]): a loop the blend does not bound must start in the region the loops it
-//! bounds enclose ([`FaceRecord::contains_uv`], certified); one proved outside is refused
-//! as [`InsertError::Consumed`]. A loop a rail crosses is found so too where its first vertex
+//! ([`swallowed`]): a loop the blend does not bound must lie in the region the loops it
+//! bounds enclose ([`FaceRecord::contains_uv`], certified); one with its first vertex or an edge's middle
+//! proved outside, past the zone from the rails, is refused
+//! as [`InsertError::Consumed`]. A loop a rail crosses is found so too where such a point
 //! is past the rail (a chamfer that reaches under a lip's corner: the rim face was left with
-//! two loops that cross, its volume right by their signs). A face with one loop, or none but the blend's, is not read.
+//! two loops that cross, its volume right by their signs). A mouth that touches a rail from the
+//! strip is refused before it is joined to the rail's loop (row `PF7372`, the insert's
+//! `beyond_rail`): here it would be one loop, and not seen. A face with one loop, or none but the blend's, is not read.
 //!
 //! **Cost.** Each new face's box against the body's box tree ([`Brep::faces_meeting`]); a face
 //! that shares no vertex with the new face goes to `scx_check`'s certified crossing test
@@ -93,7 +96,7 @@ use scx_brep::{
     RegionId, UseGeom, UvSide, VertexId,
 };
 use scx_check::{CheckError, Finding};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::DecisionSite;
 use scx_num::units::{Accuracy, Length, coincident};
@@ -540,40 +543,107 @@ fn vertices(face: Face<'_>) -> BTreeSet<VertexId> {
 }
 
 /// Whether `face` has a loop outside the region its other loops bound, where `new` holds the
-/// faces a blend made across it (module docs, **Loops left outside**). A loop whose place the
-/// enclosures do not decide is taken to be inside.
-fn swallowed(face: Face<'_>, new: &BTreeSet<FaceId>) -> bool {
+/// faces a blend made across it and `zone` is the body's (module docs, **Loops left outside**).
+/// A seam's edges bound nothing: the seam wraps the wall, so no blend takes it whole, and where a
+/// rail crosses it the cut that follows ([`scx_brep::seam::cut_across_holes`]) leaves out its
+/// pieces in the strip, a torus's corner too (row `PF7087`). A slit is asked as any loop.
+/// Asked are the start of the loop's first edge that is no seam and the middle of each of its edges: one proved outside,
+/// and further than the zone from every edge the blend bounds the face by, puts the loop
+/// outside (row `PF7372`: a mouth touching the contact line may have any of its points there,
+/// its first vertex too, which says nothing of its side). A middle is asked of a curve the face
+/// uses once alone; a pole has no place in the chart. A loop whose place the enclosures do
+/// not decide is taken to be inside.
+///
+/// # Errors
+///
+/// A spent budget and a stop, from the distances.
+fn swallowed(
+    face: Face<'_>,
+    new: &BTreeSet<FaceId>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
     if face.loops().len() < 2 {
-        return false;
+        return Ok(false);
     }
     let (blended, rest): (Vec<_>, Vec<_>) = face.loops().partition(|l| {
         l.uses()
             .any(|u| u.edge().fins().any(|f| new.contains(&f.face)))
     });
     if blended.is_empty() || rest.is_empty() {
-        return false;
+        return Ok(false);
     }
     let bounded = |loops: Vec<LoopRecord>| {
         let rec = face.record();
         FaceRecord::new(rec.surface.clone(), rec.sides, loops)
     };
     let by_blend = bounded(blended.iter().map(|l| l.record().clone()).collect());
-    rest.iter().any(|l| {
-        let Some(u) = l.uses().next() else {
-            return false;
-        };
-        let at = match &u.record().geom {
-            UseGeom::Pcurve { curve, interval } => curve.point(interval.min()),
-            UseGeom::Point(p) => *p,
-        };
+    let rec = face.record();
+    let uses_of = |e: EdgeId| {
+        let uses = rec.loops.iter().flat_map(|l| &l.uses);
+        uses.filter(|u| u.edge == e).count()
+    };
+    let seam = |e: EdgeId| uses_of(e) == 2 && !scx_brep::seam::is_slit(&rec.surface, &rec.loops, e);
+    for l in &rest {
         // loops that bound a region only with another (two rings of a tube with no seam) are
         // asked with every loop but this one
-        let side = by_blend.contains_uv(at).or_else(|| {
-            let others = face.loops().filter(|o| o.index() != l.index());
-            bounded(others.map(|o| o.record().clone()).collect()).contains_uv(at)
-        });
-        side == Some(UvSide::Outside)
-    })
+        let others = face.loops().filter(|o| o.index() != l.index());
+        let with_others = bounded(others.map(|o| o.record().clone()).collect());
+        for (i, u) in l.uses().filter(|u| !seam(u.edge().id())).enumerate() {
+            let once = uses_of(u.edge().id()) == 1;
+            let told = once && matches!(u.edge().shape(), EdgeShape::Curve { .. });
+            let (start, middle) = match &u.record().geom {
+                UseGeom::Pcurve { curve, interval } => (
+                    curve.point(interval.min()),
+                    told.then(|| curve.point(interval.mid())),
+                ),
+                UseGeom::Point(p) => (*p, None),
+            };
+            let ats = (i == 0).then_some(start).into_iter().chain(middle);
+            for at in ats {
+                let side = by_blend
+                    .contains_uv(at)
+                    .or_else(|| with_others.contains_uv(at));
+                if side == Some(UvSide::Outside)
+                    && !beside(face.surface().point(at), &blended, new, zone, budget, stop)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `p` lies within `zone` of an edge between one of `loops` and a face of `new`.
+fn beside(
+    p: Point3,
+    loops: &[scx_brep::Loop<'_>],
+    new: &BTreeSet<FaceId>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    for u in loops.iter().flat_map(|l| l.uses()) {
+        let edge = u.edge();
+        if !edge.fins().any(|f| new.contains(&f.face)) {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        let foot = match curve.invert_within(p, Some(interval), budget, stop) {
+            Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f.point,
+            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => continue,
+        };
+        if (p - foot).length() <= zone {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The room check of one pass (module docs) on its blended body `out`, whose new faces are
@@ -601,8 +671,9 @@ pub(crate) fn room(
         .flat_map(across)
         .filter(|f| !made_ids.contains(f))
         .collect();
+    let zone = out.resolution().zone().mm();
     for face in beside.into_iter().filter_map(|f| out.face(f)) {
-        if swallowed(face, &made_ids) {
+        if swallowed(face, &made_ids, zone, budget, cx.stop)? {
             return Err(InsertError::Consumed {
                 face: face.id(),
                 loops: face.loops().len(),

@@ -315,30 +315,6 @@ fn refusals_and_endings_are_typed() {
         run(&tiny, 1e-3, &Settings::new()),
         Err(MeshError::Refused(MeshRefusal::ShortEdge { .. }))
     ));
-    // A triangle of no area.
-    let a = p(0.0, 0.0, 0.0);
-    let b = p(2.0, 0.0, 0.0);
-    let mid = p(1.0, 0.0, 0.0);
-    let top = p(1.0, 1.0, 0.0);
-    let apex = p(1.0, 0.5, 1.0);
-    let flat_soup = [
-        [a, mid, b],
-        [a, b, top],
-        [mid, a, apex],
-        [b, mid, apex],
-        [top, b, apex],
-        [a, top, apex],
-    ];
-    if let Ok(flat) = weld(&flat_soup, Weld::Exact, &doc()) {
-        let r = run(&flat, 1e-3, &Settings::new());
-        assert!(
-            matches!(
-                r,
-                Err(MeshError::Unsupported(MeshCause::FlatTriangle { .. }))
-            ),
-            "{r:?}"
-        );
-    }
     assert!(matches!(
         run(&m, 1e-3, &Settings::new().with_budget(10)),
         Err(MeshError::Exhausted(_))
@@ -583,4 +559,26 @@ fn a_block_less_a_mesh_cube_over_its_corner_has_the_closed_form_volume() {
         ),
         "{refused:?}"
     );
+}
+
+/// A triangle of no area, its third corner on the side it shares with the base, is taken out and
+/// the base split there (row PF7346; it was refused before): the tetrahedron over a base of 1 mm2
+/// and 1 mm high.
+#[test]
+fn a_triangle_of_no_area_is_taken_out() {
+    let (a, b) = (p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0));
+    let (mid, top, apex) = (p(1.0, 0.0, 0.0), p(1.0, 1.0, 0.0), p(1.0, 0.5, 1.0));
+    let soup = [
+        [b, mid, a],
+        [top, b, a],
+        [apex, a, mid],
+        [apex, mid, b],
+        [apex, b, top],
+        [apex, top, a],
+    ];
+    let f = build(&mesh(&soup));
+    assert_eq!(f.made.body.faces().count(), 4);
+    assert!((volume(&f.made.body) - 1.0 / 3.0).abs() < 1e-12);
+    assert!(f.made.body.removed().is_empty());
+    assert_sources_cover(&f, 6);
 }

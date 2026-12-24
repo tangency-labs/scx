@@ -454,6 +454,23 @@ impl Tangent {
     }
 }
 
+/// Whether two splines run in one direction where they are read, each at its parameter from its
+/// side: proved within [`ROUNDING`] of each other by their stored data, the rounding each
+/// direction is read with counted against it and not for it (row `PF7288`,
+/// [`scx_nurbs::deviation::heading`]). Where a direction is not read, or its rounding leaves the
+/// question open, they are not proved to.
+pub(crate) fn one_direction(
+    (a, ta, from): (&NurbsCurve<3>, f64, Approach),
+    (b, tb, side): (&NurbsCurve<3>, f64, Approach),
+) -> bool {
+    let read = scx_nurbs::deviation::heading;
+    let (Some((a, ea)), Some((b, eb))) = (read(a, ta, from), read(b, tb, side)) else {
+        return false;
+    };
+    let (a, b) = (Vec3::from(a), Vec3::from(b));
+    a.dot(b) > 0.0 && a.cross(b).length() + ea + eb + gamma(16) <= ROUNDING
+}
+
 /// The unit tangent of `link`'s edge at its end at the join, along the chain.
 fn chain_tangent(body: &Brep, link: &Link, at_exit: bool) -> Result<Tangent, TraceError> {
     let (curve, [a, b]) = curve_of(body, link.sole())?;

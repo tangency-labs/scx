@@ -813,3 +813,208 @@ fn a_solve_settled_on_its_residual_reaches_the_ball_a_stop_on_the_step_does_not(
         );
     }
 }
+
+/// Row `PF7364`: one spine read at speeds from `1e-9` to `1e9`, a thousand from the origin, a ball
+/// of 1 between two planar walls whose nets run along the edge on one uneven parameter, their cubic
+/// `x(u)` of 0, 0.1, 9.9 and 10. At `x = X` the ball stands at `(X, 1, 1)`. From every start,
+/// what the solver reports is how far its feet are off the ball, whatever the speed: a start that
+/// comes in at speed one comes in at each, its ball that one to the rounding, and none is said to be
+/// in with its feet off the station's plane.
+#[test]
+fn a_station_is_told_from_a_miss_whatever_the_spines_speed() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+    let c = Point3::new(1000.0, 1000.0, 1000.0);
+    let knots = |degree: usize, to: f64| {
+        let ends = [0.0, to].map(|k| vec![k; degree + 1]);
+        KnotVector::new(degree, ends.concat()).unwrap()
+    };
+    let wall = |up: Vec3| {
+        let row = |along: f64| [0.0, 10.0].map(|v| (c + x * along + up * v).to_array());
+        let points = [0.0, 0.1, 9.9, 10.0].map(row).concat();
+        let net = Net::new(4, 2, points).unwrap();
+        let net = NurbsSurface::new(knots(3, 1.0), knots(1, 1.0), net, None).unwrap();
+        Surface::Nurbs(Arc::new(net))
+    };
+    let blend = |to: f64| {
+        let ends = vec![c.to_array(), (c + x * 10.0).to_array()];
+        let spine = NurbsCurve::new(knots(1, to), ends, None).unwrap();
+        let edge = rail(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0));
+        let support = |up, side| Support::new(Arc::new(wall(up)), side, edge.clone());
+        Blend::new(
+            [support(y, Side::Back), support(z, Side::Front)],
+            Curve::Nurbs(Arc::new(spine)),
+            Size::Constant(mm(1.0)),
+            Section::Circle,
+        )
+        .unwrap()
+    };
+    let starts = [0.02, 0.2, 0.35, 0.5, 0.65, 0.8, 0.98];
+    // the share of the resolution a sampled station is held to
+    let settled = 1e-8;
+    for at in [0.3, 0.98] {
+        let on = c + x * (10.0 * at);
+        let run = |to: f64, feet: [f64; 2]| {
+            let b = blend(to);
+            let seed = feet.map(|u| Point2::new(u, 0.1));
+            [
+                b.feet_from(at * to, seed),
+                b.feet_settled_from(at * to, seed),
+            ]
+        };
+        let mut came = 0;
+        for feet in starts.iter().flat_map(|&u| starts.map(|v| [u, v])) {
+            let one = run(10.0, feet);
+            for speed in [1e-9, 1e-6, 1e-3, 1e3, 1e6, 1e9] {
+                for (one, got) in one.iter().zip(run(10.0 / speed, feet)) {
+                    let what = format!("{at} {feet:?} {speed:e}: {one:?} {got:?}");
+                    let is_in = |n: &FeetNear| n.residual <= settled;
+                    // one resting on a wall's continuation, where its cubic comes back past the
+                    // last knot and its normal turns over, is a ball too
+                    let is_ball = |n: &FeetNear| {
+                        let off = n.centre - on;
+                        let y_z = (off.y.abs() - 1.0).abs().max((off.z.abs() - 1.0).abs());
+                        off.x.abs().max(y_z) < 1e-8
+                    };
+                    if let Ok(n) = &got {
+                        assert_eq!(is_in(n), is_ball(n), "{what}");
+                    }
+                    if one.as_ref().is_ok_and(is_in) {
+                        assert!(got.as_ref().is_ok_and(is_in), "{what}");
+                        came += 1;
+                    }
+                }
+            }
+        }
+        assert!(came > 300, "{at}: {came}");
+    }
+}
+
+/// Row `PF7364`: a held chamfer between the two uneven walls of
+/// [`a_station_is_told_from_a_miss_whatever_the_spines_speed`], its feet at `(X, 1, 0)` and
+/// `(X, 0, 1)`: at any speed what is said to be in is there, and a start that comes in at speed one
+/// comes in from `1e-6` to `1e6`.
+#[test]
+fn a_held_chamfer_is_told_from_a_miss_whatever_the_spines_speed() {
+    let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+    let c = Point3::new(1000.0, 1000.0, 1000.0);
+    let wall = |up: Vec3| {
+        let row = |along: f64| [0.0, 10.0].map(|v| (c + x * along + up * v).to_array());
+        net(3, 1, [0.0, 0.1, 9.9, 10.0].map(row).concat())
+    };
+    let walls = [wall(y), wall(z)];
+    let blend = |speed: f64| held([1.0, 1.0], walls.clone(), c, x * 10.0, 10.0 / speed);
+    let starts = [0.02, 0.2, 0.35, 0.5, 0.65, 0.8, 0.98];
+    for at in [0.3, 0.98] {
+        let on = c + x * (10.0 * at);
+        let mut came = 0;
+        for feet in starts.iter().flat_map(|&u| starts.map(|v| [u, v])) {
+            let seed = feet.map(|u| Point2::new(u, 0.15));
+            let run = |speed: f64| blend(speed).feet_from(at * (10.0 / speed), seed);
+            let is_in = |n: &FeetNear| n.residual <= 1e-8;
+            let one = run(1.0);
+            for e in [-9, -6, -3, 0, 3, 6, 9] {
+                let got = run(scx_num::fmath::powi(10.0, e));
+                let what = format!("{at} {feet:?} 1e{e}: {one:?} {got:?}");
+                if let Ok(n) = &got {
+                    // on a wall or on its continuation past the edge, 1 from it
+                    let off = |foot: Point3, up: Vec3| {
+                        let v = foot - on;
+                        let side = v.dot(up).signum();
+                        (v - up * side).length()
+                    };
+                    let there = off(n.feet[0], y).max(off(n.feet[1], z)) < 2e-8;
+                    assert_eq!(is_in(n), there, "{what}");
+                }
+                if e.abs() <= 6 && one.as_ref().is_ok_and(is_in) {
+                    assert!(got.as_ref().is_ok_and(is_in), "{what}");
+                    came += 1;
+                }
+            }
+        }
+        assert!(came > 100, "{at}: {came}");
+    }
+}
+
+/// Row `PF7364`: a held chamfer's foot is held by its length `L` along the section, and the system
+/// holds the square of the straight distance that leaves, `h = d - L + r`. On the wall
+/// `z = 4 y (1 - y)` the foot at `y = 1` is `r = 1` from the edge and `L = 2.32` along: held `L` it is
+/// the station; held `L - 2`, `h` is `-1` and the squares agree on a foot 2 too far along. Neither
+/// the sampled feet nor the proof take that one, at any speed of the spine.
+#[test]
+fn a_held_foot_at_the_other_root_of_its_square_is_no_station() {
+    let row = |x: f64| [[x, 0.0, 0.0], [x, 0.5, 2.0], [x, 1.0, 0.0]];
+    let bulge = net(1, 2, [-5.0, 5.0].map(row).concat());
+    let flat = net(
+        1,
+        1,
+        [-5.0, 5.0]
+            .map(|x| [[x, 0.0, 0.0], [x, 0.0, -5.0]])
+            .concat(),
+    );
+    let foot = [Point2::new(0.5, 1.0), Point2::new(0.5, 0.2)];
+    let o = Vec3::new(0.0, 0.0, 0.0);
+    let long = station::section_arc(&bulge, o, Vec3::X, o, foot[0]).unwrap();
+    // the parabola's length, by its closed form: sqrt(17) / 2 + asinh(4) / 8
+    let exact = 17.0_f64.sqrt() / 2.0 + scx_num::fmath::ln(4.0 + 17.0_f64.sqrt()) / 8.0;
+    assert!((long - exact).abs() < 0.01, "{long} {exact}");
+    for e in [-6, 0, 6] {
+        let to = 10.0 / scx_num::fmath::powi(10.0, e);
+        let walls = || [bulge.clone(), flat.clone()];
+        let start = Point3::new(-5.0, 0.0, 0.0);
+        let good = held([long, 1.0], walls(), start, Vec3::X * 10.0, to);
+        let near = good.feet_from(0.5 * to, foot).unwrap();
+        assert!(near.residual < 1e-12, "1e{e}: {near:?}");
+        for (got, want) in near
+            .feet
+            .iter()
+            .zip([Point3::new(0.0, 1.0, 0.0), Point3::new(0.0, 0.0, -1.0)])
+        {
+            assert!((*got - want).length() < 1e-12, "1e{e}: {near:?}");
+        }
+        let proved = good.station_from(0.5 * to, foot).unwrap();
+        assert_eq!(proved.feet(), near.feet, "1e{e}");
+        let other = held([long - 2.0, 1.0], walls(), start, Vec3::X * 10.0, to);
+        for got in [
+            other.feet_from(0.5 * to, foot).map(|n| n.feet),
+            other.feet_settled_from(0.5 * to, foot).map(|n| n.feet),
+            other.station_from(0.5 * to, foot).map(|s| s.feet()),
+        ] {
+            let refused = matches!(got, Err(StationError::Undecided { residual: None, .. }));
+            assert!(refused, "1e{e}: {got:?}");
+        }
+    }
+}
+
+/// A net of degrees `du`, `dv` with no inner knots.
+fn net(du: usize, dv: usize, points: Vec<[f64; 3]>) -> Surface {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    let knots = |degree: usize| {
+        let ends = [0.0, 1.0].map(|k| vec![k; degree + 1]);
+        KnotVector::new(degree, ends.concat()).unwrap()
+    };
+    let points = Net::new(du + 1, dv + 1, points).unwrap();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(knots(du), knots(dv), points, None).unwrap(),
+    ))
+}
+
+/// A chamfer held `sizes` from a straight spine, from `start` along `run` over `[0, to]`.
+fn held(sizes: [f64; 2], walls: [Surface; 2], start: Point3, run: Vec3, to: f64) -> Blend {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    let ends = vec![start.to_array(), (start + run).to_array()];
+    let knots = KnotVector::new(1, vec![0.0, 0.0, to, to]).unwrap();
+    let edge = rail(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0));
+    Blend::new(
+        walls.map(|s| Support::new(Arc::new(s), Side::Front, edge.clone())),
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, ends, None).unwrap())),
+        Size::Chords(sizes.map(mm)),
+        Section::Chord,
+    )
+    .unwrap()
+}

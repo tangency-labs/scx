@@ -18566,3 +18566,28 @@ The pin moves from SolidCraft 0711cd35e3 to bce254529d, whose `solidcore/` is th
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 177 pin bodies changed. 149 of their rows are annotated: 31 ported rows turn partial, 54 more note a change of behaviour and 64 one of speed, naming or layout. The other 28 have no port to look at again and get no note (24 unmapped, 4 not ported). 200 rows are added, unmapped, and 9 marked stale.
 
 **Tests.** 150 `#[test]` functions under `solidcore/` (129 added, 20 changed, 1 removed) and 535 in SolidCraft outside it (386 added, 145 changed, 4 removed), 445 of them app only.
+
+## repin-c30 as built (pin c72e97cac7, 12-24)
+
+The pin moves from SolidCraft bce254529d to c72e97cac7, whose `solidcore/` is the public mirror at 220223ec03 (tree fce92d00ac). 182 first-parent PRs touch `solidcore/` in the range (+68447/-4668).
+
+**Rows.** P: PF7800 shell, offset, draft and local moves; PF7801 blend limits, sizes, picks and laws, with PF7919 (S) for blends of exactly half the width; PF7802 blend rails, corners and ends; PF7803 Boolean, intersections and check; PF7804 #35118; PF7805 sweep and loft; PF7806 sheets, healing, import and surfacing; PF7807 #35147, tubes and rings as a boundary network; PF7808 mesh, measure, drawing and cad-geom; PF7810 the SolidCraft tests of no group; PF7821 a loft along a spline centreline (#36041, outside `solidcore/`). Q: PF7809, speed PRs to measure. No scx code: #35013 with its revert #38109 and #27935 with its revert #38287, which cancel to the line; #37959 and #37523, the pin's own test and build.
+
+**Number guards** (#35841, #36091). `union` of break points in `crates/scx-blend/src/mixed/algebra.rs` called NaN equal to every number while sorting, which is no total order and may panic; it sorts by `total_cmp`. Cases carried: that union, a line just past the tolerance beside a net cylinder (`crates/scx-surface/tests/nurbs_hits.rs`), and an ellipse centred at 1e15 (`crates/scx-taper/tests/general.rs`), which scx refuses as a profile out of range where the pin refuses the draft's trim. The two of `gaps_in_period` are PF4938.
+
+**Re-record.** `record --all` at the new pin. Seven calls flip, all from refused to built.
+- Four are blends of exactly half the width, which the pin's #34989 and #34897 build. The pin meets the closed form of each: a 6 cube with every edge rounded 3 is a ball, 113.097335529 (36 pi), and a 6 x 6 x 40 bar the capsule, 1074.42468753; the end of a 40 x 20 x 10 plate, its four edges rounded 5 or chamfered 5, 7511.43057843 and 6916.66666667 (`20515-…-at-half-thickness`). scx builds none: the first two it refuses as `blend_too_large`, the last two stop with `blend_corner_solve`. PF7919.
+- Three scx built before: `20516-chamfer-bar-edge-where-it-joins-a-ball-d1`, 4274.39743278, and `24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1`, 60426.8277365, both the closed forms scx is held to, and `20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998`, 380366.869315, which has none.
+
+One refusal is worded anew (`1390-chamfer-hole-rim-touching-bottom`, #33542). The other answers that move do so in their last digits, by 3.7e-8 of themselves at most, or are integrals that are 0 (three thin cones).
+
+`slice_pin.txt` moves on its own: 1,800 point answers over 40 recipes, all among the probes after the first 1,000 box points. Out to Failed 850, In to Failed 487, In to Out 321, Out to In 142 (F is Failed in `t_slice.rs`). These are the pin's classifications; scx is held to the same certain points as before. PF7803 splits them by certain and band.
+
+**Cases.** `sync-pin-cases` adds ten; scx's answers are the same in both modes.
+- Booleans `36678-shell-seam-across-recess-rim` and `36752-cut-along-body-edge-below-twisted-face`: scx builds both at the values of independent section integrals, 4858.0692 and 126867.357217.
+- `shell/3755-offset-block-top-rim-r11-9-on-r12-corners` and `-r12-on-r12-corners` (#33597), a block's top moved up 22 where its rim rounds end on ball corners: the pin builds both; scx refuses both as unsupported (`offset_unsupported_topology_change`, `offset_local`). PF7929, under PF7800.
+- Six of `shell/11377-offset-spring-…` (#36761), a spring's walls moved: they name their faces by the pin's numbering alone, with no point on them, so the replay cannot pick them and their rows say `input`. scx has not been asked; PF7800 carries them as tests of its own.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 597 pin bodies changed. 540 of their rows are annotated: 101 ported rows turn partial, 267 more note a change of behaviour and 172 one of speed, naming or layout. The other 57 have no port to look at again and get no note (49 unmapped, 8 not ported). 944 rows are added, unmapped, 2 are re-keyed and 15 marked stale.
+
+**Tests.** 517 `#[test]` functions under `solidcore/` (441 added, 71 changed, 5 removed) and 816 in SolidCraft outside it (612 added, 191 changed, 13 removed), 520 of them app only.

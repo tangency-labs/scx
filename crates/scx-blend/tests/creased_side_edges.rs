@@ -42,12 +42,13 @@ use std::sync::Arc;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, TurnChoice, blend, blend_with};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId};
-use scx_check::{Class, Scope};
+use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, Entity, FaceId};
+use scx_check::{Class, Scope, Undecided};
 use scx_make::Span;
 use scx_make::loft::{Loft, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath::{atan, atan2, cos, hypot, sin, tan};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -58,9 +59,13 @@ use scx_surface::Surface;
 use scx_surface::blend::Section as BlendSection;
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    with_settings(&Settings::new(), f)
+}
+
+fn with_settings<T>(settings: &Settings, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
 
@@ -197,10 +202,11 @@ fn inset(f: f64, d: f64) -> Vec<Segment> {
 /// lofted 2 high, its walls leaning in by `lean` (the base's wedges at its bottom edges
 /// `90 - lean` degrees), wall B twisted so the side edge's fold runs from `f` at its foot to
 /// `-f` at its top, `f` just under the acute wedge's bound. Its faces cross each other on the
-/// edge, a crease no round's sections continue over: it is not read smooth, and the round and
-/// chamfer of the two bottom edges are refused, in either order, as before PF2725 (read
-/// smooth, they built with a Full fault between the two walls above the blend). The chamfer
-/// at 60 degrees builds Full-clean since PF3655.
+/// edge, a crease no round's sections continue over: it is not read smooth, and at 50 degrees
+/// the round and chamfer of the two bottom edges are refused, in either order, as before
+/// PF2725 (read smooth, they built with a Full fault between the two walls above the blend).
+/// At 60 degrees the chamfer builds Full-clean since PF3655, and the round builds since PF7642
+/// with one pair undecided ([`round_with_its_walls_undecided`]).
 #[test]
 fn a_side_edge_whose_fold_changes_sign_is_not_smooth() {
     let r = 0.3;
@@ -241,6 +247,11 @@ fn a_side_edge_whose_fold_changes_sign_is_not_smooth() {
                     size: size.clone(),
                     section: BlendSection::Chord,
                 }];
+                if lean > 55_f64.to_radians() && matches!(size, Size::Radius(_)) {
+                    let walls = [m.faces.walls[0], m.faces.walls[1]];
+                    round_with_its_walls_undecided(&m.body, walls, &asks, (r, lean));
+                    continue;
+                }
                 let got = with_cx(|cx| blend(&m.body, &asks, cx));
                 // The chamfer at 60 degrees builds Full-clean since PF3655: a crossing on the
                 // twisted wall runs within 1e-7 of its cell's side along it, a graph so steep
@@ -253,6 +264,68 @@ fn a_side_edge_whose_fold_changes_sign_is_not_smooth() {
                 }
             }
         }
+    }
+}
+
+/// The round `r` of the 60 degree prism's two bottom edges, in both proof modes: the volume it
+/// removes, no finding, and exactly one pair the Full check leaves open, the two `walls`:
+/// undecided under Prove, both faces listed as owing the pair's proof under Sample. They
+/// run on into each other within 1e-5 rad over their whole width, and the check asks them whole
+/// there, where the fold passes through zero. The body is not proved clean: once the check
+/// decides the pair, this asks for a clean body.
+///
+/// The chord cuts a triangle off the wedge of `90 - lean` degrees, its two sides the setback
+/// `r / tan(wedge / 2)`. Its length at height z is `20 - 2 z tan(lean)`, both end walls leaning
+/// in, so the volume is the area times that length at the triangle's centroid. The twist moves
+/// wall B by at most 7e-5 at its far end (4.2e-5 mm3 here).
+fn round_with_its_walls_undecided(
+    part: &Brep,
+    walls: [FaceId; 2],
+    asks: &[BlendAsk],
+    (r, lean): (f64, f64),
+) {
+    let wedge = core::f64::consts::FRAC_PI_2 - lean;
+    let side = r / tan(wedge / 2.0);
+    let area = 0.5 * side * side * sin(wedge);
+    let want = area * (20.0 - 2.0 * tan(lean) * side * sin(wedge) / 3.0);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let out = with_settings(&settings, |cx| blend(part, asks, cx))
+            .unwrap()
+            .done
+            .body;
+        let removed = vol(part).0 - vol(&out).0;
+        assert!(
+            (removed - want).abs() < 1e-4,
+            "{proofs:?}: removed {removed}, not {want}"
+        );
+        let found = with_settings(&settings, |cx| {
+            scx_check::check(&out, cx, Scope::Full).unwrap()
+        });
+        assert_eq!(found.class, Class::Solid, "{proofs:?}");
+        assert!(found.list.is_empty(), "{proofs:?}: {:?}", found.list);
+        assert!(!found.is_proved(), "{proofs:?}: proved");
+        let open: Vec<FaceId> = match proofs {
+            Proofs::Sample => {
+                assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+                let owing = found.unchecked.iter().filter_map(|u| match u {
+                    (Entity::Face(f), Owed::CrossPairs) => Some(*f),
+                    _ => None,
+                });
+                owing.collect()
+            }
+            _ => match found.undecided.as_slice() {
+                [Undecided::SsiRefused { a, b, .. }] => vec![*a, *b],
+                other => panic!("{proofs:?}: undecided {other:?}"),
+            },
+        };
+        let on = |b: &Brep, f: FaceId| b.face(f).unwrap().surface().clone();
+        let open: Vec<Surface> = open.into_iter().map(|f| on(&out, f)).collect();
+        assert_eq!(
+            open,
+            walls.map(|w| on(part, w)),
+            "{proofs:?}: open on other faces than the two walls"
+        );
     }
 }
 
@@ -767,7 +840,7 @@ fn a_chain_of_short_walls_shares_the_bound_along_it() {
                         assert!(
                             found.undecided.iter().all(|u| matches!(
                                 u,
-                                scx_check::Undecided::SsiRefused {
+                                Undecided::SsiRefused {
                                     cause: scx_ssi::SsiError::Unresolved { .. },
                                     ..
                                 }

@@ -81,8 +81,8 @@ fn blossom(y: [f64; 4], [a, b, c]: [f64; 3]) -> f64 {
 
 /// The notch arch's control heights, its inner two moved by `+move_` and `-move_`, all
 /// lowered by `down`.
-fn notch_heights(move_: f64, down: f64) -> [f64; 4] {
-    let (s, t) = (T0, T0 + WIDTH / (2.0 * HALF));
+fn notch_heights_of(width: f64, move_: f64, down: f64) -> [f64; 4] {
+    let (s, t) = (T0, T0 + width / (2.0 * HALF));
     let mut y = [[s, s, s], [s, s, t], [s, t, t], [t, t, t]].map(|abc| blossom(ARCH, abc));
     y[1] += move_;
     y[2] -= move_;
@@ -152,9 +152,9 @@ fn sheet_with(seams: &[f64]) -> Brep {
 
 /// The notch: under the arch of heights `y`, down to the chord 0.5 below its ends, over `z`
 /// in `[0.5, 1]`.
-fn notch(y: [f64; 4]) -> Brep {
+fn notch_of(width: f64, y: [f64; 4]) -> Brep {
     let x0 = -HALF + 2.0 * HALF * T0;
-    let x = |k: usize| x0 + WIDTH * k as f64 / 3.0;
+    let x = |k: usize| x0 + width * k as f64 / 3.0;
     let [y0, y1, y2, y3] = y;
     let arch = [(0, y0), (1, y1), (2, y2), (3, y3)].map(|(k, y)| Point2::new(x(k), y));
     let (lo0, lo1) = (Point2::new(x(0), y[0] - 0.5), Point2::new(x(3), y[3] - 0.5));
@@ -187,8 +187,8 @@ fn mean(y: [f64; 4]) -> f64 {
 }
 
 /// The notch's volume: its depth 0.5 times the area between its arch and its chord.
-fn notch_volume(y: [f64; 4]) -> f64 {
-    0.5 * WIDTH * (mean(y) - (y[0] + y[3]) / 2.0 + 0.5)
+fn notch_volume_of(width: f64, y: [f64; 4]) -> f64 {
+    0.5 * width * (mean(y) - (y[0] + y[3]) / 2.0 + 0.5)
 }
 
 fn volume(b: &Brep) -> f64 {
@@ -202,6 +202,18 @@ fn volume(b: &Brep) -> f64 {
     )
     .unwrap()
     .volume
+}
+
+fn notch_heights(move_: f64, down: f64) -> [f64; 4] {
+    notch_heights_of(WIDTH, move_, down)
+}
+
+fn notch(y: [f64; 4]) -> Brep {
+    notch_of(WIDTH, y)
+}
+
+fn notch_volume(y: [f64; 4]) -> f64 {
+    notch_volume_of(WIDTH, y)
 }
 
 /// The sheet less the notch under `proofs`, checked Full clean.
@@ -344,4 +356,65 @@ fn a_round_notch_whose_corners_end_under_the_refit_wall_records_no_wide_vertex()
             assert!(acc <= 1e-5, "{proofs:?}: {:?} records {acc:e}", v.point());
         }
     }
+}
+
+/// PF6815: a wider notch across a seam of the wall, where the two fits' slopes at the seam agree
+/// too well to read as crossing (their difference there, `3e-8 (1 - 6 u + 6 u^2) / width`, `u`
+/// the seam's part of the width, is under 1e-9), so the 1e-9 film between them is read as a
+/// wall of the sheet alone and must be proved no wall at all. No closed form bounds two nets:
+/// it is proved between the pieces the cut makes one place.
+#[test]
+fn a_notch_across_a_seam_where_the_two_fits_run_level_is_cut() {
+    for (width, along) in [(2.0, 1.6), (20.0, 12.0), (20.0, 16.0)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            film_is_cut(width, along, 0.0, proofs);
+        }
+    }
+}
+
+/// The same with the whole notch up to 9.9e-6 under the wall: a skin under the resolution, gone
+/// with the notch, on a wall of one face and across its seam. From half the resolution on, a
+/// side of one reading was not taken as lying on the other, and the cut was refused.
+#[test]
+fn a_notch_just_under_the_resolution_below_a_seamed_wall_takes_the_skin() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (along, down) in [(0.0, 6e-6), (1.4, 5e-6), (1.6, 6e-6), (1.6, 9.9e-6)] {
+            film_is_cut(2.0, along, down, proofs);
+        }
+    }
+}
+
+/// The other side of the threshold: a skin of 1.01e-5, just past the resolution, stays.
+#[test]
+fn a_notch_just_past_the_resolution_below_a_seamed_wall_leaves_the_skin() {
+    let (a, y) = (seamed(1.6), notch_heights_of(2.0, MOVE, 1.01e-5));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let c = cut(&a, &notch_of(2.0, y), proofs);
+        let off = volume(&c) - (2.0 * HALF * mean(ARCH) - notch_volume_of(2.0, y));
+        assert!(off.abs() < 1e-9, "{proofs:?}: {off}");
+    }
+}
+
+/// The sheet with a seam `along` from the notch's start, or with none at 0.
+fn seamed(along: f64) -> Brep {
+    if along == 0.0 {
+        sheet_with(&[])
+    } else {
+        sheet_with(&[T0 + along / (2.0 * HALF)])
+    }
+}
+
+/// Cuts the notch `width` wide and `down` under the wall from the sheet with a seam `along` from
+/// the notch's start: Full clean, and the volume the sheet's less the notch's, less the
+/// skin (`down` deep over the notch's 0.5 of depth), gone with it. The two fits part by `1e-8`.
+fn film_is_cut(width: f64, along: f64, down: f64, proofs: Proofs) {
+    let a = seamed(along);
+    let y = notch_heights_of(width, MOVE, down);
+    let c = cut(&a, &notch_of(width, y), proofs);
+    let want = 2.0 * HALF * mean(ARCH) - notch_volume_of(width, y);
+    let off = volume(&c) - want + 0.5 * width * down;
+    assert!(
+        off.abs() <= 0.5 * width * 1e-8 + 1e-9,
+        "{width} {along} {down} {proofs:?}: {off}"
+    );
 }

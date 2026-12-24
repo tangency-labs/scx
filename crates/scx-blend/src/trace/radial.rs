@@ -308,7 +308,7 @@ fn corner_section(
         return Ok(None);
     };
     let (curve, [ta, tb]) = curve_of(body, e)?;
-    let own = super::own_piece(curve, [ta, tb]);
+    let own = super::edge_piece(body, e, curve, [ta, tb]);
     let curve = own.as_ref().unwrap_or(curve);
     let jet = if end == 0 {
         curve.jet::<1>(ta, Approach::Above)

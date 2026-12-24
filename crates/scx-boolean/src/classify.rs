@@ -45,10 +45,12 @@ use scx_bodyq::{
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, UvSide, VertexId,
 };
-use scx_curve::Curve;
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Proofs};
 use scx_num::certified::gamma;
+use scx_num::expansion::Expansion;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -59,7 +61,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::general::SharedRegion;
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
 use crate::band::band_class;
 use crate::contact::{Parts, pair_accuracy};
@@ -96,6 +98,9 @@ pub(crate) struct Classes {
     /// Each lone piece [`lies_on`] found [`Class::On`] a face of the other operand (no
     /// section bounds it, so the imprint drew no copy of it in that face): that face.
     pub(crate) lying: BTreeMap<FaceId, FaceId>,
+    /// The other operand's face each piece of a coincident pair was read [`Class::On`] at its
+    /// inside point (one point, which names a candidate: [`crate::film`] proves the piece).
+    pub(crate) read_on: BTreeMap<FaceId, FaceId>,
     /// The indices in [`FaceFace::lying`] of the lying pieces that bound a strip
     /// ([`strips`]): the wall between such an edge and the face it lies in is one place with
     /// the face, dropped, not a wall of the result (`PF2751`).
@@ -220,6 +225,7 @@ fn classify_pieces(
         coincident.insert((c.faces[0], c.faces[1]));
     }
     let mut on: BTreeMap<FaceId, Class> = BTreeMap::new();
+    let mut read_on: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     // A broad face can meet many coplanar caps. Its draft pieces stay fixed
     // through the walk. Scan each piece once, keeping the plane coordinates
     // of the very point used to ask the other operand.
@@ -278,6 +284,7 @@ fn classify_pieces(
                 let backs = [material_back(ops.of(side), mine)?, material_back(other, g)?];
                 let same = normals == (backs[0] == backs[1]);
                 on.insert(p, Class::On { same });
+                read_on.insert(p, g);
             }
         }
     }
@@ -526,6 +533,7 @@ fn classify_pieces(
         owner,
         class,
         lying,
+        read_on,
         strip_edges,
         strips: strip_faces,
         apart: apart_pairs,
@@ -1879,7 +1887,10 @@ pub(crate) fn class_of(other: &Brep, r: RegionId) -> Class {
 /// Two walls crossing at a small angle stay within coincidence of each other for a while on
 /// either side of the crossing. Where an edge of an operand lies in that while, it and the
 /// crossing bound a strip of each wall, and the two strips are one place: read as two, they
-/// hold a cell thinner than coincidence (a screw 4e-4 off its hole: #24064).
+/// hold a cell thinner than coincidence (a screw 4e-4 off its hole: #24064). So with a ball
+/// (PF7302, [`ball_gap`]): kept as two, the tip of a slab and the ball's piece over it met along an edge
+/// of four faces, and in a section across that edge each passes through the other, so no order of the
+/// four about it is right (`Defect(Build)`).
 fn strips(
     ops: Operands<'_>,
     ff: &FaceFace,
@@ -1917,13 +1928,15 @@ fn strips(
                 let (Some(sa), Some(sb)) = (ops.a.face(ga), ops.b.face(gb)) else {
                     continue;
                 };
-                // One of the two a cylinder, or both planes, read before the edges: no other
-                // pair is a strip.
+                // One of the two a cylinder, a plane against a ball, or both planes, read before the
+                // edges: no other pair is a strip.
                 let read = match (sa.surface(), sb.surface()) {
                     (Surface::Cylinder(c), s @ (Surface::Cylinder(_) | Surface::Plane(_))) => {
                         Read::Wall(c, pa, s)
                     }
                     (s @ Surface::Plane(_), Surface::Cylinder(c)) => Read::Wall(c, pb, s),
+                    (Surface::Plane(p), Surface::Sphere(k)) => Read::Ball([pa, pb], p, k),
+                    (Surface::Sphere(k), Surface::Plane(p)) => Read::Ball([pb, pa], p, k),
                     // A pair stage 4 found coincident (one plane) is read as coincident
                     // pieces, above: only planes crossing within coincidence are strips.
                     (Surface::Plane(_), Surface::Plane(_))
@@ -1946,6 +1959,7 @@ fn strips(
                         .face(piece)
                         .and_then(|f| strip_gap(walk, &f.uv_enclosure()?, to)),
                     Read::Flat(piece, own, to) => flat_gap(&m.draft, piece, own, to),
+                    Read::Ball(pieces, plane, ball) => ball_gap(&m.draft, pieces, plane, ball),
                 };
                 let Some((gap, with)) = gap else {
                     continue;
@@ -1984,10 +1998,133 @@ type StripPairs = BTreeSet<(FaceId, FaceId, bool)>;
 type ApartPairs = BTreeSet<([FaceId; 2], usize)>;
 
 /// How a pair of pieces is read as a strip: a cylinder's piece against a plane or a
-/// cylinder, or a plane's piece against a plane.
+/// cylinder, a plane's piece against a plane, or a plane's piece and a ball's.
 enum Read<'a> {
     Wall(&'a Cylinder, FaceId, &'a Surface),
     Flat(FaceId, &'a Plane, &'a Plane),
+    Ball([FaceId; 2], &'a Plane, &'a Sphere),
+}
+
+/// The farthest any point of the plane's piece lies from the ball `ball`, and whether the two
+/// normals agree there, `pieces` the plane's and the ball's, bounded by the same edges (PF7302: a slab's
+/// tip `2e-5` past the line where its top crosses a ball, the two pieces beside the line up to
+/// `2e-6` apart). `None` where an edge of the piece is neither a line nor a circle, or the ball's
+/// piece is not proved to lie on the plane's side of the ball's middle: the same edges bound the rest
+/// of the ball as well.
+///
+/// A point of the plane at `s` from the foot of the ball's centre stands `sqrt(H^2 + s^2) - r` off
+/// the ball, `H` the centre's height: it grows with `s`, so the least and the largest `s` over the
+/// piece bound it. Both are read on the edges ([`radii`]), but for the foot itself inside the piece
+/// (`s = 0`): taken so unless the foot stands outside a disc that holds every edge, and so the piece.
+fn ball_gap(
+    draft: &Draft,
+    pieces: [FaceId; 2],
+    plane: &Plane,
+    ball: &Sphere,
+) -> Option<(f64, bool)> {
+    let [flat, cap] = pieces.map(|f| draft.face(f));
+    let (flat, cap) = (flat?, cap?);
+    let (centre, r) = (ball.frame().origin(), ball.radius().mm());
+    let normal = plane.frame().z().as_vec();
+    let height = (plane.frame().origin() - centre).dot(normal);
+    let foot = centre + normal * height;
+    let size = centre.to_vec().length() + plane.frame().origin().to_vec().length() + r;
+    // The ball's piece on the foot's side of the centre.
+    let along = Surface::Sphere(*ball).range_along(normal, cap.uv_enclosure()?)?;
+    let middle = centre.to_vec().dot(normal);
+    let slack = gamma(32) * size;
+    let near = if height > 0.0 {
+        along.lo - middle > slack
+    } else {
+        middle - along.hi > slack
+    };
+    if !near {
+        return None;
+    }
+    let first = flat.uses().next()?.start()?.point();
+    let (mut least, mut most, mut disc) = (f64::INFINITY, 0.0_f64, 0.0_f64);
+    for u in flat.uses() {
+        let edge = u.edge()?;
+        let EdgeShape::Curve { curve, interval } = edge.shape()? else {
+            return None;
+        };
+        let [lo, hi] = radii(curve, interval, foot)?;
+        (least, most) = (least.min(lo), most.max(hi));
+        disc = disc.max(match curve {
+            Curve::Circle(c) => {
+                first.distance(u.start()?.point()) + c.radius().mm() * interval.length()
+            }
+            _ => radii(curve, interval, first)?[1],
+        });
+    }
+    let size = size + first.to_vec().length() + most;
+    let slack = gamma(32) * size;
+    if first.distance(foot) <= disc + slack {
+        least = 0.0;
+    }
+    let off = |s: f64| fmath::hypot(height, s) - r;
+    let gap = off((least - slack).max(0.0))
+        .abs()
+        .max(off(most + slack).abs())
+        + slack;
+    let out = (first - centre).dot(normal) * ball.sense().sign();
+    Some((gap, out > 0.0))
+}
+
+/// The least and the largest distance of `curve` over `interval` from `p`, a point of its plane, the
+/// first never too large and the second never too small: a line's proved, whatever its parameter
+/// starts from ([`from_point`]); a circle's those of the whole circle, but for rounding of its own
+/// size. `None` for any other curve.
+fn radii(curve: &Curve, interval: &Extent1d, p: Point3) -> Option<[f64; 2]> {
+    match curve {
+        Curve::Line(l) => {
+            let square = |v: [Ivl; 3]| {
+                let [x, y, z] = v.map(|c| Ivl::from(c.mag()) * Ivl::from(c.mag()));
+                (x + y + z).sqrt().hi
+            };
+            let [a, b] = [interval.min(), interval.max()].map(|t| from_point(l, t, p));
+            // No point of the line is nearer than the line: its distance is that of either end's
+            // step from `p` crossed with the direction. Past an end the nearest point is the end.
+            let d = l.direction();
+            let [x, y, z] = [d.x, d.y, d.z].map(Ivl::from);
+            let along = |v: [Ivl; 3]| v[0] * x + v[1] * y + v[2] * z;
+            let least = |v: [Ivl; 3]| {
+                let [x, y, z] = v.map(|c| Ivl::from(c.mig()) * Ivl::from(c.mig()));
+                (x + y + z).sqrt().lo
+            };
+            let near = if along(a).lo >= 0.0 {
+                least(a)
+            } else if along(b).hi <= 0.0 {
+                least(b)
+            } else {
+                let across = [
+                    a[1] * z - a[2] * y,
+                    a[2] * x - a[0] * z,
+                    a[0] * y - a[1] * x,
+                ];
+                (Ivl::from(least(across)) / Ivl::from(square([x, y, z]))).lo
+            };
+            let far = square(a).max(square(b));
+            far.is_finite().then_some([near.max(0.0), far])
+        }
+        Curve::Circle(c) => {
+            let (r, d) = (c.radius().mm(), p.distance(c.frame().origin()));
+            Some([(d - r).abs(), d + r])
+        }
+        _ => None,
+    }
+}
+
+/// The step from `p` to the line's point at `t`, enclosed: summed exactly from the stored numbers
+/// before it is rounded outward. A line's parameter may start far from its edge, and a double of
+/// `o + t d` is then off by a rounding of `o`, not of the point it comes to (review of PF7302).
+fn from_point(l: &Line, t: f64, p: Point3) -> [Ivl; 3] {
+    let (o, d) = (l.origin(), l.direction());
+    [(o.x, d.x, p.x), (o.y, d.y, p.y), (o.z, d.z, p.z)].map(|(o, d, p)| {
+        Expansion::difference(o, p)
+            .add(&Expansion::of(t).mul(&Expansion::of(d)))
+            .enclosure()
+    })
 }
 
 /// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`,

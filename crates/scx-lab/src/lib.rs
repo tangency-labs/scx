@@ -27,6 +27,7 @@
 pub mod case;
 pub mod deviation;
 pub mod edges;
+pub mod extruded;
 pub mod gap;
 pub mod json;
 pub mod law;

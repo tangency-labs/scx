@@ -66,9 +66,12 @@ use super::{
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::domain::ParamDomain;
+use scx_num::eft::two_prod;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::invert::Inversion;
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{
     Aim, GapError, GeodesicOffsetError, HoldError, Ray, Short, Side, curve_surface_gap,
     extend_to_hold, geodesic_end, geodesic_from, geodesic_leaves, geodesic_offset, spans_period,
@@ -159,13 +162,19 @@ pub(super) fn steps_unevenly(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, LocalError> {
+    // An analytic face run off flat is judged by [`Grow::flat`]: this route follows the
+    // surface, which bends.
+    let off_surface = |f: scx_brep::Face<'_>| {
+        how == Continuation::Ruled
+            && !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
+    };
     if let Some((f, e)) = one_of_each(sheet, picked) {
-        return Ok(!trims_within(f, e, band) && uneven(f, e, band, d, how)?);
+        return Ok(!off_surface(f) && !trims_within(f, e, band) && uneven(f, e, band, d, how)?);
     }
     let mut faces = sheet.faces();
     if let (Some(f), None) = (faces.next(), faces.next()) {
         let mut any = false;
-        for &e in picked {
+        for &e in picked.iter().filter(|_| !off_surface(f)) {
             any |= uneven(f, e, band, d, how)?;
         }
         let mut corners: BTreeSet<VertexId> = BTreeSet::new();
@@ -186,11 +195,233 @@ pub(super) fn steps_unevenly(
     }
     for (f, e) in super::steps(sheet, picked, seams, budget, stop)? {
         let f = sheet.face(f).ok_or_else(|| absent(f.into()))?;
-        if !trims_within(f, e, band) && uneven(f, e, band, d, how)? {
+        if !off_surface(f) && !trims_within(f, e, band) && uneven(f, e, band, d, how)? {
             return Err(ExtendRefusal::UnevenInSheet(f.id()).into());
         }
     }
     Ok(false)
+}
+
+/// Whether face `f`'s surface is straight square to its edge `e` however far it runs on (the
+/// pin's `straight_across`), proved by their forms: a plane; a cylinder or cone past a circle
+/// square to its axis; a net that is one straight span across, its rulings all one way
+/// ([`rulings`]), past an edge square to them all along ([`square_to`]). Continued as itself there
+/// it is its flat run-off. The rulings and the edge are each held within half the angle that moves
+/// the end of a run `d` long by `tol`.
+///
+/// Proved where the pin reads stations along the edge. What is not proved so (a net whose rulings
+/// turn, as a cone's form) is not told straight, and has no flat run-off of its own
+/// ([`ExtendUnsupported::FlatRunOff`]).
+pub(super) fn straight_across(f: scx_brep::Face<'_>, e: EdgeId, d: f64, tol: f64) -> bool {
+    let tilt = 0.5 * tol / d.max(tol);
+    let Some(edge) = f.uses().find(|u| u.record().edge == e) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, interval } = &edge.edge().geometry().shape else {
+        return false;
+    };
+    let square_circle = |axis: Vec3| {
+        matches!(curve, Curve::Circle(c)
+            if c.frame().z().as_vec().cross(axis).length() <= tilt)
+    };
+    match f.surface() {
+        Surface::Plane(_) => true,
+        Surface::Cylinder(c) => square_circle(c.frame().z().as_vec()),
+        Surface::Cone(c) => square_circle(c.frame().z().as_vec()),
+        Surface::Nurbs(n) => {
+            rulings(n, tilt).is_some_and(|along| square_to(curve, *interval, along, tilt))
+        }
+        _ => false,
+    }
+}
+
+/// The largest length of the vectors in `v`, rounded up, and the least.
+fn lengths(v: Vec3<Ivl>) -> [f64; 2] {
+    let l = (v.x.square() + v.y.square() + v.z.square()).sqrt();
+    [l.hi, l.lo]
+}
+
+/// `v` as a point interval.
+fn exactly(v: Vec3) -> Vec3<Ivl> {
+    Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z))
+}
+
+/// The point the homogeneous row `h` of weight `w` is, enclosed: the curve and the surface are
+/// their stored homogeneous rows, and their points those rounded.
+fn placed(h: [f64; 3], w: f64) -> Vec3<Ivl> {
+    let [x, y, z] = h.map(|x| Ivl::from(x) / Ivl::from(w));
+    Vec3::new(x, y, z)
+}
+
+/// The one direction (unit) of the rulings of `n`, a net of one straight span one way, where
+/// every ruling is proved within the tangent `tilt` of it; `None` for any other net.
+///
+/// A ruling joins the points of the span's two rows at one parameter `t`, `sum b_i p_i` and `sum
+/// c_i q_i`, with `b` and `c` the rows' basis functions times their weights, divided by their
+/// sums. Where the rows' weights are in one ratio `b = c`, and the ruling is a mean of the legs
+/// `q_i - p_i` with weights that are positive and sum to one: within `tilt` of the direction where
+/// each leg is. Where they are not it is no mean of the legs, whatever those are: legs all one way
+/// give rulings that turn. Ratios within `1 +- r` of the first move a mean of points within `D` of
+/// one of them by at most `2 r D / (1 - r)`, which each leg then has to spare.
+fn rulings(n: &scx_nurbs_surface::NurbsSurface<3>, tilt: f64) -> Option<Vec3> {
+    let net = n.weighted_points().unwrap_or_else(|| n.points());
+    let one = Ivl::from(1.0);
+    // two rows, each a point and its weight
+    let straight = |axis: ParamAxis, rows: [Vec<([f64; 3], f64)>; 2]| {
+        if n.degree(axis) != 1 {
+            return None;
+        }
+        let [p, q] = &rows;
+        let (first, last) = (p.first()?, q.first()?);
+        let (mut r, mut spread) = (0.0_f64, 0.0_f64);
+        let mut legs = Vec::with_capacity(p.len());
+        for (a, b) in p.iter().zip(q) {
+            let ratio =
+                (Ivl::from(b.1) * Ivl::from(first.1)) / (Ivl::from(a.1) * Ivl::from(last.1));
+            r = r.max((ratio - one).mag());
+            let end = placed(b.0, b.1);
+            spread = spread.max(lengths(end - placed(last.0, last.1))[0]);
+            legs.push(end - placed(a.0, a.1));
+        }
+        // (a ratio exactly one, and only that, moves nothing)
+        let same = p
+            .iter()
+            .zip(q)
+            .all(|(a, b)| two_prod(b.1, first.1) == two_prod(a.1, last.1));
+        let moved = if same {
+            Ivl::from(0.0)
+        } else {
+            Ivl::from(2.0) * Ivl::from(r) * Ivl::from(spread) / (one - Ivl::from(r))
+        };
+        let along = legs
+            .iter()
+            .find_map(|l| Vec3::new(l.x.mid(), l.y.mid(), l.z.mid()).normalized())?
+            .as_vec();
+        let a = exactly(along);
+        let moved = moved * Ivl::from(lengths(a)[0]);
+        let parallel = |l: &Vec3<Ivl>| {
+            let off = Ivl::from(lengths(l.cross(a))[0]) + moved;
+            let on = l.dot(a) - moved;
+            on.is_positive() && (Ivl::from(tilt) * on - off).lo >= 0.0
+        };
+        (r < 1.0 && legs.iter().all(parallel)).then_some(along)
+    };
+    let weight = |row: usize, col: usize| {
+        n.weights()
+            .map_or(Some(1.0), |w| w.row(row)?.get(col).copied())
+    };
+    if net.ncols() == 2 {
+        let side = |col: usize| {
+            net.rows()
+                .enumerate()
+                .map(|(i, r)| Some((*r.get(col)?, weight(i, col)?)))
+                .collect::<Option<Vec<_>>>()
+        };
+        if let Some(along) = straight(ParamAxis::V, [side(0)?, side(1)?]) {
+            return Some(along);
+        }
+    }
+    if net.nrows() == 2 {
+        let side = |row: usize| {
+            net.row(row)?
+                .iter()
+                .enumerate()
+                .map(|(j, p)| Some((*p, weight(row, j)?)))
+                .collect::<Option<Vec<_>>>()
+        };
+        return straight(ParamAxis::U, [side(0)?, side(1)?]);
+    }
+    None
+}
+
+/// Pieces a span of an edge's curve is cut into at most in bounding its speed from below.
+const SPEEDS: u32 = 16;
+
+/// Whether `curve` over `over` is proved square to the unit `along` within `tilt`: no tangent of
+/// it has more than that part of its length along it.
+fn square_to(curve: &Curve, over: Extent1d, along: Vec3, tilt: f64) -> bool {
+    let a = exactly(along);
+    let off_plane =
+        |z: Vec3| (Ivl::from(tilt) - Ivl::from(lengths(exactly(z).cross(a))[0])).lo >= 0.0;
+    match curve {
+        Curve::Line(l) => {
+            let t = exactly(l.direction());
+            (Ivl::from(tilt) * Ivl::from(lengths(t)[1]) - Ivl::from(t.dot(a).mag())).lo >= 0.0
+        }
+        Curve::Circle(c) => off_plane(c.frame().z().as_vec()),
+        Curve::Ellipse(c) => off_plane(c.frame().z().as_vec()),
+        Curve::Nurbs(c) => net_square_to(c, curve, over, a, tilt).unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// [`square_to`] for the NURBS curve `c` (`curve`), span by span. With `x_i` the control points'
+/// lengths along `a` from the first, the point's is `A / w`, `A` the spline of `w_i x_i`, and its
+/// derivative `(A' - (A / w) w') / w`: at most `(A' + x w') / w` over the span's own points, each
+/// derivative the largest of its control differences'. The curve's speed is at least that of the
+/// pieces the span is cut into.
+fn net_square_to(
+    c: &scx_nurbs::NurbsCurve<3>,
+    curve: &Curve,
+    over: Extent1d,
+    a: Vec3<Ivl>,
+    tilt: f64,
+) -> Option<bool> {
+    let p = c.degree();
+    let knots = c.knots();
+    let rows = c.weighted_points().unwrap_or_else(|| c.points());
+    let weight = |i: usize| c.weights().map_or(Some(1.0), |w| w.get(i).copied());
+    let from = placed(*rows.first()?, weight(0)?);
+    // each control point's weight, and its length along `a` times it
+    let mut nets = Vec::with_capacity(rows.len());
+    for (i, &h) in rows.iter().enumerate() {
+        let w = weight(i)?;
+        nets.push((Ivl::from(w), (placed(h, w) - from).dot(a)));
+    }
+    for k in p..rows.len() {
+        let (lo, hi) = (*knots.get(k)?, *knots.get(k + 1)?);
+        let (lo, hi) = (lo.max(over.min()), hi.min(over.max()));
+        if hi <= lo {
+            continue;
+        }
+        let near = nets.get(k - p..=k)?;
+        let (mut far, mut least) = (0.0_f64, f64::INFINITY);
+        for (w, x) in near {
+            far = far.max(x.mag());
+            least = least.min(w.lo);
+        }
+        let mut turn = [0.0_f64; 2];
+        for i in k - p + 1..=k {
+            let ((w0, x0), (w1, x1)) = (*nets.get(i - 1)?, *nets.get(i)?);
+            let rate =
+                Ivl::from(p as f64) / (Ivl::from(*knots.get(i + p)?) - Ivl::from(*knots.get(i)?));
+            for (t, d) in turn.iter_mut().zip([w1 * x1 - w0 * x0, w1 - w0]) {
+                *t = t.max((d * rate).mag());
+            }
+        }
+        let [rise, thin] = turn.map(Ivl::from);
+        let climb = (rise + Ivl::from(far) * thin) / Ivl::from(least);
+        let mut slow = f64::INFINITY;
+        let at = |i: u32| {
+            if i == SPEEDS {
+                hi
+            } else {
+                lo + (hi - lo) * f64::from(i) / f64::from(SPEEDS)
+            }
+        };
+        for i in 0..SPEEDS {
+            let (s, e) = (at(i), at(i + 1));
+            if s < e {
+                let [t] = curve.enclose_jet_over(s, e).d;
+                slow = slow.min(lengths(t)[1]);
+            }
+        }
+        let holds = (Ivl::from(tilt) * Ivl::from(slow) - climb).lo >= 0.0;
+        if !holds {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// Whether growing face `f`'s surface past its edge `e` by one step would not make `d` one distance
@@ -199,7 +430,7 @@ pub(super) fn steps_unevenly(
 /// from; and an edge along a side of a NURBS or procedural face's box whose rows across it
 /// differ ([`scx_surface::distance_is_uniform`]). An edge along no one side is not this route's
 /// to judge.
-fn uneven(
+pub(super) fn uneven(
     f: scx_brep::Face<'_>,
     e: EdgeId,
     band: f64,
@@ -1683,7 +1914,7 @@ mod tests {
         let iso = s
             .to_nurbs(&from)
             .unwrap()
-            .iso(scx_nurbs_surface::ParamAxis::U, from.x_min())
+            .iso(ParamAxis::U, from.x_min())
             .unwrap();
         (probe, Curve::Nurbs(iso.into()))
     }

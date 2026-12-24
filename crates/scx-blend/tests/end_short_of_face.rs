@@ -182,3 +182,29 @@ fn a_round_whose_end_rail_runs_past_its_end_faces_edge_cuts_what_the_end_face_ru
         }
     }
 }
+
+/// The same slot with every face a net (row `PF7332`): the end face runs on smoothly past `W` as
+/// before, so the round takes the foot round's sliver too, and is not turned back at `W` with it
+/// left on; with the foot square it is turned back, as on planes.
+#[test]
+fn a_round_on_nets_whose_end_face_runs_on_smoothly_cuts_what_it_runs_on_into() {
+    for (square_foot, r) in [(false, 0.5), (false, 1.0), (true, 0.5), (true, 1.0)] {
+        let b = slot_beside_a_rounded_riser(square_foot);
+        let mut faces: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+        faces.sort_unstable();
+        let b = scx_bodyq::nurbs_twin_of(&b, &faces).unwrap().body;
+        let ask = BlendAsk {
+            edges: vec![edge_at(&b, [-10.4505, 48.0, 4.0])],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let case = format!("nets, square foot {square_foot} r {r}");
+        let sliver = if square_foot { 0.0 } else { foot_sliver(r) };
+        let removed = (1.0 - core::f64::consts::FRAC_PI_4) * r * r * 8.0 + sliver;
+        let made = with_cx(|cx| blend(&b, &[ask], cx));
+        let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}")).done.body;
+        assert_eq!(class(&made), Class::Solid, "{case}");
+        let took = vol(&b) - vol(&made);
+        assert!((took - removed).abs() < 1e-8, "{case}: {took} {removed}");
+    }
+}

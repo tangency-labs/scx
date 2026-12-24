@@ -233,13 +233,19 @@ pub(crate) fn crowded_nets(body: &Brep, c: &Corner) -> bool {
             })
 }
 
-/// Whether every net the round of `c` stands on is one of `with`, the faces put on their planes.
+/// Whether every net the round of `c` stands on is one of the faces of `with` put on their planes (it may
+/// hold faces put on cylinders and spheres too).
 pub(crate) fn on_planes(body: &Brep, c: &Corner, with: &[(FaceId, Surface)]) -> bool {
     c.blended()
         .iter()
         .filter_map(|&e| body.edge(e))
         .flat_map(|x| x.fins().map(|f| f.face).collect::<Vec<_>>())
-        .all(|f| is_plane(body, f) || with.iter().any(|(g, _)| *g == f))
+        .all(|f| {
+            is_plane(body, f)
+                || with
+                    .iter()
+                    .any(|(g, s)| *g == f && matches!(s, Surface::Plane(_)))
+        })
 }
 
 /// The natural unit normal at `v` of face `f`, a plane or a net ([`corner::net_normal_at`]);

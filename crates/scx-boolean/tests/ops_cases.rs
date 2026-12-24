@@ -25,6 +25,7 @@ use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings};
 use scx_check::{Contacts, ContractError};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Axis, Point3, Vec3};
@@ -1627,6 +1628,15 @@ fn a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it() {
             assert_eq!(solids(&got), 1, "{label}");
             let v = volume(&got);
             assert!((v - want).abs() <= 1e-7 * want, "{label}: {v} vs {want}");
+            // PF7023: at 1e-5 the vertex stands at the reach to the last digit. The seam only
+            // nears the drill's wall from there to its crossing, so that end decides the stretch,
+            // compared exactly, and nothing is left undecided.
+            assert!(
+                got.edges()
+                    .filter_map(|e| e.accuracy()?.basis.owed())
+                    .all(|o| o != Owed::ScxRetry),
+                "{label}: owes a retry"
+            );
         }
     }
     // Its defects, each to be cleared by a row proposed in research 81's "PR1j as built".

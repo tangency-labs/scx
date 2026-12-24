@@ -20,6 +20,14 @@
 //! by turning round each boundary vertex through the face's own triangles to the side that
 //! leaves it, so each wedge's two sides stay together, and a loop ends at its first vertex.
 //!
+//! **Needles.** A triangle no higher than the resolution over its longest side is taken out
+//! first, the triangle across that side split at its third corner, and recorded as left out
+//! where it had a width (`needles`, row `PF7346`).
+//!
+//! The triangles turned for it are seeds after all others, the largest first: one of them leans
+//! by a needle's height over its own size, and a plane grown from it would lean over a whole
+//! side of the body. The faces are numbered by their least triangles all the same.
+//!
 //! **Folds.** A face of one triangle that lies exactly in the plane of a neighbour's face
 //! (exact `orient3d`) and overlaps it across their shared side, facing the other way, is
 //! the far side of a fold in that plane: where its far corner lies strictly inside the
@@ -37,8 +45,11 @@
 //! the faces it bounds, and each edge the largest distance of its two ends to its two
 //! faces' planes, measured; each use the larger of its ends' distances to its face's plane
 //! plus the rounding of `(u, v)`, certified (the distance to a plane is affine along a
-//! line, so the ends bound the whole use). Each is kept only where it exceeds the
-//! resolution (`None` means within it).
+//! line, so the ends bound the whole use). A vertex's and an edge's is kept only where it
+//! exceeds the resolution (`None` means within it); a use's wherever it exceeds rounding, as
+//! its contract says, since the volume is read closed over the gaps the uses record. That
+//! rounding is the distance's own ([`Facet::gap`]): none on a plane square to an axis,
+//! where every gap is kept, and on a slanted one some units of its ends' last places.
 //!
 //! **Shells and cavities.** The mesh's components (through shared sides) are the shells.
 //! Each one's exact signed volume (`det` sums, [`TripleProducts`]) says which way it faces:
@@ -87,11 +98,12 @@ use crate::closed::to_plane;
 use crate::distance::{Fit, Proof, prove_fit};
 use crate::error::{MeshCause, MeshDefect, MeshError, MeshRefusal};
 use crate::mesh::{TriMesh, TriangleId, VertexId};
+use crate::needles::threaded;
 
 /// The rounding of a vertex's `(u, v)` and its lift back onto the plane, as a share of the
 /// mesh's largest coordinate: `2^-48`, sixteen units of the last place, where the two
 /// subtractions, two dot products and the lift take a few.
-const PAD_SHARE: f64 = 1.0 / 281_474_976_710_656.0;
+pub(crate) const PAD_SHARE: f64 = 1.0 / 281_474_976_710_656.0;
 
 /// No triangle, face or shell.
 pub(crate) const NONE: u32 = u32::MAX;
@@ -122,8 +134,17 @@ pub struct FaceSource {
     /// The face.
     pub face: FaceId,
     /// Its triangles, in mesh order. From [`faceted`] the first is the seed whose plane the
-    /// face takes, the rest in mesh order, a fold cancelled into the face among them; from [`crate::reconstruct`]'s other forms they are the triangles whose
-    /// nearest face, by normal and distance, this is.
+    /// face takes, the rest in mesh order, a fold cancelled into the face among them; from
+    /// [`crate::reconstruct`]'s other forms they are the triangles whose nearest face, by normal
+    /// and distance, this is.
+    ///
+    /// The numbers are the input mesh's, and a number names the input's triangle unless a needle
+    /// was taken out there. A needle `A B M` and the triangle `B A C` across its long side leave
+    /// their two numbers to `M A C` (the needle's) and `B M C` (the other's): each stands over a
+    /// part of `B A C` and of the needle, its plane need be neither's, and the two may be of two
+    /// faces. Where needles share sides the same number can pass through several such steps, and
+    /// then stands for a part of all the triangles they joined. So after a needle these say which
+    /// region of the mesh a face covers, and not the plane an input triangle had.
     pub triangles: Vec<TriangleId>,
 }
 
@@ -140,6 +161,7 @@ pub struct FaceSource {
 ///   accuracy or the resolution.
 /// - [`MeshRefusal::NoVolume`], [`MeshRefusal::ShellsMeet`] and [`MeshRefusal::InsideOut`]
 ///   for shells that bound no volume, touch, or face the wrong way for their nesting.
+/// - [`MeshRefusal::OnlyNeedles`] for a mesh of needles no thicker than the resolution.
 /// - [`MeshError::Unsupported`]: [`MeshCause::FlatTriangle`] for a triangle with no area in
 ///   its own plane, [`MeshCause::FoldedFace`] for a face whose loops do not enclose it once.
 /// - [`MeshError::Make`] with a [`Defect`] when the body does not finish, or a full table.
@@ -156,21 +178,35 @@ pub fn faceted(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Faceted, Mes
         return Err(MeshError::Refused(MeshRefusal::Empty));
     }
     let mut budget = cx.budget();
-    faceted_on(mesh, fit, cx, &mut budget)
+    let Some(clean) = threaded(mesh, zone, &mut budget, cx.stop)? else {
+        return faceted_on(mesh, &[], fit, cx, &mut budget);
+    };
+    let mut made = faceted_on(
+        &clean.mesh,
+        &clean.turned,
+        clean.fit(fit, zone),
+        cx,
+        &mut budget,
+    )?;
+    made.proof = clean.proof(made.proof, fit);
+    made.made.body = clean.noted(made.made.body, *cx.doc)?.0;
+    Ok(made)
 }
 
 /// [`faceted`] of a closed, non-empty mesh and a checked fit, charged to `budget`
-/// ([`crate::reconstruct`] shares one budget over every form).
+/// ([`crate::reconstruct`] shares one budget over every form). The triangles `turned` for a
+/// needle ([`crate::needles`]) are seeds last, in their order.
 pub(crate) fn faceted_on(
     mesh: &TriMesh,
+    turned: &[u32],
     fit: Fit,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Faceted, MeshError> {
     let zone = cx.doc.resolution().zone().mm();
     let near = neighbours(mesh);
-    let (faces, folds) =
-        cancel_folds(mesh, &near, zone, grow(mesh, &near, zone, budget, cx.stop)?)?;
+    let grown = grow(mesh, &near, turned, zone, budget, cx.stop)?;
+    let (faces, folds) = cancel_folds(mesh, &near, zone, grown)?;
     let shells = shells(mesh, &near, budget, cx.stop)?;
     let made = build(mesh, &near, &faces, &shells, zone, cx)?;
     // A cancelled fold and the part of its host it covers are no part of the body: the
@@ -193,11 +229,11 @@ pub(crate) fn faceted_on(
     Ok(Faceted { made, proof })
 }
 
-fn charge(budget: &mut Budget, work: usize) -> Result<(), MeshError> {
+pub(crate) fn charge(budget: &mut Budget, work: usize) -> Result<(), MeshError> {
     budget.charge(work as u64).map_err(MeshError::Exhausted)
 }
 
-fn poll(stop: &Stop) -> Result<(), MeshError> {
+pub(crate) fn poll(stop: &Stop) -> Result<(), MeshError> {
     stop.check().map_err(|_| MeshError::Stopped)
 }
 
@@ -282,6 +318,24 @@ impl Facet {
         to_plane(p, self.frame.origin(), self.x, self.y).0.hi
     }
 
+    /// [`Facet::distance`], and whether `p` is off the plane by more than the rounding of the axes and of its distance's
+    /// own steps: `2^-48` of the sum of the sizes of the products in `w . (x cross y)`. A
+    /// coordinate the normal has no part in adds nothing, so on a plane square to an axis a gap is
+    /// not lost under the point's distance along it, and a point exactly on it has none.
+    fn gap(&self, p: Point3) -> (f64, bool) {
+        let o = self.frame.origin();
+        let w = (p - o).to_array().map(f64::abs);
+        let (x, y) = (
+            self.x.to_array().map(f64::abs),
+            self.y.to_array().map(f64::abs),
+        );
+        let sizes = w[0] * (x[1] * y[2] + x[2] * y[1])
+            + w[1] * (x[2] * y[0] + x[0] * y[2])
+            + w[2] * (x[0] * y[1] + x[1] * y[0]);
+        let d = to_plane(p, o, self.x, self.y).0;
+        (d.hi, d.lo > PAD_SHARE * sizes)
+    }
+
     /// `p` in the plane's `(u, v)`.
     fn uv(&self, p: Point3) -> Point2 {
         let f = p - self.frame.origin();
@@ -303,10 +357,39 @@ struct Faces {
     members: Vec<Vec<u32>>,
 }
 
-/// Grows the faces (see the module).
+impl Faces {
+    /// The faces by their least triangle, as they come where every seed is the least of its own.
+    // perf: the proof looks for each face's nearest triangle from where the last face was, so
+    // faces that follow the order of the turned seeds, by size, would each search the whole mesh.
+    fn in_mesh_order(self) -> Faces {
+        let Faces {
+            mut of,
+            planes,
+            members,
+        } = self;
+        let mut list: Vec<(Facet, Vec<u32>)> = planes.into_iter().zip(members).collect();
+        list.sort_by_key(|(_, m)| m.iter().min().copied());
+        for (g, (_, m)) in (0_u32..).zip(&list) {
+            for &t in m {
+                if let Some(slot) = of.get_mut(t as usize) {
+                    *slot = g;
+                }
+            }
+        }
+        let (planes, members) = list.into_iter().unzip();
+        Faces {
+            of,
+            planes,
+            members,
+        }
+    }
+}
+
+/// Grows the faces, the triangles `turned` as seeds last (see the module).
 fn grow(
     mesh: &TriMesh,
     near: &[[u32; 3]],
+    turned: &[u32],
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -316,7 +399,14 @@ fn grow(
     let mut planes = Vec::new();
     let mut members: Vec<Vec<u32>> = Vec::new();
     let mut stack = Vec::new();
-    for seed in 0..n as u32 {
+    let mut late = vec![false; if turned.is_empty() { 0 } else { n }];
+    for &t in turned {
+        if let Some(l) = late.get_mut(t as usize) {
+            *l = true;
+        }
+    }
+    let first = (0..n as u32).filter(|&t| !late.get(t as usize).copied().unwrap_or(false));
+    for seed in first.chain(turned.iter().copied()) {
         if at(&of, seed) != NONE {
             continue;
         }
@@ -346,13 +436,20 @@ fn grow(
                 }
             }
         }
-        list.sort_unstable();
+        if let Some(rest) = list.get_mut(1..) {
+            rest.sort_unstable();
+        }
         members.push(list);
     }
-    Ok(Faces {
+    let faces = Faces {
         of,
         planes,
         members,
+    };
+    Ok(if turned.is_empty() {
+        faces
+    } else {
+        faces.in_mesh_order()
     })
 }
 
@@ -873,11 +970,21 @@ fn measured(mm: f64, zone: f64) -> Option<Arc<Recorded>> {
     })
 }
 
-fn certified(mm: f64, zone: f64) -> Option<Arc<Recorded>> {
-    if mm <= zone {
+/// A use's gap from its edge, at most `mm` to the plane, recorded inside the resolution too ([`scx_brep::Use::bound`]): the volume is read closed over every gap a use
+/// records and only there, so an unrecorded one is volume missing from the reading. A corner
+/// 3e-7 off a face, on a side of 10 mm, is 9e-6 mm3 at a lever of 6 mm (PF7346).
+///
+/// Left out only where neither end is `off` the plane past the rounding of its distance
+/// ([`Facet::gap`]), which an exact corner of a slanted plane reads; that does not grow with the
+/// mesh's place or its other parts. So a gap of up to `2^-47` of the sum of the end's coordinates
+/// from the plane's origin can go unrecorded on a slanted plane, and none on one square to an
+/// axis. `pad`, the rounding of the lift back to the ends' own coordinates, only widens what is
+/// stated.
+fn certified(mm: f64, off: bool, pad: f64) -> Option<Arc<Recorded>> {
+    if !off {
         return None;
     }
-    let bound = Length::from_mm(mm);
+    let bound = Length::from_mm(mm + pad);
     Accuracy::new(bound).map(|acc| {
         Arc::new(Recorded {
             acc,
@@ -889,6 +996,11 @@ fn certified(mm: f64, zone: f64) -> Option<Arc<Recorded>> {
             }),
         })
     })
+}
+
+/// The largest of `p`'s coordinates.
+fn largest_of(p: Point3) -> f64 {
+    p.x.abs().max(p.y.abs()).max(p.z.abs())
 }
 
 /// Builds and finishes the body.
@@ -1025,7 +1137,13 @@ fn build(
                         interval,
                     },
                 );
-                u.bound = certified(plane.distance(pl).max(plane.distance(ph)) + pad, zone);
+                let o = plane.frame.origin();
+                let ((dl, off_l), (dh, off_h)) = (plane.gap(pl), plane.gap(ph));
+                u.bound = certified(
+                    dl.max(dh),
+                    off_l || off_h,
+                    PAD_SHARE * [o, pl, ph].into_iter().map(largest_of).fold(0.0, f64::max),
+                );
                 uses.push(u);
             }
             records.push(LoopRecord::new(uses));

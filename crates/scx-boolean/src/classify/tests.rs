@@ -3,7 +3,7 @@
 //! largest height, from a cylinder or sphere its radial range's larger gap to the radius.
 //! The bound must hold (never below the truth) and stay tight (within rounding of it).
 //! [`turned_box_far`] likewise for a cylinder or cone against a plane, by its angles.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -13,7 +13,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
-use super::{Turned, far_from, piece_reach, plane_far, strip_gap, turned_box_far};
+use super::{Turned, ball_gap, far_from, piece_reach, plane_far, radii, strip_gap, turned_box_far};
 
 fn corners(lo: [f64; 3], hi: [f64; 3]) -> [Point3; 8] {
     core::array::from_fn(|i| {
@@ -503,6 +503,83 @@ fn merged_vertices_match_the_point_list_in_any_order() {
         let met = super::Met::new(&points);
         for id in (0..35).chain([u32::MAX - 2, u32::MAX - 1]) {
             assert_eq!(met.merged(VertexId::from_raw(id)), ids.contains(&id));
+        }
+    }
+}
+
+/// PF7302: a ball of radius 2 cut by the plane `1e-3` under its top, or over its bottom. The flat and the cap over it are at
+/// most that far apart, over the ball's centre; the flat and the rest of the ball have the same edge
+/// and are no strip, however thin the cap.
+#[test]
+fn a_flat_and_a_ball_s_piece_are_as_far_apart_as_the_cap_is_deep_on_its_own_side_only() {
+    use crate::{BooleanOp, boolean};
+    let (r, depth) = (2.0, 1e-3);
+    let doc = scx_brep::Document::default();
+    let mm = Length::from_mm;
+    let ball = scx_testkit::bodies::made::sphere(&world(), mm(r), &doc).unwrap();
+    // the block over the cut's plane, and under it
+    let blocks = [(r - depth, 1.0), (depth - r - 6.0, -1.0)].map(|(z, side)| {
+        let at = Frame::new(Point3::new(-3.0, -3.0, z), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_testkit::bodies::made::block(&at, [mm(6.0); 3], &doc);
+        (block.unwrap(), side)
+    });
+    let ops = [(BooleanOp::Intersect, true), (BooleanOp::Subtract, false)];
+    for ((over, side), (op, strip)) in blocks.iter().flat_map(|b| ops.map(|o| (b, o))) {
+        let (set, stop) = (scx_brep::op::Settings::new(), scx_num::budget::Stop::new());
+        let mut scratch = scx_brep::op::Scratch::new();
+        let mut cx = scx_brep::op::Cx::new(&doc, &set, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let cut = boolean(&ball.body, &over.body, op, &mut cx).unwrap().body;
+        let draft = cut.edit();
+        let of = |flat: bool| {
+            cut.faces()
+                .find(|f| matches!(f.surface(), Surface::Plane(_)) == flat)
+                .unwrap()
+        };
+        let (flat, cap) = (of(true), of(false));
+        let (Surface::Plane(p), Surface::Sphere(k)) = (flat.surface(), cap.surface()) else {
+            panic!("a plane and a ball");
+        };
+        let got = ball_gap(&draft, [flat.id(), cap.id()], p, k);
+        assert_eq!(got.is_some(), strip, "{got:?}");
+        if let Some((gap, with)) = got {
+            assert!((gap - depth).abs() < 1e-12, "{gap}");
+            assert_eq!(with, side * p.frame().z().as_vec().z > 0.0);
+        }
+    }
+}
+
+/// A line whose parameter starts `2^40` from its edge is read where its stored numbers put it
+/// (review of PF7302): the line `(2^40 - t, (2^40 - t) / 3)` about `t = 2^40`, the third as stored,
+/// passes the origin exactly, but `t / 3` rounded in space puts its points up to `3e-5` beside it.
+/// The nearest and the farthest distances from a point beside it are the closed form's.
+#[test]
+fn a_line_is_read_beside_a_point_however_far_its_parameter_starts() {
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    let (far, s) = (fmath::powi(2.0, 40), 1.0 / 3.0);
+    // `s * far` is a double: no rounding.
+    let origin = Point3::new(far, s * far, 0.0);
+    let line: Curve = Line::new(origin, Vec3::new(-1.0, -s, 0.0)).unwrap().into();
+    // `t = far + a` is the point `-a (1, s, 0)`
+    let at = |a: f64| Point3::new(-a, -a * s, 0.0);
+    let beside = |a: f64| line.point(far + a).distance(at(a));
+    let worst = (0..64)
+        .map(|i| beside(f64::from(i) / 64.0))
+        .fold(0.0, f64::max);
+    assert!(worst > 1e-6, "a rounded point is off the line: {worst}");
+    for p in [[0.25, 0.75], [-0.5, 0.125], [3.0, 0.5], [-2.0, -4.0]] {
+        let p = Point3::new(p[0], p[1], 0.0);
+        for (a, b) in [(-1.0, 1.0), (0.015625, 0.734375), (-0.984375, -0.328125)] {
+            let over = Extent1d::new(far + a, far + b).unwrap();
+            let [near, long] = radii(&line, &over, p).unwrap();
+            let foot = (-(p.x + s * p.y) / (1.0 + s * s)).clamp(a, b);
+            let (least, most) = (
+                p.distance(at(foot)),
+                p.distance(at(a)).max(p.distance(at(b))),
+            );
+            let say = format!("{p:?} over {a} to {b}: {near} {long}, truth {least} {most}");
+            assert!((near - least).abs() < 1e-14, "{say}");
+            assert!((long - most).abs() < 1e-14, "{say}");
         }
     }
 }

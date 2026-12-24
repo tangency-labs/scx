@@ -216,6 +216,42 @@ fn a_line_tangent_to_the_cylinder_touches_it_once() {
     }
 }
 
+/// The pin's `a_surface_along_the_line_just_past_the_tolerance_is_excluded` (#36091): a line
+/// along the exact rational cylinder's axis, 1.05 to 2 tolerances outside it at the seam and
+/// at 45 degrees, meets nothing, in fewer than the pin's 10 000 boxes; half a tolerance out it
+/// is not called clear.
+#[test]
+fn a_line_along_the_cylinder_just_past_the_tolerance_meets_nothing() {
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cyl: Surface = Cylinder::new(f, Length::from_mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let se = bounds(&cyl, 5.0);
+    let s = Surface::from(cyl.to_nurbs(&se).unwrap());
+    let ce = Extent1d::new(0.0, 3.0).unwrap();
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    for gap in [1.05, 1.2, 2.0] {
+        let r = 1.0 + gap * TOL;
+        for (x, y) in [(r, 0.0), (r * half, r * half)] {
+            let c = line([x, y, -1.0], [0.0, 0.0, 1.0]);
+            let mut budget = Budget::new(10_000);
+            let got = intersect_curve(&c, &ce, &s, &se, zone(), &mut budget, &Stop::new());
+            assert!(
+                matches!(&got, Ok(h) if h.is_empty()),
+                "gap {gap} at ({x}, {y}): {got:?}"
+            );
+        }
+    }
+    let h = (1.0 + 0.5 * TOL) * half;
+    let got = hits(&line([h, h, -1.0], [0.0, 0.0, 1.0]), &ce, &s, &se);
+    assert!(!matches!(&got, Ok(h) if h.is_empty()), "{got:?}");
+}
+
 /// A big circle grazing a cylinder on an oblique axis, a hair inside its extent's edge
 /// (PT45d): the feet move along the ruling, which an axis-aligned box of the curve spreads
 /// over both foot rows, so the foot proof failed and the search came back `Undecided`.

@@ -79,6 +79,7 @@
 
 mod apart;
 mod asked_rail;
+mod ball_crease;
 pub(crate) mod band_cut;
 mod blended_fans;
 mod capped_foot;
@@ -101,10 +102,12 @@ mod crease_ring;
 mod crease_sheet;
 mod crease_trim;
 mod crossing_ends;
+mod cut_edges;
 mod delete_later;
 mod edge_reach;
 mod end_face;
 mod end_fits;
+mod end_sheet;
 mod end_tight;
 mod error;
 mod far_edge;
@@ -156,6 +159,7 @@ mod pinched_wall;
 mod plan;
 mod planar_bands;
 mod planar_fill;
+mod pole_fault;
 mod query;
 mod rail_apart;
 mod region_writer;
@@ -231,7 +235,7 @@ pub use geom::{
 pub use groove_tip::GrooveTipError;
 pub use insert::{
     Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems,
-    OverOpeningWhy, RollRefusedWhy, RunOutWhy, SwallowedWhy, blend, blend_with,
+    OverOpeningWhy, RollRefusedWhy, RunOutWhy, SwallowedWhy, blend, blend_step, blend_with,
 };
 pub use keep_features::KeepError;
 pub use kept::kept;
@@ -249,6 +253,7 @@ pub use plan::{
     plan_across_seams, plan_under,
 };
 pub use planar_fill::PlanarFillRefusal;
+pub use pole_fault::{DraftFault, PoleFault, PoleLink};
 pub use query::{SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains};
 pub use region_writer::RegionError;
 pub use rim_cone::{EndChamfered, RimConeError, ThreadEnd, chamfer_end_by_cone};

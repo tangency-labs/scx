@@ -217,10 +217,7 @@ point rb5_9_lean63_5_round0_5_nurbs
   param r 0.5
   param rb 5.9
   pin {"area":2813.5993466739537,"edges":38,"faces":11,"outcome":"valid","rank":4,"vertices":25,"volume":4567.569713799014}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":5,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF7262 verdict right=analytic
-  equivalence required the images are the same faces, so the blend is one solid: scx builds it from the analytic bores (PF7084) and the pin builds both ways
+  expect match
 
 point rb5_5_lean63_5_round1
   note Second bore 5.5 leaning 63.5 rounded 1: one contact runs past the top face; the pin builds it.
@@ -244,10 +241,7 @@ point rb5_5_lean63_5_round1_nurbs
   param r 1.0
   param rb 5.5
   pin {"area":2848.552827714014,"edges":38,"faces":11,"outcome":"valid","rank":4,"vertices":25,"volume":4734.450041302392}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":5,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF7262 verdict right=analytic
-  equivalence required the images are the same faces, so the blend is one solid: scx builds it from the analytic bores (PF7084) and the pin builds both ways
+  expect match
 
 point rb5_9_lean63_5_round1_5
   note Second bore 5.9 leaning 63.5 rounded 1.5: the neck goes whole and the part stays in one piece; the pin refuses TooLarge.
@@ -271,6 +265,4 @@ point rb5_9_lean63_5_round1_5_nurbs
   param r 1.5
   param rb 5.9
   pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF7262 verdict right=analytic
-  equivalence required the rolling-ball round exists whatever the faces' kind: scx builds it from the analytic bores (PF7084), so a refusal of their NURBS images is no answer; the pin refuses both ways
+  expect ahead

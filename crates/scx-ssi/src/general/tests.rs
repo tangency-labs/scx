@@ -708,6 +708,12 @@ fn every_cause_has_a_kind_a_name_and_a_line() {
             "a span through (1, 2, 3) could not be certified",
         ),
         (
+            SsiError::Refuted { at, gap: mm(0.5) },
+            ErrorKind::Unsupported,
+            "ssi_refuted",
+            "a crossing curve at (1, 2, 3) is 0.5 off one of its surfaces, past its bound",
+        ),
+        (
             SsiError::Untraced { at },
             ErrorKind::Unsupported,
             "ssi_untraced",
@@ -850,6 +856,7 @@ mod corner_graze;
 mod curve_kind;
 mod extrusion_corner;
 mod field;
+mod form_runs;
 mod interior;
 mod knot_fork;
 mod knot_line_graze;
@@ -860,13 +867,17 @@ mod plane;
 mod pole_floor;
 mod pole_limit;
 mod region;
+mod rim_contact;
 mod rim_corner;
 mod rim_curves;
+mod rim_foot;
 mod rim_graze;
 mod rim_leave;
+mod rim_lost;
 mod rim_point;
 mod rim_saddle;
 mod rim_seed;
+mod rim_sliver;
 mod rim_start;
 mod rim_touch;
 mod rims;
@@ -879,6 +890,7 @@ mod slot_corner;
 mod survey_ceiling;
 mod tangent;
 mod through_share;
+mod tiny_windows;
 mod tube_top;
 
 /// A procedural operand is refused at once by name, either side, with nothing spent.
@@ -1433,4 +1445,45 @@ fn a_leftover_seed_beside_a_reached_junction_is_its_point_by_the_pin_s_reach() {
         [up, up],
         [o]
     ));
+}
+
+/// Two ring tori of tube 0.1 about crossing axes, 1e-3 apart where they are nearest: the sampled
+/// search of their pairs lands on no start, and its answer without curves owes
+/// `Owed::InteriorStart` (rows PF6719, PF6772): no solve landing proves nothing. (Asked by the
+/// front door the pair is proved apart and owes nothing.)
+#[test]
+fn a_search_that_lands_on_no_start_owes_its_empty_answer() {
+    use scx_num::cert::Owed;
+    let (h, s) = (9.9, 0.1);
+    // `sqrt 2 (h - m)` between the circles where they are nearest, twice `s` off for the tubes.
+    let m = h - (2.0 * s + 1e-3) / f64::sqrt(2.0);
+    let ring = |o: [f64; 3], z: [f64; 3]| {
+        let v = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+        let at = Point3::new(o[0], o[1], o[2]);
+        let f = Frame::new(at, v(z), v([1.0, 0.0, 0.0])).unwrap();
+        let (m, s) = (Length::from_mm(m), Length::from_mm(s));
+        Surface::Torus(scx_surface::Torus::new(f, m, s, Sense::Forward).unwrap())
+    };
+    let a = ring([0.0, 0.0, h], [0.0, 0.0, 1.0]);
+    let b = ring([0.0, h, 0.0], [0.0, 1.0, 0.0]);
+    // The quarter of each tube that faces the other (nearest at 7/8 of a turn).
+    let e = Extent2d::from_bounds(0.0, 0.75, 1.0, 1.0).unwrap();
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let got = super::searched(
+        [&a, &b],
+        [&e, &e],
+        [Accuracy::ZERO; 2],
+        res,
+        res.approx(),
+        super::Rule::SAMPLED,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let (t, owed) = got.expect("pairs were left to search");
+    assert_eq!(
+        (t.branches.len(), t.nodes.len(), t.touches.len()),
+        (0, 0, 0)
+    );
+    assert_eq!(owed, Owed::InteriorStart);
 }

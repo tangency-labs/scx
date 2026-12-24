@@ -186,7 +186,8 @@ pub enum Written {
         sense: Sense,
     },
     /// A torus ([`Torus::new`]'s arguments); a major radius of zero or not above the
-    /// minor is a sphere of the minor radius, within the major.
+    /// minor is a sphere of the minor radius, within the major, and one equal to the minor is
+    /// a horn torus.
     Torus {
         /// The frame.
         frame: Frame,
@@ -203,13 +204,16 @@ pub enum Written {
 /// cylinder of its radius (deviation 0); a torus of major radius 0 is the sphere of its
 /// minor radius (deviation 0), and one whose major radius is not above its minor (a spindle
 /// or horn torus) is that sphere within the major radius, every point of it being a point
-/// of the sphere moved by the major radius. Any other sizes give the kind itself, deviation
-/// 0, through its constructor.
+/// of the sphere moved by the major radius. Radii that are equal are the horn torus
+/// (deviation 0). A minor radius above the major by however little is not read as that: its
+/// tube crosses the axis off the centre (by `sqrt(r^2 - R^2)`, `5.1e-5` for radii of 1.3 that
+/// differ by `1e-9`), where the caller's own vertices are. Any other sizes give the kind
+/// itself, deviation 0, through its constructor.
 ///
 /// # Errors
 ///
 /// The constructor's: sizes that make no surface, and [`SurfaceError::SelfIntersecting`] for
-/// a spindle or horn torus whose major radius is above `accuracy`.
+/// a spindle torus whose major radius is above `accuracy`.
 pub fn recognize_written(
     written: &Written,
     accuracy: Accuracy,
@@ -249,6 +253,9 @@ pub fn recognize_written(
                     short: None,
                 });
             }
+            if big == small {
+                return Torus::horn(frame, major, sense).map(|t| exact(Surface::Torus(t)));
+            }
             Torus::new(frame, major, minor, sense).map(|t| exact(Surface::Torus(t)))
         }
     }
@@ -261,7 +268,9 @@ pub fn recognize_written(
 /// - A cone whose height range over `over` is within twice the accuracy is the plane square
 ///   to its axis at the middle height; one whose radius range is, the coaxial cylinder of
 ///   the middle radius; else the cone itself.
-/// - A NURBS surface: the module's three steps.
+/// - A NURBS surface: the module's three steps. A fitted torus whose radii are equal within
+///   half the accuracy, or whose minor radius passes its major, is read as the horn torus of
+///   their mean and proved as that.
 /// - Any other analytic kind: itself, deviation 0.
 ///
 /// Leaf query (research 74 R8): the NURBS certificate charges `budget` and polls `stop`.
@@ -864,6 +873,10 @@ fn nurbs(
         if max_residual(kind, &theta, samples.iter().map(|s| s.q)) > loose {
             continue;
         }
+        // a spindle torus further from its horn torus than the refinement mends is no surface
+        if kind == Kind::Torus && s1(&theta, 7) - s1(&theta, 6) > loose {
+            continue;
+        }
         let pts = if let Some(p) = &dense {
             p
         } else {
@@ -874,8 +887,17 @@ fn nurbs(
         // as it is; refined where it is not, or where the certificate does not prove it.
         let mut refined = false;
         loop {
-            if max_residual(kind, &theta, pts.iter().copied()) <= acc_n
-                && let Some(built) = build(kind, &theta, norm, axis.map(|a| a.seat))
+            let fit = max_residual(kind, &theta, pts.iter().copied());
+            let horn = (kind == Kind::Torus)
+                .then(|| horn_of(&theta, fit, acc_n))
+                .flatten();
+            // the horn torus is another surface than the fit, so its own points are read
+            let (t, fit) = match &horn {
+                Some(h) => (h, max_residual(kind, h, pts.iter().copied())),
+                None => (&theta, fit),
+            };
+            if fit <= acc_n
+                && let Some(built) = build(kind, t, norm, axis.map(|a| a.seat))
                 && let Some(deviation) = certify(n, &built, acc, budget, stop)?
             {
                 // a candidate whose normals are not proved to take one side is refused
@@ -1402,7 +1424,28 @@ fn torus_candidate(samples: &[Sample]) -> Option<Theta> {
     let ax = normal * (1.0 / nn.sqrt());
     let big = (a - o).length();
     let small = 1.0 / kappa.abs();
-    (big > small).then(|| vec![o.x, o.y, o.z, ax.x, ax.y, ax.z, big, small])
+    Some(vec![o.x, o.y, o.z, ax.x, ax.y, ax.z, big, small])
+}
+
+/// The horn torus the fitted torus `t` is read as, `fit` the farthest sample from `t`, or
+/// `None` where `t` is a ring torus. The radii decide it, before anything is proved:
+///
+/// - a minor radius at or past the major makes no ring torus, so the horn torus is the only
+///   torus left to prove;
+/// - a ring torus lies within `major - minor` of the horn torus of the mean radius (each radius
+///   moves by half of that), so where that and the fit are within half the accuracy, the hole
+///   is one the accuracy does not tell from a point. The other half is the certificate's.
+fn horn_of(t: &[f64], fit: f64, acc: f64) -> Option<Theta> {
+    let (big, small) = (s1(t, 6), s1(t, 7));
+    if big > small && !(big - small + fit <= 0.5 * acc) {
+        return None;
+    }
+    let mean = 0.5 * (big + small);
+    let mut horn = t.to_vec();
+    for slot in horn.iter_mut().skip(6) {
+        *slot = mean;
+    }
+    Some(horn)
 }
 
 // ---------------------------------------------------------------- refinement
@@ -1545,7 +1588,14 @@ fn build(kind: Kind, t: &[f64], norm: Norm, seat: Option<Seat>) -> Option<Built>
         }
         Kind::Torus => {
             let f = frame(v3(t, 0), v3(t, 3))?;
-            let s = Torus::new(f, len(s1(t, 6)), len(s1(t, 7)), Sense::Forward).ok()?;
+            let (big, small) = (len(s1(t, 6)), len(s1(t, 7)));
+            // equal radii are a horn torus ([`horn_of`]), which has its own constructor
+            let s = if big == small {
+                Torus::horn(f, big, Sense::Forward)
+            } else {
+                Torus::new(f, big, small, Sense::Forward)
+            }
+            .ok()?;
             let (big, small) = (s.major().mm(), s.minor().mm());
             (Surface::Torus(s), Local::Torus { big, small }, f)
         }

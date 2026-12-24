@@ -93,7 +93,8 @@ impl Loft {
                 let p = match *a {
                     crate::taper::Piece::Line { end, .. }
                     | crate::taper::Piece::Arc { end, .. }
-                    | crate::taper::Piece::Cubic { end, .. } => end,
+                    | crate::taper::Piece::Cubic { end, .. }
+                    | crate::taper::Piece::Conic { end, .. } => end,
                     crate::taper::Piece::Circle { .. } => return None,
                 };
                 corner.then(|| f.to_world(Point3::new(p[0], p[1], 0.0)).to_array())

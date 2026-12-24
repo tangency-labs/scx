@@ -2,14 +2,21 @@
 //! A planar shared trim can separate a cylindrical round from a
 //! spline corner, even at a pole where the spline collapses.
 
-use scx_brep::{EdgeId, EdgeShape, Face};
-use scx_curve::Curve;
+use scx_brep::{EdgeId, EdgeShape, Face, Use, UseGeom};
+use scx_curve::{Curve, Curve2};
 use scx_num::{
     budget::{Budget, Stop},
+    extent2d::Extent2d,
+    frame::Sense,
     interval::Ivl,
+    vector2d::Point2,
     vector3d::{Point3, Vec3},
 };
-use scx_surface::Surface;
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::{
+    Surface,
+    patch::{Jet1, Patch},
+};
 
 // The scan and the general intersector spend one pair share. A miss
 // still pays for every visited span, hull and gap subdivision. The
@@ -42,13 +49,244 @@ fn travel(n: Vec3, z: Vec3, past: f64, reach: f64) -> Option<f64> {
     along.hi.is_finite().then_some(along.hi)
 }
 
-/// A cylinder and a spline patch meeting along an oblique planar
-/// edge. Walk a cylinder ruling from a common point towards the
-/// spline side. In that direction signed height increases strictly.
-/// The finite face must end by its greatest boundary height. Thus
-/// the overlap of the two height ranges divided by the ruling's
-/// normal speed bounds the distance to the wall's boundary. The first
-/// exit may be through a side edge instead of the shared trim.
+/// The point and first partials of `s` over `uv`, one knot rectangle
+/// of a net at a time, each paid for before it is read. In particular
+/// a refused tick must not first count or allocate the remaining grid.
+fn cells(
+    s: &Surface,
+    uv: &Extent2d,
+    step: &mut impl FnMut() -> Option<()>,
+    mut read: impl FnMut(Jet1) -> Option<()>,
+) -> Option<()> {
+    let Surface::Nurbs(net) = s else {
+        step()?;
+        let (u, v) = (uv.x_interval(), uv.y_interval());
+        let (u, v) = (Ivl::new(u.min(), u.max()), Ivl::new(v.min(), v.max()));
+        return read(Patch::new(s, uv)?.jet1_tight(u, v)?);
+    };
+    let ends = |axis, lo, hi| {
+        net.knot_vector(axis)
+            .breakpoints_from(lo)
+            .map(|(t, _)| t)
+            .take_while(move |&t| t < hi)
+            .filter(move |&t| t > lo)
+            .chain([hi])
+    };
+    let mut u = uv.x_min();
+    for x in ends(ParamAxis::U, u, uv.x_max()) {
+        let mut v = uv.y_min();
+        for y in ends(ParamAxis::V, v, uv.y_max()) {
+            step()?;
+            read(Patch::at(s, Point2::new(u, v))?.jet1_tight(Ivl::new(u, x), Ivl::new(v, y))?)?;
+            v = y;
+        }
+        u = x;
+    }
+    Some(())
+}
+
+/// Along a parameter line of a blend with strictly monotone signed
+/// height, a height change of h takes at most h |n| sup |S'| / inf
+/// |n.S'| of arc length. Either parameter direction that `along` still
+/// allows ([`joins`]) suffices. Require continuity in that direction,
+/// and stay inside the exact placed net.
+fn along_blend(
+    s: &Surface,
+    wall: Face<'_>,
+    n: Vec3,
+    along: [bool; 2],
+    step: &mut impl FnMut() -> Option<()>,
+) -> Option<Ivl> {
+    let Surface::Nurbs(net) = s else { return None };
+    let uv = wall.uv_box()?;
+    let domain = net.domain();
+    if !(domain.min().x <= uv.min().x
+        && uv.max().x <= domain.max().x
+        && domain.min().y <= uv.min().y
+        && uv.max().y <= domain.max().y)
+    {
+        return None;
+    }
+    let mut jet: Option<Jet1> = None;
+    cells(s, &uv, step, |piece| {
+        jet = Some(jet.map_or(piece, |h| h.hull(&piece)));
+        Some(())
+    })?;
+    let jet = jet?;
+    // Continuity also reads the part of a knot vector beyond the trim.
+    let mut continuous = |axis| {
+        let knots = net.knot_vector(axis);
+        let d = knots.domain();
+        for (at, mult) in knots.breakpoints() {
+            step()?;
+            if d.min() < at && at < d.max() && mult > knots.degree() {
+                return Some(false);
+            }
+        }
+        Some(true)
+    };
+    let normal = n.map(Ivl::from);
+    let mut best = f64::INFINITY;
+    let ways = [(ParamAxis::U, jet.su), (ParamAxis::V, jet.sv)];
+    for ((axis, derivative), open) in ways.into_iter().zip(along) {
+        if !open {
+            continue;
+        }
+        let d = derivative.dot(normal);
+        let speed = derivative.norm().hi;
+        let rate = d.lo.max(-d.hi);
+        if d.is_finite() && rate > 0. && speed.is_finite() && continuous(axis)? {
+            best = best.min((Ivl::from(speed) * n.map(Ivl::from).norm() / Ivl::from(rate)).hi);
+        }
+    }
+    best.is_finite().then(|| Ivl::from(best))
+}
+
+/// Whether the walks in u and in v run along `q`: its v, or its u, is
+/// one constant exactly ([`Curve2::held`]). Any other curve is taken to
+/// cross both.
+fn runs_along(q: &Curve2) -> [bool; 2] {
+    let [u, v] = q.held();
+    [v.is_some(), u.is_some()]
+}
+
+/// The parameter at which the loop leaves `u` (`last`) or enters it.
+fn end_of(u: Use<'_>, last: bool) -> Option<(f64, &Curve2)> {
+    let UseGeom::Pcurve { curve, interval } = u.geom() else {
+        return None;
+    };
+    let t = if last == (u.sense() == Sense::Forward) {
+        interval.max()
+    } else {
+        interval.min()
+    };
+    Some((t, curve))
+}
+
+/// The rest of the wall's boundary: the straight joins in uv between
+/// consecutive pcurves, which no edge's image bound speaks of, and the
+/// seams, which the pair's allowance is not measured to.
+///
+/// A walk that ends on a join is as near a real edge as the join's whole
+/// image is to the end of one that it joins. The largest such distance
+/// is returned, and counts as an image gap: it bounds the join's height
+/// too, since that edge's end is among the heights. A walk along a seam
+/// ends where the seam does, on the next real edge or a join to one, so
+/// `along` keeps the directions in which every seam runs. A seam that
+/// both walks can cross, a join between two seams, and a region that is
+/// not proved to end by its loops leave nothing to say.
+fn joins(
+    surface: &Surface,
+    wall: Face<'_>,
+    along: &mut [bool; 2],
+    step: &mut impl FnMut() -> Option<()>,
+) -> Option<f64> {
+    if wall.record().is_bounded_region() != Some(true) {
+        return None;
+    }
+    let region = wall.uv_box()?;
+    let mut far = 0f64;
+    for l in wall.loops() {
+        for (a, b) in l.uses().zip(l.uses().cycle().skip(1)) {
+            step()?;
+            let (at, image) = end_of(a, true)?;
+            let (next, onto) = end_of(b, false)?;
+            if super::seam(a.edge(), wall) {
+                for (way, runs) in along.iter_mut().zip(runs_along(image)) {
+                    *way &= runs;
+                }
+                if *along == [false; 2] {
+                    return None;
+                }
+            }
+            let mut ends = [(a, at), (b, next)].map(|(u, t)| {
+                let EdgeShape::Curve { curve, .. } = u.edge().shape() else {
+                    return None;
+                };
+                let p = curve.point_over(Ivl::from(t));
+                (!super::seam(u.edge(), wall)).then_some((Vec3::new(p.x, p.y, p.z), 0f64))
+            });
+            if ends.iter().all(Option::is_none) {
+                return None;
+            }
+            let (p, q) = (
+                image.point_over(Ivl::from(at)),
+                onto.point_over(Ivl::from(next)),
+            );
+            if p == q && p.x.lo == p.x.hi && p.y.lo == p.y.hi {
+                continue;
+            }
+            let (x, y) = (p.x.hull(q.x), p.y.hull(q.y));
+            let uv = Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)?.intersect(region)?;
+            cells(surface, &uv, step, |image| {
+                for (end, off) in ends.iter_mut().flatten() {
+                    *off = off.max((image.p - *end).norm().hi);
+                }
+                Some(())
+            })?;
+            let near = ends
+                .iter()
+                .flatten()
+                .map(|e| e.1)
+                .fold(f64::INFINITY, f64::min);
+            if !near.is_finite() {
+                return None;
+            }
+            far = far.max(near);
+        }
+    }
+    Some(far)
+}
+
+// A knot interval at a time, even on a boundary other than the
+// shared one. Keep just the accumulated range and this span's hull.
+// Include zero so the two ends record excursions from the plane.
+fn heights(
+    curve: &Curve,
+    (a, b): (f64, f64),
+    signed: impl Fn(Point3<Ivl>) -> Ivl,
+    limit: f64,
+    mut step: impl FnMut() -> Option<()>,
+) -> Option<Ivl> {
+    if a >= b {
+        return None;
+    }
+    let ks = match curve {
+        Curve::Nurbs(n) => n.knots(),
+        _ => &[],
+    };
+    let inside = ks.get(ks.partition_point(|&u| u <= a)..ks.partition_point(|&u| u < b))?;
+    let mut from = a;
+    let mut range = Ivl::from(0.);
+    for to in inside.iter().copied().chain([b]) {
+        if to <= from {
+            continue;
+        }
+        step()?;
+        let (points, err) = curve.hull_points(from, to)?;
+        if points.is_empty() || !err.is_finite() {
+            return None;
+        }
+        let pad = Ivl::new(-err, err);
+        for p in points {
+            let h = signed(p.map(|x| Ivl::from(x) + pad));
+            if !h.is_finite() || h.hi > limit || -h.lo > limit {
+                return None;
+            }
+            range = range.hull(h);
+        }
+        from = to;
+    }
+    Some(range)
+}
+
+/// A cylinder or an exact blend net and a spline patch meeting
+/// along a planar trim. Follow a ruling or a monotone parameter
+/// line from a common point towards the spline side. In that
+/// direction signed height increases strictly. The finite face
+/// must end by its greatest boundary height. The first exit may
+/// be through a side edge instead of the shared trim, or between
+/// two of them where their images do not meet ([`joins`]).
 pub(super) fn near_trim(
     a: Face<'_>,
     b: Face<'_>,
@@ -58,16 +296,25 @@ pub(super) fn near_trim(
     stop: &Stop,
 ) -> Option<()> {
     let &[id] = shared else { return None };
-    let (wall, c, patch, net) = match (a.surface(), b.surface()) {
-        (Surface::Cylinder(c), Surface::Nurbs(n)) => (a, c, b, n),
-        (Surface::Nurbs(n), Surface::Cylinder(c)) => (b, c, a, n),
+    let (wall, patch, net) = match (a.surface(), b.surface()) {
+        (Surface::Cylinder(_) | Surface::Procedural(_), Surface::Nurbs(n)) => (a, b, n),
+        (Surface::Nurbs(n), Surface::Cylinder(_) | Surface::Procedural(_)) => (b, a, n),
+        _ => return None,
+    };
+    let placed;
+    let surface = match wall.surface() {
+        Surface::Cylinder(_) => wall.surface(),
+        Surface::Procedural(p) => {
+            placed = Surface::Nurbs(p.exact_shared_net()?.clone());
+            &placed
+        }
         _ => return None,
     };
     let edge = wall.uses().find(|u| u.edge().id() == id)?.edge();
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    let Curve::Nurbs(trim) = curve else {
+    let Curve::Nurbs(_) = curve else {
         return None;
     };
     if edge.fins().len() != 2 {
@@ -87,35 +334,12 @@ pub(super) fn near_trim(
     let across = curve.point(a.midpoint(b)) - o;
     let n = chord.cross(across).normalized()?.as_vec();
     wall.uv_box()?;
-    let z = c.frame().z().as_vec();
+    let blend = matches!(surface, Surface::Nurbs(_));
     let norm = n.map(Ivl::from).norm();
     let origin = o.map(Ivl::from);
     let signed = |p: Point3<Ivl>| (p - origin).dot(n.map(Ivl::from)) / norm;
-    let mut low = 0f64;
-    let mut high = 0f64;
-    let ks = trim.knots();
-    let mut from = a;
-    let inside = ks.get(ks.partition_point(|&u| u <= a)..ks.partition_point(|&u| u < b))?;
-    for to in inside.iter().copied().chain([b]) {
-        if to <= from {
-            continue;
-        }
-        step()?;
-        let (points, err) = curve.hull_points(from, to)?;
-        if points.is_empty() || !err.is_finite() {
-            return None;
-        }
-        let pad = Ivl::new(-err, err);
-        for p in points {
-            let h = signed(p.map(|x| Ivl::from(x) + pad));
-            if !h.is_finite() || h.hi > allowed || -h.lo > allowed {
-                return None;
-            }
-            low = low.max(-h.lo);
-            high = high.max(h.hi);
-        }
-        from = to;
-    }
+    let shared = heights(curve, (a, b), signed, allowed, &mut step)?;
+    let (mut low, mut high) = (-shared.lo, shared.hi);
     for u in wall.uses() {
         step()?;
         if u.edge().id() == id {
@@ -125,7 +349,11 @@ pub(super) fn near_trim(
             return None;
         };
         let (a, b) = (interval.min(), interval.max());
-        let h = if matches!(curve, Curve::Line(_)) {
+        let h = if blend {
+            // A box loses the correlation of the coordinates on an
+            // oblique rim. Bound its signed height on the control hull.
+            heights(curve, (a, b), signed, f64::INFINITY, &mut step)?
+        } else if matches!(curve, Curve::Line(_)) {
             let x = signed(curve.enclose_over(a, a));
             let y = signed(curve.enclose_over(b, b));
             Ivl::new(x.lo.min(y.lo), x.hi.max(y.hi))
@@ -170,13 +398,42 @@ pub(super) fn near_trim(
         }
         Some(())
     })?;
-    let mut gap = 0f64;
+    // A ruling is a line of constant u.
+    let mut along = [blend, true];
+    let joined = joins(surface, wall, &mut along, &mut step)?;
+    if joined > allowed {
+        return None;
+    }
+    let slope = if blend {
+        Some(along_blend(surface, wall, n, along, &mut step)?)
+    } else {
+        None
+    };
+    let sides = [(above, low), (below, high)];
+    let cap = allowed * 0.25;
+    // For a blend with travel factor m we need
+    // m (past + reach + gap) + gap <= allowed. Use the resulting
+    // target only to guide a search. The interval test below still
+    // has to certify the measured upper bound for the whole wall.
+    let target = slope.map(|m| {
+        sides
+            .into_iter()
+            .filter(|&(_, reach)| reach <= allowed)
+            .map(|(past, reach)| (allowed - m.hi * (past + reach)) / (1. + m.hi))
+            .fold(0., f64::max)
+            .min(cap)
+    });
+    if target.is_some_and(|goal| goal <= 0.) {
+        return None;
+    }
+    let mut gap = joined;
     // No recorded bound does not imply a zero gap. Measure every
     // use, including the shared trim. The gap enters twice, once
     // for the height range and once to reach the edge in space.
     for u in wall.uses() {
-        step()?;
-        let scx_brep::UseGeom::Pcurve {
+        stop.check().ok()?;
+        budget.charge(1).ok()?;
+        let UseGeom::Pcurve {
             curve: q,
             interval: on,
         } = u.geom()
@@ -189,31 +446,62 @@ pub(super) fn near_trim(
         if on != interval {
             return None;
         }
-        // Reserve half the allowance for travel. The gap enters
-        // twice, so try to bound it by a quarter. The final test
-        // uses the measured gap and accounts for the slope.
-        let cap = allowed * 0.25;
+        // Decided by the wall: a placed blend is read as its exact net, whose
+        // rail is its boundary row and whose traced trim composes over the
+        // knot cells; a cylinder's image is bounded by its derivatives.
+        if let Some(goal) = target {
+            let trim = match q {
+                Curve2::Nurbs(trim) => trim.knots().len(),
+                _ => 0,
+            };
+            let edge = match curve {
+                Curve::Nurbs(edge) => edge.knots().len(),
+                _ => 0,
+            };
+            // The search sorts both knot sequences before its first unit.
+            let work = u64::try_from(edge.checked_add(trim)?).ok()?;
+            budget.charge(work).ok()?;
+            let aim = scx_surface::Aim::near(goal);
+            let bound =
+                scx_surface::pcurve_edge_gap(surface, q, curve, on, aim, budget, stop).ok()?;
+            if bound.upper() > goal {
+                return None;
+            }
+            gap = gap.max(bound.upper());
+            continue;
+        }
         gap = gap.max(super::band::image_gap(
-            wall.surface(),
+            surface,
             q,
             curve,
             (on.min(), on.max()),
             cap,
             cap,
-            &mut step,
+            || {
+                stop.check().ok()?;
+                budget.charge(1).ok()
+            },
         )?);
     }
-    for (past, reach) in [(above, low), (below, high)] {
+    for (past, reach) in sides {
         if reach > allowed {
             continue;
         }
-        let dist = travel(n, z, past, (Ivl::from(reach) + Ivl::from(gap)).hi)?;
+        let depth = Ivl::from(reach) + Ivl::from(gap);
+        let dist = match (surface, slope) {
+            (Surface::Cylinder(c), _) => travel(n, c.frame().z().as_vec(), past, depth.hi)?,
+            (_, Some(mult)) => ((Ivl::from(past) + depth) * mult).hi,
+            _ => return None,
+        };
         if (Ivl::from(dist) + Ivl::from(gap)).hi <= allowed {
             return Some(());
         }
     }
     None
 }
+
+#[cfg(test)]
+mod exits;
 
 #[cfg(test)]
 mod tests {
@@ -251,6 +539,32 @@ mod tests {
         });
         assert!(matches!(result, Err(super::super::Halt::Cancelled)));
         assert_eq!(budget.used(), 2);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_partial_boundary_range_proves_nothing() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let knots = KnotVector::new(1, vec![0., 0., 1., 2., 3., 3.]).unwrap();
+        let points = vec![[0., 0., 0.], [1., 0., -1.], [2., 0., 0.], [3., 0., 8.]];
+        let curve = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+        let read = |budget: &mut Budget| {
+            heights(
+                &curve,
+                (0., 3.),
+                |p| p.z,
+                f64::INFINITY,
+                || budget.charge(1).ok(),
+            )
+        };
+        let mut short = Budget::new(2);
+        assert!(read(&mut short).is_none());
+        // Budget includes the refused charge for the last span.
+        assert_eq!(short.used(), 3);
+        let mut full = Budget::new(3);
+        let all = read(&mut full).unwrap();
+        assert_eq!(full.used(), 3);
+        assert!(all.lo <= -1. && all.hi >= 8.);
     }
 
     #[test]

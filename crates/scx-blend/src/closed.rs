@@ -2125,7 +2125,7 @@ fn crossings(
         .collect();
     for (k, c) in cands.iter().enumerate() {
         if !c.across.is_analytic() {
-            if clears_boundary(rail, reach, c, ask.tol, bound) {
+            if clears_boundary(rail, reach, c, ask.tol, bound, budget, stop)? {
                 continue;
             }
             return Ok(None);
@@ -2347,37 +2347,93 @@ fn away(h: &CurveSurfaceHit, t: f64) -> f64 {
     }
 }
 
+/// Whether the rail over `reach` is proved clear of the boundary edge of `c`.
+///
 /// With a pole the opposite end of the cylinder may already have a
 /// round. Its surface need not have a box. A crossing must reach the
 /// boundary edge itself, within the rail bound and the edge's accuracy.
 /// Include the vertices too, which need not lie exactly on the curve.
+///
+/// The certified boxes of the two curves are held apart, each pair that is not halved along
+/// its longer curve and read again (row `PF7662`): the rail across a round beside a narrow
+/// strip runs along the round's own end edge, an arc of the same radius a little way along
+/// the axis, and on an axis that leans to the coordinates the whole curves' boxes overlap
+/// however wide the strip is against the tolerance. `false` where the pairs run out
+/// ([`CLEAR_PAIRS`]) or a curve has no box: the edge is then not proved clear.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] when `budget` (one unit per pair) runs out,
+/// [`TraceError::Stopped`] when `stop` is set.
 fn clears_boundary(
     rail: &Curve,
     reach: &Extent1d,
     c: &Candidate<'_>,
     tol: f64,
     bound: f64,
-) -> bool {
-    let Some(a) = rail_box(rail, reach) else {
-        return false;
-    };
-    let [lo, hi] = c.interval;
-    let Some(b) = Extent1d::new(lo, hi).and_then(|d| rail_box(c.curve, &d)) else {
-        return false;
-    };
-    let [(_, start), (_, end)] = c.ends;
-    let Some(ends) = Extent3d::spanning(start, end) else {
-        return false;
-    };
-    let b = b.union(ends);
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
     let room = up(up(tol + bound) + c.accuracy);
     let apart = |p: &Extent3d, q: &Extent3d| {
-        up(p.x_max() + room) < q.x_min()
-            || up(p.y_max() + room) < q.y_min()
-            || up(p.z_max() + room) < q.z_min()
+        let below = |p: &Extent3d, q: &Extent3d| {
+            up(p.x_max() + room) < q.x_min()
+                || up(p.y_max() + room) < q.y_min()
+                || up(p.z_max() + room) < q.z_min()
+        };
+        below(p, q) || below(q, p)
     };
-    apart(&a, &b) || apart(&b, &a)
+    let boxed = |curve: &Curve, over: Extent1d| rail_box(curve, &over).map(|b| (Some(over), b));
+    let [lo, hi] = c.interval;
+    let [(_, start), (_, end)] = c.ends;
+    let (Some(a), Some(b), Some(start), Some(end)) = (
+        boxed(rail, *reach),
+        Extent1d::new(lo, hi).and_then(|over| boxed(c.curve, over)),
+        Extent3d::spanning(start, start),
+        Extent3d::spanning(end, end),
+    ) else {
+        return Ok(false);
+    };
+    // a piece with no interval is a vertex, which is not halved
+    let mut pairs = vec![(a, b), (a, (None, start)), (a, (None, end))];
+    let mut read = 0;
+    while let Some((a, b)) = pairs.pop() {
+        if read == CLEAR_PAIRS {
+            return Ok(false);
+        }
+        stop.check()?;
+        budget.charge(1)?;
+        read += 1;
+        if apart(&a.1, &b.1) {
+            continue;
+        }
+        let long = |x: &(Option<Extent1d>, Extent3d)| match x.0 {
+            Some(_) => x.1.size().length(),
+            None => 0.0,
+        };
+        let halves = |curve: &Curve, x: &(Option<Extent1d>, Extent3d)| {
+            let over = x.0?;
+            let mid = over.mid();
+            let low = boxed(curve, Extent1d::new(over.min(), mid)?)?;
+            Some([low, boxed(curve, Extent1d::new(mid, over.max())?)?])
+        };
+        let split = if long(&a) >= long(&b) {
+            halves(rail, &a).map(|h| h.map(|a| (a, b)))
+        } else {
+            halves(c.curve, &b).map(|h| h.map(|b| (a, b)))
+        };
+        let Some(split) = split else {
+            return Ok(false);
+        };
+        pairs.extend(split);
+    }
+    Ok(true)
 }
+
+/// The most pairs of pieces [`clears_boundary`] reads for one edge. An edge not proved clear
+/// within them is read as near, and the run gives way as it does beside an edge it meets: a
+/// refusal at worst, never a wrong answer.
+const CLEAR_PAIRS: usize = 4096;
 
 /// The rail's certified box over `reach`; `None` where it cannot be enclosed.
 fn rail_box(rail: &Curve, reach: &Extent1d) -> Option<Extent3d> {
@@ -2792,6 +2848,50 @@ mod tests {
         let index = cands.iter().position(|c| c.edge == edge.id()).unwrap();
         assert_eq!(boxes.unboxed, [index]);
         assert_eq!(boxes.items.len(), cands.len() - 1);
+    }
+
+    /// Row PF7662: a rail beside an edge that leans to the coordinates is clear of it though
+    /// their boxes overlap; one that lies on it is read as near after [`CLEAR_PAIRS`] pairs and
+    /// no more; and the caller's budget and stop end the search.
+    #[test]
+    fn a_rail_is_held_off_a_leaning_edge_within_a_hard_count() {
+        let doc = Document::default();
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(s, s, 0.0)).unwrap();
+        let body = made::block(&frame, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let face = body.faces().next().unwrap();
+        let cands = Rim::of(&body, face.id()).cands.unwrap();
+        let c = cands
+            .iter()
+            .find(|c| {
+                let d = c.ends[1].1 - c.ends[0].1;
+                d.x.abs() > 1.0 && d.y.abs() > 1.0
+            })
+            .unwrap();
+        let along = (c.ends[1].1 - c.ends[0].1).normalized().unwrap().as_vec();
+        let side = Vec3::Z.cross(along);
+        let reach = Extent1d::new(0.0, 10.0).unwrap();
+        let read = |off: f64, budget: &mut Budget, stop: &Stop| {
+            let rail = Curve::Line(Line::new(c.ends[0].1 + side * off, along).unwrap());
+            clears_boundary(&rail, &reach, c, 1e-6, 0.0, budget, stop)
+        };
+        let go = Stop::new();
+        for off in [0.5, -0.5] {
+            let mut budget = Budget::unlimited();
+            assert!(read(off, &mut budget, &go).unwrap(), "{off}");
+            assert!(budget.used() > 3, "{off}: their boxes overlap");
+        }
+        let mut budget = Budget::unlimited();
+        assert!(!read(0.0, &mut budget, &go).unwrap());
+        assert_eq!(budget.used(), CLEAR_PAIRS as u64);
+        let short = read(0.0, &mut Budget::new(100), &go);
+        assert!(matches!(short, Err(TraceError::Exhausted(_))), "{short:?}");
+        let stop = Stop::new();
+        stop.set();
+        let stopped = read(0.5, &mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(TraceError::Stopped)), "{stopped:?}");
     }
 
     /// Row PF1631: a rational quadratic quarter circle of radius 28.5 about the x axis at

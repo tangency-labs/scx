@@ -2981,6 +2981,105 @@ fn measured(r: f64) -> Option<Arc<Recorded>> {
     })
 }
 
+/// A rim that starts `h` past the seam of a net closed with no period, as a marched edge ends
+/// near a seam and not on it (row `PF7262`): the square tube of side 1, `u` once round it, the
+/// loop up the seam and back down. Within the zone the rim's pcurve starts on the seam and
+/// every use lifts onto its edge; past it the loop is refused.
+#[test]
+fn a_rim_that_starts_past_a_closed_nets_seam_is_put_on_it_within_its_reach() {
+    let lin = |k: Vec<f64>| KnotVector::new(1, k).unwrap();
+    let around = || lin(vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]);
+    let ring = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+    let net = ring
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+        .collect();
+    let up = || lin(vec![0.0, 0.0, 1.0, 1.0]);
+    let s = NurbsSurface::new(around(), up(), Net::new(5, 2, net).unwrap(), None).unwrap();
+    let s = Surface::Nurbs(s.into());
+    let curve =
+        |k: KnotVector, p: Vec<[f64; 3]>| Curve::Nurbs(NurbsCurve::new(k, p, None).unwrap().into());
+    let zone = doc().resolution().zone().mm();
+    for (h, built) in [(0.0, true), (0.1 * zone, true), (10.0 * zone, false)] {
+        let (mut d, _) = solid();
+        let low = vertex(&mut d, Point3::new(0.0, 0.0, 0.0));
+        let far = vertex(&mut d, Point3::new(1.0, 1.0, 0.0));
+        let high = vertex(&mut d, Point3::new(0.0, 0.0, 1.0));
+        let first = lin(vec![-h, -h, 1.0, 2.0, 2.0]);
+        let rims = [
+            curve(
+                first.clone(),
+                vec![[-h, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+            ),
+            curve(
+                lin(vec![2.0, 2.0, 3.0, 4.0, 4.0]),
+                vec![[1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]],
+            ),
+            curve(around(), ring.iter().map(|&[x, y]| [x, y, 1.0]).collect()),
+            curve(up(), vec![[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+        ];
+        let spans = [
+            span(-h, 2.0),
+            span(2.0, 4.0),
+            span(0.0, 4.0),
+            span(0.0, 1.0),
+        ];
+        let ends = [[low, far], [far, low], [high, high], [low, high]];
+        let e: Vec<EdgeId> = rims
+            .iter()
+            .zip(spans)
+            .zip(ends)
+            .map(|((c, i), v)| edge(&mut d, c.clone(), i, v))
+            .collect();
+        let line = NurbsCurve::new(first, vec![[-h, 0.0], [1.0, 0.0], [2.0, 0.0]], None).unwrap();
+        let gift = Given {
+            edge: e[0],
+            sense: FWD,
+            pcurve: Curve2::Nurbs(line.into()),
+            interval: spans[0],
+            bound: None,
+        };
+        let lp = vec![
+            (e[0], FWD),
+            (e[1], FWD),
+            (e[3], FWD),
+            (e[2], REV),
+            (e[3], REV),
+        ];
+        let got = d.fitted_loops(
+            &s,
+            core::slice::from_ref(&lp),
+            &[gift],
+            &doc(),
+            scx_brep::op::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        let Ok((recs, _)) = got else {
+            assert!(!built, "{h}: {got:?}");
+            continue;
+        };
+        assert!(built, "{h}: {recs:?}");
+        for u in &recs[0].uses {
+            let UseGeom::Pcurve {
+                curve: pc,
+                interval,
+            } = &u.geom
+            else {
+                panic!("{h}: {u:?}");
+            };
+            let c = &rims[e.iter().position(|&x| x == u.edge).unwrap()];
+            for i in 0..=200 {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 200.0;
+                let p = pc.point(t);
+                assert!((-1e-11..=4.0 + 1e-11).contains(&p.x), "{h}: {p:?}");
+                let off = s.point(p).distance(c.point(t));
+                assert!(off <= zone, "{h}: {:?} at {t}: {off}", u.edge);
+            }
+        }
+    }
+}
+
 /// t2 1218zzA6's reproducer (PF5531): a seam use within one rounding of a closed net's end in
 /// uv is placed across the seam only where its image stays on its edge ([`StretchedNet`]):
 /// 1/256 mm off the edge for `h = 2^-53` and 1/128 mm for `h = 2^-52` (the zone is 1e-5 mm),
@@ -3634,6 +3733,41 @@ fn a_proved_spline_off_its_surface_between_samples_records_its_gap() {
                 off > 0.0 && (off * (1.0 - 1e-6)..1e-5).contains(&got),
                 "{off:e}: {got:e}"
             );
+        }
+    }
+}
+
+/// A face's surface put again within a bound: every use of the face carries the bound on, and
+/// no other's; a distance that is no bound changes nothing.
+#[test]
+fn a_restated_surface_widens_its_uses_by_its_bound() {
+    let made = generate(Kind::Block, 1, 1).unwrap();
+    let (body, _) = made.draft.finish(&doc()).unwrap();
+    let mut d = body.edit();
+    let (f, s) = body
+        .faces()
+        .next()
+        .map(|f| (f.id(), f.surface().clone()))
+        .unwrap();
+    let widths = |b: &Brep, f| -> Vec<f64> {
+        let rec = b.face(f).unwrap().record().clone();
+        rec.loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .map(|u| u.bound.as_ref().map_or(0.0, |r| r.acc.length().mm()))
+            .collect()
+    };
+    for by in [f64::NAN, f64::INFINITY, -1.0] {
+        assert_eq!(d.restate_surface(f, s.clone(), by), None, "{by}");
+    }
+    for by in [0.0, 1e-9, 2e-9] {
+        d.restate_surface(f, s.clone(), by).unwrap();
+    }
+    let (got, _) = d.finish(&doc()).unwrap();
+    for (g, b) in got.faces().zip(body.faces()) {
+        let by = if g.id() == f { 3e-9 } else { 0.0 };
+        for (x, y) in widths(&got, g.id()).iter().zip(widths(&body, b.id())) {
+            assert!(*x >= y + by && *x <= y + by * (1.0 + 1e-9), "{x} {y} {by}");
         }
     }
 }

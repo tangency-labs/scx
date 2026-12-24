@@ -34,7 +34,7 @@
 //! no edge. Two walls whose tops ran along each other share that edge, a ridge.
 
 use core::f64::consts::TAU;
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Warning};
 use scx_num::cert::Owed;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -59,6 +59,7 @@ use scx_surface::{Closed, Cone, Cylinder, Plane, Surface};
 use crate::error::{TaperDefect, TaperError, TaperRefusal, TaperUnsupported};
 use crate::writer::Writer;
 
+mod ended;
 mod general;
 
 /// The taper: the walls' angle from the frame's z axis, radians, positive leaning inward
@@ -98,10 +99,18 @@ pub struct TaperFaces {
     /// the tangent piece at an arc's start, the segment it starts); for a corner that
     /// opens above an event, the segment of the region below whose wall it continues.
     pub corners: Vec<(SegmentRef, FaceId)>,
+    /// Each place where the extrusion, or an opening through it, ends short of the span's
+    /// end because its walls meet ([`WarningKind::EndedShort`](scx_brep::op::WarningKind),
+    /// row `PF7500`): empty where all of it gets there.
+    pub warnings: Vec<Warning>,
 }
 
-/// Roles only: nothing to say ([`scx_make::Record`]).
-impl scx_make::Record for TaperFaces {}
+/// The places it ends short ([`scx_make::Record`]).
+impl scx_make::Record for TaperFaces {
+    fn warnings(&self) -> &[Warning] {
+        &self.warnings
+    }
+}
 
 /// How near to one the cosine between a drafted extrusion's direction and its profile's
 /// normal must be ([`span_along`]): the pin's capi constant (`smlib_extrude`'s draft branch,
@@ -332,6 +341,7 @@ fn straight(
             ends: vec![f.end],
             walls: one_each(f.walls),
             corners: Vec::new(),
+            warnings: Vec::new(),
         },
     })
 }
@@ -693,6 +703,8 @@ struct Build<'d> {
     w: Writer<'d>,
     place: Place,
     slope: f64,
+    /// The span's length.
+    apart: f64,
     h_top: f64,
     tol: f64,
     res: Resolution,
@@ -749,6 +761,7 @@ impl<'d> Build<'d> {
             w: Writer::new(doc)?,
             place,
             slope,
+            apart: h_top,
             h_top,
             tol,
             res: doc.resolution(),
@@ -775,6 +788,7 @@ impl Build<'_> {
         let mut bands: Vec<Band> = Vec::new();
         let mut start_face = None;
         let mut ends = Vec::new();
+        let mut short = Vec::new();
         self.seams = whole_seams(stages, self.slope, self.tol);
         for (si, st) in stages.iter().enumerate() {
             self.place = Place::of(frame, start + g * st.h0, g);
@@ -858,6 +872,7 @@ impl Build<'_> {
                 bottoms.push(bottom);
                 top_loops.push(upper);
             }
+            short.extend(self.ended(stages, si, &tops, &top_v));
             let (sf, end) = self.caps(
                 (si == 0).then_some(bottoms),
                 top_loops,
@@ -869,6 +884,7 @@ impl Build<'_> {
             ends.extend(end);
         }
         let start = start_face.ok_or(TaperError::Defect(TaperDefect::Plan))?;
+        let warnings = ended::said(short, !ends.is_empty(), self.slope, self.apart);
         let joined = self.join_bands(stages, &bands)?;
         let face = |f: FaceId| joined.get(&f).copied().unwrap_or(f);
         let region = &stages
@@ -909,6 +925,7 @@ impl Build<'_> {
             ends,
             walls: one_each(walls),
             corners,
+            warnings,
         })
     }
 

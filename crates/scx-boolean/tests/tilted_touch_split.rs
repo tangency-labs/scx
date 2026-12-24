@@ -4,11 +4,11 @@
 //!
 //! A block 31 x 29 x 10 less a disc of radius 25 about (18.5, 4), tangent to the back side
 //! y = 29 from inside, cut through: two posts meeting only along the line x = 18.5, y = 29.
-//! scx refuses that cut `ThinnerThanResolution` (the opened wall would leave two solids
-//! sharing nothing, a body split: Brett's sub-resolution ruling (c), 12-10; ruling B of 12-12
-//! keeps it refused until the four-fin answer is built, PF3057). Tilted by `t` radians about
-//! x, the hole's tangent ruling leans off the side by at most `t` times the block's height
-//! plus the pivot's distance, under the zone: by clause (a) the same place as the touch.
+//! Tilted by `t` radians about x, the hole's tangent ruling leans off the side by at most `t`
+//! times the block's height plus the pivot's distance, under the zone: the wall between is
+//! thinner than the resolution, so it is gone and named, the two posts built apart (Brett's
+//! 12-12 ruling (b); PF7222). It was refused `ThinnerThanResolution` until the dropped strip was
+//! proved that thin.
 //!
 //! Before PF3189 the tilted cut built the two posts apart through an opened mouth, Full not
 //! clean: leaning into the side the hole passes the plane, so the wall's piece between the
@@ -24,7 +24,7 @@
     clippy::indexing_slicing
 )]
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
+use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::{Done, PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
@@ -67,8 +67,13 @@ fn tilted_disc(t: f64, pivot: f64) -> Brep {
     .body
 }
 
+/// The volume is the exact cut's: the touch's, 601.840878850 (the block's part beyond the
+/// circle, closed form), less the side's 31 mm times the lean `t (z - pivot)` summed over the
+/// height. What the cut leaves out of it lies within the record's bound. The record holds the
+/// wall: the strip between the rulings within the zone of the side over the whole height, some
+/// 0.045 wide, and its thickness there, the zone. The controls past the zone are the next test's.
 #[test]
-fn a_hole_tilted_a_hair_at_a_blocks_side_is_refused_as_the_touch_is() {
+fn a_hole_tilted_a_hair_at_a_blocks_side_parts_it_and_names_the_wall() {
     let plate = plate();
     // Leaning into the side (passing it over the whole height, or over half of it with the
     // pivot in the middle) and away from it; the largest lean 1.1e-6, a tenth of the zone.
@@ -81,21 +86,59 @@ fn a_hole_tilted_a_hair_at_a_blocks_side_is_refused_as_the_touch_is() {
         (4e-7, 0.0),
         (-4e-7, 0.0),
     ] {
+        let tag = format!("t {t:e} pivot {pivot}");
         let got = boolean(
             &plate,
             &tilted_disc(t, pivot),
             BooleanOp::Subtract,
             &mut PlainCx::new().cx(&Document::default()),
-        );
+        )
+        .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+        let b = &got.body;
+        assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
         assert!(
-            matches!(
-                got,
-                Err(BooleanError::Refused(
-                    BooleanRefusal::ThinnerThanResolution { .. }
-                ))
-            ),
-            "t {t:e} pivot {pivot}: {:?}",
-            got.map(|d| d.body.regions().filter(|g| g.is_solid()).count())
+            crate::x::removed_named(&got) > 0,
+            "{tag}: the wall is named"
+        );
+        assert_eq!(b.removed().len(), 1, "{tag}: {:?}", b.removed());
+        let gone = b.removed()[0];
+        // The strip ends on the two rulings that stand within the zone of the side over the
+        // whole height: half its width is `(2 R d - d^2)^(1/2)`, `d` the zone and the least
+        // lean. The record's area is an upper bound (`Removed::area`): on the hole's wall,
+        // the piece dropped where the hole leans away, it is over by the turn of the wall's
+        // normal across half the strip.
+        let lean = (t * -pivot).min(t * (10.0 - pivot));
+        let d = 1e-5 + lean;
+        let half = (d * (50.0 - d)).sqrt();
+        let strip = 10.0 * 2.0 * half;
+        assert!(
+            gone.area >= strip * (1.0 - 1e-9) && gone.area <= strip * (1.0 + half / 25.0 + 1e-6),
+            "{tag}: area {} for {strip}",
+            gone.area
+        );
+        let thick = gone.bound / gone.area;
+        assert!(
+            (1e-5 * (1.0 - 1e-12)..1e-5 + 1e-11).contains(&thick),
+            "{tag}: {thick:e} thick"
+        );
+        let r =
+            scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full).unwrap();
+        assert!(r.is_clean(), "{tag}: {:?}", r.list);
+        let v = scx_mass::volume(
+            b,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        let want = 601.840_878_850 - 31.0 * t * (50.0 - 10.0 * pivot);
+        // `want` leaves out the sliver the hole passes the side by, under 1e-7
+        assert!(
+            (v - want).abs() <= gone.bound + 1e-7,
+            "{tag}: volume {v} vs {want}, bound {:e}",
+            gone.bound
         );
     }
 }

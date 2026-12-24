@@ -820,22 +820,74 @@ fn a_corner_on_one_edge_leaves_the_next_running_with_its_length() {
 }
 
 /// A D prism 6 high, its round side the cubic of controls (0, -5), (4, -5), (7, 2), (0, 5),
-/// its top edge there rounded 1 to 2 from (0, -5, 6) (row PF5856). Its least curvature radius
-/// is 24 / 7, so no ball folds; it leaves the flat side at (0, 5) aslant.
+/// its top edge there rounded 1 to 2 from (0, -5, 6) (row PF5856), 2 to 1 and 2 to 1.5 (row
+/// PF7460). Its least curvature radius is 24 / 7, so no ball folds; it leaves the flat side at
+/// (0, 5) aslant.
 ///
-/// The volume is the outside integral of the ellipse above, which gives 176.278481214 for a
-/// constant radius 2. The pin's 180.727451530810 is 1e-8 of the whole from it; read in the
-/// edge's own parameter it was 180.308. Rounded 2 to 1 the same edge is refused at the aslant
-/// end (`geom_rib_needs_general`), as before row PF5833, where the integral gives 180.710843220
-/// and the pin builds it.
+/// The volumes are the outside integral of the ellipse above, which gives 176.278481214 for a
+/// constant radius 2. The pin's are 180.727451530810 for 1 to 2 and 180.710843220804 for 2 to 1;
+/// 2 to 1.5 was not asked of it.
+///
+/// A radius falling toward the aslant end turns the balls' touch circles outward there: the
+/// round's cut by the flat side runs 2.6e-4 of the edge's parameter past its end (2 to 1) and
+/// comes back, so the round must be run on past that end for one curve to hold the cut.
 #[test]
 fn a_variable_round_of_a_cubic_side_builds() {
     let p = |x: f64, y: f64| Point2::new(x, y);
     let side = Segment::cubic(p(0.0, -5.0), p(4.0, -5.0), p(7.0, 2.0), p(0.0, 5.0));
     let b = prism(vec![side, Segment::line(p(0.0, 5.0), p(0.0, -5.0))], 6.0);
     let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x > 0.1);
-    let v = vol(&round(&b, e, vertex_at(&b, [0.0, -5.0, 6.0]), [1.0, 2.0]));
-    assert!(rel(v, 180.727_449_762) < 1e-7, "{v}");
+    for (radii, want) in [
+        ([1.0, 2.0], 180.727_449_762),
+        ([2.0, 1.0], 180.710_843_220),
+        ([2.0, 1.5], 178.678_783_192),
+    ] {
+        let v = vol(&round(&b, e, vertex_at(&b, [0.0, -5.0, 6.0]), radii));
+        assert!(rel(v, want) < 1e-7, "{radii:?}: {v} for {want}");
+    }
+}
+
+/// The round of the cubic side falling 2 to 1 toward its aslant end (row PF7460, above) with
+/// every face held as a NURBS surface and geometry promotion off, certified and sampled: the
+/// flat faces have knot lines of their own then, and the round is the same solid.
+#[test]
+fn a_falling_round_of_a_cubic_side_builds_on_its_nurbs_twin() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let side = Segment::cubic(p(0.0, -5.0), p(4.0, -5.0), p(7.0, 2.0), p(0.0, 5.0));
+    let b = prism(vec![side, Segment::line(p(0.0, 5.0), p(0.0, -5.0))], 6.0);
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    for (what, body) in [("analytic", &b), ("twin", &twin)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let e = edge_where(body, |q| (q.z - 6.0).abs() < 1e-9 && q.x > 0.1);
+            let from = vertex_at(body, [0.0, -5.0, 6.0]);
+            let law = EdgeLaw::new(
+                Measure::Radius,
+                LawRound::RollingBall,
+                &[mm(2.0), mm(1.0)],
+                from,
+            );
+            let ask = BlendAsk {
+                edges: vec![e],
+                size: Size::law(law.unwrap()),
+                section: Section::Circle,
+            };
+            let doc = Document::default();
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(true);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out = blend_with(body, &[ask], &BlendOptions::default(), &mut cx)
+                .unwrap_or_else(|e| panic!("{what} {proofs:?}: {e:?}"))
+                .done
+                .body;
+            let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Import).unwrap().class);
+            assert_eq!(class, Class::Solid, "{what} {proofs:?}");
+            let v = vol(&out);
+            assert!(rel(v, 180.710_843_220) < 1e-7, "{what} {proofs:?}: {v}");
+            assert_eq!(out.faces().count(), 5, "{what} {proofs:?}");
+        }
+    }
 }
 
 /// A rim that nearly closes, its ends 0.6 rad apart across a slot to the axis: the round's

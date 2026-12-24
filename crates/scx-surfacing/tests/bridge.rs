@@ -24,12 +24,11 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_stitch::Want;
 use scx_surface::Surface;
 use scx_surfacing::bridge::{
-    Boundary, BoundaryCurve, BridgeError, BridgeUnsupported, Bridged, ChainSide, CurveSource,
-    blend_between, boundary_gap, boundary_join, boundary_patch, boundary_surface, loft_blend,
-    stitch_blend,
+    Between, BetweenFace, Boundary, BoundaryCurve, BridgeError, BridgeUnsupported, Bridged,
+    ChainSide, CurveSource, FaceEnd, blend_between, boundary_gap, boundary_join, boundary_patch,
+    boundary_surface, loft_blend,
 };
 use scx_testkit::bodies::made::block;
 
@@ -352,6 +351,12 @@ fn side<'a>(body: &'a Brep, edge: &'a EdgeId, order: EndOrder) -> ChainSide<'a> 
     }
 }
 
+/// The one face of a blend between chains that turn no corner.
+fn only(out: &Between) -> &BetweenFace {
+    assert_eq!(out.faces.len(), 1);
+    &out.faces[0]
+}
+
 /// The edge of `b` whose ends are both on the plane `axis = value`... picked by its middle.
 fn edge_at(b: &Brep, at: Point3) -> EdgeId {
     b.edges()
@@ -426,11 +431,11 @@ fn a_ruled_blend_between_two_edges_is_the_strip_between_them() {
     assert!(!out.closed);
     // a strip from z = 10 down to z = 5 across 10 in x: sqrt(10^2 + 5^2) by 10
     near(
-        area_of(&out.blend.made.as_ref().unwrap().body),
+        area_of(&only(&out).blend.made.as_ref().unwrap().body),
         10.0 * 125.0_f64.sqrt(),
         1e-6,
     );
-    let m = at(&out.blend, 0.5, 0.5);
+    let m = at(&only(&out).blend, 0.5, 0.5);
     at_point(m, 15.0, 5.0, 7.5, 1e-9);
 }
 
@@ -451,11 +456,11 @@ fn a_g1_blend_leaves_each_top_face_flat_and_meets_halfway() {
     .unwrap();
     // symmetric in x and z about the middle (15, 7.5): every station is on the S-curve's centre
     for w in [0.0, 0.3, 1.0] {
-        let q = at(&out.blend, 0.5, w);
+        let q = at(&only(&out).blend, 0.5, w);
         at_point(q, 15.0, 10.0 * w, 7.5, 1e-6);
         // near its ends it runs flat along the top faces
-        near(at(&out.blend, 0.02, w).z, 10.0, 0.01);
-        near(at(&out.blend, 0.98, w).z, 5.0, 0.01);
+        near(at(&only(&out).blend, 0.02, w).z, 10.0, 0.01);
+        near(at(&only(&out).blend, 0.98, w).z, 5.0, 0.01);
     }
 }
 
@@ -484,35 +489,28 @@ fn two_closed_rims_pair_corner_to_corner_whichever_way_they_run() {
         };
         let out = blend_between(&sa, &sb, [0.0, 0.0], 17, &mut PlainCx::new().cx(&doc())).unwrap();
         assert!(out.closed);
-        // The cubic through the stations cannot turn the rims' corners: the blend is given at
-        // the caller's 17 stations (a chain with a corner is not refined) with its gap reported
-        // past the zone, and is not sewn to the slabs (review of row PF3068).
+        // a face to each side of the square, its boundaries on the rims (row PF3349)
+        assert_eq!(out.faces.len(), 4);
         let zone = doc().resolution().zone().mm();
-        assert_eq!(out.stations, 17);
-        assert_eq!(out.gap.exceeds(zone), Some(true), "{:?}", out.gap);
-        assert_eq!(
-            with_cx(|cx| stitch_blend(&sa, &sb, &out, Want::Sheets, cx)).unwrap_err(),
-            BridgeError::GapPastZone {
-                gap: out.gap,
-                stations: 17
-            }
-        );
-        // The tube has its sheet, one face with a seam: its area is the ruled strip between the
-        // rims. Each side of the square moves by (20, 0, -5), so a side along x adds
-        // |x cross d| = 5 a mm and a side along y 20.6155 a mm: 2 * 10 * 5 + 2 * 10 * sqrt(425)
-        // (the cubic through the stations overshoots a little at each corner).
-        let made = out.blend.made.as_ref().unwrap();
+        assert_eq!(out.gap.exceeds(zone), Some(false), "{:?}", out.gap);
+        // The ruled strip between the rims: each side of the square moves by (20, 0, -5), so a
+        // side along x adds |x cross d| = 5 a mm and a side along y 20.6155 a mm.
         let strip = 20.0 * 5.0 + 20.0 * (20.0f64 * 20.0 + 5.0 * 5.0).sqrt();
-        assert!(
-            (area_of(&made.body) - strip).abs() < 0.04 * strip,
-            "{} vs {strip}",
-            area_of(&made.body)
-        );
-        assert_eq!(made.body.faces().len(), 1);
-        // every station of the first rim meets its partner 20 along x and 5 down: no twist
-        for w in [0.0, 0.1, 0.35, 0.5, 0.8] {
-            let (q0, q1) = (at(&out.blend, 0.0, w), at(&out.blend, 1.0, w));
-            at_point(q1, q0.x + 20.0, q0.y, q0.z - 5.0, 1e-6);
+        let area: f64 = (out.faces.iter())
+            .map(|f| area_of(&f.blend.made.as_ref().unwrap().body))
+            .sum();
+        near(area, strip, 1e-6);
+        for (k, f) in out.faces.iter().enumerate() {
+            assert_eq!(f.stations, 5);
+            assert_eq!(f.ends, [[FaceEnd::Corner; 2]; 2]);
+            assert_eq!([f.edges[0].len(), f.edges[1].len()], [1, 1]);
+            // with no pick the first face starts where the first chain does
+            assert_eq!(f.edges[0][0], ra[k]);
+            // every station of the first rim meets its partner 20 along x and 5 down: no twist
+            for w in [0.0, 0.1, 0.35, 0.5, 0.8] {
+                let (q0, q1) = (at(&f.blend, 0.0, w), at(&f.blend, 1.0, w));
+                at_point(q1, q0.x + 20.0, q0.y, q0.z - 5.0, 1e-9);
+            }
         }
     }
 }
@@ -722,27 +720,36 @@ fn a_blend_between_chains_along_several_faces_builds() {
     )
     .unwrap();
     assert!(!out.closed);
-    // the chains turn corners, which the cubic through the stations overshoots: not refined,
-    // the gap reported past the zone (review of row PF3068)
-    assert_eq!(out.stations, 25);
+    // a face to each edge, its boundaries on the chains (row PF3349)
+    assert_eq!(out.faces.len(), 3);
     let zone = doc().resolution().zone().mm();
-    assert_eq!(out.gap.exceeds(zone), Some(true), "{:?}", out.gap);
-    // The first boundary runs from the chain's start to its end, and meets its partner chain
-    // station by station: the chains differ by (20, 16, 0).
-    at_point(at(&out.blend, 0.0, 0.0), 0.0, 0.0, 6.0, 1e-6);
-    at_point(at(&out.blend, 0.0, 1.0), 10.0, 8.0, 0.0, 1e-6);
-    at_point(at(&out.blend, 1.0, 0.0), 20.0, 16.0, 6.0, 1e-6);
-    at_point(at(&out.blend, 1.0, 1.0), 30.0, 24.0, 0.0, 1e-6);
+    assert_eq!(out.gap.exceeds(zone), Some(false), "{:?}", out.gap);
+    // The boundaries pass through the chains' vertices, each its partner's 20 along x and 16
+    // along y away.
+    let stops = [
+        p(0.0, 0.0, 6.0),
+        p(10.0, 0.0, 6.0),
+        p(10.0, 0.0, 0.0),
+        p(10.0, 8.0, 0.0),
+    ];
+    for (f, w) in out.faces.iter().zip(stops.windows(2)) {
+        for (v, q) in [(0.0, w[0]), (1.0, w[1])] {
+            at_point(at(&f.blend, 0.0, v), q.x, q.y, q.z, 1e-9);
+            at_point(at(&f.blend, 1.0, v), q.x + 20.0, q.y + 16.0, q.z, 1e-9);
+        }
+    }
+    let ends = |k: usize| out.faces[k].ends[0];
+    assert_eq!(ends(0), [FaceEnd::ChainEnd, FaceEnd::Corner]);
+    assert_eq!(ends(1), [FaceEnd::Corner; 2]);
+    assert_eq!(ends(2), [FaceEnd::Corner, FaceEnd::ChainEnd]);
     // Ruled between partners, each station moving by d = (20, 16, 0): the area is the integral
     // of |tangent x d| along the chain: the top-front edge (x, 10 long) gives 10 * 16, the
     // upright (down z, 6 long) 6 * |(16, -20, 0)| = 6 * sqrt(656), the bottom edge (y, 8 long) 8 * 20.
     let want = 160.0 + 6.0 * 656.0f64.sqrt() + 160.0;
-    let made = out.blend.made.as_ref().unwrap();
-    assert!(
-        (area_of(&made.body) - want).abs() < 0.03 * want,
-        "{} vs {want}",
-        area_of(&made.body)
-    );
+    let area: f64 = (out.faces.iter())
+        .map(|f| area_of(&f.blend.made.as_ref().unwrap().body))
+        .sum();
+    near(area, want, 1e-6);
 }
 
 /// A blend surface of degree 1 along its chains whose boundary rows run through the corners of
@@ -2904,15 +2911,19 @@ fn a_blend_between_closed_rims_lines_their_seams_up() {
         )
         .unwrap();
         assert!(out.closed);
-        assert!(out.blend.through < 1e-4, "{order:?}: {}", out.blend.through);
-        let turn = worst_turn(&out.blend);
+        assert!(
+            only(&out).blend.through < 1e-4,
+            "{order:?}: {}",
+            only(&out).blend.through
+        );
+        let turn = worst_turn(&only(&out).blend);
         assert!(
             turn < 0.1,
             "{order:?}: the blend turns {turn}° round the axis"
         );
         for i in 0..17 {
             for j in 0..9 {
-                let q = at(&out.blend, f64::from(j) / 8.0, f64::from(i) / 16.0);
+                let q = at(&only(&out).blend, f64::from(j) / 8.0, f64::from(i) / 16.0);
                 assert!(
                     (v(q.x, q.y, 0.0).length() - 10.0).abs() < 1e-5,
                     "{order:?}: off the wall at {q:?}"
@@ -2942,14 +2953,14 @@ fn a_picked_seam_sets_where_a_closed_blend_starts() {
     };
     let free = between(None, None).unwrap();
     assert!(
-        worst_turn(&free.blend) < 0.1,
+        worst_turn(&only(&free).blend) < 0.1,
         "unpicked: {}°",
-        worst_turn(&free.blend)
+        worst_turn(&only(&free).blend)
     );
-    let first = at(&free.blend, 0.0, 0.0);
+    let first = at(&only(&free).blend, 0.0, 0.0);
     let quarter = p(-first.y, first.x, 40.0);
     let turned = between(Some(p(first.x, first.y, 30.0)), Some(quarter)).unwrap();
-    let turn = worst_turn(&turned.blend);
+    let turn = worst_turn(&only(&turned).blend);
     assert!((turn - 90.0).abs() < 0.1, "a quarter round: {turn}°");
     assert_eq!(
         between(Some(p(f64::NAN, 0.0, 30.0)), Some(quarter)).unwrap_err(),
@@ -2987,7 +2998,7 @@ fn off_square(a: &Brep, b: &Brep, align: [Option<Point3>; 2]) -> f64 {
     for i in 0..=16 {
         let w = f64::from(i) / 16.0;
         for u in [0.0, 1.0] {
-            let (su, _) = partials(&out.blend, u, w);
+            let (su, _) = partials(&only(&out).blend, u, w);
             worst = worst.max(angle_deg(v(0.0, su.y, su.z), su));
         }
     }
@@ -3051,10 +3062,10 @@ fn a_blend_between_closed_rims_has_no_crease_along_its_seam() {
         for k in 0..=8 {
             let u = f64::from(k) / 8.0;
             // the pin's two sides are one control row, bit for bit; here within rounding
-            let gap = at(&out.blend, u, 0.0).distance(at(&out.blend, u, 1.0));
+            let gap = at(&only(&out).blend, u, 0.0).distance(at(&only(&out).blend, u, 1.0));
             assert!(gap < 1e-12, "{order:?}: the seam opens by {gap} at u = {u}");
             let normal = |w: f64| {
-                let (su, sv) = partials(&out.blend, u, w);
+                let (su, sv) = partials(&only(&out).blend, u, w);
                 let n = su.cross(sv);
                 n * (1.0 / n.length())
             };

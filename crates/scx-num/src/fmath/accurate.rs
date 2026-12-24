@@ -421,22 +421,38 @@ pub(super) fn cos_series(y: Big, p: usize) -> Big {
 #[cold]
 #[inline(never)]
 pub(super) fn sin_quadrant(x: f64, quarters: u32) -> f64 {
+    ziv(C, |p| sin_big(x, quarters, p))
+}
+
+/// `sin(x + quarters pi/2)` at precision `p`, within the error of [`C`], for a finite `x`.
+fn sin_big(x: f64, quarters: u32, p: usize) -> Big {
     let neg = x < 0.0;
-    ziv(C, |p| {
-        let (n, y) = reduce(x.abs(), p);
-        // sin(-a + q pi/2) = -sin(a - q pi/2) = -sin(a + (4 - q) pi/2)... by quadrant:
-        let q = if neg {
-            (n + 4 - (quarters & 3)) & 3
-        } else {
-            (n + quarters) & 3
-        };
-        let v = match q {
-            0 => sin_series(y, p),
-            1 => cos_series(y, p),
-            2 => sin_series(y, p).neg(),
-            _ => cos_series(y, p).neg(),
-        };
-        if neg { v.neg() } else { v }
+    let (n, y) = reduce(x.abs(), p);
+    // sin(-a + q pi/2) = -sin(a - q pi/2) = -sin(a + (4 - q) pi/2)... by quadrant:
+    let q = if neg {
+        (n + 4 - (quarters & 3)) & 3
+    } else {
+        (n + quarters) & 3
+    };
+    let v = match q {
+        0 => sin_series(y, p),
+        1 => cos_series(y, p),
+        2 => sin_series(y, p).neg(),
+        _ => cos_series(y, p).neg(),
+    };
+    if neg { v.neg() } else { v }
+}
+
+/// `sin(x + quarters pi/2)` as the sum of three doubles, for a finite `x`: at 256 bits, within
+/// `2^-209` of it, then its three leading doubles, which leave at most `2^-159`.
+#[cold]
+#[inline(never)]
+pub(super) fn sin_quadrant_terms(x: f64, quarters: u32) -> [f64; 3] {
+    let mut rest = sin_big(x, quarters, 4);
+    [(); 3].map(|()| {
+        let head = rest.to_f64();
+        rest = rest.sub(Big::from_f64(head, 4));
+        head
     })
 }
 
@@ -1027,6 +1043,36 @@ mod tests {
                 pow(x, y).to_bits(),
                 mp::pow(x, y).unwrap().to_bits(),
                 "{x} {y}"
+            );
+        }
+    }
+
+    /// The three doubles of `sin 1.6`, from its series in exact fractions; and for any `x` the first of
+    /// each is the correctly rounded value and the two squares' sum is one.
+    #[test]
+    fn a_sine_and_cosine_in_three_doubles() {
+        use crate::expansion::Expansion;
+        use crate::fmath;
+        let (sin, _) = fmath::sin_cos_terms(1.6);
+        let want = [
+            0x3fef_fc81_c7e0_42c5_u64,
+            0x3c8d_e6ae_be84_9990,
+            0xb902_8bed_0151_a7ea,
+        ];
+        assert_eq!(sin.map(f64::to_bits), want);
+        assert_eq!(fmath::sin_cos_terms(0.0), ([0.0; 3], [1.0, 0.0, 0.0]));
+        let of = |v: [f64; 3]| {
+            v.iter()
+                .fold(Expansion::of(0.0), |s, &x| s.add(&Expansion::of(x)))
+        };
+        for x in [1e-9, -0.3, 0.785, 1.6, -2.5, 4.0, 6.3, 1e3, -1e10] {
+            let (sin, cos) = fmath::sin_cos_terms(x);
+            assert_eq!((sin[0], cos[0]), fmath::sin_cos(x), "{x}");
+            let (s, c) = (of(sin), of(cos));
+            let off = s.mul(&s).add(&c.mul(&c)).sub(&Expansion::of(1.0));
+            assert!(
+                off.enclosure().mag() <= fmath::powi(2.0, -149),
+                "{x}: {off:?}"
             );
         }
     }

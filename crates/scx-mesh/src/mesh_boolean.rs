@@ -19,7 +19,7 @@
 
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::Brep;
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Outcome, WarningKind};
 
 use crate::distance::Fit;
 use crate::error::MeshError;
@@ -39,7 +39,8 @@ pub struct MeshBoolean {
 }
 
 /// `body op mesh`: the closed `mesh` made into its faceted body ([`faceted`] at `fit`), then the
-/// Boolean of `body` with it.
+/// Boolean of `body` with it. Needles taken out of the mesh ([`faceted`]) are said in the
+/// Boolean's warnings.
 ///
 /// # Errors
 ///
@@ -54,7 +55,13 @@ pub fn mesh_boolean(
 ) -> Result<MeshBoolean, MeshError> {
     let tool = faceted(mesh, fit, cx)?;
     let made = tool.made;
-    let done = boolean(body, &made.body, op, cx).map_err(MeshError::Boolean)?;
+    let mut done = boolean(body, &made.body, op, cx).map_err(MeshError::Boolean)?;
+    done.report
+        .warnings
+        .extend(made.warnings().iter().filter_map(|w| match w.kind {
+            WarningKind::FeatureRemoved { .. } => Some(*w),
+            _ => None,
+        }));
     Ok(MeshBoolean {
         done,
         tool: made.body,

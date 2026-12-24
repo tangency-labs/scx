@@ -37,13 +37,12 @@ fn published() -> Vec<String> {
 /// The published cases whose points are owed their NURBS twins (PF5997): cases and points
 /// published after the twins were first recorded. Every other case's points each have theirs;
 /// remove a case from here once `scx-lab-pin points twins` has added them.
-const TWINS_OWED: [&str; 6] = [
+const TWINS_OWED: [&str; 5] = [
     "disc_rim_overflow",
     "flat_disc_corner",
     "tapered_stadium",
     "torus_box_corner",
     "torus_groove_rim",
-    "wedge_dimple_notch",
 ];
 
 /// PF7275: a point whose solidcore body is marked wrong names a docs/12 entry that holds both
@@ -579,22 +578,23 @@ fn recorded(case: &str) -> PointFile {
 #[test]
 fn a_body_with_evidence_against_it_is_in_neither_list() {
     for (case, names, want) in [
-        // solidcore's corner rounds are folded at all nine, whatever the volume (row PF7108)
+        // solidcore's corner rounds are folded at all nine, whatever the volume (row PF7108); scx
+        // cuts eight of them along the crease
         (
             "torus_box_corner",
             &[
                 "fold_15_75_r_1_5",
                 "fold_16_r_1_25",
                 "fold_16_25_r_1",
-                "fold_16_25_r_1_25",
                 "fold_16_5_r_0_75",
                 "fold_16_75_r_0_5",
                 "fold_17_r_0_25",
                 "fold_17_r_0_5",
                 "fold_17_25_r_0_25",
             ][..],
-            Passing::Neither,
+            Passing::Scx,
         ),
+        ("torus_box_corner", &["fold_16_25_r_1_25"], Passing::Neither),
         // the pin's body misses a truth derived from neither kernel (`pin_wrong`)
         (
             "groove_tip_in_sphere",
@@ -894,7 +894,7 @@ fn every_twin_line_of_a_kernel_judges_its_body() {
 
 #[test]
 fn a_nurbs_twin_is_judged_by_its_own_bodies() {
-    let twin = |kernel, dim, right| {
+    let twin_of = |kernel, dims: &[Dim], right| {
         let mut p = cube(
             "p_nurbs",
             2.0,
@@ -904,7 +904,7 @@ fn a_nurbs_twin_is_judged_by_its_own_bodies() {
         p.twin_known = vec![TwinKnown {
             kernel,
             owner: "PF5896".to_string(),
-            dims: [dim].into(),
+            dims: dims.iter().copied().collect(),
             right,
         }];
         p.equivalence = Some(Equivalence {
@@ -913,6 +913,7 @@ fn a_nurbs_twin_is_judged_by_its_own_bodies() {
         });
         passing(&p)
     };
+    let twin = |kernel, dim, right| twin_of(kernel, &[dim], right);
     // the same solid with a patch in two faces (row PF6495) is a right body, whoever is right
     // about the faces
     for right in [Right::Undecided, Right::Analytic] {
@@ -921,6 +922,16 @@ fn a_nurbs_twin_is_judged_by_its_own_bodies() {
             Passing::Scx,
             "{right:?}"
         );
+    }
+    // but not beside a shape nobody could compare (t2 1226Y): that one is still open, and a
+    // shape apart with the analytic one right is a wrong body
+    let faces = Dim::Faces([6, 7]);
+    for (other, right, want) in [
+        (Dim::UndecidedShape, Right::Undecided, Passing::Undecided),
+        (Dim::Shape, Right::Undecided, Passing::Undecided),
+        (Dim::Shape, Right::Analytic, Passing::Neither),
+    ] {
+        assert_eq!(twin_of(Kernel::Scx, &[faces, other], right), want);
     }
     // scx's twin has another volume and the analytic one is right: a wrong body
     assert_eq!(

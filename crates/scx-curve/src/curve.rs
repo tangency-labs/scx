@@ -21,6 +21,7 @@
 use std::sync::Arc;
 
 use scx_num::domain::ParamDomain;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::jet::{CurveJet, CurveJet2};
@@ -527,6 +528,38 @@ impl Curve2 {
         let (p, q) = (point2(*p), point2(*q));
         let velocity = (q - p) / over.length();
         Line2::new(p - velocity * over.min(), velocity).ok()
+    }
+
+    /// The coordinates this curve holds exactly, `[x, y]`: an axis-parallel line's, or one that
+    /// every control point of a NURBS curve shares. A rational curve is read from its stored
+    /// homogeneous points `q` and weights `w`, so it holds `k` only where every `q` is `k w` as
+    /// real numbers: a `q` rounded off that moves the curve off `k` between its control points,
+    /// by an ulp of `k`, which is no small part of a net's span far from zero.
+    #[must_use]
+    pub fn held(&self) -> [Option<f64>; 2] {
+        match self {
+            Self::Line(l) => {
+                let (o, d) = (l.origin(), l.direction());
+                [(d.x == 0.0).then_some(o.x), (d.y == 0.0).then_some(o.y)]
+            }
+            Self::Nurbs(n) => {
+                let held = |k: usize| {
+                    let first = n.points().first()?.get(k).copied()?;
+                    let on = Expansion::of(first);
+                    let all = match n.weighted_points().zip(n.weights()) {
+                        None => n.points().iter().all(|p| p.get(k) == Some(&first)),
+                        Some((q, w)) => q.iter().zip(w).all(|(q, w)| {
+                            q.get(k).is_some_and(|&q| {
+                                Expansion::of(q).sub(&on.mul(&Expansion::of(*w))).sign() == 0
+                            })
+                        }),
+                    };
+                    all.then_some(first)
+                };
+                [held(0), held(1)]
+            }
+            _ => [None, None],
+        }
     }
 
     /// The parameter's domain, as [`Curve::domain`].

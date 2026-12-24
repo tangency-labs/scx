@@ -87,6 +87,7 @@
 //! as soon as the pin has built (the pin runs first): a viewer draws the solidcore view from it
 //! while scx's side and the comparison, nearly all of the time, are still to come.
 
+pub mod extruded;
 pub mod loft;
 pub mod points;
 pub mod revolved;

@@ -14,14 +14,19 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, CornerChoice, InsertError, SetbackWhy, Size, TurnChoice, blend_with,
+    BlendAsk, BlendOptions, CornerChoice, InsertError, SetBack, Size, TurnChoice, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -253,30 +258,181 @@ fn a_turn_about_an_inside_corner_under_a_plane_top_is_swept_on_nets() {
     }
 }
 
-/// Two rounds of 3 and one of 8 at a cube's corner: on planes the small ball rolls round the
-/// large round, a torus. On the twin the same where promotion reads its planes, else refused
-/// by name: the setback fill is another body.
+/// Two rounds of 3 and one of 8 at a cube's corner.
+const SUITCASE: [(&[[f64; 3]], f64); 2] = [
+    (&[[20.0, 0.0, 40.0], [0.0, 20.0, 40.0]], 3.0),
+    (&[[0.0, 0.0, 20.0]], 8.0),
+];
+
+/// [`SUITCASE`] on `body` under `opts`.
+fn suitcase(
+    body: &Brep,
+    proofs: Proofs,
+    promote: bool,
+    opts: &BlendOptions,
+) -> Result<Brep, InsertError> {
+    let asks = SUITCASE.map(|(at, r)| BlendAsk {
+        edges: at.iter().map(|p| edge_at(body, *p)).collect(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    });
+    let doc = Document::default();
+    let mut settings = Settings::new().with_geometry_promotion_disabled(!promote);
+    settings.proofs = proofs;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(body, &asks, opts, &mut cx).map(|d| d.done.body)
+}
+
+/// The two ways a setback is asked at the suitcase's corner of `body`: the style, and a
+/// distance along each of its rounds.
+fn setbacks_asked(body: &Brep) -> [(&'static str, BlendOptions); 2] {
+    let vertex = body
+        .vertices()
+        .find(|v| (v.point() - Point3::new(0.0, 0.0, 40.0)).length() < 1e-9)
+        .unwrap()
+        .id();
+    let style = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..BlendOptions::default()
+    };
+    let along = SUITCASE
+        .iter()
+        .flat_map(|(at, _)| at.iter())
+        .map(|p| SetBack {
+            edge: edge_at(body, *p),
+            vertex: Some(vertex),
+            distance: mm(12.0),
+        })
+        .collect();
+    let distance = BlendOptions {
+        setbacks: along,
+        ..BlendOptions::default()
+    };
+    [("style", style), ("distance", distance)]
+}
+
+/// Two rounds of `r` = 3 and one of `R` at a cube's corner, 8 and to either side of it, and 5, under
+/// `2 r`: the small ball rolls round the large round, a torus of major radius `R - r`. On the twin
+/// the same, promotion or not: the large round goes first and the small ball rolls round it along
+/// the nets (row `PF7566`; without promotion it was refused by name before). The setback fill is
+/// another body.
+///
+/// Truth, by hand: the rounds take their sections along their runs, `(1 - pi/4) R^2` on 40 and
+/// `(1 - pi/4) r^2` on `40 - R` twice, and round the corner the small section, its centroid
+/// `r^3 (5/6 - pi/4)` in moment from the wall, turns a quarter about the large round's axis
+/// (Pappus): 567.2971221132, 695.2292530058 and 840.3295308266 for 7, 8 and 9. Slicing the
+/// corner level by level gives the same: at the height where the small round stands `d` in,
+/// the square of side `40 - d` less `(1 - pi/4) (R - d)^2`.
 #[test]
-fn a_suitcase_on_a_twin_is_the_planes_or_refused_by_name() {
+fn a_suitcase_on_a_twin_is_the_planes() {
     let body = cube();
     let net = twin(&body);
     let (small, large): (&[[f64; 3]], &[[f64; 3]]) = (&TOP[..2], &[[0.0, 0.0, 20.0]]);
-    let asks = [(small, 3.0), (large, 8.0)];
+    let (r, side, s) = (3.0_f64, 40.0, 1.0 - PI / 4.0);
+    for big in [5.0, 7.0, 8.0, 9.0] {
+        let turned = PI / 2.0 * (big * s * r * r - (5.0 / 6.0 - PI / 4.0) * r * r * r);
+        let taken = side * s * big * big + 2.0 * (side - big) * s * r * r + turned;
+        let want = side * side * side - taken;
+        let asks = [(small, r), (large, big)];
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for (on, promote, form) in [
+                (&body, true, "planes"),
+                (&net, true, "twin, promoted"),
+                (&net, false, "twin"),
+            ] {
+                let what = format!("suitcase {big}, {form}, {proofs:?}");
+                let got = rounded(on, &asks, proofs, promote, TurnChoice::Auto)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                held(&what, &got, 10, want);
+            }
+        }
+    }
+}
+
+/// A setback asked at the suitcase's corner by the style is filled on the twin as on the
+/// planes, promotion or not. One asked by distances is filled on the twin, the same with
+/// promotion as without, and takes more than the rolled ball, as the style's does. (On the
+/// planes those distances are refused, `AtEnd`: not of this row, so not asserted.)
+#[test]
+fn a_setback_asked_at_a_suitcase_is_built_on_its_twin() {
+    let body = cube();
+    let net = twin(&body);
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        let want = rounded(&body, &asks, proofs, true, TurnChoice::Auto).unwrap();
-        let got = rounded(&net, &asks, proofs, true, TurnChoice::Auto).unwrap();
-        held("suitcase", &got, want.faces().count(), vol(&want));
-        let refused = rounded(&net, &asks, proofs, false, TurnChoice::Auto);
-        assert!(
-            matches!(
-                refused,
-                Err(InsertError::ViaSetback {
-                    why: SetbackWhy::NotPlanar,
-                    ..
-                })
-            ),
-            "{proofs:?}: {refused:?}"
-        );
+        let [(_, on_planes), _] = setbacks_asked(&body);
+        let want = suitcase(&body, proofs, true, &on_planes).unwrap();
+        let rolled = suitcase(&body, proofs, true, &BlendOptions::default()).unwrap();
+        let [(_, style), (_, distance)] = setbacks_asked(&net);
+        let by_distance = suitcase(&net, proofs, false, &distance).unwrap();
+        assert!(vol(&by_distance) < vol(&want) && vol(&want) < vol(&rolled));
+        for promote in [true, false] {
+            for (opts, want) in [(&style, &want), (&distance, &by_distance)] {
+                let label = format!("{proofs:?} promote {promote}");
+                let got = suitcase(&net, proofs, promote, opts).unwrap();
+                held(&label, &got, want.faces().count(), vol(want));
+            }
+        }
+    }
+}
+
+/// The cube's twin, its top a net of degree 2 by 2 whose borders are the straight edges and
+/// whose middle pole alone is raised, by 4: straight edges at the corner prove no plane.
+fn raised_top() -> Brep {
+    let net = twin(&cube());
+    let top = net
+        .faces()
+        .find(|f| {
+            let over = f.uv_box().unwrap();
+            (f.surface().point(over.mid()) - Point3::new(20.0, 20.0, 40.0)).length() < 1e-9
+        })
+        .unwrap();
+    let (id, old, over) = (top.id(), top.surface().clone(), top.uv_box().unwrap());
+    let (i, j) = (over.x_interval(), over.y_interval());
+    let knots = |e: scx_num::extent1d::Extent1d| {
+        let (a, b) = (e.min(), e.max());
+        KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap()
+    };
+    let mut points = Vec::new();
+    for u in [0.0, 0.5, 1.0] {
+        for v in [0.0, 0.5, 1.0] {
+            let p = old.point(Point2::new(i.evaluate(u), j.evaluate(v)));
+            let up = if u == 0.5 && v == 0.5 { 4.0 } else { 0.0 };
+            points.push([p.x, p.y, p.z + up]);
+        }
+    }
+    let raised = Net::new(3, 3, points).unwrap();
+    let raised = NurbsSurface::new(knots(i), knots(j), raised, None).unwrap();
+    let mut d = net.into_draft();
+    d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(raised));
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// Beside the raised top the larger round goes first all the same and the ball of 3 rolls round
+/// it (row `PF7638`), whatever promotion may read. What the rounds take is worked out without the
+/// kernel: the height between the raised top and the highest of the balls that touch it and the
+/// rounded walls from inside, by Gauss quadrature (675.2079077; 675.2079097 with 16 points a
+/// piece for 24; under a flat top it is the closed form to 1e-11). A setback asked goes to the
+/// fill, which refuses it for its own reason: the flat rounds' ends leave the raised face.
+#[test]
+fn a_suitcase_beside_a_raised_top_is_rolled_round() {
+    let body = raised_top();
+    // the middle pole's share of the top: 4 (1/3)^2 of 40 by 40
+    let plain = 64000.0 + 4.0 / 9.0 * 1600.0;
+    assert!((vol(&body) - plain).abs() < 1e-6, "{}", vol(&body));
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for promote in [true, false] {
+            let label = format!("raised, {proofs:?} promote {promote}");
+            let auto = suitcase(&body, proofs, promote, &BlendOptions::default())
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            held(&label, &auto, 10, plain - 675.207_907_7);
+            for (name, opts) in &setbacks_asked(&body) {
+                let got = suitcase(&body, proofs, promote, opts);
+                assert!(
+                    matches!(got, Err(InsertError::Fill { .. })),
+                    "{label} {name}: {got:?}"
+                );
+            }
+        }
     }
 }
 

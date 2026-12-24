@@ -2139,7 +2139,8 @@ fn the_writer_decides_nothing_of_a_record_written_now() {
             }
         }
     }
-    for v in 24..=now {
+    // 29 and 30 are reserved, and refused before any support is read (tests/corrupt.rs)
+    for v in (24..=now).filter(|v| !(29..=30).contains(v)) {
         for e in from_main(&old_blend(&held(Some(true)), v)) {
             let e = e.unwrap_err();
             assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{v} {e:?}");

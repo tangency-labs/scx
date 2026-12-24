@@ -923,3 +923,53 @@ fn the_budget_and_the_stop_end_the_march() {
         SsiError::Stopped
     );
 }
+
+/// Two extents of ONE net that crosses itself, given as both operands: SolidCraft's hook, a cubic
+/// from (0, 0) to (4, 6), run on straight down x = 4 to y = -4, 20 tall. The line comes back through
+/// the cubic at one height, along a segment up the wall; an empty answer is documented as a proof
+/// that the two do not meet, and it is false. Two nets of the same numbers, one cut to each
+/// extent, are found to cross.
+#[test]
+#[ignore = "PF7639: general::intersect answers that a net's two crossing parts do not meet"]
+fn one_net_through_itself_is_found_to_cross() {
+    let u = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.5, 1.5, 1.5, 1.5];
+    let xy = [
+        [0.0, 0.0],
+        [15.0, 0.0],
+        [4.0, 12.0],
+        [4.0, 6.0],
+        [4.0, 8.0 / 3.0],
+        [4.0, -2.0 / 3.0],
+        [4.0, -4.0],
+    ];
+    let net = xy
+        .iter()
+        .flat_map(|p| [[p[0], p[1], 0.0], [p[0], p[1], 20.0]])
+        .collect();
+    let s = scx_nurbs_surface::NurbsSurface::new(
+        scx_nurbs::KnotVector::new(3, u).unwrap(),
+        scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs_surface::Net::new(7, 2, net).unwrap(),
+        None,
+    )
+    .unwrap();
+    let extents = [ex(0.0, 0.0, 0.5, 0.5), ex(1.0, 0.0, 1.5, 0.5)];
+    let ask = |[a, b]: [Surface; 2]| {
+        intersect(
+            &a,
+            &extents[0],
+            &b,
+            &extents[1],
+            [Accuracy::ZERO; 2],
+            res(),
+            mm(COARSE),
+            &mut Budget::new(1 << 22),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let cut = extents.map(|e| Surface::Nurbs(Arc::new(s.restrict(&e).unwrap())));
+    assert!(!ask(cut).is_empty(), "each part its own net");
+    let whole = Surface::Nurbs(Arc::new(s));
+    assert!(!ask([whole.clone(), whole]).is_empty(), "one net");
+}

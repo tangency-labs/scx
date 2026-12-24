@@ -130,7 +130,9 @@ pub enum TraceError {
     /// not progressive, `|c'|^2 - (p - c) . c'' <= 0`, so its touch circles move back and the
     /// balls' envelope folds on itself. `fits` is the largest radius regular along the edge
     /// (`None`: no smaller ball is regular there either, or the blend was built at it and
-    /// refused, `insert::blend_with`, the pin's #27797, row `PF3343`).
+    /// refused, `insert::blend_with`, the pin's #27797, row `PF3343`). Sampling, a round that
+    /// folds inside itself alone is cut along its crease instead ([`Owed::BallsCover`], row
+    /// `PF7108`), so a size over `fits` may build; this is the refusal of one that is not.
     BallFolds {
         /// The edge.
         edge: EdgeId,

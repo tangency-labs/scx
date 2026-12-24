@@ -50,7 +50,7 @@ use scx_brep::{
     FaceSide, FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
     ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
-use scx_curve::{Curve, CurveError, ParamShift};
+use scx_curve::{Curve, Curve2, CurveError, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::certified::gamma;
@@ -840,6 +840,113 @@ impl<'a> Build<'a> {
     }
 }
 
+/// The uv of the surface's nearest point to `p`, the next sample of a section, `last` the uv
+/// of the sample before, which it replaces ([`Surface::invert_along`]).
+fn next_foot(
+    on: &Surface,
+    p: Point3,
+    last: &mut Option<Point2>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Point2> {
+    *last = on.invert_along(p, *last, budget, stop).ok();
+    *last
+}
+
+/// The sampled shift of a section (`Build::net_shift`): `curve` over `over`, its `pcurves` on
+/// the faces' surfaces `surf`, the walls touching where they are within `reach`.
+// perf: per net section without a proved bound, two pcurve points and two normals per
+// sample (seven per knot span); an inversion per sample for a side with no pcurve. The
+// strip's half-width (four interval Hessians, two balls) only at a sample whose angle form
+// passes the largest shift so far (row PF3006).
+fn sampled_shift(
+    surf: [&Surface; 2],
+    curve: &Curve,
+    over: Extent1d,
+    pcurves: &[Option<Curve2>; 2],
+    g: [f64; 2],
+    walls: Option<[&Surface; 2]>,
+    reach: f64,
+) -> Option<f64> {
+    // A side with no pcurve (one that jumps across a seam) reads the curve's foot on its
+    // surface, on a budget of its own (the stage holds none here).
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
+    // perf: a proof about the last sample's foot, a search only where it fails (PF7134).
+    let mut last: [Option<Point2>; 2] = [None; 2];
+    let mut uv = |k: usize, t: f64| -> Option<Point2> {
+        match pcurves.get(k)? {
+            Some(pc) => Some(pc.point(t)),
+            None => next_foot(
+                surf.get(k)?,
+                curve.point(t),
+                last.get_mut(k)?,
+                &mut budget,
+                &stop,
+            ),
+        }
+    };
+    let Curve::Nurbs(n) = curve else {
+        return None;
+    };
+    let (lo, hi) = (over.min(), over.max());
+    let mut knots: Vec<f64> = n
+        .knots()
+        .iter()
+        .copied()
+        .filter(|k| *k > lo && *k < hi)
+        .collect();
+    knots.dedup();
+    let cuts: Vec<f64> = core::iter::once(lo)
+        .chain(knots)
+        .chain(core::iter::once(hi))
+        .collect();
+    let k = scx_ssi::general::SPAN_SAMPLES;
+    let [ga, gb] = g;
+    let mut worst: Option<f64> = None;
+    for (&t0, &t1) in cuts.iter().zip(cuts.iter().skip(1)) {
+        for i in 0..=k + 1 {
+            let t = t0 + (t1 - t0) * f64::from(i) / f64::from(k + 1);
+            let [Some(pa), Some(pb)] = [0, 1].map(|k| uv(k, t)) else {
+                continue;
+            };
+            // perf: two certified point boxes per sample (PF3455).
+            if walls_within(surf, [pa, pb], reach) {
+                let q = ga.max(gb);
+                worst = Some(worst.map_or(q, |x| x.max(q)));
+                continue;
+            }
+            let [Some(na), Some(nb)] =
+                [(0, pa), (1, pb)].map(|(k, at)| surf.get(k)?.normal(at, [Approach::Below; 2]))
+            else {
+                continue;
+            };
+            let (na, nb) = (na.as_vec(), nb.as_vec());
+            let sin = na.cross(nb).length();
+            let cos = na.dot(nb).abs();
+            let angle = (ga * ga + gb * gb + 2.0 * cos * ga * gb).sqrt() / sin;
+            // The strip's half-width only where it could set the largest shift.
+            let q = if worst.is_some_and(|w| angle <= w) {
+                angle
+            } else {
+                let strip = walls.and_then(|w| {
+                    let along = curve.tangent_dir(t, Approach::Above)?.as_vec();
+                    scx_ssi::general::crossing_reach(w, [pa, pb], along, ga + gb)
+                });
+                match strip {
+                    Some(w) if w < angle || angle.is_nan() => w,
+                    _ => angle,
+                }
+            };
+            if !q.is_finite() {
+                return None;
+            }
+            worst = Some(worst.map_or(q, |x| x.max(q)));
+        }
+    }
+    worst
+}
+
 impl Build<'_> {
     /// The draft edges of the sections of `faces`, then of the two faces' boundary edges.
     fn near_pair(&self, ff: &FaceFace, faces: [FaceId; 2]) -> Vec<EdgeId> {
@@ -1464,10 +1571,6 @@ impl Build<'_> {
     /// Sampled, not a bound (the least angle may fall between samples); proof owed by
     /// `Owed::NetGap`. `None` where no sample has both normals, or the faces are parallel at
     /// one and no strip bound is read there (no shift is bounded there).
-    // perf: per net section without a proved bound, two pcurve points and two normals per
-    // sample (seven per knot span); an inversion per sample for a side with no pcurve. The
-    // strip's half-width (four interval Hessians, two balls) only at a sample whose angle form
-    // passes the largest shift so far (row PF3006).
     fn net_shift(
         &self,
         s: &crate::faceface::Section,
@@ -1479,37 +1582,6 @@ impl Build<'_> {
             self.ops.a.face(fa)?.surface(),
             self.ops.b.face(fb)?.surface(),
         ];
-        // A side with no pcurve (one that jumps across a seam) reads the curve's foot on its
-        // surface, on a budget of its own (the stage holds none here).
-        let mut budget = Budget::unlimited();
-        let stop = Stop::new();
-        let mut uv = |k: usize, t: f64| -> Option<Point2> {
-            match s.pcurves.get(k)? {
-                Some(pc) => Some(pc.point(t)),
-                None => surf
-                    .get(k)?
-                    .invert(s.curve.point(t), None, None, &mut budget, &stop)
-                    .ok()
-                    .map(|inv| inv.foot().at),
-            }
-        };
-        let Curve::Nurbs(n) = &s.curve else {
-            return None;
-        };
-        let (lo, hi) = (s.t.min(), s.t.max());
-        let mut knots: Vec<f64> = n
-            .knots()
-            .iter()
-            .copied()
-            .filter(|k| *k > lo && *k < hi)
-            .collect();
-        knots.dedup();
-        let cuts: Vec<f64> = core::iter::once(lo)
-            .chain(knots)
-            .chain(core::iter::once(hi))
-            .collect();
-        let k = scx_ssi::general::SPAN_SAMPLES;
-        let [ga, gb] = g;
         // PF3455: where the two walls are proved within the coincidence at a sample, the
         // section there is a contact, whatever the sampled span test found: the edge's record
         // is its distance from each face, and a point within its bound of one net is within
@@ -1521,48 +1593,7 @@ impl Build<'_> {
             self.ops.a.face(fa).and_then(scx_brep::Face::accuracy),
             self.ops.b.face(fb).and_then(scx_brep::Face::accuracy),
         );
-        let mut worst: Option<f64> = None;
-        for (&t0, &t1) in cuts.iter().zip(cuts.iter().skip(1)) {
-            for i in 0..=k + 1 {
-                let t = t0 + (t1 - t0) * f64::from(i) / f64::from(k + 1);
-                let [Some(pa), Some(pb)] = [0, 1].map(|k| uv(k, t)) else {
-                    continue;
-                };
-                // perf: two certified point boxes per sample (PF3455).
-                if walls_within(surf, [pa, pb], reach) {
-                    let q = ga.max(gb);
-                    worst = Some(worst.map_or(q, |x| x.max(q)));
-                    continue;
-                }
-                let [Some(na), Some(nb)] =
-                    [(0, pa), (1, pb)].map(|(k, at)| surf.get(k)?.normal(at, [Approach::Below; 2]))
-                else {
-                    continue;
-                };
-                let (na, nb) = (na.as_vec(), nb.as_vec());
-                let sin = na.cross(nb).length();
-                let cos = na.dot(nb).abs();
-                let angle = (ga * ga + gb * gb + 2.0 * cos * ga * gb).sqrt() / sin;
-                // The strip's half-width only where it could set the largest shift.
-                let q = if worst.is_some_and(|w| angle <= w) {
-                    angle
-                } else {
-                    let strip = walls.and_then(|w| {
-                        let along = s.curve.tangent_dir(t, Approach::Above)?.as_vec();
-                        scx_ssi::general::crossing_reach(w, [pa, pb], along, ga + gb)
-                    });
-                    match strip {
-                        Some(w) if w < angle || angle.is_nan() => w,
-                        _ => angle,
-                    }
-                };
-                if !q.is_finite() {
-                    return None;
-                }
-                worst = Some(worst.map_or(q, |x| x.max(q)));
-            }
-        }
-        worst
+        sampled_shift(surf, &s.curve, s.t, &s.pcurves, g, walls, reach)
     }
 
     /// `b`'s pieces that run along `a`'s, by `b`'s edge and piece index: `a`'s draft edge,
@@ -2037,7 +2068,7 @@ impl Build<'_> {
         p: &Piece,
         sense: Sense,
         u: &EdgeUse,
-        at: &scx_curve::Curve2,
+        at: &Curve2,
         wall: &scx_surface::Procedural,
         interval: Extent1d,
         acc: [Option<&Recorded>; 2],
@@ -2291,62 +2322,32 @@ impl Build<'_> {
         x * x + past * past <= reach * reach
     }
 
-    /// Records at a vertex how far a made edge's curve ends from it, where that is beyond the
-    /// two reaches: the vertex is the merged point standing for the curve's end there (an
-    /// oblique cut, the pin's crossing region, held no farther than the capture distance),
-    /// and its ball covers every edge end the merge moves (09 §3, merged points), `Measured`.
-    /// The edge keeps its own record: raised to the gap, its tube would cover the end only by
-    /// a raise of a constructed edge (09 §6), and every gap the check reads against it would
-    /// be excused by that width (`PF3406`: a rod's wall section ending `1.25e-4` below a
-    /// thread's rim touch recorded `1.25e-4` on a `7e-6` section, and passed). Each vertex
-    /// takes the widest gap of the edges ending at it, read in edge order, so a later edge
-    /// reads the ball an earlier one widened. The build records each widened vertex's disc
-    /// removed, with a warning ([`Imprint::reached`]).
+    /// Records at a vertex how far a made edge's curve ends from it, where that is past what the
+    /// vertex states (the resolution where it states nothing): the vertex is the merged point
+    /// standing for the curve's end there, and its ball covers every edge end the merge moves
+    /// (09 §3, merged points), `Measured`. The edge keeps its own record: raised to the gap, its
+    /// tube would cover the end only by a raise of a constructed edge (09 §6), and every gap the
+    /// check reads against it would be excused by that width (`PF3406`: a rod's wall section
+    /// ending `1.25e-4` below a thread's rim touch recorded `1.25e-4` on a `7e-6` section, and
+    /// passed). Each vertex takes the widest gap of the edges ending at it, every one read
+    /// against the record the vertex came with, whichever edge is read first. A debt the vertex
+    /// carries stays on it ([`scx_brep::op::rewrite`]).
     ///
-    /// Its work is two curve points per made edge, as before.
+    /// The vertex's record is read as stated, and alone: finish and the body check allow an end
+    /// the vertex's reach and the edge's together, each at least the resolution, which bounds
+    /// what a valid body may hold and records nothing. An end between the two passed both unsaid
+    /// (`PF7510`: 1.25e-5 off a vertex with no record; `PF7514`: 4.6e-6 off one stating less than
+    /// 2.1e-6). Only an end past what finish allows (an oblique cut, the pin's crossing region,
+    /// held no farther than the capture distance) removes a region: the build records that
+    /// vertex's disc removed, with a warning ([`Imprint::reached`]).
+    ///
+    /// Its work is two curve points per made edge, and an enclosure of each.
     fn reach(&mut self) -> Result<(), BooleanError> {
         let zone = self.doc.resolution().zone().mm();
-        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
         let mut made = core::mem::take(&mut self.made);
         made.sort_unstable();
         made.dedup();
-        for &e in &made {
-            let Some(view) = self.draft.edge(e) else {
-                continue;
-            };
-            let g = view.geometry();
-            let EdgeShape::Curve { curve, interval } = &g.shape else {
-                continue;
-            };
-            let re = reach(g.accuracy.as_deref());
-            let mut wide: Vec<(VertexId, f64)> = Vec::new();
-            for (v, t) in g.ends.iter().zip([interval.min(), interval.max()]) {
-                let Some(vv) = self.draft.vertex(*v) else {
-                    continue;
-                };
-                let p = vv.point();
-                let gap = curve.point(t).distance(p);
-                if gap > re + reach(vv.accuracy()) {
-                    let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
-                    wide.push((*v, gap + gamma(64) * size));
-                }
-            }
-            for (v, gap) in wide {
-                let rec = self
-                    .draft
-                    .vertex_mut(v)
-                    .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
-                if rec
-                    .accuracy
-                    .as_ref()
-                    .is_none_or(|r| r.acc.length().mm() < gap)
-                {
-                    rec.accuracy = Some(measured(gap).ok_or_else(unbounded)?);
-                    self.reached.retain(|&(w, _)| w != v);
-                    self.reached.push((v, gap));
-                }
-            }
-        }
+        self.reached = ends_off::widen(&mut self.draft, &made, zone)?;
         self.made = made;
         Ok(())
     }
@@ -4619,6 +4620,7 @@ impl ChordFrame {
 }
 
 mod doubled;
+mod ends_off;
 mod paired;
 
 #[cfg(test)]
@@ -4626,6 +4628,98 @@ mod lens_tests;
 
 #[cfg(test)]
 mod next_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod next_foot_tests {
+    use std::sync::Arc;
+
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::{Approach, KnotVector};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+    use scx_nurbs::NurbsCurve;
+    use scx_surface::Plane;
+
+    use super::{next_foot, sampled_shift};
+
+    /// PF7134: the shift of a section with no pcurve, sampled along the crossing of the trough
+    /// `z = (x - 1/2)^2` with the plane `x + y = 4097`, from `x = 1/2` to 9/10. The walls' angle
+    /// is least at the far end, where the trough's normal is `(-0.8, 0, 1)`: the shift is that
+    /// end's. The trough is `2^13` tall, and its `v` as long, or `2^50`, where Newton's step in
+    /// `u` was once dropped beside it and the normal read off the section. (On a trough 1 tall
+    /// and `2^50` long the partials' product is under the length a normal is read from.)
+    #[test]
+    fn a_section_with_no_pcurve_shifts_by_the_angle_at_its_own_feet() {
+        let quadratic = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        // z = 0.16 t^2, x = 0.5 + 0.4 t, y = 4097 - x
+        let section = NurbsCurve::new(
+            quadratic(),
+            vec![[0.5, 4096.5, 0.0], [0.7, 4096.3, 0.0], [0.9, 4096.1, 0.16]],
+            None,
+        )
+        .unwrap();
+        let section = Curve::Nurbs(Arc::new(section));
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let at = Point3::new(1.0, 4096.0, 0.0);
+        let frame = Frame::new(at, Vec3::new(1.0, 1.0, 0.0), Vec3::Z).unwrap();
+        let plane = Surface::Plane(Plane::new(frame));
+        let (ga, gb) = (3e-6, 2e-6);
+        let cos = 0.8 / (1.64_f64 * 2.0).sqrt();
+        let want = ((ga * ga + gb * gb + 2.0 * cos * ga * gb) / (1.0 - cos * cos)).sqrt();
+        for long in [8192.0, 1_125_899_906_842_624.0] {
+            let across = KnotVector::new(1, vec![0.0, 0.0, long, long]).unwrap();
+            let points = [[0.0, 0.25], [0.5, -0.25], [1.0, 0.25]]
+                .iter()
+                .flat_map(|&[x, z]| [[x, 0.0, z], [x, 8192.0, z]])
+                .collect();
+            let net = Net::new(3, 2, points).unwrap();
+            let trough = Surface::Nurbs(Arc::new(
+                NurbsSurface::new(quadratic(), across, net, None).unwrap(),
+            ));
+            let surf = [&trough, &plane];
+            // no reach: every sample reads its angle
+            let got = sampled_shift(surf, &section, over, &[None, None], [ga, gb], None, 0.0);
+            let got = got.unwrap();
+            assert!((got - want).abs() < 1e-8 * want, "{long}: {got} for {want}");
+        }
+    }
+
+    /// PF7134: two samples running on the two legs of a hairpin 3.2e-6 apart, nearer than the
+    /// coincidence: the shift of a section reads the wall's normal at each, so each foot must be
+    /// on the sample's own leg, whose normals point apart.
+    #[test]
+    fn a_sections_feet_keep_to_the_samples_leg_of_a_narrow_fold() {
+        let rows = [[0.0, 10.0], [2e-6, -10.0], [4e-6, 10.0]];
+        let points = rows
+            .iter()
+            .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+            .collect();
+        let around = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, 2, points).unwrap();
+        let fold = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(around, across, net, None).unwrap(),
+        ));
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        let mut last = None;
+        let mut normals = Vec::new();
+        for (x, leg) in [(4e-7, 0.1), (3.6e-6, 0.9), (4e-7, 0.1)] {
+            let p = Point3::new(x, 0.5, 6.4);
+            let at = next_foot(&fold, p, &mut last, budget, &stop).unwrap();
+            assert!((at.x - leg).abs() < 1e-6, "{at:?}, want {leg}");
+            normals.push(fold.normal(at, [Approach::Below; 2]).unwrap().as_vec());
+        }
+        assert!(normals[0].dot(normals[1]) < -0.999, "{normals:?}");
+        assert!(normals[0].dot(normals[2]) > 0.999, "{normals:?}");
+    }
+}
 
 #[cfg(test)]
 mod unbounded_tests {

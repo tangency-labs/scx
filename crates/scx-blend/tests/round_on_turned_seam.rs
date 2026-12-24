@@ -26,10 +26,12 @@ use scx_blend::{BlendAsk, Blended, Chamfer, Size, blend};
 use scx_bodyq::{ChainAngles, pick_at, tangent_edge_chain};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, Entity, EntityKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, EntityKind, UseGeom};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -311,4 +313,64 @@ fn the_cut_edges_chamfer_holds_its_distance_at_every_station() {
             );
         }
     }
+}
+
+/// Row PF7511: the same chamfer under Sample, each corner's vertex placed by the leave's Sample
+/// arm (`Owed::LeaveCross`): the vertex's own figure (the zone where it states none) is at least
+/// the measured distance from it to the end there of each edge's curve and of each use's image
+/// on its face. The corners' vertices recorded about `1e-15` where the chamfer's curves end
+/// `1.76e-7` and more from them.
+#[test]
+fn a_sampled_corner_records_how_far_its_edges_end_from_it() {
+    let proofs = Proofs::Sample;
+    let body = cut_post(-1.0, proofs);
+    let mut edges = chain_at(&body, on_curve(3.039, -1.0));
+    edges.extend(chain_at(&body, Point3::new(10.0 - 75f64.sqrt(), 0.0, 20.0)));
+    let b = chamfer(&body, edges, 1.0, proofs).done.body;
+    let zone = b.resolution().zone().mm();
+    let [mut curves, mut images] = [0; 2];
+    for e in b.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        for (k, v) in [e.start(), e.end()].into_iter().enumerate() {
+            let Some(rec) = v.accuracy() else { continue };
+            if rec.basis.decided() != Some(Owed::LeaveCross) {
+                continue;
+            }
+            let says = rec.stated().map_or(zone, |a| a.length().mm());
+            let end = |i: &Extent1d| if k == 0 { i.min() } else { i.max() };
+            let off = (curve.point(end(interval)) - v.point()).length();
+            // rounding in points 20 mm from the origin
+            assert!(
+                off <= says + 1e-12,
+                "{:?} ends {off} from {:?}, which states {says}",
+                e.id(),
+                v.id()
+            );
+            curves += usize::from(off > 1e-7);
+            for u in e.uses() {
+                let UseGeom::Pcurve {
+                    curve: pc,
+                    interval: over,
+                } = u.geom()
+                else {
+                    continue;
+                };
+                let face = b.face(u.fin().face).unwrap();
+                let lift = face.surface().point(pc.point(end(over)));
+                let off = (lift - v.point()).length();
+                assert!(
+                    off <= says + 1e-12,
+                    "{:?}'s image on {:?} ends {off} from {:?}, which states {says}",
+                    e.id(),
+                    face.id(),
+                    v.id()
+                );
+                images += usize::from(off > 1e-7);
+            }
+        }
+    }
+    // the case is here: curves and images that end well off a vertex the leave placed
+    assert!(curves >= 2 && images >= 2, "{curves} {images}");
 }

@@ -39,7 +39,7 @@
 //! here they are followed through the composed [`Changes`].
 
 use scx_bodyq::{PointClass, classify_point_under, closest_to_point, face_contains, tight_box};
-use scx_boolean::{BooleanOp, NoItems, boolean};
+use scx_boolean::{BooleanOp, NoItems, Tool, boolean, split};
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, RegionId, VertexId};
 use scx_make::{Span, Turn};
@@ -186,7 +186,7 @@ impl Quadric {
 
 /// The material of one of the round's faces carried on across the opening, as a solid
 /// reaching past the column every way (the pin's `Support`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Support {
     /// What lies behind a plane: the prism of the square of half-width `half` about
     /// `origin` in (`x`, `y`), `x × y` the plane's outward normal, from `from` to `to` along
@@ -210,6 +210,23 @@ enum Support {
         axis: Vec3,
         inside: bool,
     },
+    /// The side of the surface `by` its normal points to (`front`), or the other: a wall
+    /// written as a NURBS surface, as it stands (row `PF7262`). What it is applied to, or
+    /// `block` where that is given, is cut by the surface's whole domain, which must divide it.
+    Net {
+        by: Surface,
+        front: bool,
+        block: Option<Box<Block>>,
+    },
+}
+
+/// A box over ranges of `frame`'s axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Block {
+    frame: Frame,
+    x: [f64; 2],
+    y: [f64; 2],
+    levels: [f64; 2],
 }
 
 /// Where a concave round's end on an opening's wall is carried on across the opening (the
@@ -222,6 +239,9 @@ struct PastOpening {
     profile: Region,
     /// The column's extent along the direction from the frame's origin.
     levels: [f64; 2],
+    /// The part of the column taken, where that is not all of it: past the NURBS face it
+    /// stands through (row `PF7262`).
+    stands: Option<Support>,
     /// The material of the round's two faces at its end, carried on.
     supports: [Support; 2],
     /// The material of the faces the walls rise to over the floor.
@@ -808,6 +828,7 @@ fn plan_at(
             frame,
             profile,
             levels,
+            stands: None,
             supports: [a, c],
             lids,
             beyond,
@@ -1032,6 +1053,7 @@ fn plan_over_at(
         frame,
         profile,
         levels,
+        stands: None,
         supports: [sa, sc],
         lids,
         // a step past the end along the edge, inside the opening
@@ -1182,12 +1204,50 @@ fn column(p: &PastOpening, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
         .iter()
         .map(|h| h.segments().to_vec())
         .collect();
-    m.prism(&p.frame, outer, holes, p.levels, cx)
+    let Some(col) = m.prism(&p.frame, outer, holes, p.levels, cx)? else {
+        return Ok(None);
+    };
+    match &p.stands {
+        Some(past) => within(&col, past, m, cx),
+        None => Ok(Some(col)),
+    }
 }
 
 /// The material of `s` within `within`: `None` where a step gives nothing.
-fn within(within: &Brep, s: Support, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
-    let (tool, how) = match s {
+fn within(within: &Brep, s: &Support, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
+    let (tool, how) = match *s {
+        Support::Net {
+            ref by,
+            front,
+            block: None,
+        } => return beside(within, by, front, m, cx),
+        Support::Net {
+            ref by,
+            front,
+            block: Some(ref b),
+        } => {
+            let at = [
+                [b.x[0], b.y[0]],
+                [b.x[1], b.y[0]],
+                [b.x[1], b.y[1]],
+                [b.x[0], b.y[1]],
+            ]
+            .map(|[x, y]| Point2::new(x, y));
+            let sides = at
+                .iter()
+                .zip(at.iter().cycle().skip(1))
+                .map(|(a, b)| Segment::line(*a, *b))
+                .collect();
+            let Some(whole) = m.prism(&b.frame, sides, Vec::new(), b.levels, cx)? else {
+                return Ok(None);
+            };
+            let Some(side) = beside(&whole, by, front, m, cx)? else {
+                return Ok(None);
+            };
+            return Ok(m
+                .op(within, &side, BooleanOp::Intersect, cx)?
+                .map(|d| d.body));
+        }
         Support::Behind {
             origin,
             x,
@@ -1271,6 +1331,25 @@ fn within(within: &Brep, s: Support, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Bre
         }
     };
     Ok(m.op(within, &tool, how, cx)?.map(|d| d.body))
+}
+
+/// The part of `within` on the side `front` of the surface `by`: `None` where it does not
+/// divide `within` or the split is refused.
+fn beside(within: &Brep, by: &Surface, front: bool, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
+    let sides = m.run(
+        cx,
+        |cx| split(within, &Tool::Surface(by), cx),
+        |r| r.as_ref().map_or(0, |s| s.done.report.work),
+    )?;
+    let sides = match sides {
+        Ok(s) => s,
+        Err(e) => return m.failed(e.kind(), || crate::insert::OverOpeningWhy::Boolean(e), cx),
+    };
+    if sides.front.is_empty() || sides.back.is_empty() {
+        return Ok(None);
+    }
+    let side = if front { &sides.front } else { &sides.back };
+    Ok(sides.done.body.part(side, cx.doc).ok().map(|(b, _)| b))
 }
 
 const OUTSIDE: PointClass = PointClass::In(RegionId::OUTSIDE);
@@ -1698,12 +1777,12 @@ fn columns(
         let groups: Vec<Vec<Support>> = if p.both {
             vec![p.supports.to_vec()]
         } else {
-            p.supports.iter().map(|s| vec![*s]).collect()
+            p.supports.iter().map(|s| vec![s.clone()]).collect()
         };
         for group in groups {
             let mut fill = col.clone();
             // within the round's face(s), below the part's top over the opening
-            for s in group.into_iter().chain(p.lids.iter().copied()) {
+            for s in group.iter().chain(&p.lids) {
                 let Some(under) = within(&fill, s, m, cx)? else {
                     return Ok(Columns::Failed);
                 };
@@ -2495,7 +2574,8 @@ mod tests {
             size: Size::Radius(Length::from_mm(26.0)),
             section: Section::Circle,
         };
-        let made = crate::blend_with(body, &[ask], &BlendOptions::default(), &mut cx)
+        // the blend alone: the read after it for cut edges refuses nothing (row PF6853)
+        let made = crate::blend_step(body, &[ask], &BlendOptions::default(), &mut cx)
             .map(|b| (b.done.report.work, b.done.body));
         // the work reported is all the call charged
         if let Ok((work, _)) = &made {

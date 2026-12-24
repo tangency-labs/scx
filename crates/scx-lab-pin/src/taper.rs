@@ -62,6 +62,19 @@ fn curves(profile: &Profile) -> Option<Vec<Curve>> {
                         .to_vec(),
                     knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                 },
+                // a conic: the rational quadratic of its controls
+                Piece::Conic {
+                    start,
+                    apex,
+                    end,
+                    weight,
+                } => Curve::Nurbs {
+                    degree: 2,
+                    points: [(start, 1.0), (apex, weight), (end, 1.0)]
+                        .map(|(q, w)| [q[0], q[1], 0.0, w])
+                        .to_vec(),
+                    knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                },
                 Piece::Circle { centre, radius } => {
                     arc(centre, radius, 0.0, 2.0 * core::f64::consts::PI)
                 }
@@ -76,7 +89,10 @@ fn curves(profile: &Profile) -> Option<Vec<Curve>> {
 ///
 /// [`ops::Error::Argument`] for a profile that makes no region; the pin's extrude's error.
 pub fn make(t: &Tapered) -> ops::Result<Body> {
-    let profile = curves(&t.profile).ok_or(ops::Error::Argument)?;
+    let mut profile = curves(&t.profile).ok_or(ops::Error::Argument)?;
+    if matches!(t.profile, Profile::EllipseArcs { one_wall: true, .. }) {
+        profile = vec![ops::sweep::join_profile_pieces(&profile)?];
+    }
     ops::sweep::extrude(
         &profile,
         [0.0, 0.0, 1.0],

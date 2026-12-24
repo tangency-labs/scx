@@ -10,8 +10,8 @@
 //! knee by one Boolean. Each face is traced through the union to its role.
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::Cx;
-use scx_brep::{Changes, Entity, FaceId, Operand, Origin};
+use scx_brep::op::{Cx, Mm, Warning, WarningKind};
+use scx_brep::{Changes, Entity, FaceId, Operand, Origin, RegionId};
 use scx_make::{Made, MakeError, Span};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -33,10 +33,17 @@ pub struct FootedFaces {
     pub walls: Vec<Vec<Vec<[FaceId; 2]>>>,
     /// Each wall a corner rule inserted above the knee ([`crate::TaperFaces::corners`]).
     pub corners: Vec<(SegmentRef, FaceId)>,
+    /// Each place the slope ends short of the span's end
+    /// ([`crate::TaperFaces::warnings`]), its heights from the span's start.
+    pub warnings: Vec<Warning>,
 }
 
-/// Roles only: nothing to say ([`scx_make::Record`]).
-impl scx_make::Record for FootedFaces {}
+/// The places it ends short ([`scx_make::Record`]).
+impl scx_make::Record for FootedFaces {
+    fn warnings(&self) -> &[Warning] {
+        &self.warnings
+    }
+}
 
 /// Why no footed extrusion was made.
 #[derive(Debug, Clone, PartialEq)]
@@ -149,11 +156,50 @@ pub fn extrude_footed_joined(
             .iter()
             .map(|&(s, g)| Ok((s, high(g)?)))
             .collect::<Result<_, FootedError>>()?,
+        warnings: slope
+            .faces
+            .warnings
+            .iter()
+            .map(|&w| from_start(w, f, &done.changes))
+            .collect(),
     };
     Ok(Made {
         body: done.body,
         faces,
     })
+}
+
+/// The slope's warning `w` as the whole's: its heights from the span's start, `foot` below
+/// the knee, and its vertex by the union's id (the body as a whole where it has no one
+/// vertex there).
+fn from_start(w: Warning, foot: f64, changes: &Changes) -> Warning {
+    let up = |h: Mm| Mm::new(foot + h.mm());
+    let kind = match w.kind {
+        WarningKind::EndedShort {
+            at,
+            reached,
+            asked,
+            lost,
+            what,
+        } => WarningKind::EndedShort {
+            at,
+            reached: reached.map(up),
+            asked: up(asked),
+            lost,
+            what,
+        },
+        kind => kind,
+    };
+    let was = Origin::Operand(Operand::from_raw(1), w.entity);
+    let entity = changes
+        .vertices
+        .created
+        .iter()
+        .find(|(_, o)| o.as_slice().contains(&was))
+        .map_or(Entity::Region(RegionId::OUTSIDE), |&(v, _)| {
+            Entity::Vertex(v)
+        });
+    Warning { entity, kind }
 }
 
 /// Face `f` of `operand` in the union: itself where the Boolean edited that operand in place

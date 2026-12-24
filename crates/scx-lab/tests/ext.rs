@@ -659,6 +659,10 @@ fn bad_picks_and_options_are_refused() {
             "is not",
         ),
         (
+            r#"round(b, between(b, s), 0.1, #{ wall_foot: "x" });"#,
+            "is not",
+        ),
+        (
             "round(b, between(b, s), 0.1, #{ setback: 0.0 });",
             "not above 0",
         ),
@@ -1321,4 +1325,34 @@ fn flat_disc_corner_is_one_body_however_it_is_drawn() {
         (further - want).abs() > 1e-3,
         "the setback changes nothing: {further}, {want}"
     );
+}
+
+/// Row PF6819, `low_step_edges`: a slab's front edge and the top edge of a step 0.5 behind it,
+/// chamfered 1 in one blend. Stopped at the riser's foot the front one takes `g - g^2 / 2` by the
+/// length and the top one 1/2, or on a riser `h` lower than 1 `h - h^2 / 2`; cut under it each
+/// takes 1/2, less the triangle `(1 - h)^2 / 2` both take there. The front edge alone tells the
+/// two choices apart as well.
+#[test]
+fn the_wall_foot_choice_stops_at_a_low_step_or_cuts_under_it() {
+    const STEP: &str = include_str!("../cases/low_step_edges.rhai");
+    for (h, edges, foot, takes) in [
+        (1.2, "both", "stop", 0.875),
+        (1.2, "both", "cut_under", 1.0),
+        (0.8, "both", "stop", 0.375 + 0.48),
+        (0.8, "both", "cut_under", 0.98),
+        (1.2, "front", "stop", 0.375),
+        (1.2, "front", "cut_under", 0.5),
+    ] {
+        let at = [
+            ("h", Value::Num(h)),
+            ("edges", text(edges)),
+            ("wall_foot", text(foot)),
+        ];
+        let (v, _) = built(STEP, &at);
+        let want = 60.0 * (300.0 + 29.5 * h - takes);
+        assert!(
+            (v - want).abs() < 1e-6,
+            "h {h}, {edges}, {foot}: {v}, not {want}"
+        );
+    }
 }

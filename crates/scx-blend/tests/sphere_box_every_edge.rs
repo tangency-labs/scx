@@ -1011,3 +1011,97 @@ fn a_post_with_a_side_that_bends_below_its_foot_rounds_as_the_plain_post_or_is_r
         assert!(built.contains(&case), "no longer built: {case:?}");
     }
 }
+
+/// Every use's pcurve on its face against its edge at 33 parameters: how far off at most.
+fn worst_pcurve(b: &Brep) -> f64 {
+    use scx_brep::{EdgeShape, UseGeom};
+    let mut worst = 0.0_f64;
+    for f in b.faces() {
+        for u in f.uses() {
+            let (UseGeom::Pcurve { curve: pc, .. }, EdgeShape::Curve { curve, interval }) =
+                (u.geom(), u.edge().shape())
+            else {
+                continue;
+            };
+            for k in 0..=32 {
+                let t = interval.evaluate(f64::from(k) / 32.0);
+                worst = worst.max((f.surface().point(pc.point(t)) - curve.point(t)).length());
+            }
+        }
+    }
+    worst
+}
+
+/// Rows `PF6838` and `PF6613`: the NURBS twins of boxes whose foot the sphere's seam meets
+/// beside a corner, inside the setback of the upright edge's round: the 6 mm box a hair off 45
+/// degrees, either side, and a 13 by 10 one turned 45, rounded 3. The upright round's end on
+/// the sphere's net crosses the net's own seam and is cut on each side of it, the seam ending
+/// on the cut. Each is held to the analytic body's truth, and every pcurve to its edge (row
+/// `PF7289`: the junction rail's was 0.0155 mm off past the seam of the 13 by 10 box).
+#[test]
+fn a_net_s_seam_beside_a_box_corner_inside_the_setback_is_crossed_by_the_round() {
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let square = |off: f64| Placed {
+        w: 6.0,
+        d: 6.0,
+        rise: 3.0,
+        sink: 1.0,
+        turn: quarter + off,
+    };
+    let oblong = Placed {
+        w: 13.0,
+        d: 10.0,
+        rise: 5.0,
+        sink: 2.0,
+        turn: quarter,
+    };
+    // the most faces under Prove and Sample: the analytic body has 27. A strip of a junction
+    // round beside the seam's corner is a face of its own yet, under Sample at a turn past 45
+    // degrees and on the oblong box (row `PF7118`); a later join may take it
+    let mut wrong = Vec::new();
+    for (b, r, truth, most) in [
+        (square(-1e-3), 1.0, TRUTH_6, [31, 27]),
+        (square(1e-3), 1.0, TRUTH_6, [31, 28]),
+        (oblong, 3.0, 4_875.831_431_947_879, [29, 28]),
+    ] {
+        for (proofs, most) in [Proofs::Prove, Proofs::Sample].into_iter().zip(most) {
+            let what = format!("w {} turned {} {proofs:?}", b.w, b.turn);
+            let body = scx_bodyq::nurbs_twin(&joined(&b, proofs), &[])
+                .unwrap()
+                .body;
+            let asks = [BlendAsk {
+                edges: edges(&body, &b, true),
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            }];
+            let got = with_cx_on(proofs, false, |cx| {
+                blend_with(&body, &asks, &BlendOptions::default(), cx).map(|o| {
+                    let out = o.done.body;
+                    let found = scx_check::check(&out, cx, Scope::Full).unwrap();
+                    (out, found)
+                })
+            });
+            let (out, found) = match got {
+                Ok(o) => o,
+                Err(e) => {
+                    wrong.push(format!("{what}: refused {e:?}"));
+                    continue;
+                }
+            };
+            let (off, far) = (vol(&out) - truth, worst_pcurve(&out));
+            let faces = out.faces().count();
+            if off.abs() > NET * truth
+                || far > 1e-5
+                || !found.list.is_empty()
+                || !found.undecided.is_empty()
+                || !(27..=most).contains(&faces)
+            {
+                wrong.push(format!(
+                    "{what}: off {off:.2e} pcurve {far:.2e} faces {faces} {:?} {:?}",
+                    found.list, found.undecided
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

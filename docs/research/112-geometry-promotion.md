@@ -50,6 +50,9 @@ The rolled corner's selector (scx-blend corner/saddle.rs `rolled`, row PF6218) i
 row PF6609 it recognizes nothing and answers alike with the flag on or off. Only a corner between three stored planes may
 keep the one pass; a NURBS side is not read as a plane, and its corner takes the two passes (row PF6656).
 
+The blend past a flat face beside its walls (scx-blend past_opening/past_face.rs, row PF7262) is not in this table either: it reads
+heights over a net from its control points and asks no net whether it is a plane, a cylinder or a cone.
+
 The default reaches every site as before. The audit below is not complete: sites in it still
 marked (a) and not in this table may promote with the flag on.
 

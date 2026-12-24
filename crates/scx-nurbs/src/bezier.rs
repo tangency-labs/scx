@@ -258,27 +258,13 @@ pub fn bezier_spans<const D: usize>(c: &NurbsCurve<D>) -> Option<Vec<Homogeneous
         return None;
     }
     let (lo, hi) = (c.domain().min(), c.domain().max());
-    let mut cut = c.clone();
-    for (k, mult) in c.knot_vector().breakpoints() {
-        if k > lo && k < hi && mult < degree {
-            cut = cut.insert_knot(k, degree - mult).ok()?;
-        }
-    }
-    let points: Vec<([f64; D], f64)> = match (cut.weighted_points(), cut.weights()) {
-        (Some(weighted), Some(weights)) => weighted
-            .iter()
-            .copied()
-            .zip(weights.iter().copied())
-            .collect(),
-        _ => cut.points().iter().map(|&p| (p, 1.0)).collect(),
-    };
-    let mut spans = Vec::new();
-    let mut start = 0;
-    while let Some(span) = points.get(start..=start + degree) {
-        spans.push(span.to_vec());
-        start += degree;
-    }
-    (start + 1 == points.len()).then_some(spans)
+    let raised: Vec<(f64, usize)> = c
+        .knot_vector()
+        .breakpoints()
+        .filter(|&(k, mult)| k > lo && k < hi && mult < degree)
+        .map(|(k, _)| (k, degree))
+        .collect();
+    c.runs_raised(&raised)
 }
 
 #[cfg(test)]

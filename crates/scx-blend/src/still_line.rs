@@ -36,6 +36,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
 use crate::insert::InsertError;
 use crate::plan::BlendAsk;
+use crate::pole_fault::unfinished;
 
 /// The degree 1 NURBS line `edge` is, by its own interval, where it is a straight NURBS edge
 /// with no first derivative at an end of it ([module](self)); `None` for any other edge.
@@ -145,8 +146,6 @@ pub(crate) fn straightened(
             return Ok(None);
         }
     }
-    let (straight, _) = draft
-        .finish(&doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+    let (straight, _) = draft.finish(&doc).map_err(unfinished(doc.resolution()))?;
     Ok(Some(straight))
 }

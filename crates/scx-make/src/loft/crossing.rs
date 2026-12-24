@@ -12,6 +12,8 @@
 //!   rail the angle goes through 0, not through a half turn: beside the rail the one wall is
 //!   above the other before that place and below it after, so between the two they cross
 //!   ([`LoftRefusal::WallsCross`]).
+//! - **A straight wall that turns round**, its two neighbours proved to go through each other
+//!   beside it ([`LoftRefusal::WallsCross`], [`super::reverse`]).
 //! - **Shrunk to a segment.** A whole slice across the loft is within the zone of a line, clear of
 //!   both ends and longer than a point. The closed curve runs along it there and back, so two parts
 //!   of the wall meet all along it ([`LoftRefusal::Pinched`], [`super::slices`]). A neck of one point
@@ -35,12 +37,14 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::build::Plan;
-use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::error::{Crossed, LoftDefect, LoftError, LoftRefusal};
 use super::grid::mean;
 use super::lies_back::{CapPlane, height};
+use super::reverse::{narrowed, reversed};
 use super::slab::inside;
 use super::slices::{Fault, faulty};
 use super::touches::{Meets, meets};
+use crate::error::MakeError;
 
 /// How many parts of each stretch between two of the skin's own places are looked at, along the
 /// sections for a wall that nears an end face.
@@ -95,8 +99,13 @@ pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<(), LoftEr
         // A neck of one point is built, the wall facing out on both sides.
         Some(Fault::Pinched(_)) | None => {}
     }
-    match swapped(skin, &plan.cuts(skin).us, zone) {
-        Some(at) => Err(LoftError::Refused(LoftRefusal::WallsCross { at })),
+    let us = plan.cuts(skin).us;
+    let on = rails(skin, &us);
+    match swapped(skin, &us, &on, zone).or_else(|| reversed(skin, &us, &on, zone)) {
+        Some(at) => Err(LoftError::Refused(LoftRefusal::WallsCross {
+            at,
+            how: Crossed::Walls,
+        })),
         None => Ok(()),
     }
 }
@@ -293,25 +302,55 @@ pub(super) fn parts(w: &[f64], count: u32) -> impl Iterator<Item = f64> + use<> 
     (0..count).map(move |i| a + (b - a) * f64::from(i) / f64::from(count))
 }
 
+/// The place on `skin`, of the rails `us`, at which the walls beside a straight one that turns round
+/// are proved to cross ([`super::reverse`]).
+pub(super) fn turned_round(skin: &NurbsSurface<3>, us: &[f64], zone: f64) -> Option<[f64; 2]> {
+    reversed(skin, us, &rails(skin, us), zone)
+}
+
+/// The refusal `e` of walls alone, a flat one whose two rails cross by the one name it has in a
+/// solid too: [`LoftRefusal::Folded`] is [`LoftRefusal::WallsCross`] where the wall's width is
+/// proved to go through 0.
+pub(super) fn named(e: MakeError, skin: &NurbsSurface<3>, us: &[f64], zone: f64) -> MakeError {
+    let MakeError::Loft(LoftError::Refused(LoftRefusal::Folded { at: [u, _] })) = e else {
+        return e;
+    };
+    match narrowed(skin, us, &rails(skin, us), u, zone) {
+        Some(at) => LoftError::Refused(LoftRefusal::WallsCross {
+            at,
+            how: Crossed::Width,
+        })
+        .into(),
+        None => e,
+    }
+}
+
+/// The control line on each of the rails `us` of `skin`: the one whose point the row passes
+/// through there.
+fn rails(skin: &NurbsSurface<3>, us: &[f64]) -> Vec<Option<usize>> {
+    let (knots, degree) = (skin.knots(ParamAxis::U), skin.degree(ParamAxis::U));
+    let last = us.len().saturating_sub(1);
+    let one = |(j, &u): (usize, &f64)| match j {
+        0 => Some(0),
+        j if j == last => skin.points().nrows().checked_sub(1),
+        _ => {
+            let i = knots.iter().position(|&k| k == u)?;
+            let held = knots.iter().skip(i).take_while(|&&k| k == u).count();
+            (held >= degree).then(|| i.checked_sub(1))?
+        }
+    };
+    us.iter().enumerate().map(one).collect()
+}
+
 /// The place on a rail of `skin` at which the walls either side of it are proved to change
 /// places through an angle of 0. `us` are the rails, the first and the last being one.
-fn swapped(skin: &NurbsSurface<3>, us: &[f64], zone: f64) -> Option<[f64; 2]> {
+fn swapped(
+    skin: &NurbsSurface<3>,
+    us: &[f64],
+    on: &[Option<usize>],
+    zone: f64,
+) -> Option<[f64; 2]> {
     let faces = us.len().checked_sub(1)?;
-    let (knots, degree) = (skin.knots(ParamAxis::U), skin.degree(ParamAxis::U));
-    // The control line on each rail: the one whose point the row passes through there.
-    let on: Vec<Option<usize>> = us
-        .iter()
-        .enumerate()
-        .map(|(j, &u)| match j {
-            0 => Some(0),
-            j if j == faces => skin.points().nrows().checked_sub(1),
-            _ => {
-                let i = knots.iter().position(|&k| k == u)?;
-                let held = knots.iter().skip(i).take_while(|&&k| k == u).count();
-                (held >= degree).then(|| i.checked_sub(1))?
-            }
-        })
-        .collect();
     let curved: Vec<bool> = on
         .windows(2)
         .map(|w| match *w {

@@ -62,6 +62,7 @@ use scx_surface::blend::Section;
 
 use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
 use crate::plan::{Character, character};
+use crate::pole_fault::unfinished;
 use crate::{BlendAsk, BlendOptions, Chain, Chamfer, Size, trace};
 
 /// The blend a run-out carries on (the pin's `RunOutKind`).
@@ -239,6 +240,20 @@ pub(crate) fn wedge(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Wedge>, InsertError> {
+    let outward = |f, _: &mut Budget| Ok(crate::runout::outward(body, f));
+    wedge_read(body, e, size, outward, budget, cx)
+}
+
+/// [`wedge`] with the outward normal of a face of the edge read by `outward`, `None` for a face
+/// it takes for no plane.
+pub(crate) fn wedge_read(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    mut outward: impl FnMut(FaceId, &mut Budget) -> Result<Option<Vec3>, InsertError>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Wedge>, InsertError> {
     let Some(edge) = body.edge(e) else {
         return Ok(None);
     };
@@ -269,10 +284,7 @@ pub(crate) fn wedge(
     let Some(concave) = concave_edge(body, e, size, budget, cx)? else {
         return Ok(None);
     };
-    let (Some(n0), Some(n1)) = (
-        crate::runout::outward(body, f0),
-        crate::runout::outward(body, f1),
-    ) else {
+    let (Some(n0), Some(n1)) = (outward(f0, budget)?, outward(f1, budget)?) else {
         return Ok(None);
     };
     if n0.dot(along).abs() > SQUARE || n1.dot(along).abs() > SQUARE {
@@ -1155,7 +1167,7 @@ pub(crate) fn piece(within: &Brep, held: RegionId, cx: &mut Cx<'_>) -> Step {
     }
     match draft.finish(cx.doc) {
         Ok((piece, _)) => Ok(Some(piece)),
-        Err(e) => Err(InsertError::Finish(Box::new(e.cause))),
+        Err(e) => Err(unfinished(cx.doc.resolution())(e)),
     }
 }
 
@@ -1241,7 +1253,7 @@ fn slab_fill(p: &RunOut, slab: &Slab, behind: &Brep, cx: &mut Cx<'_>) -> Step {
     // the draft is this step's own: not finished, a defect
     let (moved, _) = draft
         .finish(cx.doc)
-        .map_err(|e| InsertError::Finish(Box::new(e.cause)))?;
+        .map_err(unfinished(cx.doc.resolution()))?;
     let Some(prism) = p.prism(cx)? else {
         return Ok(None);
     };
@@ -1326,11 +1338,9 @@ pub(crate) fn carry_on(
     };
     let tol = cx.doc.resolution().approx().mm();
     let (flat, first) = match crate::flat::flatten(body, &with, tol, cx) {
-        Ok(Some(flat)) => flat,
+        Ok(flat) => flat,
         // a vertex would move past the tolerance, or an edge that is no line would be met again
-        // (`flatten` keeps lines only: the groove's top face beside its curved chamfer is
-        // left, PF1926): the blend's refusal stands
-        Ok(None) => return Ok(None),
+        // (`flatten` keeps lines and circles only): the blend's refusal stands
         Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
             return Ok(None);
         }

@@ -44,23 +44,22 @@
 //! space: a pole's side, where `J = 0`, is a point there, and its pieces are short. Where that
 //! does not settle it the answer is [`PlanarFold::Undecided`].
 //!
-//! A piece's place in its patch is a whole number of `2^-52` of the span ([`Part`]), so its
+//! A piece's place in its patch is a whole number of `2^-52` of the span ([`super::cell`]), so its
 //! halves are those of its forms and a column is as wide as it is said to be, however narrow
 //! the span stands beside its knots' own size. The box shown to the trims holds the piece: its
 //! ends are rounded outward where they are not exact.
 
 use std::collections::{BTreeMap, BinaryHeap};
 
-use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Poly3};
+use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::certified::gamma;
-use scx_num::eft::{less_product, two_prod, two_sum};
 use scx_num::extent2d::Extent2d;
-use scx_num::fmath::powi;
+use scx_num::fmath::{atan2, cos, powi, sin};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::local::LocalPatch;
+use super::cell::{Cell, ONE, components, halves, halves3, other};
 use super::overlap::{Ask, Overlap, overlap};
 use super::regular::{MAX_REGULARITY_PATCHES, reduced_normal};
 use crate::{NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
@@ -104,64 +103,6 @@ pub(super) const MAX_SEGMENT_SPLITS: usize = 10;
 /// only where the one before came near the zone.
 const COLUMN_HALVINGS: [i32; 4] = [0, 2, 4, 6];
 
-/// The parts a span is counted in.
-const ONE: u64 = 1 << 52;
-
-/// The parts of the narrowest piece: each reading of [`COLUMN_HALVINGS`] halves it exactly.
-const LEAST: u64 = 1 << 6;
-
-/// A stretch of one parameter: the parts `lo` to `hi` of [`ONE`] of the span numbered `span`.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Part {
-    span: usize,
-    lo: u64,
-    hi: u64,
-}
-
-/// `parts` of a span, exact: at most 53 bits.
-#[allow(clippy::cast_precision_loss)]
-fn share(parts: u64) -> f64 {
-    parts as f64 / ONE as f64
-}
-
-impl Part {
-    /// The halves, `None` for a piece at [`LEAST`].
-    fn halves(self) -> Option<[Self; 2]> {
-        let Self { span, lo, hi } = self;
-        let m = lo + (hi - lo) / 2;
-        (hi - lo > LEAST).then_some([Self { span, lo, hi: m }, Self { span, lo: m, hi }])
-    }
-
-    /// The ends counted from the first span's start: pieces side by side share them, across a
-    /// knot too.
-    pub(super) fn ends(self) -> (u128, u128) {
-        let from = self.span as u128 * u128::from(ONE);
-        (from + u128::from(self.lo), from + u128::from(self.hi))
-    }
-
-    /// An interval that holds the stretch, of the span from `a` to `b`.
-    fn outward(self, a: f64, b: f64) -> (f64, f64) {
-        let at = |parts: u64| {
-            if parts == 0 {
-                return (a, a);
-            }
-            if parts == ONE {
-                return (b, b);
-            }
-            let (t, e1) = two_sum(b, -a);
-            let (m, e2) = two_prod(t, share(parts));
-            let (x, e3) = two_sum(a, m);
-            let slack = (e1.abs() + e2.abs() + e3.abs()) * (1.0 + gamma(4));
-            if slack == 0.0 {
-                (x, x)
-            } else {
-                ((x - slack).next_down().max(a), (x + slack).next_up().min(b))
-            }
-        };
-        (at(self.lo).0, at(self.hi).1)
-    }
-}
-
 /// An orientation of the image against `n`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Turn {
@@ -174,18 +115,12 @@ pub(super) enum Turn {
 /// One piece of the net and what is known of it.
 #[derive(Clone)]
 pub(super) struct Piece {
-    /// Its place in the patch along u and v, and the patch's box.
-    at: [Part; 2],
-    patch: Extent2d,
+    pub(super) cell: Cell,
     /// `J`.
     j: Bounded,
     /// `w F_u - w_u F` and the same along v: `w^2` times the partials, in the patch's
     /// parameters, each from 0 to 1.
     partials: [Bounded3; 2],
-    /// The homogeneous net about `base`, and the weight.
-    p: Bounded3,
-    pub(super) base: Point3,
-    w: Option<Bounded>,
     pub(super) inside: bool,
 }
 
@@ -214,24 +149,6 @@ impl Steepness {
         };
         [Self { step: a, over }, Self { step: b, over }]
     }
-}
-
-fn components(v: &Bounded3) -> [&Bounded; 3] {
-    [&v.x, &v.y, &v.z]
-}
-
-/// Both halves of `f` along `axis`.
-fn halves(f: &Bounded, axis: ParamAxis) -> [Bounded; 2] {
-    match axis {
-        ParamAxis::U => f.halves_u(),
-        ParamAxis::V => f.transpose_uv().halves_u().map(|h| h.transpose_uv()),
-    }
-}
-
-fn halves3(f: &Bounded3, axis: ParamAxis) -> [Bounded3; 2] {
-    let ([x0, x1], [y0, y1], [z0, z1]) =
-        (halves(&f.x, axis), halves(&f.y, axis), halves(&f.z, axis));
-    [Poly3::new(x0, y0, z0), Poly3::new(x1, y1, z1)]
 }
 
 /// An upper bound of `|f|` over the unit square: its coefficients' hull.
@@ -266,100 +183,39 @@ fn variation(f: &Bernstein2) -> [f64; 2] {
 }
 
 impl Piece {
-    /// The piece on all of `patch`, `n` across the net.
-    fn new(patch: LocalPatch, n: Vec3) -> Option<Self> {
-        let LocalPatch {
-            uv,
-            span: [iu, iv],
-            base,
-            p,
-            w,
-            ..
-        } = patch;
-        if let Some(w) = &w
-            && !matches!(w.f.min_coefficient() - w.err, x if x > 0.0)
-        {
+    /// The piece on `cell`, `n` across the net.
+    pub(super) fn new(cell: Cell, n: Vec3) -> Option<Self> {
+        let (p, w) = (&cell.p, &cell.w);
+        if !matches!(cell.least_weight(), x if x > 0.0) {
             return None;
         }
-        let normal = reduced_normal(&p, w.as_ref())?;
+        // exact: a cell is a power of 2 of its patch
+        let [pu, pv] = cell.sizes().map(|x| 1.0 / x);
+        let normal = reduced_normal(p, w.as_ref())?;
         let j = normal
             .x
             .scale(n.x)
             .add_scaled(&normal.y, n.y)
             .ok()?
             .add_scaled(&normal.z, n.z)
-            .ok()?;
+            .ok()?
+            .scale(pu * pv);
         let partial = |d: Bounded3, wd: Option<Bounded>| -> Option<Bounded3> {
-            match (&w, wd) {
+            match (w, wd) {
                 (Some(w), Some(wd)) => d.mul_each(w).ok()?.sub(&p.mul_each(&wd).ok()?).ok(),
                 _ => Some(d),
             }
         };
         let partials = [
-            partial(p.deriv_u(), w.as_ref().map(Bounded::deriv_u))?,
-            partial(p.deriv_v(), w.as_ref().map(Bounded::deriv_v))?,
+            partial(p.deriv_u(), w.as_ref().map(Bounded::deriv_u))?.scale(pu),
+            partial(p.deriv_v(), w.as_ref().map(Bounded::deriv_v))?.scale(pv),
         ];
-        let whole = |span| Part {
-            span,
-            lo: 0,
-            hi: ONE,
-        };
-        j.is_finite().then(|| Self {
-            at: [whole(iu), whole(iv)],
-            patch: uv,
+        j.is_finite().then_some(Self {
+            cell,
             j,
             partials,
-            p,
-            base,
-            w,
             inside: false,
         })
-    }
-
-    /// Its place in the patch along u and v.
-    pub(super) const fn at(&self) -> [Part; 2] {
-        self.at
-    }
-
-    /// A box of parameters that holds the piece at `at` of this one's patch.
-    pub(super) fn around(&self, at: [Part; 2]) -> Option<Extent2d> {
-        let e = &self.patch;
-        let [u, v] = at;
-        let (u0, u1) = u.outward(e.x_min(), e.x_max());
-        let (v0, v1) = v.outward(e.y_min(), e.y_max());
-        Extent2d::from_bounds(u0, v0, u1, v1)
-    }
-
-    pub(super) fn part(&self, axis: ParamAxis) -> Part {
-        let [u, v] = self.at;
-        match axis {
-            ParamAxis::U => u,
-            ParamAxis::V => v,
-        }
-    }
-
-    /// The places of the halves along `axis`.
-    fn half_places(&self, axis: ParamAxis) -> Option<[[Part; 2]; 2]> {
-        let [u, v] = self.at;
-        Some(match axis {
-            ParamAxis::U => u.halves()?.map(|u| [u, v]),
-            ParamAxis::V => v.halves()?.map(|v| [u, v]),
-        })
-    }
-
-    /// The parameters about at the shares `s` and `t` of the piece, rounded: not a place the
-    /// piece's own forms prove anything of.
-    pub(super) fn parameters(&self, s: f64, t: f64) -> Point2 {
-        let at = |p: Part, lo: f64, hi: f64, s: f64| {
-            let x = share(p.lo) + s * share(p.hi - p.lo);
-            (lo + x * (hi - lo)).clamp(lo, hi)
-        };
-        let [u, v] = self.at;
-        let e = &self.patch;
-        Point2::new(
-            at(u, e.x_min(), e.x_max(), s),
-            at(v, e.y_min(), e.y_max(), t),
-        )
     }
 
     /// Whether the orientation `turn` may lie in the piece: `J` that way, plus its bound, is past
@@ -383,10 +239,15 @@ impl Piece {
         }
     }
 
+    /// How much `J`'s coefficients change along each parameter, at most.
+    pub(super) fn varies(&self) -> [f64; 2] {
+        variation(&self.j.f)
+    }
+
     /// The parameter along which the piece's image is the longer.
     pub(super) fn longer(&self) -> ParamAxis {
         let [au, av] = &self.partials;
-        let [pu, pv] = self.at.map(|p| share(p.hi - p.lo));
+        let [pu, pv] = self.cell.sizes();
         if longest(au) * pu >= longest(av) * pv {
             ParamAxis::U
         } else {
@@ -399,15 +260,15 @@ impl Piece {
         let c = self.j.f.coefficients();
         #[allow(clippy::cast_precision_loss)] // coefficients
         let mean = c.iter().sum::<f64>() / c.len() as f64;
-        let [pu, pv] = self.at.map(|p| share(p.hi - p.lo));
+        let [pu, pv] = self.cell.sizes();
         (mean * pu * pv).abs()
     }
 
     /// The step of the piece's shares that moves its image by `d` across `n` (computed), from
     /// the shares `s` and `t`; `None` where the image has no area there.
     pub(super) fn step(&self, s: f64, t: f64, d: Vec3, n: Vec3) -> Option<[f64; 2]> {
-        let w = self.w.as_ref().map_or(1.0, |w| w.f.eval(s, t));
-        let [pu, pv] = self.at.map(|p| share(p.hi - p.lo));
+        let w = self.cell.w.as_ref().map_or(1.0, |w| w.f.eval(s, t));
+        let [pu, pv] = self.cell.sizes();
         let [au, av] = &self.partials;
         let at = |f: &Bounded3, by: f64| {
             let [x, y, z] = components(f).map(|c| c.f.eval(s, t) * by / (w * w));
@@ -420,36 +281,40 @@ impl Piece {
     }
 
     pub(super) fn halves(&self, axis: ParamAxis) -> Option<[Self; 2]> {
-        let [e0, e1] = self.half_places(axis)?;
+        let [c0, c1] = self.cell.halves(axis)?;
         let [j0, j1] = halves(&self.j, axis);
         let [au, av] = &self.partials;
         let ([a0, a1], [b0, b1]) = (halves3(au, axis), halves3(av, axis));
-        let [p0, p1] = halves3(&self.p, axis);
-        let [w0, w1] = match &self.w {
-            None => [None, None],
-            Some(w) => halves(w, axis).map(Some),
-        };
-        let part = |at, j, partials, p, w| Self {
-            at,
-            patch: self.patch,
+        let part = |cell, j, partials| Self {
+            cell,
             j,
             partials,
-            p,
-            base: self.base,
-            w,
             inside: self.inside,
         };
-        Some([
-            part(e0, j0, [a0, b0], p0, w0).centred()?,
-            part(e1, j1, [a1, b1], p1, w1).centred()?,
-        ])
+        Some([part(c0, j0, [a0, b0]), part(c1, j1, [a1, b1])])
     }
 
-    /// The least weight over the piece, a lower bound.
-    fn least_weight(&self) -> f64 {
-        self.w
-            .as_ref()
-            .map_or(1.0, |w| w.f.min_coefficient() - w.err)
+    /// The most the image moves along a direction of the patch's parameters that grows
+    /// `a u + b v` by 1, the one along which it moves the least in the piece's middle.
+    fn speed_across(&self, [a, b]: [f64; 2]) -> f64 {
+        let [au, av] = &self.partials;
+        let at = |f: &Bounded3| {
+            let [x, y, z] = components(f).map(|c| c.f.eval(0.5, 0.5));
+            Vec3::new(x, y, z)
+        };
+        let (fu, fv) = (at(au), at(av));
+        // from `(a, b)`, a unit vector, along the line it stands on
+        let (straight, aside) = (fu * a + fv * b, fv * a - fu * b);
+        let s = -straight.dot(aside) / aside.length_squared();
+        let s = if s.is_finite() { s } else { 0.0 };
+        let (du, dv) = (a - s * b, b + s * a);
+        // how much it grows, for the rounding of these
+        let grows = du * a + dv * b;
+        let w = self.cell.least_weight();
+        match au.scale(du).add(&av.scale(dv)) {
+            Ok(step) if grows > 0.0 => longest(&step) / (w * w * grows) * (1.0 + gamma(12)),
+            _ => f64::INFINITY,
+        }
     }
 
     /// The partial of the image along `(1, b)`, `along` first, in the patch's parameters.
@@ -466,197 +331,11 @@ impl Piece {
         let (am, om) = (at(a), at(o));
         let b = -am.dot(om) / om.length_squared();
         let b = if b.is_finite() { b } else { 0.0 };
-        let w = self.least_weight();
+        let w = self.cell.least_weight();
         Steepness {
             step: a.add(&o.scale(b)).ok(),
             over: w * w,
         }
-    }
-
-    /// The image at the shares `s` and `t` of the piece, from `from`, and how far it may be off.
-    pub(super) fn image(&self, s: f64, t: f64, from: Point3) -> (Vec3, f64) {
-        let w = self.w.as_ref().map_or(1.0, |w| w.f.eval(s, t));
-        let [x, y, z] = components(&self.p).map(|c| c.f.eval(s, t) / w);
-        let (du, dv) = self.p.x.f.degrees();
-        self.placed(Vec3::new(x, y, z), 6 * (du + dv) + 8, from)
-    }
-
-    /// The point `v` from the piece's base, computed from its forms in `roundings`, as one from
-    /// `from`, and how far it may be off. The two are far apart where the piece is long and `v`
-    /// is not, so the step from one to the other is taken without loss.
-    fn placed(&self, v: Vec3, roundings: usize, from: Point3) -> (Vec3, f64) {
-        let mut lost = 0.0_f64;
-        let mut along = |v: f64, base: f64, from: f64| {
-            let (step, below) = two_sum(base, -from);
-            let (x, more) = two_sum(step, v);
-            let rest = more + below;
-            lost += f64::EPSILON * (rest.abs() + x.abs());
-            x + rest
-        };
-        let v = Vec3::new(
-            along(v.x, self.base.x, from.x),
-            along(v.y, self.base.y, from.y),
-            along(v.z, self.base.z, from.z),
-        );
-        (v, (self.form_error(roundings) + lost) * (1.0 + gamma(8)))
-    }
-
-    /// The bound of a point of the piece's image, from its base, computed from the forms in
-    /// `roundings`: the forms' own bounds over the weight, and those.
-    fn form_error(&self, roundings: usize) -> f64 {
-        let w = self.least_weight();
-        let we = self.w.as_ref().map_or(0.0, |w| w.err);
-        let largest = |f: fn(&Bounded) -> f64| {
-            components(&self.p)
-                .into_iter()
-                .map(f)
-                .fold(0.0_f64, f64::max)
-        };
-        let err = largest(|c| c.err);
-        let size = largest(|c| c.f.max_abs_coefficient()) / w;
-        let most = self.w.as_ref().map_or(1.0, |w| w.f.max_coefficient()) / w;
-        // of three coordinates
-        2.0 * ((err + we * size) / w + gamma(roundings) * size * (1.0 + most))
-    }
-
-    /// The least and the greatest of each coordinate of the control points, from the base.
-    fn ends_about_base(&self) -> [(f64, f64); 3] {
-        components(&self.p).map(|c| {
-            let c = c.f.coefficients();
-            let none = (f64::INFINITY, f64::NEG_INFINITY);
-            let widen = |(lo, hi): (f64, f64), x: f64| (lo.min(x), hi.max(x));
-            match &self.w {
-                None => c.iter().copied().fold(none, widen),
-                Some(w) => c
-                    .iter()
-                    .zip(w.f.coefficients())
-                    .map(|(c, w)| c / w)
-                    .fold(none, widen),
-            }
-        })
-    }
-
-    /// About the box that holds the piece's image.
-    pub(super) fn extents(&self) -> [(f64, f64); 3] {
-        let [x, y, z] = self.ends_about_base();
-        [(x, self.base.x), (y, self.base.y), (z, self.base.z)]
-            .map(|((lo, hi), base)| (lo + base, hi + base))
-    }
-
-    /// The piece with its forms about the middle of its own image, where they stand off their
-    /// base by more than they are wide: a halving rounds by the size of the forms, which then is
-    /// that of the piece and not of the patch it is cut from.
-    fn centred(mut self) -> Option<Self> {
-        let w: Option<Vec<f64>> = self.w.as_ref().map(|w| w.f.coefficients().to_vec());
-        let (we, heaviest) = self
-            .w
-            .as_ref()
-            .map_or((0.0, 1.0), |w| (w.err, w.f.max_coefficient() + w.err));
-        let weight = |i: usize| w.as_ref().map_or(Some(1.0), |w| w.get(i).copied());
-        let ends = self.ends_about_base();
-        let wide = ends.iter().map(|(lo, hi)| hi - lo).fold(0.0, f64::max);
-        let off = ends.iter().map(|(lo, hi)| 0.5 * (lo + hi)).map(f64::abs);
-        if off.fold(0.0, f64::max) <= wide {
-            return Some(self);
-        }
-        let moved = |c: &Bounded, base: f64, (lo, hi): (f64, f64)| {
-            let to = base + 0.5 * (lo + hi);
-            let (by, below) = two_sum(to, -base);
-            let mut err = c.err + we * by.abs() + heaviest * below.abs();
-            let mut largest = 0.0_f64;
-            let mut out = Vec::with_capacity(c.f.coefficients().len());
-            for (i, &x) in c.f.coefficients().iter().enumerate() {
-                let (x, e) = less_product(x, by, weight(i)?);
-                largest = largest.max(e);
-                out.push(x);
-            }
-            err = (err + largest) * (1.0 + gamma(8));
-            let (du, dv) = c.f.degrees();
-            let f = Bernstein2::new(du, dv, out).ok()?;
-            Some((Bounded { f, err }, to))
-        };
-        let [ex, ey, ez] = ends;
-        let (x, bx) = moved(&self.p.x, self.base.x, ex)?;
-        let (y, by) = moved(&self.p.y, self.base.y, ey)?;
-        let (z, bz) = moved(&self.p.z, self.base.z, ez)?;
-        self.p = Poly3::new(x, y, z);
-        self.base = Point3::new(bx, by, bz);
-        Some(self)
-    }
-
-    /// The image, from `from`, of the piece's side `axis = low or high end`, between `lo` and `hi`
-    /// of the other parameter ([`Part::ends`]).
-    pub(super) fn side(
-        &self,
-        axis: ParamAxis,
-        high: bool,
-        lo: u128,
-        hi: u128,
-        from: Point3,
-    ) -> Option<Segment> {
-        let (a, b) = self.part(other(axis)).ends();
-        // exact: the widths are at most 53 bits, the piece's a power of 2
-        #[allow(clippy::cast_precision_loss)]
-        let share = |x: u128| (x.clamp(a, b) - a) as f64 / (b - a) as f64;
-        let (s, t) = (share(lo), share(hi));
-        let line = |f: &Bernstein2| -> Option<Vec<f64>> {
-            let (du, dv) = f.degrees();
-            let c = f.coefficients();
-            let (degree, row): (usize, Option<Vec<f64>>) = match axis {
-                ParamAxis::U => {
-                    let i = if high { du } else { 0 };
-                    (
-                        dv,
-                        c.get(i * (dv + 1)..(i + 1) * (dv + 1)).map(<[f64]>::to_vec),
-                    )
-                }
-                ParamAxis::V => {
-                    let k = if high { dv } else { 0 };
-                    (
-                        du,
-                        (0..=du).map(|i| c.get(i * (dv + 1) + k).copied()).collect(),
-                    )
-                }
-            };
-            let f = Bernstein2::new(0, degree, row?).ok()?;
-            Some(if s == 0.0 && t == 1.0 {
-                f.coefficients().to_vec()
-            } else {
-                f.restrict(0.0, 1.0, s, t).coefficients().to_vec()
-            })
-        };
-        let w = match &self.w {
-            None => None,
-            Some(w) => Some(line(&w.f)?),
-        };
-        let (x, y, z) = (line(&self.p.x.f)?, line(&self.p.y.f)?, line(&self.p.z.f)?);
-        // all of a side is read off the net, and one with no weights as it stands
-        let (du, dv) = self.p.x.f.degrees();
-        let roundings = match (s == 0.0 && t == 1.0, &w) {
-            (true, None) => 0,
-            (true, Some(_)) => 2,
-            _ => 6 * (du + dv) + 8,
-        };
-        let mut err = 0.0_f64;
-        let mut points = Vec::with_capacity(x.len());
-        for (i, ((x, y), z)) in x.iter().zip(&y).zip(&z).enumerate() {
-            let w = match &w {
-                None => 1.0,
-                Some(w) => *w.get(i)?,
-            };
-            let (point, off) = self.placed(Vec3::new(x / w, y / w, z / w), roundings, from);
-            err = err.max(off);
-            points.push(point);
-        }
-        Some(Segment { points, err })
-    }
-}
-
-/// The other parameter.
-pub(super) const fn other(axis: ParamAxis) -> ParamAxis {
-    match axis {
-        ParamAxis::U => ParamAxis::V,
-        ParamAxis::V => ParamAxis::U,
     }
 }
 
@@ -676,7 +355,7 @@ fn toward(b: Vec3, p: Vec3, q: Vec3, n: Vec3) -> Vec3 {
 /// positive weights, and their error bound.
 pub(super) struct Segment {
     pub(super) points: Vec<Vec3>,
-    err: f64,
+    pub(super) err: f64,
 }
 
 impl Segment {
@@ -712,7 +391,7 @@ impl Segment {
 }
 
 /// A stretch of one side of a piece of a union: the piece, the side's axis, whether it is the
-/// high one, and its ends along the other parameter ([`Part::ends`]).
+/// high one, and its ends along the other parameter (`Part::ends`).
 pub(super) type Stretch = (usize, ParamAxis, bool, u128, u128);
 
 /// The stretches on each line of one parameter, by the line's place, each with its piece.
@@ -727,8 +406,8 @@ pub(super) fn boundary(w: &[Piece], budget: &mut Budget) -> Result<Vec<Stretch>>
     // for each axis and end, the sides on each line, in order along it
     let mut sides: [[Lines; 2]; 2] = Default::default();
     let ends = |p: &Piece, axis: ParamAxis| {
-        let (low, high) = p.part(axis).ends();
-        ([low, high], p.part(other(axis)).ends())
+        let (low, high) = p.cell.part(axis).ends();
+        ([low, high], p.cell.part(other(axis)).ends())
     };
     for (i, piece) in w.iter().enumerate() {
         for (axis, lines) in [ParamAxis::U, ParamAxis::V].into_iter().zip(&mut sides) {
@@ -795,7 +474,7 @@ pub(super) fn shallow(
     let columns = |halvings: i32| {
         let mut spans = Vec::new();
         for p in pieces {
-            let (lo, hi) = p.part(along).ends();
+            let (lo, hi) = p.cell.part(along).ends();
             let mut parts = vec![(lo, hi, p.steepness(along))];
             for _ in 0..halvings {
                 parts = parts
@@ -824,6 +503,90 @@ pub(super) fn shallow(
         }
     }
     Ok(false)
+}
+
+/// [`shallow`] with the columns laid along the strip the pieces make in the parameters, for one
+/// that lies askew: `l = a u + b v` in place of `u`, `(a, b)` across the strip, each path's
+/// direction one with `l` growing by 1.
+pub(super) fn shallow_across(pieces: &[&Piece], zone: f64, budget: &mut Budget) -> Result<bool> {
+    charge(budget, pieces.len())?;
+    // exact but for the sum with the span's number
+    #[allow(clippy::cast_precision_loss)]
+    let place = |x: u128| (x / u128::from(ONE)) as f64 + (x % u128::from(ONE)) as f64 / ONE as f64;
+    let ends = |p: &Piece| [ParamAxis::U, ParamAxis::V].map(|a| p.cell.part(a).ends());
+    let Some(from) = pieces.iter().map(|p| ends(p).map(|e| e.0)).reduce(|a, b| {
+        let ([a, b], [c, d]) = (a, b);
+        [a.min(c), b.min(d)]
+    }) else {
+        return Ok(true);
+    };
+    let boxes: Vec<[(f64, f64); 2]> = pieces
+        .iter()
+        .map(|p| {
+            let ([u, v], [fu, fv]) = (ends(p), from);
+            [
+                (place(u.0 - fu), place(u.1 - fu)),
+                (place(v.0 - fv), place(v.1 - fv)),
+            ]
+        })
+        .collect();
+    let mut sums = [0.0_f64; 6];
+    for [u, v] in &boxes {
+        let (x, y) = (0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
+        let w = (u.1 - u.0) * (v.1 - v.0);
+        for (s, by) in sums.iter_mut().zip([1.0, x, y, x * x, x * y, y * y]) {
+            *s += w * by;
+        }
+    }
+    let [w, x, y, xx, xy, yy] = sums;
+    let (xx, xy, yy) = (
+        xx / w - x * x / (w * w),
+        xy / w - x * y / (w * w),
+        yy / w - y * y / (w * w),
+    );
+    let turn = 0.5 * atan2(2.0 * xy, xx - yy);
+    let (a, b) = (-sin(turn), cos(turn));
+    if !(a.is_finite() && b.is_finite()) {
+        return Ok(false);
+    }
+    let mut spans: Vec<(f64, f64, f64)> = Vec::with_capacity(pieces.len());
+    for (p, [u, v]) in pieces.iter().zip(&boxes) {
+        let least = |k: f64, e: &(f64, f64)| (k * e.0).min(k * e.1);
+        let most = |k: f64, e: &(f64, f64)| (k * e.0).max(k * e.1);
+        let slack = gamma(8) * (u.1 + v.1);
+        spans.push((
+            least(a, u) + least(b, v) - slack,
+            most(a, u) + most(b, v) + slack,
+            p.speed_across([a, b]),
+        ));
+    }
+    if !spans.iter().all(|s| s.2.is_finite()) {
+        return Ok(false);
+    }
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut ends: Vec<f64> = spans.iter().flat_map(|s| [s.0, s.1]).collect();
+    ends.sort_by(f64::total_cmp);
+    let mut over: BinaryHeap<(u64, u64)> = BinaryHeap::new();
+    // from the least, so none is negative and the bits of each are in its order
+    let Some(&first) = ends.first() else {
+        return Ok(true);
+    };
+    let key = |x: f64| (x - first + 0.0).to_bits();
+    let mut next = spans.iter().peekable();
+    let mut total = 0.0_f64;
+    for (&a, &b) in ends.iter().zip(ends.iter().skip(1)) {
+        while let Some(&&(_, hi, speed)) = next.peek().filter(|s| s.0 <= a) {
+            over.push(((speed + 0.0).to_bits(), key(hi)));
+            next.next();
+        }
+        while over.peek().is_some_and(|&(_, hi)| hi <= key(a)) {
+            over.pop();
+        }
+        if let Some(&(speed, _)) = over.peek() {
+            total += (b - a) * f64::from_bits(speed);
+        }
+    }
+    Ok(total * (1.0 + gamma(4 + 2 * ends.len())) < zone)
 }
 
 /// The sum over the columns of `spans` (from, to, speed) of the largest speed times the width,
@@ -870,10 +633,13 @@ pub(super) fn axes(piece: &Piece, side: &mut dyn FnMut(Extent2d) -> TrimSide) ->
         return if u >= v { uv } else { vu };
     }
     let mut parts = |axis: ParamAxis| {
-        piece.half_places(axis).is_some_and(|halves| {
-            halves
-                .into_iter()
-                .any(|at| piece.around(at).is_some_and(|b| side(b) != TrimSide::Near))
+        piece.cell.half_places(axis).is_some_and(|halves| {
+            halves.into_iter().any(|at| {
+                piece
+                    .cell
+                    .around(at)
+                    .is_some_and(|b| side(b) != TrimSide::Near)
+            })
         })
     };
     if parts(ParamAxis::U) {
@@ -883,7 +649,7 @@ pub(super) fn axes(piece: &Piece, side: &mut dyn FnMut(Extent2d) -> TrimSide) ->
         return vu;
     }
     if piece.turn().is_none() {
-        let [u, v] = piece.at.map(|p| p.hi - p.lo);
+        let [u, v] = piece.cell.sizes();
         return if u >= v { uv } else { vu };
     }
     match piece.longer() {
@@ -1022,22 +788,29 @@ impl NurbsSurface<3> {
             // before the forms are made, not after
             stop.check().map_err(NurbsSurfaceError::Stopped)?;
             charge(budget, form_work(self))?;
-            let Some(piece) = Piece::new(self.local_patch_at(place)?, n) else {
+            let Some(piece) = Piece::new(Cell::new(self.local_patch_at(place)?), n) else {
                 return Ok(PlanarFold::Undecided);
             };
             patches.push(piece);
         }
-        let ask = Ask { n, zone, stop };
+        let ask = Ask {
+            n,
+            zone,
+            stop,
+            pieces: 2 * MAX_PIECES,
+            // it would be undecided too
+            beside: false,
+        };
         Ok(match overlap(patches, &ask, side, budget)? {
             Overlap::Shallow => PlanarFold::Unfolded,
             Overlap::Folds(at) => PlanarFold::Folds(at),
-            Overlap::Open => PlanarFold::Undecided,
+            Overlap::Beside | Overlap::Open => PlanarFold::Undecided,
         })
     }
 }
 
 /// The work of one patch's forms: its control points.
-fn form_work(s: &NurbsSurface<3>) -> usize {
+pub(super) fn form_work(s: &NurbsSurface<3>) -> usize {
     (s.degree(ParamAxis::U) + 1) * (s.degree(ParamAxis::V) + 1)
 }
 
@@ -1180,28 +953,6 @@ mod tests {
         }
     }
 
-    /// Pieces of a span whose middles are no doubles: each box shown to the trims holds its
-    /// piece, and side by side they leave no gap.
-    #[test]
-    fn a_part_of_a_span_lies_in_its_box() {
-        let (a, b) = (0.1, 0.1 + 6.0 * f64::EPSILON);
-        let mut open = vec![Part {
-            span: 0,
-            lo: 0,
-            hi: ONE,
-        }];
-        for _ in 0..6 {
-            let mut end = a;
-            for p in &open {
-                let (lo, hi) = p.outward(a, b);
-                assert!(a <= lo && lo <= end && end <= hi && hi <= b);
-                end = hi;
-            }
-            assert_eq!(end.to_bits(), b.to_bits());
-            open = open.into_iter().flat_map(|p| p.halves().unwrap()).collect();
-        }
-    }
-
     /// The budget is spent inside the search: a fold just at the zone, which takes many pieces and
     /// fine columns, stops within what was left.
     #[test]
@@ -1316,7 +1067,7 @@ mod tests {
             .local_patches()
             .unwrap()
             .into_iter()
-            .map(|p| Piece::new(p, n).unwrap())
+            .map(|p| Piece::new(Cell::new(p), n).unwrap())
             .collect();
         for _ in 0..9 {
             w = w
@@ -1365,7 +1116,7 @@ mod tests {
             .map(|(i, j)| {
                 let past = f64::from((i + 3).saturating_sub(rows));
                 let x = f64::from(i.min(n)) - 0.3 * past;
-                let side = scx_num::fmath::sin(0.5 * f64::from(i));
+                let side = sin(0.5 * f64::from(i));
                 [x, 3.0 * side + f64::from(j) / 3.0, 1.0]
             })
             .collect();

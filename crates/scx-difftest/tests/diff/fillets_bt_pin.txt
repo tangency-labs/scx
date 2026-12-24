@@ -1,4 +1,4 @@
-# pin bce254529d8210d0415ab8e32fc9e29b6aade6bb driver d7323f3f575e5a1f
+# pin c72e97cac71f68bc803810ef8b4b2cf04eebd583 driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -13,13 +13,13 @@
 12906-chamfer-window-top-edge-wider-than-the-wall-d8%235 4b0f6d6a227bf145 refused too%20large:%20it%20builds%20at%20a%20Distance%20of%202.9900000000000007
 13383-fillet-g2-round-of-a-boss-top-rim-r2%235 4ff9a1ab29756367 built ok 40e99db1ce447747 ok
 13383-fillet-g2-round-of-a-boss-top-rim-r3%235 3b223ea05447e0ca built ok 40e9944a3349da59 ok
-13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1%230 350e7dd82a7aa3d2 built ok 40d119b7e3a6dfee ok
+13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1%230 350e7dd82a7aa3d2 built ok 40d119b7e3a6dfef ok
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-5%233 ce5e0b1e9717bf4a built ok 40bf195f25b9ff7d ok
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-5%236 47addcd4e44a1ceb built ok 40bf186ba63faa12 ok
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-55%233 ce5e0b1e9717bf4a built ok 40bf195f25b9ff7d ok
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-55%236 418ea026fcf2a3a8 built ok 40bf1837f0c89d57 ok
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-6%233 ce5e0b1e9717bf4a built ok 40bf195f25b9ff7d ok
-13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-6%236 3689cf6434337ad6 built ok 40bf17ff2d35148a ok
+13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-6%236 3689cf6434337ad6 built ok 40bf17ff2d351489 ok
 13706-chamfer-cylinder-rim-to-the-apex-d5%233 7f6c2583de1d56b6 built ok 40805cca4adc62af ok
 13706-chamfer-octahedron-all-edges-in-one-call-d2-449%235 038e458916dc2db2 built ok 408caaaaaaaaaaa8 ok
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449%2311 121acdd82d3e63e6 built ok 40932aaaaaaaaaab ok
@@ -64,20 +64,20 @@
 17130-shell-slot-wall-chamfer-consumed-with-the-side-open%233 5056078689b184d8 built ok 40c309c000000000 ok
 17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r2%235 d3692ff56bdca95c built ok 40e1d940eac792ce ok
 17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6%235 bf29447690af38dc built ok 40dd1d0fdc328c12 ok
-17991-fillet-head-bottom-round-then-neck-underside-round-r8%235 bfbba19c4bc6fadf built ok 41100e0f489fb1d0 ok
+17991-fillet-head-bottom-round-then-neck-underside-round-r8%235 bfbba19c4bc6fadf built ok 41100e0f489fb1d1 ok
 17991-fillet-head-bottom-round-then-neck-underside-round-r8%238 3d66014ec9fa9d6e built ok 41101f83b3bfd317 ok
 17991-fillet-neck-underside-round-then-head-bottom-round-r8%235 2fa3601064b5d738 built ok 4110336f6faceb06 ok
 17991-fillet-neck-underside-round-then-head-bottom-round-r8%238 970aa0b68284d11d refused too%20large:%20it%20builds%20at%20a%20Radius%20of%201.999
 18376-fillet-top-edge-of-a-spline-outline-after-a-notch-at-its-start-r1%235 2d13eae25cd3101c built ok 40e6d47ac54ced10 ok
-18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-25-r0-47%239 86d1c73d577ea3e0 built ok 409f01633f5bee04 ok
-18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-62-r0-47%239 ca2ba71ef7de4099 built ok 40adeb41ba7ac87b ok
+18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-25-r0-47%239 86d1c73d577ea3e0 built ok 409f01633f5bee00 ok
+18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-62-r0-47%239 ca2ba71ef7de4099 built ok 40adeb41ba7ac878 ok
 18653-fillet-two-top-edges-meeting-at-a-concave-crease-sketched-tilt-62-r0-47%236 2e4f7dd28ec30d83 built ok 40a3f3281fbca24e ok
 19949-fillet-stem-foot-over-narrow-corner-rounds-r8%235 a25cd0008449b7d8 built ok 411736c300729202 ok
 19949-fillet-stem-foot-over-narrow-corner-rounds-r8%238 ee57b66ad98e41ff refused too%20large
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9%235 a25cd0008449b7d8 built ok 411736c300729202 ok
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9%238 e1b4003e3464e557 built ok 411737303129bc13 ok
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998%235 a25cd0008449b7d8 built ok 411736c300729202 ok
-20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998%238 f853fd30d5953a17 refused the%20blend%20failed%20%28status%201001%29:%20not_found:%20the%20fillet%20edge%20matches%20none%20of%20the%2041%20edges%20of%20the%20fillet%20B-rep
+20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998%238 f853fd30d5953a17 built ok 4117373b7a2db3e8 ok
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2311 f0eabee75bb1bd23 built ok 40c05c5c0e6afccf ok
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2314 14db66c1cea8b701 built ok 40c05c479e060fe5 ok
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2317 9fdefad2ac4b3bc5 built ok 40c05c1eb55ef1ff ok
@@ -104,7 +104,7 @@
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5%2321 6e40e4bcacbd0fe0 built ok 40bb24142ae104ed ok
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5%2324 ff83cfe80f9e5fdc built ok 40bb149e5b58a495 ok
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5%2327 72ca705a09342b34 built ok 40bb0ca797891e20 ok
-20515-chamfer-plate-end-four-edges-at-half-thickness-d5%233 e8feac93b50e8b88 refused too%20large:%20it%20builds%20at%20a%20Distance%20of%204.989999999999947
+20515-chamfer-plate-end-four-edges-at-half-thickness-d5%233 e8feac93b50e8b88 built ok 40bb04aaaaaaaaaa ok
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5%2330 ab7aeda8839bb960 built ok 40bb08a9e5f8a628 ok
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5%2333 d159e8b922b8ae30 built ok 40bb06aa7980f55e ok
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5%2336 4331219c26a76268 built ok 40bb05ddcc2b6a15 ok
@@ -129,11 +129,11 @@
 20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3%236 fd59f18cad4a0518 built ok 40c63943f6a88857 ok
 20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3%239 1495d98ebfa0c628 built ok 40c6da744b3693b6 ok
 20515-fillet-bore-edge-under-a-square-pocket-r2%237 7fae302ddc9f9709 built ok 40c250d29f2fd055 ok
-20515-fillet-plate-end-four-edges-at-half-thickness-r5%233 1ef20ed764a0c7ce refused too%20large:%20it%20builds%20at%20a%20Radius%20of%204.999
+20515-fillet-plate-end-four-edges-at-half-thickness-r5%233 1ef20ed764a0c7ce built ok 40bd576e3a635122 ok
 20515-fillet-step-riser-concave-and-convex-edges-r1%235 49df76f0bda6d2a7 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.7499999999997726
-20515-fillet-wall-back-round-r4-5-then-front-round-r6%233 cd3df2350a1b3904 built ok 40ae922c29c4fdb5 ok
+20515-fillet-wall-back-round-r4-5-then-front-round-r6%233 cd3df2350a1b3904 built ok 40ae922c29c4fdb4 ok
 20515-fillet-wall-back-round-r4-5-then-front-round-r6%236 c7b4df773c952bdc refused too%20large:%20it%20builds%20at%20a%20Radius%20of%205.4990000000000006
-20516-chamfer-bar-edge-where-it-joins-a-ball-d1%235 07c39f09430e2ca3 refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20step%20of%20the%20fillet%20executive%20failed%20%28the%20error%20info%20says%20which%29:%20SmFilletEdge::CalcFilletIntSideFace%28%29:%20failure%20to%20calculate%20intersection%20of%20fillet%20surface%20with%20side%20face
+20516-chamfer-bar-edge-where-it-joins-a-ball-d1%235 07c39f09430e2ca3 built ok 40b0b265be279a73 ok
 20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2%2310 46d2de12d47d5fcb refused too%20large:%20it%20builds%20at%20a%20Distance%20of%201.084119160683653
 20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2%2313 e3c0f3a17f9dedac refused too%20large:%20it%20builds%20at%20a%20Distance%20of%201.0841191606836513
 20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2%235 93acb5239ef8e1fd built ok 40d8acb214baeeeb ok
@@ -147,8 +147,8 @@
 20516-fillet-rib-end-edges-after-the-rib-sides-r0-5%235 e1f745bed74e4066 built ok 40b0400000000000 ok
 20516-fillet-rib-end-edges-after-the-rib-sides-r0-5%238 9bb2fcd2a614d1d6 refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%282.500%2c%200.000%2c%2030.000%29:%20a%20convex%20and%20a%20concave%20round%20run%20into%20each%20other%20at%20a%20point%20where%20their%20common%20face%20narrows%20to%20zero%20width%3b%20the%20corner%20they%20need%20there%20is%20not%20built%20yet%2c%20so%20neither%20round%20is%20made
 20516-fillet-slanted-edge-of-a-block-flush-with-the-plate-edge-r1%235 69216478fc52355e built ok 4086a524543f1e92 ok
-20516-fillet-slot-floor-under-a-rim-round-r2-5%2310 515d5a09c46a2f9d built ok 40d79e80dd271ab6 ok
-20516-fillet-slot-floor-under-a-rim-round-r2-5%237 b8e08ec0ae8a8775 built ok 40d78475edb50cf7 ok
+20516-fillet-slot-floor-under-a-rim-round-r2-5%2310 515d5a09c46a2f9d built ok 40d79e80dd271ab7 ok
+20516-fillet-slot-floor-under-a-rim-round-r2-5%237 b8e08ec0ae8a8775 built ok 40d78475edb50cf8 ok
 20516-fillet-top-edges-of-a-cylinder-with-a-flat-at-y-6-r2%235 21bf295fd819db73 built ok 40b4db5072ce725e ok
 20980-fillet-capped-tube-foot-on-both-faces-r1%2310 c75731f93b97bac0 built ok 410aaf1d4b8c47d7 ok
 20980-fillet-capped-tube-foot-on-front-face-r1%2310 9a1bec03d907b186 built ok 410aaed9204fc8ce ok
@@ -163,11 +163,11 @@
 21939-fillet-socket-rim-beside-a-channel-0-55-mm-out-r0-2%237 2a526f146d205d20 built ok 407f0749cc1e4636 ok
 21939-fillet-socket-rim-beside-a-channel-half-a-mm-out-r0-2%237 c4ea7173acfac441 built ok 407f0274f416c5a3 ok
 22150-fillet-slot-rim-in-bore-beside-a-0-5-strip-r1%237 81fe72107b740bcf refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.499
-22694-fillet-rim-of-a-cone-and-a-cylinder-on-one-axis-r1%235 1c8209323ad5e5eb built ok 40e9b1b9e50c42a0 ok
+22694-fillet-rim-of-a-cone-and-a-cylinder-on-one-axis-r1%235 1c8209323ad5e5eb built ok 40e9b1b9e50c42a1 ok
 22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1%235 3caf4ec47308b47f built ok 40ea054f36f6568a ok
 22694-fillet-rim-where-a-cone-and-a-cylinder-touch-along-a-line-r1%235 d8d9cbb7f0cffe90 unsupported the%20blend%20failed%20%28status%201001%29:%20unsupported:%20the%20round%20fades%20to%20nothing%20at%20%280.000000000000000000000000000000022579209350943167%2c%200.00000000000000202134343487911%2c%2030%29%2c%20where%20the%20edge%27s%20faces%20touch:%20a%20fading%20round%20is%20not%20built%20yet
 23551-fillet-plate-twelve-edges-at-half-thickness-r3%233 38c813ad3c630987 built ok 40b9f9023a359344 ok
-24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1%237 d5cf9e4a506ffba6 refused the%20result%20is%20not%20a%20closed%20solid
+24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1%237 d5cf9e4a506ffba6 built ok 40ed815a7cd1489f ok
 24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1%237 79af8d6076e322f3 built ok 40ed815a7cd148a0 ok
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2%236 eb1c1fdc2624c9c2 built ok 40e039ccccccccd7 ok
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2%239 d3fd781464f47c05 refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20step%20of%20the%20fillet%20executive%20failed%20%28the%20error%20info%20says%20which%29:%20Fillet%20Corner%20Error:%20Vertex%20Computation%20Failure

@@ -39,12 +39,17 @@ use crate::sc::{frame, mm, sound, vol, with_cx};
 /// whose root runs along y at height `z_a`, each wall leaning `half` degrees from vertical, cut
 /// under `proofs`.
 fn grooved(torus: bool, z_a: f64, half: f64, proofs: Proofs) -> Brep {
+    grooved_at(0.0, torus, z_a, half, proofs)
+}
+
+/// [`grooved`] built `x0` along x from there.
+fn grooved_at(x0: f64, torus: bool, z_a: f64, half: f64, proofs: Proofs) -> Brep {
     let host = with_cx(|cx| {
         if torus {
-            let f = frame([0.0, -35.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]);
+            let f = frame([x0, -35.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]);
             scx_make::torus(&f, mm(35.0), mm(10.0), cx).unwrap().body
         } else {
-            let f = frame([-40.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            let f = frame([x0 - 40.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
             scx_make::cylinder(&f, mm(10.0), mm(80.0), cx).unwrap().body
         }
     });
@@ -57,11 +62,11 @@ fn grooved(torus: bool, z_a: f64, half: f64, proofs: Proofs) -> Brep {
         })
     };
     let wa = wall(
-        [-40.0 * c, -15.0, z_a + 40.0 * sn],
+        [x0 - 40.0 * c, -15.0, z_a + 40.0 * sn],
         [sn, 0.0, c],
         [c, 0.0, -sn],
     );
-    let wb = wall([0.0, -15.0, z_a], [-sn, 0.0, c], [c, 0.0, sn]);
+    let wb = wall([x0, -15.0, z_a], [-sn, 0.0, c], [c, 0.0, sn]);
     let wedge = boolean_under(&wa, &wb, BooleanOp::Intersect, proofs);
     boolean_under(&host, &wedge, BooleanOp::Subtract, proofs)
 }
@@ -278,4 +283,33 @@ fn a_slit_torus_is_chamfered_at_option_f_under_prove() {
     torus_at_option_f(6.15, 5.0, 1.41, Proofs::Prove, 69019.201669);
     torus_at_option_f(6.15, 5.0, 1.42, Proofs::Prove, 69018.243199);
     torus_at_option_f(6.15, 5.0, 1.5, Proofs::Prove, 69010.15243);
+}
+
+/// Row `PF7288`: the slit torus is one body wherever it stands and under either mode: the host,
+/// two walls and one bevel a wall. Under Prove each wall's rim ends 1.3e-8 or 8e-9 beside a knot of
+/// its section, at the groove's tip. At x 2000 one wall's net had a span between the two (the Full
+/// check's `CurveShape` `InnerPoles`), and the other's, like both at the origin, was not made one:
+/// 7 faces there and 9 here.
+#[test]
+fn a_slit_torus_has_one_bevel_a_wall_far_from_the_origin() {
+    one_bevel_a_wall(2000.0);
+}
+
+/// [`a_slit_torus_has_one_bevel_a_wall_far_from_the_origin`] at the origin.
+#[test]
+fn a_slit_torus_has_one_bevel_a_wall_at_the_origin() {
+    one_bevel_a_wall(0.0);
+}
+
+/// The slit torus at `x0` chamfered 0.3 under each mode: five faces, sound, option F's volume.
+fn one_bevel_a_wall(x0: f64) {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let what = format!("torus at x {x0} {proofs:?}");
+        let body = grooved_at(x0, true, 8.0, 45.0, proofs);
+        let rim = rims(&body);
+        let (out, _) =
+            chamfer_under(&body, &rim, 0.3, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(out.faces().len(), 5, "{what}");
+        at_option_f(&what, &out, 45.0, 0.3, 69059.895782);
+    }
 }

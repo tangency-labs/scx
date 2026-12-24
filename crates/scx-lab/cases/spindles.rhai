@@ -9,8 +9,13 @@
 // - `crossed`: a spindle on z joined with one on x;
 // - `three`: three spindles in the plane y = 0, on z and leaning 45 and 90 degrees from it;
 // - `star`: four spindles in the plane y = 0, on z and leaning 45, 90 and 135 degrees from it;
-// - `stars`: the star joined with three copies of it, turned 1, 2 and 3 times `turn`.
-// Every body holds the spindle on z, so at `tilt` 0 the operands share it exactly. `tilt`
+// - `stars`: the star joined with three copies of it, turned 1, 2 and 3 times `turn`;
+// - `axes`: three longer spindles (40 long, 10 across: the arc of radius 42.5 through
+//   (5, 0)), one on each of x, y and z, no second body. `seam_x`, `seam_y` and `seam_z` turn
+//   each about its own axis, which moves its seam and nothing else: at 0 the seam of the
+//   spindle on z passes through the y = 0 plane at x > 0, that of the one on x through z = 0 at
+//   y > 0, that of the one on y through x = 0 at z > 0.
+// Every other body holds the spindle on z, so at `tilt` 0 the operands share it exactly. `tilt`
 // leans each body's spindles that much further about y before the turn, given as how far the
 // tip of the spindle on z stands off the axis: the shared spindles then stand a hair apart.
 // `flip` on turns the second body end for end first (about x: at `tilt` 0 the same body, but for
@@ -26,7 +31,9 @@
 // between the spindles on z and at 45 degrees; `half` half
 // a valley of the pair on z and at 90 degrees, from its middle to (0, -3, 0) on the side x > 0;
 // `opposite` the two valleys of the pair on z and at 45 degrees; `all` the six; `turns` the six in three blends, a
-// pair at a time, which must give the body of `all`.
+// pair at a time, which must give the body of `all`. On `axes` only `all` is made: the twelve
+// valleys, a pair's four, that meet by threes at the eight points where |x| = |y| = |z|. `cut`
+// says what fills a valley: `round`, a ball of radius `r`, or `chamfer`, a flat set back `r`.
 //
 // Expected, from geometry alone: every ray from the origin meets each spindle once, farther
 // out the nearer it is to that spindle's axis, so the union reaches along each ray as far as
@@ -42,6 +49,8 @@
 //   the spindles' own seams part it at y = 0. The rounds, by an integral over the ball's
 //   positions with no kernel in it: `half` at r 0.2 581.646033669; `opposite` at 0.5
 //   582.085285023; `all` 582.703315175 at 0.5 and 585.411067444 at 1.
+// - the three on the axes, one 1705.131224 and joined 3764.929775500 at every seam: 6 spindle
+//   tips and no middles, so 6 faces, those a seam crosses counted once.
 // Tilted, two spindles stand up to 0.77 tilt apart: `one` at turn 45 has 4 faces and volume
 // 329.834763001 at tilt 1, 315.492186996 at 0.3, 310.175656540 at 0.045, 309.339934643 at
 // 0.005, 309.244864710 at 0.00045 (45 times the zone, 1e-5: two surfaces, never one).
@@ -55,7 +64,7 @@
 
 describe("spindles", "Sharp-ended spindles through one point, crossed and in stars, combined with a copy turned about a spindle's own axis, exactly or a hair off it");
 
-let bodies = choice("bodies", "one", ["one", "crossed", "three", "star", "stars"]);
+let bodies = choice("bodies", "one", ["one", "crossed", "three", "star", "stars", "axes"]);
 let turn   = param("turn", 45.0, #{ min: 0.0, max: 360.0, unit: "deg" });
 let tilt   = param("tilt", 0.0, #{ min: 0.0, max: 1.0, unit: "mm" });
 let op     = choice("op", "union", ["union", "subtract", "intersect"]);
@@ -63,6 +72,10 @@ let flip   = choice("flip", "off", ["off", "on"]);
 let copy   = choice("copy", "none", ["none", "moved", "made"]);
 let valleys = choice("valleys", "none", ["none", "half", "one", "opposite", "all", "turns"]);
 let r      = param("r", 0.5, #{ min: 0.01, max: 2.0, unit: "mm" });
+let cut    = choice("cut", "round", ["round", "chamfer"]);
+let seam_x = param("seam_x", 0.0, #{ min: 0.0, max: 360.0, unit: "deg" });
+let seam_y = param("seam_y", 0.0, #{ min: 0.0, max: 360.0, unit: "deg" });
+let seam_z = param("seam_z", 0.0, #{ min: 0.0, max: 360.0, unit: "deg" });
 
 // the half profile: the axis, then the arc back through (3, 0)
 let lens = arc_polygon([[0.0, 10.0], [0.0, -10.0]], [3.0, 0.0]);
@@ -88,13 +101,47 @@ fn body(kind, lens, lean, t, up) {
     b
 }
 
+// the valleys `edges` of `b` filled by a ball of radius `r` or by a flat set back `r`
+fn filled(cut, b, edges, r) {
+    if cut == "chamfer" { chamfer(b, edges, r) } else { round(b, edges, r) }
+}
+
 let o = [0.0, 0.0, 0.0];
+let seams = seam_x != 0.0 || seam_y != 0.0 || seam_z != 0.0;
+if seams && bodies != "axes" {
+    throw "seam_x, seam_y and seam_z turn the spindles of axes alone";
+}
+if bodies == "axes" && (copy != "none" || tilt != 0.0 || (valleys != "none" && valleys != "all")) {
+    throw "axes stands alone: copy none, tilt 0, valleys none or all";
+}
+// the spindles of `axes`, on z, x and y
+let on_axes = if bodies == "axes" {
+    let long = arc_polygon([[0.0, 20.0], [0.0, -20.0]], [5.0, 0.0]);
+    [
+        revolved(frame(o, [0.0, 0.0, 1.0], [cos_deg(seam_z), sin_deg(seam_z), 0.0]), long),
+        revolved(frame(o, [1.0, 0.0, 0.0], [0.0, cos_deg(seam_x), sin_deg(seam_x)]), long),
+        revolved(frame(o, [0.0, 1.0, 0.0], [sin_deg(seam_y), 0.0, cos_deg(seam_y)]), long),
+    ]
+} else {
+    []
+};
 let kind = if bodies == "stars" { "star" } else { bodies };
-let a = body(kind, lens, lean, 0.0, 1.0);
+let a = if bodies == "axes" {
+    union(union(on_axes[0], on_axes[1]), on_axes[2])
+} else {
+    body(kind, lens, lean, 0.0, 1.0)
+};
 let from = if flip == "on" { turned(a, o, [1.0, 0.0, 0.0], 180.0) } else { a };
 let copies = if copy == "none" { 0 } else if bodies == "stars" { 3 } else { 1 };
 let out = a;
-if valleys != "none" {
+if bodies == "axes" {
+    if valleys == "all" {
+        let z = on_axes[0];
+        let x = on_axes[1];
+        let y = on_axes[2];
+        out = filled(cut, a, [between(z, x), between(x, y), between(z, y)], r);
+    }
+} else if valleys != "none" {
     if bodies != "three" || copy != "none" {
         throw "valleys are rounded on the three spindles alone: bodies three, copy none";
     }
@@ -110,17 +157,17 @@ if valleys != "none" {
     out = if valleys == "half" {
         let lower = [cos_deg(lean + 45.0), 0.0, -sin_deg(lean + 45.0)];
         let wide = on_side(between(s0, s2), [-near * lower[0], 0.0, -near * lower[2]], lower);
-        round(out, on_side(wide, [0.0, near, 0.0], [0.0, -1.0, 0.0]), r)
+        filled(cut, out, on_side(wide, [0.0, near, 0.0], [0.0, -1.0, 0.0]), r)
     } else if valleys == "one" {
-        round(out, one, r)
+        filled(cut, out, one, r)
     } else if valleys == "opposite" {
-        round(out, between(s0, s1), r)
+        filled(cut, out, between(s0, s1), r)
     } else if valleys == "all" {
-        round(out, [between(s0, s1), between(s1, s2), between(s0, s2)], r)
+        filled(cut, out, [between(s0, s1), between(s1, s2), between(s0, s2)], r)
     } else {
-        let first = round(out, between(s0, s1), r);
-        let second = round(first, between(s1, s2), r);
-        round(second, between(s0, s2), r)
+        let first = filled(cut, out, between(s0, s1), r);
+        let second = filled(cut, first, between(s1, s2), r);
+        filled(cut, second, between(s0, s2), r)
     };
 }
 for k in 1..(copies + 1) {
@@ -137,7 +184,9 @@ for k in 1..(copies + 1) {
         intersect(out, b)
     };
 }
-if tilt == 0.0 && bodies == "one" && op != "subtract" {
+if bodies == "axes" && valleys == "none" {
+    expect(out, #{ check: "clean", faces: 6 });
+} else if tilt == 0.0 && bodies == "one" && op != "subtract" {
     expect(out, #{ check: "clean", faces: 1 });
 } else if tilt == 0.0 && turn == 45.0 && op == "union" && copies > 0 {
     let faces = if bodies == "crossed" { 6 } else if bodies == "star" { 14 } else if bodies == "three" { 10 } else { 26 };
@@ -149,6 +198,8 @@ show(out);
 
 sweep("turn", #{ turn: [0.0, 15.0, 45.0, 90.0, 180.0, 300.0], bodies: ["one", "crossed"], copy: ["moved"] });
 sweep("valleys", #{ bodies: ["three"], copy: ["none"], valleys: ["half", "one", "opposite", "all", "turns"], r: [0.2, 0.5, 1.0] });
+sweep("seams", #{ bodies: ["axes"], copy: ["none"], seam_x: [0.0, 30.0], seam_y: [0.0, 60.0], seam_z: [0.0, 45.0, 90.0] });
+sweep("cuts", #{ bodies: ["axes"], copy: ["none"], valleys: ["all"], cut: ["round", "chamfer"], r: [0.2, 0.5, 1.0] });
 sweep("op", #{ op: ["union", "subtract", "intersect"], bodies: ["one", "crossed"], copy: ["moved"], flip: ["off", "on"] });
 
 // The points proposed for pinning: each is pinned only once a person approves its body in

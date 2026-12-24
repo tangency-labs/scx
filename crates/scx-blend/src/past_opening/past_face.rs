@@ -14,16 +14,33 @@
 //!
 //! **Decided from the geometry**, before anything is built ([`carried`]):
 //! - every overflow of the plan is of a convex chain between two walls, each exactly a
-//!   cylinder or cone. An overflow along a flat face is not taken here: its rolls and the
+//!   cylinder or cone, or a NURBS surface not shown flat (below). An overflow along a flat face is not taken here: its rolls and the
 //!   crease trim take it ([`crate::overflow`], [`crate::outline`], [`crate::crease`]);
 //! - a contact of the blend, its own rail's (a chamfer's as a round's), stands past a flat
 //!   face beside a wall by more than its certified bound and the part's tolerance
-//!   ([`highest`]), and no end of the edge is on that face. A contact within them of the
-//!   face is refused, naming the face ([`RollWhy::Level`]);
+//!   ([`highest`]), and no end of the edge is on that face. Where the highest contact found is
+//!   within them of the face the blend is refused, naming the face ([`RollWhy::Level`]);
 //! - no edge of the part but those between the face and the walls comes into the column's box
 //!   ([`clear`], by enclosures), the columns stand apart ([`Pass::apart`]), and no fill has
 //!   material in common with the part;
-//! - the part is one solid. A wall written as a NURBS surface is not taken here (row `PF7262`).
+//! - the part is one solid.
+//!
+//! **Walls and faces written as NURBS surfaces** (row `PF7262`) stay what they are; no exact
+//! surface is put in their place, so the route does not ask whether geometry may be promoted.
+//! - A net ends where its control points do, which need not reach over the column. Each such
+//!   wall is carried on by its end pieces' own continuation until no side of it stands in a
+//!   column ([`carried_on`]). The face, its edges and its parameters do not change.
+//! - A wall's material over the column is the side of that surface the part is solid on: a box of
+//!   the column and a point of the edge, which the wall runs through, is cut by the surface
+//!   itself, and the column taken within that side ([`Pass::block`]). A net that does not
+//!   divide the box gives no fill, and the blend is refused.
+//! - A net wall is taken unless every control point of it is within the part's tolerance of one
+//!   plane, read along its normal in the middle ([`level`]). They hold the surface between them,
+//!   so nothing is sampled. A net so flat is no wall of this route, as a plane is none; it is not
+//!   put on a plane.
+//! - No net is taken as a plane. A contact stands past a face written as a net
+//!   where it is higher than every control point of the face along a normal of it ([`level`]),
+//!   which shows it past the surface whatever its shape. The column is cut by the net.
 //!
 //! It is asked before the check that a blend takes all of the part between its rails
 //! ([`crate::band_cut`]), whose sections see the neck go and not that the part stays whole
@@ -33,24 +50,37 @@
 //! the filled part they are what they are on any part with room. Once it applies, a step
 //! that gives nothing is the blend's refusal.
 //!
-//! **Sampled for size only.** The stations along the edge choose the column's extent, widened
+//! **Sampled: which faces are passed, and how wide.** A contact found past a face proves that the
+//! blend passes it, by the contact's own bound. The highest contact found is no greatest one:
+//! a peak narrower than two stations may stand unseen ([`stand`]). So a contact level with a face
+//! is refused because level and past are not told apart there, not because none is higher, and
+//! a face no contact is found past gets no column. That builds nothing by itself: with no column
+//! the plan's own overflow is the refusal, and with one the new plan still has to hold.
+//!
+//! The stations also choose the column's extent, widened
 //! past them by half the blend's size. The blend on the filled part is planned afresh with its
 //! own certified leaves. A column's sides and top are no part of the answer: where the blend
 //! comes on one of them, or beside it, no body is given ([`super::untouched`]), so a column too
 //! small, or an exit the stations missed, is refused and not shaped by the column.
 
+use std::sync::Arc;
+
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, RegionId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, RegionId};
 use scx_num::budget::Budget;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 
 use super::{
-    Columns, FIND, Made, Meter, PastOpening, Quadric, Step, built, columns, edge_middle, faces_at,
-    faces_of, neighbours_of, one_size, support,
+    Block, Columns, FIND, Made, Meter, PastOpening, Quadric, Step, Support, built, columns,
+    edge_middle, faces_at, faces_of, neighbours_of, one_size, support,
 };
 use crate::insert::{Blended, InsertError};
 use crate::plan::{Overflow, Plan};
@@ -78,8 +108,10 @@ struct Contacts {
 struct Pass {
     /// The face.
     face: FaceId,
-    /// Its plane, z out of the part.
+    /// Its plane, z out of the part ([`Level`] for a net).
     frame: Frame,
+    /// How far below the frame's plane the face may lie ([`Level::sag`]).
+    sag: f64,
     /// The least and greatest of the contacts about the pass, in the frame.
     lo: [f64; 2],
     hi: [f64; 2],
@@ -106,12 +138,41 @@ impl Pass {
             [(self.lo, -past), (self.hi, past)]
                 .map(|(v, d)| v.get(k).copied().unwrap_or(f64::NAN) + d)
         };
-        let heights = [0.0, self.top.1 + past];
+        let heights = [-self.sag, self.top.1 + past];
         ends(0)
             .into_iter()
             .flat_map(|a| ends(1).map(|b| (a, b)))
             .flat_map(|(a, b)| heights.map(|h| o + x * a + y * b + z * h))
             .collect()
+    }
+
+    /// The box a net wall is split in, per axis of the frame: the column `past` wider than its
+    /// contacts and the point of the edge, `past` over both. The wall runs through that point,
+    /// so it crosses the box where it may pass the column by (row `PF7262`: a chamfer's
+    /// contacts past the face are the other wall's alone).
+    fn block(&self, past: f64) -> [[f64; 2]; 3] {
+        let (o, x, y, z) = axes(&self.frame);
+        let on = [x, y, z].map(|d| (self.on - o).dot(d));
+        let foot = -(past + self.sag);
+        let column = [
+            [self.lo[0] - past, self.hi[0] + past],
+            [self.lo[1] - past, self.hi[1] + past],
+            [foot, self.top.1 + past],
+        ];
+        let mut out = column;
+        for (e, at) in out.iter_mut().zip(on) {
+            *e = [e[0].min(at) - past, e[1].max(at) + past];
+        }
+        out
+    }
+
+    /// Whether `q` is in or within `past` of its [`Self::block`].
+    fn holds(&self, q: Point3, past: f64) -> bool {
+        let (o, x, y, z) = axes(&self.frame);
+        self.block(past).iter().zip([x, y, z]).all(|(e, d)| {
+            let h = (q - o).dot(d);
+            e[0] - past <= h && h <= e[1] + past
+        })
     }
 
     /// Whether the columns of `self` and `o` stand more than `room` apart along an axis of
@@ -163,9 +224,28 @@ pub(crate) fn carried(
         return Ok(None);
     }
     let mark = cx.scratch.owed_mark();
-    let Some(passes) = passes(body, plan, asks, reach, cx, budget)? else {
+    let Some(mut passes) = passes(body, plan, asks, reach, cx, budget)? else {
         return Ok(None);
     };
+    // walls written as NURBS surfaces end where their nets do: carried on by their own end
+    // pieces over the columns, and the contacts read again on what the blend will run on
+    // perf: PF7262: the stations a second time, on such walls only
+    let mut held = None;
+    if passes
+        .iter()
+        .flat_map(|p| p.walls)
+        .any(|f| net(body, f).is_some())
+    {
+        let Some(on) = carried_on(body, &passes, reach * PAST, cx) else {
+            return Ok(None);
+        };
+        let Some(again) = self::passes(&on, plan, asks, reach, cx, budget)? else {
+            return Ok(None);
+        };
+        passes = again;
+        held = Some(on);
+    }
+    let body = held.as_ref().unwrap_or(body);
     let Some(ext) = body.bounding_box() else {
         return Ok(None);
     };
@@ -333,8 +413,7 @@ fn joined(found: Vec<Pass>, past: f64) -> Vec<Pass> {
 }
 
 /// Where the blend along `e`, a link of the chain `chain` of ask `index`, passes flat faces beside the edge's walls that no end of the
-/// edge is on, and the first face its contacts come level with, neither shown past it nor
-/// short of it; `None` where a wall is not a cylinder or cone.
+/// edge is on, and the first face the highest contact found is level with ([`Stand::Level`]); `None` where a wall is not a cylinder or cone.
 fn passes_along(
     body: &Brep,
     e: EdgeId,
@@ -347,9 +426,14 @@ fn passes_along(
     let [a, b] = faces_of(body, e)[..] else {
         return Ok(None);
     };
-    let curved = |f| matches!(Quadric::of(body, f), Some(Quadric::Cone { .. }));
-    if !(curved(a) && curved(b)) {
-        return Ok(None);
+    let least = cx.doc.resolution().approx().mm();
+    for f in [a, b] {
+        let curved = matches!(Quadric::of(body, f), Some(Quadric::Cone { .. }))
+            // a net is flat where its control points, which hold it between them, are
+            || level(body, f, budget)?.is_some_and(|l| l.sag > least);
+        if !curved {
+            return Ok(None);
+        }
     }
     let (Some(on), Some(edge)) = (edge_middle(body, e), body.edge(e)) else {
         return Ok(None);
@@ -359,6 +443,14 @@ fn passes_along(
         .into_iter()
         .flat_map(|v| faces_at(body, v))
         .collect();
+    let mut beside = Vec::new();
+    for face in neighbours_of(body, &[a, b]) {
+        if !touched.contains(&face)
+            && let Some(l) = level(body, face, budget)?
+        {
+            beside.push((face, l));
+        }
+    }
     let refused = |cause| InsertError::Plan(crate::PlanError::Trace { ask: index, cause });
     let (_, [t0, t1]) = crate::chain::curve_of(body, e).map_err(refused)?;
     let step = (t1 - t0) / f64::from(STATIONS);
@@ -367,50 +459,39 @@ fn passes_along(
     let mut read =
         |at: &[f64]| contacts_along(body, e, chain, ask, at, &rims, cx, budget).map_err(refused);
     let stations = read(&at)?;
-    let least = cx.doc.resolution().approx().mm();
     let mut out = Vec::new();
-    let mut level = None;
-    for face in neighbours_of(body, &[a, b]) {
-        let Some(Quadric::Plane { origin, .. }) = Quadric::of(body, face) else {
-            continue;
-        };
-        if touched.contains(&face) {
-            continue;
-        }
-        let Some(n) = crate::cliff::outward_at(body, face, origin) else {
-            return Ok(None);
-        };
+    let mut even = None;
+    for (face, Level { origin, n, sag }) in beside {
         // the edge starts on the material's side of the face
-        if (on - origin).dot(n) >= 0.0 {
+        if (on - origin).dot(n) >= -sag {
             continue;
         }
         let Some(frame) = crate::fill_past_rim::frame_square_to(origin, n) else {
             return Ok(None);
         };
         let height = |p: Point3| (p - origin).dot(n);
-        let Some(top) = highest(&stations, step, height, &mut read)? else {
-            continue;
-        };
-        // strictly past the face, whatever the contact's own error
-        if height(top.0) <= top.1 + least {
-            if height(top.0) >= -(top.1 + least) {
-                level = level.or(Some(face));
+        let top = match stand(&stations, step, height, sag, least, &mut read)? {
+            Stand::Past(top) => top,
+            Stand::Level => {
+                even = even.or(Some(face));
+                continue;
             }
-            continue;
-        }
+            Stand::Unseen => continue,
+        };
         // the contacts past the face, and the next either side of them
         let above: Vec<bool> = stations
             .iter()
-            .map(|s| s.feet.iter().any(|&p| height(p) > 0.0))
+            .map(|s| s.feet.iter().any(|&p| height(p) > -sag))
             .collect();
         let is = |k: Option<usize>| k.and_then(|k| above.get(k)).copied() == Some(true);
-        let q = super::seen(&frame, top.0);
+        let q = super::seen(&frame, top);
         let mut pass = Pass {
             face,
             frame,
+            sag,
             lo: [q.x, q.y],
             hi: [q.x, q.y],
-            top: (top.0, height(top.0)),
+            top: (top, height(top)),
             edge: e,
             walls: [a, b],
             on,
@@ -427,12 +508,49 @@ fn passes_along(
         }
         out.push(pass);
     }
-    Ok(Some((out, level)))
+    Ok(Some((out, even)))
 }
 
-/// The contact standing highest by `height`, with its bound: the highest of `stations`,
+/// How the contacts found along an edge stand to a face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stand {
+    /// This one is past it, whatever its own error: proved.
+    Past(Point3),
+    /// The highest found is within its bound and the tolerance of the face: level and past are not
+    /// told apart. It is no claim that none stands higher.
+    Level,
+    /// None was found past it or level with it. One may still be, between two stations.
+    Unseen,
+}
+
+/// The [`Stand`] of the contacts [`highest`] finds to a face that spans `sag` along its normal,
+/// `height` over its highest, `least` the part's tolerance.
+fn stand(
+    stations: &[Contacts],
+    step: f64,
+    height: impl Fn(Point3) -> f64,
+    sag: f64,
+    least: f64,
+    read: &mut impl FnMut(&[f64]) -> Result<Vec<Contacts>, InsertError>,
+) -> Result<Stand, InsertError> {
+    let Some((top, bound)) = highest(stations, step, &height, read)? else {
+        return Ok(Stand::Unseen);
+    };
+    let h = height(top);
+    Ok(if h > bound + least {
+        Stand::Past(top)
+    } else if sag <= least && h >= -(bound + least + sag) {
+        // a face that itself spans more than the tolerance along its normal says nothing of level
+        Stand::Level
+    } else {
+        Stand::Unseen
+    })
+}
+
+/// The highest contact found by `height`, with its bound: the highest of `stations`,
 /// `step` apart, sought on between its neighbours by golden sections, so that a rail that
-/// passes a face between two stations is met.
+/// passes a face between two stations is met there. A peak between two other stations is not
+/// looked for, so this is no bound of the greatest height.
 fn highest(
     stations: &[Contacts],
     step: f64,
@@ -530,7 +648,7 @@ fn clear(body: &Brep, p: &Pass, past: f64, budget: &mut Budget) -> Result<bool, 
     let within = [
         (x, p.lo[0] - past, p.hi[0] + past),
         (y, p.lo[1] - past, p.hi[1] + past),
-        (z, -past, p.top.1 + past),
+        (z, -(past + p.sag), p.top.1 + past),
     ];
     for edge in body.edges() {
         if faces_of(body, edge.id()).iter().all(|f| own.contains(f)) {
@@ -569,6 +687,204 @@ fn axes(f: &Frame) -> (Point3, Vec3, Vec3, Vec3) {
     (f.origin(), f.x().into(), f.y().into(), f.z().into())
 }
 
+/// The face's surface, where it is written as a NURBS surface.
+fn net(body: &Brep, f: FaceId) -> Option<&Surface> {
+    let s = body.face(f)?.surface();
+    matches!(s, Surface::Nurbs(_)).then_some(s)
+}
+
+/// The level a face's points reach along a normal of it out of the part.
+struct Level {
+    /// A point no point of the face is over.
+    origin: Point3,
+    /// The normal.
+    n: Vec3,
+    /// How far under the origin the face may reach: 0 on a plane.
+    sag: f64,
+}
+
+/// The [`Level`] of `f`: a plane's own, or a NURBS surface's at the middle of the face, over
+/// the control points of the pieces the face is on, which hold the surface between them
+/// ([`scx_nurbs_surface::hull::Hull::range_along`]). Nothing is asked of the net's shape: a
+/// point over the level is past the face, and one between the level and the sag is not told.
+/// `None` for another kind, or a net with no such bound.
+fn level(body: &Brep, f: FaceId, budget: &mut Budget) -> Step<Level> {
+    if let Some(Quadric::Plane { origin, .. }) = Quadric::of(body, f) {
+        return Ok(crate::cliff::outward_at(body, f, origin).map(|n| Level {
+            origin,
+            n,
+            sag: 0.0,
+        }));
+    }
+    let Some((s @ Surface::Nurbs(net), over)) = body
+        .face(f)
+        .and_then(|face| Some((face.surface(), crate::flat::patch(face)?)))
+    else {
+        return Ok(None);
+    };
+    let mid = over.mid();
+    let Some(n) = s
+        .normal(mid, [Approach::Above; 2])
+        .and_then(|n| crate::chain::outward(body, f, n.as_vec()))
+    else {
+        return Ok(None);
+    };
+    let (mut lo, mut hi, mut read) = (f64::INFINITY, f64::NEG_INFINITY, 0);
+    let bounded = net.visit_hulls_over(&over, |h| {
+        let r = h.range_along(n);
+        (lo, hi, read) = (lo.min(r.lo), hi.max(r.hi), read + 1);
+        Some(())
+    });
+    budget.charge(read)?;
+    if bounded.is_none() || !(hi - lo).is_finite() {
+        return Ok(None);
+    }
+    let at = s.point(mid);
+    let up = hi - (at - Point3::new(0.0, 0.0, 0.0)).dot(n);
+    Ok(Some(Level {
+        origin: at + n * up,
+        n,
+        sag: hi - lo,
+    }))
+}
+
+/// `body` with each wall of `passes` written as a NURBS surface carried on by its own end
+/// pieces ([`scx_surface::extend`]) out of the columns, `past` wider than the contacts
+/// ([`out_of`]): the surface on the face, its parameters, the edges and the ids are as they
+/// were. Where the joints' knots are taken out it moves by a certified bound, which every use
+/// of the wall carries on into the result ([`scx_brep::Draft::restate_surface`]). `None` where a wall
+/// cannot be carried on so far.
+///
+/// The extent only has to be enough. A surface that does not divide its box gives no
+/// fill, and the blend is refused.
+fn carried_on(body: &Brep, passes: &[Pass], past: f64, cx: &Cx<'_>) -> Option<Brep> {
+    let mut walls: Vec<FaceId> = Vec::new();
+    for f in passes.iter().flat_map(|p| p.walls) {
+        if net(body, f).is_some() && !walls.contains(&f) {
+            walls.push(f);
+        }
+    }
+    let mut draft = body.edit();
+    for f in walls {
+        let on: Vec<&Pass> = passes.iter().filter(|p| p.walls.contains(&f)).collect();
+        let (surface, by) = out_of(net(body, f)?, &on, past)?;
+        draft.restate_surface(f, surface, by)?;
+    }
+    draft.finish(cx.doc).ok().map(|(b, _)| b)
+}
+
+/// The NURBS surface `s` with each side of its domain that stands in the column of one of
+/// `passes` moved out of it, `past` at a time, by its end pieces' own continuation. A
+/// direction it is proved to close along has no end to move, and no side goes farther than
+/// a column's own extent. A side is read at [`STATIONS`]: it sizes the surface only
+/// ([`carried_on`]). With it, a bound of how far it is from `s` on the domain of `s`.
+// perf: PF7262: the net continued again for every step of `past`
+fn out_of(s: &Surface, passes: &[&Pass], past: f64) -> Option<(Surface, f64)> {
+    let Surface::Nurbs(n) = s else {
+        return None;
+    };
+    let [round_u, round_v] = [ParamAxis::U, ParamAxis::V].map(|a| n.closes(a));
+    let far = passes
+        .iter()
+        .map(|p| {
+            let sides = p.block(past).map(|e| e[1] - e[0]);
+            sides.iter().map(|x| x * x).sum::<f64>().sqrt()
+        })
+        .fold(0.0, f64::max);
+    let d = n.domain();
+    // u low, v low, u high, v high
+    let mut to = [d.x_min(), d.y_min(), d.x_max(), d.y_max()];
+    let mut gone = [0.0; 4];
+    let mut on = s.clone();
+    let mut joints = Vec::new();
+    let mut over = d;
+    loop {
+        let mut moved = false;
+        let [u0, v0, u1, v1] = to;
+        // each side: whether it is one of u, its value, whether it is the low one, its range
+        let sides = [
+            (true, u0, true, [v0, v1]),
+            (false, v0, true, [u0, u1]),
+            (true, u1, false, [v0, v1]),
+            (false, v1, false, [u0, u1]),
+        ];
+        let ends = to.iter_mut().zip(&mut gone);
+        for ((of_u, value, low, [a, b]), (end, gone)) in sides.into_iter().zip(ends) {
+            if (of_u && round_u) || (!of_u && round_v) {
+                continue;
+            }
+            // the side's points, and the least speed across it there
+            let mut within = false;
+            let mut speed = f64::INFINITY;
+            for i in 0..=STATIONS {
+                let t = a + (b - a) * f64::from(i) / f64::from(STATIONS);
+                let inward = if low {
+                    Approach::Above
+                } else {
+                    Approach::Below
+                };
+                let (at, from, across) = if of_u {
+                    (Point2::new(value, t), [inward, Approach::Above], (1, 0))
+                } else {
+                    (Point2::new(t, value), [Approach::Above, inward], (0, 1))
+                };
+                let q = on.point(at);
+                if passes.iter().any(|p| p.holds(q, past)) {
+                    within = true;
+                    let jet = on.jet::<1>(at, from);
+                    speed = speed.min(jet.get(across.0, across.1)?.length());
+                }
+            }
+            if !within {
+                continue;
+            }
+            if !(speed > 0.0 && *gone <= far) {
+                return None;
+            }
+            *end += past / speed * if low { -1.0 } else { 1.0 };
+            *gone += past;
+            moved = true;
+        }
+        if !moved {
+            // perf: PF7262: the continuation built once more for its bound
+            let own = scx_surface::extended_within(s, over)?;
+            let (on, by) = joined_up(on, &joints);
+            return Some((on, Ivl::from(own).add_ulp(Ivl::from(by)).hi));
+        }
+        over = Extent2d::from_bounds(to[0], to[1], to[2], to[3])?;
+        let grown = scx_surface::extend(s, over);
+        (on, joints) = grown.ok().map(|x| (x.surface, x.joints))?;
+    }
+}
+
+/// `s`, continued past `joints`, without the knots there: the surface is one polynomial
+/// piece across each ([`scx_surface::Continuity::SamePiece`]), so the knots are the
+/// representation's, and a rail that crosses the joint would be asked to prove a crossing
+/// where nothing changes. Taken out only within the rounding of the net's own points; a joint
+/// that would move the surface more stays. With it, the sum of the removals' certified bounds.
+fn joined_up(s: Surface, joints: &[scx_surface::Joint]) -> (Surface, f64) {
+    let Surface::Nurbs(n) = &s else {
+        return (s, 0.0);
+    };
+    let mut out = (**n).clone();
+    let mut by = 0.0;
+    for j in joints {
+        let size = out
+            .points()
+            .points()
+            .iter()
+            .flatten()
+            .fold(1.0_f64, |m, x| m.max(x.abs()));
+        let rounding = 1024.0 * f64::EPSILON * size;
+        let times = out.knot_vector(j.axis).degree();
+        if let Ok(r) = out.remove_knot(j.axis, j.at, times, rounding) {
+            out = r.surface;
+            by = Ivl::from(by).add_ulp(Ivl::from(r.bound)).hi;
+        }
+    }
+    (Surface::Nurbs(Arc::new(out)), by)
+}
+
 /// The column of pass `p`; `None` where a wall gives no support or the contacts no rectangle.
 fn column_of(body: &Brep, p: &Pass, reach: f64, near: f64, cx: &Cx<'_>) -> Option<PastOpening> {
     let past = reach * PAST;
@@ -589,14 +905,39 @@ fn column_of(body: &Brep, p: &Pass, reach: f64, near: f64, cx: &Cx<'_>) -> Optio
         .collect();
     let across = corners.first()?.distance(*corners.last()?) + x1 - x0 + top + reach;
     let [a, b] = p.walls;
+    // perf: PF7262: a prism, a split and a common part per net wall and column
+    // as it stands: a NURBS surface's side on which the part is, or is not, solid
+    let side = |f: FaceId, solid: bool, block: Option<Box<Block>>| {
+        Some(Support::Net {
+            by: net(body, f)?.clone(),
+            front: body.face(f)?.shell(FaceSide::Front).region().is_solid() == solid,
+            block,
+        })
+    };
+    let [bx, by, levels] = p.block(past);
+    let block = Block {
+        frame: p.frame,
+        x: bx,
+        y: by,
+        levels,
+    };
+    let wall = |f| {
+        side(f, true, Some(Box::new(block))).or_else(|| support(body, f, p.on, &corners, across))
+    };
+    // through a NURBS face, and cut by it: a face put on the plane beside it would not be one
+    // surface with it
+    let stands = side(p.face, false, None);
+    let foot = if stands.is_some() {
+        -(past + p.sag)
+    } else {
+        0.0
+    };
     Some(PastOpening {
         frame: p.frame,
         profile,
-        levels: [0.0, top],
-        supports: [
-            support(body, a, p.on, &corners, across)?,
-            support(body, b, p.on, &corners, across)?,
-        ],
+        levels: [foot, top],
+        stands,
+        supports: [wall(a)?, wall(b)?],
         lids: Vec::new(),
         // on a wall continued, inside the column's sides and top
         beyond: p.top.0,
@@ -621,6 +962,7 @@ mod tests {
         Pass {
             face: id(face),
             frame,
+            sag: 0.0,
             lo,
             hi,
             top: (o + n, 1.0),
@@ -639,6 +981,40 @@ mod tests {
         scx_make::block(&frame, size, &mut scx_brep::op::PlainCx::new().cx(&doc))
             .unwrap()
             .body
+    }
+
+    /// A narrow peak past a face, 0.2 of a step wide and 0.5 high. Beside the highest station it
+    /// is met. Between two others it is not seen: the answer is level or unseen by the highest
+    /// contact found, and never past the face by it. A contact at the peak's top would prove it.
+    #[test]
+    fn a_narrow_peak_between_stations_is_met_or_left_unproved() {
+        let least = 1e-6;
+        let contacts = |peak: f64, floor: f64| {
+            move |t: f64| {
+                let hill = floor - 1e-3 * (t - 8.0) * (t - 8.0);
+                let z = hill.max(0.5 * (1.0 - (t - peak).abs() / 0.1));
+                Contacts {
+                    t,
+                    feet: [Point3::new(t, 0.0, z), Point3::new(t, 0.0, -1.0)],
+                    bound: 1e-9,
+                }
+            }
+        };
+        let ask = |peak: f64, floor: f64| {
+            let at = contacts(peak, floor);
+            let stations: Vec<Contacts> = (1..16).map(|i| at(f64::from(i))).collect();
+            let mut read = |ts: &[f64]| Ok(ts.iter().map(|&t| at(t)).collect());
+            stand(&stations, 1.0, |p| p.z, 0.0, least, &mut read).unwrap()
+        };
+        // the sections' first look is 0.236 of a step to either side of the station
+        assert!(matches!(ask(8.236, -0.5 * least), Stand::Past(p) if p.z > 0.4));
+        for (floor, seen) in [(-0.5 * least, Stand::Level), (-0.1, Stand::Unseen)] {
+            assert_eq!(ask(3.5, floor), seen, "{floor}");
+        }
+        let there = [contacts(3.5, -0.1)(3.5)];
+        let mut none = |_: &[f64]| Ok(Vec::new());
+        let past = stand(&there, 1.0, |p| p.z, 0.0, least, &mut none).unwrap();
+        assert_eq!(past, Stand::Past(Point3::new(3.5, 0.0, 0.5)));
     }
 
     /// Two columns on one face over unlike walls are not joined, and stand apart only with
@@ -665,6 +1041,63 @@ mod tests {
         let q = super::super::seen(&over.frame, Point3::new(-9.0, 0.0, 0.0));
         let away = pass(&b, 0, z, [q.x - 1.0, q.y - 1.0], [q.x + 1.0, q.y + 1.0]);
         assert!(away.apart(&side, 0.5, 1e-3));
+    }
+
+    /// A net is flat by its control points: one bulged between its corners, the middles of its
+    /// sides and its own middle, all nine of which stay on the plane, spans more than the
+    /// tolerance along its normal, and the plane's own net spans no more than the rounding.
+    #[test]
+    fn a_bulge_between_a_nets_nine_points_is_seen() {
+        let b = block();
+        let doc = scx_brep::Document::default();
+        let least = doc.resolution().approx().mm();
+        let f = b.faces().next().unwrap().id();
+        let flat = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        let mut budget = Budget::unlimited();
+        assert!(level(&flat, f, &mut budget).unwrap().unwrap().sag < 1e-3 * least);
+        let Surface::Nurbs(n) = flat.face(f).unwrap().surface() else {
+            panic!("a net");
+        };
+        let n = n.elevate(ParamAxis::U, 2).unwrap();
+        let n = n.elevate(ParamAxis::V, 2).unwrap();
+        let up = level(&flat, f, &mut budget).unwrap().unwrap().n * (900.0 * least);
+        // x (1 - x) (1 - 2 x) in the cubic basis: 0 at 0, a half and 1
+        let c = [0.0, 1.0 / 3.0, -1.0 / 3.0, 0.0];
+        let points = (0..4)
+            .flat_map(|i| (0..4).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                let q = Point3::from(*n.points().get(i, j).unwrap()) + up * (c[i] * c[j]);
+                [q.x, q.y, q.z]
+            })
+            .collect();
+        let bulged = scx_nurbs_surface::NurbsSurface::new(
+            n.knot_vector(ParamAxis::U).clone(),
+            n.knot_vector(ParamAxis::V).clone(),
+            scx_nurbs_surface::Net::new(4, 4, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let d = bulged.domain();
+        let bulged = Surface::Nurbs(Arc::new(bulged));
+        let plane = level(&flat, f, &mut budget).unwrap().unwrap();
+        let off = |u: f64, v: f64| {
+            let at = Point2::new(
+                d.x_min() + (d.x_max() - d.x_min()) * u,
+                d.y_min() + (d.y_max() - d.y_min()) * v,
+            );
+            (bulged.point(at) - plane.origin).dot(plane.n).abs()
+        };
+        for (u, v) in [0.0, 0.5, 1.0]
+            .into_iter()
+            .flat_map(|u| [0.0, 0.5, 1.0].map(|v| (u, v)))
+        {
+            assert!(off(u, v) < 1e-3 * least, "{u} {v}");
+        }
+        assert!(off(0.2, 0.2) > least);
+        let mut draft = flat.edit();
+        draft.face_mut(f).unwrap().surface = bulged;
+        let (body, _) = draft.finish(&doc).unwrap();
+        assert!(level(&body, f, &mut budget).unwrap().unwrap().sag > least);
     }
 
     /// A round beside a face leaves it touched, and the faces across the part untouched.
@@ -754,7 +1187,7 @@ mod tests {
         ));
         let bore = |f: &FaceId| {
             let s = body.face(*f).map(|f| f.surface().clone());
-            matches!(s, Some(scx_surface::Surface::Cylinder(_)))
+            matches!(s, Some(Surface::Cylinder(_)))
         };
         let edges: Vec<EdgeId> = body
             .edges()
@@ -776,9 +1209,16 @@ mod tests {
         let tolerance = doc.resolution().approx();
         let mut budget = cx.settings.budget();
         let proofs = cx.settings.proofs;
-        let plan =
-            crate::plan::plan_after(&body, &asks, &[], tolerance, &mut budget, &stop, proofs)
-                .unwrap();
+        let plan = crate::plan::plan_after(
+            &body,
+            &asks,
+            crate::plan::Earlier::default(),
+            tolerance,
+            &mut budget,
+            &stop,
+            proofs,
+        )
+        .unwrap();
         let planned = budget.used();
         let made = carried(&body, &plan, &asks, &opts, &mut cx, &mut budget).unwrap();
         assert!(made.is_none(), "the fill meets the roof");

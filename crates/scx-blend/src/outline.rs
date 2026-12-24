@@ -79,7 +79,11 @@
 //!
 //! **Not taken here** (rolled past, as on main): a round of several edges, a chamfer or a law,
 //! a NURBS face or rim, an open circular edge other than above, an end vertex of more than
-//! three edges. A
+//! three edges. But a lone round along a straight edge, wider than a face beside it that is a
+//! net not proved a plane, up to a rim of that face as above, is refused under [`EdgeOverflow::KeepEdges`]
+//! ([`RollWhy::FarEdge`], row `PF7881`): the ball that touches the rim is not built beside a
+//! curved face, and the one rolled past is not what was asked. (Wider than a flat face beside a
+//! curved one it rolls past, as the pin's does.) A
 //! decided round whose region or Boolean does not finish is refused by name
 //! ([`InsertError::KeptEdge`]); it is not rolled past instead (the pin's own choice of rolling
 //! past after a failure lives in the application, which asks again with
@@ -99,7 +103,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
-use scx_num::units::{Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Blend, Section, Side, Size, Support};
@@ -378,7 +382,7 @@ enum Spine {
 /// material at an angle (a convex sharp edge, [`crate::plan::convex`]) and that runs the edge's
 /// whole length: along a straight edge, a straight edge parallel to it whose span along it
 /// covers the edge's; about a circle, a whole circle about the same axis. Each is its point in
-/// the section.
+/// the section, with its edge.
 ///
 /// # Errors
 ///
@@ -395,7 +399,7 @@ fn rims_of_face(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Point2>, InsertError> {
+) -> Result<Vec<(EdgeId, Point2)>, InsertError> {
     let mut rims = Vec::new();
     // an open arc's turn about the axis (row PF4981), from its start's radial
     let open = body.edge(e).is_some_and(|x| x.start().id() != x.end().id());
@@ -474,7 +478,7 @@ fn rims_of_face(
         // where the outline turns away at an angle: convex and not smooth
         let convex = crate::plan::convex(body, x, r, budget, stop).map_err(InsertError::Plan)?;
         if convex {
-            rims.push(point);
+            rims.push((x, point));
         }
     }
     Ok(rims)
@@ -929,6 +933,67 @@ pub(crate) fn decided(
     touch(body, plan, edge, r, promotes, budget, stop)
 }
 
+/// The refusal of a lone round that would pass a rim of its face where the rim is to be kept and
+/// that face is a net not proved a plane (module docs: **Not taken here**, row `PF7881`):
+/// [`RollWhy::FarEdge`] naming the rim. `None` for any other plan. Read where [`keep`] takes
+/// nothing; the routed path would roll the ball past the rim.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: on a lone round wider than its face, a net, only: that net's proof as a plane, and
+// the convexity of the face's edges parallel to the round's
+pub(crate) fn curved_side(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<InsertError>, InsertError> {
+    if opts.edge_overflow != EdgeOverflow::KeepEdges {
+        return Ok(None);
+    }
+    let (Some((e, r)), [overflow @ Overflow::Off { face, .. }]) =
+        (lone(plan, asks), plan.overflows())
+    else {
+        return Ok(None);
+    };
+    budget.charge(1)?;
+    let (Some((l, ends)), Some(acc)) = (
+        line_edge(body, e),
+        Accuracy::new(body.resolution().approx()),
+    ) else {
+        return Ok(None);
+    };
+    let Some(du) = unit(&l) else {
+        return Ok(None);
+    };
+    let net = matches!(
+        body.face(*face).map(scx_brep::Face::surface),
+        Some(Surface::Nurbs(_))
+    );
+    if !net || crate::flat::proved_plane(body, *face, acc, budget, stop)?.is_some() {
+        return Ok(None);
+    }
+    // only which edges are rims is read here, not where: any frame square to the edge serves
+    let [p, _] = ends;
+    let Some(frame) = Frame::toward_first(p, du, &[Vec3::X, Vec3::Y, Vec3::Z]) else {
+        return Ok(None);
+    };
+    let sect = Sect {
+        frame,
+        circle: false,
+    };
+    let tol = body.resolution().zone().mm();
+    let spine = Spine::Straight { du };
+    let rims = rims_of_face(body, e, ends, *face, spine, &sect, r, tol, budget, stop)?;
+    Ok(rims.first().map(|&(edge, _)| InsertError::Unrolled {
+        overflow: Box::new(*overflow),
+        why: RollWhy::FarEdge { edge },
+    }))
+}
+
 /// The edge and radius of `plan`'s round where it is a lone constant circular convex round off
 /// a face (the pin's `edges.len() == 1`, its session's one solver, a `ConstantRadius` solver of
 /// a `Circular` section); `None` otherwise.
@@ -1338,7 +1403,8 @@ fn setup(
     let ends3 = [ed.start().point(), ed.end().point()];
     let mut rims = [Vec::new(), Vec::new()];
     for (slot, face) in rims.iter_mut().zip(rd.faces) {
-        *slot = rims_of_face(body, e, ends3, face, spine, &sect, r, tol, budget, stop)?;
+        let found = rims_of_face(body, e, ends3, face, spine, &sect, r, tol, budget, stop)?;
+        *slot = found.into_iter().map(|(_, q)| q).collect();
     }
     Ok(Some(Setup {
         tol,

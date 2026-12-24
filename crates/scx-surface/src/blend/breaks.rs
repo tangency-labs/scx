@@ -99,6 +99,25 @@ pub(super) fn leaves_piece_on(s: &Surface, from: Point2, to: Point2, on_line: [b
     })
 }
 
+/// How many times as far from a knot line a foot must be after a step as before it to have
+/// left the line behind ([`Blend::leaves_line_behind`]). A step halved until its span's box is
+/// clear of a line behind is at least half the longest that would be: where the box reaches
+/// back no further than its own step, the foot goes half the distance it started at, or more.
+const LEAVES: f64 = 1.5;
+
+/// Whether from `a` to `b` the distance to an interior knot of `kv` on `a`'s near side grows
+/// by at least [`LEAVES`]: the knot last passed, the nearest behind the step.
+fn grows_from_a_knot(kv: &KnotVector, a: f64, b: f64) -> bool {
+    let behind = if b > a {
+        knots(kv, f64::NEG_INFINITY, a.next_up()).next_back()
+    } else if b < a {
+        knots(kv, a.next_down(), f64::INFINITY).next()
+    } else {
+        None
+    };
+    behind.is_some_and(|k| (b - k).abs() >= LEAVES * (a - k).abs())
+}
+
 /// Per unknown (`u1, v1, u2, v2`), with its support, the interior knots of a NURBS support
 /// where its second partials may differ on the line's two sides: where it is at most `C1`,
 /// its multiplicity plus two above its degree. The round's centre is `S + r n`, and the
@@ -424,6 +443,25 @@ impl Blend {
             .any(|(s, (a, b))| leaves_piece(s.surface(), *a, *b))
     }
 
+    /// Whether a foot leaves an interior knot line of its NURBS support behind from `from` to
+    /// `to`: along one axis its distance to the line, in the support's own parameter, grows
+    /// by at least [`LEAVES`]. This does not bound how many steps in a row do: each may leave
+    /// another line, along another axis or on the other support. The march's own limits do.
+    #[must_use]
+    pub fn leaves_line_behind(&self, from: [Point2; 2], to: [Point2; 2]) -> bool {
+        self.supports()
+            .iter()
+            .zip(from.iter().zip(&to))
+            .any(|(s, (a, b))| {
+                let Surface::Nurbs(n) = s.surface() else {
+                    return false;
+                };
+                [(ParamAxis::U, a.x, b.x), (ParamAxis::V, a.y, b.y)]
+                    .into_iter()
+                    .any(|(axis, a, b)| grows_from_a_knot(n.knot_vector(axis), a, b))
+            })
+    }
+
     /// The first interior knot of the spine strictly between `from` and `to`, going from
     /// `from`: a rail span ends there ([`Blend::rail_span`]).
     #[must_use]
@@ -502,5 +540,32 @@ impl Blend {
             }
         }
         best.map(|(_, l)| l)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_nurbs::KnotVector;
+
+    use super::grows_from_a_knot;
+
+    /// Row PF7460: a step leaves a knot behind where it ends 1.5 times as far from it, or
+    /// starts on it; one toward a knot, along one or away from the domain's own end does not.
+    #[test]
+    fn a_step_leaves_the_knot_behind_it() {
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+        let g = |a: f64, b: f64| grows_from_a_knot(&kv, a, b);
+        assert!(g(1.25, 1.375) && !g(1.25, 1.3125));
+        assert!(g(0.75, 0.625) && !g(0.75, 0.6875));
+        assert!(g(1.0, 1.0_f64.next_up()) && !g(1.0, 1.0));
+        assert!(!g(1.5, 1.75 - 0.125) && !g(0.25, 0.75) && !g(2.75, 2.5));
+        // steps away from one fixed knot reach a length of 1 in a number of them that grows with
+        // the logarithm of how near it the first began: 90 from one unit in the last place
+        let (mut a, mut n) = (1.0_f64.next_up(), 0);
+        while a < 2.0 {
+            a = 1.0 + 1.5 * (a - 1.0);
+            n += 1;
+        }
+        assert!(n <= 90, "{n}");
     }
 }

@@ -1236,6 +1236,29 @@ fn a_box_top_pushed_out_through_its_wall_is_refused() {
     });
 }
 
+/// The top's inner point pushed out over the wall by 2, 0.5 along it and up by `h`: the top turns back
+/// over itself, the turned part `h` times as far over the rest as `B1(u) B1(v)`. Raised by 0.02 the two
+/// lie within the zone of each other for a thirtieth of it beside the turn (scx-make's `face_folds.rs`
+/// derives it): a sound solid, which the check of folds cannot settle, kept and owing `EditPairs`. Its
+/// volume is `6 + 6 h / 16`, as the push sideways adds the integral of `B B_u` and of `B B_v`, both
+/// zero. Raised by 1e-4 they do for a thousand zones: refused as folding.
+#[test]
+fn a_top_leaning_over_its_wall_is_kept_unless_it_is_proved_to_fold() {
+    each_box(|b, top, cx| {
+        let (b, [x, y, z], out) = cubic_top(b, top, cx);
+        let mut to = |h: f64| {
+            let at = [x + out * 2.0, y + 0.5, z + h];
+            move_face_cvs(&b, top, &[((1, 1), at)], cx)
+        };
+        let kept = to(0.02).unwrap();
+        assert!(owes(&kept.report), "{:?}", kept.report);
+        let v = volume_of(&kept.body);
+        assert!((v - 6.0075).abs() < 1e-9, "{v}");
+        let folded = to(1e-4);
+        assert!(folds(&folded), "{folded:?}");
+    });
+}
+
 /// Limits from 16 units up, each a quarter more than the last, to past `most`.
 fn limits(most: u64) -> impl Iterator<Item = u64> {
     core::iter::successors(Some(16_u64), |l| Some(l + l / 4)).take_while(move |&l| l < 8 * most)

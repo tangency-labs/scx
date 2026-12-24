@@ -30,6 +30,8 @@ scx-bodyq = { path = "../scx-bodyq" }
 # Tapered extrusions (PF5979, `taper`): the profile's region and its drafted extrusion.
 scx-planar = { path = "../scx-planar" }
 scx-taper = { path = "../scx-taper" }
+# An edge's spline as its Bezier spans (PF7661, src/extruded.rs).
+scx-nurbs = { path = "../scx-nurbs" }
 # The lab's sweeps along lines, arcs, helices and splines (PF6366, src/swept.rs).
 scx-paths = { path = "../scx-paths" }
 # The case scripts' interpreter (MIT OR Apache-2.0, layers.txt [lab-external]). No default
@@ -39,7 +41,6 @@ scx-paths = { path = "../scx-paths" }
 rhai = { version = "1.27", default-features = false, features = ["std", "no_time", "no_module", "no_custom_syntax"] }
 
 [dev-dependencies]
-scx-nurbs = { path = "../scx-nurbs" }
 scx-ssi = { path = "../scx-ssi" }
 
 # Its own workspace (root Cargo.toml `exclude`): the interpreter stays out of the kernel's lock file.

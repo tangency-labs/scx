@@ -69,10 +69,13 @@ impl Slab {
 /// `flat` is the plane of a flat wall. One in several faces is taken as its outline on that plane: its
 /// faces lie in it within the resolution, not to the last digit, and a sheet of two planes that nearly
 /// agree has no crease to thicken about.
+///
+/// The slab goes on across the wall's openings whose edges are all in `shut`.
 pub(super) fn slab(
     body: &Brep,
     wall: &[FaceId],
     flat: Option<&Frame>,
+    shut: &BTreeSet<EdgeId>,
     depth: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Slab, EmbossError> {
@@ -86,6 +89,7 @@ pub(super) fn slab(
         .collect();
     let beside = rims::read(rims.iter().copied(), &wall, flat);
     let mut holes = holes(body, &wall, &rims, depth.abs());
+    holes.retain(|h| h.rim.is_disjoint(shut));
     let whole = if let Some(ring) = ring(body, &wall, &rims, &beside, &holes, depth, cx)? {
         ring
     } else {
@@ -99,7 +103,9 @@ pub(super) fn slab(
                 })
             })
         });
-        thickened(body, &wall, &beside, &holes, depth, cx)?
+        let drilled = holes.iter().flat_map(|h| &h.rim);
+        let closing = drilled.chain(shut).copied().collect();
+        thickened(body, &wall, &beside, &closing, depth, cx)?
     };
     drilled(body, whole, &holes, cx)
 }
@@ -676,12 +682,12 @@ fn pieces(body: &Brep, wall: &BTreeSet<FaceId>) -> Option<Vec<(Vec<FaceId>, bool
     Some(out)
 }
 
-/// The wall as a sheet, `holes` closed, thickened by `depth`.
+/// The wall as a sheet, the openings of the edges `closing` closed, thickened by `depth`.
 fn thickened(
     body: &Brep,
     wall: &BTreeSet<FaceId>,
     beside: &Rims,
-    holes: &[Hole],
+    closing: &BTreeSet<EdgeId>,
     depth: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Slab, EmbossError> {
@@ -699,8 +705,8 @@ fn thickened(
         let mut sheet = body
             .without_faces(&gone, cx.doc)
             .map_err(|e| open(e.cause))?;
-        if !holes.is_empty() {
-            sheet = closed(&sheet, holes, cx).map_err(open)?;
+        if !closing.is_empty() {
+            sheet = closed(&sheet, closing, cx).map_err(open)?;
         }
         let how = if away == (depth > 0.0) {
             Thicken::Out(d)
@@ -735,9 +741,13 @@ fn thickened(
     })
 }
 
-/// The sheet with the rims of `holes` gone from its faces.
-fn closed(sheet: &Brep, holes: &[Hole], cx: &Cx<'_>) -> Result<Brep, scx_brep::FinishCause> {
-    let rim = |e: EdgeId| holes.iter().any(|h| h.rim.contains(&e));
+/// The sheet with the rims `rims` gone from its faces.
+fn closed(
+    sheet: &Brep,
+    rims: &BTreeSet<EdgeId>,
+    cx: &Cx<'_>,
+) -> Result<Brep, scx_brep::FinishCause> {
+    let rim = |e: EdgeId| rims.contains(&e);
     let mut draft = sheet.edit();
     for f in sheet.faces() {
         if f.uses().any(|u| rim(u.edge().id()))

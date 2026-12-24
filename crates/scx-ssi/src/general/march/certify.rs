@@ -1496,7 +1496,7 @@ impl March<'_, '_> {
     /// refuses its run as under Prove. From [`NODE_DEPTH`] splits a span within a node's near
     /// reach keeps that, as under Prove.
     fn sampled_span(
-        &self,
+        &mut self,
         a: &Vert,
         b: &Vert,
         s: &Span,
@@ -1551,6 +1551,24 @@ impl March<'_, '_> {
         let bar = RESIDUAL * self.tol;
         let turned = (b.p - a.p).length() > self.tol
             && a.t.dot(b.t) < scx_num::fmath::cos(sampled::PIN_SPAN_TURN);
+        // A span both of whose ends lie in a crossing stretch's coincidence strip is taken by
+        // its samples' distances from the two walls, as the Prove arm proves it (`span`): the
+        // crossing is known no finer than the strip there, and at a touch, where the walls'
+        // angle vanishes, the distance over that angle has no bound, so no split brought it
+        // within the bar and the span was halved down to the resolution (row PF7392: 7,700
+        // knots in the last 0.1 before a loft's touch).
+        let strip = self.walls_span(a, b);
+        let read = read.map(|r| match strip {
+            Some(_) => {
+                let ([oa, ob], [ba, bb]) = (r.on, r.bound.0);
+                sampled::SpanReading {
+                    dist: oa.max(ob),
+                    bound: (r.bound.0, ba.max(bb)),
+                    ..r
+                }
+            }
+            None => r,
+        });
         if let Some(r) = read
             && !turned
             && r.on.iter().all(|&o| o <= bar)
@@ -1566,7 +1584,13 @@ impl March<'_, '_> {
                 read: Some((r.on, r.dist)),
             };
             let [oa, ob] = r.on;
-            let wide = self.aim.is_some_and(|aim| r.dist.max(oa).max(ob) > aim);
+            // in the strip the strip's own aim too, but at no node: both as under Prove
+            let aim = match strip {
+                Some(_) if a.node.is_some() || b.node.is_some() => None,
+                Some((_, aim)) => aim,
+                None => self.aim,
+            };
+            let wide = aim.is_some_and(|aim| r.dist.max(oa).max(ob) > aim);
             if wide && s.depth < NODE_DEPTH {
                 return Verdict::Split {
                     conceded: Some(proved),

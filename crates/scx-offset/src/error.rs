@@ -440,7 +440,8 @@ pub enum ShellWhy {
     /// wall drops (`crate::drop`, `crate::sharpen`) took this opening with them (a ball where
     /// rounds meet, asked open with them dropped), so the cavity would be sealed there. The
     /// pin's defect "sharpening the shell cavity removed a selected opening"
-    /// (`offset_faces::sharpen_inside_rounds`, #33441), here a refusal.
+    /// (`offset_faces::sharpen_inside_rounds`, #33441), here a refusal. Also any shell whose
+    /// result still holds an open face as it was, whatever made it (row `PF7356`).
     OpeningLost {
         /// The open face lost.
         face: FaceId,

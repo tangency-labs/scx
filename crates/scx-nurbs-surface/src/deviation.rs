@@ -679,7 +679,12 @@ fn piece<const E: usize>(
                 if hi <= lo {
                     return Err(defect("a span of non-zero length has distinct end knots"));
                 }
-                let alpha = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+                // past the floating range a finite numerator over it is 0, not the factor
+                let length = hi - lo;
+                if !length.is_finite() {
+                    return Err(overflow());
+                }
+                let alpha = ((x - lo) / length).clamp(0.0, 1.0);
                 let next = *buf.get(t + 1).ok_or(defect("a level holds its points"))?;
                 let cur = buf.get_mut(t).ok_or(defect("a level holds its points"))?;
                 for (a, b) in cur.iter_mut().zip(next) {

@@ -413,7 +413,8 @@ fn an_interrupted_second_rim_keeps_the_first_proof_in_the_budget() {
         ],
         2.,
     )];
-    let run = |pc: &mut PlainCx| blend_with(&rim, &request, &opts, &mut pc.cx(&d));
+    // the blend alone: the read after it for cut edges refuses nothing (row PF6853)
+    let run = |pc: &mut PlainCx| scx_blend::blend_step(&rim, &request, &opts, &mut pc.cx(&d));
     let mut pc = PlainCx::new();
     let cost = run(&mut pc).unwrap().done.report.work;
     assert_eq!(cost, pc.charged());

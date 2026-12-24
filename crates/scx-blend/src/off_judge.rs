@@ -298,6 +298,87 @@ fn edge_judged(
     Ok(Some((if fit { Judged::Fits } else { Judged::Off }, taken)))
 }
 
+/// Whether edge `g` of `face` runs inside the band the blend of `e` by `ask` lays on that face
+/// (row PF6951): read on whatever surfaces and curves there are, a net as a net. From each of
+/// [`STATIONS`] even points of `g`, the station of `e` nearest it, and the blend's foot on the
+/// face there: the point is in the band where it lies between `e` and that foot, more than
+/// `tol` from either. Read from `g`'s side, so a wall shorter than the stations of `e` stand
+/// apart is not stepped over. `None` where no point tells and a station past which one lies is
+/// not solved.
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn foot_in_band(
+    body: &Brep,
+    edges: &[EdgeId],
+    e: EdgeId,
+    ask: &BlendAsk,
+    (face, g): (FaceId, EdgeId),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
+    let (Some(x), Some(y)) = (body.edge(e), body.edge(g)) else {
+        return Ok(None);
+    };
+    let (
+        EdgeShape::Curve { curve, interval },
+        EdgeShape::Curve {
+            curve: foot,
+            interval: along,
+        },
+    ) = (x.shape(), y.shape())
+    else {
+        return Ok(None);
+    };
+    let closed = x.ends()[0] == x.ends()[1];
+    let read = Reader {
+        body,
+        edges,
+        e,
+        ask,
+        tol,
+    };
+    let mut told = true;
+    for i in 0..STATIONS {
+        #[allow(clippy::cast_precision_loss)] // a few dozen stations
+        let q = foot.point(along.evaluate(i as f64 / (STATIONS - 1) as f64));
+        let t = match curve.invert_within(q, Some(interval), budget, stop) {
+            Ok(i) => i.foot().at,
+            Err(scx_curve::CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(scx_curve::CurveError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => {
+                told = false;
+                continue;
+            }
+        };
+        // past an end of the edge, or within `tol` of its level: the end's, not the band's
+        let from = curve.point(t);
+        let at_end = |t: f64| (curve.point(t) - from).length() <= tol;
+        let past = t <= interval.min() || t >= interval.max();
+        if !closed && (past || at_end(interval.min()) || at_end(interval.max())) {
+            continue;
+        }
+        let section = read.sections(&[t], budget, stop)?.pop().flatten();
+        let Some(to) = section.and_then(|s| {
+            let rail = s.faces.iter().position(|&f| f == face)?;
+            s.near.feet.get(rail).copied()
+        }) else {
+            told = false;
+            continue;
+        };
+        let reach = to - from;
+        let deep = reach.length();
+        let at = (q - from).dot(reach) / deep;
+        if at > tol && at < deep - tol {
+            return Ok(Some(true));
+        }
+    }
+    Ok(told.then_some(false))
+}
+
 /// The runs of `false` in `on`, each by its first and last index.
 fn off_runs(on: &[bool]) -> Vec<(usize, usize)> {
     let mut runs = Vec::new();

@@ -315,3 +315,58 @@ fn the_joint_s_half_round_builds_as_the_pin_s_adding_its_volume() {
     let bound = 4.0 * 1e-11 * before + 1e-10;
     assert!((added - PIN).abs() <= bound, "{added} vs the pin's {PIN}");
 }
+
+/// Row PF7512: the part with no accuracy recorded, as a body read from a file (the corpus's
+/// `#16`). The tube's crossing with the chamfer cone stands off the tube within the resolution
+/// and says no more; the round's end runs it on by a marched piece read to `6.4e-9`, and the two
+/// become one edge (row PF994). Every edge lies within what it records of its cylinders: the
+/// joined ones recorded the marched piece's `6.4e-9` over the whole of both.
+#[test]
+fn a_joint_run_on_by_a_march_records_how_far_the_whole_edge_stands_off() {
+    let body = part();
+    let mut d = body.edit();
+    for e in body.edges() {
+        d.edge_mut(e.id()).unwrap().accuracy = None;
+    }
+    let body = d.finish(&Document::default()).unwrap().0;
+    let out = blended(
+        &body,
+        vec![joint(&body)],
+        Size::Radius(mm(1.0)),
+        Section::Circle,
+    );
+    let zone = out.resolution().zone().mm();
+    let mut recorded = 0;
+    for e in out.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let says = (e.accuracy())
+            .and_then(scx_num::cert::Recorded::stated)
+            .map(|a| a.length().mm());
+        for f in e.fins().filter_map(|f| out.face(f.face)) {
+            let off = |p: Point3| {
+                let axis = |frame: &Frame| {
+                    let (d, z): (Vec3, Vec3) = (p - frame.origin(), frame.z().into());
+                    let h = d.dot(z);
+                    (h, (d - z * h).length())
+                };
+                match f.surface() {
+                    Surface::Cylinder(c) => Some((axis(c.frame()).1 - c.radius().mm()).abs()),
+                    _ => None,
+                }
+            };
+            for i in 0..=1024 {
+                let t = interval.min() + interval.length() * f64::from(i) / 1024.0;
+                let Some(d) = off(curve.point(t)) else { break };
+                assert!(
+                    d <= says.unwrap_or(zone) + 1e-12,
+                    "{:?} at {t}: {d} off, {says:?} recorded",
+                    e.id()
+                );
+            }
+        }
+        recorded += usize::from(says.is_some());
+    }
+    assert!(recorded > 0);
+}

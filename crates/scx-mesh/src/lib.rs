@@ -63,6 +63,7 @@ mod mass;
 mod mesh;
 mod mesh_boolean;
 mod mixed;
+mod needles;
 mod parts;
 mod placed_copy;
 mod qualify;

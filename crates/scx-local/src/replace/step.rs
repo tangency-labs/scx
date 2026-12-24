@@ -141,6 +141,17 @@
 //!   edge, as a band's) with the period proved from the rails' closure; an open one's ends
 //!   close as an ellipse arc's do, up the wall's rulings in the side.
 //!
+//! - Or the edge is where a wall runs tangent into a shell's open cylinder round, and the walls
+//!   on the round's two sides meet each other before either reaches it (`super::across`,
+//!   row `PF7356`): the plane moved in and the round's tangent plane at the edge are parallel and
+//!   apart, and the wall between them ends the shell square where the round begins.
+//!
+//! - Or the edge is the arc where a shell's open ball at a corner of rounds runs into one of
+//!   them, the round moved about its axis (row `PF7517`): the rails are the arc and the moved
+//!   round's circle in its plane, the wall the plane annulus sector between them. Each end is a
+//!   mitre with the arc of the next round there: the ball keeps the vertex, and the two rounds'
+//!   edges with the flat between them go to the new one ([`Work::ball_corner`]).
+//!
 //! Anything else (another curve or surface, an end of another shape) leaves the edge
 //! refused as before.
 
@@ -437,7 +448,8 @@ impl Across {
 
 /// An arc step's end ([`Work::rev_arc_step`]): a corner onto the step across `x`, or a
 /// mitre onto the step across `x` (sharing face `g`, its other face `h`) with the mitre `y`
-/// and a face's own edge `own` that goes to the new vertex.
+/// and another edge `own` that goes to the new vertex: a face's own, or at an open ball's
+/// corner the second of the two there ([`Work::ball_corner`]).
 enum ArcEnd {
     Corner(EdgeId),
     Mitre {
@@ -849,15 +861,29 @@ impl Work<'_, '_> {
             return Ok(None);
         }
         let old = |f: FaceId| body.face(f).and_then(|x| self.support(x.surface(), at));
-        let (Some(o0), Some(o1)) = (old(f0), old(f1)) else {
+        let (Some(mut o0), Some(mut o1)) = (old(f0), old(f1)) else {
             return Ok(None);
         };
-        let (Some(n0), Some(n1)) = (
+        let (Some(mut n0), Some(mut n1)) = (
             self.support(self.surface_of(f0)?, at),
             self.support(self.surface_of(f1)?, at),
         ) else {
             return Ok(None);
         };
+        // A wall passed on an open round is proved tangent to it there: the round is read by the
+        // wall's own plane through the edge, not by a tangent plane a hair turned from it, whose
+        // agreement over the distance to the wall's frame would hang on where that frame is.
+        if arc.is_none() {
+            let beside = |own: (Point3, Vec3), wall: (Point3, Vec3)| {
+                let way = if own.1.dot(wall.1) < 0.0 { -1.0 } else { 1.0 };
+                (at[0], wall.1 * way)
+            };
+            if self.passes_over(f0, f1, at) {
+                (o1, n1) = (beside(o1, o0), beside(n1, n0));
+            } else if self.passes_over(f1, f0, at) {
+                (o0, n0) = (beside(o0, o1), beside(n0, n1));
+            }
+        }
         // One plane before, two parallel planes apart after.
         if !self.one_plane(o0, o1, at) || !self.apart(n0, n1, at) {
             return Ok(None);
@@ -1518,10 +1544,12 @@ impl Work<'_, '_> {
         match (round(a), round(b)) {
             (None, None) => true,
             (Some(r), None) => {
-                (shrinks(a, r) || moved(a) && opening(b)) && !moved(b) || !moved(a) && clear(b, a)
+                (shrinks(a, r) || moved(a) && opening(b)) && !moved(b)
+                    || !moved(a) && (clear(b, a) || at.is_some_and(|at| self.passes_over(b, a, at)))
             }
             (None, Some(r)) => {
-                (shrinks(b, r) || moved(b) && opening(a)) && !moved(a) || !moved(b) && clear(a, b)
+                (shrinks(b, r) || moved(b) && opening(a)) && !moved(a)
+                    || !moved(b) && (clear(a, b) || at.is_some_and(|at| self.passes_over(a, b, at)))
             }
             // Two pieces of one cylinder split along a ruling, read by their tangent planes
             // there: each new surface a cylinder about the old axis (an offset keeps it), so
@@ -1547,9 +1575,35 @@ impl Work<'_, '_> {
         }
     }
 
+    /// The shell's open rounds that go all the way across at one of `steps`: a wall beside the
+    /// round ends square where it begins, passed there by the wall across
+    /// ([`Work::passes_over`]).
+    pub(super) fn opened_across(&self, steps: &[Step]) -> BTreeSet<FaceId> {
+        steps
+            .iter()
+            .filter(|s| matches!(s.kind, Kind::Open(..)))
+            .filter_map(|s| {
+                let edge = self.body.edge(s.edge)?;
+                let EdgeShape::Curve {
+                    curve: curve @ Curve::Line(_),
+                    interval,
+                } = edge.shape()
+                else {
+                    return None;
+                };
+                let at = [curve.point(interval.min()), curve.point(interval.max())];
+                let [a, b] = s.faces;
+                [(a, b), (b, a)]
+                    .into_iter()
+                    .find(|&(wall, open)| self.passes_over(wall, open, at))
+                    .map(|(_, open)| open)
+            })
+            .collect()
+    }
+
     /// Whether the cylinders `a` and `b` share their axis (parallel over their reach, and
     /// `b`'s origin on `a`'s axis).
-    fn coaxial(&self, a: &Cylinder, b: &Cylinder) -> bool {
+    pub(super) fn coaxial(&self, a: &Cylinder, b: &Cylinder) -> bool {
         let (o, z) = (a.frame().origin(), *a.frame().z());
         let off = b.frame().origin() - o;
         let reach = a.radius().mm() + b.radius().mm() + off.length();
@@ -1557,7 +1611,7 @@ impl Work<'_, '_> {
     }
 
     /// Whether the cylinders `a` and `b` are one cylinder: coaxial, of one radius and sense.
-    fn one_cylinder(&self, a: &Cylinder, b: &Cylinder) -> bool {
+    pub(super) fn one_cylinder(&self, a: &Cylinder, b: &Cylinder) -> bool {
         self.coaxial(a, b)
             && (a.radius().mm() - b.radius().mm()).abs() <= self.tol
             && a.sense() == b.sense()
@@ -1893,6 +1947,26 @@ impl Work<'_, '_> {
                     self.normal_rail(circle, o1, n1),
                 ]
             }
+            // A shell's open ball at a corner of rounds, and a round beside it moved: the arc
+            // stays on the ball and goes to the round's new radius about its axis.
+            (
+                Surface::Sphere(a),
+                Surface::Cylinder(b),
+                Surface::Sphere(_),
+                Surface::Cylinder(d),
+            ) if self.open_ball_beside([f0, f1], a, [b, d], circle) => [
+                Some(*circle),
+                Circle::new(frame, d.radius(), circle.sense()).ok(),
+            ],
+            (
+                Surface::Cylinder(b),
+                Surface::Sphere(a),
+                Surface::Cylinder(d),
+                Surface::Sphere(_),
+            ) if self.open_ball_beside([f1, f0], a, [b, d], circle) => [
+                Circle::new(frame, d.radius(), circle.sense()).ok(),
+                Some(*circle),
+            ],
             _ => return Ok(None),
         };
         let [Some(r0), Some(r1)] = rails else {
@@ -1908,6 +1982,34 @@ impl Work<'_, '_> {
             interval: *interval,
             rails: [Lift::Circle(r0), Lift::Circle(r1)],
         }))
+    }
+
+    /// Whether `circle` is where a shell's open ball `a` (the face `ball`, which stays) runs
+    /// smoothly into the round `b` (the face `round`, moved to `d`): a great circle of the ball
+    /// square to the round's axis, the two of one radius, and `d` about the same axis. The wall
+    /// between the ball's arc and the moved round's is then the plane annulus sector between
+    /// them, square to both surfaces (row `PF7517`; the pin's ruled wall between the two arcs).
+    fn open_ball_beside(
+        &self,
+        [ball, round]: [FaceId; 2],
+        a: &Sphere,
+        [b, d]: [&Cylinder; 2],
+        circle: &Circle,
+    ) -> bool {
+        let (o, z) = (b.frame().origin(), *b.frame().z());
+        let r = circle.radius().mm();
+        let centre = circle.frame().origin();
+        let reach = r + (centre - o).length();
+        self.open.contains(&ball)
+            && !self.new.contains_key(&ball)
+            && !self.open.contains(&round)
+            && self.new.contains_key(&round)
+            && self.coaxial(b, d)
+            && a.frame().origin().distance(centre) <= self.tol
+            && (centre - o).cross(z).length() <= self.tol
+            && circle.frame().z().cross(z).length() * reach <= self.tol
+            && (a.radius().mm() - r).abs() <= self.tol
+            && (b.radius().mm() - r).abs() <= self.tol
     }
 
     /// The NURBS edge `e` (`n` over `interval`, open) between two pieces of one cylinder
@@ -2038,6 +2140,25 @@ impl Work<'_, '_> {
                     };
                     (ArcEnd::Mitre { x, y, g, h, own }, [g, k])
                 }
+                // A corner of a shell's open ball: the arc of the next round beside it, and the
+                // two edges those rounds share with the one face between them (a flat on a
+                // block; that it is flat is not asked). The ball and the two walls keep the vertex (a seam of the ball's with it), both edges go to
+                // the new one.
+                (rest @ [_, _, _], own)
+                    if own.iter().all(|o| {
+                        faces_of(*o).iter().all(|f| {
+                            matches!(
+                                body.face(*f).map(scx_brep::Face::surface),
+                                Some(Surface::Sphere(_))
+                            )
+                        })
+                    }) =>
+                {
+                    let Some(found) = self.ball_corner(rest, ca.faces)? else {
+                        return Ok(None);
+                    };
+                    found
+                }
                 _ => return Ok(None),
             };
             if order.is_some_and(|o| o != want) {
@@ -2110,6 +2231,64 @@ impl Work<'_, '_> {
                 }),
             ),
         }))
+    }
+
+    /// The mitre end of the step between a shell's open ball and a round beside it (`faces`) at
+    /// a vertex whose other edges are `rest`: the arc between the ball and another round, and
+    /// two edges from the two rounds to one face between them (row `PF7517`). With it, the
+    /// step's faces, the ball first; `None` where the vertex is no such corner.
+    fn ball_corner(
+        &self,
+        rest: &[EdgeId],
+        faces: [FaceId; 2],
+    ) -> Result<Option<(ArcEnd, [FaceId; 2])>, LocalError> {
+        let [Some(a), Some(b)] = faces.map(|f| self.body.face(f)) else {
+            return Ok(None);
+        };
+        let (g, k) = match (a.surface(), b.surface()) {
+            (Surface::Sphere(_), Surface::Cylinder(_)) => (faces[0], faces[1]),
+            (Surface::Cylinder(_), Surface::Sphere(_)) => (faces[1], faces[0]),
+            _ => return Ok(None),
+        };
+        let mut arc = None;
+        let mut sides: Vec<EdgeId> = Vec::with_capacity(2);
+        for &x in rest {
+            let on: Vec<FaceId> = self
+                .body
+                .edge(x)
+                .map_or_else(Vec::new, |e| e.fins().map(|fin| fin.face).collect());
+            if on.contains(&g) {
+                let Some(across) = self.across(x)?.map(|across| across.faces()) else {
+                    return Ok(None);
+                };
+                let h = if across[0] == g { across[1] } else { across[0] };
+                if arc.replace((x, h)).is_some() {
+                    return Ok(None);
+                }
+            } else {
+                sides.push(x);
+            }
+        }
+        // The same order at both steps, which share the end.
+        sides.sort();
+        let (Some((x, h)), &[y, other]) = (arc, &sides[..]) else {
+            return Ok(None);
+        };
+        let beside = |e: EdgeId, f: FaceId| {
+            let mut fins = self.body.edge(e)?.fins().map(|fin| fin.face);
+            match (fins.next(), fins.next(), fins.next()) {
+                (Some(a), Some(b), None) if a == f => Some(b),
+                (Some(a), Some(b), None) if b == f => Some(a),
+                _ => None,
+            }
+        };
+        let between =
+            |p: EdgeId, q: EdgeId| beside(p, k).is_some_and(|m| m != h && beside(q, h) == Some(m));
+        if h == k || !(between(y, other) || between(other, y)) {
+            return Ok(None);
+        }
+        let own = Some(other);
+        Ok(Some((ArcEnd::Mitre { x, y, g, h, own }, [g, k])))
     }
 
     /// The corner end `v` (module docs) of the straight step across `e` (faces `faces`, new

@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_num::domain::ParamDomain;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs_surface::Collapse;
 use scx_surface::Surface;
 
@@ -60,28 +60,41 @@ pub(crate) fn slit_in(t: &Tables, f: FaceId, e: EdgeId) -> bool {
 }
 
 /// Whether two uses of one edge by the face `rec` have pcurves at one place of its surface at
-/// the edge's middle: under half the surface's wrap apart along both directions (its period,
-/// the width of a domain with two ends). A seam's two uses are a whole wrap apart.
+/// the edge's middle ([`under_half_a_wrap`]).
 fn one_place(rec: &FaceRecord, a: &EdgeUse, b: &EdgeUse) -> bool {
+    places(a, b).is_some_and(|[p, q]| under_half_a_wrap(&rec.surface, q - p))
+}
+
+/// Where the pcurves of two uses of one edge are at one parameter of the edge, the middle of
+/// what both cover; `None` where one has no pcurve or they cover nothing in common.
+pub(crate) fn places(a: &EdgeUse, b: &EdgeUse) -> Option<[Point2; 2]> {
     let (
         UseGeom::Pcurve {
             curve: ca,
-            interval,
+            interval: ia,
         },
-        UseGeom::Pcurve { curve: cb, .. },
+        UseGeom::Pcurve {
+            curve: cb,
+            interval: ib,
+        },
     ) = (&a.geom, &b.geom)
     else {
-        return false;
+        return None;
     };
-    let s = 0.5 * (interval.min() + interval.max());
-    let (pa, pb) = (ca.point(s), cb.point(s));
-    let dom = rec.surface.domain();
+    let s = ia.intersect(*ib)?.mid();
+    Some([ca.point(s), cb.point(s)])
+}
+
+/// Whether a step `d` of the parameters is under half `surface`'s wrap along both directions
+/// (its period, the width of a domain with two ends). A seam's two uses are a whole wrap apart.
+pub(crate) fn under_half_a_wrap(surface: &Surface, d: Vec2) -> bool {
+    let dom = surface.domain();
     let wrap = |p: ParamDomain| match p {
         ParamDomain::Periodic { period, .. } => period,
         ParamDomain::Bounded(x) => x.length(),
         _ => f64::INFINITY,
     };
-    (pb.x - pa.x).abs() < 0.5 * wrap(dom.u) && (pb.y - pa.y).abs() < 0.5 * wrap(dom.v)
+    d.x.abs() < 0.5 * wrap(dom.u) && d.y.abs() < 0.5 * wrap(dom.v)
 }
 
 /// What a face's uses are held to: the body's records and its coincidence distance.

@@ -96,6 +96,17 @@ pub enum SsiError {
         /// A point of the span.
         at: Point3,
     },
+    /// A curve where the surfaces cross, traced against the form one side lies on, has a point
+    /// farther from that side itself than the curve's bound to the intersection: the form runs
+    /// on past the side's rim, or stands off it. The crossing is real as far as is known, its
+    /// curve is not placed, and it is no contact: never answered as a touch, nor left out (row
+    /// PF7015).
+    Refuted {
+        /// The point.
+        at: Point3,
+        /// Its distance from that side.
+        gap: Length,
+    },
     /// A contact of order 2 is proved here (a valley: the surfaces touch with one principal
     /// direction curved apart), so a curve of tangential contact may pass, and the march
     /// (73 row SM7) traces only where the normals part. Never answered as if the curve were
@@ -129,7 +140,7 @@ pub enum SsiError {
 }
 
 impl SsiError {
-    /// The error's kind: [`ErrorKind::Unsupported`] for the seven refusals (the pair is
+    /// The error's kind: [`ErrorKind::Unsupported`] for the eight refusals (the pair is
     /// valid and this method cannot finish it), [`ErrorKind::Exhausted`] for the budget and
     /// [`ErrorKind::Cancelled`] for the stop.
     #[must_use]
@@ -139,6 +150,7 @@ impl SsiError {
             | Self::Stalled { .. }
             | Self::Singular { .. }
             | Self::Uncertified { .. }
+            | Self::Refuted { .. }
             | Self::Untraced { .. }
             | Self::Ceiling { .. }
             | Self::Procedural { .. } => ErrorKind::Unsupported,
@@ -155,6 +167,7 @@ impl SsiError {
             Self::Stalled { .. } => "ssi_stalled",
             Self::Singular { .. } => "ssi_singular",
             Self::Uncertified { .. } => "ssi_uncertified",
+            Self::Refuted { .. } => "ssi_refuted",
             Self::Untraced { .. } => "ssi_untraced",
             Self::Ceiling { .. } => "ssi_ceiling",
             Self::Procedural { .. } => "ssi_procedural",
@@ -172,6 +185,7 @@ impl SsiError {
             | Self::Stalled { at, .. }
             | Self::Singular { at, .. }
             | Self::Uncertified { at }
+            | Self::Refuted { at, .. }
             | Self::Untraced { at }
             | Self::Ceiling { at, .. } => Some(at),
             Self::Procedural { .. } | Self::Budget(_) | Self::Stopped => None,
@@ -263,6 +277,12 @@ impl fmt::Display for SsiError {
             Self::Uncertified { at } => {
                 write!(f, "a span through {} could not be certified", At(at))
             }
+            Self::Refuted { at, gap } => write!(
+                f,
+                "a crossing curve at {} is {} off one of its surfaces, past its bound",
+                At(at),
+                gap.mm()
+            ),
             Self::Untraced { at } => {
                 write!(f, "a tangential contact at {} is not traced", At(at))
             }

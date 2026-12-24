@@ -608,7 +608,7 @@ fn plan_all(
             let mut made = parts.face(mesh, points, face.id(), budget, |mesh, points, budget| {
                 points.interior = crate::curved::Interior::default();
                 if let Some((c, _)) = first.as_ref() {
-                    c.prepare_interior(face.id(), points);
+                    c.prepare_interior(*face, points);
                 }
                 let result = mesh_face(
                     mesh,
@@ -922,7 +922,10 @@ struct Run<T> {
 /// those edges and runs again from the wireframe. A fold left after the mend leans on an edge
 /// segment, which is halved: a long segment of a curved edge leaves the triangle on its chord
 /// nearly flat where its face narrows to a wedge against the next face, and a shorter one sags
-/// less than the wedge is wide. A fold left at the last round is [`TessDefect::Folded`].
+/// less than the wedge is wide. A face `finish` meshes again may ask for a cut as well, and is
+/// meshed on it in another round. A face left unfinished for a cut ([`Points::awaiting`]) is
+/// always meshed again, on the wire as it is if the cut is not made: at the last round it is
+/// finished without one or refused. A fold left at the last round is [`TessDefect::Folded`].
 /// Unshaped, the first run is on `wire` itself. An error leaves the wireframe in `on`, unshaped
 /// with what was added to it, unless an edge of it was cut or the faces were meshed.
 fn rounds<T>(
@@ -967,6 +970,8 @@ fn rounds<T>(
             params: &params,
         };
         points.cut_folds = cuts < CUT_ROUNDS;
+        let known = points.unresolved.len();
+        points.awaiting.clear();
         points.beside.clear();
         points.flat.clear();
         points.refused.clear();
@@ -995,45 +1000,36 @@ fn rounds<T>(
         };
         // A face meshed before a cusp strip's face in this round may have asked a cut of the
         // strip's unresolved part ([`crate::curved::Points::unresolved`]): it is not made.
-        if !done.points.unresolved.is_empty() {
-            let positions = &done.mesh.positions;
-            let unresolved = &done.points.unresolved;
-            let kept = |c: &Split| match (
-                positions.get(c.ends[0] as usize),
-                positions.get(c.ends[1] as usize),
-            ) {
-                (Some(&p), Some(&q)) => unresolved.binary_search(&side_key(p, q)).is_err(),
-                _ => true,
-            };
-            done.points.splits.retain(kept);
-            done.points.stations.retain(kept);
-        }
-        let asked = !(done.points.splits.is_empty() && done.points.stations.is_empty());
+        // Its face is unfinished all the same ([`Points::awaiting`]) and is meshed again, with
+        // every such part known.
+        drop_unresolved(&done.mesh, &mut done.points);
+        let none = |p: &Points| p.splits.is_empty() && p.stations.is_empty();
+        let asked = !(none(&done.points) && done.points.awaiting.is_empty());
         if !asked || cuts >= CUT_ROUNDS {
             // The mend may mesh faces again in place: every face is meshed in the next round.
             parts.clear();
             let folds = finish(&mut done, budget)?;
-            let Some(fold) = folds.first() else {
-                return Ok(done);
-            };
-            let face = fold.face;
-            if cuts >= CUT_ROUNDS {
-                return Err(TessError::Defect(TessDefect::Folded {
-                    face: face_index(face),
-                }));
-            }
             let leaned = folds.iter().map(|f| Split {
                 ends: f.side,
                 at: 0.5,
             });
+            let leaned = leaned.filter(|s| s.ends.iter().all(|&i| (i as usize) < wire_points));
             done.points.splits.extend(leaned);
-            done.points
-                .splits
-                .retain(|s| s.ends.iter().all(|&i| (i as usize) < wire_points));
-            if done.points.splits.is_empty() {
-                return Err(TessError::Defect(TessDefect::Folded {
-                    face: face_index(face),
-                }));
+            // Nor is a cut of that part made that a face meshed again by `finish` asked, or a
+            // fold left leans on.
+            drop_unresolved(&done.mesh, &mut done.points);
+            let last = cuts >= CUT_ROUNDS;
+            // A face `finish` meshed again can be unfinished with no fold left on another face:
+            // that mesh is never given out.
+            let awaiting = done.points.awaiting.first().copied();
+            if let Some(face) = folds.first().map(|f| f.face).or(awaiting) {
+                if last || (none(&done.points) && awaiting.is_none()) {
+                    return Err(TessError::Defect(TessDefect::Folded {
+                        face: face_index(face),
+                    }));
+                }
+            } else if last || none(&done.points) {
+                return Ok(done);
             }
         }
         let Run {
@@ -1068,8 +1064,31 @@ fn rounds<T>(
             wire.positions.len(),
         );
         // With nothing put in, another round would ask the same: what is left is named now.
-        cuts = if put.any { cuts + 1 } else { CUT_ROUNDS };
+        // Not so where every cut asked was taken out for a part found unresolved since the
+        // round began: a face meshed before it may ask another.
+        let found = halves.is_empty() && points.unresolved.len() > known;
+        cuts = if put.any || found {
+            cuts + 1
+        } else {
+            CUT_ROUNDS
+        };
     }
+}
+
+/// Takes out of the cuts asked those of a cusp strip's unresolved part
+/// ([`crate::curved::Points::unresolved`]), which none is made of.
+fn drop_unresolved(mesh: &Mesh, points: &mut Points) {
+    let unresolved = &points.unresolved;
+    if unresolved.is_empty() {
+        return;
+    }
+    let at = |i: u32| mesh.positions.get(i as usize).copied();
+    let kept = |c: &Split| match (at(c.ends[0]), at(c.ends[1])) {
+        (Some(p), Some(q)) => unresolved.binary_search(&side_key(p, q)).is_err(),
+        _ => true,
+    };
+    points.splits.retain(kept);
+    points.stations.retain(kept);
 }
 
 /// The wireframe segments named in `splits` and `stations` (both emptied), each cut, read the
@@ -1841,8 +1860,10 @@ fn mend<T>(
             continue;
         };
         stop.check()?;
-        run.points.splits.clear();
-        run.points.stations.clear();
+        // Keep cuts requested by every successful repair in this
+        // round. A refused face alone loses its requests.
+        let pending = (run.points.splits.len(), run.points.stations.len());
+        run.points.awaiting.retain(|f| *f != face.id());
         run.points.apart.clear();
         run.points.across.clear();
         let flip = flipped(*face);
@@ -1899,6 +1920,8 @@ fn mend<T>(
         run.points.apart.clear();
         run.points.across.clear();
         if let Some(reason) = refused {
+            run.points.splits.truncate(pending.0);
+            run.points.stations.truncate(pending.1);
             run.mesh.chord_bound.retain(|c| c.0 != face_index(id));
             run.points.refused.push(RefusedFace {
                 face: face_index(id),
@@ -2402,6 +2425,7 @@ fn grid_face(
     let chord = gather(mesh, lines, face, s, grid.zone, &|a, b| {
         grid.pole_steps(a, b)
     })?;
+    let first = s.uv.len();
     grid.lattice(surface, s, budget)
         .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor
@@ -2428,6 +2452,8 @@ fn grid_face(
     // splits both, then read back off the triangles.
     if let Some(g) = guides {
         g.place(mesh, lines, face, s, grid, budget, stop)?;
+    } else {
+        grid.remember_lattice(surface, s, first);
     }
     let from = mesh.triangles.len();
     let side = |c: &Corners, i: usize, j: usize| side_folds(surface, c, i, j);
@@ -2447,6 +2473,7 @@ fn grid_face(
         chord,
         bound,
         &side,
+        None,
         grid.is_sampled(),
         grid.zone,
         None,
@@ -2620,6 +2647,7 @@ fn shaped_plane_face(
         // gets a point.
         bound,
         &|_, _, _| false,
+        None,
         false,
         zone,
         None,
@@ -2696,7 +2724,7 @@ fn plane_face(
     let chord = plane_boundary(mesh, line_of, face, plane, s)?;
 
     let made = interior
-        .initial(&s.uv, &s.segments, lenient, budget)
+        .initial_flat(&s.uv, &s.segments, lenient, budget)
         .and_then(|mut t| {
             // The pin's flat fill, not on a lenient fill (its `lenient == Lenient::No`).
             if fill == PlaneFill::Flat && lenient == Lenient::No {
@@ -3191,6 +3219,155 @@ mod tests {
         assert_eq!(
             whole(&mut run, Err(TessError::Cancelled)).err(),
             Some(TessError::Cancelled)
+        );
+    }
+
+    /// What a scripted face does when it is meshed ([`script`]).
+    #[derive(Clone, Copy, PartialEq)]
+    enum Does {
+        /// Finds the shared segment in a cusp strip's unresolved part.
+        Finds,
+        /// Leaves a provisional mesh and asks a cut of the shared segment while cuts may be
+        /// asked, as a face whose boundary side fails does; past that it is finished.
+        Asks,
+        /// The same, but past the cuts it is refused.
+        Stuck,
+    }
+
+    /// Runs [`rounds`] on a block's wireframe with two faces on one edge meshed in the order
+    /// `order`, first in the check after the first round if `mended`. `fold` leaves a fold on the
+    /// edge's segment in that check while it is whole. Gives the bound of the face that asked (1 while
+    /// provisional, 0.1 finished) and the points of the edge.
+    fn script(
+        order: [Option<Does>; 2],
+        mended: bool,
+        fold: bool,
+    ) -> Result<(f64, usize), TessError> {
+        let doc = scx_brep::Document::default();
+        let body = block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let spec = TessSpec::new(Length::from_mm(0.1), doc.resolution()).unwrap();
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        let grids = Grids::new(&body);
+        let mut on = wire(&body, &spec, &grids, budget, &stop).unwrap();
+        let line = on.0.edges[0].clone();
+        let edge = body.edge(edge_id(line.edge)).unwrap();
+        let ids: Vec<FaceId> = edge.uses().map(|u| u.face().id()).collect();
+        let does = |mesh: &mut Mesh, points: &mut Points, id: FaceId, what: Does| {
+            let l = &mesh.edges[0].points;
+            let ends = [l[0], l[1]];
+            let at = ends.map(|i| mesh.positions[i as usize]);
+            let mut bound = 0.1;
+            match what {
+                Does::Finds => {
+                    // The segment is the strip's only while it is whole.
+                    if l.len() == 2 {
+                        points.unresolved.push(side_key(at[0], at[1]));
+                        points.unresolved.sort_unstable();
+                        points.unresolved.dedup();
+                    }
+                }
+                Does::Asks | Does::Stuck if points.cut_folds && l.len() == 2 => {
+                    points.splits.push(Split { ends, at: 0.5 });
+                    points.awaiting.push(id);
+                    bound = 1.0;
+                }
+                Does::Stuck if l.len() == 2 => {
+                    return Err(TessError::Defect(TessDefect::Refinement {
+                        face: face_index(id),
+                    }));
+                }
+                Does::Asks | Does::Stuck => {}
+            }
+            mesh.chord_bound.retain(|c| c.0 != face_index(id));
+            mesh.chord_bound
+                .push((face_index(id), Length::from_mm(bound)));
+            Ok(())
+        };
+        // The rounds begun, and whether the check is still to mesh the faces again.
+        let (mut round, mut once) = (0, mended);
+        let done = rounds(
+            &body,
+            &spec,
+            Capture::default(),
+            &mut on,
+            budget,
+            |mesh, _, points, parts, budget| {
+                round += 1;
+                for (&id, what) in ids.iter().zip(order) {
+                    // Before the check meshes the two again, both are plain.
+                    let what = what.filter(|_| !mended || round > 1);
+                    parts.face(mesh, points, id, budget, |mesh, points, _| {
+                        what.map_or(Ok(()), |w| does(mesh, points, id, w))
+                    })?;
+                }
+                Ok(())
+            },
+            |run, _| {
+                if core::mem::take(&mut once) {
+                    for (&id, what) in ids.iter().zip(order) {
+                        what.map_or(Ok(()), |w| does(&mut run.mesh, &mut run.points, id, w))?;
+                    }
+                }
+                let l = &run.mesh.edges[0].points;
+                Ok(if fold && l.len() == 2 {
+                    vec![Again {
+                        face: ids[0],
+                        side: [l[0], l[1]],
+                        across: None,
+                    }]
+                } else {
+                    Vec::new()
+                })
+            },
+        )?;
+        let asks = order
+            .iter()
+            .position(|w| matches!(w, Some(Does::Asks | Does::Stuck)));
+        let id = face_index(ids[asks.unwrap_or(0)]);
+        let bound = done.mesh.chord_bound.iter().find(|c| c.0 == id);
+        Ok((
+            bound.map_or(0.0, |c| c.1.mm()),
+            done.mesh.edges[0].points.len(),
+        ))
+    }
+
+    /// A face that left its meshing for a cut of a shared segment is never given out as it was
+    /// left, where its neighbour finds the segment in a cusp strip's unresolved part and the cut
+    /// is not made: it is meshed again, and finished or refused. Whichever of the two is meshed
+    /// first, in the round or in the check after it.
+    #[test]
+    fn a_face_whose_cut_is_not_made_is_meshed_again_or_refused() {
+        use Does::{Asks, Finds, Stuck};
+        for mended in [false, true] {
+            for order in [[Asks, Finds], [Finds, Asks]] {
+                let got = script(order.map(Some), mended, false);
+                assert_eq!(got, Ok((0.1, 2)), "{mended}");
+            }
+            for order in [[Stuck, Finds], [Finds, Stuck]] {
+                let got = script(order.map(Some), mended, false);
+                assert!(
+                    matches!(got, Err(TessError::Defect(TessDefect::Refinement { .. }))),
+                    "{mended} {got:?}"
+                );
+            }
+            // With no strip there the cut is made, and the face finished on it.
+            for order in [[Some(Stuck), None], [None, Some(Stuck)]] {
+                assert_eq!(script(order, mended, false), Ok((0.1, 3)), "{mended}");
+            }
+        }
+    }
+
+    /// The segment a fold left between two faces leans on is halved, but not one of a cusp
+    /// strip's unresolved part: the fold is refused there.
+    #[test]
+    fn a_fold_left_on_an_unresolved_segment_does_not_cut_it() {
+        assert_eq!(script([None, None], false, true), Ok((0.0, 3)));
+        let got = script([Some(Does::Finds), None], false, true);
+        assert!(
+            matches!(got, Err(TessError::Defect(TessDefect::Folded { .. }))),
+            "{got:?}"
         );
     }
 

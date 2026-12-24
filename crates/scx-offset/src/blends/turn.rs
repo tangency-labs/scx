@@ -6,12 +6,16 @@ use super::{
 };
 use scx_curve::Curve;
 
+pub(super) mod mixed;
+mod stop;
+
 /// A fixed selection during a drag. The original body stays borrowed by
 /// the caller, so this cannot be reused with a different set of faces.
 #[derive(Debug)]
 pub(crate) struct Turn {
     carried: Vec<Carried>,
     sharp: Done<scx_local::Deleted>,
+    corner: Option<mixed::Corner>,
 }
 
 pub(crate) fn prepare_turn(
@@ -23,8 +27,19 @@ pub(crate) fn prepare_turn(
     let mark = cx.scratch.owed_mark();
     let asks: Vec<_> = faces.iter().map(|&id| (id, Length::ZERO)).collect();
     let mut budget = cx.budget();
+    let picks = if chamfers.is_empty() {
+        mixed::candidate(body, faces)
+    } else {
+        Picks::Not
+    };
     let mut carried = cx.metered(&mut budget, |cx| {
-        found(body, &asks, Moves::Turned, Picks::Not, cx)
+        found(
+            body,
+            &asks,
+            Moves::Turned,
+            (picks, &std::collections::BTreeSet::new()),
+            cx,
+        )
     })?;
     for &id in chamfers {
         if faces.contains(&id) || carried.iter().any(|c| c.face == id) {
@@ -32,18 +47,43 @@ pub(crate) fn prepare_turn(
         }
         carried.push(bevel(body, id, faces).ok_or_else(|| unsupported(id, BlendWhy::Size))?);
     }
+    if let Picks::Corner { round, .. } = picks
+        && !carried.iter().any(|r| r.face == round)
+    {
+        return Err(unsupported(round, BlendWhy::NotExact));
+    }
     if carried.is_empty() {
         return Ok(None);
     }
-    let gone = swept_ends(body, &carried);
+    if chamfers.is_empty()
+        && let Some(mut turn) = mixed::prepare(body, faces, &carried, cx, &mut budget)?
+    {
+        turn.sharp.settle(cx.scratch, mark);
+        return Ok(Some(turn));
+    }
+    if let Picks::Corner { patch, .. } = picks {
+        return Err(unsupported(patch, BlendWhy::Chain));
+    }
+    let (outer, _) = stop::layers(body, &carried);
+    let mut gone = swept_ends(body, outer);
+    stop::include(body, outer, faces, &mut gone)?;
     let mut sharp = crate::direct::stage(
         cx,
         &mut budget,
         |cx| scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
+    if gone.len() > 1 {
+        cx.metered(&mut budget, |cx| {
+            stop::uncover(body, &sharp.body, &mut carried, &asks, cx)
+        })?;
+    }
     sharp.settle(cx.scratch, mark);
-    Ok(Some(Turn { carried, sharp }))
+    Ok(Some(Turn {
+        carried,
+        sharp,
+        corner: None,
+    }))
 }
 
 // A swept corner can end both neighbouring cylinders at a single point.
@@ -127,13 +167,13 @@ impl Turn {
         cx: &mut Cx<'_>,
         step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
     ) -> Result<Done<scx_local::Moved>, OffsetError> {
-        apply_turn(
+        move_turn(
             body,
             &self.carried,
-            self.sharp.clone().kind(),
-            &[],
+            self.sharp.clone(),
+            self.corner,
             cx,
-            |b, cx| step(b, cx).map(Some),
+            step,
         )
     }
 
@@ -143,10 +183,32 @@ impl Turn {
         cx: &mut Cx<'_>,
         step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
     ) -> Result<Done<scx_local::Moved>, OffsetError> {
-        apply_turn(body, &self.carried, self.sharp.kind(), &[], cx, |b, cx| {
-            step(b, cx).map(Some)
-        })
+        move_turn(body, &self.carried, self.sharp, self.corner, cx, step)
     }
+}
+
+fn move_turn(
+    body: &Brep,
+    carried: &[Carried],
+    sharp: Done<scx_local::Deleted>,
+    corner: Option<mixed::Corner>,
+    cx: &mut Cx<'_>,
+    step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
+) -> Result<Done<scx_local::Moved>, OffsetError> {
+    let patch = corner.map(|c| c.patch);
+    let mut out = apply_turn(
+        body,
+        carried,
+        sharp.kind(),
+        patch.as_slice(),
+        cx,
+        |b, cx| step(b, cx).map(Some),
+    )?;
+    if let Some(c) = corner {
+        c.restore(&mut out)
+            .ok_or_else(|| unsupported(c.patch, BlendWhy::Supports))?;
+    }
+    Ok(out)
 }
 
 /// A valid sharp crease is still a failed direct edit. Require the
@@ -159,8 +221,15 @@ fn apply_turn<K>(
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
-    let out = rebuild(body, carried, sharp, bridges, cx, step)?;
+    let (outer, inner) = stop::layers(body, carried);
+    let mut out = rebuild(body, outer, sharp, bridges, cx, |stock, cx| {
+        if inner.is_empty() {
+            return step(stock, cx);
+        }
+        super::follow(stock, inner, cx, step).map(Some)
+    })?;
     for c in carried {
+        stop::restore(body, c, &mut out)?;
         let mut found = false;
         for id in out.changes.faces.kept(c.face) {
             let Some(face) = out.body.face(id) else {

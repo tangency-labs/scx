@@ -700,6 +700,7 @@ fn small_rounds_at_the_touch_meet_in_a_sharp_line() {
         &[
             (touch(), 0.25, 20, 7_720.063_541_951),
             (touch(), 0.5, 20, 7_718.615_190_696),
+            (touch(), 0.75, 20, 7_716.203_484_217),
         ],
     );
     let b = capped(touch(), [0.0; 3]);
@@ -713,8 +714,8 @@ fn small_rounds_at_the_touch_meet_in_a_sharp_line() {
     assert!(full.list.is_empty(), "{:?}", full.list);
 }
 
-/// Where the Boolean does not cross the two tori (row PF6453: small rounds under Prove, some
-/// under Sample too) the round is refused, naming the vertex, never the ball rolled over it.
+/// Where the Boolean does not cross the two tori (row PF6453: small rounds under
+/// Prove) the round is refused, naming the vertex, never the ball rolled over it.
 #[test]
 fn a_touch_not_crossed_is_refused_there() {
     let b = capped(touch(), [0.0; 3]);
@@ -722,7 +723,6 @@ fn a_touch_not_crossed_is_refused_there() {
         (0.25, Proofs::Prove),
         (0.5, Proofs::Prove),
         (0.75, Proofs::Prove),
-        (0.75, Proofs::Sample),
     ] {
         match built(&b, &[round(all_of(&b), s)], proofs) {
             Err(InsertError::Unrolled { overflow, why }) => {

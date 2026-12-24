@@ -27,13 +27,15 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
 use scx_brep::record::{EdgeGeom, EdgeShape, EdgeUse, LoopRecord, UseGeom, VertexRecord};
-use scx_brep::{Brep, Changes, Face, FaceId, VertexId};
+use scx_brep::{Absent, Brep, Changes, Entity, Face, FaceId, VertexId};
 use scx_curve::{Circle, Curve};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Sphere, Surface};
+
+use crate::error::{LocalDefect, LocalError};
 
 /// A plane before and after the move: its origin and unit normal each.
 type Moved = [(Point3, Vec3); 2];
@@ -59,7 +61,7 @@ pub(crate) fn clear(
             continue;
         };
         let mut draft = now.edit();
-        if cap.place(&mut draft, g, cx).is_none() {
+        if cap.place(&mut draft, g, cx).is_err() {
             continue;
         }
         let Ok((made, changes)) = draft.finish(cx.doc) else {
@@ -101,7 +103,7 @@ pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<Fa
     for g in spheres {
         let now = out.as_ref().map_or(body, |(b, _)| b);
         let Some(face) = now.face(g) else { continue };
-        let Some(cap) = Cap::rims(now, face, zone) else {
+        let Some(cap) = Cap::rims(now, face, &BTreeSet::new(), zone) else {
             continue;
         };
         let Surface::Sphere(sphere) = face.surface() else {
@@ -114,7 +116,7 @@ pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<Fa
             continue;
         }
         let mut draft = now.edit();
-        if cap.place(&mut draft, g, cx).is_none() {
+        if cap.place(&mut draft, g, cx).is_err() {
             continue;
         }
         let Ok((made, changes)) = draft.finish(cx.doc) else {
@@ -130,6 +132,64 @@ pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<Fa
         });
     }
     out.map(|(b, c)| (b, c, placed))
+}
+
+/// `body` with the faces `flats` gone and the sphere face `dome` run on over them: the whole cap
+/// its other rim bounds, written again from that rim ([`Cap::place`]), so that nothing of the
+/// old rims, seam or poles is left on it. `None` where an edge of `flats` is not on `dome`, what
+/// is left of the dome's rims is not one circle, or the sphere's axis is not that circle's: the
+/// cap would then lie about another axis than `body`'s dome, and a Boolean of the two does not
+/// end where their faces on the one sphere lie apart (row `PF7727`).
+///
+/// # Errors
+///
+/// [`LocalDefect::Cap`], naming `dome`, where those tests take the dome and the edit then fails:
+/// never `None`, which would leave the caller to build on without the cap.
+pub fn cap_run_on(
+    body: &Brep,
+    dome: FaceId,
+    flats: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Result<Option<(Brep, Changes)>, LocalError> {
+    let Some(cap) = capped_by(body, dome, flats, cx) else {
+        return Ok(None);
+    };
+    let edit = || -> Result<(Brep, Changes), LocalDefect> {
+        let mut draft = body.edit();
+        for &f in flats {
+            let there = draft.remove_face(f);
+            there.ok_or_else(|| LocalDefect::Absent(Absent { entity: f.into() }))?;
+        }
+        cap.place(&mut draft, dome, cx)?;
+        let made = draft.finish(cx.doc);
+        made.map_err(|un| LocalDefect::Finish(un.cause))
+    };
+    match edit() {
+        Ok(made) => Ok(Some(made)),
+        Err(cause) => Err(LocalError::Defect(LocalDefect::Cap {
+            face: dome,
+            cause: Box::new(cause),
+        })),
+    }
+}
+
+/// The cap [`cap_run_on`] writes, where its tests take `dome`.
+fn capped_by(body: &Brep, dome: FaceId, flats: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Option<Cap> {
+    let zone = cx.doc.resolution().zone().mm();
+    for &f in flats {
+        let mut uses = body.face(f)?.uses();
+        if !uses.all(|u| u.edge().fins().any(|n| n.face == dome)) {
+            return None;
+        }
+    }
+    let cap = Cap::rims(body, body.face(dome)?, flats, zone)?;
+    let along = cap.sphere.frame().z().as_vec();
+    if cap.poles_clear(body, zone) != Some(true)
+        || !scx_num::tol::are_parallel(cap.axis, along, scx_num::consts::PARALLEL_ANGLE_RAD)
+    {
+        return None;
+    }
+    Some(cap)
 }
 
 /// The sphere faces outside `replaced` that share an edge with one in it and carry a pole.
@@ -226,7 +286,7 @@ impl Cap {
         let [lp] = face.record().loops.as_slice() else {
             return None;
         };
-        let cap = Self::rims(body, face, zone)?;
+        let cap = Self::rims(body, face, &BTreeSet::new(), zone)?;
         let (centre, radius) = (cap.sphere.frame().origin(), cap.sphere.radius().mm());
         let (rim, axis, poles) = (&cap.rim, cap.axis, &cap.poles);
         let ends = |u: &EdgeUse| -> Option<[VertexId; 2]> {
@@ -284,8 +344,9 @@ impl Cap {
 
     /// The rims of sphere face `face` read for its sphere placed again about their axis: every
     /// edge of its loops but its seam and its poles' collapsed edges lies on one circle, and
-    /// those edges chain end to start round one loop. `None` for any other face.
-    fn rims(body: &Brep, face: Face<'_>, zone: f64) -> Option<Self> {
+    /// those edges chain end to start round one loop. The edges it shares with the faces
+    /// `without` go as the seam does. `None` for any other face.
+    fn rims(body: &Brep, face: Face<'_>, without: &BTreeSet<FaceId>, zone: f64) -> Option<Self> {
         let Surface::Sphere(sphere) = face.surface() else {
             return None;
         };
@@ -303,7 +364,11 @@ impl Cap {
                         poles.push(geom.ends[0]);
                     }
                     // the old seam: both its fins on this face
-                    EdgeShape::Curve { .. } if edge.fins().all(|f| f.face == face.id()) => {
+                    EdgeShape::Curve { .. }
+                        if edge
+                            .fins()
+                            .all(|f| f.face == face.id() || without.contains(&f.face)) =>
+                    {
                         gone.insert(u.edge);
                     }
                     EdgeShape::Curve { .. } => here.push(u.clone()),
@@ -389,25 +454,36 @@ impl Cap {
 
     /// Places the cap's sphere again about its axis in `draft` (face `g`): the old seam and
     /// pole edges out, the new pole and seam in, the loop the new seam down, the rim round,
-    /// the seam up and round the new pole, every pcurve written again exactly. `None` where
-    /// the frame, the curve or the writer refuses (the draft is then dropped).
-    fn place(&self, draft: &mut scx_brep::Draft, g: FaceId, cx: &Cx<'_>) -> Option<()> {
+    /// the seam up and round the new pole, every pcurve written again exactly.
+    ///
+    /// # Errors
+    ///
+    /// The cause where the frame, the curve or the writer refuses (the draft is then dropped).
+    fn place(
+        &self,
+        draft: &mut scx_brep::Draft,
+        g: FaceId,
+        cx: &Cx<'_>,
+    ) -> Result<(), LocalDefect> {
+        let absent = |entity: Entity| LocalDefect::Absent(Absent { entity });
         let centre = self.sphere.frame().origin();
         let r = self.sphere.radius();
         let (v, at) = self.seam_end;
         let d = at - centre;
-        let frame = Frame::new(centre, self.axis, d - self.axis * d.dot(self.axis))?;
+        let frame = Frame::new(centre, self.axis, d - self.axis * d.dot(self.axis))
+            .ok_or(LocalDefect::Boundary)?;
         let (x, y, z) = (frame.x().as_vec(), frame.y().as_vec(), frame.z().as_vec());
-        let placed = Sphere::new(frame, r, self.sphere.sense()).ok()?;
+        let placed = Sphere::new(frame, r, self.sphere.sense()).map_err(LocalDefect::Surface)?;
         // The meridian through the frame's x: `centre + r (cos t x + sin t z)`, from the rim
         // vertex (`t` its latitude) up to the new pole at a quarter turn.
-        let plane = Frame::new(centre, -y, x)?;
-        let meridian = Circle::new(plane, r, Sense::Forward).ok()?;
+        let plane = Frame::new(centre, -y, x).ok_or(LocalDefect::Boundary)?;
+        let meridian = Circle::new(plane, r, Sense::Forward).map_err(LocalDefect::Curve)?;
         let from = scx_num::fmath::atan2(d.dot(z), d.dot(x));
-        let interval = Extent1d::new(from, core::f64::consts::FRAC_PI_2)?;
+        let interval =
+            Extent1d::new(from, core::f64::consts::FRAC_PI_2).ok_or(LocalDefect::Boundary)?;
         let pole = draft
             .add_vertex(VertexRecord::new(centre + z * r.mm()))
-            .ok()?;
+            .map_err(LocalDefect::Full)?;
         let seam = draft
             .add_edge(EdgeGeom::new(
                 EdgeShape::Curve {
@@ -416,26 +492,28 @@ impl Cap {
                 },
                 [v, pole],
             ))
-            .ok()?;
+            .map_err(LocalDefect::Full)?;
         let cap = draft
             .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [pole, pole]))
-            .ok()?;
+            .map_err(LocalDefect::Full)?;
         let at_rest = UseGeom::Point(Point2::new(0.0, 0.0));
         let mut uses = vec![EdgeUse::new(seam, Sense::Reversed, at_rest.clone())];
         uses.extend(self.rim.iter().cloned());
         uses.push(EdgeUse::new(seam, Sense::Forward, at_rest.clone()));
         uses.push(EdgeUse::new(cap, Sense::Forward, at_rest));
-        draft.edit_face(g, |rec| {
-            rec.surface = Surface::Sphere(placed);
-            rec.loops = vec![LoopRecord::new(uses)];
-        })?;
+        draft
+            .edit_face(g, |rec| {
+                rec.surface = Surface::Sphere(placed);
+                rec.loops = vec![LoopRecord::new(uses)];
+            })
+            .ok_or_else(|| absent(g.into()))?;
         for &e in &self.gone {
-            draft.remove_edge(e)?;
+            draft.remove_edge(e).ok_or_else(|| absent(e.into()))?;
         }
         for &v in &self.loose {
-            draft.remove_vertex(v)?;
+            draft.remove_vertex(v).ok_or_else(|| absent(v.into()))?;
         }
-        draft.write_pcurves(g, cx.doc).ok()
+        draft.write_pcurves(g, cx.doc).map_err(LocalDefect::Pcurves)
     }
 }
 

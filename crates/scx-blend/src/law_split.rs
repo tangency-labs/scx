@@ -51,6 +51,7 @@ use crate::corner::{CornerEvent, SetbackWhy, reflex_at};
 use crate::error::{PlanError, TraceError};
 use crate::geom::{BlendFace, FaceEnd, FaceRail};
 use crate::plan::{CornerKind, EndKind, Plan};
+use crate::pole_fault::unfinished;
 use crate::runout::{leaving, outward};
 use crate::size::Lengthwise;
 use crate::tight::faces_of;
@@ -219,7 +220,7 @@ pub(crate) fn cut(
     cx.scratch.note_charged(budget.used());
     let (body, changes) = draft
         .finish(cx.doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+        .map_err(unfinished(cx.doc.resolution()))?;
     Ok(Some(Cut {
         body,
         changes,

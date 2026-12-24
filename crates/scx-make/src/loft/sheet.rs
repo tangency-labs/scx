@@ -50,6 +50,7 @@ use super::build::{
     LoftCertificate, MAX_DEGREE, corners_checked, skin_between, skin_chord_ends, squares_checked,
 };
 use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, spots};
+use super::crossing::named;
 use super::draft::DraftEnd;
 use super::error::{DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Flat, Grid, Points, cap_face, finish_solid, mean, met_at, one_point};
@@ -142,7 +143,8 @@ pub(super) struct Row {
 /// ([`LoftRefusal::SectionsTogether`]), sections that meet at a point which is neither a whole
 /// end of the sheet nor a joint of their curves, where the sheet is split into faces meeting at
 /// that vertex only, as the pin's ([`LoftRefusal::SectionsMeet`]), and a flat wall that crosses itself or has no
-/// area ([`LoftRefusal::Folded`]); for `leaves`, those of [`Leave`] (a strength or an angle out
+/// area ([`LoftRefusal::Folded`], or [`LoftRefusal::WallsCross`] where its width goes
+/// through 0); for `leaves`, those of [`Leave`] (a strength or an angle out
 /// of range, [`LoftRefusal::LeaveBesideSquare`] aside), an angle at a section that does not lie
 /// in a plane ([`LoftRefusal::LeaveOffPlane`]) or that turns the sheet into it
 /// ([`LoftRefusal::LeaveTurnedFlat`]), a sheet not proved free of folds
@@ -1312,7 +1314,8 @@ fn written(
             flat: Flat::Sheet(zone),
             own_length: &[],
         }
-        .write(&mut asm, cx)?;
+        .write(&mut asm, cx)
+        .map_err(|e| named(e, &surface, &us, zone))?;
         let bands = vs.len() - 1;
         let faces = us
             .windows(2)

@@ -6,7 +6,7 @@
 //! | SolidCraft (`cad_geom::plate_samples`) | here |
 //! |---|---|
 //! | `plate: [f64; 4]`, `chamfer` | [`EndPlate`], checked when made |
-//! | `PlateHole { centre, ends, vertical }` and the slot's length | [`PlateHole`]: its two ends say all four |
+//! | `PlateHole { centre, ends, vertical }` and the slot's length | [`PlateHole`]: its two ends say the first three |
 //! | `plate_samples` | [`EndPlate::samples`] |
 //!
 //! These are places to look, not a proof: a wall's hole between them is not seen.
@@ -51,6 +51,12 @@ pub enum EndPlateError {
         /// The hole.
         hole: usize,
     },
+    /// A hole's length is below 0, or not the distance between its ends, to their coordinates'
+    /// rounding.
+    Length {
+        /// The hole.
+        hole: usize,
+    },
 }
 
 impl EndPlateError {
@@ -68,6 +74,7 @@ impl EndPlateError {
             Self::Chamfer(_) => "end_plate_chamfer",
             Self::Radius(_) => "end_plate_radius",
             Self::Hole { .. } => "end_plate_hole",
+            Self::Length { .. } => "end_plate_hole_length",
         }
     }
 }
@@ -79,6 +86,12 @@ impl core::fmt::Display for EndPlateError {
             Self::Chamfer(c) => write!(f, "a corner chamfer of {c} does not fit the end plate"),
             Self::Radius(r) => write!(f, "a hole radius of {r} is out of range"),
             Self::Hole { hole } => write!(f, "hole {hole} of the end plate is out of range"),
+            Self::Length { hole } => {
+                write!(
+                    f,
+                    "the ends of hole {hole} of the end plate are not its length apart"
+                )
+            }
         }
     }
 }
@@ -97,6 +110,23 @@ pub struct EndPlate {
 pub struct PlateHole {
     /// The centres of its round ends.
     pub ends: [Point2; 2],
+    /// How far apart they are as the slot was asked for, 0 for a round hole. The distance between
+    /// `ends` as stored is not it to the last digit, and changes with where the slot lies. A slot
+    /// so short that its ends are stored as one point has no direction: it is asked about as a
+    /// round hole.
+    pub length: f64,
+}
+
+impl PlateHole {
+    /// Whether `length` is 0 or more, and what its ends are apart, by all the two ends, their
+    /// distance and the length's own halves can have rounded.
+    fn length_holds(&self) -> bool {
+        let [a, b] = self.ends;
+        let far = [a.x, a.y, b.x, b.y]
+            .into_iter()
+            .fold(0.0, |far: f64, v| far.max(v.abs()));
+        self.length >= 0.0 && (a.distance(b) - self.length).abs() <= 16.0 * f64::EPSILON * far
+    }
 }
 
 /// The places [`EndPlate::samples`] asks about.
@@ -159,7 +189,7 @@ impl EndPlate {
 
     /// The places to ask the wall about, for holes of `radius`. Per hole its centre, 16 points
     /// round its rim, a little inside it, and for a slot the points of its straight sides at most
-    /// 5 mm apart; then a grid at most 20 mm apart, or 15 intervals each way on a plate past
+    /// 5 mm apart, as many as its `length` asks for wherever it lies; then a grid at most 20 mm apart, or 15 intervals each way on a plate past
     /// 300 mm, its outer rows on the plate's edges and the cut corners left out; and four lines
     /// each way, evenly through the plate.
     ///
@@ -169,7 +199,7 @@ impl EndPlate {
     ///
     /// # Errors
     ///
-    /// [`EndPlateError::Radius`] and [`EndPlateError::Hole`].
+    /// [`EndPlateError::Radius`], [`EndPlateError::Hole`] and [`EndPlateError::Length`].
     pub fn samples(
         &self,
         holes: &[PlateHole],
@@ -184,6 +214,9 @@ impl EndPlate {
             .position(|h| !h.ends.iter().copied().all(in_range))
         {
             return Err(EndPlateError::Hole { hole });
+        }
+        if let Some(hole) = holes.iter().position(|h| !h.length_holds()) {
+            return Err(EndPlateError::Length { hole });
         }
         let rim = radius - RIM_INSET.min(0.5 * radius);
         let fixed = holes.len() * (1 + RIM) + (GRID + 1) * (GRID + 1);
@@ -297,8 +330,9 @@ fn hole_points(h: &PlateHole, rim: f64, per_side: usize, points: &mut Vec<Point2
     if slot.is_none() {
         return;
     }
-    // The rim has the sides' ends.
-    let spans = (a.distance(b) / SIDE_STEP).ceil().max(2.0);
+    // The rim has the sides' ends. The spans are told from the length as asked: the stored ends
+    // round apart by more or less than it from one place to the next.
+    let spans = (h.length / SIDE_STEP).ceil().max(2.0);
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,

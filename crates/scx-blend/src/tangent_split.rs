@@ -44,6 +44,7 @@ use scx_surface::blend::Section;
 
 use crate::error::{PlanError, TraceError};
 use crate::insert::spend;
+use crate::pole_fault::unfinished;
 use crate::{BlendAsk, InsertError, Size};
 
 /// The body with each read edge cut at its interior tangent points, and the asks on it.
@@ -113,7 +114,7 @@ pub(crate) fn split(
     }
     let (body, changes) = draft
         .finish(cx.doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+        .map_err(unfinished(cx.doc.resolution()))?;
     Ok(Some(Split {
         body,
         changes,

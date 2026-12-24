@@ -13,7 +13,14 @@
 //! three-point arc from its last corner through `through` to its first, as SolidCraft's sketch
 //! closes lines with an arc) or `spline_polygon([[x, y], ...], [[x, y], ...])` (the polygon
 //! closed by the natural cubic spline from its last corner through the points to its first,
-//! SolidCraft's fit spline) and extrudes it with
+//! SolidCraft's fit spline), `spline_sides(corners, [[[x, y], ...], ...])` (the polygon,
+//! counter-clockwise, with side `i` the natural cubic spline through its list of points, an empty
+//! list a straight side, PF7661), `ellipse(centre, [a, b][, breaks[, one_wall]])` (the ellipse of
+//! semi-axes `a` along x and `b` along y, a conic from each axis end to the next as SolidCraft's
+//! sketch holds it, cut again at the angles `breaks` and starting at the first of them, PF7701;
+//! `one_wall` true: a straight extrusion makes one wall of it, its seam at that start) or
+//! `ellipse_arcs([[centre, [a, b], from, to], ...])` (a closed outline of such arcs, each
+//! counter-clockwise from the angle `from` to `to`) and extrudes it with
 //! `tapered(frame, profile, height, draft)`: `draft` degrees, positive narrowing the section
 //! upward (both kernels sign it so; SolidCraft's taper field writes the same narrowing as a
 //! negative angle). A disc's draft makes a frustum, a cone's wall about the frame's z axis
@@ -123,6 +130,39 @@ pub enum Profile {
         /// and the first.
         through: Vec<[f64; 2]>,
     },
+    /// The polygon through `corners` in order (counter-clockwise), side `i` from `corners[i]` to
+    /// the next the natural cubic spline through `through[i]` (none: the straight side)
+    /// (PF7661).
+    SplineSides {
+        /// The corners, counter-clockwise.
+        corners: Vec<[f64; 2]>,
+        /// Each side's points to pass through, in the outline's order.
+        through: Vec<Vec<[f64; 2]>>,
+    },
+    /// A closed outline of arcs of ellipses with their axes along x and y, each arc in conics
+    /// cut at the axis ends it passes, as SolidCraft's sketch holds it (PF7701). One arc of a
+    /// whole turn is the ellipse; more arcs of one ellipse are it cut again, as the sketch's
+    /// other curves cut it.
+    EllipseArcs {
+        /// The arcs, each ending where the next starts.
+        arcs: Vec<EllipseArc>,
+        /// Whether all are pieces of one drawn ellipse that a straight extrusion makes one wall
+        /// of, its seam at the first arc's start, as SolidCraft joins them.
+        one_wall: bool,
+    },
+}
+
+/// A counter-clockwise arc of an ellipse with its axes along x and y.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EllipseArc {
+    /// The centre.
+    pub centre: [f64; 2],
+    /// The semi-axes along x and along y.
+    pub semi: [f64; 2],
+    /// Its start: the angle `t` of the point `centre + (a cos t, b sin t)`, radians.
+    pub from: f64,
+    /// Its end, past the start by a whole turn at most.
+    pub to: f64,
 }
 
 /// One piece of a profile's outline, counter-clockwise.
@@ -164,6 +204,18 @@ pub enum Piece {
         c2: [f64; 2],
         /// Its end.
         end: [f64; 2],
+    },
+    /// A conic from `start` to `end` with the control point `apex` of weight `weight`, its
+    /// ends' weights 1.
+    Conic {
+        /// Its start.
+        start: [f64; 2],
+        /// The control between.
+        apex: [f64; 2],
+        /// Its end.
+        end: [f64; 2],
+        /// The middle control's weight.
+        weight: f64,
     },
     /// A whole counter-clockwise circle, its seam at angle 0.
     Circle {
@@ -349,6 +401,17 @@ impl Piece {
                 c2: c1,
                 end: start,
             },
+            Self::Conic {
+                start,
+                apex,
+                end,
+                weight,
+            } => Self::Conic {
+                start: end,
+                apex,
+                end: start,
+                weight,
+            },
             Self::Circle { .. } => self,
         }
     }
@@ -388,9 +451,135 @@ impl Piece {
                 let back = unit(end, c2, c1);
                 Some([unit(start, c1, c2), [-back[0], -back[1]]])
             }
+            // a conic's end tangents run along its two control legs
+            Self::Conic {
+                start, apex, end, ..
+            } => {
+                let unit = |p: [f64; 2], q: [f64; 2]| {
+                    let d = [q[0] - p[0], q[1] - p[1]];
+                    let l = fmath::hypot(d[0], d[1]);
+                    [d[0] / l, d[1] / l]
+                };
+                Some([unit(start, apex), unit(apex, end)])
+            }
             Self::Circle { .. } => None,
         }
     }
+}
+
+/// The pieces of a [`Profile::SplineSides`]; `None` for fewer than three corners, a side without
+/// its list, a spline the fit refuses, or no area counter-clockwise (through every point).
+fn spline_sides(corners: &[[f64; 2]], through: &[Vec<[f64; 2]>]) -> Option<Vec<Piece>> {
+    let n = corners.len();
+    let &origin = corners.first()?;
+    if n < 3 || through.len() != n {
+        return None;
+    }
+    let mut pieces = Vec::new();
+    let mut outline = Vec::new();
+    for (i, (&start, inner)) in corners.iter().zip(through).enumerate() {
+        let &end = corners.get((i + 1) % n)?;
+        if start == end {
+            return None;
+        }
+        outline.push(start);
+        outline.extend(inner);
+        if inner.is_empty() {
+            pieces.push(Piece::Line { start, end });
+            continue;
+        }
+        let points: Vec<Point2> = core::iter::once(&start)
+            .chain(inner)
+            .chain(core::iter::once(&end))
+            .map(|q| Point2::new(q[0], q[1]))
+            .collect();
+        let fit =
+            scx_planar::spline::fit_beziers(&points, scx_planar::spline::Closure::Open).ok()?;
+        let xy = |q: Point2| [q.x, q.y];
+        pieces.extend(fit.iter().map(|&[a, c1, c2, b]| Piece::Cubic {
+            start: xy(a),
+            c1: xy(c1),
+            c2: xy(c2),
+            end: xy(b),
+        }));
+    }
+    let twice_area: f64 = outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .map(|(p, q)| {
+            (p[0] - origin[0]) * (q[1] - origin[1]) - (q[0] - origin[0]) * (p[1] - origin[1])
+        })
+        .sum();
+    (twice_area > 0.0).then_some(pieces)
+}
+
+/// How far one arc's end may stand from the next one's start, mm: the rounding of a crossing
+/// worked out on each ellipse by itself. The outline has the next arc's start.
+const ARCS_MEET: f64 = 1e-9;
+
+/// The pieces of a [`Profile::EllipseArcs`]: between the angles `t0` and `t1` the conic whose
+/// apex is the two end tangents' meet, `centre + (a cos m, b sin m) / cos h` for `m` the middle
+/// angle and `h` half the turn, of weight `cos h`. `None` for a semi-axis not above 0, a turn
+/// not in `(0, 2 pi]`, or an arc that does not end where the next starts ([`ARCS_MEET`]).
+fn ellipse_pieces(arcs: &[EllipseArc]) -> Option<Vec<Piece>> {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    // the axis ends exactly, their sines and cosines being 0 and 1
+    let at = |e: &EllipseArc, t: f64, over: f64| {
+        let quarters = t / FRAC_PI_2;
+        let (c, s) = if (quarters - quarters.round()).abs() < 1e-12 {
+            match quarters.round().rem_euclid(4.0) {
+                q if q < 0.5 => (1.0, 0.0),
+                q if q < 1.5 => (0.0, 1.0),
+                q if q < 2.5 => (-1.0, 0.0),
+                _ => (0.0, -1.0),
+            }
+        } else {
+            (fmath::cos(t), fmath::sin(t))
+        };
+        [
+            e.centre[0] + e.semi[0] * c / over,
+            e.centre[1] + e.semi[1] * s / over,
+        ]
+    };
+    let mut out = Vec::new();
+    for (e, next) in arcs.iter().zip(arcs.iter().cycle().skip(1)) {
+        let turn = e.to - e.from;
+        let sound = e.semi.iter().all(|x| *x > 0.0 && x.is_finite())
+            && e.centre.iter().all(|x| x.is_finite())
+            && turn > 0.0
+            && turn <= 2.0 * PI + 1e-12;
+        let (end, joint) = (at(e, e.to, 1.0), at(next, next.from, 1.0));
+        if !sound || fmath::hypot(end[0] - joint[0], end[1] - joint[1]) > ARCS_MEET {
+            return None;
+        }
+        // cut at the axis ends strictly inside
+        let first = (e.from / FRAC_PI_2).floor() as i64 + 1;
+        let mut ts = vec![e.from];
+        ts.extend(
+            (first..first + 5)
+                .map(|k| k as f64 * FRAC_PI_2)
+                .filter(|&t| t > e.from + 1e-9 && t < e.to - 1e-9),
+        );
+        ts.push(e.to);
+        let points: Vec<[f64; 2]> = (ts.iter().take(ts.len() - 1))
+            .map(|&t| at(e, t, 1.0))
+            .chain([joint])
+            .collect();
+        for (t, p) in ts.windows(2).zip(points.windows(2)) {
+            let (&[t0, t1], &[start, end]) = (t, p) else {
+                return None;
+            };
+            let (m, h) = (0.5 * (t0 + t1), 0.5 * (t1 - t0));
+            let weight = fmath::cos(h);
+            out.push(Piece::Conic {
+                start,
+                apex: at(e, m, weight),
+                end,
+                weight,
+            });
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// The pieces of a [`Profile::SplinePolygon`], counter-clockwise; `None` for fewer than two
@@ -591,6 +780,8 @@ impl Profile {
             }
             Self::ArcPolygon { corners, through } => arc_polygon(corners, *through),
             Self::SplinePolygon { corners, through } => spline_polygon(corners, through),
+            Self::SplineSides { corners, through } => spline_sides(corners, through),
+            Self::EllipseArcs { arcs, .. } => ellipse_pieces(arcs),
             &Self::Disc {
                 centre,
                 radius,
@@ -699,39 +890,40 @@ impl Profile {
 
     /// The scx segments of [`Profile::pieces`].
     pub(crate) fn segments(&self) -> Option<Vec<Segment>> {
-        let p = |q: [f64; 2]| Point2::new(q[0], q[1]);
-        let pieces = self.pieces()?;
-        Some(
-            pieces
-                .into_iter()
-                .map(|piece| match piece {
-                    Piece::Line { start, end } => Segment::line(p(start), p(end)),
-                    Piece::Arc {
-                        centre,
-                        start,
-                        end,
-                        clockwise,
-                        ..
-                    } => Segment::arc(
-                        p(centre),
-                        p(start),
-                        p(end),
-                        if clockwise {
-                            Sense::Reversed
-                        } else {
-                            Sense::Forward
-                        },
-                    ),
-                    Piece::Cubic { start, c1, c2, end } => {
-                        Segment::cubic(p(start), p(c1), p(c2), p(end))
-                    }
-                    Piece::Circle { centre, radius } => {
-                        Segment::circle(p(centre), radius, Sense::Forward)
-                    }
-                })
-                .collect(),
-        )
+        self.pieces()?.into_iter().map(segment).collect()
     }
+}
+
+/// `piece` as an scx segment; `None` for a conic scx does not take.
+pub(crate) fn segment(piece: Piece) -> Option<Segment> {
+    let p = |q: [f64; 2]| Point2::new(q[0], q[1]);
+    Some(match piece {
+        Piece::Line { start, end } => Segment::line(p(start), p(end)),
+        Piece::Arc {
+            centre,
+            start,
+            end,
+            clockwise,
+            ..
+        } => Segment::arc(
+            p(centre),
+            p(start),
+            p(end),
+            if clockwise {
+                Sense::Reversed
+            } else {
+                Sense::Forward
+            },
+        ),
+        Piece::Cubic { start, c1, c2, end } => Segment::cubic(p(start), p(c1), p(c2), p(end)),
+        Piece::Conic {
+            start,
+            apex,
+            end,
+            weight,
+        } => Segment::conic(p(start), p(apex), p(end), weight)?,
+        Piece::Circle { centre, radius } => Segment::circle(p(centre), radius, Sense::Forward),
+    })
 }
 
 /// `t` built on scx in `frame` (its [`Tapered::at`]): the profile's region extruded from 0 to
@@ -753,11 +945,16 @@ pub fn build(t: &Tapered, node: usize, frame: &Frame, cx: &mut Cx<'_>) -> Result
         .profile
         .segments()
         .ok_or_else(|| named("refused", "lab_profile_degenerate"))?;
+    let pieces = segments.len();
     let region = Region::new(segments, Vec::new(), cx.doc.resolution())
         .map_err(|e| named(e.kind().name(), e.name()))?;
     let span = Span::new(Length::ZERO, Length::from_mm(t.height));
     let taper = Taper::new(t.draft.to_radians(), Corner::Extend);
-    scx_taper::extrude(&region, frame, span, taper, cx)
+    let joins = match &t.profile {
+        Profile::EllipseArcs { one_wall: true, .. } => vec![vec![true; pieces]],
+        _ => Vec::new(),
+    };
+    scx_taper::extrude_joined(&region, &joins, frame, span, taper, cx)
         .map(|m| m.body)
         .map_err(|e| named(e.kind().name(), e.name()))
 }
@@ -850,7 +1047,8 @@ fn arcs(corners: &Array, sags: &Array, how: &rhai::Map) -> Fallible<Profile> {
     }
 }
 
-/// Registers the profiles' script functions, `disc`, `stadium`, `waist`, `polygon`, `arcs`, `arc_polygon` and `spline_polygon` (module docs), and the
+/// Registers the profiles' script functions, `disc`, `stadium`, `waist`, `polygon`, `arcs`, `arc_polygon`,
+/// `spline_polygon`, `ellipse` and `ellipse_arcs` (module docs), and the
 /// `Profile` type. `tapered` itself is registered with the other shapes (`script`).
 pub(crate) fn register(e: &mut Engine) {
     e.register_type_with_name::<Profile>("Profile");
@@ -930,6 +1128,98 @@ pub(crate) fn register(e: &mut Engine) {
             )
         },
     );
+    e.register_fn(
+        "spline_sides",
+        |corners: Array, through: Array| -> Fallible<Profile> {
+            let list = |a: &Array| {
+                a.iter()
+                    .map(|c| {
+                        c.read_lock::<Array>()
+                            .ok_or_else(|| -> Box<EvalAltResult> {
+                                "spline_sides: not [x, y]".into()
+                            })
+                            .and_then(|q| point(&q, "spline_sides"))
+                    })
+                    .collect::<Fallible<Vec<_>>>()
+            };
+            let corners = list(&corners)?;
+            let through = through
+                .iter()
+                .map(|side| {
+                    side.read_lock::<Array>()
+                        .ok_or_else(|| -> Box<EvalAltResult> {
+                            "spline_sides: a side's points are not a list".into()
+                        })
+                        .and_then(|side| list(&side))
+                })
+                .collect::<Fallible<Vec<_>>>()?;
+            checked(Profile::SplineSides { corners, through }, "spline_sides")
+        },
+    );
+    let oval = |c: &Array, semi: &Array, breaks: &Array, one_wall: bool| -> Fallible<Profile> {
+        let (centre, semi) = (
+            point(c, "ellipse centre")?,
+            point(semi, "ellipse semi-axes")?,
+        );
+        let turn = 2.0 * core::f64::consts::PI;
+        let breaks = breaks
+            .iter()
+            .map(|t| number(t, "ellipse break").map(f64::to_radians))
+            .collect::<Fallible<Vec<_>>>()?;
+        let first = breaks.first().copied().unwrap_or(0.0);
+        let mut at: Vec<f64> = (breaks.iter().skip(1))
+            .map(|t| first + (t - first).rem_euclid(turn))
+            .collect();
+        at.sort_by(f64::total_cmp);
+        let ends = at.iter().copied().chain([first + turn]);
+        let arcs = core::iter::once(first).chain(at.iter().copied()).zip(ends);
+        let arcs = arcs
+            .map(|(from, to)| EllipseArc {
+                centre,
+                semi,
+                from,
+                to,
+            })
+            .collect();
+        checked(Profile::EllipseArcs { arcs, one_wall }, "ellipse")
+    };
+    e.register_fn("ellipse", move |c: Array, semi: Array| {
+        oval(&c, &semi, &Array::new(), false)
+    });
+    e.register_fn("ellipse", move |c: Array, semi: Array, breaks: Array| {
+        oval(&c, &semi, &breaks, false)
+    });
+    e.register_fn(
+        "ellipse",
+        move |c: Array, semi: Array, breaks: Array, one_wall: bool| {
+            oval(&c, &semi, &breaks, one_wall)
+        },
+    );
+    e.register_fn("ellipse_arcs", |arcs: Array| -> Fallible<Profile> {
+        let arcs = arcs
+            .iter()
+            .map(|a| {
+                let a = a.read_lock::<Array>().ok_or("ellipse arc: not an array")?;
+                let [c, semi, from, to] = a.as_slice() else {
+                    return Err("ellipse arc: not [centre, semi-axes, from, to]".into());
+                };
+                let two = |d: &Dynamic, what: &str| -> Fallible<[f64; 2]> {
+                    let q = d
+                        .read_lock::<Array>()
+                        .ok_or_else(|| format!("{what}: not [x, y]"))?;
+                    point(&q, what)
+                };
+                Ok(EllipseArc {
+                    centre: two(c, "ellipse arc centre")?,
+                    semi: two(semi, "ellipse arc semi-axes")?,
+                    from: number(from, "ellipse arc start")?.to_radians(),
+                    to: number(to, "ellipse arc end")?.to_radians(),
+                })
+            })
+            .collect::<Fallible<Vec<_>>>()?;
+        let one_wall = false;
+        checked(Profile::EllipseArcs { arcs, one_wall }, "ellipse_arcs")
+    });
     for name in ["stadium", "waist"] {
         let make = move |a: &Array, b: &Array, r: &Dynamic, offset: f64| -> Fallible<Profile> {
             let ends = [point(a, "stadium end")?, point(b, "stadium end")?];

@@ -94,12 +94,13 @@
 //!   inside another inner loop, at its sample point. Certified containment; a containment
 //!   the enclosures leave open passes, as the pin's unknown containment does.
 //!
-//! and, under [`Scope::Full`] and [`Scope::Feature`], by the planar NURBS faces that fold
-//! ([`crate::fold`], `PF3003`, not in the pin):
+//! and, under [`Scope::Full`] and [`Scope::Feature`], by the NURBS faces that fold
+//! ([`crate::fold`], `PF3003`, `PF7027`, not in the pin):
 //!
-//! - [`Finding::FaceFolds`]: a face planar to the zone covers one disc wider than the zone
+//! - [`Finding::FaceFolds`]: a face covers one disc wider than the zone
 //!   twice, by two sheets turned opposite ways, inside its trims. Proved;
-//!   [`Undecided::FaceFolds`] where the search settles neither that nor its absence.
+//!   [`Undecided::FaceFolds`] where the search settles neither that nor its absence. A curved face
+//!   with neither is one whose search ended with none found, no proof that it does not fold.
 //!
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the edges a face uses twice
 //! ([`crate::slits`], `PF3668`, not in the pin):
@@ -180,7 +181,7 @@ pub enum Scope {
     /// ([`Finding::LooseEdge`], `PF3406`), faces crossing ([`Finding::FacesCross`], `CF3`),
     /// a face's own edges crossing ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`], `PF776`)
     /// the shape of the NURBS UV trims ([`Finding::TrimShape`], `R10K1`) and of the edges'
-    /// NURBS curves ([`Finding::CurveShape`], `PF1882`), a planar NURBS face folding over
+    /// NURBS curves ([`Finding::CurveShape`], `PF1882`), a NURBS face folding over
     /// itself ([`Finding::FaceFolds`], `PF3003`), and an edge a face uses twice that is a
     /// slit, not a seam ([`Finding::Slit`], `PF3668`).
     Full,
@@ -459,10 +460,11 @@ pub enum Finding {
         /// The other inner loop it lies inside, by index; `None` for the outer loop.
         within: Option<usize>,
     },
-    /// Under [`Scope::Full`] and [`Scope::Feature`]: the planar NURBS face folds over itself
+    /// Under [`Scope::Full`] and [`Scope::Feature`]: the NURBS face folds over itself
     /// (`PF3003`, `PF6936`, [`crate::fold`]): one disc wider than the zone is covered by two
     /// sheets turned opposite ways, inside the trims. Proved, rounding counted; `at` is not
     /// part of the proof.
+    /// That a curved face is not listed proves nothing: its search ended and found none.
     FaceFolds {
         /// The face.
         face: FaceId,
@@ -924,8 +926,9 @@ pub enum Undecided {
         why: Why,
     },
     /// As [`Finding::FaceFolds`], undecided: the search proved neither that two sheets of the
-    /// planar face lie over each other nor that one of its orientations is nowhere wider than the
-    /// zone. A face drawn to a point between two wide halves turned opposite ways ends here.
+    /// face lie over each other nor that one of its orientations is nowhere wider than the
+    /// zone. A face drawn to a point between two wide halves turned opposite ways ends here, and a curved
+    /// face whose search is not over at its work limit.
     FaceFolds {
         /// The face.
         face: FaceId,

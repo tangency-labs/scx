@@ -1,0 +1,4 @@
+# Recorded calls of the form-twin pass (form_twin.rs) that may give no line, because their base run is refused or their input is gone.
+# `pass key row reason`, one line each. The call keeps its line in the count file. A line is added only when the coordinator
+# has agreed that the base's refusal is right; a call that gives a line again leaves this file.
+fillets pt/pt-6f3a7fc59b261c24#0 PF2971 the base refuses the open shaft's chamfer of 0.977417 as blend_too_large, as judged on 12-16: with the seam off the edge both kernels refuse it, so the pin's body there comes from where the seam lies (docs/12 chamfer-wedge-at-link-middle, second input)

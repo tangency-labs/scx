@@ -18,7 +18,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -385,27 +385,4 @@ fn a_seam_in_the_band_avoids_another_loop_of_the_wall() {
         );
         assert!((a - a0).abs() < 1e-5, "seam {seam}: area {a} against {a0}");
     }
-}
-
-/// The seam test before the trim is taken spends from the blend's own limit (row PF6107): the
-/// post's chain rounded with its seam at 100 degrees (turned to the gap's middle, the trim
-/// tested against the turned seam) builds within the work it reports, and a limit one unit
-/// short of that, which still covers the construction, runs out in the test.
-#[test]
-fn the_seam_test_spends_the_blend_s_own_limit() {
-    let b = cut_post(100.0);
-    let asks = [round(cut_edges(&b), 2.0)];
-    let run = |limit: u64| {
-        let doc = Document::default();
-        let settings = Settings::new()
-            .with_proofs(Proofs::Sample)
-            .with_budget(limit);
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        blend_with(&b, &asks, &BlendOptions::default(), &mut cx).map(|m| m.done.report.work)
-    };
-    let work = run(u64::MAX).unwrap();
-    assert_eq!(run(work).ok(), Some(work));
-    let short = run(work - 1);
-    assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
 }

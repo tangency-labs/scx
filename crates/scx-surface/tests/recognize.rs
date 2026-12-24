@@ -268,6 +268,14 @@ fn written_sizes() {
     ));
     let r = recognize_written(&torus(5.0, 2.0), acc(1e-6)).unwrap();
     assert!(matches!(r.surface, Surface::Torus(_)));
+    // Equal radii are the horn torus itself; a minor radius a little above is still a spindle.
+    let horn = Surface::Torus(Torus::horn(f, mm(2.0), Sense::Forward).unwrap());
+    let r = recognize_written(&torus(2.0, 2.0), acc(1e-6)).unwrap();
+    assert_eq!((r.surface, r.deviation), (horn, Length::ZERO));
+    assert!(matches!(
+        recognize_written(&torus(2.0, 2.0 + 1e-7), acc(1e-6)),
+        Err(SurfaceError::SelfIntersecting { .. })
+    ));
     let r = recognize_written(
         &Written::Cone {
             frame: f,
@@ -312,6 +320,84 @@ fn exact_cases() -> Vec<(&'static str, Surface, Extent2d)> {
             ext((0.1, 0.3), (-0.1, 0.3)),
         ),
     ]
+}
+
+/// A quarter turn of the upper outer quarter of the tube of radius `minor` about a circle of
+/// radius `major`, about `(2, 58, 3)` and the z direction: an exact rational biquadratic net,
+/// also of the spindle torus (`minor > major`) no `Torus` holds.
+fn outer_corner(major: f64, minor: f64) -> (Surface, Extent2d) {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut points = Vec::new();
+    for (rho, z) in [(major, minor), (major + minor, minor), (major + minor, 0.0)] {
+        for (x, y) in [(0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0)] {
+            points.push([2.0 + rho * x, 58.0 + rho * y, 3.0 + z]);
+        }
+    }
+    let weights = vec![1.0, h, 1.0, h, 0.5, h, 1.0, h, 1.0];
+    let points = Net::new(3, 3, points).unwrap();
+    let weights = Net::new(3, 3, weights).unwrap();
+    nurbs(NurbsSurface::new(knots(), knots(), points, Some(weights)).unwrap())
+}
+
+/// Row `PF7585`: a net of a torus of equal radii is its horn torus, and one of nearly equal
+/// radii is read by what the accuracy tells apart: the horn torus where the difference is
+/// within half of it, proved within the accuracy; else the ring torus; and nothing for a
+/// spindle torus further than the accuracy from any horn torus.
+#[test]
+fn a_torus_of_equal_radii_is_its_horn_torus() {
+    // (minor - major, accuracy, the radii of the answer; equal for a horn torus)
+    let cases = [
+        (0.0, 1.25e-6, Some(true)),
+        (0.0, 1e-9, Some(true)),
+        (-1e-7, 1.25e-6, Some(true)),
+        (1e-7, 1.25e-6, Some(true)),
+        (-1e-7, 1e-8, Some(false)),
+        (-1e-5, 1.25e-6, Some(false)),
+        (1e-5, 1.25e-6, None),
+        (0.01, 1.25e-6, None),
+        (0.5, 1.25e-6, None),
+    ];
+    for (past, a, horn) in cases {
+        let (n, over) = outer_corner(1.0, 1.0 + past);
+        let r = rec(&n, &over, a);
+        let Some(horn) = horn else {
+            assert_eq!(r, None, "{past} at {a}");
+            continue;
+        };
+        let r = r.unwrap_or_else(|| panic!("{past} at {a}: None"));
+        check(&n, &over, &r, a);
+        let Surface::Torus(t) = r.surface else {
+            panic!("{past} at {a}: {:?}", r.surface);
+        };
+        assert_eq!(t.pole().is_some(), horn, "{past} at {a}: {t:?}");
+        // a horn torus of radius 1 + e is `e` or more off somewhere on the corner
+        assert!((t.major().mm() - 1.0).abs() <= past.abs() + 1e-9, "{t:?}");
+        let centre = t.frame().origin() - Point3::new(2.0, 58.0, 3.0);
+        assert!(centre.length() <= past.abs() + 1e-9, "{t:?}");
+    }
+}
+
+/// The horn torus where the net runs through its pole, tilted: a strip, the whole tube, the
+/// whole torus; each is one torus of equal radii, facing as the net does.
+/// (The whole tubes start at 0.1, so that [`check`] does not read a normal at the pole.)
+#[test]
+fn a_horn_torus_is_recognised_through_its_pole() {
+    let t = Torus::horn(tilted(), mm(2.5), Sense::Forward).unwrap();
+    for over in [
+        ext((0.1, 0.3), (0.3, 0.5)),
+        ext((0.1, 0.3), (0.1, 1.1)),
+        ext((0.0, 1.0), (0.1, 1.1)),
+    ] {
+        let (n, over_n) = nurbs(t.to_nurbs(&over).unwrap());
+        let r = rec(&n, &over_n, 1e-6).unwrap_or_else(|| panic!("{over:?}: None"));
+        check(&n, &over_n, &r, 1e-6);
+        let Surface::Torus(found) = r.surface else {
+            panic!("{over:?}: {:?}", r.surface);
+        };
+        assert_eq!(found.major(), found.minor());
+        assert!((found.major().mm() - 2.5).abs() <= 1e-9, "{found:?}");
+    }
 }
 
 fn same_kind(a: &Surface, b: &Surface) -> bool {

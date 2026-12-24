@@ -56,6 +56,7 @@ use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface, collapses_everywhere};
 
 use crate::blends::{PIN_TANGENCY_DEG, rail_normal, round_radius, rules};
+use crate::capped::RunOn;
 use crate::error::{OffsetError, OffsetSurfaceError, OffsetUnsupported, Part, ShellWhy};
 use crate::faces::offsets_by;
 use crate::join::{Join, Offset, offset_body_by};
@@ -267,7 +268,7 @@ fn everywhere(
 
 /// The faces an inward [`Join::Extend`] offset drops ([`dropped`]), and those of them deleted
 /// in a step of their own before the rest.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Dropped {
     /// Every face dropped.
     pub(crate) faces: BTreeSet<FaceId>,
@@ -279,12 +280,16 @@ pub(crate) struct Dropped {
     /// on another round dropped ([`riding`], a top's rounds over rounded uprights): without it
     /// the uprights end on the top. Decided from the faces up front, not after a refusal.
     pub(crate) first: BTreeSet<FaceId>,
+    /// The body with its open domes run on over the open flats that cut them off
+    /// (`crate::capped`), where there are any: the cavity's source is made from it, open at the
+    /// domes alone.
+    pub(crate) run_on: Option<RunOn>,
 }
 
 impl Dropped {
     /// Whether nothing is dropped.
     pub(crate) fn is_empty(&self) -> bool {
-        self.faces.is_empty()
+        self.faces.is_empty() && self.run_on.is_none()
     }
 }
 
@@ -312,7 +317,11 @@ pub(crate) fn dropped(
     };
     first.extend(riding(body, &faces, cx)?);
     faces.extend(strips);
-    Ok(Dropped { faces, first })
+    Ok(Dropped {
+        faces,
+        first,
+        run_on: None,
+    })
 }
 
 /// The chains of `dropped` that ride on another round of it: one of their rounds turns about a
@@ -407,13 +416,27 @@ fn source_offset(
     offset_source(source, opened, distance, cx)
 }
 
-/// `delete(body, dropped)`, the cavity's source: [`Dropped::first`] deleted first where it is
-/// not empty, then the rest from that body.
+/// `delete(body, dropped)`, the cavity's source: from the body with its domes run on
+/// ([`Dropped::run_on`]) where it has one, [`Dropped::first`] deleted first where it is not
+/// empty, then the rest from that body.
 fn delete(
     body: &Brep,
     dropped: &Dropped,
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
+    if let Some(on) = &dropped.run_on {
+        let rest = Dropped {
+            faces: dropped.faces.clone(),
+            first: dropped.first.clone(),
+            run_on: None,
+        };
+        let ran = Done::new(on.body.clone(), on.changes.clone(), Report::empty(0));
+        if rest.is_empty() {
+            return Ok(ran);
+        }
+        let next = delete(&on.body, &rest, cx)?;
+        return Ok(ran.then(next));
+    }
     if dropped.first.is_empty() {
         let faces: Vec<FaceId> = dropped.faces.iter().copied().collect();
         return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);
@@ -478,7 +501,11 @@ pub(crate) fn hollow_dropped(
     // Each opening must still be a face of the cavity's source, or the shell would seal it
     // (the pin's check after `sharpen_inside_rounds`, #33441: a deletion that takes a round
     // can take the ball where rounds meet with it).
-    let open = openings(&source, opened)?;
+    let mut left = opened.clone();
+    if let Some(on) = &dropped.run_on {
+        left.retain(|f| !on.flats.contains(f));
+    }
+    let open = openings(&source, &left)?;
     // The cavity is the source's offset, so where the source is a rod or a ball its cavity is
     // decided up front as the body's would be (`cavity_gone`; a rod with rounded ends, PF3417).
     if let Some(answer) = decided(
@@ -507,7 +534,20 @@ pub(crate) fn hollow_dropped(
     // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in
     // `offset_dropped`; review 1218zz56).
     other.changes = deleted.then(other.changes, &other.body, |o| o);
-    by_boolean(body, &other, opened, thickness.mm(), Report::empty(0), cx)
+    // Whether a dome run on over its flat meets what the cavity keeps of it is the Boolean's to
+    // find: the cavity's begins above a low cut.
+    let mut on_each_other = opened.clone();
+    if let Some(on) = &dropped.run_on {
+        on_each_other.retain(|f| !on.domes.contains(f));
+    }
+    by_boolean(
+        body,
+        &other,
+        &on_each_other,
+        thickness.mm(),
+        Report::empty(0),
+        cx,
+    )
 }
 
 /// The faces of the cavity's source that `opened`, faces of the body, went to through the

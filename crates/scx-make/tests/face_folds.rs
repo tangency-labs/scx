@@ -8,6 +8,7 @@
 //! `8 t - 16 < 0` at the reflex corner and `16 > 0` at the origin: it folds near `(1,1)`.
 //! For `t` in `(1.6, 2)` the pin's 5 by 5 grid inside the box misses it (row `PF2987`'s
 //! review, F3): at `t = 1.8` the face's normal at uv `(0.99, 0.99)` points down.
+//! Row `PF7027`: so is a curved face whose two sheets lie within the zone of each other.
 
 #![allow(
     clippy::unwrap_used,
@@ -16,10 +17,11 @@
     clippy::float_cmp
 )]
 
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Finding, Scope, Undecided};
 use scx_make::{Bound, EditableError, EditableUnsupported, editable_sheet, nurbs_sheet, sheet};
+use scx_num::budget::Stop;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::powi;
 use scx_num::frame::Frame;
@@ -255,17 +257,114 @@ fn a_trim_that_leaves_the_fold_out_does_not_fold() {
     assert!(!found(&sheet_of(pushed(2.0, false, |p| p), Some(&bx))));
 }
 
-/// A net that is not planar to the zone is not asked: the dart with its reflex corner raised
-/// by a half.
+/// The dart with its reflex corner raised by a half leaves its plane by far more than the zone
+/// where it turns: no part of it lies over another.
 #[test]
-fn a_curved_net_is_not_asked() {
+fn a_dart_raised_at_its_reflex_corner_does_not_fold() {
     let s = bilinear(
         [0.0, 0.0, 1.0],
         [4.0, 0.0, 1.0],
         [0.0, 4.0, 1.0],
         [1.8, 1.8, 1.5],
     );
-    assert!(folds(&sheet_of(s, None), Scope::Full).is_empty());
+    assert!(!found(&sheet_of(s, None)));
+}
+
+/// [`pushed`] with the same point raised by `h` too (row `PF7027`).
+fn raised(s: f64, h: f64) -> NurbsSurface<3> {
+    let raise = |p: [f64; 3]| {
+        let [x, y, z] = p;
+        // the pushed point alone is off the grid of thirds
+        let on = y == 1.0 && x == 2.0 / 3.0 - s;
+        [x, y, if on { z + h } else { z }]
+    };
+    pushed(s, false, raise)
+}
+
+/// A curved top that turns back over itself folds where the two sheets lie within the zone of each
+/// other: raised by 1e-4, the turned part lies 1e-5 or less over the rest beside its turn. Raised by
+/// 1.1 it bends round with room to spare, and at `s = 1.4` nothing turns back. Cut to `u > 0.4`,
+/// past the turn, the first is clean.
+#[test]
+fn a_curved_top_folds_where_it_lies_over_itself() {
+    for s in [1.6, 2.0, 3.0] {
+        assert!(found(&sheet_of(raised(s, 1e-4), None)), "s {s}");
+        assert!(!found(&sheet_of(raised(s, 1.1), None)), "s {s}, room");
+    }
+    assert!(!found(&sheet_of(raised(1.4, 1e-4), None)));
+    let kept = Bound::Box(Extent2d::from_bounds(0.4, 0.1, 0.9, 0.9).unwrap());
+    assert!(!found(&sheet_of(raised(1.6, 1e-4), Some(&kept))));
+}
+
+/// A bicubic net of one span on the unit square, from its control points: `at(i, j, b)`, `b` one at
+/// the inner point `(1, 1)` and zero at the others.
+fn bicubic(at: impl Fn(f64, f64, f64) -> [f64; 3]) -> NurbsSurface<3> {
+    let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = (0..4)
+        .flat_map(|i| (0..4).map(move |j| (i, j)))
+        .map(|(i, j)| {
+            at(
+                f64::from(i),
+                f64::from(j),
+                if (i, j) == (1, 1) { 1.0 } else { 0.0 },
+            )
+        })
+        .collect();
+    NurbsSurface::new(k(), k(), Net::new(4, 4, points).unwrap(), None).unwrap()
+}
+
+/// `(2u - s B, 3v + B/2, 1 + h B)`, `B = B1(u) B1(v)`: past `s = 1.5` it turns back over itself, the
+/// turned part `h` times as far over the rest as `B` says.
+fn leaning(s: f64, h: f64) -> NurbsSurface<3> {
+    bicubic(|i, j, b| [2.0 * i / 3.0 - s * b, j + 0.5 * b, 1.0 + h * b])
+}
+
+/// A fold the check proves is a finding; a sound face it cannot settle is an undecided one and no
+/// finding, in both scopes that ask and in both modes. The two are the same top but for how far the
+/// turned part stands over the rest.
+///
+/// The height tells `B`, and with it `v` and then `u`: neither passes through itself. What counts is
+/// how far beside the turn the two parts stay within the zone, 1e-5. At `v = 1/3`, `s = 2` the turn is
+/// at `u = 0.0657`, with `x'' = 9.6` and `B' = 1` there. Over a step `d` of `u` across the turn the parts
+/// lie `h d` apart at most `x'' (d / 2)^2 / 2` beside it: at `h = 0.02`, `d = 5e-4`, 3e-7, a
+/// thirtieth of the zone, so no disc as wide as the zone is covered twice. At `h = 1e-4`, `d = 0.1`
+/// and that is 0.01, a thousand zones.
+///
+/// A search that settles the sound one is to move it to the clean cases, and another in its place.
+#[test]
+fn a_sound_face_left_undecided_is_told_from_a_fold() {
+    use scx_num::cert::Proofs;
+    let (fold, sound) = (
+        sheet_of(leaning(2.0, 1e-4), None),
+        sheet_of(leaning(2.0, 0.02), None),
+    );
+    let clear = sheet_of(leaning(1.6, 0.02), None);
+    let d = doc();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        for scope in [Scope::Full, Scope::Feature] {
+            let asked = |b: &Brep| {
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+                scx_check::check(b, &mut cx, scope).unwrap()
+            };
+            let name = format!("{proofs:?} {scope:?}");
+            let got = asked(&fold);
+            let on = fold.faces().next().unwrap().id();
+            assert!(
+                matches!(got.list[..], [Finding::FaceFolds { face, .. }] if face == on),
+                "{name}: {:?}",
+                got.list
+            );
+            assert!(got.undecided.is_empty(), "{name}: {:?}", got.undecided);
+            let got = asked(&sound);
+            let on = sound.faces().next().unwrap().id();
+            assert!(got.list.is_empty(), "{name}: {:?}", got.list);
+            assert_eq!(got.undecided, [Undecided::FaceFolds { face: on }], "{name}");
+            assert!(!got.is_clean() && !got.ran_short(), "{name}");
+            assert!(asked(&clear).is_clean(), "{name}");
+        }
+    }
 }
 
 /// The review's repro: the dart's plane face made editable, its Coons patch the bilinear

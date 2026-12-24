@@ -1,0 +1,730 @@
+// Written for solidcorex. Apache-2.0.
+//! A corner where two rounds turn in opposite directions. Removing
+//! either round alone asks for the intersection of its support
+//! with the spline at a pole. Peel the shared end first, then the
+//! other round. Verify the original corner before editing it.
+use super::{
+    BlendWhy, Brep, Carried, Cx, Done, EdgeShape, FaceId, Length, Moves, OffsetError, Picks,
+    Surface, Turn, apply_turn, found, unsupported,
+};
+use crate::direct::stage;
+use scx_num::budget::Budget;
+use scx_num::interval::Ivl;
+use scx_nurbs_surface::ParamAxis;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Corner {
+    pub(super) patch: FaceId,
+    wall: FaceId,
+    first: FaceId,
+    last: FaceId,
+}
+
+fn rails(b: &Brep, id: FaceId) -> Option<[FaceId; 2]> {
+    let f = b.face(id)?;
+    let Surface::Cylinder(_) = f.surface() else {
+        return None;
+    };
+    let mut along = f
+        .uses()
+        .filter(|u| super::super::rules(f.surface(), u.edge().shape()))
+        .flat_map(|u| u.edge().fins())
+        .map(|g| g.face)
+        .filter(|&g| g != id);
+    let pair = [along.next()?, along.next()?];
+    (pair[0] != pair[1]
+        && along.next().is_none()
+        && pair.iter().all(|&g| {
+            b.face(g)
+                .is_some_and(|p| matches!(p.surface(), Surface::Plane(_)))
+        }))
+    .then_some(pair)
+}
+
+fn round(b: &Brep, id: FaceId) -> Option<([FaceId; 2], Length)> {
+    use super::super::{AskSize, Definition, Section, stored};
+    match b.face(id)?.surface() {
+        Surface::Cylinder(c) => Some((rails(b, id)?, c.radius())),
+        Surface::Procedural(p) => {
+            let Definition::Blend(net) = p.definition() else {
+                return None;
+            };
+            let (pair, AskSize::Radius(r), Section::Circle) =
+                stored(b, id, net.base().blend()).ok()??
+            else {
+                return None;
+            };
+            Some((pair, r))
+        }
+        _ => None,
+    }
+}
+
+fn read(b: &Brep, patch: FaceId) -> Option<Corner> {
+    let f = b.face(patch)?;
+    if !matches!(f.surface(), Surface::Nurbs(_)) || f.loops().count() != 1 || f.uses().count() != 4
+    {
+        return None;
+    }
+    let mut wall = None;
+    let mut pole = false;
+    let mut rounds = Vec::new();
+    for u in f.uses() {
+        if matches!(u.edge().shape(), EdgeShape::Collapsed) {
+            if pole {
+                return None;
+            }
+            pole = true;
+            continue;
+        }
+        let other = u.edge().fins().find(|g| g.face != patch)?.face;
+        match b.face(other)?.surface() {
+            Surface::Plane(_) => wall = Some(other),
+            Surface::Cylinder(_) | Surface::Procedural(_) => rounds.push((other, round(b, other)?)),
+            _ => return None,
+        }
+    }
+    let wall = wall?;
+    let &[(a, (ra, r)), (d, (rb, t))] = rounds.as_slice() else {
+        return None;
+    };
+    if !pole || r != t || a == d {
+        return None;
+    }
+    let (first, last) = match (ra.contains(&wall), rb.contains(&wall)) {
+        (true, false) => (a, d),
+        (false, true) => (d, a),
+        _ => return None,
+    };
+    // Only the opposite round may roll on a curved support.
+    if !matches!(b.face(first)?.surface(), Surface::Cylinder(_)) {
+        return None;
+    }
+    ra.iter().any(|id| rb.contains(id)).then_some(Corner {
+        patch,
+        wall,
+        first,
+        last,
+    })
+}
+
+// Do not try to certify a known pole as a continuation of its cylinder.
+// This choice is only available to a caller that reconstructs the
+// complete corner and checks its old shape before applying the edit.
+pub(super) fn candidate(b: &Brep, selected: &[FaceId]) -> Picks {
+    let mut corner = None;
+    // Only a straight contact with a plane can be a rail of this
+    // cylinder. Do not walk the walls of every hole in a picked cap.
+    for &id in selected {
+        let Some(face) = b.face(id) else { continue };
+        if !matches!(face.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        for u in face.uses() {
+            let Some(peer) = u.edge().fins().find(|f| f.face != id) else {
+                continue;
+            };
+            let Some(round) = b.face(peer.face) else {
+                continue;
+            };
+            if !matches!(round.surface(), Surface::Cylinder(_))
+                || !super::super::rules(round.surface(), u.edge().shape())
+                || selected.contains(&round.id())
+            {
+                continue;
+            }
+            for c in round
+                .uses()
+                .flat_map(|u| u.edge().fins())
+                .filter_map(|g| read(b, g.face))
+            {
+                if c.first != round.id()
+                    || !c.rolling(b)
+                    || selected.contains(&c.patch)
+                    || selected.contains(&c.last)
+                {
+                    continue;
+                }
+                let pick = Picks::Corner {
+                    round: c.first,
+                    patch: c.patch,
+                };
+                if corner.is_some_and(|prior| prior != pick) {
+                    return Picks::Not;
+                }
+                corner = Some(pick);
+            }
+        }
+    }
+    corner.unwrap_or(Picks::Not)
+}
+
+/// A selected part of a mixed corner constrains the reconstruction.
+/// Find its contacts from the plane picks before testing any cylinder
+/// for continuation through the singular patch.
+pub(crate) fn named_corner(b: &Brep, faces: &[FaceId]) -> Option<(Vec<FaceId>, Vec<FaceId>)> {
+    if faces.len() < 2
+        || !faces.iter().any(|&id| {
+            b.face(id).is_some_and(|f| {
+                matches!(
+                    f.surface(),
+                    Surface::Nurbs(_) | Surface::Cylinder(_) | Surface::Procedural(_)
+                )
+            })
+        })
+    {
+        return None;
+    }
+    let planes: Vec<_> = faces
+        .iter()
+        .copied()
+        .filter(|&id| {
+            b.face(id)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        })
+        .collect();
+    let Picks::Corner { patch, .. } = candidate(b, &planes) else {
+        return None;
+    };
+    let c = read(b, patch)?;
+    let chosen: Vec<_> = [c.patch, c.first, c.last]
+        .into_iter()
+        .filter(|id| faces.contains(id))
+        .collect();
+    if chosen.is_empty() {
+        return None;
+    }
+    let rest = faces
+        .iter()
+        .copied()
+        .filter(|id| !chosen.contains(id))
+        .collect();
+    Some((chosen, rest))
+}
+
+// A corner must still reach the closing plane. The patch can
+// touch the plane even when individual rows miss it, so only reject
+// a separated convex hull. A changing wall needs the full rebuild.
+pub(crate) fn require_reach(
+    b: &Brep,
+    patch: FaceId,
+    faces: &[FaceId],
+    target: &Surface,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<(), OffsetError> {
+    let Some(c) = read(b, patch) else {
+        return Ok(());
+    };
+    if faces.contains(&c.wall) {
+        return Ok(());
+    }
+    let Some(Surface::Plane(p)) = b.face(c.wall).map(scx_brep::Face::surface) else {
+        return Ok(());
+    };
+    let Surface::Nurbs(net) = target else {
+        return Ok(());
+    };
+    let n = p.frame().z().as_vec();
+    let o = p.frame().origin();
+    // Allow a zone at both the edge and its surface, and another
+    // for the displacement allowed when matching a reconstructed net.
+    let tol = 4. * b.resolution().zone().mm();
+    let mut above = true;
+    let mut below = true;
+    let controls = net.weighted_points().unwrap_or_else(|| net.points());
+    for (i, row) in controls.rows().enumerate() {
+        if cx.stop.is_set() {
+            return Err(OffsetError::Stopped);
+        }
+        let cost = row.len() as u64;
+        if cost > budget.remaining() {
+            return Err(OffsetError::Exhausted);
+        }
+        budget.charge(cost).map_err(|_| OffsetError::Exhausted)?;
+        cx.scratch.note_charged(cost);
+        if net
+            .weights()
+            .is_some_and(|w| w.row(i).is_none_or(|r| r.iter().any(|&v| v != 1.)))
+        {
+            return Ok(());
+        }
+        for &[x, y, z] in row {
+            let d = (Ivl::from(x) - Ivl::from(o.x)) * Ivl::from(n.x)
+                + (Ivl::from(y) - Ivl::from(o.y)) * Ivl::from(n.y)
+                + (Ivl::from(z) - Ivl::from(o.z)) * Ivl::from(n.z);
+            above &= d.lo > tol;
+            below &= d.hi < -tol;
+            if !above && !below {
+                return Ok(());
+            }
+        }
+    }
+    Err(unsupported(patch, BlendWhy::Supports))
+}
+
+// A junction with a pole is reconstructed separately. Prove tangency on
+// both straight rails and check that the opposite end is not a continuation.
+// Testing the pole itself as a two-rail round can spend the whole search
+// on a singular normal field.
+pub(in crate::blends) fn cylinder(
+    b: &Brep,
+    id: FaceId,
+    patch: FaceId,
+    r: Length,
+    cx: &mut Cx<'_>,
+) -> Result<super::super::Read, OffsetError> {
+    use super::super::{AskSize, Section};
+    use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
+    let Some(f) = b.face(id) else { return Ok(None) };
+    let Some(pair) = rails(b, id) else {
+        return Ok(None);
+    };
+    // As in ordinary round recognition, the angle between the two
+    // rails must be less than a half turn. Cylinder u is arc length.
+    let Some(uv) = f.uv_extent() else {
+        return Ok(None);
+    };
+    let width = uv.x_interval().length();
+    let zone = b.resolution().zone().mm();
+    if width <= zone || width + zone >= core::f64::consts::PI * r.mm() {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    for u in f.uses() {
+        if u.edge().fins().any(|g| g.face == patch) {
+            continue;
+        }
+        let rail = super::super::rules(f.surface(), u.edge().shape());
+        let before = budget.used();
+        let kind = tangent_all_along(
+            b,
+            u.record().edge,
+            scx_local::TANGENT_ANGLE,
+            &mut budget,
+            cx.stop,
+        );
+        cx.scratch.note_charged(budget.used() - before);
+        match kind {
+            Ok(Tangency::Tangent { .. }) if rail => {}
+            Ok(Tangency::NotTangent { .. }) if !rail => {}
+            Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+            Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some((pair, AskSize::Radius(r), Section::Circle)))
+}
+
+impl Corner {
+    fn rolling(self, b: &Brep) -> bool {
+        b.face(self.last)
+            .is_some_and(|f| matches!(f.surface(), Surface::Procedural(_)))
+    }
+
+    fn picks(self, b: &Brep) -> Picks {
+        if self.rolling(b) {
+            Picks::Corner {
+                round: self.first,
+                patch: self.patch,
+            }
+        } else {
+            Picks::Not
+        }
+    }
+
+    pub(super) fn restore<K>(self, out: &mut Done<K>) -> Option<FaceId> {
+        let kept = |f| out.changes.faces.kept(f);
+        let mut candidates = out
+            .changes
+            .faces
+            .created
+            .iter()
+            .filter_map(|(id, _)| read(&out.body, *id))
+            .filter(|other| {
+                kept(self.first).contains(&other.first)
+                    && kept(self.last).contains(&other.last)
+                    && kept(self.wall).contains(&other.wall)
+            });
+        let patch = candidates.next()?.patch;
+        if candidates.next().is_some() {
+            return None;
+        }
+        let (_, origins) = out
+            .changes
+            .faces
+            .created
+            .iter_mut()
+            .find(|(f, _)| *f == patch)?;
+        *origins = scx_brep::Origins::new(vec![scx_brep::Origin::Face(self.patch)]);
+        Some(patch)
+    }
+}
+
+// Match spans by a piecewise linear change of parameter. At corresponding
+// parameters each de Boor factor (t-l)/(r-l) changes by at most 2*delta/h:
+// t moves by at most delta, and so does the same convex combination of
+// the two knots. The new denominator is at least the shortest positive
+// new span h. Each layer adds this fraction of the control hull width.
+fn knot_drift(a: &[f64], b: &[f64], degree: usize) -> Option<f64> {
+    if a.len() != b.len() {
+        return None;
+    }
+    if a == b {
+        return Some(0.);
+    }
+    let mut delta = 0_f64;
+    let mut h = f64::INFINITY;
+    for (&x, &y) in a.iter().zip(b) {
+        let d = Ivl::from(x) - Ivl::from(y);
+        if !d.is_finite() {
+            return None;
+        }
+        delta = delta.max(d.hi).max(-d.lo);
+    }
+    for (x, y) in a.windows(2).zip(b.windows(2)) {
+        let ([x0, x1], [y0, y1]) = (x, y) else {
+            return None;
+        };
+        if (x0 == x1) != (y0 == y1) {
+            return None;
+        }
+        if y1 > y0 {
+            h = h.min((Ivl::from(*y1) - Ivl::from(*y0)).lo);
+        }
+    }
+    if !h.is_finite() || h <= 0. {
+        return None;
+    }
+    let drift = Ivl::from(2.) * Ivl::from(degree as f64) * Ivl::from(delta) / Ivl::from(h);
+    drift.is_finite().then_some(drift.hi)
+}
+
+// Compare each coordinate against half the spatial tolerance. Convex
+// interpolation preserves the largest control point displacement.
+pub(crate) fn same_patch(
+    old: &Surface,
+    new: &Surface,
+    tol: f64,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    let (Surface::Nurbs(a), Surface::Nurbs(b)) = (old, new) else {
+        return Ok(false);
+    };
+    if a.points().nrows() != b.points().nrows() || a.points().ncols() != b.points().ncols() {
+        return Ok(false);
+    }
+    if cx.stop.is_set() {
+        return Err(OffsetError::Stopped);
+    }
+    let steps = a.points().points().len() as u64;
+    if steps > budget.remaining() {
+        return Err(OffsetError::Exhausted);
+    }
+    cx.scratch.note_charged(steps);
+    budget.charge(steps).map_err(|_| OffsetError::Exhausted)?;
+    let mut drift = Ivl::from(0.);
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        if a.period(axis).is_some() || b.period(axis).is_some() || a.degree(axis) != b.degree(axis)
+        {
+            return Ok(false);
+        }
+        let Some(d) = knot_drift(a.knots(axis), b.knots(axis), a.degree(axis)) else {
+            return Ok(false);
+        };
+        drift = drift + Ivl::from(d);
+    }
+    if a.weights() != b.weights()
+        || a.weights()
+            .is_some_and(|w| w.points().iter().any(|&v| v != 1.))
+    {
+        return Ok(false);
+    }
+    let net_a = a.weighted_points().unwrap_or_else(|| a.points());
+    let net_b = b.weighted_points().unwrap_or_else(|| b.points());
+    let mut width = 0_f64;
+    let mut displacement = 0_f64;
+    let Some(anchor) = net_b.points().first() else {
+        return Ok(false);
+    };
+    for (row, brow) in net_a.rows().zip(net_b.rows()) {
+        if cx.stop.is_set() {
+            return Err(OffsetError::Stopped);
+        }
+        for (p, q) in row.iter().zip(brow) {
+            for ((x, y), z) in p.iter().zip(q).zip(anchor) {
+                let d = Ivl::from(*x) - Ivl::from(*y);
+                let r = Ivl::from(*y) - Ivl::from(*z);
+                if !d.is_finite() || !r.is_finite() {
+                    return Ok(false);
+                }
+                displacement = displacement.max(d.hi).max(-d.lo);
+                width = width.max(r.hi).max(-r.lo);
+            }
+        }
+    }
+    let bound = Ivl::from(displacement) + drift * Ivl::from(2.) * Ivl::from(width);
+    Ok(bound.is_finite() && bound.hi <= tol * 0.5)
+}
+
+pub(super) fn prepare(
+    body: &Brep,
+    selected: &[FaceId],
+    rounds: &[Carried],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Turn>, OffsetError> {
+    if rounds.len() > 2
+        || rounds.iter().any(|r| {
+            !body.face(r.face).is_some_and(|f| {
+                matches!(f.surface(), Surface::Cylinder(_) | Surface::Procedural(_))
+            })
+        })
+    {
+        return Ok(None);
+    }
+    let mut ends = rounds
+        .iter()
+        .filter_map(|c| body.face(c.face))
+        .flat_map(scx_brep::Face::uses)
+        .flat_map(|u| u.edge().fins())
+        .filter_map(|g| read(body, g.face));
+    let Some(c) = ends.next() else {
+        return Ok(None);
+    };
+    if ends.any(|other| other.patch != c.patch)
+        || [c.first, c.last, c.patch]
+            .iter()
+            .any(|id| selected.contains(id))
+        || rounds.iter().any(|x| x.face != c.first && x.face != c.last)
+    {
+        return Ok(None);
+    }
+    let Some(pair) = rails(body, c.first) else {
+        return Ok(None);
+    };
+    let shared = if pair[0] == c.wall { pair[1] } else { pair[0] };
+    // A pick of the common support already proved both rails.
+    let mut carried = if matches!(rounds, [a, b] if a.face != b.face) {
+        rounds.to_vec()
+    } else {
+        cx.metered(budget, |cx| {
+            found(
+                body,
+                &[(shared, Length::ZERO)],
+                Moves::Turned,
+                (c.picks(body), &std::collections::BTreeSet::new()),
+                cx,
+            )
+        })?
+    };
+    carried.retain(|r| r.face == c.first || r.face == c.last);
+    if carried.len() != 2 {
+        return Ok(None);
+    }
+    for r in &mut carried {
+        r.linked = true;
+    }
+    // Once the two rails are identified this is the only construction.
+    // Never fall back to dropping the spline or a single round.
+    let lost = || unsupported(c.patch, BlendWhy::Chain);
+    // Remove the rolling blend and its pole together. Removing the
+    // cylinder first would intersect its supports with the spline at
+    // the pole. With two cylinders start on the closing plane.
+    let (peel, left) = if c.rolling(body) {
+        (c.last, c.first)
+    } else {
+        (c.first, c.last)
+    };
+    let a = stage(
+        cx,
+        budget,
+        |cx| scx_local::delete_faces(body, &[peel, c.patch], cx).map_err(OffsetError::Local),
+        |d| Some(&d.report),
+    )?;
+    let other = a.changes.faces.kept(left);
+    let [id] = other.as_slice() else {
+        return Err(lost());
+    };
+    let d = stage(
+        cx,
+        budget,
+        |cx| scx_local::delete_faces(&a.body, &[*id], cx).map_err(OffsetError::Local),
+        |d| Some(&d.report),
+    )?;
+    let mut sharp = a.then(d);
+    let before = budget.used();
+    // A sculpted saddle may have the same topology. Recreate it on
+    // the original supports before allowing any edit.
+    let mut proof = cx.metered(budget, |cx| {
+        apply_turn(body, &carried, sharp.clone(), &[c.patch], cx, |_, _| {
+            Ok(None)
+        })
+    })?;
+    let Some(patch) = c.restore(&mut proof) else {
+        return Err(lost());
+    };
+    let (Some(old), Some(new)) = (body.face(c.patch), proof.body.face(patch)) else {
+        return Err(lost());
+    };
+    if !same_patch(
+        old.surface(),
+        new.surface(),
+        body.resolution().zone().mm(),
+        cx,
+        budget,
+    )? {
+        return Err(unsupported(c.patch, BlendWhy::NotExact));
+    }
+    sharp.report = sharp.report.plus_work(budget.used() - before);
+    Ok(Some(Turn {
+        carried,
+        sharp,
+        corner: Some(c),
+    }))
+}
+
+// Re-trimming a rolling fillet can change its parameter range, knots
+// and weights, or reverse its UV axes. For a plane transverse to
+// a cylinder, the signed offsets
+// intersect in a single ellipse. Identical oriented supports and sides
+// therefore fix the rolling circle, including beyond the original trim.
+pub(crate) fn same_roll(a: &Surface, b: &Surface, tol: f64) -> bool {
+    use scx_num::{math::Affine, vector3d::Vec3};
+    use scx_surface::{
+        Definition,
+        blend::{Section, Size},
+    };
+    let (Surface::Procedural(x), Surface::Procedural(y)) = (a, b) else {
+        return false;
+    };
+    let (Definition::Blend(x), Definition::Blend(y)) = (x.definition(), y.definition()) else {
+        return false;
+    };
+    if !(x.bound() <= tol * 0.5 && y.bound() <= tol * 0.5) {
+        return false;
+    }
+    let old = x.base().blend();
+    let new = y.base().blend();
+    let Size::Constant(radius) = old.size() else {
+        return false;
+    };
+    if old.size() != new.size()
+        || old.section() != Section::Circle
+        || new.section() != Section::Circle
+    {
+        return false;
+    }
+    let mut plane = None;
+    let mut cylinder = None;
+    for (p, q) in old.supports().iter().zip(new.supports()) {
+        if p.side() != q.side() || p.lead().is_some() || q.lead().is_some() {
+            return false;
+        }
+        let place = |s: &Surface, t: &Affine| {
+            if !matches!(s, Surface::Plane(_) | Surface::Cylinder(_)) {
+                return None;
+            }
+            // A proper rigid placement carries both the radius and
+            // the signed sides. Compare the supports in world space.
+            if !t.keeps_sizes()
+                || t.apply_vec(Vec3::X)
+                    .cross(t.apply_vec(Vec3::Y))
+                    .dot(t.apply_vec(Vec3::Z))
+                    <= 0.
+            {
+                return None;
+            }
+            s.transformed(t).ok().map(|(surface, _)| surface)
+        };
+        let (Some(s), Some(t)) = (place(p.surface(), x.place()), place(q.surface(), y.place()))
+        else {
+            return false;
+        };
+        match (s, t) {
+            (Surface::Plane(p), Surface::Plane(q)) => plane = Some((p, q)),
+            (Surface::Cylinder(c), Surface::Cylinder(d))
+                if c == d && c.radius().mm() > radius.mm() =>
+            {
+                cylinder = Some(c);
+            }
+            _ => return false,
+        }
+    }
+    let (Some((p, q)), Some(c)) = (plane, cylinder) else {
+        return false;
+    };
+    let z = c.frame().z().as_vec();
+    let dot = |n: Vec3| {
+        Ivl::from(n.x) * Ivl::from(z.x)
+            + Ivl::from(n.y) * Ivl::from(z.y)
+            + Ivl::from(n.z) * Ivl::from(z.z)
+    };
+    let n = p.frame().z().as_vec();
+    let m = q.frame().z().as_vec();
+    let slope = dot(n).hull(dot(m)).mig();
+    if slope <= 0. {
+        return false;
+    }
+    if p == q {
+        return true;
+    }
+
+    // Re-reading a stored frame can change the last bits of its normal.
+    // Bound the displacement over the entire ellipse, not just the trim.
+    // At fixed cylinder azimuth the centre moves only along z. Its axial
+    // height relative to the cylinder origin is at most (span + r)/slope.
+    let component = |d: f64| Ivl::outward_ulp(0., d.abs());
+    let norm = |d: Vec3| component(d.x) + component(d.y) + component(d.z);
+    let r = Ivl::from(radius.mm());
+    let slope = Ivl::from(slope);
+    let span = norm(p.frame().origin() - c.frame().origin()) + Ivl::from(c.radius().mm()) + r;
+    let reach = span + (span + r) / slope;
+    let tilt = norm(n - m);
+    let centre = (norm(p.frame().origin() - q.frame().origin()) + reach * tilt) / slope;
+    // Each section sweeps from the same signed radial direction to
+    // the signed plane normal. Their linear interpolation has length
+    // at least slope/2. Normalizing it costs at most 4/slope in drift.
+    let arc = Ivl::from(4.) * r * tilt / slope;
+    (Ivl::from(x.bound()) + Ivl::from(y.bound()) + centre + arc).hi <= tol
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::{Budget, OffsetError, Surface, same_patch};
+    use scx_brep::{Document, op::PlainCx};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use std::sync::Arc;
+
+    // Equal control points do not guarantee the same surface when
+    // the knot intervals change. Include both roundoff and a real edit.
+    #[test]
+    fn corner_comparison_bounds_motion_of_the_knots() {
+        let surface = |k| {
+            let v = KnotVector::new(2, vec![0., 0., 0., k, 1., 1., 1.]).unwrap();
+            let u = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+            let pts = [0., 1.]
+                .into_iter()
+                .flat_map(|x| [[x, 0., 0.], [x, 1., 1.], [x, 2., -1.], [x, 3., 0.]])
+                .collect();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(u, v, Net::new(2, 4, pts).unwrap(), None).unwrap(),
+            ))
+        };
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mut budget = Budget::unlimited();
+        let old = surface(0.5);
+        let tol = doc.resolution().zone().mm();
+        assert!(same_patch(&old, &surface(0.5_f64.next_up()), tol, cx, &mut budget).unwrap());
+        assert!(!same_patch(&old, &surface(0.49), tol, cx, &mut budget).unwrap());
+        assert!(matches!(
+            same_patch(&old, &old, tol, cx, &mut Budget::new(7)),
+            Err(OffsetError::Exhausted)
+        ));
+    }
+}

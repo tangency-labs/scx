@@ -57,7 +57,12 @@ const FORM: NurbsSurfaceError = NurbsSurfaceError::Defect {
 
 /// The Bezier net of the span from `knots[at]` to `knots[at + 1]` of a line of degree `p`, from
 /// its `p + 1` active values, and whether every combination was a copy.
-fn blossomed(knots: &[f64], p: usize, at: usize, active: &[f64]) -> Option<(Vec<f64>, bool)> {
+pub(super) fn blossomed(
+    knots: &[f64],
+    p: usize,
+    at: usize,
+    active: &[f64],
+) -> Option<(Vec<f64>, bool)> {
     let first = at.checked_sub(p)?;
     let (lo, hi) = (*knots.get(at)?, *knots.get(at + 1)?);
     let mut exact = true;

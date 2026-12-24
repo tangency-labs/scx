@@ -2424,7 +2424,10 @@ fn a_sphere_belt_slid_aslant_is_its_closed_form() {
     // Every finding is a face between two solid cells ([`run_cut`]): the cylinder wall's
     // plane section touches the top disc's rim at the silhouette vertices, held there
     // (row PF2062, an ellipse item).
-    let (out, _undecided) = run_cut(&b, &faces(&[face]), &Motion::Translate(v));
+    let (out, undecided) = run_cut(&b, &faces(&[face]), &Motion::Translate(v));
+    // Rims tangent to the slid face at a vertex the shells share are proved to leave it (PF6988).
+    let touch = |u: &scx_check::Undecided| matches!(u, scx_check::Undecided::ShellsTouch { .. });
+    assert!(!undecided.iter().any(touch), "{undecided:?}");
     let (r, h) = (2.0_f64, 1.0_f64);
     let rho = (r * r - h * h).sqrt();
     let l = v.length();

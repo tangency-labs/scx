@@ -18,13 +18,14 @@ use scx_num::fmath;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_ssi::analytic::{Contact, SharedCrescent, SharedGenerator};
+use scx_ssi::analytic::{SharedCrescent, SharedGenerator};
 use scx_surface::{Contact as HitContact, CurveSurfaceHit, Surface};
 
 use crate::contact::{Touched, pair_accuracy};
 use crate::error::BooleanError;
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side};
+use crate::guard::Seat;
 
 /// Whether `a` and `b` are a cone and a cylinder, either way round.
 pub(crate) fn cone_cylinder(a: &Surface, b: &Surface) -> bool {
@@ -649,30 +650,31 @@ pub(crate) fn spans<'a>(ops: Operands<'_>, ff: &'a FaceFace) -> Vec<Spans<'a>> {
         .iter()
         .filter(|(_, (line, _))| wide(line))
         .filter_map(|(&faces, (line, reach))| {
-            let mut runs: Vec<[f64; 2]> = ff
-                .sections
-                .iter()
-                .filter(|s| s.faces == faces && s.contact == Contact::Tangent)
-                .filter_map(|s| along(line, &s.curve, s.t, *reach))
+            let runs = crate::removed::seats_of(ops, ff, faces)
+                .filter_map(|(_, c, t)| along(line, c, t, *reach))
                 .collect();
-            for l in &ff.lying {
-                let Some(ed) = ops.of(l.side).edge(l.edge) else {
-                    continue;
-                };
-                let [mine, theirs] = match l.side {
-                    Side::A => faces,
-                    Side::B => [faces[1], faces[0]],
-                };
-                if l.face != theirs || !ed.fins().any(|f| f.face == mine) {
-                    continue;
-                }
-                if let scx_brep::EdgeShape::Curve { curve, .. } = ed.shape() {
-                    runs.extend(along(line, curve, l.t, *reach));
-                }
-            }
             let runs = joined(runs, *reach);
             (!runs.is_empty()).then_some(Spans { faces, line, runs })
         })
+        .collect()
+}
+
+/// The contacts of the pair `faces` that lie within the stretch `run` of its shared generator: the
+/// pieces [`spans`] joined into it.
+pub(crate) fn seats(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    faces: [FaceId; 2],
+    run: Extent1d,
+) -> Vec<Seat> {
+    let Some((line, reach)) = ff.crescents.get(&faces) else {
+        return Vec::new();
+    };
+    crate::removed::seats_of(ops, ff, faces)
+        .filter(|(_, c, t)| {
+            along(line, c, *t, *reach).is_some_and(|[lo, hi]| run.min() <= lo && hi <= run.max())
+        })
+        .map(|(s, _, _)| s)
         .collect()
 }
 

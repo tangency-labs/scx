@@ -36,5 +36,9 @@ scx-tess = { path = "../scx-tess" }
 scx-step = { path = "../scx-step" }
 scx-p21 = { path = "../scx-p21" }
 
+[dev-dependencies]
+# A pattern's copies of a moved drafted tool (PF7730).
+scx-prismatic = { path = "../scx-prismatic" }
+
 [lints]
 workspace = true

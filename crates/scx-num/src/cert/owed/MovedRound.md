@@ -10,3 +10,7 @@ where the sampled one stands 4.2e-7 (the table is in research 88, "PF742 as buil
 The rails (the net's rows given as the moved edges) are recorded at their gap from both
 faces read at five points of every piece, never below the fit's aim (row PF2850); owed: that
 gap enclosed (`pcurve_edge_gap`). The round's other edges stand within the zone.
+A constant circle is moved too where it runs over a crease of a wall's offset (row PF7687: a
+net once differentiable at a knot, whose offset's net is only continuous there), as the pin
+moves a round on every wall whose offset is no B-spline (`procedural_offset`,
+`replace_implicit_offsets`); owed the same.

@@ -46,6 +46,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 
+use crate::pole_fault::unfinished;
 use crate::room::Breaker;
 use crate::{Blended, InsertError};
 
@@ -210,7 +211,7 @@ fn alone(body: &Brep, skin: &Skin, regions: &Without, cx: &Cx<'_>) -> Result<Bre
     }
     d.finish(cx.doc)
         .map(|(b, _)| b)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))
+        .map_err(unfinished(cx.doc.resolution()))
 }
 
 /// `None` where `skin` of `body` is proved to lie in the region `on` of `against`; else the point

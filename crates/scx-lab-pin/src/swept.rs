@@ -81,6 +81,21 @@ pub fn placed(pieces: Vec<Piece>, f: &Frame) -> Vec<Curve> {
                     .to_vec(),
                 knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
             },
+            Piece::Conic {
+                start,
+                apex,
+                end,
+                weight,
+            } => Curve::Nurbs {
+                degree: 2,
+                points: [(start, 1.0), (apex, weight), (end, 1.0)]
+                    .map(|(q, h)| {
+                        let [a, b, c] = w(q);
+                        [a, b, c, h]
+                    })
+                    .to_vec(),
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            },
             Piece::Circle { centre, radius } => Curve::Arc {
                 center: w(centre),
                 axis: z,

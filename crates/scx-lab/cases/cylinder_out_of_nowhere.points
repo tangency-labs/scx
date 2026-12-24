@@ -731,7 +731,7 @@ point union_tangent_back_nurbs
   pin {"area":16112.742796224718,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":122893.80098815467}
   expect match
   twin scx PF6548 faces:7/9 right=undecided
-  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and one of them has more faces on the same patches (PF6548, cause not looked at)
+  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; equal merged patch counts, different raw face counts (PF6548, cause not looked at)
 
 point spline_alone
   note Fitted-spline nose (the peer's drawing: a natural cubic spline through the 35 points a fit within 1e-4 mm keeps of the half-round, tan 2.5304e-3 at the junction), no Fillet2: its profile's area x 100, 135707.917113.

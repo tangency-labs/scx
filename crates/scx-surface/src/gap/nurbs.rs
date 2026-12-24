@@ -1166,39 +1166,43 @@ pub(super) fn row_gap(
     if !(dom.min() <= lo && hi <= dom.max()) {
         return None;
     }
-    let row = n.iso(axis, at).ok()?;
-    if row.knot_vector() != c.knot_vector() {
-        return None;
-    }
-    let pairs: Vec<([f64; 3], [f64; 3], f64)> = match (
-        row.weighted_points(),
-        row.weights(),
-        c.weighted_points(),
-        c.weights(),
-    ) {
-        (Some(qw), Some(wq), Some(pw), Some(wp)) => {
-            if wq.len() != wp.len() || wq.iter().zip(wp).any(|(x, y)| x != y || *x <= 0.0) {
-                return None;
-            }
-            qw.iter()
-                .zip(pw)
-                .zip(wq)
-                .map(|((q, p), &w)| (*q, *p, w))
-                .collect()
-        }
-        (None, None, None, None) => row
-            .points()
-            .iter()
-            .zip(c.points())
-            .map(|(q, p)| (*q, *p, 1.0))
-            .collect(),
-        _ => return None,
+    // At a clamped end the iso is exactly the outer control row
+    // or column. Read it in place: extracting the iso would copy
+    // every line of the wall even for an incompatible edge.
+    let free = match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
     };
-    if pairs.len() != c.points().len() {
+    if n.knot_vector(free) != c.knot_vector() {
         return None;
     }
+    let held = if at == a {
+        0
+    } else {
+        kv.point_count().checked_sub(1)?
+    };
     let mut out = 0.0_f64;
-    for (q, p, w) in pairs {
+    for (i, &point) in c.points().iter().enumerate() {
+        let (r, col) = match axis {
+            ParamAxis::U => (held, i),
+            ParamAxis::V => (i, held),
+        };
+        let (q, p, w) = match (
+            n.weighted_points(),
+            n.weights(),
+            c.weighted_points(),
+            c.weights(),
+        ) {
+            (Some(qw), Some(wq), Some(pw), Some(wp)) => {
+                let w = *wq.get(r, col)?;
+                if w != *wp.get(i)? || w <= 0.0 {
+                    return None;
+                }
+                (*qw.get(r, col)?, *pw.get(i)?, w)
+            }
+            (None, None, None, None) => (*n.points().get(r, col)?, point, 1.0),
+            _ => return None,
+        };
         let lift = |x: [f64; 3]| x.map(Ivl::from);
         let g = norm(sub3(lift(q), lift(p))) / Ivl::from(w);
         let x = g.hi;

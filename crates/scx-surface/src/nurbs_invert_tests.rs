@@ -148,6 +148,34 @@ fn a_query_on_16384_patches_reaches_a_handful_and_no_patch_is_nearer() {
     }
 }
 
+/// Proved farther than a distance just under the certified nearest one, never than one just
+/// over it, on every kind of net.
+#[test]
+fn a_point_is_farther_than_just_under_its_distance_and_not_than_just_over() {
+    let stop = Stop::new();
+    let mut rng = Rng::new(0x7134);
+    let mut proved = 0;
+    for n in randoms(0x7134) {
+        for _ in 0..4 {
+            let p = Point3::new(
+                3.0 * rng.next_signed_unit(),
+                3.0 * rng.next_signed_unit(),
+                3.0 * rng.next_signed_unit(),
+            );
+            let budget = &mut Budget::unlimited();
+            let (inv, gap) = invert_gapped(&n, p, None, None, 0.0, budget, &stop).unwrap();
+            let d = inv.foot().distance;
+            if d < 1e-3 {
+                continue;
+            }
+            let near = (d - gap) * (1.0 - 1e-6);
+            proved += usize::from(all_farther_than(&n, p, near, budget, &stop).unwrap());
+            assert!(!all_farther_than(&n, p, d * (1.0 + 1e-9), budget, &stop).unwrap());
+        }
+    }
+    assert!(proved > 200, "{proved}");
+}
+
 /// Row SD157: a search asked to a wider gap (as a gap bracket searched to a width asks)
 /// certifies that gap and no less: nothing of the surface is nearer than its foot less the
 /// gap, its foot is within that gap of the exact search's, and it spends no more units.
@@ -547,4 +575,223 @@ fn a_sampled_foot_of_a_point_on_a_random_surface_misses_no_more_than_the_pins() 
     }
     assert_eq!(total, 4200);
     assert!(off <= 290, "{off} of {total} off the surface");
+}
+
+/// [`all_farther_than`] says yes only of points whose nearest is farther, says it of the plainly
+/// far ones, and on a point of the surface stops at the first point within reach: it costs far
+/// less than the nearest point does.
+#[test]
+fn a_surface_is_told_farther_than_a_distance_at_less_than_its_foots_cost() {
+    let stop = Stop::new();
+    let mut rng = Rng::new(0x7134);
+    let (mut asked, mut far, mut told, mut dear) = (0, 0, 0, [0_u64; 2]);
+    for n in randoms(0x7134) {
+        let (lo, hi) = (n.domain().min(), n.domain().max());
+        for off in [0.0, 0.0, 1e-3, 0.3] {
+            let uv = [
+                lo.x + (hi.x - lo.x) * rng.next_f64(),
+                lo.y + (hi.y - lo.y) * rng.next_f64(),
+            ];
+            let p = Point3::from(n.point(uv, ABOVE).unwrap()) + Vec3::splat(off);
+            let d = 1e-5;
+            let (mut a, mut b) = (Budget::unlimited(), Budget::unlimited());
+            let said = all_farther_than(&n, p, d, &mut a, &stop).unwrap();
+            let (inv, gap) = invert_gapped(&n, p, None, None, 1e-9, &mut b, &stop).unwrap();
+            let nearest = inv.foot().distance;
+            assert!(!said || nearest > d, "{nearest}");
+            if off == 0.0 {
+                assert!(!said);
+                asked += 1;
+                dear = [dear[0] + a.used(), dear[1] + b.used()];
+            } else if nearest - gap > 3.0 * d {
+                far += 1;
+                told += usize::from(said);
+            }
+        }
+    }
+    assert!(asked > 80 && far > 80, "{asked} {far}");
+    assert!(10 * told >= 9 * far, "{told} of {far}");
+    assert!(2 * dear[0] < dear[1], "{dear:?}");
+}
+
+/// A foot [`proved_foot`] gives is the search's, from any start, on every kind of net; and it
+/// gives one for most points beside the last. The search is asked only where there is one to
+/// judge, and to a hundredth of the points' height over the surface: a foot on another
+/// sheet of the surface is off by more.
+#[test]
+fn a_foot_proved_alone_is_the_searched_one() {
+    let stop = Stop::new();
+    let mut rng = Rng::new(0x7135);
+    let (mut near, mut asked) = (0, 0);
+    for n in randoms(0x7135) {
+        let (lo, hi) = (n.domain().min(), n.domain().max());
+        for _ in 0..4 {
+            let budget = &mut Budget::unlimited();
+            let mut at = || {
+                Point2::new(
+                    lo.x + (hi.x - lo.x) * rng.next_f64(),
+                    lo.y + (hi.y - lo.y) * rng.next_f64(),
+                )
+            };
+            let (uv, far) = (at(), at());
+            let on = n.point(uv.to_array(), ABOVE).unwrap();
+            let p = Point3::from(on) + Vec3::splat(1e-7 * rng.next_signed_unit());
+            let close = Point2::new(
+                (uv.x + 1e-3 * (hi.x - lo.x)).min(hi.x),
+                (uv.y - 1e-3 * (hi.y - lo.y)).max(lo.y),
+            );
+            asked += 1;
+            let found = [close, far].map(|from| proved_foot(&n, p, from, budget, &stop).unwrap());
+            near += usize::from(found[0].is_some());
+            if found == [None; 2] {
+                continue;
+            }
+            let (inv, gap) = invert_gapped(&n, p, None, None, 1e-9, budget, &stop).unwrap();
+            let (d, size) = (inv.foot().distance, 1.0 + p.to_vec().length());
+            for got in found.into_iter().flatten() {
+                let q = Point3::from(n.point(got.to_array(), ABOVE).unwrap());
+                let off = (q - p).length();
+                assert!(off <= d + gap + 1e-14 * size, "{off} for {d}");
+            }
+        }
+    }
+    assert!(4 * near > asked, "{near} of {asked}");
+}
+
+/// `(u, v / 2^50, (u - 1/2)^2)` over `[0, 1] x [0, long]`, `2^50` or 1 long in `v`.
+fn long_trough(long: f64) -> NurbsSurface<3> {
+    let around = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let across = KnotVector::new(1, vec![0.0, 0.0, long, long]).unwrap();
+    let points = [[0.0, 0.25], [0.5, -0.25], [1.0, 0.25]]
+        .iter()
+        .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    NurbsSurface::new(around, across, Net::new(3, 2, points).unwrap(), None).unwrap()
+}
+
+/// Newton that stops short of the foot is no proof of it: a long `v` hid the step still to go
+/// in `u`, and the foot came 4.96e-4 off a point ON the surface, its normal turned by 9.7e-4.
+#[test]
+fn a_foot_newton_stopped_short_of_is_not_proved() {
+    let stop = Stop::new();
+    let p = Point3::new(9.0 / 16.0, 0.5, 1.0 / 256.0);
+    for long in [1.0, 1_125_899_906_842_624.0] {
+        let n = long_trough(long);
+        let budget = &mut Budget::unlimited();
+        let truth = Point2::new(9.0 / 16.0, 0.5 * long);
+        let whole = invert(&n, p, None, None, budget, &stop).unwrap().foot().at;
+        assert!((whole.x - truth.x).abs() < 1e-9, "{long}: {whole:?}");
+        for from in [0.5, 9.0 / 16.0] {
+            let from = Point2::new(from, 0.5 * long);
+            let got = proved_foot(&n, p, from, budget, &stop).unwrap();
+            // Short of the foot beside a long `v` there is no answer, and the search is asked.
+            assert!(got.is_some() || (long > 1.0 && from != truth), "{long}");
+            if let Some(at) = got {
+                assert!((at.x - truth.x).abs() < 1e-9, "{long}: {at:?}");
+            }
+        }
+        // the check itself, whatever Newton does: its first step alone, and the foot
+        let short = Point2::new(0.5 + 8.0 / 127.0, 0.5 * long);
+        assert!(!sole_foot(&n, p, short, budget, &stop).unwrap(), "{long}");
+        assert!(sole_foot(&n, p, truth, budget, &stop).unwrap(), "{long}");
+    }
+}
+
+/// Three flat strips, `y` along `v`, through `(-2, 1/16)`, `(2, 1/16)`, `(1, 1/32)` and
+/// `(-2, -1/16)` in `(x, z)`, over the `u` spans `[0, 1, 2, 2 + last]`; with `back`, over their
+/// negatives, the strips in the other order.
+fn strips(last: f64, back: bool) -> NurbsSurface<3> {
+    let end = 2.0 + last;
+    let mut knots = vec![0.0, 0.0, 1.0, 2.0, end, end];
+    let mut rows = [
+        [-2.0, 0.0625],
+        [2.0, 0.0625],
+        [1.0, 0.03125],
+        [-2.0, -0.0625],
+    ];
+    if back {
+        knots = knots.iter().rev().map(|t| -t).collect();
+        rows.reverse();
+    }
+    let along = KnotVector::new(1, knots).unwrap();
+    let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = rows
+        .iter()
+        .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    NurbsSurface::new(along, across, Net::new(4, 2, points).unwrap(), None).unwrap()
+}
+
+/// The foot of `(0, 1/2, 0)` is on the last strip, a third along it, and the first strip has a
+/// local one 1/16 off. Over a span three floating point values long the halving comes down to a
+/// piece with none inside, whose edges are both farther than 1/16: the first strip's was taken
+/// for the only one, with the wrong normal. The foot is the same from either start, whichever
+/// way `u` runs, and over a last span 1 long.
+#[test]
+fn a_foot_between_the_last_two_parameters_of_a_piece_is_not_missed() {
+    let stop = Stop::new();
+    let p = Point3::new(0.0, 0.5, 0.0);
+    let h = 2.0 * f64::EPSILON;
+    for (last, at) in [(3.0 * h, h), (1.0, 1.0 / 3.0)] {
+        for back in [false, true] {
+            let what = format!("{last:e} long, back {back}");
+            let n = strips(last, back);
+            let put = |t: f64| Point2::new(if back { -t } else { t }, 0.5);
+            let (local, truth) = (put(0.5), put(2.0 + at));
+            let budget = &mut Budget::unlimited();
+            let off =
+                |uv: Point2| (Point3::from(n.point(uv.to_array(), ABOVE).unwrap()) - p).length();
+            assert!(off(truth) < 1e-14, "{what}: {}", off(truth));
+            assert_eq!(off(local), 0.0625, "{what}");
+            assert!(!sole_foot(&n, p, local, budget, &stop).unwrap(), "{what}");
+            // Over the short span not even the true foot is proved alone.
+            let alone = sole_foot(&n, p, truth, budget, &stop).unwrap();
+            assert_eq!(alone, last == 1.0, "{what}");
+            let surface = crate::Surface::from(n.clone());
+            for from in [None, Some(local), Some(truth)] {
+                let got = surface.invert_along(p, from, budget, &stop).unwrap();
+                assert!(off(got) < 1e-12, "{what}, {from:?}: {got:?}");
+                assert!((got.x - truth.x).abs() < 1e-9, "{what}, {from:?}: {got:?}");
+            }
+        }
+    }
+}
+
+/// The ends kept for a piece hold where its net ends, however its `lo` and `hi` were rounded:
+/// `[2, 2 + 3 h]`, `h` the spacing there, is halved at `2 + 3/2 h` and its lower half at
+/// `2 + 3/4 h`, which round to `2 + 2 h` and `2 + h`. Exact halvings keep them points.
+#[test]
+fn a_pieces_ends_hold_where_its_net_ends() {
+    let h = 2.0 * f64::EPSILON;
+    let lower = |b: &Piece, ends: Ends| {
+        let parts = b.split().unwrap();
+        let part = parts.iter().find(|q| q.lo == b.lo && q.hi.x < b.hi.x);
+        let part = part.unwrap().clone();
+        (ends.of_part(b, &part), part)
+    };
+    let last = |n: &NurbsSurface<3>| {
+        let patch = n.kept_patch(2).unwrap();
+        let piece = Piece::of_patch(&patch, Point3::new(0.0, 0.5, 0.0)).unwrap();
+        assert_eq!(piece.lo.x, 2.0);
+        (Ends::of_patch(&piece), piece)
+    };
+    let (ends, whole) = last(&strips(3.0 * h, false));
+    let (e1, half) = lower(&whole, ends);
+    assert_eq!(half.hi.x, 2.0 + 2.0 * h);
+    assert_eq!(e1.lo[0], Ivl::new(2.0, 2.0));
+    assert_eq!(e1.hi[0], Ivl::new(2.0 + h, 2.0 + 2.0 * h));
+    // Its lower half ends between 2 + h / 2 and 2 + h, the sums' own rounding outward.
+    let (e2, quarter) = lower(&half, e1);
+    assert_eq!(quarter.hi.x, 2.0 + h);
+    assert!(e2.hi[0].lo <= 2.0 && e2.hi[0].hi >= 2.0 + h, "{e2:?}");
+    assert!(quarter.collapses());
+    // The box to the label alone does not hold the half; one to the enclosure's end does.
+    let to = |t: f64| [Ivl::new(2.0, t), Ivl::new(0.0, 1.0)];
+    assert!(!e1.within(to(2.0 + h)));
+    assert!(e1.within(to(2.0 + 2.0 * h)));
+
+    let (ends, whole) = last(&strips(1.0, false));
+    let (e1, _) = lower(&whole, ends);
+    assert_eq!(e1.hi[0], Ivl::new(2.5, 2.5));
+    assert!(!whole.collapses());
 }

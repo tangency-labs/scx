@@ -56,6 +56,17 @@ fn segments(profile: &Profile) -> Option<Vec<Seg2>> {
                     p2: v(c2),
                     p3: v(end),
                 },
+                Piece::Conic {
+                    start,
+                    apex,
+                    end,
+                    weight,
+                } => Seg2::Conic {
+                    a: v(start),
+                    apex: v(apex),
+                    b: v(end),
+                    w: weight,
+                },
                 Piece::Circle { centre, radius } => Seg2::Arc {
                     center: v(centre),
                     radius,

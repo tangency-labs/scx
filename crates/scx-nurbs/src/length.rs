@@ -68,6 +68,7 @@
 
 use core::cmp::Ordering;
 use core::fmt;
+use std::borrow::Cow;
 use std::collections::BinaryHeap;
 
 use scx_num::certified::gamma;
@@ -76,7 +77,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
 
-use crate::NurbsCurve;
+use crate::{NurbsCurve, weights_near_one};
 
 mod simpson;
 
@@ -321,6 +322,9 @@ fn binom(n: usize, k: usize) -> f64 {
     v
 }
 
+/// `2^64`.
+const FAR: f64 = 18_446_744_073_709_551_616.0;
+
 impl Span {
     /// The knot span of `c` that holds `mid`.
     pub(crate) fn of(c: &NurbsCurve<3>, mid: f64) -> Option<Self> {
@@ -336,7 +340,22 @@ impl Span {
         let first = j.checked_sub(p)?;
         let span = cpts.get(first..=j)?;
         let p0 = *span.first()?;
-        let w_of = |i: usize| weights.map_or(Some(1.0), |w| w.get(first + i).copied());
+        // Products of three weights are taken below, which weights far from 1 put out of range:
+        // those not within `2^64` of it are scaled.
+        let near = match weights {
+            Some(w) => {
+                let w = w.get(first..=j)?;
+                let most = w.iter().copied().fold(0.0, f64::max);
+                let ordinary = (FAR.recip()..=FAR).contains(&most);
+                Some(if ordinary {
+                    Cow::Borrowed(w)
+                } else {
+                    weights_near_one(w)?
+                })
+            }
+            None => None,
+        };
+        let w_of = |i: usize| near.as_ref().map_or(Some(1.0), |w| w.get(i).copied());
         let mut points = Vec::with_capacity(p + 1);
         for (i, q) in span.iter().enumerate() {
             let w = w_of(i)?;

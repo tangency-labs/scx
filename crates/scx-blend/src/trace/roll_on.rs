@@ -991,6 +991,7 @@ fn march_piece(
         proofs: run.proofs(),
         entry: None,
         past: [false, false],
+        creased: None,
     };
 
     // the first station: the same ball as the run's (the round is tangent to the face it
@@ -1218,6 +1219,8 @@ fn march_piece(
             seam_crosses: [None; 2],
             valleys,
             seam_station,
+            sheet_exits: [[None, None], [None, None]],
+            creased: run.creased(),
         },
         whole: free || gone.is_none() || (at.cut.is_some() && gone == Some(swap)),
         left: gone,

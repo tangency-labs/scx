@@ -1147,6 +1147,7 @@ fn group(
         busy: &busy,
         crossed: [false, false],
         mixed: [false, false],
+        gone: [None; 2],
         fills: members.iter().all(|(_, (r, _), _)| r.fills),
         blend: jr.run.blend(),
         tol,
@@ -1204,6 +1205,7 @@ fn group(
             busy: &busy,
             crossed,
             mixed,
+            gone: super::gone_at(turned),
             fills,
             ..on
         };

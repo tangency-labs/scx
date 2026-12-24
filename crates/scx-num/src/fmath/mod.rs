@@ -197,6 +197,19 @@ pub fn sin_cos(x: f64) -> (f64, f64) {
     trig::sin_cos(x)
 }
 
+/// `(sin x, cos x)` of a finite `x`, each as three doubles whose exact sum is within `2^-150` of
+/// it (and is it at zero): for a comparison that a double's rounding leaves open.
+#[must_use]
+pub fn sin_cos_terms(x: f64) -> ([f64; 3], [f64; 3]) {
+    if x == 0.0 {
+        return ([0.0; 3], [1.0, 0.0, 0.0]);
+    }
+    (
+        accurate::sin_quadrant_terms(x, 0),
+        accurate::sin_quadrant_terms(x, 1),
+    )
+}
+
 /// The sine of an angle in degrees, exact at every multiple of 90 and correctly rounded
 /// elsewhere (see the `degrees` module's notes).
 #[inline]

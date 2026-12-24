@@ -15,11 +15,11 @@
 //! |---|---|
 //! | `bridge::bridge`, `bridge::section`, `third_derivative` | [`boundary_patch`] over [`scx_make::section_blend`] (replaced by scx design, MK12: the skin along the stations, `Edge::Held` Hermite ends, instead of a cubic through each station's cross-section Bézier) |
 //! | `bridge::Frame` | [`scx_make::SectionFrame`] |
-//! | `bridge::frames`, `frames_across`, `frames_on`, `Support`, `shape` | [`scx_make::section_frames`] (`Leave::Along`), [`scx_make::section_frames_across`] (`Leave::Across`, the unaligned blend's) and [`scx_make::section_frames_outward`] (duplicate: the frame reading exists in `MK12b`) |
+//! | `bridge::frames`, `frames_across`, `frames_on`, `Support`, `shape` | [`scx_make::section_frames`] (`Leave::Along`), [`scx_make::section_frames_across`] (`Leave::Across`), both read along a chain with corners by [`scx_make::ChainLine`], and [`scx_make::section_frames_outward`] (duplicate: the frame reading exists in `MK12b`) |
 //! | `bridge::chain`, `ChainLine` stations | the caller's `EdgeId` chain, [`scx_make::section_frames`] stations (the pin picked edges by points: app level) |
-//! | `bridge::pair_with` | `pair` (private): the pin's pairing rule over stations |
-//! | `bridge::support_faces` (a face per edge) | [`scx_make::section_frames`]'s one support face bounding every chain edge (partial: a chain along several faces is Open) |
-//! | `bridge::blend_between` | [`blend_between`] and [`stitch_blend`] |
+//! | `bridge::pair_with` | `cuts` and `least_start` (private): the pin's rule for the way round and the start, moved between the stations; corners pair in order, which the pin does not see |
+//! | `bridge::support_faces` (a face per edge) | [`scx_make::ChainLine::new`]: one face bounding every chain edge where it holds enough of the direction, else a face per edge |
+//! | `bridge::blend_between` | [`blend_between`] (a face a run between corners, where the pin's one face strays from the edges beside them) and [`stitch_blend`] |
 //! | `bridge::bridge_round` (closed) | [`scx_make::section_blend_closed`]: the periodic cubic along closed chains (#3458) |
 //! | `bridge::boundary_gap` | [`boundary_gap`]: the certified distance both ways between the chains and the blend surface's boundary rows, not the pin's 257 samples; [`blend_between`] refines its stations until it is within the zone, else refuses [`BridgeError::GapPastZone`], and [`stitch_blend`] sews within it, unpadded (row PF3068) |
 //! | `boundary::boundary_patch`, `check_input`, `boundary_length` | [`boundary_patch`] (whole) |
@@ -32,25 +32,26 @@
 //!
 //! Every surface is the core's, certified to its stations ([`Bridged::through`]); only a loft
 //! held against a face owes a proof ([`Owed::BoundaryContinuity`](scx_num::cert::Owed::BoundaryContinuity), its continuity is the
-//! fit's at samples). The pairing of two closed chains is a choice
-//! among stations, not an accuracy.
+//! fit's at samples). The pairing of two closed chains is a choice,
+//! not an accuracy.
 
 use core::fmt;
 
+use scx_bodyq::edge_closest_point;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_curve::plane_of::plane_of;
 use scx_make::{
-    AcrossFace, BlendError, Blended, EndOrder, Made, MakeError, PatchError, PatchSide,
-    SectionFrame, SheetBlendError, nurbs_sheet, section_blend, section_blend_closed,
-    section_frames, section_frames_across,
+    AcrossFace, BlendError, Blended, ChainLine, ChainPoint, CornerLeave, EndOrder, Leave, Made,
+    MakeError, PatchError, PatchSide, SectionFrame, SheetBlendError, nurbs_sheet, section_blend,
+    section_blend_closed,
 };
 
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Basis;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
-use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -72,6 +73,12 @@ pub const CORNER_TURN: f64 = 0.0175;
 /// The share of the direction towards the other boundary a support face must hold at a
 /// chain's edge (the pin's `support_faces` threshold).
 pub const MIN_IN_PLANE: f64 = 0.2;
+
+/// The most steps a ring's start is moved in between its stations.
+const START_STEPS: usize = 40;
+/// How closely that start is found, as a share of the stations' spacing: where a cost smooth
+/// near its least stops telling nearby starts apart (the pin's `f64::EPSILON.sqrt()`).
+const START_SHARE: f64 = 1.5e-8;
 
 /// What a bridge or boundary construction refuses, as data.
 #[derive(Debug, Clone, PartialEq)]
@@ -207,6 +214,34 @@ pub enum BridgeError {
         /// How far the curve turns there, in radians.
         turn: f64,
     },
+    /// A blend between chains cannot leave a corner of one of them ([`blend_between`]).
+    ChainCorner {
+        /// The chain: 0 the first, 1 the second.
+        side: usize,
+        /// The edges that meet there, the one before and the one after.
+        edges: Option<[EdgeId; 2]>,
+        /// The corner.
+        at: Point3,
+        /// Why.
+        fault: CornerFault,
+    },
+    /// Two places where a blend's faces end lie within the zone of each other on one chain, so
+    /// the face between them has no run there ([`blend_between`]): a very short edge between two
+    /// corners stands against a shorter chain.
+    ShortRun {
+        /// The chain: 0 the first, 1 the second.
+        side: usize,
+        /// Where the face would start on it.
+        at: Point3,
+        /// The arc length between the two places.
+        length: Length,
+    },
+    /// The work of pairing the chains' corners ran out of budget.
+    Exhausted(Exhausted),
+    /// The caller stopped the pairing of the chains' corners.
+    Stopped(Stopped),
+    /// The foot of a [`ChainSide::seam`] point on its chain could not be found.
+    Seam(Box<scx_bodyq::BodyqError>),
     /// The plane loop of a network with a flat corner bounds no region.
     Region(CurveRegionsError),
     /// The input is valid and this build does not make it; names the pin's case.
@@ -223,6 +258,8 @@ pub enum BridgeError {
     Stitch(StitchError),
     /// A distance between the blend's boundary and its chain could not be bounded.
     Gap(GapError),
+    /// The point of a blend's boundary nearest its chain's vertex could not be found.
+    Foot(scx_curve::CurveError),
     /// A boundary row of the blend's surface could not be read.
     Row(scx_nurbs_surface::NurbsSurfaceError),
     /// A curve fit through points failed.
@@ -253,9 +290,13 @@ impl BridgeError {
             Self::Make(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
             Self::Gap(e) => e.kind(),
+            Self::Seam(e) => e.kind(),
+            Self::Foot(e) => e.kind(),
             Self::Row(e) => e.kind(),
             Self::Fit(e) => e.kind(),
             Self::Region(e) => e.kind(),
+            Self::Exhausted(e) => e.kind(),
+            Self::Stopped(e) => e.kind(),
             _ => ErrorKind::Refused,
         }
     }
@@ -358,6 +399,36 @@ impl fmt::Display for BridgeError {
                 at.y,
                 at.z
             ),
+            Self::ChainCorner {
+                side, at, fault, ..
+            } => write!(
+                f,
+                "the blend cannot leave the corner of the {} boundary at ({}, {}, {}): {}",
+                if *side == 0 { "first" } else { "second" },
+                at.x,
+                at.y,
+                at.z,
+                match fault {
+                    CornerFault::NoDirection =>
+                        "no direction there leaves both of its edges along their faces",
+                    CornerFault::Curvature =>
+                        "the faces beside its edges are tangent there and curve differently, so no \
+                         edge holds that continuity against both",
+                }
+            ),
+            Self::ShortRun { side, at, length } => write!(
+                f,
+                "two ends of the blend's faces come out {} mm apart on the {} boundary at \
+                 ({}, {}, {}), too close for a face between them",
+                length.mm(),
+                if *side == 0 { "first" } else { "second" },
+                at.x,
+                at.y,
+                at.z
+            ),
+            Self::Exhausted(e) => write!(f, "the pairing of the chains' corners: {e}"),
+            Self::Stopped(e) => write!(f, "the pairing of the chains' corners: {e}"),
+            Self::Seam(e) => write!(f, "the seam point's foot on its chain: {e}"),
             Self::Region(e) => write!(f, "the plane loop: {e}"),
             Self::Unsupported(u) => write!(f, "not built: {u}"),
             Self::Frames(e) => write!(f, "the chain's frames: {e}"),
@@ -366,6 +437,7 @@ impl fmt::Display for BridgeError {
             Self::Make(e) => write!(f, "the sheet: {e}"),
             Self::Stitch(e) => write!(f, "the stitch: {e}"),
             Self::Gap(e) => write!(f, "the blend's boundary gap: {e}"),
+            Self::Foot(e) => write!(f, "the blend's boundary beside a vertex: {e}"),
             Self::Row(e) => write!(f, "the blend's boundary row: {e}"),
             Self::Fit(e) => write!(f, "the fit: {e}"),
         }
@@ -382,6 +454,16 @@ impl From<BlendError> for BridgeError {
 impl From<MakeError> for BridgeError {
     fn from(e: MakeError) -> Self {
         Self::Make(e)
+    }
+}
+impl From<Exhausted> for BridgeError {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+impl From<Stopped> for BridgeError {
+    fn from(e: Stopped) -> Self {
+        Self::Stopped(e)
     }
 }
 impl From<SheetBlendError> for BridgeError {
@@ -568,188 +650,781 @@ pub struct ChainSide<'a> {
     pub seam: Option<Point3>,
 }
 
+/// What an end of a blend's face is on one of the two chains ([`BetweenFace::ends`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaceEnd {
+    /// The open chain's end.
+    ChainEnd,
+    /// A corner of the chain: the next face starts there, across an edge that is a crease.
+    Corner,
+    /// The chain runs on smoothly and its partner turns a corner: the next face starts there,
+    /// and the edge between them is no crease on this side.
+    Smooth,
+    /// The face runs round the whole ring onto itself, without a crease.
+    Round,
+}
+
+/// One face of a blend between two chains: the blend over a run of each chain that turns no
+/// corner.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct BetweenFace {
+    /// The sheet and its bounds: the first chain's run at `u = 0`, the second's at `u = 1`.
+    pub blend: Bridged,
+    /// The stations it took along the runs: the caller's count shared out by length, or more
+    /// where the blend's boundaries strayed past the zone from the chains between them.
+    pub stations: usize,
+    /// How far its boundaries stray from their runs, both ways (as [`boundary_gap`]).
+    pub gap: Bracket,
+    /// The edges of each chain it runs along, in the order it runs (`v` rising). An edge split
+    /// between two faces is in both.
+    pub edges: [Vec<EdgeId>; 2],
+    /// On each chain, what the face's ends `v = 0` and `v = 1` are.
+    pub ends: [[FaceEnd; 2]; 2],
+}
+
 /// A blend between two edge chains.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Between {
-    /// The blend sheet and its bounds.
-    pub blend: Bridged,
+    /// Its faces in the order they run along the chains, each sharing the edge at its `v = 1`
+    /// with the next (round a ring, the last with the first): one where neither chain turns a
+    /// corner.
+    pub faces: Vec<BetweenFace>,
     /// Whether the chains are closed.
     pub closed: bool,
-    /// The stations the blend took along the chains: the caller's count, or more where the
-    /// blend's boundaries strayed past the zone from the chains between them.
-    pub stations: usize,
-    /// How far the blend's boundaries stray from the chains, both ways ([`boundary_gap`],
+    /// The largest of the faces' gaps to their own runs of the chains ([`BetweenFace::gap`],
     /// certified): decided within the document's zone, or not where the stations could not
-    /// bring it within (a chain with a corner, which a fit through stations overshoots by
-    /// about their spacing), and then [`stitch_blend`] refuses it.
+    /// bring it within, and then [`stitch_blend`] refuses it.
     pub gap: Bracket,
 }
 
-fn middle(frames: &[SectionFrame], closed: bool) -> Option<Point3> {
-    let n = frames.len();
+/// Why a blend cannot leave a chain's corner ([`BridgeError::ChainCorner`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CornerFault {
+    /// No direction there leaves both edges the way the blend goes: the edges' support faces
+    /// meet in a line along or behind an edge, or the edges' own directions are opposed.
+    NoDirection,
+    /// The support faces are tangent there with different curvatures (or changes of curvature),
+    /// so no edge holds the order asked against both.
+    Curvature,
+}
+
+fn middle(points: &[Point3], closed: bool) -> Option<Point3> {
+    let n = points.len();
     if !closed {
-        let (a, b) = (frames.get((n - 1) / 2)?, frames.get(n / 2)?);
+        let (a, b) = (points.get((n - 1) / 2)?, points.get(n / 2)?);
         return Some(Point3::new(
-            0.5 * (a.p.x + b.p.x),
-            0.5 * (a.p.y + b.p.y),
-            0.5 * (a.p.z + b.p.z),
+            0.5 * (a.x + b.x),
+            0.5 * (a.y + b.y),
+            0.5 * (a.z + b.z),
         ));
     }
-    // a closed chain's middle is its centroid: the stations are even in arc length, the last
-    // is the first again
-    let ring = frames.get(..n.saturating_sub(1))?;
+    // a closed chain's middle is its centroid: the last station is the first again
+    let ring = points.get(..n.saturating_sub(1))?;
     #[allow(clippy::cast_precision_loss)]
     let k = ring.len() as f64;
     let sum = ring
         .iter()
-        .fold([0.0; 3], |s, f| [s[0] + f.p.x, s[1] + f.p.y, s[2] + f.p.z]);
+        .fold([0.0; 3], |s, p| [s[0] + p.x, s[1] + p.y, s[2] + p.z]);
     Some(Point3::new(sum[0] / k, sum[1] / k, sum[2] / k))
 }
 
 /// The vector area of a closed ring of points (half the sum of the cross products of
 /// neighbours about the first point).
-fn loop_area(ring: &[SectionFrame]) -> Vec3 {
-    let Some(o) = ring.first().map(|f| f.p) else {
+fn loop_area(ring: &[Point3]) -> Vec3 {
+    let Some(&o) = ring.first() else {
         return Vec3::new(0.0, 0.0, 0.0);
     };
     let mut sum = Vec3::new(0.0, 0.0, 0.0);
     for w in ring.windows(2) {
         if let [a, b] = w {
-            sum += (a.p - o).cross(b.p - o);
+            sum += (*a - o).cross(*b - o);
         }
     }
     sum * 0.5
 }
 
-fn nearest(frames: &[SectionFrame], p: Point3) -> usize {
-    frames
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| a.p.distance(p).total_cmp(&b.p.distance(p)))
-        .map_or(0, |(i, _)| i)
+/// The one of a pair, a value for each chain, that is chain `i`'s: 0 the first's.
+const fn of<T>(pair: &[T; 2], i: usize) -> &T {
+    let [first, second] = pair;
+    if i == 0 { first } else { second }
 }
 
-/// A chain's stations as an ordered ring (closed) or run (open), put to start at `seam` and
-/// run the way `backwards` says.
-fn arranged(
-    frames: &[SectionFrame],
-    closed: bool,
-    start: usize,
+/// Where a blend starts on a chain and which way it runs along it.
+#[derive(Debug, Clone, Copy)]
+struct Way {
+    from: ChainPoint,
     backwards: bool,
-) -> Vec<SectionFrame> {
-    if !closed {
-        let mut out = frames.to_vec();
-        if backwards {
-            out.reverse();
+}
+
+/// A place where one face of the blend ends and the next starts: a point of each chain, and
+/// whether each is a corner of it.
+#[derive(Debug, Clone, Copy)]
+struct Cut {
+    at: [ChainPoint; 2],
+    corner: [bool; 2],
+}
+
+/// The foot of `p` on the chain ([`scx_bodyq::edge_closest_point`] over its edges), or the
+/// chain's vertex within the zone of it.
+fn foot(
+    line: &ChainLine<'_>,
+    side: &ChainSide<'_>,
+    p: Point3,
+    cx: &Cx<'_>,
+) -> Result<ChainPoint, BridgeError> {
+    let mut budget = cx.budget();
+    let mut best: Option<(f64, usize, f64)> = None;
+    for (i, &e) in side.chain.iter().enumerate() {
+        let c = edge_closest_point(side.body, e, p, &mut budget, cx.stop)
+            .map_err(|e| BridgeError::Seam(Box::new(e)))?;
+        if best.is_none_or(|(d, ..)| c.distance.mm() < d) {
+            best = Some((c.distance.mm(), i, c.parameter));
         }
-        return out;
     }
-    let ring: Vec<SectionFrame> = frames
-        .get(..frames.len().saturating_sub(1))
-        .map_or_else(Vec::new, <[SectionFrame]>::to_vec);
-    let n = ring.len();
-    let mut out: Vec<SectionFrame> = (0..n)
-        .filter_map(|k| {
-            let i = if backwards {
-                (start + n - k % n) % n
+    let (_, edge, t) = best.ok_or(BridgeError::Coincide)?;
+    Ok(line.on_edge(edge, t)?)
+}
+
+/// `count` points of even arc length over the whole chain, the way it runs, each with the
+/// chain's unit tangent that way. Round a closed chain the last is the first again.
+fn along(line: &ChainLine<'_>, way: Way, count: usize) -> Result<Vec<(Point3, Vec3)>, BridgeError> {
+    let sign = if way.backwards { -1.0 } else { 1.0 };
+    (0..count)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)] // a count of stations
+            let f = if line.closed() && i + 1 == count {
+                0.0
             } else {
-                (start + k) % n
+                i as f64 / (count - 1) as f64
             };
-            ring.get(i).copied()
+            let (p, t) = line.moving(way.from.along() + sign * line.length() * f)?;
+            Ok((p, t * sign))
         })
-        .collect();
-    if let Some(first) = out.first().copied() {
-        out.push(first);
+        .collect()
+}
+
+/// The point `share` of the chain's whole length on from where it starts, the way it runs, as it
+/// stands ([`settle`] puts it on a vertex beside it).
+fn shared(line: &ChainLine<'_>, way: Way, share: f64) -> Result<ChainPoint, BridgeError> {
+    let d = line.length() * share;
+    let s = way.from.along() + if way.backwards { -d } else { d };
+    Ok(line.exactly(s)?)
+}
+
+/// Whether the second ring runs against the first: by their area vectors, or `None` where they
+/// stand almost at right angles and those cannot say (the pin's `pair_with`).
+fn against(a: &[(Point3, Vec3)], b: &[(Point3, Vec3)]) -> Option<bool> {
+    let ring = |s: &[(Point3, Vec3)]| {
+        let points: Vec<Point3> = s.iter().rev().skip(1).rev().map(|(p, _)| *p).collect();
+        loop_area(&points)
+    };
+    let (area_a, area_b) = (ring(a), ring(b));
+    let agree = area_a.dot(area_b);
+    (agree.abs() > 0.2 * area_a.length() * area_b.length()).then_some(agree < 0.0)
+}
+
+/// The start on the second ring that puts its stations closest to the first's `a`, over the
+/// `ways` round it (the pin's `pair_with`): the best of the starts at its own stations, then
+/// moved between them to where the summed distance is least, by its derivative along the ring.
+fn least_start(
+    a: &[(Point3, Vec3)],
+    line: &ChainLine<'_>,
+    ways: &[bool],
+) -> Result<Way, BridgeError> {
+    let from = line.start()?;
+    let n = a.len() - 1;
+    let mut best = (f64::INFINITY, 0usize, false);
+    for &backwards in ways {
+        let ring = along(line, Way { from, backwards }, a.len())?;
+        for s in 0..n {
+            let c: f64 = (0..n)
+                .filter_map(|k| Some(a.get(k)?.0.distance(ring.get((s + k) % n)?.0)))
+                .sum();
+            if c < best.0 {
+                best = (c, s, backwards);
+            }
+        }
     }
+    let (_, s, backwards) = best;
+    #[allow(clippy::cast_precision_loss)] // a count of stations
+    let step = line.length() / n as f64;
+    #[allow(clippy::cast_precision_loss)]
+    let at = {
+        let d = step * s as f64;
+        from.along() + if backwards { -d } else { d }
+    };
+    // the summed distance's derivative with the start moved `d` the way the ring runs
+    let slope = |d: f64| -> Result<f64, BridgeError> {
+        let from = at + if backwards { -d } else { d };
+        let sign = if backwards { -1.0 } else { 1.0 };
+        let mut sum = 0.0;
+        for (k, (p, _)) in a.iter().take(n).enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let (q, t) = line.moving(from + sign * step * k as f64)?;
+            sum += (q - *p).normalized().map_or(0.0, |u| u.dot(t)) * sign;
+        }
+        Ok(sum)
+    };
+    // perf: the start is moved between the stations, up to `START_STEPS` reads of the ring (the
+    // pin's own narrowing takes about 40)
+    let (mut lo, mut hi) = (-step, step);
+    let (mut below, mut above) = (slope(lo)?, slope(hi)?);
+    let mut d = 0.0;
+    for _ in 0..START_STEPS {
+        let g = slope(d)?;
+        if g > 0.0 {
+            (hi, above) = (d, g);
+        } else if g < 0.0 {
+            (lo, below) = (d, g);
+        } else {
+            break;
+        }
+        if hi - lo <= START_SHARE * step {
+            break;
+        }
+        // the secant's zero where it falls inside, held off the ends so both close in
+        let secant = lo - below * (hi - lo) / (above - below);
+        let room = 0.01 * (hi - lo);
+        d = if secant.is_finite() && below < 0.0 && above > 0.0 {
+            secant.clamp(lo + room, hi - room)
+        } else {
+            0.5 * (lo + hi)
+        };
+    }
+    Ok(Way {
+        from: line.at(at + if backwards { -d } else { d })?,
+        backwards,
+    })
+}
+
+/// The corners of a chain in the order a way runs over them, from where it starts.
+fn in_order(line: &ChainLine<'_>, way: Way, corners: &[ChainPoint]) -> Vec<ChainPoint> {
+    let on = |c: &ChainPoint| {
+        if *c == way.from {
+            0.0
+        } else {
+            line.between(&way.from, c, way.backwards)
+        }
+    };
+    let mut out = corners.to_vec();
+    out.sort_by(|x, y| on(x).total_cmp(&on(y)));
     out
 }
 
-fn cost(a: &[SectionFrame], b: &[SectionFrame]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x.p.distance(y.p)).sum()
-}
+/// How many pairs of corners a unit of the budget reads: a pair is one distance and one
+/// comparison, some nanoseconds against a unit's microsecond ([`Budget`]).
+const PAIRS_A_UNIT: usize = 128;
 
-/// The second chain's stations arranged to pair with the first's station by station (the
-/// pin's `pair_with`, on the stations: an open chain runs from the end `seam` is nearer, or
-/// else the way that puts its ends nearer their partners; a closed chain runs round the same
-/// way as the first by their area vectors, the nearer pairing where they stand almost at
-/// right angles, from the station nearest `seam` or else the start that puts each station
-/// closest to its partner).
-fn pair(
-    a: &[SectionFrame],
-    b: &[SectionFrame],
-    closed: bool,
-    seam: Option<Point3>,
-) -> Vec<SectionFrame> {
-    if !closed {
-        let backwards = match seam {
-            Some(p) => nearest(b, p) > b.len() / 2,
-            None => cost(a, &arranged(b, false, 0, true)) < cost(a, &arranged(b, false, 0, false)),
-        };
-        return arranged(b, false, 0, backwards);
+/// Which of `many` each of `few` pairs with, in order, at the least summed distance; with
+/// `first`, the first of `few` with the first of `many`. As many of each pair one to one.
+///
+/// # Errors
+///
+/// [`BridgeError::Exhausted`] and [`BridgeError::Stopped`], both asked before any of the work, the stop
+/// again a row.
+fn matched(
+    few: &[ChainPoint],
+    many: &[ChainPoint],
+    first: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(f64, Vec<usize>), BridgeError> {
+    stop.check()?;
+    let equal = few.len() == many.len();
+    let pairs = if equal {
+        few.len()
+    } else {
+        few.len().saturating_mul(many.len())
+    };
+    budget.charge(u64::try_from(pairs.div_ceil(PAIRS_A_UNIT)).unwrap_or(u64::MAX))?;
+    if equal {
+        let sum = (few.iter().zip(many))
+            .map(|(a, b)| a.point().distance(b.point()))
+            .sum();
+        return Ok((sum, (0..few.len()).collect()));
     }
-    let ring_a = a.get(..a.len().saturating_sub(1)).unwrap_or_default();
-    let ring_b = b.get(..b.len().saturating_sub(1)).unwrap_or_default();
-    let (area_a, area_b) = (loop_area(ring_a), loop_area(ring_b));
-    let agree = area_a.dot(area_b);
-    let sure = agree.abs() > 0.2 * area_a.length() * area_b.length();
-    let starts = ring_b.len();
-    let best = |directions: &[bool]| {
-        let mut best = (0usize, false, f64::INFINITY);
-        for &backwards in directions {
-            for s in 0..starts {
-                let c = cost(a, &arranged(b, true, s, backwards));
-                if c < best.2 {
-                    best = (s, backwards, c);
-                }
+    // costs[j]: the least sum for the `few` read so far with the last of them on many[j];
+    // partners: for each of `few`, the partner of the one before it at that sum
+    let mut costs: Vec<f64> = Vec::new();
+    let mut partners: Vec<Vec<usize>> = Vec::with_capacity(few.len());
+    for (i, a) in few.iter().enumerate() {
+        stop.check()?;
+        // the least of the row before over the places before `j`, the first of equals
+        let mut least = (f64::INFINITY, 0);
+        let mut before = Vec::with_capacity(many.len());
+        let mut row = Vec::with_capacity(many.len());
+        for (j, b) in many.iter().enumerate() {
+            let (cost, k) = match i {
+                0 if first && j > 0 => (f64::INFINITY, 0),
+                0 => (0.0, 0),
+                _ => least,
+            };
+            row.push(cost + a.point().distance(b.point()));
+            before.push(k);
+            if let Some(&c) = costs.get(j)
+                && c < least.0
+            {
+                least = (c, j);
             }
         }
-        (best.0, best.1)
-    };
-    let (start, backwards) = if sure {
-        let backwards = agree < 0.0;
-        match seam {
-            Some(p) => (nearest(ring_b, p), backwards),
-            None => (best(&[backwards]).0, backwards),
+        costs = row;
+        partners.push(before);
+    }
+    let (cost, mut j) = costs
+        .iter()
+        .enumerate()
+        .map(|(j, &c)| (c, j))
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .unwrap_or((0.0, 0));
+    let mut out = Vec::with_capacity(few.len());
+    for before in partners.iter().rev() {
+        out.push(j);
+        j = before.get(j).copied().unwrap_or(0);
+    }
+    out.reverse();
+    Ok((cost, out))
+}
+
+fn nearest(points: &[ChainPoint], p: Point3) -> Option<usize> {
+    points
+        .iter()
+        .enumerate()
+        .min_by(|(_, x), (_, y)| x.point().distance(p).total_cmp(&y.point().distance(p)))
+        .map(|(i, _)| i)
+}
+
+/// Puts each cut's point that is no corner on the chain's vertex within the zone of it, except
+/// where a cut next to it stands at that vertex too: two places apart are not made one, so each
+/// keeps its own.
+fn settle(lines: [&ChainLine<'_>; 2], cuts: &mut [Cut]) -> Result<(), BridgeError> {
+    let n = cuts.len();
+    for (i, line) in lines.into_iter().enumerate() {
+        let set = cuts
+            .iter()
+            .map(|c| {
+                let at = *of(&c.at, i);
+                Ok(if *of(&c.corner, i) {
+                    at
+                } else {
+                    line.settled(at)?
+                })
+            })
+            .collect::<Result<Vec<_>, BridgeError>>()?;
+        for (k, (cut, vertex)) in cuts.iter_mut().zip(&set).enumerate() {
+            let round = |edge: usize| line.closed().then_some(edge);
+            let before = k.checked_sub(1).or_else(|| round(n - 1));
+            let after = if k + 1 < n { Some(k + 1) } else { round(0) };
+            let shared = [before, after]
+                .into_iter()
+                .flatten()
+                .any(|o| o != k && set.get(o) == Some(vertex));
+            if !shared {
+                let [first, second] = &mut cut.at;
+                *(if i == 0 { first } else { second }) = *vertex;
+            }
         }
-    } else {
-        let (s, backwards) = best(&[false, true]);
-        (seam.map_or(s, |p| nearest(ring_b, p)), backwards)
+    }
+    Ok(())
+}
+
+/// Checks that the cuts' runs cover each chain once: measured from the first cut the way the
+/// blend runs, each stands more than the zone past the one before, and round a ring the first
+/// again more than the zone past the last. Only the sole cut of a ring runs the whole way round
+/// to itself.
+fn once_round(
+    lines: [&ChainLine<'_>; 2],
+    backwards: [bool; 2],
+    cuts: &[Cut],
+    zone: f64,
+) -> Result<(), BridgeError> {
+    let n = cuts.len();
+    let Some(first) = cuts.first() else {
+        return Err(BridgeError::Coincide);
     };
-    arranged(b, true, start, backwards)
+    for (i, line) in lines.into_iter().enumerate() {
+        let way =
+            |from: &Cut, to: &Cut| line.between(of(&from.at, i), of(&to.at, i), *of(&backwards, i));
+        let mut from = (first, 0.0);
+        let ring = line.closed().then_some((first, line.length()));
+        for to in (cuts.iter().skip(1).map(|c| (c, way(first, c)))).chain(ring) {
+            let run = way(from.0, to.0);
+            // two cuts a whole turn apart are as close as two at one place
+            let apart = if line.closed() && n > 1 {
+                run.min(line.length() - run)
+            } else {
+                run
+            };
+            if apart <= zone || to.1 - from.1 <= zone {
+                return Err(BridgeError::ShortRun {
+                    side: i,
+                    at: of(&from.0.at, i).point(),
+                    length: Length::from_mm(apart),
+                });
+            }
+            from = to;
+        }
+    }
+    Ok(())
+}
+
+/// Two chains' corners in the order the blend runs over them, and which pair, as places in each.
+type Paired = ([Vec<ChainPoint>; 2], Vec<[usize; 2]>);
+
+/// Where the blend's faces end: at every corner of either chain, in order, with the partner of
+/// each on the other chain. Corners pair in order; where one chain turns more of them than the
+/// other, those left over stand against the point at the same share of the way between the
+/// paired ones either side. An open blend's two ends are its first and last cuts. A ring with
+/// no corner on either chain has one cut, where its one face starts.
+fn cuts(
+    lines: [&ChainLine<'_>; 2],
+    sides: [&ChainSide<'_>; 2],
+    samples: usize,
+    cx: &Cx<'_>,
+) -> Result<([bool; 2], Vec<Cut>), BridgeError> {
+    let [a, b] = lines;
+    let closed = a.closed();
+    let corners = [a.corners()?, b.corners()?];
+    let seams = [
+        sides[0]
+            .seam
+            .map(|p| foot(a, sides[0], p, cx))
+            .transpose()?,
+        sides[1]
+            .seam
+            .map(|p| foot(b, sides[1], p, cx))
+            .transpose()?,
+    ];
+    if !closed {
+        // an open chain runs from the end its seam is nearer
+        let from_end = |line: &ChainLine<'_>, at: ChainPoint| at.along() > 0.5 * line.length();
+        let way = |line: &ChainLine<'_>, backwards: bool| -> Result<Way, BridgeError> {
+            let from = if backwards {
+                line.end()?
+            } else {
+                line.start()?
+            };
+            Ok(Way { from, backwards })
+        };
+        let wa = way(a, seams[0].is_some_and(|s| from_end(a, s)))?;
+        let wb = if let Some(s) = seams[1] {
+            way(b, from_end(b, s))?
+        } else {
+            let stations = along(a, wa, samples)?;
+            let cost = |w: Way| -> Result<f64, BridgeError> {
+                Ok(stations
+                    .iter()
+                    .zip(along(b, w, samples)?)
+                    .map(|(p, q)| p.0.distance(q.0))
+                    .sum())
+            };
+            let (on, back) = (way(b, false)?, way(b, true)?);
+            if cost(back)? < cost(on)? { back } else { on }
+        };
+        let ends = |line: &ChainLine<'_>, w: Way| -> Result<[ChainPoint; 2], BridgeError> {
+            let (s, e) = (line.start()?, line.end()?);
+            Ok(if w.backwards { [e, s] } else { [s, e] })
+        };
+        let (ea, eb) = (ends(a, wa)?, ends(b, wb)?);
+        let ordered = [in_order(a, wa, &corners[0]), in_order(b, wb, &corners[1])];
+        let pairs = pairs_of(&ordered, false, &mut cx.budget(), cx.stop)?.1;
+        let mut out = vec![Cut {
+            at: [ea[0], eb[0]],
+            corner: [false; 2],
+        }];
+        let mut before = [None; 2];
+        for p in pairs {
+            let at = [ordered[0].get(p[0]), ordered[1].get(p[1])];
+            let (Some(&x), Some(&y)) = (at[0], at[1]) else {
+                return Err(BridgeError::Coincide);
+            };
+            between_pairs(
+                lines,
+                [wa, wb],
+                &ordered,
+                before,
+                p.map(Some),
+                [x, y],
+                &mut out,
+            )?;
+            out.push(Cut {
+                at: [x, y],
+                corner: [true; 2],
+            });
+            before = p.map(Some);
+        }
+        between_pairs(
+            lines,
+            [wa, wb],
+            &ordered,
+            before,
+            [None; 2],
+            [ea[1], eb[1]],
+            &mut out,
+        )?;
+        out.push(Cut {
+            at: [ea[1], eb[1]],
+            corner: [false; 2],
+        });
+        return Ok(([wa.backwards, wb.backwards], out));
+    }
+    let start = a.start()?;
+    let wa = Way {
+        from: seams[0].unwrap_or(start),
+        backwards: false,
+    };
+    let stations = along(a, wa, samples)?;
+    let from = b.start()?;
+    let sure = against(
+        &stations,
+        &along(
+            b,
+            Way {
+                from,
+                backwards: false,
+            },
+            samples,
+        )?,
+    );
+    let ways: &[bool] = match sure {
+        Some(false) => &[false],
+        Some(true) => &[true],
+        None => &[false, true],
+    };
+    if corners.iter().any(Vec::is_empty) {
+        // no corner to pair: the rings run from one pair of points, each as long as it is
+        let wb = match (seams[1], sure) {
+            (Some(from), Some(backwards)) => Way { from, backwards },
+            (seam, _) => {
+                let w = least_start(&stations, b, ways)?;
+                Way {
+                    from: seam.unwrap_or(w.from),
+                    ..w
+                }
+            }
+        };
+        let back = [false, wb.backwards];
+        let w = [wa, wb];
+        let mut out = Vec::new();
+        for (i, own) in corners.iter().enumerate() {
+            let (line, way, other, partner) = (
+                *of(&lines, i),
+                *of(&w, i),
+                *of(&lines, 1 - i),
+                *of(&w, 1 - i),
+            );
+            for c in in_order(line, way, own) {
+                let share = if c == way.from {
+                    0.0
+                } else {
+                    line.between(&way.from, &c, way.backwards) / line.length()
+                };
+                let q = shared(other, partner, share)?;
+                out.push(Cut {
+                    at: if i == 0 { [c, q] } else { [q, c] },
+                    corner: [i == 0, i == 1],
+                });
+            }
+        }
+        if out.is_empty() {
+            out.push(Cut {
+                at: [wa.from, wb.from],
+                corner: [false; 2],
+            });
+        }
+        return Ok((back, out));
+    }
+    // the first chain's faces start at its corner nearest its pick, or its first
+    let first = sides[0]
+        .seam
+        .and_then(|p| nearest(&corners[0], p))
+        .and_then(|i| corners[0].get(i).copied())
+        .or_else(|| corners[0].first().copied())
+        .ok_or(BridgeError::Coincide)?;
+    let wa = Way {
+        from: first,
+        backwards: false,
+    };
+    let ca = in_order(a, wa, &corners[0]);
+    // one budget for every turn of the order
+    let mut budget = cx.budget();
+    let mut best: Option<(f64, Way, Paired)> = None;
+    for &backwards in ways {
+        let picked = sides[1].seam.and_then(|p| nearest(&corners[1], p));
+        // a pick on the second chain pairs its corner with the first chain's start; otherwise
+        // every turn of the corners' order is tried. The fewer keep their order from a start
+        // and the more are turned past it.
+        let turned = |line: &ChainLine<'_>, all: &[ChainPoint], back: bool, i: usize| {
+            all.get(i).map(|&from| {
+                let w = Way {
+                    from,
+                    backwards: back,
+                };
+                (w, in_order(line, w, all))
+            })
+        };
+        let starts: Vec<(usize, usize)> = match picked {
+            Some(j) => vec![(0, j)],
+            None if ca.len() <= corners[1].len() => (0..corners[1].len()).map(|j| (0, j)).collect(),
+            None => (0..ca.len()).map(|i| (i, 0)).collect(),
+        };
+        for (i, j) in starts {
+            let (Some((_, oa)), Some((wb, ob))) = (
+                turned(a, &ca, false, i),
+                turned(b, &corners[1], backwards, j),
+            ) else {
+                continue;
+            };
+            let ordered = [oa, ob];
+            let (cost, pairs) = pairs_of(&ordered, true, &mut budget, cx.stop)?;
+            // a tie, within the zone, keeps the first
+            if best
+                .as_ref()
+                .is_none_or(|(c, ..)| cost < c - cx.doc.resolution().zone().mm())
+            {
+                best = Some((cost, wb, (ordered, pairs)));
+            }
+        }
+    }
+    let (_, wb, (ordered, pairs)) = best.ok_or(BridgeError::Coincide)?;
+    let mut out = Vec::new();
+    let place = |p: [usize; 2]| -> Result<[ChainPoint; 2], BridgeError> {
+        match (ordered[0].get(p[0]), ordered[1].get(p[1])) {
+            (Some(&x), Some(&y)) => Ok([x, y]),
+            _ => Err(BridgeError::Coincide),
+        }
+    };
+    let home = pairs.first().copied().ok_or(BridgeError::Coincide)?;
+    for (k, &p) in pairs.iter().enumerate() {
+        out.push(Cut {
+            at: place(p)?,
+            corner: [true; 2],
+        });
+        let (to, next) = match pairs.get(k + 1) {
+            Some(&n) => (place(n)?, n.map(Some)),
+            None => (place(home)?, [None; 2]),
+        };
+        between_pairs(lines, [wa, wb], &ordered, p.map(Some), next, to, &mut out)?;
+    }
+    if let Some(i) = out.iter().position(|c| c.at[0] == first) {
+        out.rotate_left(i);
+    }
+    Ok(([false, wb.backwards], out))
+}
+
+/// The corners of two chains paired in order, all of the chain with fewer, as places in each
+/// ([`matched`]).
+fn pairs_of(
+    ordered: &[Vec<ChainPoint>; 2],
+    first: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(f64, Vec<[usize; 2]>), BridgeError> {
+    let [a, b] = ordered;
+    Ok(if a.len() <= b.len() {
+        let (c, m) = matched(a, b, first, budget, stop)?;
+        (c, m.into_iter().enumerate().map(|(i, j)| [i, j]).collect())
+    } else {
+        let (c, m) = matched(b, a, first, budget, stop)?;
+        (c, m.into_iter().enumerate().map(|(j, i)| [i, j]).collect())
+    })
+}
+
+/// The cuts at the corners left over between two paired places: `before` and `next` the pairs
+/// either side (`None`: the chain's end, or round a ring its first pair again), the last cut
+/// of `out` being the one before and `to` the points after.
+fn between_pairs(
+    lines: [&ChainLine<'_>; 2],
+    ways: [Way; 2],
+    ordered: &[Vec<ChainPoint>; 2],
+    before: [Option<usize>; 2],
+    next: [Option<usize>; 2],
+    to: [ChainPoint; 2],
+    out: &mut Vec<Cut>,
+) -> Result<(), BridgeError> {
+    let from = out.last().ok_or(BridgeError::Coincide)?.at;
+    for i in 0..2 {
+        let (line, way) = (*of(&lines, i), *of(&ways, i));
+        let other = *of(&lines, 1 - i);
+        let whole = line.between(of(&from, i), of(&to, i), way.backwards);
+        let theirs = other.between(of(&from, 1 - i), of(&to, 1 - i), of(&ways, 1 - i).backwards);
+        let skip = of(&before, i).map_or(0, |k| k + 1);
+        let stop = of(&next, i).unwrap_or_else(|| of(ordered, i).len());
+        for &c in of(ordered, i).iter().take(stop).skip(skip) {
+            let share = line.between(of(&from, i), &c, way.backwards) / whole;
+            let q = shared(
+                other,
+                Way {
+                    from: *of(&from, 1 - i),
+                    backwards: of(&ways, 1 - i).backwards,
+                },
+                share * theirs / other.length(),
+            )?;
+            out.push(Cut {
+                at: if i == 0 { [c, q] } else { [q, c] },
+                corner: [i == 0, i == 1],
+            });
+        }
+    }
+    Ok(())
 }
 
 /// A blend between two chains of edges of two bodies (the pin's `blend_between`): each side
 /// leaves the face its chain bounds, repeating that face up to its requested continuity, and
 /// the two sides blend station to station. Each side leaves its face square to the chain, on
-/// the side towards the other chain's middle ([`scx_make::section_frames_across`]), so the
+/// the side towards the other chain's middle ([`Leave::Across`]), so the
 /// blend carries the face on past its edge and its ends meet faces that run square to the
 /// chains without a corner; a side given an `align` point leaves towards it instead, projected
-/// into the face ([`scx_make::section_frames`]). The support face's tangent plane must hold at
-/// least [`MIN_IN_PLANE`] of the direction towards the other chain (or the `align` point).
-/// Two closed chains pair from their seams, or by the pairing that keeps the blend from
-/// twisting, and their blend is closed along the chains without a crease at its seam
-/// ([`scx_make::section_blend_closed`]); a closed chain does not blend to an open one.
+/// into the face ([`Leave::Along`]). The support face's tangent plane must hold at
+/// least [`MIN_IN_PLANE`] of the direction towards the other chain (or the `align` point): one
+/// face that bounds the whole chain and does, or each edge's own that holds most of it.
 ///
-/// The stations are even in arc length along each chain; a closed chain's seam and pairing
-/// are chosen among them (the pin refines the start continuously between stations).
+/// **Corners.** The blend is one face between two chains that turn no corner (a run of tangent
+/// lines and arcs, a round rim), closed along closed chains without a crease at its seam
+/// ([`scx_make::section_blend_closed`]). At every corner of either chain it breaks into
+/// another face, each a blend over its own run with a station exactly at the corner
+/// (rows PF3349, PF7323). The corners pair in order; one with no partner stands against a point
+/// at the same share of the way on the other chain, where the faces meet without a crease on
+/// that side ([`BetweenFace::ends`]); that point is the other chain's vertex where one lies
+/// within the zone of it and no other face ends there. The faces cover each chain once: two that
+/// would end within the zone of each other on one are refused before anything is fitted
+/// ([`BridgeError::ShortRun`]). Two neighbours share the edge that leaves the corner:
+/// along the line both support faces continue in, or the mitre of the two edges' own
+/// directions where the support is one plane ([`ChainLine::corner`]); a corner with no such
+/// direction is refused by name ([`BridgeError::ChainCorner`]). The pin fits one cubic past the
+/// corners, which strays from the edges beside each (by 0.33 mm round a 40 mm square at its
+/// 41 stations), and
+/// closes the difference by sewing within it.
 ///
-/// The blend passes through its stations only, so between them its boundaries stray from a
-/// curved chain (a rim of radius 25 at the pin's 41 stations by 2 to 5 zones). Where the
-/// certified gap ([`boundary_gap`]) is past the document's zone, the stations are refined
-/// before the blend is given back (as a tessellation refines to its stated bound): their
-/// spacing is divided by the fourth root of the gap over the zone, rounded up, since a
-/// cubic fit through even stations strays as the fourth power of their spacing; each step is
-/// decided by the certified gap of the blend it read, up to [`BETWEEN_STATIONS`]'s most (row
-/// PF3068). A gap still past the zone there (a chain with a corner), or undecided at it, is
-/// given back in [`Between::gap`] with the blend, as the pin gives its blend at its count;
-/// [`stitch_blend`] refuses to sew it. The pin keeps its count and sews within the gap it
-/// samples.
+/// **Pairing.** A closed chain does not blend to an open one. Two rings run the same way round
+/// by their area vectors, or the nearer way where those stand almost at right angles. With no
+/// corner on either they start at the [`ChainSide::seam`] points' feet, a station there; a side
+/// with none starts at its chain's start, the second where the stations stand closest to the
+/// first's (moved between its own stations, as the pin moves it). Where only one ring turns
+/// corners its faces still end at them, so the two starts say which point of the smooth ring
+/// goes with which of the other, and need not be stations themselves. With corners on both, a
+/// picked point says only which corner is meant, and otherwise the pairing of least summed
+/// distance is taken. An open chain runs from the end its seam is nearer.
+///
+/// **Stations** are even in arc length along each run, the caller's count shared out by length
+/// with at least five a run. The blend passes through its stations only, so between them its
+/// boundaries stray from a curved chain (a rim of radius 25 at the pin's 41 stations by 2 to 5
+/// zones). Where a face's certified gap ([`boundary_gap`]) is past the document's zone, its
+/// stations are refined before the blend is given back (as a tessellation refines to its stated
+/// bound): their spacing is divided by the fourth root of the gap over the zone, rounded up,
+/// since a cubic fit through even stations strays as the fourth power of their spacing; each
+/// step is decided by the certified gap of the blend it read, up to [`BETWEEN_STATIONS`]'s most
+/// (row PF3068). A gap still past the zone there, or undecided at it, is given back in
+/// [`Between::gap`] with the blend, as the pin gives its blend at its count; [`stitch_blend`]
+/// refuses to sew it. The pin keeps its count and sews within the gap it samples.
 ///
 /// # Errors
 ///
 /// [`BridgeError`]: the stations count, `align` and `seam`, chains of different closure, the
-/// chains' frames, the blend's and the sheet's refusals, and [`boundary_gap`]'s.
+/// chains' frames, a face with no run on one chain, a corner no blend leaves, a pairing stopped
+/// or out of budget, the blend's and the sheet's refusals, and
+/// [`boundary_gap`]'s.
 pub fn blend_between(
     a: &ChainSide<'_>,
     b: &ChainSide<'_>,
@@ -765,154 +1440,237 @@ pub fn blend_between(
             return Err(BridgeError::AlignSeam);
         }
     }
-    let zone = cx.doc.resolution().zone().mm();
-    let most = *BETWEEN_STATIONS.end();
-    let mut stations = samples;
-    let mut corner = None;
-    loop {
-        let (blended, closed) = blend_at(a, b, crown, stations)?;
-        let gap = boundary_gap(a, b, &blended.surface, cx)?;
-        // a chain that turns a corner is overshot there by about the stations' spacing, which
-        // no count brings within the zone: it is not refined
-        let corner =
-            *corner.get_or_insert_with(|| turns_corner(a, closed) || turns_corner(b, closed));
-        // decided within the zone; or past it at the most stations or at a corner, or within
-        // `NEAR` of the zone undecided: the blend as it stands, its gap recorded
-        // ([`stitch_blend`] refuses to sew it)
-        if gap.exceeds(zone) != Some(true) || stations >= most || corner {
-            return Ok(Between {
-                blend: sheet(blended, cx),
-                closed,
-                stations,
-                gap,
-            });
-        }
-        // perf: a blend refined past its stations is fitted and its gap read again (SD393)
-        // A fit of degree p through even stations strays as the (p + 1)th power of their
-        // spacing, so the spacing is divided by the (p + 1)th root of how far past the zone
-        // the gap is at least, rounded up. The gap is decided past the zone, so the root is
-        // past 1 and its ceiling at least 2, except where it rounds to 1 for a gap within an
-        // ulp or so of the zone: at least halved, so every step takes more stations.
-        let p = blended.surface.degree(ParamAxis::V);
-        #[allow(clippy::cast_precision_loss)]
-        let root = scx_num::fmath::powf(gap.lower() / zone, 1.0 / (p + 1) as f64);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let split = root.ceil().clamp(2.0, most as f64) as usize;
-        // an open chain's stations stay where they were, more between them; at the most the
-        // count is clamped and they move (each blend is fitted afresh)
-        stations = ((stations - 1) * split + 1).min(most);
-    }
-}
-
-/// Whether `side`'s chain turns a corner where one of its edges meets the next (and, `closed`,
-/// where its last meets its first): the two edges' tangents at their nearest ends, enclosed,
-/// are proved not parallel (their cross product's enclosure holds no zero in some axis). A
-/// joint the enclosures do not prove a corner is read as smooth, and [`blend_between`] then
-/// refines it, each step decided by the certified gap as everywhere else. Corners inside one
-/// edge's curve are not read here.
-fn turns_corner(side: &ChainSide<'_>, closed: bool) -> bool {
-    let shape = |e: EdgeId| match side.body.edge(e).map(scx_brep::Edge::shape) {
-        Some(EdgeShape::Curve { curve, interval }) => Some((curve, *interval)),
-        _ => None,
-    };
-    let ends = |c: &Curve, over: Extent1d| {
-        [
-            (c.point(over.min()), over.min(), Approach::Above),
-            (c.point(over.max()), over.max(), Approach::Below),
-        ]
-    };
-    let mut joints: Vec<(EdgeId, EdgeId)> = side
-        .chain
+    let (line_a, line_b) = chain_lines(a, b, samples, cx)?;
+    let (lines, sides) = ([&line_a, &line_b], [a, b]);
+    let closed = line_a.closed();
+    let (backwards, mut cuts) = cuts(lines, sides, samples, cx)?;
+    settle(lines, &mut cuts)?;
+    once_round(lines, backwards, &cuts, cx.doc.resolution().zone().mm())?;
+    let round = closed && cuts.iter().all(|c| c.corner == [false; 2]);
+    let leaves = cuts
         .iter()
-        .copied()
-        .zip(side.chain.iter().skip(1).copied())
-        .collect();
-    if let (true, [first, .., last]) = (closed, side.chain) {
-        joints.push((*last, *first));
+        .map(|c| corner_leaves(lines, sides, c, cx))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut runs: Vec<(usize, usize)> = (1..cuts.len()).map(|k| (k - 1, k)).collect();
+    if closed {
+        runs.push((cuts.len() - 1, 0));
     }
-    joints.into_iter().any(|(e, f)| {
-        let (Some((c, co)), Some((d, dover))) = (shape(e), shape(f)) else {
-            return false;
+    let mut faces = Vec::with_capacity(runs.len());
+    for (from, to) in runs {
+        let (Some(c0), Some(c1), Some(l0), Some(l1)) = (
+            cuts.get(from),
+            cuts.get(to),
+            leaves.get(from),
+            leaves.get(to),
+        ) else {
+            return Err(BridgeError::Coincide);
         };
-        let mut best = (
-            f64::INFINITY,
-            (0.0, Approach::Above),
-            (0.0, Approach::Above),
-        );
-        for (p, t, at) in ends(c, co) {
-            for (q, s, bt) in ends(d, dover) {
-                let gap = p.distance(q);
-                if gap < best.0 {
-                    best = (gap, (t, at), (s, bt));
-                }
-            }
-        }
-        let (_, (t, at), (s, bt)) = best;
-        let u = c.jet_over::<Ivl, 1>(Ivl::from(t), at).d[0];
-        let w = d.jet_over::<Ivl, 1>(Ivl::from(s), bt).d[0];
-        let x = u.cross(w);
-        [x.x, x.y, x.z].iter().any(|k| k.lo > 0.0 || k.hi < 0.0)
+        let end = |c: &Cut, i: usize| match (round, c.corner) {
+            (true, _) => FaceEnd::Round,
+            (_, [false, false]) => FaceEnd::ChainEnd,
+            (_, corner) if *of(&corner, i) => FaceEnd::Corner,
+            _ => FaceEnd::Smooth,
+        };
+        let run = Run {
+            lines,
+            backwards,
+            from: c0.at,
+            to: c1.at,
+            leaves: [
+                [l0[0].as_ref(), l1[0].as_ref()],
+                [l0[1].as_ref(), l1[1].as_ref()],
+            ],
+            round,
+        };
+        let ends = [[end(c0, 0), end(c1, 0)], [end(c0, 1), end(c1, 1)]];
+        faces.push(run.face([a.order, b.order], crown, samples, ends, cx)?);
+    }
+    let worst = faces.iter().fold((0.0_f64, 0.0_f64), |w, f| {
+        (w.0.max(f.gap.lower()), w.1.max(f.gap.upper()))
+    });
+    Ok(Between {
+        faces,
+        closed,
+        gap: Bracket::new(worst.0, worst.1).ok_or(BridgeError::Coincide)?,
     })
 }
 
-/// [`blend_between`]'s blend at `samples` stations, its input checked, and whether the
-/// chains are closed.
-fn blend_at(
-    a: &ChainSide<'_>,
-    b: &ChainSide<'_>,
-    crown: [f64; 2],
+/// The two chains read by arc length, each leaving towards the other's middle or its own
+/// `align` point.
+fn chain_lines<'b>(
+    a: &ChainSide<'b>,
+    b: &ChainSide<'b>,
     samples: usize,
-) -> Result<(Blended, bool), BridgeError> {
+    cx: &Cx<'_>,
+) -> Result<(ChainLine<'b>, ChainLine<'b>), BridgeError> {
     // the chains' own points, for their closure and middles: the leave directions need them
     // before the frames can be read
-    let (pa, closed_a) = chain_points(a.body, a.chain, samples)?;
+    let (pa, closed) = chain_points(a.body, a.chain, samples)?;
     let (pb, closed_b) = chain_points(b.body, b.chain, samples)?;
-    if closed_a != closed_b {
+    if closed != closed_b {
         return Err(BridgeError::ClosedOpen);
     }
-    let closed = closed_a;
-    let mid = |p: &[Point3]| -> Option<Point3> {
-        let fs: Vec<SectionFrame> = p.iter().copied().map(SectionFrame::at).collect();
-        middle(&fs, closed)
-    };
     let (ma, mb) = (
-        mid(&pa).ok_or(BridgeError::Coincide)?,
-        mid(&pb).ok_or(BridgeError::Coincide)?,
+        middle(&pa, closed).ok_or(BridgeError::Coincide)?,
+        middle(&pb, closed).ok_or(BridgeError::Coincide)?,
     );
-    let leave_of =
-        |own: Point3, other: Point3, align: Option<Point3>| -> Result<Vec3, BridgeError> {
-            match align {
-                Some(p) => (p - own)
-                    .normalized()
-                    .map(Vec3::from)
-                    .ok_or(BridgeError::AlignSeam),
-                None => (other - own)
-                    .normalized()
-                    .map(Vec3::from)
-                    .ok_or(BridgeError::Coincide),
-            }
+    let line = |s: &ChainSide<'b>, own: Point3, other: Point3| {
+        // the pin's `Leave::Along` for an aligned side, `Leave::Across` otherwise
+        let (to, how, none) = match s.align {
+            Some(p) => (p, Leave::Along, BridgeError::AlignSeam),
+            None => (other, Leave::Across, BridgeError::Coincide),
         };
-    let (la, lb) = (leave_of(ma, mb, a.align)?, leave_of(mb, ma, b.align)?);
-    // the pin's `Leave::Along` for an aligned side, `Leave::Across` otherwise
-    let frames = |s: &ChainSide<'_>, leave: Vec3| match s.align {
-        Some(_) => section_frames(s.body, s.chain, leave, samples, MIN_IN_PLANE),
-        None => section_frames_across(s.body, s.chain, leave, samples, MIN_IN_PLANE),
+        let toward = (to - own).normalized().map(Vec3::from).ok_or(none)?;
+        let res = cx.doc.resolution();
+        ChainLine::new(s.body, s.chain, closed, toward, how, MIN_IN_PLANE, res)
+            .map_err(BridgeError::Frames)
     };
-    let (fa, fb) = (frames(a, la)?, frames(b, lb)?);
-    let (start_a, back_a) = match (a.seam, closed) {
-        (Some(p), true) => (nearest(&fa, p), false),
-        (Some(p), false) => (0, nearest(&fa, p) > fa.len() / 2),
-        (None, _) => (0, false),
-    };
-    let fa = arranged(&fa, closed, start_a, back_a);
-    let fb = pair(&fa, &fb, closed, b.seam);
-    let orders = [a.order, b.order];
-    let blended = if closed {
-        section_blend_closed(&[fa, fb], orders, crown)?
-    } else {
-        section_blend(&[fa, fb], orders, crown)?
-    };
-    Ok((blended, closed))
+    Ok((line(a, ma, mb)?, line(b, mb, ma)?))
+}
+
+/// How the blend leaves each chain at a cut that is a corner of it.
+fn corner_leaves(
+    lines: [&ChainLine<'_>; 2],
+    sides: [&ChainSide<'_>; 2],
+    cut: &Cut,
+    cx: &Cx<'_>,
+) -> Result<[Option<CornerLeave>; 2], BridgeError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let chord = cut.at[0].point().distance(cut.at[1].point());
+    let mut out = [None; 2];
+    for (i, leave) in out.iter_mut().enumerate() {
+        // a side held in position only takes no direction there
+        if !*of(&cut.corner, i) || of(&sides, i).order == EndOrder::G0 {
+            continue;
+        }
+        let at = of(&cut.at, i);
+        let refuse = |fault: CornerFault| BridgeError::ChainCorner {
+            side: i,
+            edges: of(&lines, i).edges_at(at),
+            at: at.point(),
+            fault,
+        };
+        let c = of(&lines, i)
+            .corner(at, MIN_IN_PLANE)?
+            .ok_or_else(|| refuse(CornerFault::NoDirection))?;
+        // two curves whose curvatures (changes of curvature) differ part by the difference
+        // times the length squared over 2 (cubed over 6), over the blend's own reach here
+        let held = of(&sides, i).order.conditions();
+        let part = [
+            c.apart[0] * chord * chord / 2.0,
+            c.apart[1] * chord * chord * chord / 6.0,
+        ];
+        if part.iter().take(held - 2).any(|&d| d > zone) {
+            return Err(refuse(CornerFault::Curvature));
+        }
+        *leave = Some(c);
+    }
+    Ok(out)
+}
+
+/// One face's run of the two chains.
+struct Run<'r, 'b> {
+    lines: [&'r ChainLine<'b>; 2],
+    backwards: [bool; 2],
+    from: [ChainPoint; 2],
+    to: [ChainPoint; 2],
+    /// Each chain's leave at the run's two ends, where they are corners.
+    leaves: [[Option<&'r CornerLeave>; 2]; 2],
+    /// Whether the run is the whole of two rings that turn no corner.
+    round: bool,
+}
+
+impl Run<'_, '_> {
+    /// The blend over this run, its stations refined until its certified gap is not past the
+    /// zone.
+    fn face(
+        &self,
+        orders: [EndOrder; 2],
+        crown: [f64; 2],
+        samples: usize,
+        ends: [[FaceEnd; 2]; 2],
+        cx: &mut Cx<'_>,
+    ) -> Result<BetweenFace, BridgeError> {
+        let zone = cx.doc.resolution().zone().mm();
+        let (least, most) = (*BETWEEN_STATIONS.start(), *BETWEEN_STATIONS.end());
+        let mut share = 0.0_f64;
+        let mut pieces = [Vec::new(), Vec::new()];
+        for (i, out) in pieces.iter_mut().enumerate() {
+            let line = *of(&self.lines, i);
+            let length = line.between(of(&self.from, i), of(&self.to, i), *of(&self.backwards, i));
+            share = share.max(length / line.length());
+            *out = line.pieces(of(&self.from, i), of(&self.to, i), *of(&self.backwards, i))?;
+        }
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let mut stations = (((samples - 1) as f64 * share).round() as usize + 1).clamp(least, most);
+        let runs: [Vec<(&Curve, Extent1d)>; 2] = [0, 1].map(|i| {
+            of(&pieces, i)
+                .iter()
+                .map(|&(_, c, over)| (c, over))
+                .collect()
+        });
+        loop {
+            let read = |i: usize| {
+                of(&self.lines, i).frames(
+                    of(&self.from, i),
+                    of(&self.to, i),
+                    *of(&self.backwards, i),
+                    stations,
+                    *of(&self.leaves, i),
+                )
+            };
+            let sections = [read(0)?, read(1)?];
+            let blended = if self.round {
+                section_blend_closed(&sections, orders, crown)?
+            } else {
+                section_blend(&sections, orders, crown)?
+            };
+            let gap = rows_gap(&runs, &blended.surface, cx)?;
+            // decided within the zone; or past it at the most stations, or within `NEAR` of the
+            // zone undecided: the blend as it stands, its gap recorded ([`stitch_blend`]
+            // refuses to sew it)
+            if gap.exceeds(zone) != Some(true) || stations >= most {
+                let edges = [0, 1].map(|i| {
+                    let mut out: Vec<EdgeId> = Vec::new();
+                    for &(e, ..) in of(&pieces, i) {
+                        if !out.contains(&e) {
+                            out.push(e);
+                        }
+                    }
+                    out
+                });
+                return Ok(BetweenFace {
+                    blend: sheet(blended, cx),
+                    stations,
+                    gap,
+                    edges,
+                    ends,
+                });
+            }
+            // perf: a blend refined past its stations is fitted and its gap read again (SD393)
+            // A fit of degree p through even stations strays as the (p + 1)th power of their
+            // spacing, so the spacing is divided by the (p + 1)th root of how far past the zone
+            // the gap is at least, rounded up. The gap is decided past the zone, so the root is
+            // past 1 and its ceiling at least 2, except where it rounds to 1 for a gap within an
+            // ulp or so of the zone: at least halved, so every step takes more stations.
+            let p = blended.surface.degree(ParamAxis::V);
+            #[allow(clippy::cast_precision_loss)]
+            let root = scx_num::fmath::powf(gap.lower() / zone, 1.0 / (p + 1) as f64);
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss
+            )]
+            let split = root.ceil().clamp(2.0, most as f64) as usize;
+            // a run's stations stay where they were, more between them; at the most the
+            // count is clamped and they move (each blend is fitted afresh)
+            stations = ((stations - 1) * split + 1).min(most);
+        }
+    }
 }
 
 /// The points of an edge chain at `count` stations of even parameter along each edge in turn,
@@ -989,17 +1747,20 @@ pub fn stitch_blend(
     if between.gap.exceeds(zone) != Some(false) {
         return Err(BridgeError::GapPastZone {
             gap: between.gap,
-            stations: between.stations,
+            stations: (between.faces.iter())
+                .filter(|f| f.gap.exceeds(zone) != Some(false))
+                .map(|f| f.stations)
+                .max()
+                .unwrap_or(0),
         });
     }
-    let blend = &between
-        .blend
-        .made
-        .as_ref()
-        .map_err(|e| BridgeError::Make(e.clone()))?
-        .body;
+    let mut bodies = vec![a.body, b.body];
+    for f in &between.faces {
+        let made = f.blend.made.as_ref();
+        bodies.push(&made.map_err(|e| BridgeError::Make(e.clone()))?.body);
+    }
     let reach = Length::from_mm(between.gap.upper());
-    let gathered = gather(&[a.body, b.body, blend], cx).map_err(BridgeError::Stitch)?;
+    let gathered = gather(&bodies, cx).map_err(BridgeError::Stitch)?;
     sew_within(&gathered.body, reach, want, cx)
         .map(|s| s.done.body)
         .map_err(BridgeError::Stitch)
@@ -1014,7 +1775,7 @@ pub fn stitch_blend(
 ///
 /// - Chain to row: each chain edge to the row; the largest over the edges.
 /// - Row to chain: the row to its chain's one edge; for a chain of several edges, each of the
-///   row's knot spans to the nearest of the chain's edges. A span's distance to the union of
+///   row's knot spans, split beside the edges' ends, to the nearest of the chain's edges. A span's distance to the union of
 ///   the edges is at most the least of its distances to each, so the upper bound is sound; its
 ///   lower bound is that of the chain's one edge, or zero for several.
 ///
@@ -1028,50 +1789,77 @@ pub fn boundary_gap(
     surface: &NurbsSurface<3>,
     cx: &mut Cx<'_>,
 ) -> Result<Bracket, BridgeError> {
+    let read = |side: &ChainSide<'_>| {
+        side.chain
+            .iter()
+            .map(|&e| match side.body.edge(e).map(scx_brep::Edge::shape) {
+                Some(EdgeShape::Curve { curve, interval }) => Ok((curve.clone(), *interval)),
+                _ => Err(BridgeError::Coincide),
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let chains = [read(a)?, read(b)?];
+    let runs = [0, 1].map(|i| of(&chains, i).iter().map(|(c, over)| (c, *over)).collect());
+    rows_gap(&runs, surface, cx)
+}
+
+/// [`boundary_gap`] to a run of each chain, as pieces of its edges' curves.
+fn rows_gap(
+    runs: &[Vec<(&Curve, Extent1d)>; 2],
+    surface: &NurbsSurface<3>,
+    cx: &mut Cx<'_>,
+) -> Result<Bracket, BridgeError> {
     let zone = cx.doc.resolution().zone().mm();
     let aim = Aim::near(zone);
     let mut budget = cx.budget();
     let stop = cx.stop;
     let (lo, hi) = surface.knot_vector(ParamAxis::U).ends();
     let mut worst = [0.0_f64; 2];
-    for (side, u) in [(a, lo), (b, hi)] {
+    for (edges, u) in runs.iter().zip([lo, hi]) {
         let row = surface.iso(ParamAxis::U, u).map_err(BridgeError::Row)?;
         let knots = row.knots().to_vec();
         let row_over = row.domain();
         let row = Curve::Nurbs(std::sync::Arc::new(row));
-        let edges = side
-            .chain
-            .iter()
-            .map(|&e| match side.body.edge(e).map(scx_brep::Edge::shape) {
-                Some(EdgeShape::Curve { curve, interval }) => Ok((curve.clone(), *interval)),
-                _ => Err(BridgeError::Coincide),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        // the row's points nearest the pieces' ends: a span across one is split there, so each
+        // part has one piece to lie on. Where they are put bounds nothing.
+        let mut joints = Vec::new();
+        if edges.len() > 1 {
+            for (c, over) in edges {
+                for t in [over.min(), over.max()] {
+                    let foot = row
+                        .invert_within(c.point(t), Some(&row_over), &mut budget, stop)
+                        .map_err(BridgeError::Foot)?;
+                    joints.push(row.foot_within(&row_over, c.point(t), foot).at);
+                }
+            }
+        }
         let mut gap = |c: &Curve, over: &Extent1d, to: &Curve, to_over: &Extent1d| {
             curve_curve_gap(c, over, to, to_over, aim, &mut budget, stop).map_err(BridgeError::Gap)
         };
         // chain to row
-        for (c, over) in &edges {
+        for &(c, ref over) in edges {
             let g = gap(c, over, &row, &row_over)?;
             worst = [worst[0].max(g.lower()), worst[1].max(g.upper())];
         }
         // row to chain
-        if let [(c, over)] = edges.as_slice() {
+        if let &[(c, ref over)] = edges.as_slice() {
             let g = gap(&row, &row_over, c, over)?;
             worst = [worst[0].max(g.lower()), worst[1].max(g.upper())];
             continue;
         }
         let mut cuts: Vec<f64> = knots
             .into_iter()
+            .chain(joints)
             .filter(|&k| k > row_over.min() && k < row_over.max())
             .collect();
+        cuts.sort_by(f64::total_cmp);
         cuts.dedup();
         cuts.insert(0, row_over.min());
         cuts.push(row_over.max());
         for (&lo, &hi) in cuts.iter().zip(cuts.iter().skip(1)) {
             let span = Extent1d::new(lo, hi).ok_or(BridgeError::Coincide)?;
             let mut least = f64::INFINITY;
-            for (c, over) in &edges {
+            for &(c, ref over) in edges {
                 let g = gap(&row, &span, c, over)?;
                 least = least.min(g.upper());
                 // decided within against one edge: within against their union
@@ -1731,7 +2519,15 @@ pub fn boundary_join(target: &Brep, made: &Brep, cx: &mut Cx<'_>) -> Result<Brep
 impl scx_brep::Located for BridgeError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::FlatCorner { at, .. } | Self::Corner { at, .. } => at.loci(),
+            Self::FlatCorner { at, .. } | Self::Corner { at, .. } | Self::ShortRun { at, .. } => {
+                at.loci()
+            }
+            Self::ChainCorner { edges, at, .. } => {
+                let mut out = at.loci();
+                out.extend(edges.iter().flat_map(scx_brep::Located::loci));
+                out
+            }
+            Self::Seam(c0) => c0.loci(),
             Self::Frames(c0) => c0.loci(),
             Self::Patch(c0) => c0.loci(),
             Self::Make(c0) => c0.loci(),
@@ -1757,10 +2553,13 @@ impl scx_brep::Located for BridgeError {
             | Self::PointInside { .. }
             | Self::StrengthUnheld { .. }
             | Self::Miss { .. }
+            | Self::Exhausted(..)
+            | Self::Stopped(..)
             | Self::Region(..)
             | Self::Unsupported(..)
             | Self::Blend(..)
             | Self::Gap(..)
+            | Self::Foot(..)
             | Self::Row(..)
             | Self::Fit(..) => Vec::new(),
         }

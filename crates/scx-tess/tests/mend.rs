@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::op::Scratch;
 use scx_brep::{
@@ -969,4 +970,91 @@ fn walls_back_to_back_across_a_line_with_four_uses_mesh() {
 /// Whether triangle `t` runs from `p` to `q`.
 fn runs(t: [u32; 3], p: u32, q: u32) -> bool {
     [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].contains(&(p, q))
+}
+
+/// A sphere of radius 5 centred at (-8, 5.45, 8) cut from a box.
+/// Its two circular openings on z = 10 and y = 5.45 + sqrt(21) +
+/// 0.0001 are disjoint. In the tilted chart the first interior
+/// fold repair leaves a repeated centroid between the two rims.
+#[test]
+fn a_thin_bridge_between_round_openings_needs_shorter_shared_chords() {
+    let b = read(include_str!("data/neighbouring_round_openings.txt"));
+    let (area, volume) = measure(&b);
+    let mut cache = scx_tess::DisplayCache::default();
+    for chord in [0.05, 0.025, 0.01, 0.05] {
+        let spec = TessSpec::new(mm(chord), b.resolution()).unwrap();
+        let (display, stats) = scx_tess::display_mesh_cached(
+            &b,
+            &spec,
+            &mut cache,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
+        assert!(stats.lenient.is_empty());
+        for f in b.faces() {
+            assert!(
+                display
+                    .face_of()
+                    .iter()
+                    .any(|i| i.index() == f.id().index())
+            );
+        }
+        // Check the cached triangles themselves. Face coverage alone
+        // would miss a crack along a shared chord.
+        let shown = Mesh {
+            positions: display.positions().to_vec(),
+            triangles: display.triangles().to_vec(),
+            normals: display.normals().to_vec(),
+            face_of: display.face_of().to_vec(),
+            ..Mesh::default()
+        };
+        sound(&shown, chord, area, volume);
+        sound(&mesh(&b, &spec).unwrap(), chord, area, volume);
+    }
+}
+
+/// `b` with its spheres as their exact NURBS form in the same `uv`.
+fn spheres_as_nurbs(b: &Brep) -> Brep {
+    let mut d = b.edit();
+    let mut swapped = 0;
+    for f in b.faces() {
+        if let Surface::Sphere(_) = f.surface() {
+            let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+            d.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(net));
+            swapped += 1;
+        }
+    }
+    assert_eq!(swapped, 1);
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// The two openings' body and its NURBS twin under every proof mode of the display plan, the
+/// sampled display mesh and the strict one, shaped and not: no face is left out or filled
+/// leniently, and each mesh is closed, unfolded and holds the body's area and volume.
+#[test]
+fn the_bridge_between_round_openings_meshes_in_every_mode_and_as_nurbs() {
+    use scx_num::cert::Proofs;
+    let own = read(include_str!("data/neighbouring_round_openings.txt"));
+    let (area, volume) = measure(&own);
+    let twin = spheres_as_nurbs(&own);
+    for (form, b) in [("own", &own), ("twin", &twin)] {
+        for chord in [0.05, 0.02] {
+            let flat = TessSpec::new(mm(chord), b.resolution()).unwrap();
+            for s in [flat.clone(), flat.with_min_angle(0.2).unwrap()] {
+                let mut unlimited = Budget::unlimited();
+                for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+                    let (p, stats) =
+                        scx_tess::display_plan(b, &s, proofs, &mut unlimited, &Stop::new())
+                            .unwrap();
+                    let at = format!("{form} {chord} {proofs:?}");
+                    assert!(stats.unmeshed.is_empty(), "{at}: {stats:?}");
+                    assert!(stats.lenient.is_empty(), "{at}: {stats:?}");
+                    sound(p.mesh(), chord, area, volume);
+                }
+                sound(&mesh(b, &s).unwrap(), chord, area, volume);
+            }
+        }
+    }
 }

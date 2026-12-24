@@ -194,9 +194,13 @@ fn sound(b: &Brep) {
 
 /// The one crossing holds the truth's depth, its witness on the circle within the opening.
 fn crosses(open: [f64; 2], out: f64) {
-    let b = sheet(Some((open, out)));
-    sound(&b);
-    let f = found(&b);
+    crossing_of(&sheet(Some((open, out))), open);
+}
+
+/// `b`, a sheet open over `open`, is sound but for the one crossing there.
+fn crossing_of(b: &Brep, open: [f64; 2]) {
+    sound(b);
+    let f = found(b);
     let [
         Finding::FacesCross {
             witness,
@@ -351,6 +355,51 @@ fn sheets_meeting_within_the_allowance_of_a_free_edge_do_not_cross() {
             depth.lower() > 0.5e-3 && depth.lower() <= 1e-3 * (1.0 + 1e-6),
             "{depth:?}"
         );
+    }
+}
+
+/// Row PF7015: a wall that stands through the far corner of a skewed planar patch, both NURBS,
+/// reaching past the patch's sides, crosses it: the full check never takes the pair for a touch
+/// and leaves neither order of the two clean.
+#[test]
+fn a_wall_through_a_skewed_patch_s_corner_is_never_cleared() {
+    for (long, lean, reach) in [(1.0, 0.5, 1e-2), (1000.0, 1e-3, 1e-2), (1000.0, 1e-5, 1e-2)] {
+        let at = |u: f64, v: f64| Point3::new(long * (u + v), lean * long * v, 0.0);
+        let patch = [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)];
+        let wide = lean * long;
+        let wall = [
+            (-reach, -1.0),
+            (wide + reach, -1.0),
+            (wide + reach, 1.0),
+            (-reach, 1.0),
+        ]
+        .map(|(y, z)| Point3::new(long, y, z));
+        for sheets in [[patch, wall], [wall, patch]] {
+            let doc = Document::default();
+            let mut s = Sheet { d: Draft::new() };
+            for [a, b, c, e] in sheets {
+                let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+                let v = [a, b, c, e].map(|p| s.v(p));
+                let uses = (0..4).map(|i| s.line(v[i], v[(i + 1) % 4])).collect();
+                let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let net = [a, e, b, c].map(Point3::to_array).to_vec();
+                let net = Net::new(2, 2, net).unwrap();
+                let net = NurbsSurface::new(k(), k(), net, None).unwrap();
+                let net = Surface::Nurbs(Arc::new(net));
+                let loops = s.d.exact_loops(&net, &[uses], &doc).unwrap();
+                s.d.add_face(FaceRecord::new(net, [shell, shell], loops))
+                    .unwrap();
+            }
+            let b = s.d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let f = found(&b);
+            assert!(
+                matches!(&f.list[..], [Finding::FacesCross { .. }]) || !f.undecided.is_empty(),
+                "{long} {lean:e}: {f:?}"
+            );
+            if lean > 1e-4 {
+                assert_eq!(f.list.len(), 1, "{long} {lean:e}: {f:?}");
+            }
+        }
     }
 }
 
@@ -871,5 +920,156 @@ fn walls_crossing_beside_a_joint_recorded_near_the_allowance_are_found() {
             (witness.x + back).abs() < 1e-5 && witness.z.abs() < 1e-5,
             "{witness:?}"
         );
+    }
+}
+
+/// Row PF7236, the control: a frustum and a rod side by side that run into each other by little more
+/// than the resolution, two solids of one body. Their walls cross, at `atan` of the frustum's slope, and
+/// the lens they share is as narrow across as the asks that a crossing is told from one surface in; both
+/// walls run `sink` deep into the other at the frustum's foot, and the crossing is found.
+#[test]
+fn a_frustum_and_a_rod_a_hair_into_each_other_cross() {
+    use scx_testkit::bodies::made;
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let up = |x: f64, z: f64, turn: f64| {
+        Frame::new(
+            Point3::new(x, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0),
+        )
+        .unwrap()
+    };
+    for (top, rise) in [(4.0, 1.0), (2.0, 0.3), (4.5, 2.0)] {
+        for sink in [2e-5, 1e-4, 1e-3] {
+            for turns in [[1.0, 1.0], [1e-3, -5e-4]] {
+                let cone = made::cone(&up(0.0, 0.0, turns[0]), [mm(5.0), mm(top)], mm(rise), &doc);
+                let turn = PI + turns[1];
+                let rod = made::cylinder(&up(10.0 - sink, -5.0, turn), mm(5.0), mm(10.0), &doc);
+                let (cone, rod) = (cone.unwrap().body, rod.unwrap().body);
+                let (both, _) = scx_brep::compound(&[&cone, &rod], &doc).unwrap();
+                let f = found(&both);
+                let tag = format!("{top} {sink:e} {turns:?}");
+                let kind = |f: &FaceId| both.face(*f).unwrap().surface();
+                let crossing = f.list.iter().find_map(|x| match x {
+                    Finding::FacesCross {
+                        a,
+                        b,
+                        witness,
+                        depth,
+                        ..
+                    } if matches!(kind(a), Surface::Cone(_))
+                        && matches!(kind(b), Surface::Cylinder(_)) =>
+                    {
+                        Some((*witness, *depth))
+                    }
+                    _ => None,
+                });
+                let Some((w, depth)) = crossing else {
+                    panic!("{tag}: {:?} {:?}", f.list, f.undecided);
+                };
+                // the point is on both walls, between the foot and where the lens closes
+                let slope = (5.0 - top) / rise;
+                let off = fmath::hypot(w.x, w.y) - (5.0 - slope * w.z);
+                let off_rod = fmath::hypot(w.x - (10.0 - sink), w.y) - 5.0;
+                assert!(off.abs() < 1e-6 && off_rod.abs() < 1e-6, "{tag}: {w:?}");
+                assert!(w.z > 0.0 && w.z < 1.001 * sink / slope, "{tag}: {w:?}");
+                assert!(depth.lower() > 1e-5, "{tag}: {depth:?}");
+            }
+        }
+    }
+}
+
+/// [`sheet`] with the wall a ball about the origin, its poles on the `y` axis: the wall runs up
+/// to the pole at `y = R`, so its net has a side drawn to one point (row `PF7719`). The plane's
+/// circle is the ball's equator, the one the cylinder has there.
+fn ball_sheet(open: Option<([f64; 2], f64)>) -> Brep {
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let on = |theta: f64, phi: f64| at(R * fmath::cos(phi), theta, R * fmath::sin(phi));
+    let (p0, p1) = (s.v(on(0.0, 0.0)), s.v(on(ARC, 0.0)));
+    let shared = s.arc(0.0, 0.0, ARC, p0, p1);
+
+    let centre = s.v(Point3::new(0.0, 0.0, 0.0));
+    let mut ring = vec![p0, centre];
+    if let Some(([o0, o1], out)) = open {
+        ring.extend([(out, o1), (out, o0), (1.0, o0), (1.0, ARC)].map(|(r, t)| s.v(at(r, t, 0.0))));
+    }
+    ring.push(p1);
+    let mut flat: Vec<_> = ring.windows(2).map(|w| s.line(w[0], w[1])).collect();
+    flat.push((shared.0, Sense::Reversed));
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(0.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap(),
+    ));
+
+    // From the arc's end over the ball to the pole, by meridians and circles about `y`.
+    const TOP: f64 = PI / 2.0;
+    let mut corners = vec![(ARC, 0.0)];
+    if let Some(([o0, o1], _)) = open {
+        corners.extend([(ARC, 0.5), (o0, 0.5), (o0, -0.5), (o1, -0.5), (o1, TOP)]);
+    } else {
+        corners.push((ARC, TOP));
+    }
+    let pole = s.v(Point3::new(0.0, R, 0.0));
+    let meridian = |s: &mut Sheet, t: f64, f: [f64; 2], ends: [VertexId; 2]| {
+        let out = Vec3::new(fmath::sin(t), 0.0, fmath::cos(t));
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), out.cross(Vec3::Y), out).unwrap();
+        let c = Curve::Circle(Circle::new(frame, Length::from_mm(R), Sense::Forward).unwrap());
+        if f[0] < f[1] {
+            s.edge(c, f[0], f[1], ends)
+        } else {
+            (s.edge(c, f[1], f[0], [ends[1], ends[0]]).0, Sense::Reversed)
+        }
+    };
+    let mut wall = vec![shared];
+    let mut from = p1;
+    for w in corners.windows(2) {
+        let ((t0, f0), (t1, f1)) = (w[0], w[1]);
+        let to = if f1 == TOP { pole } else { s.v(on(t1, f1)) };
+        wall.push(if t0 == t1 {
+            meridian(&mut s, t0, [f0, f1], [from, to])
+        } else {
+            let (r, y) = (R * fmath::cos(f0), R * fmath::sin(f0));
+            let c = Circle::new(round(y), Length::from_mm(r), Sense::Forward).unwrap();
+            s.edge(Curve::Circle(c), t0, t1, [from, to])
+        });
+        from = to;
+    }
+    let tip = s.d.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [pole; 2]));
+    wall.push((tip.unwrap(), Sense::Forward));
+    wall.push(meridian(&mut s, 0.0, [TOP, 0.0], [pole, p0]));
+    let ball = Surface::Sphere(
+        scx_surface::Sphere::new(round(0.0), Length::from_mm(R), Sense::Forward).unwrap(),
+    );
+    for (surface, uses) in [(plane, flat), (ball, wall)] {
+        let loops = s.d.exact_loops(&surface, &[uses], &doc).unwrap();
+        s.d.add_face(FaceRecord::new(surface, [shell, shell], loops))
+            .unwrap();
+    }
+    let round = |s: &Surface| matches!(s, Surface::Sphere(_));
+    twin(&s.d.finish(&doc).map_err(|u| u.cause).unwrap().0, round)
+}
+
+/// Row `PF7719`: a ball's net asked as its sphere against a plane still crosses it where both
+/// faces run on past the arc they share, as deep as the cylinder does, and is clean where
+/// neither does.
+#[test]
+fn a_balls_net_crosses_a_plane_past_the_arc_they_share() {
+    let closed = ball_sheet(None);
+    sound(&closed);
+    let f = found(&closed);
+    assert!(
+        f.is_clean() && f.undecided.is_empty(),
+        "{:?} {:?}",
+        f.list,
+        f.undecided
+    );
+    for (open, out) in [
+        ([1.0, 1.4], 3.0),
+        ([0.7, 1.4], 2.6),
+        ([ARC + 1e-3, ARC + 3e-3], 2.2),
+    ] {
+        crossing_of(&ball_sheet(Some((open, out))), open);
     }
 }

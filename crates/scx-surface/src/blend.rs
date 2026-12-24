@@ -778,7 +778,10 @@ pub struct FeetNear {
     /// How far the centre stands off each support, as [`Station::offsets`]: the radius twice
     /// for a ball, the two offsets for [`Size::Offsets`].
     pub offsets: [f64; 2],
-    /// The largest component of the station's system left at the feet: 0 at a station.
+    /// How far the feet are off a station, in the model's unit whatever the spine's speed: the
+    /// largest of how far apart the two offset points are along an axis and how far the first is
+    /// off the station's plane (row `PF7364`); for [`Size::Chords`], of each foot's distance off
+    /// that plane and off its held distance from the spine. 0 at a station.
     pub residual: f64,
 }
 
@@ -1134,12 +1137,17 @@ pub enum StationError {
         support: usize,
     },
     /// Newton's iterate is not proved to be a root (no root near the rails' seed, the
-    /// supports' normals parallel there, or the root not isolated).
+    /// supports' normals parallel there, or the root not isolated), or it is a held chamfer's
+    /// other root, a foot whose length along its section is not the held one (row `PF7364`).
     Undecided {
         /// The spine parameter.
         t: f64,
-        /// A certified upper bound on the largest component of the system's value at the
-        /// iterate, where Newton gave one.
+        /// How large the station's system is at the iterate, where Newton gave one: to be read,
+        /// not compared. From a proof ([`Blend::station_from`]) a certified upper bound on its
+        /// largest component, in the components' own units: millimetres, but the plane's times
+        /// the length of the spine's derivative, and a held chord's ([`Size::Chords`]) square
+        /// millimetres. From a caller that samples, [`FeetNear::residual`]: millimetres, an
+        /// estimate that certifies nothing.
         residual: Option<f64>,
     },
     /// A side of the station at `t` whose derivative along `t` is not read

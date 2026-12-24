@@ -13,7 +13,7 @@
 //!   ([`scx_bodyq::past_corner`] at half a degree).
 //! - The reaches tried go by the two faces' size (their vertices' box diagonal):
 //!   `size x [1/16, 1/8, ..., 4]`, nearest first, each at most 1e6 mm. A reach a face can't be
-//!   continued to ([`extend_sheet`] refuses it) halves the gap back to the last reach that fell
+//!   continued to ([`extend_sheet_to_cut`] refuses it) halves the gap back to the last reach that fell
 //!   short, four times at most.
 //! - At a reach, each face alone is continued past its edge as `how` says; the other face's
 //!   continuation, continued naturally past its far side too, is the tool the first is cut by
@@ -49,7 +49,7 @@ use scx_num::vector3d::Point3;
 use scx_stitch::{Want, gather, sew_within};
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 
-use super::{Continuation, Extended, Measure, extend_sheet};
+use super::{Continuation, Extended, Measure, extend_sheet_to_cut};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::remove::remove_faces;
 
@@ -331,7 +331,7 @@ impl Meet<'_> {
     ) -> Result<Result<Brep, LocalError>, LocalError> {
         // a reach, cut back where the two meet: a limit on the edge's offset is none here
         let by = Length::from_mm(reach);
-        match extend_sheet(body, &[edge], by, how, Measure::AtMiddle, cx) {
+        match extend_sheet_to_cut(body, &[edge], by, how, Measure::AtMiddle, cx) {
             Ok(done) => {
                 self.add(done.report);
                 Ok(Ok(done.body))
@@ -391,7 +391,7 @@ impl Meet<'_> {
     /// The pin's `cut_where_met`: `long` (face `f` continued) cut where it first runs into
     /// `tool`, keeping the piece face `f` lies in.
     ///
-    /// The pin's stop keeps the pieces joined to the original face; `extend_sheet` grows the
+    /// The pin's stop keeps the pieces joined to the original face; `extend_sheet_to_cut` grows the
     /// face itself (one face, no seam at the old edge), so [`scx_boolean::stop::stop_extension`]
     /// would read every piece as the original's. The stop's steps are taken here instead:
     /// `long` imprinted by `tool`, the one piece holding the original face's vertices (those the

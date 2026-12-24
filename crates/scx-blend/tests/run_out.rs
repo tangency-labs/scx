@@ -32,7 +32,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -300,11 +300,14 @@ fn a_rail_s_end_past_its_side_edge_s_vertex_is_proved_as_far_as_it_was_traced() 
 /// instead: the round of radius 2 has its wall rail at `y = 12`, above the cylinder's highest
 /// line `y = 10.5`, so that rail never meets the end face's surface and the round would run
 /// on past it. It is refused `PassesOverEndFace` (the pin's
-/// `largest_ball_ending_on_end_face`). The radius whose wall rail still meets the cylinder,
-/// `0.5` less the fit margin, is not named: the round at it is refused (passing over the end
-/// face again, its own fit a rounding above it), so no size is (row `PF3343`).
+/// `largest_ball_ending_on_end_face`), naming the radius whose wall rail still meets the
+/// cylinder, `0.5` less the fit margin. A round of that radius, and smaller ones, build: the end
+/// is the cylinder carried on past the corner (row `PF7421`), so the round of radius `r` adds
+/// `int_0^r (r - (2 r s - s^2)^1/2) (100 + (10.5^2 - (10 + s)^2)^1/2) ds`. (Before that row the
+/// round at the named radius was refused, so no size was named, row `PF3343`.) At `0.5` the rail
+/// only touches the cylinder's top line, and that round is refused.
 #[test]
-fn a_rail_passing_over_its_end_face_is_refused_naming_no_size() {
+fn a_rail_passing_over_its_end_face_is_refused_naming_the_round_that_fits() {
     let wall = [(-100.0, 0.0), (100.0, 0.0), (100.0, 20.0), (-100.0, 20.0)];
     let wall = extrude(poly(&wall), 8.0, 16.0);
     let (c, rad) = (q(40.0, 0.0), 10.5);
@@ -329,24 +332,56 @@ fn a_rail_passing_over_its_end_face_is_refused_naming_no_size() {
     else {
         panic!("{:?}", got.err());
     };
-    assert_eq!(fits, 0.0, "names no size");
-    // the wall rail at the cylinder's top line, less a thousand of the zone: refused
-    let at_fit = BlendAsk {
-        size: Size::Radius(mm(0.490_000_000_000_622_94)),
-        ..ask
+    assert!((fits - 0.49).abs() < 1e-9, "names {fits}");
+    let round = |r: f64, proofs: Proofs| {
+        let ask = BlendAsk {
+            size: Size::Radius(mm(r)),
+            ..ask.clone()
+        };
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = blend(&body, &[ask], &mut cx)?.done.body;
+        let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "{r} {proofs:?}: {report:?}");
+        assert!(report.list.is_empty(), "{r} {proofs:?}: {report:?}");
+        Ok::<f64, InsertError>(vol(&out) - vol(&body))
     };
-    let fit = run(&body, &[at_fit]);
-    assert!(
-        matches!(
-            fit,
-            Err(InsertError::Geom {
-                cause: GeomError::PassesOverEndFace { .. },
-                ..
-            })
-        ),
-        "{:?}",
-        fit.err()
-    );
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for r in [0.1, 0.3, 0.45, fits] {
+            // `s = r u^2` takes the square root's end off the integrand; midpoints
+            let n = 100_000;
+            let want: f64 = (0..n)
+                .map(|i| {
+                    let u = (f64::from(i) + 0.5) / f64::from(n);
+                    let s = r * u * u;
+                    let depth = r - (2.0 * r * s - s * s).sqrt();
+                    depth * (100.0 + (rad * rad - (10.0 + s) * (10.0 + s)).sqrt()) * 2.0 * r * u
+                })
+                .sum::<f64>()
+                / f64::from(n);
+            let got = round(r, proofs).unwrap();
+            assert!(
+                (got - want).abs() <= 1e-7 * want,
+                "r {r} {proofs:?}: {got} vs {want}"
+            );
+        }
+        // at 0.5 the rail touches the cylinder's top line, past it the two never meet
+        for r in [0.5, 0.51] {
+            let got = round(r, proofs);
+            assert!(
+                matches!(
+                    got,
+                    Err(InsertError::Geom {
+                        cause: GeomError::PassesOverEndFace { .. },
+                        ..
+                    })
+                ),
+                "r {r} {proofs:?}: {got:?}"
+            );
+        }
+    }
 }
 
 /// The same past the vertex of a circle (the pin's `556` fillet): the round of radius 0.5 in
@@ -1715,5 +1750,49 @@ fn a_smooth_end_capped_across_a_nurbs_roof_matches_the_pin() {
         assert!(bowed, "{r}: no curved spoke on the roof");
         let got = vol(&out);
         assert!((got - pin).abs() <= 1e-9 * pin, "{r}: {got} vs {pin}");
+    }
+}
+
+/// Both rails of one end run past their side edges: a 2 x 2 end face between a step down and a
+/// step back, the edge over it rounded. At 1.5 both rails end on their edges; at 3 the round is
+/// refused, on planes and on nets, naming the size that fits.
+#[test]
+fn a_second_rail_past_its_side_edge_at_one_end_is_refused() {
+    let part = |x: f64, y: [f64; 2], z: [f64; 2]| {
+        let ring = [(0.0, y[0]), (x, y[0]), (x, y[1]), (0.0, y[1])];
+        extrude(poly(&ring), z[0], z[1])
+    };
+    let base = part(40.0, [0.0, 10.0], [0.0, 20.0]);
+    let bar = part(20.0, [10.0, 12.0], [0.0, 20.0]);
+    let back = part(40.0, [10.0, 12.0], [2.0, 20.0]);
+    let planes = unite(&unite(&base, &bar), &back);
+    let mut faces: Vec<_> = planes.faces().map(scx_brep::Face::id).collect();
+    faces.sort_unstable();
+    let nets = scx_bodyq::nurbs_twin_of(&planes, &faces).unwrap().body;
+    for (name, b) in [("planes", planes), ("nets", nets)] {
+        for r in [1.5, 3.0] {
+            let ask = BlendAsk {
+                edges: vec![edge_at(&b, p(10.0, 12.0, 0.0))],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            let got = run(&b, &[ask]);
+            if r < 2.0 {
+                let took = vol(&b) - vol(&got.unwrap().done.body);
+                let want = 20.0 * r * r * (1.0 - FRAC_PI_4);
+                assert!((took - want).abs() < 1e-8, "{name} {r}: {took} != {want}");
+                continue;
+            }
+            // each names a radius of 2, the side edges' length, or that less the fit margin
+            let Err(InsertError::Geom { cause, .. }) = got else {
+                panic!("{name} {r}: {:?}", got.map(|_| ()));
+            };
+            let (GeomError::PastSideEdge { fits, .. } | GeomError::PassesOverEndFace { fits, .. }) =
+                cause
+            else {
+                panic!("{name} {r}: {cause:?}");
+            };
+            assert!((1.98..=2.0).contains(&fits), "{name} {r}: {fits}");
+        }
     }
 }

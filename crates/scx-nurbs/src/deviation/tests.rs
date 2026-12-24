@@ -194,6 +194,93 @@ fn the_bound_follows_the_curves_size_not_their_place() {
     assert!(distance(&c, &higher).unwrap() < 1e-5);
 }
 
+/// Row PF7288: a coordinate far out has the rounding of its size and lends the others none.
+#[test]
+fn each_coordinate_is_the_same_to_its_own_rounding_alone() {
+    let far = f64::from(1_u32 << 31);
+    let moved = |by: [f64; 3], w: Option<Vec<f64>>| {
+        let mut points = WAVE.map(|[x, y, z]| [far + x, y, z]);
+        for (x, d) in points[3].iter_mut().zip(by) {
+            *x += d;
+        }
+        let k = KnotVector::new(2, clamped_uniform(6, 2)).unwrap();
+        NurbsCurve::new(k, points.to_vec(), w).unwrap()
+    };
+    let weights = vec![1.0, 1.5, 0.75, 1.25, 2.0, 1.0];
+    for w in [None, Some(weights)] {
+        let c = moved([0.0; 3], w.clone());
+        let same = |d: &Curve| rounding_apart(&c, d).unwrap().is_some();
+        assert!(same(&c));
+        assert!(same(&moved([1e-6, 0.0, 0.0], w.clone())));
+        assert!(!same(&moved([1e-3, 0.0, 0.0], w.clone())));
+        // the bound holds the move, and the place's rounding with it
+        let off = rounding_apart(&c, &moved([1e-6, 0.0, 0.0], w.clone()));
+        assert!(
+            matches!(off, Ok(Some(d)) if (1e-6..1e-3).contains(&d)),
+            "{off:?}"
+        );
+        assert!(!same(&moved([0.0, 1e-6, 0.0], w.clone())));
+        assert!(!same(&moved([0.0, 0.0, 1e-12], w.clone())));
+    }
+    // a weight is a coordinate; another degree is not compared
+    let c = moved([0.0; 3], None);
+    let weighed = moved([0.0; 3], Some(vec![1.0, 1.0, 1.0, 1.0 + 1e-12, 1.0, 1.0]));
+    assert_eq!(rounding_apart(&c, &weighed), Ok(None));
+    assert_eq!(rounding_apart(&c, &spline(&WAVE, 3)), Ok(None));
+}
+
+/// Row PF7288: the direction at a slow end is read from the points' differences, wherever the
+/// curve lies: `(b, -c)` at the start and at a place inside of a quadratic whose first leg is
+/// `2^-59` long, whose place in `y` is `2^-10`, and a rational one's 2000 out.
+#[test]
+fn a_heading_is_read_from_the_differences_of_the_stored_points() {
+    let pow = |k: i32| scx_num::fmath::powi(2.0, k);
+    let y = pow(-10);
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = [
+        [0.0, y + pow(-59), 0.0],
+        [pow(-59), y, 0.0],
+        [pow(-21), y, 0.0],
+    ];
+    let slow = NurbsCurve::new(k.clone(), points.to_vec(), None).unwrap();
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let (d, off) = heading(&slow, 0.0, Approach::Above).unwrap();
+    assert!(off < 1e-13, "{off}");
+    assert!(
+        (d[0] - half).abs() < 1e-13 && (d[1] + half).abs() < 1e-13,
+        "{d:?}"
+    );
+    // on past the first span's end the legs cancel to rounding, and the bound says so
+    let points = [[-pow(-21), 0.0, 0.0], [0.0, y, 0.0], [-pow(-21), 0.0, 0.0]];
+    let back = NurbsCurve::new(k.clone(), points.to_vec(), None).unwrap();
+    assert!(heading(&back, 0.5, Approach::Above).is_none_or(|(_, off)| off > 0.5));
+    // a quarter circle, moved: its direction at each end and in the middle
+    for at in [0.0, 2000.0] {
+        let points = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
+            .map(|[x, y, z]| [x + at, y + at, z + at]);
+        let c = NurbsCurve::new(k.clone(), points.to_vec(), Some(vec![1.0, 1.0, 2.0])).unwrap();
+        // x = (1 - t^2) / (1 + t^2), y = 2 t / (1 + t^2)
+        for (t, side) in [
+            (0.0, Approach::Above),
+            (0.5, Approach::Above),
+            (0.5, Approach::Below),
+            (1.0, Approach::Below),
+        ] {
+            let (d, off) = heading(&c, t, side).unwrap();
+            let w = 1.0 + t * t;
+            let truth = [-2.0 * t / w, (1.0 - t * t) / w, 0.0];
+            let apart = norm_up(&[d[0] - truth[0], d[1] - truth[1], d[2]]).unwrap();
+            // the weighted points of the moved curve are rounded to their size
+            let stored = 4.0 * f64::EPSILON * (1.0 + at);
+            assert!(
+                off < 1e-13 && apart <= off + stored,
+                "{at} {t}: {d:?} {off}"
+            );
+        }
+    }
+    assert!(heading(&slow, 2.0, Approach::Below).is_none());
+}
+
 #[test]
 fn other_domains_are_refused_and_rational_ones_are_not() {
     let c = spline(&WAVE, 3);
@@ -209,7 +296,7 @@ fn other_domains_are_refused_and_rational_ones_are_not() {
         Some(vec![1.0; 6]),
     )
     .unwrap();
-    // the rational bound counts the products of the numerators: a size-squared term
+    // the rational bound counts the products of the numerators: a term of the size times the weight
     assert!(distance(&c, &unit).unwrap() < 1e-10);
     assert_eq!(distance_floor(&unit), Err(DeviationError::RationalFloor));
 }
@@ -627,4 +714,145 @@ fn a_frame_past_the_floating_range_is_refused() {
     let far = segment(1.5e308, 0.0, None);
     let heavy = segment(0.0, 0.0, Some([1.9; 2]));
     assert_eq!(distance(&far, &heavy), Err(DeviationError::BoundOverflows));
+}
+
+/// A weight is a number of its own size, not of the curve's: the bound of a large rational curve
+/// with itself is rounding of its size, not of its size squared (a quarter circle of radius 20000,
+/// 1.6e-4 before, past the 5e-6 its pcurve on its own surface is held to).
+#[test]
+fn a_large_rational_curves_bound_is_of_its_size() {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let arc = |r: f64| {
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        NurbsCurve::new(k, vec![[r, 0.0], [r, r], [0.0, r]], Some(vec![1.0, w, 1.0])).unwrap()
+    };
+    let same = |r: f64| distance(&arc(r), &arc(r)).unwrap();
+    assert!(same(2e4) < 1e-8, "{}", same(2e4));
+    assert!(same(2e4) < 1.01 * 2e4 * same(1.0), "{}", same(1.0));
+    // and it still holds the gap of two arcs a known way apart
+    let d = distance(&arc(2e4), &arc(2e4 + 1.0)).unwrap();
+    assert!((1.0..2.1).contains(&d), "{d}");
+}
+
+/// Two knots further apart than the floating range give no mixing factor: the difference is
+/// infinite and the factor, 1/2 here, comes out 0. The two curves are 12000 apart (every point is
+/// the middle of controls 1 and 2, weights 1 and 1.5), and the bound was 3.2e-9.
+#[test]
+fn knots_further_apart_than_the_floating_range_are_refused() {
+    let curve = |l: f64, x: f64| {
+        let k = KnotVector::new(3, vec![-l, -l, -l, 0.0, 1.0, l, l, l]).unwrap();
+        let points = vec![[0.0; 3], [0.0, 1.0, 0.0], [x, 2.0, 0.0], [0.0, 3.0, 0.0]];
+        NurbsCurve::new(k, points, Some(vec![1.0, 1.0, 1.5, 1.0])).unwrap()
+    };
+    let far = [curve(1e308, 2e4), curve(1e308, 0.0)];
+    let near = [curve(8e307, 2e4), curve(8e307, 0.0)];
+    for (i, j) in [(0, 1), (1, 0)] {
+        assert_eq!(
+            distance(&far[i], &far[j]),
+            Err(DeviationError::BoundOverflows)
+        );
+        assert_eq!(
+            distance_within(&far[i], &far[j], [0.0, 1.0]),
+            Err(DeviationError::BoundOverflows)
+        );
+        // the length just inside the range: the bound holds the gap
+        let d = distance(&near[i], &near[j]).unwrap();
+        assert!((11_999.999..6e4).contains(&d), "{d}");
+    }
+}
+
+/// The sine of the angle between `a` and `b`.
+fn sine(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let c = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    let len = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    len(c) / (len(a) * len(b))
+}
+
+/// Row `PF7288` (t2 1236B): a straight line over knots `2^-100` apart, both weights one number.
+/// Weights of `2^-537` leave products of two weights at the bottom of the floating range, and the
+/// division by the knots' width magnified what they lost there: a direction half a radian off, stated good to
+/// 1e-14. Scaling the weights alike moves no point, so the direction is the line's, both ways.
+#[test]
+fn a_heading_does_not_change_with_the_scale_of_the_weights() {
+    let pow = |k: i32| scx_num::fmath::powi(2.0, k);
+    let h = pow(-100);
+    for w in [1.0, pow(-537), pow(500), pow(-1000)] {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, h, h]).unwrap();
+        let line = NurbsCurve::new(
+            knots,
+            vec![[0.0, 0.0, 0.0], [1.0, 0.5, 0.0]],
+            Some(vec![w; 2]),
+        )
+        .unwrap();
+        let back = line.reversed();
+        for (c, side, way) in [
+            (&line, Approach::Above, 1.0),
+            (&back, Approach::Below, -1.0),
+        ] {
+            let (unit, bound) = heading(c, 0.0, side).unwrap();
+            assert!(
+                way * unit[0] > 0.0 && bound <= 1e-13,
+                "{w:e}: {unit:?}, {bound:e}"
+            );
+            let off = sine(unit, [1.0, 0.5, 0.0]);
+            assert!(
+                off <= bound,
+                "{w:e}: {unit:?} is {off:e} off, stated {bound:e}"
+            );
+        }
+    }
+}
+
+/// Row `PF7288` (t2 1236B): the polynomial form of the same loss. Over knots `2^1000` apart a basis
+/// value divided by the width is a few of the least numbers, and the pole difference of `2^70` it
+/// multiplies magnifies its rounding to 1.6 % of the derivative: not read. A curve whose
+/// products stay normal is, however wide its knots.
+#[test]
+fn a_heading_out_of_the_normal_range_is_not_read() {
+    let pow = |k: i32| scx_num::fmath::powi(2.0, k);
+    let quadratic = |width: f64, far: f64| {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, width, width, width]).unwrap();
+        let points = vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, far, 0.0]];
+        NurbsCurve::new(knots, points, None).unwrap()
+    };
+    // at `sqrt(2) width / far` the derivative runs along `(1, sqrt(2), 0)` to `1 / far`
+    let at = |width: f64, far: f64| {
+        let t = core::f64::consts::SQRT_2 * (width / far);
+        heading(&quadratic(width, far), t, Approach::Above)
+    };
+    assert_eq!(at(pow(1000), pow(70)), None);
+    let (unit, bound) = at(pow(900), pow(70)).unwrap();
+    let off = sine(unit, [1.0, core::f64::consts::SQRT_2, 0.0]);
+    assert!(
+        off <= bound + 1e-15 && bound <= 1e-13,
+        "{unit:?}: {off:e}, {bound:e}"
+    );
+}
+
+/// Row `PF7288`: two rational curves whose weights are a few of the least numbers, 1/15 apart in the
+/// middle: read as stored, half a weight rounded to the other's and they passed for one curve. No
+/// power of two brings such weights near 1 in the floating range, so they are refused.
+#[test]
+fn weights_of_the_least_numbers_do_not_make_two_curves_one() {
+    let u = f64::from_bits(1);
+    let line = |knots: Vec<f64>, x: &[f64], w: &[f64], unit: f64| {
+        let points = x.iter().map(|&x| [x, 0.0, 0.0]).collect();
+        let weights = w.iter().map(|w| w * unit).collect();
+        NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, Some(weights)).unwrap()
+    };
+    let one = |unit| line(vec![0.0, 0.0, 1.0, 1.0], &[0.0, 1.0], &[3.0, 6.0], unit);
+    let two = |unit| {
+        let knots = vec![0.0, 0.0, 0.5, 1.0, 1.0];
+        line(knots, &[0.0, 0.6, 1.0], &[3.0, 5.0, 6.0], unit)
+    };
+    let apart = |unit| rounding_apart(&one(unit), &two(unit));
+    assert_eq!(apart(u), Err(DeviationError::WeightsLost));
+    assert_eq!(apart(1.0), Ok(None));
+    // weights that differ by a power of two alone are one curve
+    let d = rounding_apart(&one(1.0), &one(f64::MIN_POSITIVE)).unwrap();
+    assert!(d.is_some_and(|d| d <= 1e-13), "{d:?}");
 }

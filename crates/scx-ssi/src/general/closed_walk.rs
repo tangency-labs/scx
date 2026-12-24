@@ -160,7 +160,10 @@ pub(super) trait Walk {
     }
 
     /// The vertices of a stretch from its start (excluded) to its end, each span meeting
-    /// the bar: [`Unwalked::Unreached`] where halving does not reach it, and
+    /// the bar, none left over at the end: where a step would leave less than itself, the rest is
+    /// halved, and one that fails is halved from what it tried. (A leftover span is as short as
+    /// chance has it, and its direction is its points' rounding over its length: 2e-6 mm beside
+    /// a pipe's node, PF6806.) [`Unwalked::Unreached`] where halving does not reach it, and
     /// [`Unwalked::Overrun`] where the piece's vertices in `out` reach [`MAX_WALK_VERTICES`].
     fn stretch(&self, s: &Seg, from: &Pt, out: &mut Vec<Pt>) -> Result<(), Unwalked> {
         let total = s.d1 - s.d0;
@@ -169,10 +172,14 @@ pub(super) trait Walk {
         let mut x = s.d0;
         let mut last = *from;
         while (s.d1 - x) * total.signum() > 0.0 {
-            let mut nx = x + step;
-            if (s.d1 - nx) * total.signum() <= 0.0 {
-                nx = s.d1;
-            }
+            let rest = s.d1 - x;
+            let nx = if step.abs() >= rest.abs() {
+                s.d1
+            } else if 2.0 * step.abs() > rest.abs() {
+                x + 0.5 * rest
+            } else {
+                x + step
+            };
             let q = self.at(self.base() + s.side * nx, s.way);
             let d = q.p - last.p;
             let b = self.span(&last, &q);
@@ -193,7 +200,7 @@ pub(super) trait Walk {
                 x = nx;
                 step *= 1.5;
             } else {
-                step *= 0.5;
+                step = 0.5 * (nx - x);
                 if step.abs() < min {
                     return Err(Unwalked::Unreached);
                 }

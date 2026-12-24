@@ -810,6 +810,79 @@ point torus_chamfer
   pin {"area":13828.09111982032,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69059.6715443762}
   expect truth 69059.89578 tol 0.000543 bug pin-groove-rim-chamfer-short-of-option-f
 
+point torus_narrow_chamfer_8
+  note Torus, a narrow groove, both rims chamfered 0.1: option F truth (tests/data/chamfer_wrap's integral) 69082.4439578. The two rails leave the root from one corner 20 degrees apart, and the place they pass nearest beside it was cut as a point of its own (`blend_groove_tip`).
+  row PF7301
+  mode sample
+  param blend chamfer
+  param cut groove
+  param half 10.0
+  param host torus
+  param nurbs off
+  param rims both
+  param s 0.1
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":13843.481680691815,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69082.44023572959}
+  expect truth 69082.4439578 tol 0.000138 bug pin-groove-rim-chamfer-short-of-option-f
+
+point torus_narrow_chamfer_8_nurbs
+  note NURBS twin of torus_narrow_chamfer_8: Torus, a narrow groove, both rims chamfered 0.1: option F truth (tests/data/chamfer_wrap's integral) 69082.4439578. Both kernels remove 0.0037 more; scx builds F on the analytic torus (PF7301) but not on its NURBS images (PF6337).
+  row PF6337
+  mode sample
+  param blend chamfer
+  param cut groove
+  param half 10.0
+  param host torus
+  param nurbs on
+  param rims both
+  param s 0.1
+  param tilt 0.0
+  param zA 8.0
+  pin {"area":13843.481680691815,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69082.44023572959}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 69082.4439578
+  expect known
+  scx {"area":13843.481653402736,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":5,"volume":69082.44023283092}
+  wrong scx
+  twin scx PF6337 undecided-shape right=analytic
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx's option F arm (groove_tip::host) takes analytic cylinders and tori only, so the images stay on the blend (PF6337)
+
+point torus_narrow_chamfer_9
+  note Torus, a narrow groove, both rims chamfered 0.1: option F truth (tests/data/chamfer_wrap's integral) 69086.3031847. The two rails leave the root from one corner 20 degrees apart, and the place they pass nearest beside it was cut as a point of its own (`blend_groove_tip`).
+  row PF7301
+  mode sample
+  param blend chamfer
+  param cut groove
+  param half 10.0
+  param host torus
+  param nurbs off
+  param rims both
+  param s 0.1
+  param tilt 0.0
+  param zA 9.0
+  pin {"area":13826.510835150084,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69086.30168033726}
+  expect truth 69086.3031847 tol 0.000138 bug pin-groove-rim-chamfer-short-of-option-f
+
+point torus_narrow_chamfer_9_nurbs
+  note NURBS twin of torus_narrow_chamfer_9: Torus, a narrow groove, both rims chamfered 0.1: option F truth (tests/data/chamfer_wrap's integral) 69086.3031847. The pin removes 0.0015 more; scx builds F on the analytic torus (PF7301) and refuses its NURBS images (PF6337).
+  row PF6337
+  mode sample
+  param blend chamfer
+  param cut groove
+  param half 10.0
+  param host torus
+  param nurbs on
+  param rims both
+  param s 0.1
+  param tilt 0.0
+  param zA 9.0
+  pin {"area":13826.510835150082,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69086.30168033727}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 69086.3031847
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+  twin scx PF6337 verdict right=analytic
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx's option F arm (groove_tip::host) takes analytic cylinders and tori only, so the images stay on the blend (PF6337)
+
 point torus_chamfer_nurbs
   note NURBS twin of torus_chamfer: Torus, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 69059.89578 (1e-5). Both kernels remove 0.2242 more; scx builds F on the analytic torus (PF6268) but not on its NURBS images (PF6337).
   row PF6337

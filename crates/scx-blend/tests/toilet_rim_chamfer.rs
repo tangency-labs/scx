@@ -229,6 +229,48 @@ fn the_toilet_rim_chamfer_is_8_from_the_rim() {
     );
 }
 
+/// Row `PF7288`: the same rim, each spline edge of it with a double knot `1.3e-8` inside both its
+/// ends (inserted, so no point of it moves), as a Boolean's section curve has beside a vertex. The
+/// chamfer is held from the rim's own points: the same volume, and no inner pole left in the body.
+#[test]
+fn the_toilet_rim_chamfer_is_the_same_with_knots_beside_its_edges_ends() {
+    let (b, rim) = toilet();
+    let mut draft = b.into_draft();
+    let mut knotted = 0;
+    for &e in &rim {
+        let geom = draft.edge_mut(e).unwrap();
+        let EdgeShape::Curve { curve, interval } = &mut geom.shape else {
+            continue;
+        };
+        if let scx_curve::Curve::Nurbs(n) = curve {
+            let mut with = n.as_ref().clone();
+            for t in [interval.min() + 1.3e-8, interval.max() - 1.3e-8] {
+                with = with.insert_knot(t, 2).unwrap();
+            }
+            *curve = scx_curve::Curve::Nurbs(std::sync::Arc::new(with));
+            knotted += 1;
+        }
+    }
+    assert!(knotted > 0);
+    let doc = Document::default();
+    let (b, _) = draft.finish(&doc).map_err(|u| u.cause).unwrap();
+    let (made, _) = blended(
+        &b,
+        &[BlendAsk {
+            edges: rim,
+            size: Size::Chamfer(Chamfer::Equal(mm(8.0))),
+            section: Section::Chord,
+        }],
+    );
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    let v = vol(&made);
+    assert!((v - 21_698.958).abs() < 1e-3, "{v}");
+}
+
 /// `body` moved by each of `by` in turn.
 fn moved(body: &Brep, by: &[Affine]) -> Brep {
     let doc = Document::default();
@@ -601,6 +643,60 @@ fn the_toilet_rim_chamfer_past_the_break_out_cuts_the_bottom_edge_in_two() {
         for (got, wanted) in left.iter().flatten().zip(wanted.iter().flatten()) {
             // the vertices stand within the resolution of the edge's true ends
             assert!((got - wanted).abs() < 1e-5, "{d} {left:?} {wanted}");
+        }
+    }
+}
+
+/// Row `PF6853` (Brett's D109: the break-through is built): past the break-out the chamfer says
+/// that it took a stretch out of the block's bottom-left edge, which nobody picked, and where
+/// the edge stops on either side; short of it (10.4), and at the first contact itself
+/// (`10 pi / 3`), where nothing is missing, it says nothing. The round first or the hole first.
+#[test]
+fn the_toilet_rim_chamfer_past_the_break_out_names_the_edge_it_cuts() {
+    let contact = core::f64::consts::PI * 10.0 / 3.0;
+    for (holed_first, d, stops) in [
+        (true, 10.4, None),
+        (false, 10.4, None),
+        (true, contact, None),
+        (true, 10.5, Some([24.101_621_870, 25.898_378_130])),
+        (false, 10.5, Some([24.101_621_870, 25.898_378_130])),
+    ] {
+        let (b, rim) = if holed_first {
+            toilet_holed_first()
+        } else {
+            toilet()
+        };
+        let lower = edges(&b, |q| q.x.abs() < 1e-9 && q.z.abs() < 1e-9);
+        assert_eq!(lower.len(), 1);
+        let (_, warnings) = blended(
+            &b,
+            &[BlendAsk {
+                edges: rim,
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            }],
+        );
+        let told: Vec<_> = warnings
+            .iter()
+            .filter_map(|w| match w.kind {
+                WarningKind::BlendCutEdge { edge, at } => Some((edge, at)),
+                _ => None,
+            })
+            .collect();
+        let Some(stops) = stops else {
+            assert!(told.is_empty(), "{holed_first} {d} {told:?}");
+            continue;
+        };
+        assert_eq!(told.len(), 1, "{holed_first} {d} {told:?}");
+        assert_eq!(told[0].0, lower[0]);
+        let mut at = told[0].1.map(|p| p.map(scx_brep::op::Mm::mm));
+        at.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        for (p, y) in at.iter().zip(stops) {
+            // the vertices stand within the resolution of the edge's true ends
+            assert!(
+                p[0].abs() < 1e-5 && (p[1] - y).abs() < 1e-5 && p[2].abs() < 1e-5,
+                "{holed_first} {d} {at:?}"
+            );
         }
     }
 }

@@ -19,6 +19,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::InsertError;
+use crate::pole_fault::unfinished;
 
 /// The pieces a tip is read in along the rail ([`Sides::parted`]).
 const PIECES: u32 = 16;
@@ -325,7 +326,7 @@ pub(super) fn noted(
     }
     let (out, noted) = draft
         .finish(cx.doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+        .map_err(unfinished(cx.doc.resolution()))?;
     let changes = changes.then(noted, &out, |o| o);
     Ok(Some((out, changes)))
 }

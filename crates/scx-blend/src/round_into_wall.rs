@@ -46,7 +46,8 @@
 //! before the run-out): the pin's own retry, each face it makes owing [`Owed::PinRetry`]
 //! (RD row of `PF5313`). Every step that gives nothing (no plan, a prism, a Boolean, the edges
 //! not found again, the blend on the part without the walls refused) leaves the blend's own
-//! refusal standing; only a stop or the budget ends the route with its own cause.
+//! refusal standing; a stop, the budget or a defect of a blend within it ends the route with its
+//! own cause.
 //!
 //! pin-shape: the pin sweeps the loop's 3D pieces moved [`ABOVE`] sizes into the material
 //! along the face's normal, and marks the made faces with an attribute carried through the
@@ -67,13 +68,18 @@
 //! `SurfOfExtrusion` kind, so it is a NURBS wall whose net is one (`net_is_extrusion`), its foot
 //! cut into the segments of its spans.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_bodyq::{BodyqError, PointClass, closest_to_point};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, settle};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, RegionId, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, RegionId, VertexId,
+};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -87,7 +93,7 @@ use scx_surface::Surface;
 use crate::carry_on::{Wedge, concave_edge, failed, own, stopped, stops, wedge};
 use crate::edge_reach::{Found, Framed, Over, PIECES, lowest_over};
 use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
-use crate::insert::{Blended, InsertError, MadeFace};
+use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
 use crate::past_opening::{edge_middle, edges_through, faces_at, faces_of, op, prism, then};
 use crate::short_box::{Stretch, clear_of, short_of, spread, stretches};
 use crate::{BlendAsk, BlendOptions, CornerAt, EdgeOverflow, SetBack, Size, WallFoot};
@@ -163,6 +169,10 @@ pub(crate) struct WallColumn {
     /// Planar walls at any slope, each carried on along its own plane: the column above the
     /// face is then the box `outer` cut to their half-spaces (row PF6516).
     leaning: Option<Leaning>,
+    /// The picks standing low on the wall's side, over the box below and too near the face for
+    /// a box under them (a low step's own top edge, row PF6819): blended first, on the part as
+    /// drawn, so what the box and the column give back is that part.
+    standing: Vec<EdgeId>,
 }
 
 /// The walls of a run of planar feet with one that leans over the face (row PF6516, the pin's
@@ -1364,6 +1374,9 @@ fn clear_of_end_walls(
 /// [`blend_into_walls`] builds from it (the pin's `plan`, module docs). Empty where there is
 /// none.
 ///
+/// `stand`: a pick standing low on the wall's side ([`standing`]) leaves its wall a wall, the
+/// column naming it ([`WallColumn::standing`], row PF6819); `false`, such a wall is none.
+///
 /// # Errors
 ///
 /// A spent budget or a stop.
@@ -1372,10 +1385,16 @@ fn plan(
     picked: &[EdgeId],
     size: f64,
     carry: bool,
+    stand: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<WallColumn>, InsertError> {
     let mut columns = Vec::new();
     let mut seen_faces: Vec<FaceId> = Vec::new();
+    let groups = if stand {
+        Groups::of(body, picked, cx)?
+    } else {
+        Groups::default()
+    };
     // the body's box, read once the first wall loop is found (the pin's 28c70464da)
     let mut corners: Option<[Point3; 8]> = None;
     let tolerance = cx.doc.resolution().approx().mm().max(1e-6 * size.max(1.0));
@@ -1419,6 +1438,17 @@ fn plan(
                 None => continue,
             };
             let edges: Vec<(EdgeId, bool)> = uses.iter().flatten().copied().collect();
+            // the picks that may stand on a wall here, and the others
+            let clear = if stand {
+                standing(body, picked, &groups, &edges)
+            } else {
+                Vec::new()
+            };
+            let held: Vec<EdgeId> = picked
+                .iter()
+                .copied()
+                .filter(|q| !clear.contains(q))
+                .collect();
             for (g, reversed) in edges {
                 if picked.contains(&g) || feet.iter().any(|&(x, _)| x == g) {
                     continue;
@@ -1437,7 +1467,7 @@ fn plan(
                 // a wall a picked edge runs on is blended itself, never given back whole (a
                 // pocket's next side, its rim chamfered with this one, row PF5612): the run of
                 // this face's feet ends at it (an open run's end, below)
-                if blended(body, *w, g, picked, size, cx)? {
+                if blended(body, *w, g, &held, size, cx)? {
                     continue;
                 }
                 if let Some(wall) = wall_of(body, *w, up, cx.promotes()) {
@@ -1447,7 +1477,10 @@ fn plan(
                     feet.push((g, reversed));
                     walls.push(wall);
                 } else if carry && let Some(c) = carried_wall(body, *w, g, tolerance) {
-                    cones.push((g, c));
+                    // its own solid given back holds no standing pick
+                    if !stand || !blended(body, *w, g, picked, size, cx)? {
+                        cones.push((g, c));
+                    }
                 } else if scx_bodyq::outward_plane(body, *w).is_ok() {
                     slanted.push((g, *w));
                 }
@@ -1526,6 +1559,7 @@ fn plan(
                     ends: Vec::new(),
                     carried: Some(c),
                     leaning: None,
+                    standing: Vec::new(),
                 });
             }
             let found = if feet.is_empty() {
@@ -1566,20 +1600,21 @@ fn plan(
                 // the box below holds walls only, as the loops' (below): up to two sizes short
                 // of the lowest picked edge over it, none where that leaves nothing
                 let off_face = picked.iter().filter(|q| !on_face.contains(q));
-                let below = match lowest_pick(
-                    body,
-                    off_face,
-                    &frame,
-                    Over::Box([c0, c2]),
-                    tolerance,
-                    cx,
-                )? {
-                    None => below,
-                    Some(lowest) if lowest - 2.0 * size > tolerance => {
-                        below.min(lowest - 2.0 * size)
-                    }
-                    Some(_) => continue,
-                };
+                let over = Over::Box([c0, c2]);
+                let (below, standing) =
+                    match lowest_pick(body, off_face, &frame, over, tolerance, cx)? {
+                        None => (below, Vec::new()),
+                        Some(lowest) if lowest - 2.0 * size > tolerance => {
+                            (below.min(lowest - 2.0 * size), Vec::new())
+                        }
+                        Some(_) => {
+                            let off = ([clear.as_slice(), &held], &groups);
+                            match all_standing(body, off, &on_face, &frame, over, tolerance, cx)? {
+                                Some(on) => (below, on),
+                                None => continue,
+                            }
+                        }
+                    };
                 let mut ends = Vec::new();
                 for (&g, &wall) in feet.iter().zip(&walls.walls) {
                     for &q in &on_face {
@@ -1605,6 +1640,7 @@ fn plan(
                     ends,
                     carried: None,
                     leaning: Some(walls),
+                    standing,
                 };
                 boxed.push((column, outline));
             }
@@ -1775,10 +1811,12 @@ fn plan(
                 // in the part, its pick blended there); else an open run's region past it, where
                 // no pick stands over that (a pocket's rim chamfered all round, its floor the
                 // wall: the other sides' rims stand over the face's side of the run, row
-                // PF5612); a closed run's is not planned
-                let (below_outline, below) = if let Some(lowest) = lowest {
+                // PF5612); else the whole box where every pick over it stands clear of the
+                // face, blended first as the part is drawn (a low step's top edge, row
+                // PF6819); a closed run's is otherwise not planned
+                let (below_outline, below, standing) = if let Some(lowest) = lowest {
                     if lowest - 2.0 * size > tolerance {
-                        (rect, below.min(lowest - 2.0 * size))
+                        (rect, below.min(lowest - 2.0 * size), Vec::new())
                     } else if !closed
                         && lowest_pick(
                             body,
@@ -1790,12 +1828,22 @@ fn plan(
                         )?
                         .is_none()
                     {
-                        (outer.clone(), below)
+                        (outer.clone(), below, Vec::new())
+                    } else if let Some(on) = all_standing(
+                        body,
+                        ([&clear, &held], &groups),
+                        &on_face,
+                        &frame,
+                        Over::Box([c0, c2]),
+                        tolerance,
+                        cx,
+                    )? {
+                        (rect, below, on)
                     } else {
                         continue;
                     }
                 } else {
-                    (rect, below)
+                    (rect, below, Vec::new())
                 };
                 boxed.push((
                     WallColumn {
@@ -1811,6 +1859,7 @@ fn plan(
                         ends: Vec::new(),
                         carried: None,
                         leaning: None,
+                        standing,
                     },
                     run_pieces,
                 ));
@@ -1819,6 +1868,170 @@ fn plan(
         }
     }
     Ok(columns)
+}
+
+/// The picked edges in groups joined end to end at their vertices (row PF6819), read once for a
+/// plan: a chain of any length costs its length.
+#[derive(Debug, Default)]
+struct Groups {
+    of: BTreeMap<EdgeId, usize>,
+}
+
+impl Groups {
+    /// The groups of `picked`.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn of(body: &Brep, picked: &[EdgeId], cx: &mut Cx<'_>) -> Result<Self, InsertError> {
+        let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+        for &q in picked {
+            for v in ends(body, q).into_iter().flatten() {
+                at.entry(v).or_default().push(q);
+            }
+        }
+        let mut budget = cx.budget();
+        let mut of = BTreeMap::new();
+        let mut group = 0;
+        let grown = picked.iter().try_for_each(|&first| {
+            let mut next = vec![first];
+            while let Some(q) = next.pop() {
+                if of.contains_key(&q) {
+                    continue;
+                }
+                budget.charge(1)?;
+                cx.stop.check()?;
+                of.insert(q, group);
+                // each vertex's picks are taken once
+                for v in ends(body, q).into_iter().flatten() {
+                    next.extend(at.remove(&v).into_iter().flatten());
+                }
+            }
+            group += 1;
+            Ok(())
+        });
+        // what a stopped or spent walk read is charged too
+        cx.scratch.note_charged(budget.used());
+        grown.map(|()| Self { of })
+    }
+
+    /// The groups the edges `of` are in.
+    fn with(&self, of: impl IntoIterator<Item = EdgeId>) -> BTreeSet<usize> {
+        of.into_iter()
+            .filter_map(|q| self.of.get(&q).copied())
+            .collect()
+    }
+
+    /// Whether `q` is in one of `groups`.
+    fn holds(&self, groups: &BTreeSet<usize>, q: EdgeId) -> bool {
+        self.of.get(&q).is_some_and(|g| groups.contains(g))
+    }
+}
+
+/// The `picked` edges that may stand on a wall over the face whose loops are `face` (row
+/// PF6819): neither they nor any pick joined to them end to end meets the face at a vertex, so
+/// they share no corner with a pick on it or with a wall's foot, and are blended apart from it.
+fn standing(
+    body: &Brep,
+    picked: &[EdgeId],
+    groups: &Groups,
+    face: &[(EdgeId, bool)],
+) -> Vec<EdgeId> {
+    let on: BTreeSet<VertexId> = face
+        .iter()
+        .filter_map(|&(g, _)| ends(body, g))
+        .flatten()
+        .collect();
+    let meets = |q: &EdgeId| ends(body, *q).is_none_or(|vs| vs.iter().any(|v| on.contains(v)));
+    let held = groups.with(picked.iter().copied().filter(meets));
+    picked
+        .iter()
+        .copied()
+        .filter(|&q| !groups.holds(&held, q))
+        .collect()
+}
+
+/// The picks blended before a wall's column is given back (row PF6819): those of `clear`
+/// ([`standing`]) over the region `over` of `frame`'s plane, with the picks joined to them.
+/// `None` where one of `held`, the other picks, stands over it too, but for the face's own
+/// `on_face`.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn all_standing(
+    body: &Brep,
+    ([clear, held], groups): ([&[EdgeId]; 2], &Groups),
+    on_face: &[EdgeId],
+    frame: &Frame,
+    over: Over<'_>,
+    tolerance: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Vec<EdgeId>>, InsertError> {
+    let held = held.iter().filter(|q| !on_face.contains(q));
+    if lowest_pick(body, held, frame, over, tolerance, cx)?.is_some() {
+        return Ok(None);
+    }
+    let mut on = BTreeSet::new();
+    for q in clear {
+        if !groups.holds(&on, *q)
+            && lowest_pick(body, core::iter::once(q), frame, over, tolerance, cx)?.is_some()
+        {
+            on.extend(groups.with([*q]));
+        }
+    }
+    Ok(Some(
+        clear
+            .iter()
+            .copied()
+            .filter(|&q| groups.holds(&on, q))
+            .collect(),
+    ))
+}
+
+/// The asks and options of the picks `on`, or of the others (`want` false): each ask with its
+/// edges among them, none left empty; the setbacks along those edges, the corner styles at
+/// their ends. `None` where a law's own edges are parted.
+fn asks_of(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    on: &[EdgeId],
+    want: bool,
+) -> Option<(Vec<BlendAsk>, BlendOptions)> {
+    let kept = |e: &EdgeId| on.contains(e) == want;
+    let mut out = Vec::with_capacity(asks.len());
+    for a in asks {
+        let edges: Vec<EdgeId> = a.edges.iter().copied().filter(kept).collect();
+        if edges.is_empty() {
+            continue;
+        }
+        if matches!(a.size, Size::Law(_)) && edges.len() != a.edges.len() {
+            return None;
+        }
+        out.push(BlendAsk { edges, ..a.clone() });
+    }
+    let opts = BlendOptions {
+        setbacks: opts
+            .setbacks
+            .iter()
+            .filter(|s| kept(&s.edge))
+            .copied()
+            .collect(),
+        corner_at: opts
+            .corner_at
+            .iter()
+            .filter(|c| {
+                on.iter()
+                    .filter_map(|&e| body.edge(e))
+                    .any(|e| e.ends().contains(&c.vertex))
+                    == want
+            })
+            .copied()
+            .collect(),
+        ..opts.clone()
+    };
+    Some((out, opts))
 }
 
 /// Whether the contact line of a picked edge's blend on its flat face runs, within the column
@@ -2116,13 +2329,94 @@ fn given(got: Option<Done<scx_boolean::NoItems>>) -> Gave {
     }
 }
 
-/// [`given`] of `body` intersected with `tool`.
+/// [`given`] of `body` intersected with `tool`, with the faces of it that came of `body`'s
+/// `made` faces.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn given_back(body: &Brep, tool: &Brep, cx: &mut Cx<'_>) -> Result<Gave, InsertError> {
-    Ok(given(op(body, tool, BooleanOp::Intersect, cx)?))
+fn given_back(
+    body: &Brep,
+    tool: &Brep,
+    made: &[MadeFace],
+    cx: &mut Cx<'_>,
+) -> Result<(Gave, Vec<MadeFace>), InsertError> {
+    let got = op(body, tool, BooleanOp::Intersect, cx)?;
+    let on = got
+        .as_ref()
+        .map_or_else(Vec::new, |d| followed(made, &d.changes, &d.body));
+    Ok((given(got), on))
+}
+
+/// The faces `made`, as they are in `body` after `changes`.
+fn followed(made: &[MadeFace], changes: &Changes, body: &Brep) -> Vec<MadeFace> {
+    let mut out = Vec::new();
+    for m in made {
+        for face in changes.faces.kept(m.face) {
+            if body.face(face).is_some() {
+                out.push(MadeFace { face, ..m.clone() });
+            }
+        }
+    }
+    out
+}
+
+/// Whether the face `f` of `body` lies on the face `on` of `other`: the middle of every edge of
+/// it does. One that cannot be read does not.
+///
+/// # Errors
+///
+/// A spent budget, a stop or a defect.
+fn lies_on(
+    body: &Brep,
+    f: FaceId,
+    other: &Brep,
+    on: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    for u in face.uses() {
+        let e = u.edge().id();
+        let Some(m) = edge_middle(body, e) else {
+            return Ok(false);
+        };
+        let mut budget = cx.budget();
+        let read = scx_bodyq::face_contains(other, on, m, &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used());
+        match read {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(why) => {
+                failed(why, e, cx)?;
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The faces `made` of a Boolean's tool, as they are in its result `body` after `changes`.
+fn joined_on(made: &[MadeFace], changes: &Changes, body: &Brep) -> Vec<MadeFace> {
+    let tool = Operand::from_raw(1);
+    let mut out = Vec::new();
+    for m in made {
+        let from = Origin::Operand(tool, Entity::Face(m.face));
+        let c = &changes.faces;
+        let created = c.created.iter().filter(|(_, os)| os.contains(from));
+        let merged = c.merged.iter().filter(|x| x.taken.contains(&from));
+        let faces: Vec<FaceId> = created
+            .map(|(f, _)| *f)
+            .chain(merged.map(|x| x.survivor))
+            .collect();
+        for face in faces {
+            if body.face(face).is_some() {
+                out.push(MadeFace { face, ..m.clone() });
+            }
+        }
+    }
+    out
 }
 
 /// A pick's cut across its edge, where its edge is straight between planes ([`wedge`]) and
@@ -2753,6 +3047,101 @@ pub(crate) fn blend_into_walls(
     at_end: Option<VertexId>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    // the faces read as planes here, NURBS ones too (row PF6951): put on their planes first,
+    // decided from the faces up front, as [`crate::carry_on::carry_on`] does, since the walls'
+    // columns have sides on them
+    // perf: PF6951: proves each NURBS face about the edges' faces a plane or not, only after the
+    // blend is refused into a wall or judged into it
+    let edges = asks.iter().flat_map(|a| a.edges.iter().copied());
+    let mut budget = cx.budget();
+    let with = crate::flat::wall_flats(body, edges, &mut budget, cx)?;
+    cx.scratch.note_charged(budget.used());
+    if with.is_empty() {
+        return into_walls(body, asks, opts, route, at_end, cx);
+    }
+    let Some(vertex) = asks
+        .iter()
+        .flat_map(|a| &a.edges)
+        .find_map(|&e| body.edge(e).map(|e| e.start().id()))
+    else {
+        return Ok(None);
+    };
+    let tol = cx.doc.resolution().approx().mm();
+    let (flat, first) = match crate::flat::flatten(body, &with, tol, cx) {
+        Ok(flat) => flat,
+        Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
+            return Ok(None);
+        }
+        Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
+    };
+    let Some(Blended { done, made, fills }) = into_walls(&flat, asks, opts, route, at_end, cx)?
+    else {
+        return Ok(None);
+    };
+    let changes = first.then(done.changes, &done.body, |o| o);
+    Ok(Some(Blended::new(
+        Done::new(done.body, changes, done.report),
+        made,
+        fills,
+    )))
+}
+
+/// [`blend_into_walls`] on a body whose faces are read as they are: every pick at once
+/// ([`all_into_walls`]), and where that gives nothing, the picks standing low on a wall's side
+/// blended first (row PF6819).
+fn into_walls(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    route: Route,
+    at_end: Option<VertexId>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    if let Some(made) = all_into_walls(body, asks, opts, (route, at_end), false, cx)? {
+        return Ok(Some(made));
+    }
+    // perf: PF6819: only where the route gives nothing and more than one edge is picked: the
+    // walls planned once more; where a pick stands so, its own blend, then the others'
+    if asks.iter().map(|a| a.edges.len()).sum::<usize>() < 2 {
+        return Ok(None);
+    }
+    all_into_walls(body, asks, opts, (route, at_end), true, cx)
+}
+
+/// `e`, a blend's failure within the route: `Ok` where it is a refusal or a case not supported,
+/// the route then giving nothing; a stop or a spent budget is the route's own cause, and a defect
+/// is its answer as `named` says it, whatever holds it inside.
+///
+/// # Errors
+///
+/// Any failure but those two kinds.
+fn gave_nothing(
+    e: InsertError,
+    named: impl FnOnce(InsertError) -> InsertError,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    match e.kind() {
+        ErrorKind::Refused | ErrorKind::Unsupported => Ok(()),
+        ErrorKind::Defect => Err(named(e)),
+        kind => Err(match e {
+            e @ (InsertError::Exhausted(_) | InsertError::Stopped) => e,
+            _ => stopped(kind, cx),
+        }),
+    }
+}
+
+/// The picks into the walls of one plan. `stand`: only where picks stand low on a wall's side,
+/// over the box below and too near the face to leave a box under them (a low step, its top edge
+/// picked too, row PF6819): those are blended first on the part as drawn, each pick cut as it is
+/// alone, and the others into the walls as the part was drawn, whatever the first took of them.
+fn all_into_walls(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    (route, at_end): (Route, Option<VertexId>),
+    stand: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
     let mark = cx.scratch.owed_mark();
     if !opts.edge_turns.is_empty() {
         return Ok(None);
@@ -2780,19 +3169,80 @@ pub(crate) fn blend_into_walls(
     // [`WallFoot::Stop`] (row PF5612): the pin's retry after a round's refusal plans the walls
     // it plans (a round into a leaning boss stays the pin's refusal naming its fit)
     let carry = opts.wall_foot == WallFoot::Stop && matches!(route, Route::Chosen(_));
-    let columns = plan(body, &picked, size, carry, cx)?;
-    if let Some(v) = at_end {
+    let mut columns = plan(body, &picked, size, carry, stand, cx)?;
+    let meets_end = |c: &WallColumn, v: VertexId| {
         let ends_there = |e: &EdgeId| ends(body, *e).is_some_and(|vs| vs.contains(&v));
-        let reached = |c: &WallColumn| {
-            c.leaning.is_some()
-                && c.feet.iter().any(ends_there)
-                && picked
-                    .iter()
-                    .any(|e| ends_there(e) && faces_of(body, *e).contains(&c.face))
+        c.leaning.is_some()
+            && c.feet.iter().any(ends_there)
+            && picked
+                .iter()
+                .any(|e| ends_there(e) && faces_of(body, *e).contains(&c.face))
+    };
+    let serves = |c: &WallColumn| match route {
+        Route::Chosen(r) => c.face == r.side && c.feet.contains(&r.foot),
+        Route::PinRetry => at_end.is_none_or(|v| meets_end(c, v)),
+    };
+    let mut stood: Vec<EdgeId> = Vec::new();
+    let mut competed = false;
+    if stand {
+        // the picks on `c`'s own face the blend into its wall is of
+        let on = |c: &WallColumn, stood: &[EdgeId]| -> Vec<EdgeId> {
+            let mine = |q: &&EdgeId| !stood.contains(q) && faces_of(body, **q).contains(&c.face);
+            picked.iter().filter(mine).copied().collect()
         };
-        if !columns.iter().any(reached) {
+        // the refused contact's columns first. Either face at a concave foot may be the wall over
+        // the other, and each pick is cut as it is alone on the part as drawn, whichever columns
+        // are taken; but only a face whose pick's blend reaches the foot has a contact there. So
+        // the one whose own pick stands nearest the foot for its reach goes first, equal ones in
+        // the order of their faces: never the order of the picks
+        let (first, others): (Vec<_>, Vec<_>) = columns.into_iter().partition(serves);
+        let mut order = Vec::with_capacity(first.len() + others.len());
+        for (rank, group) in [first, others].into_iter().enumerate() {
+            let alone = group.len() < 2;
+            competed |= !alone;
+            for c in group {
+                let mut near = f64::INFINITY;
+                // perf: PF6819: read only where columns compete: 17 inversions of each foot on
+                // each pick of its face
+                for p in each.iter().filter(|_| !alone) {
+                    if faces_of(body, p.edge).contains(&c.face) {
+                        near = near.min(near_run(body, &c.feet, &[p.edge], cx)? / p.reach);
+                    }
+                }
+                order.push((rank, near, c));
+            }
+        }
+        order.sort_by(|(i, a, c), (j, b, d)| {
+            i.cmp(j)
+                .then(a.total_cmp(b))
+                .then_with(|| c.face.cmp(&d.face))
+                .then_with(|| c.feet.cmp(&d.feet))
+        });
+        // the pick whose contact was judged is one blended into the walls, never one that stands
+        let reached = match route {
+            Route::Chosen(r) => Some(r.pick),
+            Route::PinRetry => None,
+        };
+        columns = Vec::new();
+        // a column whose standing picks another taken one blends into its own wall, or whose own
+        // picks stand on another's, is left out
+        for (_, _, c) in order {
+            let mut with = stood.clone();
+            with.extend(c.standing.iter().filter(|q| !stood.contains(q)));
+            if reached.is_none_or(|r| !with.contains(&r))
+                && !on(&c, &with).is_empty()
+                && columns.iter().all(|x| !on(x, &with).is_empty())
+            {
+                stood = with;
+                columns.push(c);
+            }
+        }
+        if stood.is_empty() || !columns.iter().any(serves) {
             return Ok(None);
         }
+    }
+    if at_end.is_some_and(|v| !columns.iter().any(|c| meets_end(c, v))) {
+        return Ok(None);
     }
     if columns.is_empty() {
         return Ok(None);
@@ -2810,6 +3260,39 @@ pub(crate) fn blend_into_walls(
             return Ok(None);
         }
     }
+    // the standing picks' blend, by every route a blend of its own takes (a low step's top
+    // chamfer reaches the slab before it and stops on that), and what is left to blend into the
+    // walls on it
+    let asked = asks;
+    let (mut start, mut cuts, mut stood_faces, mut work) = (None, None, Vec::new(), 0);
+    let mut rest = None;
+    if !stood.is_empty() {
+        let (Some((first, first_opts)), Some(others)) = (
+            asks_of(body, asks, opts, &stood, true),
+            asks_of(body, asks, opts, &stood, false),
+        ) else {
+            return Ok(None);
+        };
+        let first = crate::insert::blend_given(body, &first, &first_opts, cx);
+        #[cfg(test)]
+        let first = tests::injected(first, cx.stop);
+        let Blended { done, made, .. } = match first {
+            Ok(done) => done,
+            // on the part as drawn: what it names are the caller's
+            Err(e) => return gave_nothing(e, |e| e, cx).map(|()| None),
+        };
+        work = done.report.work;
+        (start, cuts, stood_faces) = (Some(done.body), Some(done.changes), made);
+        rest = Some(others);
+    }
+    let (asks, opts) = rest
+        .as_ref()
+        .map_or((asks, opts), |(a, o)| (a.as_slice(), o));
+    let start = start.as_ref().unwrap_or(body);
+    let Some(each) = picks(asks) else {
+        return Ok(None);
+    };
+    let picked: Vec<EdgeId> = each.iter().map(|p| p.edge).collect();
     // each pick's band: its edge's box (in the edge's own frame where it is straight between
     // planes, t2's 1218zzDN) grown by how far its cut reaches, which holds its cut (t2's
     // 1218zzCP: a column must not give back what another pick's cut takes)
@@ -2882,9 +3365,10 @@ pub(crate) fn blend_into_walls(
         .collect();
     // the part without the walls' solids: each column's box below the face cut away; and
     // what the part has within each box below and each column above the face, given back
-    let mut without = body.clone();
-    let mut cuts: Option<Changes> = None;
+    let mut without = start.clone();
     let mut back = Vec::with_capacity(2 * columns.len());
+    // the standing picks' faces: on the part without the walls, and on each piece given back
+    let mut out_faces = stood_faces.clone();
     let mut aboves = Vec::with_capacity(columns.len());
     for ((ci, column), column_feet) in columns.iter().enumerate().zip(&foot_hulls) {
         // columns carrying on this one's wall (a pocket's floor under each side's rim, a cone
@@ -2947,14 +3431,15 @@ pub(crate) fn blend_into_walls(
             if solid.faces().len() == 0 {
                 return Ok(None);
             }
-            match given_back(body, &solid, cx)? {
-                Gave::Kept(under) => back.push(under),
-                Gave::Empty => {}
-                Gave::Refused => return Ok(None),
+            match given_back(start, &solid, &stood_faces, cx)? {
+                (Gave::Kept(under), on) => back.push((under, on)),
+                (Gave::Empty, _) => {}
+                (Gave::Refused, _) => return Ok(None),
             }
             let Some(cut) = op(&without, &solid, BooleanOp::Subtract, cx)? else {
                 return Ok(None);
             };
+            out_faces = followed(&out_faces, &cut.changes, &cut.body);
             cuts = Some(then(cuts, cut.changes, &cut.body));
             without = cut.body;
             continue;
@@ -2983,14 +3468,15 @@ pub(crate) fn blend_into_walls(
         }
         // what the part has in the box below, given back after the blend: a refused
         // intersection is the route not taken, never a part without it (t2's 1218zzAE)
-        match given_back(body, &boxed, cx)? {
-            Gave::Kept(under) => back.push(under),
-            Gave::Empty => {}
-            Gave::Refused => return Ok(None),
+        match given_back(start, &boxed, &stood_faces, cx)? {
+            (Gave::Kept(under), on) => back.push((under, on)),
+            (Gave::Empty, _) => {}
+            (Gave::Refused, _) => return Ok(None),
         }
         let Some(cut) = op(&without, &boxed, BooleanOp::Subtract, cx)? else {
             return Ok(None);
         };
+        out_faces = followed(&out_faces, &cut.changes, &cut.body);
         cuts = Some(then(cuts, cut.changes, &cut.body));
         without = cut.body;
         let above = match &column.leaning {
@@ -3064,14 +3550,14 @@ pub(crate) fn blend_into_walls(
             };
             // the other bands may take the whole column: nothing of it is given back
             let gave = if returned.faces().len() == 0 {
-                Gave::Empty
+                (Gave::Empty, Vec::new())
             } else {
-                given_back(body, &returned, cx)?
+                given_back(start, &returned, &stood_faces, cx)?
             };
             match gave {
-                Gave::Kept(over) => back.push(over),
-                Gave::Empty => {}
-                Gave::Refused => return Ok(None),
+                (Gave::Kept(over), on) => back.push((over, on)),
+                (Gave::Empty, _) => {}
+                (Gave::Refused, _) => return Ok(None),
             }
         }
         aboves.push(above);
@@ -3096,6 +3582,7 @@ pub(crate) fn blend_into_walls(
             let Some(fill) = op(&without, above, BooleanOp::Union, cx)? else {
                 return Ok(None);
             };
+            out_faces = followed(&out_faces, &fill.changes, &fill.body);
             cuts = Some(then(cuts, fill.changes, &fill.body));
             without = fill.body;
             filled.push(above);
@@ -3120,14 +3607,27 @@ pub(crate) fn blend_into_walls(
     ) else {
         return Ok(None);
     };
-    let blended = match crate::insert::blend_seams(&without, &moved, &moved_opts, cx) {
+    let blended = crate::insert::blend_seams(&without, &moved, &moved_opts, cx);
+    #[cfg(test)]
+    let blended = tests::injected(blended, cx.stop);
+    let blended = match blended {
         Ok(done) => done,
-        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
-        Err(_) => return Ok(None),
+        Err(e) => {
+            // on the part without the walls: named by the first pick, its cause that part's
+            let named = |e| match picked.first() {
+                Some(&edge) => InsertError::RunOutDefect {
+                    edge,
+                    cause: Box::new(RunOutWhy::Blend(Box::new(e))),
+                },
+                None => e,
+            };
+            return gave_nothing(e, named, cx).map(|()| None);
+        }
     };
     let Blended { done, made, .. } = blended;
+    out_faces = followed(&out_faces, &done.changes, &done.body);
     let mut changes = before.clone().then(done.changes, &done.body, |o| o);
-    let mut work = done.report.work;
+    work += done.report.work;
     // the part's material within each column given back, each fill cut away first
     let mut out = done.body;
     let mut joins: Option<Changes> = None;
@@ -3138,7 +3638,7 @@ pub(crate) fn blend_into_walls(
         let fill = match opts.wall_foot {
             WallFoot::Stop => fill,
             WallFoot::CutUnder => {
-                let Some(g) = op(fill, body, BooleanOp::Subtract, cx)? else {
+                let Some(g) = op(fill, start, BooleanOp::Subtract, cx)? else {
                     return Ok(None);
                 };
                 gap = g.body;
@@ -3148,21 +3648,28 @@ pub(crate) fn blend_into_walls(
         let Some(cut) = op(&out, fill, BooleanOp::Subtract, cx)? else {
             return Ok(None);
         };
+        out_faces = followed(&out_faces, &cut.changes, &cut.body);
         joins = Some(then(joins, cut.changes, &cut.body));
         work += cut.report.work;
         out = cut.body;
     }
-    for kept in &back {
+    for (kept, on) in &back {
         let Some(joined) = op(&out, kept, BooleanOp::Union, cx)? else {
             return Ok(None);
         };
+        out_faces = followed(&out_faces, &joined.changes, &joined.body);
+        for m in joined_on(on, &joined.changes, &joined.body) {
+            if !out_faces.iter().any(|o| o.face == m.face) {
+                out_faces.push(m);
+            }
+        }
         joins = Some(then(joins, joined.changes, &joined.body));
         work += joined.report.work;
         out = joined.body;
     }
     let joins = joins.unwrap_or_default();
     // the made faces as they are after the joins, each named by the asked edge it runs on
-    let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e)).unwrap_or(0);
+    let ask_of = |e: EdgeId| asked.iter().position(|a| a.edges.contains(&e)).unwrap_or(0);
     let mut faces = Vec::new();
     for m in made {
         // the pick whose middle found the made face's edge again, else the one the edit kept
@@ -3196,6 +3703,35 @@ pub(crate) fn blend_into_walls(
     if faces.is_empty() {
         return Ok(None);
     }
+    // the standing picks' own. Where the two cuts lie in one plane (two equal chamfers on a riser
+    // as high as it stands back) a join can make one face of them and a later one part it again,
+    // each piece then followed from both: one that lies on a standing pick's face as it was made
+    // is that pick's
+    // perf: PF6819: only a face followed from both: a read of the made face at each of its edges
+    let mut own_faces = Vec::with_capacity(faces.len());
+    for f in faces {
+        let mut stands = false;
+        for m in out_faces.iter().filter(|m| m.face == f.face) {
+            for s in stood_faces.iter().filter(|s| s.edge == m.edge) {
+                stands = stands || lies_on(&out, f.face, start, s.face, cx)?;
+            }
+        }
+        if !stands {
+            own_faces.push(f);
+        }
+    }
+    let mut faces: Vec<MadeFace> = own_faces;
+    // their chains numbered after the others'
+    let chains = faces.iter().map(|m| m.chain + 1).max();
+    for m in out_faces {
+        if !faces.iter().any(|f| f.face == m.face) {
+            faces.push(MadeFace {
+                chain: m.chain + chains.unwrap_or(0),
+                ask: ask_of(m.edge),
+                ..m
+            });
+        }
+    }
     changes = changes.then(joins, &out, |o| o);
     let changes = own(changes, &faces);
     // the pin's round into a wall, tried after the blend's refusal (PF5313); a chamfer
@@ -3203,6 +3739,13 @@ pub(crate) fn blend_into_walls(
     if route == Route::PinRetry {
         for m in &faces {
             cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+        }
+    }
+    // columns that competed were ordered by distances read at points of their feet
+    if competed {
+        for m in &faces {
+            let at = Some(Entity::Face(m.face));
+            cx.scratch.owe(Owed::WallColumnOrder, at);
         }
     }
     let warnings = settle(&mut out, cx.scratch, mark);
@@ -3232,6 +3775,143 @@ mod tests {
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made;
+
+    /// The failures put in the route's own blends: the call's stop (by address, so the tests
+    /// beside it run as they are), the blends to let through first, and the failure.
+    static INJECT: std::sync::Mutex<Vec<(usize, usize, InsertError)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// `made`, or the failure asked for this blend of the call `stop` is of ([`INJECT`]).
+    pub(super) fn injected<T>(made: Result<T, InsertError>, stop: &Stop) -> Result<T, InsertError> {
+        let mut asked = INJECT.lock().unwrap();
+        let key = std::ptr::from_ref(stop) as usize;
+        let Some(i) = asked.iter().position(|(k, _, _)| *k == key) else {
+            return made;
+        };
+        if asked[i].1 == 0 {
+            return Err(asked.remove(i).2);
+        }
+        asked[i].1 -= 1;
+        made
+    }
+
+    /// t2's review 1222zB: a step 2 high standing 0.5 back, its top edge and the slab's before it
+    /// chamfered 1. A defect, a spent budget or a stop, however deep, in the standing pick's own
+    /// blend or in the one on the part without the wall is the call's answer by its kind; a
+    /// refusal there is no plan, and the wall's own refusal stands.
+    #[test]
+    fn a_fault_in_a_blend_of_the_route_is_the_call_s_answer() {
+        use scx_num::error::ErrorKind;
+        let doc = Document::default();
+        let block = |at: [f64; 3], size: [f64; 3]| {
+            let at = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+            made::block(&at, size.map(Length::from_mm), &doc)
+                .unwrap()
+                .body
+        };
+        let (slab, step) = (
+            block([0.0, 0.0, -10.0], [60.0, 30.0, 10.0]),
+            block([0.0, 0.5, 0.0], [60.0, 29.5, 2.0]),
+        );
+        let how = scx_boolean::BooleanOp::Union;
+        let body = scx_boolean::boolean(&slab, &step, how, &mut PlainCx::new().cx(&doc));
+        let body = body.unwrap().body;
+        let edges = [[30.0, 0.0, 0.0], [30.0, 0.5, 2.0]].map(|[x, y, z]| {
+            let found = body.edges().find(|e| {
+                super::edge_middle(&body, e.id())
+                    .is_some_and(|m| (m - Point3::new(x, y, z)).length() < 1e-9)
+            });
+            found.unwrap().id()
+        });
+        let ask = crate::BlendAsk {
+            edges: edges.to_vec(),
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(1.0))),
+            section: scx_surface::blend::Section::Chord,
+        };
+        let call = |fault: Option<(usize, InsertError)>| {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let key = std::ptr::from_ref(&stop) as usize;
+            let put = fault.is_some();
+            if let Some((at, why)) = fault {
+                INJECT.lock().unwrap().push((key, at, why));
+            }
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = crate::blend(&body, std::slice::from_ref(&ask), &mut cx).map(|_| ());
+            let asked = INJECT.lock().unwrap();
+            assert!(!asked.iter().any(|(k, _, _)| *k == key), "not reached");
+            drop(asked);
+            assert!(put || got.is_ok(), "{got:?}");
+            got
+        };
+        call(None).unwrap();
+        let within = |cause: BodyqError| InsertError::RunOutDefect {
+            edge: edges[0],
+            cause: Box::new(super::RunOutWhy::Bodyq(cause)),
+        };
+        for at in [0, 1] {
+            let e = call(Some((at, InsertError::Full))).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Defect, "blend {at}: {e:?}");
+            let named = match &e {
+                InsertError::Full => at == 0,
+                InsertError::RunOutDefect { edge, cause } => {
+                    at == 1
+                        && *edge == edges[0]
+                        && matches!(&**cause, super::RunOutWhy::Blend(c) if **c == InsertError::Full)
+                }
+                _ => false,
+            };
+            assert!(named, "blend {at}: {e:?}");
+
+            let e = call(Some((at, within(BodyqError::Cancelled)))).unwrap_err();
+            assert_eq!(e, InsertError::Stopped, "blend {at}");
+            let e = call(Some((at, within(BodyqError::Exhausted { limit: 7 })))).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "blend {at}: {e:?}");
+
+            let e = call(Some((at, InsertError::OtherDocument))).unwrap_err();
+            assert!(
+                matches!(e, InsertError::IntoMaterial { .. }),
+                "blend {at}: {e:?}"
+            );
+        }
+    }
+
+    /// Picks joined end to end are one group whatever their order, and a long chain is charged
+    /// by its length.
+    #[test]
+    fn picks_joined_end_to_end_are_one_group() {
+        let (body, _) = long_edge();
+        let doc = Document::default();
+        let all: Vec<EdgeId> = body.edges().map(Edge::id).collect();
+        // the four edges about one face, and one across that no end of them holds
+        let face = body.faces().next().unwrap();
+        let about: Vec<EdgeId> = face.uses().map(|u| u.edge().id()).collect();
+        let on: Vec<_> = about
+            .iter()
+            .filter_map(|&e| super::ends(&body, e))
+            .flatten()
+            .collect();
+        let apart = all
+            .iter()
+            .copied()
+            .find(|&e| super::ends(&body, e).is_some_and(|vs| vs.iter().all(|v| !on.contains(v))));
+        let mut picked = vec![about[0], about[2], apart.unwrap(), about[1]];
+        for _ in 0..picked.len() {
+            picked.rotate_left(1);
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let groups = super::Groups::of(&body, &picked, &mut cx).unwrap();
+            assert_eq!(cx.scratch.charged(), 4);
+            let with = groups.with([about[2]]);
+            for &q in &picked {
+                assert_eq!(groups.holds(&with, q), q != apart.unwrap());
+            }
+        }
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        stop.set();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = super::Groups::of(&body, &picked, &mut cx);
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+    }
 
     /// A block with an edge along `y = 0` from x = -170 to 150 at height 3, and that edge.
     fn long_edge() -> (Brep, EdgeId) {

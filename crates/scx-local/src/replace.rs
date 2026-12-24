@@ -108,6 +108,7 @@ use scx_surface::{
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
+mod across;
 mod cap;
 impl scx_brep::Located for ReplaceRefusal {
     fn loci(&self) -> Vec<scx_brep::Locus> {
@@ -135,6 +136,7 @@ impl scx_brep::Located for ReplaceUnsupported {
             Self::Undecided { vertex } | Self::NodeRunPastLimit { vertex } => vertex.loci(),
             Self::ClosedTraced { edge }
             | Self::KeptEdgeUnproved { edge }
+            | Self::EdgeMoves { edge }
             | Self::Collapsed { edge }
             | Self::NonManifold { edge } => edge.loci(),
         }
@@ -147,6 +149,7 @@ mod continued;
 mod flip;
 mod kept;
 mod nodes;
+mod past_tangent;
 mod reach;
 #[cfg(test)]
 pub(crate) mod retry_tests;
@@ -187,7 +190,8 @@ pub enum GapCause {
         /// The face.
         face: FaceId,
     },
-    /// The new surfaces of the edge's two faces have no one curve through its new ends.
+    /// The new surfaces of the edge's two faces have no one curve through its new ends, or only
+    /// one past the tangent line of a shell's open face, where that face is not continued.
     NoCurve {
         /// The edge.
         edge: EdgeId,
@@ -343,6 +347,12 @@ pub enum ReplaceUnsupported {
     /// [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the resolution's zone
     /// of each of its faces' surfaces (row PF3009).
     KeptEdgeUnproved {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// An edge that must stay where it is (a face written on another form of the same surface)
+    /// would leave its curve past the tolerance on the new surface (row PF7233).
+    EdgeMoves {
         /// The edge.
         edge: EdgeId,
     },
@@ -1763,11 +1773,19 @@ fn replace_core(
         draft.finish(cx.doc)
     };
     let (made, changes) = finished.map_err(|u| LocalDefect::Finish(u.cause))?;
+    let warnings = plan
+        .opened_across
+        .iter()
+        .map(|&f| Warning {
+            entity: Entity::Face(f),
+            kind: WarningKind::RoundOpenedAcross,
+        })
+        .collect();
     Ok((
         Done::new(
             made,
             changes,
-            Report::new(Vec::new(), Vec::new(), raised, calls),
+            Report::new(warnings, Vec::new(), raised, calls),
         ),
         faces,
     ))
@@ -2424,6 +2442,62 @@ fn first_then_sole<P>(
     Ok(sole)
 }
 
+/// Whether two cylinders of one radius, `was`, are replaced by two of one radius, `now`, each in
+/// its own unchanged frame: walls offset alike, whose radius alone changes (row PF7485).
+///
+/// No tolerance is granted. An offset cylinder keeps its frame to the bit
+/// ([`Cylinder::offset`](scx_surface::Cylinder::offset)), and equal radii moved alike stay equal.
+/// Axes moved aside even by less than the tolerance do not serve: the point where two nearly
+/// parallel ones meet moves by as much over the sine of their angle.
+fn equal_rounds(was: [&scx_surface::Cylinder; 2], now: [&scx_surface::Cylinder; 2]) -> bool {
+    let one_radius = |[a, b]: [&scx_surface::Cylinder; 2]| a.radius() == b.radius();
+    let kept = was.iter().zip(&now).all(|(w, n)| w.frame() == n.frame());
+    kept && one_radius(was) && one_radius(now)
+}
+
+/// Which of the two ellipses two equal cylinders meet in the old edge, `old` over `run`, lies
+/// along, where both run through its ends (row PF7485); `foot(k, p)` is the distance of `p`
+/// from the whole of ellipse `k`, `None` where it was not found. `None` where a foot is missing,
+/// or the two readings are within `tol` of each other: neither is taken unread.
+///
+/// The cylinders keep their frames and have one radius before and one after ([`equal_rounds`]).
+/// The centre and the two planes follow from the axes alone, so the ellipses before and after
+/// have one centre and lie in the same two planes, square to each other, that meet in the line
+/// through the centre square to both axes; the ellipses cross on it, at their short axes' ends.
+/// A point of the old edge stands over that line in the plane of the other ellipse, so the
+/// other's nearest point to it is a crossing. The crossing is on its own ellipse too, and is
+/// nearest there only to a point on the normal at it, the line itself. So each point of the old
+/// edge off the line is nearer its own ellipse, whatever the radii, and one on it is as near
+/// both: any station tells the two apart or says nothing, whatever its parameter. Several are
+/// read because one may stand on the line: the middle, all the pin's `mate_edges` compares, does
+/// on a closed edge that starts at a crossing.
+///
+/// The three stations are samples that select; they prove nothing of the result.
+fn nearer_ellipse(
+    (old, run): (&Curve, &Extent1d),
+    tol: f64,
+    mut foot: impl FnMut(usize, Point3) -> Result<Option<f64>, LocalError>,
+) -> Result<Option<usize>, LocalError> {
+    let mut off = [0.0; 2];
+    for share in [0.25, 0.5, 0.75] {
+        let p = old.point(run.min() + share * run.length());
+        for (k, off) in off.iter_mut().enumerate() {
+            let Some(d) = foot(k, p)? else {
+                return Ok(None);
+            };
+            *off += d;
+        }
+    }
+    let [a, b] = off;
+    Ok(if a + tol < b {
+        Some(0)
+    } else if b + tol < a {
+        Some(1)
+    } else {
+        None
+    })
+}
+
 /// Whether parameter `t` of curve `c` lies on `run` itself, no slack granted (row PF6282: a
 /// crossing past an unchanged edge's end is not on its recorded run, though [`Work::on_run`]
 /// reads it there). A `t` in the run is on it as it stands; another `t` of a periodic curve is
@@ -2655,6 +2729,8 @@ struct Plan {
     reshape: flip::Reshape,
     /// The step walls ([`step`]).
     steps: Vec<step::Step>,
+    /// The open rounds that go all the way across ([`across`]).
+    opened_across: BTreeSet<FaceId>,
 }
 
 /// How a moved vertex is placed.
@@ -3022,6 +3098,22 @@ impl Work<'_, '_> {
         Ok(fins)
     }
 
+    /// Whether `faces` are two whose cylinders are replaced as [`equal_rounds`] asks.
+    fn on_equal_rounds(&self, faces: &[FaceId]) -> Result<bool, LocalError> {
+        let &[a, b] = faces else { return Ok(false) };
+        let was = |f: FaceId| self.body.face(f).ok_or_else(|| absent(f.into()));
+        let was = [was(a)?.surface(), was(b)?.surface()];
+        let now = [self.surface_of(a)?, self.surface_of(b)?];
+        let (
+            [Surface::Cylinder(was_a), Surface::Cylinder(was_b)],
+            [Surface::Cylinder(now_a), Surface::Cylinder(now_b)],
+        ) = (was, now)
+        else {
+            return Ok(false);
+        };
+        Ok(equal_rounds([was_a, was_b], [now_a, now_b]))
+    }
+
     fn plan(&mut self) -> Result<Plan, LocalError> {
         let body = self.body;
         // The replaced faces' edges, the neighbours and the supported kinds.
@@ -3098,6 +3190,7 @@ impl Work<'_, '_> {
         // Edges between faces of one plane moved apart along it: a wall each ([`step`]),
         // whose ends the step places.
         let steps = self.steps(&changed)?;
+        self.passed_have_steps(&changed, &steps)?;
         let fixed: BTreeSet<VertexId> = steps.iter().flat_map(step::Step::vertices).collect();
         let mut placing: BTreeMap<VertexId, Placing> = BTreeMap::new();
         for &v in &moved {
@@ -3345,6 +3438,7 @@ impl Work<'_, '_> {
             };
             edges.insert(e, new);
         }
+        self.runs_past_tangent(&edges, &steps)?;
         dropped.extend(gone);
         if let Some(&face) = at_apex.first() {
             return Err(ReplaceRefusal::ConePastApex { face }.into());
@@ -3362,6 +3456,7 @@ impl Work<'_, '_> {
             dropped,
             splits,
             reshape,
+            opened_across: self.opened_across(&steps),
             steps,
         })
     }
@@ -5742,8 +5837,9 @@ impl Work<'_, '_> {
                     Riding::section_reach(self.riding.get(&v), &faces, own, self.tol)
                 });
                 let tol = self.tol;
+                let equal_rounds = self.on_equal_rounds(&faces)?;
                 let through = ps.try_pick(e, |all| {
-                    let fits = |pc: &IntersectionCurve, r: [f64; 2]| {
+                    let mut fits = |pc: &IntersectionCurve, r: [f64; 2]| {
                         let mut feet = [0.0; 2];
                         for ((p, r), at) in [p0, p1].into_iter().zip(r).zip(&mut feet) {
                             let (d, t) = match self.feet.invert(
@@ -5772,10 +5868,49 @@ impl Work<'_, '_> {
                                 && runs_the_other_arc(&pc.curve, feet, old, old_ivl)),
                         )
                     };
-                    Ok(first_then_sole(all, reach, tol, fits, || {
-                        gap(faces.clone(), GapCause::NoCurve { edge: e }).into()
-                    })?
-                    .map(|pc| pc.curve.clone()))
+                    let no_curve = || gap(faces.clone(), GapCause::NoCurve { edge: e });
+                    let Some(first) =
+                        first_then_sole(all, reach, tol, &mut fits, || no_curve().into())?
+                    else {
+                        return Ok(None);
+                    };
+                    if !equal_rounds {
+                        return Ok(Some(first.curve.clone()));
+                    }
+                    // Two equal cylinders meet in two ellipses, which cross at a bend's seam
+                    // (row PF7485): where both run through the ends, the one the old edge lies
+                    // along. The section comes cut at the crossings, so an ellipse has several
+                    // pieces, which may run either way; it is told by its plane, the other's
+                    // being square to it. It is read whole: its run is met at the ends below.
+                    let mut two: Vec<(&Curve, Vec3)> = Vec::new();
+                    for pc in ps.certified() {
+                        let Curve::Ellipse(round) = &pc.curve else {
+                            continue;
+                        };
+                        let n = round.frame().z().as_vec();
+                        if two.iter().all(|(_, m)| m.dot(n).abs() < 0.5) && fits(pc, [tol, tol])? {
+                            two.push((&pc.curve, n));
+                        }
+                    }
+                    if two.len() != 2 {
+                        return Ok(Some(first.curve.clone()));
+                    }
+                    let nearer = nearer_ellipse((old, old_ivl), tol, |k, p| {
+                        let Some((c, _)) = two.get(k) else {
+                            return Ok(None);
+                        };
+                        match self.feet.invert(c, p, None, self.budget, self.stop) {
+                            Ok(i) => Ok(Some(i.foot().distance)),
+                            Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
+                                Err(e.into())
+                            }
+                            Err(_) => Ok(None),
+                        }
+                    })?;
+                    match nearer.and_then(|k| two.get(k)) {
+                        Some(&(c, _)) => Ok(Some(c.clone())),
+                        None => Err(no_curve().into()),
+                    }
                 })?;
                 let sure = ps.certified();
                 // A section the surfaces' seams cut into pieces that close into one loop (two
@@ -6579,6 +6714,110 @@ mod node_run_tests {
         let want = 4.5e-7 + 2.2e-5 + 3.2e-5;
         assert!((r - want).abs() <= 1e-15, "{r:e}");
         assert_eq!(run.reach(Point3::new(1.0 + 3e-5, 2.0, 3.0)), None);
+    }
+}
+
+#[cfg(test)]
+mod ellipse_tests {
+    //! Row PF7485's review (t2 1231O): of the two ellipses of two equal cylinders the edge takes
+    //! the one it lay along, in either order they are listed, whichever arc it is and however it
+    //! is parametrised, and none where a foot is missing.
+    use super::*;
+    use core::f64::consts::{PI, TAU};
+
+    /// The two ellipses of the cylinders of radius `r` along z and along z turned by `turn`
+    /// about y: in the planes through y at half the turn and square to it.
+    fn ellipses(r: f64, turn: f64) -> [Curve; 2] {
+        let (sin, cos) = (scx_num::fmath::sin, scx_num::fmath::cos);
+        [turn / 2.0, turn / 2.0 + PI / 2.0].map(|t| {
+            let long = Vec3::new(sin(t), 0.0, cos(t));
+            let frame = Frame::new(Point3::ORIGIN, long.cross(Vec3::Y), Vec3::Y).unwrap();
+            let half = Length::from_mm(r / sin(t).abs());
+            let e = scx_curve::Ellipse::new(frame, Length::from_mm(r), half, Sense::Forward);
+            Curve::Ellipse(e.unwrap())
+        })
+    }
+
+    fn read(old: &Curve, run: [f64; 2], two: [&Curve; 2]) -> Option<usize> {
+        let run = Extent1d::new(run[0], run[1]).unwrap();
+        nearer_ellipse((old, &run), 1e-5, |k, p| {
+            Ok(Some(two[k].invert(p, None).unwrap().foot().distance))
+        })
+        .unwrap()
+    }
+
+    /// Only the radius may change, by the bit. The first case is t2's control (1235P): each axis
+    /// moved aside by 0.9 of the tolerance puts the centre 4.5 radii away, where the long
+    /// ellipse is nearer the old short one than the new short one is.
+    #[test]
+    fn only_cylinders_that_keep_their_frames_and_one_radius_are_read() {
+        let tol = 1e-5;
+        let (r, a) = (1e4 * tol, 2e-5);
+        let round = |lean: f64, aside: f64, r: f64| {
+            let axis = Vec3::new(scx_num::fmath::cos(lean), scx_num::fmath::sin(lean), 0.0);
+            let frame = Frame::new(Point3::new(0.0, aside, 0.0), axis, Vec3::Z).unwrap();
+            scx_surface::Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+        };
+        let reads = |was: [scx_surface::Cylinder; 2], now: [scx_surface::Cylinder; 2]| {
+            equal_rounds(was.each_ref(), now.each_ref())
+        };
+        let was = [round(a, 0.0, r), round(-a, 0.0, r)];
+        let aside = [round(a, -0.9 * tol, r), round(-a, 0.9 * tol, r)];
+        assert!(!reads(was, aside), "axes moved aside within the tolerance");
+        assert!(!reads(was, [was[0], aside[1]]), "one axis moved aside");
+        assert!(!reads(was, [round(2.0 * a, 0.0, r), was[1]]), "one turned");
+
+        // offset alike, in and out: the frames are the old ones to the bit
+        let by = |d: f64| was.map(|c| c.offset(Length::from_mm(d)).unwrap().0);
+        assert!(reads(was, by(-0.3 * r)) && reads(was, by(0.7 * r)));
+        // radii a bit apart, after or before
+        let off = [was[0], round(-a, 0.0, r.next_up())];
+        assert!(!reads(was, off) && !reads(off, was));
+    }
+
+    /// The ellipses cross on y, parameters 0 and pi. The whole edge from a crossing, either arc
+    /// between the crossings and an uneven part of one, walls inward and outward.
+    #[test]
+    fn an_edge_keeps_to_its_ellipse_in_either_order() {
+        for turn in [0.3, PI / 3.0, PI / 2.0, 2.5] {
+            let old = ellipses(5.0, turn);
+            for r in [0.1, 1.0, 4.0, 4.99, 5.01, 6.0, 20.0] {
+                let new = ellipses(r, turn);
+                for (k, old) in old.iter().enumerate() {
+                    for run in [[0.0, TAU], [PI, 3.0 * PI], [0.0, PI], [PI, TAU], [0.0, 1.0]] {
+                        let what = format!("turn {turn}, radius {r}, ellipse {k}, {run:?}");
+                        assert_eq!(read(old, run, [&new[0], &new[1]]), Some(k), "{what}");
+                        assert_eq!(read(old, run, [&new[1], &new[0]]), Some(1 - k), "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// One foot missing at one station: no reading to compare, so neither, in either order. So
+    /// too where the readings are one: an edge no longer than the tolerance at a crossing.
+    #[test]
+    fn a_missing_foot_or_a_tie_takes_neither() {
+        let (old, new) = (ellipses(5.0, PI / 2.0), ellipses(4.0, PI / 2.0));
+        let run = Extent1d::new(0.0, TAU).unwrap();
+        for order in [[0, 1], [1, 0]] {
+            for lost in 0..6 {
+                let mut asked = 0;
+                let got = nearer_ellipse((&old[0], &run), 1e-5, |k, p| {
+                    asked += 1;
+                    let d = new[order[k]].invert(p, None).unwrap().foot().distance;
+                    Ok((asked != lost + 1).then_some(d))
+                });
+                assert_eq!(got.unwrap(), None, "{order:?}, foot {lost}");
+            }
+            let two = order.map(|k| &new[k]);
+            assert_eq!(read(&old[0], [0.0, 1e-7], two), None);
+        }
+        // a stopped search is passed on
+        let stopped = nearer_ellipse((&old[0], &run), 1e-5, |_, _| {
+            Err(LocalError::from(CurveError::Stopped))
+        });
+        assert!(stopped.is_err());
     }
 }
 

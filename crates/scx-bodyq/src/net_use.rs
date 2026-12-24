@@ -30,8 +30,8 @@
 //! section's curvature across the edge is then the pin's `across` ([`NetUse::bend`]).
 //!
 //! **Along a knot line.** A pcurve that holds a coordinate exactly (a line along an axis, a
-//! NURBS curve whose control points share it: a fillet's end, a face cut at a knot of its
-//! net) keeps it exactly, not a rounding either side, so its box lies on the line and in
+//! NURBS curve whose control points share it, a rational one's as stored with their weights: a
+//! fillet's end, a face cut at a knot of its net) keeps it exactly, not a rounding either side, so its box lies on the line and in
 //! the cell on the face's side of it: the face lies left of its loops in uv, and that side is
 //! read from the use's direction. Where the net is only continuous across that line (a
 //! blend's net run on past the face), the other side's polynomial is not the face's.
@@ -97,7 +97,7 @@ pub(crate) struct NetUse<'a> {
     /// span a knot picks ([`KnotVector::span`](scx_nurbs::KnotVector::span)).
     side: [Approach; 2],
     /// The coordinate the pcurve holds exactly, if it holds one (an iso-line: a line along
-    /// an axis, or a NURBS curve whose control points share it).
+    /// an axis, or a NURBS curve whose control points share it: [`Curve2::held`]).
     iso: [Option<f64>; 2],
 }
 
@@ -142,7 +142,7 @@ impl<'a> NetUse<'a> {
             pcurve,
             sign,
             side: [pick(-s * d.y), pick(s * d.x)],
-            iso: iso(pcurve),
+            iso: pcurve.held(),
         }
     }
 
@@ -659,27 +659,6 @@ impl<'a> NetUse<'a> {
             }
             Some(sum)
         })
-    }
-}
-
-/// The coordinates `pcurve` holds exactly, `[u, v]`.
-fn iso(pcurve: &Curve2) -> [Option<f64>; 2] {
-    match pcurve {
-        Curve2::Line(l) => {
-            let (o, d) = (l.origin(), l.direction());
-            [(d.x == 0.0).then_some(o.x), (d.y == 0.0).then_some(o.y)]
-        }
-        Curve2::Nurbs(n) => {
-            let held = |k: usize| {
-                let first = n.points().first()?.get(k).copied()?;
-                n.points()
-                    .iter()
-                    .all(|p| p.get(k) == Some(&first))
-                    .then_some(first)
-            };
-            [held(0), held(1)]
-        }
-        _ => [None, None],
     }
 }
 

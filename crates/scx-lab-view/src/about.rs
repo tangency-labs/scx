@@ -281,10 +281,22 @@ fn profile_about(p: &Profile) -> String {
         }
         Profile::Polygon(corners) => format!("polygon of {} corners", corners.len()),
         Profile::ArcPolygon { corners, .. } => format!("arc polygon of {} corners", corners.len()),
+        Profile::EllipseArcs { arcs, .. } => {
+            let mut sizes: Vec<String> = (arcs.iter())
+                .map(|e| format!("{} x {}", num(e.semi[0]), num(e.semi[1])))
+                .collect();
+            sizes.dedup();
+            format!("ellipse {}", sizes.join(" and "))
+        }
         Profile::SplinePolygon { corners, through } => format!(
             "spline polygon of {} corners, {} spline points",
             corners.len(),
             through.len()
+        ),
+        Profile::SplineSides { corners, through } => format!(
+            "polygon of {} corners, {} sides splines",
+            corners.len(),
+            through.iter().filter(|t| !t.is_empty()).count()
         ),
         Profile::Arcs {
             corners,
@@ -365,6 +377,16 @@ pub fn node_label(case: &Case, i: usize) -> String {
                 num(t.height),
                 num(t.draft)
             )
+        }
+        Some(Node::Extruded(x)) => {
+            format!(
+                "extruded {}, h {}",
+                profile_about(&x.profile),
+                num(x.height)
+            )
+        }
+        Some(Node::Raised(r)) => {
+            format!("outline of node {} raised, h {}", r.body, num(r.height))
         }
         Some(Node::Loft(l)) => {
             let [a, b] = &l.profiles;

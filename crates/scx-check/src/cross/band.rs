@@ -687,6 +687,26 @@ const WIDEST: f64 = 0.25;
 /// sixteenth both prove (at 128 and 64 pieces), the full reach at no count.
 const RING_NARROW: f64 = 0.25;
 
+/// `bx` less one face's bands `strips`: the side bands' strips, then the tubes' boxes in one
+/// sweep, so that two edges' tubes cut at one place but for a rounding leave no box that wide
+/// between them (`corner::less_all`, row `PF7012`).
+pub(super) fn beyond_all<'s>(
+    strips: impl Iterator<Item = &'s Strip>,
+    bx: Extent2d,
+) -> Vec<Extent2d> {
+    let mut tubes = Vec::new();
+    let mut rest = vec![bx];
+    for strip in strips {
+        match strip {
+            Strip::Side(b, _) => rest = rest.into_iter().flat_map(|x| b.beyond(x)).collect(),
+            Strip::Tube(t, _, _) => tubes.extend_from_slice(t),
+        }
+    }
+    rest.into_iter()
+        .flat_map(|x| super::corner::less_all(x, &tubes))
+        .collect()
+}
+
 /// A face's band along the shared edge: the strip of its uv box from the edge's side inward.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Band {

@@ -83,7 +83,6 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -911,20 +910,18 @@ impl<'a> Sides<'a> {
     }
 }
 
-/// A box of a plane face, which lies in the hull of its edges: their boxes', grown by the
-/// face's accuracy and theirs, which the edges stand for the trims to within. `None` for
-/// another surface or an edge with no box. A cell astride a round rim reaches past it, and its
+/// A box of a plane face, which lies in the hull of its trims: its edges' boxes, grown by how far
+/// the trims may stand off them ([`trims_gap`]). `None` for another surface, an edge with no box, or
+/// where that is not proved. A cell astride a round rim reaches past it, and its
 /// box with it: a disc's cells reach past a plane the disc hangs just under, where `u` and `v`
 /// do not lie along the plane (row PF6524).
 fn rim_box(face: Face<'_>) -> Option<Extent3d> {
     let Surface::Plane(_) = face.surface() else {
         return None;
     };
-    let mm = |acc: Option<Accuracy>| acc.map_or(0.0, |x| x.length().mm());
-    let mut off = mm(face.accuracy());
+    let off = trims_gap(face)?;
     let mut all: Option<Extent3d> = None;
     for u in face.uses() {
-        off = off.max(mm(u.edge().accuracy().map(|r| r.acc)));
         let bx = whole_edge(u.edge())?.bx;
         all = Some(all.map_or(bx, |a| a.union(bx)));
     }
@@ -1162,13 +1159,11 @@ impl Axis {
 /// ruling runs through every point to the face's edges, or to the apex, with `n . p` linear
 /// along it, so the most and the least are on them. On a sphere they are there too, or at the
 /// two points where `n` is normal, taken in unless proved outside the face. The edges stand for
-/// the trims to within the face's accuracy and theirs.
+/// the trims to within [`trims_gap`]; `None` where that is not proved.
 fn face_reach(face: Face<'_>, n: Vec3) -> Option<Ivl> {
+    let off = trims_gap(face)?;
     let mut all: Option<Ivl> = None;
-    let mm = |acc: Option<Accuracy>| acc.map_or(0.0, |x| x.length().mm());
-    let mut off = mm(face.accuracy());
     for u in face.uses() {
-        off = off.max(mm(u.edge().accuracy().map(|r| r.acc)));
         let r = range(&Part::Piece(whole_edge(u.edge())?), n)?;
         all = Some(all.map_or(r, |x| x.hull(r)));
     }
@@ -1377,6 +1372,15 @@ fn proved_gap(u: Use<'_>) -> Option<f64> {
     };
     let cert = b.basis.proof()?;
     (cert.claim == Claim::PcurveOnSurface).then(|| b.acc.length().mm().max(cert.bound.mm()))
+}
+
+/// The most any trim of `face` stands off its edge: the largest [`proved_gap`] of its uses. `None` where one
+/// has none: the edges then say nothing of how far the face reaches.
+// perf: a face with an estimate or a mark on its rim keeps its cells' own bounds, so its search may take more
+// cells (row PF7606; not measured)
+fn trims_gap(face: Face<'_>) -> Option<f64> {
+    face.uses()
+        .try_fold(0.0_f64, |most, u| Some(most.max(proved_gap(u)?)))
 }
 
 /// The axis and the band of distances from it of the points of `face` over `uv`: a
@@ -2845,8 +2849,8 @@ mod tests {
     //! [`arc_box`] against points of the arc (row PF4304).
 
     use super::{
-        Of, Part, Piece, Sides, arc_box, band_gap, part_reach, rims, search, split, tops,
-        whole_edge,
+        Of, Part, Piece, Sides, arc_box, band_gap, face_reach, part_reach, rim_box, rims, search,
+        split, tops, whole_edge,
     };
     use scx_brep::{Brep, Document, EdgeShape, Face, UseGeom};
     use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
@@ -3002,6 +3006,33 @@ mod tests {
             .body
     }
 
+    /// A post of radius 20 whose two discs are trimmed at 20 + 5.5e-7, their uses carrying `record`.
+    fn trimmed_past_its_edge(record: Recorded) -> Brep {
+        let inner = post(20.0);
+        let caps: Vec<_> = inner
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .map(Face::id)
+            .collect();
+        let mut d = inner.edit();
+        for &id in &caps {
+            let uses = d.face_mut(id).unwrap().loops.iter_mut();
+            for u in uses.flat_map(|l| &mut l.uses) {
+                u.bound = Some(Arc::new(record));
+                let UseGeom::Pcurve {
+                    curve: Curve2::Circle(k),
+                    ..
+                } = &mut u.geom
+                else {
+                    panic!("a cap's trim is a circle");
+                };
+                let r = Length::from_mm(k.radius().mm() + OFF);
+                *k = Circle2::new(*k.frame(), r, k.sense()).unwrap();
+            }
+        }
+        d.finish(&Document::default()).unwrap().0
+    }
+
     /// The first cell of the face of `body` that `is` picks, over its whole uv box.
     fn cell_of(body: &Brep, is: fn(&Surface) -> bool) -> Part<'_> {
         let face = body.faces().find(|f| is(f.surface())).unwrap().id();
@@ -3070,29 +3101,7 @@ mod tests {
         let outer = post(22.0);
         let wall = cell_of(&outer, |s| matches!(s, Surface::Cylinder(_)));
         for (name, record) in records() {
-            let inner = post(20.0);
-            let caps: Vec<_> = inner
-                .faces()
-                .filter(|f| matches!(f.surface(), Surface::Plane(_)))
-                .map(Face::id)
-                .collect();
-            let mut d = inner.edit();
-            for &id in &caps {
-                let uses = d.face_mut(id).unwrap().loops.iter_mut();
-                for u in uses.flat_map(|l| &mut l.uses) {
-                    u.bound = Some(Arc::new(record));
-                    let UseGeom::Pcurve {
-                        curve: Curve2::Circle(k),
-                        ..
-                    } = &mut u.geom
-                    else {
-                        panic!("a cap's trim is a circle");
-                    };
-                    let r = Length::from_mm(k.radius().mm() + OFF);
-                    *k = Circle2::new(*k.frame(), r, k.sense()).unwrap();
-                }
-            }
-            let (inner, _) = d.finish(&Document::default()).unwrap();
+            let inner = trimmed_past_its_edge(record);
             let cap = cell_of(&inner, |s| matches!(s, Surface::Plane(_)));
             let (_, most) = part_reach(&cap, &cap.bx(), Point3::ORIGIN, Vec3::Z).unwrap();
             assert!(most >= 20.0 + OFF, "{name}: {most}");
@@ -3102,5 +3111,36 @@ mod tests {
                 assert!(low > 2.0 - 1.5 * OFF, "{name}: {low}");
             }
         }
+    }
+
+    /// The disc of [`a_disc_reaches_its_trim_and_not_its_edge`], trimmed at radius 20 + 5.5e-7 with the circle
+    /// of radius 20 stored: a box or a reach of the whole face read from its edges holds the trim, or there
+    /// is none. Only a proof of the gap gives one: a mark read as a distance of 0 left the trim outside.
+    #[test]
+    fn a_face_s_box_and_reach_hold_its_trim_or_are_not_known() {
+        for (name, record) in records() {
+            let disc = trimmed_past_its_edge(record);
+            let Part::Cell(cap) = cell_of(&disc, |s| matches!(s, Surface::Plane(_))) else {
+                panic!("a face's cell");
+            };
+            let far = 20.0 + OFF;
+            let bx = rim_box(cap.face);
+            let along = face_reach(cap.face, Vec3::X);
+            if let Some(b) = bx {
+                assert!(b.max().x >= far && b.min().y <= -far, "{name}: {b:?}");
+            }
+            if let Some(r) = along {
+                assert!(r.hi >= far && r.lo <= -far, "{name}: {r:?}");
+            }
+            let proved = name == "proof";
+            assert_eq!([bx.is_some(), along.is_some()], [proved; 2], "{name}");
+        }
+        let plain = post(20.0);
+        let Part::Cell(cap) = cell_of(&plain, |s| matches!(s, Surface::Plane(_))) else {
+            panic!("a face's cell");
+        };
+        // no record: exact to rounding
+        assert!(rim_box(cap.face).unwrap().max().x < 20.0 + 1e-9);
+        assert!(face_reach(cap.face, Vec3::X).unwrap().hi < 20.0 + 1e-9);
     }
 }

@@ -75,6 +75,7 @@ mod gap;
 mod in_plane;
 mod placed;
 mod started;
+mod touch;
 pub use placed::{
     Beside, carry_back, collapsed_wall, facing_on, facing_on_chain, re_origin, re_origin_chain,
     square_chain,

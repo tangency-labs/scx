@@ -129,6 +129,7 @@ use super::{MixedError, Solved, inside, run_faces, surface, trim_to};
 use crate::chain::TANGENCY_TOL;
 use crate::corner::{At, Contact, CornerError, CornerFace, SidesFrom, ends_at, face_at};
 use crate::open_end::Interpolant;
+use crate::pole_fault::over_pole;
 use crate::{BlendAsk, BlendFace, FaceEnd, FaceRail, Plan, Rib};
 use scx_surface::blend::Section;
 
@@ -770,9 +771,8 @@ pub(crate) fn corner(
         // `PF1987`): that curve is its pcurve
         on_face: match &top_chart {
             TChart::Own(_) => side_t.chart_curve().ok_or(patch(MixedStep::Table))?,
-            TChart::Plane(_) | TChart::Turn(_) => {
-                pcurve_of(&curve, support, unit, res).map_err(CornerError::Pcurve)?
-            }
+            TChart::Plane(_) | TChart::Turn(_) => pcurve_of(&curve, support, unit, res)
+                .map_err(|e| over_pole(support, &curve, res, e))?,
         },
         curve,
         over: unit,

@@ -13,6 +13,7 @@ use scx_num::ring::Ring;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use scx_curve::arcs::ArcTrig;
+use scx_num::eft::two_sum;
 use scx_num::jet::SurfaceJet;
 
 /// A frame's origin and axes, z times the sense.
@@ -38,6 +39,39 @@ impl Axes {
     pub(crate) fn local(&self, p: Point3) -> (f64, f64, f64) {
         let d = p - self.o;
         (d.dot(self.x), d.dot(self.y), d.dot(self.z))
+    }
+
+    /// `v`'s parts along `X`, `Y` and `Z`, each with a bound of its error: none along an axis that
+    /// is one of the world's, where the part is a coordinate of `v`.
+    pub(crate) fn along(&self, v: Vec3) -> ([f64; 3], [f64; 3]) {
+        let error = |a: Vec3| {
+            let parts = [(v.x, a.x), (v.y, a.y), (v.z, a.z)];
+            if parts.iter().all(|(_, a)| *a == 0.0 || a.abs() == 1.0)
+                && parts.iter().filter(|(_, a)| *a != 0.0).count() == 1
+            {
+                return 0.0;
+            }
+            4.0 * f64::EPSILON * parts.iter().map(|(v, a)| (v * a).abs()).sum::<f64>()
+        };
+        let axes = [self.x, self.y, self.z];
+        (axes.map(|a| v.dot(a)), axes.map(error))
+    }
+
+    /// [`Self::local`], each coordinate with a bound of its error: roundings of the distance
+    /// from the axes' origin, however far off both stand.
+    pub(crate) fn local_within(&self, p: Point3) -> ([f64; 3], [f64; 3]) {
+        // `p - o` with its residual, exactly.
+        let (x, y, z) = (
+            two_sum(p.x, -self.o.x),
+            two_sum(p.y, -self.o.y),
+            two_sum(p.z, -self.o.z),
+        );
+        let (at, mut err) = self.along(Vec3::new(x.0, y.0, z.0));
+        for (e, a) in err.iter_mut().zip([self.x, self.y, self.z]) {
+            *e += (x.1 * a.x).abs() + (y.1 * a.y).abs() + (z.1 * a.z).abs();
+            *e *= 1.0 + 8.0 * f64::EPSILON;
+        }
+        (at, err)
     }
 
     /// `cos X + sin Y`.

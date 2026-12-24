@@ -636,6 +636,9 @@ fn the_header_and_the_frame() {
     // Versions: 0 is no writer's; above FORMAT_VERSION a newer writer's.
     for (v, kind) in [
         (0u16, ErrorKind::Refused),
+        // reserved for formats not in this code yet (rows PF1992, PF5361)
+        (29, ErrorKind::Unsupported),
+        (30, ErrorKind::Unsupported),
         (scx_record::FORMAT_VERSION + 1, ErrorKind::Unsupported),
         (255, ErrorKind::Unsupported),
         (256, ErrorKind::Unsupported),

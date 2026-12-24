@@ -107,7 +107,7 @@ pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use events::{Decision, EventKind, LocalEvent, LocalEvents, Unclassified, local_events};
 pub use extend::{
     Continuation, ExtendRefusal, ExtendUnsupported, Extended, Measure, MeetRefusal,
-    MeetUnsupported, extend_each_other, extend_sheet, mate_sheet_edge,
+    MeetUnsupported, extend_each_other, extend_sheet, extend_sheet_to_cut, mate_sheet_edge,
 };
 pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
 pub use grown::{LumpBound, emptied_rounds, fallen_lump, open_direction, stands, stranded_faces};
@@ -127,6 +127,6 @@ pub use replace::{
     Fit, GapCause, Offsetting, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
     replace_faces_crossing, replace_faces_given, replace_faces_opened, touching_loops_hold,
 };
-pub use seams::poles::poles_off_rims;
+pub use seams::poles::{cap_run_on, poles_off_rims};
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};

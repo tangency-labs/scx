@@ -100,6 +100,10 @@ pub enum BlendKind {
     Round,
     /// An equal-distance chamfer.
     Chamfer,
+    /// A circular round sized by the width of its chord (PF7661).
+    Chord,
+    /// The curvature-continuous round of the area a ball of the given radius takes off (PF7661).
+    Curvature,
 }
 
 /// A primitive's face, named by its outward normal in the primitive's frame (a box's six,
@@ -225,6 +229,36 @@ pub enum Overflow {
     RollPast,
 }
 
+/// What a blend does where a wall stands on its face inside its band (`#{ wall_foot: "stop" |
+/// "cut_under" }`): scx's `scx_blend::WallFoot` (PF5612, PF6819). The pin has no such choice (its
+/// rounds stop there and its chamfers cut under) and answers as it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Foot {
+    /// The blend stops on the wall carried down.
+    Stop,
+    /// The blend's section is cut under the wall's foot too.
+    CutUnder,
+}
+
+impl Foot {
+    /// The name a script writes.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::CutUnder => "cut_under",
+        }
+    }
+
+    /// The choice a script names.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Stop, Self::CutUnder]
+            .into_iter()
+            .find(|f| f.name() == name)
+    }
+}
+
 impl Overflow {
     /// The name a script writes.
     #[must_use]
@@ -302,6 +336,8 @@ pub enum Node {
         size: f64,
         /// The overflow law asked, else each kernel's default (both keep the edges).
         overflow: Option<Overflow>,
+        /// What the blend does at a wall's foot inside its band, else scx's default (it stops).
+        wall_foot: Option<Foot>,
         /// A round's radius law along its edges, `size` its radius at the start
         /// ([`crate::law`], PF6354); none for a constant size.
         law: Option<crate::law::Law>,
@@ -311,6 +347,10 @@ pub enum Node {
     },
     /// A tapered extrusion of a profile ([`crate::taper`]).
     Tapered(crate::taper::Tapered),
+    /// A profile pulled straight up ([`crate::extruded`], PF7661).
+    Extruded(crate::extruded::Extruded),
+    /// The outline of a shape's flat face pulled up from it ([`crate::extruded::Raised`]).
+    Raised(crate::extruded::Raised),
     /// A loft from one profile to another ([`crate::loft`]).
     Loft(crate::loft::Loft),
     /// A profile swept along a path, twisted and scaled ([`crate::swept`], PF6366).
@@ -625,6 +665,10 @@ pub struct Expect {
     pub rails: Option<crate::law::Rails>,
     /// A corner's tangency gate (PF7097).
     pub smooth: Option<SmoothNear>,
+    /// How many of its edges lie inside one smooth surface (PF7701): proved G2 by
+    /// [`scx_bodyq::join`] at the tolerances SolidCraft hides an edge by, every other edge
+    /// proved a crease. An edge proved neither fails it.
+    pub seams: Option<usize>,
     /// Why the shape is held to less than its case's full gate (PF6354): shown with the
     /// report, never a failure.
     pub reduced: Option<String>,
@@ -735,6 +779,8 @@ impl Case {
                     | Node::Torus { .. }
                     | Node::Block { .. }
                     | Node::Tapered(_)
+                    | Node::Extruded(_)
+                    | Node::Raised(_)
                     | Node::Loft(_)
                     | Node::Swept(_)
                     | Node::Revolved(_)
@@ -824,6 +870,8 @@ impl Case {
             | Node::Torus { .. }
             | Node::Block { .. }
             | Node::Tapered(_)
+            | Node::Extruded(_)
+            | Node::Raised(_)
             | Node::Loft(_)
             | Node::Swept(_)
             | Node::Revolved(_)

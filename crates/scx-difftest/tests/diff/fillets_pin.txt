@@ -1,4 +1,4 @@
-# pin bce254529d8210d0415ab8e32fc9e29b6aade6bb driver d7323f3f575e5a1f
+# pin c72e97cac71f68bc803810ef8b4b2cf04eebd583 driver d7323f3f575e5a1f
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -7,7 +7,7 @@
 1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim%233 6bd0d3f67b8f1450 built ok 4101a25f1017f0cd ok
 1080-chamfer-sloped-basin-1-mm-rim-as-wide-as-the-rim%233 eabf1f8cf8f1712b built ok 4101a3fd5e1d5128 ok
 1080-chamfer-sloped-basin-1-mm-rim-half-its-width%233 9becca53545d0993 built ok 4101a47f411a1c8f ok
-1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5%233 64b51bfb3cb9e6ed built ok 4101214e866c45b6 ok
+1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5%233 64b51bfb3cb9e6ed built ok 4101214e866c45b7 ok
 1080-fillet-equal-slope-basin-1-mm-rim-loop-4%233 a09f1293a8f86425 built ok 41011a95e192e113 ok
 1080-fillet-notched-block-top-outline-r7%233 1d3e5c7f98ea3fc4 built ok 40c4ac2ec8f0b5ea ok
 1080-fillet-notched-block-top-outline-r8%233 d66dde1dd3784c1c built ok 40c3eb5be8b225bd ok
@@ -16,7 +16,7 @@
 1080-fillet-sloped-basin-1-mm-rim-r4%233 a6cdf430215dbff8 built ok 4101a3fc1e0e39b5 ok
 1080-fillet-sloped-basin-1-mm-rim-r4-2-edges%233 3bab4e9a9856e0aa built ok 4101a269921e6a4a ok
 1080-fillet-sloped-basin-1-mm-rim-r4-4-edges%233 2535e2811d7b79b3 built ok 41019eda9b45445f ok
-10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5%233 dbd884e89afac820 built ok 40e5713a9f64e4cc ok
+10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5%233 dbd884e89afac820 built ok 40e5713a9f64e4cb ok
 1113-chamfer-arc-top-edge-full-wall-height%233 254c58e01a42b36c built ok 40c02fff33ca2041 ok
 1191-fillet-both-rims-of-a-tube-top%233 a7f54ac33652631e built ok 40d51a5b976a0021 ok
 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line%230 88b3ec098119cbc0 built ok 40c74d8e3268d30e ok
@@ -33,13 +33,13 @@
 1207-fillet-box-end-edge-into-unblended-round%233 2d11393a907b3cda built ok 40bf1123a3a9567c ok
 1207-fillet-box-end-edge-into-unblended-round-partial-chain%233 bbaeb82d9ef83fda built ok 40bf158154e6988b ok
 1207-fillet-concave-arc-at-boss%233 a655057c2bd184d4 built ok 40e84f23267e1494 ok
-1207-fillet-straight-edge-ending-on-boss%233 3c4d2c0ddf320ca0 built ok 40e8424362c8e487 ok
+1207-fillet-straight-edge-ending-on-boss%233 3c4d2c0ddf320ca0 built ok 40e8424362c8e486 ok
 1213-round-end-circle-of-bent-tube%233 5b5a7dff80f9cfa2 built ok 4100093f7aeeeb91 ok
 12342-round-wall-and-ledge-edges-r2-5%230 84268b707be8e120 built ok 40c275209047ea35 ok
 12342-round-wall-and-ledge-edges-r5-refused%230 01987a22d8104350 built ok 40c20d368b95d54c ok
 12342-round-wall-edge-r5-past-the-wall-refused%230 23741b34b7bd8a5c built ok 40c23086262feb42 ok
 1262-fillet-boss-bottom-arc%233 1cdaed79eecac94c built ok 40e63fd28be2b79a ok
-1390-chamfer-hole-rim-touching-bottom%233 862c17b6a2315df0 refused a%20face%20beside%20the%20blend%27s%20edge%20narrows%20to%20a%20point%20at%20%2810.000%2c%2020.000%2c%200.000%29%2c%20where%20the%20edge%20touches%20another%20edge%20of%20that%20face%20tangentially%2c%20so%20no%20blend%20of%20any%20size%20fits%20there
+1390-chamfer-hole-rim-touching-bottom%233 862c17b6a2315df0 refused the%20walls%20on%20either%20side%20of%20a%20face%20beside%20the%20blend%27s%20edge%20touch%20only%20along%20a%20line%20through%20%2810.000%2c%2020.000%2c%200.000%29%2c%20so%20that%20face%20narrows%20to%20a%20point%20there%20%28it%20is%20at%20most%206.18034%20wide%20beside%20the%20edge%29%20and%20no%20blend%20of%20any%20size%20fits%20there%3b%20make%20the%20walls%20overlap%20there%2c%20or%20move%20them%20apart%20by%20more%20than%20twice%20the%20blend%27s%20size
 14283-chamfer-tangent-bore-edges%233 b15a5842cb53576c built ok 41269bc1736e8de6 ok
 14755-round-between-cone-and-plane-chamfers%230 338824f2c74f106e built ok 40ea257b3945cc20 ok
 1488-fillet-slab-end-after-nudged-loft-join%233 0e230ebf9a3a4568 built ok 40e44fc65447c5c6 ok
@@ -47,13 +47,13 @@
 15505-chamfer-end-cap-between-two-faces-of-one-cylinder%233 fb6c88148caad7f1 built ok 40b2d3139df4ad6e ok
 15505-chamfer-end-cap-on-one-cylinder-face%233 1a8e0d5da7be30f6 built ok 40b2d40ff3d2a63d ok
 1557-fillet-vertical-corners-after-bottom-rounds%233 b311c4c7bef913e7 built ok 40b7f72e0e7e0a00 ok
-15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5%233 8cf55798d417a01e built ok 40e57148f466b8b3 ok
+15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5%233 8cf55798d417a01e built ok 40e57148f466b8b2 ok
 15768-fillet-ledge-concave-edge-beside-bore-r0-5%233 7edc5da3461c26d7 built ok 40e57148f466b8b3 ok
-15858-chamfer-spline-loft-larger-end-rim%234 92b7aca31e5535de built ok 40ec412d4d97e80c ok
+15858-chamfer-spline-loft-larger-end-rim%234 92b7aca31e5535de built ok 40ec412d4d97e80a ok
 15858-round-circle-loft-larger-end-rim%234 16c7b110f6489ac6 built ok 40ec510ac2e50e78 ok
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11%234 32260ef59ef6a6be built ok 40ec4efed974157d ok
-15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9%234 6fd0c543a09e25e4 built ok 40ec4b1f09104f42 ok
-15858-round-spline-loft-equal-sections-rim%234 e0479c8a64cfd4f1 built ok 40e4aa4a766fe8bb ok
+15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9%234 6fd0c543a09e25e4 built ok 40ec4b1f09104f43 ok
+15858-round-spline-loft-equal-sections-rim%234 e0479c8a64cfd4f1 built ok 40e4aa4a766fe8bc ok
 15858-round-spline-loft-larger-end-rim%234 bfc299b8038a6a94 built ok 40ec4f763482e362 ok
 15934-round-cylinder-wall-edge-across-the-cylinders-split%235 cdc74d2b593e67e8 built ok 40a0fde5c5106cf1 ok
 16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125%233 017ada9a745436f6 built ok 4121f6e1f0fadd21 ok
@@ -95,8 +95,8 @@
 199-fillet-uses-up-end-face%233 0adbbb8813f949c1 built ok 4087d5f25b9ff7da ok
 20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane%2312 79029cbe3a259b75 built ok 40e842eb8522b5ad ok
 20450-two-chamfers-that-exactly-use-up-the-face-between-them%2336 48a663a5359de2ce built ok 40a3400000000001 ok
-20531-round-cone-end-meets-start-plane-of-10-degree-ring%233 83adf95fbc0c41d4 built ok 40a755f2aebcc048 ok
-20531-round-cone-end-meets-start-plane-of-30-degree-ring%233 06c44b415adde16c built ok 40c18536cb88aaa7 ok
+20531-round-cone-end-meets-start-plane-of-10-degree-ring%233 83adf95fbc0c41d4 built ok 40a755f2aebcc046 ok
+20531-round-cone-end-meets-start-plane-of-30-degree-ring%233 06c44b415adde16c built ok 40c18536cb88aaa9 ok
 219-pattern-of-filleted-pockets%233 f42740076edf8686 built ok 411d24bd994b5aac ok
 21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076%232 790853423a9d23d3 refused too%20large:%20it%20builds%20at%20a%20Distance%20of%200.19401066341672707
 21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4%232 3d0fb29de300f588 refused too%20large
@@ -128,7 +128,7 @@
 24691-chamfer-two-distances-slot-rim-running-into-post-foot%235 190f6658f10f7b77 built ok 40cfb353b3cbcc2d ok
 2498-fillet-tiny-end-edges-rounded-rectangle%233 6bdd4c83f1b6c24a built ok 409aec4c090823b6 ok
 25210-chamfer-ceiling-rim-of-sealed-spline-cavity%232 0dc652d82804b2f6 built ok 40890851fcfd0d42 ok
-25836-round-tangent-chain-after-a-round-across-a-split-face%231 739f06879de522aa built ok 4158870ff4192fcd ok
+25836-round-tangent-chain-after-a-round-across-a-split-face%231 739f06879de522aa built ok 4158870ff4192fce ok
 2672-chamfer-one-pick-large-plate%233 3ddb2182839de76f built ok 410a3e25e630c156 ok
 2708-fillet-curvature-continuous-angled-ends%233 88df03c68452f5e4 built ok 40c707aa42a8c860 ok
 2719-chamfer-as-wide-as-corner-round%233 e41c5fdbd642a44b built ok 40df282f3282e92e ok
@@ -137,10 +137,10 @@
 28037-fillet-ledge-tangent-ends%235 22dc5e32378d3779 built ok 410f712dcbff3acc ok
 28037-fillet-ledge-tangent-ends-r2-5%235 bd27a84db6500bd9 built ok 410f6ed5f97cc7ff ok
 2811-fillet-rib-roots%233 fe8d13393a424224 built ok 40dd21f72ad89a16 ok
-2852-fillet-outer-round-concentric-with-inner%233 d24d6247ed0a75ee built ok 411bd0cbb48e82f1 ok
+2852-fillet-outer-round-concentric-with-inner%233 d24d6247ed0a75ee built ok 411bd0cbb48e82ec ok
 2893-chamfer-distance-and-angle-past-the-wall-refused%233 fcc21b9d37c180d7 refused the%20chamfer%20angle%2090.57%c2%b0%20runs%20past%20the%20other%20face:%20below%2090%c2%b0%20fits
 2893-chamfer-two-distances-across-the-whole-top-is-a-cone%233 aa51b78f8487b909 built ok 40b616dde50feba0 ok
-2893-chamfer-two-distances-elliptical-rim%233 b978afd014283fbc built ok 409afe220dea2d26 ok
+2893-chamfer-two-distances-elliptical-rim%233 b978afd014283fbc built ok 409afe220dea2d1c ok
 2893-chamfer-two-distances-past-the-bottom%233 5d76e1344b150676 built ok 40b30f1a531a19a5 ok
 2893-chamfer-two-distances-past-the-top-refused%233 841228edb1f599e7 refused too%20large:%20the%20largest%20Scale%20that%20fits%20is%200.8324999999999996
 2903-edited-rim-chamfer%230 5215c7a8cd7fbb26 built ok 40d442c2c718a808 ok
@@ -170,7 +170,7 @@
 31367-fillet-closed-tangent-chain-pinching-at-a-three-edge-vertex%232 5a538b1e30244d10 built ok 40b7899a87309c9a ok
 31466-fillet-round-r0-25-traced-from-where-a-torus-and-a-cone-touch%232 e7cd3caa3920c9da built ok 40f589ba2c91d36e ok
 31466-fillet-round-r1-traced-from-where-a-torus-and-a-cone-touch%232 f4d64fd6790feae4 built ok 40f589dde1d89252 ok
-31466-fillet-round-r2-traced-from-where-a-torus-and-a-cone-touch%232 b85c7fd603d5e539 built ok 40f58a4e9edba7a2 ok
+31466-fillet-round-r2-traced-from-where-a-torus-and-a-cone-touch%232 b85c7fd603d5e539 built ok 40f58a4e9edba7a1 ok
 31466-fillet-round-r3-traced-from-where-a-torus-and-a-cone-touch%232 37346f25efb36172 built ok 40f58b07b50b1c64 ok
 31466-fillet-round-traced-from-where-a-torus-and-a-cone-touch%232 1a7a3e11eba21fec built ok 40f589c159e8f0fc ok
 31466-fillet-small-round-traced-from-where-a-torus-and-a-cone-touch%232 20b3bfd22d1db1a0 built ok 40f589b82870a7ff ok
@@ -187,7 +187,7 @@
 334-fillet-top-outline-after-concave-rounds%233 7479128bf9025117 built ok 40deb2604ef680f9 ok
 3369-fillet-edge-ends-on-tangent-seam%233 b91b84c8fa992bf4 built ok 40c311d534700faf ok
 3655-chamfer-edge-order-box%233 5b6b1f1e0e4b75c2 built ok 40cb773fffffffff ok
-3662-round-mirror-set-r0-5%232 f7ed9637c548112d built ok 40e6fba4fae85fdf ok
+3662-round-mirror-set-r0-5%232 f7ed9637c548112d built ok 40e6fba4fae85fde ok
 3750-fillet-top-face-slot-rims-into-rounded-wall-foot-r0-5%231 52758ba1d49acc93 refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%28-2.568%2c%20-142.075%2c%2064.326%29:%20a%20convex%20and%20a%20concave%20round%20run%20into%20each%20other%20at%20a%20point%20where%20their%20common%20face%20narrows%20to%20zero%20width%3b%20the%20corner%20they%20need%20there%20is%20not%20built%20yet%2c%20so%20neither%20round%20is%20made
 3753-circular-pattern-of-hole-and-its-rim-chamfer%233 5f8ee3d2940e8baa built ok 40dad517a3670963 ok
 3779-chamfer-all-spline-spans%233 a7f06ac3fd9d9bf1 built ok 40b57b948a893dba ok
@@ -221,7 +221,7 @@
 5300-fillet-tube-rim-as-wide-as-its-wall%233 5a0684631a2ecc84 built ok 4092727d811dd8fc ok
 556-fillet-edge-ending-on-curved-boss%233 59949d201eb8aab5 built ok 40e64068084af0d5 ok
 5747-round-plate-top-and-cove-round-a-standing-cylinder%235 3014ab81dfbedf07 built ok 40d2152b42d14f92 ok
-5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges%233 1623d08da30124c9 built ok 4101a3f154546664 ok
+5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges%233 1623d08da30124c9 built ok 4101a3f154546663 ok
 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges%233 12418f885c2334cc built ok 41019fa06ef82579 ok
 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges%233 4e063165240122d7 built ok 4101d12a9d954af6 ok
 7053-fillet-boss-foot-touching-its-plate-rim%231 a81694cd4773f2fa built ok 40a7c92544717acc ok
@@ -255,7 +255,7 @@ chamfer-slot-back-wall-across-a-rounded-groove-0-4%2325 baf083fcbd210bde built o
 cov-chamfer-concave-edge-through-up-down-joined-squares%233 01930df8fb6b08c0 built ok 40b77a0000000000 ok
 cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip%233 5d83888bca0b9a6a built ok 40d5f24000000002 ok
 cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar%233 bd47adb49f24cb06 built ok 40acb7fc9dd02ad7 ok
-cov-fillet-exact-coaxial-cones-r2%233 8043ce13bcb7ad3c built ok 409a47e1330e83d4 ok
+cov-fillet-exact-coaxial-cones-r2%233 8043ce13bcb7ad3c built ok 409a47e1330e83d5 ok
 cov-fillet-exact-cone-cylinder-sharing-a-ball-r1%233 c223d8cee4e9dc15 built ok 40d5416d45cd9767 ok
 cov-fillet-exact-cylinders-touching-at-a-point-r1%233 0b532e9104707d4d built ok 40ca415a002edcfb ok
 cov-fillet-exact-oblique-plane-cone-rim-r1-5%233 493b012e09378acd built ok 40abbbd5b6b0c35e ok
@@ -282,11 +282,11 @@ cov-fillet-variable-box-edge-1-to-5-on-its-cone%233 b1296ce7e7e4c123 built ok 40
 cov-junction-boss-tilt-00-root-round%233 3739a5dfb59d2802 built ok 40e2db8eab224370 ok
 cov-junction-boss-tilt-20-root-round%233 646d15b41b299800 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.26251417399905425
 cov-junction-boss-tilt-40-root-round%233 fb83f3d8514467ad built ok 40e2d8d6fdb017dd ok
-cov-junction-tee-equal-round%233 7f82986aad0aa33f built ok 40ceb78a0397dcfc ok
+cov-junction-tee-equal-round%233 7f82986aad0aa33f built ok 40ceb78a0397dcfb ok
 cov-junction-tee-oblique-round%233 1ff3e9b0b01e0d76 built ok 40ca10518096f4bb ok
 cov-junction-tee-oblique-unequal-round%233 cbf6cc69c2e5a1f9 built ok 40c8f759854f7b91 ok
-cov-junction-tee-offset-round%233 4ed4580273ee06c2 built ok 40ca49b81b7e0425 ok
-cov-junction-tee-unequal-round%233 34d0c6a8babeb1d2 built ok 40ca3d67dac49408 ok
+cov-junction-tee-offset-round%233 4ed4580273ee06c2 built ok 40ca49b81b7e0424 ok
+cov-junction-tee-unequal-round%233 34d0c6a8babeb1d2 built ok 40ca3d67dac49407 ok
 cov-junction-wedge-030-chamfer%233 ff6c8795e3cc1d7a built ok 40a7340000000001 ok
 cov-junction-wedge-030-round%233 1a5959d77ee9aea8 built ok 40a52a77920027b3 ok
 cov-junction-wedge-045-chamfer%233 2315308e79470444 built ok 40b06836db1201be ok
@@ -355,7 +355,7 @@ report-chamfer-slanted-side-front-upright-corner%2317 df5641ccd38bd873 built ok 
 report-chamfer-slanted-side-front-upright-corner%235 e30187a15f8991b3 built ok 40cb69999999999a ok
 report-chamfer-slanted-side-into-upright-corner%2317 80c3c39a950552b8 built ok 40dfd817b28ef8fe ok
 report-chamfer-slanted-side-into-upright-corner%235 e30187a15f8991b3 built ok 40cb69999999999a ok
-report-chamfer-wider-than-a-round-the-edge-ends-on%235 d4164497fe14b6b4 built ok 40cc20b72b020c56 ok
+report-chamfer-wider-than-a-round-the-edge-ends-on%235 d4164497fe14b6b4 built ok 40cc20b72b020c57 ok
 report-drafted-peg-front-and-concave-rounds-together-r2%235 97af802cf537ee0c built ok 40c02a8d5a738110 ok
 report-drafted-peg-front-round-r2%233 709a80ebac56e101 built ok 40c024e0263d1e52 ok
 report-fillet-bar-top-edge-running-tangent-into-cylinder%233 74e459ca816fab50 built ok 40c253cfad2cf952 ok

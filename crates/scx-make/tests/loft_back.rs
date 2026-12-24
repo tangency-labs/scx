@@ -9,7 +9,7 @@ use core::f64::consts::PI;
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
-use scx_check::{Finding, Scope, check};
+use scx_check::{Finding, Scope, Undecided, check};
 use scx_make::MakeError;
 use scx_make::loft::{
     Guides, Leave, Loft, LoftEnd, LoftError, LoftRefusal, RailNode, Section, Wire, loft,
@@ -25,6 +25,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 fn made(sections: &[Section], how: &Loft) -> Brep {
     let (mut plain, doc) = (PlainCx::new(), Document::default());
@@ -601,15 +602,36 @@ fn a_first_step_back_with_a_shrinking_circle_crosses_its_own_end() {
 
 /// The last step goes back inside the wall: a hollow in the end, and a good solid.
 #[test]
-fn lofts_that_go_back_inside_themselves_are_sound() {
-    for (case, want) in [
-        (&HOLLOW_A, 245.0679259090791),
-        (&HOLLOW_B, 174.43143140125875),
-    ] {
-        let b = case.body();
-        near(vol(&b), want);
-        assert!(found(&b).is_empty());
-    }
+fn a_loft_that_goes_back_inside_itself_is_sound() {
+    let b = HOLLOW_A.body();
+    near(vol(&b), 245.0679259090791);
+    assert!(found(&b).is_empty());
+}
+
+/// Built with solidcore's volume, and no good solid: between the last two circles, of radius 1.54
+/// and 2.89, the wall's radius runs down through 0 to -1.52 and back up. So it is drawn to a point
+/// at v = 0.6274 and at 0.9197, and is inside out between them. The full check does not call it clean
+/// (row `PF7027`); that the wall passes through itself is not found yet (row `PF7188`).
+#[test]
+fn a_loft_whose_wall_is_drawn_to_a_point_twice_is_not_called_clean() {
+    let b = HOLLOW_B.body();
+    near(vol(&b), 174.43143140125875);
+    let mut walls = b
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)));
+    let wall = walls.next().unwrap().id();
+    assert!(walls.next().is_none());
+    let (mut plain, doc) = (PlainCx::new(), Document::default());
+    let f = check(&b, &mut plain.cx(&doc), Scope::Full).unwrap();
+    // of the wall itself: another defect would say nothing of it
+    let folds = |f: &Finding| matches!(f, Finding::FaceFolds { face, .. } if *face == wall);
+    let open = |u: &Undecided| matches!(u, Undecided::FaceFolds { face } if *face == wall);
+    assert!(
+        f.list.iter().any(folds) || f.undecided.iter().any(open),
+        "the wall's fold is not named: {:?} {:?}",
+        f.list,
+        f.undecided
+    );
 }
 
 /// solidcore returns this one inside out, with the volume -16.710409351422445. Made the right way
