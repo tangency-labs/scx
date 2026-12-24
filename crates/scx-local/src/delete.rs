@@ -5760,6 +5760,9 @@ fn collapse_runs(
         }
     } else if one_kept {
         let junctions = (&spokes[..], &spoke_at[..]);
+        if let Some(patch) = fuse_tip(work, faces, &runs, kept_at, junctions, given.0, plan)? {
+            return Ok(Reach::whole(patch));
+        }
         if let Some(cand) = kept_corner(work, &runs, kept_at, junctions, &corners, &prior)? {
             found.push(cand);
         }
@@ -7260,6 +7263,143 @@ fn run_mid(body: &Brep, r: &Run) -> Result<Point3, LocalError> {
         return Err(LocalDefect::Boundary.into());
     };
     Ok(curve.point(0.5 * (interval.min() + interval.max())))
+}
+
+/// When a flat just touches the smaller end of a taper, the two
+/// adjacent patches of the wall meet at a point, not along an edge.
+/// Fuse as for a four-run flat, with only one rim arc to restore.
+/// Keep the tip in place. The ordinary heal can then join its two
+/// incident rim arcs if they form a continuous non-seam edge.
+fn fuse_tip(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    runs: &[Run],
+    kept: usize,
+    (spokes, at): (&[(EdgeId, Curve)], &[usize]),
+    reach: &BTreeMap<FaceId, Length>,
+    plan: &mut Plan,
+) -> Result<Option<Extent3d>, LocalError> {
+    let body = work.body;
+    let i = (kept + 1) % 3;
+    let (a, b, c) = (nth(runs, i)?, nth(runs, (i + 1) % 3)?, nth(runs, kept)?);
+    let Surface::Cone(wall) = work.surface_of(a.face)? else {
+        return Ok(None);
+    };
+    let Surface::Plane(end) = work.surface_of(b.face)? else {
+        return Ok(None);
+    };
+    if a.face == c.face
+        || work.surface_of(a.face)? != work.surface_of(c.face)?
+        || wall
+            .frame()
+            .z()
+            .as_vec()
+            .cross(end.frame().z().as_vec())
+            .length()
+            > 64. * f64::EPSILON
+    {
+        return Ok(None);
+    }
+    let [flat] = faces else { return Ok(None) };
+    if !matches!(work.surface_of(*flat)?, Surface::Plane(_)) {
+        return Ok(None);
+    }
+    // At the fixed point the other two arcs must bound the same
+    // opposite cap. Do not open a protected or shared junction.
+    let tip = body
+        .vertex(c.junction)
+        .ok_or_else(|| absent(c.junction.into()))?;
+    let mut rim = Vec::new();
+    let mut cap = None;
+    for edge in tip.edges() {
+        if edge.fins().any(|f| f.face == *flat) {
+            continue;
+        }
+        if !matches!(
+            edge.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            }
+        ) || !shared_ok(body, plan, edge.id(), c.junction)?
+        {
+            return Ok(None);
+        }
+        let Some(other) = edge.fins().find(|f| f.face != a.face && f.face != c.face) else {
+            return Ok(None);
+        };
+        if cap.replace(other.face).is_some_and(|old| old != other.face) {
+            return Ok(None);
+        }
+        rim.push(edge.id());
+    }
+    let Some(top) = cap else { return Ok(None) };
+    let Surface::Plane(upper) = work.surface_of(top)? else {
+        return Ok(None);
+    };
+    if top == b.face
+        || rim.len() != 2
+        || upper
+            .frame()
+            .z()
+            .as_vec()
+            .cross(end.frame().z().as_vec())
+            .length()
+            > 64. * f64::EPSILON
+    {
+        return Ok(None);
+    }
+    let prior = placed(plan);
+    if runs.iter().any(|r| prior.contains_key(&r.junction))
+        || spokes.iter().any(|(e, _)| plan.spokes.contains_key(e))
+    {
+        return Ok(None);
+    }
+    let Some(j) = at.iter().position(|&k| k == i) else {
+        return Ok(None);
+    };
+    let (spoke, curve) = nth(spokes, j)?;
+    if !matches!(curve, Curve::Circle(_)) {
+        return Ok(None);
+    }
+    let Some((arc, span, ends, sense)) = straight(work, *spoke, curve, a.junction, b.junction)?
+    else {
+        return Ok(None);
+    };
+    if past_half_turn(&arc, span) {
+        return Ok(None);
+    }
+    if runs.iter().any(|r| reach.contains_key(&r.face)) {
+        let add = vec![(arc.clone(), span.min(), span.max())];
+        let mut pair = face_curves(body, a.face)?;
+        pair.extend(face_curves(body, c.face)?);
+        let each = [
+            (a.face, pair.clone(), add.clone()),
+            (b.face, face_curves(body, b.face)?, add.clone()),
+            (c.face, pair, add),
+        ];
+        grown_reach(work, faces, &each, reach)?;
+    }
+    let patch = work.held.curve(&arc, span.min(), span.max())?;
+    let idx = plan.edges.len();
+    plan.edges.push((arc, span, ends));
+    let mut back = vec![(Ins::New(idx), sense.reversed())];
+    for x in a.bounds.iter().rev() {
+        let u = bound_use(body, x)?;
+        back.push((Ins::Old(u.edge), u.sense.reversed()));
+        plan.kept.insert(u.edge);
+    }
+    for (r, list) in [(b, vec![(Ins::New(idx), sense)]), (c, back)] {
+        let first = nth(&r.bounds, 0)?;
+        let ed = plan.edits.entry((r.face, first.lp)).or_default();
+        ed.out.extend(r.bounds.iter().map(|x| x.pos));
+        ed.new.entry(first.pos).or_default().extend(list);
+        plan.touched.insert(r.face);
+    }
+    plan.open.extend(spokes.iter().map(|(e, _)| *e));
+    plan.open.extend(rim);
+    plan.fuse.push((a.face, c.face));
+    Ok(Some(patch))
 }
 
 /// A new edge on `c`, the curve of spoke `s` (an edge with `from` at one end), from `from` to
@@ -9653,17 +9793,49 @@ fn can_rewrite_joint(draft: &Draft, v: VertexId, protected: &BTreeSet<EdgeId>) -
         return None;
     }
     let (a, b) = if a.end()?.id() == v { (a, b) } else { (b, a) };
-    // Leave a complete turn anchored on a seam to the periodic writer.
-    // At a tangency the far end can instead be a real junction with
-    // another cut. Its two trim edges are not a seam.
+    // Leave a full turn anchored on a seam to the periodic writer
+    // unless it is a circular rim on a frustum. In that case require
+    // the existing seam to run to the opposite closed rim. The exact
+    // writer keeps that seam and its two distinct endpoints.
     let far = a.start()?;
-    if far.id() == b.end()?.id()
-        && far.edges().any(|edge| {
+    if far.id() == b.end()?.id() {
+        for edge in far.edges() {
             let mut fins = edge.fins();
-            matches!((fins.next(), fins.next()), (Some(x), Some(y)) if x.face == y.face)
-        })
-    {
-        return None;
+            let (x, y) = (fins.next()?, fins.next()?);
+            if x.face != y.face {
+                continue;
+            }
+            let opposite = if edge.start()?.id() == far.id() {
+                edge.end()?
+            } else {
+                edge.start()?
+            };
+            if opposite.id() == far.id()
+                || !matches!(
+                    a.shape()?,
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_),
+                        ..
+                    }
+                )
+                || !a.fins().any(|f| f.face == x.face)
+                || !matches!(draft.face(x.face)?.surface(), Surface::Cone(_))
+                || !opposite.edges().any(|e| {
+                    e.start().map(scx_brep::Vertex::id) == Some(opposite.id())
+                        && e.end().map(scx_brep::Vertex::id) == Some(opposite.id())
+                        && matches!(
+                            e.shape(),
+                            Some(EdgeShape::Curve {
+                                curve: Curve::Circle(_),
+                                ..
+                            })
+                        )
+                        && e.fins().any(|f| f.face == x.face)
+                })
+            {
+                return None;
+            }
+        }
     }
     let EdgeShape::Curve {
         curve:

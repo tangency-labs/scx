@@ -2223,3 +2223,47 @@ fn closing_a_rim_at_a_tangent_cut_does_not_keep_the_old_chord_end() {
         close(vol(&done.body), vol(&reference));
     }
 }
+
+#[test]
+fn a_flat_at_the_small_end_of_a_taper_heals_both_rims() {
+    let frame = Frame::new(Point3::new(0., 0., -8.5), Vec3::Z, Vec3::X).unwrap();
+    let taper = with_cx(|cx| scx_make::cone(&frame, [mm(11.), mm(10.)], mm(17.), cx))
+        .unwrap()
+        .body;
+    let clip = |x: f64| {
+        combine(
+            &taper,
+            &block_at([x, -15., -15.], [15. - x, 24.5, 30.]),
+            BooleanOp::Intersect,
+        )
+    };
+    let reference = clip(-15.);
+    let pick = |b: &Brep, n: Vec3| {
+        b.faces().find(|f|matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().dot(n).abs()>0.99)).unwrap().id()
+    };
+    for x in [-9.99, -10., -10.01] {
+        let stock = clip(x);
+        let cut = pick(&stock, Vec3::X);
+        let first = healed(&stock, &[cut], vol(&reference));
+        assert_eq!(counts(&first.body), counts(&reference));
+        assert!(first.changes.faces.kept(cut).is_empty());
+        let other = pick(&first.body, Vec3::Y);
+        let whole = healed(&first.body, &[other], vol(&taper));
+        assert_eq!(counts(&whole.body), [3, 3, 2]);
+        let solid = &whole.body;
+        let seam = solid
+            .edges()
+            .find(|e| {
+                let mut fins = e.fins();
+                matches!((fins.next(),fins.next()),(Some(a),Some(b)) if a.face==b.face)
+            })
+            .unwrap();
+        assert_ne!(seam.start().id(), seam.end().id());
+        assert!(
+            solid
+                .edges()
+                .filter(|e| e.id() != seam.id())
+                .all(|e| e.start().id() == e.end().id())
+        );
+    }
+}
