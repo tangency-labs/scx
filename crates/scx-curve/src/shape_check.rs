@@ -572,14 +572,10 @@ impl ShapeCheck {
             }
 
             // Tests 6 and 8 at the corners, which also cut the curve into runs.
-            let p = c.degree();
             let mut cuts = vec![lo_t];
-            for &k in distinct_inner(c.knots()) {
-                if c.knot_vector().multiplicity(k) < p {
-                    continue;
-                }
+            for (k, verdict) in corners(&curve) {
                 cuts.push(k);
-                match corner(&curve, k) {
+                match verdict {
                     Corner::Smooth => {}
                     Corner::Fails(test) => {
                         if let Some(v) = fail(test, k, true) {
@@ -1491,37 +1487,36 @@ fn distinct_inner(knots: &[f64]) -> impl Iterator<Item = &f64> {
 /// check reads there.
 #[must_use]
 pub fn unsmooth_corners(curve: &Curve) -> Vec<f64> {
-    let Curve::Nurbs(c) = curve else {
-        return Vec::new();
-    };
-    let p = c.degree();
-    let knots = c.knots();
-    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
-        return Vec::new();
-    };
-    // each distinct knot with the index it is first at and how many times it is held
-    let mut out = Vec::new();
+    corners(curve)
+        .filter_map(|(k, verdict)| (!matches!(verdict, Corner::Smooth)).then_some(k))
+        .collect()
+}
+
+/// Read the same enclosed tangents for the body check and the list of corners
+/// to refit. Subtracting neighbouring points before scaling avoids cancellation
+/// in the derivative basis sum for a short handle far from the origin.
+fn corners(curve: &Curve) -> impl Iterator<Item = (f64, Corner)> + '_ {
     let mut r = 0;
-    while let Some(&k) = knots.get(r) {
-        let held = knots
-            .get(r..)
-            .map_or(1, |rest| rest.iter().take_while(|&&u| u == k).count());
-        if k != first
-            && k != last
-            && held >= p
-            && !matches!(
-                match joint_tangents(c, k, r, held) {
-                    Some([below, above]) => tangents_corner(below, above),
-                    None => corner(curve, k),
-                },
-                Corner::Smooth
-            )
-        {
-            out.push(k);
+    core::iter::from_fn(move || {
+        let Curve::Nurbs(c) = curve else {
+            return None;
+        };
+        let knots = c.knots();
+        while let Some(&k) = knots.get(r) {
+            let first = r;
+            let held = knots.get(r..)?.iter().take_while(|&&u| u == k).count();
+            r += held.max(1);
+            if first == 0 || r == knots.len() || held < c.degree() {
+                continue;
+            }
+            let verdict = match joint_tangents(c, k, first, held) {
+                Some([below, above]) => tangents_corner(below, above),
+                None => corner(curve, k),
+            };
+            return Some((k, verdict));
         }
-        r += held.max(1);
-    }
-    out
+        None
+    })
 }
 
 /// The enclosed one-sided tangents at `k`, an inner knot of `c` held exactly its degree `p`
@@ -2229,6 +2224,40 @@ mod tests {
             curve: Arc::new(NurbsCurve::new(knots, pts, None).unwrap()),
             ends: [EndSupport::Free; 2],
             res: Resolution::DEFAULT,
+        }
+    }
+
+    /// The two cubics meet with short, parallel handles. Summing the derivative
+    /// basis at the translated coordinates left the angle undecided.
+    #[test]
+    fn a_short_joint_keeps_its_kink_verdict_after_translation() {
+        for x in [0.0, 630_000.0] {
+            for slope in [0.0, 0.04] {
+                let points = [-0.01_f64, -0.005, -5e-6, 0.0, 5e-6, 0.005, 0.01]
+                    .map(|t| [x + t, slope * t.max(0.0), 0.0]);
+                let knots =
+                    KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.]).unwrap();
+                let check = ShapeCheck {
+                    curve: Arc::new(NurbsCurve::new(knots, points.to_vec(), None).unwrap()),
+                    ends: [EndSupport::Free; 2],
+                    res: Resolution::DEFAULT,
+                };
+                let got = check.run(&mut Budget::new(100_000), &Stop::new()).unwrap();
+                let cuts = unsmooth_corners(&Curve::Nurbs(check.curve));
+                if slope == 0.0 {
+                    assert_eq!(got, ShapeVerdict::Passes);
+                    assert!(cuts.is_empty());
+                } else {
+                    assert_eq!(
+                        got,
+                        ShapeVerdict::Fails {
+                            test: ShapeTest::Kink,
+                            at: 1.0
+                        }
+                    );
+                    assert_eq!(cuts, [1.0]);
+                }
+            }
         }
     }
 
