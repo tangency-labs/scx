@@ -329,7 +329,6 @@ fn sampled_nearest(
     let guess = seed::refine_guess(&search, rough, budget)?;
     search.newton(guess, budget)?;
     if let Some(near) = near.filter(|uv| uv.x.is_finite() && uv.y.is_finite()) {
-        let near = search.domain.clamp_point(near);
         search.newton(near, budget)?;
     }
     if seed::retry(&search, search.best_uv, tol, budget)? {
@@ -789,7 +788,6 @@ fn nearest(
     let seed = search.best_uv;
     search.newton(seed, budget)?;
     if let Some(near) = near.filter(|uv| uv.x.is_finite() && uv.y.is_finite()) {
-        let near = search.domain.clamp_point(near);
         search.newton(near, budget)?;
     }
     let Some(root) = tree.nodes().first() else {
@@ -1739,15 +1737,37 @@ impl Search<'_> {
         self.newton_within(start, 0.0, budget)
     }
 
+    /// `at` within the domain: moved by whole periods along an axis the net repeats on, clamped to
+    /// the net's ends along the others. A start on another copy clamped to the end it lies past
+    /// could be half a turn off the place it names (row `PF6060`).
+    fn homed(&self, at: Point2) -> Point2 {
+        let (lo, hi) = (self.domain.min(), self.domain.max());
+        let home = |axis, t: f64, lo: f64, hi: f64| {
+            if t < lo || t > hi {
+                self.surface.home(axis, t, Approach::Above).0
+            } else {
+                t
+            }
+        };
+        self.domain.clamp_point(Point2::new(
+            home(ParamAxis::U, at.x, lo.x, hi.x),
+            home(ParamAxis::V, at.y, lo.y, hi.y),
+        ))
+    }
+
     /// [`Self::newton`], stopped once the distance or the last step's length on the surface is
     /// within `enough` (after so short a step Newton is off by its square).
+    ///
+    /// Along an axis the net repeats on, its ends are one line inside the wall and hold nothing: a
+    /// descent out of one goes on from the other (row `PF6060`).
     fn newton_within(
         &mut self,
         start: Point2,
         enough: f64,
         budget: &mut Budget,
     ) -> Result<(), Halt> {
-        let mut uv = self.domain.clamp_point(start);
+        let mut uv = self.homed(start);
+        let repeats = [ParamAxis::U, ParamAxis::V].map(|a| self.surface.period(a).is_some());
         for _ in 0..NEWTON_STEPS {
             self.tick(budget)?;
             let Ok(j) = self.surface.jet::<2>(uv.to_array(), ABOVE) else {
@@ -1777,6 +1797,17 @@ impl Search<'_> {
             let (lo, hi) = (self.domain.min(), self.domain.max());
             let held =
                 |t: f64, g: f64, lo: f64, hi: f64| (t <= lo && g > 0.0) || (t >= hi && g < 0.0);
+            // over the line one copy meets the next at: the same point read at the other end, where
+            // the same descent points in
+            let over = |repeats: bool, t: f64, g: f64, lo: f64, hi: f64| match held(t, g, lo, hi) {
+                true if repeats && t <= lo => hi,
+                true if repeats => lo,
+                _ => t,
+            };
+            uv = Point2::new(
+                over(repeats[0], uv.x, g0, lo.x, hi.x),
+                over(repeats[1], uv.y, g1, lo.y, hi.y),
+            );
             let one = |h: f64, g2: f64, g: f64| {
                 if h > 0.0 {
                     Some(-g / h)
@@ -1825,7 +1856,10 @@ impl Search<'_> {
                 (next.x - uv.x).abs().max((next.y - uv.y).abs()) <= 4.0 * f64::EPSILON * size;
             let by = su * (next.x - uv.x) + sv * (next.y - uv.y);
             uv = next;
-            if small || (enough > 0.0 && by.length() <= enough) {
+            // a step cut short at the end of a copy tells nothing of the foot
+            let cut = (repeats[0] && (uv.x <= lo.x || uv.x >= hi.x))
+                || (repeats[1] && (uv.y <= lo.y || uv.y >= hi.y));
+            if !cut && (small || (enough > 0.0 && by.length() <= enough)) {
                 return Ok(());
             }
         }
