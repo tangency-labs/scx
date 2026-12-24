@@ -3191,3 +3191,71 @@ fn a_tread_raised_past_two_shoulders_leaves_both() {
         }
     }
 }
+
+#[test]
+fn tilting_one_lip_of_a_groove_extends_the_seam_on_the_same_side() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let block = scx_make::block(
+        &frame(-11., -11.625, -9.25),
+        [mm(22.), mm(23.25), mm(18.5)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let (s, c) = scx_num::fmath::sin_cos(0.06);
+    let axes = Frame::new(
+        Point3::new(1., 0., 9.),
+        Vec3::new(-s, 0., c),
+        Vec3::new(c, 0., s),
+    )
+    .unwrap();
+    let tool = scx_make::torus(&axes, mm(7.), mm(2.), cx).unwrap().body;
+    let b = scx_boolean::boolean(&block, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let cap = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().z > 0.99)
+                && f.loops().count() == 2
+        })
+        .unwrap()
+        .id();
+    let top = b.face(cap).unwrap().surface();
+    let seam = b
+        .edges()
+        .find(|e| {
+            let mut fins = e.fins();
+            matches!((fins.next(), fins.next()),(Some(a),Some(b)) if a.face==b.face)
+        })
+        .unwrap();
+    let [a, z] = seam.ends();
+    let (outer, inner) = if b.vertex(a).unwrap().point().x > 8. {
+        (a, z)
+    } else {
+        (z, a)
+    };
+    let fixed = b.vertex(inner).unwrap().point();
+    let initial = valid(&b, cx);
+    // The pivot lies between the two lips. One hit of the tilted
+    // plane stays on the old seam, near its opposite end.
+    for angle in [-0.01, 0.01] {
+        let tilt = Affine::rotation(Point3::new(8., 0., 9.25), Vec3::Y, angle).unwrap();
+        let target = top.transformed(&tilt).unwrap().0;
+        let moved = scx_local::replace_faces(&b, &[(cap, target)], cx).unwrap();
+        let body = &moved.body;
+        valid(body, cx);
+        assert_eq!(body.edges().len(), b.edges().len());
+        let kept = moved.changes.vertices.kept(outer);
+        let [id] = kept.as_slice() else {
+            panic!("lost outer seam end")
+        };
+        let p = body.vertex(*id).unwrap().point();
+        assert!(p.x > 9.9 && (p.z - 9.25) * angle < 0.);
+        assert_eq!(body.vertex(inner).unwrap().point(), fixed);
+        let back = scx_local::replace_faces(body, &[(cap, top.clone())], cx).unwrap();
+        assert!((valid(&back.body, cx) - initial).abs() < 1e-6);
+    }
+}

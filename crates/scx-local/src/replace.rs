@@ -4824,8 +4824,9 @@ impl Work<'_, '_> {
                 let s = self.surface_of(t)?.clone();
                 let run = run.as_ref().filter(|_| {
                     !self.new.contains_key(&t)
-                        || !parallel_circle_cut(
+                        || !continues_circle_cut(
                             c,
+                            matches!(fins.as_slice(), [a, b] if a == b),
                             body.face(t).map(Face::surface),
                             &s,
                             old,
@@ -6528,8 +6529,9 @@ fn gap(faces: Vec<FaceId>, cause: GapCause) -> ReplaceRefusal {
 /// the old branch, even past the trim. Preferring a far hit on the old
 /// arc can put opposite ends of one ruling on different lines. A tangent
 /// start has no preferred branch and keeps the ordinary trim rule.
-fn parallel_circle_cut(
+fn continues_circle_cut(
     c: &Curve,
+    seam: bool,
     was: Option<&Surface>,
     now: &Surface,
     old: Point3,
@@ -6542,9 +6544,30 @@ fn parallel_circle_cut(
     let n = from.frame().z().as_vec();
     let side = n.cross(circle.frame().z().as_vec());
     let eps = 64. * f64::EPSILON;
-    n.cross(to.frame().z().as_vec()).length() <= eps
-        && side.length() > eps
-        && (old - circle.frame().origin()).dot(side).abs() > tol * side.length()
+    let radial = old - circle.frame().origin();
+    let branch = radial.dot(side);
+    if side.length() <= eps || branch.abs() <= tol * side.length() {
+        return false;
+    }
+    let m = to.frame().z().as_vec();
+    if n.cross(m).length() <= eps {
+        return true;
+    }
+    if !seam {
+        return false;
+    }
+    // A seam is a chart cut, not the physical limit of the face. The
+    // two hits are symmetric about a diameter perpendicular to the
+    // chord. If the old end stays strictly on the same side of that
+    // diameter as it turns, the nearer hit continues this end, even
+    // when only the other hit lies inside the old trim.
+    let next = m.cross(circle.frame().z().as_vec());
+    let alignment = side.dot(next);
+    let projected = radial.dot(next) * alignment.signum();
+    next.length() > eps
+        && alignment.abs() > eps * side.length() * next.length()
+        && projected.abs() > tol * next.length()
+        && projected.is_sign_positive() == branch.is_sign_positive()
 }
 
 /// The sphere face among `faces` where they are one sphere and one cylinder whose axis line
