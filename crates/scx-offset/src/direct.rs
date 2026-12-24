@@ -56,6 +56,7 @@ use crate::breakthrough::Read;
 mod end;
 mod feature;
 mod return_bevel;
+mod separated;
 mod shoulder;
 mod slide;
 mod step_bevel;
@@ -557,6 +558,14 @@ fn construct(
                 cx.metered(&mut remaining, |cx| end::trim(body, *id, new, None, cx))?
         {
             return Ok(include(own(made), prior));
+        }
+    }
+    if faces.len() == 2 {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            separated::pair(body, faces, request, cx)
+        })? {
+            return Ok(include(made, prior));
         }
     }
     if let Request::Supports([a, b]) = request

@@ -2845,6 +2845,72 @@ fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
     }
 }
 
+#[test]
+fn separated_caps_keep_every_piece_when_a_recess_opens_on_a_wall() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let ball = scx_make::sphere(&frame(6., 5., 8.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let stock = |high: f64, low: f64, cx: &mut Cx<'_>| {
+        let block = scx_make::block(
+            &frame(-10.5, -11.875, low),
+            [mm(21.), mm(23.75), mm(high - low)],
+            cx,
+        )
+        .unwrap()
+        .body;
+        scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let b = stock(9.5, -9.5, cx);
+    let pick = |n| {
+        b.faces().find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n)>0.99999)).unwrap().id()
+    };
+    let (high, low) = (pick(Vec3::Z), pick(-Vec3::Z));
+    let expected = stock(9.1, -9.1, cx);
+    let volume = valid(&expected, cx);
+    let next = valid(&stock(9.1, -9., cx), cx);
+    for ids in [[high, low], [low, high]] {
+        let before = cx.scratch.charged();
+        let out = direct::move_faces(&b, &ids, Motion::Offset(mm(-0.4)), cx).unwrap();
+        assert_eq!(out.report.work, cx.scratch.charged() - before);
+        no_tool(&out.changes);
+        assert_eq!(out.changes.faces.kept(high).len(), 2);
+        let bottom = out.changes.faces.kept(low);
+        assert_eq!(bottom.len(), 1);
+        assert_eq!(out.body.faces().len(), expected.faces().len());
+        assert!((valid(&out.body, cx) - volume).abs() < 1e-6);
+        let again = direct::move_faces(&out.body, &bottom, Motion::Offset(mm(-0.1)), cx).unwrap();
+        assert!((valid(&again.body, cx) - next).abs() < 1e-6);
+
+        let targets = ids.map(|id| {
+            let dz = if id == high { -0.4 } else { 0.5 };
+            (
+                id,
+                b.face(id)
+                    .unwrap()
+                    .surface()
+                    .transformed(&Affine::translation(Vec3::Z * dz))
+                    .unwrap()
+                    .0,
+            )
+        });
+        let made = direct::replace_faces(&b, &targets, cx).unwrap();
+        no_tool(&made.changes);
+        for (id, s) in targets {
+            let kept = made.changes.faces.kept(id);
+            assert_eq!(kept.len(), if id == high { 2 } else { 1 });
+            for f in kept {
+                assert_eq!(made.body.face(f).unwrap().surface(), &s);
+            }
+        }
+        assert!((valid(&made.body, cx) - next).abs() < 1e-6);
+    }
+}
+
 fn recess_block(cx: &mut Cx<'_>) -> Brep {
     scx_make::block(
         &frame(-10.5, -11.75, -10.),
