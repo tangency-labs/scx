@@ -87,7 +87,7 @@ use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, Debts, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
 };
 use scx_num::certified::{UNIT, gamma};
-use scx_num::domain::ParamDomain;
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -715,6 +715,26 @@ impl Grown {
             round_up(from(self.over) + from(to))
         }
     }
+}
+
+/// `b`, the padded box of a cut between `feet`, within `d` along each direction the surface ends
+/// in, where it repeats along the other and both feet are in `d`: they are past the face's box by a
+/// turn, which the surface holds as it is. Padded past `d` it was run on over a sphere's net's poles
+/// (row `PF6060`).
+fn held_by_period(d: UvDomain, b: Extent2d, feet: [Point2; 2]) -> Extent2d {
+    let inside = |d: ParamDomain, x: [f64; 2]| match d {
+        ParamDomain::Bounded(e) => x.iter().all(|&x| e.min() <= x && x <= e.max()),
+        _ => d.period().is_some(),
+    };
+    let repeats = d.u.period().is_some() || d.v.period().is_some();
+    if !repeats || !inside(d.u, feet.map(|p| p.x)) || !inside(d.v, feet.map(|p| p.y)) {
+        return b;
+    }
+    let cut = |d: ParamDomain, e: Extent1d| match d {
+        ParamDomain::Bounded(x) => e.intersect(x).unwrap_or(e),
+        _ => e,
+    };
+    Extent2d::from_intervals(cut(d.u, b.x_interval()), cut(d.v, b.y_interval()))
 }
 
 /// The box an end face takes its own surface over once a rib asks for `b`, `had` the box earlier
@@ -10876,6 +10896,12 @@ impl Ctx<'_> {
         // the continued surface over the cut's whole box, its closed forms' padding too
         let Some(grown) = padded(&over) else {
             return Ok(None);
+        };
+        let (over, grown) = if far {
+            (over, grown)
+        } else {
+            let held = |b| held_by_period(fs.domain(), b, feet);
+            (held(over), held(grown))
         };
         if bounded {
             match scx_surface::extend(fs, grown) {
