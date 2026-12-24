@@ -551,6 +551,21 @@ impl<const D: usize> NurbsCurve<D> {
             return Some(moved(c, o));
         };
         let mut w = zero;
+        // The distance chord uses the Cartesian jet on the piece.
+        // Its endpoint must use the same controls. The cached w_i P_i
+        // have already rounded at world scale. Instead accumulate
+        // N_i w_i (P_i - o), including the subtraction in the enclosure.
+        if local_sum {
+            let base = o?;
+            for ((&alpha, q), &weight) in n.iter().zip(points).zip(weights.get(local)?) {
+                let basis = alpha * T::lift(weight);
+                for ((x, &a), &b) in c.iter_mut().zip(q).zip(&base) {
+                    *x = *x + basis * (T::lift(a) - T::lift(b));
+                }
+                w = w + basis;
+            }
+            return Some(moved(c.map(|x| x / w), o));
+        }
         let pairs = weighted.get(local.clone())?.iter().zip(weights.get(local)?);
         for (&alpha, (q, &wq)) in n.iter().zip(pairs) {
             c = blend_about(c, alpha, q, wq, o);
@@ -1225,6 +1240,26 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    // A constant coordinate is exactly the same at every parameter, even
+    // with weights whose products with that coordinate round. Enclose
+    // the Cartesian controls used by the jet, including at the ends.
+    #[test]
+    fn a_local_sum_takes_the_weight_after_subtracting_the_origin() {
+        let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let x = 630_000.125_f64;
+        let c = NurbsCurve::new(
+            knots,
+            vec![[x, 0., 0.], [x, 1., 0.], [x, 2., 1.]],
+            Some(vec![0.7, 1.17, 0.33]),
+        )
+        .unwrap();
+        for u in [0., 0.25, 0.5, 0.75, 1.] {
+            let [a, _, _] = c.point_enclosed_at(u, Approach::Above);
+            assert!(a.lo <= x && x <= a.hi, "{u}: {a:?}");
+            assert!(a.lo >= x.next_down() && a.hi <= x.next_up(), "{u}: {a:?}");
         }
     }
 
