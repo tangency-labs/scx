@@ -1739,13 +1739,30 @@ fn on_chart_image(
     uv: &UvMap,
     a: &Affine,
 ) -> core::result::Result<Option<OnChart>, CurveError> {
-    let [[_, q], [r, _]] = uv.matrix();
+    let [[p, q], [r, s]] = uv.matrix();
     let Some(chart) = surface.chart() else {
         return Ok(None);
     };
     if q != 0.0 || r != 0.0 || uv.offset() != [0.0, 0.0] {
         return Ok(None);
     }
+    // A previous rigid motion with identity UV kept this pcurve
+    // verbatim. Its embedded curve and inverse chart still live in
+    // that earlier frame. Carry them together, using only the image
+    // surface's sizes. Pairing the old curve with the current face's
+    // frame would apply the earlier motion to just one of them.
+    let Some((frame, handedness)) = on.chart().frame().transformed(a) else {
+        return Ok(None);
+    };
+    if matches!(surface, Surface::Plane(_)) && p != s && frame != *chart.frame() {
+        // An anisotropic scale can be diagonal in only one frame.
+        return Ok(None);
+    }
+    let sense = match handedness {
+        Sense::Forward => on.chart().sense(),
+        Sense::Reversed => on.chart().sense().reversed(),
+    };
+    let chart = scx_curve::Chart::new(frame, sense, chart.kind())?;
     let (curve, shift) = on.curve().transformed(a)?;
     if shift != ParamShift::NONE {
         return Ok(None);

@@ -1620,3 +1620,71 @@ fn a_cylinder_s_wall_and_rims_scale_together() {
         );
     }
 }
+
+/// A rigid motion can keep the pcurve intact, including its original
+/// 3-D frame. A later scale must carry both parts of that pcurve.
+#[test]
+fn an_on_chart_use_survives_a_scale_after_a_rigid_motion() {
+    let taper = scx_testkit::bodies::made::cone(
+        &Frame::WORLD,
+        [Length::from_mm(11.), Length::from_mm(10.)],
+        Length::from_mm(17.),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    for b in [
+        body(Kind::QuadSheet, 1, 1),
+        taper,
+        body(Kind::Cylinder, 1, 1),
+    ] {
+        let mut draft = b.edit();
+        let mut changed = 0;
+        for face in b.faces() {
+            let chart = face.surface().chart().unwrap();
+            let record = draft.face_mut(face.id()).unwrap();
+            for u in record.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    continue;
+                };
+                let EdgeShape::Curve {
+                    curve: c,
+                    interval: over,
+                } = b.edge(u.edge).unwrap().shape()
+                else {
+                    continue;
+                };
+                if over != interval || !matches!(c, Curve::Line(_)) {
+                    continue;
+                }
+                let ends = [curve.point(over.min()), curve.point(over.max())];
+                let on = scx_curve::OnChart::new(c.clone(), chart, *over, ends).unwrap();
+                u.geom = UseGeom::Pcurve {
+                    curve: Curve2::OnChart(Arc::new(on)),
+                    interval: *over,
+                };
+                changed += 1;
+            }
+        }
+        assert!(changed > 0);
+        let b = draft.finish(&doc()).unwrap().0;
+        let t = Affine::translation(Vec3::new(64000., -31000., 17000.));
+        for a in [
+            t,
+            t * Affine::rotation(Point3::ORIGIN, Vec3::Z, 0.23).unwrap(),
+            t * Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap(),
+        ] {
+            let mut draft = b.edit();
+            draft.transform(&a, &doc()).unwrap();
+            let placed = draft.finish(&doc()).unwrap().0;
+            for k in [0.25, 4.] {
+                let mut draft = placed.edit();
+                draft
+                    .transform(&Affine::uniform_scaling(Point3::ORIGIN, k).unwrap(), &doc())
+                    .unwrap();
+                let result = draft.finish(&doc()).unwrap().0;
+                assert_eq!(result.edges().len(), b.edges().len());
+            }
+        }
+    }
+}
