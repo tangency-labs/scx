@@ -22,7 +22,7 @@ pub use bounded::{
     BoundedMesh, mesh_adaptive_with_bounds, mesh_with_bounds, mesh_with_bounds_and_budget,
 };
 use work::Work;
-pub use work::{mesh_refined_with_budget, mesh_with_budget};
+pub use work::{mesh_refined_with_budget, mesh_screened_with_budget, mesh_with_budget};
 
 // At most 30 levels preserve space for the upper grid corner in a u32.
 // Binary refinement cycles through three axes, up to 16 turns per axis.
@@ -83,7 +83,14 @@ struct Ring {
     ids: [Option<u32>; 4],
     positive: bool,
 }
+#[derive(Clone, Copy)]
+enum Purpose {
+    Preview,
+    Distance,
+    Screen,
+}
 struct Builder<'a, 'b> {
+    screen: bool,
     work: &'a mut Work<'b>,
     cells: Option<&'a mut Vec<Grid>>,
     field: &'a dyn Field,
@@ -124,7 +131,16 @@ fn corner(i: usize, b: Aabb) -> Vec3 {
 
 /// Pass bounds with positive clearance around the whole surface.
 pub fn mesh(field: &dyn Field, bounds: Aabb, settings: Settings) -> Result<Mesh, MeshError> {
-    Ok(extract(field, bounds, settings, false, 0, &mut Work::Legacy, None)?.0)
+    Ok(extract(
+        field,
+        bounds,
+        settings,
+        Purpose::Preview,
+        0,
+        &mut Work::Legacy,
+        None,
+    )?
+    .0)
 }
 
 /// As mesh, with a separate budget of interval queries to disprove
@@ -140,7 +156,7 @@ pub fn mesh_refined(
         field,
         bounds,
         settings,
-        false,
+        Purpose::Preview,
         queries,
         &mut Work::Legacy,
         None,
@@ -152,7 +168,7 @@ fn extract(
     field: &dyn Field,
     bounds: Aabb,
     settings: Settings,
-    measure: bool,
+    purpose: Purpose,
     extra: usize,
     work: &mut Work,
     cells: Option<&mut Vec<Grid>>,
@@ -182,7 +198,8 @@ fn extract(
         extra,
         settings,
         result: Mesh::default(),
-        reverse: measure.then_some(0.),
+        screen: matches!(purpose, Purpose::Screen),
+        reverse: matches!(purpose, Purpose::Distance).then_some(0.),
         rings: BTreeMap::new(),
     };
     builder.visit(bounds, [0; 3], depth)?;
@@ -342,7 +359,10 @@ impl Builder<'_, '_> {
             }
             return Ok(());
         }
-        if disconnected(signs, true) || disconnected(signs, false) {
+        if disconnected(signs, true)
+            || disconnected(signs, false)
+            || (self.screen && !self.work.regular(self.field, b, signs)?)
+        {
             self.result.unresolved.push(b);
         }
         let id = u32::try_from(self.result.vertices.len()).map_err(|_| MeshError::Budget)?;

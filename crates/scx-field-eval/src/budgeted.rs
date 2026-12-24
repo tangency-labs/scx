@@ -78,7 +78,7 @@ mod tests {
             .map(|i| eval.sample([f64::from(i), 0., 0.]))
             .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(
-            eval.batch_with_budget(&points[..1], &mut budget, &stop),
+            eval.batch_with_budget(points.get(..1).ok_or(Error::Invalid)?, &mut budget, &stop),
             Ok(vec![0.])
         );
         assert_eq!(

@@ -7,6 +7,9 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod axis;
+mod roots;
+pub use roots::{EdgeRoots, isolate_axis_edge};
 mod budgeted;
 mod query;
 mod regional;
@@ -430,6 +433,9 @@ fn finite(p: Vec3) -> bool {
 }
 
 impl Field for Evaluator<'_> {
+    fn axis_regular_with(&self, b: Aabb, budget: &mut Budget, stop: &Stop) -> Result<bool, Error> {
+        self.axis_regular(b, budget, stop)
+    }
     fn sample(&self, p: Vec3) -> Result<f64, Error> {
         self.evaluate(p, false, &mut Scratch::default(), &|| false, None)
             .map(|x| x.v)

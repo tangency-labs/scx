@@ -191,3 +191,55 @@ The example settings above reduce the sphere from 1,068 to 340 triangles.
 A centered box with half sizes [0.8, 0.6, 0.4] mm goes from 572 to 212
 triangles and retains all eight fitted corners. Reproduce from the root
 with `cargo test --locked -p scx-field-mesh --lib adaptive -- --nocapture`.
+
+## Optional mixed-cell screening
+
+Use `mesh_screened_with_budget` to ask for local evidence in addition to
+the preview checks. A field opts in through `Field::axis_regular_with`.
+The default supplies no evidence and the screen leaves mixed cells
+unresolved. The other extraction paths retain their existing behavior.
+This is a diagnostic path with no automatic refinement or conversion.
+
+For a mixed cell the screen checks both of the following.
+
+1. The sign, including zeros, agrees throughout the box with a continuous
+   function that along each axis is either independent of the coordinate
+   or strictly monotone in a fixed direction. This condition concerns the
+   whole closed cell. Along any coordinate line, a positive or negative
+   pocket cannot be surrounded by the other sign. On an edge there can be
+   at most one zero unless the function vanishes along the entire edge.
+2. Conservative point enclosures at all eight corners exclude zero and
+   agree with the signs used by the mesh. An edge with opposite signs now
+   brackets exactly one zero. Matching signs exclude a root.
+
+A sphere qualifies in an octant, including its boundary planes. A box
+qualifies when all but at most one slab contain the cell strictly and the
+remaining axis stays on one side of its center. The evaluator also
+propagates interval partial derivatives for supported scalar arithmetic
+and can exclude a competing Boolean branch by sign. A sign reduction never
+supplies a derivative to a later arithmetic operation. General transforms,
+ambiguous derivatives and unsupported providers can leave many good cells
+unresolved. Check revision, work and cancellation errors separately.
+
+For a single axis-aligned segment, `scx_field_eval::isolate_axis_edge`
+uses the same contract to return ordered one-root brackets or an explicit
+unresolved result. Inconclusive segments split only at a proved nonzero
+point. It visits at most 4,096 segments. No partial list survives a failure.
+These brackets do not change the positions fitted by the preview.
+
+### Reproduce the missing cavities
+
+Run `cargo test -p scx-field-eval --lib roots::` and
+`cargo test -p scx-hybrid --test field_screen`. Start with the unit sphere
+in a 3 mm cube at 0.36 mm diagonal tolerance. Subtract a sphere of radius
+1/128 mm at (61/64, 0, 0) or (61/64, 1/16, 1/16) mm. The former gives
+three roots at x = 121/128, 123/128 and 1 mm on the positive X grid edge.
+The latter misses every grid edge. The ordinary preview returns the same
+1,068 triangles and vertices as the uncut sphere. Both pass the standalone
+contact audit. The additional screen preserves these display triangles
+but reports four and one unresolved cells respectively.
+
+Keep contact, vertex-link and shell-orientation audits independent. A
+successful local screen does not establish homeomorphism of fitted
+triangles to the source, nested-shell semantics or coverage outside the
+domain. No path here licenses arbitrary solid export.

@@ -135,6 +135,21 @@ pub trait Field {
         stop.check().map_err(|_| Error::Cancelled)?;
         Err(Error::Unsupported)
     }
+    /// Sufficient local evidence for checking a mixed meshing cell. True
+    /// promises the same sign (including zero) as a continuous function
+    /// on the entire closed box which, for each axis, is either independent
+    /// of that coordinate or strictly monotone with one fixed direction on
+    /// every parallel segment. A corner or gradient sample is insufficient.
+    /// False means no proof. This does not bound distance or certify a mesh.
+    fn axis_regular_with(
+        &self,
+        _b: Aabb,
+        _budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Error> {
+        stop.check().map_err(|_| Error::Cancelled)?;
+        Ok(false)
+    }
     /// Samples in input order. Any error aborts the batch.
     fn batch(&self, ps: &[Vec3]) -> Result<Vec<f64>, Error> {
         ps.iter().map(|&p| self.sample(p)).collect()
