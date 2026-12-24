@@ -21,6 +21,7 @@ mod bar;
 mod mixed;
 mod post;
 mod stops;
+mod taper;
 mod termination;
 
 fn mm(x: f64) -> Length {

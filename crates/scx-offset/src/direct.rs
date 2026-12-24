@@ -729,6 +729,14 @@ fn construct(
             return Ok(include(own(made), prior));
         }
     }
+    if let [a, z] = faces {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            end::taper::trim(body, [*a, *z], request, cx)
+        })? {
+            return Ok(include(own(made), prior));
+        }
+    }
     if faces.len() == 2 {
         // perf: read for every pair of planes moved in. On a plain block
         // 0.6% of the edit, where a recess stays clear 0.2%.

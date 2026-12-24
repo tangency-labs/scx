@@ -10,6 +10,7 @@ use scx_brep::{
 use std::collections::BTreeSet;
 
 mod flat;
+pub(super) mod taper;
 
 fn plan(
     b: &Brep,
@@ -186,7 +187,7 @@ fn section(
     let mut made = raised
         .then(cut.done.kind())
         .then(Done::new(part, changes, Report::empty(0)));
-    // A cut creates its own plane. It replaces the picked support
+    // A cut creates its own surface. It replaces the picked support
     // even when one top loop separates into several islands.
     let mut found = false;
     let bounds = made.body.bounding_box().ok_or(OffsetError::NoSolid)?;
