@@ -672,3 +672,54 @@ fn an_end_reaches_a_stationary_flat_at_the_same_point_on_a_distant_bar() {
         }
     }
 }
+
+#[test]
+fn a_plane_leaves_a_taper_or_a_ball_at_its_own_last_support() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let origin = frame(0., 0., 0.);
+    let cone = scx_make::cone(&frame(0., 0., -8.5), [mm(11.), mm(10.)], mm(17.), cx)
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&origin, mm(11.), cx).unwrap().body;
+    for stock in [&cone, &ball] {
+        let clip = |x: f64, cx: &mut Cx<'_>| {
+            let block =
+                scx_make::block(&frame(x, -15., -15.), [mm(15. - x), mm(24.5), mm(30.)], cx)
+                    .unwrap()
+                    .body;
+            scx_boolean::boolean(stock, &block, scx_boolean::BooleanOp::Intersect, cx)
+                .unwrap()
+                .body
+        };
+        let b = clip(-9.5, cx);
+        let side = b
+            .faces()
+            .find(
+                |f| matches!(f.surface(),Surface::Plane(t) if t.frame().z().as_vec().x.abs()>0.99),
+            )
+            .unwrap()
+            .id();
+        let other = b
+            .faces()
+            .find(
+                |f| matches!(f.surface(),Surface::Plane(t) if t.frame().z().as_vec().y.abs()>0.99),
+            )
+            .unwrap()
+            .id();
+        let drag = direct::prepare(&b, &[side], cx).unwrap();
+        for d in [0.4999, 0.5, 0.5001, 1.49, 1.5, 1.51, 0.25] {
+            let reference = clip(if d < 1.5 { -9.5 - d } else { -15. }, cx);
+            let moved = drag.apply(Motion::Offset(mm(d)), cx).unwrap();
+            let g = &moved.body;
+            no_tool(&moved.changes);
+            assert_eq!(moved.changes.faces.kept(side).len(), usize::from(d < 1.5));
+            assert_eq!(moved.changes.faces.kept(other).len(), 1);
+            assert_eq!(g.faces().len(), reference.faces().len());
+            assert_eq!(g.edges().len(), reference.edges().len());
+            assert_eq!(g.vertices().len(), reference.vertices().len());
+            assert!((valid(g, cx) - valid(&reference, cx)).abs() < 1e-6);
+        }
+    }
+}

@@ -57,6 +57,120 @@ fn at_support(x: Point3, p: Point3, n: Vec3, span: f64, d: f64, slack: f64) -> b
         <= 0
 }
 
+fn spacing(x: Point3, n: Vec3, r: f64, zone: f64) -> f64 {
+    let noise = (EPS * r).min(zone * 1e-6);
+
+    // Translating a bar rounds the centre of each disk to world
+    // coordinates before the support comparison. Account for one
+    // representable step projected onto the normal, never a full
+    // zone. A large translation along the flat must not count.
+    let step = |t: f64| t.abs().next_up() - t.abs();
+    let spacing = step(x.x) * n.x.abs() + step(x.y) * n.y.abs() + step(x.z) * n.z.abs();
+    noise.max(spacing.min(zone * 1e-4))
+}
+
+/// A sphere has a single support value in the direction of the cut.
+/// On a frustum the support is affine in the axial station, so its
+/// two end disks suffice. Only handle a flat isolated from all other
+/// side cuts. The existing wall repair can then recover the stock.
+fn outer_flat(
+    b: &Brep,
+    id: FaceId,
+    wall: scx_brep::Face<'_>,
+    p: Point3,
+    n: Vec3,
+    d: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Event> {
+    if d <= 0. {
+        return None;
+    }
+    let zone = b.resolution().zone().mm();
+    let (sense, axis) = match wall.surface() {
+        Surface::Sphere(s) => (s.sense().sign(), None),
+        Surface::Cone(c) => (c.sense().sign(), Some(c.frame().z().as_vec())),
+        _ => return None,
+    };
+    let patch = |f: scx_brep::Face<'_>| {
+        f.surface() == wall.surface()
+            && f.shell(FaceSide::Front).region().is_solid() != (sense > 0.)
+            && f.shell(FaceSide::Back).region().is_solid() == (sense > 0.)
+    };
+    let reach = |m: Vec3| axis.map_or_else(|| m.length(), |a| a.cross(m).length());
+    let mut caps = [None; 2];
+    if let Surface::Cone(c) = wall.surface() {
+        let a = axis?;
+        let o = c.frame().origin();
+        for f in b.faces() {
+            tick()?;
+            if f.id() == id || patch(f) {
+                continue;
+            }
+            let (q, m) = outward_plane(f)?;
+            if a.cross(m).length() > EPS {
+                continue;
+            }
+            let h = (q - o).dot(m) / a.dot(m);
+            let r = c.radius().mm() + c.slope() * h;
+            let end = caps.get_mut(usize::from(a.dot(m) > 0.))?;
+            if !r.is_finite() || r <= zone || end.replace((f.id(), o + a * h, r)).is_some() {
+                return None;
+            }
+        }
+        let [Some(lo), Some(hi)] = caps else {
+            return None;
+        };
+        if (hi.1 - lo.1).dot(a) <= zone {
+            return None;
+        }
+    }
+    let clear = |x: Point3, r: f64, tick: &mut dyn FnMut() -> Option<()>| {
+        if (p - x).dot(n) <= zone {
+            return None;
+        }
+        for f in b.faces() {
+            tick()?;
+            if f.id() == id || patch(f) {
+                continue;
+            }
+            if f.loops().len() != 1 {
+                return None;
+            }
+            if caps.iter().flatten().any(|c| c.0 == f.id()) {
+                continue;
+            }
+            let (q, m) = outward_plane(f)?;
+            // A point in both removed caps would exceed the support
+            // in the sum direction. This gap is affine on the cone.
+            let gap = (p - x).dot(n) + (q - x).dot(m) - r * reach(n + m);
+            if !gap.is_finite() || gap <= zone {
+                return None;
+            }
+        }
+        Some(at_support(x, p, n, r * reach(n), d, spacing(x, n, r, zone)))
+    };
+    if let Surface::Sphere(s) = wall.surface() {
+        return clear(s.frame().origin(), s.radius().mm(), tick)?.then_some(Event::Gone);
+    }
+    let mut gone = true;
+    let mut change = false;
+    for (cap, x, r) in caps.into_iter().flatten() {
+        let reached = clear(x, r, tick)?;
+        gone &= reached;
+        if reached {
+            for u in b.face(id)?.uses() {
+                tick()?;
+                change |= u.edge().fins().any(|fin| fin.face == cap);
+            }
+        }
+    }
+    if gone {
+        Some(Event::Gone)
+    } else {
+        change.then_some(Event::Shorten)
+    }
+}
+
 /// Read a single trimmed outer cylinder. Healing on an outward
 /// stroke also needs two square ends.
 /// At a cap centre x the last point in direction n is at signed height
@@ -85,7 +199,14 @@ pub(super) fn event(
         let g = b.face(edge.fins().find(|f| f.face != id)?.face)?;
         match g.surface() {
             Surface::Cylinder(c) => cylinder = Some(c),
-            Surface::Cone(_) if moving.is_none() => return rim(b, id, g, p, n, d, tick),
+            Surface::Cone(c)
+                if moving.is_none() && c.frame().z().as_vec().cross(n).length() <= EPS =>
+            {
+                return rim(b, id, g, p, n, d, tick);
+            }
+            Surface::Cone(_) | Surface::Sphere(_) if moving.is_none() => {
+                return outer_flat(b, id, g, p, n, d, tick);
+            }
             Surface::Plane(_) if ends.len() < 3 => ends.push(g.id()),
             Surface::Plane(_) => {}
             _ => return None,
@@ -101,15 +222,7 @@ pub(super) fn event(
         return None;
     }
     let noise = (EPS * r).min(zone * 1e-6);
-    let slack = |x: Point3, n: Vec3| {
-        // Translating a bar rounds the centre of each disk to world
-        // coordinates before the support comparison. Account for one
-        // representable step projected onto the normal, never a full
-        // zone. A large translation along the flat must not count.
-        let step = |t: f64| t.abs().next_up() - t.abs();
-        let spacing = step(x.x) * n.x.abs() + step(x.y) * n.y.abs() + step(x.z) * n.z.abs();
-        noise.max(spacing.min(zone * 1e-4))
-    };
+    let slack = |x: Point3, n: Vec3| spacing(x, n, r, zone);
     // The same contact can occur in a later edit of the cap alone.
     // If its disk loses an oblique flat's chord, evaluate the flat
     // against the moved disk with its own support held still.
