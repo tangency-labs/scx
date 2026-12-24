@@ -2013,9 +2013,8 @@ pub(crate) fn run_on(
 }
 
 /// Row `PF2593`: an open arc of a circle or an ellipse, whose spine runs on past each end as
-/// itself, leaves a turn of `g = 2π − (t1 − t0)` open between its ends. The trace runs on past
-/// each end no further than where the ends' tangent lines meet ([`crate::trace`]'s closing
-/// extension), a little over half the turn each way. A rail that must run on further at one
+/// itself, leaves a turn of `g = 2π − (t1 − t0)` open between its ends. The first trace shares this turn
+/// equally between the two ends (see [`crate::trace`]). A rail that must run on further at one
 /// end (`further`) may take the turn the other end does not need: where the other end's rails
 /// all crossed their edges inside its trace, at `crossed` past its vertex at most, that end
 /// is run to `crossed` and this one up to `g` less it, so the two runs past the ends never

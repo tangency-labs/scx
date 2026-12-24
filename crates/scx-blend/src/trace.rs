@@ -5832,8 +5832,15 @@ fn run<R: Reach>(
     // half of a wall's U-shaped edge, split at a seam, stopped a hair past its open end)
     let low = spine.jet::<1>(ta, Approach::Above);
     let high = spine.jet::<1>(tb, Approach::Below);
+    // The tangents of a short arc diverge, but the spine still repeats after a
+    // turn. A long trace can then find the side edge on another turn. Divide
+    // the remaining angle equally on the first search. A run-on can still use
+    // the other end's spare angle below once its crossings are known.
+    let gap = crate::runout::open_turn(body, e, joins, [ta, tb]);
     let closing = if joins.iter().any(Option::is_some) {
         None
+    } else if let Some(angle) = gap {
+        Some(0.5 * angle)
     } else {
         closing_extension((low.point, low.d[0]), (high.point, high.d[0]), 2.0 * d_hi)
     };
@@ -5880,11 +5887,7 @@ fn run<R: Reach>(
     // run on past an open end (row `PT10b`), no further than an arc's closing extension,
     // or than the turn an open arc leaves where the runs at its two ends share it (row
     // `PF2593`, [`crate::runout::share_turn`])
-    let shared = crate::runout::turn_shared(
-        crate::runout::open_turn(body, e, joins, [ta, tb]),
-        [ta, tb],
-        on,
-    );
+    let shared = crate::runout::turn_shared(gap, [ta, tb], on);
     for ((l, o), (t, dir)) in lims.iter_mut().zip(on).zip([(ta, -1.0), (tb, 1.0)]) {
         if let Some(o) = o {
             let most = t + dir * closing.filter(|_| !shared).unwrap_or(f64::INFINITY);
