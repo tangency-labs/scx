@@ -684,6 +684,13 @@ fn construct(
         done.report = done.report.plus_work(prior);
         done
     };
+    if faces.len() > 1
+        && let Some(made) = cx.metered(&mut remaining, |cx| {
+            shoulder::resume(body, faces, request, cx)
+        })?
+    {
+        return Ok(made);
+    }
     // Choose from the input surfaces. Never retry a refused construction.
     let shift = match request {
         Request::Supports(with) => translated_walls(body, with),

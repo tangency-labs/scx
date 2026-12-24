@@ -3870,3 +3870,154 @@ fn a_pocket_crosses_a_round_opening_before_the_outside_wall() {
         no_tool(&made.changes);
     }
 }
+
+#[test]
+fn a_pocket_resumes_from_both_halves_of_the_old_wall() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = channel_stock(-1., false, false, cx);
+    let origin = frame(22., 10., -1.);
+    let cut = |tool: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(&base, tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let round = scx_make::cylinder(&origin, mm(2.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let taper = scx_make::cone(&origin, [mm(0.8), mm(2.2)], mm(7.), cx)
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&frame(22., 10., 2.5), mm(3.), cx)
+        .unwrap()
+        .body;
+    for b in [
+        channel_stock(-1., true, false, cx),
+        cut(&round, cx),
+        cut(&taper, cx),
+        cut(&ball, cx),
+    ] {
+        let old = channel_wall(&b, Vec3::X, 14.);
+        let first = direct::move_faces(&b, &[old], Motion::Offset(mm(-8.)), cx).unwrap();
+        valid(&first.body, cx);
+        let mut pieces = first.changes.faces.kept(old);
+        assert!(pieces.len() >= 2);
+        let text = scx_record::write_text(&first.body).unwrap();
+        let loaded = scx_record::read_text(&text, &doc, scx_record::Limits::default()).unwrap();
+        for (d, expected, remaining) in [(6., 2400., 1), (9., 2340., 0)] {
+            pieces.reverse();
+            let result = direct::move_faces(&loaded, &pieces, Motion::Offset(mm(-d)), cx).unwrap();
+            assert!((valid(&result.body, cx) - expected).abs() < 1e-7);
+            no_tool(&result.changes);
+            for &piece in &pieces {
+                assert_eq!(result.changes.faces.kept(piece).len(), remaining);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pocket_stays_open_at_a_bore_that_consumes_the_whole_wall() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    let tool = scx_make::cylinder(&frame(22., 10., -1.), mm(4.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let old = channel_wall(&b, Vec3::X, 14.);
+    let far = channel_wall(&b, Vec3::X, 30.);
+    let plan = direct::prepare(&b, &[old], cx).unwrap();
+    let mut volume = None;
+    for d in [6., 8., 11., 16., 30.] {
+        let result = plan.apply(Motion::Offset(mm(-d)), cx).unwrap();
+        let v = valid(&result.body, cx);
+        assert!((v - *volume.get_or_insert(v)).abs() < 1e-7);
+        assert!(result.changes.faces.kept(old).is_empty());
+        assert_eq!(result.changes.faces.kept(far), [far]);
+        no_tool(&result.changes);
+    }
+    // Subtracting a fixed extrusion still cuts the stock beyond the bore.
+    let cutter = scx_make::block(&frame(14., 7., 0.), [mm(18.), mm(6.), mm(5.)], cx)
+        .unwrap()
+        .body;
+    let cut = scx_boolean::boolean(&b, &cutter, scx_boolean::BooleanOp::Subtract, cx).unwrap();
+    assert!(valid(&cut.body, cx) < volume.unwrap() - 100.);
+}
+
+#[test]
+fn a_pocket_carries_a_joined_wall_beyond_the_original_width() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    let tool = scx_make::block(&frame(19., 10., -1.), [mm(6.), mm(6.), mm(7.)], cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let old = channel_wall(&b, Vec3::X, 14.);
+    let landing = channel_wall(&b, Vec3::X, 25.);
+    let result = direct::move_faces(&b, &[old], Motion::Offset(mm(-12.)), cx).unwrap();
+    assert!((valid(&result.body, cx) - 2355.).abs() < 1e-7);
+    assert_eq!(
+        result.changes.faces.kept(old),
+        result.changes.faces.kept(landing)
+    );
+    assert_eq!(result.changes.faces.kept(old).len(), 1);
+    no_tool(&result.changes);
+}
+
+#[test]
+fn a_pocket_stops_at_the_same_bore_after_reselecting_the_remaining_pieces() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    let tool = scx_make::cylinder(&frame(22., 10., -1.), mm(4.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let old = channel_wall(&b, Vec3::X, 14.);
+    let first = direct::move_faces(&b, &[old], Motion::Offset(mm(-5.1)), cx).unwrap();
+    let parts = first.changes.faces.kept(old);
+    assert_eq!(parts.len(), 2);
+    let next = direct::move_faces(&first.body, &parts, Motion::Offset(mm(-8.9)), cx).unwrap();
+    let single = direct::move_faces(&b, &[old], Motion::Offset(mm(-14.)), cx).unwrap();
+    assert!((valid(&next.body, cx) - valid(&single.body, cx)).abs() < 1e-7);
+    for piece in parts {
+        assert!(next.changes.faces.kept(piece).is_empty());
+    }
+}
+
+#[test]
+fn a_pocket_does_not_return_a_pinched_vertex_at_the_end_of_a_cone() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    let cone = scx_make::cone(&frame(22., 10., -1.), [mm(0.8), mm(2.2)], mm(7.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&stock, &cone, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let old = channel_wall(&b, Vec3::X, 14.);
+    let plan = direct::prepare(&b, &[old], cx).unwrap();
+    for d in [6.999, 7., 7.001] {
+        let result = plan.apply(Motion::Offset(mm(-d)), cx);
+        if (d - 7.).abs() < f64::EPSILON && result.is_err() {
+            continue;
+        }
+        let out = result.unwrap();
+        valid(&out.body, cx);
+        no_tool(&out.changes);
+    }
+}

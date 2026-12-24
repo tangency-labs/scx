@@ -14,8 +14,30 @@
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
 use scx_brep::{Face, Origin};
-use scx_num::math::Affine;
 use scx_num::{budget::Budget, units::Length};
+use scx_num::{math::Affine, vector3d::Vec3};
+
+mod passage;
+
+pub(super) fn resume(
+    b: &Brep,
+    ids: &[FaceId],
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let Request::Motion(Motion::Offset(d)) = request else {
+        return Ok(None);
+    };
+    let travel = -d.mm();
+    if !travel.is_finite() || travel <= b.resolution().zone().mm() {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let Some((made, distance)) = passage::step(b, ids, travel, cx, &mut budget)? else {
+        return Ok(None);
+    };
+    finish(ids, made, d.mm(), distance, true, cx, &mut budget).map(Some)
+}
 
 fn neighbours(face: Face<'_>) -> BTreeSet<FaceId> {
     face.uses()
@@ -41,10 +63,8 @@ fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
     let mut treads = Vec::new();
     for w in neighbours(end) {
         let wall = b.face(w)?;
-        match wall.surface() {
-            Surface::Plane(t) if t.frame().z().as_vec().dot(out).abs() <= eps => {}
-            Surface::Cylinder(c) if c.frame().z().as_vec().cross(out).length() <= eps => {}
-            _ => return None,
+        if !passage::parallel_rail(wall, out) {
+            return None;
         }
         for g in neighbours(wall) {
             if g == end.id() {
@@ -71,7 +91,7 @@ fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
 /// which decides the actual intersection.
 fn meets_rim(
     side: scx_brep::Use<'_>,
-    shift: scx_num::vector3d::Vec3,
+    shift: Vec3,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<bool, OffsetError> {
@@ -89,6 +109,14 @@ fn meets_rim(
             super::tick(cx, budget)?;
             if let (Some(a), Some(b)) = (swept, other.edge().bounding_box())
                 && a.intersect(b).is_none()
+                && !other
+                    .edge()
+                    .uses_on(|f| matches!(f.surface(), Surface::Sphere(_)))
+                    .any(|u| {
+                        u.face()
+                            .bounding_box()
+                            .is_none_or(|bounds| a.intersect(bounds).is_some())
+                    })
             {
                 continue;
             }
@@ -103,7 +131,7 @@ fn meets_rim(
 /// Before a parallel level, only consider contact with another opening.
 fn on_opening(
     end: Face<'_>,
-    short: Option<scx_num::vector3d::Vec3>,
+    short: Option<Vec3>,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<bool, OffsetError> {
@@ -136,28 +164,20 @@ fn on_opening(
     Ok(false)
 }
 
-fn advance(
+fn prism(
     b: &Brep,
-    id: FaceId,
-    distance: f64,
-    opening: bool,
+    face: Face<'_>,
+    a: f64,
+    z: f64,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<Done<Moved>, OffsetError> {
-    let invalid = || super::topology(&[id]);
-    let face = b.face(id).ok_or_else(invalid)?;
+) -> Result<Brep, OffsetError> {
+    let invalid = || super::topology(&[face.id()]);
     let Surface::Plane(s) = face.surface() else {
         return Err(invalid());
     };
     let frame = s.frame();
-    let (_, out) = outward_plane(face).ok_or_else(invalid)?;
-    let rise = distance * frame.z().as_vec().dot(out);
-    let span = scx_make::Span::new(Length::from_mm(rise.min(0.)), Length::from_mm(rise.max(0.)));
-    let plane = face
-        .surface()
-        .transformed(&Affine::translation(out * distance))
-        .map_err(|_| invalid())?
-        .0;
+    let span = scx_make::Span::new(Length::from_mm(a.min(z)), Length::from_mm(a.max(z)));
     let pieces: Vec<_> = face
         .uses()
         .filter_map(|u| match u.edge().shape() {
@@ -185,6 +205,69 @@ fn advance(
             scx_make::extrude_joined(&profile.region, &profile.joins, frame, span, cx)
         })
         .map_err(|e| super::feature::construction(&e))?;
+    Ok(tool.body)
+}
+
+#[derive(Clone, Copy)]
+struct Stroke<'a> {
+    ids: &'a [FaceId],
+    profile: FaceId,
+    distance: f64,
+    opening: bool,
+}
+
+fn advance(
+    b: &Brep,
+    id: FaceId,
+    distance: f64,
+    opening: bool,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    sweep(
+        b,
+        Stroke {
+            ids: &[id],
+            profile: id,
+            distance,
+            opening,
+        },
+        cx,
+        budget,
+    )
+}
+
+fn sweep(
+    b: &Brep,
+    stroke: Stroke<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    let Stroke {
+        ids,
+        profile,
+        distance,
+        opening,
+    } = stroke;
+    let invalid = || super::topology(ids);
+    let face = b
+        .face(*ids.first().ok_or_else(invalid)?)
+        .ok_or_else(invalid)?;
+    let section = b.face(profile).ok_or_else(invalid)?;
+    let Surface::Plane(s) = section.surface() else {
+        return Err(invalid());
+    };
+    let (p, out) = outward_plane(face).ok_or_else(invalid)?;
+    let n = s.frame().z().as_vec();
+    // Project the complete section to the picked plane. The tool
+    // never reaches behind that plane, even for a resumed stroke.
+    let start = (p - s.frame().origin()).dot(n);
+    let tool = prism(b, section, start, start + distance * n.dot(out), cx, budget)?;
+    let plane = face
+        .surface()
+        .transformed(&Affine::translation(out * distance))
+        .map_err(|_| invalid())?
+        .0;
     let op = if distance > 0. {
         scx_boolean::BooleanOp::Union
     } else {
@@ -193,7 +276,7 @@ fn advance(
     let mut made: Done<Moved> = super::stage(
         cx,
         budget,
-        |cx| crate::shell::solid_boolean(b, &tool.body, op, cx).map_err(OffsetError::Boolean),
+        |cx| crate::shell::solid_boolean(b, &tool, op, cx).map_err(OffsetError::Boolean),
         |d| Some(&d.report),
     )?
     .kind();
@@ -201,6 +284,31 @@ fn advance(
         return Err(OffsetError::NoSolid);
     }
     let bounds = b.bounding_box().ok_or_else(invalid)?;
+    if opening {
+        // A cut tangent to a rim can otherwise give two fans at one vertex.
+        for _ in made.body.edges() {
+            super::tick(cx, budget)?;
+        }
+        if let Some(bad) = scx_check::pinched(&made.body).first() {
+            return Err(OffsetError::Boolean(
+                scx_boolean::BooleanError::Unsupported(
+                    scx_boolean::BooleanUnsupported::NonManifold {
+                        at: scx_brep::Entity::Vertex(bad.vertex),
+                    },
+                ),
+            ));
+        }
+        // Do not advance a neighbouring fragment that was not picked.
+        for f in b.faces() {
+            super::tick(cx, budget)?;
+            if !ids.contains(&f.id())
+                && made.body.face(f.id()).is_none()
+                && scx_surface::same_surface(f.surface(), face.surface(), &bounds, b.resolution())
+            {
+                return Err(invalid());
+            }
+        }
+    }
     let same =
         |f: Face<'_>| scx_surface::same_surface(f.surface(), &plane, &bounds, b.resolution());
     let faces = &mut made.changes.faces;
@@ -208,7 +316,7 @@ fn advance(
         if src.iter().any(|o| matches!(o, Origin::Operand(..)))
             && made.body.face(*g).is_some_and(same)
         {
-            *src = scx_brep::Origins::new(vec![Origin::Face(id)]);
+            *src = scx_brep::Origins::new(ids.iter().copied().map(Origin::Face).collect());
         }
     }
     for m in &mut faces.merged {
@@ -216,16 +324,17 @@ fn advance(
             && m.taken.iter().any(|o| matches!(o, Origin::Operand(..)))
         {
             m.taken.retain(|o| !matches!(o, Origin::Operand(..)));
-            faces.removed.retain(|&g| g != id);
-            m.absorbed.push(id);
+            faces.removed.retain(|g| !ids.contains(g));
+            m.absorbed.extend_from_slice(ids);
             m.absorbed.sort_unstable();
         }
     }
     // Opposite normals consume the web. There is no new cap at
     // a complete breakthrough, and no face to select past it.
-    if made.body.face(id).is_some()
-        || (faces.kept(id).is_empty() && !(opening && faces.removed.contains(&id)))
-    {
+    if ids.iter().any(|&id| {
+        made.body.face(id).is_some()
+            || (faces.kept(id).is_empty() && !(opening && faces.removed.contains(&id)))
+    }) {
         return Err(invalid());
     }
     Ok(super::own(made))
@@ -292,10 +401,15 @@ pub(super) fn move_end(
         _ => return Ok(None),
     };
     let zone = b.resolution().zone().mm();
-    let mut travel = signed.abs();
+    let travel = signed.abs();
     let direction = signed.signum();
     if !travel.is_finite() || travel <= zone {
         return Ok(None);
+    }
+
+    let mut budget = cx.budget();
+    if let Some(made) = cx.metered(&mut budget, |cx| resume(b, &[id], request, cx))? {
+        return Ok(Some(made));
     }
     let Some(Levels {
         next: first,
@@ -305,7 +419,6 @@ pub(super) fn move_end(
         return Ok(None);
     };
     let short = travel + zone < first;
-    let mut budget = cx.budget();
     let opening = direction < 0.
         && matches!(request, Request::Motion(Motion::Offset(_)))
         && on_opening(end, short.then_some(out * signed), cx, &mut budget)?;
@@ -325,7 +438,28 @@ pub(super) fn move_end(
         return Ok(Some(made));
     }
     let first = if short { travel } else { first };
-    let mut made = advance(b, id, first * direction, opening && !short, cx, &mut budget)?;
+    let first = if opening {
+        passage::station(end, end, first, zone, cx, &mut budget)?
+    } else {
+        first
+    };
+    let made = advance(b, id, first * direction, opening, cx, &mut budget)?;
+    finish(&[id], made, signed, first, opening, cx, &mut budget).map(Some)
+}
+
+fn finish(
+    ids: &[FaceId],
+    mut made: Done<Moved>,
+    signed: f64,
+    first: f64,
+    opening: bool,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    let invalid = || super::topology(ids);
+    let zone = made.body.resolution().zone().mm();
+    let direction = signed.signum();
+    let mut travel = signed.abs();
     // Compare before subtraction. (step + zone) - step can round
     // above the zone and spuriously request a zero-thickness tool.
     let remaining = |total: f64, step: f64| {
@@ -336,11 +470,24 @@ pub(super) fn move_end(
         }
     };
     travel = remaining(travel, first);
-    for _ in 0..b.faces().len() {
-        let kept = made.changes.faces.kept(id);
+    let limit = made.body.faces().len();
+    for _ in 0..=limit {
+        let kept: Vec<_> = ids
+            .iter()
+            .flat_map(|&f| made.changes.faces.kept(f))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         if travel <= zone || (opening && kept.is_empty()) {
-            cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
-            return Ok(Some(made));
+            cx.metered(budget, |cx| crate::join::gate(&made.body, cx))?;
+            return Ok(made);
+        }
+        if opening
+            && let Some((step, distance)) = passage::step(&made.body, &kept, travel, cx, budget)?
+        {
+            made = join_steps(made, *kept.first().ok_or_else(invalid)?, step);
+            travel = remaining(travel, distance);
+            continue;
         }
         if !opening && kept.len() != 1 {
             return Err(invalid());
@@ -359,16 +506,13 @@ pub(super) fn move_end(
             until = until.min(levels.next);
         }
         let contact = travel + zone >= until;
-        let distance = if contact { until } else { travel };
+        let mut distance = if contact { until } else { travel };
+        if opening && let [one] = kept.as_slice() {
+            let front = made.body.face(*one).ok_or_else(invalid)?;
+            distance = passage::station(front, front, distance, zone, cx, budget)?;
+        }
         for piece in kept {
-            let step = advance(
-                &made.body,
-                piece,
-                distance * direction,
-                opening && contact,
-                cx,
-                &mut budget,
-            )?;
+            let step = advance(&made.body, piece, distance * direction, opening, cx, budget)?;
             made = join_steps(made, piece, step);
         }
         travel = remaining(travel, distance);
