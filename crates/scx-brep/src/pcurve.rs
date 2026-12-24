@@ -581,8 +581,8 @@ impl Draft {
                 } else {
                     let i = self.item(
                         surface,
-                        edge,
-                        sense,
+                        (edge, sense),
+                        uses,
                         res,
                         &mut Mode::Exact(&[], kept.proofs),
                     )?;
@@ -678,8 +678,8 @@ impl Draft {
         for (u, _, _, _) in &uses {
             let Ok(item) = self.item(
                 surface,
-                u.edge,
-                u.sense,
+                (u.edge, u.sense),
+                &[],
                 res,
                 &mut Mode::Exact(&[], Proofs::Prove),
             ) else {
@@ -1069,17 +1069,48 @@ impl Draft {
     ) -> Result<ExactLoop, PcurveWriteError> {
         let mut items = Vec::with_capacity(uses.len());
         for &(edge, sense) in uses {
-            items.push(self.item(surface, edge, sense, res, mode)?);
+            items.push(self.item(surface, (edge, sense), uses, res, mode)?);
         }
         place_items(self, surface, lp, &items, res)
     }
 
-    /// One use's edge, resolved: its raw pcurve or its pole, and its ends' budgets.
+    /// Where the uses of the loop `uses` that meet `edge` end, at the start of `edge`'s
+    /// interval and at its end: the points of their own curves there, one per use of `edge`.
+    /// A collapsed neighbour has none.
+    fn neighbours_ends(&self, uses: &[(EdgeId, Sense)], edge: EdgeId) -> [Vec<Point3>; 2] {
+        let mut out = [Vec::new(), Vec::new()];
+        let n = uses.len();
+        for (i, &(_, sense)) in uses.iter().enumerate().filter(|(_, u)| u.0 == edge) {
+            // The use before is met where it finishes, the use after where it begins.
+            let around = [((i + n - 1) % n, true), ((i + 1) % n, false)];
+            let around = match sense {
+                Sense::Forward => around,
+                Sense::Reversed => [around[1], around[0]],
+            };
+            for (slot, (k, finish)) in out.iter_mut().zip(around) {
+                let Some(&(next, sense)) = uses.get(k) else {
+                    continue;
+                };
+                let view = self.edge(next);
+                let Some(EdgeShape::Curve { curve, interval }) =
+                    view.as_ref().and_then(|v| v.shape())
+                else {
+                    continue;
+                };
+                let last = finish == (sense == Sense::Forward);
+                slot.push(curve.point(if last { interval.max() } else { interval.min() }));
+            }
+        }
+        out
+    }
+
+    /// The use `(edge, sense)`, resolved: its raw pcurve or its pole, and its ends' budgets.
+    /// `uses` is the loop it stands in, which only [`Mode::Fit`] reads.
     fn item(
         &self,
         surface: &Surface,
-        edge: EdgeId,
-        sense: Sense,
+        (edge, sense): (EdgeId, Sense),
+        uses: &[(EdgeId, Sense)],
         res: Resolution,
         mode: &mut Mode<'_>,
     ) -> Result<Item, PcurveWriteError> {
@@ -1296,10 +1327,22 @@ impl Draft {
                                     PcurveError::NoClosedForm { .. }
                                         if matches!(curve, Curve::Circle(_)) =>
                                     {
-                                        let held = [view.start(), view.end()].map(|v| {
+                                        let vertex = [view.start(), view.end()].map(|v| {
                                             v.map(|v| (v.point(), reach(v.accuracy(), zone)))
                                         });
-                                        fitter.near(edge, curve, surface, interval, target, held)
+                                        let [a, b] = vertex;
+                                        let [before, after] = self.neighbours_ends(uses, edge);
+                                        let held = [
+                                            Held {
+                                                vertex: a,
+                                                next: before,
+                                            },
+                                            Held {
+                                                vertex: b,
+                                                next: after,
+                                            },
+                                        ];
+                                        fitter.near(edge, curve, surface, interval, target, &held)
                                     }
                                     _ => None,
                                 };
@@ -3307,6 +3350,14 @@ fn ends_at_pole(surface: &Surface, curve: &Curve, interval: Extent1d, reach: f64
         .any(|p| ends.iter().any(|e| e.distance(p.point) <= reach))
 }
 
+/// What holds one end of an edge in its loop.
+struct Held {
+    /// The vertex there: its point and its reach.
+    vertex: Option<(Point3, f64)>,
+    /// Where the uses it meets there end ([`Draft::neighbours_ends`]).
+    next: Vec<Point3>,
+}
+
 /// Whether `pc`, a form standing off `curve` by up to D10's sum (`t`'s reach and zone) at the
 /// same parameters, moves an end of it that stands beside a pole of `surface` further round
 /// the pole than a loop's joint there can take up.
@@ -3317,30 +3368,58 @@ fn ends_at_pole(surface: &Surface, curve: &Curve, interval: Extent1d, reach: f64
 /// So an end is held to the same measure: its uv gap from the curve's own foot, taken to space
 /// by that speed, within the sum, the use's own part of the joint's budget.
 ///
-/// An end whose vertex (`held`, each end's point and reach) reaches the pole is at it, however
-/// far beside it the curve stops: a merge that took a cube's corner and a ball's pole for one
-/// vertex records how far apart they stood. The collapsed edge there makes the turn, and the
-/// form must end on the pole for it, where a fit would stop short. An end with no vertex is at
-/// the pole within the zone. An end farther off than the budget of a joint of two such uses,
-/// each with its bound (the sum), its edge's reach and its vertex's zone, is held in space
-/// alone (`joint_off_pole`).
-// perf: two curve points per use; a foot, a lift and a jet only for an end beside a pole.
+/// The form stays where the uses the end meets (`held`) all end nearer to its end than to the
+/// curve's own foot: a fit ends at that foot, and the joint would be the wider for it. A vertex
+/// 1.5e-5 from a ball's pole and 1.1e-5 off the ball's seam stands an eighth of a turn round
+/// from the seam, and the piece of seam that runs on from it into the pole meets the meridian,
+/// not the fit.
+///
+/// An end whose vertex reaches the pole is at it, however far beside it the curve stops: a merge
+/// that took a cube's corner and a ball's pole for one vertex records how far apart they stood.
+/// The collapsed edge there makes the turn, and the form must end on the pole for it, where a
+/// fit would stop short. An end with no vertex is at the pole within the zone. An end farther
+/// off than the budget of a joint of two such uses, each with its bound (the sum), its edge's
+/// reach and its vertex's zone, is held in space alone (`joint_off_pole`).
+// perf: two curve points per use; a foot per use met there, a lift and a jet only for an end
+// beside a pole.
 fn turns_beside_pole(
     surface: &Surface,
     curve: &Curve,
     pc: &Curve2,
     interval: Extent1d,
     t: Target,
-    held: [Option<(Point3, f64)>; 2],
+    held: &[Held; 2],
 ) -> bool {
     let sum = t.re + t.zone;
     let budget = 2.0 * (sum + t.re + t.zone);
     let domain = surface.domain();
     let periods = [domain.u.period(), domain.v.period()];
+    let foot = |p: Point3| {
+        let closest = match surface {
+            Surface::Sphere(k) => k.closest(p),
+            Surface::Cone(k) => k.closest(p),
+            Surface::Torus(k) => k.closest(p),
+            // No other kind has both a near form and a pole.
+            _ => return None,
+        };
+        // On the axis there is no one foot: every angle is the point's own.
+        match closest {
+            Closest::One(foot) => Some(foot.at),
+            _ => None,
+        }
+    };
+    // As `joint` measures the gap of two ends, past whole periods.
+    let apart = |a: Point2, b: Point2| {
+        let gap = a - b;
+        let m = whole(gap, periods);
+        let du = gap.x - m[0] * periods[0].unwrap_or(0.0);
+        let dv = gap.y - m[1] * periods[1].unwrap_or(0.0);
+        du.abs().max(dv.abs())
+    };
     let ends = [interval.min(), interval.max()];
     ends.into_iter().zip(held).any(|(s, held)| {
         let p = curve.point(s);
-        let (vertex, reach) = held.unwrap_or((p, t.zone));
+        let (vertex, reach) = held.vertex.unwrap_or((p, t.zone));
         let beside = poles(surface)
             .into_iter()
             .flatten()
@@ -3348,27 +3427,19 @@ fn turns_beside_pole(
         if !beside {
             return false;
         }
-        let closest = match surface {
-            Surface::Sphere(k) => k.closest(p),
-            Surface::Cone(k) => k.closest(p),
-            Surface::Torus(k) => k.closest(p),
-            // No other kind has both a near form and a pole.
-            _ => return false,
-        };
-        // On the axis every angle is the end's own.
-        let Closest::One(foot) = closest else {
+        let Some(own) = foot(p) else {
             return false;
         };
         let end = pc.point(s);
-        let gap = end - foot.at;
-        let m = whole(gap, periods);
-        let du = gap.x - m[0] * periods[0].unwrap_or(0.0);
-        let dv = gap.y - m[1] * periods[1].unwrap_or(0.0);
         let jet = surface.jet::<1>(end, [Approach::Above; 2]);
         let len =
             |d: Option<scx_num::vector3d::Vec3>| d.map_or(0.0, scx_num::vector3d::Vec3::length);
         let speed = len(jet.get(1, 0)).max(len(jet.get(0, 1)));
-        du.abs().max(dv.abs()) * speed > sum
+        if apart(end, own) * speed <= sum {
+            return false;
+        }
+        let met = |&q: &Point3| foot(q).is_some_and(|q| apart(end, q) < apart(own, q));
+        held.next.is_empty() || !held.next.iter().all(met)
     })
 }
 
@@ -4573,7 +4644,7 @@ impl Fitter<'_> {
     /// front; it is not tried after a projection. `None` where there is no such circle, where
     /// it would turn an end beside a pole ([`turns_beside_pole`], asked before the gap's
     /// search), or where its gap is not certified within the sum; the caller fits. `held` is
-    /// the point and reach of the vertex at each end of `interval`.
+    /// what holds each end of `interval`.
     fn near(
         &mut self,
         edge: EdgeId,
@@ -4581,7 +4652,7 @@ impl Fitter<'_> {
         surface: &Surface,
         interval: Extent1d,
         t: Target,
-        held: [Option<(Point3, f64)>; 2],
+        held: &[Held; 2],
     ) -> Option<Fit> {
         if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
             return Some(done.clone());
