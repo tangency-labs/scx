@@ -1093,8 +1093,8 @@ pub(super) fn through(
     // traced points kept 1,302 vertices whose spans, loose beside a graze, all split six
     // times, about 190 units a span; two units a traced point ran out one unit short at the
     // sixth pass). The refinement's units are set from the kept vertices, so they do not
-    // depend on how densely the other trace sampled the curve; the points' units still go to
-    // a run of few spans proved deeper (a single span refined to depth eight).
+    // depend on how densely the other trace sampled the curve. A run always gets room for
+    // one span refined to depth eight, even when thinning left few units.
     let thin = THROUGH_WORK * n as u64 + THROUGH_BASE;
     let (verts, spent) = on_share(budget, thin, |own| {
         let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);

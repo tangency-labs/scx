@@ -1535,3 +1535,67 @@ fn turning_parallel_ends_checks_an_unoriented_solid() {
     let unchecked = m.body.edit().finish_unoriented(&doc()).unwrap().0;
     assert!(mv(&unchecked, &ids, by).is_ok());
 }
+
+/// A straight crossing close to tangency. At a distant placement
+/// the field supplies fewer points to the proof of the same run.
+#[test]
+fn a_sparse_crossing_still_proves_the_shifted_flat_on_a_nurbs_wall() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::frame::Frame;
+
+    let at = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    let stock = with_cx(|cx| scx_make::cylinder(&at(0., 0., -8.5), mm(11.), mm(17.), cx))
+        .unwrap()
+        .body;
+    let clip = |x| {
+        with_cx(|cx| {
+            let cutter =
+                scx_make::block(&at(x, -15., -15.), [mm(15. - x), mm(24.5), mm(30.)], cx).unwrap();
+            boolean(&stock, &cutter.body, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body
+        })
+    };
+    let source = clip(-9.5);
+    let flat = source
+        .faces()
+        .find(|f| matches!(f.surface(),Surface::Plane(s) if s.frame().z().as_vec().x.abs()>0.99))
+        .unwrap()
+        .id();
+    let mut draft = source.edit();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    for face in source
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+    {
+        let net = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+        draft.face_mut(face.id()).unwrap().surface =
+            Surface::Nurbs(std::sync::Arc::new(net).with_smooth_periods());
+        draft
+            .write_pcurves_fitting(
+                face.id(),
+                &doc(),
+                scx_brep::op::Proofs::Prove,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+    }
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.23).unwrap();
+    draft.transform(&turn, &doc()).unwrap();
+    draft
+        .transform(
+            &Affine::translation(Vec3::new(630000., -220500., 693000.)),
+            &doc(),
+        )
+        .unwrap();
+    let part = draft.finish(&doc()).unwrap().0;
+    for distance in [1.49, 1.499] {
+        let expected = clip(-9.5 - distance);
+        let result = moved(&part, &[flat], Motion::Offset(mm(distance)), vol(&expected));
+        assert_eq!(result.changes.faces.kept(flat).len(), 1);
+        assert_eq!(result.body.faces().len(), expected.faces().len());
+        assert_eq!(result.body.edges().len(), expected.edges().len());
+        assert_eq!(result.body.vertices().len(), expected.vertices().len());
+    }
+}

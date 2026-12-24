@@ -27,17 +27,23 @@ pub(super) const DISTANCE: f64 = 4.0;
 /// its distance to a node (module docs), or one looser than the caller's aim.
 const NODE_DEPTH: u32 = 6;
 
-/// The work [`March::certify`] spends on `spans` spans that each split to [`NODE_DEPTH`],
-/// where a span keeps the looser bound it has: a span's subspans are tested once at every
-/// depth to it (`2^(D + 1) - 1` units) and each split solves one vertex (`2^D - 1`), and
-/// each pass costs one unit (`D + 2` passes). The share a caller gives the proof of a run
-/// it will otherwise write another way (`march::through`, PF5322); a span still unproved at
-/// that depth splits on while the units the caller adds last.
-pub(super) const fn refine_work(spans: u64) -> u64 {
-    let leaves = 1_u64 << NODE_DEPTH;
-    spans
-        .saturating_mul(3 * leaves - 2)
-        .saturating_add(NODE_DEPTH as u64 + 2)
+/// A proof share for a run. Allow every kept span to reach
+/// [`NODE_DEPTH`], or one span to refine two levels further, whichever
+/// costs more. A nearly straight crossing beside a graze can thin to
+/// just one span. Its proof must not depend on how many redundant
+/// trace points happened to pay for the last two levels. This floor
+/// changes only runs of at most four kept spans. The caller's budget
+/// and the tests applied at every split still govern the proof.
+pub(super) fn refine_work(spans: u64) -> u64 {
+    // Each subspan tested once (2^(D+1) - 1), one vertex solved per
+    // split (2^D - 1), and D + 2 passes.
+    let work = |count: u64, depth: u32| {
+        let leaves = 1_u64 << depth;
+        count
+            .saturating_mul(3 * leaves - 2)
+            .saturating_add(u64::from(depth) + 2)
+    };
+    work(spans, NODE_DEPTH).max(work(1, NODE_DEPTH + 2))
 }
 
 /// No span is split more often than this (the resolution stops it first on any sane
