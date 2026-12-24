@@ -9653,9 +9653,16 @@ fn can_rewrite_joint(draft: &Draft, v: VertexId, protected: &BTreeSet<EdgeId>) -
         return None;
     }
     let (a, b) = if a.end()?.id() == v { (a, b) } else { (b, a) };
-    // A closed pair bounds an entire turn. Its end anchors the wall's
-    // seam, whose relocation must stay with the periodic chart writer.
-    if a.start()?.id() == b.end()?.id() {
+    // Leave a complete turn anchored on a seam to the periodic writer.
+    // At a tangency the far end can instead be a real junction with
+    // another cut. Its two trim edges are not a seam.
+    let far = a.start()?;
+    if far.id() == b.end()?.id()
+        && far.edges().any(|edge| {
+            let mut fins = edge.fins();
+            matches!((fins.next(), fins.next()), (Some(x), Some(y)) if x.face == y.face)
+        })
+    {
         return None;
     }
     let EdgeShape::Curve {

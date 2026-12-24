@@ -2189,3 +2189,37 @@ fn a_one_chord_flat_releases_both_arcs_of_the_same_rim() {
     assert_eq!(class(&done.body), Class::Solid);
     close(vol(&done.body), vol(&base));
 }
+
+/// A cut tangent at the top rim leaves an actual junction, not a seam.
+/// Removing the other flat should restore the full rim up to the point
+/// of tangency, with no extra vertex at the end of the deleted chord.
+#[test]
+fn closing_a_rim_at_a_tangent_cut_does_not_keep_the_old_chord_end() {
+    let mut pc = PlainCx::new();
+    let doc = doc();
+    let cx = &mut pc.cx(&doc);
+    let axis = Vec3::new(0.04, 0., (1. - 0.04_f64 * 0.04).sqrt());
+    let frame = Frame::new(Point3::new(-1., 1., 0.) - axis * 8.5, axis, Vec3::X).unwrap();
+    let post = scx_make::cylinder(&frame, mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let x = -1. + 8.5 * axis.x - 11. * axis.z;
+    let clip = |y| {
+        let stock = block_at([x, -11.5, -11.], [26., 11.5 + y, 22.]);
+        combine(&stock, &post, BooleanOp::Intersect)
+    };
+    let reference = clip(13.);
+    assert_eq!(counts(&reference), [4, 5, 3]);
+    for y in [11.5, 11.625] {
+        let b = clip(y);
+        assert_eq!(counts(&b), [6, 11, 7]);
+        let cut = b.faces().find(|f| {
+            matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().y.abs() > 0.99)
+        }).unwrap().id();
+        let done = delete(&b, &[cut]).unwrap();
+        assert!(done.changes.faces.kept(cut).is_empty());
+        assert_eq!(counts(&done.body), counts(&reference));
+        assert_eq!(class(&done.body), Class::Solid);
+        close(vol(&done.body), vol(&reference));
+    }
+}
