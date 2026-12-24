@@ -1,4 +1,4 @@
-// Written for SCX.
+// Written for solidcorex. Apache-2.0.
 //! Exercise the shared field, evaluator and mesh contracts.
 use scx_field::{Aabb, Error, Field, Graph, Node};
 use scx_field_eval::{EdgeRoots, Evaluator, isolate_axis_edge};

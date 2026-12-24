@@ -1,4 +1,4 @@
-// Written for SCX.
+// Written for solidcorex. Apache-2.0.
 //! Isolate zeros on an axis-aligned segment using conservative enclosures.
 use super::{Aabb, Budget, Error, Field, Stop, Vec3};
 

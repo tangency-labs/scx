@@ -1,4 +1,4 @@
-// Written for SCX.
+// Written for solidcorex. Apache-2.0.
 //! Local source evidence. Only the sign of a Boolean can be simplified
 //! by excluding one zero set. Never use that shortcut as a numerical slope.
 use super::{
