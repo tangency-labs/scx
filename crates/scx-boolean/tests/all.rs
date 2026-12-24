@@ -8,6 +8,7 @@ mod apex_sectors;
 mod api_cases;
 mod ball_in_cone;
 mod ball_in_tube;
+mod ball_on_a_turned_edge;
 mod ball_on_wall;
 mod band_less_debossed_sleeve;
 mod bo29_operands;
