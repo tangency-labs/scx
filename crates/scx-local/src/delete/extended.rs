@@ -376,11 +376,15 @@ fn trimmed(
                 if collapsed {
                     return Ok(None);
                 }
-                // A turned UV rectangle includes parts of the extension
-                // that the cut removed. Bound a ruled piece by its actual
-                // rim as for a deleted face, in the same frame and with
-                // the recorded edge and use errors.
-                let bounds = if !work.held.is_world() && super::ruled(f.surface()) {
+                // A turned UV rectangle can include discarded material.
+                // On these supports each ruling is straight from boundary
+                // to boundary. A degree-one spline can bend at interior
+                // knots, so keep its surface bound.
+                let bounds = if !work.held.is_world()
+                    && matches!(
+                        f.surface(),
+                        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+                    ) {
                     super::gap_box(b, work.held, f.id())?
                 } else {
                     work.held.face(f, zone).ok_or(LocalDefect::NoBox)?
