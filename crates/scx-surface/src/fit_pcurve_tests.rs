@@ -3,7 +3,7 @@
 //! image checked against the closed form of the curve and of the surface.
 
 use super::*;
-use crate::{Cylinder, Plane, Sphere, Torus};
+use crate::{Cylinder, ImageBound, Plane, Sphere, Torus, certify_image};
 use core::f64::consts::{FRAC_PI_2, TAU};
 use scx_curve::{Circle, Line};
 use scx_num::extent2d::Extent2d;
@@ -615,6 +615,64 @@ fn a_circle_through_a_sphere_pole_fits_each_side() {
         let turn = (u - want).rem_euclid(1.0);
         let chord = 3.0 * 1e-6 / fmath::sin(beta) / TAU;
         assert!(turn.min(1.0 - turn) < chord, "{u} against {want}");
+    }
+}
+
+/// A circle of the unit ball that starts on one pole and ends beside the other, or runs on past
+/// it: fitted within the aim, and its image's radius proved by [`certify_image`] no less than the
+/// body's check asks of it (the circle's own is 1). Two things can stand in the way. Beside the
+/// far pole the aim is a large part of the distance left, so a fit within it can turn on the
+/// spot, at a radius of tens of micrometres. And a piece held on the near pole's meridian can meet
+/// the rest at a corner, where no radius can be proved.
+///
+/// The offsets are the plane's distance from the far pole, the ends how far short of the point
+/// nearest that pole the circle stops (past it where negative).
+#[test]
+fn a_circle_from_one_pole_to_beside_the_other_is_fitted_without_a_sharp_turn() {
+    let ball = Surface::Sphere(Sphere::new(world(), mm(1.0), Sense::Forward).unwrap());
+    let within = 5e-6;
+    for (offset, short) in [
+        (1.6e-5, 1.2e-5),
+        (1.2e-5, 1.6e-5),
+        (3e-5, 1e-5),
+        (2e-5, -3e-5),
+        (1e-4, 0.0),
+        (1e-2, 0.0),
+    ] {
+        // The plane through the lower pole and (offset, 0, 1), its normal `n`; the circle runs
+        // from the lower pole up the side of +y.
+        let w = fmath::hypot(2.0, offset);
+        let n = Vec3::new(2.0 / w, 0.0, -offset / w);
+        let centre = Point3::ORIGIN + n * (offset / w);
+        let down = Point3::new(0.0, 0.0, -1.0) - centre;
+        let r = down.length();
+        let frame = Frame::new(centre, n, down).unwrap();
+        let circle = Curve::Circle(Circle::new(frame, mm(r), Sense::Forward).unwrap());
+        let over = span(0.0, core::f64::consts::PI - fmath::asin(short / r));
+        for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+            let fit = spline_pcurve(
+                &circle,
+                &ball,
+                over,
+                PcurveAim::within(within).with_proofs(proofs),
+                res(5e-7),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{offset:e} {short:e} {proofs:?}: {e}"));
+            let point = |t| circle.point(t);
+            let (gap, _) = sampled(&ball, &fit.curve(), &circle, point, over, 4000);
+            assert!(gap <= within, "{offset:e} {short:e} {proofs:?}: gap {gap}");
+            // The check's tolerance is under 1.2e-4 for these (its box is at most 3.6 wide).
+            let clears = certify_image(
+                &fit.pcurve,
+                &ball,
+                over.min(),
+                over.max(),
+                ImageBound::Radius(1.2e-4),
+            );
+            assert_eq!(clears, Ok(()), "{offset:e} {short:e} {proofs:?}");
+        }
     }
 }
 

@@ -182,11 +182,9 @@ fn a_cube_turned_by_the_resolution_combines_with_a_ball_whose_poles_are_on_its_e
     all_three_hold(Poles::OnTheEdge, [-0.6, -0.8], 1e-5);
 }
 
-/// The same pair under the full check. The spline fitted in the meridian's place keeps its
-/// distance from the circle but bends too tightly on its way round the pole: a radius of 3e-6
-/// where the check asks 1.1e-4.
+/// The same pair under the full check, which asks a radius of at least 1.1e-4 of the spline fitted
+/// in the meridian's place, on its way round the pole and where it leaves the opposite one.
 #[test]
-#[ignore = "BO-defect: TrimShape Sharp, a circle fitted beside the ball's pole bends too tightly there"]
 fn a_cube_turned_by_the_resolution_and_a_ball_whose_poles_are_on_its_edge_check_clean() {
     all_three_hold_and_check_clean(Poles::OnTheEdge, [-0.6, -0.8], 1e-5);
 }
