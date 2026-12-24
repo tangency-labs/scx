@@ -4013,11 +4013,168 @@ fn a_pocket_does_not_return_a_pinched_vertex_at_the_end_of_a_cone() {
     let plan = direct::prepare(&b, &[old], cx).unwrap();
     for d in [6.999, 7., 7.001] {
         let result = plan.apply(Motion::Offset(mm(-d)), cx);
-        if (d - 7.).abs() < f64::EPSILON && result.is_err() {
-            continue;
-        }
         let out = result.unwrap();
         valid(&out.body, cx);
         no_tool(&out.changes);
+    }
+}
+
+/// The far plane x = 21 touches the small end of a cone and the
+/// cylindrical part of a countersink. At a spherical opening it can
+/// touch two rims at once. Compare both operations with the same cut
+/// either side and insist on the requested plane, including at contact.
+#[test]
+fn a_pocket_opens_exact_rim_and_generator_contacts() {
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_planar::{Region, Segment, Sense::Forward};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    let cut = |b: &Brep, t: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(b, t, scx_boolean::BooleanOp::Subtract, cx).unwrap()
+    };
+    let at = frame(22., 10., -1.);
+    let bored = cut(
+        &stock,
+        &scx_make::cylinder(&at, mm(1.), mm(7.), cx).unwrap().body,
+        cx,
+    )
+    .body;
+    let sink = scx_make::cone(&frame(22., 10., 2.), [mm(0.5), mm(2.5)], mm(4.), cx)
+        .unwrap()
+        .body;
+    let sphere = scx_make::sphere(&frame(22., 10., 2.5), mm(3.), cx)
+        .unwrap()
+        .body;
+    let p = Point2::new;
+    let a = p(-2., 0.);
+    let b = p(2., -2.);
+    let c = p(2., 2.);
+    let prism = |segments, cx: &mut Cx<'_>| {
+        let outline = Region::new(segments, vec![], cx.doc.resolution()).unwrap();
+        scx_make::extrude(&outline, &at, scx_make::Span::new(mm(0.), mm(7.)), cx)
+            .unwrap()
+            .body
+    };
+    let triangle = prism(
+        vec![
+            Segment::line(a, b),
+            Segment::line(b, c),
+            Segment::line(c, a),
+        ],
+        cx,
+    );
+    let arc = |ends| Segment::ellipse(p(0., 0.), Vec2::new(2.5, 0.), 0.8, ends, Forward);
+    let (left, right) = (p(-2.5, 0.), p(2.5, 0.));
+    let ellipse = prism(vec![arc([left, right]), arc([right, left])], cx);
+    for (input, d) in [
+        (cut(&bored, &sink, cx).body, 7.),
+        (
+            cut(&stock, &sphere, cx).body,
+            8. - scx_num::vector3d::sqrt(9. - 2.5 * 2.5),
+        ),
+        (cut(&stock, &triangle, cx).body, 6.),
+        (cut(&stock, &ellipse, cx).body, 5.5),
+    ] {
+        let old = channel_wall(&input, Vec3::X, 14.);
+        let plan = direct::prepare(&input, &[old], cx).unwrap();
+        let mut previous = f64::INFINITY;
+        for travel in [d - 0.001, d, d + 0.001] {
+            let out = plan.apply(Motion::Offset(mm(-travel)), cx).unwrap();
+            let volume = valid(&out.body, cx);
+            no_tool(&out.changes);
+            let kept = out.changes.faces.kept(old);
+            assert!(!kept.is_empty());
+            for id in kept {
+                let Surface::Plane(s) = out.body.face(id).unwrap().surface() else {
+                    panic!("missing tool plane")
+                };
+                assert!((s.frame().origin().x - 14. - travel).abs() < 1e-10);
+            }
+            let swept = scx_make::block(&frame(14., 7., 0.), [mm(travel), mm(6.), mm(5.)], cx)
+                .unwrap()
+                .body;
+            let fixed = cut(&input, &swept, cx);
+            assert!((valid(&fixed.body, cx) - volume).abs() < 1e-7);
+            assert!(volume < previous);
+            previous = volume;
+            if travel.to_bits() == d.to_bits() {
+                let pieces = out.changes.faces.kept(old);
+                let continued =
+                    direct::move_faces(&out.body, &pieces, Motion::Offset(mm(-6.)), cx).unwrap();
+                no_tool(&continued.changes);
+                let whole = plan.apply(Motion::Offset(mm(-travel - 6.)), cx).unwrap();
+                assert!((valid(&continued.body, cx) - valid(&whole.body, cx)).abs() < 1e-7);
+                for result in [&out.body, &fixed.body] {
+                    assert!(
+                        result
+                            .removed()
+                            .iter()
+                            .any(|r| r.how == scx_brep::op::Removal::Opened
+                                && r.bound <= r.area * doc.resolution().zone().mm())
+                    );
+                    let text = scx_record::write_text(result).unwrap();
+                    let read =
+                        scx_record::read_text(&text, &doc, scx_record::Limits::default()).unwrap();
+                    assert!((valid(&read, cx) - volume).abs() < 1e-7);
+                }
+            }
+        }
+    }
+}
+
+/// A grazing line on a rational wall must keep a resolved span and
+/// still reach a decision when world-space rounding hides the contact.
+#[test]
+fn a_pocket_meets_a_distant_elliptic_wall_at_two_scales() {
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_planar::{Region, Segment, Sense::Forward};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    for (radius, y, scale) in [(2.5, 10., 1.), (3.75, 12., 10.)] {
+        let p = Point2::new;
+        let arc = |ends| Segment::ellipse(p(0., 0.), Vec2::new(radius, 0.), 0.8, ends, Forward);
+        let (left, right) = (p(-radius, 0.), p(radius, 0.));
+        let region = Region::new(
+            vec![arc([right, left]), arc([left, right])],
+            vec![],
+            doc.resolution(),
+        )
+        .unwrap();
+        let tool = scx_make::extrude(
+            &region,
+            &frame(22., y, 0.),
+            scx_make::Span::new(mm(-1.), mm(6.)),
+            cx,
+        )
+        .unwrap()
+        .body;
+        let b = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let id = channel_wall(&b, Vec3::X, 14.);
+        let mut placed = b.edit();
+        for map in [
+            Affine::uniform_scaling(Point3::ORIGIN, scale).unwrap(),
+            Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.45).unwrap(),
+            Affine::translation(Vec3::new(630000., -220500., 693000.)),
+        ] {
+            placed.transform(&map, &doc).unwrap();
+        }
+        let transformed = placed.finish(&doc).unwrap().0;
+        let distance = 8. - radius;
+        let out = direct::move_faces(
+            &transformed,
+            &[id],
+            Motion::Offset(mm(-distance * scale)),
+            cx,
+        )
+        .unwrap();
+        no_tool(&out.changes);
+        let expected = valid(&b, cx) - distance * 30.;
+        assert!((valid(&out.body, cx) / (scale * scale * scale) - expected).abs() < 1e-3);
     }
 }

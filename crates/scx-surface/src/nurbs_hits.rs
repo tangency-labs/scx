@@ -397,6 +397,82 @@ pub(crate) enum Hunt<'a, 'f> {
     Seeded(&'a Licence<'f>),
 }
 
+/// Rounding of weighted poles can obscure a grazing line's normal
+/// separation. For an undecided interval search, express the line and
+/// patch relative to the same origin. Keep the line direction, weights,
+/// knots and periods. Only exact differences are usable (`TwoSum`), so
+/// parameters transfer unchanged, including overlaps.
+///
+/// perf: one pass over the poles and one refinement only for an
+/// undecided line against a rational net, charged to the same budget.
+fn at_line(
+    c: &Curve,
+    n: &NurbsSurface<3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Curve, Surface)>, SurfaceError> {
+    let Curve::Line(line) = c else {
+        return Ok(None);
+    };
+    let o = line.origin();
+    if !n.is_rational() || o == Point3::ORIGIN {
+        return Ok(None);
+    }
+    stop.check().map_err(|_| SurfaceError::Stopped)?;
+    budget
+        .charge(n.points().points().len() as u64)
+        .map_err(SurfaceError::Exhausted)?;
+    let mut exact = true;
+    let points = n.points().map(|&[x, y, z]| {
+        let mut subtract = |a: f64, b: f64| {
+            let (d, tail) = scx_num::eft::two_sum(a, -b);
+            exact &= tail == 0. && d.is_finite();
+            d
+        };
+        [subtract(x, o.x), subtract(y, o.y), subtract(z, o.z)]
+    });
+    if !exact {
+        return Ok(None);
+    }
+    let (Ok(net), Ok(local)) = (
+        n.with_points(points),
+        scx_curve::Line::new(Point3::ORIGIN, line.direction()),
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some((Curve::Line(local), Surface::Nurbs(net.into()))))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn intersect_core(
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    tol: f64,
+    fine: f64,
+    ranged: Option<Ranged<'_, '_, '_, '_>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
+    let answer = in_frame(c, ce, s, n, se, tol, fine, ranged, budget, stop);
+    if !matches!(answer, Err(SurfaceError::Undecided { .. })) {
+        return answer;
+    }
+    let local = at_line(c, n, budget, stop)?;
+    let Some((line, patch @ Surface::Nurbs(net))) = &local else {
+        return answer;
+    };
+    let (mut hits, dropped) = in_frame(line, ce, patch, net, se, tol, fine, ranged, budget, stop)?;
+    for hit in &mut hits {
+        if let CurveSurfaceHit::Point { t, point, .. } = hit {
+            *point = c.point(*t);
+        }
+    }
+    Ok((hits, dropped))
+}
+
 /// [`intersect_in`] over `se`, or, where `se` runs past the domain's end in a direction
 /// the surface repeats in ([`NurbsSurface::period`]), over each part of it taken by whole
 /// periods into the domain ([`ParamDomain::wrapped`](scx_num::domain::ParamDomain::wrapped)),
@@ -416,7 +492,7 @@ pub(crate) enum Hunt<'a, 'f> {
 /// overlap's.
 /// perf: one search per part, only for a box across a closed net's seam.
 #[allow(clippy::too_many_arguments)]
-fn intersect_core(
+fn in_frame(
     c: &Curve,
     ce: &Extent1d,
     s: &Surface,

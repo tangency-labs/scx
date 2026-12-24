@@ -672,7 +672,10 @@ pub(crate) fn open(
             // free cylinder's D5 is 15.1M to 3.3M instructions (88, PF3404), and with its seam
             // lying beside the line 34.0M to 5.5M (88, PF3445).
             let held = crevice || exact_line_touch(faces);
-            if held && links.is_none_or(|l| l.contains(&pair)) {
+            if held
+                && (links.is_none_or(|l| l.contains(&pair))
+                    || (!crevice && conical_end(ops, faces)))
+            {
                 Ok((answer, Answer::Touching { crevice }))
             } else {
                 Ok((mouth, Answer::Opened { crevice }))
@@ -680,6 +683,50 @@ pub(crate) fn open(
         }
         _ => Ok((answer, Answer::Given)),
     }
+}
+
+/// A plane tangent to a cylindrical bore cuts its coaxial flare in two
+/// branches meeting on the rim. Opening the cylinder alone would end its
+/// two new lines off those branches. Keep the exact generator until the
+/// selected faces can trim the lines and both branches together (build).
+fn conical_end(ops: Operands<'_>, faces: [Face<'_>; 2]) -> bool {
+    let [wall, cutter] = faces;
+    let (Surface::Cylinder(c), Surface::Plane(plane)) = (wall.surface(), cutter.surface()) else {
+        return false;
+    };
+    let axis = c.frame().z().as_vec();
+    wall.uses().any(|u| {
+        let edge = u.edge();
+        let EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(rim),
+            ..
+        } = edge.shape()
+        else {
+            return false;
+        };
+        let center = rim.frame().origin();
+        let n = plane.frame().z().as_vec();
+        let at = center - n * (center - plane.frame().origin()).dot(n);
+        let rounding = crate::guard::feet_rounding(faces, center);
+        if !cutter
+            .bounding_box()
+            .is_some_and(|b| b.contains_point(at, rounding))
+        {
+            return false;
+        }
+        edge.fins().any(|fin| {
+            let Some(f) = ops.a.face(fin.face) else {
+                return false;
+            };
+            let Surface::Cone(k) = f.surface() else {
+                return false;
+            };
+            let delta = k.frame().origin() - c.frame().origin();
+            k.frame().z().as_vec().cross(axis).length() <= f64::EPSILON * 16.
+                && delta.cross(axis).length()
+                    <= crate::guard::feet_rounding(faces, k.frame().origin())
+        })
+    })
 }
 
 /// Whether `faces` (`a`'s, then `b`'s), a plane and a cylinder, touch exactly along a line:
