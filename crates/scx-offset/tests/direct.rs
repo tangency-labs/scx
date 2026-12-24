@@ -3844,6 +3844,27 @@ fn a_bevel_can_pass_the_end_of_a_round_and_return() {
     compare(&grown.body, &target, cx);
     compare(&back.body, &stock, cx);
 
+    // Link the post to a second foot above the cut. There is only
+    // one connected offcut, but removing it would shorten both feet.
+    let mut arch = stock;
+    for (x, z, w, h) in [(1.5, 19., 0.75, 7.5), (1.5, 25.5, 4., 1.)] {
+        let leg = scx_make::block(&frame(x, 5., z), [mm(w), mm(4.), mm(h)], cx)
+            .unwrap()
+            .body;
+        arch = scx_boolean::boolean(&arch, &leg, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+    }
+    valid(&arch, cx);
+    for d in [0.5 * distance, distance] {
+        assert!(matches!(
+            direct::move_faces(&arch, &[pick(&arch)], Motion::Offset(mm(-d)), cx),
+            Err(scx_offset::OffsetError::Unsupported(
+                scx_offset::OffsetUnsupported::TopologyChanges { .. }
+            ))
+        ));
+    }
+
     let mut from = 1.;
     for to in [1.999, 2., 3., 1.5, 5., 2., 1.] {
         let distance = (from - to) * std::f64::consts::FRAC_1_SQRT_2;

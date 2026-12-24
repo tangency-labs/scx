@@ -160,6 +160,7 @@ pub(super) fn trim(
 /// Locate the offcut against the original bevel, or the ridge exposed
 /// by healing it. Reject missing or ambiguous ownership.
 fn offcut(
+    original: &Brep,
     stock: &Done<Moved>,
     id: FaceId,
     cut: &scx_boolean::Sides,
@@ -196,7 +197,74 @@ fn offcut(
             }
         }
     }
-    owner
+    let part = owner?;
+    // A bridge above the cutter can connect the waste to another
+    // post. Even a unique owner need not be local to this bevel.
+    let local = bevel_faces(original, id, stock, cut, tick)?;
+    let mut section = false;
+    for face in cut.done.body.faces() {
+        tick()?;
+        let [a, b] = [FaceSide::Front, FaceSide::Back].map(|s| face.shell(s).region());
+        let other = if a.id() == part {
+            b
+        } else if b.id() == part {
+            a
+        } else {
+            continue;
+        };
+        if other.is_solid() {
+            if section || front.binary_search(&other.id()).is_ok() {
+                return None;
+            }
+            section = true;
+        } else if !local.contains(&face.id()) {
+            return None;
+        }
+    }
+    section.then_some(part)
+}
+
+/// Only the bevel, its supports and the flanks across the round's
+/// rulings can bound the waste. Follow them through both the optional
+/// healing step and the split, including pieces with a new identity.
+fn bevel_faces(
+    original: &Brep,
+    id: FaceId,
+    stock: &Done<Moved>,
+    cut: &scx_boolean::Sides,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<BTreeSet<FaceId>> {
+    let mut walls = BTreeSet::from([id]);
+    for u in original.face(id)?.uses() {
+        tick()?;
+        let wall = u.edge().fins().find(|fin| fin.face != id)?.face;
+        if walls.insert(wall) && matches!(original.face(wall)?.surface(), Surface::Cylinder(_)) {
+            for v in original.face(wall)?.uses() {
+                tick()?;
+                if matches!(
+                    v.edge().shape(),
+                    scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Line(_),
+                        ..
+                    }
+                ) {
+                    let flank = v.edge().fins().find(|fin| fin.face != wall)?.face;
+                    if matches!(original.face(flank)?.surface(), Surface::Plane(_)) {
+                        walls.insert(flank);
+                    }
+                }
+            }
+        }
+    }
+    let mut local = BTreeSet::new();
+    for wall in walls {
+        tick()?;
+        for raised in stock.changes.faces.kept(wall) {
+            tick()?;
+            local.extend(cut.done.changes.faces.kept(raised));
+        }
+    }
+    Some(local)
 }
 
 fn section(
@@ -204,11 +272,11 @@ fn section(
     id: FaceId,
     target: &Surface,
     behind: bool,
-    cap: Option<(super::Request<'_>, bool)>,
+    cap: Option<(super::Request<'_>, Option<&Brep>)>,
     cx: &mut Cx<'_>,
     mut budget: scx_brep::op::StepBudget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let (request, isolated) = cap.map_or((None, false), |(ask, local)| (Some(ask), local));
+    let (request, isolated) = cap.map_or((None, None), |(ask, local)| (Some(ask), local));
     let cut = super::stage(
         cx,
         &mut budget,
@@ -229,9 +297,9 @@ fn section(
     // Selecting both sides of a remote cut would leave an internal
     // partition. Only subtract the solid attached to this selection.
     let selected;
-    let take = if isolated {
+    let take = if let Some(original) = isolated {
         selected = [scan(cx, &mut budget, |tick| {
-            offcut(&raised, id, &cut, front, tick)
+            offcut(original, &raised, id, &cut, front, tick)
         })?
         .ok_or_else(|| super::topology(&[id]))?];
         &selected[..]
@@ -243,7 +311,7 @@ fn section(
         PartError::Unfinished(u) => OffsetError::Defect(OffsetDefect::Finish(u.cause)),
         _ => OffsetError::NoSolid,
     })?;
-    let mut made = if isolated {
+    let mut made = if isolated.is_some() {
         let clipped = super::stage(
             cx,
             &mut budget,
@@ -492,7 +560,7 @@ pub(super) fn recess(
         id,
         target,
         behind,
-        Some((request, isolated)),
+        Some((request, isolated.then_some(b))),
         cx,
         budget,
     )
