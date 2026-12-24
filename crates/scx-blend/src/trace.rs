@@ -5832,17 +5832,16 @@ fn run<R: Reach>(
     // half of a wall's U-shaped edge, split at a seam, stopped a hair past its open end)
     let low = spine.jet::<1>(ta, Approach::Above);
     let high = spine.jet::<1>(tb, Approach::Below);
-    // The tangents of a short arc diverge, but the spine still repeats after a
-    // turn. A long trace can then find the side edge on another turn. Divide
-    // the remaining angle equally on the first search. A run-on can still use
-    // the other end's spare angle below once its crossings are known.
     let gap = crate::runout::open_turn(body, e, joins, [ta, tb]);
     let closing = if joins.iter().any(Option::is_some) {
         None
-    } else if let Some(angle) = gap {
-        Some(0.5 * angle)
     } else {
+        // On a short arc the departing tangents diverge. Without a meeting
+        // to bound the trace it can find the side edge on another turn.
+        // Only then split the remaining turn between the ends. Where the
+        // tangents meet, keep the reach up to their crossing.
         closing_extension((low.point, low.d[0]), (high.point, high.d[0]), 2.0 * d_hi)
+            .or_else(|| gap.map(|angle| 0.5 * angle))
     };
     // a spine with no speed at an end (row `PF1246`) is not run on past it: its pieces'
     // continuation turns back along itself there
