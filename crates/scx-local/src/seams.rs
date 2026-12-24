@@ -103,6 +103,14 @@ fn fixed_rulings<'a>(
     (!lines.is_empty()).then_some(lines)
 }
 
+/// A cone can have a different radius at each junction. The same
+/// angular discrepancy must be within tolerance at both, regardless
+/// of loop order. Keep the ray from the wider end.
+fn common_ray(a: (Vec3, f64), b: (Vec3, f64), tol: f64) -> Option<(Vec3, f64)> {
+    let wide = if a.1 >= b.1 { a } else { b };
+    ((a.0 - b.0).length() * wide.1 <= tol).then_some(wide)
+}
+
 /// Make both ruling seams end at the same vertex. Intersect the fixed
 /// line with the new support by the same rule that places the vertex,
 /// then turn the moving chart to that ray before tracing the section.
@@ -126,7 +134,7 @@ pub(crate) fn align_rims(
         let Some(lines) = fixed_rulings(body, face, &work.new) else {
             continue;
         };
-        let mut target: Option<Vec3> = None;
+        let mut target = None;
         let axis = frame.z().as_vec();
         for (line, old) in lines {
             let bounds = if let Some(b) = corners {
@@ -147,17 +155,20 @@ pub(crate) fn align_rims(
             if r <= work.tol || (old - frame.origin()).dot(x) <= work.tol {
                 continue 'wall;
             }
-            if let Some(old) = target
-                && (x - old).length() * r > work.tol
-            {
-                continue 'wall;
-            }
             if (x - frame.x().as_vec()).length() * r <= work.tol {
                 continue 'wall;
             }
-            target = Some(x);
+            target = match target {
+                None => Some((x, r)),
+                Some(previous) => {
+                    let Some(shared) = common_ray(previous, (x, r), work.tol) else {
+                        continue 'wall;
+                    };
+                    Some(shared)
+                }
+            };
         }
-        if let Some(surface) = target.and_then(|x| with_seam(new, x)) {
+        if let Some(surface) = target.and_then(|(x, _)| with_seam(new, x)) {
             work.new.insert(*id, surface);
             // A rigid carry would put the old seam back. Reintersect
             // this wall instead, including its other rim.

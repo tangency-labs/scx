@@ -317,3 +317,19 @@ fn a_stop_or_a_spent_budget_ends_the_reading_of_an_old_cone() {
         assert!(stopped.is_err(), "{stopped:?}");
     }
 }
+
+/// The rays agree to a zone at radius 1, but not at radius 10.
+#[test]
+fn both_rim_radii_limit_a_common_seam_in_either_order() {
+    let small = (Vec3::X, 1.);
+    let tilted = |angle: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(angle);
+        (Vec3::new(c, s, 0.), 10.)
+    };
+    let far = tilted(0.5 * ZONE);
+    let near = tilted(0.05 * ZONE);
+    assert_eq!(common_ray(small, far, ZONE), None);
+    assert_eq!(common_ray(far, small, ZONE), None);
+    assert_eq!(common_ray(small, near, ZONE), Some(near));
+    assert_eq!(common_ray(near, small, ZONE), Some(near));
+}
