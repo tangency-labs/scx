@@ -3757,6 +3757,18 @@ fn a_blend_on_a_round_follows_the_floor_of_a_notch() {
     let base = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
         .unwrap()
         .body;
+    let blank_at = |lean: f64, y: f64, cx: &mut Cx<'_>| {
+        let at = Frame::new(
+            Point3::new(12., y, -2.),
+            Vec3::new(-lean, 0., 1.),
+            Vec3::new(1., 0., lean),
+        )
+        .unwrap();
+        let tool = scx_make::block(&at, [mm(25.); 3], cx).unwrap().body;
+        scx_boolean::boolean(&base, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
     for (lean, section, by) in [
         (0.06, Section::Chord, Motion::Offset(mm(0.125))),
         (
@@ -3778,16 +3790,7 @@ fn a_blend_on_a_round_follows_the_floor_of_a_notch() {
             },
         ),
     ] {
-        let at = Frame::new(
-            Point3::new(12., 12., -2.),
-            Vec3::new(-lean, 0., 1.),
-            Vec3::new(1., 0., lean),
-        )
-        .unwrap();
-        let tool = scx_make::block(&at, [mm(25.); 3], cx).unwrap().body;
-        let blank = scx_boolean::boolean(&base, &tool, scx_boolean::BooleanOp::Subtract, cx)
-            .unwrap()
-            .body;
+        let blank = blank_at(lean, 12., cx);
         let floor = blank
             .faces()
             .find(|f| {
@@ -3798,7 +3801,7 @@ fn a_blend_on_a_round_follows_the_floor_of_a_notch() {
             })
             .unwrap()
             .id();
-        let dress = |b: &Brep, size: Size, cx: &mut Cx<'_>| {
+        let dress = |b: &Brep, size: Size, y: f64, cx: &mut Cx<'_>| {
             let put = |b: &Brep, id: EdgeId, size, section, cx: &mut Cx<'_>| {
                 let ask = BlendAsk {
                     edges: vec![id],
@@ -3815,7 +3818,7 @@ fn a_blend_on_a_round_follows_the_floor_of_a_notch() {
                 .find(|e| {
                     [e.start(), e.end()]
                         .iter()
-                        .all(|v| (v.point().y - 12.).abs() < 1e-8)
+                        .all(|v| (v.point().y - y).abs() < 1e-8)
                 })
                 .unwrap()
                 .id();
@@ -3825,7 +3828,7 @@ fn a_blend_on_a_round_follows_the_floor_of_a_notch() {
                 .find(|e| {
                     [e.start(), e.end()]
                         .iter()
-                        .all(|v| (v.point() - Point3::new(12., 12., 0.)).length() < 0.5)
+                        .all(|v| (v.point() - Point3::new(12., y, 0.)).length() < 0.5)
                 })
                 .unwrap()
                 .id();
@@ -3837,14 +3840,14 @@ fn a_blend_on_a_round_follows_the_floor_of_a_notch() {
         } else {
             Size::Radius(mm(0.025))
         };
-        let before = dress(&blank, ask.clone(), cx);
+        let before = dress(&blank, ask.clone(), 12., cx);
         let expected = if lean == 0. {
             Size::Radius(mm(0.1))
         } else {
             ask
         };
         let shifted = direct::move_faces(&blank, &[floor], by, cx).unwrap();
-        let reference = dress(&shifted.body, expected, cx);
+        let reference = dress(&shifted.body, expected, 12., cx);
         let edit = direct::move_faces(&before, &[floor], by, cx).unwrap();
         let result = &edit.body;
         assert!((valid(result, cx) - valid(&reference, cx)).abs() < 1e-6);
@@ -3876,6 +3879,66 @@ fn a_blend_on_a_round_follows_the_floor_of_a_notch() {
             }
         }
         no_tool(&edit.changes);
+        // A named straight bevel stops on the other end of the same
+        // round. Both ends need the round to exist before trimming.
+        if lean > 0. && section == Section::Circle {
+            let far = |b: &Brep, y: f64, cx: &mut Cx<'_>| {
+                let edge = b
+                    .edges()
+                    .find(|e| {
+                        [e.start(), e.end()].iter().all(|v| {
+                            let p = v.point();
+                            (p.x - 20.).abs() < 1e-7 && (p.y - y).abs() < 1e-7
+                        })
+                    })
+                    .unwrap()
+                    .id();
+                let ask = BlendAsk {
+                    edges: vec![edge],
+                    size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.1))),
+                    section: Section::Chord,
+                };
+                scx_blend::blend(b, &[ask], cx).unwrap().done.body
+            };
+            let stock = far(&before, 12., cx);
+            let wall = stock
+                .faces()
+                .find(|f| {
+                    let Surface::Plane(p) = f.surface() else {
+                        return false;
+                    };
+                    p.frame().z().as_vec().y.abs() > 0.99
+                        && (p.frame().origin().y - 12.).abs() < 1e-7
+                })
+                .unwrap()
+                .id();
+            let named = stock
+                .faces()
+                .find(|f| {
+                    let Surface::Plane(p) = f.surface() else {
+                        return false;
+                    };
+                    let n = p.frame().z().as_vec();
+                    n.x.abs() > 0.6 && n.y.abs() > 0.6
+                })
+                .unwrap()
+                .id();
+            let drag = direct::prepare_with_chamfers(&stock, &[wall], &[named], cx).unwrap();
+            let done = drag.apply(Motion::Offset(mm(0.1)), cx).unwrap();
+            let next = dress(&blank_at(lean, 12.1, cx), Size::Radius(mm(0.025)), 12.1, cx);
+            let fresh = far(&next, 12.1, cx);
+            no_tool(&done.changes);
+            assert_eq!(done.changes.faces.kept(named).len(), 1);
+            assert_eq!(done.body.faces().len(), fresh.faces().len());
+            assert!((valid(&done.body, cx) - valid(&fresh, cx)).abs() < 1e-6);
+            for v in fresh.vertices() {
+                assert!(
+                    done.body
+                        .vertices()
+                        .any(|w| (w.point() - v.point()).length() < doc.resolution().zone().mm())
+                );
+            }
+        }
         // The cone became a procedural chord. On returning to the
         // right angle it must recover the original setback.
         if lean == 0.

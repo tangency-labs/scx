@@ -227,17 +227,49 @@ pub(super) fn layers<'a>(
     // A stored blend can sit on a round that follows the same edit. Taking
     // both off in one pass loses the edge between the round and the other
     // support. Peel the dependent faces first, then reblend in reverse.
-    // Ordinary neighbours sharing only an end belong in the same pass.
+    // A named chamfer can also stop on the round. Its other two
+    // supports are planar, but it needs the end of the cylinder
+    // before its trim or its triangular termination can be rebuilt.
     if carried.len() > 1
         && carried.iter().any(|c| {
-            matches!(
-                body.face(c.face).map(scx_brep::Face::surface),
-                Some(Surface::Procedural(_) | Surface::Cone(_))
-            )
+            matches!(c.size, AskSize::Chamfer(_))
+                || matches!(
+                    body.face(c.face).map(scx_brep::Face::surface),
+                    Some(Surface::Procedural(_) | Surface::Cone(_))
+                )
         })
     {
         let ids: std::collections::BTreeSet<_> = carried.iter().map(|c| c.face).collect();
-        let depends = |c: &Carried| c.supports.iter().any(|&f| f != c.face && ids.contains(&f));
+        let round = |id: FaceId| {
+            ids.contains(&id)
+                && matches!(
+                    body.face(id).map(scx_brep::Face::surface),
+                    Some(Surface::Cylinder(_))
+                )
+        };
+        let depends = |c: &Carried| {
+            if c.supports.iter().any(|&f| f != c.face && ids.contains(&f)) {
+                return true;
+            }
+            if !matches!(c.size, AskSize::Chamfer(_)) {
+                return false;
+            }
+            ends(body, c.face, c.supports)
+                .iter()
+                .any(|end| round(end.wall))
+                || body.face(c.face).is_some_and(|face| {
+                    face.uses().any(|u| {
+                        let edge = u.edge();
+                        matches!(
+                            edge.shape(),
+                            EdgeShape::Curve {
+                                curve: Curve::Circle(_) | Curve::Ellipse(_),
+                                ..
+                            }
+                        ) && edge.fins().any(|fin| round(fin.face))
+                    })
+                })
+        };
         let top: std::collections::BTreeSet<_> = carried
             .iter()
             .filter(|c| depends(c))
@@ -250,7 +282,7 @@ pub(super) fn layers<'a>(
                 .iter()
                 .any(|c| c.supports.iter().any(|f| top.contains(f)))
         {
-            let (outer, inner) = carried.iter().cloned().partition(depends);
+            let (outer, inner) = carried.iter().cloned().partition(|c| top.contains(&c.face));
             return (Cow::Owned(outer), Cow::Owned(inner));
         }
     }
