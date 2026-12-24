@@ -2335,3 +2335,52 @@ fn a_distant_flat_stays_clear_of_a_rotated_spherical_cap() {
         );
     }
 }
+
+#[test]
+fn adjoining_flats_rejoin_a_taper_even_where_one_cap_has_several_missing_arcs() {
+    let frame = Frame::new(Point3::new(0., 0., -8.5), Vec3::Z, Vec3::X).unwrap();
+    let outer = block_at([-20.; 3], [40.; 3]);
+    for radii in [[15., 5.], [5., 15.]] {
+        let cone = with_cx(|cx| scx_make::cone(&frame, radii.map(mm), mm(17.), cx))
+            .unwrap()
+            .body;
+        for (delta, low) in [(-0.000005, -20.), (0., -20.), (0.01, -4.8)] {
+            let clip = block_at([-5. + delta, low, -15.], [25. - delta, 4.75 - low, 30.]);
+            let cut = combine(&cone, &clip, BooleanOp::Intersect);
+            let pocket = combine(&outer, &cut, BooleanOp::Subtract);
+            for (body, want, n) in [
+                (&cut, vol(&cone), 3),
+                (&pocket, vol(&outer) - vol(&cone), 9),
+            ] {
+                let flats: Vec<_> = body
+                    .faces()
+                    .filter(|f| {
+                        matches!(f.surface(),Surface::Plane(p)
+                      if p.frame().z().as_vec().z.abs() < 0.01 &&
+                     (p.frame().origin()-Point3::ORIGIN).dot(p.frame().z().as_vec()).abs() < 16.)
+                    })
+                    .map(scx_brep::Face::id)
+                    .collect();
+                assert_eq!(flats.len(), if low < -10. { 2 } else { 3 });
+                let done = healed(body, &flats, want);
+                assert_eq!(done.body.faces().len(), n);
+                let wall = done
+                    .body
+                    .faces()
+                    .find(|f| matches!(f.surface(), Surface::Cone(_)))
+                    .unwrap();
+                for f in body.faces() {
+                    let kept = done.changes.faces.kept(f.id());
+                    if flats.contains(&f.id()) {
+                        assert!(kept.is_empty());
+                    } else if matches!(f.surface(), Surface::Cone(_)) {
+                        assert_eq!(kept, [wall.id()]);
+                    } else {
+                        assert_eq!(kept, [f.id()]);
+                    }
+                }
+                assert_eq!(wall.uses().count(), 4);
+            }
+        }
+    }
+}

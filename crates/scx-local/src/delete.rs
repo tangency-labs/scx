@@ -128,6 +128,7 @@ pub(crate) use held::Held;
 
 pub(crate) mod extended;
 mod flat;
+mod frustum;
 mod held;
 mod lens;
 mod mouths;
@@ -3695,6 +3696,11 @@ fn close(
             r => r,
         };
     };
+    if reach.is_empty()
+        && let Some(patch) = frustum::close(work, faces, c, plan)?
+    {
+        return Ok(Reach::whole(patch));
+    }
     if let Some(patch) = round_ends(work, faces, c, reach, plan)? {
         return Ok(Reach::whole(patch));
     }
