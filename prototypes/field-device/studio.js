@@ -1,5 +1,7 @@
 const $ = id => document.getElementById(id);
+let failed=false;
 function fail(e) {
+  failed=true;
   $("problem").hidden=false;
   $("problem").textContent=String(e.message ?? e);
   $("status").textContent="Preview unavailable";
@@ -83,17 +85,18 @@ async function studio(){
   canvas.onwheel=e=>{e.preventDefault();zoom=Math.min(5,Math.max(.45,zoom*Math.exp(-e.deltaY*.001)));draw();};
   canvas.ondblclick=reset;
   new ResizeObserver(draw).observe(canvas);
-  $("check").disabled=false;
+  $("check").disabled=failed;
   $("check").onclick=async()=>{
     $("check").disabled=true;
     $("report").textContent="Running device checks…";
     try{
       const results=await probe(device,vectors);
+      if(failed) return;
       $("report").textContent="✓  3 fields · 24 prefix pages\nMax absolute deviation\n"+
         results.report.map(r=>r.fixture+"  "+r.error.toExponential(2)).join("\n");
       window.probeResult=results;
     }catch(e){$("report").textContent="Failed · "+e.message;console.error(e);}
-    finally{$("check").disabled=false;}
+    finally{$("check").disabled=failed;}
   };
   reset();
 }

@@ -228,7 +228,7 @@ impl Host {
         for page in data["scans"].as_array().unwrap() {
             let costs: Vec<u32> = serde_json::from_value(page.clone()).unwrap();
             let input = self.buffer(&costs, U::STORAGE);
-            let output = self.buffer(&[0; 256], U::STORAGE | U::COPY_SRC);
+            let output = self.buffer(&[u32::MAX; 256], U::STORAGE | U::COPY_SRC);
             let mut enc = self.0.create_command_encoder(&Default::default());
             self.pass(&mut enc, &scan, &[(0, &input), (1, &output)], 1, None);
             let (mask, _) = self.finish(enc, &output, None, false);

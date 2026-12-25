@@ -20,7 +20,7 @@ cargo run --locked --manifest-path prototypes/field-device/Cargo.toml -- target/
 
 Open target/field-device/SCX.html in Chrome or Edge and choose Run GPU
 checks. No network access or local server is needed on the tested Chrome.
-For the optional automated test with Python Playwright and Chrome installed,
+For the optional automated test with Python Playwright, Pillow and Chrome installed,
 run the following from an empty directory, with absolute paths. It writes
 scene0.png and scene1.png there.
 
