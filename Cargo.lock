@@ -596,6 +596,7 @@ dependencies = [
  "scx-planar",
  "scx-step",
  "scx-stitch",
+ "scx-surface",
 ]
 
 [[package]]

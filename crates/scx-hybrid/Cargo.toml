@@ -18,6 +18,7 @@ scx-bodyq = { path = "../scx-bodyq" }
 scx-brep = { path = "../scx-brep" }
 
 [dev-dependencies]
+scx-surface = { path = "../scx-surface" }
 scx-stitch = { path = "../scx-stitch" }
 scx-check = { path = "../scx-check" }
 scx-step = { path = "../scx-step" }

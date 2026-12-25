@@ -2,7 +2,10 @@
 //! Turn an immutable certified height mesh into one tensor-product surface.
 //! Simple interior knots give a shared tangent across biquadratic spans.
 //! The quilt is C1 in both directions. No solid is inferred.
+mod field;
 mod panels;
+
+pub use field::graph_between_caps;
 
 use scx_field::{Error, charge};
 use scx_field_mesh::sheet::Sheet;

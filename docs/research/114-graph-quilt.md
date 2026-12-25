@@ -272,6 +272,69 @@ bound fitted gap error by 0.000228 mm. Rational integration gave
 one volume per file, with 1,024 positive-Jacobian tetrahedra each. The
 largest residual across 122,412 cap samples was below 0.000135 mm.
 
+## From spline supports to a portable field
+
+`scx_hybrid::quilt::graph_between_caps` takes two full model-space
+surfaces and a height axis. It builds a closed sign field using only
+coordinates, constants, arithmetic, min and max. The new graph carries
+both heights and all four sides. It needs no external body, registry,
+meshing or inverse surface solve at evaluation time.
+
+For each transverse direction let n be the number of spans. A clamped
+uniform quadratic with simple interior knots has Greville fractions
+0, 1/(2n), 3/(2n), …, (2n−1)/(2n), 1. Linear reproduction gives an
+affine projection if each transverse control coordinate is the affine
+image of its fraction, independent of the other index. Check the knots
+and the projection by exact cross multiplication with `Expansion`.
+Transpose parameter order if needed. Require increasing coordinates
+and the same transverse grid on both nonrational nets. A strict common
+order of the heights at every control proves separation by positivity
+and partition of unity.
+
+Set tᵢ = clamp(n(x−a)/(b−a)−i, 0, 1) on the physical interval [a,b].
+Write Lᵢ = (1−tᵢ)², Mᵢ = 2tᵢ(1−tᵢ) and Rᵢ = tᵢ². The Bernstein control
+at a simple interior join averages adjacent middle controls. Its weight
+is min(Rᵢ, Lᵢ₊₁). On each incident span the other argument is 1, and
+outside both spans one argument is zero. Add half the join weight to
+each incident M. Use L₀ and the last R for the endpoints. Take tensor
+products by summing rows, sharing both basis vectors between caps.
+The final max combines the four rectangle inequalities, z−top and
+bottom−z. Clamping extends the heights beyond the footprint, where
+at least one side inequality already excludes the point.
+
+This reconstructs the **stored fits** in real arithmetic. Floating
+evaluation can round near a zero. Neither a distance metric nor a
+unique derivative at a branch tie follows from this expression. A
+support alone omits all trims. The STEP example knows that its caps
+are full and its walls are prescribed. If import promotes the planar
+base it checks the plane and represents it on the other cap's grid.
+Do not use face supports to infer membership of an arbitrary solid.
+
+### Reproduce the independent sign checks
+
+From the workspace run the example with each of these argument lists
+after `cargo run -p scx-hybrid --example quilt_solid --`. Use fresh
+paths for the outputs.
+
+```text
+--scfg solid.scfg solid.step z
+--scfg layer.scfg layer.step z --layer
+--scfg thin.scfg thin.step z --layer 0.25
+--scfg taper.scfg taper.step z --taper
+```
+
+Run `python crates/scx-hybrid/examples/verify_fields.py . --gmsh` in
+the workspace if the outputs are there, or replace the dot by their
+directory. The independent scalar reader also works without Gmsh.
+Each 18 × 18 pair emitted 2,420 nodes and 21,769 bytes at a cost of
+3,153 units, one initial check plus one per knot, control and node.
+There were 7,168 matching signs across these four solids with Gmsh
+5.0.0 and Open CASCADE, including both sides of each cap and wall
+at 0.001 mm coordinate offsets from the ideal equations. The smallest
+sampled absolute scalar exceeded 0.00078. These are sample checks only.
+The Rust comparison with direct surface evaluation uses a separate
+3 × 2 span fixture with unequal domains and checks 7,650 values.
+
 ## Limits
 
 General closed level sets still require chart selection, trim and seam

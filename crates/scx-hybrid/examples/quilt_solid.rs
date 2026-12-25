@@ -7,7 +7,7 @@ use scx_field::{
 };
 use scx_field_eval::Evaluator;
 use scx_field_mesh::sheet::{height_sheet_along, height_sheet_pair};
-use scx_hybrid::quilt::quilt;
+use scx_hybrid::quilt::{graph_between_caps, quilt};
 use scx_num::{
     budget::{Budget, Stop},
     vector3d::Axis,
@@ -83,10 +83,12 @@ fn saddle_distance(z: f64) -> f64 {
 fn check_field(
     body: scx_brep::Brep,
     part: Part,
+    portable: &Graph,
     work: &mut Budget,
     stop: &Stop,
 ) -> Result<(), scx_field::Error> {
     use scx_field::Field;
+    let standalone = Evaluator::new(portable, None)?;
     let native = scx_hybrid::native::BrepSolid::metered_only(body)?;
     let model = |[x, y, z]: [f64; 3]| {
         part.axis
@@ -147,6 +149,10 @@ fn check_field(
     ]) {
         let is_wall = part.base != Base::Plane && p == wall;
         let p = model(p);
+        let value = standalone.sample_with(p, work, stop)?;
+        if !value.is_finite() || value * expected <= 0. {
+            return Err(scx_field::Error::Defect);
+        }
         let d = match plan.sample_with(p, work, stop) {
             // A competing NURBS foot at the layer wall can leave the global
             // minimum undecided. Never promote its upper estimate to a sign.
@@ -164,7 +170,7 @@ fn check_field(
     Ok(())
 }
 
-fn solid(design: Part) -> Result<String, String> {
+fn solid(design: Part) -> Result<(String, Vec<u8>), String> {
     let Part {
         axis,
         reflected,
@@ -331,13 +337,77 @@ fn solid(design: Part) -> Result<String, String> {
         ));
     }
     verify(&part.body, target, &mut cx)?;
-    check_field(part.body.clone(), design, &mut work, &stop).map_err(|e| format!("field {e:?}"))?;
+    // Only this fixture has two known full caps and the four prescribed
+    // walls. Extracting underlying surfaces in general would discard trims.
+    let caps = part
+        .body
+        .faces()
+        .filter_map(|face| {
+            use scx_nurbs_surface::ParamAxis::{U, V};
+            match face.surface() {
+                scx_surface::Surface::Nurbs(n) if n.degree(U) == 2 && n.degree(V) == 2 => {
+                    Some(n.as_ref())
+                }
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    // STEP import can promote the planar cap. Verify its support before
+    // representing it on the same knots as the other cap.
+    let flat;
+    let [a, b] = match *caps.as_slice() {
+        [a, b] => [a, b],
+        [a] if base == Base::Plane => {
+            let found = part.body.faces().any(|face| {
+                let scx_surface::Surface::Plane(p) = face.surface() else {
+                    return false;
+                };
+                let [x, y, z] = axis.cyclic_to_last(p.frame().z().to_point().to_array());
+                x == 0.
+                    && y == 0.
+                    && z.abs() == 1.
+                    && axis.cyclic_to_last(p.frame().origin().to_array())[2] == plane
+            });
+            if !found {
+                return Err("Missing expected planar cap".into());
+            }
+            flat = a
+                .with_points(a.points().map(|&p| {
+                    let [x, y, _] = axis.cyclic_to_last(p);
+                    axis.cyclic_from_last([x, y, plane])
+                }))
+                .map_err(|e| format!("{e:?}"))?;
+            [a, &flat]
+        }
+        _ => {
+            return Err(format!(
+                "Expected two cap supports, found {} biquadratics",
+                caps.len()
+            ));
+        }
+    };
+    let before = work.used();
+    let portable = graph_between_caps([a, b], axis, &mut work, &stop)
+        .map_err(|e| format!("cap graph {e:?}"))?;
+    let bytes = portable.to_bytes().map_err(|e| format!("{e:?}"))?;
+    let decoded = Graph::from_bytes(&bytes).map_err(|e| format!("{e:?}"))?;
+    if decoded != portable {
+        return Err("Graph changed during serialization".into());
+    }
+    println!(
+        "{} scalar nodes, {} SCFG bytes, {} conversion units",
+        portable.nodes.len(),
+        bytes.len(),
+        work.used() - before
+    );
+    check_field(part.body.clone(), design, &decoded, &mut work, &stop)
+        .map_err(|e| format!("field {e:?}"))?;
     println!(
         "{} first graph triangles, six NURBS faces, twelve edges, first graph bound {bound} mm, {} bytes",
         sheet.mesh().triangles.len(),
         text.len()
     );
-    Ok(text)
+    Ok((text, bytes))
 }
 
 #[test]
@@ -363,7 +433,13 @@ fn saddle_solid_round_trip() -> Result<(), String> {
 }
 
 fn main() -> Result<(), String> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    let graph_path = if args.peek().is_some_and(|a| a == "--scfg") {
+        args.next();
+        Some(args.next().ok_or("Expected a new SCFG path")?)
+    } else {
+        None
+    };
     let path = args.next();
     let direction = args.next().unwrap_or_else(|| "z".into());
     let (axis, reflected) = match direction.to_str() {
@@ -388,9 +464,12 @@ fn main() -> Result<(), String> {
             Base::Offset(gap)
         }
         (Some(flag), None) if flag == "--taper" => Base::Taper,
-        _ => return Err("Usage: quilt_solid [path [direction [--layer [gap] | --taper]]]".into()),
+        _ => return Err(
+            "Usage: quilt_solid [--scfg graph.scfg] [path [direction [--layer [gap] | --taper]]]"
+                .into(),
+        ),
     };
-    let text = solid(Part {
+    let (text, bytes) = solid(Part {
         axis,
         reflected,
         base,
@@ -398,6 +477,10 @@ fn main() -> Result<(), String> {
     if let Some(path) = path {
         let mut out = std::fs::File::create_new(path).map_err(|e| e.to_string())?;
         out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    if let Some(path) = graph_path {
+        let mut out = std::fs::File::create_new(path).map_err(|e| e.to_string())?;
+        out.write_all(&bytes).map_err(|e| e.to_string())?;
     }
     Ok(())
 }

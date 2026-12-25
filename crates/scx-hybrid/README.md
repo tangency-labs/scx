@@ -163,3 +163,14 @@ on all passes. Check separation independently before closing the layer.
 For a tapered layer between xy and xy/2 run
 `cargo run -p scx-hybrid --example quilt_solid -- taper.step z --taper`
 and `python crates/scx-hybrid/examples/verify_solid.py taper.step --taper --gmsh`.
+
+To take the fitted caps back into a self-contained scalar graph, run
+`cargo run -p scx-hybrid --example quilt_solid -- --scfg layer.scfg layer.step z --layer`.
+Both paths must be new. The example reopens the STEP solid before
+building the graph. Use `Graph::from_bytes` and `Evaluator::new(&graph, None)`
+to evaluate it independently. Negative means inside. For distances
+use the native body. `quilt::graph_between_caps` requires full, strictly
+ordered, uniformly knotted biquadratic supports on one affine footprint.
+It assumes the four side walls and cannot recover trims or holes.
+See [note 114](../../docs/research/114-graph-quilt.md) for the construction
+and the four-file-pair check with Open CASCADE.
