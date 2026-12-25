@@ -454,13 +454,19 @@ pub(super) struct Uncrossed {
 
 /// `part` without the cuts of the face that `edges` and `host` tell of, where one ends on one of
 /// `edges`; `None` where none does, or none comes out.
+///
+/// # Errors
+///
+/// [`GrooveTipError::Seam`] where a cut that comes out is on no circle: only on one is it told
+/// which stretch of the old cut an edge of the new one lies along ([`along`]), and so what it comes
+/// of. A cut round a ring's tube that some other operation made may be stored as a spline.
 // perf: topology only where no such cut ends on a rim
 pub(super) fn uncrossed(
     part: &Brep,
     host: &Surface,
     edges: &[EdgeId],
     cx: &Cx<'_>,
-) -> Option<Uncrossed> {
+) -> Result<Option<Uncrossed>, GrooveTipError> {
     let rims: BTreeSet<VertexId> = edges
         .iter()
         .filter_map(|&e| part.edge(e))
@@ -474,7 +480,7 @@ pub(super) fn uncrossed(
         .map(Edge::id)
         .collect();
     if crossing.is_empty() {
-        return None;
+        return Ok(None);
     }
     let ends: BTreeSet<VertexId> = crossing
         .iter()
@@ -487,7 +493,7 @@ pub(super) fn uncrossed(
     let took =
         |d: &mut scx_brep::Draft, e| d.merge_faces_across(e, &BTreeSet::new(), cx.doc).is_ok();
     if crossing.iter().filter(|&&e| took(&mut draft, e)).count() == 0 {
-        return None;
+        return Ok(None);
     }
     // the faces may meet along the cut's far side too: that went with it, or is now only the one
     // face's seam, which the chamfer leaves out where the face no longer closes
@@ -504,22 +510,27 @@ pub(super) fn uncrossed(
         .into_iter()
         .filter(|s| parted(part, s.edge) && gone(&draft, s.edge))
         .collect();
+    if own.is_empty() {
+        return Ok(None);
+    }
+    if !own.iter().all(|s| matches!(s.curve, Curve::Circle(_))) {
+        return Err(GrooveTipError::Seam);
+    }
     // the host's seam runs on where only a cut ended on it; an asked rim's edges stay as asked
     for v in ends {
         // (a vertex that something else ends at too stays)
         let _joined = draft.join_edges_at(v, &BTreeSet::new(), cx.doc).is_ok();
     }
-    let (body, changes) = draft.finish_sides_carried(cx.doc, &[part]).ok()?;
-    if own.is_empty() {
-        return None;
-    }
+    let Ok((body, changes)) = draft.finish_sides_carried(cx.doc, &[part]) else {
+        return Ok(None);
+    };
     let report = Report::new(Vec::new(), Vec::new(), Vec::new(), 0);
-    Some(Uncrossed {
+    Ok(Some(Uncrossed {
         healed: Done::new(body.clone(), changes, report),
         body,
         host: host.clone(),
         own,
-    })
+    }))
 }
 
 impl Uncrossed {

@@ -285,6 +285,11 @@ fn net_cover(
 /// the limit is not one in ulps.
 const ONE_NET: f64 = 1e-3;
 
+/// How far two nets of one surface may be apart (mm) in a body of the resolution `zone`.
+pub(crate) fn one_net(zone: f64) -> f64 {
+    ONE_NET * zone
+}
+
 /// How narrow, in shares of the move, a use's lift is searched where it straddles the room it has
 /// to leave: a choice of method, the bound holds at any width.
 const ROOM_WIDTH: f64 = 0.25;
@@ -329,12 +334,38 @@ impl OneNet {
         let mut apart = BTreeMap::new();
         for (face, own, over) in nets {
             let gap = net.apart_over(own, over)?;
-            if gap > ONE_NET * zone || !face.uses().all(|u| has_room(u, gap, zone)) {
+            if gap > one_net(zone) || !face.uses().all(|u| has_room(u, gap, zone)) {
                 return None;
             }
             apart.insert(face.id(), gap);
         }
         let net = Surface::Nurbs(Arc::new(net));
+        Some(Self { net, apart })
+    }
+
+    /// `net` for `faces` of `body`, where each face's own net is proved to be it at the same
+    /// parameters over that whole face, either's copies past a cut too, on [`OneNet::of`]'s terms;
+    /// `None` where one is not (row `PF9081`).
+    // perf: one comparison of nets a face, and one lift measured for each use that states no gap
+    pub(crate) fn on(
+        body: &Brep,
+        net: &Arc<scx_nurbs_surface::NurbsSurface<3>>,
+        faces: impl IntoIterator<Item = FaceId>,
+    ) -> Option<Self> {
+        let zone = body.resolution().zone().mm();
+        let mut apart = BTreeMap::new();
+        for f in faces {
+            let face = body.face(f)?;
+            let Surface::Nurbs(own) = face.surface() else {
+                return None;
+            };
+            let gap = net.apart_repeating(own, face.uv_box()?)?;
+            if gap > one_net(zone) || !face.uses().all(|u| has_room(u, gap, zone)) {
+                return None;
+            }
+            apart.insert(f, gap);
+        }
+        let net = Surface::Nurbs(Arc::clone(net));
         Some(Self { net, apart })
     }
 

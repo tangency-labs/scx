@@ -142,6 +142,16 @@ fn chamfer_under(
     s: f64,
     proofs: Proofs,
 ) -> Result<(Brep, Vec<Warning>), InsertError> {
+    chamfer_traced(body, edges, s, proofs).map(|(out, _)| out)
+}
+
+/// [`chamfer_under`], and what it changed.
+fn chamfer_traced(
+    body: &Brep,
+    edges: &[EdgeId],
+    s: f64,
+    proofs: Proofs,
+) -> Result<((Brep, Vec<Warning>), Changes), InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (
         Settings::new().with_proofs(proofs),
@@ -154,7 +164,7 @@ fn chamfer_under(
         size: Size::Chamfer(Chamfer::Equal(mm(s))),
         section: Section::Chord,
     };
-    blend(body, &[ask], &mut cx).map(|b| (b.done.body, b.done.report.warnings))
+    blend(body, &[ask], &mut cx).map(|b| ((b.done.body, b.done.report.warnings), b.done.changes))
 }
 
 /// Both rims of the torus slit chamfered at `s` under `proofs`: a sound body of option F's
@@ -2463,16 +2473,25 @@ fn ring_cut(body: &Brep, degs: &[f64]) -> Brep {
     degs.iter().fold(body.clone(), |body, deg| {
         let (sn, c) = fmath::sin_cos(deg.to_radians());
         let frame = frame([0.0, -35.0, 0.0], [-sn, c, 0.0], [c, sn, 0.0]);
-        let plane = Surface::Plane(scx_surface::Plane::new(frame));
-        let ring: Vec<FaceId> = (body.faces())
-            .filter(|f| matches!(f.surface(), Surface::Torus(_)))
-            .map(scx_brep::Face::id)
-            .collect();
-        let tool = scx_boolean::Tool::Surface(&plane);
-        with_cx(|cx| scx_boolean::split_faces(&body, &ring, &[tool], cx))
-            .unwrap()
-            .body
+        cut_by(&body, &ring_faces(&body), frame)
     })
+}
+
+/// The faces of `body` on the torus.
+fn ring_faces(body: &Brep) -> Vec<FaceId> {
+    (body.faces())
+        .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// `faces` of `body` cut by the plane of `frame`.
+fn cut_by(body: &Brep, faces: &[FaceId], frame: scx_num::frame::Frame) -> Brep {
+    let plane = Surface::Plane(scx_surface::Plane::new(frame));
+    let tool = scx_boolean::Tool::Surface(&plane);
+    with_cx(|cx| scx_boolean::split_faces(body, faces, &[tool], cx))
+        .unwrap()
+        .body
 }
 
 /// The slit torus on nets with its ring's face cut before the chamfer (row `PF9081`), so that no
@@ -2532,9 +2551,10 @@ fn a_ring_cut_through_its_slit_is_chamfered_as_the_uncut_ring() {
     ] {
         let what = format!("tilt {tilt} s {s} cut at {deg} {proofs:?}");
         let body = ring_cut(&grooved_turned(true, 6.15, 5.0, tilt, proofs), &[deg]);
-        let (out, _) =
-            chamfer_under(&body, &rims(&body), s, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let ((out, _), changes) = chamfer_traced(&body, &rims(&body), s, proofs)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
         at_option_f(&what, &out, 5.0, s, want);
+        cuts_come_of_the_cuts(&what, &body, &out, &changes);
         // the cut is there again: no face of the ring has points on both sides of it
         let (sn, c) = fmath::sin_cos(deg.to_radians());
         let off = |p: Point3| (p.y + 35.0) * c - p.x * sn;
@@ -2550,6 +2570,133 @@ fn a_ring_cut_through_its_slit_is_chamfered_as_the_uncut_ring() {
             let sides: Vec<f64> = sides.filter(|d| d.abs() > 1e-4).collect();
             let one = sides.iter().all(|d| *d > 0.0) || sides.iter().all(|d| *d < 0.0);
             assert!(one, "{what}: {:?} lies across the cut", f.id());
+        }
+    }
+}
+
+/// The edges of `body` between two of its torus faces.
+fn cuts_of(body: &Brep) -> Vec<EdgeId> {
+    let ring = ring_faces(body);
+    let between = |e: &scx_brep::Edge<'_>| {
+        let on: Vec<FaceId> = e.fins().map(|x| x.face).collect();
+        matches!(on.as_slice(), [a, b] if a != b && ring.contains(a) && ring.contains(b))
+    };
+    body.edges()
+        .filter(between)
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// Every cut of the ring in `out` is, or comes of, each cut of `body` that it lies along, and every
+/// place of a cut of `body` is on one there, or in what the bevels took: they run on round the tube
+/// past the closing size, over a whole stretch of a cut beside the slit.
+fn cuts_come_of_the_cuts(what: &str, body: &Brep, out: &Brep, c: &Changes) {
+    for e in cuts_of(out) {
+        let EdgeShape::Curve { curve, interval } = out.edge(e).unwrap().shape() else {
+            panic!("{what}: {e:?}")
+        };
+        for old in cuts_of(body) {
+            // (one that runs over two old cuts comes of both; one they only end at, of neither)
+            let along = (1..64)
+                .map(|k| curve.point(interval.evaluate(f64::from(k) / 64.0)))
+                .filter(|p| from_edge(body, old, *p) < 1e-6);
+            if along.count() < 2 {
+                continue;
+            }
+            let named = (c.edges.origins(e)).is_some_and(|o| o.contains(Origin::Edge(old)));
+            let took =
+                (c.edges.merged.iter()).any(|m| m.survivor == e && m.absorbed.contains(&old));
+            assert!(e == old || named || took, "{what}: {e:?} lies on {old:?}");
+        }
+    }
+    let there = cuts_of(out);
+    for old in cuts_of(body) {
+        let EdgeShape::Curve { curve, interval } = body.edge(old).unwrap().shape() else {
+            panic!("{what}: {old:?}")
+        };
+        for k in 0..=32 {
+            let p = curve.point(interval.evaluate(f64::from(k) / 32.0));
+            let class = scx_bodyq::classify_point(out, p, &mut Budget::unlimited(), &Stop::new());
+            assert!(
+                matches!(class.unwrap(), scx_bodyq::PointClass::In(r) if r == scx_brep::RegionId::OUTSIDE)
+                    || there.iter().any(|&e| from_edge(out, e, p) < 1e-6),
+                "{what}: {old:?} is not there at {p:?}"
+            );
+        }
+    }
+}
+
+/// A cut through the slit that is stored as a spline: which stretch of it a new edge lies along is
+/// told on a circle alone, so it is refused by name and not made again without its source.
+#[test]
+fn a_ring_cut_through_its_slit_on_a_spline_is_refused_by_name() {
+    let body = ring_cut(
+        &grooved_turned(true, 6.15, 5.0, 15.0, Proofs::Sample),
+        &[88.0],
+    );
+    let doc = Document::with_resolution(body.resolution());
+    let mut draft = body.edit();
+    for e in cuts_of(&body) {
+        let EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape() else {
+            panic!("{e:?}")
+        };
+        let spline = curve.nurbs_over(*interval).unwrap();
+        let over = spline.domain();
+        draft.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(spline)),
+            interval: over,
+        };
+    }
+    for f in ring_faces(&body) {
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        draft
+            .write_pcurves_fitting(f, &doc, Proofs::Sample, budget, stop)
+            .unwrap();
+    }
+    let (body, _) = draft.finish(&doc).map_err(|u| u.cause).unwrap();
+    sound("a spline cut", &body);
+    let refused = chamfer_under(&body, &rims(&body), 1.42, Proofs::Sample).unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            InsertError::GrooveTip {
+                cause: GrooveTipError::Seam,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+}
+
+/// A ring on nets cut round its tube and along the ring as well, all of it or only one of its two
+/// halves: some of its faces close one way and some neither way, and those beside the slit may be
+/// either. It is refused by name from whichever pick.
+#[test]
+fn a_ring_cut_both_ways_is_refused_from_any_pick() {
+    let halves = ring_cut(
+        &grooved_turned(true, 6.15, 5.0, 15.0, Proofs::Sample),
+        &[0.0],
+    );
+    let beside: Vec<FaceId> = (rims(&halves).iter())
+        .flat_map(|&e| faces_beside(&halves, e))
+        .collect();
+    let (near, far): (Vec<FaceId>, Vec<FaceId>) =
+        (ring_faces(&halves).into_iter()).partition(|f| beside.contains(f));
+    assert!(!near.is_empty() && !far.is_empty());
+    for cut in [ring_faces(&halves), near, far] {
+        let level = frame([0.0, -35.0, -3.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let body = cut_by(&halves, &cut, level);
+        let (nets, mut edges) = (on_nets(&body), rims(&body));
+        for _ in 0..2 {
+            let refused = chamfer_under(&nets, &edges, 0.6, Proofs::Sample).unwrap_err();
+            let InsertError::GrooveTip { cause, .. } = &refused else {
+                panic!("{cut:?} {edges:?}: {refused:?}")
+            };
+            assert!(
+                matches!(cause, GrooveTipError::RingParted),
+                "{cut:?} {edges:?}: {cause:?}"
+            );
+            edges.reverse();
         }
     }
 }

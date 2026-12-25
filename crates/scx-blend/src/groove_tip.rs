@@ -573,7 +573,7 @@ pub(crate) fn chamfer_closing_groove(
     }
     // a ring in pieces of one net is chamfered on that net, and its faces put back on the pieces
     // (row PF9081, [`pieces`])
-    if let Some(ring) = pieces::whole(body, &edges, cx) {
+    if let Some(ring) = pieces::whole(body, &edges, cx)? {
         let made = on_one_surface(&ring.body, asks, &edges, s, opts, cx)?;
         return Ok(made.map(|made| ring.back(made, cx)));
     }
@@ -612,7 +612,8 @@ fn on_one_surface(
     let host = body.face(g.ball).map(scx_brep::Face::surface);
     if let Some(ring) = host.filter(|s| host::rings(s)) {
         // a cut of the ring that runs into the groove is made again after the chamfer (row PF9081)
-        if let Some(open) = host_seam::uncrossed(body, ring, edges, cx) {
+        let open = host_seam::uncrossed(body, ring, edges, cx);
+        if let Some(open) = open.map_err(|e| refused(e, g.tips[0], cx))? {
             let Some(g) = groove(&open.body, edges) else {
                 return Ok(None);
             };
