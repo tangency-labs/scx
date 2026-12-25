@@ -7,14 +7,14 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{BlendOptions, Blended, InsertError};
+use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 
-use crate::sc::b5::round_ask;
+use crate::sc::b5::{chamfer_ask, round_ask};
 use crate::sc::{block, cut, edge_at, frame, mm, sound, union, vol, with_cx};
 
 /// The two pieces of the foot.
@@ -42,13 +42,22 @@ fn blended(
     size: f64,
     proofs: Proofs,
 ) -> Result<Blended, InsertError> {
+    asked(body, at, |edges| round_ask(edges, size), proofs)
+}
+
+fn asked(
+    body: &Brep,
+    at: &[[f64; 3]],
+    ask: impl Fn(Vec<EdgeId>) -> BlendAsk,
+    proofs: Proofs,
+) -> Result<Blended, InsertError> {
     let settings = Settings::new().with_proofs(proofs);
     let doc = Document::default();
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let edges = at.iter().map(|p| edge_at(body, *p)).collect();
     scx_blend::blend_with(
         body,
-        &[round_ask(edges, size)],
+        &[ask(edges)],
         &BlendOptions::default(),
         &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
     )
@@ -83,4 +92,72 @@ fn a_foots_round_ends_on_the_bore_the_short_way_wherever_its_seam_lies() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The bore's own seam where the foot parts it in two and the blend fills the corner over both
+/// its feet (rows PF9222, PF9223). The seam's line, `sin(seam)` up the bore's section, runs
+/// between the feet under the blend, or out of a round's hollow and back in. Under it the seam
+/// is one edge, so the body has the faces, edges and vertices of the same blend with the seam
+/// below the foot, which nothing parts; crossed twice, the end is three edges and the seam two.
+/// Expected volumes: the integral over the blend's section of 60 less the bore's chord there.
+#[test]
+fn a_blend_that_covers_both_feet_of_a_bores_seam_builds_whole_or_in_three() {
+    let counts = |b: &Brep| [b.faces().count(), b.edges().count(), b.vertices().count()];
+    let mut wrong = Vec::new();
+    for (lean, off, round, size, seam, twice, expected) in [
+        (45.0, 0.3, true, 0.5, 0.4, false, 3.119_587),
+        (45.0, 0.3, false, 0.5, 0.4, false, 7.277_666),
+        (45.0, 0.3, true, 0.85, 2.5, true, 9.033_494),
+        (45.0, 0.3, false, 1.0, 2.5, false, 29.306_666),
+        (30.0, 0.2, false, 1.0, 2.5, false, 29.198_220),
+    ] {
+        let ask = |edges| {
+            if round {
+                round_ask(edges, size)
+            } else {
+                chamfer_ask(edges, size)
+            }
+        };
+        let body = bored_foot(lean, off, seam);
+        let clear = bored_foot(lean, off, -0.7);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("{proofs:?} lean {lean} seam {seam} round {round} size {size}");
+            let done = match asked(&body, &PICKS, ask, proofs) {
+                Ok(done) => done.done.body,
+                Err(e) => {
+                    wrong.push(format!("{case}: {e:?}"));
+                    continue;
+                }
+            };
+            sound(&case, &done);
+            let gave = vol(&done) - vol(&body);
+            if (gave - expected).abs() > 1e-5 {
+                wrong.push(format!("{case}: gave {gave}, not {expected}"));
+            }
+            let plain = asked(&clear, &PICKS, ask, proofs).unwrap().done.body;
+            let [f, e, v] = counts(&plain);
+            let more = usize::from(twice);
+            if counts(&done) != [f, e + 3 * more, v + 2 * more] {
+                wrong.push(format!(
+                    "{case}: {:?} beside {:?}",
+                    counts(&done),
+                    [f, e, v]
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same on nets: the bore's wall is a net bounded by its seam, whose end corner stands a
+/// rounding past the net's own range. Asked there, the bore's end read as outside the wall and
+/// the blend as having used the wall up.
+#[test]
+fn a_blend_over_both_feet_of_a_bores_seam_builds_on_nets() {
+    let body = bored_foot(45.0, 0.2, 0.338_784);
+    let net = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let done = asked(&net, &PICKS, |e| chamfer_ask(e, 0.3), Proofs::Sample).unwrap();
+    sound("nets", &done.done.body);
+    let gave = vol(&done.done.body) - vol(&net);
+    assert!((gave - 2.613_802).abs() < 1e-5, "gave {gave}");
 }

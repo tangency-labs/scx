@@ -204,6 +204,7 @@ mod run_on;
 mod runout;
 mod saddle_mitre;
 mod seam_pieces;
+mod seam_through;
 mod set_aside;
 mod setback;
 mod short_box;

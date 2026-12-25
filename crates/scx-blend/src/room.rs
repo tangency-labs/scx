@@ -112,6 +112,7 @@ use scx_check::{CheckError, Finding, Undecided, Why};
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{DecisionSite, Owed};
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -601,7 +602,6 @@ fn swallowed(
         uses.filter(|u| u.edge == e).count()
     };
     let seam = |e: EdgeId| uses_of(e) == 2 && !scx_brep::seam::is_slit(&rec.surface, &rec.loops, e);
-    let domain = face.surface().domain();
     for l in &rest {
         // loops that bound a region only with another (two rings of a tube with no seam) are
         // asked with every loop but this one
@@ -618,7 +618,8 @@ fn swallowed(
                 UseGeom::Point(p) => (*p, None),
             };
             let ats = (i == 0).then_some(start).into_iter().chain(middle);
-            for at in ats.map(|at| domain.held(at)) {
+            for at in ats {
+                let at = held(&face.surface().domain(), at);
                 let side = by_blend
                     .contains_uv(at)
                     .or_else(|| with_others.contains_uv(at));
@@ -631,6 +632,16 @@ fn swallowed(
         }
     }
     Ok(false)
+}
+
+/// `at`, a point of a face's own loop, held in the bounded ends of its surface's domain: a
+/// loop along a net's side may stand past it by a rounding, where every point reads as outside.
+fn held(domain: &UvDomain, at: Point2) -> Point2 {
+    let hold = |d: &ParamDomain, x: f64| match d {
+        ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
+        _ => x,
+    };
+    Point2::new(hold(&domain.u, at.x), hold(&domain.v, at.y))
 }
 
 /// Whether `p` lies within `zone` of an edge between one of `loops` and a face of `new`.

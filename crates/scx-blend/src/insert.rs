@@ -8654,6 +8654,7 @@ pub(crate) fn ends_past_side_before_trace(
 }
 
 mod net_floor;
+mod over_feet;
 mod rim;
 mod ring;
 mod run_on_image;
@@ -21061,6 +21062,9 @@ struct Insert<'a> {
     /// for it (row `PF5718`, [`SeamCut`]). Re-ended there by its corner, it is carried across
     /// that rail; a seam met at the rails' ends is already in place.
     cut_seams: Vec<SeamCut>,
+    /// Each end that closes over the feet of the two parts of its face's own seam (row
+    /// `PF9223`, [`crate::seam_through`]).
+    over_feet: Vec<over_feet::OverFeet>,
     /// Where each seam ending on a chain leaves the strip the chain takes (row `PF7074`),
     /// read over every rail before the first is written.
     exits: seam_exit::SeamExits,
@@ -22025,6 +22029,7 @@ impl<'a> Insert<'a> {
             capped: Vec::new(),
             crowded: Vec::new(),
             cut_seams: Vec::new(),
+            over_feet: Vec::new(),
             exits: seam_exit::SeamExits::default(),
             open: Vec::new(),
             continued: Vec::new(),
@@ -22300,6 +22305,7 @@ impl Insert<'_> {
                                 }
                                 chain.push(id);
                             }
+                            self.note_over_feet(*vertex, (faces, edges), &chain)?;
                             let first = chain.first().copied();
                             if spoke.is_none()
                                 && let ([a, ..], [.., b]) = (chain.as_slice(), chain.as_slice())
@@ -22765,6 +22771,7 @@ impl Insert<'_> {
                 vertex: c.key,
             });
         }
+        self.part_from_seams()?;
         // each open end's new edge on the face rolled onto and the end face (row PF1871)
         for c in self.cleared.cuts.clone() {
             spend(budget, self.stop)?;
@@ -22901,6 +22908,7 @@ impl Insert<'_> {
         for (face, pieces) in paired {
             self.close_gap_with(face, &pieces)?;
         }
+        self.join_under()?;
         // and on the rail's support, between the side edge's end and the rail's
         for x in &extended {
             let (face, on) = if x.both && taken.contains(&(x.edge, x.support.0)) {
@@ -30371,11 +30379,21 @@ impl Insert<'_> {
                 .ok_or(InsertError::Loop { face: g })?;
         }
         self.draft.remove_edge(gone);
+        let mut stays = false;
         for x in round {
-            self.reend(x, w, v, budget)?;
+            match self.seam_end_over(v, w, x) {
+                Some(over_feet::SeamEnd::Under) => stays = true,
+                Some(over_feet::SeamEnd::At(c)) => {
+                    self.reend_onto(x, w, v, Onto::Cut(c), budget)?;
+                }
+                None => self.reend(x, w, v, budget)?,
+            }
         }
-        self.pass_on(w, v);
-        self.draft.remove_vertex(w);
+        // the foot of a seam that runs on under the blend goes with the joining of its two parts
+        if !stays {
+            self.pass_on(w, v);
+            self.draft.remove_vertex(w);
+        }
         Ok(true)
     }
 
