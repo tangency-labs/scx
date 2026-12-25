@@ -9,6 +9,7 @@
 
 use scx_field::{Aabb, Error, Field, Interval, Provider, Vec3};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::{fmath::hypot, vector2d::Vec2};
 use std::collections::BTreeMap;
 
@@ -64,6 +65,16 @@ struct Envelope {
     revision: u64,
     source: Box<dyn NativeSolid>,
     clearance: f64,
+}
+
+fn kernel_error(kind: ErrorKind) -> Error {
+    match kind {
+        ErrorKind::Exhausted => Error::Limit,
+        ErrorKind::Cancelled => Error::Cancelled,
+        ErrorKind::Refused => Error::Refused,
+        ErrorKind::Defect => Error::Defect,
+        ErrorKind::Unsupported => Error::Unsupported,
+    }
 }
 
 fn finite(x: f64) -> Result<f64, Error> {

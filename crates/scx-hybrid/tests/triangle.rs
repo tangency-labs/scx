@@ -99,7 +99,7 @@ fn exact_shell_and_symbolic_ray_ties() -> Result<(), Error> {
 
 #[test]
 fn oblique_plane_at_large_translation() -> Result<(), Error> {
-    for origin in [0., 2_f64.powi(40)] {
+    for origin in [0., scx_num::fmath::powi(2., 40)] {
         let shift = |p: Vec3| p.map(|v| v + origin);
         let [a, b, c, d] = [[0.; 3], [3., 0., 0.], [0., 3., 0.], [0., 0., 3.]]
             .map(|p| Point3::from_array(shift(p)));
@@ -168,7 +168,7 @@ fn distances_and_enclosures_match_analytic_box() -> Result<(), Error> {
             for z in -1..=5 {
                 let p = [x, y, z].map(|i| f64::from(i) / 4.);
                 let q = p.map(|v| (v - 0.5).abs() - 0.5);
-                let outside = q.map(|v| v.max(0.).powi(2)).iter().sum::<f64>().sqrt();
+                let outside = q.map(|v| v.max(0.) * v.max(0.)).iter().sum::<f64>().sqrt();
                 let expected = outside + q.into_iter().fold(f64::NEG_INFINITY, f64::max).min(0.);
                 check(&cube, p, expected)?;
                 assert!(bounds.lo <= expected && expected <= bounds.hi);

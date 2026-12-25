@@ -155,6 +155,12 @@ For an explicit approximation, choose the evidence required.
   Queries are linear in triangle count. Ties and uncertain gradients may be
   undecided. The adapter does not infer the original curved surface.
 
+For a kernel caller that already established embedding and material winding,
+`scx_mesh::TriMesh::sample_shell` returns the signed interval and optional unit
+normal directly. For individual faces, `scx_algo::geom::triangle` exposes
+`distance`, `segment_distance` and `crossing_x`. Only the field adapter needs
+a revision, a registration and a width limit to select a scalar sample.
+
 See the [round-trip measurements](../../docs/research/113-field-body-round-trip.md)
 and [executable examples](tests/body.rs). These APIs are prototypes outside
 the client results epoch. Preserve the original SCXF and source revisions.

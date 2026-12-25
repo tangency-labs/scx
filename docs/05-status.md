@@ -1488,5 +1488,7 @@ entity):
 
 Draft for review. Revisioned triangle queries, native replay of selected solid
 expressions and measured preview reconstruction are exercised in
-`scx-hybrid/tests`. [Research 113](research/113-field-body-round-trip.md)
+`scx-hybrid/tests`. Kernel callers can use `TriMesh::sample_shell` directly.
+Mesh fitting and the oracle use the same triangle distances in `scx-algo`
+and rounded enclosures in `scx-num`. [Research 113](research/113-field-body-round-trip.md)
 records limits and measurements. No client body path has been enabled.

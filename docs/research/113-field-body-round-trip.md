@@ -13,7 +13,39 @@ Prototype for review, 2026-12-24. All coordinates and distances are in mm.
 
 The addition is rounded up. The fit request reserves the larger extraction term and rounds the remaining allowance down. The second inequality only covers the supplied domain. Both inequalities require the signed-distance and enclosure assumptions of `scx_field_mesh::BoundedMesh`. Neither proves equal topology. Subsequent Booleans require their own analysis, especially near tangencies.
 
+## Shared geometry
+
+**Read.** The mesh fit and the shell oracle both use `scx_algo::geom::triangle`.
+The distance calculation starts from the supplied coordinates. Forming
+`Ivl::from(x - y)` would drop the residual of a rounded subtraction. For
+example, 2⁵⁴ − 1 lies between two consecutive binary64 numbers.
+`scx_num::interval::Ivl::difference` keeps both endpoints in that case and
+keeps a point interval when subtraction is exact. The minimum over faces
+takes the minimum of each endpoint independently.
+
+The faceted reconstruction and the oracle share a positive X ray classifier.
+It checks exact boundary membership first, including triangles parallel to the
+ray. The projected query then moves by (ε, ε²) symbolically. In a tie the two
+coefficients of the determinant select a side without a numerical tolerance.
+Reconstruction counts oriented crossings. The oracle uses parity. A possible
+nearest-face tie loses the normal even when the signed interval is usable.
+
+`scx_mesh::TriMesh::sample_shell` assumes a nondegenerate embedded boundary
+with material winding. The hybrid adapter audits its single shell once,
+binds a revision and applies the scalar width limit. For a cell it expands
+the signed interval using `Extent3d::radius_upper` about the actual floating
+sample point. Halving the mathematical diagonal can understate that radius
+when the midpoint rounds to an endpoint.
+
 ## Reproduction and results
+
+**Measured.** Run `cargo test -p scx-algo --lib geom::triangle` and
+`cargo test -p scx-mesh --lib query::tests`. At each of 243 points above,
+on and below a 2 mm square, both diagonal splits enclosed the analytic
+distance with interval width below 10⁻¹⁰ mm. A tetrahedral cavity in a
+second tetrahedron gave −0.25 mm on the material side and +0.25 mm in
+the void, with both normals directed into the cavity. This last check uses
+the mesh API directly. The field registration still accepts one shell.
 
 **Measured.** Run `cargo test -p scx-hybrid --test body -- --nocapture` and `cargo test -p scx-hybrid --test triangle`. The measurements below used the default document and the unoptimized Windows build on Rust 1.100.0. Work counts are deterministic budget units for the named path. They do not measure time.
 

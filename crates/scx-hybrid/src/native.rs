@@ -3,6 +3,7 @@
 //! point inversions. Cell bounds use only conservative geometric enclosures.
 mod primitive;
 mod support;
+use crate::kernel_error;
 use crate::{NativeSolid, finite, point};
 use primitive::Primitive;
 use scx_bodyq::{
@@ -13,7 +14,6 @@ use scx_brep::{Brep, Document, Entity, Face, FaceId, FaceSide, UvSide};
 use scx_field::{Aabb, Error, Interval, Vec3};
 use scx_field_eval::Answer;
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
 use scx_num::fmath::hypot;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
@@ -46,16 +46,6 @@ pub struct BrepSolid {
 
 fn query_error(err: BodyqError) -> Error {
     kernel_error(err.kind())
-}
-
-fn kernel_error(kind: ErrorKind) -> Error {
-    match kind {
-        ErrorKind::Exhausted => Error::Limit,
-        ErrorKind::Cancelled => Error::Cancelled,
-        ErrorKind::Refused => Error::Refused,
-        ErrorKind::Defect => Error::Defect,
-        ErrorKind::Unsupported => Error::Unsupported,
-    }
 }
 
 impl BrepSolid {
