@@ -246,21 +246,21 @@ fn check_empty(
     cx: &mut Cx<'_>,
 ) -> Result<(), BooleanError> {
     if done.body.faces().next().is_none() {
-        let spent = cx
-            .own_budget(|budget, cx| {
-                refute_empty(
-                    a,
-                    b,
-                    op,
-                    opened_whole(done),
-                    cx.settings.proofs,
-                    budget,
-                    cx.stop,
-                )?;
-                Ok::<_, BooleanError>(budget.used())
-            })
-            .inspect_err(|_| cx.scratch.note_unreported(done.report.work))?;
-        done.report.work = done.report.work.saturating_add(spent);
+        done.report.work = cx.own_budget(|budget, cx| {
+            // Combine and its witness check share one allowance.
+            // On failure own_budget records the whole debit once.
+            budget.charge(done.report.work)?;
+            refute_empty(
+                a,
+                b,
+                op,
+                opened_whole(done),
+                cx.settings.proofs,
+                budget,
+                cx.stop,
+            )?;
+            Ok::<_, BooleanError>(budget.used())
+        })?;
     }
     Ok(())
 }
