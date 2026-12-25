@@ -4046,6 +4046,45 @@ fn seam_through(
             across.push((e, vs, p, q));
         }
     }
+    // The parameter the piece `e` runs along the seam at: where the two faces place it at one side
+    // of the seam, a period of one face's chart from the other's (PF8328), its uses are not apart,
+    // and it lies on the surface's own seam line all the same. A seam piece runs at one place in the
+    // parameter its uses lie apart along; a piece across it (a band's parallel through the kept
+    // seam's end, its uses a period apart only as the two faces place it) is an edge inside.
+    let seam_of = |p: At, q: At| {
+        apart(p, q)
+            .or_else(|| on_line(p))
+            .filter(|&along| iso(p, along))
+    };
+    let own = seam_at.clone();
+    // Whether the seam run on from the vertex `v` by the piece `e` comes to the group's boundary,
+    // through however many pieces it is cut in: a cut inside it is the same seam.
+    let to_boundary = |e: EdgeId, v: VertexId, along: bool| {
+        let (mut e, mut v, mut gone) = (e, v, BTreeSet::from([e]));
+        loop {
+            let Some((_, vs, _, _)) = across.iter().find(|(x, ..)| *x == e) else {
+                return false;
+            };
+            let Some(&far) = vs.iter().find(|&&w| w != v) else {
+                return false;
+            };
+            if bounded.contains(&far) {
+                return true;
+            }
+            // a pole ends a seam, and one of the group's kept seams goes on from its own end
+            if poles.contains(&far) || own.contains(&(far, along)) {
+                return false;
+            }
+            let on = across.iter().find(|(x, ws, p, q)| {
+                !gone.contains(x) && ws.contains(&far) && seam_of(*p, *q) == Some(along)
+            });
+            let Some(&(next, ..)) = on else {
+                return false;
+            };
+            gone.insert(next);
+            (e, v) = (next, far);
+        }
+    };
     let mut through = BTreeSet::new();
     let mut read: BTreeMap<EdgeId, Option<bool>> = BTreeMap::new();
     loop {
@@ -4058,27 +4097,14 @@ fn seam_through(
             {
                 continue;
             }
-            // Where the two faces place the piece at one side of the seam, a period of one face's
-            // chart from the other's (PF8328), its uses are not apart: it lies on the surface's own
-            // seam line all the same.
-            let along = *read
-                .entry(e)
-                .or_insert_with(|| apart(p, q).or_else(|| on_line(p)));
-            let Some(along) = along else {
+            let Some(along) = *read.entry(e).or_insert_with(|| seam_of(p, q)) else {
                 continue;
             };
-            // A seam piece runs along the seam, at one place in the parameter its uses lie
-            // apart along; a piece across it (a band's parallel through the kept seam's end,
-            // its uses a period apart only as the two faces place it) is an edge inside.
-            if !iso(p, along) {
-                continue;
-            }
             // Kept only where the seam would end inside the merged face without it: run on from
             // the boundary to the boundary it would be a slit there, however the two faces' charts
-            // place it.
+            // place it and however many pieces it is in.
             let beside = apart(p, q).is_none();
-            let slit =
-                |v| bounded.contains(&v) && (beside || vs.iter().all(|w| bounded.contains(w)));
+            let slit = |v| bounded.contains(&v) && (beside || to_boundary(e, v, along));
             if vs
                 .iter()
                 .any(|&v| seam_at.contains(&(v, along)) && !slit(v))

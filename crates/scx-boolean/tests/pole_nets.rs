@@ -14,7 +14,7 @@ use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Findings, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -175,7 +175,8 @@ fn the_volume_of_a_joined_ball_is_enclosed_in_few_cells() {
 /// parts two faces of the ball's outside that become one, and goes with them: kept, it was a slit,
 /// and the pole's vertex no manifold one. The ball as itself and as its net, whose face beside
 /// the seam stays one of its own: its counts are not asked. The volume the two share is an
-/// integral's.
+/// integral's. With the piece itself cut at two places it is the same run from the pole to the
+/// bottom, and goes whole (t2 1288T).
 #[test]
 fn a_seam_piece_from_the_pole_to_the_boundary_is_not_kept_as_a_slit() {
     let doc = Document::default();
@@ -188,11 +189,19 @@ fn a_seam_piece_from_the_pole_to_the_boundary_is_not_kept_as_a_slit() {
     let middle = Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::Y).unwrap();
     let ball = sphere(&middle, mm(1.0), &doc).unwrap().body;
     let net = scx_bodyq::nurbs_twin(&ball, &[]).unwrap().body;
+    // the piece, about 0.01 long, in one and in three
+    let [cut_ball_seam, cut_net_seam] =
+        [&ball, &net].map(|b| seam_cut_from(b, Point3::new(0.0, 0.0, 0.0), [0.006, 0.003]));
     let (own, shared) = (4.0 * PI / 3.0, 1.043_960_170_6);
     let both = 8.0 + own - shared;
     let mut bad = Vec::new();
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        for (kind, ball) in [("ball", &ball), ("net", &net)] {
+        for (kind, ball) in [
+            ("ball", &ball),
+            ("net", &net),
+            ("cut ball", &cut_ball_seam),
+            ("cut net", &cut_net_seam),
+        ] {
             for (name, a, b, how, want, counts) in [
                 ("cube + ball", &cube, ball, BooleanOp::Union, both, (7, 18)),
                 ("ball + cube", ball, &cube, BooleanOp::Union, both, (7, 18)),
@@ -218,7 +227,7 @@ fn a_seam_piece_from_the_pole_to_the_boundary_is_not_kept_as_a_slit() {
                     (right, (got.faces().count(), got.edges().count()))
                 });
                 let right = match &got {
-                    Ok((volume, found)) => *volume && (kind == "net" || *found == counts),
+                    Ok((volume, found)) => *volume && (kind != "ball" || *found == counts),
                     Err(_) => false,
                 };
                 if !right {
@@ -230,4 +239,85 @@ fn a_seam_piece_from_the_pole_to_the_boundary_is_not_kept_as_a_slit() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// `body` with the edge a face runs over its own seam at cut at these distances from its end `from`,
+/// the farthest first.
+fn seam_cut_from(body: &Brep, from: Point3, at: [f64; 2]) -> Brep {
+    let seam = body.edges().find(|e| {
+        let faces: Vec<_> = e.fins().map(|f| f.face).collect();
+        faces.len() == 2 && faces[0] == faces[1]
+    });
+    let seam = seam.unwrap();
+    let EdgeShape::Curve { curve, interval } = seam.shape() else {
+        panic!("the seam has no curve");
+    };
+    let far = |t: f64| (curve.point(t) - from).length();
+    let up = far(interval.min()) < far(interval.max());
+    let mut ts = at.map(|d| {
+        let (mut near, mut off) = (interval.min(), interval.max());
+        if !up {
+            (near, off) = (off, near);
+        }
+        assert!(far(near) < 1e-9 && far(off) > d);
+        for _ in 0..60 {
+            let t = 0.5 * (near + off);
+            if far(t) < d {
+                near = t;
+            } else {
+                off = t;
+            }
+        }
+        near
+    });
+    // from the far end, so that the edge keeps its start
+    ts.sort_by(|a, b| b.total_cmp(a));
+    let mut draft = body.edit();
+    for t in ts {
+        draft.split_edge(seam.id(), t).unwrap();
+    }
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// `body` with each edge a face runs over its own seam at cut in `n` alike, and how many cuts.
+fn seam_in_pieces(body: &Brep, n: u32) -> (Brep, usize) {
+    let mut draft = body.edit();
+    let mut cuts = 0;
+    for e in body.edges() {
+        let faces: Vec<_> = e.fins().map(|f| f.face).collect();
+        let EdgeShape::Curve { interval, .. } = e.shape() else {
+            continue;
+        };
+        if faces.len() != 2 || faces[0] != faces[1] {
+            continue;
+        }
+        // from the far end, so that the edge keeps its start
+        for i in (1..n).rev() {
+            let t = interval.min() + interval.length() * f64::from(i) / f64::from(n);
+            draft.split_edge(e.id(), t).unwrap();
+            cuts += 1;
+        }
+    }
+    (draft.finish(&Document::default()).unwrap().0, cuts)
+}
+
+/// t2 1288T: where the seam is one edge or is cut at places inside the pieces the join leaves of
+/// it, the join is the same solid, clean under the Full check, on balls and on their nets: a run of
+/// seam from the merged face's boundary to its boundary is a slit in however many pieces.
+#[test]
+fn balls_join_alike_with_their_seams_in_pieces() {
+    let mut failed = Vec::new();
+    for i in 0..TURNS.len() {
+        for (name, x, y) in joins(i, Proofs::Sample) {
+            for n in [1, 8, 15] {
+                let ((x, cx), (y, cy)) = (seam_in_pieces(&x, n), seam_in_pieces(&y, n));
+                assert!(n == 1 || cx + cy > 0, "{name}: no seam");
+                match joined(&x, &y, BooleanOp::Union, Proofs::Sample) {
+                    Ok(got) => right(&got, i, &format!("{name} in {n}")),
+                    Err(e) => failed.push(format!("{name} in {n}: {e}")),
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
