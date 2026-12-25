@@ -8,6 +8,8 @@ publish.workspace = true
 description = "Revisioned closed solids for external field queries"
 
 [dependencies]
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-field = { path = "../scx-field" }
 scx-field-eval = { path = "../scx-field-eval" }
 scx-field-mesh = { path = "../scx-field-mesh" }
@@ -16,6 +18,8 @@ scx-bodyq = { path = "../scx-bodyq" }
 scx-brep = { path = "../scx-brep" }
 
 [dev-dependencies]
+scx-step = { path = "../scx-step" }
+scx-p21 = { path = "../scx-p21" }
 scx-make = { path = "../scx-make" }
 scx-planar = { path = "../scx-planar" }
 

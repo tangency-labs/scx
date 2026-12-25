@@ -117,3 +117,13 @@ using its distance as a numerical minimum. An upper estimate alone cannot
 establish clearance. For a signed result use `distance_at`, which can return
 `Answer::Undecided`. Box callers can use `Aabb::from_points` and `corners`.
 The prototype field arrays remain available for packed evaluation.
+
+## Field to NURBS prototype
+
+Use `scx_field_mesh::sheet::height_sheet` for a certified height graph over
+an XY rectangle. Pass the returned sheet to `scx_hybrid::quilt::quilt`
+with a separate vertical error allowance. Both stages use the caller's
+budget and stop token. The result is an open, C1 biquadratic surface.
+Read [the proof and limits](../../docs/research/114-graph-quilt.md).
+Run `cargo run -p scx-hybrid --example quilt_step -- saddle.step` to
+write a checked STEP example to a new file.

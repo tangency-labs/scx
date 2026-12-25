@@ -589,7 +589,11 @@ dependencies = [
  "scx-field-mesh",
  "scx-make",
  "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-p21",
  "scx-planar",
+ "scx-step",
 ]
 
 [[package]]
