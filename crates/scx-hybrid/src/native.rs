@@ -201,6 +201,28 @@ impl BrepSolid {
                 {
                     continue;
                 }
+            }
+            if matches!(
+                face.surface(),
+                scx_surface::Surface::Sphere(_) | scx_surface::Surface::Nurbs(_)
+            ) {
+                for _ in face.uses() {
+                    scx_field::charge(budget, stop, 1)?;
+                }
+                let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
+                if exterior
+                    && let Some(upper) = support::upper(p, hit, zone, rim)
+                    && scx_bodyq::excludes_interior_minimum(
+                        face,
+                        p,
+                        Length::from_mm(upper),
+                        budget,
+                        stop,
+                    )
+                    .map_err(query_error)?
+                {
+                    continue;
+                }
                 return Ok(false);
             }
             let gap = match outward_plane(&self.body, id) {

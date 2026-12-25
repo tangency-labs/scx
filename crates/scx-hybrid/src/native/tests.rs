@@ -502,18 +502,12 @@ fn clipped_spherical_wall_cannot_supply_its_missing_pole() -> Result<(), Error> 
     // The same great circle extends beyond the pocket. A foot in that
     // missing arc cannot prove a zero or be substituted for the rim.
     let p = [5.2, 4., 8.6];
-    match solid.query(p, &mut work, &stop) {
-        Ok(d) => assert!((d - hypot(3_f64.sqrt() - 1.2, 0.6)).abs() < 1e-10),
-        Err(Error::Unknown) => (),
-        Err(e) => return Err(e),
-    }
+    let d = solid.query(p, &mut work, &stop)?;
+    assert!((d - hypot(3_f64.sqrt() - 1.2, 0.6)).abs() < 1e-10);
     // The rim circle has radius sqrt(3) at z=8. The missing pole
-    // at z=9 is 2 mm from it. Accept an undecided inversion.
-    match solid.query([4., 4., 9.], &mut work, &stop) {
-        Ok(d) => assert!((d - 2.).abs() < 1e-10),
-        Err(Error::Unknown) => (),
-        Err(e) => return Err(e),
-    }
+    // at z=9 is 2 mm from it.
+    let d = solid.query([4., 4., 9.], &mut work, &stop)?;
+    assert!((d - 2.).abs() < 1e-10);
     Ok(())
 }
 

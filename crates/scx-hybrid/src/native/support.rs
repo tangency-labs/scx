@@ -98,9 +98,13 @@ pub(super) fn radial_edge(
 // Recompute an upper endpoint for distance to the *other* witness from
 // its coordinates, also retaining the kernel's distance if larger.
 pub(super) fn farther(gap: Ivl, p: Point3, hit: &Nearest, zone: f64, rim: f64) -> bool {
+    gap.is_finite() && upper(p, hit, zone, rim).is_some_and(|limit| gap.mig() > limit)
+}
+
+pub(super) fn upper(p: Point3, hit: &Nearest, zone: f64, rim: f64) -> Option<f64> {
     let witness = norm(offset(p, hit.point));
     let limit = Ivl::from(witness.hi.max(hit.distance.mm()))
         .add_ulp(Ivl::from(zone))
         .add_ulp(Ivl::from(rim));
-    gap.is_finite() && witness.is_finite() && limit.is_finite() && gap.mig() > limit.hi
+    (witness.is_finite() && limit.is_finite()).then_some(limit.hi)
 }
