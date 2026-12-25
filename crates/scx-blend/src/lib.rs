@@ -281,6 +281,7 @@ pub use mixed::{
 };
 pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{NoRoomWhy, OverflowPlan, Roll, RollWhy, SeamsHeld, WallCause, plan_overflow};
+pub use past_opening::lone_piece::BesideWhy;
 pub use past_voids::Voids;
 pub use patched_corners::{
     BlendPatched, CornerPatch, CornerPatchSpec, JumpBasis, PatchedError, ReportedJump, ShortCorner,

@@ -8916,3 +8916,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): `NoRoom` at 0.5 and 5 on the whole joint and at 2 on either half.
 - scx: builds them, sampled to within the fit's 5e-6 mm over the round's area (3.1e-5 to 1.2e-4 mm3 out at 5) and proved 7e-9 mm3 out at 5.
 - Row: none (scx right; PF9555 and PF9556 are scx's own refusals of it). Evidence: crates/scx-blend/tests/smooth_point_vertex.rs.
+
+### `blend-of-one-piece-beside-an-opening-ends-square`
+
+**An opening parts an edge and one of its pieces is blended wider than the opening: the blend ends square at the pick's end, or is refused, and a thin fin is left beside the opening.**
+
+- Input: the shelf of scx-blend `pin_c28_run_out.rs` (`bored_step`), its foot parted by a leaning bore of radius 3 that reaches 1.35 past it, one piece rounded 1.5. Also a box 60 x 30 x 20 with a bore of radius 0.602 through the middle of its top front edge, leaning 20 degrees, one piece rounded or chamfered 1.3; and the case lab's `step_edge_pocket`, `spans` one.
+- Truth: every line of the blend along the edge runs on to the opening's wall, or, where it passes beside the opening, to the plane halfway through the wall's gap. The section's integral of that length: 8.734326 on the shelf; 10.703090 (round) and 24.992516 (chamfer) on the box; 2.050826 in the pocket case.
+- solidcore (d917cbe37f): 8.509562 on the shelf and 1.967757 in the pocket case, the plain prism up to the pick's end; the box, and the pocket case's spline copy, are refused (`TooLarge`). It never builds the rest of the blend.
+- scx: 8.734326, 10.703090, 24.992516 and 2.050826 (`one_piece_past_opening.rs`, `pin_c28_run_out.rs`).
+- Row: none (scx right, PF7443; Brett's D161).

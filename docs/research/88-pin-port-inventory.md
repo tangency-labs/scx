@@ -170788,3 +170788,33 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
 - Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+
+
+## PF7443 slice 2 as built (12-25): one piece of a parted edge, blended wider than the opening
+
+Brett's D161: a blend of one piece ends on the opening's wall, and only the part of it that passes beside the opening
+ends in one flat face. The piece past the opening is not blended. `past_opening/lone_piece.rs`; the pin ends square or
+refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
+
+- **Decided before the blend**, from the wall. The flat's plane halves the gap: for a cylinder it holds the axis and
+  is square to `e - (a.e) a`; for a cone it passes through the apex, `(cos^2 h e - (a.e) a) . (x - O) = 0`; a flat
+  wall's is its own. A corner of a polygon about the section past one of the wall's two touching planes says that
+  the blend passes beside. Where it does not, the ordinary blend answers.
+- **Built** by filling the opening, cutting a thin notch on the plane, blending the edge up to it, putting back what the
+  notch took and cutting the opening again. The filling stops half the blend's size past what the blend reaches, so
+  the far rim is not touched. No other route is tried after it.
+- **A cone that gives way to a bore** is filled with it where the hole is square to the edge: one plane halves both.
+- **Refused by name** (`InsertError::BesideOpening`): another bore, a boss, a rib or a thin wall where the flat would
+  lie (`Crowded`); a floor or a wall the plane does not halve within the blend, with the largest size that fits
+  (`WallEnds`); the two pieces ending on two curved walls (`TwoWalls`).
+- **Left to the ordinary blend**, which is also decided before it: an opening something stands in (a loose chip, an arm,
+  a rib). As in the pin, that blend runs up to the wall where nothing is in its way, and ends square at the pick's end
+  where something is. A sphere, torus or free-form wall, and picks of different sizes, are left to it too.
+- **No free end at an opening**, so the ordinary blend's: an end where another picked edge ends too (a corner, pin case
+  10876 and `pt-341ca86fce90dddb`); a wall the edge's line runs into the material of (a hump, a ridge, a leaning end
+  wall); a round wall that bulges (the valley between two bars, `pt-6593a05fa998eed9`: refused with the size that fits);
+  and a rail that only touches the wall.
+- **Spline faces** go on the surfaces they are proved to be. A bore that leans has a rim whose spline moves too far
+  for that, and is refused by name.
+- A direct end on the plane inside the blend was weighed: it needs a leaning cap, both rails missing, a wall split by
+  its seam and rewritten side faces, in `geom.rs` and `insert.rs`.

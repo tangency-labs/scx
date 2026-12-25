@@ -373,6 +373,8 @@ pub(crate) fn carried(
             picked: &picked,
             plans: &plans,
             columns,
+            notches: &[],
+            near: 0.0,
             retry: false,
             parted: false,
             clear: true,
@@ -1368,6 +1370,9 @@ fn column_of(body: &Brep, p: &Pass, reach: f64, near: f64, cx: &Cx<'_>) -> Optio
         tolerance: near,
         walls: vec![p.face],
         both: true,
+        caps: Vec::new(),
+        rest: Vec::new(),
+        gives: Vec::new(),
     })
 }
 

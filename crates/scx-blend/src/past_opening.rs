@@ -66,6 +66,7 @@ use crate::insert::{Blended, InsertError, MadeFace};
 use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size};
 
+pub(crate) mod lone_piece;
 pub(crate) mod past_bevel;
 pub(crate) mod past_face;
 
@@ -103,7 +104,12 @@ impl Quadric {
     /// The face's surface, exactly a plane, cylinder or cone (the pin's
     /// `exact_implicit_of`); `None` for another kind.
     fn of(body: &Brep, f: FaceId) -> Option<Self> {
-        Some(match body.face(f)?.surface() {
+        Self::from_surface(body.face(f)?.surface())
+    }
+
+    /// [`Self::of`] a surface.
+    fn from_surface(s: &Surface) -> Option<Self> {
+        Some(match s {
             Surface::Plane(p) => Self::Plane {
                 origin: p.frame().origin(),
                 normal: p.frame().z().into(),
@@ -353,6 +359,13 @@ struct PastOpening {
     /// Whether the fill is the column within both faces' material (a convex round, whose part
     /// is what lies behind both faces); else within either face's (a concave round's).
     both: bool,
+    /// Where the column stops within the opening, short of the rest of its wall: a point of each
+    /// such end and the wall's axis (row PF7443).
+    caps: Vec<(Point3, Vec3)>,
+    /// The opening's faces the wall gives way to farther in, not filled by this column.
+    rest: Vec<FaceId>,
+    /// Where it does, as [`Self::caps`].
+    gives: Vec<(Point3, Vec3)>,
 }
 
 /// A step's answer: `None` where it gives nothing (the refusal stands).
@@ -948,6 +961,9 @@ fn plan_at(
             tolerance: near,
             walls: vec![wall],
             both: false,
+            caps: Vec::new(),
+            rest: Vec::new(),
+            gives: Vec::new(),
         };
         if found.is_some() {
             // two floors: which opening the round runs into is not decided
@@ -1400,6 +1416,9 @@ fn plan_over_at(
         tolerance: near,
         walls: walls.to_vec(),
         both,
+        caps: Vec::new(),
+        rest: Vec::new(),
+        gives: Vec::new(),
     })
 }
 
@@ -1579,6 +1598,68 @@ pub(crate) fn parted_picks(
         }
     }
     Ok(None)
+}
+
+/// Whether nothing of the part is seen to stand in the opening of the wall
+/// `(origin, axis, radius, tan)` between the two `ends` of the edge's pieces, within [`MARGIN`]
+/// of the blend's `reach`: no edge comes inside the wall there, read at its ends, its middle and
+/// its point nearest the gap's middle; one not read counts as standing there. It only chooses
+/// who answers: that each filling is empty is proved by a Boolean ([`columns`]), and one that is
+/// not is a refusal by name. `level` leaves out the edges square to the axis: a floor's, whole or
+/// cut by the part's side, or a narrower wall's farther in. What stands there has others.
+fn looks_clear(
+    body: &Brep,
+    (origin, axis, radius, tan): (Point3, Vec3, f64, f64),
+    [a, b]: [Point3; 2],
+    (reach, near): (f64, f64),
+    level: bool,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let gap = b - a;
+    let mid = a + gap * 0.5;
+    let within = 0.5 * gap.length() + MARGIN * reach;
+    // how far off the axis, and along it
+    let about = |p: Point3| ((p - origin).cross(axis).length(), (p - origin).dot(axis));
+    let stands = |p: Point3| {
+        let (off, along) = about(p);
+        p.distance(mid) <= within && off < radius + tan * along - near
+    };
+    let mut budget = cx.budget();
+    let mut clear = Ok(true);
+    for e in body.edges() {
+        let read: Vec<Point3> = e
+            .ends()
+            .into_iter()
+            .filter_map(|v| body.vertex(v))
+            .map(scx_brep::Vertex::point)
+            .chain(edge_middle(body, e.id()))
+            .collect();
+        if level
+            && let Some((_, along)) = read.first().map(|p| about(*p))
+            && read.iter().all(|p| (about(*p).1 - along).abs() <= near)
+        {
+            continue;
+        }
+        if read.into_iter().any(stands) {
+            clear = Ok(false);
+            break;
+        }
+        match closest_to_point(body, &[], &[e.id()], mid, &mut budget, cx.stop) {
+            Ok(Some(n)) if !stands(n.point) => {}
+            Err(x) if stops(x.kind()) => {
+                clear = Err(stopped(x.kind(), cx));
+                break;
+            }
+            // a pole's edge has no curve; its end is read above
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => {
+                clear = Ok(false);
+                break;
+            }
+        }
+    }
+    cx.scratch.note_charged(budget.used());
+    clear
 }
 
 /// An end of a picked edge on the wall of a round opening ([`parted_picks`]).
@@ -1927,6 +2008,48 @@ fn splits_merged(
         return Ok(Some((body, Changes::default())));
     }
     Ok(draft.finish(cx.doc).ok())
+}
+
+/// `body` with the faces either side of each edge on one of the planes `caps` (a point and the
+/// normal) merged where they lie on one surface, and the curves parted at such a plane joined.
+/// `None` where nothing merges or the draft does not finish.
+fn caps_merged(
+    body: &Brep,
+    caps: &[(Point3, Vec3)],
+    near: f64,
+    cx: &Cx<'_>,
+) -> Option<(Brep, Changes)> {
+    let on = |p: Point3| caps.iter().any(|(o, n)| (p - *o).dot(*n).abs() <= near);
+    let along: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| {
+            e.ends()
+                .into_iter()
+                .all(|v| body.vertex(v).is_some_and(|v| on(v.point())))
+                && edge_middle(body, e.id()).is_some_and(on)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let at: Vec<VertexId> = body
+        .vertices()
+        .filter(|v| on(v.point()))
+        .map(scx_brep::Vertex::id)
+        .collect();
+    let mut draft = body.edit();
+    let none = std::collections::BTreeSet::new();
+    let mut any = false;
+    for e in along {
+        any |= draft.merge_faces_across(e, &none, cx.doc).is_ok();
+    }
+    if !any {
+        return None;
+    }
+    for v in at {
+        // a vertex the merge took away, or one that joins anything else, stays as it is
+        let _joined = draft.join_edges_at(v, &none, cx.doc).is_ok()
+            || draft.join_curves_at(v, cx.doc).is_ok();
+    }
+    draft.finish(cx.doc).ok()
 }
 
 /// `body` with the faces `made` merged across each edge between two of them where they lie
@@ -2304,6 +2427,8 @@ pub(crate) fn round_past_opening(
         picked: &picked,
         plans: &plans,
         columns,
+        notches: &[],
+        near: 0.0,
         retry: true,
         parted: false,
         clear: false,
@@ -2401,6 +2526,8 @@ pub(crate) fn round_over_opening(
         picked: &picked,
         plans: &plans,
         columns,
+        notches: &[],
+        near: 0.0,
         retry: false,
         parted,
         clear: false,
@@ -2548,6 +2675,10 @@ struct Made<'a> {
     plans: &'a [PastOpening],
     /// Their columns.
     columns: Vec<Column>,
+    /// The notches that end picks short on the filled part ([`lone_piece`], row PF7443).
+    notches: &'a [lone_piece::Notch],
+    /// The part's tolerance for finding the picks again where no plan names one.
+    near: f64,
     /// Whether the route is the pin's retry after the blend's refusal: each made face owes
     /// [`Owed::PinRetry`].
     retry: bool,
@@ -2819,6 +2950,8 @@ fn built(
         picked,
         plans,
         columns: cols,
+        notches,
+        near,
         retry,
         parted,
         clear,
@@ -2864,13 +2997,13 @@ fn built(
     // (row PF8082): made whole again, so that the blend cuts them where it narrows on the filled
     // part, one place an end
     let cut_at: Vec<Point3> = plain_joints(body, picked);
-    let near = cx.doc.resolution().zone().mm();
+    let zone = cx.doc.resolution().zone().mm();
     // the part's curves the fill cut at the columns' sides, joined again
     let mut on_column = Vec::new();
     let vertices: Vec<(VertexId, Point3)> =
         filled.vertices().map(|v| (v.id(), v.point())).collect();
     for (v, q) in vertices {
-        if cut_at.iter().any(|p| (*p - q).length() <= near) {
+        if cut_at.iter().any(|p| (*p - q).length() <= zone) {
             on_column.push(v);
             continue;
         }
@@ -2884,10 +3017,90 @@ fn built(
     let Some((joined, join_changes)) = join_run_on(filled, &on_column, cx) else {
         return Ok(None);
     };
-    let filled = joined;
-    let before = then(changes, join_changes, &filled);
+    let mut filled = joined;
+    let mut before = then(changes, join_changes, &filled);
+    let tolerance = plans.iter().map(|p| p.tolerance).fold(near, f64::max);
+    // the columns' own sides and tops, before a notch adds its own
+    let mut keep_off = if clear {
+        on_columns(body, &filled, &before)
+    } else {
+        Vec::new()
+    };
+    // (row PF7443) the notches that end a pick short of the piece past its opening; what each
+    // takes is put back once the blend is made
+    // perf: PF7443: two Booleans per notch here and one after the blend, on this route only
+    let mut taken = Vec::with_capacity(notches.len());
+    let mut notch_solids = Vec::with_capacity(notches.len());
+    for notch in notches {
+        let Some(solid) = notch.solid(m, cx)? else {
+            return Ok(None);
+        };
+        let Some(plug) = m.op(&filled, &solid, BooleanOp::Intersect, cx)? else {
+            return Ok(None);
+        };
+        let Some(cut) = m.op(&filled, &solid, BooleanOp::Subtract, cx)? else {
+            return Ok(None);
+        };
+        let old: Vec<FaceId> = filled
+            .faces()
+            .flat_map(|f| cut.changes.faces.kept(f.id()))
+            .collect();
+        let new: Vec<FaceId> = cut
+            .body
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|f| !old.contains(f))
+            .collect();
+        // the picked edge's faces and the wall's rim, and a flat wall itself, as they are now
+        let faces = |f: FaceId| {
+            let kept = before.faces.kept(f).into_iter();
+            kept.flat_map(|f| cut.changes.faces.kept(f))
+        };
+        let mut sides: Vec<FaceId> = faces_of(body, notch.edge)
+            .into_iter()
+            .flat_map(faces)
+            .collect();
+        // the rest of a filled opening, past its filling's end: farther along the wall than the
+        // blend goes
+        for p in plans {
+            sides.extend(p.walls.iter().flat_map(|f| faces(*f)));
+            sides.extend(p.rest.iter().flat_map(|f| faces(*f)));
+            sides.extend(cut.body.faces().map(scx_brep::Face::id).filter(|f| {
+                p.caps.iter().chain(&p.gives).any(|(o, n)| {
+                    matches!(Quadric::of(&cut.body, *f), Some(Quadric::Plane { origin, normal })
+                        if normal.cross(*n).length() <= FIND
+                            && (origin - *o).dot(*n).abs() <= tolerance)
+                })
+            }));
+        }
+        let mut flat = new.clone();
+        flat.extend(faces(notch.wall));
+        let rim: Vec<EdgeId> = body
+            .face(notch.wall)
+            .into_iter()
+            .flat_map(scx_brep::Face::loops)
+            .flat_map(scx_brep::Loop::uses)
+            .flat_map(|u| before.edges.kept(u.edge().id()))
+            .flat_map(|e| cut.changes.edges.kept(e))
+            .collect();
+        if !notch.stands_free(&flat, (&sides, &rim), &cut.body, tolerance, m, cx)? {
+            return Err(InsertError::BesideOpening {
+                edge: notch.edge,
+                wall: notch.wall,
+                why: lone_piece::BesideWhy::Crowded,
+            });
+        }
+        keep_off = keep_off
+            .into_iter()
+            .flat_map(|f| cut.changes.faces.kept(f))
+            .collect();
+        keep_off.extend(notch.others(&new, &cut.body, tolerance));
+        before = then(Some(before), cut.changes, &cut.body);
+        filled = cut.body;
+        taken.push(plug.body);
+        notch_solids.push(solid);
+    }
     // the picked edges on the filled part, and their run-on within the columns
-    let tolerance = plans.iter().map(|p| p.tolerance).fold(0.0_f64, f64::max);
     let mut at: Vec<EdgeId> = Vec::new();
     // each filled edge with the pick found on it
     let mut found_by: Vec<(EdgeId, EdgeId)> = Vec::new();
@@ -3038,26 +3251,60 @@ fn built(
         Vec::new()
     };
     // a blend that ran onto a side or the top of a column was shaped by it, not by the part
-    if clear
-        && !untouched(
-            &on_columns(body, &filled, &before),
-            &filled,
-            &done.body,
-            &done.changes,
-        )
-    {
+    if clear && !untouched(&keep_off, &filled, &done.body, &done.changes) {
         return Ok(None);
     }
     let mut changes = before.clone().then(done.changes, &done.body, |o| o);
     // the openings cut again
     let mut out = done.body;
     let mut cuts: Option<Changes> = None;
+    // what the notches took, put back: the part's own faces and edges whole again
+    for plug in &taken {
+        let Some(joined) = m.op(&out, plug, BooleanOp::Union, cx)? else {
+            return Ok(None);
+        };
+        cuts = Some(then(cuts, joined.changes, &joined.body));
+        out = joined.body;
+    }
+    if !taken.is_empty() {
+        let Some((merged, merge_changes)) = splits_merged(out, &notch_solids, m, cx)? else {
+            return Ok(None);
+        };
+        cuts = Some(then(cuts, merge_changes, &merged));
+        let mut on_notch = Vec::new();
+        for (v, q) in merged
+            .vertices()
+            .map(|v| (v.id(), v.point()))
+            .collect::<Vec<_>>()
+        {
+            for solid in &notch_solids {
+                if m.class(solid, q, cx)?.is_some_and(|c| c != OUTSIDE) {
+                    on_notch.push(v);
+                    break;
+                }
+            }
+        }
+        let Some((joined, join_changes)) = join_run_on(merged, &on_notch, cx) else {
+            return Ok(None);
+        };
+        cuts = Some(then(cuts, join_changes, &joined));
+        out = joined;
+    }
     for tool in &tools {
         let Some(cut) = m.op(&out, tool, BooleanOp::Subtract, cx)? else {
             return Ok(None);
         };
         cuts = Some(then(cuts, cut.changes, &cut.body));
         out = cut.body;
+    }
+    // (row PF7443) the wall either side of a column's end within the opening, one face again, and
+    // its seam and rims whole
+    let caps: Vec<(Point3, Vec3)> = plans.iter().flat_map(|p| p.caps.clone()).collect();
+    if !caps.is_empty()
+        && let Some((merged, merge_changes)) = caps_merged(&out, &caps, near, cx)
+    {
+        cuts = Some(then(cuts, merge_changes, &merged));
+        out = merged;
     }
     // (the pin's T-7369, #34594) where an opening's rim touches the chain, its wall and the
     // round both run tangent to the round's other face there and the curve they meet in turns

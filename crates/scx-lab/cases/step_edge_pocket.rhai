@@ -20,8 +20,13 @@
 //           the block, their axes a / 2 either side of the pin's along the foot.
 // Expected: the whole blend, less all of it straight over a hole's mouth, less what of it the
 // pin stands in.
+//
+// `spans` "one" rounds the first span alone (PF7443): the round ends on the pocket's wall, and the
+// part of it that passes beside the pocket in one flat face through the pocket's axis, y = 10;
+// the other span stays sharp. It adds the integral over u in [0, r] (u off the step's wall) of
+// (r - sqrt(r^2 - (r - u)^2)) (10 - sqrt(max(0, a^2 - (d + u)^2))).
 
-describe("step_edge_pocket", "A step's floor edge parted by a round pocket, both spans rounded: ending on the pocket's wall or running on past it; or a hole or a bored pin on the floor, the wall leaning");
+describe("step_edge_pocket", "A step's floor edge parted by a round pocket, both spans or one rounded: ending on the pocket's wall or running on past it; or a hole or a bored pin on the floor, the wall leaning");
 
 let a = param("a", 1.3, #{ min: 0.5, max: 4.0, unit: "mm" });
 let d = param("d", 1.0, #{ min: 0.0, max: 3.0, unit: "mm" });
@@ -31,6 +36,7 @@ let feature = choice("feature", "pocket", ["pocket", "hole", "bored pin"]);
 let lean = param("lean", 90.0, #{ min: 40.0, max: 130.0, unit: "deg" });
 let off  = param("off", 1.25, #{ min: 0.5, max: 5.0, unit: "mm" });
 let high = param("high", 1.0, #{ min: 0.02, max: 5.0, unit: "mm" });
+let spans = choice("spans", "both", ["both", "one"]);
 
 let up = [0.0, 0.0, 1.0];
 let across = [1.0, 0.0, 0.0];
@@ -63,7 +69,9 @@ if feature == "pocket" && lean == 90.0 && a > d + 0.001 {
 show(body);
 
 if blend != "none" {
-    let foot = if feature == "pocket" && lean == 90.0 {
+    let foot = if feature == "pocket" && lean == 90.0 && spans == "one" {
+        edges_at([[8.0, 4.0, 6.0]])
+    } else if feature == "pocket" && lean == 90.0 {
         between(face(step, "-x"), face(step, "-z"))
     } else {
         edges_at([[8.0, 1.0, 6.0]])
@@ -84,3 +92,4 @@ gate(#{ r: 0.25 });
 gate(#{ r: 1.0 });
 gate(#{ feature: "hole", a: 0.5, lean: 50.0, blend: "chamfer", r: 2.0 });
 gate(#{ feature: "bored pin", a: 0.6, lean: 110.0, off: 1.85, high: 0.05, r: 3.6 });
+gate(#{ r: 1.0, spans: "one" });
