@@ -772,6 +772,39 @@ fn patches_of_one_net_wider_than_its_turn_share_every_turn() {
     }
 }
 
+/// Two patches of one net too many turns apart or too many wide to tell their shifts apart are not
+/// asked, in either order: at 2^53 turns one more turn is the same number. A shift that is told is
+/// the exact one.
+#[test]
+fn patches_of_one_net_past_the_turns_that_are_told_are_declined() {
+    use super::overlap::one_net;
+    let bx = |lo: f64, hi: f64| Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+    let far = 9_007_199_254_740_992.0;
+    let near = bx(0.0, 0.25);
+    for off in [
+        bx(far, far + 2.0),
+        bx(-far - 2.0, -far),
+        bx(2000.0, 2000.25),
+        bx(0.0, 64.0),
+    ] {
+        for period in [[Some(1.0), None], [Some(1.0), Some(1.0)]] {
+            assert!(one_net(&off, &near, period).is_none(), "{off:?}");
+            assert!(one_net(&near, &off, period).is_none(), "{off:?}");
+        }
+    }
+    for turns in [-1000.0, -3.0, 0.0, 1.0, 1000.0] {
+        let off = bx(turns + 0.125, turns + 0.5);
+        for (x, y) in [(&off, &near), (&near, &off)] {
+            let met = one_net(x, y, [Some(1.0), None]).unwrap();
+            assert_eq!(met.len(), 1, "{turns}");
+            for (p, q) in met[0].on_a.iter().zip(&met[0].on_b) {
+                assert_eq!((p.x - q.x).abs(), f64::abs(turns), "{p:?} {q:?}");
+                assert_eq!(p.y, q.y);
+            }
+        }
+    }
+}
+
 /// A shared piece has width only where its centroid stands off every side's chord by more
 /// than half the reach (PF1516): a point, and a sliver within the reach of a line, are
 /// touches; a square much wider than the reach is a region.
