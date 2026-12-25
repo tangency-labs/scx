@@ -11449,6 +11449,11 @@ const CENTRE_HALVINGS: u32 = 8;
 /// method (the corrector starts from the last tangent), not a tolerance.
 const CENTRE_TURN: f64 = 0.5;
 
+/// The cosine from which a closed lap's halved step is doubled again ([`centre_spine`]), about 14
+/// degrees: a choice of method. Twice the step then turns by about twice as much, still well within
+/// [`CENTRE_TURN`].
+const CENTRE_STRAIGHT: f64 = 0.97;
+
 /// A foot of [`centre_on`]: its parameters, its point and its normal toward the ball.
 type Foot = (Point2, Point3, Vec3);
 
@@ -11936,7 +11941,7 @@ fn centre_spine(
         let t = ta + period * f64::from(i) / 8.0;
         l + curve.jet::<1>(t, Approach::Above).d[0].length() * period / 8.0
     });
-    let h = n / CENTRE_STEPS;
+    let mut h = n / CENTRE_STEPS;
     let scale = n.max(1.0);
     // the start's own feet, as an open link's: `uv_seed` is the edge's middle's, half a lap away,
     // and on an even section that is a foot of the start too, the farthest, whose ball is the one
@@ -11951,21 +11956,37 @@ fn centre_spine(
         supports, &mut uv, offsets, mid.point, mid.point, mid.d[0], scale, aim, budget, stop,
     )
     .ok_or_else(|| refuse(ta))?;
-    if tan.dot(mid.d[0]) < 0.0 {
-        tan = -tan;
-    }
+    // the way along the supports' crossing that is the lap's, kept all round: a tangent read
+    // back to front is a turn, not to be taken for the way on
+    let sense = if tan.dot(mid.d[0]) < 0.0 { -1.0 } else { 1.0 };
+    tan = tan * sense;
     // one lap: (arc length, centre, unit tangent)
     let mut lap = vec![(0.0, x0, tan)];
     let mut x = x0;
     let mut s = 0.0;
     let most = 4 * CENTRE_STEPS as usize;
+    let mut halved = 0;
     loop {
         let pred = x + tan * h;
-        let (y, t1) = centre_on(
+        let from = uv;
+        // a step too long for the centre curve's own bend is halved, as an open link's is, and
+        // grows again past the bend: a ball a hundredth under an ellipse's tightest radius turns
+        // round a centre curve of that hundredth at each tip (row `PF5973`)
+        let next = centre_on(
             supports, &mut uv, offsets, pred, pred, tan, scale, aim, budget, stop,
         )
-        .ok_or_else(|| refuse(ta))?;
-        let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
+        .map(|(y, t1)| (y, t1 * sense))
+        .filter(|(_, t1)| t1.dot(tan) >= CENTRE_TURN);
+        let Some((y, t1)) = next else {
+            if halved == CENTRE_HALVINGS {
+                return Err(refuse(ta));
+            }
+            halved += 1;
+            h *= 0.5;
+            uv = from;
+            continue;
+        };
+        let straight = t1.dot(tan) >= CENTRE_STRAIGHT;
         s += (y - x).length();
         x = y;
         tan = t1;
@@ -11975,6 +11996,10 @@ fn centre_spine(
             break;
         }
         lap.push((s, x, tan));
+        if halved > 0 && straight {
+            halved -= 1;
+            h *= 2.0;
+        }
         if lap.len() > most {
             return Err(refuse(ta));
         }
@@ -21544,13 +21569,19 @@ mod tests {
                 at(t)
             );
         }
-        // half way, to a step of the march
-        assert!(
-            (at(2.0) - Point3::new(0.0, r - b, r)).length() < 0.8,
-            "{:?}",
-            at(2.0)
-        );
         let n = 4096;
+        // the ball touches the wall all round the far tip too, where its centre turns within 0.01
+        for i in -100..=100 {
+            let c = at(2.0 + 1e-4 * f64::from(i));
+            let off = (0..n).fold(f64::INFINITY, |least: f64, k| {
+                let t = f64::from(k) * core::f64::consts::TAU / f64::from(n);
+                least.min(fmath::hypot(
+                    a * fmath::sin(t) - c.x,
+                    b * fmath::cos(t) - c.y,
+                ))
+            });
+            assert!((off - r).abs() < 1e-3, "{c:?}: {off} from the wall");
+        }
         let sum = |f: &dyn Fn(f64) -> f64| (0..n).map(|i| f(f64::from(i))).sum::<f64>();
         let step = 4.0 / f64::from(n);
         let long = sum(&|i| (at((i + 1.0) * step) - at(i * step)).length());
