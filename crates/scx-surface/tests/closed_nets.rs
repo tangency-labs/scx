@@ -296,7 +296,7 @@ fn a_closed_net_restricts_to_a_window_a_turn_past_its_domain_or_across_its_seam(
 fn a_ring_s_net_restricts_to_a_window_across_both_its_seams() {
     use scx_nurbs_surface::ParamAxis;
     use std::sync::Arc;
-    let ring = scx_surface::Torus::new(world(), mm(35.0), mm(10.0), Sense::Forward).unwrap();
+    let ring = Torus::new(world(), mm(35.0), mm(10.0), Sense::Forward).unwrap();
     let whole = scx_surface::Surface::Torus(ring);
     let d = whole.domain();
     let (pu, pv) = (d.u.period().unwrap(), d.v.period().unwrap());
@@ -321,7 +321,7 @@ fn a_ring_s_net_restricts_to_a_window_across_both_its_seams() {
                 let at = |lo: f64, hi: f64, k: i32| (lo + (hi - lo) * f64::from(k) / 24.0).min(hi);
                 let (u, v) = (at(w.x_min(), w.x_max(), i), at(w.y_min(), w.y_max(), j));
                 let p = piece.point([u, v], above).unwrap();
-                let q = s.point(scx_num::vector2d::Point2::new(u, v));
+                let q = s.point(Point2::new(u, v));
                 let off = (Point3::new(p[0], p[1], p[2]) - q).length();
                 assert!(off < 1e-9, "{off} at {u}, {v} of {w:?}");
             }
