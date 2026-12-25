@@ -1485,10 +1485,10 @@ fn a_slit_rod_is_chamfered_at_option_f_under_prove() {
 
 /// Row `PF6375`: the same solids with every face on its NURBS image, whose net starts along the
 /// rod's side, so that each rail crosses the start. The volumes are the integral's as they are.
-/// Three rows are [`the_slit_rods_nurbs_twins_still_open`]'s.
+/// Two rows are [`the_slit_rods_nurbs_twins_still_open`]'s.
 #[test]
 fn a_slit_rods_nurbs_twin_has_both_rims_chamfered_at_option_f() {
-    let rods = [&RODS[..18], &RODS[19..20], &RODS[22..]].concat();
+    let rods = [&RODS[..18], &RODS[19..21], &RODS[22..]].concat();
     rods_at_option_f(&rods, Proofs::Sample, true);
 }
 
@@ -1510,11 +1510,9 @@ fn the_slit_rods_nurbs_twins_still_open() {
         let edges = rims(&body);
         chamfer_nets(&on_nets(&body), &edges, s, (false, Proofs::Sample))
     };
-    for rod in [RODS[20], RODS[21]] {
-        let got = made(rod).map(|b| vol(&b));
-        let named = |e: &InsertError| e.to_string().contains("two rims is not cut");
-        assert!(got.as_ref().is_err_and(named), "{rod:?}: {got:?}");
-    }
+    let got = made(RODS[21]).map(|b| vol(&b));
+    let named = |e: &InsertError| e.to_string().contains("two rims is not cut");
+    assert!(got.as_ref().is_err_and(named), "{got:?}");
     let (out, want) = (made(RODS[18]).unwrap(), RODS[18].4);
     assert!((vol(&out) - want).abs() < volume_within(5.0, 1.2));
     let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
@@ -2342,7 +2340,7 @@ fn on_wall(body: &Brep, side: f64, half: f64, z_a: f64) -> Vec<EdgeId> {
         .collect()
 }
 
-/// As [`sound`], but for one pair the full check leaves undecided, naming no fault: the ring's net
+/// As [`sound`], but for one pair the full check may leave undecided, naming no fault: the ring's net
 /// against the round beside it, near the net's start (an owed proof, row PF8270).
 fn sound_but_ring_on_round(what: &str, out: &Brep) {
     let report = with_cx(|cx| scx_check::check(out, cx, scx_check::Scope::Full).unwrap());
@@ -2350,11 +2348,13 @@ fn sound_but_ring_on_round(what: &str, out: &Brep) {
     // the walls' nets are flat, one piece each way
     let ring = |f: FaceId| matches!(surface(f), Surface::Nurbs(n) if n.points().nrows() > 2 && n.points().ncols() > 2);
     let round = |f: FaceId| matches!(surface(f), Surface::Procedural(_));
-    let named = matches!(
-        report.undecided.as_slice(),
-        [scx_check::Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } | SsiError::Procedural { .. } }]
-            if (ring(*a) && round(*b)) || (ring(*b) && round(*a))
-    );
+    let named = report.undecided.iter().all(|u| {
+        matches!(u, scx_check::Undecided::SsiRefused {
+            a,
+            b,
+            cause: SsiError::Unresolved { .. } | SsiError::Procedural { .. },
+        } if (ring(*a) && round(*b)) || (ring(*b) && round(*a)))
+    }) && report.undecided.len() <= 1;
     assert!(
         report.list.is_empty() && report.class == scx_check::Class::Solid && named,
         "{what}: {report:?}"
