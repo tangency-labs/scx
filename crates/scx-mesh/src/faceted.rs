@@ -818,42 +818,16 @@ fn shells(
 /// The winding number about `q` of the triangles `list`, by a ray along `+x`; `None` when
 /// `q` lies on one of them.
 fn winding(mesh: &TriMesh, list: &[u32], q: Point3) -> Option<i32> {
-    let yz = |p: Point3| Point2::new(p.y, p.z);
-    let q2 = yz(q);
+    use scx_algo::geom::triangle::{Crossing, crossing_x};
     let mut w = 0;
     for &t in list {
-        let c = corners(mesh, t);
-        let [a, b, k] = c.map(yz);
-        let s = orient2d(a, b, k);
-        if s == Ordering::Equal {
-            // Seen along the ray the triangle is a segment: the perturbed ray misses it.
-            continue;
-        }
-        if side(a, b, q2) != s || side(b, k, q2) != s || side(k, a, q2) != s {
-            continue;
-        }
-        match orient3d(c[0], c[1], c[2], q) {
-            Ordering::Equal => return None,
-            o if o == s => w += if s == Ordering::Greater { 1 } else { -1 },
-            _ => {}
+        match crossing_x(q, corners(mesh, t)) {
+            Crossing::Boundary => return None,
+            Crossing::Hit(turn) => w += if turn == Ordering::Greater { 1 } else { -1 },
+            Crossing::Miss => (),
         }
     }
     Some(w)
-}
-
-/// Which side of the line `p r` the point `q` lies, with `q` moved to `q + (ε, ε²)` for an
-/// infinitesimal `ε` (simulation of simplicity): never `Equal` unless `p` and `r` coincide.
-fn side(p: Point2, r: Point2, q: Point2) -> Ordering {
-    match orient2d(p, r, q) {
-        Ordering::Equal => {
-            // d/dε of (r - p) × (q - p): -(r.y - p.y), then d/dε²: r.x - p.x.
-            match p.y.partial_cmp(&r.y) {
-                Some(Ordering::Equal) | None => r.x.partial_cmp(&p.x).unwrap_or(Ordering::Equal),
-                Some(o) => o,
-            }
-        }
-        o => o,
-    }
 }
 
 /// A face's loops by mesh vertex, the outer first.

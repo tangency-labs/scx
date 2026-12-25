@@ -4,6 +4,8 @@
 //! - [`TriMesh`]: indexed triangles, manifold by construction (each edge used once or
 //!   twice, opposite ways; each vertex one fan). [`TriMesh::check_closed`] tells a closed
 //!   mesh.
+//! - [`TriMesh::sample_shell`] gives a signed distance interval and an optional
+//!   normal on an embedded, oriented shell. Each triangle visited costs one unit.
 //! - [`weld`]: a triangle soup to a [`TriMesh`], exactly by default or within a stated
 //!   distance ([`Weld`]), deterministic and independent of the soup's order, each refusal
 //!   typed and naming its corner, triangle, edge or vertex.
@@ -67,6 +69,8 @@ mod needles;
 mod parts;
 mod placed_copy;
 mod qualify;
+mod query;
+pub use query::ShellSample;
 mod reconstruct;
 mod reduce;
 mod repeats;
