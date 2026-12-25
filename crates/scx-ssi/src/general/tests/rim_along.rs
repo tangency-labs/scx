@@ -243,7 +243,10 @@ fn a_rim_on_a_ring_past_its_net_s_seam_is_met_on_all_of_it() {
     let net = ring.to_nurbs(&whole).unwrap();
     let net = net.with_period(ParamAxis::U).unwrap();
     let net = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::V).unwrap()));
-    let cone = Surface::Cone(Cone::new(Frame::WORLD, mm(equator), 0.7, Sense::Forward).unwrap());
+    // a fitted wall's rim stands off the ring by a part of the tolerance, all of it outside here:
+    // the two never cross, and only the sides say that they meet
+    let rim = mm(equator + 0.4 * res.zone().mm());
+    let cone = Surface::Cone(Cone::new(Frame::WORLD, rim, 0.7, Sense::Forward).unwrap());
     let ce = Extent2d::from_bounds(HALF[0], 0.0, HALF[1], 2.0).unwrap();
     let cone = Surface::Nurbs(Arc::new(cone.to_nurbs(&ce).unwrap()));
     let step = 2.0 * TAU / f64::from(CHORDS);
@@ -267,7 +270,7 @@ fn a_rim_on_a_ring_past_its_net_s_seam_is_met_on_all_of_it() {
                 }
             }
             assert!(
-                (got - want).abs() <= slack && off <= res.approx().mm(),
+                (got - want).abs() <= slack && off <= res.zone().mm(),
                 "over {u:?}: {got} of {want}, {off:e} off the equator"
             );
         }
