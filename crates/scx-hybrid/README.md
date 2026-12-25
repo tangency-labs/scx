@@ -173,3 +173,31 @@ builds a 56 mm flange with a 30 mm hub, 16 mm bore and four 5 mm bolt holes
 on a 30 mm square. It reopens the field definition, builds the native body,
 exports AP242, imports the text into a new body and binds that body in the
 field registry. It checks membership at 13 points before creating the file.
+
+## Probe and edit a STEP solid
+
+The `step_field` example binds the original solid as an external field
+node. A probe attempts a numerical signed distance. If inversion is
+undecided, a separate classification can still establish membership.
+A cut takes a centre inside material and a positive radius, subtracts a
+sphere node, replays the expression with native Booleans, reimports the
+STEP text and checks that the centre is in a void before creating a file.
+
+Run from the repository root with fresh output paths. Coordinates and
+radii are in millimetres.
+
+```sh
+cargo run -p scx-hybrid --example field_flange -- flange.step
+cargo run -p scx-hybrid --example step_field -- flange.step probe 18.4 2.5 2
+cargo run -p scx-hybrid --example step_field -- flange.step cut 18 2 3 2.5 recess.step
+cargo run -p scx-hybrid --example step_field -- recess.step probe 18.4 2.5 2
+cargo run -p scx-hybrid --example step_field -- flange.step cut 18 2 0 1.5 cavity.step
+cargo test -p scx-hybrid --example step_field
+```
+
+The example expects a geometrically valid single solid with identity
+placement and clean import findings. It rejects parser warnings, skipped
+bodies, sheets and multiple instances. A native Boolean can refuse a cut
+at kernel resolution. Output contains the rebuilt shape only. Product
+structure, metadata, feature history and the field graph are not carried
+through STEP. Keep the source file for future field evaluation.
