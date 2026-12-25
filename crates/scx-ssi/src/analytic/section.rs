@@ -7,6 +7,7 @@
 //! horizontal unit vector along `(nx, ny)` and `e_t = z x e_r`: `e_t` lies in the plane.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::collections::VecDeque;
 
 use scx_curve::Curve2;
 use scx_num::extent2d::Extent2d;
@@ -1547,11 +1548,14 @@ impl Section {
     /// does not), and `h sqrt(1 + k^2)` from its end at the apex where the two are obtuse. That
     /// grows with `q` and with `h`, so over a stretch of angles it is no more than its value at
     /// the greatest of each. A stretch so bounded is within `tol`; one whose middle is farther
-    /// settles the answer; any other is halved. A stretch still open at `FLOOR` of the sweep has
-    /// a point within about that part of `tol` from the bound itself: it is taken as within, for
-    /// a section refused is told and a tip left on is not.
+    /// settles the answer; any other is halved, the widest first. The halving stops after
+    /// `HALVINGS` times, where two ends have no number between them, and after `VISITS` stretches
+    /// in all. That limits how finely the angles are searched and says nothing of how far a
+    /// stretch left open is from the bound. Such a stretch is taken as within, for a section
+    /// refused is told and a tip left on is not.
     fn beside(&self, kk: f64, sweep: [f64; 2], tol: f64) -> bool {
-        const FLOOR: f64 = 1.0 / 1_048_576.0;
+        const HALVINGS: u32 = 20;
+        const VISITS: usize = 1 << 14;
         let k2 = kk * kk;
         let away = |h: f64, q: f64| {
             if 1.0 + k2 * (1.0 - 2.0 * q * q) <= 0.0 {
@@ -1563,9 +1567,11 @@ impl Section {
         let q = |u: f64, w: f64| fmath::sin(0.5 * (u - w)).abs();
         let nearest =
             |h: f64, q: &dyn Fn(f64) -> f64| away(h, q(sweep[0])).min(away(h, q(sweep[1])));
-        let floor = (sweep[1] - sweep[0]) * FLOOR;
-        let mut open = vec![sweep];
-        while let Some([lo, hi]) = open.pop() {
+        let mut open = VecDeque::from([(sweep, 0)]);
+        for _ in 0..VISITS {
+            let Some(([lo, hi], halvings)) = open.pop_front() else {
+                break;
+            };
             let mid = 0.5 * (lo + hi);
             if nearest(self.height(mid), &|w| q(mid, w)) > tol {
                 return false;
@@ -1580,8 +1586,8 @@ impl Section {
                     q(lo, w).max(q(hi, w))
                 }
             };
-            if nearest(h, &most) > tol && hi - lo > floor {
-                open.extend([[lo, mid], [mid, hi]]);
+            if nearest(h, &most) > tol && halvings < HALVINGS && lo < mid && mid < hi {
+                open.extend([([lo, mid], halvings + 1), ([mid, hi], halvings + 1)]);
             }
         }
         true
@@ -1763,3 +1769,6 @@ fn villarceau(
     }
     Some(())
 }
+
+#[cfg(test)]
+mod tests;
