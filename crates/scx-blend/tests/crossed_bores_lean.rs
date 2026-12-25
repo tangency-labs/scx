@@ -22,7 +22,9 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, RollWhy, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, InsertError, RollWhy, SetbackWhy, Size, blend_with,
+};
 use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -425,9 +427,28 @@ fn the_square_bores_leave_the_same_pairs() {
     sound(&b, Proofs::Prove, "lean 90");
 }
 
+/// The same bores chamfered 1.5, the two edges together: refused by name (rows `PF7293`, `PF1992`).
+/// Bores of one radius touch where their edges end, and there two chamfers that stand their distance
+/// along each wall run into each other along it: they would meet in an edge, a corner not built yet (row `PF8082`).
+/// Before, the chamfer's distance fell with the walls' angle, `d sin p` along the bore at `p` from the
+/// touching point: 1.5 at the middle, but in the plane square to the edge 0.920 at 60 degrees, 0.392 at
+/// 30 and 0.125 at 10, and none at the end.
 #[test]
-fn the_reported_chamfer_builds() {
-    takes_the_neck(63.5, Kind::Chamfer, 1.5, Proofs::Sample);
+fn the_reported_chamfer_is_refused_as_its_two_ends_meet_along_a_wall() {
+    let body = bored(R, 63.5);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let got = blend(&body, &[ask(between(&body), Kind::Chamfer, 1.5)], proofs).map(|b| vol(&b));
+        assert!(
+            matches!(
+                got,
+                Err(InsertError::ViaSetback {
+                    why: SetbackWhy::ChamfersMeetAlong { .. },
+                    ..
+                })
+            ),
+            "{proofs:?}: {got:?}"
+        );
+    }
 }
 
 /// Other leans across the band.

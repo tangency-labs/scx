@@ -7,10 +7,9 @@
 //! its canonical order and returns where each item came from. Here ids are kept: a part is
 //! an edit of the body, and its [`Changes`] name what was removed.
 //!
-//! Nesting is read from the topology alone, as the pin reads it from its record's order.
-//! Every region is reached from the outside through faces. A region's container is the
-//! neighbour across a face that lies fewest faces from the outside: for a solid, the nearest
-//! space (the outside or a void); for a void, the nearest solid.
+//! Which spaces a part has is read from the topology alone, as the pin reads it from its
+//! record's order. A face with no kept lump on either side goes, and the regions on its two
+//! sides become one space.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -56,9 +55,9 @@ pub enum PartError {
         /// The region.
         region: RegionId,
     },
-    /// No space lies around the region: it is reached from the outside only through solid
-    /// regions that touch it face to face (material filling another lump's cavity), so
-    /// removing material around it leaves a void the body does not have. The pin refuses
+    /// The removed region has a face on no space, nor on a removed lump that has one: kept
+    /// lumps touch it face to face all round (material filling another lump's cavity), so
+    /// removing it leaves a void the body does not have. The pin refuses
     /// this too ("a closed inner shell of material encloses a void").
     Uncontained {
         /// The region.
@@ -265,7 +264,8 @@ impl Brep {
 
     /// The body of the lumps `regions`: each with the voids inside it, and every lump inside
     /// one of those voids that is among `regions`. Everything else is removed, and the space
-    /// it leaves joins the space around it. Faces, edges and vertices keep their ids; the
+    /// it leaves joins every space it had a face on: a void with a wall on a removed lump is
+    /// open to the space that lump leaves. Faces, edges and vertices keep their ids; the
     /// outside's shells and the kept voids' are made again around what is left, keeping a
     /// shell's id where it bounds the same faces as before. Wires and lone vertices in space
     /// are removed, as the pin keeps only its regions' shells.
@@ -273,7 +273,7 @@ impl Brep {
     /// # Errors
     ///
     /// [`PartError::NotLump`] for a region that is not a lump, [`PartError::Uncontained`]
-    /// where a removed lump has no space around it, and the edit's [`TableFull`] or
+    /// where a removed lump leaves a space that joins none of the body's, and the edit's [`TableFull`] or
     /// [`Unfinished`].
     pub fn part(&self, regions: &[RegionId], doc: &Document) -> Result<(Self, Changes), PartError> {
         let kept: BTreeSet<RegionId> = regions.iter().copied().collect();
@@ -282,13 +282,8 @@ impl Brep {
                 return Err(PartError::NotLump { region: r });
             }
         }
-        let nest = Nesting::of(self);
-        // The region each old region's cell belongs to in the part: itself where it is kept
-        // (a kept lump, a void in one, or the outside), else the space around it.
-        let mut fate: BTreeMap<RegionId, RegionId> = BTreeMap::new();
-        for (r, _) in self.tables().regions.iter() {
-            fate.insert(r, nest.space_of(self, r, &kept)?);
-        }
+        // The region each old region's cell belongs to in the part.
+        let fate = Nesting::of(self).fates(self, &kept)?;
         let new_region = |s: ShellId| {
             let r = self.tables().shells.get(s).map(|x| x.region)?;
             fate.get(&r).copied()
@@ -536,47 +531,50 @@ impl Nesting {
         Self { depth, next }
     }
 
-    /// The region around `r`: its neighbour nearest the outside of the other kind (space
-    /// around a solid, a solid around a void). `None` for the outside, or where no such
-    /// neighbour is nearer the outside than `r`.
-    fn container(&self, b: &Brep, r: RegionId) -> Option<RegionId> {
-        let solid = |x: RegionId| b.tables().regions.get(x).is_some_and(|x| x.solid);
-        let own = *self.depth.get(&r)?;
-        let want_solid = !solid(r);
-        self.next
-            .get(&r)?
-            .iter()
-            .filter(|&&n| solid(n) == want_solid)
-            .filter_map(|&n| Some((*self.depth.get(&n)?, n)))
-            .filter(|&(d, _)| d < own)
-            .min()
-            .map(|(_, n)| n)
-    }
-
-    /// The region of the part `r`'s cell belongs to: `r` itself for a kept lump, a void
-    /// whose container is kept, and the outside; else the space its container's cell joins.
-    fn space_of(
+    /// The region of the part each region's cell belongs to. A kept lump is its own. Every
+    /// other region is space in the part, and two of them that share a face are one space,
+    /// for that face goes (no kept material lies on it): a void any of whose walls goes with
+    /// a removed lump is one with the space the lump leaves, though its other walls stay
+    /// (PF8275). Each such space is named by the outside where it reaches it, else by its void
+    /// nearest the outside, the least id first.
+    fn fates(
         &self,
         b: &Brep,
-        r: RegionId,
         kept: &BTreeSet<RegionId>,
-    ) -> Result<RegionId, PartError> {
-        let mut at = r;
-        // Each step goes nearer the outside, so the walk ends within the region count.
-        for _ in 0..=b.tables().regions.slots() {
-            if at == RegionId::OUTSIDE || kept.contains(&at) {
-                return Ok(at);
+    ) -> Result<BTreeMap<RegionId, RegionId>, PartError> {
+        let mut fate: BTreeMap<RegionId, RegionId> = kept.iter().map(|&r| (r, r)).collect();
+        let mut spaces: Vec<(usize, RegionId)> = b
+            .tables()
+            .regions
+            .iter()
+            .filter(|(r, x)| !x.solid || *r == RegionId::OUTSIDE)
+            .map(|(r, _)| (self.depth.get(&r).copied().unwrap_or(usize::MAX), r))
+            .collect();
+        spaces.sort_unstable();
+        for (_, space) in spaces {
+            if fate.contains_key(&space) {
+                continue;
             }
-            let around = self
-                .container(b, at)
-                .ok_or(PartError::Uncontained { region: at })?;
-            let solid = b.tables().regions.get(at).is_some_and(|x| x.solid);
-            if !solid && kept.contains(&around) {
-                return Ok(at);
+            fate.insert(space, space);
+            let mut open = vec![space];
+            while let Some(r) = open.pop() {
+                for &n in self.next.get(&r).into_iter().flatten() {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = fate.entry(n) {
+                        slot.insert(space);
+                        open.push(n);
+                    }
+                }
             }
-            at = around;
         }
-        Err(PartError::Uncontained { region: r })
+        match b
+            .tables()
+            .regions
+            .iter()
+            .find(|(r, _)| !fate.contains_key(r))
+        {
+            Some((region, _)) => Err(PartError::Uncontained { region }),
+            None => Ok(fate),
+        }
     }
 }
 

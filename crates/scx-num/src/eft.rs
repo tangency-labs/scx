@@ -80,21 +80,21 @@ pub fn two_prod(a: f64, b: f64) -> (f64, f64) {
 /// The product and the difference are each held in two numbers, so nothing is lost where they
 /// cancel: `h` is a double of its own, not the product `c * w`, and far from the origin the
 /// rounding between them is past any tolerance. Forming `(P - c) w` from the control point
-/// instead drops it. `err` is 0 where nothing rounds, and else about an ulp of `x`; it is infinite
+/// instead drops it. `err` is 0 where `x` is exact, and else at most about an ulp of `x`; it is infinite
 /// where the product or the difference overflows.
 #[inline]
 #[must_use]
 pub fn less_product(h: f64, c: f64, w: f64) -> (f64, f64) {
     let (p, below) = two_prod(c, w);
     let (d, e) = two_sum(h, -p);
-    let rest = e - below;
-    let x = d + rest;
-    // each of the two additions is within half an ulp of its own result; the product's lower
-    // part is exact unless the product is near the bottom of the range
-    let mut err = if d == 0.0 || (below == 0.0 && e == 0.0) {
+    // what each of the two additions drops, exactly; the product's lower part is exact unless
+    // the product is near the bottom of the range
+    let (rest, e1) = two_sum(e, -below);
+    let (x, e2) = two_sum(d, rest);
+    let mut err = if e1 == 0.0 && e2 == 0.0 {
         0.0
     } else {
-        f64::EPSILON * (rest.abs() + x.abs())
+        (e1.abs() + e2.abs()).next_up()
     };
     if c != 0.0 && w != 0.0 && p.abs() < SMALLEST_PRODUCT {
         err += f64::MIN_POSITIVE;
@@ -182,6 +182,17 @@ fn two_prod_split(a: f64, b: f64) -> (f64, f64) {
     let e = al * bl - (((p - ah * bh) - al * bh) - ah * bl);
     // `-0 + 0 = +0`; a nonzero `e` is unchanged
     (p, e + 0.0)
+}
+
+/// Whether `q` is `w p` exactly. The residual of a product is itself exact only clear of
+/// underflow, so a smaller product that is not zero by a zero factor is not shown to be.
+#[must_use]
+pub fn exact_product(w: f64, p: f64, q: f64) -> bool {
+    if p == 0.0 || w == 1.0 {
+        return q == p;
+    }
+    let (product, rest) = two_prod(w, p);
+    product == q && rest == 0.0 && product.abs() > 1e-250 && product.is_finite()
 }
 
 #[cfg(test)]

@@ -27,7 +27,9 @@
 use std::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Proofs, Scratch, Settings};
+use scx_brep::op::{
+    Cx, Done, Mm, NoTrace, PlainCx, Proofs, Scratch, Settings, Warning, WarningKind,
+};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_mass::RelAccuracy;
@@ -116,11 +118,32 @@ fn lens_named<I>(done: &Done<I>, dipped: bool, tag: &str) {
         );
     } else {
         assert!(
-            done.report.warnings.is_empty(),
+            done.report.warnings.iter().all(|w| not_joined(w).is_some()),
             "{tag}: {:?}",
             done.report.warnings
         );
         assert!(done.body.removed().is_empty(), "{tag}");
+    }
+}
+
+/// The place `w` names, where it says a touch the result does not join.
+fn not_joined(w: &Warning) -> Option<[f64; 3]> {
+    match w.kind {
+        WarningKind::TouchNotJoined { at, .. } => Some(at.map(Mm::mm)),
+        _ => None,
+    }
+}
+
+/// PF7300: the wall resting at `x = 5` stands `a (x - 5)` over the top along its lowest ruling, so
+/// it is within the resolution `1e-5` of it for `1e-5 / a` past the vertex, all 10 of its length at
+/// most, and the vertex is all the body joins of that. Said once, within that stretch, where it
+/// is longer than the wall is wide there, `2 sqrt(2 R 1e-5)` = 0.013: at the leans of 1e-5 and
+/// under here (1 mm and more), not at 1e-3 and over (0.01 and less).
+fn touch_said<I>(done: &Done<I>, a: f64, tag: &str) {
+    let said: Vec<_> = done.report.warnings.iter().filter_map(not_joined).collect();
+    assert_eq!(said.len(), usize::from(a <= 1e-5), "{tag}: {said:?}");
+    for [x, ..] in said {
+        assert!(x > 5.0 && x <= 5.0 + (1e-5 / a).min(10.0), "{tag}: {x}");
     }
 }
 
@@ -166,6 +189,7 @@ fn a_cylinder_resting_on_a_blocks_top_at_one_rim_point_unites_at_one_vertex() {
             );
             // (2e-6, -1.6e-11) dips past the inputs' accuracy: the lens is named and recorded.
             lens_named(&done, lift < 0.0, &tag);
+            touch_said(&done, a, &tag);
             // The pin's 9 faces, 16 edges and 11 vertices, and the lone vertex's collapsed
             // edge: one vertex at the touch, on the cut rim and alone in the top.
             assert_eq!(
@@ -207,8 +231,10 @@ fn a_cylinder_resting_on_a_blocks_top_at_one_rim_point_keeps_one_side_otherwise(
             lens_named(&done, lift < 0.0, &tag);
             if want == 0.0 {
                 assert_eq!(b.faces().len(), 0, "{tag}: empty");
+                assert!(!done.report.warnings.iter().any(|w| not_joined(w).is_some()));
                 continue;
             }
+            touch_said(&done, a, &tag);
             assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "{tag}");
             // the operand kept as it is: no vertex at the touch
             let faces = if op == BooleanOp::Subtract && want == 4000.0 {
@@ -265,7 +291,8 @@ fn a_leaning_cylinder_resting_a_hair_over_or_on_the_top_unites_clean() {
             .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
             let b = &done.body;
             assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
-            assert!(done.report.warnings.is_empty(), "{tag}");
+            lens_named(&done, false, &tag);
+            touch_said(&done, a, &tag);
             assert!(b.removed().is_empty(), "{tag}");
             assert_eq!(
                 [b.faces().len(), b.edges().len(), b.vertices().count()],
@@ -695,7 +722,7 @@ fn removed_lens_in(a: f64, lift: f64, ops: &[(BooleanOp, usize)]) {
                 done.report
                     .warnings
                     .iter()
-                    .any(|w| matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. })),
+                    .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. })),
                 "{tag}: {:?}",
                 done.report.warnings
             );
@@ -1215,7 +1242,7 @@ fn a_cylinder_whose_cap_rim_crosses_a_boxs_top_edge_under_the_resolution_unites_
                 assert!(crate::x::removed_named(&done) > 0, "{tag}");
                 assert!(
                     done.report.warnings.iter().all(|w| w.kind
-                        == scx_brep::op::WarningKind::FeatureRemoved {
+                        == WarningKind::FeatureRemoved {
                             how: scx_brep::op::Removal::Collapsed
                         }),
                     "{tag}: {:?}",

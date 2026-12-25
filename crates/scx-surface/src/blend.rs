@@ -50,10 +50,10 @@ use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 
-use crate::{StandIn, Surface};
+use crate::{Definition, SpindleView, StandIn, Surface};
 
 pub use arc_length::{ArcLengthMap, LAW_RUN_ON, Unmapped};
 pub use close::TangentClose;
@@ -61,16 +61,17 @@ pub use exact::{ExactRound, SpindleRound, Still, linear, sections_exact};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use lead::{EndTurn, Lead};
 pub(crate) use net::Ser;
+pub use net::rim::{Rim, RimError, RimOff, rim};
 pub use net::{
-    BALLS_FOLD_BASIS, BlendNet, DefinitionJet, ExtrusionRound, Leader, NetError, NetFit, NetParts,
-    PartsCause, SpanBound, SpanClaim, SpanProof, Undecided,
+    BALLS_FOLD_BASIS, BlendNet, DefinitionJet, ExtrusionRound, Folding, Leader, NetError, NetFit,
+    NetParts, PartsCause, SpanBound, SpanClaim, SpanProof, Undecided,
 };
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
     CapCircle, Contact, ExtensionClip, ExtensionLimit, GreatArc, JointContact, JointEnd,
-    KnotCrossing, KnotLine, LuneClip, LuneClipError, LuneSide, NetJoint, RailError, RailJoint,
-    RailKnot, RailSpan, RailSweep, SpanEnd, StationSides, ValleyLune, move_lifted, rail_curve,
-    rail_curve_closed, span_lifted,
+    KnotCrossing, KnotLine, LuneClip, LuneClipError, LuneSide, Narrowing, NetJoint, RailError,
+    RailJoint, RailKnot, RailSpan, RailSweep, SURFACE_EXTENSION, SpanEnd, StationSides, ValleyLune,
+    move_lifted, rail_curve, rail_curve_closed, span_lifted,
 };
 pub(crate) use section::order_of;
 pub(crate) use section::{GAUSS_NODES, GAUSS_WEIGHTS};
@@ -82,6 +83,7 @@ mod corrected;
 mod exact;
 mod law;
 mod lead;
+mod narrow;
 mod net;
 mod offset;
 mod rail;
@@ -125,6 +127,10 @@ pub struct Support {
     side: Side,
     rail: Curve2,
     stand_in: Option<Arc<StandIn>>,
+    /// The spindle torus the surface is ([`Support::on_spindle`]). No [`StandIn`]: it is read
+    /// from the surface's own definition, so it holds everywhere on it and has no proof to keep;
+    /// no record writes it.
+    spindle: Option<Arc<SpindleView>>,
     /// The faces rolled off ([`Support::led_by`]): one per end a link's spine runs on past
     /// (row `PF6113`: a rim chamfer over a round's tangent line at both its joints), or the
     /// roll-on piece's one.
@@ -142,25 +148,56 @@ pub struct RolledOff {
     pub seam: scx_curve::Curve,
     /// The seam's parameter interval.
     pub span: [f64; 2],
+    /// The side of the seam the face rolled off lies on (row `PF5695`), from the body's
+    /// topology: the sense of that face's fin on the seam's edge, as the trace reads an
+    /// edge's faces (`into = n x (T sense)`, `n` the surface's natural normal `S_u x S_v`,
+    /// `T` the seam's tangent). A foot is past the seam where it lies away from that side,
+    /// never read from where the spine's point lies (at the seam's vertex it is on the seam).
+    pub fin: scx_num::frame::Sense,
     /// A `uv` on `surface` near the seam where the piece starts (a Newton seed).
     pub seed: Point2,
-    /// Where set, `(joint, after)`: the face is rolled off only at spine parameters past
-    /// `joint` (above it where `after`, else below), a link's spine run on past its end along
-    /// the next link's edge (row `PF5145`), whose section starts on the next link's face and
-    /// reaches the link's own face across their seam; on the link's own edge its section
-    /// starts on its own face. `None` on a roll-on piece, rolled off at every station.
-    pub past: Option<(f64, bool)>,
+    /// The stretch the face is rolled off on: the spine parameters above the first and below
+    /// the second, either open where `None`. One is set on a link's spine run on past its end
+    /// along the next link's edge (row `PF5145`), whose section starts on the next link's face
+    /// and reaches the link's own face across their seam; on the link's own edge its section
+    /// starts on its own face. Both are where a link of a joined run is led between two that
+    /// are not (row `PF1992`), neither on a roll-on piece, rolled off at every station.
+    pub on: [Option<f64>; 2],
+    /// Where set, the vertex the seam ends at that a station of the support passes through
+    /// (row `PF5629`): a roll-on piece's End plane at an open end on the seam's vertex, whose
+    /// section has nothing on the face rolled off. Recorded by the trace from the body's
+    /// topology, its positions checked there; `None` elsewhere.
+    pub vertex: Option<SeamVertex>,
+    /// Where set, the face rolled off before `surface` (row `PF1992`, a roll-on piece that
+    /// rolls on again across the next seam, row `BL16u`): the section reaches `surface` over
+    /// that lead's faces in turn, from the spine's point, and crosses `seam` after them.
+    /// `None` where the spine's point lies on `surface` (the edge's own face).
+    pub before: Option<Arc<RolledOff>>,
+}
+
+/// The vertex a [`RolledOff`]'s seam ends at, met by the station at spine parameter `t`
+/// (row `PF5629`): the trace knows the station's plane passes through the edge's vertex and
+/// that the seam ends there, at `span[1]` where `at_end`, else at `span[0]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeamVertex {
+    /// The spine parameter of the station through the vertex.
+    pub t: f64,
+    /// Whether the seam ends at the vertex at its span's end (else its start).
+    pub at_end: bool,
 }
 
 impl RolledOff {
-    /// Whether the face is rolled off at spine parameter `t` ([`RolledOff::past`]).
+    /// Whether the face is rolled off at spine parameter `t` ([`RolledOff::on`]).
     #[must_use]
     pub fn holds(&self, t: f64) -> bool {
-        match self.past {
-            None => true,
-            Some((joint, true)) => t > joint,
-            Some((joint, false)) => t < joint,
-        }
+        let [lo, hi] = self.on;
+        lo.is_none_or(|lo| t > lo) && hi.is_none_or(|hi| t < hi)
+    }
+
+    /// Whether the face is rolled off at every station ([`RolledOff::on`]).
+    #[must_use]
+    pub fn throughout(&self) -> bool {
+        self.on == [None; 2]
     }
 }
 
@@ -174,6 +211,7 @@ impl Support {
             side,
             rail,
             stand_in: None,
+            spindle: None,
             leads: None,
         }
     }
@@ -195,8 +233,43 @@ impl Support {
             side,
             rail,
             stand_in: Some(Arc::new(stand_in)),
+            spindle: None,
             leads: None,
         }
+    }
+
+    /// The same support read as the spindle torus its surface is, where it is one: an arc
+    /// revolved about an axis its circle reaches past ([`Revolution::spindle`]), all of it on one
+    /// side of the axis ([`SpindleView::generator_part`]: a band of the apple or of the lemon). A
+    /// [`Surface::Torus`] holds neither, so without this [`Blend::exact`] reads no class there
+    /// (row `PF7124`; the pin's `SurfOfRevolution` arm of `BlendQuadric::from_surface`,
+    /// `fillet_exact/class.rs`). Any other support stays as it is, an arc that crosses the axis
+    /// included.
+    ///
+    /// Reading a circle off a NURBS arc promotes geometry, so an operation asks this only where
+    /// it promotes. Only the exact class reads it: the rows of a blend's net do not depend on it, and
+    /// neither the net nor a record keeps it.
+    ///
+    /// [`Revolution::spindle`]: crate::Revolution::spindle
+    #[must_use]
+    pub fn on_spindle(mut self) -> Self {
+        self.spindle = match self.surface() {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Revolution(r) => r
+                    .spindle()
+                    .filter(|v| v.generator_part().is_some())
+                    .map(Arc::new),
+                _ => None,
+            },
+            _ => None,
+        };
+        self
+    }
+
+    /// The spindle torus this support's surface was read as ([`Support::on_spindle`]).
+    #[must_use]
+    pub fn spindle(&self) -> Option<&SpindleView> {
+        self.spindle.as_deref()
     }
 
     /// The same support with the rail `rail`: the surface, the side and the analytic surface
@@ -208,6 +281,7 @@ impl Support {
             side: self.side,
             rail,
             stand_in: self.stand_in.clone(),
+            spindle: self.spindle.clone(),
             leads: self.leads.clone(),
         }
     }
@@ -239,7 +313,7 @@ impl Support {
     }
 
     /// The same support led from the face rolled off by `lead` too (row `PF5145`): a link
-    /// run on past both its ends is led past each by its own ([`RolledOff::past`], row
+    /// run on past both its ends is led past each by its own ([`RolledOff::on`], row
     /// `PF6113`).
     #[must_use]
     pub fn led_by(self, lead: RolledOff) -> Self {
@@ -259,6 +333,34 @@ impl Support {
             None => self.leads = Some(Arc::new(leads)),
         }
         self
+    }
+
+    /// The same support led by `leads` alone, in place of its own. A lead changed and added
+    /// behind the one it was made from ([`Support::led_by`]) would never be read: a station
+    /// takes the first lead that holds there.
+    #[must_use]
+    pub fn led_only_by(mut self, leads: Vec<RolledOff>) -> Self {
+        self.leads = (!leads.is_empty()).then(|| Arc::new(leads));
+        self
+    }
+
+    /// The support led over `off` (`lead`, rolled off at every station) and over what `off`
+    /// itself was led over at each: a lead for each of `off`'s, holding where that one holds
+    /// ([`RolledOff::on`]), then `lead` alone where none of them does. `off`'s first lead
+    /// taken for every station would be the wrong end's on a link run on past both its ends.
+    #[must_use]
+    pub fn led_over(self, off: &Self, lead: RolledOff) -> Self {
+        let mut leads: Vec<RolledOff> = (off.leads().iter())
+            .map(|earlier| RolledOff {
+                on: earlier.on,
+                before: Some(Arc::new(earlier.clone())),
+                ..lead.clone()
+            })
+            .collect();
+        if off.leads().iter().all(|earlier| !earlier.throughout()) {
+            leads.push(lead);
+        }
+        self.led_by_all(leads)
     }
 
     /// The face rolled off before this support, where a chamfer held from the edge rolled on
@@ -485,11 +587,40 @@ pub struct Blend {
     leads: [Option<Lead>; 2],
     size: Size,
     section: Section,
+    /// At which ends of its link, the lower then the upper along the spine, the faces turn
+    /// tangent ([`Blend::narrowing_to`]).
+    narrows: [bool; 2],
+    /// Which way each section leaves the edge into its face ([`Blend::opening`]).
+    opens: Opens,
     /// Where a support was cut to one piece at a knot line ([`Blend::piece`]), the supports
     /// before the first cut and each line cut since: a cut end is no end of the surface, so a
     /// march whose step turns back across one goes on on the whole supports
     /// ([`Blend::turned_back`], row PF2589).
     uncut: Option<Arc<Uncut>>,
+}
+
+/// Per support, whether the section runs into the face along the face's natural normal crossed
+/// with the spine's heading (`true`) or against it, and the spine parameters it was read for
+/// ([`Blend::opening`]); a side is `None` where it is not known. What the trace hands its
+/// stations, not part of the definition: a blend read back has none, and equals the one it was
+/// stored from.
+#[derive(Clone, Copy, Default)]
+struct Opens {
+    into: [Option<bool>; 2],
+    over: [f64; 2],
+}
+
+/// The same text for every one, as every one is equal: no part of the definition.
+impl fmt::Debug for Opens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Opens")
+    }
+}
+
+impl PartialEq for Opens {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The whole supports of a blend cut to pieces at knot lines ([`Blend::piece`]), and each
@@ -590,6 +721,8 @@ impl Blend {
             spine,
             size,
             section,
+            narrows: [false; 2],
+            opens: Opens::default(),
             uncut: None,
         };
         // one wall for every proof of this blend (row PF6407): the corrected one where a varying
@@ -599,6 +732,121 @@ impl Blend {
         let varying = blend.touches();
         blend.supports = blend.supports.map(|s| s.reading_corrected(varying));
         Ok(blend)
+    }
+
+    /// The blend with every support's leads on the side of their seams the spine's point lies on
+    /// over the spine parameters `range` ([`RolledOff::fin`] is set, what it was is not read): the
+    /// definition a record of before the side was stored was written under, whose section ran on
+    /// across a seam away from the spine's point (rows `PF5695`, `PF6768`). Read where that point
+    /// stands farthest from the seam, and where it is on the seam throughout from the recorded
+    /// foot, which lies past the seam: every record that was written has an answer. The net of
+    /// such a blend is sampled ([`Blend::held_along`]), so its face owes its sections whichever
+    /// station read the side.
+    #[must_use]
+    pub fn with_lead_sides(&self, range: [f64; 2]) -> Self {
+        let mut out = self.clone();
+        for (k, support) in out.supports.iter_mut().enumerate() {
+            let leads = support
+                .leads()
+                .iter()
+                .map(|lead| RolledOff {
+                    fin: station::lead_side(self, k, lead, range),
+                    ..lead.clone()
+                })
+                .collect();
+            *support = support.clone().led_only_by(leads);
+        }
+        out
+    }
+
+    /// This blend on a link whose faces turn tangent at the ends named, the lower then the
+    /// upper along the spine: a chamfer held from the edge ([`Size::Chords`]) narrows into such
+    /// an end and closes there (row `PF5703`, ruling D75). On every other link it stands its
+    /// whole distances at every station (rulings D59 and D70), and one too large for its wedge
+    /// is refused ([`Blend::chord_crosses`]), never narrowed. The caller reads the ends off
+    /// the faces before it traces anything, never off a distance that did not fit.
+    #[must_use]
+    pub const fn narrowing_to(mut self, ends: [bool; 2]) -> Self {
+        self.narrows = ends;
+        self
+    }
+
+    /// The ends [`Blend::narrowing_to`] named.
+    #[must_use]
+    pub const fn narrows(&self) -> [bool; 2] {
+        self.narrows
+    }
+
+    /// This blend with the way its sections leave the edge known (row `PF1992`): over the spine
+    /// parameters `over`, the edge's own, `into` are the directions from the edge into its two
+    /// faces at the spine's parameter `t`, and `normals` the faces' natural normals there, both
+    /// in the supports' order. A chamfer held from the edge has a second root behind both faces,
+    /// each foot at its distance on the face's surface run on past the edge; its chord may be
+    /// clear of both surfaces there, on the side the body's edge does not open to, so no
+    /// clearance tells the two apart. A station whose section leaves the edge away from its face
+    /// is refused, whatever the start it was found from. Each face lies on one side of its edge
+    /// all along, so one reading holds over the edge. A blend of any other size is as it was.
+    #[must_use]
+    pub fn opening(mut self, t: f64, into: [Vec3; 2], normals: [Vec3; 2], over: [f64; 2]) -> Self {
+        if !matches!(self.size, Size::Chords(_)) {
+            return self;
+        }
+        let d = station::heading_at(&self, t);
+        let side = |n: Vec3, i: Vec3| {
+            let along = n.cross(d).dot(i);
+            (along != 0.0 && along.is_finite()).then_some(along > 0.0)
+        };
+        let ([n0, n1], [i0, i1]) = (normals, into);
+        self.opens = Opens {
+            into: [side(n0, i0), side(n1, i1)],
+            over: [over[0].min(over[1]), over[0].max(over[1])],
+        };
+        self
+    }
+
+    /// This blend narrowing at the ends `other` does ([`Blend::narrowing_to`]) and opening as it
+    /// does ([`Blend::opening`]), `other` the blend of the same edge it was made from. A support
+    /// now on another face, with no lead over the edge's own, has its way unknown: that face's
+    /// normal may be turned the other way.
+    #[must_use]
+    pub fn narrowing_as(mut self, other: &Self) -> Self {
+        self.narrows = other.narrows;
+        self.opens = other.opens;
+        let pairs = self.supports.iter().zip(&other.supports);
+        for (way, (s, o)) in self.opens.into.iter_mut().zip(pairs) {
+            if s.leads().is_empty() && !core::ptr::eq(s.surface(), o.surface()) {
+                *way = None;
+            }
+        }
+        self
+    }
+
+    /// The way each section runs into its face at the spine's parameter `t`
+    /// ([`Blend::opening`]).
+    fn opens_at(&self, t: f64) -> [Option<bool>; 2] {
+        let [lo, hi] = self.opens.over;
+        if lo <= t && t <= hi {
+            self.opens.into
+        } else {
+            [None; 2]
+        }
+    }
+
+    /// The lengths of a chamfer held from the edge along its two faces' sections at the station
+    /// at `t`, its feet at `uv`; `None` for any other size, or where a section does not read.
+    #[must_use]
+    pub fn held_lengths_at(&self, t: f64, uv: [Point2; 2]) -> Option<[f64; 2]> {
+        matches!(self.size, Size::Chords(_))
+            .then(|| station::lengths_at(self, t, uv))
+            .flatten()
+    }
+
+    /// Whether the chamfer held from the edge is narrower at the station at `t`, its feet at
+    /// `uv`, than its distances by more than `tol`: limited by its wedge near an end its faces
+    /// turn tangent at ([`Blend::narrowing_to`]).
+    #[must_use]
+    pub fn narrowed(&self, t: f64, uv: [Point2; 2], tol: f64) -> bool {
+        self.narrows != [false; 2] && station::short_of_asks(self, t, uv, tol)
     }
 
     /// This blend on its whole supports where it is a piece cut at a knot line
@@ -706,6 +954,24 @@ impl Blend {
                 .supports
                 .iter()
                 .any(|s| !plane(s.surface()) || s.lead().is_some())
+    }
+
+    /// The distance of the chamfer held from the edge whose foot on support `k` is `p`, that
+    /// support's point at `uv`: the length along the support's section from the edge to `p`, in
+    /// the plane square to the edge through `p` (row `PF1992`, ruling D59). `over` is the span
+    /// of the spine its station is looked for from, `past` how far before and after that it may be
+    /// found. Whatever the blend's own size. `None` where no station there has `p` in its plane or the section has no length to it. A length
+    /// read by quadrature, with no enclosure.
+    #[must_use]
+    pub fn held_to(
+        &self,
+        k: usize,
+        p: Point3,
+        uv: Point2,
+        over: [f64; 2],
+        past: [f64; 2],
+    ) -> Option<f64> {
+        station::held_to(self, k, p, uv, (over, past))
     }
 
     /// Whether its size is a law read along its edge's arc length ([`Law::arc_length`], row
@@ -942,6 +1208,13 @@ pub enum BlendError {
         /// The ball's radius where they start to fold.
         radius: f64,
     },
+    /// Whether a rolling ball of varying radius's balls fold is not decided (row `PF7169`): no
+    /// station read folds, but a span is not proved free of a fold ([`Folding::Undecided`]).
+    /// It says nothing of the size.
+    FoldUndecided {
+        /// The ball's radius there.
+        radius: f64,
+    },
     /// A spine's pieces as read do not make a spine ([`Spine::from_pieces`], row `PF2406`):
     /// joints out of order, or a scale zero or not finite.
     Spine {
@@ -958,6 +1231,7 @@ impl BlendError {
             Self::SizeNotPositive { .. }
             | Self::OffsetsNeedChord { .. }
             | Self::BallsFold { .. }
+            | Self::FoldUndecided { .. }
             | Self::Spine { .. } => ErrorKind::Refused,
             Self::RollingBallLaw => ErrorKind::Unsupported,
         }
@@ -971,6 +1245,7 @@ impl BlendError {
             Self::OffsetsNeedChord { .. } => "blend_offsets_need_chord",
             Self::RollingBallLaw => "blend_rolling_ball_law",
             Self::BallsFold { .. } => "blend_balls_fold",
+            Self::FoldUndecided { .. } => "blend_fold_undecided",
             Self::Spine { .. } => "blend_spine",
         }
     }
@@ -995,6 +1270,11 @@ impl fmt::Display for BlendError {
             Self::BallsFold { radius } => write!(
                 f,
                 "the round's balls fold over one another where its radius is {radius}"
+            ),
+            Self::FoldUndecided { radius } => write!(
+                f,
+                "it is not decided whether the round's balls fold over one another where its \
+                 radius is {radius}"
             ),
             Self::Spine { cause } => write!(f, "the blend's spine pieces do not join: {cause}"),
             Self::RollingBallLaw => write!(
@@ -1127,6 +1407,14 @@ pub enum StationError {
         /// Which support, 0 or 1.
         support: usize,
     },
+    /// The work one station's sections may take ran out while they were read (row `PF1992`, t2
+    /// 1245A): nothing is said of the sections, as [`Self::NoSection`] does.
+    Exhausted {
+        /// The spine parameter.
+        t: f64,
+        /// The station's units.
+        limit: u64,
+    },
     /// Newton settled, but a support's point and partials are not enclosed over a box about
     /// its foot, so the root cannot be proved there (a surface kind with no enclosure, or a
     /// value not finite over the box).
@@ -1172,6 +1460,7 @@ impl StationError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::ParamNotFinite { .. } => ErrorKind::Refused,
+            Self::Exhausted { .. } => ErrorKind::Exhausted,
             Self::NoFoot { .. }
             | Self::NoSection { .. }
             | Self::NotEnclosed { .. }
@@ -1187,6 +1476,7 @@ impl StationError {
             Self::ParamNotFinite { .. } => "station_param_not_finite",
             Self::NoFoot { .. } => "station_no_foot",
             Self::NoSection { .. } => "station_no_section",
+            Self::Exhausted { .. } => "station_exhausted",
             Self::NotEnclosed { .. } => "station_not_enclosed",
             Self::Undecided { .. } => "station_undecided",
             Self::SideOffPiece { .. } => "station_side_off_piece",
@@ -1204,6 +1494,10 @@ impl fmt::Display for StationError {
             Self::NoSection { t, support } => write!(
                 f,
                 "support {support} has no section length to its foot at t = {t}"
+            ),
+            Self::Exhausted { t, limit } => write!(
+                f,
+                "the {limit} units of work of the station at t = {t} ran out"
             ),
             Self::NotEnclosed { t, support } => write!(
                 f,
@@ -1235,9 +1529,9 @@ impl std::error::Error for StationError {}
 pub struct ChordCrossing {
     /// Which support, 0 or 1.
     pub support: usize,
-    /// Whether it is on the face the support's foot rolled off ([`RolledOff`]), before the seam,
-    /// not on the support's own.
-    pub rolled_off: bool,
+    /// How many seams before the foot it is: 0 on the support's own face, 1 on the face its foot
+    /// rolled off ([`RolledOff`]), 2 on the one rolled off before that.
+    pub rolled_off: usize,
 }
 
 /// Why [`Blend::chord_crosses`] has no answer.

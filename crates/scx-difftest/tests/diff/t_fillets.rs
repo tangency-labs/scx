@@ -131,14 +131,11 @@ const HANGS: [(&str, &str); 0] = [];
 /// #851 knife-edge chamfers: since #33301 the pin measures a knife edge's distances along its
 /// faces, as on any other edge. PF5657 ported it and took them off this list.
 ///
-/// The re-pin to 0711cd35e3 (research 80, "repin-c28 as built") brought the pin's own known
-/// failure #33656: a 3 mm chamfer along an open S-shaped edge whose wedge runs from 58 to 140
-/// degrees. Both kernels hold the 3 mm at one station and remove 442.6 mm³ where the truth is
-/// 492 to 556 (row PF1992).
-const KNOWN: [(&str, &str); 1] = [(
-    "t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1",
-    "bug:equal-chamfer-distance-held-at-one-station",
-)];
+/// The pin's own known failure #33656 (a 3 mm chamfer along an open S-shaped edge whose wedge runs
+/// from 58 to 140 degrees) was listed here while both kernels held the 3 mm at one station and
+/// removed 442.6 mm³ where the truth is 492 to 556. A chamfer held at every station (row PF1992)
+/// is refused there: its rail finds no end (row PF8076).
+const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
@@ -153,7 +150,63 @@ const KNOWN: [(&str, &str); 1] = [(
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 40] = [
+const DIFFERS: [(&str, &str); 58] = [
+    (
+        "15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "15505-chamfer-end-cap-on-one-cylinder-face#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chamfer-slot-wall-edge-running-on-into-a-round#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "23831-chamfer-chain-folds-onto-a-step-over-a-cove#9",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
     (
         "15858-chamfer-spline-loft-larger-end-rim#4",
         "bug:equal-chamfer-distance-held-at-one-station",
@@ -183,11 +236,28 @@ const DIFFERS: [(&str, &str); 40] = [
     ),
     (
         "14283-chamfer-tangent-bore-edges#3",
-        "bug:chamfer-wedge-at-link-middle",
+        "bug:equal-chamfer-distance-held-at-one-station",
     ),
-    ("pt-6a66dd49329cd077#0", "bug:chamfer-wedge-at-link-middle"),
-    ("pt-86bf41bb3c2578d7#0", "bug:chamfer-wedge-at-link-middle"),
-    ("pt-f83c36b60ad650e8#0", "bug:chamfer-wedge-at-link-middle"),
+    (
+        "chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "chamfer-slot-back-wall-across-a-rounded-groove-0-4#25",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "pt-6a66dd49329cd077#0",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "pt-86bf41bb3c2578d7#0",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "pt-f83c36b60ad650e8#0",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
     (
         "4055-chamfer-bar-edge-over-joined-pin#3",
         "bug:chamfer-cuts-under-a-wall-foot-by-default",
@@ -242,6 +312,14 @@ const DIFFERS: [(&str, &str); 40] = [
     ("pt-e2e8f591029a1450#0", "bug:chamfer-section-chord-setback"),
     ("pt-f1c24ab49fa6a5dc#0", "bug:chamfer-section-chord-setback"),
     ("pt-fb315feef96198d4#0", "bug:chamfer-section-chord-setback"),
+    (
+        "13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
 ];
 
 /// Volumes worked out here, with their relative tolerance, for calls whose case names none
@@ -371,17 +449,10 @@ const DIFFERS: [(&str, &str); 40] = [
 /// `(4/3)(4 - pi)` to its rounding).
 ///
 /// `14283-chamfer-tangent-bore-edges#3` and the crossing pipes `pt-6a66dd49329cd077`,
-/// `pt-86bf41bb3c2578d7`, `pt-f83c36b60ad650e8` (row `PF5162`, one reading per split run): a
-/// chamfer's sizes are fixed offsets at the wedge read at its run's middle, whatever seam splits
-/// the run (docs/12 `chamfer-wedge-at-link-middle`). The bore's two edges are one run of
-/// `x = -z^2 / 200` on the bore, tangent end to tangent end, read at (-25, 0, 50 sqrt 2), wedge
-/// `acos(1/3)`, so the offset is `tan(acos(1/3) / 2) = 1 / sqrt 2`: the chamfer takes
-/// 17.465697046 (flux of the closed tube bore strip, ruled chamfer, cut strip, Gauss-Legendre)
-/// from the case's 741105.5166023. The case's 740832.7227191 reads the pieces' middles (offset
-/// 2.8687, the same quadrature gives its 272.79387). The pipes (r 10, 40 long, crossing) are
-/// `8000 pi - 16000 / 3`; read at the half ellipse's middle (wedge 90 degrees, offset `d`) the
-/// chamfer adds `(2/3) r d^2 = (20/3) d^2` at 0.5, 1 and 2, the pin's own answer with the pipes'
-/// seams turned off the run (the pin reads the pieces: `20 d^2`).
+/// `pt-86bf41bb3c2578d7`, `pt-f83c36b60ad650e8` (row `PF1992`): held at the distance along each
+/// face at every station. The bore's chamfer takes 47.42434 from the case's 741105.5166023. The
+/// pipes (r 10, 40 long, crossing) are `8000 pi - 16000 / 3`, and the chamfer adds the integral of
+/// its section along the half ellipses at 0.5, 1 and 2. The pin reads one wedge for each piece.
 ///
 /// `3295-fillet-three-concave-edges-of-a-tripod-corner-r2#9` and `...-three-convex-...#9` (row
 /// `PF5177`, Brett D61 12-17: where three rounds meet at a vertex with a sharp edge between
@@ -494,11 +565,160 @@ const DIFFERS: [(&str, &str); 40] = [
 ///   `same_convexity_valence3_unequal_radii_exact_corners`, the #17346 block and pockets, #11429's
 ///   prism and #15487's plates (whose `expected` volumes are the pin patch's).
 ///
+/// The rows of `15505`, `18823` and `23831` (row `PF1992`, rulings D59, D70 = B): a chamfer stands
+/// its distance along each face at every station, in the plane square to the edge. The body before
+/// it by its own form, less the chamfer by integrals apart from both kernels: sections square to a
+/// closed edge, and over an open one the height between the chord and the faces, clipped at the end
+/// faces. Two orders agree to 1e-7 or better. `18823`'s groove is read from the case's body (radius
+/// 2.999971230, its axis 2.499976 over the slope); its two windows named for bands that overlap
+/// under the pin's law have bands 0.0024 and 0.0071 apart under this one. `23831`'s own figure,
+/// 33218.6226954, lays strips by distance, not along the faces.
+/// `2893-chamfer-two-distances-elliptical-rim#3` the same way, its two orders 1e-6 apart: scx is 2.7e-5
+/// under it, 4e-7 mm over the 67 mm^2 of the chamfer, whose net states 1e-5 mm (4e-7 of the volume).
+///
+/// The rows of the pin tests' chamfers (`pt-*`), `13682`, `14073#6`, `3779` and `4332` are the same
+/// law's by the same integrals, each figure's bound 5e-5 or better (the lofts') and mostly 1e-8 of
+/// it: a chain up to a cusp of two rounds (both hands, 0.714460 off the block's 7632.672167),
+/// crossing cylinders, hole mouths, the open sloped boss (the half picked), a corner onto a
+/// rim's round (closed form), crossing pipes, the square-to-circle loft's rims, spline rims. scx is
+/// 4.2e-4 under `4332`'s, half a millionth of a mm over its band.
+///
 /// With the chord's turn each form gives the pin's recorded volume to 1e-9.
+///
+/// Three pin tests' calls whose Sampled builds the pin's volume cannot judge (row `PF7569`), as it
+/// has another law or refuses them:
+/// - `pt-68829d71fe5d5c98#0` and `pt-e2e8f591029a1450#0`, the pin's
+///   `chamfer_ends_at_a_pole_of_a_narrow_sphere_slice` at d 0.5 and 1: the slice, by Pappus
+///   `(pi / 6) (125 (1 - c) + 343 (1 + c)) / 3`, `c = cos 136.398 deg`, less scx-blend
+///   `tests/pole_chamfer.rs`'s `chamfer_at_pole_volume` with the foot `d` round the ball (D59), 800
+///   Simpson panels each way: 52.707112691 and 48.745648277. A net's cut meets them to 2.4e-6 mm3,
+///   so they are held to 1e-7.
+/// - `pt-6d530d9364573fab#0`: the narrowing wall's part, `32 (70 - (9 - 9 pi / 4) - 10 (2 + 3.6) / 2)` =
+///   1282.194671058, less what the rolling ball takes off by `rollover.rs`'s integral, 1.100133998
+///   (the pin refuses it, bug:roll-over-across-end-face-refused).
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 78] = [
+const TRUTHS: [(&str, usize, f64, f64); 134] = [
+    ("pt-68829d71fe5d5c98", 0, 52.707112691, 1e-7),
+    ("pt-e2e8f591029a1450", 0, 48.745648277, 1e-7),
+    ("pt-6d530d9364573fab", 0, 1281.094537061, ACCURACY),
+    ("pt-0c7bbf68a370706b", 0, 7_631.957_707, ACCURACY),
+    ("pt-cf738cf7be887bc0", 0, 7_631.957_707, ACCURACY),
+    (
+        "2893-chamfer-two-distances-elliptical-rim",
+        3,
+        1_726.176_501_500,
+        2e-8,
+    ),
+    (
+        "chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits",
+        25,
+        7_931.918_989_840,
+        ACCURACY,
+    ),
+    (
+        "chamfer-slot-back-wall-across-a-rounded-groove-0-4",
+        25,
+        7_931.837_122_072,
+        ACCURACY,
+    ),
+    (
+        "15505-chamfer-end-cap-between-two-faces-of-one-cylinder",
+        3,
+        4819.022041216,
+        ACCURACY,
+    ),
+    (
+        "15505-chamfer-end-cap-on-one-cylinder-face",
+        3,
+        4820.007726444,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart",
+        3,
+        4961.640372235,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart",
+        3,
+        4961.656998741,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart",
+        3,
+        4961.683732398,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart",
+        3,
+        4961.676112546,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chamfer-slot-wall-edge-running-on-into-a-round",
+        3,
+        4961.739517436,
+        ACCURACY,
+    ),
+    (
+        "23831-chamfer-chain-folds-onto-a-step-over-a-cove",
+        9,
+        33218.643167300,
+        ACCURACY,
+    ),
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -586,12 +806,12 @@ const TRUTHS: [(&str, usize, f64, f64); 78] = [
     (
         "14283-chamfer-tangent-bore-edges",
         3,
-        741088.050905254,
+        741_058.092_27,
         ACCURACY,
     ),
-    ("pt-6a66dd49329cd077", 0, 19801.074562052, ACCURACY),
-    ("pt-86bf41bb3c2578d7", 0, 19806.074562052, ACCURACY),
-    ("pt-f83c36b60ad650e8", 0, 19826.074562052, ACCURACY),
+    ("pt-6a66dd49329cd077", 0, 19_802.721_206_994, ACCURACY),
+    ("pt-86bf41bb3c2578d7", 0, 19_812.582_963_299, ACCURACY),
+    ("pt-f83c36b60ad650e8", 0, 19_851.506_021_428, ACCURACY),
     (
         "3295-fillet-three-concave-edges-of-a-tripod-corner-r2",
         9,
@@ -756,6 +976,53 @@ const TRUTHS: [(&str, usize, f64, f64); 78] = [
         8,
         98705.576502697,
         ACCURACY,
+    ),
+    ("pt-0608568c3da11c37", 0, 6_235.540_144_164, 1e-8),
+    ("pt-062092aada2c187e", 0, 17_488.560_030_000, 1e-8),
+    ("pt-13d2f6e682a7698b", 0, 52_424.062_870_841, 1e-8),
+    ("pt-1eb2438bd17c225e", 0, 52_424.062_870_841, 1e-8),
+    ("pt-3b55f1bc13b899e2", 0, 17_402.433_840_000, 1e-8),
+    ("pt-3fda36a3bf0ff26c", 0, 52_424.062_870_841, 1e-8),
+    ("pt-416c6b8d70b96c11", 0, 52_424.062_870_841, 1e-8),
+    ("pt-416c88890bc0b66b", 0, 2_392.932_493_975, 1e-8),
+    ("pt-50744c125cca2ce4", 0, 6_235.540_144_164, 1e-8),
+    ("pt-535c0ebe3b8b3b72", 0, 6_235.540_144_164, 1e-8),
+    ("pt-3f7ae0dd18cfc3ea", 0, 211.670_091_700, 2e-8),
+    ("pt-580e872f8f129860", 0, 213.278_644_573, 2e-8),
+    ("pt-66300e06a28183d2", 0, 9_328.385_133_873, 1e-8),
+    ("pt-66cbaf1639d3bf45", 0, 52_424.062_870_841, 1e-8),
+    ("pt-76ea88e024c55d81", 0, 52_424.062_870_841, 1e-8),
+    ("pt-8017e134989c69e0", 0, 52_424.062_870_841, 1e-8),
+    ("pt-845c0b4b9f857c13", 0, 16_544.687_310_065, 1e-8),
+    ("pt-8640f74a95368b7e", 0, 16_547.731_035_979, 1e-8),
+    ("pt-8b48a432e594b060", 0, 1_652.264_189_327, 1e-8),
+    ("pt-92e80737ea55f341", 0, 52_424.062_870_841, 1e-8),
+    ("pt-93c8cb20ea20bcd1", 0, 211.450_260_259, 2e-8),
+    ("pt-9c4050fffb0588f5", 0, 17_402.433_840_000, 1e-8),
+    ("pt-a8149a29ed226a70", 0, 16_544.687_310_065, 1e-8),
+    ("pt-b1fb511519270cf2", 0, 9_329.487_634_738, 1e-8),
+    ("pt-b35beecd3c55ed55", 0, 16_547.731_035_979, 1e-8),
+    ("pt-b6dbe384fadc2b72", 0, 1_659.368_773_699, 1e-8),
+    ("pt-bac8e6ead49a6121", 0, 17_488.560_030_000, 1e-8),
+    ("pt-cf4c586a424c6c69", 0, 52_424.062_870_841, 1e-8),
+    (
+        "13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1",
+        0,
+        17_510.869_540_000,
+        1e-8,
+    ),
+    (
+        "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1",
+        6,
+        69_225.775_492_199,
+        1e-8,
+    ),
+    ("3779-chamfer-all-spline-spans", 3, 5_499.580_238_893, 1e-8),
+    (
+        "4332-two-distance-chamfer-of-spline-rim",
+        3,
+        22_030.825_631_292,
+        2e-8,
     ),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
@@ -1107,12 +1374,21 @@ const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
     ),
 ];
 
+/// Named open sheets whose area is compared with the one recorded under Prove, in the place of the
+/// pin's, which differs by a listed bug: `(case, call, area)`. `sampled` on such a line says that
+/// Sample agrees with that area and with the pin's holes, and nothing of whether the area is right.
+const PROVED_AREAS: &[(&str, usize, f64)] = &[
+    // the pin: 1841.318129, its shared corner weight (bug:g2-setback-fill-hooks, in [`DIFFERS`])
+    ("cov-fillet-g2-oblique-three-edge-corner", 3, 1_839.490_138),
+];
+
 /// The verdict on scx's landing beside the pin's: a Sampled build lands `sampled` where it
 /// meets its truth or, with no truth, the pin's volume ([`sampled::passes`]), and `MISSED`
 /// otherwise, so the gate fails it as a built body missing its truth.
 fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
     let v = verdict(c, scx);
-    // a Sampled open sheet: sampled where its area is the pin's and its holes as many
+    // a Sampled open sheet: sampled where its area is the pin's (or the recorded one, [`PROVED_AREAS`]) and
+    // its holes as many
     if let Land::Opened {
         area,
         holes,
@@ -1125,7 +1401,12 @@ fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
                 area: Ok(p),
                 holes: h,
                 ..
-            } if h == holes => Some(*p),
+            } if h == holes => Some(
+                PROVED_AREAS
+                    .iter()
+                    .find(|(case, call, _)| *case == c.case && *call == c.index)
+                    .map_or(*p, |&(.., a)| a),
+            ),
             _ => None,
         };
         return if !c.refusal_expected
@@ -2787,20 +3068,21 @@ fn pin_tests_fillets_progress() {
     side_progress(&PT);
 }
 
-/// One answer every run (PF2408): `pt-2ed1184276428415`'s march, whose stall text moved
-/// between two bless runs, lands to the bit the same run after run in one process, and the
-/// same on one worker as on several running it at once. (The move was a code change between
-/// the blessed line and the run, PF2346's settled creeping leg, not a varying march.)
+/// One answer every run (PF2408): a march that stalls, `pt-13a20d764d5c5b14`'s, lands to the
+/// bit the same run after run in one process, and the same on one worker as on several running
+/// it at once. (First asked of `pt-2ed1184276428415`, whose stall text moved between two bless
+/// runs by a code change, PF2346's settled creeping leg, not a varying march; since row PF7410
+/// that one is refused too large, at the pin's own fit.)
 #[test]
 fn a_stalled_march_lands_the_same_every_run_and_on_any_worker_count() {
-    let cs = calls_in(&pt_corpus(), |n| n == "pt-2ed1184276428415");
+    let cs = calls_in(&pt_corpus(), |n| n == "pt-13a20d764d5c5b14");
     if cs.is_empty() {
         return;
     }
     for c in &cs {
         let first = guarded(|| scx_run(c));
         assert!(
-            matches!(first, Land::Unsupported(_)),
+            matches!(first, Land::Unsupported(_)) && first.why().contains("trace_stalled"),
             "{}#{} lands {} {}",
             c.case,
             c.index,
@@ -3120,6 +3402,53 @@ fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
     );
 }
 
+/// For each three-sided corner patch of `b` (a NURBS face with one side collapsed to a point)
+/// and each of its other sides, how many of 999 points of the side have the patch's outward
+/// normal against the neighbour's. The patch is smooth across every side.
+fn turned_sides(b: &Brep) -> Vec<Vec<usize>> {
+    use scx_brep::{EdgeShape, UseGeom};
+    use scx_num::vector3d::Vec3;
+    // the surface's normal points out of the body where the shell behind the face is solid's
+    let out = |f: scx_brep::Face<'_>| {
+        let [front, _] = f.record().sides;
+        let region = b.shell(front).and_then(|s| b.region(s.record().region));
+        if region.is_some_and(scx_brep::Region::is_solid) {
+            -1.0
+        } else {
+            1.0
+        }
+    };
+    let normal = |u: scx_brep::Use<'_>, f: f64| {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            unreachable!("a side with no pcurve");
+        };
+        let at = curve.point(interval.min() + f * (interval.max() - interval.min()));
+        let above = [scx_nurbs::Approach::Above; 2];
+        Vec3::from(u.face().surface().normal(at, above).unwrap()) * out(u.face())
+    };
+    b.faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+        .filter(|f| f.uses().count() == 4)
+        .filter(|f| {
+            f.uses()
+                .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+        })
+        .map(|f| {
+            f.uses()
+                .filter(|u| !matches!(u.edge().shape(), EdgeShape::Collapsed))
+                .map(|u| {
+                    let mut others = u.edge().uses().filter(|o| o.face().id() != f.id());
+                    let other = others.next().unwrap();
+                    let at = |i: u32| f64::from(i) / 1000.0;
+                    (1..1000)
+                        .filter(|&i| normal(u, at(i)).dot(normal(other, at(i))) <= 0.0)
+                        .count()
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// Row PF1602 (BPT5-2): `pt-72731fcb88060fbd` and `pt-7985d5007c939fb5`, whose round on
 /// edge 13 runs on before its start across the domain's end of a NURBS support with a period.
 /// The rail spans were enclosed on the first piece's polynomial continued past that end, a
@@ -3127,20 +3456,34 @@ fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
 /// refused as off its support (`geom_rail_off`). The support is now unrolled across its
 /// period, the end a knot line the march crosses, and the rail lies on the surface. Both now
 /// reach the mixed corner at v8 and build there (row PF1683: the ribs' plane is the pin's and
-/// a marched rib is refitted on even spans), keeping scx's contract.
+/// a marched rib is refitted on even spans), keeping scx's contract. The extended round's rib is
+/// the straight line in its parameters (row PF7352, as the pin's here: its ends differ by under
+/// 1% of the domain), which puts the volumes on the pin's; a plane left them 0.02 and 0.008 off.
+/// Volumes that near do not show a short strip turned over, so the patch's normal is read
+/// against its neighbours' all along its sides ([`turned_sides`]).
 #[test]
 fn a_rail_run_on_across_a_periodic_net_s_end_stays_on_it() {
     let dir = pt_corpus();
     if !dir.is_dir() {
         return;
     }
-    for key in ["pt-72731fcb88060fbd", "pt-7985d5007c939fb5"] {
+    for (key, pin) in [
+        ("pt-72731fcb88060fbd", 367_488.184_467),
+        ("pt-7985d5007c939fb5", 367_485.567_712),
+    ] {
         let cs = calls_in(&dir, |n| n.contains(key));
         let c = cs.first().expect("the case is in the pin tests' corpus");
-        let land = scx_run(c);
+        let (land, turned) = scx_run_read(c, |b, _| turned_sides(b));
         assert_eq!(land.category(), "built", "{key}: {}", land.why());
-        if let Land::Built { contract, .. } = &land {
+        // two patches of three sides, none turned over anywhere
+        assert_eq!(turned, Some(vec![vec![0; 3]; 2]), "{key}");
+        if let Land::Built {
+            contract, volume, ..
+        } = &land
+        {
             assert!(contract.is_ok(), "{key}: {contract:?}");
+            let v = volume.as_ref().unwrap();
+            assert!((v - pin).abs() < 1e-3, "{key}: {v} against {pin}");
         }
     }
 }
@@ -3677,7 +4020,7 @@ fn a_call_lands_the_same_after_other_calls_as_alone() {
 /// vertices, edges and faces, and passes the Full check clean.
 #[test]
 fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
-    use scx_brep::op::{Proofs, decided};
+    use scx_brep::op::{Proofs, WarningKind, decided, sampled_warnings};
     let dir = pt_corpus();
     if !dir.is_dir() {
         return;
@@ -3700,6 +4043,23 @@ fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
                 found.class.name(),
                 found.list,
                 found.undecided
+            );
+            // the four corners' ribs, met by the march: their proof is still owed (row `PF8080`)
+            let ribs = sampled_warnings(&body)
+                .iter()
+                .filter(|w| {
+                    matches!(
+                        w.kind,
+                        WarningKind::Sampled {
+                            owed: Owed::RibTangentEnd
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(
+                ribs,
+                if proofs == Proofs::Sample { 0 } else { 4 },
+                "{proofs:?}"
             );
             let shape = [
                 body.vertices().count(),
@@ -4059,7 +4419,7 @@ fn the_size_named_beside_the_bore_s_strip_builds() {
 /// (`trace::centre::mitre`), and the run on it is closed form (`closed::mitre`, slice 2):
 /// each rail the spine's affine image, so `R` just below `r` (`pt-2b540f49`, `pt-c8f98506`)
 /// no longer marches toward the seam's vanishing top. Each builds the pin's volume and counts,
-/// a solid with no Full-check finding and no owed tag; the check leaves the two legs' cylinders against the
+/// a solid with no Full-check finding, owing only its net's floor spans (row PF8087); the check leaves the two legs' cylinders against the
 /// seam's net round undecided (the general intersector refuses a procedural operand), row
 /// PF2335, except where the corner pole read decides them (PF2643, below).
 #[expect(
@@ -4113,7 +4473,8 @@ fn a_spline_mitre_round_runs_on_the_centre_ellipse(name: &str, pin: f64, nets: u
         panic!("{name}: {} {}", land.category(), land.why());
     };
     assert_eq!(contract, &Ok(()), "{name}");
-    assert_eq!(*owed, None, "{name}");
+    // row PF8087: the net's spans that stopped at the bisection floor, said on its rails
+    assert_eq!(*owed, Some(Owed::NetSpanFloor), "{name}");
     let v = volume.clone().expect("the volume");
     assert!(
         (v - pin).abs() <= 1e-9 * pin,
@@ -4450,22 +4811,48 @@ const DIMPLE_R4_BOUND: f64 = 1.5e-3;
 /// 18823, row PF2489): the three faces of the tangent chain, on the wall and the slope's
 /// pieces, are one group on one net, the round's link read against its edge on the joined
 /// spine. Insert turns the wall's rail uses that take that edge's place the other way, so the
-/// three faces merge into one (21 faces, not the 23 of a face per link) and the volume is in
-/// the hand-derived bracket.
+/// pin's three faces are one (21 faces, not the 23 of a face per link). The held chamfer (row
+/// PF1992, rulings D59, D70 = B) turns at the chain's two joints, by 7.2e-5 and 1.52e-4 radians at
+/// its feet on the groove and on the slope, more than one face may hold: two more faces, until
+/// row PF7141 fits such a joint smooth. The turns are of the feet alone, each 0.4 along its face
+/// in the plane square to the edge, by an integrator with no kernel. The volume is that
+/// chamfer's: the sharp body's 4962.012995573 less 0.273478137, integrated with no kernel to 1e-7
+/// on the body's own groove (radius 2.99997123, axis 2.499976 over the slope).
 #[test]
-fn chamfer_group_with_a_member_read_against_its_edge_builds_one_face() {
+fn chamfer_group_with_a_member_read_against_its_edge_turns_only_at_its_joints() {
     let cs = calls();
     let c = cs
         .iter()
         .find(|c| c.case == "18823-chamfer-slot-wall-edge-running-on-into-a-round" && c.index == 3)
         .unwrap();
-    let (faces, volume) = scx_built(c, |b, _, _, _, _| {
-        (b.faces().count(), scx_volume(&b).unwrap())
+    let joints = [
+        (
+            7.2e-5,
+            Point3::new(1.124_506, -7.590_848, 7.011_370),
+            Point3::new(1.368_035, -7.402_338, 6.893_362),
+        ),
+        (
+            1.52e-4,
+            Point3::new(1.564_865, -8.657_397, 6.241_321),
+            Point3::new(1.822_969, -8.377_942, 6.082_222),
+        ),
+    ];
+    let (faces, volume, built) = scx_built(c, |b, _, _, _, _| {
+        // the model's groove is 2.9e-5 mm off the round figures the feet are for
+        let built = joints.map(|(_, at, wall)| relations::turn_at(&b, at, wall, 2e-4));
+        (b.faces().count(), scx_volume(&b).unwrap(), built)
     })
     .map_err(|l| l.why())
     .unwrap();
-    assert_eq!(faces, 21);
-    assert!((4961.5659..=4961.5719).contains(&volume), "volume {volume}");
+    for ((turn, at, _), built) in joints.into_iter().zip(built) {
+        let built = built.unwrap_or_else(|| panic!("no edge at {at:?}"));
+        assert!((built - turn).abs() <= 3e-6, "{at:?}: {built} for {turn}");
+    }
+    assert_eq!(faces, 21 + 2);
+    assert!(
+        (volume - 4_961.739_517_436).abs() <= 1e-5,
+        "volume {volume}"
+    );
 }
 
 /// Rows PF3808, PF3809: the pin's test case `pt-c74a6bf134757d2c` (and its twin
@@ -4590,7 +4977,19 @@ fn blend_on(
 /// Two pin-test chamfer pairs asked to mitre beside a far wall land as on their bodies on the NURBS twins (the mitre's clear gate read the far wall's surface kind and built the pair flush).
 #[test]
 fn saddle_mitres_beside_a_far_wall_hold_on_the_nurbs_twin() {
-    let keys = ["pt-0056cfff6f7efc83", "pt-3e02f0036037c067"];
+    hold_on_the_nurbs_twin(&["pt-0056cfff6f7efc83", "pt-3e02f0036037c067"]);
+}
+
+/// Row PF8248: a round and a chamfer of 1 along the curve two crossed cylinders meet in, which the other
+/// cylinder's seam cuts in two, run on past the seam on the nets as on the cylinders. The foot of the
+/// point on the seam is found at the net's other end from the edge's, which refused them.
+#[test]
+fn blends_over_the_other_cylinders_seam_hold_on_the_nurbs_twin() {
+    hold_on_the_nurbs_twin(&["pt-088ce3ee5229fc10", "pt-1eb2438bd17c225e"]);
+}
+
+/// Asserts that the pin-test blends `keys` land on the NURBS twins as on their bodies.
+fn hold_on_the_nurbs_twin(keys: &[&str]) {
     let watch = crate::form_twin::Watch::new(crate::form_twin::CALL_LIMIT);
     let cs: Vec<Call> = pt_calls()
         .into_iter()
@@ -4606,11 +5005,145 @@ fn saddle_mitres_beside_a_far_wall_hold_on_the_nurbs_twin() {
     }
 }
 
+/// Two rounds that vanish at a touch, on the NURBS twins of their bodies (row PF8090): the shape's
+/// volume, and a named debt. The Full check leaves one pair of nets undecided where they vanish into
+/// each other, the peg's at (40, 0, 12) and the arm's at (-36, -90, 10), which it decides on the
+/// exact bodies since PF7317 (until then neither body was clean). Nothing else is undecided and
+/// nothing is found wrong.
+///
+/// The peg's volume is integrated apart from any kernel (`rails_cross`'s own, 9404.789 811 5, and
+/// again over the sections square to the ball centre's path, 9404.789 810 2); the arm's is the pin's,
+/// within the 1e-4 `arm_foot_corner` holds the exact arm to (both kernels trace its rails). Built under
+/// Prove, whatever the run asks: Sample's arm holds its volume too, with a second pair undecided
+/// 1.4 from the touch.
+#[test]
+fn rounds_that_vanish_at_a_touch_hold_their_volumes_on_the_nurbs_twin() {
+    use scx_check::Undecided;
+    use scx_ssi::SsiError;
+    let stop = Stop::new();
+    for (case, index, set, (volume, within), tip) in [
+        (
+            "report-peg-concave-round-then-front-round-r2",
+            3,
+            calls(),
+            (9_404.789_810_2, 2e-5),
+            Point3::new(40.0, 0.0, 12.0),
+        ),
+        (
+            "pt-27e0da6e3b34640f",
+            0,
+            pt_calls(),
+            (31_595.915_759_355, 1e-4),
+            Point3::new(-36.0, -90.0, 10.0),
+        ),
+    ] {
+        let c = set
+            .into_iter()
+            .find(|c| c.case == case && c.index == index)
+            .unwrap();
+        let o = open(&c.record).unwrap();
+        let (twin, rewritten, _) = crate::form_twin::twins(std::slice::from_ref(&o.body)).unwrap();
+        assert!(rewritten > 0, "{case}");
+        let b = crate::proofs::under(scx_brep::op::Proofs::Prove, || {
+            blend_on(&c, &twin[0], &o.index, &stop).unwrap()
+        });
+        let v = relations::measure(&b).unwrap().volume;
+        assert!((v - volume).abs() < within, "{case}: {v}");
+        let doc = Document::with_resolution(b.resolution());
+        let settings = crate::proofs::settings(u64::MAX).with_proofs(scx_brep::op::Proofs::Prove);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let f = scx_check::check(&b, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(f.list.is_empty(), "{case}: {:?}", f.list);
+        let there = |u: &Undecided| {
+            matches!(u, Undecided::SsiRefused { cause: SsiError::Unresolved { at, .. }, .. }
+                if (*at - tip).length() < 1e-4)
+        };
+        assert!(f.undecided.iter().all(there), "{case}: {:?}", f.undecided);
+        assert!(f.undecided.len() <= 1, "{case}: {:?}", f.undecided);
+    }
+}
+
+/// A ball `a` sunk to its middle in a block's face, turned 1e-5 about x, and its rim rounded `q`,
+/// on the NURBS twin (row PF8584). The ball's face box runs 3e-12 past the net's seam; until PF8396
+/// the image had a knot span that long, whose pole on the inner knot the check found on the input
+/// already. Now the input is clean and the round holds its closed form: over the height
+/// `h = q a / (a + q)` of the contact on the ball, the ring between the ball and the round's
+/// circle, centred `R = sqrt((a + q)^2 - q^2)` from the axis. The bound is the round's area (2.68
+/// mm2, taken as 3) moved by the body's accuracy. The check finds nothing wrong; it leaves only
+/// the ball's net against the three round faces tangent to it open (row PF8610), as it did
+/// beside the pole's finding.
+#[test]
+fn a_turned_balls_rim_round_holds_its_closed_form_on_the_nurbs_twin() {
+    use scx_check::Undecided;
+    let stop = Stop::new();
+    let c = pt_calls()
+        .into_iter()
+        .find(|c| c.case == "pt-e38c67c35421a03d")
+        .unwrap();
+    let o = open(&c.record).unwrap();
+    let (twin, _, _) = crate::form_twin::twins(std::slice::from_ref(&o.body)).unwrap();
+    crate::form_twin::full(&twin[0], &stop).unwrap();
+    let b = crate::proofs::under(scx_brep::op::Proofs::Prove, || {
+        blend_on(&c, &twin[0], &o.index, &stop).unwrap()
+    });
+    let (a, q) = (0.975_f64, 0.3_f64);
+    let big = ((a + q) * (a + q) - q * q).sqrt();
+    let h = q * a / (a + q);
+    // the integrals over t = y - q, from -q to h - q, of sqrt(q^2 - t^2) and of its square
+    let root =
+        |t: f64| 0.5 * (t * (q * q - t * t).max(0.0).sqrt() + q * q * scx_num::fmath::asin(t / q));
+    let square = |t: f64| q * q * t - t * t * t / 3.0;
+    let circle = big * big * h - 2.0 * big * (root(h - q) - root(-q)) + square(h - q) - square(-q);
+    let ball = a * a * h - h * h * h / 3.0;
+    let pi = core::f64::consts::PI;
+    let volume = 4.875 * 4.875 * a - 2.0 * pi * a * a * a / 3.0 - pi * (circle - ball);
+    let m = relations::measure(&b).unwrap();
+    assert!(
+        (m.volume - volume).abs() <= 3.0 * m.accuracy,
+        "{} against {volume}, accuracy {}",
+        m.volume,
+        m.accuracy
+    );
+    let doc = Document::with_resolution(b.resolution());
+    let settings = crate::proofs::settings(u64::MAX).with_proofs(scx_brep::op::Proofs::Prove);
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let f = scx_check::check(&b, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(f.list.is_empty(), "{:?}", f.list);
+    let net = |f| matches!(b.face(f).unwrap().surface(), scx_surface::Surface::Nurbs(_));
+    let round = |f| {
+        matches!(
+            b.face(f).unwrap().surface(),
+            scx_surface::Surface::Procedural(_)
+        )
+    };
+    let on_the_ball =
+        |u: &Undecided| matches!(u, Undecided::SsiRefused { a, b, .. } if net(*a) && round(*b));
+    assert!(f.undecided.iter().all(on_the_ball), "{:?}", f.undecided);
+    assert!(f.undecided.len() <= 3, "{:?}", f.undecided);
+}
+
 /// Every blend call of the rig's corpus, the pin's blend tests (`pt/`) and blend-track's
 /// stand-ins (`bt/`) rerun on the NURBS twin of its body (module `form_twin`). Open-corner
 /// calls (`blend_setback_open`, a sheet) are left out.
 #[test]
 fn form_twin_fillets() {
+    let cs = crate::form_twin::in_shard(twin_calls());
+    let rows = twin_rows(&cs.items);
+    let report = crate::form_twin::gate("fillets", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
+    eprintln!("{report}");
+}
+
+/// The blend twins `form_twin_kept.txt` lists, in every run (row PF8248).
+#[test]
+fn kept_form_twins_of_fillets() {
+    let cs = crate::form_twin::kept_share("fillets", twin_calls());
+    crate::form_twin::kept("fillets", &twin_rows(&cs.items));
+}
+
+/// Every call of the form-twin pass, by key.
+fn twin_calls() -> Vec<(String, Call)> {
     let mut cs: Vec<(String, Call)> = Vec::new();
     for (tag, set) in [("", calls()), ("pt/", pt_calls()), ("bt/", bt_calls())] {
         cs.extend(
@@ -4618,8 +5151,12 @@ fn form_twin_fillets() {
                 .map(|c| (format!("{tag}{}#{}", c.case, c.index), c)),
         );
     }
-    let cs = crate::form_twin::in_shard(cs);
-    let rows = crate::form_twin::pass(&cs.items, |key, c, watch| {
+    cs
+}
+
+/// The twin run of each of `calls`.
+fn twin_rows(calls: &[(String, Call)]) -> crate::form_twin::Rows {
+    crate::form_twin::pass(calls, |key, c, watch| {
         let plain = format!("{}#{}", c.case, c.index);
         if HANGS.iter().any(|(k, _)| *k == plain) || c.op == "blend_setback_open" {
             return Err("left out of the pass".to_owned());
@@ -4627,9 +5164,7 @@ fn form_twin_fillets() {
         let o = open(&c.record)?;
         let run = |b: &[Brep], stop: &Stop| blend_on(c, &b[0], &o.index, stop);
         crate::form_twin::judge(key, std::slice::from_ref(&o.body), run, watch)
-    });
-    let report = crate::form_twin::gate("fillets", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
-    eprintln!("{report}");
+    })
 }
 
 /// Row PF5616: #33671's case 25836 under Sample. The round of edge 22 ends at a tangent end

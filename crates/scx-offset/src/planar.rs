@@ -36,6 +36,9 @@
 //! planes joined may also differ in direction, and a tilt far under the zone still moves a
 //! far corner past the rounding (row `PF3478`).
 //!
+//! **Past an end.** Where a moved face passes the floor of a hole in it or the top of a boss on
+//! it, the floor or the top is asked to go along ([`ends`]).
+//!
 //! **Sources.** The fill rule for raw offsets: Chen and `McMains`, *Polygon Offsetting by
 //! Computing Winding Numbers* (ASME IDETC 2005); the same reading for solids: Zhou,
 //! Grinspun, Zorin and Jacobson, *Mesh Arrangements for Solid Geometry* (SIGGRAPH 2016),
@@ -48,6 +51,8 @@
 //! **Bounds of this build.** Planes only; each face with solid on one side, each edge a line
 //! between two faces; a vertex where a face's two neighbours are parallel has three edges.
 //! Anything else is `None` (not this path's input) or a typed refusal.
+
+mod ends;
 
 use std::collections::BTreeMap;
 
@@ -66,6 +71,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_surface::{Plane, Surface};
+
+pub(crate) use ends::{past_ends, stock_behind};
 
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
 

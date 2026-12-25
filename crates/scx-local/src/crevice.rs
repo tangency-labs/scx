@@ -605,7 +605,7 @@ impl Crevice {
     }
 }
 
-/// Where `face` (other than the crevice's own) has a loop that passes the opened end `v`
+/// Where `face` (other than the crevice's own) has a loop that passes `v` (the opened end)
 /// twice, in two lobes, each read as bounding a region from outside or as a hole (proved,
 /// [`LoopRecord::is_outer`]), the lobes that bound regions of their own become faces, as the
 /// two touching faces were before the union joined them across the crevice:
@@ -616,8 +616,12 @@ impl Crevice {
 ///   hole stays in the face.
 ///
 /// Any other face stays as it is: a lobe that is a hole beside a hole (a plate's outline round
-/// touching pins) stays in the one loop, as it was.
-fn split_lobes(draft: &mut Draft, face: FaceId, v: VertexId) -> Option<()> {
+/// touching pins) stays in the one loop, as it was. `None` where the draft does not take the
+/// split; it may then hold half of it, and is not to be finished.
+///
+/// A blend asks it too, where two rounds' rails end on one point of the face they roll on (row
+/// `PF7932`).
+pub fn split_lobes(draft: &mut Draft, face: FaceId, v: VertexId) -> Option<()> {
     let rec = draft.face(face)?.record().clone();
     for (at, lp) in rec.loops.iter().enumerate() {
         let mut passes = Vec::new();

@@ -25,7 +25,7 @@
 )]
 
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::{Done, PlainCx, Scratch};
+use scx_brep::op::{Done, PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_mass::RelAccuracy;
@@ -206,7 +206,8 @@ fn a_hole_tilted_past_the_zone_at_a_blocks_side_builds_the_exact_body() {
 /// line over the whole height, past the tolerance at the top: `Defect(LooseSection)`.
 /// Nothing is opened; the bottom edge's dip into the hole is gone into the touch, past what
 /// the operands cannot tell apart and under the resolution, so it is named and recorded
-/// (PF3316, the 12-12 point-touch ruling): the one record, within the zone's disc.
+/// (PF3316, the 12-12 point-touch ruling): the one record, within the zone's disc. The touch past
+/// that dip is said and not joined (PF7300).
 #[test]
 fn a_small_hole_tangent_at_a_blocks_bottom_edge_leaning_away_builds_its_wall() {
     let plate = block(
@@ -241,10 +242,22 @@ fn a_small_hole_tangent_at_a_blocks_bottom_edge_leaning_away_builds_its_wall() {
             b.removed()
         );
         assert_eq!(
-            crate::x::removed_named(&got),
+            crate::x::removed_named(&got) + 1,
             got.report.warnings.len(),
             "t {t:e}: {:?}",
             got.report.warnings
+        );
+        // PF7300: the side is `|t| z` from the hole, within the resolution 1e-5 up to
+        // `1e-5 / |t|` (5 and 6.7 of its 10): the wall there is thinner than the resolution, said once.
+        let said: Vec<f64> = (got.report.warnings.iter())
+            .filter_map(|w| match w.kind {
+                WarningKind::TouchNotJoined { at, .. } => Some(at[2].mm()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(said[..], [z] if z >= 0.0 && z <= 1e-5 / -t),
+            "t {t:e}: {said:?}"
         );
         assert!(
             crate::x::removed_named(&got) > 0,

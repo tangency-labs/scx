@@ -7,8 +7,10 @@
 //! of a body that is a right prism over its floor, before anything is built, and takes this route
 //! where the front has closed by the top: two planar faces not drafted, the floor in the neutral
 //! plane facing against the pull and the top parallel to it, one loop each, every other face a
-//! drafted vertical side with one edge on the floor, every vertex on the floor or the top. Any
-//! other body or draft is the replacement's, and so is a prism whose ridges pass the top (the top
+//! drafted vertical side with one edge on the floor, every vertex on the floor or the top. The
+//! prism is a lump: what else the body holds is not read and stays as it is, and a draft of
+//! several lumps' sides reads each by itself (row `PF8395`). Any
+//! other prism or draft is the replacement's, and so is a prism whose ridges pass the top (the top
 //! survives, or splits) or whose front has no reading (two neighbouring sides in one plane): one
 //! route per case, and no refusal is asked again here. Sides that close exactly at the top (task
 //! `PF3214`: a 40 x 40 x 25 block's sides at `atan 0.8` meet in an apex on the top, a 60 x 40 one's
@@ -68,7 +70,10 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Ended, Mm, Report, Warning, WarningKind};
-use scx_brep::{Brep, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, Origin, VertexId, VertexRecord};
+use scx_brep::{
+    Brep, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Origin, RegionId, VertexId,
+    VertexRecord,
+};
 use scx_curve::{Curve, Line};
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
@@ -925,6 +930,30 @@ impl Floor {
     }
 }
 
+/// The faces of the lump `face` bounds, where one shell is all its boundary: `None` for a face
+/// with stock on both sides or neither, or a lump with a hollow in it.
+pub(crate) fn own_shell(body: &Brep, face: FaceId) -> Option<BTreeSet<FaceId>> {
+    let lump = solid_behind(body, face)?;
+    let mut shells = body.region(lump)?.shells();
+    let (Some(shell), None) = (shells.next(), shells.next()) else {
+        return None;
+    };
+    Some(shell.faces().map(|(f, _)| f.id()).collect())
+}
+
+/// The lump `face` bounds: `None` for a face with stock on both sides or neither.
+pub(crate) fn solid_behind(body: &Brep, face: FaceId) -> Option<RegionId> {
+    let f = body.face(face)?;
+    let mut solids = [FaceSide::Front, FaceSide::Back]
+        .into_iter()
+        .map(|side| f.shell(side).region())
+        .filter(|r| r.is_solid() && !r.is_outside());
+    let (Some(lump), None) = (solids.next(), solids.next()) else {
+        return None;
+    };
+    Some(lump.id())
+}
+
 /// The drafted prism's roof (module docs), or [`Roof::No`] when the body or the draft is not one
 /// this route takes, or the ridges pass the top. Decided from the drafted planes, before
 /// anything is built.
@@ -959,13 +988,20 @@ pub(crate) fn roof_draft(
         z,
     };
     let drafted: BTreeMap<FaceId, Surface> = with.iter().cloned().collect();
-    if drafted.len() != with.len() || body.faces().len() != with.len() + 2 {
+    // The prism is the lump the drafted faces bound: any other the body has decides nothing.
+    let Some(own) = drafted.keys().next().and_then(|&f| own_shell(body, f)) else {
+        return Ok(Roof::No { work: 0 });
+    };
+    if drafted.len() != with.len()
+        || own.len() != with.len() + 2
+        || !drafted.keys().all(|f| own.contains(f))
+    {
         return Ok(Roof::No { work: 0 });
     }
     // Every face one loop; the edges' faces.
     let mut edge_faces: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
     let mut others = Vec::new();
-    for f in body.faces() {
+    for f in own.iter().filter_map(|&f| body.face(f)) {
         if f.loops().len() != 1 {
             return Ok(Roof::No { work: 0 });
         }
@@ -1104,7 +1140,17 @@ pub(crate) fn roof_draft(
     }
     let top_edges: Vec<EdgeId> = top.uses().map(|u| u.edge().id()).collect();
     let top_vertices: Vec<VertexId> = top.uses().map(|u| u.start().id()).collect();
-    if top_edges.len() != n || body.vertices().len() != 2 * n || body.edges().len() != 3 * n {
+    let ends: BTreeSet<VertexId> = corners.iter().chain(&top_vertices).copied().collect();
+    if top_edges.len() != n || ends.len() != 2 * n || edge_faces.len() != 3 * n {
+        return Ok(Roof::No { work: 0 });
+    }
+    // Nothing of another lump hangs on its edges and vertices: they move or go with the top.
+    let shared = |v: VertexId| body.vertex(v).is_none_or(|v| v.edges().count() != 3);
+    if edge_faces
+        .keys()
+        .any(|&e| body.edge(e).is_none_or(|e| e.fins().len() != 2))
+        || ends.iter().any(|&v| shared(v))
+    {
         return Ok(Roof::No { work: 0 });
     }
     // The wavefront, run event by event.
@@ -1119,8 +1165,9 @@ pub(crate) fn roof_draft(
         sk.piece(i, i, (i + 1) % n);
     }
     // The contact tolerance and the rounding of the coordinates the front is read off.
-    let size = body
-        .vertices()
+    let size = ends
+        .iter()
+        .filter_map(|&v| body.vertex(v))
         .map(scx_brep::Vertex::point)
         .flat_map(|p| [p.x, p.y, p.z])
         .fold(0.0, |m: f64, x| m.max(x.abs()));

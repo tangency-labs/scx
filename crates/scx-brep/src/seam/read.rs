@@ -97,6 +97,8 @@ const STEPS: u32 = 120;
 /// The share of the seam's reach within which `d` counts as 0 all along a stretch: far below
 /// any distance the kernel tells apart, and above the rounding of a pcurve.
 const FLAT: f64 = 1.0 / 1_048_576.0;
+/// The share of the seam's reach a rail's gap is searched to ([`SeamPiece::gap_of`]).
+const RAIL_SHARE: f64 = 1.0 / 16.0;
 
 /// A bound and where it comes from.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,7 +136,8 @@ impl Bound {
                 | Basis::Stated
                 | Basis::Sampled { .. }
                 | Basis::Deferred { .. }
-                | Basis::Decided { .. } => Self::Sampled(gap),
+                | Basis::Decided { .. }
+                | Basis::Several(_) => Self::Sampled(gap),
             }
         })
     }
@@ -577,9 +580,9 @@ impl SeamPiece {
         if let Some(own) = self.own.get() {
             return Ok(*own);
         }
-        let over = &self.interval;
         // No closer than a point's distance from the wall is known to: a search asked for more need
         // not end. On a wall whose points are themselves searched for, a share of the reach.
+        let over = &self.interval;
         let held = self.curve.enclose_over(over.min(), over.max());
         let size = held.x.mag().max(held.y.mag()).max(held.z.mag());
         let share = match self.wall {
@@ -590,25 +593,57 @@ impl SeamPiece {
             Aim::Width(w) => Aim::Width(w.max(self.reach * share)),
             aim => aim,
         };
-        let own = match pcurve_edge_gap(
-            &self.wall,
-            &self.pcurve,
-            &self.curve,
-            over,
-            aim,
-            budget,
-            stop,
-        ) {
-            Ok(b) => Some(b.upper()),
-            Err(GapError::Undecided { reached, why }) => match why {
-                Short::Exhausted(_) => return Err(Halt::Exhausted),
-                Short::Stopped => return Err(Halt::Stopped),
-                _ => Some(reached.upper()),
-            },
-            Err(_) => None,
-        }
-        .filter(|g| g.is_finite());
+        let own = self.gap_between(&self.pcurve, &self.curve, over, aim, budget, stop)?;
         Ok(*self.own.get_or_init(|| own))
+    }
+
+    /// How far `rail`'s curve stands from its pcurve on this seam's face, proved: for a rail whose
+    /// own bound is loose or not known ([`Unproved::as_pcurve`]). `None` where the search proves
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// [`Unread`] where the budget ran out, or it was asked to stop.
+    // perf: one search of the rail's gap
+    pub fn gap_of(
+        &self,
+        rail: &OnWall<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, Unread> {
+        // The gap is only weighed against the reach, so a share of it is near enough. A finer width
+        // may never be met: a varying round's rail 300 up a cone, its gap 2.8e-9, ran without end.
+        let aim = Aim::Width(self.reach * RAIL_SHARE);
+        match self.gap_between(rail.pcurve, rail.curve, &rail.over, aim, budget, stop) {
+            Ok(gap) => Ok(gap),
+            Err(Halt::Undecided(_)) => Ok(None),
+            Err(Halt::Exhausted) => Err(Unread::Exhausted),
+            Err(Halt::Stopped) => Err(Unread::Stopped),
+        }
+    }
+
+    /// The proved distance over `over` between `curve` and its `pcurve`'s points on the wall, to `aim`.
+    fn gap_between(
+        &self,
+        pcurve: &Curve2,
+        curve: &Curve,
+        over: &Extent1d,
+        aim: Aim,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, Halt> {
+        Ok(
+            match pcurve_edge_gap(&self.wall, pcurve, curve, over, aim, budget, stop) {
+                Ok(b) => Some(b.upper()),
+                Err(GapError::Undecided { reached, why }) => match why {
+                    Short::Exhausted(_) => return Err(Halt::Exhausted),
+                    Short::Stopped => return Err(Halt::Stopped),
+                    _ => Some(reached.upper()),
+                },
+                Err(_) => None,
+            }
+            .filter(|g| g.is_finite()),
+        )
     }
 
     /// The piece's curve.

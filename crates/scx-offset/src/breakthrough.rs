@@ -40,7 +40,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, Entity, FaceId, Origin};
+use scx_brep::{Brep, Changes, Entity, FaceId, Origin, ShellId};
+use scx_check::Placed;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 
@@ -72,8 +73,10 @@ pub(crate) fn one_inward(asks: &[(FaceId, Length)]) -> Option<f64> {
 
 /// What the stitched body of a move shows of its moved faces ([`read`]).
 pub(crate) enum Read {
-    /// These two faces of it pass through each other, one of them moved, and shared no edge.
-    Through([FaceId; 2]),
+    /// The hole has grown past something it shared no edge with: these two faces pass through
+    /// each other, one of them moved; or this face's loops lie one within the other or outside
+    /// its outline; or this face is of a closed cavity, wholly passed.
+    Through(Vec<FaceId>),
     /// None do. The pairs proved clear of each other, the lower id first, are left out of the
     /// gate's search; it asks the pairs this one could not settle again.
     Clear(BTreeSet<(FaceId, FaceId)>),
@@ -133,10 +136,53 @@ pub(crate) fn read<K>(
         .copied()
         .filter(|(a, b)| (moved(a) || moved(b)) && !met(a, b) && !met(b, a))
         .collect();
-    if pairs.is_empty() {
-        return Ok(clear);
+    let read = if pairs.is_empty() {
+        clear
+    } else {
+        crate::join::pairs_cross(body, &done.body, pairs, cx)?
+    };
+    if matches!(read, Read::Through(_)) {
+        return Ok(read);
     }
-    crate::join::pairs_cross(body, &done.body, pairs, cx)
+    // Wholly past another hole no two faces cross any more: the hole's loop lies inside the
+    // grown one's on the face both open through (row PF8428).
+    let passed = scx_check::faces_since(&done.body, body)
+        .into_iter()
+        .find(|&f| done.body.face(f).is_some_and(scx_check::loops_unnested));
+    let passed = match passed {
+        // One not settled is left to the gate, which refuses it.
+        None => match cavities_stand(&done.body, cx)? {
+            Placed::Wrong(s) => face_of(&done.body, s),
+            Placed::Well | Placed::Open(_) => None,
+        },
+        passed => passed,
+    };
+    Ok(passed.map_or(read, |f| Read::Through(vec![f])))
+}
+
+/// How the closed cavities of `made` stand ([`scx_check::shells_placed`]). One that a move went
+/// wholly past stands in the space the move cut, or outside the body: it shares no face with the
+/// moved ones and crosses none.
+///
+/// perf: rays from a point of each shell against the others' faces, where a region has two
+/// shells or more, and a shell's volume where none of them borders the outside.
+///
+/// # Errors
+///
+/// Cancellation, or the budget spent.
+pub(crate) fn cavities_stand(made: &Brep, cx: &mut Cx<'_>) -> Result<Placed, OffsetError> {
+    let mut budget = cx.budget();
+    let placed = scx_check::shells_placed(made, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    placed.map_err(|e| match e.kind() {
+        ErrorKind::Cancelled => OffsetError::Stopped,
+        _ => OffsetError::Exhausted,
+    })
+}
+
+/// A face of shell `s` of `body`.
+pub(crate) fn face_of(body: &Brep, s: ShellId) -> Option<FaceId> {
+    body.shell(s)?.faces().next().map(|(f, _)| f.id())
 }
 
 /// The move `asks` of `body` whose stitched body passes through itself at the faces `through`
@@ -148,7 +194,7 @@ pub(crate) fn read<K>(
 pub(crate) fn opened(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    through: [FaceId; 2],
+    through: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let refused = || {
@@ -272,4 +318,58 @@ fn less(
     let report = report.then(done.report.kind());
     let changes = cut.then(operands_as(done.changes, as_own), &done.body, |o| o);
     Ok(Done::new(done.body, changes, report))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    /// A ball cut out of the middle of a cube, and the three sides at one corner moved in past
+    /// it, stitched and not gated. What is left of the cube keeps one corner in the ball's box,
+    /// off the ball: a ray from there meets the ball from the solid's side, and the ball is
+    /// still not the skin. The cube is made from each of its corners, so each is its first.
+    #[test]
+    fn a_void_left_outside_the_skin_is_not_taken_for_it() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        for corner in 0..8 {
+            let s = [0, 1, 2].map(|i| if corner >> i & 1 == 0 { 1. } else { -1. });
+            let (x, y, z) = (Vec3::X * s[0], Vec3::Y * s[1], Vec3::Z * s[2]);
+            let from = Point3::new(-5. * s[0], -5. * s[1], -5. * s[2]);
+            // The axis that leaves the frame right-handed.
+            let along = if s[0] * s[1] * s[2] > 0. { x } else { y };
+            let frame = Frame::new(from, z, along).unwrap();
+            let cube = scx_make::block(&frame, [Length::from_mm(10.); 3], cx).unwrap();
+            let ball = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+            let ball = scx_make::sphere(&ball, Length::from_mm(1.), cx).unwrap();
+            let b = scx_boolean::boolean(&cube.body, &ball.body, BooleanOp::Subtract, cx).unwrap();
+            assert_eq!(cavities_stand(&b.body, cx).unwrap(), Placed::Well);
+            let at = |p: Point3, i: usize| match i {
+                0 => p.x + 5.,
+                1 => p.y - 5.,
+                _ => p.z - 5.,
+            };
+            let asks: Vec<(FaceId, Length)> = (0..3)
+                .map(|i| {
+                    let f = b
+                        .body
+                        .faces()
+                        .find(|f| f.uses().all(|u| at(u.start().point(), i).abs() < 1e-9))
+                        .unwrap();
+                    (f.id(), Length::from_mm(-5.7))
+                })
+                .collect();
+            let made = crate::join::extend(&b.body, &asks, cx).unwrap();
+            let placed = cavities_stand(&made.body, cx).unwrap();
+            assert!(matches!(placed, Placed::Wrong(_)), "{corner}: {placed:?}");
+            assert!(crate::join::gate_moved(&made.body, cx).is_err(), "{corner}");
+        }
+    }
 }

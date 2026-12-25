@@ -18588,6 +18588,29 @@ One refusal is worded anew (`1390-chamfer-hole-rim-touching-bottom`, #33542). Th
 - `shell/3755-offset-block-top-rim-r11-9-on-r12-corners` and `-r12-on-r12-corners` (#33597), a block's top moved up 22 where its rim rounds end on ball corners: the pin builds both; scx refuses both as unsupported (`offset_unsupported_topology_change`, `offset_local`). PF7929, under PF7800.
 - Six of `shell/11377-offset-spring-…` (#36761), a spring's walls moved: they name their faces by the pin's numbering alone, with no point on them, so the replay cannot pick them and their rows say `input`. scx has not been asked; PF7800 carries them as tests of its own.
 
+**The lab.** All points are recorded at the pin c72e97cac7. 180 answers move; 12 outcomes changed, and no body turns into a refusal.
+- Eight refusals became bodies. Six match scx's body under the lab rule: `wedge_dimple_notch` `wide_round_1_5`, `wide_round_2`, `wide_round_2_prove` and `angled_corner_block` `side_round_nurbs` (refused at bce254529d alone), `sphere_box` `edges_vertical_chamfer`, and `torus_groove_rim` `with_rim_round_0_6687`, where the pin has 34 faces to scx's 31. They move from `ahead` to `match`, and their four docs/12 entries to "Fixed in solidcore".
+- `box_sphere_cap` `touch_round_0_25`: refused at bce254529d, built by c72e97cac7: 7719.685183, the rolling ball's body by Steiner's formula, 0.378 mm3 under the one D97 asks for; scx stays at the truth.
+- `variable_fillets` `chain_runs_on_linear` (PF6401): only the pin builds it, 15832.705238. scx refuses (`geom_rolling_ball_law`). Whether the pin's body is right is open: scx rounds the same chain on the cut plate 60.524 mm3, the pin takes 59.994 here. The `two` and `smooth` laws are still refused by both.
+- `hole_rim_over_round` `through_9_nurbs`, `through_10`, `through_max_nurbs` and `chamfer_9_8`: the refusal is now `NoRoom`, before `BlendFailed`.
+- 33 bodies marked wrong move by 1.3e-10 of themselves at most, so each mark stands.
+
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 597 pin bodies changed. 540 of their rows are annotated: 101 ported rows turn partial, 267 more note a change of behaviour and 172 one of speed, naming or layout. The other 57 have no port to look at again and get no note (49 unmapped, 8 not ported). 944 rows are added, unmapped, 2 are re-keyed and 15 marked stale.
 
 **Tests.** 517 `#[test]` functions under `solidcore/` (441 added, 71 changed, 5 removed) and 816 in SolidCraft outside it (612 added, 191 changed, 13 removed), 520 of them app only.
+
+## repin-c31 as built (pin d917cbe37f, 12-24)
+
+The pin moves from SolidCraft c72e97cac7 to d917cbe37f, whose `solidcore/` is the public mirror at 0d427d6367 (tree e40b31e384). 34 first-parent PRs touch `solidcore/` in the range (+68518/-2183), one of them, #38282 (T-spline sheets), 38,000 lines of it.
+
+**Rows.** S: PF8061 shell and offset; PF8062 blends; PF8063 Boolean and intersections; PF8065 #36568, both edges of a narrow strip; PF8066 #35264, a round that rides a sharp edge partway. P: PF8064 sheets, STEP, measure and cad-geom. On rows open before: Solid Sweep (#36363, #38344) PF6722, a spline centreline with sharp bends (#37374) PF7821, an expression in a control point's move (#37565) PF4750, T-spline sheets PF6035 (X).
+
+**Taken out by the pin.** #38336 takes out #37101 (a refusal of rounds over a short pin), #38250 takes out #35230 (coincident faces past a fold) and #38526 takes out #33340 (a traced span that doubles back). No port of the three was found in scx, so nothing is taken out here. Six functions have the body scx ported again, and their ledger rows are `ported` again.
+
+**Re-record.** `record --all` at the new pin. No call flips between built and refused. Six answers move, by less than 1e-9 of themselves, and one refusal names a radius of 3 where it said 2.999 (`pt-97783301d49e25ea#0`, #36206).
+
+**Cases.** `sync-pin-cases` adds one file, `step-fixtures/cylinder-cross-hole-occ.step` (#38135): a cylinder with a hole right across it, both rims splines without pcurves.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 166 pin bodies changed. 116 of their rows are annotated; the other 50 have no port to look at again. 1240 rows are added, unmapped, 1052 of them from #38282, and 11 marked stale.
+
+**Tests.** 320 `#[test]` functions under `solidcore/` (275 added, 37 changed, 8 removed) and 441 in SolidCraft outside it (356 added, 66 changed, 19 removed), 348 of them app only.

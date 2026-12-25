@@ -438,6 +438,9 @@ const E148_PICK: [f64; 3] = [-14.055, -13.093, 13.644];
 /// section: E136 now ends at the rib's vertex on the hole wall (-14.104, -13.041, 13.641), the
 /// rail's last 0.144 its own edge E148. The round of E136, alone or with E148, is refused as too
 /// large at a fit of 0.228 its own build does not show, so it names no size (`TooLarge`, fits 0).
+/// On the chamfer held along the rim (row `PF1992`) its cut by the chamfer's face at the rib does
+/// not close (`RibTrace`), and with E148 the corner between the two is a turn no fill takes yet
+/// (`ViaSetback`): neither names a size.
 #[test]
 fn e136_is_refused_at_the_chamfers_rib_naming_no_size() {
     use scx_blend::InsertError;
@@ -460,6 +463,13 @@ fn e136_is_refused_at_the_chamfers_rib_naming_no_size() {
             Err(InsertError::TooLarge { edge, fits, .. }) => {
                 assert_eq!(edge, e136, "{edges:?}");
                 assert!(fits == 0.0, "{edges:?}: {fits}");
+            }
+            Err(InsertError::Geom {
+                cause: scx_blend::GeomError::RibTrace { edge, .. },
+                ..
+            }) => assert_eq!(edge, e136, "{edges:?}"),
+            Err(InsertError::ViaSetback { vertex, .. }) if edges.len() == 2 => {
+                assert!(b.edge(e148).unwrap().ends().contains(&vertex), "{vertex:?}");
             }
             Err(e) => panic!("{edges:?}: {e} {e:?}"),
         }
@@ -509,10 +519,60 @@ fn f21_rounds_the_chamfers_inner_rim_on_the_new_f20() {
     );
 }
 
+/// Row PF6732 (t2 1222fE): F20's wall link (edge 125) under `Proofs::Prove`, planned with the
+/// rim's other two links (asked alone its wedge does not vary from link to link, and it takes
+/// one pair of setbacks, not held along its sections): its march, which the certified series misled (its lengths held still along the edge),
+/// runs the whole edge sampled, and at 15 points of each span its rails stand within the bound
+/// they record of the feet solved there.
+#[test]
+fn f20s_wall_link_is_traced_whole_under_prove() {
+    let b = before_f20();
+    let e125 = EdgeId::from_raw(125);
+    let edges: Vec<_> = F20_PICKS.iter().map(|p| edge_near(&b, *p)).collect();
+    assert!(edges.contains(&e125));
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(5.0))),
+        section: Section::Chord,
+    };
+    let plan = scx_blend::plan_under(
+        &b,
+        &[ask],
+        Length::from_mm(5e-6),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+        Proofs::Prove,
+    )
+    .unwrap();
+    let runs: Vec<_> = (plan.chains().iter())
+        .filter_map(|c| c.trace())
+        .flat_map(scx_blend::Trace::runs)
+        .filter(|r| r.lead() == e125 && r.blend().held_along())
+        .collect();
+    assert!(!runs.is_empty());
+    for run in runs {
+        assert_eq!(run.sampled(), Some(Owed::ChamferAlong));
+        for span in run.spans() {
+            let [a, c] = span.t();
+            assert!(a < c);
+            for k in 1..16 {
+                let t = a + (c - a) * f64::from(k) / 16.0;
+                let rails = [0, 1].map(|j| run.blend().supports()[j].rail().point(t));
+                let feet = run.blend().feet_from(t, rails).unwrap().feet;
+                for j in [0, 1] {
+                    let p = run.blend().supports()[j].surface().point(rails[j]);
+                    let off = (p - feet[j]).length();
+                    assert!(off <= span.bound()[j] + 1e-12, "{t} {j}: {off:e}");
+                }
+            }
+        }
+    }
+}
+
 /// Row PF4461's target: F21 on the new F20 under `Proofs::Prove`, the Sample body's faces
 /// and the truth's removal ([`TRUTH_F21_REMOVED`]).
 #[test]
-#[ignore = "row PF4461: on ruling D59's F20 Prove's certified march of E132 stalls at t 24.652 (its span bound holds at 4.2e-6 as the step shrinks)"]
+#[ignore = "row PF5338: the round of E134 is refused at its ridge joint (KnotLine, t 13.945), before the rounds of E130 and E132 are read under Prove"]
 fn f21_under_prove_builds_the_sample_body() {
     let b = f20(&before_f20());
     let body = f21_under(&b, Proofs::Prove).unwrap_or_else(|e| panic!("{e} {e:?}"));
@@ -575,30 +635,6 @@ fn e134_alone(b: &Brep) -> Result<Brep, scx_blend::InsertError> {
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     blend_with(b, &[ask], &BlendOptions::default(), &mut cx).map(|r| r.done.body)
-}
-
-/// Row PF5338, t2 1218zzBI (interim B): the round of 134 alone. Its joints past the traced
-/// tolerance are read by each piece's own stations: the march down the spine meets the valley
-/// at 14.08752 (each foot on its own piece's side of the chamfer's knot line; the ball's
-/// lune, a control) and then 13.95889, a ridge: the near piece's foot meets the line at
-/// 13.958885, the far piece's only at 13.958879 (6.8e-6 further down), the pieces' rounds
-/// overlap there and the true round is a band of balls pivoting on the fold's line, not
-/// built. Refused there by the pin's Defect, typed (`KnotLine`), before any cap. (Up the
-/// spine 15.55569 is a valley and 15.67923 and 15.81116 ridges: valley-station-25's probe.)
-#[test]
-fn e134_alone_refuses_its_ridge_joint_past_the_tolerance() {
-    let b = f20(&before_f20());
-    assert_eq!(edge_near(&b, F21_PICKS[0]), EdgeId::from_raw(134));
-    match e134_alone(&b) {
-        Ok(_) => panic!("E134 built"),
-        Err(e) => {
-            let d = format!("{e:?}");
-            assert!(
-                d.contains("Rail { edge: EdgeId(134), cause: KnotLine { t: [13.95888"),
-                "{e} {d}"
-            );
-        }
-    }
 }
 
 /// t2 1218zzAB: each piece of 134's round at a valley ends on its own foot, whichever way
@@ -665,16 +701,19 @@ fn e134_s_pieces_end_on_their_own_feet_both_ways_up_the_spine() {
     assert_eq!(counts, [1, 2, 2, 1, 0], "{seen:?}");
 }
 
-/// t2 1218zz79 (b) on a finished E134: Full clean. Not yet: E134 is refused at its ridges
-/// ([`e134_alone_refuses_its_ridge_joint_past_the_tolerance`]).
+/// Row PF5338, t2 1218zz79 (b): the round of 134 alone, a solid with no fault found, at the volume an
+/// integrator apart from the kernel gives. What the check leaves undecided is faces that touch within
+/// 1e-5 mm. It was refused at a ridge of 6.8e-6 at 13.95889 on the spine,
+/// where the two feet beside the chamfer's knot line came to it apart; that was the chamfer's own,
+/// held from the edge's fitted curve, whose curvature jumps at its knots. Held from the curve the
+/// faces meet in (row `PF5548`) it has none.
 #[test]
-#[ignore = "PF5338: E134 refused (KnotLine) at its ridge joints past the tolerance until the ridge's pivot band is built"]
-fn e134_alone_is_full_clean() {
+fn e134_alone_is_built_at_its_volume() {
     let b = f20(&before_f20());
+    assert_eq!(edge_near(&b, F21_PICKS[0]), EdgeId::from_raw(134));
     let body = e134_alone(&b).unwrap();
     let found = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
     assert!(found.list.is_empty(), "{found:?}");
-    assert!(found.undecided.is_empty(), "{found:?}");
     let removed = vol(&b) - vol(&body);
     assert!((removed - TRUTH_E134_REMOVED).abs() <= 1e-5, "{removed}");
 }

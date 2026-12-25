@@ -6,7 +6,9 @@ use core::fmt;
 use scx_brep::op::Outcome;
 use std::borrow::Cow;
 
-use scx_brep::{Brep, Changes, EdgeId, FaceId, FinishCause, PcurveWriteError, TableFull, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, FaceId, FinishCause, FitCause, PcurveWriteError, TableFull, VertexId,
+};
 use scx_check::{CheckError, Findings};
 use scx_curve::CurveError;
 use scx_mass::MassError;
@@ -182,6 +184,15 @@ pub enum BuildError {
         /// Why.
         cause: PcurveWriteError,
     },
+    /// An edge whose pcurve on a face the fit's search could not bring within its aim.
+    Unfitted {
+        /// The face.
+        face: u64,
+        /// The edge.
+        edge: u64,
+        /// What ran out.
+        cause: FitCause,
+    },
     /// A shell whose faces cannot all point one way: its edges' uses give an odd cycle.
     NotOrientable {
         /// The shell.
@@ -202,6 +213,15 @@ pub enum BuildError {
         shell: u64,
         /// The face.
         face: u64,
+    },
+    /// Two faces on one sphere lie on the same side of an edge they alone share: the shell is
+    /// folded back on itself there, for one of them has its loops the wrong way round and
+    /// nothing says which (row PF8246).
+    Folded {
+        /// The first face.
+        face: u64,
+        /// The other.
+        beside: u64,
     },
     /// The records do not make a valid body.
     Unfinished(FinishCause),
@@ -245,6 +265,7 @@ impl BuildError {
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
+            | Self::Folded { .. }
             | Self::Unfinished(_)
             | Self::PastPatch { .. }
             | Self::GapPastBody { .. } => ErrorKind::Refused,
@@ -256,6 +277,7 @@ impl BuildError {
             .kind(),
             Self::Gap { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
+            Self::Unfitted { cause, .. } => cause.kind(),
             Self::Mass { cause, .. } => cause.kind(),
             Self::Check(e) => e.kind(),
             Self::TableFull(e) => e.kind(),
@@ -279,9 +301,11 @@ impl BuildError {
             Self::GapPastBody { .. } => "step_gap_past_body",
             Self::Gap { cause, .. } => cause.name(),
             Self::Pcurve { cause, .. } => cause.name(),
+            Self::Unfitted { cause, .. } => cause.name(),
             Self::NotOrientable { .. } => "step_not_orientable",
             Self::Flat { .. } => "step_flat_shell",
             Self::EitherHalf { .. } => "step_either_half",
+            Self::Folded { .. } => "step_folded_faces",
             Self::Unfinished(c) => c.name(),
             Self::Mass { cause, .. } => cause.name(),
             Self::Check(e) => e.name(),
@@ -332,11 +356,18 @@ impl fmt::Display for BuildError {
                 "edge #{edge} runs past the spline patch of face #{face} farther than it is continued"
             ),
             Self::Pcurve { face, cause } => write!(f, "face #{face}: {cause}"),
+            Self::Unfitted { face, edge, cause } => {
+                write!(f, "edge #{edge} on face #{face}: no fitted pcurve: {cause}")
+            }
             Self::NotOrientable { shell } => write!(f, "shell #{shell} is not orientable"),
             Self::Flat { shell } => write!(f, "shell #{shell} bounds no volume"),
             Self::EitherHalf { shell, face } => write!(
                 f,
                 "face #{face} lies on either half of its revolved profile, and shell #{shell} does not say which"
+            ),
+            Self::Folded { face, beside } => write!(
+                f,
+                "faces #{face} and #{beside} lie on one side of an edge they share on one sphere"
             ),
             Self::Unfinished(c) => write!(f, "the body is not valid: {c}"),
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
@@ -638,6 +669,16 @@ pub enum Note {
         /// The moved pcurve's certified gap, mm.
         bound: Option<f64>,
     },
+    /// A B-spline the body was read from lists control points nothing uses: its end knot is
+    /// written degree + 2 times, one more than ISO 10303-42 allows, so the outermost point (a
+    /// surface's outermost row) acts nowhere. The spline is the same one without them
+    /// ([`Reader::unused_points`](scx_p21::part42::read::Reader::unused_points)).
+    UnusedControlPoints {
+        /// The B-spline curve or surface.
+        entity: u64,
+        /// How many control points were left out.
+        count: usize,
+    },
     /// The edge's two `VERTEX_POINT`s are written at one point (their coordinates equal): the
     /// edge is closed, and both are its one vertex, under the lower entity number (the pin's
     /// `at_one_point`, as when the file writes that vertex once). A full circle or a closed
@@ -708,11 +749,11 @@ pub enum Note {
         /// The `EDGE_CURVE` made one with it.
         gone: u64,
     },
-    /// A slit (a loop out along edges and straight back, its edges this face's alone) on a
-    /// sphere face beside other loops, not the sphere's seam, said which side of them the face
-    /// is and was left out with the vertices only it used (the pin's
-    /// `complete_sphere_round_slit` and `drop_inner_slits`, counted in its "slits of no area
-    /// left out of the faces they lie in"; row PF5714).
+    /// A slit (a loop out along edges and back, its edges this face's alone) on a face beside
+    /// other loops was left out with the vertices only it used: it encloses nothing (the pin's
+    /// `drop_inner_slits`, counted in its "slits of no area left out of the faces they lie in",
+    /// a branched one since #37222). On a sphere it is not the sphere's seam, and it first said
+    /// which side of the other loops the face is (`complete_sphere_round_slit`; row PF5714).
     SlitDropped {
         /// The face.
         face: u64,
@@ -1013,9 +1054,11 @@ impl scx_brep::Located for BuildError {
             | Self::Gap { .. }
             | Self::GapPastBody { .. }
             | Self::PastPatch { .. }
+            | Self::Unfitted { .. }
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
+            | Self::Folded { .. }
             | Self::Check(..)
             | Self::TableFull(..)
             | Self::Exhausted(..)

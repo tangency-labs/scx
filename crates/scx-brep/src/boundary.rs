@@ -370,20 +370,21 @@ impl Boundary {
         } else {
             tree.area_sign(rec, seed.filter(|s| s.c == centre(tree.hull)))
         };
-        let (uv_box, decided) = match sign {
-            Some(Ordering::Greater) => {
-                tree.w_in = 1;
-                (tree.hull, true)
-            }
-            Some(_) => (window, true),
-            None => (tree.hull.zip(window).map(|(h, w)| h.union(w)), false),
-        };
-        let uv_box = uv_box.map(|b| within_domain(&rec.surface, b));
+        if sign == Some(Ordering::Greater) {
+            tree.w_in = 1;
+        }
+        let decided = sign.is_some();
+        let uv_box = uncut(&tree, decided, window).map(|b| within_domain(&rec.surface, b));
         Self {
             uv_box,
             tree: Some(tree),
             decided,
         }
+    }
+
+    /// [`Boundary::uv_box`] before it is cut to the surface's domain ([`within_domain`]).
+    pub(crate) fn uncut_box(&self, rec: &FaceRecord) -> Option<Extent2d> {
+        uncut(self.tree.as_ref()?, self.decided, window(&rec.surface))
     }
 
     /// Each run's loop index and its pieces' boxes, the runs in loop order.
@@ -1524,11 +1525,23 @@ fn window(s: &scx_surface::Surface) -> Option<Extent2d> {
     Extent2d::from_bounds(u.0, v.0, u.1, v.1)
 }
 
+/// A box holding the region the loops of `tree` bound: their hull where they are proved to
+/// bound it from outside, the domain's `window` where they are proved not to, both where
+/// neither is `decided`.
+fn uncut(tree: &Tree, decided: bool, window: Option<Extent2d>) -> Option<Extent2d> {
+    match (decided, tree.w_in) {
+        (true, 1) => tree.hull,
+        (true, _) => window,
+        (false, _) => tree.hull.zip(window).map(|(h, w)| h.union(w)),
+    }
+}
+
 /// `bx` cut to the ends of each bounded direction of the surface's domain: a face lies on its
 /// surface's domain, so the loops' enclosures, rounded outward past an end the loops run
 /// along (a blend's net ends at exactly `0` and `1`), keep only the part the face can
 /// reach. The same rounding past the cut of a closed net is taken off; a face that runs on
-/// past it keeps its box. A box that does not meet the domain, and an open direction or an
+/// past it keeps its box, unless it runs less past it than that rounding's bar, which grows
+/// with the parameters ([`crate::Face::uv_cover`] keeps that too). A box that does not meet the domain, and an open direction or an
 /// analytic kind's turn, are left as they are.
 fn within_domain(s: &scx_surface::Surface, bx: Extent2d) -> Extent2d {
     let d = s.domain();

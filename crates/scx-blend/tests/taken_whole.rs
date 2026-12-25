@@ -2,9 +2,10 @@
 //! A face taken whole by its edges' blends is refused naming the size that leaves it standing
 //! (the pin's #2401 `polygon_fit`):
 //!
-//! - a 10 x 10 x 10 cube with its four top edges chamfered 5 or 5.01: the four chamfers meet
-//!   at the top's centre at 5, so the fit is 5 less the pin's fit margin, 1000 zones; chamfered
-//!   there, the top is cut down to the frustum `d/6 (a1 + 4 am + a2)` of a prismoid;
+//! - a 10 x 10 x 10 cube with its four top edges chamfered 5.01: the four chamfers meet at the
+//!   top's centre at 5, so the fit is 5 less the pin's fit margin, 1000 zones; chamfered
+//!   there, the top is cut down to the frustum `d/6 (a1 + 4 am + a2)` of a prismoid. At 5
+//!   itself the pyramid is built (row `PF7618`, `taken_at_limit.rs`);
 //! - a 10 x 6 x 10 block chamfered 3.5 on its four top edges: the long sides meet at 3, so the
 //!   fit is 3 less the margin, and it builds there to the same prismoid;
 //! - the same tops rounded past their fit (5.5 and 7 on the cube, 3.5 on a 10 x 6 x 20 slab),
@@ -138,16 +139,18 @@ fn chamfers_taking_a_square_top_name_its_depth() {
     let b = block([10.0, 10.0, 10.0]);
     let es = top_edges(&b, 10.0);
     assert_eq!(es.len(), 4);
-    for d in [5.0, 5.01] {
-        assert_named(&b, &es, &[chamfer(&es, d)], 5.0);
-    }
+    assert_named(&b, &es, &[chamfer(&es, 5.01)], 5.0);
+    // at the depth itself, the pyramid the top shrinks to (row `PF7618`, the pin's #34897)
+    let built = run(&b, &[chamfer(&es, 5.0)]).unwrap();
+    let want = chamfered(10.0, 10.0, 10.0, 5.0);
+    assert!((vol(&built) - want).abs() <= 1e-9 * want, "{}", vol(&built));
 }
 
 #[test]
 fn chamfers_taking_a_square_top_build_at_the_named_size() {
     let b = block([10.0, 10.0, 10.0]);
     let es = top_edges(&b, 10.0);
-    let fit = assert_named(&b, &es, &[chamfer(&es, 5.0)], 5.0);
+    let fit = assert_named(&b, &es, &[chamfer(&es, 5.01)], 5.0);
     let built = run(&b, &[chamfer(&es, fit)]).unwrap();
     let want = chamfered(10.0, 10.0, 10.0, fit);
     assert!((vol(&built) - want).abs() <= 1e-9 * want, "{}", vol(&built));

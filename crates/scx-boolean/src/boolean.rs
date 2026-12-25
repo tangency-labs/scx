@@ -7,11 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{Brep, CrossProof, Document, EdgeId, Entity, FaceId, Operand};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Owed};
+use scx_ssi::analytic::ThinLens;
 
 use crate::build::build;
 use crate::cells::{Labels, Rule};
 use crate::classify::{Classes, Reading, classify};
 use crate::contact::{Contact, Refusal, Rests, Sampling, Span, Touched, interferences, note_taken};
+use crate::corner_crossing::without_corner_crossings;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, face_face_sampled};
 use crate::geom::{Operands, Side};
@@ -19,6 +21,7 @@ use crate::given::{Given, Incidences};
 use crate::imprint::{Dangling, Imprint, imprint};
 use crate::pairs::face_pairs;
 use crate::points::{Point, coincident_corners, merge};
+use crate::rim_touch;
 use crate::witness::refute_empty;
 
 /// Which Boolean.
@@ -430,7 +433,7 @@ pub(crate) fn staged(
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
-    let mut sampling = Sampling::new(cx.settings.proofs);
+    let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
     let (met, found) = meet_sampling(
         ops,
         facts,
@@ -569,13 +572,13 @@ fn rim_marks(body: &Brep, id: FaceId) -> impl Iterator<Item = Marks> + '_ {
 /// Whether an edge of one of `pieces`, what is left of an operand's face, says already that it
 /// owes the proof `owed` of the face's net (row PF7071).
 fn net_said(body: &Brep, pieces: &[FaceId], owed: Owed) -> bool {
-    (pieces.iter()).any(|&id| rim_marks(body, id).any(|m| m.deferred == Some(owed)))
+    (pieces.iter()).any(|&id| rim_marks(body, id).any(|m| m.0.deferred().any(|o| o == owed)))
 }
 
 /// Where a result owes the proof of an operand's net, `pieces` what is left of its face: the
 /// first with an edge that owes nothing, else the first, else the whole body (`None`).
 fn net_slot(body: &Brep, pieces: &[FaceId]) -> Option<FaceId> {
-    let free = |m: Marks| (m.sampled.or(m.deferred).or(m.decided)).is_none();
+    let free = |m: Marks| m.0.is_empty();
     let open = (pieces.iter().copied()).find(|&id| rim_marks(body, id).any(free));
     open.or_else(|| pieces.first().copied())
 }
@@ -616,6 +619,12 @@ pub(crate) fn meet_sampling(
     given.judge_edges(ops, &found, proofs, budget, stop)?;
     found.tangent = given.tangent_pairs();
     found.pinch = pinch;
+    let lens = if pinch.is_some_and(crate::mouth::Pinch::unites) {
+        ThinLens::Cross
+    } else {
+        ThinLens::Touch
+    };
+    rim_touch::fold(ops, &mut found, lens, budget, stop)?;
     let (mut ff, mut imprinted, mut classes) =
         stages_4_to_6(ops, &given, &mut found, doc, proofs, sampling, budget, stop)?;
     // PF3057: an exact line touch whose wall the mouth would open is kept at its tangent
@@ -635,6 +644,9 @@ pub(crate) fn meet_sampling(
         let (links, owed) =
             crate::mouth::sole_links(ops, &ff, &imprinted, &classes, pinch, budget, stop)?;
         if links != ff.touching {
+            let opens =
+                |walls: &[FaceId; 2]| ff.held_crevices.contains(walls) && !links.contains(walls);
+            rim_touch::shut(&mut found, opens, ops.a.resolution().zone().mm());
             found.links = Some(links);
             (ff, imprinted, classes) =
                 stages_4_to_6(ops, &given, &mut found, doc, proofs, sampling, budget, stop)?;
@@ -643,6 +655,7 @@ pub(crate) fn meet_sampling(
             imprinted.draft.rest_on(owed);
         }
     }
+    ff.near = crate::near_touch::find(ops, &mut found, &ff, budget, stop)?;
     let met = Meet {
         imprinted,
         classes,
@@ -680,7 +693,7 @@ fn stages_4_to_6(
         &ff,
         doc,
         proofs,
-        Dangling::Dropped,
+        Dangling::Refused,
         budget,
         stop,
     )
@@ -766,6 +779,9 @@ pub(crate) struct Interference {
     /// The edges stage 3 shortened: two crossings of one edge made one point (PF3679,
     /// [`crate::points::Shortened`]).
     pub(crate) shortened: Vec<crate::points::Shortened>,
+    /// The crossings [`rim_touch::fold`] took out between two walls whose crevice a union closes, with
+    /// those walls: no section ends there once it is closed (PF8128).
+    pub(crate) shut: Vec<(Point, [FaceId; 2])>,
 }
 
 impl Interference {
@@ -856,6 +872,8 @@ pub(crate) fn interfere_pairs(
     let mut contacts = found.contacts;
     let corners = coincident_corners(ops, &pairs, &found.touched, &contacts, budget, stop)?;
     contacts.extend(corners);
+    // A crossing of two edges beside a corner that can only be that corner (PF7886).
+    let contacts = without_corner_crossings(ops, contacts);
     let merged = merge(ops, &found.touched, &contacts, budget, stop)?;
     let points = merged.points;
     let mut spans = found.spans;
@@ -876,6 +894,7 @@ pub(crate) fn interfere_pairs(
         readings: found.readings,
         touches: found.touches,
         shortened: merged.shortened,
+        shut: Vec::new(),
         tangent: Vec::new(),
         pinch: None,
         links: None,

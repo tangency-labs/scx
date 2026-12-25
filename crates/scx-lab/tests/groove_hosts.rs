@@ -219,10 +219,9 @@ fn the_rim_chamfer_on_a_torus_is_option_f() {
     rim_chamfer_at_option_f("torus", 69059.89578);
 }
 
-/// The rod's half of the above: its whole rim's chamfer keeps one offset (row PF1992), so the
-/// rod stays the blend's (0.22817 more removed) until that holds its setbacks.
+/// The rod's half of the above, the blend's own: each foot stands its distance at every station of
+/// the rim (row PF1992).
 #[test]
-#[ignore = "owed: PF1992 (the rod's whole-rim chamfer holds its setbacks; then option F)"]
 fn the_rim_chamfer_on_a_rod_is_option_f() {
     rim_chamfer_at_option_f("cylinder", 25105.41100);
 }
@@ -251,7 +250,7 @@ fn rim_chamfer_at_option_f(host: &str, want: f64) {
 /// 1.7e-4.)
 #[test]
 fn the_torus_slit_chamfers_close_and_wrap_at_option_f() {
-    // the rod's (25082.417393 at 1.2, 25055.554355 at 1.5) join with row PF1992
+    // the rod's (25082.417393 at 1.2, 25055.554355 at 1.5) are refused (row PF6375)
     for (host, s, want) in [("torus", 1.2, 69036.95441), ("torus", 1.5, 69010.15243)] {
         let p = at(&[
             ("host", Value::Text(host.into())),
@@ -273,16 +272,16 @@ fn the_torus_slit_chamfers_close_and_wrap_at_option_f() {
     }
 }
 
-/// PF6374: the torus's slit turned 20 degrees, its rims chamfered 1.5. The truth is the D59
-/// bevels trimmed on their own intersection (`tests/data/chamfer_wrap/exposed.py`; its grids
-/// agree to 3e-4, held here to 0.01; within 1e-4 of the independent sweep at zero tilt). scx holds one offset round each
-/// rim (PF1992): its setback on the walls runs from 1.217 to 1.999 and it cuts 11.68 too much.
+/// PF6374, PF7095: the torus's slit turned 20 and 15 degrees, its rims chamfered. The truth is the
+/// D59 bevels trimmed on their own intersection (`tests/data/chamfer_wrap/exposed.py`; its grids
+/// agree to 3e-4, and `union_truth.py` to 3e-4; held here to 0.01). The blend's own mitre held
+/// one offset round each rim and cut 11.68 and 0.243 too much (the pin the 0.243 too).
 #[test]
-#[ignore = "owed: PF1992 (one offset held round a rim whose wedge varies)"]
 fn the_tilted_torus_rims_are_chamfered_at_their_setback() {
+    let mut off = Vec::new();
     for (z_a, half, s, tilt, want) in [
         (7.2, 32.5, 1.5, 20.0, 69_011.654_594),
-        // `torus_tilt_chamfer` (PF6268): 0.243 too much removed, by scx and the pin alike
+        (7.2, 32.5, 1.5, 0.0, 69_015.426_567),
         (8.0, 45.0, 0.3, 15.0, 69_058.922_889),
     ] {
         let p = at(&[
@@ -298,10 +297,11 @@ fn the_tilted_torus_rims_are_chamfered_at_their_setback() {
         );
         assert_eq!(r.modes.len(), 2);
         for m in &r.modes {
-            assert!(
-                m.unmet.is_empty() && m.volume.is_some_and(|(v, _)| (v - want).abs() < 1e-2),
-                "tilt {tilt}: want {want}, {m:?}"
-            );
+            let near = m.volume.is_some_and(|(v, _)| (v - want).abs() < 1e-2);
+            if !(m.unmet.is_empty() && near) {
+                off.push(format!("tilt {tilt}: want {want}, {m:?}"));
+            }
         }
     }
+    assert!(off.is_empty(), "{}", off.join("\n"));
 }

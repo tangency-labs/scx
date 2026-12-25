@@ -254,10 +254,6 @@ fn a_ring_beside_a_block_slid_square_to_its_axis_is_cut_on_its_meridians_and_rim
 #[test]
 fn what_the_revolved_route_does_not_build_is_refused_by_name() {
     let ring = ring_at(0.0, Vec3::Z);
-    // Short of its hole (6 across, to the tube's top and bottom circles).
-    let e = sweep(&ring, Motion::Translate(Vec3::new(1.0, 0.0, 0.0))).unwrap_err();
-    assert_eq!(e, SweepSolidError::Unsupported(SweepSolidUnsupported::Gap));
-    assert_eq!(e.name(), "sweep_solid_gap");
     // At a lean: a tube envelope no face kind holds (the pin's `TorusSlidAslant`; along its
     // axis it is built, `a_ring_slid_along_its_axis_fills_itself_and_its_shadow`).
     let e = sweep(&ring, Motion::Translate(Vec3::new(5.0, 0.0, 2.0))).unwrap_err();
@@ -336,9 +332,10 @@ fn a_v_wheel_slid_across_its_axis_fills_its_bicone_and_a_slab() {
         let s = sweep(&wheel, Motion::Translate(v)).unwrap_or_else(|e| panic!("{v:?}: {e:?}"));
         swept_to(&s, 42.0 * PI * t + 18.0 * t * v.length(), 3);
     }
-    // a slide shorter than the bore is wide leaves part of the hole open
-    let e = sweep(&wheel, Motion::Translate(Vec3::new(5.0, 0.0, 0.0))).unwrap_err();
-    assert_eq!(e, SweepSolidError::Unsupported(SweepSolidUnsupported::Gap));
+    // a slide shorter than the bore is wide leaves the lens the bore shares with itself moved
+    let s = sweep(&wheel, Motion::Translate(Vec3::new(5.0, 0.0, 0.0))).unwrap();
+    let lens = 18.0 * scx_num::fmath::acos(5.0 / 6.0) - 2.5 * 11f64.sqrt();
+    swept_to(&s, 42.0 * PI * t + 90.0 * t - 2.0 * t * lens, 3);
 }
 
 /// The pin's envelope route for a turn (`swept_volume`'s `envelope_embeds`, turn arm): a

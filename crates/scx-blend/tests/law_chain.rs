@@ -3,7 +3,9 @@
 //! 5 (row `PF6400`): the front of a 40 x 5 x 10 plate whose two front upright edges are
 //! rounded, its top edge from (0, 5) round to (40, 5), the back plane ending the chain
 //! square at both ends. And the other way about, arcs that bend into the material: a step's
-//! front between two shoulders, its inside corners rounded.
+//! front between two shoulders, its inside corners rounded. And the whole plate, 40 x 40 x 10,
+//! whose rim runs on smooth past both ends of the chain (row `PF6401`): each end is cut by the
+//! plane square to the edge, so the round takes what it takes of the short plate.
 //!
 //! Where the line meets an arc the edge is smooth but its curvature jumps. The ball's centre,
 //! `r` in from the edge, runs at the edge's own speed beside the line and at `1 - r / 5` of
@@ -65,6 +67,20 @@ fn plate() -> Brep {
     prism(segs)
 }
 
+/// The same front on the whole plate: the rim runs on along the sides, smooth, past both ends.
+fn whole() -> Brep {
+    let p = Point2::new;
+    let segs = vec![
+        Segment::arc(p(5.0, 5.0), p(0.0, 5.0), p(5.0, 0.0), Sense::Forward),
+        Segment::line(p(5.0, 0.0), p(35.0, 0.0)),
+        Segment::arc(p(35.0, 5.0), p(35.0, 0.0), p(40.0, 5.0), Sense::Forward),
+        Segment::line(p(40.0, 5.0), p(40.0, 40.0)),
+        Segment::line(p(40.0, 40.0), p(0.0, 40.0)),
+        Segment::line(p(0.0, 40.0), p(0.0, 5.0)),
+    ];
+    prism(segs)
+}
+
 /// The step's front along y = 0, an arc about (5, -5) and (35, -5) at each end down to the
 /// shoulders on y = -5, 10 wide.
 fn step() -> Brep {
@@ -90,6 +106,19 @@ fn built(
     degree: usize,
     knots: &[f64],
     radii: &[f64],
+    from: [f64; 2],
+) -> Result<Brep, String> {
+    built_between([0.0, 40.0], 3, body, degree, knots, radii, from)
+}
+
+/// [`built`] on the `count` top edges at the front whose middles lie at x inside `reach`.
+fn built_between(
+    reach: [f64; 2],
+    count: usize,
+    body: &Brep,
+    degree: usize,
+    knots: &[f64],
+    radii: &[f64],
     [x, y]: [f64; 2],
 ) -> Result<Brep, String> {
     let chain: Vec<EdgeId> = body
@@ -99,11 +128,11 @@ fn built(
                 return false;
             };
             let m = curve.point(0.5 * (interval.min() + interval.max()));
-            (m.z - 10.0).abs() < 1e-9 && m.x > 0.0 && m.x < 40.0 && m.y > -4.0 && m.y < 4.0
+            (m.z - 10.0).abs() < 1e-9 && m.x > reach[0] && m.x < reach[1] && m.y > -4.0 && m.y < 4.0
         })
         .map(scx_brep::Edge::id)
         .collect();
-    assert_eq!(chain.len(), 3);
+    assert_eq!(chain.len(), count);
     let from = body
         .vertices()
         .find(|v| {
@@ -140,9 +169,13 @@ fn rounded(
     radii: &[f64],
     from: [f64; 2],
 ) -> Result<(f64, usize), String> {
-    let out = built(body, degree, knots, radii, from)?;
+    measured(&built(body, degree, knots, radii, from)?)
+}
+
+/// The volume and face count of `out`.
+fn measured(out: &Brep) -> Result<(f64, usize), String> {
     let v = volume(
-        &out,
+        out,
         RelAccuracy::new(1e-9).unwrap(),
         &mut scx_brep::op::Scratch::new(),
         &mut Budget::unlimited(),
@@ -322,4 +355,54 @@ fn two_nets_on_one_circle_both_record_the_larger_distance() {
         assert_eq!(joints(&out), [0, 0], "from x = {x}");
     }
     holds(3, &knots, &radii, &[0.0, 40.0], 1_853.530_913, 4);
+}
+
+/// The whole plate's round, its rim running on smooth past both ends of the chain: the short
+/// plate's volumes and the 14000 behind y = 5, a cap at each end square to the edge. A ball
+/// whose radius changes touches along a circle that leans off that plane, so the cap's edge is
+/// the plane's cut of the round, not the touch circle.
+#[test]
+fn a_law_along_a_chain_whose_rim_runs_on_ends_square_to_it() {
+    let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let third = 1.0 / 3.0;
+    let smooth = [2.0, 2.0 + third, 3.0, 3.0, 3.0, 2.0 + third, 2.0];
+    let peak = [0.0, 0.0, 0.5, 1.0, 1.0];
+    let cases: [(usize, &[f64], &[f64], f64); 3] = [
+        (1, &STRAIGHT, &[2.0, 3.0], 1_833.138_574),
+        (1, &peak, &[2.0, 3.0, 2.0], 1_832.174_705),
+        (3, &knots, &smooth, 1_827.908_128),
+    ];
+    for (degree, knots, radii, short) in cases {
+        for x in [0.0, 40.0] {
+            let got = rounded(&whole(), degree, knots, radii, [x, 5.0]);
+            let want = 14_000.0 + short;
+            // the plate's 8 faces, the round's 4 and the two caps
+            assert!(
+                got.as_ref()
+                    .is_ok_and(|(v, n)| (v - want).abs() < 1e-5 && *n == 14),
+                "{radii:?} from x = {x}: want {want}, got {got:?}"
+            );
+        }
+    }
+}
+
+/// The step's front line alone, its rim running on into the material round both arcs: one cone
+/// cut by the planes x = 5 and x = 35. In each plane across the edge the balls leave a section
+/// of the same shape, so what goes is `c (r0^2 + r0 r1 + r1^2) / 3` times the length, `c` the
+/// section's area at radius 1, integrated apart from both kernels.
+#[test]
+fn a_law_on_a_line_whose_rim_runs_on_round_arcs_ends_square_to_it() {
+    // the step's floor plan: 60 x 15 less the front's 30 x 5 and a quarter disc at each end
+    let plan = 900.0 - 150.0 - 12.5 * std::f64::consts::PI;
+    let want = 10.0 * plan - 40.759_411_6;
+    for (x, radii) in [(5.0, [2.0, 3.0]), (35.0, [2.0, 3.0]), (5.0, [3.0, 2.0])] {
+        let got = built_between([5.0, 35.0], 1, &step(), 1, &STRAIGHT, &radii, [x, 0.0])
+            .and_then(|b| measured(&b));
+        // the step's 10 faces, the cone and the two caps
+        assert!(
+            got.as_ref()
+                .is_ok_and(|(v, n)| (v - want).abs() < 1e-5 && *n == 13),
+            "{radii:?} from x = {x}: want {want}, got {got:?}"
+        );
+    }
 }

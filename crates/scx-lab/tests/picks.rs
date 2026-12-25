@@ -397,6 +397,12 @@ fn hole_tangent_wall_meets_the_closed_form() {
         ("back+side", 0.0, 1.0, 3.0, false, 12),
         ("back+side", 0.5, 0.5, 1.0, false, 13),
         ("back+sides", 1.0, 0.5, 2.5, true, 15),
+        // the rim touching all three walls' feet (PF5983): each touch parts the blend
+        ("back+sides", 0.0, 0.0, 2.0, false, 17),
+        ("back+sides", 0.0, 0.0, 2.0, true, 17),
+        ("back+sides", 0.0, 0.0, 4.0, false, 15),
+        // touching the side walls' alone, the band past the back wall's foot
+        ("back+sides", 0.1, 0.0, 2.0, false, 16),
     ];
     let a = 5.0;
     for (walls, gap, side_gap, s, round, faces) in cases {

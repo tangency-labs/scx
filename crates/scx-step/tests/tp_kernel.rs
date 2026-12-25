@@ -522,9 +522,8 @@ fn a_torus_bounded_by_seam_edge_uses_is_a_whole_ring() {
 }
 
 /// A plane face whose inner bound is a slit, one line edge used both ways, cuts nothing from
-/// the solid: the cube keeps its volume and every edge but the slit's has two uses, the
-/// slit's own two uses being on one face. The slit is its own reverse, so it has no way to
-/// turn and the orientation check takes it either way round (81 §39).
+/// the solid: the slit is left out with its ends (the pin's `drop_inner_slits`), either way
+/// round, and the cube is the plain one.
 #[test]
 fn a_plane_face_with_a_slit_for_an_inner_bound_keeps_the_solid_closed() {
     for orientation in [true, false] {
@@ -548,7 +547,7 @@ fn a_plane_face_with_a_slit_for_an_inner_bound_keeps_the_solid_closed() {
         let shell = closed_shell(&mut w, &faces);
         let solid = w.add(format!("MANIFOLD_SOLID_BREP('slit',#{shell})"));
         let s = built(&w.file(&[solid]));
-        assert_eq!(counts(&s)[2..], [6, 13, 10], "{orientation}");
+        assert_eq!(counts(&s)[2..], [6, 12, 8], "{orientation}");
         near(vol(&s), 1.0);
     }
 }

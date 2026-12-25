@@ -20,13 +20,13 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Blended, InsertError, RollWhy, Size, blend};
 use scx_brep::FaceId;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -852,6 +852,12 @@ fn a_round_past_a_rib_cut_to_a_ball_ends_on_the_sphere() {
         sound(out);
         close(vol(out) - vol(&body), want, 1e-9);
         assert_eq!(got.made.len(), 1);
+        // The round's rim and the ball's leave one point along each other, and the search for
+        // their other meetings is not proved whole there: owed, and said.
+        let owed = Owed::SphereEdgeMeetings;
+        assert!(out.noted().contains(&Basis::Sampled { owed }), "{r}");
+        let mut warned = got.done.report.warnings.iter().map(|w| w.kind);
+        assert!(warned.any(|k| k == WarningKind::Sampled { owed }), "{r}");
     }
 }
 

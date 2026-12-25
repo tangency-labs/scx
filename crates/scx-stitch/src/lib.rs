@@ -23,6 +23,9 @@
 //! classification (its ray certified against NURBS faces too, research 77 RY2/RY3 and 88 PT400;
 //! a procedural face with no net within the zone is still refused). An open edge is refused
 //! ([`StitchRefusal::NotSolid`]), or unsupported when the edge stage left it undecided.
+//! A sheet joined to the edges a solid's faces already share closes off a space with them (row
+//! `PF6547`, the pin's `close_onto_shared_edges`): for `Want::Solid` and `Want::Closed` the
+//! space becomes material and the faces left inside go ([`StitchReport::inside`]).
 //! A result left as sheets has each connected set of its faces turned to face one way, as
 //! the pin's stitch orients what it sews (row `PF3566`), and sheets that run on smoothly into
 //! each other across an edge of three or more face as the first given (row `PF7242`).

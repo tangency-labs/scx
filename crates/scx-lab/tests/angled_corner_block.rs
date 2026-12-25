@@ -33,37 +33,22 @@ fn removed(corner: f64, size: f64) -> Option<f64> {
 /// closed form `(pi / 2) (s^2 / 2) (9 + s / 3)` a quarter to 1e-9 (docs/12
 /// `chamfer-open-chain-one-offset`).
 #[test]
-#[ignore = "PF6697: an open chain keeps one pair of offsets until PF1992 lands"]
 fn the_bore_rims_chamfer_holds_its_size_at_every_station() {
-    for (corner, size, truth) in [
+    let truths = [
         (15.0, 0.25, 0.371_003),
         (15.0, 0.5, 1.521_704),
         (15.0, 1.0, 6.388_563),
         (10.0, 1.0, 8.785_122),
-    ] {
-        let got = removed(corner, size);
-        assert!(
-            got.is_some_and(|r| (r - truth).abs() < 1e-4),
-            "corner {corner}, size {size}: {got:?}, not {truth}"
-        );
-    }
-}
-
-/// Today's removals, which are no truth. When this fails because the rim's law changed, delete
-/// it, un-ignore the test above and take the points' new answers.
-#[test]
-fn the_bore_rims_chamfer_keeps_todays_volume_until_pf1992() {
-    for (corner, size, today) in [
-        (15.0, 0.25, 1.436_135),
-        (15.0, 0.5, 6.253_822),
-        (10.0, 1.0, 4.558_606),
-    ] {
-        let got = removed(corner, size);
-        assert!(
-            got.is_some_and(|r| (r - today).abs() < 1e-3),
-            "corner {corner}, size {size}: {got:?}, not {today}"
-        );
-    }
+    ];
+    let off: Vec<String> = truths
+        .into_iter()
+        .map(|(corner, size, truth)| (corner, size, truth, removed(corner, size)))
+        .filter(|(_, _, truth, got)| !got.is_some_and(|r| (r - truth).abs() < 1e-4))
+        .map(|(corner, size, truth, got)| {
+            format!("corner {corner}, size {size}: {got:?}, not {truth}")
+        })
+        .collect();
+    assert!(off.is_empty(), "{off:#?}");
 }
 
 /// PF7176, PF7178: the breakout edges rounded 1.65, then the bore's rim rounded, its chain

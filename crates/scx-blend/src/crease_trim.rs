@@ -342,7 +342,12 @@ fn started<'a>(
     let mut stations: Vec<Vec<(f64, Chord)>> = Vec::with_capacity(runs.len());
     let mut corners: Vec<Vec<f64>> = Vec::with_capacity(runs.len());
     for (run, _) in &runs {
-        let [lo, hi] = crate::trace::station_span(run);
+        let [lo, hi] = match crate::trace::station_reach(body, run) {
+            Ok(over) => over,
+            Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
+            Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
         let ts: Vec<f64> = (0..=START)
             .map(|i| lo + (hi - lo) * (i as f64) / (START as f64))
             .collect();

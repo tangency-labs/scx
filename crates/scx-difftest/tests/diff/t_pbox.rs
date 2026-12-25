@@ -456,7 +456,7 @@ diff!(
         b.distance_to_point(sv(p)),
     ))
 );
-/// The inputs on which `pb_point_queries` differs past the tolerance, by verdict (pin c72e97cac7).
+/// The inputs on which `pb_point_queries` differs past the tolerance, by verdict (pin d917cbe37f).
 /// A count that moves means the exception for the pin's overflow covers other inputs than it did:
 /// find which, in the list the failure prints, before changing a number.
 #[test]

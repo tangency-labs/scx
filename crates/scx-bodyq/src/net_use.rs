@@ -4,6 +4,9 @@
 //! `query::tangent_edge::Use`). It is what [`tangent_all_along`](crate::tangent_all_along)
 //! reads where a face has no closed-form normal field ([`crate::along`]): a NURBS face, or a
 //! blend, whose surface is its placed net exactly ([`scx_surface::Procedural::exact_net`]).
+//! A drafted wall has no such net, and is read the same way on its own definition
+//! ([`crate::form`]); what is said of a net and its knot lines below holds of the wall and its
+//! generator's breaks.
 //!
 //! **The normal.** The face's natural normal at the pcurve's point is `S_u x S_v`; the face's
 //! orientation across the edge turns it as it turns an analytic face's field. Nothing is
@@ -38,19 +41,34 @@
 //!
 //! **Past the net's domain.** A pcurve may end a rounding past the net's domain (a fillet's
 //! end): the end piece is continued there, as the net's evaluator continues it
-//! ([`scx_nurbs::KnotVector::span`]).
+//! ([`scx_nurbs::KnotVector::span`]). A drafted wall's definition is not: past a range that
+//! ends at a quarter turn of its conic it is the next quarter's formula, and is read so.
+//!
+//! **What the pcurve reaches.** A model's box spills a rounding past the coordinates the pcurve
+//! takes, and would bring in the formula past a line the pcurve only ends at. Every box is
+//! therefore met with bounds proved on the pcurve itself ([`reach`]): a line's exact ends, a
+//! NURBS curve's control points. A pcurve that does run past the line keeps both formulas.
+//!
+//! **Up to a line, or along it.** Those bounds say on which side of a line a pcurve that comes
+//! up to it lies, and nothing of one that runs along it, where the face's side of the edge
+//! picks the formula. The two are told apart on each polynomial piece of the pcurve
+//! ([`Stretch`]), exactly: a piece runs along a line of `u` where all of its own control points
+//! hold that `u`, and otherwise meets it at single parameters only. The pcurve's other pieces
+//! say nothing of it. A piece that keeps within a few units in the last place of one
+//! coordinate is a run whose control points were rounded: its box holds both sides of a line there.
 
 use scx_curve::Curve2;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
-use scx_surface::Surface;
+use scx_nurbs_surface::ParamAxis;
 
 use crate::along::{Ask, N, Num, Span, Tm};
+use crate::form::Form;
 use crate::section_rates;
 
 /// The total order of the partials a piece's model reads for the point alone: its Taylor
@@ -86,41 +104,72 @@ impl<T: Copy> Reading<T> {
     }
 }
 
-/// One use of the edge on a face read through its NURBS form.
+/// One use of the edge on a face read through its [`Form`].
 pub(crate) struct NetUse<'a> {
-    net: &'a NurbsSurface<3>,
+    net: Form<'a>,
     pcurve: &'a Curve2,
     /// `1` where the face's oriented normal across the edge is its natural one, `-1` where
     /// it is turned.
     sign: f64,
-    /// The side of each knot line the face lies on, where its pcurve runs along one: the
-    /// span a knot picks ([`KnotVector::span`](scx_nurbs::KnotVector::span)).
+    /// The side of a line the face lies on at the pcurve's middle: the piece read where the
+    /// pcurve crosses a line at the very parameter asked.
     side: [Approach; 2],
-    /// The coordinate the pcurve holds exactly, if it holds one (an iso-line: a line along
-    /// an axis, or a NURBS curve whose control points share it: [`Curve2::held`]).
+    /// The pcurve's polynomial pieces over the edge, in order.
+    stretches: Vec<Stretch>,
+}
+
+/// What is proved of the pcurve on one polynomial piece of it, or on a few together.
+#[derive(Clone, Copy, Debug)]
+struct Stretch {
+    lo: f64,
+    hi: f64,
+    /// The coordinates it holds exactly: a line's along an axis, or one the piece's own
+    /// control points share ([`Curve2::held_at`]).
     iso: [Option<f64>; 2],
+    /// Bounds on its coordinates ([`reach`]).
+    reach: [Ivl; 2],
+    /// Per coordinate it holds exactly, the side of it the face lies on; `None` where that is
+    /// not proved, and for a rounded run ([`Stretch::along`]), which is read on both.
+    side: [Option<Approach>; 2],
+}
+
+impl Stretch {
+    /// Whether the piece runs along a line of coordinate `k`: it holds it exactly, or keeps
+    /// within the rounding of its control points of it. A stored `q` is `k w` to half a unit
+    /// in the last place, its point `q / w` to as much again, and [`reach`] rounds that out:
+    /// two units either side.
+    fn along(&self, k: usize) -> bool {
+        self.iso.get(k).is_some_and(Option::is_some)
+            || self.reach.get(k).is_some_and(|r| {
+                r.lo.is_finite() && r.hi <= r.lo.next_up().next_up().next_up().next_up()
+            })
+    }
+
+    /// `x`, an enclosure of coordinate `k` on the stretch, met with what the stretch reaches;
+    /// for a rounded run along a line, both sides of what it reaches.
+    fn meet(&self, k: usize, x: Ivl) -> Ivl {
+        let Some(&to) = self.reach.get(k) else {
+            return x;
+        };
+        if self.along(k) && self.iso.get(k).is_some_and(Option::is_none) {
+            return x.hull(Ivl::new(to.lo.next_down(), to.hi.next_up()));
+        }
+        let m = Ivl::new(x.lo.max(to.lo), x.hi.min(to.hi));
+        if m.lo <= m.hi { m } else { x }
+    }
 }
 
 impl<'a> NetUse<'a> {
-    /// The NURBS form a face's normal is read on: a NURBS surface, or a blend's placed net
-    /// (its points are the net's); `None` for any other surface.
-    pub(crate) fn net_of(surface: &Surface) -> Option<&NurbsSurface<3>> {
-        match surface {
-            Surface::Nurbs(n) => Some(n),
-            Surface::Procedural(p) => p.exact_net(),
-            _ => None,
-        }
-    }
-
     /// The use of a face on `net` with its pcurve over `interval`, run in `sense` along its
     /// loop, its natural normal times `sign`.
     ///
     /// The face lies on the left of its loops in uv (outer loops counter-clockwise, inner
     /// ones clockwise, seen from the front): left of the pcurve's direction at its middle,
-    /// turned by `sense`. Along a knot line that is the side whose span the net is read on:
-    /// past a line where the net is only continuous, the other span is not the face's.
+    /// turned by `sense`. Along a knot line, on the stretch that runs along it, that is the side
+    /// whose span the net is read on ([`stretches`]): past a line where the net is only
+    /// continuous, the other span is not the face's.
     pub(crate) fn new(
-        net: &'a NurbsSurface<3>,
+        net: Form<'a>,
         pcurve: &'a Curve2,
         interval: Extent1d,
         sense: Sense,
@@ -142,8 +191,95 @@ impl<'a> NetUse<'a> {
             pcurve,
             sign,
             side: [pick(-s * d.y), pick(s * d.x)],
-            iso: pcurve.held(),
+            stretches: stretches(pcurve, interval, s),
         }
+    }
+
+    /// What is proved of the pcurve over `[lo, hi]` within one polynomial piece of it, or at
+    /// `lo` where they are one parameter: on the piece past a knot there, as the pcurve's own
+    /// jets are read ([`NetUse::approach`]). Over a range across a knot, what holds on every
+    /// piece it meets; `None` where one of them runs along a line that another does not.
+    fn stretch(&self, lo: f64, hi: f64) -> Option<Stretch> {
+        let first = (self.stretches)
+            .partition_point(|s| s.hi <= lo)
+            .min(self.stretches.len().checked_sub(1)?);
+        let mut all = *self.stretches.get(first)?;
+        for s in self.stretches.iter().skip(first + 1) {
+            if s.lo >= hi {
+                break;
+            }
+            for (k, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
+                let (a, b) = (all.iso.get(k)?, s.iso.get(k)?);
+                let mixed = all.along(k) != s.along(k) || a != b;
+                if mixed && (self.runs_on_line(axis, k, &all) || self.runs_on_line(axis, k, s)) {
+                    return None;
+                }
+                if mixed {
+                    *all.iso.get_mut(k)? = None;
+                    *all.side.get_mut(k)? = None;
+                }
+                let r = all.reach.get_mut(k)?;
+                *r = r.hull(*s.reach.get(k)?);
+            }
+            all.hi = s.hi;
+        }
+        Some(all)
+    }
+
+    /// Whether `on` runs along a line across `axis`, coordinate `k`, where the net's formula
+    /// changes ([`Stretch::along`]).
+    fn runs_on_line(&self, axis: ParamAxis, k: usize, on: &Stretch) -> bool {
+        on.along(k)
+            && on.reach.get(k).is_none_or(|r| {
+                (self.net).crossed(axis, Ivl::new(r.lo.next_down(), r.hi.next_up()))
+            })
+    }
+
+    /// Whether `x` lies on a line across `axis` where the net's formula changes.
+    fn on_line(&self, axis: ParamAxis, x: f64) -> bool {
+        self.net.span(axis, x, Approach::Below) != self.net.span(axis, x, Approach::Above)
+    }
+
+    /// The side the pcurve's jets are read from at `t`: past a knot, but at the edge's end up
+    /// to it, where the piece past it is not the edge's.
+    fn approach(&self, t: f64) -> Approach {
+        if self.stretches.last().is_some_and(|s| t >= s.hi) {
+            Approach::Below
+        } else {
+            Approach::Above
+        }
+    }
+
+    /// The side of a line the net is read on where the pcurve's point `uv` on `stretch` lies on
+    /// one, per axis: the face's where the stretch runs along it (`None` where that is not
+    /// proved), the side the pcurve comes from where the coordinate is an end of what the
+    /// stretch reaches, and the face's at the pcurve's middle where it crosses the line there.
+    fn side_at(&self, stretch: &Stretch, [u, v]: [f64; 2]) -> [Option<Approach>; 2] {
+        let [ru, rv] = stretch.reach;
+        let [su, sv] = self.side;
+        let [au, av] = stretch.side;
+        let at = |k: usize, x: f64, r: Ivl, side: Approach, along: Option<Approach>| {
+            if stretch.along(k) {
+                along
+            } else if x == r.hi {
+                Some(Approach::Below)
+            } else if x == r.lo {
+                Some(Approach::Above)
+            } else {
+                Some(side)
+            }
+        };
+        [at(0, u, ru, su, au), at(1, v, rv, sv, av)]
+    }
+
+    /// The piece of the net across `axis` holding `r`, which no line crosses, a single
+    /// coordinate on a line read on `side` of it: `None` where it lies on one and the side is
+    /// not proved.
+    fn holding(&self, axis: ParamAxis, r: Ivl, side: Option<Approach>) -> Option<usize> {
+        if side.is_none() && r.lo == r.hi && self.on_line(axis, r.lo) {
+            return None;
+        }
+        self.net.holding(axis, r, side.unwrap_or(Approach::Above))
     }
 
     /// The pcurve's interior knots strictly inside `(lo, hi)`: where its polynomial changes.
@@ -176,24 +312,13 @@ impl<'a> NetUse<'a> {
             [p.x, p.y]
         };
         let mut out = Vec::new();
-        for (axis, (k, held)) in [ParamAxis::U, ParamAxis::V]
-            .into_iter()
-            .zip([0, 1].into_iter().zip(self.iso))
-        {
-            if held.is_some() {
-                continue;
-            }
-            let kv = self.net.knot_vector(axis);
-            let d = kv.domain();
-            let mut lines: Vec<f64> = kv
-                .knots()
-                .iter()
-                .copied()
-                .filter(|&x| x > d.min() && x < d.max())
-                .collect();
-            lines.dedup();
+        for (k, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
+            let lines = self.net.lines(axis);
             let coord = |t: f64| coords(t).get(k).copied().unwrap_or(f64::NAN);
             for &(lo, hi) in pieces {
+                if self.stretch(lo, hi).is_none_or(|s| s.along(k)) {
+                    continue;
+                }
                 let (a, b) = (coord(lo), coord(hi));
                 if !(a.is_finite() && b.is_finite()) {
                     continue;
@@ -230,15 +355,16 @@ impl<'a> NetUse<'a> {
     pub(crate) fn read_at(&self, t: f64) -> Option<Reading<Ivl>> {
         let j = self
             .pcurve
-            .jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above);
+            .jet_over::<Ivl, 1>(Ivl::from(t), self.approach(t));
         let [d] = j.d;
-        let [iu, iv] = self.iso;
+        let on = self.stretch(t, t)?;
+        let [iu, iv] = on.iso;
         let u = iu.map_or(j.point.x, Ivl::from);
         let v = iv.map_or(j.point.y, Ivl::from);
         // a coordinate held exactly does not move
         let du = if iu.is_some() { Ivl::from(0.0) } else { d.x };
         let dv = if iv.is_some() { Ivl::from(0.0) } else { d.y };
-        let jet = self.over_box::<2>([u, v])?;
+        let jet = self.over_box::<2>(&on, [on.meet(0, u), on.meet(1, v)])?;
         let at = |a: usize, b: usize| jet.get(a, b).map(v3);
         Some(Reading {
             point: at(0, 0)?,
@@ -250,12 +376,67 @@ impl<'a> NetUse<'a> {
 
     /// The net's partials to order `K` over the box `uv`, enclosed: on its one cell's
     /// polynomial where it lies in one ([`NetUse::cell`]), else over its cells and their hull.
-    fn over_box<const K: usize>(&self, uv: [Ivl; 2]) -> Option<SurfaceJet<[Ivl; 3], K>> {
-        match self.cell(uv) {
-            Some(cell) => self.net.partials_over_piece::<K>(cell, uv, About::Middle),
-            None => self.net.partials_over_continued::<K>(uv, 0, About::Middle),
+    /// `None` where the pcurve runs along a line and the face's side of it is not proved.
+    fn over_box<const K: usize>(
+        &self,
+        on: &Stretch,
+        uv: [Ivl; 2],
+    ) -> Option<SurfaceJet<[Ivl; 3], K>> {
+        let [u, v] = uv;
+        let crossed = [
+            self.net.crossed(ParamAxis::U, u),
+            self.net.crossed(ParamAxis::V, v),
+        ];
+        let on_a_line = |axis: ParamAxis, r: Ivl| r.lo == r.hi && self.on_line(axis, r.lo);
+        let [su, sv] = self.side_at(on, [u.lo, v.lo]);
+        match crossed {
+            [false, false] => self.net.over_piece::<K>(self.cell(on, uv)?, uv),
+            // along a line of the other axis: the pieces on the face's side of it alone
+            [true, false] if on_a_line(ParamAxis::V, v) => {
+                let j = self.holding(ParamAxis::V, v, sv)?;
+                self.over_parts(ParamAxis::U, u, |i, u| {
+                    self.net.over_piece::<K>([i, j], [u, v])
+                })
+            }
+            [false, true] if on_a_line(ParamAxis::U, u) => {
+                let i = self.holding(ParamAxis::U, u, su)?;
+                self.over_parts(ParamAxis::V, v, |j, v| {
+                    self.net.over_piece::<K>([i, j], [u, v])
+                })
+            }
+            _ => self.net.over_pieces::<K>(uv),
         }
-        .ok()
+    }
+
+    /// The hull of what `read` gives on each piece across `axis` that `r` meets, over the part
+    /// of `r` in it.
+    fn over_parts<const K: usize>(
+        &self,
+        axis: ParamAxis,
+        r: Ivl,
+        read: impl Fn(usize, Ivl) -> Option<SurfaceJet<[Ivl; 3], K>>,
+    ) -> Option<SurfaceJet<[Ivl; 3], K>> {
+        let first = self.net.span(axis, r.lo, Approach::Above)?;
+        let last = self.net.span(axis, r.hi, Approach::Below)?;
+        let mut out: Option<SurfaceJet<[Ivl; 3], K>> = None;
+        for i in first..=last {
+            let (lo, hi) = self.net.between(axis, i);
+            // a repeated knot's span is no piece
+            if lo >= hi {
+                continue;
+            }
+            let jet = read(i, Ivl::new(r.lo.max(lo), r.hi.min(hi)))?;
+            out = Some(match out {
+                None => jet,
+                Some(held) => SurfaceJet::from_fn(|a, b| {
+                    let whole = [Ivl::whole(); 3];
+                    let [x0, y0, z0] = held.get(a, b).unwrap_or(whole);
+                    let [x1, y1, z1] = jet.get(a, b).unwrap_or(whole);
+                    [x0.hull(x1), y0.hull(y1), z0.hull(z1)]
+                }),
+            });
+        }
+        out
     }
 
     /// The net's point and partials along the piece `[lo, hi]` and the pcurve's derivative,
@@ -285,9 +466,14 @@ impl<'a> NetUse<'a> {
     /// [`NetUse::read_over`] (`split` false) or [`NetUse::read_over_cells`] (true).
     fn read_over_with(&self, lo: f64, hi: f64, ask: Ask, split: bool) -> Option<Vec<Reading<Tm>>> {
         let span = Span::of(lo, hi);
-        let at = self
-            .pcurve
-            .jet_over::<Ivl, NP1>(Ivl::from(span.m), Approach::Above);
+        let on = self.stretch(lo, hi)?;
+        // the middle of a piece one unit in the last place wide rounds onto its upper end
+        let middle = if span.m < hi {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let at = self.pcurve.jet_over::<Ivl, NP1>(Ivl::from(span.m), middle);
         let over = self
             .pcurve
             .jet_over::<Ivl, NP1>(Ivl::new(lo, hi), Approach::Above);
@@ -309,7 +495,7 @@ impl<'a> NetUse<'a> {
         let [u, v] = model(0)?;
         let [du, dv] = model(1)?;
         // a coordinate the pcurve holds exactly stays on its line, not a rounding either side
-        let [iu, iv] = self.iso;
+        let [iu, iv] = on.iso;
         let (u, v) = (iu.map_or(u, Tm::num), iv.map_or(v, Tm::num));
         let du = if iu.is_some() { Tm::num(0.0) } else { du };
         let dv = if iv.is_some() { Tm::num(0.0) } else { dv };
@@ -318,11 +504,11 @@ impl<'a> NetUse<'a> {
         if !(ur.lo.is_finite() && ur.hi.is_finite() && vr.lo.is_finite() && vr.hi.is_finite()) {
             return None;
         }
-        let uv = [ur, vr];
+        let uv = [on.meet(0, ur), on.meet(1, vr)];
         // the box's own cell, or the cell of its middle and its parts past that cell's lines
-        let (cell, past) = match self.cell(uv) {
+        let (cell, past) = match self.cell(&on, uv) {
             Some(cell) => (cell, Vec::new()),
-            None => self.middle_cell(uv)?,
+            None => self.middle_cell(&on, uv)?,
         };
         // each part past the cell on its own cell's polynomial along the piece (the net
         // wherever the pcurve lies in that part), where each lies in one cell
@@ -331,7 +517,7 @@ impl<'a> NetUse<'a> {
                 return None;
             }
             past.iter()
-                .map(|&(part, beyond)| self.part_cell(part, beyond))
+                .map(|&(part, beyond)| self.part_cell(&on, part, beyond))
                 .collect::<Option<_>>()?
         } else {
             Vec::new()
@@ -341,12 +527,12 @@ impl<'a> NetUse<'a> {
             None
         } else {
             let boxes: Vec<[Ivl; 2]> = past.iter().map(|&(part, _)| part).collect();
-            Some(self.off_cell(cell, &boxes)?)
+            Some(self.off_cell(&on, cell, &boxes)?)
         };
         let d = [du, dv];
-        let mut out = vec![self.on_cell(cell, u, v, uv, d, ask, off.as_ref())?];
+        let mut out = vec![self.on_cell(&on, cell, u, v, uv, d, ask, off.as_ref())?];
         for c in parts {
-            out.push(self.on_cell(c, u, v, uv, d, ask, None)?);
+            out.push(self.on_cell(&on, c, u, v, uv, d, ask, None)?);
         }
         Some(out)
     }
@@ -357,6 +543,7 @@ impl<'a> NetUse<'a> {
     #[allow(clippy::too_many_arguments)] // the cell, the piece's models and box, the ask
     fn on_cell(
         &self,
+        on: &Stretch,
         cell: [usize; 2],
         u: Tm,
         v: Tm,
@@ -373,11 +560,11 @@ impl<'a> NetUse<'a> {
         };
         let (point, first, second) = match ask {
             Ask::Foot => {
-                let s = self.along_cell::<ORDER0>(cell, u, v, uv)?;
+                let s = self.along_cell::<ORDER0>(on.iso, cell, u, v, uv)?;
                 (widen(s(0, 0)?, 0, 0)?, None, None)
             }
             Ask::Normal => {
-                let s = self.along_cell::<ORDER>(cell, u, v, uv)?;
+                let s = self.along_cell::<ORDER>(on.iso, cell, u, v, uv)?;
                 (
                     widen(s(0, 0)?, 0, 0)?,
                     Some([widen(s(1, 0)?, 1, 0)?, widen(s(0, 1)?, 0, 1)?]),
@@ -385,7 +572,7 @@ impl<'a> NetUse<'a> {
                 )
             }
             Ask::Bend => {
-                let s = self.along_cell::<ORDER2>(cell, u, v, uv)?;
+                let s = self.along_cell::<ORDER2>(on.iso, cell, u, v, uv)?;
                 (
                     widen(s(0, 0)?, 0, 0)?,
                     Some([widen(s(1, 0)?, 1, 0)?, widen(s(0, 1)?, 0, 1)?]),
@@ -449,10 +636,27 @@ impl<'a> NetUse<'a> {
     /// sample at one point (`Owed::SeamRatesSampled`); `None` at a pole, or where the
     /// partials cannot be had.
     pub(crate) fn rates_at(&self, t: f64, tangent: Vec3) -> Option<[f64; 3]> {
-        let p = self.pcurve.point(t);
-        let [iu, iv] = self.iso;
-        let uv = [iu.unwrap_or(p.x), iv.unwrap_or(p.y)];
-        let jet = self.net.jet::<4>(uv, self.side).ok()?;
+        let p = (self.pcurve).jet_over::<f64, 1>(t, self.approach(t)).point;
+        let on = self.stretch(t, t)?;
+        let ([iu, iv], [ru, rv]) = (on.iso, on.reach);
+        // a rounded run along a line is a unit or two to one side of it, not on the face's
+        if (iu.is_none() && self.runs_on_line(ParamAxis::U, 0, &on))
+            || (iv.is_none() && self.runs_on_line(ParamAxis::V, 1, &on))
+        {
+            return None;
+        }
+        let within = |x: f64, r: Ivl| x.max(r.lo).min(r.hi);
+        let uv = [
+            iu.unwrap_or_else(|| within(p.x, ru)),
+            iv.unwrap_or_else(|| within(p.y, rv)),
+        ];
+        let [u, v] = uv;
+        let [su, sv] = self.side_at(&on, uv);
+        let side = |axis: ParamAxis, x: f64, side: Option<Approach>| {
+            side.or_else(|| (!self.on_line(axis, x)).then_some(Approach::Above))
+        };
+        let sides = [side(ParamAxis::U, u, su)?, side(ParamAxis::V, v, sv)?];
+        let jet = self.net.jet(uv, sides)?;
         let [su, sv] = [jet.get(1, 0)?, jet.get(0, 1)?].map(Vec3::from_array);
         let n = unit_f64(su.cross(sv))? * self.sign;
         let w = unit_f64(n.cross(tangent))?;
@@ -460,26 +664,19 @@ impl<'a> NetUse<'a> {
     }
 
     /// The spans `[u, v]` of the one cell of the net the box lies in: no interior knot line
-    /// strictly inside either range (the end spans continue past the domain); a range on a
-    /// knot line takes the face's side of it. `None` where the box meets one.
-    fn cell(&self, uv: [Ivl; 2]) -> Option<[usize; 2]> {
-        let span = |axis: ParamAxis, r: Ivl, side: Approach| -> Option<usize> {
-            let kv = self.net.knot_vector(axis);
-            let d = kv.domain();
-            let crossed = kv
-                .knots()
-                .iter()
-                .any(|&k| k > d.min() && k < d.max() && k > r.lo && k < r.hi);
-            if crossed {
+    /// strictly inside either range (the end spans continue past the domain); a single
+    /// coordinate on a knot line takes the side of it the use is on ([`NetUse::side_at`]).
+    /// `None` where the box meets one, or where that side is not proved.
+    fn cell(&self, on: &Stretch, uv: [Ivl; 2]) -> Option<[usize; 2]> {
+        let span = |axis: ParamAxis, r: Ivl, side: Option<Approach>| -> Option<usize> {
+            if self.net.crossed(axis, r) {
                 return None;
             }
-            kv.span(0.5 * (r.lo + r.hi), side).ok()
+            self.holding(axis, r, side)
         };
-        let [su, sv] = self.side;
-        Some([
-            span(ParamAxis::U, uv[0], su)?,
-            span(ParamAxis::V, uv[1], sv)?,
-        ])
+        let [u, v] = uv;
+        let [su, sv] = self.side_at(on, [u.lo, v.lo]);
+        Some([span(ParamAxis::U, u, su)?, span(ParamAxis::V, v, sv)?])
     }
 
     /// For a box that meets an interior knot line of the net: the cell its middle lies in (on
@@ -494,28 +691,21 @@ impl<'a> NetUse<'a> {
     #[allow(clippy::type_complexity)] // the cell, and each part with its sides
     fn middle_cell(
         &self,
+        on: &Stretch,
         uv: [Ivl; 2],
     ) -> Option<([usize; 2], Vec<([Ivl; 2], [Option<Approach>; 2])>)> {
         // the span of the range's middle, and its ends where they are interior knot lines
-        let bounds = |axis: ParamAxis, r: Ivl, side: Approach| -> Option<(usize, f64, f64)> {
-            let kv = self.net.knot_vector(axis);
-            let d = kv.domain();
-            let span = kv.span(0.5 * (r.lo + r.hi), side).ok()?;
-            let knots = kv.knots();
-            let lo = knots
-                .get(span)
-                .copied()
-                .filter(|&k| k > d.min())
-                .unwrap_or(f64::NEG_INFINITY);
-            let hi = knots
-                .get(span + 1)
-                .copied()
-                .filter(|&k| k < d.max())
-                .unwrap_or(f64::INFINITY);
+        let bounds = |axis: ParamAxis, r: Ivl, side: Option<Approach>| {
+            let span = if self.net.crossed(axis, r) {
+                (self.net).span(axis, 0.5 * (r.lo + r.hi), side.unwrap_or(Approach::Above))?
+            } else {
+                self.holding(axis, r, side)?
+            };
+            let (lo, hi) = self.net.between(axis, span);
             Some((span, lo, hi))
         };
         let [ur, vr] = uv;
-        let [su, sv] = self.side;
+        let [su, sv] = self.side_at(on, [ur.lo, vr.lo]);
         let (iu, ulo, uhi) = bounds(ParamAxis::U, ur, su)?;
         let (iv, vlo, vhi) = bounds(ParamAxis::V, vr, sv)?;
         let mut past = Vec::new();
@@ -545,29 +735,29 @@ impl<'a> NetUse<'a> {
     /// ([`NetUse::middle_cell`]): on an axis it lies past, the span on that side of the line
     /// it starts from (`beyond`), else as [`NetUse::cell`] reads it. `None` where the part
     /// meets another interior knot line.
-    fn part_cell(&self, part: [Ivl; 2], beyond: [Option<Approach>; 2]) -> Option<[usize; 2]> {
-        let span = |axis: ParamAxis, r: Ivl, side: Approach, past: Option<Approach>| {
-            let kv = self.net.knot_vector(axis);
-            let d = kv.domain();
-            let crossed = kv
-                .knots()
-                .iter()
-                .any(|&k| k > d.min() && k < d.max() && k > r.lo && k < r.hi);
-            if crossed {
+    fn part_cell(
+        &self,
+        on: &Stretch,
+        part: [Ivl; 2],
+        beyond: [Option<Approach>; 2],
+    ) -> Option<[usize; 2]> {
+        let span = |axis: ParamAxis, r: Ivl, side: Option<Approach>, past: Option<Approach>| {
+            if self.net.crossed(axis, r) {
                 return None;
             }
             match past {
                 // the part's far end, on the far side of the line it starts from
-                Some(Approach::Above) => kv.span(r.lo, Approach::Above).ok(),
-                Some(Approach::Below) => kv.span(r.hi, Approach::Below).ok(),
-                None => kv.span(0.5 * (r.lo + r.hi), side).ok(),
+                Some(Approach::Above) => self.net.span(axis, r.lo, Approach::Above),
+                Some(Approach::Below) => self.net.span(axis, r.hi, Approach::Below),
+                None => self.holding(axis, r, side),
             }
         };
-        let [su, sv] = self.side;
+        let [u, v] = part;
+        let [su, sv] = self.side_at(on, [u.lo, v.lo]);
         let [bu, bv] = beyond;
         Some([
-            span(ParamAxis::U, part[0], su, bu)?,
-            span(ParamAxis::V, part[1], sv, bv)?,
+            span(ParamAxis::U, u, su, bu)?,
+            span(ParamAxis::V, v, sv, bv)?,
         ])
     }
 
@@ -575,14 +765,16 @@ impl<'a> NetUse<'a> {
     /// partial of `cell`'s polynomial at any point of the boxes `past`, from an enclosure of
     /// each over every box, rounded up. Where the pcurve leaves the cell into one of them, the
     /// net's partial there is the polynomial's within it.
-    fn off_cell(&self, cell: [usize; 2], past: &[[Ivl; 2]]) -> Option<SurfaceJet<[f64; 3], 2>> {
+    fn off_cell(
+        &self,
+        on: &Stretch,
+        cell: [usize; 2],
+        past: &[[Ivl; 2]],
+    ) -> Option<SurfaceJet<[f64; 3], 2>> {
         let mut pairs = Vec::with_capacity(past.len());
         for &part in past {
-            let net = self.over_box::<2>(part)?;
-            let poly = self
-                .net
-                .partials_over_piece::<2>(cell, part, About::Middle)
-                .ok()?;
+            let net = self.over_box::<2>(on, part)?;
+            let poly = self.net.over_piece::<2>(cell, part)?;
             pairs.push((net, poly));
         }
         let mut finite = true;
@@ -610,6 +802,7 @@ impl<'a> NetUse<'a> {
     /// `K` is `N` plus the highest order asked.
     fn along_cell<const K: usize>(
         &self,
+        [iu, iv]: [Option<f64>; 2],
         cell: [usize; 2],
         u: Tm,
         v: Tm,
@@ -619,12 +812,8 @@ impl<'a> NetUse<'a> {
         let c = [0.5 * (ur.lo + ur.hi), 0.5 * (vr.lo + vr.hi)];
         let mid = self
             .net
-            .partials_over_piece::<K>(cell, [Ivl::from(c[0]), Ivl::from(c[1])], About::Middle)
-            .ok()?;
-        let wide = self
-            .net
-            .partials_over_piece::<K>(cell, uv, About::Middle)
-            .ok()?;
+            .over_piece::<K>(cell, [Ivl::from(c[0]), Ivl::from(c[1])])?;
+        let wide = self.net.over_piece::<K>(cell, uv)?;
         let du = u - Tm::num(c[0]);
         let dv = v - Tm::num(c[1]);
         let powers = |d: Tm| -> Vec<Tm> {
@@ -635,7 +824,6 @@ impl<'a> NetUse<'a> {
         let (pu, pv) = (powers(du), powers(dv));
         // A coordinate the pcurve holds exactly is the box's middle there: its powers past the
         // zeroth are exactly zero, and so are their terms.
-        let [iu, iv] = self.iso;
         let (most_a, most_b) = (
             if iu.is_some() { 0 } else { N },
             if iv.is_some() { 0 } else { N },
@@ -662,13 +850,138 @@ impl<'a> NetUse<'a> {
     }
 }
 
-/// `k!` as an exact interval (`k <= N`).
+/// The polynomial pieces of `pcurve` over `interval`, the face on the left of its direction
+/// times `s` in uv. The side of a coordinate a piece holds exactly is read from the way the other
+/// one goes over the whole run, every piece in a row that holds the same number: an edge does not
+/// turn back on itself, so its two ends say it wherever they are proved apart. A rounded piece
+/// beside the run is no part of it, however few units off the line it lies: it may come up to the
+/// line against the way the run goes along it. It has no side itself, and is read on both.
+fn stretches(pcurve: &Curve2, interval: Extent1d, s: f64) -> Vec<Stretch> {
+    let mut cuts = vec![interval.min()];
+    if let Curve2::Nurbs(n) = pcurve {
+        let d = n.knot_vector().domain();
+        for &k in n.knots() {
+            let inside = k > d.min() && k < d.max() && k < interval.max();
+            if inside && cuts.last().is_some_and(|&l| k > l) {
+                cuts.push(k);
+            }
+        }
+    }
+    let ends = cuts.iter().skip(1).copied().chain([interval.max()]);
+    let mut out: Vec<Stretch> = (cuts.iter().zip(ends))
+        .map(|(&lo, hi)| Stretch {
+            lo,
+            hi,
+            iso: pcurve.held_at(lo, Approach::Above),
+            reach: reach(pcurve, lo, hi),
+            side: [None, None],
+        })
+        .collect();
+    let point = |t: f64, side: Approach| {
+        let p = pcurve.jet_over::<Ivl, 1>(Ivl::from(t), side).point;
+        [p.x, p.y]
+    };
+    // the left normal of (s du, s dv) is (-s dv, s du)
+    for (k, other, turn) in [(0, 1, -s), (1, 0, s)] {
+        // `None` on both sides is a row of pieces that hold no coordinate: no run
+        for run in out.chunk_by_mut(|a, b| a.iso.get(k) == b.iso.get(k)) {
+            let (Some(first), Some(last)) = (run.first(), run.last()) else {
+                continue;
+            };
+            if first.iso.get(k).is_none_or(Option::is_none) {
+                continue;
+            }
+            let from = point(first.lo, Approach::Above).get(other).copied();
+            let to = point(last.hi, Approach::Below).get(other).copied();
+            let way = from.zip(to).and_then(|(a, b)| {
+                if a.hi < b.lo {
+                    Some(1.0)
+                } else if b.hi < a.lo {
+                    Some(-1.0)
+                } else {
+                    None
+                }
+            });
+            let side = way.map(|w: f64| {
+                if w * turn < 0.0 {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                }
+            });
+            for piece in run {
+                if let Some(to) = piece.side.get_mut(k) {
+                    *to = side;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Bounds proved on `pcurve`'s coordinates over `[lo, hi]`, within one polynomial piece of it,
+/// `[u, v]`: a line's from its two ends, exact where an end is a double; a NURBS curve's from
+/// that piece's own control points, whose hull holds it over its own domain where its weights
+/// are positive (a rational one's read from its stored homogeneous points, as [`Curve2::held`]
+/// reads them). The whole line where none is proved.
+fn reach(pcurve: &Curve2, lo: f64, hi: f64) -> [Ivl; 2] {
+    match pcurve {
+        Curve2::Line(l) => {
+            let (o, d) = (l.origin(), l.direction());
+            let end = |o: f64, d: f64, t: f64| {
+                let x = Expansion::of(o).add(&Expansion::of(d).mul(&Expansion::of(t)));
+                x.exact_double().map_or_else(|| x.enclosure(), Ivl::from)
+            };
+            let over = |o: f64, d: f64| end(o, d, lo).hull(end(o, d, hi));
+            [over(o.x, d.x), over(o.y, d.y)]
+        }
+        Curve2::Nurbs(n) => {
+            let d = n.knot_vector().domain();
+            let span = n.knot_vector().span(lo, Approach::Above);
+            let (true, Ok(i)) = (lo >= d.min() && hi <= d.max(), span) else {
+                return [Ivl::whole(); 2];
+            };
+            let own = i.saturating_sub(n.degree())..i + 1;
+            let held = |k: usize| -> Option<Ivl> {
+                let mut r: Option<Ivl> = None;
+                for p in n.points().get(own.clone())? {
+                    let x = Ivl::from(*p.get(k)?);
+                    r = Some(r.map_or(x, |r| r.hull(x)));
+                }
+                let r = r?;
+                let Some((q, w)) = n.weighted_points().zip(n.weights()) else {
+                    return Some(r);
+                };
+                let (q, w) = (q.get(own.clone())?, w.get(own.clone())?);
+                // whether every stored point `q / w` lies at or above `x` (`s` 1) or at or
+                // below it (`s` -1), as real numbers
+                let past = |x: f64, s: i32| {
+                    q.iter().zip(w).all(|(q, &w)| {
+                        w > 0.0
+                            && q.get(k).is_some_and(|&q| {
+                                let on = Expansion::of(x).mul(&Expansion::of(w));
+                                Expansion::of(q).sub(&on).sign() * s >= 0
+                            })
+                    })
+                };
+                // a point `q / w` read as a double may be a rounding inside the real one
+                let lo = [r.lo, r.lo.next_down()].into_iter().find(|&x| past(x, 1))?;
+                let hi = [r.hi, r.hi.next_up()].into_iter().find(|&x| past(x, -1))?;
+                Some(Ivl::new(lo, hi))
+            };
+            [0, 1].map(|k| held(k).unwrap_or_else(Ivl::whole))
+        }
+        _ => [Ivl::whole(); 2],
+    }
+}
+
 /// `v` made a unit vector, where its length is positive and finite.
 pub(crate) fn unit_f64(v: Vec3) -> Option<Vec3> {
     let len = v.dot(v).sqrt();
     (len > 0.0 && len.is_finite()).then(|| v * (1.0 / len))
 }
 
+/// `k!` as an exact interval (`k <= N`).
 fn factorial(k: usize) -> Ivl {
     Ivl::from((1..=k).fold(1.0, |f, i| f * i as f64))
 }
@@ -678,3 +991,7 @@ fn v3(p: [Ivl; 3]) -> Vec3<Ivl> {
     let [x, y, z] = p;
     Vec3::new(x, y, z)
 }
+
+#[cfg(test)]
+#[path = "net_use_tests.rs"]
+mod tests;

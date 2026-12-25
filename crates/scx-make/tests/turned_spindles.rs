@@ -21,19 +21,24 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeShape, EdgeUse, UseGeom};
 use scx_make::{Turn, revolve};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 
 const R: f64 = 109.0 / 6.0;
 const C: f64 = 91.0 / 6.0;
@@ -79,14 +84,34 @@ fn revolved(at: Point3, lean: f64, turn: f64, spin: f64, round: Turn, doc: Docum
 }
 
 fn op(a: &Brep, b: &Brep, which: BooleanOp, doc: Document) -> Brep {
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    op_in(Settings::new().proofs, a, b, which, doc)
+}
+
+/// [`op`] under `proofs`.
+fn op_in(proofs: Proofs, a: &Brep, b: &Brep, which: BooleanOp, doc: Document) -> Brep {
+    tried(proofs, a, b, which, doc).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`op_in`], with what stopped it in words.
+fn tried(
+    proofs: Proofs,
+    a: &Brep,
+    b: &Brep,
+    which: BooleanOp,
+    doc: Document,
+) -> Result<Brep, String> {
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let body = boolean(a, b, which, &mut cx)
-        .unwrap_or_else(|e| panic!("{which:?}: {e}"))
+        .map_err(|e| format!("{which:?}: {e}"))?
         .body;
     scx_check::contract(&body, &mut cx, scx_check::Contacts::Refused)
-        .unwrap_or_else(|e| panic!("{which:?}: contract {e:?}"));
-    body
+        .map_err(|e| format!("{which:?}: contract {e:?}"))?;
+    Ok(body)
 }
 
 fn volume(b: &Brep) -> f64 {
@@ -108,6 +133,47 @@ fn is(body: &Brep, faces: usize, want: f64, what: &str) {
         "{what}: volume {got}, want {want}"
     );
     assert_eq!(body.faces().count(), faces, "{what}: faces");
+}
+
+/// Every pole of a net face of `body` is written along the pole's line, by at most a turn the way
+/// its loop goes, from where the loop comes to it to where it leaves; and at each of the
+/// `tips` the faces' poles make one whole turn between them.
+fn poles_close(body: &Brep, tips: usize, what: &str) {
+    let place = |u: &EdgeUse, end: bool| match &u.geom {
+        UseGeom::Pcurve { curve, interval } => {
+            let last = end == (u.sense == Sense::Forward);
+            curve.point(if last { interval.max() } else { interval.min() })
+        }
+        UseGeom::Point(p) => *p,
+    };
+    let mut turns = std::collections::BTreeMap::new();
+    for f in body.faces() {
+        for l in &f.record().loops {
+            let n = l.uses.len();
+            for (i, u) in l.uses.iter().enumerate() {
+                let edge = body.edge(u.edge).unwrap();
+                if !matches!(edge.shape(), EdgeShape::Collapsed) {
+                    continue;
+                }
+                let (from, to) = (place(u, false), place(u, true));
+                let turn = (to.x - from.x).abs();
+                assert!(to.y == from.y && turn > 0.0 && turn <= 1.0, "{what}: {u:?}");
+                *turns.entry(edge.ends()[0]).or_insert(0.0) += turn;
+                for (p, q) in [
+                    (place(&l.uses[(i + n - 1) % n], true), from),
+                    (to, place(&l.uses[(i + 1) % n], false)),
+                ] {
+                    let du = p.x - q.x;
+                    let off = (du - du.round()).abs().max((p.y - q.y).abs());
+                    assert!(off < 1e-9, "{what}: {p:?} {q:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(turns.len(), tips, "{what}: {turns:?}");
+    for t in turns.values() {
+        assert!((t - 1.0).abs() < 1e-9, "{what}: {turns:?}");
+    }
 }
 
 /// The spindle's volume in closed form is the figure the case was reported with.
@@ -146,6 +212,99 @@ fn a_spindle_turned_about_its_own_axis_is_one_body() {
             }
         }
     }
+}
+
+/// PF6060: the same with every wall its NURBS image, closed on itself: a net and its turned copy
+/// are one surface, in both modes.
+#[test]
+fn a_spindles_net_turned_about_its_own_axis_is_one_body() {
+    let doc = Document::default();
+    let o = Point3::ORIGIN;
+    // each face's record as the net of its whole turn, closed on itself
+    let net = |b: &Brep| {
+        let mut draft = b.edit();
+        for f in b.faces() {
+            let s = f.surface();
+            let v = f.uv_box().unwrap().y_interval();
+            let turn = Extent2d::from_intervals(Extent1d::new(0.0, 1.0).unwrap(), v);
+            let n = s
+                .to_nurbs(&turn)
+                .unwrap()
+                .with_period(ParamAxis::U)
+                .unwrap();
+            draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(n));
+        }
+        draft.finish(&doc).unwrap().0
+    };
+    let want = spindle_volume();
+    let one = |flip: f64, spin: f64| spindle(o, flip, 0.0, spin, doc);
+    let star = flat(&[0.0, 45.0, 90.0, 135.0], doc);
+    let two = op(&star, &turned(&star, 45.0, doc), BooleanOp::Union, doc);
+    let three = op(&two, &turned(&star, 90.0, doc), BooleanOp::Union, doc);
+    let cross = flat(&[0.0, 90.0], doc);
+    let (union, common) = (BooleanOp::Union, BooleanOp::Intersect);
+    // the case lab's seven spindles whose copies' seams stand elsewhere
+    let cases = [
+        ("one, 45", one(0.0, 0.0), one(0.0, 45.0), union, 1, want, 2),
+        ("one, 90", one(0.0, 0.0), one(0.0, 90.0), union, 1, want, 2),
+        ("common", one(0.0, 0.0), one(0.0, 45.0), common, 1, want, 2),
+        (
+            "flipped",
+            one(0.0, 0.0),
+            one(180.0, 45.0),
+            union,
+            1,
+            want,
+            2,
+        ),
+        (
+            "crossed",
+            cross.clone(),
+            turned(&cross, 45.0, doc),
+            union,
+            6,
+            613.154_991_056,
+            6,
+        ),
+        (
+            "two stars",
+            star.clone(),
+            turned(&star, 45.0, doc),
+            union,
+            14,
+            958.578_016_785,
+            14,
+        ),
+        (
+            "four stars",
+            three,
+            turned(&star, 135.0, doc),
+            union,
+            26,
+            1_420.839_188_280,
+            26,
+        ),
+    ];
+    let mut failed = Vec::new();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (what, a, b, which, faces, want, tips) in &cases {
+            let (a, b) = (net(a), net(b));
+            for (order, p, q) in [("as given", &a, &b), ("exchanged", &b, &a)] {
+                let what = format!("{what}, {proofs:?}, {order}");
+                match tried(proofs, p, q, *which, doc) {
+                    Ok(body) => {
+                        is(&body, *faces, *want, &what);
+                        poles_close(&body, *tips, &what);
+                    }
+                    Err(e) => failed.push(format!("{what}: {e}")),
+                }
+            }
+        }
+        let (a, b) = (net(&one(0.0, 0.0)), one(0.0, 45.0));
+        let what = format!("a net and a record, {proofs:?}");
+        is(&op_in(proofs, &a, &b, union, doc), 1, want, &what);
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// Review 1222yB: a spindle's two halves, each revolved from its own side, share the whole of
@@ -197,6 +356,51 @@ fn a_spindle_less_itself_turned_is_nothing() {
         "{:?}",
         left.map(|d| volume(&d.body)).map_err(|e| e.to_string())
     );
+}
+
+/// What two spindles on one axis share, the second slid along it by `by`: over the overlap of
+/// their heights each parallel is the narrower one's, the same on both sides of the middle:
+/// `2 pi` times the integral over `[by / 2, h]` of `(sqrt(R^2 - z^2) - c)^2`.
+fn shared_volume(by: f64) -> f64 {
+    let whole = |z: f64| {
+        let root = z * (R * R - z * z).sqrt() + R * R * fmath::asin(z / R);
+        (R * R + C * C) * z - z * z * z / 3.0 - C * root
+    };
+    2.0 * PI * (whole(H) - whole(0.5 * by))
+}
+
+/// PF8441: a spindle and its copy turned about their axis and slid along it are two bodies that
+/// cross in a circle, wherever the copy's seam stands: both orders, the copy also the other way
+/// up, on the origin and off it about an axis that leans. Read as apart round the axis, a copy
+/// turned by more than a radian lost the circle, and the two were joined as one.
+#[test]
+fn a_spindle_turned_and_slid_along_its_axis_crosses_itself() {
+    let doc = Document::default();
+    let one = spindle_volume();
+    assert!((shared_volume(0.0) - one).abs() <= 1e-9 * one);
+    let off = Point3::new(31.0, -17.0, 8.5);
+    for (at, lean, by, flip, spin) in [
+        (Point3::ORIGIN, 0.0, 2.5, 0.0, 90.0),
+        (Point3::ORIGIN, 0.0, 10.0, 180.0, 180.0),
+        (off, 33.0, 2.5, 0.0, 137.0),
+    ] {
+        let (sin, cos) = fmath::sin_cos(f64::to_radians(lean));
+        let (st, ct) = fmath::sin_cos(20.0_f64.to_radians());
+        let axis = Vec3::new(sin * ct, sin * st, cos);
+        let a = spindle(at, lean, 20.0, 0.0, doc);
+        let b = spindle(at + axis * by, lean + flip, 20.0, spin, doc);
+        let both = shared_volume(by);
+        for (p, q) in [(&a, &b), (&b, &a)] {
+            for (which, want) in [
+                (BooleanOp::Union, 2.0 * one - both),
+                (BooleanOp::Intersect, both),
+                (BooleanOp::Subtract, one - both),
+            ] {
+                let what = format!("{which:?} at {at:?} slid {by} flip {flip} spin {spin}");
+                is(&op(p, q, which, doc), 2, want, &what);
+            }
+        }
+    }
 }
 
 /// `a` turned `deg` degrees about z.

@@ -41,6 +41,12 @@
 //!   and of `-s h` over the next, so a row that dips past the plane widens `δ` by the root of its dip
 //!   and past the bar there is no proof. Nothing bounds that row's `s h` from above, so no height of
 //!   the net over the strip follows ([`band_height`]).
+//! - **A higher order** ([`Contact::Tangent`] with `order` k - 1, row PF7660: a curvature-continuous
+//!   round against its support's plane, which it leaves by the third power of the distance or
+//!   higher): rows `0..k` have `|h| <= e`, every other point `s h >= m`, and `W >= r x^k`. The strip is
+//!   then wider for the same `e` (`x^k <= e / (m r)`), so past the bar the height of the net over it
+//!   proves the pair clear instead ([`band_height`]). That is a height criterion: it says how near the
+//!   plane the net stays where the two can meet, not how near the rim, and `δ` may be past the bar.
 //! - `δ` at most a quarter of the pair's coincidence (the strip bar of the boundary plane
 //!   test, row PF693): every point the pair could trace lies along the rim within the reach,
 //!   that is along the net face's rim edges, which lie on the plane and which stage 2 tests
@@ -50,6 +56,15 @@
 //! boxes: a branch outside the face boxes is no branch of the pair, and one inside cannot be
 //! hidden by a clip. Everything is in `Ivl`, the net's points and the plane's frame as
 //! stored.
+//!
+//! # The stored numerators
+//!
+//! A rational net is evaluated from its stored numerators `X_ij`, the products `w_ij P_ij` rounded
+//! ([`NurbsSurface::weighted_points`]), so its surface is `Σ R_ij X_ij / w_ij`, and `X_ij / w_ij` may stand
+//! on the other side of the plane from `P_ij` (row PF7660: far from the origin by more than any
+//! reach). Every `h(P_ij)` above is therefore read as the interval that holds both `h(P_ij)` and
+//! `h(X_ij / w_ij)`: the rows in the plane, their dip, the least and the most of the rows off it,
+//! and their one sign.
 //!
 //! # The face's own points
 //!
@@ -74,6 +89,7 @@
 
 use std::cmp::Ordering;
 
+use scx_num::eft::less_product;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -116,6 +132,19 @@ impl Contact {
         }
     }
 }
+
+/// The contacts [`stands_clear`] tries, the least rows in the plane first: a crossing, a
+/// circular section's tangency, and a smooth section's (row PF7660), of its own order G2 to G4
+/// ([`scx_surface::blend::SmoothOrder`]) and one more where both its supports are planes along
+/// the section.
+const CONTACTS: [Contact; 6] = [
+    Contact::Crossing,
+    Contact::TANGENT,
+    Contact::Tangent { order: 2 },
+    Contact::Tangent { order: 3 },
+    Contact::Tangent { order: 4 },
+    Contact::Tangent { order: 5 },
+];
 
 /// What the check of a contact along a rim found.
 ///
@@ -254,14 +283,6 @@ impl Past {
         within: 0.0,
     };
 
-    /// A face that reaches `by` past the plane and may leave it on either side.
-    const fn off(by: f64) -> Self {
-        Self {
-            by,
-            within: f64::INFINITY,
-        }
-    }
-
     /// The points `o + u X + v Y` of `plane` over `uv`, past the plane through its origin `o` with its
     /// own axis `Z` as normal. The stored axes are square only up to rounding
     /// ([`Frame::from_axes`](scx_num::frame::Frame::from_axes)), so far from `o` the points leave that
@@ -308,7 +329,7 @@ fn length(z: Vec3) -> Ivl {
 /// least (`high` false) or greatest, against the plane through `o` with normal `z` (any
 /// length). `beyond(s)`, given the sign `s` of the rows off the plane, bounds `s h` over
 /// every point the net could share ([`Past::ON`] for a point on the plane; the other face's
-/// reach past the plane for [`stands_clear`]): `None` when it cannot be bounded. `gap` is how far a
+/// reach past the plane, on either side, for [`stands_clear`]): `None` when it cannot be bounded. `gap` is how far a
 /// point of the net's face may lie from the net's own over `uv` (module docs).
 #[allow(clippy::too_many_arguments)] // the rim, the plane and the bar
 fn side(
@@ -339,11 +360,26 @@ fn side(
         })
         .point_count();
     let points = net.points().points();
-    let weights = net.weights().map(scx_nurbs_surface::Net::points);
+    let rational = net
+        .weights()
+        .zip(net.weighted_points())
+        .map(|(w, x)| (w.points(), x.points()));
     let h = |q: [f64; 3]| {
         (Ivl::from(q[0]) - Ivl::from(o.x)) * Ivl::from(z.x)
             + (Ivl::from(q[1]) - Ivl::from(o.y)) * Ivl::from(z.y)
             + (Ivl::from(q[2]) - Ivl::from(o.z)) * Ivl::from(z.z)
+    };
+    // The same of a stored numerator `q` over its weight, taken about `o` before anything rounds
+    // (module docs, the stored numerators).
+    let h_stored = |q: [f64; 3], w: f64| {
+        let about = |q: f64, o: f64| {
+            let (x, err) = less_product(q, o, w);
+            Ivl::from(x) + Ivl::new(-err, err)
+        };
+        (about(q[0], o.x) * Ivl::from(z.x)
+            + about(q[1], o.y) * Ivl::from(z.y)
+            + about(q[2], o.z) * Ivl::from(z.z))
+            / Ivl::from(w)
     };
     // The normal is the frame's z, a unit vector as stored: its length is enclosed so that
     // `h` is a distance to within that rounding.
@@ -363,18 +399,22 @@ fn side(
                 ParamAxis::V => (a, c),
             };
             let k = i * nv + j;
-            let (Some(&q), w) = (
-                points.get(k),
-                weights.map_or(Some(1.0), |w| w.get(k).copied()),
-            ) else {
+            let Some(&q) = points.get(k) else {
                 return Tangent::NoProof;
             };
-            let Some(w) = w else {
-                return Tangent::NoProof;
+            let (w, height) = match rational {
+                None => (1.0, h(q)),
+                Some((weights, stored)) => {
+                    let (Some(&w), Some(&x)) = (weights.get(k), stored.get(k)) else {
+                        return Tangent::NoProof;
+                    };
+                    // perf: a second height a control point of a rational net
+                    (w, h(q).hull(h_stored(x, w)))
+                }
             };
             wlo = wlo.min(w);
             whi = whi.max(w);
-            let d = h(q) / len;
+            let d = height / len;
             if from_rim == 1 && contact == Contact::Beside {
                 if d.lo.is_nan() || d.hi.is_nan() {
                     return Tangent::NoProof;
@@ -497,8 +537,9 @@ fn side(
     if !delta.is_finite() {
         return Tangent::NoProof;
     }
-    // the band: only against a plane face, whose coincidence it shows: the net's points over the
-    // strip and the face's own are each that near the plane of the proof
+    // the band, a height criterion (`delta` may be past the bar): only against a plane face, whose
+    // coincidence it shows: the net's points over the strip and the face's own are each that near
+    // the plane of the proof
     let band = contact != Contact::Beside
         && band_height(e, far, p, rows, rho, ratio).is_some_and(|b| {
             (Ivl::from(b) + Ivl::from(gap) + Ivl::from(past.within)).hi <= 0.25 * reach
@@ -614,15 +655,16 @@ fn on_face(
 /// was rolled over, has none of its own. Its points over its box are bounded about it
 /// ([`Past::of_plane`]), as a stored frame's axes are square only up to rounding.
 pub(crate) fn stands_clear(
-    net: &Surface,
-    uv: &Extent2d,
+    read: &NetRead<'_>,
     other: &Surface,
     other_uv: Extent2d,
     reach: f64,
 ) -> Option<f64> {
-    let Surface::Nurbs(n) = net else {
+    let NetRead { net, uv, gap } = read;
+    let Surface::Nurbs(n) = *net else {
         return None;
     };
+    let gap = *gap;
     // perf: one certified box per knot piece of the other face, read once and only after a
     // rim passed `side`'s sign test, for a pair the general intersector would otherwise
     // trace (PF2714); a NURBS other's Bézier hulls over its box with them (PF3608: kept on
@@ -654,7 +696,7 @@ pub(crate) fn stands_clear(
                 // hull past it, which the hull bound reads as a rounding, where a box of an
                 // oblique wall's piece reaches past the plane by its slant (PF3608: two lofted
                 // bands on one section).
-                let beyond = |s: f64| {
+                let past = |s: f64| {
                     let b = boxes.get_or_init(|| other.piece_boxes(other_uv));
                     let by_boxes = past_boxes(b.as_deref()?, o, z, s)?;
                     let h = hulls.get_or_init(|| match other {
@@ -662,16 +704,22 @@ pub(crate) fn stands_clear(
                         Surface::Nurbs(m) => hulls_in_domain(m, &other_uv),
                         _ => None,
                     });
-                    Some(Past::off(
-                        match h.as_ref().and_then(|h| past_hulls(h, o, z, s)) {
-                            Some(by_hulls) => by_hulls.min(by_boxes),
-                            None => by_boxes,
-                        },
-                    ))
+                    Some(match h.as_ref().and_then(|h| past_hulls(h, o, z, s)) {
+                        Some(by_hulls) => by_hulls.min(by_boxes),
+                        None => by_boxes,
+                    })
                 };
-                for contact in [Contact::Crossing, Contact::TANGENT] {
+                // On both sides, so that a flat face held as a net shows a band (PF7660).
+                let beyond = |s: f64| {
+                    let by = past(s)?;
+                    Some(Past {
+                        by,
+                        within: past(-s).map_or(f64::INFINITY, |other| by.max(other)),
+                    })
+                };
+                for contact in CONTACTS {
                     if let Tangent::Proved { delta } =
-                        side((o, z), (n, 0.0), uv, axis, high, reach, contact, &beyond)
+                        side((o, z), (n, gap), uv, axis, high, reach, contact, &beyond)
                     {
                         return Some(delta);
                     }
@@ -681,9 +729,9 @@ pub(crate) fn stands_clear(
             // face, each ended at the first point on the wrong side, before a pair that the
             // general intersector would otherwise trace (PF6891: 0.2 to 0.3 s for a ball's pipe)
             if let Surface::Plane(plane) = other {
-                for contact in [Contact::Crossing, Contact::TANGENT, Contact::Beside] {
+                for contact in CONTACTS.into_iter().chain([Contact::Beside]) {
                     if let Tangent::Proved { delta } =
-                        on_face(plane, &other_uv, (n, 0.0), uv, axis, high, reach, contact)
+                        on_face(plane, &other_uv, (n, gap), uv, axis, high, reach, contact)
                     {
                         return Some(delta);
                     }
@@ -745,6 +793,22 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
+
+    /// [`super::stands_clear`] of a net that is its face's own surface.
+    fn stands_clear(
+        net: &Surface,
+        uv: &Extent2d,
+        other: &Surface,
+        other_uv: Extent2d,
+        reach: f64,
+    ) -> Option<f64> {
+        let read = NetRead {
+            net,
+            uv: *uv,
+            gap: 0.0,
+        };
+        super::stands_clear(&read, other, other_uv, reach)
+    }
 
     /// The plane `z = h`.
     fn plane(h: f64) -> Surface {
@@ -985,6 +1049,120 @@ mod tests {
             ),
             Tangent::NoProof
         );
+    }
+
+    /// Row PF7660: a curvature round and a flat face on its rail's plane, no fact stated. The
+    /// flat face is a plane, or a net lying in it (a body whose every face is one).
+    #[test]
+    fn a_smooth_rounds_net_stands_clear_of_a_flat_face_on_its_rail() {
+        let heights = [0.0, 0.0, 0.0, 0.0, 0.1, 0.4, 0.9, 1.6];
+        let z = |j: usize| if j < 4 { 1e-15 } else { heights[j] };
+        for on in [plane(0.0), net(2, |_| 0.0, None)] {
+            let over = whole();
+            assert!(
+                stands_clear(&bowed(7, z), &whole(), &on, over, REACH).is_some(),
+                "{on:?}"
+            );
+            // It comes back through the plane past the rail: they do meet again.
+            let back = |j: usize| if j == 7 { -0.5 } else { z(j) };
+            assert_eq!(
+                stands_clear(&bowed(7, back), &whole(), &on, over, REACH),
+                None
+            );
+        }
+    }
+
+    /// A cubic across, linear along (y from 0 to 1), its rows at x = 0 to 3 with the heights `z` and
+    /// the weights `w`, the rim at the low end or, `turned`, at the high one.
+    fn rational_cubic(z: [f64; 4], w: [f64; 4], turned: bool) -> Surface {
+        let across = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let mut rows = [0, 1, 2, 3];
+        if turned {
+            rows.reverse();
+        }
+        let points = rows
+            .iter()
+            .flat_map(|&j| [0.0, 1.0].map(|y| [j as f64, y, z[j]]))
+            .collect();
+        let weights = rows.iter().flat_map(|&j| [w[j]; 2]).collect();
+        Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(
+                across,
+                along,
+                Net::new(4, 2, points).unwrap(),
+                Some(Net::new(4, 2, weights).unwrap()),
+            )
+            .unwrap(),
+        ))
+    }
+
+    /// The plane through (0, 0, `h`) whose normal is `z`, up or down.
+    fn facing(h: f64, z: f64) -> Surface {
+        plane_at([0.0, 0.0, h], [0.0, 0.0, z])
+    }
+
+    /// Row PF7660: three rows whose points lie in the plane and a fourth 2^-10 off it, 2^40 from the
+    /// origin, where 1.5 times the plane's height is no double. The stored numerators of the two
+    /// middle rows round to the other side, so the surface stands 4e-5 off the plane there at a
+    /// quarter of the way and comes back through it well inside the face: the two are not clear of
+    /// each other, whichever way the plane, the net or the rim is turned.
+    #[test]
+    fn rows_in_the_plane_whose_stored_numerators_leave_it_prove_nothing() {
+        let (ulp, fall) = (
+            scx_num::fmath::powi(2.0, -12),
+            scx_num::fmath::powi(2.0, -10),
+        );
+        let h = scx_num::fmath::powi(2.0, 40) + ulp;
+        // what the products round by, exactly: up by half an ulp of the plane's height
+        assert_eq!((1.5 * h - h) - 0.5 * h, 0.5 * ulp);
+        let over = Extent2d::from_bounds(-1.0, -1.0, 4.0, 2.0).unwrap();
+        for side in [1.0, -1.0] {
+            for normal in [1.0, -1.0] {
+                for turned in [false, true] {
+                    let what = format!("side {side} normal {normal} turned {turned}");
+                    let on = facing(side * h, normal);
+                    let heights = [h, h, h, h - fall].map(|z| side * z);
+                    let n = rational_cubic(heights, [1.0, 1.5, 1.5, 1.0], turned);
+                    assert_eq!(stands_clear(&n, &whole(), &on, over, REACH), None, "{what}");
+                    // the row beside the rim alone rounded over: read as in the plane, and as
+                    // free to leave it on the other rows' side
+                    let heights = [h, h, h - fall, h - fall].map(|z| side * z);
+                    let n = rational_cubic(heights, [1.0, 1.5, 1.0, 1.0], turned);
+                    for contact in [Contact::TANGENT, Contact::Beside] {
+                        assert_eq!(
+                            meets_along(&on, &n, &whole(), REACH, contact),
+                            Tangent::NoProof,
+                            "{what} {contact:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The control of the last test: the same rational nets a part's size from the origin, whose
+    /// products round too, are still proved clear.
+    #[test]
+    fn rational_rows_in_the_plane_near_the_origin_are_proved_clear() {
+        let over = Extent2d::from_bounds(-1.0, -1.0, 4.0, 2.0).unwrap();
+        // 1.3 times 10.1 is no double, nor is 0.7 times it
+        assert_ne!(less_product(1.3 * 10.1, 10.1, 1.3).0, 0.0);
+        for side in [1.0, -1.0] {
+            for normal in [1.0, -1.0] {
+                for turned in [false, true] {
+                    let on = facing(side * 10.1, normal);
+                    for heights in [[10.1, 10.1, 10.1, 9.1], [10.1, 10.1, 9.6, 9.1]] {
+                        let heights = heights.map(|z| side * z);
+                        let n = rational_cubic(heights, [1.0, 1.3, 0.7, 1.0], turned);
+                        assert!(
+                            stands_clear(&n, &whole(), &on, over, REACH).is_some(),
+                            "{heights:?} normal {normal} turned {turned}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The root bound is above the root and within a few parts in 1e12 of it.

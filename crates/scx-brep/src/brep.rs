@@ -596,8 +596,11 @@ impl Brep {
     /// where it owes no proof yet (Sampled, Deferred or Decided: one owed proof per entity, so
     /// a retry never erases a skipped proof, row PF4462); a face, on the first edge of its
     /// loops that owes none; where every edge named owes one, a retry is kept at body level
-    /// only. Where `at` is gone, a region, a shell, a face
-    /// with no edge or `None`, the note is the whole body's: it goes on the body's first edge
+    /// only. Where `at` names a face, an edge or a vertex that is gone, or a face with no edge,
+    /// no edge takes the note: one on whichever edge is free would name an edge the debt has
+    /// nothing to do with (row PF1992). A Sampled or Decided one is the body's alone
+    /// ([`Brep::noted`]), a deferral the `Err`. Where `at` is a region, a shell or `None`, the
+    /// note is the whole body's: it goes on the body's first edge
     /// that owes none (as the boolean's imprint records a face pair it cannot place), on the
     /// same terms. Only the basis changes,
     /// never an accuracy, a shape or a reference, so no cell is reset and the changes stand.
@@ -607,8 +610,9 @@ impl Brep {
     /// there); where every one is taken it is not recorded and is returned as `Err`, so the
     /// caller warns of it rather than drop it. A decision joined over a deferral places the
     /// deferral again on the same terms, among the edges named or meeting at the vertex; where
-    /// none is left the decision stays and the displaced deferral is the `Err`, so the warning
-    /// names the proof that was skipped, not the decision (row PF4462). Otherwise `Err(note)`
+    /// none is left the decision stays, and a deferral its record no longer states (one of the
+    /// decision's own kind) is the `Err`, so the warning names the proof that was skipped, not
+    /// the decision (rows PF4462, PF7569). Otherwise `Err(note)`
     /// only for a body with no edge. A decision takes an edge whose record is not `Stated`
     /// before one whose record is (row PF5119): joined over an importer's statement it would
     /// erase it. A Sampled or Decided note is also kept at body level ([`Brep::noted`])
@@ -616,12 +620,12 @@ impl Brep {
     pub(crate) fn owe(&mut self, at: Option<Entity>, note: Basis) -> Result<(), Basis> {
         // the body keeps every Sampled and Decided note whatever becomes of its entity (PF3476)
         self.t.note(note);
-        // A retry's note and a deferral's go where nothing is owed: by the join order a
-        // Sampled record absorbs a Deferred one, and a deferral has no copy at body level, so
-        // a retry joined over it would erase the skipped proof (row PF4462).
+        // A retry's note and a deferral's go where nothing is owed (row PF4462), so that an
+        // edge's leading debt, which later operations read, is not a note's.
         // A decision goes on its entity whatever it owes (research 105 §3.4): the join raises
         // the record to Decided, so a decision is never dropped for want of a free edge; a
-        // deferral it absorbs is placed again ([`Brep::owe_deferred`]).
+        // deferral it leads stays in the record and is placed again too
+        // ([`Brep::owe_deferred`]): stated twice until row PF7749 takes that out.
         let free = |r: Option<&Arc<Recorded>>| match note {
             Basis::Decided { .. } => true,
             Basis::Deferred { .. }
@@ -629,7 +633,8 @@ impl Brep {
             | Basis::Certified(_)
             | Basis::Unproven(_)
             | Basis::Stated
-            | Basis::Sampled { .. } => r.is_none_or(|r| r.basis.owes().is_none()),
+            | Basis::Sampled { .. }
+            | Basis::Several(_) => r.is_none_or(|r| r.basis.owes().is_none()),
         };
         let edges: Vec<EdgeId> = match at {
             Some(Entity::Vertex(id)) if self.t.vertices.get(id).is_some() => {
@@ -665,6 +670,21 @@ impl Brep {
             }),
             _ => Vec::new(),
         };
+        if edges.is_empty()
+            && let Some(Entity::Vertex(_) | Entity::Edge(_) | Entity::Face(_)) = at
+        {
+            return match note {
+                Basis::Deferred { .. } => Err(note),
+                Basis::Several(all) if all.debts().deferred().next().is_some() => Err(note),
+                Basis::Measured
+                | Basis::Certified(_)
+                | Basis::Unproven(_)
+                | Basis::Stated
+                | Basis::Sampled { .. }
+                | Basis::Decided { .. }
+                | Basis::Several(_) => Ok(()),
+            };
+        }
         let edges = if edges.is_empty() {
             self.t.edges.iter().map(|(id, _)| id).collect()
         } else {
@@ -723,7 +743,8 @@ impl Brep {
             | Basis::Unproven(_)
             | Basis::Stated
             | Basis::Sampled { .. }
-            | Basis::Deferred { .. } => None,
+            | Basis::Deferred { .. }
+            | Basis::Several(_) => None,
         }
         .or_else(|| {
             edges.iter().copied().find(|&e| {
@@ -764,8 +785,10 @@ impl Brep {
     }
 
     /// A decision joined over the deferral `absorbed`: the skipped proof is placed again among
-    /// `edges` ([`Brep::owe_deferred`]); where no slot is left it is named back, so the caller
-    /// warns of that deferral rather than the decision, which stays where it was put.
+    /// `edges` ([`Brep::owe_deferred`]). Where no slot is left, a deferral the joined record
+    /// still states is not lost (row PF7569), and one it does not is named back, so the caller
+    /// warns of that deferral rather than the decision, which stays where it was put: only the
+    /// decision's own kind, which the join raised, so never more than one.
     fn place_again(
         &mut self,
         note: Basis,
@@ -775,7 +798,11 @@ impl Brep {
         if let (Basis::Decided { .. }, Some(deferral)) = (note, absorbed)
             && !self.owe_deferred(edges, deferral)
         {
-            return Err(deferral);
+            let kept = note.join(deferral).debts();
+            let lost = (deferral.debts().iter()).find(|skipped| {
+                (skipped.deferred()).is_some_and(|k| kept.deferred().all(|o| o != k))
+            });
+            return lost.map_or(Ok(()), Err);
         }
         Ok(())
     }
@@ -869,6 +896,11 @@ impl Brep {
     /// The body's contract proof cell (`proof`).
     pub(crate) fn proof_cell(&self) -> &std::sync::OnceLock<crate::proof::ContractProof> {
         self.cells.proof()
+    }
+
+    /// The body's edges' meetings (`meeting`).
+    pub(crate) fn meetings(&self) -> &crate::meeting::Meetings {
+        self.cells.meetings()
     }
 }
 

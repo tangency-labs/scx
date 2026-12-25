@@ -639,7 +639,6 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
 /// not here is new: file it and add its row.
 const CHECK_ROWS: &[(&str, &str, &str)] = &[
     ("boolean", "EdgesWithinCoincidence", "PF2119"),
-    ("loft", "FacesCross,RadialOrder", "PF2124"),
     // The pins' walls a lens 1e-5 deep, crossing at the zone on the recorded body and on its
     // offset (#24992; t2 1221zzQS).
     ("offset_faces", "FacesCross", "PF6232"),
@@ -783,6 +782,23 @@ struct ResultTruth {
 /// (t_fillets `TRUTHS`, with each derivation). Each case has one result, made by its last
 /// call (the chamfer).
 ///
+/// The slot's back wall across a rounded groove (row `PF1992`): the case's figure takes the
+/// contacts of a ball rolled between the wall and the top, whose feet on the round and the
+/// groove are off the distance asked. Held along each face's section instead, by the case's own
+/// closed-form top `z = y + 20 + sqrt2 f(x)`: at each point of the edge the section is taken in
+/// the plane square to it, the wall's foot `d` straight below, the top's foot at arc length `d`
+/// along the section (Newton on Gauss-Legendre pieces split where it crosses the joints), and
+/// the area between wall, chord and section is swept along the edge with the factor
+/// `1 - k a` of its bend, cut at the slot's side `x = 1.3`. Removed 0.109083067 at 0.4 and
+/// 0.027214626 at 0.2 (the case's: 0.119385080, 0.029516173), the same to 1e-9 from 100 to 200
+/// chords a section and 20 to 80 panels a stretch. The traced net has under 0.8 mm^2, so at
+/// 1e-5 it owes at most 8e-6 mm^3, 1e-9 of the volume.
+///
+/// The `18823` rows with one (row `PF1992`): the same integral over the case's own groove
+/// (t_fillets' `TRUTHS`); the cases' figures stand the chamfer at the pin's distance across the
+/// groove. The two windows named `bands-overlap-refused` that build now have no result recorded
+/// to judge here, so they land `input no result built`, and t_fillets judges their volume.
+///
 /// One wall-foot setting, stop by default (row `PF5612`, Brett D69 12-18): a window's top edge
 /// chamfered past its filled inner corners (row `PF4948`) stops on the walls across those corners
 /// carried on up, where the cases' figures cut under them, and keeps the material over each
@@ -795,6 +811,13 @@ struct ResultTruth {
 /// A round past a tighter corner is the ball rolled there (row `PF7558`): the cases' figures are
 /// the pin's volumes, whose patch in the corner is no ball's (docs/12
 /// `pin-tight-corner-not-a-ball`; t_fillets `TRUTHS`, with the integral).
+///
+/// The two spline flares (row `PF7411`) state their volume as a range; the truth is the closed
+/// form in its middle, worked out again from the control points. With `t` the second zero of the
+/// meridian's height `y(v)`: the square one is `1200 - int_t^1 -4 (4 - 3 v)^2 y'(v) dv`, the
+/// synthetic one `160000 - int_t^1 -k r(v)^2 y'(v) dv - k (10 / 3) (32^2 + 32 b + b^2)`,
+/// `k = 6277 / 2000`, `b = 214 / 7`. The strip left on the plate's top, 3.0e-6 and 4.5e-6 high,
+/// holds 3.8e-7 and 2.7e-5.
 const RESULT_TRUTHS: &[ResultTruth] = &[
     ResultTruth {
         case: "fillets/11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line",
@@ -851,6 +874,84 @@ const RESULT_TRUTHS: &[ResultTruth] = &[
         row: "PF5783",
     },
     ResultTruth {
+        case: "fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-4",
+        volume: 7_931.837_121_417,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits",
+        volume: 7_931.918_989_859,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart",
+        volume: 4_961.640_372_235,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart",
+        volume: 4_961.656_998_741,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart",
+        volume: 4_961.683_732_398,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart",
+        volume: 4_961.676_112_546,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chamfer-slot-wall-edge-running-on-into-a-round",
+        volume: 4_961.739_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
         case: "fillets/27668-chamfer-window-past-filled-corners-2-8",
         volume: 7_932.939_866_667,
         rel: 1e-9,
@@ -880,6 +981,69 @@ const RESULT_TRUTHS: &[ResultTruth] = &[
         rel: 1e-9,
         row: "PF7558",
     },
+    ResultTruth {
+        case: "booleans/25632-square-spline-flare",
+        volume: 1_159.633_599_618_958,
+        rel: 1e-9,
+        row: "PF7411",
+    },
+    ResultTruth {
+        case: "booleans/25632-synthetic-spline-flare",
+        volume: 106_969.547_419_167,
+        rel: 1e-9,
+        row: "PF7411",
+    },
+];
+
+/// The ranges a [`ResultTruth`]'s volume lies outside of, as the cases state them: the ruling
+/// replaces the figure in the middle, the range about it is that figure's own error, and the truth is
+/// judged in its place (row `PF1992`: the `18823` rows stand their chamfer at the pin's distance across
+/// the groove). A range no entry names here must hold its truth.
+const REPLACED_RANGES: &[(&str, [f64; 2])] = &[
+    (
+        "fillets/18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart",
+        [4_961.478, 4_961.484],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart",
+        [4_961.505_7, 4_961.511_7],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart",
+        [4_961.549_9, 4_961.555_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart",
+        [4_961.537_3, 4_961.543_3],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chamfer-slot-wall-edge-running-on-into-a-round",
+        [4_961.565_9, 4_961.571_9],
+    ),
 ];
 
 /// The relative tolerance a [`ResultTruth`] is judged to: the tighter of the case's own
@@ -2026,7 +2190,8 @@ fn a_result_truth_keeps_the_tighter_tolerance() {
 }
 
 /// Each [`ResultTruth`] names a case whose one result is made by its last call, is not also a
-/// [`Retruth`], and whose truth is a volume (not a refusal).
+/// [`Retruth`], and whose truth is a volume (not a refusal), or a range that holds this one or is
+/// named in [`REPLACED_RANGES`] as it stands.
 #[test]
 fn each_result_truth_is_its_case_s_one_final_result() {
     let root = crate::pin_cases::kernel_cases();
@@ -2043,10 +2208,84 @@ fn each_result_truth_is_its_case_s_one_final_result() {
             "{}",
             t.case
         );
-        assert!(
-            case["expected"]["volume_mm3"].as_f64().is_some(),
-            "{}",
-            t.case
+        let stated = &case["expected"]["volume_mm3"];
+        let holds = matches!(
+            (stated[0].as_f64(), stated[1].as_f64()),
+            (Some(lo), Some(hi)) if lo <= t.volume && t.volume <= hi
         );
+        let replaced = REPLACED_RANGES.iter().find(|(case, _)| *case == t.case);
+        if let Some((_, range)) = replaced {
+            let [lo, hi] = [0, 1].map(|i| stated[i].as_f64());
+            assert_eq!([lo, hi], range.map(Some), "{}", t.case);
+            assert!(!holds, "{}: its range holds the truth", t.case);
+        } else {
+            assert!(stated.as_f64().is_some() || holds, "{}", t.case);
+        }
     }
+    for (case, _) in REPLACED_RANGES {
+        assert!(RESULT_TRUTHS.iter().any(|t| t.case == *case), "{case}");
+    }
+}
+
+/// PF7411: both spline flares of the pin's #25632 cut the plate under both modes with either
+/// operand, or both, as its NURBS twin: the clean solid of the closed form ([`RESULT_TRUTHS`]),
+/// with the recorded bodies' face count.
+#[test]
+fn the_spline_flares_cut_their_plate_as_nets_too() {
+    use scx_brep::op::Proofs;
+    let doc = Document::default();
+    let mut failed = Vec::new();
+    for t in RESULT_TRUTHS.iter().filter(|t| t.row == "PF7411") {
+        let path = crate::pin_cases::kernel_cases().join(format!("{}.json", t.case));
+        let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let recs = records(path.parent().unwrap(), &case);
+        let open = |rec: &str| {
+            scx_rig::record::open(&tree(&recs[rec]).unwrap(), &mut PlainCx::new().cx(&doc))
+                .unwrap_or_else(|l| panic!("{rec} opens: {}", l.why()))
+                .body
+        };
+        let twin = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+        let (plate, tool) = (open("b2"), open("b5"));
+        let (plate_net, tool_net) = (twin(&plate), twin(&tool));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let mut faces = None;
+            for (name, a, b) in [
+                ("as recorded", &plate, &tool),
+                ("plate a net", &plate_net, &tool),
+                ("tool a net", &plate, &tool_net),
+                ("both nets", &plate_net, &tool_net),
+            ] {
+                let what = format!("{} {proofs:?} {name}", t.case);
+                let settings = Settings::new().with_budget(BUDGET).with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let op = scx_boolean::BooleanOp::Subtract;
+                let body = match scx_boolean::boolean(a, b, op, &mut cx) {
+                    Ok(done) => done.body,
+                    Err(e) => {
+                        failed.push(format!("{what}: {e:?}"));
+                        continue;
+                    }
+                };
+                // the harness's own mode is Prove by default: a Sample build's marks are no
+                // failure of its body
+                match checked(&body, &doc) {
+                    Verdict::Clean => {}
+                    Verdict::Fails(kinds)
+                        if proofs == Proofs::Sample
+                            && kinds.iter().all(|k| k.starts_with("prove_made_")) => {}
+                    v => failed.push(format!("{what}: {v:?}")),
+                }
+                match scx_volume(&body) {
+                    Ok(v) if rel(v, t.volume) <= t.rel => {}
+                    other => failed.push(format!("{what}: {other:?}, want {}", t.volume)),
+                }
+                let n = body.faces().count();
+                if *faces.get_or_insert(n) != n {
+                    failed.push(format!("{what}: {n} faces, {faces:?} as recorded"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

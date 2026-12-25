@@ -1674,3 +1674,98 @@ fn a_leaning_tube_keeps_what_lies_under_its_bore() {
         }
     }
 }
+
+/// Rows `PF6593`, `PF6714`: a wall A beside the edge, and the edge ending at x 20 on a wall B whose
+/// foot meets it at an acute angle (0.4 back for each 1 in), so B has its own column and the box
+/// that takes B away runs on to the block's far end. A third wall C stands in that far stretch,
+/// 30 past B or near it, back from the block's edge or flush with it: it is neither the blend's nor in
+/// its way, so the take is what it is without C, and the block under C, the edge past B (not
+/// picked) and C stay. Alone and with the far edge picked too, in either order.
+#[test]
+fn a_wall_past_the_one_the_edge_ends_on_is_left_as_it_is() {
+    let base = block([0.0; 3], [80.0, 30.0, 10.0]);
+    let end = extrude_xy(
+        polygon(&[[20.0, 0.0], [23.0, 0.0], [24.0, 10.0], [16.0, 10.0]]),
+        vec![],
+        10.0,
+        14.0,
+    );
+    let mut wrong = Vec::new();
+    let past = [
+        ("none", None),
+        ("back", Some(block([50.0, 1.5, 10.0], [4.0, 8.5, 4.0]))),
+        ("flush", Some(block([50.0, 0.0, 10.0], [4.0, 10.0, 4.0]))),
+        ("near", Some(block([26.0, 1.5, 10.0], [4.0, 8.5, 4.0]))),
+        (
+            "leaning",
+            Some({
+                let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+                let side = polygon(&[[1.5, 10.0], [10.0, 10.0], [10.0, 14.0], [2.5, 14.0]]);
+                extrude_in(&f, side, vec![], 50.0, 54.0)
+            }),
+        ),
+    ];
+    for back in [8.0, 30.0] {
+        let a = block([5.0, 1.5, 10.0], [10.0, back - 1.5, 4.0]);
+        let beside = union(&union(&base, &end), &a);
+        for (name, c) in &past {
+            let b = c
+                .as_ref()
+                .map_or_else(|| beside.clone(), |c| union(&beside, c));
+            let e = edge_at(&b, [16.0, 0.0, 10.0]);
+            let mut asked = vec![(vec![e], 0.0)];
+            if back < 30.0 {
+                let far = edge_at(&b, [40.0, 30.0, 10.0]);
+                asked.push((vec![e, far], 80.0));
+                asked.push((vec![far, e], 80.0));
+            }
+            for (picks, more) in asked {
+                for d in [2.0_f64, 3.0] {
+                    let t = d - 1.5;
+                    let arc =
+                        0.5 * (t * (d * d - t * t).sqrt() + d * d * scx_num::fmath::asin(t / d));
+                    let corner = d * d * (1.0 - PI / 4.0);
+                    let chamfered = (20.0 + more) * d * d / 2.0 - 0.4 * d * d * d / 6.0;
+                    let rounded = (20.0 + more) * corner - 0.4 * d * d * d * (5.0 / 6.0 - PI / 4.0);
+                    for (how, got, want) in [
+                        ("chamfer under", chamfer_cut_under(&b, &picks, d), chamfered),
+                        (
+                            "chamfer stop",
+                            chamfer(&b, &picks, d),
+                            chamfered - 5.0 * t * t,
+                        ),
+                        ("round under", round_cut_under(&b, &picks, d), rounded),
+                        (
+                            "round stop",
+                            round(&b, &picks, d),
+                            rounded - 10.0 * (d * t - arc),
+                        ),
+                    ] {
+                        let what =
+                            format!("{how} {d}, {} picked, A to {back}, C {name}", picks.len());
+                        let got = match got {
+                            Ok(got) => got,
+                            Err(why) => {
+                                wrong.push(format!("{what}: {why:?}"));
+                                continue;
+                            }
+                        };
+                        sound(&what, &got);
+                        let takes = vol(&b) - vol(&got);
+                        if (takes - want).abs() >= 1e-7 {
+                            wrong.push(format!("{what}: {takes} against {want}"));
+                            continue;
+                        }
+                        for p in [[52.0, 0.1, 9.9], [28.0, 0.1, 9.9], [40.0, 0.1, 9.9]] {
+                            assert_ne!(classify(&got, p), Where::Outside, "{what}: {p:?}");
+                        }
+                        if c.is_some() && *name != "near" {
+                            assert_ne!(classify(&got, [52.0, 5.0, 13.0]), Where::Outside, "{what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}

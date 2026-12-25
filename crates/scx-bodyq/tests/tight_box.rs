@@ -2372,3 +2372,47 @@ fn a_record_grows_the_tight_box_only_where_it_is() {
         assert!(lz <= lo_z, "{what}: {b:?}");
     }
 }
+
+/// Row PF8011: an edge's record inside the resolution still grows the box. An edge's box is grown by
+/// its record and the resolution, and a face's margin does not hold its edges' records: a square whose
+/// edge at x = 1 records half the resolution reaches 1.5 of it past that edge, so a point 1.25 out is
+/// in the edge's box, and in the face's and the body's.
+#[test]
+fn an_edges_record_inside_the_resolution_grows_the_box() {
+    let surface = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+    let at = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|[x, y]| pt([x, y, 0.0]));
+    let segs = [0, 1, 2, 3].map(|i| {
+        let line = Line::through(at[i], at[(i + 1) % 4]).unwrap();
+        (Curve::Line(line), 0.0, 1.0, true)
+    });
+    let exact = trimmed_face(&surface, &segs, Point2::new(0.5, 0.5));
+    let z = zone(&exact);
+    let right = exact
+        .edges()
+        .find(|e| e.start().point().x > 0.5 && e.end().point().x > 0.5)
+        .unwrap()
+        .id();
+    let mut d = exact.edit();
+    d.edge_mut(right).unwrap().accuracy = Some(Arc::new(scx_num::cert::Recorded {
+        acc: scx_num::units::Accuracy::new(Length::from_mm(0.5 * z)).unwrap(),
+        basis: scx_num::cert::Basis::Measured,
+    }));
+    let body = finish(d);
+    let edge = tight(&body, Entity::Edge(right));
+    let out = 1.0 + 1.25 * z;
+    assert!(edge.max().x >= out, "the edge's own box: {edge:?}");
+    let face = body.faces().next().unwrap().id();
+    for (what, b) in [
+        ("face", tight(&body, Entity::Face(face))),
+        ("body", body_box(&body)),
+    ] {
+        assert!(b.max().x >= out, "{what}: {b:?}");
+        let holds = corners(&b).into_iter().zip(corners(&edge)).enumerate();
+        for (i, (b, e)) in holds {
+            let inside = if i < 3 { b <= e } else { b >= e };
+            assert!(inside, "{what}, side {i}: {b} does not hold {e}");
+        }
+    }
+    // with no record, neither box reaches the point
+    assert!(body_box(&exact).max().x < out);
+}

@@ -16,7 +16,9 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
 use scx_curve::Curve;
+use scx_num::vector2d::Point2;
 use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{Definition, Procedural};
 
 use super::*;
 
@@ -52,8 +54,9 @@ fn arch(t0: f64, t1: f64) -> NurbsCurve<3> {
     .unwrap()
 }
 
-/// `g` turned about the line through `(15, 0, 20)` along `axis`, over `u` and its whole range.
-fn turned(g: NurbsCurve<3>, axis: Vec3, u: [f64; 2]) -> (Procedural, Extent2d) {
+/// `g` turned about the line through `(15, 0, 20)` along `axis`, over the `angles` (radians
+/// from `g`) and its whole range.
+fn turned(g: NurbsCurve<3>, axis: Vec3, angles: [f64; 2]) -> (Surface, Extent2d) {
     let r = Revolution::new(
         &Curve::Nurbs(Arc::new(g)),
         Extent1d::new(0.0, 1.0).unwrap(),
@@ -61,8 +64,11 @@ fn turned(g: NurbsCurve<3>, axis: Vec3, u: [f64; 2]) -> (Procedural, Extent2d) {
         axis,
     )
     .unwrap();
-    let e = Extent2d::from_bounds(u[0], 0.0, u[1], 1.0).unwrap();
-    (Procedural::new(Definition::Revolution(r)).unwrap(), e)
+    let s = Surface::Procedural(Arc::new(
+        Procedural::new(Definition::Revolution(r)).unwrap(),
+    ));
+    let [u0, u1] = angles.map(|t| turning(&s).unwrap().parameter(t));
+    (s, Extent2d::from_bounds(u0, 0.0, u1, 1.0).unwrap())
 }
 
 const TOL: f64 = 1e-5;
@@ -243,6 +249,125 @@ fn a_meridian_crossing_the_other_inside_the_pole_band_is_not_taken() {
         let (far, fe) = turned(far, Vec3::Y, [0.0, 3.5]);
         for [(x, xe), (y, ye)] in [[(&near, &ne), (&far, &fe)], [(&far, &fe), (&near, &ne)]] {
             assert_eq!(at_poles(x, xe, y, ye, TOL), None, "kink {t:e}");
+        }
+    }
+}
+
+/// `g` in the plane `z = 20` turned by `angle` about the axis through `(15, 0, 20)` along `y`.
+fn spun(g: &NurbsCurve<3>, angle: f64) -> NurbsCurve<3> {
+    let (s, c) = fmath::sin_cos(angle);
+    NurbsCurve::new(
+        KnotVector::new(g.degree(), g.knots().to_vec()).unwrap(),
+        g.points()
+            .iter()
+            .map(|&[x, y, _]| [15.0 + (x - 15.0) * c, y, 20.0 - (x - 15.0) * s])
+            .collect(),
+        None,
+    )
+    .unwrap()
+}
+
+/// PF8441: two whole lenses on one axis, one slid along it, cross in a circle wherever each
+/// starts its turn: never answered as apart round the axis. (The arcs of the faces' `u`, 0 to 1,
+/// read as radians, stood apart from a turn of 1 radian on.)
+#[test]
+fn whole_turns_on_one_axis_are_never_apart_round_it() {
+    let (near, ne) = turned(lens(3.0), Vec3::Y, [0.0, TAU]);
+    for by in [2.5, 6.0] {
+        for deg in [
+            0.0_f64, 30.0, 57.0, 58.0, 90.0, 137.0, 180.0, 223.0, 270.0, 345.0,
+        ] {
+            for axis in [Vec3::Y, Vec3::Y * -1.0] {
+                let g = moved(&spun(&lens(3.0), deg.to_radians()), [0.0, by, 0.0]);
+                let (far, fe) = turned(g, axis, [0.0, TAU]);
+                for [(x, xe), (y, ye)] in [[(&near, &ne), (&far, &fe)], [(&far, &fe), (&near, &ne)]]
+                {
+                    let got = at_poles(x, xe, y, ye, TOL);
+                    assert_eq!(got, None, "slid {by}, turned {deg}, about {axis:?}");
+                }
+            }
+        }
+    }
+}
+
+/// PF8441: the same of parts of a turn. Two of three quarters each always share an angle; two of
+/// a quarter are apart round the axis where the second starts past the first's end and ends
+/// before its start.
+#[test]
+fn parts_of_a_turn_are_apart_round_the_axis_only_where_their_angles_are() {
+    for (turn, starts, apart) in [
+        (1.5 * PI, &[0.0, 60.0, 90.0, 180.0, 300.0][..], false),
+        (FRAC_PI_2, &[0.0, 60.0, 80.0, 280.0, 300.0][..], false),
+        (FRAC_PI_2, &[100.0, 180.0, 260.0][..], true),
+    ] {
+        let (near, ne) = turned(lens(3.0), Vec3::Y, [0.0, turn]);
+        for &deg in starts {
+            let g = moved(&spun(&lens(3.0), f64::to_radians(deg)), [0.0, 2.5, 0.0]);
+            let (far, fe) = turned(g, Vec3::Y, [0.0, turn]);
+            let want = apart.then_some(Intersection::Empty);
+            for [(x, xe), (y, ye)] in [[(&near, &ne), (&far, &fe)], [(&far, &fe), (&near, &ne)]] {
+                let got = at_poles(x, xe, y, ye, TOL);
+                assert_eq!(got, want, "turns of {turn} started {deg} degrees apart");
+            }
+        }
+    }
+}
+
+/// Review 1266V: a face written many whole turns on covers the angles it covers in the base turn.
+/// Two lenses' middles, one 2.25 up the axis, cross where the first's last 5e-7 of a turn is the
+/// second's first: the pair is declined there with the second in the base turn and 2^35 turns on,
+/// where the rounding of its angles was a gap of 3e-6 between them.
+#[test]
+fn a_face_many_turns_on_covers_the_same_angles() {
+    let whole = [0.0, TAU];
+    let (near, _) = turned(lens(12.0), Vec3::Y, whole);
+    let (far, _) = turned(moved(&lens(12.0), [0.0, 2.25, 0.0]), Vec3::Y, whole);
+    let over = |u0: f64, u1: f64| Extent2d::from_bounds(u0, 0.25, u1, 0.75).unwrap();
+    for n in [0.0, 1.0, -1.0, 34_359_738_452.0, -34_359_738_452.0] {
+        for (ue, want) in [
+            // sharing 5e-7 of a turn at the first's end, and at its start
+            ([0.0, 0.250_000_5], None),
+            ([0.499_999_5, 0.75], None),
+            // across the seam, on to the second's start
+            ([0.75, 1.250_000_5], None),
+            // well apart
+            ([0.6, 1.1], Some(Intersection::Empty)),
+        ] {
+            let (ne, fe) = (over(ue[0], ue[1]), over(n + 0.25, n + 0.5));
+            for [(x, xe), (y, ye)] in [[(&near, &ne), (&far, &fe)], [(&far, &fe), (&near, &ne)]] {
+                let got = at_poles(x, xe, y, ye, TOL);
+                assert_eq!(got, want, "first over {ue:?}, second {n} turns on");
+            }
+        }
+    }
+}
+
+/// Review 1268A: from 2^50 turns on a point of the surface stands at another angle than its
+/// parameter's, the middle of its quarter turn rounded. The two lenses' middles then share a
+/// point where their parameters' angles are a sixteenth of a turn apart: the pair is declined.
+/// At half as many turns the angles hold, and the two are apart.
+#[test]
+fn a_face_too_many_turns_on_is_not_told_apart() {
+    let whole = [0.0, TAU];
+    let (near, _) = turned(lens(12.0), Vec3::Y, whole);
+    let (far, _) = turned(moved(&lens(12.0), [0.0, 2.25, 0.0]), Vec3::Y, whole);
+    let over = |u0: f64, u1: f64| Extent2d::from_bounds(u0, 0.25, u1, 0.75).unwrap();
+    let ne = over(0.125, 0.1875);
+    let most = 1_125_899_906_842_624.0;
+    let shared = near.point(Point2::new(0.153_317_614_957_623_25, 0.625));
+    let gap = shared.distance(far.point(Point2::new(most + 0.25, 0.375)));
+    assert!(gap <= TOL, "{gap}");
+    for (n, want) in [
+        (most, None),
+        (-most - 1.0, None),
+        // its ends a quarter and a half turn inside the limit
+        (-most, Some(Intersection::Empty)),
+        (0.5 * most, Some(Intersection::Empty)),
+        (-0.5 * most, Some(Intersection::Empty)),
+    ] {
+        let fe = over(n + 0.25, n + 0.5);
+        for [(x, xe), (y, ye)] in [[(&near, &ne), (&far, &fe)], [(&far, &fe), (&near, &ne)]] {
+            assert_eq!(at_poles(x, xe, y, ye, TOL), want, "second {n} turns on");
         }
     }
 }

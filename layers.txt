@@ -146,12 +146,21 @@ scx-lab
 scx-lab-pin
 scx-lab-view
 
-# Crates outside the workspace that a library or tool may depend on, one per line. Empty:
-# the libraries use only the standard library. The pinned solidcore may never be listed
-# here; only a [difftest], [bench] or [lab-pin] crate may depend on it.
+# Crates outside the workspace that a library (or test kit) may use: one reviewed use a line,
+#   NAME: version REQ; normal|dev|build; default features|no default features; features A, B|no features; used by CRATE, CRATE
+# and no other crate, kind, version, feature or source than crates.io (PF8565). A line is added
+# with the change that first uses the crate, after the review docs/01-architecture.md §1.6 asks
+# for; a line nothing uses is an error. The pinned solidcore may never be listed here; only a
+# [difftest], [bench] or [lab-pin] crate may depend on it.
 [external]
-# Property tests of the readers (scx-dxf); dev-dependencies only.
-proptest
+# Property tests of the readers (scx-dxf, scx-import-sc) and of chained changes (scx-brep).
+proptest: version 1; dev; no default features; features std; used by scx-brep, scx-dxf, scx-import-sc
+
+# Every outside crate, NAME VERSION as Cargo.lock has it, that the libraries' normal and build
+# dependencies pull in here, direct or indirect; a new one or a new version is reviewed first. (An
+# application that links the libraries resolves its own.) Empty: the libraries use the standard
+# library alone.
+[external-locked]
 
 # Crates outside the workspace that a [bench] crate alone may use, as dev-dependencies only:
 # the timing and instruction-count harnesses.
@@ -177,8 +186,8 @@ quote
 # Crates outside the workspace that a [lab] crate alone may use, as normal dependencies: the
 # case scripts' interpreter (MIT OR Apache-2.0).
 # Licence exception D76 (Brett, 12-19): rhai's mandatory dependency smartstring is MPL-2.0. It is
-# approved for scx-lab only, through rhai: no other crate may take rhai or smartstring (libraries'
-# [external] list stays empty, and [lab-external] is refused to every crate but a lab crate).
+# approved for scx-lab only, through rhai: no other crate may take rhai or smartstring (neither
+# is in [external], and [lab-external] is refused to every crate but a lab crate).
 [lab-external]
 rhai
 # The viewer's window, widgets and drawing (scx-lab-view, PF5719), SolidCraft's versions, all

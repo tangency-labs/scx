@@ -109,12 +109,19 @@ pub fn no_body(case: &Case, n: &NotMade) -> (String, String) {
         Some(Node::Tapered(_)) => "Tapered extrusion",
         Some(Node::Extruded(_) | Node::Raised(_)) => "Extrusion",
         Some(Node::Loft(_)) => "Loft",
+        Some(Node::Railed(_)) => "Railed loft",
         Some(Node::Swept(_)) => "Sweep",
         Some(Node::Revolved(_)) => "Revolve",
         Some(Node::Turned(_)) => "Turned copy",
+        Some(Node::Pushed(p)) => match p.way {
+            scx_lab::push::Way::Push => "Push",
+            scx_lab::push::Way::Offset => "Face offset",
+        },
         Some(Node::Sheet(_)) => "Sheet",
         Some(Node::Trim { .. }) => "Trim",
         Some(Node::Split { .. }) => "Split",
+        Some(Node::Shell(_)) => "Shell",
+        Some(Node::Draft(_)) => "Draft",
         None => "Operation",
     };
     (
@@ -394,9 +401,12 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
             ));
         }
         Node::Boolean { a, b, .. } => vec![(*a, "body", None), (*b, "tool", Some(TOOL_TINT))],
+        Node::Pushed(p) => vec![(p.body, "body", None)],
         Node::Trim { body, tool, .. } | Node::Split { body, tool, .. } => {
             vec![(*body, "body", None), (*tool, "tool", Some(TOOL_TINT))]
         }
+        Node::Shell(s) => vec![(s.body, "body", None)],
+        Node::Draft(d) => vec![(d.body, "body", None)],
         _ => return None,
     };
     let mut parts = Vec::new();

@@ -815,3 +815,123 @@ fn the_fold_checks_quantities_are_the_closed_forms() {
         }
     }
 }
+
+/// PF7701: the partials enclosed over a box of one piece hold the wall's own at points of the
+/// box, on an ellipse's quarters, a rational arc and a cubic with an inner knot, placed or not;
+/// they are tight at a point, exactly zero past the first order in `v`, and at a break each
+/// side's piece holds its own side's.
+#[test]
+fn a_piece_encloses_the_walls_partials() {
+    use scx_num::interval::Ivl;
+    use scx_num::jet::SurfaceJet;
+
+    let bent = {
+        let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![
+            [0.0, 0.0, 0.0],
+            [2.0, -1.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [5.0, 2.0, 0.0],
+            [5.0, 5.0, 0.0],
+        ];
+        Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+    };
+    let turned =
+        Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 1.0, 0.0), 0.7).unwrap();
+    let holds = |s: &Procedural, piece: (f64, f64), u: (f64, f64), v: (f64, f64)| {
+        let j: SurfaceJet<[Ivl; 3], 6> = draft(s)
+            .partials_over_piece(piece, Ivl::new(u.0, u.1), Ivl::new(v.0, v.1))
+            .unwrap();
+        for i in 0..=4 {
+            let x = u.0 + (u.1 - u.0) * f64::from(i) / 4.0;
+            let y = v.0 + (v.1 - v.0) * f64::from(i) / 4.0;
+            let side = if x < piece.1 {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            let at = s.jet::<4>(Point2::new(x, y), [side, Approach::Above]);
+            for (a, b) in (0..=4).flat_map(|a| (0..=4 - a).map(move |b| (a, b))) {
+                let (got, want) = (j.get(a, b).unwrap(), at.get(a, b).unwrap().to_array());
+                for (g, w) in got.into_iter().zip(want) {
+                    let slack = 1e-10 * w.abs().max(1.0);
+                    assert!(
+                        g.lo - slack <= w && w <= g.hi + slack,
+                        "({a}, {b}) at {x}: {g:?}, {w}"
+                    );
+                    assert!(
+                        u.0 < u.1 || g.hi - g.lo <= 1e-9 * w.abs().max(1.0),
+                        "({a}, {b}): {g:?}"
+                    );
+                    assert!(b < 2 || (g.lo == 0.0 && g.hi == 0.0), "({a}, {b}): {g:?}");
+                }
+            }
+        }
+    };
+    for (g, range) in [
+        (ellipse(4.0, 2.0, Sense::Forward), ext(0.0, TAU)),
+        (nurbs_quarter(3.0), ext(0.0, 1.0)),
+        (bent, ext(0.0, 1.0)),
+    ] {
+        let plain = wall(&g, range, 0.2, 2.0).unwrap();
+        let (placed, _) = plain.transformed(&turned).unwrap();
+        for s in [plain, placed] {
+            let w = draft(&s);
+            let range = w.range();
+            let mut ends = vec![range.min()];
+            ends.extend((w.pieces().into_iter()).filter(|&k| range.min() < k && k < range.max()));
+            ends.push(range.max());
+            for p in ends.windows(2) {
+                let (lo, hi) = (p[0], p[1]);
+                let at = |t: f64| lo + (hi - lo) * t;
+                holds(&s, (lo, hi), (at(0.3), at(0.35)), (0.5, 0.7));
+                holds(&s, (lo, hi), (at(0.6), at(0.6)), (1.0, 1.0));
+                holds(&s, (lo, hi), (lo, lo), (2.0, 2.0));
+                holds(&s, (lo, hi), (hi, hi), (0.0, 0.0));
+            }
+        }
+    }
+}
+
+/// PF7701: a piece one unit in the last place wide, whose middle rounds onto its upper knot, is
+/// read on its own formula and not the next piece's; so is each neighbour, up to the knot they
+/// share. The generator is three straight runs of slopes 0, 1/8 and -1/4.
+#[test]
+fn a_piece_one_unit_wide_is_read_on_its_own_formula() {
+    use scx_num::interval::Ivl;
+
+    let e = f64::EPSILON;
+    let (k1, k2) = (1.0 + e, 1.0 + 2.0 * e);
+    assert_eq!(k1 + (k2 - k1) / 2.0, k2);
+    let k = KnotVector::new(1, vec![0.0, 0.0, k1, k2, 2.0, 2.0]).unwrap();
+    let rest = 2.0 - k2;
+    let pts = vec![
+        [-k1, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [e, e / 8.0, 0.0],
+        [e + rest, e / 8.0 - rest / 4.0, 0.0],
+    ];
+    let g = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+    let w = DraftWall::new(&g, ext(0.0, 2.0), UP, 0.1, ext(0.0, 1.0), res().approx()).unwrap();
+    let lines = w.pieces();
+    assert_eq!(lines, [f64::NEG_INFINITY, k1, k2, f64::INFINITY]);
+    for (p, (u, slope)) in
+        lines
+            .windows(2)
+            .zip([((0.5, k1), 0.0), ((k1, k2), 0.125), ((k2, 1.5), -0.25)])
+    {
+        let j = w
+            .partials_over_piece::<2>((p[0], p[1]), Ivl::new(u.0, u.1), Ivl::from(0.0))
+            .unwrap();
+        let [x, y, _] = j.get(1, 0).unwrap();
+        for (got, want) in [(x, 1.0), (y, slope)] {
+            assert!(
+                got.lo <= want && want <= got.hi && got.hi - got.lo < 1e-6,
+                "{u:?}: {got:?}, {want}"
+            );
+        }
+    }
+    // a stretch across a knot has no one formula
+    let across = w.partials_over_piece::<2>((k1, 1.5), Ivl::from(k1), Ivl::from(0.0));
+    assert!(across.is_none());
+}

@@ -100,13 +100,22 @@ pub(super) enum Flat {
     Uncapped(f64),
 }
 
+/// The point a row of a skin is collapsed on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Tip {
+    /// A vertex of its own here.
+    At(Point3),
+    /// This vertex, made already by the grid on the other side of it: the two meet there alone.
+    On(VertexId),
+}
+
 /// The sides of a skin that are collapsed on a point, and the point: its first and last row
 /// (across), an open skin's first and last column, and the inner columns where every section
 /// passes through one point (`inner`: each an index into the grid's `us` and the point; index 0
 /// of a closed skin is its seam). The pin's skin splits the sheet at such a column, its faces
 /// there meeting at the one vertex (PF946).
 pub(super) struct Points {
-    pub(super) rows: [Option<Point3>; 2],
+    pub(super) rows: [Option<Tip>; 2],
     pub(super) columns: [Option<Point3>; 2],
     pub(super) inner: Vec<(usize, Point3)>,
 }
@@ -118,6 +127,8 @@ pub(super) struct Cells {
     /// The first row's edges and the last's (none at a tip, and none for the last when it is
     /// the first), column after column. A collapsed column's edge is in both.
     pub(super) rows: [Vec<EdgeId>; 2],
+    /// The first row's vertex and the last's, where they are points.
+    pub(super) tips: [Option<VertexId>; 2],
     /// The columns collapsed onto the curve their sections share ([`Flat::Solid`], PF3059),
     /// each with the edge of its rows, which the caps share: they have no faces, and are left
     /// out of `faces`. None under [`Flat::Uncapped`], where nothing is left of them.
@@ -237,7 +248,12 @@ impl Grid<'_> {
         let mut at = |p: Option<Point3>| p.map(|p| asm.vertex(p)).transpose();
         let [low, high] = self.points.rows;
         let [left, right] = self.points.columns;
-        let row_points = [at(low)?, at(high)?];
+        let mut tip = |t: Option<Tip>| match t {
+            Some(Tip::On(v)) => Ok(Some(v)),
+            Some(Tip::At(p)) => at(Some(p)),
+            None => Ok(None),
+        };
+        let row_points = [tip(low)?, tip(high)?];
         // Each column line's vertex where it is a point: an open skin's ends, and the joints
         // where the sections meet (a closed skin's seam is its first line and its last).
         let mut column_points = vec![None; n + 1];
@@ -507,6 +523,7 @@ impl Grid<'_> {
         Ok(Cells {
             faces,
             rows: [row(0), row(bands)],
+            tips: row_points,
             gone,
             omitted,
         })

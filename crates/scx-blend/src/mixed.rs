@@ -49,6 +49,7 @@ pub(crate) mod convex_nxn;
 mod flat_gap;
 pub(crate) mod rib_normal;
 pub(crate) mod round;
+mod side_sense;
 pub(crate) mod tangent_sides;
 pub(crate) mod three_two;
 
@@ -1001,6 +1002,13 @@ const TURN_OVER_COS: f64 = 0.999_390_827_019_095_7;
 /// runs on until it meets the face the concave edge bounds, and the concave bevel, cut by the
 /// convex one, ends in a point.
 ///
+/// So too where the concave edge runs on from the convex one and the faces of both turn tangent
+/// there, the crease changing its bend (row `PF1992`: the two halves of a mitred elbow's joint).
+/// The convex chamfer keeps its distances up to that vertex and is capped there
+/// ([`crate::EndKind::AtSmooth`]), the concave one narrows into it
+/// ([`crate::EndKind::Vanishes`]): they share the vertex and nothing else, so one after the other
+/// is both.
+///
 /// The second turn is each such concave edge, then each concave asked edge that runs on from
 /// one of those (within 2 degrees, concave too), and so on; the first turn every other asked
 /// edge. Each turn keeps its edges' asks, in order. `None` where no asked edge turns over, or
@@ -1054,8 +1062,8 @@ pub(crate) fn turned_over(
         Ok(b)
     };
     // each picked edge's asked pairs `c` meeting it at a vertex, with the cosine between
-    // their directions leaving it
-    let meetings: Vec<Vec<(usize, f64)>> = ends
+    // their directions leaving it, and the vertex
+    let meetings: Vec<Vec<(usize, f64, VertexId)>> = ends
         .iter()
         .enumerate()
         .map(|(a, at)| {
@@ -1067,7 +1075,7 @@ pub(crate) fn turned_over(
                         && c != a
                         && !same
                     {
-                        out.push((c, da.dot(dc)));
+                        out.push((c, da.dot(dc), v));
                     }
                 }
             }
@@ -1075,12 +1083,29 @@ pub(crate) fn turned_over(
         })
         .collect();
     let meets = |a: usize| meetings.get(a).map_or(&[][..], Vec::as_slice);
+    // whether the faces beside a picked edge turn tangent at its end `v`; a foot refused there is
+    // read as not tangent, as the pin reads it (RD18)
+    let mut unread = None;
+    let mut flat_at = |i: usize, v: VertexId, budget: &mut Budget| -> Result<bool, PlanError> {
+        let Some(&(e, _)) = picked.get(i) else {
+            return Ok(false);
+        };
+        match crate::corner::tangent_at(body, e, v, budget, stop) {
+            Ok(read) => {
+                unread = unread.or(read.retried);
+                Ok(read.value)
+            }
+            Err(crate::TraceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+            Err(_) => Err(PlanError::Stopped),
+        }
+    };
     let mut second = vec![false; picked.len()];
     for a in 0..picked.len() {
-        for &(c, cos) in meets(a) {
-            if cos > TURN_OVER_COS
+        for &(c, cos, v) in meets(a) {
+            if cos.abs() > TURN_OVER_COS
                 && bend_of(a, budget)? == Some(Bend::Convex)
                 && bend_of(c, budget)? == Some(Bend::Concave)
+                && (cos > 0.0 || (flat_at(a, v, budget)? && flat_at(c, v, budget)?))
                 && let Some(s) = second.get_mut(c)
             {
                 *s = true;
@@ -1095,7 +1120,7 @@ pub(crate) fn turned_over(
             if !second.get(a).copied().unwrap_or(false) {
                 continue;
             }
-            for &(c, cos) in meets(a) {
+            for &(c, cos, _) in meets(a) {
                 if !second.get(c).copied().unwrap_or(true)
                     && cos < -TURN_OVER_COS
                     && bend_of(c, budget)? == Some(Bend::Concave)
@@ -1107,6 +1132,7 @@ pub(crate) fn turned_over(
             }
         }
     }
+    let retried = retried.or(unread);
     if !second.contains(&true) || !second.contains(&false) {
         return Ok(Retried {
             value: None,

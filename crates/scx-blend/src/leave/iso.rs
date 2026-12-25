@@ -27,7 +27,6 @@ use scx_num::budget::{Budget, Exhausted};
 use scx_num::interval::Ivl;
 use scx_nurbs::Approach;
 use scx_surface::Surface;
-use scx_surface::patch::Patch;
 
 use super::Candidate;
 
@@ -83,6 +82,17 @@ pub(crate) fn edge_iso(
     edge_iso_read(body, face, (support, false), edge, iso_of)
 }
 
+/// [`edge_iso`], where `continued` says whether a procedural support is the face's sweep
+/// carried past its domain ([`crate::Run::continued`]).
+pub(crate) fn edge_iso_on(
+    body: &Brep,
+    face: FaceId,
+    support: (&Surface, bool),
+    edge: EdgeId,
+) -> Option<(usize, f64)> {
+    edge_iso_read(body, face, support, edge, iso_of)
+}
+
 fn edge_iso_read(
     body: &Brep,
     face: FaceId,
@@ -98,13 +108,14 @@ fn edge_iso_read(
 
 /// Whether the support `support` is `face`'s surface in the face's own parameters; with
 /// `continued`, a procedural support is the face's sweep carried past its domain by its
-/// definition (`crate::Run::continued`, row `PF5771`), the same parameters over a wider domain.
+/// definition (`crate::Run::continued`, row `PF5771`) and a NURBS one its net ruled past it
+/// (`crate::Run::ruled`), the same parameters over a wider domain.
 fn same_parameters(body: &Brep, face: FaceId, (support, continued): (&Surface, bool)) -> bool {
     let Some(f) = body.face(face) else {
         return false;
     };
     match (support, f.surface()) {
-        (Surface::Nurbs(net), Surface::Nurbs(own)) => own == net,
+        (Surface::Nurbs(net), Surface::Nurbs(own)) => continued || own == net,
         (Surface::Nurbs(net), Surface::Procedural(p)) => p.exact_net().is_some_and(|n| n == &**net),
         // row PF5601: a procedural support read on its own definition (a draft wall with no
         // exact net), the face's own surface: its feet's parameters are the face's
@@ -151,22 +162,20 @@ fn edge_pcurve_iso(
     found
 }
 
-/// Row `PF5771`: a NURBS pcurve that holds one parameter to a band, not one value (a fit's
-/// rounding: the twisted notch's bottom round, its rail on the screw-symmetric wall a line of
-/// constant profile parameter, recorded as a cubic whose points differ in their last bits).
-/// Its other parameter is proved monotone along it, so the pcurve is a graph `held = f(other)`
-/// over [`Band::span`], and a foot crosses the edge where its held parameter crosses `f` of
-/// its other: the band itself only bounds `f`, and two feet inside it prove no side (t2
-/// 1218zzGM: a rail inside the band can cross the graph three times, or once far from where
-/// it enters the band).
+/// A pcurve read as the graph of one parameter over the other: a fit's nearly iso line (row
+/// `PF5771`: the twisted notch's bottom round, its rail on the screw-symmetric wall a line of
+/// constant profile parameter, recorded as a cubic whose points differ in their last bits), or
+/// a seam slanted across a cylinder or cone (row `PF6367`: a round's rail on a twisted sweep's
+/// arc wall, a helix but for its fit). The other parameter is proved monotone along it, so the
+/// pcurve is `held = f(other)` over [`Band::span`], and a foot crosses the edge where its held
+/// parameter crosses `f` of its other, however far `held` runs: the sign is the graph's side,
+/// never the hull's (t2 1218zzGM: a rail inside the hull can cross the graph three times, or
+/// once far from where it enters the hull; 1218zzFY: one beside the graph inside its hull
+/// changes no sign).
 #[derive(Clone, Debug)]
 pub(super) struct Band {
     /// The parameter held, `0` or `1`.
     pub axis: usize,
-    /// The hull of the control points' values of it: the curve lies in it (positive weights).
-    pub at: Ivl,
-    /// The hull of the control points' values of the other parameter.
-    pub other: Ivl,
     /// The values of the other parameter the finite pcurve certainly takes: those between its
     /// two ends (it is continuous), each end enclosed.
     pub span: Ivl,
@@ -176,27 +185,24 @@ pub(super) struct Band {
     interval: [f64; 2],
     /// Whether the other parameter rises along it (else it falls), proved over its interval.
     rising: bool,
+    /// The surface's period along the parameter held, where it turns ([`Band::turned`]).
+    period: Option<f64>,
 }
 
 /// How many halvings [`Band::held_over`] and [`Band::held_at`] take of the pcurve's interval:
 /// past the doubles' resolution of any interval in `[0, 1]`'s order.
 const GRAPH_HALVINGS: usize = 64;
 
+/// How many pieces [`Band::turning`] reads a pcurve's height rate over, at most: a rail's fit
+/// has tens of spans, each decided whole where the edge climbs.
+const GRAPH_PIECES: usize = 1024;
+
 impl Band {
-    /// The band of `curve` over its `interval` ([`band_of`]): `None` where it holds neither
-    /// parameter to a band, its ends are not finite, or its other parameter is not proved
-    /// strictly monotone along it (its rate enclosed away from zero).
-    pub(super) fn of(curve: &Curve2, [s0, s1]: [f64; 2]) -> Option<Self> {
-        let (axis, at, other) = band_of(curve)?;
-        let pick = |p: scx_num::vector2d::Point2<Ivl>| if axis == 0 { p.y } else { p.x };
-        let (a, b) = (
-            pick(curve.point_over(Ivl::from(s0))),
-            pick(curve.point_over(Ivl::from(s1))),
-        );
-        let (lo, hi) = if a.mid() <= b.mid() { (a, b) } else { (b, a) };
-        if !(s0 < s1 && lo.hi < hi.lo) {
-            return None;
-        }
+    /// The graph of `curve` over its `interval`: `None` where neither parameter is held
+    /// ([`band_of`]), its ends are not finite, or its other parameter is not proved strictly
+    /// monotone along it (its rate enclosed away from zero).
+    pub(super) fn of(curve: &Curve2, interval: [f64; 2]) -> Option<Self> {
+        let axis = band_of(curve)?;
         // monotone where its control points' other parameter steps one strict way (a
         // polynomial B-spline's derivative is a positive sum of those steps)
         let Curve2::Nurbs(n) = curve else {
@@ -219,41 +225,85 @@ impl Band {
         } else {
             return None;
         };
-        Some(Self {
+        Self::between(curve, interval, axis, rising, None)
+    }
+
+    /// Row `PF6367`: the graph of a pcurve `curve` on a cylinder or cone made from its edge's
+    /// 3-D curve ([`Curve2::OnChart`]), the angle held (it turns with the surface's `period`)
+    /// over the height along the axis: `None` for another kind of pcurve, or where the height
+    /// is not proved strictly monotone, its rate enclosed away from zero over each of at most
+    /// [`GRAPH_PIECES`] pieces, halved where one does not say.
+    fn turning(curve: &Curve2, interval: [f64; 2], period: f64) -> Option<Self> {
+        if !matches!(curve, Curve2::OnChart(_)) {
+            return None;
+        }
+        let [s0, s1] = interval;
+        let mut rising = None;
+        let mut left = vec![(s0, s1)];
+        let mut read = 0;
+        while let Some((a, b)) = left.pop() {
+            read += 1;
+            if read > GRAPH_PIECES || !(a < b) {
+                return None;
+            }
+            let rate = curve.enclose_jet_over(a, b).d[0].y;
+            let up = rate.lo > 0.0;
+            if up || rate.hi < 0.0 {
+                if rising.is_some_and(|r| r != up) {
+                    return None;
+                }
+                rising = Some(up);
+                continue;
+            }
+            let m = 0.5 * (a + b);
+            if !(a < m && m < b) {
+                return None;
+            }
+            left.extend([(a, m), (m, b)]);
+        }
+        Self::between(curve, interval, 0, rising?, Some(period))
+    }
+
+    /// The graph with its other parameter `rising` or falling along it, its span read at its
+    /// ends.
+    fn between(
+        curve: &Curve2,
+        [s0, s1]: [f64; 2],
+        axis: usize,
+        rising: bool,
+        period: Option<f64>,
+    ) -> Option<Self> {
+        let pick = |p: scx_num::vector2d::Point2<Ivl>| if axis == 0 { p.y } else { p.x };
+        let (a, b) = (
+            pick(curve.point_over(Ivl::from(s0))),
+            pick(curve.point_over(Ivl::from(s1))),
+        );
+        let (lo, hi) = if a.mid() <= b.mid() { (a, b) } else { (b, a) };
+        (s0 < s1 && lo.hi < hi.lo).then(|| Self {
             axis,
-            at,
-            other,
             span: Ivl::new(lo.hi, hi.lo),
             curve: curve.clone(),
             interval: [s0, s1],
             rising,
+            period,
         })
     }
 
-    /// How far the band's whole width moves a point on `support`, enclosed from above: the
-    /// width times the support's largest rate along the band's parameter over the box the
-    /// pcurve lies in. `None` where the rate is not enclosed. The gate for reading the
-    /// pcurve as a graph at all: a near-iso line's rounding, not a slanted curve.
-    ///
-    /// # Errors
-    ///
-    /// [`Exhausted`] where reading the support's pieces exhausts `budget`.
-    pub(super) fn moves(
-        &self,
-        support: &Surface,
-        budget: &mut Budget,
-    ) -> Result<Option<f64>, Exhausted> {
-        let (u, v) = if self.axis == 0 {
-            (self.at, self.other)
-        } else {
-            (self.other, self.at)
-        };
-        let Some(jet) = Patch::jet1_over_pieces(support, u, v, budget)? else {
-            return Ok(None);
-        };
-        let rate = if self.axis == 0 { jet.su } else { jet.sv };
-        let moved = (Ivl::from(self.at.hi - self.at.lo) * rate.norm()).hi;
-        Ok(moved.is_finite().then_some(moved))
+    /// The side `w` of the graph, a foot's held parameter less the graph's, turned by whole
+    /// periods to within half of one of it: the foot's angle and the pcurve's may be counted
+    /// from different turns.
+    fn turned(&self, w: Ivl) -> Ivl {
+        match self.period {
+            Some(p) => {
+                let turns = (w.mid() / p).round();
+                if turns == 0.0 {
+                    w
+                } else {
+                    w - Ivl::from(p) * Ivl::from(turns)
+                }
+            }
+            None => w,
+        }
     }
 
     /// Whether a foot whose other parameter is enclosed by `other` has a point of the finite
@@ -380,6 +430,13 @@ impl Band {
         held.is_finite().then_some(held)
     }
 
+    /// A foot's side of the pcurve in `f64`, its held parameter `held` less the graph at its
+    /// other parameter `other` ([`Band::held_at`]).
+    pub(super) fn side_at(&self, held: f64, other: f64) -> Option<f64> {
+        let w = held - self.held_at(other)?;
+        Some(self.period.map_or(w, |p| w - p * (w / p).round()))
+    }
+
     /// The held parameter less the graph over the foot's box `u` by `v`, enclosed: the
     /// foot's side of the pcurve. `None` where the box's other parameter is not within the
     /// span.
@@ -396,7 +453,7 @@ impl Band {
         let (held, other) = if self.axis == 0 { (u, v) } else { (v, u) };
         Ok(self
             .held_over(other, budget)?
-            .map(|(f, _)| held - f)
+            .map(|(f, _)| self.turned(held - f))
             .filter(|w| w.is_finite()))
     }
 
@@ -424,11 +481,9 @@ impl Band {
     }
 }
 
-/// [`iso`], where the edge's pcurve on `face` is a NURBS curve whose control points hold one
-/// parameter to a [`Band`] and whose other parameter is monotone along it ([`Band::of`]). The
-/// caller takes it only where the band's whole width moves a point on the support by no more
-/// than the edge's accuracy, and reads the crossing on the graph, not the band. `None` where
-/// [`iso`] reads no support in the face's own parameters or the pcurve is no such curve.
+/// The edge's pcurve on `face` read as a graph ([`Band`]): a NURBS curve's ([`Band::of`]) where
+/// [`iso`] reads the support in the face's own parameters, or on a cylinder or cone that is
+/// the face's surface a slanted edge's ([`Band::turning`]). `None` where it is no such curve.
 pub(super) fn iso_band(
     body: &Brep,
     face: FaceId,
@@ -436,10 +491,12 @@ pub(super) fn iso_band(
     c: &Candidate<'_>,
     continued: bool,
 ) -> Option<Band> {
-    if !same_parameters(body, face, (support, continued)) {
+    let f = body.face(face)?;
+    let turns =
+        matches!(support, Surface::Cylinder(_) | Surface::Cone(_)) && support == f.surface();
+    if !turns && !same_parameters(body, face, (support, continued)) {
         return None;
     }
-    let f = body.face(face)?;
     let mut found = None;
     for lp in f.loops() {
         for u in lp.uses() {
@@ -453,39 +510,38 @@ pub(super) fn iso_band(
             let UseGeom::Pcurve { curve, interval } = u.geom() else {
                 return None;
             };
-            found = Some(Band::of(curve, [interval.min(), interval.max()])?);
+            let interval = [interval.min(), interval.max()];
+            found = Some(if turns {
+                Band::turning(curve, interval, support.domain().u.period()?)?
+            } else {
+                Band::of(curve, interval)?
+            });
         }
     }
     found
 }
 
-/// The parameter of `curve`'s control points with the narrower hull, that hull and the other
-/// parameter's: a NURBS curve with positive weights lies in them.
-fn band_of(curve: &Curve2) -> Option<(usize, Ivl, Ivl)> {
+/// The parameter of `curve`'s control points with the narrower hull: a NURBS curve with
+/// positive weights lies in the hull.
+fn band_of(curve: &Curve2) -> Option<usize> {
     let Curve2::Nurbs(n) = curve else {
         return None;
     };
     if n.weights().is_some_and(|w| w.iter().any(|&x| !(x > 0.0))) {
         return None;
     }
-    let pts = n.points();
-    let hull = |axis: usize| {
-        pts.iter()
+    let width = |axis: usize| {
+        let (lo, hi) = n
+            .points()
+            .iter()
             .filter_map(|q| q.get(axis).copied())
-            .fold(None, |h: Option<Ivl>, x| {
-                Some(h.map_or_else(|| Ivl::from(x), |h| h.hull(Ivl::from(x))))
-            })
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        hi - lo
     };
-    let (a, b) = (hull(0)?, hull(1)?);
-    let pick = if a.hi - a.lo <= b.hi - b.lo {
-        (0, a, b)
-    } else {
-        (1, b, a)
-    };
-    [pick.1, pick.2]
-        .iter()
-        .all(|h| h.lo.is_finite() && h.hi.is_finite())
-        .then_some(pick)
+    let (a, b) = (width(0), width(1));
+    (a.is_finite() && b.is_finite()).then_some(usize::from(a > b))
 }
 
 /// The parameter and value that `curve` holds constant, where it is a line of constant `u`
@@ -518,7 +574,7 @@ pub(crate) fn iso_of(curve: &Curve2) -> Option<(usize, f64)> {
 
 /// [`iso_of`], or a line in angle and height whose height does not move: the other
 /// coordinate is `other` exactly over the whole line.
-fn iso_or_still_of(curve: &Curve2) -> Option<(usize, f64)> {
+pub(super) fn iso_or_still_of(curve: &Curve2) -> Option<(usize, f64)> {
     match curve {
         Curve2::AngleLine(l) if l.rate() == 0.0 => match l.axis() {
             AngleAxis::U => Some((1, l.other())),
@@ -570,10 +626,10 @@ mod tests {
     }
 
     /// Row `PF5771`: a cubic whose control points hold `v` within its last bits (the twisted
-    /// notch's wall-to-round seam) is read as the band of `v` they span; a slanted one reads
-    /// the narrower hull.
+    /// notch's wall-to-round seam) is read as holding `v`; a slanted one as holding the
+    /// parameter of the narrower hull.
     #[test]
-    fn a_nearly_iso_cubic_reads_the_band_of_its_control_points() {
+    fn a_cubic_holds_the_parameter_its_control_points_move_least_in() {
         let knots =
             scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
         let cubic = |pts: Vec<[f64; 2]>| {
@@ -589,58 +645,46 @@ mod tests {
             [0.27, v],
         ]);
         assert_eq!(iso_of(&near), None);
-        let (axis, band, _) = band_of(&near).unwrap();
-        assert_eq!(axis, 1);
-        assert_eq!((band.lo, band.hi), (v - 8e-16, v));
+        assert_eq!(band_of(&near), Some(1));
         let slanted = cubic(vec![[0.0, 0.0], [0.1, 0.4], [0.2, 0.8], [0.3, 1.2]]);
-        assert_eq!(band_of(&slanted).map(|(a, _, _)| a), Some(0));
+        assert_eq!(band_of(&slanted), Some(0));
     }
 
-    /// Row `PF5771` (t2 1218zzFY): the band a pcurve's control points hold is a crossing's
-    /// evidence only where it moves a point on the support by no more than the edge's
-    /// accuracy. t2's parallel miss: the seam `(s, 4s)` recorded as a cubic, whose narrower
-    /// band is all of `u` in `[0, 1]`, so a rail `(t, 4t + 0.2)` 0.0485 mm beside it stays in
-    /// the band and misses the edge. On a support whose rate along `u` is at least 1 the band
-    /// moves a point by at least 1 mm, far past any edge's accuracy: never read. The twisted
-    /// notch's near-iso cubic moves it by its last bits only. A foot is the pcurve's only
-    /// where its other parameter lies between the pcurve's ends.
+    /// Rows `PF5771` (t2 1218zzFY), `PF6367`: a slanted seam's crossing is the graph's side
+    /// changing, never the hull of its held parameter. t2's parallel miss: beside the seam
+    /// `(s, 4s)` recorded as a cubic, the rail `(t, 4t + 0.2)` stays inside the seam's hull,
+    /// all of `u` in `[0, 1]`, and on one side of it: 0.05 short in `u` all along. A rail
+    /// across it changes sides where they meet, `(t, 4 - 4t)` at 1/2. A foot is the pcurve's
+    /// only where its other parameter lies between the pcurve's ends.
     #[test]
-    fn a_band_is_read_only_where_it_moves_a_point_within_the_edge_s_accuracy() {
-        let knots =
-            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
-        let cubic =
-            |pts: Vec<[f64; 2]>| scx_nurbs::NurbsCurve::new(knots.clone(), pts, None).unwrap();
-        let band = |pts: Vec<[f64; 2]>| {
-            Band::of(&Curve2::Nurbs(std::sync::Arc::new(cubic(pts))), [0.0, 1.0]).unwrap()
-        };
-        let frame = scx_num::frame::Frame::new(
-            scx_num::vector3d::Point3::new(0.0, 0.0, 0.0),
-            scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
-            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+    fn a_slanted_seam_is_crossed_where_its_graph_is() {
+        let seam = Band::of(
+            &super::super::tests::pcurve_through([
+                [0.0, 0.0],
+                [1.0 / 3.0, 4.0 / 3.0],
+                [2.0 / 3.0, 8.0 / 3.0],
+                [1.0, 4.0],
+            ]),
+            [0.0, 1.0],
         )
         .unwrap();
-        let plane = Surface::Plane(scx_surface::Plane::new(frame));
-        let mut budget = Budget::unlimited();
-        let seam = band(vec![
-            [0.0, 0.0],
-            [1.0 / 3.0, 4.0 / 3.0],
-            [2.0 / 3.0, 8.0 / 3.0],
-            [1.0, 4.0],
-        ]);
         assert_eq!(seam.axis, 0);
-        let moved = seam.moves(&plane, &mut budget).unwrap().unwrap();
-        assert!(moved >= 1.0, "{moved}");
-        let v = 0.136_452_356_050_144_33;
-        let near = band(vec![
-            [0.0, v],
-            [0.1, v - 6e-17],
-            [0.2, v - 8e-16],
-            [0.27, v],
-        ]);
-        let moved = near.moves(&plane, &mut budget).unwrap().unwrap();
-        assert!(moved < 1e-14, "{moved}");
-        // a transverse crossing at u 0.1 is the pcurve's; one at u 0.3, past its end, is not
-        assert!(near.spans(Ivl::new(0.1, 0.1 + 1e-9)));
-        assert!(!near.spans(Ivl::new(0.3, 0.3 + 1e-9)));
+        let mut budget = Budget::unlimited();
+        let mut side = |u: f64, v: f64| {
+            let w = seam
+                .value_over(Ivl::from(u), Ivl::from(v), &mut budget)
+                .unwrap()
+                .unwrap();
+            assert!((w.mid() - seam.side_at(u, v).unwrap()).abs() < 1e-12);
+            w
+        };
+        for t in [0.01, 0.3, 0.6, 0.94] {
+            let w = side(t, 4.0 * t + 0.2);
+            assert!(w.hi < -0.049 && w.lo > -0.051, "{w:?}");
+        }
+        assert!(side(0.4, 2.4).hi < 0.0);
+        assert!(side(0.6, 1.6).lo > 0.0);
+        assert!(seam.spans(Ivl::new(0.1, 0.1 + 1e-9)));
+        assert!(!seam.spans(Ivl::new(4.3, 4.3 + 1e-9)));
     }
 }

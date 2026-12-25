@@ -572,14 +572,10 @@ impl ShapeCheck {
             }
 
             // Tests 6 and 8 at the corners, which also cut the curve into runs.
-            let p = c.degree();
             let mut cuts = vec![lo_t];
-            for &k in distinct_inner(c.knots()) {
-                if c.knot_vector().multiplicity(k) < p {
-                    continue;
-                }
+            for (k, verdict) in corners(&curve) {
                 cuts.push(k);
-                match corner(&curve, k) {
+                match verdict {
                     Corner::Smooth => {}
                     Corner::Fails(test) => {
                         if let Some(v) = fail(test, k, true) {
@@ -1491,41 +1487,40 @@ fn distinct_inner(knots: &[f64]) -> impl Iterator<Item = &f64> {
 /// check reads there.
 #[must_use]
 pub fn unsmooth_corners(curve: &Curve) -> Vec<f64> {
-    let Curve::Nurbs(c) = curve else {
-        return Vec::new();
-    };
-    let p = c.degree();
-    let knots = c.knots();
-    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
-        return Vec::new();
-    };
-    // each distinct knot with the index it is first at and how many times it is held
-    let mut out = Vec::new();
+    corners(curve)
+        .filter_map(|(k, verdict)| (!matches!(verdict, Corner::Smooth)).then_some(k))
+        .collect()
+}
+
+/// Read the same enclosed tangents for the body check and the list of corners
+/// to refit. Subtracting neighbouring controls before scaling avoids cancellation
+/// in the derivative basis sum for a short handle far from the origin.
+fn corners(curve: &Curve) -> impl Iterator<Item = (f64, Corner)> + '_ {
     let mut r = 0;
-    while let Some(&k) = knots.get(r) {
-        let held = knots
-            .get(r..)
-            .map_or(1, |rest| rest.iter().take_while(|&&u| u == k).count());
-        if k != first
-            && k != last
-            && held >= p
-            && !matches!(
-                match joint_tangents(c, k, r, held) {
-                    Some([below, above]) => tangents_corner(below, above),
-                    None => corner(curve, k),
-                },
-                Corner::Smooth
-            )
-        {
-            out.push(k);
+    core::iter::from_fn(move || {
+        let Curve::Nurbs(c) = curve else {
+            return None;
+        };
+        let knots = c.knots();
+        while let Some(&k) = knots.get(r) {
+            let first = r;
+            let held = knots.get(r..)?.iter().take_while(|&&u| u == k).count();
+            r += held.max(1);
+            if first == 0 || r == knots.len() || held < c.degree() {
+                continue;
+            }
+            let verdict = match joint_tangents(c, k, first, held) {
+                Some([below, above]) => tangents_corner(below, above),
+                None => corner(curve, k),
+            };
+            return Some((k, verdict));
         }
-        r += held.max(1);
-    }
-    out
+        None
+    })
 }
 
 /// The enclosed one-sided tangents at `k`, an inner knot of `c` held exactly its degree `p`
-/// times, read from the control points: the curve passes through the joint's point `P[r-1]`
+/// times, read from the control points (`P` the stored numerator over its weight): the curve passes through the joint's point `P[r-1]`
 /// (the knot first at index `r`), and its first derivative from below is
 /// `p w[r-2] (P[r-1] - P[r-2]) / (w[r-1] (k - u[r-1]))`, from above
 /// `p w[r] (P[r] - P[r-1]) / (w[r-1] (u[r+p] - k))` (the weights 1 for a polynomial curve):
@@ -1539,13 +1534,25 @@ fn joint_tangents(c: &NurbsCurve<3>, k: f64, r: usize, held: usize) -> Option<[V
     }
     let knots = c.knots();
     let (lo, hi) = (*knots.get(r.checked_sub(1)?)?, *knots.get(r + p)?);
-    let points = c.points();
-    let (a, m, b) = (
-        points.get(r.checked_sub(2)?)?,
-        points.get(r - 1)?,
-        points.get(r)?,
-    );
     let i = Ivl::from;
+    let points = c.points();
+    let origin = *points.get(r - 1)?;
+    // A rational curve is what its stored numerators `w P` give: `P` is their rounded quotient,
+    // and far from the origin that rounding turns a short leg. Each is read less the joint's
+    // `P`, with what the move rounds.
+    let control = |j: usize| {
+        let Some(weights) = c.weights() else {
+            return Some(points.get(j)?.map(i));
+        };
+        let w = *weights.get(j)?;
+        let (h, error) = scx_nurbs::less_point(*c.weighted_points()?.get(j)?, Some(w), origin);
+        if !error.is_finite() || !h.iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        let off = Ivl::new(-error, error);
+        Some(h.map(|num| i(num) / i(w) + off))
+    };
+    let (a, m, b) = (control(r.checked_sub(2)?)?, control(r - 1)?, control(r)?);
     let (wb, wa) = match c.weights() {
         None => (i(1.0), i(1.0)),
         Some(w) => {
@@ -1554,11 +1561,11 @@ fn joint_tangents(c: &NurbsCurve<3>, k: f64, r: usize, held: usize) -> Option<[V
         }
     };
     let pf = i(p as f64);
-    let leg = |from: &[f64; 3], to: &[f64; 3], by: Ivl| {
+    let leg = |from: [Ivl; 3], to: [Ivl; 3], by: Ivl| {
         Vec3::new(
-            (i(to[0]) - i(from[0])) * by,
-            (i(to[1]) - i(from[1])) * by,
-            (i(to[2]) - i(from[2])) * by,
+            (to[0] - from[0]) * by,
+            (to[1] - from[1]) * by,
+            (to[2] - from[2]) * by,
         )
     };
     Some([
@@ -2229,6 +2236,40 @@ mod tests {
             curve: Arc::new(NurbsCurve::new(knots, pts, None).unwrap()),
             ends: [EndSupport::Free; 2],
             res: Resolution::DEFAULT,
+        }
+    }
+
+    /// The two cubics meet with short, parallel handles. Summing the derivative
+    /// basis at the translated coordinates left the angle undecided.
+    #[test]
+    fn a_short_joint_keeps_its_kink_verdict_after_translation() {
+        for x in [0.0, 630_000.0] {
+            for slope in [0.0, 0.04] {
+                let points = [-0.01_f64, -0.005, -5e-6, 0.0, 5e-6, 0.005, 0.01]
+                    .map(|t| [x + t, slope * t.max(0.0), 0.0]);
+                let knots =
+                    KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.]).unwrap();
+                let check = ShapeCheck {
+                    curve: Arc::new(NurbsCurve::new(knots, points.to_vec(), None).unwrap()),
+                    ends: [EndSupport::Free; 2],
+                    res: Resolution::DEFAULT,
+                };
+                let got = check.run(&mut Budget::new(100_000), &Stop::new()).unwrap();
+                let cuts = unsmooth_corners(&Curve::Nurbs(check.curve));
+                if slope == 0.0 {
+                    assert_eq!(got, ShapeVerdict::Passes);
+                    assert!(cuts.is_empty());
+                } else {
+                    assert_eq!(
+                        got,
+                        ShapeVerdict::Fails {
+                            test: ShapeTest::Kink,
+                            at: 1.0
+                        }
+                    );
+                    assert_eq!(cuts, [1.0]);
+                }
+            }
         }
     }
 
@@ -2941,6 +2982,193 @@ mod tests {
             let test = ShapeTest::Radius;
             let open = matches!(v, ShapeVerdict::Undecided { test: t, .. } if t == test);
             assert!(open, "degree {p}: {v:?}");
+        }
+    }
+
+    /// A joint reads from the stored numerators, not from the rounded points. 441000 / 0.7
+    /// rounds to 630000, which hides the outgoing leg's rise of about 4e-11 over 1e-9: the
+    /// curve turns by more than 2 degrees there, and its rounded points do not.
+    #[test]
+    fn a_rational_joint_turns_as_its_stored_numerators_do() {
+        let c = NurbsCurve::from_homogeneous(
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 2., 2., 2.]).unwrap(),
+            vec![
+                [-1., 630_000., 0.],
+                [-1e-9, 630_000., 0.],
+                [0., 630_000., 0.],
+                [7e-10, 441_000., 0.],
+                [1., 630_000., 0.],
+            ],
+            vec![1., 1., 1., 0.7, 1.],
+        )
+        .unwrap();
+        assert_eq!(c.points()[2][1], c.points()[3][1]);
+        let [left, right] = joint_tangents(&c, 1., 3, 2).unwrap();
+        // 441000 less 630000 times the double 0.7, exactly, times the degree
+        assert!(
+            right.y.lo > 5.5e-11 && right.y.hi < 5.7e-11,
+            "{:?}",
+            right.y
+        );
+        assert!(matches!(
+            tangents_corner(left, right),
+            Corner::Fails(ShapeTest::Kink)
+        ));
+        assert_eq!(unsmooth_corners(&Curve::Nurbs(Arc::new(c))), [1.]);
+    }
+
+    /// Whether `c`'s joint at `k` (held the degree times) is smooth by the exact angle of the
+    /// curve its stored numerators give: de Boor in rationals on the numerators and weights,
+    /// then the quotient rule. Asserts that the tangents read there hold the exact ones and
+    /// that the verdict is decided, and is that.
+    fn exact_joint(c: NurbsCurve<3>, k: f64) -> bool {
+        use scx_testkit::Rat;
+        use scx_testkit::data::CurveData;
+        use scx_testkit::nurbs::Side;
+
+        let sum = |a: &[Rat; 3], b: &[Rat; 3]| {
+            let [x, y, z] = [0, 1, 2].map(|i| &a[i] * &b[i]);
+            &(&x + &y) + &z
+        };
+        let ones = vec![1.0; c.points().len()];
+        let stored = c.weighted_points().unwrap_or_else(|| c.points()).iter();
+        let exact = CurveData {
+            degree: c.degree(),
+            knots: c.knots().to_vec(),
+            points: stored
+                .zip(c.weights().unwrap_or(&ones))
+                .map(|(&[x, y, z], &w)| [x, y, z, w])
+                .collect(),
+            weights: None,
+        }
+        .exact()
+        .unwrap();
+        let r = c.knots().iter().position(|&u| u == k).unwrap();
+        let got = joint_tangents(&c, k, r, c.degree()).unwrap();
+        let [db, da] = [(Side::Below, got[0]), (Side::Above, got[1])].map(|(side, got)| {
+            let d = exact.derivs(k, side, 1).unwrap();
+            let (a, da) = (&d[0].exact, &d[1].exact);
+            // C' = (A' w - A w') / w^2
+            let want = [0, 1, 2].map(|i| {
+                let top = &(&da[i] * &a[3]) - &(&a[i] * &da[3]);
+                top.checked_div(&(&a[3] * &a[3])).unwrap()
+            });
+            for (e, x) in [got.x, got.y, got.z].iter().zip(&want) {
+                let holds = Rat::from_f64(e.lo).is_none_or(|lo| lo <= *x)
+                    && Rat::from_f64(e.hi).is_none_or(|hi| *x <= hi);
+                assert!(holds, "{c:?} {side:?}: {e:?}");
+            }
+            want
+        });
+        let dot = sum(&da, &db);
+        let tol = Rat::from_f64(COSINE_TOL).unwrap();
+        let limit = &(&tol * &tol) * &(&sum(&da, &da) * &sum(&db, &db));
+        let smooth = dot > Rat::zero() && &dot * &dot >= limit;
+        let curve = Curve::Nurbs(Arc::new(c));
+        let (_, verdict) = corners(&curve).find(|&(at, _)| at == k).unwrap();
+        match verdict {
+            Corner::Smooth => assert!(smooth, "a kink passes: {curve:?}"),
+            Corner::Fails(_) => assert!(!smooth, "a smooth joint fails: {curve:?}"),
+            Corner::Undecided(_) => panic!("open: {curve:?}"),
+        }
+        smooth
+    }
+
+    /// Joints far from the origin, plain and with unlike weights, uneven knots, degrees 1 to 5,
+    /// written by their points or by their numerators: each reads as the exact curve does.
+    #[test]
+    fn a_far_joint_reads_as_its_exact_curve_does() {
+        let (k, unlike) = (1.3, [0.7, 41.0, 1e-3, 1.3, 0.3]);
+        let mut seen = [0; 2];
+        for degree in 1..=5 {
+            let mut knots = vec![0.0; degree + 1];
+            knots.push(0.3);
+            knots.extend(vec![k; degree]);
+            knots.push(1.301);
+            knots.extend(vec![9.0; degree + 1]);
+            let count = 2 * degree + 3;
+            let weights: Vec<f64> = (0..count).map(|j| unlike[j % 5]).collect();
+            for (h, far) in [
+                (5e-6, 0.0),
+                (1e-9, 630_000.0),
+                (5e-6, 630_000.0),
+                (1.0, 1e7),
+            ] {
+                for degrees in [0.0_f64, 0.9, 1.1, 90.0] {
+                    let (sin, cos) = scx_num::fmath::sin_cos(degrees.to_radians());
+                    let points: Vec<[f64; 3]> = (0..count)
+                        .map(|j| {
+                            let s = h * (j as f64 - (degree + 1) as f64);
+                            let (c, n) = if s > 0.0 { (cos, sin) } else { (1.0, 0.0) };
+                            [
+                                far + s * (2.0 * c + 3.0 * n) / 7.0,
+                                -0.7 * far + s * (3.0 * c - 6.0 * n) / 7.0,
+                                0.1 * far + s * (6.0 * c + 2.0 * n) / 7.0,
+                            ]
+                        })
+                        .collect();
+                    let kv = || KnotVector::new(degree, knots.clone()).unwrap();
+                    let plain = NurbsCurve::new(kv(), points.clone(), None).unwrap();
+                    let by_points = NurbsCurve::new(kv(), points, Some(weights.clone())).unwrap();
+                    // the numerators a hair off the products, as an operation leaves them
+                    let stored = by_points.weighted_points().unwrap().iter();
+                    let numerators = stored.map(|q| q.map(f64::next_up)).collect();
+                    let by_numerators =
+                        NurbsCurve::from_homogeneous(kv(), numerators, weights.clone()).unwrap();
+                    for c in [plain, by_points, by_numerators] {
+                        seen[usize::from(exact_joint(c, k))] += 1;
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 60), "{seen:?}");
+    }
+
+    /// Ordinary weights 1, 3, 1 and handles of 1e-5: the joint's numerator `3 y` rounds, so the
+    /// joint lies a third of `u` above its rounded point. With the leg after it 1499 `u` down
+    /// the rounded points turn by less than a degree and the curve by more; 1500 `u` up, the
+    /// other way round. Either way along, the check and the corner list answer for the curve.
+    #[test]
+    fn a_joint_near_the_limit_turns_as_its_numerators_do_not_as_its_points() {
+        let u = 1.0_f64 / 8_589_934_592.0; // 2^-33, a unit in the last place of y
+        let (y, h) = (524_288.0 + u, 1e-5_f64);
+        for (leg, smooth) in [(-1499.0, false), (1500.0, true)] {
+            let up = y + leg * u;
+            let mut points = [
+                [-0.01, y],
+                [-0.005, y],
+                [-h, y],
+                [0.0, y],
+                [h, up],
+                [0.005, y + 500.0 * leg * u],
+                [0.01, y + 1000.0 * leg * u],
+            ]
+            .map(|[x, y]| [x, y, 0.0]);
+            // the rounded points alone say the opposite
+            let turn = (up - y) / h;
+            let limit = (1.0 - COSINE_TOL * COSINE_TOL).sqrt() / COSINE_TOL;
+            assert_eq!(turn.abs() < limit, !smooth);
+            for _ in 0..2 {
+                points.reverse();
+                let knots =
+                    KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.]).unwrap();
+                let weights = vec![1., 1., 1., 3., 1., 1., 1.];
+                let c = NurbsCurve::new(knots, points.to_vec(), Some(weights)).unwrap();
+                assert_eq!(exact_joint(c.clone(), 1.0), smooth, "{leg}");
+                let check = ShapeCheck {
+                    curve: Arc::new(c),
+                    ends: [EndSupport::Free; 2],
+                    res: Resolution::DEFAULT,
+                };
+                let got = check.run(&mut Budget::new(100_000), &Stop::new()).unwrap();
+                let kink = ShapeVerdict::Fails {
+                    test: ShapeTest::Kink,
+                    at: 1.0,
+                };
+                assert_eq!(got == kink, !smooth, "{leg}: {got:?}");
+                let list = unsmooth_corners(&Curve::Nurbs(check.curve));
+                assert_eq!(list.is_empty(), smooth, "{leg}");
+            }
         }
     }
 

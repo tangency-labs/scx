@@ -15,7 +15,9 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::{Blend, Section, Side, Size, Support};
-use super::{KnotLine, RailError, RailJoint, RailKnot, RailSpan, secant, station};
+use super::{
+    KnotLine, RailError, RailJoint, RailKnot, RailSpan, SURFACE_EXTENSION, secant, station,
+};
 use crate::{Cone, Cylinder, Plane, Surface};
 
 const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
@@ -438,7 +440,7 @@ fn a_joint_a_sliver_from_a_spines_knot_is_at_it() {
 #[test]
 fn a_sampled_knot_by_a_turning_spine_knot_reads_its_own_side() {
     let b = corner(knotted(2, 1.0));
-    let d = super::SAMPLED_STEP * 2.0;
+    let d = super::SAMPLED_STEP * (b.spine().unit() + 1.0);
     let mut turned = 0.0_f64;
     for (t, side) in [
         (1.0, Approach::Below),
@@ -499,7 +501,7 @@ fn a_sampled_rail_reads_the_proved_stations_values() {
     for t in ts {
         let s = station::solve(&b, t).unwrap();
         let k = b.rail_knot_sampled(&s, Approach::Above).unwrap();
-        let d = super::SAMPLED_STEP * (1.0 + t.abs());
+        let d = super::SAMPLED_STEP * (b.spine().unit() + t.abs());
         let (lo, hi) = (proved(t - d, x(&s)), proved(t + d, x(&s)));
         for i in 0..4 {
             let dx = (hi[i] - lo[i]) / (2.0 * d);
@@ -797,15 +799,18 @@ fn a_supports_trace_domain_is_its_own_grown_by_half_its_size() {
             NurbsSurface::new(ku, kv, Net::new(2, 2, points).unwrap(), None).unwrap(),
         ))
     };
-    assert_eq!(extended(&sheet(false)), [[0.0, 8.0], [-0.5, 1.5]]);
+    assert_eq!(
+        extended(&sheet(false), SURFACE_EXTENSION),
+        [[0.0, 8.0], [-0.5, 1.5]]
+    );
     let tri = sheet(true);
     assert!(tri.collapsed_side(scx_nurbs_surface::Boundary::UMin));
-    assert_eq!(extended(&tri), [[2.0, 8.0], [-0.5, 1.5]]);
+    assert_eq!(extended(&tri, SURFACE_EXTENSION), [[2.0, 8.0], [-0.5, 1.5]]);
     let plane = Surface::Plane(Plane::new(
         Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
     ));
     let all = [f64::NEG_INFINITY, f64::INFINITY];
-    assert_eq!(extended(&plane), [all, all]);
+    assert_eq!(extended(&plane, SURFACE_EXTENSION), [all, all]);
 }
 
 /// Row PF5642: the pin's `ClipLine` on one axis of `[0, 8]`. A step whose end stays inside
@@ -864,6 +869,7 @@ fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_
     use super::{ExtensionClip, ExtensionLimit, clip_to_domains};
     let doms = [[[0.0, 8.0], [0.0, 8.0]], [[0.0, 4.0], [0.0, 4.0]]];
     let at = [[6.0, 4.0], [1.0, 1.0]];
+    let none = |_: f64| false;
     let lim = |support, axis, upper| {
         Some(ExtensionLimit {
             support,
@@ -872,7 +878,14 @@ fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_
         })
     };
     // support 0 alone: u cuts 4 to 2, v (rate 1.5) then reaches 7: inside
-    let c = clip_to_domains(doms, at, [[10.0, 10.0], [3.0, 9.0]], 4.0, [true, false]);
+    let c = clip_to_domains(
+        doms,
+        at,
+        [[10.0, 10.0], [3.0, 9.0]],
+        4.0,
+        [true, false],
+        none,
+    );
     assert_eq!(
         c,
         ExtensionClip {
@@ -881,7 +894,14 @@ fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_
         }
     );
     // both: support 1's v (rate 2) over the step of 2 left reaches 5: cut to 1.5 at v = 4
-    let c = clip_to_domains(doms, at, [[10.0, 10.0], [3.0, 9.0]], 4.0, [true, true]);
+    let c = clip_to_domains(
+        doms,
+        at,
+        [[10.0, 10.0], [3.0, 9.0]],
+        4.0,
+        [true, true],
+        none,
+    );
     assert_eq!(
         c,
         ExtensionClip {
@@ -890,7 +910,14 @@ fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_
         }
     );
     // support 1 alone: u (rate 0.5) reaches 3 over 4, inside; v cuts 4 to 1.5
-    let c = clip_to_domains(doms, at, [[10.0, 10.0], [3.0, 9.0]], 4.0, [false, true]);
+    let c = clip_to_domains(
+        doms,
+        at,
+        [[10.0, 10.0], [3.0, 9.0]],
+        4.0,
+        [false, true],
+        none,
+    );
     assert_eq!(
         c,
         ExtensionClip {
@@ -901,15 +928,36 @@ fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_
     // a reverse march, the same rates over the step -4: support 0's u reaches 2 (inside), its
     // v 4 - 1.5 * 4 = -2: cut to -8/3 at v = 0; support 1's u then reaches 1 - 0.5 * 8/3 =
     // -1/3: cut to -2 at u = 0; its v then 1 - 2 * 2 = -3: cut to -1/2 at v = 0
-    let c = clip_to_domains(doms, at, [[2.0, -2.0], [-1.0, -7.0]], -4.0, [true, true]);
+    let c = clip_to_domains(
+        doms,
+        at,
+        [[2.0, -2.0], [-1.0, -7.0]],
+        -4.0,
+        [true, true],
+        none,
+    );
     assert!((c.h + 0.5).abs() < 1e-12, "{c:?}");
     assert_eq!(c.limit, lim(1, 1, false));
     // support 0 alone backward: only its v cuts
-    let c = clip_to_domains(doms, at, [[2.0, -2.0], [-1.0, -7.0]], -4.0, [true, false]);
+    let c = clip_to_domains(
+        doms,
+        at,
+        [[2.0, -2.0], [-1.0, -7.0]],
+        -4.0,
+        [true, false],
+        none,
+    );
     assert!((c.h + 8.0 / 3.0).abs() < 1e-12, "{c:?}");
     assert_eq!(c.limit, lim(0, 1, false));
     // no support clipped: whole
-    let c = clip_to_domains(doms, at, [[10.0, 10.0], [3.0, 9.0]], 4.0, [false, false]);
+    let c = clip_to_domains(
+        doms,
+        at,
+        [[10.0, 10.0], [3.0, 9.0]],
+        4.0,
+        [false, false],
+        none,
+    );
     assert_eq!(
         c,
         ExtensionClip {
@@ -917,6 +965,50 @@ fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_
             limit: None
         }
     );
+}
+
+/// Row PF7426: a bound that stands too near is passed over by itself, not with its support.
+/// One support, both its upper bounds at 1, from (0, 0) toward (2, 1.25): `u` would cut the step
+/// at 0.5, `v` at 0.8. Passing over the cuts short of 0.6 leaves `v`'s, and so does a start
+/// already past `u`'s bound, whose own cut is 0. The other support is cut on as before.
+#[test]
+fn a_bound_passed_over_leaves_the_others_of_its_support() {
+    use super::{ExtensionLimit, clip_to_domains};
+    let doms = [[[-1.0, 1.0], [-1.0, 1.0]]; 2];
+    let far = [[0.0, 0.0], [0.0, 0.0]];
+    let near = |h: f64| h.abs() < 0.6;
+    let v = |support, upper| {
+        Some(ExtensionLimit {
+            support,
+            axis: 1,
+            upper,
+        })
+    };
+    // each support in turn, forward and back
+    for (support, which) in [(0, [true, false]), (1, [false, true])] {
+        for (dir, upper) in [(1.0, true), (-1.0, false)] {
+            let mut ahead = far;
+            ahead[support] = [2.0 * dir, 1.25 * dir];
+            let c = clip_to_domains(doms, far, ahead, dir, which, |_| false);
+            assert_eq!(c.h, 0.5 * dir, "{support} {dir}");
+            let c = clip_to_domains(doms, far, ahead, dir, which, near);
+            assert!((c.h - 0.8 * dir).abs() < 1e-15, "{support} {dir}: {c:?}");
+            assert_eq!(c.limit, v(support, upper), "{support} {dir}");
+            // the step before ended past u's bound: its cut is 0, and v's stands 0.7 on
+            let mut at = far;
+            at[support] = [1.1 * dir, 0.125 * dir];
+            ahead[support] = [3.1 * dir, 1.375 * dir];
+            let c = clip_to_domains(doms, at, ahead, dir, which, |_| false);
+            assert_eq!(c.h, 0.0, "{support} {dir}");
+            let c = clip_to_domains(doms, at, ahead, dir, which, near);
+            assert!((c.h - 0.7 * dir).abs() < 1e-15, "{support} {dir}: {c:?}");
+            assert_eq!(c.limit, v(support, upper), "{support} {dir}");
+        }
+    }
+    // support 0's u passed over, support 1's v cuts
+    let c = clip_to_domains(doms, far, [[2.0, 0.0], [0.0, 1.25]], 1.0, [true; 2], near);
+    assert!((c.h - 0.8).abs() < 1e-15, "{c:?}");
+    assert_eq!(c.limit, v(1, true));
 }
 
 /// Row PF5642: the pin grows its base surface's whole natural domain
@@ -931,7 +1023,7 @@ fn a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain() {
     let (b, line, _) = wall_round(0.3);
     let all = [f64::NEG_INFINITY, f64::INFINITY];
     let whole = [[[-4.0, 4.0], [-0.5, 1.5]], [all, all]];
-    assert_eq!(b.trace_domains(), whole);
+    assert_eq!(b.trace_domains(SURFACE_EXTENSION), whole);
     for below in [true, false] {
         let piece = b.piece(line, below).unwrap();
         let Surface::Nurbs(n) = piece.supports()[0].surface() else {
@@ -939,7 +1031,81 @@ fn a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain() {
         };
         let d = n.domain();
         assert_eq!(d.min().x, if below { -2.0 } else { 0.0 }, "{d:?}");
-        assert_eq!(piece.trace_domains(), whole);
+        assert_eq!(piece.trace_domains(SURFACE_EXTENSION), whole);
+    }
+}
+
+/// Row `PF7502`: a piece of a net with a period, cut at a knot line or at the cut on any copy, is
+/// the net as points are read on it, up to the cuts either side of it. The net's end rows are
+/// `2e-8` apart, so a row put in the other's place would show. A second cut keeps the first.
+#[test]
+fn a_piece_of_a_periodic_net_is_the_net_up_to_its_cuts() {
+    let ring = [
+        [2.0, 0.0],
+        [2.0, 3.0],
+        [-2.0, 3.0],
+        [-2.0, 0.0],
+        [2.0 + 2e-8, 0.0],
+    ];
+    let points = ring
+        .iter()
+        .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]));
+    let n = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(5, 2, points.collect()).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_stated_period(ParamAxis::U)
+    .unwrap();
+    let (b, _, _) = wall_round(0.3);
+    let mut supports = b.supports().clone();
+    supports[0] = Support::new(
+        Arc::new(Surface::Nurbs(Arc::new(n.clone()))),
+        supports[0].side(),
+        supports[0].rail().clone(),
+    );
+    let b = Blend::new(supports, b.spine().clone(), b.size().clone(), b.section()).unwrap();
+    let line = |knot: f64| KnotLine {
+        support: 0,
+        axis: ParamAxis::U,
+        knot,
+    };
+    let is_the_net = |piece: &Blend, lo: f64, hi: f64| {
+        let Surface::Nurbs(p) = piece.supports()[0].surface() else {
+            panic!("the piece is a NURBS surface");
+        };
+        for k in 0..=64 {
+            let at = [lo + (hi - lo) * f64::from(k) / 64.0, 0.5];
+            let side = if k == 64 {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            let sides = [side, Approach::Above];
+            let (p, q) = (p.point(at, sides).unwrap(), n.point(at, sides).unwrap());
+            let off = (0..3).map(|i| (p[i] - q[i]).abs()).fold(0.0, f64::max);
+            assert!(off < 1e-14, "{lo}..{hi} at {at:?}: {off:e}");
+        }
+        p.knot_vector(ParamAxis::U).ends()
+    };
+    for lap in [-6.0, -3.0, 0.0, 3.0, 6.0] {
+        // the cut that starts the copy, then a line inside it, and the cut that ends it
+        let start = b.piece(line(lap), false).unwrap();
+        assert_eq!(is_the_net(&start, lap, lap + 3.0).0, lap);
+        let on = b.piece(line(lap + 1.0), false).unwrap();
+        assert_eq!(is_the_net(&on, lap + 1.0, lap + 3.0).0, lap + 1.0);
+        let end = b.piece(line(lap + 3.0), true).unwrap();
+        assert_eq!(is_the_net(&end, lap, lap + 3.0).1, lap + 3.0);
+        // cut again, at the end of the copy from below and across the cut from above
+        let both = on.piece(line(lap + 3.0), true).unwrap();
+        let ends = is_the_net(&both, lap + 1.0, lap + 3.0);
+        assert_eq!(ends, (lap + 1.0, lap + 3.0));
+        let next = on.piece(line(lap + 3.0), false).unwrap();
+        assert_eq!(is_the_net(&next, lap + 3.0, lap + 6.0).0, lap + 3.0);
+        let back = end.piece(line(lap), true).unwrap();
+        assert_eq!(is_the_net(&back, lap - 3.0, lap).1, lap);
     }
 }
 
@@ -1755,6 +1921,299 @@ fn a_cubic_whose_controls_cancel_is_enclosed() {
     }
 }
 
+/// The feet's rate along `t` by five solved feet about `t` a step of `1e-3` apart (fourth
+/// order).
+fn rate_by_feet(b: &Blend, t: f64, seed: [Point2; 2]) -> [f64; 4] {
+    let h = 1e-3;
+    let at = |k: f64| {
+        let [p, q] = b.feet_from(t + k * h, seed).unwrap().uv;
+        [p.x, p.y, q.x, q.y]
+    };
+    let [a, b, c, d] = [at(-2.0), at(-1.0), at(1.0), at(2.0)];
+    core::array::from_fn(|i| (a[i] - 8.0 * b[i] + 8.0 * c[i] - d[i]) / (12.0 * h))
+}
+
+/// A chamfer held 0.5 along each face from the edge of a unit round (its axis along `x`, its
+/// top at the origin) and a wall leaning 1 rad across it: the edge is an ellipse, and the
+/// round's section square to it bends differently at each station. With the feet's seed at
+/// `t`, whose top is `pi / 2`.
+fn leaning() -> (Blend, impl Fn(f64) -> [Point2; 2]) {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_num::fmath::{cos, sin};
+    let (s, c) = (sin(1.0), cos(1.0));
+    let across = Vec3::new(s, c, 0.0);
+    let along = Vec3::new(c, -s, 0.0);
+    let centre = Point3::new(0.0, 0.0, -1.0);
+    let f = Frame::new(centre, Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)).unwrap();
+    let round = Surface::Cylinder(Cylinder::new(f, mm(1.0), Sense::Forward).unwrap());
+    let wall = plane(Point3::ORIGIN, across, along);
+    let edge = Frame::new(centre, -across, along).unwrap();
+    let edge = scx_curve::Ellipse::new(edge, mm(1.0 / s), mm(1.0), Sense::Forward).unwrap();
+    let rail = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let b = Blend::new(
+        [round, wall].map(|s| Support::new(Arc::new(s), Side::Front, rail.clone())),
+        Curve::Ellipse(edge),
+        Size::Chords([mm(0.5), mm(0.5)]),
+        Section::Chord,
+    )
+    .unwrap();
+    let seed = move |t: f64| {
+        let turn = t - FRAC_PI_2;
+        let out = -sin(turn) / s;
+        [
+            Point2::new(FRAC_PI_2 + turn + 0.5 * c, -(out * c + 0.5 * s)),
+            Point2::new(out, 1.0 - cos(turn) + 0.5),
+        ]
+    };
+    (b, seed)
+}
+
+/// Row PF6732 (t2 1222fE, 1): what is read of a chamfer held along its sections by
+/// differences is never given as a bound. Its knots, whoever asks for them, carry the feet's
+/// own rate, which the station's series misses; the bounded reading, the certified spans (at
+/// a joint too), the cells and the sweep refuse it, and its sampled cells hold its feet.
+/// A sampled knot of a round spans nothing certified either.
+#[test]
+fn a_held_chamfers_sampled_reading_never_stands_for_a_bound() {
+    use super::super::StationError;
+    let (b, seed) = leaning();
+    assert!(b.held_along());
+    let ts = [1.8, 2.1];
+    // The series' miss on the round (its radius 1), round it and along its axis, derived apart
+    // from the kernel: at the foot 0.5 along the section (the ellipse's arc by Simpson's rule),
+    // the foot's rate with the chord to it held still, less its rate with the arc held.
+    let misses = [
+        [-1.598_964_3e-4, 2.466_260_0e-4],
+        [-2.702_920_9e-4, 4.731_899_2e-4],
+    ];
+    let mut misses = misses.into_iter();
+    let [a, z] = ts.map(|t| {
+        let k = knot(&b, t, seed(t), Approach::Above);
+        let (st, both) = b.station_knot_from(t, seed(t), Approach::Above).unwrap();
+        assert_eq!(both.unwrap(), k);
+        let want = rate_by_feet(&b, t, seed(t));
+        let (x, sides) = b.feet_sides(t, seed(t), [true, true], None).unwrap();
+        assert_eq!(x, super::station_x(&st));
+        for i in 0..4 {
+            for got in [k.velocity()[i], sides[0][i], sides[1][i]] {
+                assert!((got - want[i]).abs() <= 1e-7, "{t} {i}: {got} {}", want[i]);
+            }
+        }
+        // the series, its lengths held still, is off by the derived miss on the round and by
+        // nothing on the wall, whose section is straight
+        let over = station::over_met(&b, scx_num::interval::Ivl::from(t), Approach::Above, x);
+        let c = super::feet_coefficients(
+            &b,
+            scx_num::interval::Ivl::from(t),
+            x,
+            &over.unwrap(),
+            Approach::Above,
+            2,
+        )
+        .ok()
+        .unwrap();
+        let [around, dv] = misses.next().unwrap();
+        // lengths on the surface are compared: the round's own `u` is no angle, so its rate
+        // is taken against the angle's, on the unit radius
+        let round = b.supports()[0].surface();
+        let along_u = round.jet::<1>(Point2::new(x[0], x[1]), [Approach::Above; 2]);
+        let du = around / along_u.get(1, 0).unwrap().length();
+        for (i, miss) in [du, dv, 0.0, 0.0].into_iter().enumerate() {
+            let off = c[i][1].mid() - want[i];
+            assert!((off - miss).abs() <= 1e-7, "{t} {i}: {off:e} {miss:e}");
+        }
+        assert!(matches!(
+            b.feet_sides_bounded(t, seed(t), [true, true], None),
+            Err(StationError::NotEnclosed { support: 0, .. })
+        ));
+        k
+    });
+    let none = Err(RailError::NoSeries { t: ts, past: false });
+    let end = super::JointEnd {
+        t: ts[1],
+        index: 0,
+        sign: 1.0,
+        by: [0.0; 4],
+    };
+    assert_eq!(b.rail_span(&a, &z), none);
+    assert_eq!(b.rail_span_at(&a, &z, &end), none);
+    assert!(b.rail_span_sampled(&a, &z).is_ok());
+    assert_eq!(b.rail_sweep(&a, &z, ts), None);
+    assert_eq!(b.rail_cells(&a, &z, ts), None);
+    let (lo, hi) = (1.9, 1.92);
+    let sweep = b.rail_sweep_sampled(&a, &z, [lo, hi]).unwrap();
+    let want = rate_by_feet(&b, 1.91, seed(1.91));
+    for i in 0..4 {
+        let got = sweep[i / 2].slope()[i % 2];
+        // the interpolated rails' rate stands off the feet's by the span's cube
+        assert!(
+            got.lo - 2e-3 <= want[i] && want[i] <= got.hi + 2e-3,
+            "{i}: {got:?} {}",
+            want[i]
+        );
+    }
+    let cells = b.rail_cells_sampled(&a, &z, [lo, hi]).unwrap();
+    for k in 0..=8 {
+        let t = lo + (hi - lo) * f64::from(k) / 8.0;
+        for (cell, uv) in cells.iter().zip(b.feet_from(t, seed(t)).unwrap().uv) {
+            // the rails between the knots stand off the feet by the span's deviation
+            let (p, q, d) = (cell.min(), cell.max(), 1e-4);
+            assert!(uv.x >= p.x - d && uv.x <= q.x + d, "{t}: {uv:?} {cell:?}");
+            assert!(uv.y >= p.y - d && uv.y <= q.y + d, "{t}: {uv:?} {cell:?}");
+        }
+    }
+    let round = corner(knotted(1, 1.0));
+    let [a, z] = [0.2, 0.3].map(|t| {
+        let s = station::solve(&round, t).unwrap();
+        round.rail_knot_sampled(&s, Approach::Above).unwrap()
+    });
+    assert!(matches!(
+        round.rail_span(&a, &z),
+        Err(RailError::NoSeries { .. })
+    ));
+}
+
+/// The bend of [`close_turns`]' spine before, between and after its two knots.
+const BENDS: [f64; 3] = [-1.0, 3.0, -2.0];
+
+/// A cubic spine over the corner's edge, `x = 2 (t - 1)`, whose second derivative `y''` takes
+/// [`BENDS`] in turn, changing at the double knots 1 and `1 + gap`, the edge's tangent along
+/// `x` at 1.
+fn close_turns(gap: f64) -> Blend {
+    let end = 1.0 + gap;
+    // y and y' on each piece, from its value and slope at the knot it starts from
+    let at = |[y, dy, ddy]: [f64; 3], h: f64| [y + dy * h + 0.5 * ddy * h * h, dy + ddy * h];
+    let mid = [3.0, 0.0, BENDS[1]];
+    let [y2, dy2] = at(mid, gap);
+    let far = [y2, dy2, BENDS[2]];
+    let [y0, dy0] = at([3.0, 0.0, BENDS[0]], -1.0);
+    let [y3, dy3] = at(far, 1.0);
+    let third = |[y, dy]: [f64; 2], h: f64| y + dy * h / 3.0;
+    let points = vec![
+        [-2.0, y0, 1.0],
+        [-4.0 / 3.0, third([y0, dy0], 1.0), 1.0],
+        [-2.0 / 3.0, 3.0, 1.0],
+        [2.0 * gap / 3.0, 3.0, 1.0],
+        [4.0 * gap / 3.0, third([y2, dy2], -gap), 1.0],
+        [2.0 * gap + 2.0 / 3.0, third([y2, dy2], 1.0), 1.0],
+        [2.0 * gap + 4.0 / 3.0, third([y3, dy3], -1.0), 1.0],
+        [2.0 * gap + 2.0, y3, 1.0],
+    ];
+    let mut k = vec![0.0; 4];
+    k.extend([1.0, 1.0, end, end]);
+    k.resize(12, end + 1.0);
+    corner(Curve::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(3, k).unwrap(), points, None).unwrap(),
+    )))
+}
+
+/// Row PF6732 (t2 1222fE, 2): two knots the feet turn at, closer than the difference's step.
+/// A held chamfer's sampled knot (row `PF1992`; its rule is read here on a round's feet, which
+/// have a closed form) at either, or between them, reads the rate of the piece it is asked for on
+/// both sides, whichever way the march runs, never a probe past the other knot; the spans
+/// between them have their own length. The ball of radius 1 on the planes stands at
+/// `X = x + (y - 1) y' / x'` along the edge, so at the turns, where `y' = 0` within the gap,
+/// `X' = 2 + y''`.
+#[test]
+fn a_sampled_knot_between_two_close_turns_reads_its_own_piece() {
+    let gap = 1.0 / 1_048_576.0;
+    let b = close_turns(gap);
+    let end = 1.0 + gap;
+    let at = |t: f64, side: Approach| {
+        let s = station::solve(&b, t).unwrap();
+        b.rail_knot_sampled_at_end(&s, side).unwrap()
+    };
+    let (below, above) = (Approach::Below, Approach::Above);
+    for (t, side, bend) in [
+        (1.0, below, BENDS[0]),
+        (1.0, above, BENDS[1]),
+        (1.0 + 0.25 * gap, below, BENDS[1]),
+        (1.0 + 0.75 * gap, above, BENDS[1]),
+        (end, below, BENDS[1]),
+        (end, above, BENDS[2]),
+    ] {
+        let k = at(t, side);
+        let x = super::station_x(k.station().unwrap());
+        // the rule a held chamfer's knots are read by
+        let near = |u: f64| station::feet_from(&b, u, x).map(|f| super::feet_x(&f));
+        let rates = b.sampled_dx_by_sides(t, x, side, near).unwrap().unwrap();
+        for i in [0, 2] {
+            let got = rates[i];
+            assert!((got - (2.0 + bend)).abs() <= 0.02, "{t} {side:?}: {got}");
+        }
+        let (_, sides) = b.feet_sides_sampled(t, x, [true, true]).unwrap();
+        let want = match t {
+            1.0 => [BENDS[0], BENDS[1]],
+            _ if t == end => [BENDS[1], BENDS[2]],
+            _ => [BENDS[1]; 2],
+        };
+        for (got, want) in sides.iter().zip(want) {
+            assert!((got[0] - (2.0 + want)).abs() <= 0.02, "{t}: {got:?} {want}");
+        }
+    }
+    for (from, to) in [(0.75, 1.0), (1.0, end), (end, end + 0.25)] {
+        let (a, z) = (at(from, above), at(to, below));
+        let span = b.rail_span_sampled(&a, &z).unwrap();
+        let [t0, t1] = span.t();
+        assert!(t1 - t0 == to - from && t1 > t0, "{from} {to}");
+        let [p, .., q] = span.controls()[0];
+        assert!(q.x > p.x, "{from} {to}: {p:?} {q:?}");
+    }
+}
+
+/// Row PF6732 (t2 1222fE, 2): where the feet of a side asked for are not found its rate is not
+/// read, and the other side's is not given in its place. Two turns a rounding apart are one (row
+/// PF1992): the side asked for is the piece past both, no piece being between them.
+#[test]
+fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
+    let gap = 1.0 / 1_048_576.0;
+    let b = close_turns(gap);
+    for (side, sign) in [(Approach::Below, -1.0), (Approach::Above, 1.0)] {
+        let other_only = |u: f64| {
+            if sign * (u - 1.0) > 0.0 {
+                Err(u)
+            } else {
+                Ok([u; 4])
+            }
+        };
+        assert!(
+            b.sampled_dx_by_sides(1.0, [1.0; 4], side, other_only)
+                .is_err()
+        );
+        let own_only = |u: f64| {
+            if sign * (u - 1.0) < 0.0 {
+                Err(u)
+            } else {
+                Ok([u; 4])
+            }
+        };
+        let got = b
+            .sampled_dx_by_sides(1.0, [1.0; 4], side, own_only)
+            .unwrap()
+            .unwrap();
+        assert!(got.iter().all(|d| (d - 1.0).abs() < 1e-9), "{got:?}");
+    }
+    let b = close_turns(f64::EPSILON);
+    let end = 1.0 + f64::EPSILON;
+    let any = |u: f64| Ok::<_, f64>([u; 4]);
+    for (t, side) in [(1.0, Approach::Above), (end, Approach::Below)] {
+        let got = b
+            .sampled_dx_by_sides(t, [t; 4], side, any)
+            .unwrap()
+            .unwrap();
+        assert!(got.iter().all(|d| (d - 1.0).abs() < 1e-9), "{got:?}");
+        let sign = if side == Approach::Above { 1.0 } else { -1.0 };
+        let other_only = |u: f64| {
+            if sign * (u - t) > 0.0 {
+                Err(u)
+            } else {
+                Ok([u; 4])
+            }
+        };
+        assert!(b.sampled_dx_by_sides(t, [t; 4], side, other_only).is_err());
+    }
+}
+
 /// Row PF7437: a chamfer held from the edge ([`Size::Chords`]) between a cone and the plane
 /// through its axis, along one of the cone's lines. The foot on the cone stands 5 along the
 /// cone's section by the plane square to the line, so it turns less about the axis the wider the
@@ -1822,4 +2281,62 @@ fn a_held_chamfers_feet_jet_is_the_slope_of_its_feet() {
         off = off.max((held[i][1].mid() - want).abs());
     }
     assert!(off > 1e-3, "the held series: {off}");
+}
+
+/// t2 1245C's control: a stored span of 1 whose one coordinate runs from 0 to 0.1 at the rate 1 at
+/// both ends turns back between them, its rate -0.35 at the middle, and passes 0.05 three times.
+/// The range over the span and over a stretch about its middle hold that wherever the span starts,
+/// at `t = 2^21` as at 0, and read either way along; over the ends' stretches it keeps its sign.
+#[test]
+fn a_stored_spans_reversal_is_in_its_rates_wherever_it_starts() {
+    let knot = |t: f64, x: f64, dx: f64| RailKnot {
+        station: super::KnotAt::Sampled {
+            near: crate::blend::FeetNear {
+                t,
+                uv: [Point2::new(x, 0.0), Point2::new(0.0, 0.0)],
+                feet: [Point3::ORIGIN; 2],
+                centre: Point3::ORIGIN,
+                offsets: [0.0; 2],
+                residual: 0.0,
+            },
+            seed: [Point2::new(x, 0.0), Point2::new(0.0, 0.0)],
+        },
+        side: Approach::Above,
+        dx: [dx, 0.0, 0.0, 0.0],
+        xe: [scx_num::interval::Ivl::from(0.0); 4],
+        dxe: [scx_num::interval::Ivl::from(0.0); 4],
+        fourth: [0.0; 4],
+        rate: 0.0,
+        row_rate: 0.0,
+        probe_met_knot_line: false,
+        sampled: true,
+        held: station::Held::Read,
+    };
+    for from in [0.0, 2_097_152.0, -2_097_153.0] {
+        for sign in [1.0, -1.0] {
+            // rising from 0 to 0.1, or falling back from 0.1 to 0
+            let (x0, x1) = if sign > 0.0 { (0.0, 0.1) } else { (0.1, 0.0) };
+            let (a, b) = (knot(from, x0, sign), knot(from + 1.0, x1, sign));
+            let fit = |s: f64| super::hermite(&a, &b, from + s)[0] - 0.05;
+            let (p, q) = (fit(0.125) * sign, fit(0.875) * sign);
+            assert!(
+                p > 0.0 && q < 0.0,
+                "{from} {sign}: it leaves and comes back"
+            );
+            let over = |lo: f64, hi: f64| super::rates_between(&a, &b, [from + lo, from + hi])[0];
+            let middle = scx_num::interval::Ivl::from(-0.35 * sign);
+            for r in [over(0.0, 1.0), over(0.375, 0.625), over(0.5, 0.5)] {
+                assert!(
+                    r.lo <= middle.lo && middle.hi <= r.hi,
+                    "{from} {sign}: {r:?}"
+                );
+            }
+            let whole = over(0.0, 1.0);
+            assert!(whole.lo < 0.0 && whole.hi > 0.0, "{from} {sign}: {whole:?}");
+            for r in [over(0.0, 0.0625), over(0.9375, 1.0)] {
+                let (near, far) = (r.lo * sign, r.hi * sign);
+                assert!(near > 0.0 && far > 0.0, "{from} {sign}: {r:?}");
+            }
+        }
+    }
 }

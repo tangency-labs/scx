@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! A step's concave edge `K` ending on a wall that bends both ways (row `PF7279`), every other
+//! A step's concave edge `K` ending on a curved wall (rows `PF7279`, `PF7525`), every other
 //! edge rounded 0.5 beside it: the solid a ball of 0.5 rolled round the body with its concave
 //! edges filled leaves. The volumes are that ball's, from outside the kernel: the Steiner sum
 //! over the set of the ball's centres (its volume, area and mean curvature by Gauss-Legendre,
@@ -54,8 +54,25 @@ fn joined(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
 /// The block `[-5, 5]^3` with its `+x` side `wall`.
 fn walled(wall: &str) -> Brep {
     let block = || bx([-5.0; 3], [10.0; 3]);
+    // a wall about `z` from -6 to 6, its radii there
+    let turned = |[lo, hi]: [f64; 2]| {
+        made(|cx| {
+            let f = at([5.0 - f64::midpoint(lo, hi), 0.0, -6.0], Vec3::Z, Vec3::X);
+            if lo > hi {
+                scx_make::cone(&f, [mm(lo), mm(hi)], mm(12.0), cx)
+                    .unwrap()
+                    .body
+            } else {
+                scx_make::cylinder(&f, mm(lo), mm(12.0), cx).unwrap().body
+            }
+        })
+    };
+    let long = || bx([-5.0; 3], [20.0, 10.0, 10.0]);
     let f = |o: [f64; 3]| at(o, Vec3::Z, Vec3::X);
     let (b, side) = match wall {
+        "cyl20" => (long(), turned([20.0, 20.0])),
+        "cyl8" => (long(), turned([8.0, 8.0])),
+        "cone" => (long(), turned([21.5, 18.5])),
         "torusz" => (
             block(),
             made(|cx| {
@@ -195,6 +212,50 @@ fn a_step_s_edge_rolls_off_a_sphere_of_8() {
             (0.7, 805.684_067_629),
             (1.0, 806.223_322_771),
             (1.5, 807.534_118_864),
+        ],
+    );
+}
+
+/// At `K` 0.3 its round ends a rounding error past its own curve's knot on the wall: refused
+/// under `Prove` (`EndSliver`) before a link's spine dropped such a knot (row `PF7288`).
+#[test]
+fn a_step_s_edge_rolls_off_a_cylinder_of_20() {
+    rolls(
+        "cyl20",
+        [
+            (0.3, 878.251_320_894),
+            (0.5, 878.421_262_626),
+            (0.7, 878.677_351_506),
+            (1.0, 879.220_807_785),
+            (1.5, 880.549_785_975),
+        ],
+    );
+}
+
+#[test]
+fn a_step_s_edge_rolls_off_a_cylinder_of_8() {
+    rolls(
+        "cyl8",
+        [
+            (0.3, 852.709_439_638),
+            (0.5, 852.878_259_693),
+            (0.7, 853.132_206_478),
+            (1.0, 853.669_962_304),
+            (1.5, 854.980_260_615),
+        ],
+    );
+}
+
+#[test]
+fn a_step_s_edge_rolls_off_a_cone() {
+    rolls(
+        "cone",
+        [
+            (0.3, 890.711_724_424),
+            (0.5, 890.880_612_849),
+            (0.7, 891.134_179_794),
+            (1.0, 891.669_838_754),
+            (1.5, 892.970_310_488),
         ],
     );
 }

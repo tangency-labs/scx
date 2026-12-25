@@ -14,8 +14,8 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
-    CenterlinePlane, LoftError, LoftRefusal, Section, centerline_crossings, loft_centerline,
-    loft_centerline_sheet, rail_through_middles, straightened,
+    CenterlinePlane, LoftError, LoftRefusal, Section, loft_centerline, loft_centerline_sheet,
+    rail_through_middles,
 };
 use scx_make::{FrameError, MakeError, Path, Piece, Refusal};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -40,6 +40,16 @@ fn unit(x: f64, y: f64, z: f64) -> UnitVec3 {
 
 fn path(pieces: &[Piece]) -> Path {
     Path::new(pieces, res()).unwrap()
+}
+
+/// [`scx_make::loft::centerline_crossings`] of a path, under no budget.
+fn centerline_crossings(
+    centerline: &Path,
+    planes: &[(Point3, UnitVec3)],
+    res: Resolution,
+) -> Result<Vec<f64>, MakeError> {
+    let mut budget = Budget::unlimited();
+    scx_make::loft::centerline_crossings(&centerline.into(), planes, res, &mut budget, &Stop::new())
 }
 
 /// The arc of radius [`R`] about the z axis from `(R, 0, 0)`, `angle` radians.
@@ -289,7 +299,14 @@ fn straightened_planes_lie_along_the_start_tangent() {
             middle: Point3::new(0.0, R, 0.0),
         },
     ];
-    let moved = straightened(&arc(FRAC_PI_2), &planes, res()).unwrap();
+    let moved = scx_make::loft::straightened(
+        &(&arc(FRAC_PI_2)).into(),
+        &planes,
+        res(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let near = |a: Vec3, b: Vec3| (a - b).length() <= 1e-12 * (1.0 + b.length());
     let o = |p: Point3| p - Point3::ORIGIN;
     assert!(
@@ -441,7 +458,7 @@ fn without_caps_the_loft_is_the_sheet_of_its_walls() {
     let solid = lofted(&sections, &arc(FRAC_PI_2)).unwrap();
     let sheet = loft_centerline_sheet(
         &sections,
-        &arc(FRAC_PI_2),
+        arc(FRAC_PI_2),
         &mut cx().cx(&Document::default()),
     )
     .unwrap();

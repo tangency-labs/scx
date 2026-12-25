@@ -12,7 +12,8 @@
 //! millimetres, like every coordinate. [`crate::validation::read`] reads them back.
 //!
 //! The values come from [`scx_mass::mass`] at the accuracy the caller asks for, and are written
-//! only where the integrator's own estimate is within it; otherwise the part is listed in
+//! only where the integrator's own estimate is within it and is a bound: a reader of the file gets
+//! the figure alone, and no word that its error is a guess. Otherwise the part is listed in
 //! [`Written::omitted`](super::Written::omitted) with the cause.
 
 use scx_brep::Brep;
@@ -42,6 +43,10 @@ pub struct Validation {
     /// As [`scx_mass::Mass::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
     /// retry (PF1222). The writer has no result body to note it on, so it is reported here.
     pub owed: Option<Owed>,
+    /// As [`scx_mass::Mass::area_owed`]: [`Owed::StripArea`] where `area_error` is no bound.
+    pub area_owed: Option<Owed>,
+    /// As [`scx_mass::Mass::gaps_proved`]: whether the errors rest on proved gaps alone.
+    pub gaps_proved: bool,
 }
 
 /// The sums of a part's bodies.
@@ -56,6 +61,7 @@ pub(crate) fn totals(
     let spec = MassSpec::new(accuracy).with_about(Point3::new(0.0, 0.0, 0.0));
     let (mut volume, mut area, mut first) = (0.0, 0.0, [0.0; 3]);
     let (mut volume_error, mut area_error, mut owed) = (0.0, 0.0, None);
+    let (mut area_owed, mut gaps_proved) = (None, true);
     for b in bodies.iter().filter(|b| b.faces().len() > 0) {
         let m = mass(b, &spec, scratch, budget, stop)?;
         volume += m.volume;
@@ -68,6 +74,8 @@ pub(crate) fn totals(
         volume_error += m.error.volume;
         area_error += m.error.area;
         owed = owed.or(m.owed);
+        area_owed = area_owed.or(m.area_owed);
+        gaps_proved &= m.gaps_proved;
     }
     let solid = volume > 0.0;
     Ok(Validation {
@@ -78,14 +86,20 @@ pub(crate) fn totals(
         volume_error,
         area_error,
         owed,
+        area_owed,
+        gaps_proved,
     })
 }
 
-/// Whether the estimate is within `accuracy` of the value: what "proved" means for a number the
-/// integrator estimates.
+/// Whether the estimate is within `accuracy` of the value, and stands for one: what "proved" means for a
+/// number the integrator estimates. Not where the area's error is no bound, or where a gap it rests
+/// on is not proved (row PF7143).
 pub(crate) fn within(v: &Validation, accuracy: RelAccuracy) -> bool {
     let a = accuracy.get();
-    v.volume.is_none_or(|x| v.volume_error <= a * x.abs()) && v.area_error <= a * v.area.abs()
+    v.area_owed.is_none()
+        && v.gaps_proved
+        && v.volume.is_none_or(|x| v.volume_error <= a * x.abs())
+        && v.area_error <= a * v.area.abs()
 }
 
 fn s(text: &str) -> Param {

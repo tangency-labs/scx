@@ -90,7 +90,13 @@ fn curves(profile: &Profile) -> Option<Vec<Curve>> {
 /// [`ops::Error::Argument`] for a profile that makes no region; the pin's extrude's error.
 pub fn make(t: &Tapered) -> ops::Result<Body> {
     let mut profile = curves(&t.profile).ok_or(ops::Error::Argument)?;
-    if matches!(t.profile, Profile::EllipseArcs { one_wall: true, .. }) {
+    let one_wall = match t.profile {
+        // its cubics are one curve, so one wall, as SolidCraft joins them
+        Profile::ClosedSpline { .. } => t.draft == 0.0,
+        Profile::EllipseArcs { one_wall, .. } => one_wall,
+        _ => false,
+    };
+    if one_wall {
         profile = vec![ops::sweep::join_profile_pieces(&profile)?];
     }
     ops::sweep::extrude(

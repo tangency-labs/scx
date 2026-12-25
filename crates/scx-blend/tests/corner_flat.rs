@@ -799,12 +799,12 @@ fn spike_plate(theta: f64, w: f64, top: f64) -> (Brep, [EdgeId; 2], f64) {
 }
 
 #[test]
-fn a_corner_pointing_into_another_arm_answers_as_before() {
+fn a_corner_pointing_into_another_arm_is_rounded_short_of_it() {
     // row PF4058: a 45 degree spike's 0.7 flat, its virtual corner 0.845 past the flat. Under
     // an arm 1.0 away the corner is clear: one round across it, the plate plus the sliver
     // less 5 r² (cot(θ/2) - (π - θ)/2). Under an arm 0.3 away the corner lies inside the arm,
-    // so the flat's deletion cannot close it: the picks are answered as before (TooLarge,
-    // naming what fits), the flat not deleted first
+    // so the flat's deletion cannot close it: the round is cut out of the body as it was (row
+    // PF7422), the same round, and the arm across the gap is not touched
     let theta = 45.0_f64.to_radians();
     let (body, [e1, e2], area) = spike_plate(theta, 0.7, 24.0);
     let got = run(&body, &r1(vec![e1, e2])).unwrap();
@@ -813,9 +813,11 @@ fn a_corner_pointing_into_another_arm_answers_as_before() {
     let depth = 0.35 / fmath::tan(theta / 2.0);
     let corner = 1.0 / fmath::tan(theta / 2.0) - (core::f64::consts::PI - theta) / 2.0;
     close(vol(&got.done.body), 5.0 * (area + 0.35 * depth - corner));
-    let (body, [e1, e2], _) = spike_plate(theta, 0.7, 24.7);
-    let got = run(&body, &r1(vec![e1, e2]));
-    assert!(matches!(got, Err(InsertError::TooLarge { .. })), "{got:?}");
+    let (body, [e1, e2], area) = spike_plate(theta, 0.7, 24.7);
+    let got = run(&body, &r1(vec![e1, e2])).unwrap();
+    sound(&got.done.body);
+    assert!(rounded(&got));
+    close(vol(&got.done.body), 5.0 * (area + 0.35 * depth - corner));
     // the corner one and two zones inside the arm: the arm's face reaches into the sliver no
     // deeper than the deletion's section tolerance (twice the resolution), which it closes
     // the corner over, so the corner builds as on main (fix round 4: two zones in at 90
@@ -1226,12 +1228,55 @@ fn a_corner_whose_flat_ends_on_curves_is_rounded_as_its_pointed_twin() {
     }
 }
 
+/// `body` within the block's 10 x 10 corner rounded 1 with no flat, extruded by itself: what a
+/// round of 1 across the flat leaves, by no blend.
+fn within_the_round(body: &Brep) -> Brep {
+    let doc = Document::default();
+    let p = Point2::new;
+    let outline = vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(10.0, 9.0)),
+        Segment::Arc {
+            centre: p(9.0, 9.0),
+            start: p(10.0, 9.0),
+            end: p(9.0, 10.0),
+            sense: Sense::Forward,
+        },
+        Segment::line(p(9.0, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    let column = made::extrude(&region, &Frame::WORLD, Span::new(mm(-1.0), mm(9.0)), &doc)
+        .unwrap()
+        .body;
+    boolean(body, &column, BooleanOp::Intersect)
+}
+
+/// The record of the flat 0.3 back at the corner (10, 10) of `body`, standing on `z` 0: an upper
+/// bound on its area, so at least the rectangle under the chord of its top edge and `above` over it,
+/// and no more than a tenth past the rectangle.
+fn flat_record_holds(body: &Brep, got: &scx_blend::Blended, above: f64) {
+    let [removed] = got.done.body.removed() else {
+        panic!("{:?}", got.done.body.removed());
+    };
+    let picked = edge_at(body, Point3::new(10.0, 9.7, 2.5));
+    let picked = body.edge(picked).unwrap();
+    let ends = [picked.start(), picked.end()].map(|v| v.point().z);
+    let rectangle = 0.3 * 2.0_f64.sqrt() * (ends[0] - ends[1]).abs();
+    assert!(
+        removed.area >= rectangle + above && removed.area < 1.1 * rectangle,
+        "{} for a rectangle of {rectangle}",
+        removed.area
+    );
+    assert!(removed.bound == 0.0, "{removed:?}");
+}
+
 #[test]
-fn a_dome_whose_pole_stands_over_the_corner_answers_as_before() {
+fn a_dome_whose_pole_stands_over_the_corner_is_rounded() {
     // a sphere dome whose pole stands over the virtual corner: the deletion's face carried
     // over the sliver would run through the pole, which it cannot bound (a PoleNeedsEdge
-    // defect), so the read declines and the picks answer as on main, never a FlatCorner
-    // defect (row PF4148)
+    // defect), so the read declines (row PF4148) and the round is cut out of the body as it
+    // was (row PF7422)
     let body = domed(0.3, 20.0, None, [10.0, 10.0]);
     let at = |x: f64, y: f64| edge_at(&body, Point3::new(x, y, 2.5));
     let got = run(
@@ -1242,11 +1287,16 @@ fn a_dome_whose_pole_stands_over_the_corner_answers_as_before() {
             Section::Circle,
         ),
     );
-    assert!(
-        !matches!(got, Err(InsertError::FlatCorner { .. })),
-        "{got:?}"
-    );
-    assert!(got.as_ref().map_or(true, |g| !rounded(g)), "{got:?}");
+    let got = got.unwrap();
+    sound(&got.done.body);
+    assert!(rounded(&got));
+    close(vol(&got.done.body), vol(&within_the_round(&body)));
+    // over the middle half of the flat's width the sphere stands above the chord: at its ends
+    // sqrt(400 - 0.09), there sqrt(400 - 0.05625) or more, both less 15
+    let above = (400.0_f64 - 0.05625).sqrt() - (400.0_f64 - 0.09).sqrt();
+    let above = 0.15 * 2.0_f64.sqrt() * above;
+    assert!(above > 1.7e-4, "{above}");
+    flat_record_holds(&body, &got, above);
 }
 
 /// The 10 x 10 corner block cut back 0.3, up to `z` 8, with a coin of radius `rho` and
@@ -1366,11 +1416,11 @@ fn rev_domed() -> Brep {
 }
 
 #[test]
-fn a_revolved_dome_whose_pole_stands_over_the_corner_answers_as_before() {
+fn a_revolved_dome_whose_pole_stands_over_the_corner_is_rounded() {
     // row PF4237: a procedural revolution's pole (its generator's end on the axis) over the
     // virtual corner is a pole as a sphere's is (`Surface::pole_lines`): the deletion's face
-    // carried over the sliver would run through it, so the read declines and the picks
-    // answer as before, never a FlatCorner refusal or defect. Today the end-face read
+    // carried over the sliver would run through it, so the read declines and the round is
+    // cut out of the body as it was (row PF7422). Today the end-face read
     // declines it first (a curved end face not read in closed form is taken as a trough), so
     // this guards the class for when that read learns procedural faces
     let body = rev_domed();
@@ -1388,9 +1438,10 @@ fn a_revolved_dome_whose_pole_stands_over_the_corner_answers_as_before() {
             Section::Circle,
         ),
     );
-    assert!(
-        !matches!(got, Err(InsertError::FlatCorner { .. })),
-        "{got:?}"
-    );
-    assert!(got.as_ref().map_or(true, |g| !rounded(g)), "{got:?}");
+    let got = got.unwrap();
+    sound(&got.done.body);
+    assert!(rounded(&got));
+    close(vol(&got.done.body), vol(&within_the_round(&body)));
+    // the dome falls away from its pole on every side: its top edge is over the chord
+    flat_record_holds(&body, &got, 0.0);
 }

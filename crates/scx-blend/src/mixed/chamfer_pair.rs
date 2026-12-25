@@ -830,6 +830,7 @@ pub(crate) fn on_planes(
         // the flat body's answer stands: its own reading decides the corner there
         replaces: true,
         with: with.into_iter().collect(),
+        repairs: Vec::new(),
     }))
 }
 

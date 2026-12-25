@@ -18,7 +18,7 @@
 //! surface's quarter arcs ([`Arcs`]), so no offset is needed. The frame's angle 0 (a band with
 //! nothing blocked) is then the surface's `u = 0`, where its form starts, instead of an
 //! arbitrary direction.
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_curve::arcs::Arcs;
 use scx_num::certified::gamma;
 use scx_num::fmath;
@@ -65,6 +65,38 @@ pub(super) struct Piece {
     /// The angles of its ends (the first and last control points, on the curve) in the order
     /// the loop runs through it.
     pub(super) ends: [f64; 2],
+    /// The heights of its ends along the axis, in the same order.
+    pub(super) levels: [f64; 2],
+    /// How far its control polygon's angle runs to and fro, at least as far as the piece's own
+    /// (its weights are positive, so no half plane from the axis meets the piece more often
+    /// than the polygon).
+    pub(super) travel: f64,
+}
+
+/// What a loop sweeps about an axis, followed once round ([`sweep`]).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Sweep {
+    /// Whole turns about the axis, anticlockwise.
+    pub(super) turns: i64,
+    /// The area it encloses in the angle about the axis and the height along it.
+    pub(super) area: f64,
+    /// The most `area` is off by.
+    pub(super) error: f64,
+}
+
+impl Sweep {
+    /// Which ends of the axis, first the one it points to, the region of a sphere about a point of
+    /// it on the left of the loop (about the outward normal) certainly holds. A loop that runs
+    /// round the axis has one end on its left; one that does not has both there or neither, both
+    /// where it runs clockwise. `None` where the area it encloses does not tell.
+    pub(super) fn ends_held(&self) -> Option<[bool; 2]> {
+        match self.turns {
+            0 => (self.area.abs() > self.error).then_some([self.area < 0.0; 2]),
+            1 => Some([true, false]),
+            -1 => Some([false, true]),
+            _ => None,
+        }
+    }
 }
 
 /// How a monotone piece's angle meets the angle of a seam ([`Perpendicular::meet`]).
@@ -130,6 +162,12 @@ impl Perpendicular {
         (p - self.origin).dot(self.x.cross(self.y))
     }
 
+    /// `p` from its foot on the axis.
+    pub(super) fn radial(&self, p: Point3) -> Vec3 {
+        let d = p - self.origin;
+        self.x * d.dot(self.x) + self.y * d.dot(self.y)
+    }
+
     /// `p`'s distance from the axis.
     pub(super) fn off_axis(&self, p: Point3) -> f64 {
         let d = p - self.origin;
@@ -154,6 +192,8 @@ impl Perpendicular {
                 on,
                 heights: [f64::NEG_INFINITY, f64::INFINITY],
                 ends: [0.0, TAU],
+                levels: [f64::NEG_INFINITY, f64::INFINITY],
+                travel: f64::INFINITY,
             }]
         };
         let Some(form) = form else {
@@ -210,6 +250,7 @@ impl Perpendicular {
             let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
                 return whole([d.min(), d.max()]);
             };
+            let angles: Vec<f64> = points.iter().map(|&p| self.angle(p)).collect();
             out.push(Piece {
                 arc,
                 pad,
@@ -217,6 +258,12 @@ impl Perpendicular {
                 on: [s, t],
                 heights,
                 ends: [self.angle(first), self.angle(last)],
+                levels: [self.height(first), self.height(last)],
+                travel: angles
+                    .iter()
+                    .zip(angles.iter().skip(1))
+                    .map(|(a, b)| wrap(b - a).abs())
+                    .sum(),
             });
         }
         out
@@ -393,10 +440,11 @@ impl Piece {
 
     /// The piece run the other way along its loop (a use against its edge).
     pub(super) fn reversed(self) -> Self {
-        let [a, b] = self.ends;
+        let ([a, b], [from, to]) = (self.ends, self.levels);
         Self {
             runs: self.runs.map(|r| -r),
             ends: [b, a],
+            levels: [to, from],
             ..self
         }
     }
@@ -517,6 +565,49 @@ pub(super) fn winds(pieces: &[Piece]) -> bool {
         (lo, hi) = (lo.min(at), hi.max(at));
     }
     hi - lo > TAU * (1.0 + TURN_ROUNDING)
+}
+
+/// What a closed loop of `pieces` (in its order) sweeps about the axis: its whole turns, and the
+/// area `-∮ h dθ` it encloses in the angle `θ` about the axis and the height `h` along it, with
+/// the most that can be off by (the pin's `Assembly::sweep`). On a surface whose normal points
+/// away from the axis the area is positive for a loop that runs anticlockwise about that normal.
+///
+/// A piece's angle changes by what its ends' does (it is under half a turn wide), it runs to and
+/// fro no farther than [`Piece::travel`], and `h` strays from the middle of its hull's heights
+/// by half their range at most: `∮ h dθ` over it is that middle times the change, to within half
+/// the range times the travel. A join from one piece to the next (a gap within the tolerance, or
+/// a seam passed over) is a piece of two points. `tol` along the loop is part of the error, as
+/// is rounding.
+///
+/// `None` for no pieces, a piece with no arc of its own, or a join of more than a quarter turn:
+/// half a turn could be either way round.
+pub(super) fn sweep(pieces: &[Piece], tol: f64) -> Option<Sweep> {
+    let (mut turned, mut area, mut error) = (0.0f64, 0.0f64, 0.0f64);
+    let mut follow = |change: f64, travel: f64, [lo, hi]: [f64; 2]| {
+        turned += change;
+        area -= 0.5 * (lo + hi) * change;
+        error +=
+            (0.5 * (hi - lo) + tol) * travel + gamma(16) * lo.abs().max(hi.abs()) * (PI + travel);
+    };
+    let last = pieces.last()?;
+    let (mut angle, mut level) = (last.ends[1], last.levels[1]);
+    for p in pieces {
+        let ([a, b], [from, to]) = (p.ends, p.levels);
+        let join = wrap(a - angle);
+        let own = p.arc[1] - p.arc[0] < PI;
+        if !own || join.is_nan() || join.abs() > FRAC_PI_2 {
+            return None;
+        }
+        follow(join, join.abs(), [level.min(from), level.max(from)]);
+        follow(wrap(b - a), p.travel, p.heights);
+        (angle, level) = (b, to);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    (turned.is_finite() && area.is_finite() && error.is_finite()).then_some(Sweep {
+        turns: (turned / TAU).round() as i64,
+        area,
+        error,
+    })
 }
 
 /// How many whole turns a closed loop of `pieces` (in its order) makes round the axis,

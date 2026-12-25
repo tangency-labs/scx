@@ -3,3 +3,5 @@ offsets/thicken-18261fafe24c PF4399 (SD436): thicken in 0.1 takes 8.1 s in relea
 offsets/shell-92dd7dc04e5f PF4399 (SD436): shell -12 takes 4.5 s in release at 3fb7789d, 530 ms when captured (c9b77dc407)
 blends/blend_with-edc6f5e1f6cf PF4400: refused trace_too_tight when captured; builds at 3fb7789d, where SolidCraft's test expects the refusal
 blends/blend_with-98de6cd4ba0f PF7217: refused blend_breaks_through when captured; opens the cavity since, as the pin does from #34856 (its test is gone there)
+blends/blend_with-f4a650a6f2df PF1992: refused blend_bands_cross when captured; a chamfer held to its distances leaves the two bands apart, so it builds and passes the Full check
+blends/blend_with-f7f548dbbf95 PF1992: refused trace_too_tight when captured; no chamfer of 4 fits that corner by the held law either, and it is unsupported blend_unrolled now

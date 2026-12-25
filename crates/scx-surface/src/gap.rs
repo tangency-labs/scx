@@ -63,7 +63,7 @@
 //! | `curve_gap::curve_face_gap_bound` (ops' `GapCurve` wrapper) | [`curve_surface_gap`] on a [`Curve`] directly |
 //! | none: vertex distances are sampled in the checker | [`vertex_curve_gap`] |
 //! | none: curve-to-curve distance (the stitcher's pairing) by samples | [`curve_curve_gap`]: the one-sided Hausdorff distance, bracketed |
-//! | `seam_bound::seam_angle_enclosure`, `_within`, `_lower_bound`: a seam's largest normal angle | [`seam_angle`]: a bracket, `Aim::Against` for `_within`, the bracket's lower end for `_lower_bound` ([`seam`]) |
+//! | `seam_bound::seam_angle_enclosure`, `_within`, `_lower_bound`: a seam's largest normal angle | [`seam_angle`]: a bracket, [`seam_proved_within`] for `_within`, the bracket's lower end for `_lower_bound` ([`seam`]) |
 //! | `MAX_PIECES = 1 << 15`, `MAX_PATCHES = 4096` | the caller's [`Budget`]: one unit per point evaluated |
 //!
 //! **A NURBS surface** (77 FT4, [`nurbs`]): the same search, a piece's bound through the
@@ -169,8 +169,10 @@ pub enum Aim {
     Against(f64),
     /// As [`Aim::Against`], or when the bracket still straddles the allowance but is at
     /// most `width` wide: the gap is then the allowance to within `width`, and the caller
-    /// reads [`Bracket::exceeds`] as `None` (74 §28). `allowance` finite and not negative,
-    /// `width` finite and above zero.
+    /// reads [`Bracket::exceeds`] as `None` (74 §28). Where the points themselves are read no
+    /// finer than `width` it may end on [`Short::Precision`] instead, the bracket reached
+    /// straddling the allowance. `allowance` finite and not negative, `width` finite and above
+    /// zero.
     Decide {
         /// The allowance.
         allowance: f64,
@@ -756,6 +758,15 @@ struct Search<F: Field> {
     held: Option<Held>,
 }
 
+/// The work past which a search for [`Aim::Against`] is asked, each time its work has doubled,
+/// whether its bracket still narrows ([`Search::run`], row PF7383).
+const LONG: u64 = 1 << 16;
+
+/// The least extra work a search held by a point's own upper end is given to find a witness
+/// ([`Search::run`], row PF7383), in budget units: far more cuts than a peak past the allowance
+/// needs, each halving the piece it lies in.
+const WITNESS: u64 = 1 << 12;
+
 /// A carried run's guard ([`staged`], row PF3550): each time the work since the search
 /// began has doubled, the bracket must be narrower than it was the last time, else the run
 /// ends [`Short::Precision`]. A bracket held by its points' own enclosures (a NURBS point's
@@ -900,6 +911,9 @@ impl<F: Field> Search<F> {
         } = self;
         // a further aim's allowance is its own
         *held_since = None;
+        let mut by_point: Option<Held> = None;
+        let mut long = LONG;
+        let mut last = f64::INFINITY;
         loop {
             let top = heap
                 .peek()
@@ -951,6 +965,64 @@ impl<F: Field> Search<F> {
                 let used = budget.used();
                 n.width = now.width();
                 n.next = used.saturating_add((used - n.began).max(1));
+            }
+            // An allowance rounding cannot reach (row PF7383: a seam's touch 2e-15 past a wall,
+            // asked against the 7e-14 two copies may differ by): the search has to end on it.
+            // A point's own upper end past the allowance holds the bracket's there for good, so
+            // only a witness can meet the aim: none is left where no piece is bounded past the
+            // allowance, else it is looked for while the bounds close on it, as under `stuck`
+            // below, whose own rule runs as it did. And a search that long has cut its largest
+            // pieces, whichever hold it: one whose bracket is not a quarter narrower for twice
+            // the work is stopped as too slow, at its rounding or not.
+            // perf: no work of its own; the first ends after about `WITNESS` units more, the
+            // second within twice the work at which the bracket stopped, `LONG` at least.
+            // [`Aim::Decide`] is held the same way where a point's own bracket is wider than the
+            // width asked (row PF8341: a line half the zone off a net, its points read to 2e-10
+            // and asked to 5e-12): such a point keeps the bracket straddling and wide until a
+            // lower end comes past the allowance, or to within the width of that point's upper
+            // end. perf: such a search ran on to the budget, for good where that has no limit; it
+            // ends after `WITNESS` units more, twice that where it is still closing.
+            let past = match aim {
+                Aim::Against(a) => Some(a),
+                Aim::Decide { allowance, width } => {
+                    let near = round_down(*upper_pts - width);
+                    (lower.0 < near).then(|| allowance.min(near))
+                }
+                Aim::Width(_) | Aim::Bound { .. } => None,
+            };
+            if let Some(a) = past {
+                let used = budget.used();
+                let held = match aim {
+                    Aim::Decide { allowance, .. } => *upper_pts > allowance,
+                    _ => *upper_pts > a,
+                };
+                if held {
+                    let over = largest - a;
+                    let slow = match by_point {
+                        None => false,
+                        Some(h) if used < h.next => false,
+                        Some(h) => !(over.is_finite() && over <= 0.5 * h.over),
+                    };
+                    if largest <= a || slow {
+                        return Err(undecided(Short::Precision));
+                    }
+                    if by_point.is_none_or(|h| used >= h.next) {
+                        let more = used.saturating_sub(*began).max(WITNESS);
+                        by_point = Some(Held {
+                            next: used.saturating_add(more),
+                            over,
+                        });
+                    }
+                }
+                let spent = used.saturating_sub(*began);
+                if matches!(aim, Aim::Against(_)) && spent >= long {
+                    let width = now.width();
+                    if !(width.is_finite() && width <= 0.75 * last) {
+                        return Err(undecided(Short::Precision));
+                    }
+                    last = width;
+                    long = spent.saturating_mul(2);
+                }
             }
             // Where no piece left is bounded above `stuck`, the largest bound of a piece too
             // narrow to cut, no cut lowers the bracket's upper end: the search used to end
@@ -3469,6 +3541,14 @@ pub fn pcurve_gap_under<T, E: MarkSampled>(
 /// twice the bound, so an aim's width is asked of the net's own gap: a straddling bracket
 /// ends at most the width plus twice the bound wide (`PF1648`).
 ///
+/// The answer is proved whatever mode the surface was made in. An offset's net fitted without
+/// its proof states an estimate, twice the largest distance seen at samples
+/// ([`Procedural::pad_is_estimate`]): it is never read here. The net's gap is proved over the
+/// cells the pcurve runs through, on `budget`, and kept with the surface (row PF7877). That proof
+/// holds at the parameters of the net's box: a pcurve past an end that is no period's by a
+/// parameter's rounding is read on the end, and one further out is not read through the net. A mode
+/// that takes a use's gap from samples asks [`pcurve_gap_under`], whose answer carries its debt.
+///
 /// # Errors
 ///
 /// As [`curve_surface_gap`], but a procedural surface is never [`GapError::Procedural`].
@@ -3520,6 +3600,27 @@ fn gap_over(
             return analytic_gap(surface, pcurve, curve, (lo, hi), aim, budget, stop);
         }
     };
+    // A net fitted without its proof states an estimate: its gap is proved where the pcurve
+    // runs, whatever the mode (row PF7877).
+    let pad = match (pad, surface) {
+        (Some(pad), Surface::Procedural(p)) => {
+            let open = |why| GapError::Undecided {
+                reached: Bracket {
+                    lower: 0.0,
+                    upper: f64::INFINITY,
+                },
+                why,
+            };
+            let pad = pad
+                .proved(p, pcurve, (lo, hi), budget, stop)
+                .map_err(open)?;
+            if pad.bound == f64::INFINITY {
+                return Err(open(Short::Precision));
+            }
+            Some(pad)
+        }
+        (pad, _) => pad,
+    };
     // Through a net within its bound, a bracket is never narrower than twice the bound:
     // the width asked is the net's own gap's ([`Aim::widened`], `PF1648`).
     let aim = match pad {
@@ -3556,7 +3657,8 @@ fn gap_over(
         },
     };
     let cells = compose::PcurveOnCells(&field);
-    if cells.composes() {
+    // One parameter has no piece to compose: the search reads the point (row PF7877).
+    if lo < hi && cells.composes() {
         // A plane's chart of a NURBS curve is a polynomial only inside the curve's spans.
         if let Curve2::OnChart(o) = pcurve
             && let Some(Curve::Nurbs(c)) = compose::on_plane(o)
@@ -3744,6 +3846,31 @@ pub fn pcurve_gap_route(
     })
 }
 
+/// What [`pcurve_edge_gap`] has to prove of `surface` before it reads a pcurve's gap over `over`
+/// through a net that states an estimate ([`Procedural::pad_is_estimate`]): the proved distance of
+/// the net from the surface along the pcurve, at the parameters of it that lie in the net's box
+/// or a whole number of shared periods from it (mm, infinite where none is proved), and the budget
+/// units the proof is charged. Nothing is said of a part of the pcurve past the box. An `over` of
+/// one parameter is that point. `None` where the gap is not read so. For a caller that sizes its
+/// budget by the search alone, or reads how wide a bracket through the net must stay
+/// (row PF7877). The proof is kept with the surface, so asking first costs nothing twice.
+// perf: 37M instructions a cell of the net on PF7071's 12 x 12 sheet, once a cell
+#[must_use]
+pub fn pcurve_net_proof(surface: &Surface, pcurve: &Curve2, over: &Extent1d) -> Option<(f64, u64)> {
+    let Surface::Procedural(p) = surface else {
+        return None;
+    };
+    if !p.pad_is_estimate() {
+        return None;
+    }
+    let range = range(over).ok()?;
+    let mut budget = Budget::unlimited();
+    let pad = nurbs::NetPad::of(p)
+        .proved(p, pcurve, range, &mut budget, &Stop::new())
+        .map_or(f64::INFINITY, |pad| pad.bound);
+    Some((pad, budget.used()))
+}
+
 /// A route of [`pcurve_edge_gap`] ([`GapRoute`]), with what it reads by. One lives for one
 /// call, on the stack, so its field is not boxed.
 #[allow(clippy::large_enum_variant)]
@@ -3904,6 +4031,8 @@ pub(crate) fn point_point_gap(a: Point3, b: Point3) -> Result<Bracket, GapError>
 /// allowance never reads a point's lower end that low (row PF5215).
 #[derive(Clone, Copy, Debug)]
 struct Ask {
+    /// An explicit width below the rounding floor of an inner search.
+    fine_point: bool,
     width: f64,
     allowance: Option<f64>,
     enough: Option<f64>,
@@ -3913,6 +4042,7 @@ impl Ask {
     /// Narrowed to `width`, but a bracket whose upper end is at most `enough` ends at once.
     const fn enough(width: f64, enough: Option<f64>) -> Self {
         Self {
+            fine_point: false,
             width,
             allowance: None,
             enough,
@@ -3945,6 +4075,7 @@ impl Ask {
 /// The nearest distance from the points of a box `p` to `curve` over its parameters, as
 /// `sup -d`: a mark is the parameter, so the nearest's place comes back with it.
 struct Nearest<'a> {
+    fine_point: bool,
     p: [Ivl; 3],
     curve: &'a Curve,
 }
@@ -3970,13 +4101,26 @@ impl Field for Nearest<'_> {
 
     fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, f64), Short> {
         budget.charge(1).map_err(Short::Exhausted)?;
-        let (q, d) = self.q(Ivl::from(t));
+        // Only the value enters the chord at an endpoint. The jet on
+        // the open piece still bounds its second derivative. Rounding a
+        // distant spline in world coordinates here can keep every child
+        // wider than the requested bracket, even at a single parameter.
+        let (lower, d) = if self.fine_point
+            && let Curve::Nurbs(n) = self.curve
+        {
+            let e = sub3(n.point_enclosed_at(t, Approach::Above), self.p);
+            let [x, y, z] = e;
+            ((x.square() + y.square() + z.square()).lo, norm(e))
+        } else {
+            let (q, d) = self.q(Ivl::from(t));
+            (q.f.lo, d)
+        };
         Ok((
             Bracket {
                 lower: -d.hi,
                 upper: -d.lo.max(0.0),
             },
-            q.f.lo,
+            lower,
         ))
     }
 
@@ -4011,8 +4155,57 @@ impl Nearest<'_> {
             0.0
         };
         let low = by_chord.max(di.lo);
+        let m = a + (b - a) / 2.0;
+        let low = if m > a && m < b {
+            low
+        } else {
+            low.max(self.span_below(a, b))
+        };
         if low.is_nan() { 0.0 } else { -low }
     }
+
+    /// A lower bound on `d` over `[a, b]`, no float between them, read off the box of the control
+    /// points where that is a whole span of the curve; zero elsewhere. A curve trimmed a rounding
+    /// from a knot keeps a span that wide, whose jets are divided by the width: it was bounded by
+    /// zero for good, and a point 1 mm off the curve ended undecided (row PF8409). A piece cut
+    /// down to one rounding of a wider span is left at its jets' bound: the search has reached
+    /// its rounding there and ends on it ([`Search::run`]), where a better bound for that piece
+    /// alone had it cut every other piece as far.
+    fn span_below(&self, a: f64, b: f64) -> f64 {
+        let Curve::Nurbs(n) = self.curve else {
+            return 0.0;
+        };
+        let ends = n.domain();
+        if !(a >= ends.min() && a < ends.max()) {
+            return 0.0;
+        }
+        let Ok(s) = n.knot_vector().span(a, Approach::Above) else {
+            return 0.0;
+        };
+        if n.knots().get(s..=s + 1) != Some(&[a, b][..]) {
+            return 0.0;
+        }
+        hull_box(n, s).map_or(0.0, |hull| box_below(&self.p, &hull, false))
+    }
+}
+
+/// A box that holds the curve over span `s`, read either way: from its control points, and from
+/// its stored numerators over their weights ([`NurbsCurve::numerators_off`]). Each numerator over
+/// its positive weight is enclosed outward, so the box holds at any weight: a numerator that
+/// underflowed is far from its control point, by more than the rounding [`box_below`] allows a
+/// `rational` curve. `None` for an index the curve has no span at.
+fn hull_box(n: &NurbsCurve<3>, s: usize) -> Option<SpanBox<3>> {
+    let mut hull = span_box(n, s);
+    let (Some(weighted), Some(weights)) = (n.weighted_points(), n.weights()) else {
+        return Some(hull);
+    };
+    let local = s.checked_sub(n.degree())?..=s;
+    for (h, &w) in weighted.get(local.clone())?.iter().zip(weights.get(local)?) {
+        let q = h.map(|x| Ivl::from(x) / Ivl::from(w));
+        hull.add_point(&q.map(|c| c.lo));
+        hull.add_point(&q.map(|c| c.hi));
+    }
+    Some(hull)
 }
 
 /// The nearest distance from every point of the box `p` to `curve` over `[lo, hi]`, and the
@@ -4027,7 +4220,11 @@ fn nearest(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Bracket, f64), Short> {
-    let field = Nearest { p, curve };
+    let field = Nearest {
+        p,
+        curve,
+        fine_point: ask.fine_point,
+    };
     // A guess at the nearest parameter is one more point, not a cut: a point near the
     // nearest at once gives the bracket its lower end, which is what the search otherwise
     // halves towards (where the curves meet, that ends it), and the pieces stay the same.
@@ -4088,7 +4285,8 @@ fn nearest_from<C: AsRef<[f64]>>(
 /// whose control points' box is farther than that holds no nearer point: the search runs
 /// over the other spans alone, found by walking the curve's span tree. The foot is only a
 /// point of the search, so a poor one keeps more spans and changes no bound; `given`, a
-/// point already evaluated (a guess from the neighbours), is kept where it is nearer.
+/// point already evaluated (a guess from the neighbours), is kept where it is nearer. What of
+/// the range lies past an end of the curve is in no span's box: it is searched whole.
 fn nearest_of_many(
     field: &Nearest<'_>,
     n: &NurbsCurve<3>,
@@ -4138,7 +4336,11 @@ fn nearest_of_many(
         let (a, b) = (a.max(lo), b.min(hi));
         (a < b).then_some((a, b))
     };
+    let ends = n.domain();
     let mut runs: Vec<Vec<f64>> = Vec::new();
+    if lo < ends.min() {
+        runs.push(cuts_of(lo, hi.min(ends.min()), knots));
+    }
     // In pre-order, the left half first, so the spans kept come in order. Each node visited
     // (a box test, or a leaf's spans' box tests) charges one unit and polls `stop` (PF1434):
     // the tree of a traced curve holds up to 10^5 spans.
@@ -4168,6 +4370,13 @@ fn nearest_of_many(
                 Some(run) if run.last() == Some(&a) => run.push(b),
                 _ => runs.push(vec![a, b]),
             }
+        }
+    }
+    if hi > ends.max() {
+        let past = cuts_of(lo.max(ends.max()), hi, knots);
+        match runs.last_mut() {
+            Some(run) if run.last() == past.first() => run.extend(past.into_iter().skip(1)),
+            _ => runs.push(past),
         }
     }
     nearest_from(field, &runs, Some((at, known)), at, ask, budget, stop)
@@ -4206,11 +4415,10 @@ pub fn point_curve_gap(
     let aim = aim.check()?;
     let r = range(over)?;
     let p = [Ivl::from(point.x), Ivl::from(point.y), Ivl::from(point.z)];
+    let scale = point.x.abs().max(point.y.abs()).max(point.z.abs());
     let width = match aim {
         Aim::Width(w) => w,
-        Aim::Against(_) | Aim::Decide { .. } | Aim::Bound { .. } => {
-            aim.inner(point.x.abs().max(point.y.abs()).max(point.z.abs()))
-        }
+        Aim::Against(_) | Aim::Decide { .. } | Aim::Bound { .. } => aim.inner(scale),
     };
     let undecided = |reached, why| GapError::Undecided { reached, why };
     if matches!(curve, Curve::Line(_)) {
@@ -4235,8 +4443,23 @@ pub fn point_curve_gap(
         Aim::Decide { allowance, .. } => Some(allowance),
         Aim::Width(_) | Aim::Against(_) | Aim::Bound { .. } => None,
     };
+    // The search measures to the curve of the control points, as the piece bounds read it: the
+    // stored curve is at most `off` from that, so its distance is within `off` of the one found.
+    let off = match curve {
+        Curve::Nurbs(n) => n.numerators_off(r.0, r.1),
+        _ => 0.0,
+    };
+    let left = round_down(width - 2.0 * off);
+    let search = match aim {
+        Aim::Width(_) if off > 0.0 && left > 0.0 => left,
+        _ => width,
+    };
+    // Only a direct width request can ask for more than the working
+    // precision at this placement. Keep the same endpoint arithmetic
+    // for decisions and curve pairs as for their piece bounds.
     let ask = Ask {
-        width,
+        fine_point: width < point_floor(scale),
+        width: search,
         allowance,
         enough: None,
     };
@@ -4249,6 +4472,14 @@ pub fn point_curve_gap(
             why,
         )
     })?;
+    let b = if off > 0.0 {
+        Bracket {
+            lower: round_down(b.lower - off).max(0.0),
+            upper: round_up(b.upper + off),
+        }
+    } else {
+        b
+    };
     if aim.met(b) {
         Ok(b)
     } else {
@@ -5412,6 +5643,38 @@ pub fn seam_angle(
     ))
 }
 
+/// Whether the proof in [`seam_angle`] establishes that the largest acute
+/// angle is at most `limit` radians. A negative answer does not certify a
+/// crease. Use [`seam_angle`] when a witness to exceeding the limit matters.
+///
+/// # Errors
+///
+/// As [`seam_angle`] with [`Aim::Against`], including cancellation and
+/// exhaustion. An inconclusive initial point bound gives `Ok(false)`.
+pub fn seam_proved_within(
+    curve: &Curve,
+    over: &Extent1d,
+    sides: [&NurbsSurface<3>; 2],
+    limit: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GapError> {
+    let aim = Aim::Against(limit).check()?;
+    let (lo, hi) = range(over)?;
+    let field = seam::Seam::new(curve, sides, aim.fine());
+    let cuts = cuts_of(lo, hi, &knots3(curve));
+    let mut search = Search::start(&field, &[cuts], None, budget, stop)?;
+    // A station is evaluated once and the bracket's upper end is never under the largest of
+    // the stations' ([`Search::run`]), whichever station holds it: once that is past the
+    // limit no cut can end the search with the angle proved within it.
+    // perf: a nearly collapsed end of a blend otherwise keeps the search cutting for a
+    // counterexample that the caller never uses.
+    if search.upper_pts > limit {
+        return Ok(false);
+    }
+    Ok(search.run(aim, budget, stop)?.0.exceeds(limit) == Some(false))
+}
+
 pub use sheet::{CellPlace, Region, SheetGap, WholeCell, sheet_surface_gap};
 
 pub use sampled::{
@@ -5425,6 +5688,9 @@ mod nurbs;
 mod sampled;
 mod seam;
 mod sheet;
+mod whole_turn;
+
+pub use whole_turn::{conic_off_wall, wave_gap};
 
 #[cfg(test)]
 mod tests;

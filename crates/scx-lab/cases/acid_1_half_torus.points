@@ -1,0 +1,165 @@
+points 1
+pin c72e97cac7
+
+point notch_rounds
+  note The smallest body scx refused before PF7686: notch and rim rounds, void closed. Derived volume 4350.647, allowance 0.3 (the round's run round the notch is left out).
+  mode sample
+  param boss none
+  param notch yes
+  param nurbs off
+  param rounds yes
+  param wall 0.6
+  pin {"area":14502.15354704362,"edges":38,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":4350.598107474313}
+  expect match
+
+point boss_notch_rounds
+  note The acid test's stage 5: boss, notch and rounds, open at the boss's end. Derived volume 4355.072, allowance 0.3 (the round's run round the notch is left out).
+  mode sample
+  param boss seam
+  param notch yes
+  param nurbs off
+  param rounds yes
+  param wall 0.6
+  pin {"area":14518.22279349478,"edges":44,"faces":18,"outcome":"valid","rank":4,"vertices":29,"volume":4355.023040726889}
+  expect match
+
+point boss_45_notch_rounds
+  note As boss_notch_rounds with the boss turned 45 degrees off the plane y 0: its place plays no part. Derived volume 4355.072, allowance 0.3.
+  mode sample
+  param boss 45_deg
+  param notch yes
+  param nurbs off
+  param rounds yes
+  param wall 0.6
+  pin {"area":14518.22279349478,"edges":44,"faces":18,"outcome":"valid","rank":4,"vertices":29,"volume":4355.023040726889}
+  expect match
+
+point rounds
+  note Control: the rim rounds and no notch, void closed. Derived volume 4350.694.
+  mode sample
+  param boss none
+  param notch no
+  param nurbs off
+  param rounds yes
+  param wall 0.6
+  pin {"area":14502.314585371063,"edges":14,"faces":8,"outcome":"valid","rank":4,"vertices":8,"volume":4350.694375611319}
+  expect match
+
+point rounds_nurbs
+  note NURBS twin of rounds. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: the rim rounds and no notch, void closed. Derived volume 4350.694.
+  row PF7833
+  mode sample
+  param boss none
+  param notch no
+  param nurbs on
+  param rounds yes
+  param wall 0.6
+  pin {"area":14502.314585370976,"edges":14,"faces":8,"outcome":"valid","rank":4,"vertices":8,"volume":4350.694375611299}
+  expect known
+  scx {"area":null,"kind":"refused","name":"offset_local","node":4,"outcome":"offset_local","rank":0,"volume":null}
+  twin scx PF7833 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point boss_rounds
+  note Control: boss and rim rounds, no notch. Derived volume 4355.119.
+  mode sample
+  param boss seam
+  param notch no
+  param nurbs off
+  param rounds yes
+  param wall 0.6
+  pin {"area":14518.383831794172,"edges":20,"faces":11,"outcome":"valid","rank":4,"vertices":12,"volume":4355.119308863898}
+  expect match
+
+point boss_rounds_nurbs
+  note NURBS twin of boss_rounds. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: boss and rim rounds, no notch. Derived volume 4355.119.
+  row PF7833
+  mode sample
+  param boss seam
+  param notch no
+  param nurbs on
+  param rounds yes
+  param wall 0.6
+  pin {"area":14518.383831794086,"edges":20,"faces":11,"outcome":"valid","rank":4,"vertices":12,"volume":4355.119308863881}
+  expect known
+  scx {"area":null,"kind":"refused","name":"offset_local","node":6,"outcome":"offset_local","rank":0,"volume":null}
+  twin scx PF7833 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point boss_notch
+  note Control: boss and notch, no rounds. Derived volume 4412.237.
+  mode sample
+  param boss seam
+  param notch yes
+  param nurbs off
+  param rounds no
+  param wall 0.6
+  pin {"area":14705.701470883429,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":4412.236954072173}
+  expect match
+
+point boss_notch_nurbs
+  note NURBS twin of boss_notch. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: boss and notch, no rounds. Derived volume 4412.237.
+  row PF7833
+  mode sample
+  param boss seam
+  param notch yes
+  param nurbs on
+  param rounds no
+  param wall 0.6
+  pin {"area":14705.70131435449,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":4412.236954072149}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":7,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  twin scx PF7833 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point bare
+  note Control: the half torus alone, void closed. Derived volume 4407.859.
+  mode sample
+  param boss none
+  param notch no
+  param nurbs off
+  param rounds no
+  param wall 0.6
+  pin {"area":14689.549268711558,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":4407.859082151172}
+  expect match
+
+point bare_nurbs
+  note NURBS twin of bare. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: the half torus alone, void closed. Derived volume 4407.859.
+  row PF7833
+  mode sample
+  param boss none
+  param notch no
+  param nurbs on
+  param rounds no
+  param wall 0.6
+  pin {"area":14689.549268711562,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":4407.85908215114}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":3,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  twin scx PF7833 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point boss_only
+  note Control: the half torus and the boss, open at its end. Derived volume 4412.284.
+  mode sample
+  param boss seam
+  param notch no
+  param nurbs off
+  param rounds no
+  param wall 0.6
+  pin {"area":14705.618515134673,"edges":12,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":4412.284015403755}
+  expect match
+
+point boss_only_nurbs
+  note NURBS twin of boss_only. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: the half torus and the boss, open at its end. Derived volume 4412.284.
+  row PF7833
+  mode sample
+  param boss seam
+  param notch no
+  param nurbs on
+  param rounds no
+  param wall 0.6
+  pin {"area":14705.618515134673,"edges":12,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":4412.284015403725}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":5,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  twin scx PF7833 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void

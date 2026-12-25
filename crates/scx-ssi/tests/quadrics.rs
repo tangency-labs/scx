@@ -533,9 +533,11 @@ fn against_generators(
                     .abs(),
             )
     };
+    // A fitted curve states how far it may stand from the section; an exact one nothing.
+    let near = NEAR + curves.iter().map(|c| c.near.mm()).fold(0.0, f64::max);
     for c in &curves {
         for q in samples(c, 64) {
-            assert!(off(q) <= NEAR, "{name}: {q:?} off by {}", off(q));
+            assert!(off(q) <= near, "{name}: {q:?} off by {}", off(q));
             assert!(inside(a, q, 1e-7) && inside(b, q, 1e-7), "{name}: outside");
         }
         if c.contact == Contact::Transversal {
@@ -559,7 +561,7 @@ fn against_generators(
         // Near a branch point a generator's two roots are rounding-close and inexact.
         let near_branch = points.iter().any(|x| x.point.distance(q) <= 1e-4);
         assert!(
-            d <= NEAR || near_branch,
+            d <= near || near_branch,
             "{name}: generator point {q:?} {d} from the answer"
         );
     }
@@ -632,11 +634,14 @@ fn equal_cylinders_at_any_angle() {
     }
 }
 
-/// A radius apart or an axis off by half the tolerance is the same pair (its nodes); by
-/// twice the tolerance it is `General`.
+/// Equal, the pair crosses in two nodes. A radius apart or an axis off by 0.4 or 2 tolerances,
+/// the branches pass each other several micrometres apart (`2 sqrt(2 dr / s)`, 6e-3 at a `dr` of
+/// 4e-6): two curves and no node.
 #[test]
-fn equal_cylinders_across_the_tolerance() {
-    for (k, solved) in [(0.0, true), (0.4, true), (2.0, false)] {
+fn equal_cylinders_pass_each_other_by_what_they_are_apart() {
+    // The curves are read against both walls too.
+    let nodes = |a: &Side, b: &Side| against_surfaces("equal cylinders", a, b).1.len();
+    for k in [0.0, 0.4, 2.0] {
         let (a, _) = equal_cylinders(1.0, 1.1, p(0.0, 0.0, 0.0), 4.0);
         let b = cylinder(
             frame(
@@ -649,12 +654,7 @@ fn equal_cylinders_across_the_tolerance() {
             TURN,
             [-4.0, 4.0],
         );
-        let ans = solve(&a, &b);
-        assert_eq!(
-            matches!(ans, Closed::Solved(_)),
-            solved,
-            "radius {k}: {ans:?}"
-        );
+        assert_eq!(nodes(&a, &b), if k == 0.0 { 2 } else { 0 }, "radius {k}");
         // The axis moved along their common perpendicular, y.
         let b = cylinder(
             frame(
@@ -667,15 +667,7 @@ fn equal_cylinders_across_the_tolerance() {
             TURN,
             [-4.0, 4.0],
         );
-        let ans = solve(&a, &b);
-        assert_eq!(
-            matches!(ans, Closed::Solved(_)),
-            solved,
-            "offset {k}: {ans:?}"
-        );
-        if let Closed::Solved(Intersection::Pieces { points, .. }) = ans {
-            assert_eq!(points.len(), 2, "offset {k}");
-        }
+        assert_eq!(nodes(&a, &b), if k == 0.0 { 2 } else { 0 }, "offset {k}");
     }
 }
 
@@ -991,6 +983,43 @@ fn a_union_reads_a_hair_leaning_lens_as_a_crossing() {
         );
         assert!(touch(&t), "{what}: touch read no line: {t:?}");
         assert!(!touch(&c), "{what}: a crossing read as a touch line: {c:?}");
+    }
+}
+
+/// PF7021: a 45 degree chamfer past a rod's rim and the wall of a rod sunk by exactly the tolerance, which
+/// runs on past it. Read alone the two touch at the rim, their lens no deeper than the tolerance; told that
+/// the rods' walls cross ([`analytic::ThinLens::Closing`]) they are never a touch: they meet in a quartic,
+/// the general method's.
+#[test]
+fn a_chamfer_past_a_rim_that_closes_a_lens_is_no_touch() {
+    let up = |x: f64| frame(p(x, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    let chamfer = cone(up(0.0), 5.0, -FRAC_PI_4, Sense::Forward, TURN, [0.0, 1.0]);
+    let acc = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for depth in [5e-6, 1e-5] {
+        let wall = cylinder(up(10.0 - depth), 5.0, Sense::Forward, TURN, [-30.0, 50.0]);
+        for (x, y) in [(&chamfer, &wall), (&wall, &chamfer)] {
+            let read = |lens| {
+                analytic::intersect_lens(
+                    &x.surface,
+                    &x.extent,
+                    &y.surface,
+                    &y.extent,
+                    [acc, acc],
+                    res,
+                    analytic::Rims::default(),
+                    lens,
+                )
+            };
+            for alone in [analytic::ThinLens::Touch, analytic::ThinLens::Cross] {
+                let got = read(alone);
+                let touch = matches!(&got, Closed::Solved(Intersection::Pieces { curves, points })
+                    if curves.is_empty() && !points.is_empty());
+                assert!(touch, "{depth:e} {alone:?}: {got:?}");
+            }
+            let got = read(analytic::ThinLens::Closing);
+            assert_eq!(got, Closed::General, "{depth:e}");
+        }
     }
 }
 
@@ -2515,6 +2544,8 @@ fn a_sphere_tangent_to_a_ring_torus_inner_equator_crosses_there_as_a_sampled_nod
             "{:?}",
             t.nodes[n]
         );
+        // Its arms are read, not shown, and the node says so (row PF6453).
+        assert_eq!(t.nodes[n].owed, Some(scx_num::cert::Owed::NodeArmRead));
         // Four arm ends meet the node.
         let arms: usize = t
             .branches

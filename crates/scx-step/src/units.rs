@@ -9,12 +9,13 @@
 
 use scx_p21::Exchange;
 pub use scx_p21::units::{MissingUnits, UnitsFault};
-use scx_p21::units::{Units, context};
+use scx_p21::units::{UnitKind, Units, context};
 
 /// A context's distance uncertainty.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Uncertainty {
-    /// The context names none that reads as finite and positive. SP2 takes the document's
+    /// The context names none that reads as finite and positive, or only in units of their own
+    /// whose size does not read. SP2 takes the document's
     /// resolution.
     Absent,
     /// The context's `UNCERTAINTY_MEASURE_WITH_UNIT`, in millimetres: its value times the factor
@@ -53,16 +54,38 @@ pub fn resolve(
     context_id: Option<u64>,
     assume: Option<Units>,
 ) -> Result<Resolved, UnitsFault> {
+    resolve_noting(ex, context_id, assume).map(|(r, _)| r)
+}
+
+/// What a context names and [`resolve`] cannot read, for the read's warnings.
+pub(crate) struct Unreadable {
+    /// The length and plane angle units ([`scx_p21::units::Context::unreadable`]).
+    pub units: Vec<(UnitKind, u64)>,
+    /// The uncertainties ([`scx_p21::units::Context::unreadable_distances`]).
+    pub uncertainties: Vec<u64>,
+}
+
+/// [`resolve`], with what it could not read.
+pub(crate) fn resolve_noting(
+    ex: &Exchange,
+    context_id: Option<u64>,
+    assume: Option<Units>,
+) -> Result<(Resolved, Unreadable), UnitsFault> {
     let c = context_id.map_or_else(Default::default, |id| context(ex, id));
     let (units, assumed) = c.units(assume)?;
     let u = c.uncertainty(units.len);
-    Ok(Resolved {
+    let resolved = Resolved {
         units,
         assumed,
         uncertainty: u.largest.map_or(Uncertainty::Absent, Uncertainty::Stated),
         several_uncertainties: u.several,
         unknown_prefix: c.unknown_prefix,
-    })
+    };
+    let unreadable = Unreadable {
+        units: c.unreadable,
+        uncertainties: c.unreadable_distances,
+    };
+    Ok((resolved, unreadable))
 }
 
 /// Whether `units` can be assumed: both factors finite and positive.

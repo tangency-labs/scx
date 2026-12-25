@@ -125,11 +125,13 @@ fn rolls_over_at_the_cusp(r: f64, pin: f64) {
         .collect();
     assert!(
         // the edge march the fold decision chose without its proof owes `FoldUnproved` (row
-        // `PF2590` (c)); the recorded rib owes `RibTangentEnd`
-        owed.iter()
-            .all(|k| [Owed::RibTangentEnd, Owed::FoldUnproved]
+        // `PF2590` (c)); the recorded rib owes `RibTangentEnd`; a ball grown from the edge owes
+        // that growth (row `PF7410`)
+        owed.iter().all(
+            |k| [Owed::RibTangentEnd, Owed::FoldUnproved, Owed::EndBallGrown]
                 .into_iter()
-                .any(|o| *k == WarningKind::Sampled { owed: o })),
+                .any(|o| *k == WarningKind::Sampled { owed: o })
+        ),
         "r{r}: {owed:?}"
     );
 }
@@ -595,7 +597,7 @@ fn the_cone_s_peg_rolls_over_at_the_cusp() {
     let got = measure(&out.done.body).unwrap();
     assert!((got.volume - 11288.786414).abs() < 1e-5, "{got:?}");
     assert!(sampled_warnings(&out.done.body).iter().all(|w| {
-        [Owed::RibTangentEnd, Owed::FoldUnproved]
+        [Owed::RibTangentEnd, Owed::FoldUnproved, Owed::EndBallGrown]
             .into_iter()
             .any(|o| w.kind == WarningKind::Sampled { owed: o })
     }));
@@ -872,8 +874,13 @@ fn the_peg_s_concave_arc_rounded_then_its_front_edge_runs_on_up_the_first_round_
         assert!((v - want).abs() < 1e-5, "r{concave}, r{front}: {v}");
         assert_eq!((b.faces().len(), b.edges().len()), (10, 23));
         // the r 2 run's trace held its box test under the rails' steps: its net is the
-        // pin's sampled fit (`TraceContraction`), as on the recorded body
-        let kinds: Vec<_> = sampled_warnings(b).into_iter().map(|w| w.kind).collect();
+        // pin's sampled fit (`TraceContraction`), as on the recorded body. Which ball a run ends
+        // on is owed besides where it was grown from the edge (row `PF7410`)
+        let grown = WarningKind::Sampled {
+            owed: Owed::EndBallGrown,
+        };
+        let mut kinds: Vec<_> = sampled_warnings(b).into_iter().map(|w| w.kind).collect();
+        kinds.retain(|k| *k != grown);
         assert_eq!(kinds.len(), owed, "r{concave}, r{front}: {kinds:?}");
         assert!(
             kinds.iter().all(|k| *k

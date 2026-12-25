@@ -2857,7 +2857,7 @@ fn an_estimate_past_the_accuracy_asked_is_listed_and_the_elements_other_figures_
         .omitted
         .iter()
         .filter_map(|(part, o)| match o {
-            scx_step::write::Omitted::Affected { record, error } => {
+            Omitted::Affected { record, error } => {
                 assert_eq!(*part, 0);
                 Some((*record, *error))
             }
@@ -2904,6 +2904,63 @@ fn an_estimate_past_the_accuracy_asked_is_listed_and_the_elements_other_figures_
         Count::WRITTEN.len(),
         "the part's counts are written"
     );
+}
+
+/// Row PF7143 (t2 1268W): the area a tolerance affects is written only where its error is a bound, as the
+/// part's own is: not of a cone's wall whose area is an estimate about the apex, nor of a cylinder's
+/// whose gaps are only sampled. The tolerance's datum references stay.
+#[test]
+fn an_affected_area_no_bound_stands_behind_is_left_out_and_listed() {
+    let mut opts = WriteOptions::default();
+    opts.validation = Some(RelAccuracy::new(1e-2).unwrap());
+    for (kind, basis, written) in [
+        (Kind::Cylinder, gap_proved(), true),
+        (Kind::Cylinder, GAP_SAMPLED, false),
+        (Kind::Cone, gap_proved(), false),
+    ] {
+        let what = format!("{} {basis:?}", kind.name());
+        let b = stood_off(kind, basis);
+        let wall = b
+            .faces()
+            .find(|f| !matches!(f.surface(), Surface::Plane(_)))
+            .unwrap()
+            .id();
+        let pmi = Pmi {
+            tolerances: vec![tol(
+                ToleranceKind::SurfaceProfile,
+                "F",
+                0.1,
+                Zone::Width,
+                None,
+                vec![],
+                vec![on(0, Item::Face(wall))],
+            )],
+            ..Pmi::default()
+        };
+        let part = Part {
+            name: "Part",
+            part_number: "",
+            revision: "",
+            bodies: vec![Body::new("Body", &b)],
+            children: Vec::new(),
+            pmi,
+        };
+        let w = run(|cx| write(&[part], 0, &opts, cx)).unwrap();
+        let listed = w.omitted.iter().any(|(_, o)| {
+            matches!(
+                o,
+                Omitted::Affected {
+                    record: Record::Tolerance(0),
+                    error: None
+                }
+            )
+        });
+        assert_eq!(listed, !written, "{what}: {:?}", w.omitted);
+        let figures = elements::stated(&w.clone().into_parts().0.exchange);
+        assert_eq!(figures.len(), 1, "{what}: {figures:?}");
+        assert_eq!(figures[0].area.is_some(), written, "{what}: {figures:?}");
+        assert!(figures[0].datum_references.is_some(), "{what}");
+    }
 }
 
 /// An assembly of two parts states its counts per part: the check reads each part's figures

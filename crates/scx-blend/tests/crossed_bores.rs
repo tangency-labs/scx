@@ -31,7 +31,9 @@
 
 use core::f64::consts::{PI, TAU};
 
-use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, Size, TraceError, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -365,4 +367,195 @@ fn equal_bores_rounded_one_display_mesh_covers_every_face() {
         rounds += usize::from(matches!(face.surface(), Surface::Procedural(_)));
     }
     assert_eq!(rounds, 4);
+}
+
+/// The chamfer of `d` on both meeting curves, seams `through` the waist or not.
+fn chamfered(rb: f64, d: f64, through: bool, proofs: Proofs) -> (Brep, Result<Brep, InsertError>) {
+    let body = bored(rb, through);
+    let ask = BlendAsk {
+        edges: between(&body),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+        section: Section::Chord,
+    };
+    let got = in_mode(proofs, |cx| {
+        blend_with(&body, &[ask], &BlendOptions::default(), cx)
+    })
+    .map(|b| b.done.body);
+    (body, got)
+}
+
+/// Row `PF7093`: bores a little apart in size, the curves where they meet chamfered `d`, and the
+/// body's volume. Beside `(±6, 0, 0)` the z bore's wall is a waist between the two curves (0.69
+/// wide at `rb` 5.99, 2.18 at 5.9) where the walls are all but tangent. The chamfer stands `d`
+/// along each wall's section square to the edge at every station (rulings D59, D70). Volumes by
+/// two derivations without a kernel, which agree within 1e-7: the flux through the ruled strip
+/// between the feet and through the walls it replaces, 2,880 stations; and the area and first
+/// moment of each section square to the edge, summed along it (docs/12
+/// `equal-chamfer-distance-held-at-one-station`, which has the pin's volumes under its law).
+const HELD: [(f64, f64, f64); 4] = [
+    (5.99, 0.2, 4_631.478_748_0),
+    (5.99, 0.23, 4_631.068_813_8),
+    (5.9, 0.7, 4_658.260_906_3),
+    (5.9, 0.73, 4_656.923_758_4),
+];
+
+/// Up to where the chamfer's line comes out through the z bore's wall at the waist it builds:
+/// no finding, no pair undecided, the volume within the part's zone over the chamfers' faces.
+fn held_to_volume(proofs: Proofs) {
+    let mut missed = Vec::new();
+    for (rb, d, want) in HELD {
+        for through in [true, false] {
+            let named = format!("rb {rb} d {d} through {through} {proofs:?}");
+            let b = match chamfered(rb, d, through, proofs).1 {
+                Ok(b) => b,
+                Err(e) => {
+                    missed.push(format!("{named}: {e}"));
+                    continue;
+                }
+            };
+            let report = in_mode(proofs, |cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+            // the one place Full leaves a pair undecided has its own test below
+            let settled = proofs == Proofs::Sample || (rb, d, through) != LEFT_OPEN;
+            if !report.list.is_empty() || (settled && !report.undecided.is_empty()) {
+                missed.push(format!("{named}: {report:?}"));
+            }
+            assert_eq!(report.class, scx_check::Class::Solid, "{named}");
+            let rel = RelAccuracy::new(1e-6).unwrap();
+            let cut: f64 = b
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+                .map(|f| {
+                    let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+                    scx_mass::face_area(f, rel, &mut scratch, &mut budget, &Stop::new())
+                        .unwrap()
+                        .value
+                })
+                .sum();
+            let (got, room) = (vol(&b), b.resolution().zone().mm() * cut);
+            if (got - want).abs() > room || cut <= 0.0 {
+                missed.push(format!("{named}: {got}, not {want} within {room}"));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+/// Where Full leaves a pair undecided under Prove: `rb`, `d`, seams `through` the waist.
+const LEFT_OPEN: (f64, f64, bool) = (5.9, 0.73, false);
+
+/// The pair is the z bore's wall and the chamfer in one face, crossing along the rail they share.
+/// The crossing's trace on the general route comes back in a chain that starts inside both faces,
+/// not on a rim or a node (`Open::Loose`), and is refused there (`SsiRefused`, `Unresolved` of
+/// size 0 at (-1.471, -5.817, 6.464)). Sizes on either side, 0.725 and 0.731, are decided.
+#[test]
+#[ignore = "PF7281: the crossing of a chamfer and its wall along their rail is left a loose end"]
+fn every_pair_of_the_held_chamfer_is_decided() {
+    let (rb, d, through) = LEFT_OPEN;
+    let b = chamfered(rb, d, through, Proofs::Prove).1.unwrap();
+    let report = in_mode(Proofs::Prove, |cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+    assert!(report.undecided.is_empty(), "{:?}", report.undecided);
+}
+
+#[test]
+fn chamfers_held_at_the_waist_have_the_sections_volume() {
+    held_to_volume(Proofs::Sample);
+}
+
+#[test]
+fn chamfers_held_at_the_waist_have_the_sections_volume_proved() {
+    held_to_volume(Proofs::Prove);
+}
+
+/// Past `limit` the chamfer's line at the waist comes out through the z bore's wall beside its
+/// foot: in the waist's section, that bore's circle and the line `x = rb`, the line from the foot
+/// then runs under the circle's tangent there (0.2309769 at `rb` 5.99, 0.7314660 at 5.9, that
+/// closed form solved). Refused there, on that wall, naming what fits. From the edge's radius of
+/// curvature at the waist, `√(36 - rb²)` (0.346266, 1.090871), the planes square to the edge fold
+/// short of the foot on the y bore's wall, and the size is refused as too large. Neither as a round off
+/// its face, though from there on the asked distance reaches past the waist's middle, nearer the
+/// other curve.
+#[test]
+fn a_chamfer_through_the_waists_wall_is_refused_there() {
+    let mut missed = Vec::new();
+    for (rb, limit, d) in [
+        (5.99, 0.230_976_9, 0.24),
+        (5.99, 0.230_976_9, 0.3),
+        (5.99, 0.230_976_9, 0.35),
+        (5.99, 0.230_976_9, 0.36),
+        (5.99, 0.230_976_9, 0.5),
+        (5.9, 0.731_466_0, 0.75),
+        (5.9, 0.731_466_0, 1.0),
+        (5.9, 0.731_466_0, 1.15),
+        (5.9, 0.731_466_0, 1.17),
+    ] {
+        let folds = d > (RA * RA - rb * rb).sqrt();
+        for (through, proofs) in [
+            (true, Proofs::Sample),
+            (true, Proofs::Prove),
+            (false, Proofs::Sample),
+            (false, Proofs::Prove),
+        ] {
+            let named = format!("rb {rb} d {d} through {through} {proofs:?}");
+            let (body, got) = chamfered(rb, d, through, proofs);
+            let (edge, t, told) = match &got {
+                Err(InsertError::Plan(PlanError::Trace {
+                    cause:
+                        TraceError::ChordCrosses {
+                            edge,
+                            face: Some(face),
+                            t,
+                            fits: Some(fits),
+                        },
+                    ..
+                })) if !folds => {
+                    let wall = body.face(*face).unwrap().surface();
+                    let on_z =
+                        matches!(wall, Surface::Cylinder(c) if (c.radius().mm() - RA).abs() < 1e-9);
+                    (*edge, *t, on_z && *fits > 0.99 * limit && *fits <= limit)
+                }
+                // the size alone, no fit named and no place
+                Err(InsertError::TooLarge {
+                    edge,
+                    fits: 0.0,
+                    site: None,
+                }) if folds => {
+                    assert!(body.edge(*edge).is_some(), "{named}");
+                    continue;
+                }
+                got => {
+                    let got = got.as_ref().map(vol).map_err(|e| format!("{e:?}"));
+                    missed.push(format!("{named}: {got:?}"));
+                    continue;
+                }
+            };
+            let scx_brep::EdgeShape::Curve { curve, .. } = body.edge(edge).unwrap().shape() else {
+                panic!("{named}: no curve");
+            };
+            let at = curve.point(t);
+            if !told || at.z.abs() > 2.0 {
+                missed.push(format!("{named}: at {at:?}, {got:?}"));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+/// One chamfer face on each meeting curve: the cube's six, the three walls and two chamfers.
+fn eleven_faces(through: bool) {
+    let b = chamfered(5.99, 0.2, through, Proofs::Sample).1.unwrap();
+    assert_eq!(b.faces().count(), 11, "through {through}");
+}
+
+#[test]
+fn a_chamfer_round_each_meeting_curve_is_one_face() {
+    eleven_faces(true);
+}
+
+/// With the seams a quarter turn from the waist the z bore's seam crosses one curve at
+/// `(0, 6, ±5.99)`, and that curve's chamfer comes back in two faces meeting along the seam's
+/// two sections (12 faces). A support's seam does not split a blend: 11 is right.
+#[test]
+#[ignore = "PF7119: a blend is split where a support's seam crosses it"]
+fn a_chamfer_across_a_bores_seam_is_one_face() {
+    eleven_faces(false);
 }

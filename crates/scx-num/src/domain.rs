@@ -33,6 +33,7 @@ use crate::consts::EPS_REL;
 use crate::extent1d::Extent1d;
 use crate::extent2d::Extent2d;
 use crate::extent3d::Extent3d;
+use crate::interval::Ivl;
 use crate::math::Point3;
 
 /// How far a model reaches: a finite, positive length that a working range must cover.
@@ -240,6 +241,26 @@ impl ParamDomain {
         } else {
             k
         })
+    }
+
+    /// `x` moved back by `turns` whole periods: each end exact where the difference is, else
+    /// rounded outward, so it holds every parameter of `x` so moved. `x` itself for no turn and in
+    /// a direction that is not periodic; the whole line where an end is not finite.
+    #[must_use]
+    pub fn turned_back(&self, x: Ivl, turns: f64) -> Ivl {
+        let Self::Periodic { period, .. } = *self else {
+            return x;
+        };
+        if turns == 0.0 {
+            return x;
+        }
+        let lo = shift(x.lo, turns, period, f64::next_down);
+        let hi = shift(x.hi, turns, period, f64::next_up);
+        if lo.is_finite() && hi.is_finite() {
+            Ivl::new(lo, hi)
+        } else {
+            Ivl::whole()
+        }
     }
 
     /// The range `[lo, hi]` of a periodic direction moved by whole periods into the one

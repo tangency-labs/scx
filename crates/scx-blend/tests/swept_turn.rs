@@ -566,8 +566,10 @@ fn a_d_boss_base_beside_an_elliptic_or_spline_wall_mitres() {
             .iter()
             .map(|w| format!("{w:?}"))
             .collect();
+        // which ball a run ends on is owed where it was grown from the edge (row PF7410)
         for w in &owed {
-            assert!(w.contains("RibTangentEnd") || w.contains("ScxRetry"), "{w}");
+            let known = ["RibTangentEnd", "ScxRetry", "EndBallGrown"];
+            assert!(known.iter().any(|k| w.contains(k)), "{w}");
         }
         assert!(owed.iter().any(|w| w.contains("ScxRetry")), "{owed:?}");
     }

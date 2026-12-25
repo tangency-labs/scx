@@ -26,7 +26,7 @@ use std::sync::Arc;
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
-use scx_check::{Class, Findings, Scope};
+use scx_check::{Class, Findings, Scope, Undecided, Why};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -155,13 +155,27 @@ fn rounded(theta: f64, gap: f64) -> f64 {
 /// The rounded rim of the post, its strip there (seven faces) or gone (six): nothing found and the
 /// closed form's volume. What the check leaves open is returned.
 fn holds(theta: f64, gap: f64, x: f64, crease: Option<f64>, stands: bool) -> usize {
+    left_open(theta, gap, x, crease, stands)
+        .iter()
+        .map(|(_, _, open)| open.len())
+        .sum()
+}
+
+/// [`holds`]'s two bodies, each with its mode and what the check leaves open on it.
+fn left_open(
+    theta: f64,
+    gap: f64,
+    x: f64,
+    crease: Option<f64>,
+    stands: bool,
+) -> Vec<(Proofs, Brep, Vec<Undecided>)> {
     let what = format!("theta {theta}, gap {gap:e}, x {x}, crease {crease:?}");
     let (plain, z) = post(theta, gap, x);
     let e = rim(&plain, x, 5.0, z);
     let mut beside = plain.edge(e).unwrap().fins().map(|f| f.face);
     let side = beside.find(|&f| matches!(plain.face(f).unwrap().surface(), Surface::Cylinder(_)));
     let body = crease.map_or_else(|| plain.clone(), |t| on_net(&plain, side.unwrap(), x, t));
-    let mut open = 0;
+    let mut open = Vec::new();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let out = round(&body, e, 1.0, proofs)
             .unwrap_or_else(|x| panic!("{what}, {proofs:?}: {x}"))
@@ -186,19 +200,67 @@ fn holds(theta: f64, gap: f64, x: f64, crease: Option<f64>, stands: bool) -> usi
             (got - want).abs() < 3e-5,
             "{what}, {proofs:?}: {got} {want}"
         );
-        open += found.undecided.len();
+        open.push((proofs, out, found.undecided));
     }
     open
 }
 
+/// Nothing is left open on the creased post with a strip of `gap`, but at `theta` 0.1 where the strip
+/// is the resolution high and the crease only narrows it: there, in each mode, at most the one pair
+/// of the strip's own two edges, at the allowance.
+fn at_most_the_limit(theta: f64, gap: f64, crease: f64) {
+    let at_limit = theta < 0.5 && gap <= 1e-5 && crease > 0.0;
+    for (proofs, body, open) in left_open(theta, gap, 0.0, Some(crease), true) {
+        let what = format!("theta {theta}, gap {gap:e}, crease {crease:e}, {proofs:?}: {open:?}");
+        // the height of an edge that runs round the wall at the strip, to twice the resolution
+        let height = |e: EdgeId| {
+            let edge = body.edge(e).unwrap();
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                panic!("{what}: no curve");
+            };
+            let heights = [0.1, 0.3, 0.5, 0.7, 0.9].map(|s| {
+                let p = curve.point(interval.min() + s * interval.length());
+                assert!((fmath::hypot(p.x, p.y) - 5.0).abs() < 1e-5, "{what}: {p:?}");
+                p.z - 1.0
+            });
+            heights.into_iter().fold(0.0, f64::max)
+        };
+        match open.as_slice() {
+            [] => {}
+            [
+                Undecided::EdgesWithinCoincidence {
+                    a,
+                    b,
+                    gap: found,
+                    why: Why::AtAllowance,
+                    ..
+                },
+            ] if at_limit => {
+                assert!(found.lower() <= gap && gap <= found.upper(), "{what}");
+                assert!(found.upper() - found.lower() < 1e-12, "{what}");
+                // the foot's edge at the bottom, the round's rail a strip above it
+                let (low, high) = (height(*a).min(height(*b)), height(*a).max(height(*b)));
+                assert!(
+                    low.abs() < 1e-9 && (high - gap).abs() < 1e-9,
+                    "{what}: {low}, {high}"
+                );
+            }
+            _ => panic!("{what}"),
+        }
+    }
+}
+
 /// The strip the round leaves on the creased post, about 1e-5 high: wider somewhere than the
-/// resolution, it stays.
+/// resolution, it stays. The crease moves the wall's first leg alone, so round the rest of the turn
+/// the strip is `gap` high: where that is the resolution itself and the crease only narrows the
+/// strip, its two edges are the resolution apart, to rounding. Whether they are further is no
+/// question the check can settle, and it may leave that pair open, at its allowance.
 #[test]
 fn a_strip_wider_than_the_resolution_somewhere_stays() {
     for theta in [0.1, 1.0] {
         for gap in [1e-5, 1.5e-5] {
             for crease in [5e-8, -5e-8] {
-                assert_eq!(holds(theta, gap, 0.0, Some(crease), true), 0);
+                at_most_the_limit(theta, gap, crease);
             }
         }
     }

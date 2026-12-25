@@ -21,10 +21,10 @@ use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, PROJECTED_GAP_WIDTH};
+use scx_brep::{Brep, Document, FaceId, PROJECTED_GAP_WIDTH};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
-use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Reads, Recorded};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
@@ -35,10 +35,11 @@ use scx_step::material::{self as material, Stated, Target};
 use scx_step::presentation::presentation;
 use scx_step::validation::{self, Quantity};
 use scx_step::write::{
-    BadColour, Body, BodyCause, Child, Colour, ContextUncertainty, FaceName, Material, Part,
-    WriteError, WriteOptions, Written, write, write_bodies,
+    BadColour, Body, BodyCause, Child, Colour, ContextUncertainty, FaceName, Material, Omitted,
+    Part, WriteError, WriteOptions, Written, write, write_bodies,
 };
 use scx_step::{Import, Note, ReadOptions, Uncertainty, import, read};
+use scx_testkit::bodies::{Kind, loose};
 
 #[path = "write/pmi.rs"]
 mod pmi;
@@ -879,6 +880,69 @@ fn a_cavity_body_has_the_volume_of_its_material_in_its_validation_properties() {
     close(area, 600.0 + 54.0, 1e-9);
     // The cavity is off centre, so the centroid moves away from it: (5*1000 - 4.5*27)/973.
     close(c[0], (5.0 * 1000.0 - 4.5 * 27.0) / 973.0, 1e-9);
+}
+
+/// A body of `kind` whose curved face's trims stand 1e-5 off its edges, each gap recorded with `basis`.
+fn stood_off(kind: Kind, basis: Basis) -> Brep {
+    let mut d = loose(kind, 0, 2, 1e-5).unwrap();
+    let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
+    for f in faces {
+        for u in (d.face_mut(f).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses) {
+            let made = u.bound.take();
+            u.bound = made.map(|r| Arc::new(Recorded { acc: r.acc, basis }));
+        }
+    }
+    d.finish(&doc()).map_err(|u| u.cause).unwrap().0
+}
+
+fn gap_proved() -> Basis {
+    Basis::Certified(Cert {
+        claim: Claim::PcurveOnSurface,
+        bound: mm(1e-5),
+        method: Method::Interval,
+        reads: Reads::NONE,
+    })
+}
+
+const GAP_SAMPLED: Basis = Basis::Sampled {
+    owed: Owed::CurveOnSurface,
+};
+
+/// Row PF7143 (t2 1268W): the file says nothing of a figure's error, so one whose error is no bound is not
+/// written: a cone's wall closed onto edges 1e-5 off it, whose area is an estimate about the apex, and a
+/// cylinder's where the gaps are only sampled. The report names them, with the figures. The same
+/// cylinder with its gaps proved states all three.
+#[test]
+fn an_area_no_bound_stands_behind_is_not_in_the_file() {
+    let mut opts = WriteOptions::default();
+    opts.validation = Some(RelAccuracy::new(1e-2).unwrap());
+    for (kind, basis, debt, gaps) in [
+        (Kind::Cylinder, gap_proved(), None, true),
+        (Kind::Cylinder, GAP_SAMPLED, None, false),
+        (Kind::Cone, gap_proved(), Some(Owed::StripArea), true),
+    ] {
+        let what = format!("{} {basis:?}", kind.name());
+        let b = stood_off(kind, basis);
+        let w = run(|cx| write_bodies("p", &[Body::new("B", &b)], &opts, cx)).unwrap();
+        let stated = validation::read(&parse(&w.clone().into_parts().0.text).unwrap().exchange);
+        let written = debt.is_none() && gaps;
+        assert_eq!(
+            stated.len(),
+            if written { 3 } else { 0 },
+            "{what}: {stated:?}"
+        );
+        let v = match (&w.validation[..], &w.omitted[..]) {
+            ([v], []) if written => v,
+            ([], [(0, Omitted::Inexact(v))]) if !written => v,
+            _ => panic!("{what}: {:?} {:?}", w.validation, w.omitted),
+        };
+        assert_eq!((v.area_owed, v.gaps_proved), (debt, gaps), "{what}");
+        // the figures themselves are within what was asked
+        assert!(
+            v.area_error <= 1e-2 * v.area && v.volume.is_some(),
+            "{what}"
+        );
+    }
 }
 
 #[test]

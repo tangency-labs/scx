@@ -183,7 +183,7 @@ fn sides(body: &Brep, edge: EdgeId) -> Option<([FaceId; 2], Across)> {
 }
 
 /// The tolerance a line is read within: a net within a thousandth of the body's zone of one.
-fn fine(body: &Brep) -> f64 {
+pub(crate) fn fine(body: &Brep) -> f64 {
     1e-3 * body.resolution().zone().mm()
 }
 

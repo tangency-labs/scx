@@ -112,7 +112,11 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim], radius: f64) -> Option<Corner> {
             else {
                 return None;
             };
-            if runs.insert(g.id(), v).is_some() || g.geometry().accuracy.is_some() {
+            // a length inside the resolution says no more than none (row PF8011)
+            if runs.insert(g.id(), v).is_some()
+                || g.accuracy()
+                    .is_some_and(|r| r.beyond(b.resolution().zone()))
+            {
                 return None;
             }
             let ray = if g.ends()[0] == v {

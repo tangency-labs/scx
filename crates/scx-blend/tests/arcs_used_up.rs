@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
+use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId, Origin, UseGeom};
@@ -57,7 +58,11 @@ fn vol(b: &Brep) -> f64 {
 
 /// The cube of half side 10 about the origin and the ball of radius `r` about `c` in common.
 fn capped(r: f64, c: [f64; 3]) -> Brep {
-    under(Proofs::Prove, |cx| {
+    capped_under(Proofs::Prove, r, c)
+}
+
+fn capped_under(proofs: Proofs, r: f64, c: [f64; 3]) -> Brep {
+    under(proofs, |cx| {
         let corner = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Z, Vec3::X).unwrap();
         let cube = scx_make::block(&corner, [mm(20.0); 3], cx).unwrap().body;
         let at = Frame::new(Point3::new(c[0], c[1], c[2]), Vec3::Z, Vec3::X).unwrap();
@@ -714,27 +719,24 @@ fn small_rounds_at_the_touch_meet_in_a_sharp_line() {
     assert!(full.list.is_empty(), "{:?}", full.list);
 }
 
-/// Where the Boolean does not cross the two tori (row PF6453: small rounds under
-/// Prove) the round is refused, naming the vertex, never the ball rolled over it.
+/// The small rounds under Prove too, and 0.05 and 0.1 under both (row PF6453): one torus's rim
+/// dips past the other beside their node, the survey seeds both its crossings there, and the arcs
+/// from the node end at them. These were refused, naming the vertex.
 #[test]
-fn a_touch_not_crossed_is_refused_there() {
+fn small_rounds_at_the_touch_are_proved() {
     let b = capped(touch(), [0.0; 3]);
-    for (s, proofs) in [
-        (0.25, Proofs::Prove),
-        (0.5, Proofs::Prove),
-        (0.75, Proofs::Prove),
+    let edges = all_of(&b);
+    for (s, truth, proofs) in [
+        (0.05, 7_720.531_023_610, Proofs::Prove),
+        (0.05, 7_720.531_023_610, Proofs::Sample),
+        (0.1, 7_720.472_053_982, Proofs::Prove),
+        (0.1, 7_720.472_053_982, Proofs::Sample),
+        (0.25, 7_720.063_541_951, Proofs::Prove),
+        (0.5, 7_718.615_190_696, Proofs::Prove),
+        (0.75, 7_716.203_484_217, Proofs::Prove),
     ] {
-        match built(&b, &[round(all_of(&b), s)], proofs) {
-            Err(InsertError::Unrolled { overflow, why }) => {
-                let Overflow::Touches { vertex: at, .. } = *overflow else {
-                    panic!("round {s}: {overflow:?}")
-                };
-                assert_eq!(why, RollWhy::TouchUncut { vertex: at });
-                assert_eq!(b.vertex(at).unwrap().edges().count(), 4);
-            }
-            Err(e) => panic!("round {s} {proofs:?}: {e}"),
-            Ok(got) => panic!("round {s} {proofs:?}: built, {}", vol(&got.done.body)),
-        }
+        let got = built(&b, &[round(edges.clone(), s)], proofs).unwrap();
+        holds(&got, truth, WITHIN, &edges, &format!("s {s} {proofs:?}"));
     }
 }
 
@@ -778,7 +780,6 @@ fn the_body_runs_through_the_touch_without_a_jump() {
 /// node where their rails meet on the ball, and whether the Boolean settles it turns on where
 /// its window ends beside it. None of these sizes was built before the rounds met in a line.
 #[test]
-#[ignore = "PF6453: the Boolean leaves the node of the two rounds' tori unresolved"]
 fn the_body_runs_through_the_touch_half_a_nanometre_above_it() {
     runs_through(5e-7, 7_712.815_767_453);
 }
@@ -870,7 +871,6 @@ fn chamfers_of_whole_circles_that_cross_meet_in_a_sharp_line() {
 }
 
 #[test]
-#[ignore = "PF6453: the Boolean leaves the two rounds' tori unresolved near a line's end"]
 fn rounds_of_whole_circles_that_cross_meet_in_a_sharp_line() {
     all_six(
         round,
@@ -880,6 +880,34 @@ fn rounds_of_whole_circles_that_cross_meet_in_a_sharp_line() {
             (13.4, 3.0, 7_339.334_376_747, 8),
             (13.4, 4.0, 7_279.454_147_986, 8),
             (14.1, 0.25, 7_706.904_656_492, 8),
+        ],
+    );
+}
+
+/// Just past the size where they begin to cross, 1.792: at the ends of a sharp line the two tori
+/// bend nearly alike, their curvatures a fiftieth of either apart (row PF6453).
+#[test]
+fn rounds_that_only_just_cross_meet_in_a_sharp_line() {
+    all_six(
+        round,
+        &[
+            (13.4, 1.805, 7_384.030_427_779, 8),
+            (13.4, 1.81, 7_383.899_902_663, 8),
+            (13.4, 1.82, 7_383.637_491_943, 8),
+            (13.4, 1.83, 7_383.373_264_205, 8),
+            (13.4, 1.85, 7_382.839_344_065, 8),
+        ],
+    );
+}
+
+/// Sizes a little further past it (row PF6453).
+#[test]
+fn rounds_a_little_past_the_first_crossing_meet_in_a_sharp_line() {
+    all_six(
+        round,
+        &[
+            (13.4, 2.1, 7_375.542_309_077, 8),
+            (13.4, 2.2, 7_372.295_872_868, 8),
         ],
     );
 }
@@ -897,7 +925,6 @@ fn blends_that_take_the_last_of_the_ball_meet_at_corners() {
 }
 
 #[test]
-#[ignore = "PF6453: the Boolean leaves the two rounds' tori unresolved near a line's end"]
 fn rounds_that_take_the_last_of_the_ball_meet_at_corners() {
     all_six(round, &[(13.4, 6.0, 7_086.889_429_541, 0)]);
 }
@@ -1001,7 +1028,6 @@ fn rounds_asked_apart_that_stand_clear_are_each_whole() {
 
 /// Two rounds of [`only_the_circles_that_cross_are_joined`], and the ball off centre.
 #[test]
-#[ignore = "PF6453: the Boolean leaves the two rounds' tori unresolved near a line's end"]
 fn only_the_rounds_that_cross_are_joined() {
     let b = capped(13.4, [0.0; 3]);
     let two: Vec<EdgeId> = arcs(&b)
@@ -1009,17 +1035,31 @@ fn only_the_rounds_that_cross_are_joined() {
         .filter(|a| a.1 == [1, 0, 0] || a.1 == [0, 0, 1])
         .map(|a| a.0)
         .collect();
+    // A circle's two arcs are one edge once its ball's seam is off them: its face names the lower.
+    let lower: Vec<EdgeId> = [[1, 0, 0], [0, 0, 1]]
+        .iter()
+        .filter_map(|n| arcs(&b).iter().filter(|a| a.1 == *n).map(|a| a.0).min())
+        .collect();
+    assert_eq!(lower.len(), 2);
+    let on = |n: [i32; 3]| {
+        arcs(&b)
+            .iter()
+            .filter(|a| a.1 == n && two.contains(&a.0))
+            .count()
+    };
+    assert_eq!((two.len(), on([1, 0, 0]), on([0, 0, 1])), (3, 2, 1));
     let off = capped(13.4, [0.5, 0.0, 0.0]);
     let all = all_of(&off);
+    assert_eq!(all.len(), 7);
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        for (b, edges, s, truth) in [
-            (&b, &two, 2.5, 7_390.926_591_121),
-            (&off, &all, 2.0, 7_362.910_425_835),
+        for (b, edges, named, s, truth) in [
+            (&b, &two, &lower, 2.5, 7_390.926_591_121),
+            (&off, &all, &all, 2.0, 7_362.910_425_835),
         ] {
             let what = format!("size {s}, {proofs:?}");
             let got = built(b, &[round(edges.clone(), s)], proofs)
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
-            holds(&got, truth, WITHIN, edges, &what);
+            holds(&got, truth, WITHIN, named, &what);
         }
     }
 }
@@ -1209,4 +1249,283 @@ fn an_off_centre_balls_seams_end_at_corners() {
             );
         }
     }
+}
+
+/// How main answers a plan the ring route does not take, by what stops the ordinary route.
+#[derive(Debug, PartialEq, Eq)]
+enum Stops {
+    CornerSolve,
+    NotPlane,
+    TooLarge,
+    ClosesToPoint,
+    Touching,
+}
+
+/// The faces of `b` as nets, its edges as they are.
+fn nets_of(b: &Brep) -> Brep {
+    let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    nurbs_twin_of(b, &all).unwrap().body
+}
+
+fn promoting(b: &Brep, ask: BlendAsk, proofs: Proofs, on: bool) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(!on);
+    blend(
+        b,
+        &[ask],
+        &mut Cx::new(&doc, &settings, &mut Scratch::new(), &Stop::new(), &NoTrace),
+    )
+}
+
+/// On nets the setting for geometry promotion chooses the route (rows PF6508, PF6451, PF6194).
+/// With it on, a ball's net is its ball and a cube face's its plane, read so once by certificate,
+/// and the body is the one built from the analytic faces, past the edges' end, at the touch and
+/// below it. With it off a net is a net: the ring route does not take the plan, and the ordinary
+/// route's refusal stands, one of its own and none of the ring route's.
+#[test]
+fn blends_on_nets_meet_as_on_the_ball_they_are_where_promoted() {
+    for (ask, r, s, truth, [faces, lines, corners], stops) in [
+        (
+            round as Ask,
+            14.2,
+            1.5,
+            7_720.732_413_355,
+            [20, 48, 30],
+            Stops::CornerSolve,
+        ),
+        (
+            chamfer,
+            15.0,
+            2.0,
+            7_652.154_258_649,
+            [12, 24, 14],
+            Stops::CornerSolve,
+        ),
+        (
+            chamfer,
+            13.8,
+            1.0,
+            7_478.351_285_184,
+            [20, 48, 30],
+            Stops::NotPlane,
+        ),
+        (
+            chamfer,
+            14.0,
+            1.0,
+            7_559.811_157_221,
+            [20, 48, 30],
+            Stops::NotPlane,
+        ),
+        (
+            chamfer,
+            touch(),
+            1.0,
+            7_612.480_663_415,
+            [20, 48, 30],
+            Stops::ClosesToPoint,
+        ),
+        (
+            round,
+            touch(),
+            1.0,
+            7_712.815_612_454,
+            [20, 48, 30],
+            Stops::Touching,
+        ),
+        (
+            round,
+            touch(),
+            0.25,
+            7_720.063_541_951,
+            [20, 48, 30],
+            Stops::Touching,
+        ),
+        (
+            round,
+            14.0,
+            1.0,
+            7_665.846_737_604,
+            [20, 48, 30],
+            Stops::NotPlane,
+        ),
+        (
+            round,
+            13.4,
+            2.0,
+            7_378.600_553_305,
+            [20, 48, 30],
+            Stops::TooLarge,
+        ),
+        (
+            chamfer,
+            14.1,
+            2.5,
+            7_125.115_509_699,
+            [12, 24, 14],
+            Stops::NotPlane,
+        ),
+    ] {
+        let what = format!("R {r} s {s}");
+        // made under Sample, as the blend is: the touch's rounds are refused on the nets of
+        // the body made under Prove (PF7874)
+        let b = capped_under(Proofs::Sample, r, [0.0; 3]);
+        let edges = all_of(&b);
+        let b = nets_of(&b);
+        let got = promoting(&b, ask(edges.clone(), s), Proofs::Sample, true)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        holds(&got, truth, WITHIN, &edges, &what);
+        let out = &got.done.body;
+        assert_eq!(
+            [
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count()
+            ],
+            [faces, lines, corners],
+            "{what}:\n{}",
+            listed(out)
+        );
+        let off = match promoting(&b, ask(edges, s), Proofs::Sample, false) {
+            Err(InsertError::CornerSolve { .. }) => Stops::CornerSolve,
+            Err(InsertError::Unrolled {
+                why: RollWhy::NotPlane { .. },
+                ..
+            }) => Stops::NotPlane,
+            Err(InsertError::TooLarge { .. }) => Stops::TooLarge,
+            Err(InsertError::FaceClosesToPoint { .. }) => Stops::ClosesToPoint,
+            Err(InsertError::Touching { .. }) => Stops::Touching,
+            other => panic!("{what}: {:?}", other.map(|g| listed(&g.done.body))),
+        };
+        assert_eq!(off, stops, "{what}, not promoted");
+    }
+}
+
+/// Where the rounds of two circles only just cross, the lens between them no deeper than two zones,
+/// they are refused by name before anything is cut, on the ball and planes and on nets read as
+/// them, in both modes (row PF7547): 1.792 to 1.8 gave a body that is not a manifold. The depth is
+/// the closed form's: 2e-5 is reached at 1.801208, and the refusal ends there.
+#[test]
+fn rounds_that_only_just_cross_are_refused_by_name() {
+    let b = capped(13.4, [0.0; 3]);
+    let edges = all_of(&b);
+    let nets = nets_of(&b);
+    let at = |s: f64, proofs: Proofs, net: bool, on: bool| {
+        promoting(
+            if net { &nets } else { &b },
+            round(edges.clone(), s),
+            proofs,
+            on,
+        )
+    };
+    let shallow = |got: &Result<Blended, InsertError>| match got {
+        Err(InsertError::Unrolled {
+            why: RollWhy::LensUnresolved { edge, other },
+            ..
+        }) => {
+            assert!(edge != other && edges.contains(edge) && edges.contains(other));
+            true
+        }
+        _ => false,
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for net in [false, true] {
+            for s in [1.7917, 1.792, 1.7925, 1.795, 1.7975, 1.7984, 1.8, 1.8012] {
+                let got = at(s, proofs, net, true);
+                assert!(
+                    shallow(&got),
+                    "{s} {proofs:?} nets {net}: {:?}",
+                    got.map(|g| listed(&g.done.body))
+                );
+            }
+        }
+    }
+    let past = at(1.801_22, Proofs::Sample, false, true);
+    assert!(!shallow(&past), "past two zones it is not this one");
+    // nets not read as the ball have no such lens: the ordinary route says what fits
+    let net = at(1.795, Proofs::Sample, true, false);
+    assert!(
+        matches!(net, Err(InsertError::TooLarge { .. })),
+        "{:?}",
+        net.map(|g| listed(&g.done.body))
+    );
+}
+
+/// Rounds that stop short of each other by less than a zone, or whose rims just meet, do not cross:
+/// they are built in both modes, never refused as a lens (row PF7547). Their rims meet at the round
+/// `(10 - R / sqrt 2) / (1 - 1 / sqrt 2)`, the size a refusal of a larger one says fits. Truth:
+/// closed form ([`ringed`]).
+#[test]
+fn rounds_that_just_meet_or_stand_a_hair_apart_are_built() {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    for r in [12.6, 13.4, 14.0] {
+        let b = capped(r, [0.0; 3]);
+        let edges = all_of(&b);
+        let meet = (10.0 - r * half) / (1.0 - half);
+        // up to a zone of ball left between the rounds, and well past two; between those main
+        // gives a body that is not a manifold, on no route of this test
+        for apart in [0.0, 1e-9, 1e-6, 5e-6, 4e-5] {
+            let s = meet - apart;
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("R {r}, {apart:e} short of meeting, {proofs:?}");
+                let got = built(&b, &[round(edges.clone(), s)], proofs)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                holds(&got, ringed(r, s), WITHIN, &edges, &what);
+            }
+        }
+    }
+}
+
+/// Past meeting by a lens thinner than the rounding of the ball's points (1.1e-14 at 1e-7 past
+/// it) two rounds are not refused as a lens: the crossing is asked for, and a body made is sound.
+/// The next sizes up are refused by name (row PF7547).
+#[test]
+fn rounds_past_meeting_by_less_than_rounding_are_no_lens() {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let mut made = 0;
+    for r in [12.6, 13.4, 14.0] {
+        let b = capped(r, [0.0; 3]);
+        let edges = all_of(&b);
+        let meet = (10.0 - r * half) / (1.0 - half);
+        for (past, lens) in [(1e-13, false), (1e-7, false), (1e-5, true)] {
+            let what = format!("R {r}, {past:e} past meeting");
+            let got = built(&b, &[round(edges.clone(), meet + past)], Proofs::Prove);
+            let refused = matches!(
+                &got,
+                Err(InsertError::Unrolled {
+                    why: RollWhy::LensUnresolved { .. },
+                    ..
+                })
+            );
+            assert_eq!(refused, lens, "{what}");
+            if let Ok(got) = got {
+                holds(&got, ringed(r, meet), 1e-4, &edges, &what);
+                made += 1;
+            }
+        }
+    }
+    assert!(made >= 3, "{made} made");
+}
+
+/// The volume of the cube of half side 10 and the ball of radius `r` in common, below the touch,
+/// with its six rims rounded by `s`: the ball less six caps, each cut at the round's centre
+/// height `10 - s` instead and given back its slab under the face, whose radius at the height
+/// `h` over the centre's is `ring + sqrt(s^2 - h^2)`, and the ball up to where the round leaves it.
+fn ringed(r: f64, s: f64) -> f64 {
+    use std::f64::consts::PI;
+    let (low, d) = (10.0 - s, r - s);
+    let ring = (d * d - low * low).sqrt();
+    // the round leaves the ball at the height `foot`, on the line through both centres
+    let foot = low * r / d;
+    let cap = PI * (r - foot) * (r - foot) * (2.0 * r + foot) / 3.0;
+    // pi times the integral of (ring + sqrt(s^2 - h^2))^2 for h from foot - low to s
+    let part = |h: f64| {
+        let q = (s * s - h * h).max(0.0).sqrt();
+        let arc = 0.5 * (h * q + s * s * fmath::atan2(h, q));
+        ring * ring * h + 2.0 * ring * arc + s * s * h - h * h * h / 3.0
+    };
+    let slab = PI * (part(s) - part(foot - low));
+    4.0 / 3.0 * PI * r * r * r - 6.0 * (cap - slab)
 }

@@ -23,11 +23,14 @@
 //!   within the rounding: linear in the point, so a piece's control points bound both.
 //! - **Apart in the meridian.** Turning about the axis moves no point's `rho` or `h`, so two
 //!   points are at least `|rho1 - rho2|` and `|h1 - h2|` apart whatever their azimuths.
-//! - **Apart angles.** The face over `u0..u1` covers the azimuths `phi + s [u0, u1]` (`phi`
+//! - **Apart angles.** The face over the angles `t0..t1` covers the azimuths `phi + s [t0, t1]` (`phi`
 //!   the half-plane's, `s` the axis's sense against the first's). Where the two arcs are at
 //!   least `g > 0` apart round the axis, two points at `rho1` and `rho2` from it are at least
 //!   `max(rho1, rho2) sin(min(g, pi / 2))` apart (`overlap::apart_angle`'s bound). Where they
-//!   overlap this bound is not taken (zero).
+//!   overlap this bound is not taken (zero). A face's `u` counts whole turns, a rational
+//!   parameter of the angle, so each arc is read through [`scx_surface::Turning::angle`]: read as
+//!   radians, a whole turn is an arc of 1, and two whole spindles whose seams stand further
+//!   apart than that were taken as apart round the axis (PF8441).
 //! - **Pairs of pieces.** The two generators over the faces' `v` are read as pairs of pieces,
 //!   from the whole pair: a pair whose boxes of `(rho, h)` are apart by more than the
 //!   tolerance and the rounding (`slack`) by either bound has no point of one within the
@@ -58,7 +61,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
-use scx_surface::{Definition, Procedural, Revolution};
+use scx_surface::{Revolution, Surface, Turning, turning};
 
 use super::{Contact, Intersection, IntersectionPoint};
 
@@ -100,16 +103,17 @@ const POLE_BAND: f64 = 8.0;
 /// The pair when both are procedural revolutions on one axis that meet only at poles both
 /// generators reach (module docs): `None` for any other pair, decided before any solve.
 pub(super) fn at_poles(
-    x: &Procedural,
+    x: &Surface,
     xe: &Extent2d,
-    y: &Procedural,
+    y: &Surface,
     ye: &Extent2d,
     tol: f64,
 ) -> Option<Intersection> {
-    let (Definition::Revolution(ra), Definition::Revolution(rb)) = (x.definition(), y.definition())
-    else {
+    let (Surface::Procedural(_), Surface::Procedural(_)) = (x, y) else {
         return None;
     };
+    let (ta, tb) = (turning(x)?, turning(y)?);
+    let (ra, rb): (&Revolution, &Revolution) = (&ta.revolution, &tb.revolution);
     let (axis, o) = (ra.axis().as_vec(), ra.origin());
     let size = reach(ra, o).max(reach(rb, o)) + o.to_vec().length();
     let slack = rounding(size);
@@ -123,7 +127,8 @@ pub(super) fn at_poles(
     let a = side(ra.clone(), xe, axis, o, slack, 1.0)?;
     let b = side(rb.clone(), ye, axis, o, slack, sense)?;
     // the angle bound's factor where the turns are apart, else none
-    let spread = gap(&a, xe, &b, ye, axis).map_or(0.0, |g| fmath::sin(g.min(FRAC_PI_2)));
+    let spread = gap(&a, arc(x, &ta, xe)?, &b, arc(y, &tb, ye)?, axis)
+        .map_or(0.0, |g| fmath::sin(g.min(FRAC_PI_2)));
     let height = |p: Point3| (p - o).dot(axis);
     let in_face = |s: &Side| -> Vec<Point3> {
         s.revolution
@@ -365,10 +370,30 @@ pub(super) fn clipped(g: NurbsCurve<3>, v: Extent1d) -> Option<NurbsCurve<3>> {
     }
 }
 
+/// How many turns from the base turn a face's angles are no longer read: the surface is evaluated
+/// about the middle of a quarter turn, `(k + 1/2) / 4`, and from `k = 2^52` on the half is
+/// rounded away.
+const MOST_TURNS: f64 = (1_u64 << (f64::MANTISSA_DIGITS - 3)) as f64;
+
+/// The angles about its own axis, in radians from its generator, the face `e` of `s`, read as
+/// `t`, covers: from an angle in the base turn, on past it where the face runs across the seam.
+/// Both ends are moved by one number of whole periods first, which takes nothing from them: the
+/// angle of a parameter many turns on is rounded by more than the faces may stand apart. `None`
+/// from [`MOST_TURNS`] on, where the surface's own points stand at other angles.
+fn arc(s: &Surface, t: &Turning<'_>, e: &Extent2d) -> Option<Extent1d> {
+    let period = s.domain().u.period()?;
+    let far = e.x_min().abs().max(e.x_max().abs());
+    if far.is_nan() || far >= MOST_TURNS * period {
+        return None;
+    }
+    let turns = (e.x_min() / period).floor() * period;
+    Extent1d::new(t.angle(e.x_min() - turns), t.angle(e.x_max() - turns))
+}
+
 /// The least angle between the arcs of azimuth the two faces cover about `axis`, if they
-/// are apart (more than zero); `None` where they overlap or either covers a whole turn.
-fn gap(a: &Side, ae: &Extent2d, b: &Side, be: &Extent2d, axis: Vec3) -> Option<f64> {
-    let (ua, ub) = (ae.x_interval(), be.x_interval());
+/// are apart (more than zero); `None` where they overlap or either covers a whole turn. `ua` and
+/// `ub` are each face's angles about its own axis ([`arc`]).
+fn gap(a: &Side, ua: Extent1d, b: &Side, ub: Extent1d, axis: Vec3) -> Option<f64> {
     let (la, lb) = (ua.length(), ub.length());
     if la + lb >= TAU {
         return None;
@@ -384,7 +409,10 @@ fn gap(a: &Side, ae: &Extent2d, b: &Side, be: &Extent2d, axis: Vec3) -> Option<f
     };
     let start = (b0 - a0).rem_euclid(TAU);
     let (before, after) = (start - la, TAU - (start + lb));
-    (before > 0.0 && after > 0.0).then_some(before.min(after))
+    // Less the rounding of the angles, each within three turns: arcs that meet end to end are not
+    // apart by it.
+    let least = before.min(after) - rounding(3.0 * TAU);
+    (least > 0.0).then_some(least)
 }
 
 #[cfg(test)]

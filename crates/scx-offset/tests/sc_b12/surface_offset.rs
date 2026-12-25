@@ -15,12 +15,12 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_offset::offset_sheets;
+use scx_offset::{Thicken, offset_sheets};
 use scx_planar::{Polycurve, Segment};
 
 use super::{
-    all_faces, area, at, block, counts, cut, cylinder, face_at, mm, near, offset_copy_ids, p2,
-    reach_box, sphere, vol, with_cx,
+    all_faces, area, at, block, counts, cut, cylinder, face_at, mm, near, near_to_edges,
+    offset_copy_ids, p2, reach_box, sphere, vol, with_cx,
 };
 
 /// `a_face_used_from_its_surfaces_back_moves_out_of_the_body`: a tube's bore (r 18) moved by +1
@@ -202,9 +202,9 @@ fn an_offset_of_an_offset_is_its_first_base_offset_by_the_total() {
         let second = off(&first, 3.0);
         let at_once = off(&base, 5.0);
         let case = |what: &str| format!("{proofs:?} {what}");
-        near(&case("first"), area(&first), 1_001.345_207_032, 1e-10);
-        near(&case("second"), area(&second), 1_105.901_455_669, 1e-10);
-        near(&case("at once"), area(&at_once), 1_105.901_455_669, 1e-10);
+        near_to_edges(&case("first"), &first, 1_001.345_207_032, 1e-10);
+        near_to_edges(&case("second"), &second, 1_105.901_455_669, 1e-10);
+        near_to_edges(&case("at once"), &at_once, 1_105.901_455_669, 1e-10);
         assert_eq!(second.faces().count(), 1, "{proofs:?}");
         assert_eq!(second.edges().len(), 4, "{proofs:?}");
         let worst = worst_off(&second, &base, 5.0);
@@ -502,5 +502,284 @@ fn panels_either_side_of_a_notch_thinner_than_the_tolerance_stay_apart() {
             ([2, 8, 8], [2, 8, 0]),
             "moved {d}"
         );
+    }
+}
+
+/// The block from `x0` to `x1`, 28 along y and 20 high, less the cylinder of radius 40 along y
+/// through (0, 0, 50), its cut face left out and the rim's four edges patched ([`scx_repair::patch_loop`]): the body and
+/// the patch. The rim is two arcs of radius 40 and two lines along y, so the patch is that
+/// cylinder's own piece, on a net.
+fn saddle_patch(x0: f64, x1: f64) -> (scx_brep::Brep, FaceId) {
+    let b = block([x0, -14.0, 0.0], [x1 - x0, 28.0, 20.0]);
+    let tool = cylinder([0.0, -60.0, 50.0], [0.0, 1.0, 0.0], 40.0, 120.0);
+    let cup = cut(&b, &tool);
+    let low = 50.0 - 40.0;
+    let floor = face_at(&cup, [0.0, 0.0, low]);
+    let rest: Vec<FaceId> = all_faces(&cup)
+        .into_iter()
+        .filter(|&f| f != floor)
+        .collect();
+    let open = offset_copy_ids(&cup, &rest, 0.0);
+    let high = |x: f64| 50.0 - (40.0 * 40.0 - x * x).sqrt();
+    // the four free edges, in order round the hole (a pick by `edge_at` leaves free edges out)
+    let rim = [
+        [x1, 0.0, high(x1)],
+        [0.0, 14.0, low],
+        [x0, 0.0, high(x0)],
+        [0.0, -14.0, low],
+    ]
+    .map(|p| {
+        let (reach, e) = open
+            .edges()
+            .filter(|e| e.fins().len() == 1)
+            .map(|e| (super::edge_reach(&e, Point3::new(p[0], p[1], p[2])), e.id()))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        assert!(reach < 1e-3, "no free edge at {p:?} (nearest {reach})");
+        e
+    });
+    let filled =
+        with_cx(|cx| scx_repair::patch_loop(&open, &rim, scx_repair::Continuity::G0, &[], 0.0, cx))
+            .unwrap();
+    let patch = filled.holes[0].faces[0];
+    (filled.done.body, patch)
+}
+
+/// The app's `a_bspline_patch_is_offset_within_the_tolerance`: the patch over a saddle rim,
+/// bounded by the rim's own arcs and lines, moved by 1.5 either way. Each point of the offset
+/// lies on the cylinder of radius 40 -+ 1.5 about the same axis, and its four edges come with it.
+#[test]
+fn a_patch_over_a_saddle_rim_is_offset() {
+    offset_saddle(-14.0, 14.0);
+}
+
+/// The same over a rim the cylinder stands off the middle of: its arcs' joint is at no half.
+#[test]
+fn a_patch_over_a_lopsided_saddle_rim_is_offset() {
+    offset_saddle(-11.0, 19.0);
+}
+
+fn offset_saddle(x0: f64, x1: f64) {
+    let (body, patch) = saddle_patch(x0, x1);
+    // the two arcs' joints are one knot of the net, not two an ulp or so apart
+    let scx_surface::Surface::Nurbs(net) = body.face(patch).unwrap().surface() else {
+        panic!("the patch is a net");
+    };
+    for axis in [
+        scx_nurbs_surface::ParamAxis::U,
+        scx_nurbs_surface::ParamAxis::V,
+    ] {
+        for w in net.knots(axis).windows(2) {
+            assert!(w[0] == w[1] || w[1] - w[0] > 1e-9, "a span {w:?}");
+        }
+    }
+    for d in [1.5, -1.5] {
+        let out = with_cx(|cx| offset_sheets(&body, &[(patch, mm(d))], 0.01, cx))
+            .unwrap_or_else(|e| panic!("moved {d}: {e:?}"));
+        let sheet = &out.done.body;
+        assert_eq!(counts(sheet), [1, 4, 4], "moved {d}");
+        let mut radii = (f64::MAX, f64::MIN);
+        let mut seen = |p: Point3| {
+            let r = fmath::hypot(p.x, p.z - 50.0);
+            radii = (radii.0.min(r), radii.1.max(r));
+        };
+        let f = sheet.faces().next().unwrap();
+        let b = f.uv_box().unwrap();
+        for i in 0..=12 {
+            for j in 0..=12 {
+                let (u, v) = (f64::from(i) / 12.0, f64::from(j) / 12.0);
+                seen(f.surface().point(Point2::new(
+                    b.min().x + u * (b.max().x - b.min().x),
+                    b.min().y + v * (b.max().y - b.min().y),
+                )));
+            }
+        }
+        for v in sheet.vertices() {
+            seen(v.point());
+        }
+        let r = if radii.0 < 40.0 { 38.5 } else { 41.5 };
+        assert!(
+            (radii.0 - r).abs() < 1e-4 && (radii.1 - r).abs() < 1e-4,
+            "moved {d}: {radii:?}"
+        );
+        // the same angle at the axis, the same 28 along it
+        let want = 28.0 * r * (fmath::asin(x1 / 40.0) - fmath::asin(x0 / 40.0));
+        near("the offset patch", area(sheet), want, 1e-6);
+        let report = with_cx(|cx| scx_check::check(sheet, cx, scx_check::Scope::Full).unwrap());
+        assert!(report.is_clean(), "moved {d}: {report:?}");
+    }
+}
+
+/// The app's `thicken_a_bspline_patch_by_its_sampled_offsets`: the same patch as a sheet,
+/// thickened by 1.5 either way, is the cylinder's shell between radii 40 and 40 -+ 1.5 over the
+/// patch's angle, 28 long.
+#[test]
+fn a_patch_over_a_saddle_rim_is_thickened() {
+    let (body, patch) = saddle_patch(-14.0, 14.0);
+    let sheet = offset_copy_ids(&body, &[patch], 0.0);
+    let half = fmath::asin(14.0 / 40.0);
+    let shell = |r: f64| 28.0 * half * (r * r - 40.0 * 40.0).abs();
+    let mut got = [Thicken::Out(mm(1.5)), Thicken::In(mm(1.5))]
+        .map(|how| vol(&super::thick(&sheet, how).unwrap_or_else(|e| panic!("{how:?}: {e:?}"))));
+    got.sort_by(f64::total_cmp);
+    near("towards the axis", got[0], shell(38.5), 1e-6);
+    near("away from it", got[1], shell(41.5), 1e-6);
+}
+
+/// Row PF7472: a piece of the hyperboloid `x^2 + y^2 = 100 + z^2` from z = 0 to 10 between two of
+/// its straight rulings, a quarter turn apart, whose normals turn along them. The surface is the
+/// revolution of its hyperbola about z, the axis stored at the origin or 1.7e7 below it.
+fn hyperboloid(z: f64) -> (scx_brep::Brep, FaceId) {
+    use scx_brep::{EdgeGeom, EdgeShape};
+    use scx_curve::{Circle, Curve, Hyperbola, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::vector3d::Vec3;
+    use scx_surface::{Procedural, Revolution, Surface};
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let quarter = Extent1d::new(0.0, PI / 2.0).unwrap();
+    // 10 (cosh t, 0, sinh t), from a little under z = 0 to a little over z = 10
+    let f = super::frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let h = Hyperbola::new(f, mm(10.0), mm(10.0), Sense::Forward).unwrap();
+    let span = Extent1d::new(-0.1, 1.0).unwrap();
+    let meridian = Curve::Hyperbola(h).nurbs_over(span).unwrap();
+    let r = Revolution::new(
+        &Curve::Nurbs(std::sync::Arc::new(meridian)),
+        span,
+        Point3::new(0.0, 0.0, z),
+        Vec3::Z,
+    )
+    .unwrap();
+    let s = Surface::Procedural(std::sync::Arc::new(Procedural::new(r).unwrap()));
+    let line = |a: Point3, b: Point3| Curve::Line(Line::through(a, b).unwrap());
+    let circle = |x: [f64; 3], z: f64, r: f64| {
+        let f = super::frame([0.0, 0.0, z], [0.0, 0.0, 1.0], x);
+        Curve::Circle(Circle::new(f, mm(r), Sense::Forward).unwrap())
+    };
+    let [a, b, c, d] = [
+        [10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [-10.0, 10.0, 10.0],
+        [10.0, 10.0, 10.0],
+    ]
+    .map(Point3::from_array);
+    let mut draft = scx_brep::Draft::new();
+    let outside = scx_brep::ShellRecord::new(scx_brep::RegionId::OUTSIDE);
+    let shell = draft.add_shell(outside).unwrap();
+    let v = [a, b, c, d].map(|p| draft.add_vertex(scx_brep::VertexRecord::new(p)).unwrap());
+    let (fw, rv) = (Sense::Forward, Sense::Reversed);
+    let top = circle([1.0, 1.0, 0.0], 10.0, 200f64.sqrt());
+    let ring = [
+        (circle([1.0, 0.0, 0.0], 0.0, 10.0), quarter, [0, 1], fw),
+        (line(b, c), unit, [1, 2], fw),
+        (top, quarter, [3, 2], rv),
+        (line(a, d), unit, [0, 3], rv),
+    ]
+    .map(|(curve, interval, [from, to], sense)| {
+        let shape = EdgeShape::Curve { curve, interval };
+        let e = draft.add_edge(EdgeGeom::new(shape, [v[from], v[to]]));
+        (e.unwrap(), sense)
+    })
+    .to_vec();
+    let doc = scx_brep::Document::default();
+    let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+    let (loops, _) = draft
+        .fitted_loops(&s, &[ring], &[], &doc, Proofs::Prove, budget, &stop)
+        .unwrap();
+    let face = draft
+        .add_face(scx_brep::FaceRecord::new(s, [shell, shell], loops))
+        .unwrap();
+    let done = draft.finish(&doc).map_err(|u| u.cause);
+    (done.unwrap().0, face)
+}
+
+/// The area of [`hyperboloid`]: `pi / 2` times the integral of `sqrt(100 + 2 z^2)` to 10.
+fn hyperboloid_area() -> f64 {
+    let (h, k) = (10.0, 2f64.sqrt());
+    let (e, x) = (300f64.sqrt(), h * k / 10.0);
+    PI / 2.0 * (0.5 * h * e + 100.0 / (2.0 * k) * fmath::ln(x + (x * x + 1.0).sqrt()))
+}
+
+/// The integral of the Gauss curvature over [`hyperboloid`]: `-pi / 2` times the change of the
+/// radius's slope along the meridian, `z / sqrt(100 + 2 z^2)`.
+fn hyperboloid_curvature() -> f64 {
+    -PI / 2.0 * 10.0 / 300f64.sqrt()
+}
+
+/// The skew sides of an offset hyperboloid are where its normals take them, wherever on its axis
+/// the axis is stored: every point of each edge is 1.5 from the source, and the two offsets'
+/// areas add up to `2 A + 2 d^2 K` (Steiner; the mean curvature's part cancels).
+#[test]
+fn a_hyperboloids_skew_sides_are_offset_wherever_its_axis_is_stored() {
+    let d = 1.5;
+    for z in [0.0, -16_777_216.0] {
+        let (body, f) = hyperboloid(z);
+        near("the sheet", area(&body), hyperboloid_area(), 1e-8);
+        let mut sum = 0.0;
+        for d in [d, -d] {
+            let out = with_cx(|cx| offset_sheets(&body, &[(f, mm(d))], 0.001, cx))
+                .unwrap_or_else(|e| panic!("axis at {z}, moved {d}: {e:?}"));
+            let sheet = &out.done.body;
+            assert_eq!(counts(sheet), [1, 4, 4], "axis at {z}, moved {d}");
+            sum += area(sheet);
+            // both ends and the middle of the four edges, against the source's normals there
+            for e in sheet.edges() {
+                let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                    panic!("an edge with no curve");
+                };
+                for s in [0.0, 0.3, 0.5, 1.0] {
+                    let q = curve.point(interval.min() + s * (interval.max() - interval.min()));
+                    let off = off_hyperboloid(q);
+                    assert!(
+                        (off - d.abs()).abs() < 2e-3,
+                        "axis at {z}, moved {d}: {off} at {q:?}"
+                    );
+                }
+            }
+            let report = with_cx(|cx| scx_check::check(sheet, cx, scx_check::Scope::Full).unwrap());
+            assert!(report.is_clean(), "axis at {z}, moved {d}: {report:?}");
+        }
+        let want = 2.0 * hyperboloid_area() + 2.0 * d * d * hyperboloid_curvature();
+        near(&format!("axis at {z}"), sum, want, 1e-4);
+    }
+}
+
+/// How far `q` is from the whole hyperboloid `x^2 + y^2 = 100 + z^2`: in the half-plane of `q`,
+/// the least distance to `r = sqrt(100 + z^2)`, by ternary search.
+fn off_hyperboloid(q: Point3) -> f64 {
+    let r = fmath::hypot(q.x, q.y);
+    let at = |z: f64| fmath::hypot(fmath::hypot(10.0, z) - r, z - q.z);
+    let (mut lo, mut hi) = (q.z - 5.0, q.z + 5.0);
+    for _ in 0..100 {
+        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if at(a) < at(b) { hi = b } else { lo = a }
+    }
+    at(0.5 * (lo + hi))
+}
+
+/// The same sheet thickened by 1 either way, wherever its axis is stored: the two solids together
+/// are `2 h A + 2/3 h^3 K`. The full check finds nothing wrong; it leaves two pairs of walls and
+/// faces undecided, whose intersection it cannot trace to the end, so this is no proof that the
+/// solids do not cross themselves.
+#[test]
+fn a_hyperboloid_is_thickened_wherever_its_axis_is_stored() {
+    for z in [0.0, -16_777_216.0] {
+        let (sheet, _) = hyperboloid(z);
+        let sum: f64 = [Thicken::Out(mm(1.0)), Thicken::In(mm(1.0))]
+            .map(|how| {
+                let b = super::thick(&sheet, how)
+                    .unwrap_or_else(|e| panic!("axis at {z}, {how:?}: {e:?}"));
+                let report =
+                    with_cx(|cx| scx_check::check(&b, cx, scx_check::Scope::Full).unwrap());
+                assert!(
+                    report.list.is_empty() && report.class == scx_check::Class::Solid,
+                    "axis at {z}, {how:?}: {report:?}"
+                );
+                vol(&b)
+            })
+            .iter()
+            .sum();
+        let want = 2.0 * hyperboloid_area() + 2.0 / 3.0 * hyperboloid_curvature();
+        near(&format!("axis at {z}"), sum, want, 1e-5);
     }
 }

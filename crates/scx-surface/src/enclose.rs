@@ -127,7 +127,7 @@ impl Surface {
             // A closed net's other copies have their own knots, and one copy meets the
             // next at its cut (PF826).
             Self::Nurbs(n) if n.period(axis).is_some() => {
-                return Some(n.knot_lines(axis, lo, hi).map(|k| k.at).collect());
+                return Some(n.knot_lines(axis, lo, hi)?.map(|k| k.at).collect());
             }
             Self::Nurbs(n) => {
                 let parts = knot_parts(n.knot_vector(axis), lo, hi)?;
@@ -381,7 +381,7 @@ impl Surface {
     /// a sweep (along a screw or a path) or a drafted wall its definition's two partials.
     ///
     /// `None` when the box cannot be enclosed (as [`Surface::box_over`]) and for any other
-    /// procedural surface (a drafted conic, an in-volume surface, an offset, a blend that is
+    /// procedural surface (a drafted meridian section, an in-volume surface, an offset, a blend that is
     /// not exactly its net), whose partials have no enclosure yet.
     #[must_use]
     pub fn normal_over(&self, uv: Extent2d) -> Option<Vec3<Ivl>> {
@@ -737,7 +737,7 @@ fn procedural_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
 /// (a screw's by [`Screw::partials_over`](crate::Screw), a path's by its motion in [`D1`]
 /// over [`Ivl`], joined over the path's pieces `u` meets, a wall's by its line), crossed;
 /// the hull over the parts. `None` where a part's partials are not enclosed (a drafted
-/// conic) or their cross is not finite (PF2477; a NURBS generator's interval jet over a
+/// meridian section) or their cross is not finite (PF2477; a NURBS generator's interval jet over a
 /// part too wide to keep its tangent from zero leaves a drafted wall's turning normal with
 /// no enclosure, as [`definition_along`] says).
 fn slopes_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
@@ -1205,7 +1205,11 @@ impl<'s> AlongKept<'s> {
 
 /// The parts [`Surface::over_pieces_by`] cuts `uv` into on the NURBS surface `n`, pushed onto
 /// `out`: taken into its periods, then cut at its knot lines. `None` where it cannot cut.
-fn nurbs_jet_parts(n: &NurbsSurface<3>, uv: Extent2d, out: &mut Vec<(Ivl, Ivl)>) -> Option<()> {
+pub(crate) fn nurbs_jet_parts(
+    n: &NurbsSurface<3>,
+    uv: Extent2d,
+    out: &mut Vec<(Ivl, Ivl)>,
+) -> Option<()> {
     if let Some(dom) = nurbs_domain(n)
         && let Periods::Over(r) = over_periods(dom, uv, |e| nurbs_jet_parts(n, e, out), |(), ()| ())
     {
@@ -1680,12 +1684,12 @@ fn definition_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
 /// the definition, the generator's point and derivatives over the part read from its interval
 /// jet. A screw sweep's partials are [`Screw::partials_over`](crate::Screw)'s (as
 /// `slopes_normal` reads them); a drafted wall's are its line's ([`DraftWall::column_over`],
-/// a NURBS or line generator); any other kind's are its placing formula
+/// a conic generator's too, row PF7883); any other kind's are its placing formula
 /// ([`Procedural::placed`]) read in [`D1`] over [`Ivl`], the generator's point carrying its
 /// derivative. (Not the definition's own evaluation in [`D1`]: a NURBS generator over several
 /// spans and a screw's turn are enclosed from their ends or control points, which pass no
 /// partials.) An offset's are [`Offset::slopes_over`](crate::procedural::Offset)'s (PF5291).
-/// `None` for a drafted conic, an in-volume surface and a blend.
+/// `None` for a drafted meridian section, an in-volume surface and a blend.
 fn definition_slopes(
     p: &Procedural,
     ui: Ivl,
@@ -1697,26 +1701,18 @@ fn definition_slopes(
         return o.slopes_over(Extent2d::from_bounds(ui.lo, vi.lo, ui.hi, vi.hi)?);
     }
     if let Definition::DraftWall(w) = p.definition() {
-        let (g, g1, g2) = match w.generator() {
-            Generator::Line { origin, direction } => {
-                let d = direction.map(Ivl::from);
-                (
-                    origin.map(Ivl::from) + d * ui,
-                    d,
-                    Vec3::new(zero, zero, zero),
-                )
-            }
+        let (g, w_line) = match w.generator() {
+            Generator::Line { .. } | Generator::Conic { .. } => w.closed_column_over(ui, near.x),
             Generator::Nurbs(n) => {
                 let (g, [g1, g2]) = n.jet_over::<Ivl, 2>(ui, Approach::Above);
-                (
+                w.column_over(
                     Point3::from_array(g),
                     Vec3::from_array(g1),
                     Vec3::from_array(g2),
                 )
             }
-            Generator::Conic { .. } | Generator::Meridian { .. } => return None,
+            Generator::Meridian { .. } => return None,
         };
-        let (g, w_line) = w.column_over(g, g1, g2);
         let s = w.at(g, w_line, D1::v(vi));
         return Some((s.map(|c| c.du).to_vec(), s.map(|c| c.dv).to_vec()));
     }
@@ -2532,6 +2528,61 @@ mod tests {
             (at(0.3, 0.6), at(0.3, 0.6)),
         ] {
             normal_holds(&wall, uv(a, b, c, d));
+        }
+    }
+
+    /// PF7883: a drafted ellipse's normal and partials are held by their boxes, across its
+    /// quarter arcs and turned about a leaning direction too, and a small box is no wider than
+    /// the normal's own change by more than its share.
+    #[test]
+    fn a_drafted_conics_normal_boxes_hold_its_normal() {
+        use crate::DraftWall;
+        use scx_curve::{Curve, Ellipse};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::units::Resolution;
+        let res = Resolution::new(mm(1e-3)).unwrap_or_else(|| panic!("res"));
+        let ellipse = Ellipse::new(frame(), mm(15.0), mm(10.0), Sense::Forward)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let turn = Extent1d::new(0.0, core::f64::consts::TAU).unwrap_or_else(|| panic!("range"));
+        let heights = Extent1d::new(0.0, 8.0).unwrap_or_else(|| panic!("heights"));
+        let up = frame().z().as_vec();
+        for (slope, up) in [
+            (0.1, up),
+            (-0.3, up),
+            (0.1, up + frame().x().as_vec() * 0.05),
+        ] {
+            let wall = DraftWall::new(
+                &Curve::Ellipse(ellipse),
+                turn,
+                up,
+                slope,
+                heights,
+                res.approx(),
+            )
+            .and_then(Procedural::new)
+            .unwrap_or_else(|e| panic!("{e}"));
+            let e = wall.net().domain();
+            let (u0, u1) = (e.min().x, e.max().x);
+            let s: Surface = wall.into();
+            let at = |t: f64| u0 + t * (u1 - u0);
+            for (a, b, v0, v1) in [
+                (0.01, 0.03, 0.0, 8.0),
+                (0.24, 0.26, 1.0, 5.0),
+                (0.74, 0.7401, 8.0, 8.0),
+                (0.4, 0.4, 3.0, 3.0),
+            ] {
+                let b = uv(at(a), v0, at(b), v1);
+                normal_holds(&s, b);
+                along_holds(&s, Vec3::new(0.3, -0.5, 0.8), b);
+            }
+            let width = |h: f64| {
+                let n = s
+                    .normal_over(uv(at(0.1), 4.0, at(0.1 + h), 4.0 + h))
+                    .unwrap_or_else(|| panic!("no box"));
+                (n.x.hi - n.x.lo).max(n.y.hi - n.y.lo).max(n.z.hi - n.z.lo)
+            };
+            let ratio = width(1e-3) / width(1e-4);
+            assert!((9.0..11.0).contains(&ratio), "{ratio}");
         }
     }
 

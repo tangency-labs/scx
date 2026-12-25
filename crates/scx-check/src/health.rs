@@ -32,17 +32,23 @@
 //! record (a kind the format does not write, a value not finite) is tested without the memo.
 
 use scx_brep::op::{Memo, Proofs, Scratch, Weigh, bits_key};
-use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, VertexId};
+use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, Use, UseGeom, VertexId};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
+use scx_num::tol::coincidence_reach_3d;
+use scx_num::units::Accuracy;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_record::{Record, Sink, WriteError, Writer};
 use scx_surface::{
-    Definition, Flaw, Health, Procedural, Surface, flat_corners, nurbs_health, partials_flat,
-    procedural_health,
+    Aim, Definition, Flaw, GapError, Health, Procedural, Short, Surface, crossings_beside,
+    flat_corners, nurbs_health, partials_flat, pcurve_edge_gap, procedural_health,
 };
 
+use crate::cross::speeds;
 use crate::error::CheckError;
 use crate::findings::Finding;
 use crate::gaps::reach_mm;
@@ -96,19 +102,205 @@ pub(crate) fn run(
                 }
             }
         };
-        out.extend(
-            health
-                .flaws
-                .into_iter()
-                .filter(|flaw| !(matches!(flaw, Flaw::FlatCorner { .. }) && fades_out(body, face)))
-                .map(|flaw| Finding::SurfaceFlaw {
-                    face: face.id(),
-                    flaw,
-                    basis: health.basis,
-                }),
-        );
+        let mut flaws = health.flaws;
+        flaws.retain(|flaw| !(matches!(flaw, Flaw::FlatCorner { .. }) && fades_out(body, face)));
+        let mut kept = Vec::with_capacity(flaws.len());
+        for flaw in flaws {
+            if !held_by_seam(body, face, &flaw, budget, stop)? {
+                kept.push(flaw);
+            }
+        }
+        out.extend(kept.into_iter().map(|flaw| Finding::SurfaceFlaw {
+            face: face.id(),
+            flaw,
+            basis: health.basis,
+        }));
     }
     Ok(out)
+}
+
+/// Whether `flaw`, of a face on an offset surface, is what a seam edge of the face states (row
+/// `PF7493`). A sheet that closes with a corner across its seam has an offset whose two sides
+/// part there, or pass each other on the corner's far side, and the one edge that joins them
+/// records that gap. Two faces that cross no farther from an edge than its accuracy do not
+/// cross ([`crate::cross`], "Depth": the reach they are read at is [`coincidence_reach_3d`] over
+/// the accuracies recorded there), and a face that meets itself at a seam is read the same way,
+/// at that one edge's own accuracy, or its two uses' bounds where it records none (a gap under
+/// two zones, which the uses alone record).
+///
+/// - [`Flaw::SidesOverlap`]: the two sides run together, as one edge's two uses do. Held where
+///   both are proved within the reach of the edge.
+/// - [`Flaw::SelfIntersecting`]: held where every crossing of the surface with itself is.
+///   [`crossings_beside`] bounds how far any lies from the image of each side of the domain, at
+///   the same parameter along it. A use whose pcurve is that side, end to end, takes every such
+///   parameter, so the crossing lies within that bound, and the pcurve's gap from the edge, of
+///   the edge. The crossing is one point on both sides, so one side's proof is enough.
+///
+/// The gaps are certified here, whatever is recorded, the rounding of the pcurve's own enclosure
+/// added: only the reach is the record's. What is not proved keeps its finding.
+fn held_by_seam(
+    body: &Brep,
+    face: Face<'_>,
+    flaw: &Flaw,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CheckError> {
+    let Surface::Procedural(p) = face.surface() else {
+        return Ok(false);
+    };
+    let Definition::Offset(o) = p.definition() else {
+        return Ok(false);
+    };
+    match *flaw {
+        Flaw::SidesOverlap { axis } => {
+            let Some(sides) = Sides::of(body, face, o.over(), axis) else {
+                return Ok(false);
+            };
+            Ok(sides.within(0, 0.0, budget, stop)? && sides.within(1, 0.0, budget, stop)?)
+        }
+        Flaw::SelfIntersecting { .. } => {
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                let Some(sides) = Sides::of(body, face, o.over(), axis) else {
+                    continue;
+                };
+                budget
+                    .charge(p.net().points().points().len() as u64)
+                    .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
+                let Some([low, high]) = crossings_beside(p, axis) else {
+                    continue;
+                };
+                if sides.within(0, low, budget, stop)? || sides.within(1, high, budget, stop)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// The two sides of a face's domain across one direction, each a use of the same seam edge.
+struct Sides<'b> {
+    face: Face<'b>,
+    edge: Edge<'b>,
+    uses: [Use<'b>; 2],
+    /// How far each use's pcurve may stand from its side, in space.
+    slack: [Ivl; 2],
+    /// The reach of what the edge records, in mm.
+    reach: f64,
+    zone: f64,
+}
+
+impl<'b> Sides<'b> {
+    /// The sides of `over` across `axis`; `None` where they are not, end to end, the two uses of
+    /// one edge.
+    fn of(body: &'b Brep, face: Face<'b>, over: Extent2d, axis: ParamAxis) -> Option<Self> {
+        let u = [over.x_min(), over.x_max()];
+        let v = [over.y_min(), over.y_max()];
+        let (across, ends) = match axis {
+            ParamAxis::U => (u, v),
+            ParamAxis::V => (v, u),
+        };
+        let [low, high] = across.map(|side| {
+            face.uses()
+                .find_map(|u| side_slack(&u, axis, side, ends).map(|s| (u, s)))
+        });
+        let ((low, a), (high, b)) = (low?, high?);
+        let edge = low.edge();
+        if edge.id() != high.edge().id() || edge.fins().count() != 2 {
+            return None;
+        }
+        let [su, sv] = speeds(face.surface(), over)?;
+        let [sk, sc] = match axis {
+            ParamAxis::U => [su, sv],
+            ParamAxis::V => [sv, su],
+        };
+        let slack =
+            [a, b].map(|[k, c]| Ivl::from(k) * Ivl::from(sk) + Ivl::from(c) * Ivl::from(sc));
+        let accuracy = match edge.accuracy() {
+            Some(own) => own.acc,
+            None => [low.bound(), high.bound()]
+                .into_iter()
+                .flatten()
+                .map(|r| r.acc)
+                .fold(Accuracy::ZERO, |x, y| if y > x { y } else { x }),
+        };
+        let bx = body.bounding_box()?;
+        let size = [bx.min(), bx.max()]
+            .iter()
+            .flat_map(|p| [p.x, p.y, p.z])
+            .fold(0.0, |m: f64, x| m.max(x.abs()));
+        let res = body.resolution();
+        Some(Self {
+            face,
+            edge,
+            uses: [low, high],
+            slack,
+            reach: coincidence_reach_3d(res, accuracy, accuracy, size).mm(),
+            zone: res.zone().mm(),
+        })
+    }
+
+    /// Whether every point within `depth` of side `i`'s image lies within the reach of the edge.
+    fn within(
+        &self,
+        i: usize,
+        depth: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CheckError> {
+        let (Some(u), Some(&slack), EdgeShape::Curve { curve, .. }) =
+            (self.uses.get(i), self.slack.get(i), self.edge.shape())
+        else {
+            return Ok(false);
+        };
+        let UseGeom::Pcurve {
+            curve: on,
+            interval,
+        } = u.geom()
+        else {
+            return Ok(false);
+        };
+        let room = (Ivl::from(self.reach) - Ivl::from(depth) - slack).lo;
+        if !(room.is_finite() && room > 0.0) {
+            return Ok(false);
+        }
+        let aim = Aim::Decide {
+            allowance: room,
+            width: self.zone / 64.0,
+        };
+        match pcurve_edge_gap(self.face.surface(), on, curve, interval, aim, budget, stop) {
+            Ok(b) => Ok(b.upper() <= room),
+            Err(GapError::Undecided { why, .. }) => match why {
+                Short::Exhausted(e) => Err(CheckError::Exhausted { limit: e.limit }),
+                Short::Stopped => Err(CheckError::Cancelled),
+                _ => Ok(false),
+            },
+            Err(_) => Ok(false),
+        }
+    }
+}
+
+/// How far, across and along, the use's pcurve may stand from being the side of the domain where
+/// `axis` is `side` from one of `ends` to the other, the rounding of its enclosures; `None` for a
+/// pcurve that is not that side.
+fn side_slack(u: &Use<'_>, axis: ParamAxis, side: f64, ends: [f64; 2]) -> Option<[f64; 2]> {
+    let UseGeom::Pcurve { curve, interval } = u.geom() else {
+        return None;
+    };
+    let split = |p: Point2<Ivl>| match axis {
+        ParamAxis::U => (p.x, p.y),
+        ParamAxis::V => (p.y, p.x),
+    };
+    let (across, _) = split(curve.enclose_over(interval.min(), interval.max()));
+    let at = |t: f64| split(curve.point_over(Ivl::from(t))).1;
+    let (a, b) = (at(interval.min()), at(interval.max()));
+    let (a, b) = if a.mid() <= b.mid() { (a, b) } else { (b, a) };
+    let [c0, c1] = ends;
+    let across = (across - Ivl::from(side)).mag();
+    let along = (a.hi - c0).max(c1 - b.lo).max(0.0);
+    let rounding = 1e-12 * (c1 - c0).abs().max(c0.abs()).max(c1.abs()).max(side.abs());
+    (across <= rounding && along <= rounding).then_some([across, along])
 }
 
 /// Whether every flat corner of `face`'s surface is where a sharp edge fades out into the face

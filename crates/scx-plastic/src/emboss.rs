@@ -825,7 +825,8 @@ pub fn emboss(
             }
         }
     }
-    // A profile's side that just meets an opening's rim leaves the solid touching itself there.
+    // A profile's side that just meets an opening's rim can leave two parts of the solid with that
+    // point alone between them; where they are joined elsewhere the cut has opened it (PF8475).
     let touches = scx_check::pinched(&done.body);
     if !touches.is_empty() {
         let had: Vec<VertexId> = scx_check::pinched(body).iter().map(|t| t.vertex).collect();

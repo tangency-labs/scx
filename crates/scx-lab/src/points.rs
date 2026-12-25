@@ -49,11 +49,17 @@
 //!
 //! A note written or changed says "failure" (or "fails") or "open question" in so many words.
 //!
+//! `runs full` on a point (after its `mode`) marks it *full runs only* (PF8070): a branch's CI run
+//! skips it, main, the merge gates and every run by hand do not ([`Runs`]). It is for the few
+//! points that cost the most, and says nothing of what is expected of the point.
+//!
 //! `pin_wrong SLUG truth V` on a known point says the pin's body is wrong though its own check
 //! passes it (PF7108, PF7275): SLUG the docs/12 entry, which holds the pin's figure, V and how V,
 //! the true volume (mm^3), was derived outside both kernels; `pin_wrong SLUG refuse` where nothing
 //! is to be built. The point is scx's gap, not a body only the pin builds, and a valid body of
-//! scx's there is judged by hand, never adopted for agreeing with the pin.
+//! scx's there is judged by hand, never adopted for agreeing with the pin. With `truth V` it may
+//! also stand where the pin refuses what can be built (PF6877): a valid body of scx's there is
+//! then held against V by hand, not adopted as ahead of the pin.
 //!
 //! A point with evidence against a kernel's body says how it was judged (PF7075): `wrong scx`,
 //! `wrong pin` or `wrong scx pin` where the body is known to be the wrong solid, from the note,
@@ -666,12 +672,14 @@ pub struct TestPoint {
     pub signature: Option<String>,
     /// The proof mode it is built under.
     pub mode: Mode,
+    /// Full runs only (`runs full`, PF8070): a branch's CI run skips it ([`Runs`]).
+    pub full_only: bool,
     /// Every parameter's value.
     pub values: Point,
     /// The pin's recorded answer.
     pub pin: Answer,
-    /// Why the pin's body is wrong, where it is though its check passes it: at a known point only
-    /// (a truth or a refusal names its own).
+    /// Why the pin's answer is wrong, where its check passes its body or it refuses what can be
+    /// built: at a known point only (a truth or a refusal names its own).
     pub pin_wrong: Option<PinWrong>,
     /// What scx is expected to do.
     pub expect: Expect,
@@ -897,6 +905,7 @@ struct Draft {
     row: Option<String>,
     signature: Option<String>,
     mode: Option<Mode>,
+    full_only: bool,
     values: Point,
     pin: Option<Answer>,
     pin_wrong: Option<PinWrong>,
@@ -956,9 +965,11 @@ impl Draft {
         if matches!(expect, Expect::Known(_)) && self.row.is_none() {
             return Err(at("a known failure is owned by a row: a row line"));
         }
-        if self.pin_wrong.is_some() && !(matches!(expect, Expect::Known(_)) && pin.valid()) {
+        if self.pin_wrong.as_ref().is_some_and(|w| {
+            !matches!(expect, Expect::Known(_)) || (!pin.valid() && w.truth.is_none())
+        }) {
             return Err(at(
-                "a pin_wrong line is for a known failure where the pin's body passes its check",
+                "a pin_wrong line is for a known failure, and names a truth where the pin's body does not pass its check",
             ));
         }
         if self.pin_wrong.is_some() && self.judged.contains_key(&Kernel::Pin) {
@@ -993,6 +1004,7 @@ impl Draft {
             row: self.row,
             signature: self.signature,
             mode: self.mode.unwrap_or(Mode::Sample),
+            full_only: self.full_only,
             values: self.values,
             pin,
             pin_wrong: self.pin_wrong,
@@ -1099,6 +1111,13 @@ impl PointFile {
                             once(d.mode.is_some())?;
                             d.mode = Some(Mode::named(rest).ok_or_else(|| bad("prove or sample"))?);
                         }
+                        "runs" => {
+                            once(d.full_only)?;
+                            if rest != "full" {
+                                return Err(bad("`runs full`: a point of full runs only"));
+                            }
+                            d.full_only = true;
+                        }
                         "param" => {
                             let (name, value) = rest
                                 .split_once(' ')
@@ -1201,6 +1220,9 @@ impl PointFile {
                 let _ = writeln!(out, "  signature {s}");
             }
             let _ = writeln!(out, "  mode {}", p.mode.name());
+            if p.full_only {
+                let _ = writeln!(out, "  runs full");
+            }
             for (k, v) in &p.values {
                 let _ = writeln!(out, "  param {k} {}", v.text());
             }
@@ -1233,6 +1255,79 @@ impl PointFile {
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&TestPoint> {
         self.points.iter().find(|p| p.name == name)
+    }
+
+    /// The points `keep` holds of, and with each NURBS twin among them the point it is gated
+    /// against ([`twin_base`]), so that no twin runs without its gate.
+    #[must_use]
+    fn part(&self, keep: impl Fn(&TestPoint) -> bool) -> Self {
+        let bases: BTreeSet<&str> = (self.points.iter().filter(|p| keep(p)))
+            .filter_map(|p| twin_base(self, p))
+            .map(|b| b.name.as_str())
+            .collect();
+        Self {
+            pin_commit: self.pin_commit.clone(),
+            points: (self.points.iter())
+                .filter(|p| keep(p) || bases.contains(p.name.as_str()))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// The regular set: every point not marked full runs only, and a marked one that an
+    /// unmarked twin is gated against.
+    #[must_use]
+    pub fn regular(&self) -> Self {
+        self.part(|p| !p.full_only)
+    }
+}
+
+/// Which test points a run takes (PF8070), from one setting, `SCX_LAB_POINTS`, which CI works
+/// out for a branch (`.github/scripts/ci_lane.py`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Runs {
+    /// Every point: main, the merge gates, a run by hand, and any doubt.
+    All,
+    /// The regular set ([`PointFile::regular`]), and every point of the named cases: the ones
+    /// whose script or points file the branch changed.
+    Regular(BTreeSet<String>),
+    /// The points of full runs only, with what their twin gates need: a look at them before a
+    /// fix that reaches them lands. CI never sets it for a branch or a gate.
+    Marked,
+}
+
+impl Runs {
+    /// The setting's name.
+    pub const SETTING: &'static str = "SCX_LAB_POINTS";
+
+    /// The setting's value: `regular`, `regular:CASE,CASE` or `marked`. Everything else, not set
+    /// among it, is every point.
+    #[must_use]
+    pub fn of(setting: Option<&str>) -> Self {
+        match setting {
+            Some("regular") => Self::Regular(BTreeSet::new()),
+            Some("marked") => Self::Marked,
+            Some(s) => (s.strip_prefix("regular:"))
+                .map(|names| {
+                    names
+                        .split(',')
+                        .map(str::to_string)
+                        .collect::<BTreeSet<_>>()
+                })
+                .filter(|names| names.iter().all(|n| plain(n)))
+                .map_or(Self::All, Self::Regular),
+            None => Self::All,
+        }
+    }
+
+    /// The points of `case`'s file this run takes.
+    #[must_use]
+    pub fn take(&self, case: &str, file: &PointFile) -> PointFile {
+        match self {
+            Self::Regular(whole) if !whole.contains(case) => file.regular(),
+            Self::All | Self::Regular(_) => file.clone(),
+            Self::Marked => file.part(|p| p.full_only),
+        }
     }
 }
 
@@ -1754,7 +1849,7 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
                     |v| format!("the truth is {v}: judge it by hand and write `expect truth`"),
                 );
                 Status::Regressed(format!(
-                    "scx builds now ({}), and the pin's body is wrong (docs/12 {}): {to}",
+                    "scx builds now ({}), and the pin's answer is wrong (docs/12 {}): {to}",
                     describe(answer),
                     w.bug
                 ))
@@ -2230,6 +2325,7 @@ pub fn new_point(
         row: row.map(str::to_string),
         signature: signature.map(str::to_string),
         mode,
+        full_only: false,
         values: case.point.clone(),
         pin: pin.clone(),
         pin_wrong: None,
@@ -2310,6 +2406,7 @@ mod tests {
             row: Some("PF5896".to_string()),
             signature: Some("sig_a".to_string()),
             mode: Mode::Sample,
+            full_only: false,
             values,
             pin,
             pin_wrong: None,
@@ -2361,12 +2458,44 @@ mod tests {
             },
             TestPoint {
                 pin: refused(3, "NoRoom"),
+                pin_wrong: Some(PinWrong {
+                    bug: "a-slug".to_string(),
+                    truth: None,
+                }),
                 ..p
             },
         ] {
             let e = PointFile::parse(&file(bad).to_text()).unwrap_err();
             assert!(e.contains("pin_wrong"), "{e}");
         }
+    }
+
+    /// PF6877: where the pin refuses and the truth is derived, a wrong body of scx's is not
+    /// ahead of the pin.
+    #[test]
+    fn a_wrong_body_where_the_pin_refuses_is_not_ahead() {
+        let mut p = point(
+            refused(3, "TooLarge"),
+            Expect::Known(refused(3, "blend_too_large")),
+        );
+        assert!(matches!(
+            judge(&p, &clean(8.0)),
+            Status::Fixed(Agreement::Ahead)
+        ));
+        p.pin_wrong = Some(PinWrong {
+            bug: "a-slug".to_string(),
+            truth: Some(9.5),
+        });
+        assert!(matches!(judge(&p, &clean(8.0)), Status::Regressed(_)));
+        assert!(matches!(
+            judge(&p, &refused(3, "blend_too_large")),
+            Status::Holds
+        ));
+        let f = PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![p],
+        };
+        assert_eq!(PointFile::parse(&f.to_text()), Ok(f));
     }
 
     #[test]
@@ -2392,6 +2521,95 @@ mod tests {
         let back = PointFile::parse(&text);
         assert_eq!(back.as_ref(), Ok(&f), "{text}");
         assert_eq!(back.map(|b| b.to_text()), Ok(text));
+    }
+
+    /// PF8070: `runs full` reads back as written, right after the mode, is given once and in
+    /// no other word, and a file without it reads as before. Adopting a fix keeps it.
+    #[test]
+    fn the_full_runs_mark_reads_back_and_is_kept() {
+        let plain = PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![point(clean(10.0), Expect::Known(refused(3, "blend_trim")))],
+        };
+        assert!(!plain.to_text().contains("runs"));
+        let mut f = plain.clone();
+        f.points[0].full_only = true;
+        let text = f.to_text();
+        assert!(
+            text.contains("\n  mode sample\n  runs full\n  param "),
+            "{text}"
+        );
+        assert_eq!(PointFile::parse(&text), Ok(f.clone()));
+        assert_eq!(text.replace("  runs full\n", ""), plain.to_text());
+        for bad in ["  runs\n", "  runs regular\n", "  runs full\n  runs full\n"] {
+            let t = text.replace("  runs full\n", bad);
+            assert!(PointFile::parse(&t).is_err(), "{bad:?}");
+        }
+        let fixed = Checked {
+            name: "p".to_string(),
+            status: Status::Fixed(Agreement::Match),
+            answer: Some(clean(10.0)),
+            remark: None,
+        };
+        let after = adopt(&f, &[fixed]);
+        assert_eq!(after.points[0].expect, Expect::Match);
+        assert!(after.points[0].full_only);
+    }
+
+    /// PF8070: what each setting takes. A branch skips the marked points and no others, but
+    /// for the point an unmarked twin is gated against; a case it changed runs whole; no
+    /// setting, and any that does not read, runs everything.
+    #[test]
+    fn a_branch_skips_the_marked_points_and_any_doubt_runs_everything() {
+        let named = |name: &str, w: f64, on: bool, full_only: bool| {
+            let mut p = point(clean(10.0), Expect::Match);
+            p.name = name.to_string();
+            p.values.insert("w".to_string(), Value::Num(w));
+            let nurbs = if on { "on" } else { "off" };
+            p.values.insert(
+                crate::case::NURBS.to_string(),
+                Value::Text(nurbs.to_string()),
+            );
+            p.full_only = full_only;
+            p
+        };
+        let f = PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![
+                named("a", 1.0, false, false),
+                named("a_nurbs", 1.0, true, true),
+                named("b", 2.0, false, true),
+                named("b_nurbs", 2.0, true, true),
+                named("c", 3.0, false, true),
+                named("c_nurbs", 3.0, true, false),
+            ],
+        };
+        let taken = |setting: Option<&str>| {
+            let t = super::Runs::of(setting).take("cube", &f);
+            assert_eq!(t.pin_commit, f.pin_commit);
+            t.points.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+        };
+        let all = ["a", "a_nurbs", "b", "b_nurbs", "c", "c_nurbs"];
+        let regular = ["a", "c", "c_nurbs"];
+        assert_eq!(taken(Some("regular")), regular);
+        assert_eq!(taken(Some("regular:other,cube_2")), regular);
+        assert_eq!(taken(Some("regular:cube")), all);
+        assert_eq!(taken(Some("regular:other,cube")), all);
+        for doubt in [
+            None,
+            Some(""),
+            Some("all"),
+            Some("Regular"),
+            Some("regular "),
+            Some("regular:"),
+            Some("regular:other,"),
+            Some("regular:../x"),
+            Some("branch"),
+        ] {
+            assert_eq!(taken(doubt), all, "{doubt:?}");
+        }
+        // a marked twin comes with the point it is gated against
+        assert_eq!(taken(Some("marked")), ["a", "a_nurbs", "b", "b_nurbs", "c"]);
     }
 
     #[test]

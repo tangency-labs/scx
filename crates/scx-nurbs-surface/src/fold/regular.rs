@@ -116,8 +116,8 @@ impl Forms {
     fn new(patch: &LocalPatch, within: f64) -> Option<Self> {
         let (p, w) = widened(patch, within)?;
         let n = reduced_normal(&p, w.as_ref())?;
-        let x2 = n.dot(&n).ok()?;
-        let q0 = x2.mul(&x2).ok()?;
+        let x2 = n.dot_wide(&n).ok()?;
+        let q0 = x2.mul_wide(&x2).ok()?;
         Some(Self { q0, x2, n })
     }
 
@@ -168,8 +168,8 @@ impl Forms {
             None => turn,
         };
         let m = n.mul_each(&lam).ok()?.add(&turn.scale(g)).ok()?;
-        let x2 = m.dot(&m).ok()?;
-        let q0 = x2.mul(&x2).ok()?;
+        let x2 = m.dot_wide(&m).ok()?;
+        let q0 = x2.mul_wide(&x2).ok()?;
         Some(Self { q0, x2, n: m })
     }
 

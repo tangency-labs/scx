@@ -127,6 +127,8 @@ fn mm(len: f64) -> Context {
         angle: Unit::Named(1.0),
         distances: vec![(1.0E-6, Some(len))],
         unknown_prefix: None,
+        unreadable: vec![],
+        unreadable_distances: vec![],
     }
 }
 

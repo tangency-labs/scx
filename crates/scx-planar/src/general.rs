@@ -32,6 +32,7 @@ use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
+use scx_num::vector3d::Vec3;
 use scx_profile::{MAX_BEZIER_CTRL, sub_bezier};
 
 use crate::cert::{IP, Iv, greater};
@@ -1425,6 +1426,124 @@ pub fn one_wall_across(a: &Segment, b: &Segment, zone: f64) -> bool {
 #[must_use]
 pub fn one_wall_over_cut(a: &Segment, b: &Segment) -> bool {
     a.end() == b.start() && wall_joint(a, b).is_some()
+}
+
+/// Whether one curve surely runs on across the joint from `a`'s end to `b`'s start (PF7381),
+/// for pieces no caller drew as one curve. Read on the profile carried by each linear map of
+/// `carried` (the images in space of its plane's axes, a sweep's sections; none for the profile
+/// as it is), as a stretch enlarges a small turn or gap. In each, over the whole of the enclosures:
+///
+/// - the ends meet within `res` and both sides have a speed;
+/// - the tangents point one way, the sine of their turn at most [`SMOOTH`] (`1e-9`);
+/// - the signed curvatures agree within [`CURVATURE_GAP`], relative to one plus the larger.
+///
+/// The held numbers are taken as exact; what a conic's ends lose on the way to its angles is in
+/// the enclosures ([`end_derivatives`]). A joint not shown to be smooth is not one curve's.
+#[must_use]
+pub fn surely_one_curve(a: &Segment, b: &Segment, res: Resolution, carried: &[[Vec3; 2]]) -> bool {
+    let zone = Iv::exact(res.zone().mm());
+    let gap = IP::exact(a.end()).sub(IP::exact(b.start()));
+    let (Some(from), Some(to)) = (end_derivatives(a, true), end_derivatives(b, false)) else {
+        return false;
+    };
+    let smooth = |map: &dyn Fn(IP) -> IP| {
+        if greater(map(gap).norm2(), zone.sq()) != Verdict::No {
+            return false;
+        }
+        let ([ta, sa], [tb, sb]) = (from.map(map), to.map(map));
+        let (la, lb) = (ta.norm2().sqrt(), tb.norm2().sqrt());
+        if la.pos() != Verdict::Yes || lb.pos() != Verdict::Yes {
+            return false;
+        }
+        let turn = ta.cross(tb).div(la * lb);
+        let (ka, kb) = (
+            ta.cross(sa).div(la * la * la),
+            tb.cross(sb).div(lb * lb * lb),
+        );
+        let most = CURVATURE_GAP * (1.0 + ka.0.mig().max(kb.0.mig()));
+        // written so that a NaN fails
+        ta.dot(tb).pos() == Verdict::Yes && turn.0.mag() <= SMOOTH && (ka - kb).0.mag() <= most
+    };
+    if carried.is_empty() {
+        return smooth(&|v| v);
+    }
+    carried.iter().all(|&[x, y]| {
+        // the images of the axes in a frame of their own plane, its first axis along `x`'s
+        let dot = |u: Vec3, v: Vec3| {
+            let at = |a: f64, b: f64| Iv::exact(a) * Iv::exact(b);
+            at(u.x, v.x) + at(u.y, v.y) + at(u.z, v.z)
+        };
+        let (xx, xy, yy) = (dot(x, x), dot(x, y), dot(y, y));
+        let area = xx * yy - xy * xy;
+        if xx.pos() != Verdict::Yes || area.pos() != Verdict::Yes {
+            return false;
+        }
+        let along = xx.sqrt();
+        let (over, up) = (xy.div(along), area.sqrt().div(along));
+        smooth(&|v| IP {
+            x: v.x * along + v.y * over,
+            y: v.y * up,
+        })
+    })
+}
+
+/// Enclosures of the first two derivatives of `s` at its end (`last`) or its start, in some
+/// parameter that runs its way; `None` for a whole circle, which has no joint. An arc's and an
+/// ellipse's are by its angle there, taken from the held end itself: the point of the ellipse
+/// the end lies towards, as the segment is defined.
+fn end_derivatives(s: &Segment, last: bool) -> Option<[IP; 2]> {
+    let round = |ax: IP, bx: IP, cos: Iv, sin: Iv, sense: Sense| {
+        let way = Iv::exact(sense.sign());
+        let to = ax.scale(-sin).add(bx.scale(cos)).scale(way);
+        [to, ax.scale(cos).add(bx.scale(sin)).neg()]
+    };
+    let held = |start: Point2, end: Point2| IP::exact(if last { end } else { start });
+    match *s {
+        Segment::Circle { .. } => None,
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let c = IP::exact(centre);
+            let reach = |q: Point2| IP::exact(q).sub(c).norm2().sqrt();
+            let q = held(start, end).sub(c);
+            let far = q.norm2().sqrt();
+            if far.pos() != Verdict::Yes {
+                return None;
+            }
+            // the radius is between those of the two ends
+            let r = reach(start).hull(reach(end));
+            let zero = Iv::exact(0.0);
+            let (ax, bx) = (IP { x: r, y: zero }, IP { x: zero, y: r });
+            Some(round(ax, bx, q.x.div(far), q.y.div(far), sense))
+        }
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start,
+            end,
+            sense,
+        } => {
+            let ax = IP::exact(Point2::new(major.x, major.y));
+            let bx = ax.perp().scale(Iv::exact(ratio));
+            let q = held(start, end).sub(IP::exact(centre));
+            // `(cos, sin)` along `(q . ax, q . perp(ax) / ratio)`
+            let (x, y) = (q.dot(ax), q.dot(ax.perp()).div(Iv::exact(ratio)));
+            let far = (x.sq() + y.sq()).sqrt();
+            if far.pos() != Verdict::Yes {
+                return None;
+            }
+            Some(round(ax, bx, x.div(far), y.div(far), sense))
+        }
+        _ => {
+            let at = Iv::exact(if last { 1.0 } else { 0.0 });
+            let [first, second, ..] = Param::of(s).derivs(at);
+            Some([first, second])
+        }
+    }
 }
 
 /// The first two derivatives and the speed either side of the joint from `a`'s end to `b`'s

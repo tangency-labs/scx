@@ -97,7 +97,7 @@ pub struct Corner {
 }
 
 /// Why an input was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum MeshRefusal {
     /// More triangles than a mesh indexes: its corners must number at most `u32::MAX`.
@@ -191,10 +191,21 @@ pub enum MeshRefusal {
         /// The mesh's triangle count.
         triangles: usize,
     },
-    /// A vertex of one shell lies on a triangle of another: the shells touch.
+    /// No point of one shell is clear of another, and its triangles do not all tell the same side
+    /// of it.
     ShellsMeet {
-        /// The vertex.
+        /// The shell's first vertex.
         vertex: VertexId,
+    },
+    /// A cavity that crosses the outside of a solid and lies whole in no other.
+    ShellsCross {
+        /// The cavity's least triangle.
+        cavity: TriangleId,
+        /// The solid's least triangle.
+        solid: TriangleId,
+        /// How deep they pass through each other: no shorter move takes their triangles apart.
+        /// 0 where they cross along whole edges only.
+        depth: Length,
     },
     /// A shell that faces the wrong way for its nesting: one facing in that no solid holds
     /// (an inverted mesh), or one facing out inside a solid.
@@ -263,6 +274,7 @@ impl MeshError {
             Self::Refused(MeshRefusal::NoVolume { .. }) => "no_volume",
             Self::Refused(MeshRefusal::OnlyNeedles { .. }) => "only_needles",
             Self::Refused(MeshRefusal::ShellsMeet { .. }) => "shells_meet",
+            Self::Refused(MeshRefusal::ShellsCross { .. }) => "shells_cross",
             Self::Refused(MeshRefusal::InsideOut { .. }) => "inside_out",
             Self::Refused(MeshRefusal::TooManyTriangles { .. }) => "too_many_triangles",
             Self::Refused(MeshRefusal::IndexOutOfRange { .. }) => "index_out_of_range",
@@ -357,7 +369,28 @@ impl fmt::Display for MeshError {
                 write!(f, "the shell of {triangle}: bounds no volume")
             }
             Self::Refused(MeshRefusal::ShellsMeet { vertex }) => {
-                write!(f, "{vertex}: lies on another shell")
+                write!(
+                    f,
+                    "{vertex}: its shell lies on another, on no one side of it"
+                )
+            }
+            Self::Refused(MeshRefusal::ShellsCross {
+                cavity,
+                solid,
+                depth,
+            }) => {
+                write!(
+                    f,
+                    "the cavity of {cavity}: crosses the outside of the solid of {solid}"
+                )?;
+                if depth.mm() > 0.0 {
+                    write!(
+                        f,
+                        ", {} mm deep; a file rounded to 3 decimals can press surfaces that touched up to 0.0017 mm into each other",
+                        depth.mm()
+                    )?;
+                }
+                Ok(())
             }
             Self::Refused(MeshRefusal::InsideOut { triangle }) => {
                 write!(

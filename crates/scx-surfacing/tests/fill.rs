@@ -1171,10 +1171,11 @@ fn a_form_surface_box_top_g2_passes_through_its_guide() {
 fn a_cylinder_end_g2_passes_through_4_guides_in_a_ring() {
     let (b, at, ring) = cylinder_end_ring();
     let (_, _, v) = iso_through(&b, &at, &ring, Continuity::G2, 5);
-    // The pin's general fill on this case (303f928276): 6677.3843693363 mm^3, through the
-    // guides within 1.29e-7, five faces (G1: 6696.1835821933). The faces across are read
-    // from the exact cylinder here, the pin's from its own forms, as at G1.
-    assert!((v - 6_677.384_369_336_3).abs() <= 5e-3, "{v}");
+    // The pin's general fill on this case (bce254529d, its ring cut at the rim's own vertex
+    // since #27981; 6677.3843693363 before): 6677.3796429602 mm^3, through the guides within
+    // 1.29e-7, five faces (G1: 6696.1787611316). The faces across are read from the exact
+    // cylinder here, the pin's from its own forms, as at G1.
+    assert!((v - 6_677.379_642_960_2).abs() <= 5e-3, "{v}");
 }
 
 /// The largest angle between the two faces' normals at 63 stations inside each of `joins` (a

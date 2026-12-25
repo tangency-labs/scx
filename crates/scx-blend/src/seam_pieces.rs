@@ -62,20 +62,29 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Warning, WarningKind};
+use scx_brep::record::UseGeom;
 use scx_brep::seam::{
-    Hull, Region, SeamRoom, SeamSplit, Turned, cut_frame, join_across_seam, or_left, period_band,
-    seam_room, seam_room_beside, seam_split, turn_back, turn_seam, turn_seam_through,
+    Hull, Region, SeamRoom, SeamSplit, cut_frame, join_across_seam, or_left, period_band,
+    seam_room, seam_room_beside, seam_split, turn_seam, turn_seam_through,
 };
-use scx_brep::{Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, VertexId};
+use scx_brep::{
+    Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, Refusal, VertexId,
+};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
+use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::units::Length;
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::closure::closed_exactly;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -784,265 +793,6 @@ fn seam_ends(body: &Brep, face: FaceId) -> Vec<VertexId> {
     out
 }
 
-/// The turns an open round takes before it is blended (pin #24782,
-/// `chain_seams::seam_turns_for_open_round`): an End can carry the round's contact past the
-/// boundary that meets its end, so each cylinder beside the round whose seam meets neither
-/// the round's edges nor their ends has its seam turned into the widest gap the round's
-/// edges leave on it ([`Region::Band`] of the asked edges on it), unless the seam already
-/// lies in that gap's middle ([`SeamRoom::Clear`]). The asks are those given: the turn joins
-/// nothing on the chain. The round is `open`'s ([`open_round`]: asks of open edges, each a
-/// circle section of one constant radius common to all, with no setback, and, for more than
-/// one edge, one chain, [`one_chain`]: connected, unbranched, an open path or a closed cycle,
-/// in any order and grouping of the asks); anything else (two radii, two pieces, a branch)
-/// takes the blend's own route with its split and crowded-end checks. `None` where no face
-/// is turned, or where the draft does not finish. The blend's caller puts each seam back
-/// after only where [`seams_back`] finds its face's edges as the turn left them. A seam the round's
-/// trim still crosses, turned or not, is cut there (`crate::insert::seams_across`, row `PF7087`).
-///
-/// **A chain of more than one edge** (row `PF6107`, case lab `post_cross_cut_seam`, the
-/// post's seam a few degrees past where the cut's curved edge turns back). The pin builds
-/// this turn set (its `chain_seam_turns` with the chain's end boundaries let in) for a
-/// single open round only; for a longer chain it turns only cylinders none of whose other
-/// edges meet the chain, and only after a pass that failed across the seam, so a post whose
-/// top rim meets the chain keeps its seam in the band and is refused (docs/12
-/// `seam-in-band-of-chain-status`). The seam meets no asked edge there, nothing splits the
-/// rails at it, and a rail run across its edge with no vertex left the wall's loops
-/// crossing. The post's chain is a closed cycle: the cut's curve on the wall and its line
-/// across the top share both ends on the top rim. A seam is no feature: scx takes the open
-/// round's turn set for one such chain too,
-/// decided from the body before the blend, so the round runs on unsplit with the seam out
-/// of its band wherever the seam was given. On a chain the seam goes to the middle of the
-/// widest gap clear of both the chain's edges (widened by the radius) and the face's other
-/// loops ([`seam_room_beside`], [`centred`]), not only into its middle third: the rail runs
-/// far past the edges' hull where an edge turns back along the cylinder, and a turn into
-/// another loop of the wall (a pocket in the gap's middle) is refused.
-///
-/// The pin's other conditions: no overflow stop (its `overflow` is set only on a pass of
-/// more than one asked edge, or on a probe of one edge's overflow, which scx reads from the
-/// plan and never blends), and no Roll-over step (not called on the Roll-over's second pass,
-/// [`crate::insert::Entry::ConcaveChain`]; its `Classify` step marks only a pass of more than
-/// one edge).
-pub(crate) fn off_open_round(
-    body: &Brep,
-    open: &OpenRound,
-    asks: &[BlendAsk],
-    cx: &Cx<'_>,
-) -> Option<(Off, Vec<Turned>)> {
-    let mut draft: Option<Draft> = None;
-    let mut turned: Vec<Turned> = Vec::new();
-    for &f in &open.faces {
-        let room = if open.chain {
-            // a chain's rail may reach far past its edges' hull: the seam goes to the middle
-            // of the widest gap clear of the face's other loops as well (row PF6107)
-            let Some(band) = band(body, f, asks, cx) else {
-                continue;
-            };
-            or_left(seam_room_beside(body, f, &band), cx.trace)
-                .ok()
-                .and_then(centred)
-        } else {
-            let band = Region::Band {
-                edges: on_face(body, f, &open.asked),
-                margin: Length::ZERO,
-            };
-            match or_left(seam_room(body, f, &band), cx.trace) {
-                Ok(room @ SeamRoom::Turn { .. }) => Some(room),
-                _ => None,
-            }
-        };
-        let Some(room) = room else { continue };
-        let d = draft.get_or_insert_with(|| body.edit());
-        // a refused turn leaves the draft as it was, and the seam where it is: it is cut where the
-        // blend's trim crosses it
-        if let Ok(t) = or_left(turn_seam(d, f, &room, cx.doc), cx.trace) {
-            turned.push(t);
-        }
-    }
-    if turned.is_empty() {
-        return None;
-    }
-    let (body, changes) = draft?.finish(cx.doc).ok()?;
-    Some((
-        Off {
-            body,
-            changes,
-            asks: asks.to_vec(),
-        },
-        turned,
-    ))
-}
-
-/// The asked edges among `asked` that bound `face`.
-fn on_face(body: &Brep, face: FaceId, asked: &[EdgeId]) -> Vec<EdgeId> {
-    asked
-        .iter()
-        .copied()
-        .filter(|&e| {
-            body.edge(e)
-                .is_some_and(|x| x.fins().any(|fin| fin.face == face))
-        })
-        .collect()
-}
-
-/// An open round [`off_open_round`] may turn seams for: its asked edges, whether they are a
-/// chain of more than one, and the cylinders beside them whose own seam meets neither the
-/// asked edges nor their ends.
-pub(crate) struct OpenRound {
-    asked: Vec<EdgeId>,
-    chain: bool,
-    faces: Vec<FaceId>,
-}
-
-/// The [`OpenRound`] of `asks` ([`off_open_round`]'s conditions), `None` for anything else or
-/// where no cylinder beside it has such a seam.
-pub(crate) fn open_round(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Option<OpenRound> {
-    let [first, ..] = asks else { return None };
-    let Size::Radius(radius) = first.size else {
-        return None;
-    };
-    if !opts.setbacks.is_empty()
-        || asks
-            .iter()
-            .any(|a| a.section != Section::Circle || a.size != Size::Radius(radius))
-    {
-        return None;
-    }
-    let asked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
-    let mut ends: Vec<VertexId> = Vec::new();
-    let mut beside: Vec<FaceId> = Vec::new();
-    for &e in &asked {
-        let edge = body.edge(e)?;
-        let [a, b] = edge.ends();
-        if a == b {
-            return None;
-        }
-        ends.extend([a, b]);
-        for fin in edge.fins() {
-            if !beside.contains(&fin.face) {
-                beside.push(fin.face);
-            }
-        }
-    }
-    let chain = asked.len() > 1;
-    if chain && !one_chain(&asked, &ends) {
-        return None;
-    }
-    let mut faces: Vec<FaceId> = Vec::new();
-    for f in beside {
-        let face = body.face(f)?;
-        if !matches!(face.surface(), Surface::Cylinder(_)) {
-            continue;
-        }
-        let (mut seamed, mut seam_meets) = (false, false);
-        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
-            let Some(x) = body.edge(u.edge) else { continue };
-            if !x.fins().all(|fin| fin.face == f) {
-                continue;
-            }
-            seamed = true;
-            seam_meets |= asked.contains(&u.edge) || x.ends().iter().any(|v| ends.contains(v));
-        }
-        if seamed && !seam_meets {
-            faces.push(f);
-        }
-    }
-    (!faces.is_empty()).then_some(OpenRound {
-        asked,
-        chain,
-        faces,
-    })
-}
-
-/// `room`'s gap with the seam at its middle, the preference for a chain's seam: the turn to
-/// the nearest sixty-fourth of a turn to the middle ([`CENTRE_STEP`], dyadic, as
-/// [`SeamRoom::Turn`] takes it, so up to 2.8125 degrees off it), `None` where the seam is
-/// there already. A chain's rail can reach far past its edges' hull where an edge turns back
-/// along the cylinder (the post cut across, row PF6107: at r 4.8 from 90 to about 157.4
-/// degrees, so a seam at 154 the middle third holds was crossed). The middle is no proof of
-/// clearance, on an asymmetric chain least of all: a seam the rail still crosses is cut there
-/// (`crate::insert::seams_across`).
-fn centred(room: SeamRoom) -> Option<SeamRoom> {
-    let gap = match room {
-        SeamRoom::Clear { gap } | SeamRoom::Turn { gap, .. } => gap,
-    };
-    if gap.width() >= 1.0 {
-        return None;
-    }
-    let mid = gap.start() + 0.5 * gap.width();
-    let t = (mid / CENTRE_STEP).round() * CENTRE_STEP;
-    if !gap.middle_third_holds(t) {
-        return match room {
-            SeamRoom::Turn { .. } => Some(room),
-            SeamRoom::Clear { .. } => None,
-        };
-    }
-    let by = t.rem_euclid(1.0);
-    (by != 0.0).then_some(SeamRoom::Turn { by, gap })
-}
-
-/// The step [`centred`] turns a seam in: a sixty-fourth of a turn.
-const CENTRE_STEP: f64 = 1.0 / 64.0;
-
-/// Whether the asked edges, `ends` their ends in pairs (`ends[2 * i]`, `ends[2 * i + 1]` for
-/// `asked[i]`), are one chain: no edge asked twice, no vertex the end of more than two of them
-/// (no branch), and every edge reached from the first across shared ends (one connected
-/// piece), an open path or a closed cycle, whatever the edges' order or the asks' grouping.
-fn one_chain(asked: &[EdgeId], ends: &[VertexId]) -> bool {
-    if asked
-        .iter()
-        .enumerate()
-        .any(|(i, e)| asked.get(..i).is_some_and(|before| before.contains(e)))
-    {
-        return false;
-    }
-    if ends
-        .iter()
-        .any(|v| ends.iter().filter(|w| *w == v).count() > 2)
-    {
-        return false;
-    }
-    let at = |i: usize| [ends.get(2 * i).copied(), ends.get(2 * i + 1).copied()];
-    let mut reached = vec![false; asked.len()];
-    let mut stack = vec![0usize];
-    while let Some(i) = stack.pop() {
-        if reached.get(i).copied().unwrap_or(true) {
-            continue;
-        }
-        if let Some(r) = reached.get_mut(i) {
-            *r = true;
-        }
-        let mine = at(i);
-        for j in 0..asked.len() {
-            if !reached.get(j).copied().unwrap_or(true)
-                && at(j)
-                    .iter()
-                    .flatten()
-                    .any(|v| mine.iter().flatten().any(|w| w == v))
-            {
-                stack.push(j);
-            }
-        }
-    }
-    reached.iter().all(|&r| r)
-}
-
-/// The seams `turned` ([`off_open_round`]) put back on the blended `body`, as the pin's
-/// `chain_seams::seams_back` puts them back: each where [`turn_back`] finds it as the turn
-/// left it (the blend moved none of its edges or vertices, and the input seam crosses no edge
-/// of the face now), or, on a cylinder, across the holes its input ruling crosses now (the
-/// cut's window, the round's rail on it), cut there as the pin's `turn_seam` back cuts it. A
-/// seam whose rim the round's End took a piece of stays turned, as #24554's does: the pin
-/// carries it back across the round's rail, which scx's turn does not.
-/// `None` where none is put back, or the draft does not finish.
-pub(crate) fn seams_back(body: &Brep, turned: &[Turned], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
-    let mut draft = body.edit();
-    let back = turn_back(&mut draft, turned, cx.doc).ok()?;
-    if back.back.is_empty() {
-        return None;
-    }
-    draft.finish(cx.doc).ok()
-}
-
 /// The faces whose own seam (an edge with the face on both its sides) ends at `v`, in order.
 fn own_seams(body: &Brep, v: VertexId) -> Vec<FaceId> {
     let mut out: Vec<FaceId> = Vec::new();
@@ -1482,6 +1232,401 @@ pub(crate) fn off_mitre_tips(
     Some((mapped(draft, &joins, asks, cx)?, opts))
 }
 
+/// A body whose asked edges are made whole ([`off_bare_vertices`]).
+pub(crate) struct Whole {
+    pub off: Off,
+    /// The options carried onto the joined body ([`rules_through`]).
+    pub opts: BlendOptions,
+    /// The joins made, in order.
+    joins: Vec<EdgeJoin>,
+}
+
+impl Whole {
+    /// `warnings` of the blend of the joined body, with each pick not honoured that is a joined edge
+    /// named for every asked edge joined into it: the joined edge has the id of one of them only.
+    pub(crate) fn name_pieces(&self, warnings: &mut Vec<Warning>) {
+        for j in self.joins.iter().rev() {
+            let of_survivor = |w: &&Warning| {
+                w.entity == Entity::Edge(j.survivor)
+                    && matches!(w.kind, WarningKind::PickNotHonoured { .. })
+            };
+            let entity = Entity::Edge(j.absorbed);
+            let of_absorbed = |w: &Warning| Warning { entity, ..*w };
+            let more: Vec<Warning> = warnings
+                .iter()
+                .filter(of_survivor)
+                .map(of_absorbed)
+                .collect();
+            warnings.extend(more);
+        }
+        warnings.sort();
+        warnings.dedup();
+    }
+}
+
+/// `asks` on `body` with each asked edge that only a bare vertex parts made one edge (row
+/// `PF7705`), and `opts` carried onto it ([`rules_through`]); `None` where there is none.
+///
+/// A cut that takes the middle of a closed face's seam can leave a short end of the seam that
+/// bounds nothing. The Boolean takes that end out, and the vertex it stood on stays between two
+/// pieces of the cut's edge, each traced by itself. Nothing ends there: the pieces lie between the
+/// same two faces, run on ([`crate::chain::seam_continuation`]) and are shown to be one curve
+/// ([`one_curve`]), so they are one edge of the solid. Left apart, a piece shorter than the blend
+/// reaches has no whole section of its own, and the corner at its other end is refused. So only
+/// pieces of which one ends at a corner of the chain are joined: a smooth chain is built from its
+/// pieces as they are, and pieces that would close into one edge stay apart.
+///
+/// No seam is moved: one that still ends on the edge keeps its vertex, and the vertex stays.
+/// Both pieces are asked by one ask, not at a size that varies along the edge (its law is placed
+/// on the edges as asked). A join the draft refuses leaves the two as they are.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] / [`InsertError::Stopped`] where `budget` or a stop cuts a read or a join
+/// short: that is no refused join.
+// perf: PF7705: the test counts the edges at each asked edge's ends; where one is bare, its
+// pieces' curves are joined and their faces' pcurves written again
+pub(crate) fn off_bare_vertices(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Whole>, InsertError> {
+    let mut bare: Vec<VertexId> = Vec::new();
+    for a in asks.iter().filter(|a| !matches!(a.size, Size::Law(_))) {
+        for edge in a.edges.iter().filter_map(|&e| body.edge(e)) {
+            for v in edge.ends() {
+                if bare.contains(&v) || body.vertex(v).is_none_or(|v| v.edges().count() != 2) {
+                    continue;
+                }
+                match crate::chain::seam_continuation(body, edge.id(), v) {
+                    Ok(Some(next))
+                        if a.edges.contains(&next) && one_curve(body, edge.id(), next, v) =>
+                    {
+                        // the pieces' far ends: a corner at one of them needs the whole edge
+                        for (e, from) in [(edge.id(), v), (next, v)] {
+                            if ends_at_corner(body, e, from, &a.edges)? {
+                                bare.push(v);
+                                break;
+                            }
+                        }
+                    }
+                    Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                    Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+                    // another ask's edge or none, or a direction that does not read: left apart
+                    Ok(_) | Err(_) => {}
+                }
+            }
+        }
+    }
+    if bare.is_empty() {
+        return Ok(None);
+    }
+    let mut draft = body.edit();
+    let mut joins: Vec<EdgeJoin> = Vec::new();
+    for v in bare {
+        cx.stop.check()?;
+        match draft.join_curves_at_fitting(v, cx.doc, cx.settings.proofs, budget, cx.stop) {
+            Ok(join) => joins.push(join),
+            Err(Refusal::Exhausted(x)) => return Err(x.into()),
+            Err(Refusal::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => {}
+        }
+    }
+    budget.charge(0)?;
+    if joins.is_empty() {
+        return Ok(None);
+    }
+    let Some(opts) = rules_through(body, &joins, opts) else {
+        return Ok(None);
+    };
+    let off = mapped(draft, &joins, asks, cx);
+    // pieces that make the whole of a closed edge stay apart
+    let closed = |off: &Off| {
+        joins.iter().any(|j| {
+            let ends = off.body.edge(j.survivor).map(Edge::ends);
+            ends.is_some_and(|[a, b]| a == b)
+        })
+    };
+    Ok(off
+        .filter(|off| !closed(off))
+        .map(|off| Whole { off, opts, joins }))
+}
+
+/// Whether the asked edge `e` turns a corner into another edge of `asked` at its end away from `v`: one
+/// of them ends there, and no edge of `body` runs on from `e` there. Not at an open end of what is
+/// asked, nor where a smooth edge goes on unasked, nor where a direction does not read.
+fn ends_at_corner(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    asked: &[EdgeId],
+) -> Result<bool, InsertError> {
+    let ends = body.edge(e).map(Edge::ends);
+    let Some(far) = ends.and_then(|ends| ends.into_iter().find(|&w| w != v)) else {
+        return Ok(false);
+    };
+    let Some(there) = body.vertex(far) else {
+        return Ok(false);
+    };
+    let others: Vec<EdgeId> = there.edges().map(Edge::id).filter(|&x| x != e).collect();
+    for &x in &others {
+        match crate::chain::runs_on(body, e, x, far) {
+            Ok(false) => {}
+            Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+            Ok(true) | Err(_) => return Ok(false),
+        }
+    }
+    Ok(others.iter().any(|x| asked.contains(x)))
+}
+
+/// Whether edges `a` and `b`, which run on at their common end `v` between the same two faces, are
+/// one curve within the accuracy they state: two traced curves (each with its accuracy recorded), on
+/// faces that cross in one curve near the place both end at ([`cross_once`]). Each edge lies on both
+/// faces within its accuracy, so both follow that one curve, one each way from `v`. Two exact
+/// edges on different curves may be a corner of the design: not shown to be one.
+fn one_curve(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> bool {
+    let (Some(a), Some(b)) = (body.edge(a), body.edge(b)) else {
+        return false;
+    };
+    let (EdgeShape::Curve { curve: ca, .. }, EdgeShape::Curve { curve: cb, .. }) =
+        (a.shape(), b.shape())
+    else {
+        return false;
+    };
+    // pieces of one curve's record are the blend's own already (`own_splits`)
+    if ca == cb || a.accuracy().is_none() || b.accuracy().is_none() {
+        return false;
+    }
+    // where each edge's own pcurve on a face ends at the vertex
+    let places = |x: &Edge<'_>| -> Vec<(FaceId, Point2)> {
+        let from_start = x.start().id() == v;
+        x.uses()
+            .filter_map(|u| match u.geom() {
+                UseGeom::Pcurve { curve, interval } => {
+                    let t = if from_start {
+                        interval.min()
+                    } else {
+                        interval.max()
+                    };
+                    Some((u.face().id(), curve.point(t)))
+                }
+                UseGeom::Point(_) => None,
+            })
+            .collect()
+    };
+    let (pa, pb) = (places(&a), places(&b));
+    let &[(f, fa), (g, ga)] = pa.as_slice() else {
+        return false;
+    };
+    let on_b = |f: FaceId| match pb.iter().filter(|p| p.0 == f).collect::<Vec<_>>()[..] {
+        [&(_, at)] => Some(at),
+        _ => None,
+    };
+    let (Some(sf), Some(sg), Some(fb), Some(gb)) = (body.face(f), body.face(g), on_b(f), on_b(g))
+    else {
+        return false;
+    };
+    let gap = crate::chain::accuracy(body, a) + crate::chain::accuracy(body, b);
+    f != g && cross_once([(sf.surface(), [fa, fb]), (sg.surface(), [ga, gb])], gap)
+}
+
+/// Whether two surfaces, each with the parameters two edges end at on it, are shown to cross in one
+/// curve near there: on each the two are one place ([`one_place`]), the surface is smooth across it, the
+/// two part there by more than what is left of a turn on either can undo, and one crossing alone runs
+/// through what lies between and about the two ends, as far as `gap` mm along it ([`one_branch`]).
+///
+/// Two places farther apart than rounding show nothing, however near they are and however well their normals agree:
+/// between them a surface may rise and fall, and each may lie on a crossing of its own.
+///
+/// The normals are read at both parameters from every side of a knot there, so on both edges' own
+/// approaches and across a closed surface's seam: on one side of a knot alone a surface that turns
+/// there may seem to cross the other. A surface is smooth where they stand within
+/// [`PARALLEL_ANGLE_RAD`] of each other; the two cross where each of the one's stands more than four
+/// times that from each of the other's. A normal that does not read shows nothing.
+fn cross_once(on: [(&Surface, [Point2; 2]); 2], gap: f64) -> bool {
+    let sides = [Approach::Below, Approach::Above];
+    let normals = on.map(|(s, [p, q])| -> Option<Vec<Vec3>> {
+        if !one_place(s, p, q) {
+            return None;
+        }
+        let mut read = Vec::with_capacity(8);
+        for at in [p, q] {
+            for u in sides {
+                for v in sides {
+                    read.push(s.normal(at, [u, v])?.as_vec());
+                }
+            }
+        }
+        Some(read)
+    });
+    let [Some(m), Some(n)] = normals else {
+        return false;
+    };
+    let smooth = |all: &[Vec3]| {
+        all.iter().all(|a| {
+            let one = |b: &Vec3| {
+                a.dot(*b) > 0.0 && a.cross(*b).length() <= fmath::sin(PARALLEL_ANGLE_RAD)
+            };
+            all.iter().all(one)
+        })
+    };
+    let most = fmath::sin(4.0 * PARALLEL_ANGLE_RAD);
+    smooth(&m)
+        && smooth(&n)
+        && m.iter()
+            .all(|a| n.iter().all(|b| a.cross(*b).length() > most))
+        && one_branch(on, gap)
+}
+
+/// Whether two surfaces are proved to have one crossing alone between and about the parameters two edges
+/// end at on each, `on` as [`cross_once`] takes them, as far as `gap` mm along it. The ends' own
+/// readings do not show it: a net may rise and fall between two parameters next to each other.
+///
+/// Each surface is read over the box of its two parameters, the second put by whole periods beside the
+/// first, on every knot span the box meets ([`Surface::jet1_over`]). Two points of the box are apart in
+/// space by `du U + dv V`, `U` and `V` means of the partials along the segment between them, so in the
+/// partials' enclosures, and so square to `U x V`, in the enclosed normal. Two crossings are so on both
+/// surfaces, and stand apart along the cross product of a normal of each box. Where that keeps to one
+/// side of a plane, every two crossings are one before the other along it: none lie side by side.
+///
+/// The secants need one continuous chart over the box. A period may be recorded of a net whose ends are a
+/// rounding apart, and no partial holds that jump, so a box that meets the ends of a net's period is
+/// read only where the net closes there to the bit ([`closed_exactly`]). A procedural surface has no such
+/// reading: an offset or a drafted wall may jump at a corner of what it is made of. The analytic kinds
+/// have no ends.
+///
+/// And the crossing does not leave the boxes on the way: along it `u` changes by at most `|V| / |N|` a mm
+/// and `v` by `|U| / |N|`, and the boxes are grown by that over `gap` and the ends' distance.
+fn one_branch(on: [(&Surface, [Point2; 2]); 2], gap: f64) -> bool {
+    // `[p, q]` along one direction, `q` beside `p` by whole periods, and whether it was moved. The
+    // period is a length rounded twice at most (a turn, times a radius)
+    let beside = |a: f64, b: f64, period: Option<f64>| -> (Ivl, bool) {
+        let turns = period.map_or(0.0, |p| ((b - a) / p).round());
+        if turns == 0.0 {
+            return (Ivl::new(a.min(b), a.max(b)), false);
+        }
+        let p = Ivl::from(period.unwrap_or(0.0));
+        let p = p + Ivl::new(-1.0, 1.0) * Ivl::from(gamma(2)) * p;
+        let b = Ivl::from(b) - Ivl::from(turns) * p;
+        (Ivl::new(b.lo.min(a), b.hi.max(a)), true)
+    };
+    let ends = on.map(|(s, [p, q])| {
+        let d = s.domain();
+        [
+            beside(p.x, q.x, d.u.period()),
+            beside(p.y, q.y, d.v.period()),
+        ]
+    });
+    // the way in space, with the rounding of the points read
+    let way = on.iter().fold(Ivl::from(gap), |sum, (s, [p, q])| {
+        let (p, q) = (s.point(*p).to_vec(), s.point(*q).to_vec());
+        let read = Ivl::from(gamma(32)) * (Ivl::from(p.length()) + Ivl::from(q.length()));
+        sum + (p.map(Ivl::from) - q.map(Ivl::from)).norm() + read
+    });
+    let way = way.hi;
+    // the boxes grown by `by` along u and v of each, and how far the crossing may run in them
+    let reach = |by: [[f64; 2]; 2]| -> Option<[[f64; 2]; 2]> {
+        let read = |k: usize| -> Option<(Vec3<Ivl>, Vec3<Ivl>, Vec3<Ivl>)> {
+            let ((s, _), [u, v], [du, dv]) = (on.get(k)?, ends.get(k)?, by.get(k)?);
+            // rounded outward, so grown by `du` and `dv` at least
+            let wide = |x: Ivl, d: f64| x + Ivl::new(-d, d);
+            let (bu, bv) = (wide(u.0, *du), wide(v.0, *dv));
+            if !continuous(s, ParamAxis::U, bu, u.1) || !continuous(s, ParamAxis::V, bv, v.1) {
+                return None;
+            }
+            let about = Extent2d::from_bounds(bu.lo, bv.lo, bu.hi, bv.hi)?;
+            let jet = s.jet1_over(about)?;
+            let (su, sv) = (jet.su, jet.sv);
+            Some((su, sv, su.cross(sv)))
+        };
+        let (a, b) = (read(0)?, read(1)?);
+        // the least part of `x` along its middle, over its own largest length or as it is
+        let least = |x: Vec3<Ivl>| -> Option<f64> {
+            let m = x.map(Ivl::mid);
+            let along = x.dot(m.map(Ivl::from)) / m.map(Ivl::from).norm();
+            (along.lo > 0.0 && along.hi.is_finite()).then_some(along.lo)
+        };
+        let line = a.2.cross(b.2);
+        let slant = Ivl::from(least(line)?) / line.norm();
+        let run = (Ivl::from(way) / Ivl::from(slant.lo)).hi;
+        let rates = |(su, sv, n): (Vec3<Ivl>, Vec3<Ivl>, Vec3<Ivl>)| -> Option<[f64; 2]> {
+            let n = Ivl::from(least(n)?);
+            let over = |d: Vec3<Ivl>| (Ivl::from(run) * d.norm() / n).hi;
+            Some([over(sv), over(su)])
+        };
+        let out = [rates(a)?, rates(b)?];
+        out.iter().flatten().all(|x| x.is_finite()).then_some(out)
+    };
+    let Some(first) = reach([[0.0; 2]; 2]) else {
+        return false;
+    };
+    let grown = first.map(|k| k.map(|x| 2.0 * x));
+    reach(grown).is_some_and(|need| {
+        let within = |(n, g): (&f64, &f64)| n <= g;
+        need.iter()
+            .flatten()
+            .zip(grown.iter().flatten())
+            .all(within)
+    })
+}
+
+/// Whether `s`, an analytic surface or a net, is one continuous chart over `about` along `axis`
+/// ([`one_branch`]): `moved` where a parameter of it was taken there by whole periods. A net is continuous
+/// inside its domain, where its period starts and ends; `about` meets an end also where it only touches it.
+fn continuous(s: &Surface, axis: ParamAxis, about: Ivl, moved: bool) -> bool {
+    let Surface::Nurbs(n) = s else {
+        return true;
+    };
+    let Some(period) = n.period(axis) else {
+        return true;
+    };
+    let start = n.knot_vector(axis).domain().min();
+    let end = (Ivl::from(start) + Ivl::from(period)).lo;
+    let within = !moved && about.lo > start && about.hi < end;
+    within || closed_exactly(n, axis).is_some()
+}
+
+/// Whether `p` and `q` are one place of `s`: the same parameters, or whole periods of `s` apart (a
+/// period is the kind's own, or proved of the net), but for rounding, and the same point of space but
+/// for the rounding that leaves and its own.
+///
+/// Along a direction with a period `P` a parameter was taken to its copy by the surface's inversion,
+/// `from + (t - from).rem_euclid(P)`: three rounded operations (the two sums, and the period added to a
+/// remainder below zero), each of numbers up to the larger of `P` and the parameters, so a parameter by
+/// the seam carries the rounding of `P` though it is near zero itself. Two such, and the difference
+/// taken here, are seven. Along a direction without a period only the parameters' own size rounds.
+///
+/// Such a place is a candidate only: what lies between the two parameters is [`one_branch`]'s to show.
+fn one_place(s: &Surface, p: Point2, q: Point2) -> bool {
+    let domain = s.domain();
+    // how far apart rounding may leave the two along a direction, where they are no farther
+    let apart = |a: f64, b: f64, period: Option<f64>| -> Option<f64> {
+        let own = a.abs().max(b.abs());
+        let (turn, rounding) = match period {
+            Some(p) => (p * ((b - a) / p).round(), gamma(7) * own.max(p)),
+            None => (0.0, 4.0 * f64::EPSILON * own),
+        };
+        ((b - a - turn).abs() <= rounding).then_some(rounding)
+    };
+    let (Some(du), Some(dv)) = (
+        apart(p.x, q.x, domain.u.period()),
+        apart(p.y, q.y, domain.v.period()),
+    ) else {
+        return false;
+    };
+    let jet = s.jet::<1>(p, [Approach::Above; 2]);
+    let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+        return false;
+    };
+    let (at, beside) = (s.point(p).to_vec(), s.point(q).to_vec());
+    // `gamma_32` of a point's size for reading it, as `scx_num::tol::within_contact_tol` takes
+    let read = gamma(32) * at.length().max(beside.length());
+    (at - beside).length() <= du * su.length() + dv * sv.length() + read
+}
+
 /// `opts` on the body `joins` make of `body`, in order (the pin's `EdgeEndTurns` through
 /// `without_splits_with_ends`, #16654, as [`crate::own_splits`] carries it): the joined edge
 /// runs from the survivor's far end to the absorbed edge's, and each end keeps the turn rules
@@ -1882,7 +2027,7 @@ impl SeamTurn {
         // move reads it (`scx_brep::seam`)
         let period = std::sync::Arc::clone(n)
             .with_smooth_periods()
-            .period(scx_nurbs_surface::ParamAxis::U)?;
+            .period(ParamAxis::U)?;
         Some(Self::Param {
             start: n.domain().x_min(),
             period,
@@ -1908,7 +2053,7 @@ impl SeamTurn {
                         if u.start().id() != w {
                             return None;
                         }
-                        let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
+                        let UseGeom::Pcurve { curve, interval } = u.geom() else {
                             return None;
                         };
                         let s = match u.sense() {
@@ -2335,23 +2480,21 @@ pub(crate) fn off_seam_splits(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
+    use std::sync::Arc;
+
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
-    use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
+    use scx_brep::op::{NoTrace, NotHonoured, PlainCx, Scratch, Settings};
     use scx_make::{block, cylinder};
     use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
 
     use super::*;
 
     fn mm(x: f64) -> Length {
         Length::from_mm(x)
-    }
-
-    fn with_cx<T>(f: impl FnOnce(&Cx<'_>) -> T) -> T {
-        let doc = Document::default();
-        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        f(&cx)
     }
 
     fn minus(a: &Brep, b: &Brep) -> Brep {
@@ -2361,74 +2504,48 @@ mod tests {
         boolean(a, b, BooleanOp::Subtract, &mut cx).unwrap().body
     }
 
-    /// The post r 10, z 0 to 20, its seam at `seam` degrees, less the cut r 10 along y through
-    /// (10, *, 15) (case lab `post_cross_cut_seam`), and where `pocket`, less the box x -2 to 2,
-    /// y -12 to -8, z 2 to 6: a pocket in the wall at -90 degrees, below the cut, apart from it
-    /// and from the middle of the gap the cut leaves (180 degrees).
-    fn post(seam: f64, pocket: bool) -> Brep {
+    /// The post r 10, z 0 to 20, its seam at `seam` degrees.
+    fn whole_post(seam: f64) -> Brep {
         let doc = Document::default();
         let (s, c) = fmath::sin_cos(seam.to_radians());
-        let frame = Frame::new(
-            Point3::ORIGIN,
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(c, s, 0.0),
-        );
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(c, s, 0.0));
         let post = cylinder(
             &frame.unwrap(),
             mm(10.0),
             mm(20.0),
             &mut PlainCx::new().cx(&doc),
         );
-        let cut_frame = Frame::new(
-            Point3::new(10.0, -15.0, 15.0),
-            Vec3::new(0.0, 1.0, 0.0),
-            Vec3::new(1.0, 0.0, 0.0),
-        );
+        post.unwrap().body
+    }
+
+    /// `post` less the cylinder r 10 along y through (10, *, 15) (case lab `post_cross_cut_seam`).
+    fn cross_cut(post: &Brep) -> Brep {
+        let doc = Document::default();
+        let at = Frame::new(Point3::new(10.0, -15.0, 15.0), Vec3::Y, Vec3::X);
         let cut = cylinder(
-            &cut_frame.unwrap(),
+            &at.unwrap(),
             mm(10.0),
             mm(30.0),
             &mut PlainCx::new().cx(&doc),
         );
-        let mut b = minus(&post.unwrap().body, &cut.unwrap().body);
-        if pocket {
-            let at = Frame::new(
-                Point3::new(-2.0, -12.0, 2.0),
-                Vec3::new(0.0, 0.0, 1.0),
-                Vec3::new(1.0, 0.0, 0.0),
-            );
-            let size = [mm(4.0), mm(4.0), mm(4.0)];
+        minus(post, &cut.unwrap().body)
+    }
+
+    /// `b` less four shallow slots in the post's wall near its foot, 90 degrees apart and 1 high or
+    /// low in turn, so that every full-height ruling meets one and the seam has no gap to go to.
+    fn slotted(mut b: Brep) -> Brep {
+        let doc = Document::default();
+        for (deg, z) in [(56.0_f64, 0.4), (146.0, 1.4), (236.0, 0.4), (326.0, 1.4)] {
+            let (s, c) = fmath::sin_cos(deg.to_radians());
+            let out = Vec3::new(c, s, 0.0);
+            // from the chord plane 7.01 from the axis, outward
+            let from = Point3::new(0.0, 0.0, z) + out * 7.01 - Vec3::Z.cross(out) * 12.0;
+            let at = Frame::new(from, Vec3::Z, out);
+            let size = [mm(10.0), mm(24.0), mm(0.6)];
             let tool = block(&at.unwrap(), size, &mut PlainCx::new().cx(&doc));
             b = minus(&b, &tool.unwrap().body);
         }
         b
-    }
-
-    /// The edges of `b` whose point a third along passes `keep`.
-    fn edges_where(b: &Brep, keep: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
-        b.edges()
-            .filter(|e| {
-                let EdgeShape::Curve { curve, interval } = e.shape() else {
-                    return false;
-                };
-                keep(curve.point(interval.min() + 0.37 * (interval.max() - interval.min())))
-            })
-            .map(Edge::id)
-            .collect()
-    }
-
-    /// The cut's two edges: on its cylinder.
-    fn cut_edges(b: &Brep) -> Vec<EdgeId> {
-        edges_where(b, |p| {
-            (fmath::hypot(p.x - 10.0, p.z - 15.0) - 10.0).abs() < 1e-6
-        })
-    }
-
-    /// The pocket's mouth: its four edges on the post's wall.
-    fn mouth(b: &Brep) -> Vec<EdgeId> {
-        edges_where(b, |p| {
-            (fmath::hypot(p.x, p.y) - 10.0).abs() < 1e-6 && p.z > 1.0 && p.z < 7.0 && p.y < -9.0
-        })
     }
 
     fn round(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
@@ -2439,80 +2556,406 @@ mod tests {
         }
     }
 
-    fn turns(b: &Brep, asks: &[BlendAsk]) -> bool {
-        with_cx(|cx| {
-            open_round(b, asks, &BlendOptions::default())
-                .is_some_and(|o| off_open_round(b, &o, asks, cx).is_some())
-        })
-    }
-
-    /// The cut's two edges share both their ends on the top rim: the post's chain is a closed
-    /// cycle of two open edges. The turn is taken in either order and either grouping of the
-    /// asks, and the pocket's mouth, a closed loop of four, is one chain too.
-    #[test]
-    fn the_turn_takes_one_chain_however_it_is_asked() {
-        let b = post(100.0, true);
-        let cut = cut_edges(&b);
-        assert_eq!(cut.len(), 2);
-        let ends = |e: EdgeId| b.edge(e).unwrap().ends();
-        let [a0, a1] = ends(cut[0]);
-        let mut other = ends(cut[1]);
-        other.sort();
-        let mut first = [a0, a1];
-        first.sort();
-        assert_eq!(first, other, "the cut's edges share both ends");
-        let [e0, e1] = [cut[0], cut[1]];
-        assert!(turns(&b, &[round(vec![e0, e1], 2.0)]));
-        assert!(turns(&b, &[round(vec![e1, e0], 2.0)]));
-        assert!(turns(&b, &[round(vec![e1], 2.0), round(vec![e0], 2.0)]));
-        let m = mouth(&b);
-        assert_eq!(m.len(), 4);
-        let ends: Vec<VertexId> = m.iter().flat_map(|&e| ends(e)).collect();
-        assert!(one_chain(&m, &ends));
-        let mut back = m.clone();
-        back.reverse();
-        let ends: Vec<VertexId> = back
+    /// The slotted post with its seam at `seam` degrees, cut across, or its NURBS twin; the cut's four edges
+    /// (the curve in three pieces and the line across the top) and the bare vertex the seam's short end
+    /// left between two of them.
+    fn ring(seam: f64, nets: bool) -> (Brep, Vec<EdgeId>, VertexId) {
+        let b = cross_cut(&slotted(whole_post(seam)));
+        // by the face they bound: a traced piece may stand off the cylinder by its accuracy
+        let wall = |f: FaceId| {
+            matches!(b.face(f).unwrap().surface(), Surface::Cylinder(c)
+                if c.frame().z().as_vec().dot(Vec3::Y).abs() > 0.5)
+        };
+        let of_cut = |e: &Edge<'_>| e.uses().any(|u| wall(u.face().id()));
+        let cut: Vec<EdgeId> = b.edges().filter(of_cut).map(Edge::id).collect();
+        assert_eq!(cut.len(), 4, "{cut:?}");
+        let mut bare: Vec<VertexId> = cut
             .iter()
             .flat_map(|&e| b.edge(e).unwrap().ends())
+            .filter(|&v| b.vertex(v).unwrap().edges().count() == 2)
             .collect();
-        assert!(one_chain(&back, &ends));
+        bare.sort();
+        bare.dedup();
+        let &[bare] = &bare[..] else {
+            panic!("one bare vertex: {bare:?}");
+        };
+        let b = if nets {
+            scx_bodyq::nurbs_twin(&b, &[]).unwrap().body
+        } else {
+            b
+        };
+        (b, cut, bare)
     }
 
-    /// Anything but one unbranched chain of one radius takes the blend's own route (its splits
-    /// and crowded-end checks): the cut's edges at two radii, the cut and the pocket's mouth
-    /// together (two pieces), the cut and the top rim's arc (a branch at the rim's vertices),
-    /// and an edge asked twice.
+    /// [`off_bare_vertices`] on `limit` units with `stop`, and what it spent.
+    fn off(
+        b: &Brep,
+        asks: &[BlendAsk],
+        limit: u64,
+        stop: &Stop,
+    ) -> (Result<Option<Whole>, InsertError>, u64) {
+        let doc = Document::default();
+        let (settings, mut scratch) = (Settings::new(), Scratch::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let mut budget = Budget::new(limit);
+        let made = off_bare_vertices(b, asks, &BlendOptions::default(), &mut budget, &cx);
+        (made, budget.used())
+    }
+
+    /// The post's seam at 83 degrees: the cut takes its middle, and the short end above goes and leaves
+    /// a bare vertex on the cut's curve (row `PF7705`). The two pieces there are joined; the vertex the
+    /// seam still ends at stays, and the seam with it. Pieces asked apart, one of them not asked, or
+    /// both with no asked edge to turn into at a corner are left, and so are two edges of which one is
+    /// exact.
     #[test]
-    fn the_turn_leaves_anything_else_to_the_blend() {
-        let b = post(100.0, true);
-        let cut = cut_edges(&b);
-        let [e0, e1] = [cut[0], cut[1]];
-        assert!(!turns(&b, &[round(vec![e0], 2.0), round(vec![e1], 2.5)]));
-        let mut apart = cut.clone();
-        apart.push(mouth(&b)[0]);
-        assert!(!turns(&b, &[round(apart, 2.0)]));
-        // the top rim's piece from the cut's end towards the seam: a third edge at that end
-        let cut_ends: Vec<VertexId> = cut
+    fn a_bare_vertex_goes_only_between_two_pieces_shown_to_be_one() {
+        let (b, cut, bare) = ring(83.0, false);
+        let off = |asks: &[BlendAsk]| off(&b, asks, u64::MAX, &Stop::new()).0.unwrap();
+        let on = off(&[round(cut.clone(), 2.0)]).unwrap().off;
+        assert_eq!(on.asks[0].edges.len(), 3);
+        assert_eq!(on.body.edges().count(), b.edges().count() - 1);
+        assert!(on.body.vertex(bare).is_none());
+        let seams = |b: &Brep| {
+            let own = |f: FaceId| (f, seam_ends(b, f));
+            b.faces().map(|f| own(f.id())).collect::<Vec<_>>()
+        };
+        assert_eq!(seams(&on.body), seams(&b), "no seam is moved");
+
+        let (at, rest): (Vec<EdgeId>, Vec<EdgeId>) = cut
             .iter()
-            .flat_map(|&e| b.edge(e).unwrap().ends())
-            .collect();
-        let rim = edges_where(&b, |p| {
-            (p.z - 20.0).abs() < 1e-6 && (fmath::hypot(p.x, p.y) - 10.0).abs() < 1e-6
-        });
-        let branch = rim
-            .into_iter()
-            .find(|&e| {
-                b.edge(e)
-                    .unwrap()
-                    .ends()
-                    .iter()
-                    .any(|v| cut_ends.contains(v))
-            })
-            .unwrap();
-        assert!(!turns(&b, &[round(vec![e0, e1, branch], 2.0)]));
-        assert!(!turns(
-            &b,
-            &[round(vec![e0, e1], 2.0), round(vec![e0], 2.0)]
+            .partition(|&&e| b.edge(e).unwrap().ends().contains(&bare));
+        assert!(one_curve(&b, at[0], at[1], bare) && one_curve(&b, at[1], at[0], bare));
+        let apart = [vec![at[0]], [&[at[1]], &rest[..]].concat()];
+        assert!(off(&apart.map(|e| round(e, 2.0))).is_none());
+        assert!(off(&[round(vec![at[0]], 2.0)]).is_none());
+        assert!(off(&[round(at.clone(), 2.0)]).is_none(), "open ends");
+        let line = |e: &&EdgeId| b.edge(**e).unwrap().accuracy().is_none();
+        let line = *rest.iter().find(line).unwrap();
+        let corner = b.edge(line).unwrap().start().id();
+        assert!(!one_curve(&b, line, at[0], corner));
+    }
+
+    /// Whichever seam the ring's post has, the two pieces are one: at 85 and 88 degrees their ends on the
+    /// post's wall are a last bit apart where its parameter is zero.
+    #[test]
+    fn a_last_bit_at_the_seam_is_no_second_place() {
+        for seam in [85.0, 88.0, 272.0, 276.0] {
+            for nets in [false, true] {
+                let (b, cut, _) = ring(seam, nets);
+                let made = off(&b, &[round(cut, 2.0)], u64::MAX, &Stop::new());
+                assert!(made.0.unwrap().is_some(), "seam {seam}, nets {nets}");
+            }
+        }
+    }
+
+    /// On the ring's NURBS twin the join fits pcurves. What that spends is the caller's; a budget that
+    /// ends inside it, or a stop, is the answer and not a join left out.
+    #[test]
+    fn a_join_cut_short_is_said_and_its_work_counted() {
+        let (b, cut, _) = ring(83.0, true);
+        let asks = [round(cut, 2.0)];
+        let (made, spent) = off(&b, &asks, u64::MAX, &Stop::new());
+        assert!(made.unwrap().is_some());
+        assert!(spent > 1, "{spent}");
+        for limit in [1, spent / 2, spent - 1] {
+            let (short, used) = off(&b, &asks, limit, &Stop::new());
+            assert!(
+                matches!(short, Err(InsertError::Exhausted(_))),
+                "{limit} of {spent}, used {used}: {:?}",
+                short.map(|w| w.is_some())
+            );
+        }
+        assert!(off(&b, &asks, spent, &Stop::new()).0.unwrap().is_some());
+        let stop = Stop::new();
+        stop.set();
+        let stopped = off(&b, &asks, u64::MAX, &stop).0;
+        assert!(matches!(stopped, Err(InsertError::Stopped)));
+    }
+
+    /// The graph of `f(u) - v^4` over the square of half side 1, `f` of the control heights `z` on each
+    /// side of a knot at `u = 0` the graph may turn at.
+    fn graph(z: [f64; 5]) -> Surface {
+        let ends = [-1.0, -0.5, 0.0, 0.5, 1.0];
+        let quartic = [1.0, -1.0, 1.0, -1.0, 1.0];
+        let mut net = Vec::new();
+        for (x, z) in ends.into_iter().zip(z) {
+            for (y, q) in ends.into_iter().zip(quartic) {
+                net.push([x, y, z - q]);
+            }
+        }
+        let u = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        let v = [[-1.0; 5], [1.0; 5]].concat();
+        let v = KnotVector::new(4, v);
+        let net = Net::new(5, 5, net).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(u.unwrap(), v.unwrap(), net, None).unwrap(),
+        ))
+    }
+
+    /// The plane z = 0 and the graph of `u^2 - v^4` for `u <= 0`, `u - v^4` for `u >= 0`: `u = -v^2` and
+    /// `u = v^4` both lie on the two and run on into each other at the origin, but more than one curve
+    /// passes there. Read above the knot alone the two cross at 45 degrees. With `u - v^4` on both sides
+    /// they do cross in one curve. The same whichever piece comes first.
+    #[test]
+    fn faces_that_turn_at_a_knot_show_no_one_curve() {
+        let flat = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let flat = Surface::Plane(scx_surface::Plane::new(flat));
+        let (at, beside) = (Point2::new(0.0, 0.0), Point2::new(0.0, 0.5));
+        for (heights, one) in [
+            ([1.0, 0.0, 0.0, 0.5, 1.0], false),
+            ([-1.0, -0.5, 0.0, 0.5, 1.0], true),
+        ] {
+            let bent = graph(heights);
+            for swap in [false, true] {
+                let two = if swap { [&bent, &flat] } else { [&flat, &bent] };
+                assert_eq!(cross_once(two.map(|s| (s, [at, at])), 1e-6), one);
+                for places in [[at, beside], [beside, at]] {
+                    assert!(!cross_once(two.map(|s| (s, places)), 1e-6), "two places");
+                }
+            }
+        }
+    }
+
+    /// The plane z = 0 and a net of degree one along u that crosses it in two parallel lines a hair apart,
+    /// at the same 45 degrees, and stands 0.0625 over it halfway: read at both lines all the normals of
+    /// each face agree, and they are two curves. So too with the knots of both drawn together until the
+    /// two lines are four roundings of their parameter apart. One line read twice is one, and so is one
+    /// read a whole turn apart on a closed face, by rounding or not, but not one read 300 roundings off.
+    #[test]
+    fn two_crossings_a_hair_apart_are_no_one_curve() {
+        let gap = 1e-7;
+        // `d` and the knots at `at(u)`: as they come, and drawn together to four roundings about 1
+        let wide = (5e-6, (|u| u) as fn(f64) -> f64);
+        let close = (
+            fmath::powi(2.0, -18),
+            (|u| 1.0 + 4.0 * f64::EPSILON * u) as fn(f64) -> f64,
+        );
+        for (d, at) in [wide, close] {
+            // the end spans run on straight past the two crossings, at u = 0 and 1
+            let rise = [
+                (-0.25, -d / 4.0),
+                (0.0, 0.0),
+                (0.25, d / 4.0),
+                (0.5, 1.0 / 16.0),
+                (0.75, -d / 4.0),
+                (1.0, 0.0),
+                (1.25, d / 4.0),
+            ];
+            let mut knots = vec![at(rise[0].0)];
+            knots.extend(rise.map(|r| at(r.0)));
+            knots.push(at(1.25));
+            // the net, and the plane under it with the same parameters
+            let net = |up: f64| {
+                let rows = rise.map(|(u, h)| [-1.0, 1.0].map(|v| [d * u, v, up * h]));
+                let net = NurbsSurface::new(
+                    KnotVector::new(1, knots.clone()).unwrap(),
+                    KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
+                    Net::new(7, 2, rows.concat()).unwrap(),
+                    None,
+                );
+                Surface::Nurbs(Arc::new(net.unwrap()))
+            };
+            let (risen, under) = (net(1.0), net(0.0));
+            let crossed = |a: f64, b: f64| {
+                let ends = [a, b].map(|u| Point2::new(at(u), 0.0));
+                let one = cross_once([(&risen, ends), (&under, ends)], gap);
+                assert_eq!(one, cross_once([(&under, ends), (&risen, ends)], gap));
+                one
+            };
+            assert!(!crossed(0.0, 1.0) && !crossed(1.0, 0.0), "{d:e}");
+            if d == wide.0 {
+                assert!(crossed(0.0, 0.0) && crossed(1.0, 1.0));
+                continue;
+            }
+            // near enough for `one_place`, and refused by what lies between
+            let ends = [at(0.0), at(1.0)].map(|u| Point2::new(u, 0.0));
+            assert!(one_place(&risen, ends[0], ends[1]) && one_place(&under, ends[0], ends[1]));
+            assert!(!one_branch([(&risen, ends), (&under, ends)], gap));
+        }
+
+        // a post's wall and its top at height 3, a turn apart on the wall, whose u is a length
+        let axis = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let wall = Surface::Cylinder(
+            scx_surface::Cylinder::new(axis, mm(10.0), scx_num::frame::Sense::Forward).unwrap(),
+        );
+        let turn = wall.domain().u.period().unwrap();
+        let top = Frame::new(Point3::new(0.0, 0.0, 3.0), Vec3::Z, Vec3::X).unwrap();
+        let top = Surface::Plane(scx_surface::Plane::new(top));
+        let (s, c) = fmath::sin_cos(0.03);
+        let on_top = Point2::new(10.0 * c, 10.0 * s);
+        let step = gamma(7) * turn;
+        for (u, one) in [
+            (0.3, true),
+            (0.3 + turn, true),
+            (0.3 + 300.0 * step, false),
+            (0.3 + 300.0 * step + turn, false),
+        ] {
+            let on_wall = [Point2::new(0.3, 3.0), Point2::new(u, 3.0)];
+            assert_eq!(
+                cross_once([(&wall, on_wall), (&top, [on_top; 2])], gap),
+                one
+            );
+        }
+        // by the seam the rounding is the period's, not that of a parameter near zero
+        let on_top = [Point2::new(10.0, 0.0); 2];
+        for (u, one) in [
+            (-f64::EPSILON, true),
+            (turn - 2.0 * f64::EPSILON * turn, true),
+            (300.0 * step, false),
+            (turn - 300.0 * step, false),
+        ] {
+            let on_wall = [Point2::new(0.0, 3.0), Point2::new(u, 3.0)];
+            assert_eq!(
+                cross_once([(&wall, on_wall), (&top, on_top)], gap),
+                one,
+                "{u:e}"
+            );
+        }
+        // along the wall's axis and on the top nothing wraps: no such allowance
+        let off = [Point2::new(10.0, 0.0), Point2::new(10.0, step)];
+        assert!(!cross_once(
+            [(&wall, [Point2::new(0.0, 3.0); 2]), (&top, off)],
+            gap
         ));
+    }
+
+    /// Two nets of degree one along u with a period of 1, extruded along y. The first is closed but for
+    /// `2 d`, 7.6e-6, within what a recorded period allows, and crosses the second, which is closed to
+    /// the bit, on either side of its cut, in two parallel lines `2 d` apart: no partial holds the jump
+    /// between them, and they are two curves, read beside the cut or on it. With the first closed to the
+    /// bit too it is one line.
+    #[test]
+    fn a_period_whose_ends_are_apart_shows_no_one_curve() {
+        let (delta, size) = (f64::EPSILON, fmath::powi(2.0, 34));
+        let (d, w) = (size * delta, fmath::powi(2.0, -32));
+        let net = |rows: [[f64; 2]; 5]| {
+            let rows = rows.map(|[x, z]| [-1.0, 1.0].map(|v| [x, 10000.0 + v, z]));
+            let net = NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, w, 0.5, 1.0 - w, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
+                Net::new(5, 2, rows.concat()).unwrap(),
+                None,
+            );
+            Surface::Nurbs(Arc::new(net.unwrap().with_period(ParamAxis::U).unwrap()))
+        };
+        let slanted = |d: f64| {
+            net([
+                [0.0, -d],
+                [4.0, 4.0 - d],
+                [0.0, 10.0],
+                [-4.0, d - 4.0],
+                [0.0, d],
+            ])
+        };
+        let flat = net([
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [0.0, -10.0],
+            [-4.0, 0.0],
+            [0.0, 0.0],
+        ]);
+        let gap = 2e-5;
+        for (apart, one) in [(d, false), (0.0, true)] {
+            let slanted = slanted(apart);
+            for (a, b) in [(delta, 1.0 - delta), (0.0, 1.0), (1.0, 0.0), (0.0, 0.0)] {
+                for ends in [[a, b], [b, a]].map(|e| e.map(|u| Point2::new(u, 0.0))) {
+                    for on in [[&slanted, &flat], [&flat, &slanted]] {
+                        let on = on.map(|s| (s, ends));
+                        assert_eq!(one_branch(on, gap), one, "{apart:e}: {a} {b}");
+                        assert_eq!(cross_once(on, gap), one, "{apart:e}: {a} {b}");
+                    }
+                }
+            }
+            // away from the cut nothing jumps
+            let mid = [Point2::new(w / 2.0, 0.0); 2];
+            assert!(one_branch([(&flat, mid), (&slanted, mid)], 1e-9));
+        }
+    }
+
+    /// The work of a join is in the blend's report and in what a caller metering its own budget
+    /// ([`Cx::metered`]) counts, once in each: the blend of the ring's NURBS twin comes to that of the
+    /// twin joined before, and the join.
+    #[test]
+    fn a_caller_s_own_budget_counts_a_join_s_work_once() {
+        let (b, cut, _) = ring(83.0, true);
+        let asks = [round(cut, 2.0)];
+        let (whole, spent) = off(&b, &asks, u64::MAX, &Stop::new());
+        let whole = whole.unwrap().unwrap().off;
+        assert!(spent > 1, "{spent}");
+        let blend = |b: &Brep, asks: &[BlendAsk]| {
+            let doc = Document::default();
+            let (settings, mut scratch) = (Settings::new(), Scratch::new());
+            let (stop, mut outer) = (Stop::new(), Budget::new(u64::MAX));
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = cx.metered(&mut outer, |cx| {
+                crate::insert::blend_clean(b, asks, &BlendOptions::default(), cx)
+            });
+            let work = made.unwrap().done.report.work;
+            (work, outer.used(), scratch.unreported())
+        };
+        let (apart, joined) = (blend(&b, &asks), blend(&whole.body, &whole.asks));
+        let sum = (joined.0 + spent, joined.1 + spent, joined.2);
+        assert_eq!(apart, sum);
+    }
+
+    /// What was spent before a blend ([`crate::insert::after_spending`]), a join made or none: where the
+    /// blend builds it is in the report and in the enclosing meter once, and where it fails in the
+    /// unreported work only.
+    #[test]
+    fn work_spent_before_a_blend_is_counted_once() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let size = [mm(10.0); 3];
+        let b = block(&frame, size, &mut PlainCx::new().cx(&doc));
+        let b = b.unwrap().body;
+        let edge = b.edges().next().unwrap().id();
+        let asks = [round(vec![edge], 1.0)];
+        let run = |spent: u64, builds: bool| {
+            let (settings, mut scratch) = (Settings::new(), Scratch::new());
+            let (stop, mut outer) = (Stop::new(), Budget::new(u64::MAX));
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = cx.metered(&mut outer, |cx| {
+                crate::insert::after_spending(spent, cx, |cx| {
+                    let opts = BlendOptions::default();
+                    let made = crate::insert::blend_whole(&b, &asks, &opts, cx);
+                    if builds {
+                        made
+                    } else {
+                        Err(InsertError::Stopped)
+                    }
+                })
+            });
+            let work = made.ok().map(|m| m.done.report.work);
+            (work, outer.used(), scratch.unreported())
+        };
+        let (free, paid) = (run(0, true), run(7, true));
+        assert!(free.0.is_some());
+        assert_eq!(paid, (free.0.map(|w| w + 7), free.1 + 7, free.2));
+        let (free, paid) = (run(0, false), run(7, false));
+        assert_eq!(paid, (None, free.1, free.2 + 7));
+    }
+
+    /// A pick the blend of the joined body names is named for each asked edge that is part of it; one
+    /// the join does not touch, and what is said of the result's own edges, stay as they were.
+    #[test]
+    fn a_joined_pick_not_honoured_is_said_of_each_piece() {
+        let (b, cut, bare) = ring(83.0, false);
+        let made = off(&b, &[round(cut.clone(), 2.0)], u64::MAX, &Stop::new());
+        let whole = made.0.unwrap().unwrap();
+        let at = |e: &&EdgeId| b.edge(**e).unwrap().ends().contains(&bare);
+        let pieces: Vec<EdgeId> = cut.iter().filter(at).copied().collect();
+        let other = *cut.iter().find(|e| !pieces.contains(e)).unwrap();
+        let said = |e: EdgeId| Warning {
+            entity: Entity::Edge(e),
+            kind: WarningKind::PickNotHonoured {
+                why: NotHonoured::TakenByRound { by: None },
+            },
+        };
+        let kept = *pieces.iter().min().unwrap();
+        let mut warnings = vec![said(other), said(kept)];
+        whole.name_pieces(&mut warnings);
+        let mut want = vec![said(other), said(pieces[0]), said(pieces[1])];
+        want.sort();
+        assert_eq!(warnings, want);
     }
 }

@@ -883,6 +883,40 @@ fn near_axes() {
     assert!(solve(&c, &across(0.7)).is_general());
 }
 
+/// Two short pieces of cylinder of radius 0.1 whose axes cross at the origin, 0.003 apart in
+/// direction, both through `(0, +-0.1, 0)`. With the leaning one's own origin 1000 back along its
+/// axis, its heights read off the other's axis were 0.0045 out, more than either piece is
+/// high, and the answer was empty; with it at the crossing the two were read as one wall. Rods within the resolution of each other are one wall
+/// wherever along its axis either has its origin.
+#[test]
+fn a_leaning_wall_is_not_moved_off_the_one_it_crosses() {
+    let leaning = |r: f64, w: f64, back: f64, half: f64| {
+        let z = v(fmath::sin(w), 0.0, fmath::cos(w));
+        cylinder(
+            frame(p(0.0, 0.0, 0.0) - z * back, z, v(0.0, 1.0, 0.0)),
+            r,
+            Sense::Forward,
+            TURN,
+            [back - half, back + half],
+        )
+    };
+    let a = cylinder(world(), 0.1, Sense::Forward, TURN, [-0.001, 0.001]);
+    let rod = cylinder(world(), 3.0, Sense::Forward, TURN, [-10.0, 10.0]);
+    for back in [0.0, 1000.0, -1000.0] {
+        let b = leaning(0.1, 0.003, back, 0.001);
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let got = solve_at(x, y, 1e-5);
+            assert!(!is_coincident(&got), "{back}: {got:?}");
+            assert!(got.is_general() || counts(&got).0 > 0, "{back}: {got:?}");
+        }
+        let b = leaning(3.0, 9e-7, back, 10.0);
+        for (x, y) in [(&rod, &b), (&b, &rod)] {
+            let got = solve_at(x, y, 1e-5);
+            assert!(is_coincident(&got), "{back}: {got:?}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------- random
 
 /// A frame with its z along a signed world axis and its x along another: exact for the

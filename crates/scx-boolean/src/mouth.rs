@@ -299,6 +299,22 @@ enum Pinched {
     Crevice,
 }
 
+/// Whether the contact of `faces` at `at` pinches a union's crevice under `pinch` ([`pinched_at`]).
+///
+/// # Errors
+///
+/// As [`pinched_at`].
+pub(crate) fn is_crevice(
+    ops: Operands<'_>,
+    pinch: Pinch,
+    faces: [Face<'_>; 2],
+    at: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    Ok(pinched_at(ops, pinch, faces, at, budget, stop)? == Some(Pinched::Crevice))
+}
+
 /// Whether a crevice's mouth is too narrow to be one: its lines stand no farther from each
 /// other than twice the coincidence and the zone, so each lies within the reach and the
 /// zone of the contact. There the lines end where the quadric's rim stands the zone off the
@@ -359,7 +375,11 @@ fn outward(s: &Surface, at: Point3) -> Option<scx_num::vector3d::Vec3> {
 }
 
 /// Whether `at` lies within `zone` of an edge of `face` (of `side`) that is no seam and no
-/// split of the face's surface ([`split_of`]).
+/// split of the face's surface ([`split_of`]), its ends included: a touch a hair past a corner of
+/// the face has no foot inside either edge there ([`crate::geom::edge_foot`]), and stands at both
+/// (PF8386: a ball on a cube's edge, the cube turned 1e-9, touched the bottom's plane 1e-9 outside
+/// its corner; the wall was opened there by a circle that cut the ball's seam beside the bottom's
+/// edge, and the seam ran along an edge not cut at its end).
 ///
 /// Its work is one foot per edge of the face.
 fn at_edge(
@@ -379,8 +399,9 @@ fn at_edge(
         if split_of(body, edge, face)? {
             continue;
         }
-        if crate::geom::edge_foot(edge, side, at, zone, budget, stop)?
-            .is_some_and(|f| f.distance <= zone)
+        if crate::faceface::end_within(edge, at, zone).is_some()
+            || crate::geom::edge_foot(edge, side, at, zone, budget, stop)?
+                .is_some_and(|f| f.distance <= zone)
         {
             return Ok(true);
         }

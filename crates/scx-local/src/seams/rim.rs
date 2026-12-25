@@ -375,7 +375,15 @@ impl Wall<'_> {
             None => (old, true),
             Some(new) => {
                 let points = crate::replace::side_points(side);
-                let alike = crate::replace::faces_alike(old, new, points, budget, cx.stop);
+                let alike = crate::replace::faces_alike(
+                    old,
+                    new,
+                    points,
+                    || side.inner_point(),
+                    res.zone(),
+                    budget,
+                    cx.stop,
+                );
                 let Some(Some(alike)) = unless_spent(alike)? else {
                     return Ok(None);
                 };

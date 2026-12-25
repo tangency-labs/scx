@@ -9,7 +9,8 @@
 //!   [`super::placements`]: the laws or the rails, the path's frames in closed form (a
 //!   helix's too). The section is the profile's image under the placement, a similarity for
 //!   shape laws and [`RailFit::Scale`](super::RailFit::Scale), an affine map for
-//!   [`RailFit::Stretch`](super::RailFit::Stretch) (each profile circle then held as
+//!   [`RailFit::Stretch`](super::RailFit::Stretch), and for a leaning profile that a rail sizes
+//!   either way, only its part square to the path growing (PF7963) (each profile circle then held as
 //!   two halves from its seam, [`halves`], as a segment holds no whole ellipse; the halves are
 //!   one curve of every section, so they make one closed wall with its seam at the circle's,
 //!   as the pin skins the full arc as one curve, PF7366).
@@ -41,6 +42,7 @@ use scx_brep::op::MergeFaces;
 use scx_brep::{Brep, Entity, FaceId, Operand, Origin};
 use scx_curve::{Circle, Curve, CurveError, Ellipse};
 use scx_num::cert::{Basis, Owed};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -48,14 +50,18 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
-use scx_planar::{PlanarError, Polycurve, Region, Segment, one_wall_over_cut};
+use scx_planar::{
+    PlanarError, Polycurve, Region, Segment, one_wall_across, one_wall_over_cut, surely_one_curve,
+};
 
 use super::walls::Profile;
 use super::{Placement, SweepFaces};
 use crate::Made;
 use crate::PatchSide;
 use crate::error::{Defect, MakeError, Unsupported};
-use crate::extrude::{given, joins_in_loop, loops_of, one_curve_kinds, piece_nurbs};
+use crate::extrude::{
+    free_form_degree, given, joins_in_loop, loops_of, one_curve_kinds, piece_nurbs, runs_of,
+};
 use crate::loft::{Leave, Loft, Section, loft, loft_sheet};
 use crate::revolve::Wall;
 
@@ -306,6 +312,19 @@ pub fn halves_chain(
     Ok((Polycurve::new(pieces, res)?, joins))
 }
 
+/// Whether `placed` carries `plane`'s axes to two that are not square to each other or not of
+/// one length, to 8 roundings: half of what a circle's image is held to
+/// (`Circle::transformed`), so a circle of a section that is not stretched stays one.
+pub(super) fn stretched(plane: &Frame, placed: &Placement) -> bool {
+    let (x, y) = (
+        placed.apply(plane.x().as_vec()),
+        placed.apply(plane.y().as_vec()),
+    );
+    let (xx, yy) = (x.dot(x), y.dot(y));
+    let round = gamma(8) * xx.max(yy);
+    (xx - yy).abs() > round || x.dot(y).abs() > round
+}
+
 /// The profile `profile`, drawn in `plane`'s `x, y` plane, placed by each of `placed` (the
 /// stations in order along the path) and skinned (module docs). `stretch` holds each
 /// circle as two halves, for sections that are affine images of the profile.
@@ -324,10 +343,12 @@ pub(super) fn build(
     joins: &[Vec<bool>],
     plane: &Frame,
     placed: &[Placement],
-    stretch: bool,
+    (own, stretch): (bool, bool),
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
+    let carried: Vec<[Vec3; 2]> = placed.iter().map(|p| [p.apply(x), p.apply(y)]).collect();
+    let carried = own.then_some(carried.as_slice());
     let mut frames = Vec::with_capacity(placed.len());
     for pl in placed {
         frames.push(
@@ -336,17 +357,22 @@ pub(super) fn build(
         );
     }
     match profile {
-        Profile::Region(region) => tubes(region, joins, &frames, stretch, cx),
-        Profile::Chain(_) => chain_sheet(profile, &frames, stretch, cx),
+        Profile::Region(region) => tubes(region, joins, (&frames, carried), stretch, cx),
+        Profile::Chain(_) => chain_sheet(profile, joins, (&frames, carried), stretch, cx),
     }
 }
+
+/// The sections' frames, each with the map of the profile's plane into it, and where the sweep
+/// joins smooth pieces by itself the images of the plane's axes ([`joined_in_sections`]).
+type Sections<'a> = (&'a [(Frame, Affine)], Option<&'a [[Vec3; 2]]>);
 
 /// The skin of an open (or closed) chain (KC-18 item 4): one sheet lofted through its
 /// sections ([`loft_sheet`], cubic across them as the pin's skin primitive), no caps; each
 /// segment's walls the sheet's faces whose column covers it on the first section.
 fn chain_sheet(
     profile: Profile<'_>,
-    frames: &[(Frame, Affine)],
+    joins: &[Vec<bool>],
+    (frames, carried): Sections<'_>,
     stretch: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
@@ -360,17 +386,38 @@ fn chain_sheet(
         (stored.to_vec(), (0..n).collect())
     };
     let at = |i: usize| given(id, turned, n, from.get(i).copied().unwrap_or(i));
-    // a circle's two halves are one curve of every section, from its seam round to it: joined
-    // once in the profile's plane, so every section's form has the same knots
-    let halved = match half_joins(&segments, &from) {
-        Some(_) => Some(run_form(&segments, cx.doc.resolution().zone().mm())?),
-        None => None,
-    };
+    let res = cx.doc.resolution();
+    let asked = joins_in_loop(joins.first().map_or(&[][..], Vec::as_slice), turned, n);
+    // a circle's two halves are one curve of every section, from its seam round to it, as a run
+    // is: joined once in the profile's plane, so every section's form has the same knots
+    let joined = joined_in_sections(
+        &segments,
+        !profile.open(),
+        &asked,
+        carried.is_some(),
+        carried.unwrap_or(&[]),
+        res,
+    )
+    .or_else(|| half_joins(&segments, &from))
+    .unwrap_or_else(|| vec![false; segments.len()]);
+    let runs = runs_of(&joined, segments.len());
+    let mut forms: Vec<Option<NurbsCurve<3>>> = Vec::with_capacity(runs.len());
+    for run in &runs {
+        let of: Vec<Segment> = run
+            .iter()
+            .filter_map(|&i| segments.get(i).copied())
+            .collect();
+        forms.push(if of.len() > 1 {
+            Some(run_form(&of, res.zone().mm())?)
+        } else {
+            None
+        });
+    }
     let mut sections = Vec::with_capacity(frames.len());
     for (f, map) in frames {
         let (o, fx, fy) = (f.origin(), f.x().as_vec(), f.y().as_vec());
         let lift = |q: Point2| (o + fx * q.x + fy * q.y).to_array();
-        if let Some(form) = &halved {
+        let placed = |form: &NurbsCurve<3>| -> Result<PatchSide, MakeError> {
             let carried = |&[x, y, z]: &[f64; 3]| {
                 let q = map.apply(Point3::new(x, y, z));
                 lift(Point2::new(q.x, q.y))
@@ -380,16 +427,22 @@ fn chain_sheet(
             let form = NurbsCurve::new(form.knot_vector().clone(), points, weights)
                 .map_err(CurveError::Nurbs)?;
             let domain = form.domain();
-            sections.push(vec![PatchSide::new(Curve::Nurbs(Arc::new(form)), domain)]);
-            continue;
-        }
+            Ok(PatchSide::new(Curve::Nurbs(Arc::new(form)), domain))
+        };
         let on = mapped(&segments, map).map_err(|e| match e {
             MapFault::Segment(i) => MakeError::Unsupported(Unsupported::Segment(at(i))),
             MapFault::Frame => MakeError::Defect(Defect::PlaneFrame),
             MapFault::Curve(c) => c.into(),
         })?;
-        let mut sides = Vec::with_capacity(on.len());
-        for (i, seg) in on.iter().enumerate() {
+        let mut sides = Vec::with_capacity(runs.len());
+        for (run, form) in runs.iter().zip(&forms) {
+            if let Some(form) = form {
+                sides.push(placed(form)?);
+                continue;
+            }
+            let Some((i, seg)) = run.first().and_then(|&i| Some((i, on.get(i)?))) else {
+                return Err(MakeError::Defect(Defect::Interval));
+            };
             // a whole circle (unsplit under a similarity, PF2674) is its own closed section:
             // the circle itself over a turn, as the pin's skin takes the full arc as one curve
             let side = if let Segment::Circle {
@@ -422,14 +475,17 @@ fn chain_sheet(
     let mut walls: Vec<Vec<FaceId>> = vec![Vec::new(); n];
     for face in &sheet.faces.faces {
         for src in face.sources.iter().filter(|c| c.section == 0) {
-            let s = *from
+            let run = runs
                 .get(src.curve)
                 .ok_or(MakeError::Defect(Defect::Interval))?;
-            let wall = walls
-                .get_mut(s)
-                .ok_or(MakeError::Defect(Defect::Interval))?;
-            if !wall.contains(&face.face) {
-                wall.push(face.face);
+            for &k in run {
+                let s = *from.get(k).ok_or(MakeError::Defect(Defect::Interval))?;
+                let wall = walls
+                    .get_mut(s)
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
+                if !wall.contains(&face.face) {
+                    wall.push(face.face);
+                }
             }
         }
     }
@@ -451,7 +507,7 @@ fn chain_sheet(
             end: Vec::new(),
             walls: vec![vec![walls]],
             corners: Vec::new(),
-            warnings: Vec::new(),
+            warnings: sheet.faces.warnings,
             basis: Some(Basis::Sampled {
                 owed: Owed::PathSkin,
             }),
@@ -467,7 +523,7 @@ const CHAIN_DEGREE: usize = 3;
 fn tubes(
     profile: &Region,
     joins: &[Vec<bool>],
-    frames: &[(Frame, Affine)],
+    (frames, carried): Sections<'_>,
     stretch: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
@@ -483,13 +539,17 @@ fn tubes(
         } else {
             (stored.to_vec(), (0..n).collect())
         };
-        let runs = section_joins(
-            stored,
-            joins.get(l).map_or(&[][..], Vec::as_slice),
-            turned,
-            &from,
+        // a whole circle is a loop of its own, so a loop has joins asked for or halves, and
+        // `segments` are the stored ones where any are asked for
+        let asked = joins_in_loop(joins.get(l).map_or(&[][..], Vec::as_slice), turned, n);
+        let runs = joined_in_sections(
+            &segments,
+            true,
+            &asked,
+            carried.is_some(),
+            carried.unwrap_or(&[]),
+            cx.doc.resolution(),
         );
-        // a whole circle is a loop of its own, so a loop has joins asked for or halves
         let runs = runs.or_else(|| half_joins(&segments, &from));
         let mut sections = Vec::with_capacity(frames.len());
         for (f, map) in frames {
@@ -607,13 +667,9 @@ pub fn skin_runs(profile: &Region, joins: &[Vec<bool>]) -> Vec<Option<Vec<bool>>
         .enumerate()
         .map(|(l, (lp, turned, _))| {
             let stored = lp.segments();
-            let from: Vec<usize> = (0..stored.len()).collect();
-            section_joins(
-                stored,
-                joins.get(l).map_or(&[][..], Vec::as_slice),
-                turned,
-                &from,
-            )
+            let given = joins.get(l).map_or(&[][..], Vec::as_slice);
+            let asked = joins_in_loop(given, turned, stored.len());
+            joined_in_sections(stored, true, &asked, false, &[], profile.resolution())
         })
         .collect()
 }
@@ -622,17 +678,65 @@ pub fn skin_runs(profile: &Region, joins: &[Vec<bool>]) -> Vec<Option<Vec<bool>>
 /// its first segment goes on its last only where the chain is closed.
 #[must_use]
 pub fn chain_skin_runs(chain: &Polycurve, joins: &[bool]) -> Option<Vec<bool>> {
-    let stored = chain.segments();
-    let from: Vec<usize> = (0..stored.len()).collect();
     let joins = crate::pieces::joins_of_chain(chain, joins);
-    let mut runs = section_joins(stored, &joins, false, &from)?;
-    if let (false, Some(first)) = (chain.closed(), runs.first_mut()) {
-        *first = false;
-    }
-    runs.contains(&true).then_some(runs)
+    let (stored, res) = (chain.segments(), chain.resolution());
+    joined_in_sections(stored, chain.closed(), &joins, false, &[], res)
 }
 
-/// The segments `run` (one segment, or the pieces of one drawn curve that [`skin_runs`]
+/// Which `segments` of a loop or chain (`closed` for one whose first goes on its last) go on the
+/// curve of the one before, in every section of a sweep; `None` where none does. `asked` are the
+/// caller's joins in the same order, `carried` the sections, each as the images in space of the
+/// profile plane's axes.
+///
+/// A joint asked for goes where both sides are free-form of one degree ([`one_curve_kinds`]).
+/// With `own`, where the sweep's sections are skinned or shaped by a law (PF7381), a joint asked
+/// for also needs tangents that meet ([`scx_planar::one_wall_across`]'s 0.5 degrees: a corner is
+/// an edge), its curvature not asked, as `asked` holds the cuts of one drawn segment too
+/// ([`scx_planar::one_wall_over_cut`], PF6690), and a joint not asked for goes where the two sides are surely one curve in every
+/// section ([`scx_planar::surely_one_curve`]), of one degree and no lines (`merged` makes one
+/// line of those). A loop that goes all the way round keeps its first joint, the wall's seam at
+/// the drawn start.
+#[must_use]
+pub fn joined_in_sections(
+    segments: &[Segment],
+    closed: bool,
+    asked: &[bool],
+    own: bool,
+    carried: &[[Vec3; 2]],
+    res: Resolution,
+) -> LoopJoins {
+    let n = segments.len();
+    let degree = |s: &Segment| match s {
+        Segment::Arc { .. } => Some(2),
+        _ => free_form_degree(s),
+    };
+    let goes_on = |i: usize, before: &Segment, here: &Segment| {
+        let drawn = asked.get(i).copied().unwrap_or(false) && one_curve_kinds(before, here);
+        if !own {
+            return drawn;
+        }
+        (drawn
+            && (one_wall_across(before, here, res.zone().mm()) || one_wall_over_cut(before, here)))
+            || (degree(before).is_some_and(|d| degree(here) == Some(d))
+                && surely_one_curve(before, here, res, carried))
+    };
+    let mut joins: Vec<bool> = (0..n)
+        .map(|i| {
+            n > 1
+                && (closed || i > 0)
+                && segments
+                    .get((i + n - 1) % n)
+                    .zip(segments.get(i))
+                    .is_some_and(|(b, h)| goes_on(i, b, h))
+        })
+        .collect();
+    if let (true, Some(first)) = (own && !joins.contains(&false), joins.first_mut()) {
+        *first = false;
+    }
+    joins.contains(&true).then_some(joins)
+}
+
+/// The segments `run` (one segment, or the pieces of one drawn curve that [`joined_in_sections`]
 /// keeps) as the one B-spline they are in their plane, lifted to `z = 0`: each piece's exact
 /// NURBS form ([`piece_nurbs`]), the pieces joined within `zone`
 /// ([`joined_pieces`](crate::loft::joined_pieces)), as `extrude_joined` joins a run. Exact:
@@ -650,46 +754,6 @@ pub fn run_form(run: &[Segment], zone: f64) -> Result<NurbsCurve<3>, MakeError> 
         .map(|(i, s)| piece_nurbs(s, &lift, given(scx_planar::LoopId::Outer, false, 1, i)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(crate::loft::joined_pieces(&pieces, zone)?)
-}
-
-/// The joins of a loop's sections (PF2617): which of the section's segments (`from` giving
-/// each one's stored segment, a circle cut in halves twice) go on the curve of the one before,
-/// from `given` (as given to [`Region::new`]) in the stored order of the loop's `stored`
-/// segments, kept where the pin's rule keeps them ([`one_curve_kinds`]: free-form segments of
-/// one degree, `sweep_whole_sides`); `None` where no run is left. A circle's halves are not
-/// asked for: they join by themselves ([`half_joins`]).
-fn section_joins(
-    stored: &[Segment],
-    given: &[bool],
-    turned: bool,
-    from: &[usize],
-) -> Option<Vec<bool>> {
-    let n = stored.len();
-    let asked = joins_in_loop(given, turned, n);
-    let kept: Vec<bool> = (0..n)
-        .map(|i| {
-            n > 1
-                && asked.get(i).copied().unwrap_or(false)
-                && stored
-                    .get((i + n - 1) % n)
-                    .zip(stored.get(i))
-                    .is_some_and(|(b, h)| one_curve_kinds(b, h))
-        })
-        .collect();
-    if !kept.contains(&true) {
-        return None;
-    }
-    let m = from.len();
-    Some(
-        (0..m)
-            .map(|k| {
-                let (Some(&s), Some(&b)) = (from.get(k), from.get((k + m - 1) % m)) else {
-                    return false;
-                };
-                s != b && kept.get(s).copied().unwrap_or(false)
-            })
-            .collect(),
-    )
 }
 
 /// The face of a Boolean's result that is `f` of operand `operand`: `f` itself when the

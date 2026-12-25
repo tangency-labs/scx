@@ -518,7 +518,7 @@ pub(crate) fn put(
 /// What an edge's record says once one of its faces has moved by up to `by`: its curve is that
 /// much farther from the face. How far it is from where the two surfaces now meet is no longer
 /// known, so a proof of that is one of the distance from each surface.
-fn farther(rec: &Recorded, by: Length) -> Option<Recorded> {
+pub(crate) fn farther(rec: &Recorded, by: Length) -> Option<Recorded> {
     let more = |l: Length| Length::from_mm(round_up(l.mm() + by.mm()));
     let moved = |c: Cert| Cert {
         claim: match c.claim {
@@ -537,7 +537,8 @@ fn farther(rec: &Recorded, by: Length) -> Option<Recorded> {
             | Basis::Stated
             | Basis::Sampled { .. }
             | Basis::Deferred { .. }
-            | Basis::Decided { .. }) => basis,
+            | Basis::Decided { .. }
+            | Basis::Several(_)) => basis,
         },
     })
 }
@@ -595,7 +596,7 @@ fn joined(
         // join as the pin joins copied curves, within the edges' accuracy
         // ([`Draft::join_curves_at`])
         if let Ok(j) = draft
-            .join_edges_at(v, &none)
+            .join_edges_at(v, &none, cx.doc)
             .or_else(|_| draft.join_curves_at(v, cx.doc))
         {
             gone.insert(j.absorbed);

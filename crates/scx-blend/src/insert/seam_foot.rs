@@ -331,7 +331,7 @@ impl Insert<'_> {
 
     /// Whether the loop of `face` runs along the rail of `f` against its parameter. `None` where
     /// no one use of the edge the rail replaces says so.
-    fn loop_runs_back(&self, f: &BlendFace, face: FaceId) -> Option<bool> {
+    pub(super) fn loop_runs_back(&self, f: &BlendFace, face: FaceId) -> Option<bool> {
         let (old, against) = self.rolls.replaced(face, f.sole(), &self.cleared);
         let against = against != f.against;
         let rec = self.draft.face(face)?.record();

@@ -609,6 +609,37 @@ fn a_chamfer_moved_out_past_its_ridge_closes() {
                         let want = block - gone - 10. * leg * leg;
                         let v = volume(&done.body);
                         assert!((v - want).abs() < 1e-6, "{at}: {v} against {want}");
+                        // said once, on the middle of the sharp edge (row PF7500): used up on
+                        // the ridge, short of the end asked for past it
+                        let said: Vec<_> = done
+                            .report
+                            .warnings
+                            .iter()
+                            .filter_map(|w| match w.kind {
+                                WarningKind::FaceUsedUp { at, after, .. } => {
+                                    Some((at, after, false))
+                                }
+                                WarningKind::EndedShort { at, reached, .. } => {
+                                    Some((at, reached, true))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        if stays {
+                            assert_eq!(said, [], "{at}");
+                            continue;
+                        }
+                        let [(p, Some(after), short)] = said[..] else {
+                            panic!("{at}: {said:?}")
+                        };
+                        assert_eq!(short, total > ridge, "{at}");
+                        assert!(
+                            (after.mm() - (ridge - first)).abs() < 1e-7,
+                            "{at}: {after:?}"
+                        );
+                        for (got, want) in p.iter().zip([10.5, 11.75, 0.]) {
+                            assert!((got.mm() - want).abs() < 1e-7, "{at}: {p:?}");
+                        }
                     }
                 }
             }

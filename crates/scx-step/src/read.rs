@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use scx_p21::product::{self, ItemKind};
-use scx_p21::units::Units;
+use scx_p21::units::{UnitKind, Units};
 use scx_p21::{Exchange, Instance, Param, protocol};
 
 use crate::error::StepError;
@@ -214,7 +214,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     let mut assumed = Vec::new();
     let mut seen = BTreeSet::new();
     let mut resolve = |representation: Option<u64>, ctx: Option<u64>| {
-        let context = units::resolve(ex, ctx, opts.assume_units).map_err(|f| match f {
+        let found = units::resolve_noting(ex, ctx, opts.assume_units);
+        let (context, unreadable) = found.map_err(|f| match f {
             UnitsFault::Missing(missing) => match representation {
                 Some(representation) => StepError::NoUnits {
                     representation,
@@ -242,6 +243,33 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         }
         if context.several_uncertainties {
             warnings.push(ImportWarning::SeveralUncertainties { representation });
+        }
+        for (kind, unit) in unreadable.units {
+            let (size, assumed) = match kind {
+                UnitKind::Angle => (context.units.ang, context.assumed.angle),
+                _ => (context.units.len, context.assumed.length),
+            };
+            warnings.push(if assumed {
+                ImportWarning::UnreadableUnit {
+                    representation,
+                    unit,
+                    kind,
+                    size,
+                }
+            } else {
+                ImportWarning::IgnoredUnit {
+                    representation,
+                    unit,
+                    kind,
+                    size,
+                }
+            });
+        }
+        for measure in unreadable.uncertainties {
+            warnings.push(ImportWarning::IgnoredUncertainty {
+                representation,
+                measure,
+            });
         }
         if let Some(unit) = context.unknown_prefix {
             let prefix = ex

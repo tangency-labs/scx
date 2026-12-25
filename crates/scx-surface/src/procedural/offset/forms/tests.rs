@@ -63,7 +63,7 @@ fn def(base: &Surface, d: f64) -> Def<'_> {
 }
 
 fn proof(base: &Surface, d: f64, fit: &NurbsSurface<3>, uv: Extent2d) -> PieceProof {
-    piece(&Source::new(def(base, d), uv), fit, uv)
+    piece(&Source::new(def(base, d), uv).unwrap(), fit, uv)
 }
 
 /// The bound of the piece of `fit` over `uv`: the smaller of the whole piece's and its
@@ -231,7 +231,7 @@ fn the_forms_bound_holds_on_heavy_and_near_degenerate_weights() {
     ] {
         let base = Surface::Nurbs(Arc::new(wavy(lo, hi)));
         let over = boxed(0.0, 0.0, 1.0, 1.0);
-        let source = Source::new(def(&base, d), over);
+        let source = Source::new(def(&base, d), over).unwrap();
         let mut budget = Budget::new(200_000_000);
         let fit = approximate_by_pieces(
             &source,
@@ -287,7 +287,7 @@ fn the_forms_bound_holds_on_heavy_and_near_degenerate_weights() {
 fn a_far_fit_bounds_past_its_sample() {
     let base = Surface::Nurbs(Arc::new(wavy(1e-2, 1e2)));
     let over = boxed(0.0, 0.0, 1.0, 1.0);
-    let source = Source::new(def(&base, 0.2), over);
+    let source = Source::new(def(&base, 0.2), over).unwrap();
     let fit = moved(&plane(), |p| [0.5 * p[0], p[1] / 3.0, 0.5]);
     for uv in [over, boxed(0.25, 0.5, 0.5, 0.75)] {
         let p = piece(&source, &fit, uv);

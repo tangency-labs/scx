@@ -46,7 +46,7 @@ use scx_blend::{
     Size, edge_faces_along,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
@@ -2009,12 +2009,19 @@ fn ladders(cs: &mut Vec<Case>) {
                     let b = prism(&sheared, 0.0, 20.0);
                     let e = edge_at(&b, [10.0, 12.0, 0.0])?;
                     let block = (40.0 * 10.0 + 20.0 * 2.0) * 20.0;
-                    let want = block - spandrel(r) * 20.0;
+                    // past the riser's foot, 2 down, the round is capped square to the edge
+                    // (the pin since #33634, row PF8133) and leaves the corner its straight
+                    // section on the riser's plane would take from under the step
+                    let h = (r - 2.0_f64).max(0.0);
+                    let s = (r * r - h * h).sqrt();
+                    let under = 0.5 * r * h * h - h * (0.5 * h * s + 0.5 * r * r * (h / r).asin())
+                        + (r.powi(3) - s.powi(3)) / 3.0;
+                    let want = block - spandrel(r) * 20.0 + under;
                     Ok(blend(
                         &b,
                         &[round(&[e], r)],
                         &BlendOptions::default(),
-                        &Want::Volume(want, 1e-6 * block / want),
+                        &Want::Volume(want, 1e-9),
                     ))
                 })
             },
@@ -3039,19 +3046,20 @@ fn fin_on_tube(cs: &mut Vec<Case>) {
 /// `blend.fillet_executive_p3`'s six `box_diff_cyl` goldens rows (#18640): a 10 mm cube about
 /// the origin less a 2.5 mm cylinder along x on the top face's centre line, 5 mm long, every
 /// edge rounded. The opening's four corners are mixed (two convex edges, one concave), where
-/// the pin builds its WR-613 face-sided corner patch. No closed form holds for those corners,
-/// so each row is judged against the pin's volume at its mass record's accuracy (1e-4). The
+/// the pin builds its WR-613 face-sided corner patch. scx rolls the ball there (row `PF7525`), so each row is judged
+/// against the ball's volume (the Steiner sum over its centres), within 1e-7 of it. The
+/// pin's own are 3.5e-7 (`r` 0.1) to 4.9e-4 (`r` 1.0) of it below. The
 /// `curve-sih` rows set the pin's curve-blend smoothing step, which scx has no ask for, so
 /// `r0.1`, `step2` and `source-file` ask the same round here.
 fn box_diff_cyl(cs: &mut Vec<Case>) {
     let id = "blend_fillet_executive_p3::box_diff_cyl_all_edges";
     for (row, r, v) in [
-        ("curve-sih-r0.1", 0.1, 950.647_934_614_294_3),
-        ("curve-sih-r0.25", 0.25, 949.276_353_552_611_3),
-        ("curve-sih-r0.5", 0.5, 944.477_109_231_439),
-        ("curve-sih-r1.0", 1.0, 925.949_013_406_605_9),
-        ("curve-sih-step2", 0.1, 950.647_934_614_294_3),
-        ("source-file", 0.1, 950.648_098_797_075_1),
+        ("curve-sih-r0.1", 0.1, 950.648_262_906),
+        ("curve-sih-r0.25", 0.25, 949.281_659_200),
+        ("curve-sih-r0.5", 0.5, 944.523_302_845),
+        ("curve-sih-r1.0", 1.0, 926.405_070_030),
+        ("curve-sih-step2", 0.1, 950.648_262_906),
+        ("source-file", 0.1, 950.648_262_906),
     ] {
         case(cs, format!("{id}#{row}"), move || {
             go(|| {
@@ -3074,7 +3082,7 @@ fn box_diff_cyl(cs: &mut Vec<Case>) {
                     &b,
                     &[round(&all, r)],
                     &BlendOptions::default(),
-                    &Want::Volume(v, 1e-4),
+                    &Want::Volume(v, 1e-7),
                 ))
             })
         });
@@ -3516,13 +3524,9 @@ fn round_lobe(bulge: f64, removed: Option<(f64, f64)>) -> Out {
 
 fn lobed_discs(cs: &mut Vec<Case>) {
     let r = 0.5;
-    // mm3 off the closed form: 1e-7 for the sampled rail of a Sample run (at most 3.3e-8 off, at
-    // bulge 49.5), 1e-8 for the certified one. The pin's own test allows 1e-6
-    let tol = if matches!(crate::proofs::proofs(), scx_brep::op::Proofs::Sample) {
-        1e-7
-    } else {
-        1e-8
-    };
+    // mm3 off the closed form, under Prove and Sample alike: the rail is read at the ball's own
+    // contact, not at the traced foot (row PF7932). The pin's own test allows 1e-6
+    let tol = 1e-8;
     let built =
         move |bulge: f64| Some((capped_round(r) + 2.0 * run_on_past_vertex(bulge, r).0, tol));
     let f = "blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex";
@@ -3669,37 +3673,43 @@ fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
 /// Measured on the pin: 0.770698814362, 0.779279412964 and 0.786933856783 taken off.
 #[test]
 fn the_lobed_disc_is_capped_past_the_vertex_where_the_spline_leaves_nearly_along_the_arc() {
-    let r = 0.5;
-    let theta_mid = 15.0_f64.to_radians();
-    let at = [55.0 * theta_mid.cos(), 55.0 * theta_mid.sin(), 10.0];
-    for (bulge, pin) in [
-        (49.55, 0.770_698_814_362),
-        (49.75, 0.779_279_412_964),
-        (49.9, 0.786_933_856_783),
-    ] {
-        let b = lobed_disc(10.0, bulge).ok().unwrap();
-        let e = edge_at(&b, at).ok().unwrap();
-        let (run_on, crosses) = run_on_past_vertex(bulge, r);
-        assert!(!crosses, "bulge {bulge}");
-        let got = blend_body(&b, &[round(&[e], r)], &BlendOptions::default())
-            .unwrap_or_else(|e| panic!("bulge {bulge}: {e:?}"));
-        assert_eq!(got.faces().len(), b.faces().len() + 3, "bulge {bulge}");
-        let removed = scx_volume(&b).unwrap() - scx_volume(&got).unwrap();
-        let want = capped_round(r) + 2.0 * run_on;
-        // the closed form agrees with the pin's measure and with an independent quadrature
-        // (adaptive Gauss-Legendre over the spline's parameter to the dip) within 1.4e-9
-        assert!(
-            (want - pin).abs() <= 2e-9,
-            "bulge {bulge}: want {want} pin {pin}"
-        );
-        // the pin is within 1e-9 of the integral; scx within 1e-9 since its traced cuts'
-        // uses record their bound and the volume closes them (row PF1562: 2.2e-7 before,
-        // the unrecorded gap leaking about the reference), far inside the 1e-6 the pin's
-        // replay of these discs holds
-        assert!(
-            (removed - want).abs() <= 1e-8,
-            "bulge {bulge}: removed {removed} against {want}"
-        );
+    // under both modes whatever the run's: no regular run covers this file under Sample (PF8284)
+    for mode in [Proofs::Prove, Proofs::Sample] {
+        crate::proofs::under(mode, || {
+            let r = 0.5;
+            let theta_mid = 15.0_f64.to_radians();
+            let at = [55.0 * theta_mid.cos(), 55.0 * theta_mid.sin(), 10.0];
+            for (bulge, pin) in [
+                (49.55, 0.770_698_814_362),
+                (49.75, 0.779_279_412_964),
+                (49.9, 0.786_933_856_783),
+            ] {
+                let b = lobed_disc(10.0, bulge).ok().unwrap();
+                let e = edge_at(&b, at).ok().unwrap();
+                let (run_on, crosses) = run_on_past_vertex(bulge, r);
+                assert!(!crosses, "bulge {bulge}");
+                let got = blend_body(&b, &[round(&[e], r)], &BlendOptions::default())
+                    .unwrap_or_else(|e| panic!("bulge {bulge}: {e:?}"));
+                assert_eq!(got.faces().len(), b.faces().len() + 3, "bulge {bulge}");
+                let removed = scx_volume(&b).unwrap() - scx_volume(&got).unwrap();
+                let want = capped_round(r) + 2.0 * run_on;
+                // the closed form agrees with the pin's measure and with an independent quadrature
+                // (adaptive Gauss-Legendre over the spline's parameter to the dip) within 1.4e-9
+                assert!(
+                    (want - pin).abs() <= 2e-9,
+                    "bulge {bulge}: want {want} pin {pin}"
+                );
+                // the pin is within 1e-9 of the integral; scx within 1e-9 under Prove and 7.2e-9
+                // under Sample (row PF8284), since its traced cuts'
+                // uses record their bound and the volume closes them (row PF1562: 2.2e-7 before,
+                // the unrecorded gap leaking about the reference), far inside the 1e-6 the pin's
+                // replay of these discs holds
+                assert!(
+                    (removed - want).abs() <= 1e-8,
+                    "bulge {bulge}: removed {removed} against {want}"
+                );
+            }
+        });
     }
 }
 
@@ -4164,6 +4174,8 @@ fn blend_replay_progress() {
 }
 
 /// The blend faces' surfaces, their certified bounds cut out of the text, and those bounds.
+/// A walled net's foot is cut out too: what its build hands the rails, no part of the net's
+/// value (`BlendNet`'s equality passes over it), so a net read back has none.
 fn nets(b: &Brep) -> (String, Vec<f64>) {
     let (mut text, mut bounds) = (String::new(), Vec::new());
     for f in b.faces() {
@@ -4172,7 +4184,11 @@ fn nets(b: &Brep) -> (String, Vec<f64>) {
         if !blend {
             continue;
         }
-        let all = format!("{:?}", f.surface());
+        let mut all = format!("{:?}", f.surface());
+        if let Some(from) = all.find("foot: Foot(Some(") {
+            let to = from + all[from..].find("coarse: ").unwrap();
+            all.replace_range(from..to, "foot: Foot(None), ");
+        }
         let mut parts = all.split("bound: ");
         text.push_str(parts.next().unwrap());
         for p in parts {
@@ -4188,47 +4204,53 @@ fn nets(b: &Brep) -> (String, Vec<f64>) {
 /// faces as written, bounds apart (row PF729). Each joint's box is proved again on reading and
 /// the two boxes' hull taken, so a bound beside a joint can be larger by what the hull adds;
 /// the joint stays as stored, so no later round trip adds to it.
+/// Under Sample these rounds are walled nets, which meet no joint.
 #[test]
 fn a_blend_across_joints_grows_its_bounds_on_the_first_read_alone() {
-    let spans = window_spans(0.0, false);
-    let plate = bx([-120.0, 0.0, -70.0], [240.0, 10.0, 160.0]);
-    let body = minus(&plate, &window_tool(0.0));
-    let es = [3, 9].map(|i: usize| {
-        let (q, _) = bezier(&spans[i], 0.0);
-        edge_near(&body, [q.0, 0.0, q.1]).ok().unwrap()
-    });
-    let plain = blend_body(&body, &[round(&es, 1.0)], &BlendOptions::default())
-        .ok()
-        .unwrap();
-    let doc = Document::default();
-    let turn = scx_num::math::Affine::rotation(
-        Point3::new(3.0, -2.0, 1.5),
-        Vec3::new(1.0, 2.0, -0.7),
-        0.37,
-    )
-    .unwrap();
-    let mut d = plain.edit();
-    d.transform(&turn, &doc).unwrap();
-    let moved = d.finish(&doc).unwrap().0;
-    let read = |b: &Brep| {
-        let t = scx_record::encode(b).unwrap();
-        let read = scx_record::decode(&t, &doc, scx_record::Limits::default()).unwrap();
-        (t, read)
-    };
-    let (was, bounds) = nets(&moved);
-    assert!(bounds.len() > 2);
-    let (bytes, once) = read(&moved);
-    let first = nets(&once);
-    assert!(first.0 == was, "more than a bound changed");
-    assert_eq!(first.1.len(), bounds.len());
-    let grew: Vec<f64> = first.1.iter().zip(&bounds).map(|(a, b)| a - b).collect();
-    assert!(grew.iter().all(|g| (0.0..=1e-12).contains(g)), "{grew:?}");
-    let (again, twice) = read(&once);
-    assert!(again == bytes, "the second record differs");
-    assert!(
-        nets(&twice) == first,
-        "the second read changed the faces again"
-    );
+    // under both modes whatever the run's: no regular run covers this file under Sample (PF8284)
+    for mode in [Proofs::Prove, Proofs::Sample] {
+        crate::proofs::under(mode, || {
+            let spans = window_spans(0.0, false);
+            let plate = bx([-120.0, 0.0, -70.0], [240.0, 10.0, 160.0]);
+            let body = minus(&plate, &window_tool(0.0));
+            let es = [3, 9].map(|i: usize| {
+                let (q, _) = bezier(&spans[i], 0.0);
+                edge_near(&body, [q.0, 0.0, q.1]).ok().unwrap()
+            });
+            let plain = blend_body(&body, &[round(&es, 1.0)], &BlendOptions::default())
+                .ok()
+                .unwrap();
+            let doc = Document::default();
+            let turn = scx_num::math::Affine::rotation(
+                Point3::new(3.0, -2.0, 1.5),
+                Vec3::new(1.0, 2.0, -0.7),
+                0.37,
+            )
+            .unwrap();
+            let mut d = plain.edit();
+            d.transform(&turn, &doc).unwrap();
+            let moved = d.finish(&doc).unwrap().0;
+            let read = |b: &Brep| {
+                let t = scx_record::encode(b).unwrap();
+                let read = scx_record::decode(&t, &doc, scx_record::Limits::default()).unwrap();
+                (t, read)
+            };
+            let (was, bounds) = nets(&moved);
+            assert!(bounds.len() > 2);
+            let (bytes, once) = read(&moved);
+            let first = nets(&once);
+            assert!(first.0 == was, "more than a bound changed");
+            assert_eq!(first.1.len(), bounds.len());
+            let grew: Vec<f64> = first.1.iter().zip(&bounds).map(|(a, b)| a - b).collect();
+            assert!(grew.iter().all(|g| (0.0..=1e-12).contains(g)), "{grew:?}");
+            let (again, twice) = read(&once);
+            assert!(again == bytes, "the second record differs");
+            assert!(
+                nets(&twice) == first,
+                "the second read changed the faces again"
+            );
+        });
+    }
 }
 
 /// Row PF1562: the rounded lobed disc's volume is the same about any reference. Each of
@@ -4418,50 +4440,28 @@ fn leaning_step(
     .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
 }
 
-/// Row `PF1288` (test-gaps line): the concave N x N corner's side on `T` as the pin's
-/// interpolant on built corners. Leaning the step's walls alike (about `(1, -1, 0)`) makes `A`
-/// and `B` mirror images, so the side is the circular arc (a rational quadratic); leaning one
-/// wall (about `x`) gives the parabola (a plain quadratic). Each body is a solid with no
-/// findings and its volume is within `1e-5` of the pin's: the side and the rounds are the
-/// pin's, the corner face's interior is not (module docs of `mixed::concave_nxn`; arc 9.2e-6,
-/// parabola 9.1e-7 of the pin). No constructed case reaches the cubic Hermite (the rails'
-/// meeting behind an end): it stays in coord's test gaps.
+/// Rows `PF1288`, `PF1663`: the concave N x N corner of a leaning step, both walls alike (about
+/// `(1, -1, 0)`), unlike (about `(1, -3, 0)`) or one (about `x`): the rolled ball, at its volume
+/// (row `PF7525`). At -20 with rest 1 and at -25 a mate lies on `T` past `V` along its rail. At 30
+/// and 45 the top's rounds sweep a third of a turn or more. The
+/// pin's patches there are no ball's.
 #[test]
-fn a_concave_nxn_corner_takes_the_pins_arc_or_parabola_on_its_plane_face() {
-    // (lean, axis, K, rest, rational, the pin's volume)
-    for (th, ax, k, r, rational, pin) in [
-        (-15.0, -1.0, 1.0, 0.5, true, 813.627_690_156_889),
-        (15.0, 0.0, 0.3, 0.5, false, 897.575_262_748_241),
+fn a_concave_nxn_corner_of_a_leaning_step_is_the_rolled_ball() {
+    // (lean, axis, K, rest, the ball's volume, the pin's)
+    for (th, ax, k, r, truth, pin) in [
+        (-15.0, -1.0, 1.0, 0.5, 813.585_116_987, 813.627_690_157),
+        (15.0, 0.0, 0.3, 0.5, 897.587_300_089, 897.575_262_748),
+        (-25.0, -1.0, 0.2, 0.5, 759.764_423_175, 759.767_913_926),
+        (-25.0, -3.0, 0.2, 0.5, 773.821_510_159, 773.811_178_188),
+        (-20.0, -1.0, 0.1, 1.0, 768.877_577_983, 768.775_183_095),
+        (-25.0, 0.0, 0.2, 0.5, 797.071_397_178, 797.059_030_342),
+        (30.0, 0.0, 0.2, 0.5, 920.998_027_218, 920.997_950_154),
+        (45.0, -3.0, 0.3, 0.5, 954.549_112_729, 954.537_147_721),
     ] {
-        let done = leaning_step(th, ax, k, r, round).unwrap_or_else(|e| panic!("{th}: {e}"));
-        let doc = Document::default();
-        let mut cx = PlainCx::new();
-        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
-        assert_eq!(f.class, scx_check::Class::Solid, "{th}");
-        assert!(f.is_clean(), "{th}: {f:?}");
-        let v = scx_volume(&done).unwrap();
-        assert!(
-            (v - pin).abs() <= 1e-5 * pin,
-            "{th}: {v} against the pin's {pin}"
-        );
-        // the corner's side: the one curved edge on the top z = 5 near the step's corner
-        let sides: Vec<(usize, bool)> = done
-            .edges()
-            .filter_map(|e| match e.shape() {
-                EdgeShape::Curve {
-                    curve: scx_curve::Curve::Nurbs(n),
-                    interval,
-                } => {
-                    let c = scx_curve::Curve::Nurbs(n.clone());
-                    let (p, q) = (c.point(interval.min()), c.point(interval.max()));
-                    let near =
-                        |p: Point3| (p.z - 5.0).abs() < 1e-9 && p.x.abs() < 2.0 && p.y.abs() < 2.0;
-                    (near(p) && near(q)).then(|| (n.degree(), n.weights().is_some()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(sides, [(2, rational)], "{th}");
+        let at = format!("lean {th} about {ax}, K {k} (the pin's {pin})");
+        let done = leaning_step(th, ax, k, r, round).unwrap_or_else(|e| panic!("{at}: {e}"));
+        clean_solid_near(&done, &at, truth, rolled_share());
+        nothing_found_in_full(&done, &at);
     }
 }
 
@@ -4709,34 +4709,6 @@ fn a_concave_nxn_corner_with_a_chamfered_k_on_a_plane_t_builds_g1() {
     }
 }
 
-/// Row `PF1663`: a leaning L-step whose walls meet the top at 60 degrees or less, so the top's
-/// rounds sweep 120 degrees or more. Each round is one rational quadratic in v
-/// (`mixed::round::round_patch`), which holds any arc short of a half turn; it refused at 120
-/// degrees (`NotClosedForm`), a bound with no pin counterpart (the pin's rounds are its
-/// B-spline blend surfaces). Built, a solid with no findings, within `2e-5` of the pin's
-/// volume (the corner face's interior is not the pin's; at lean 25 about `x`, outside this
-/// change, scx already sits 1.2e-5 under the pin).
-#[test]
-fn a_concave_nxn_corner_beside_a_round_of_a_third_of_a_turn_or_more_builds() {
-    // (lean, axis, K, rest, the pin's volume)
-    for (th, ax, k, r, pin) in [
-        (30.0, 0.0, 0.2, 0.5, 920.997_950_154_457),
-        (45.0, -3.0, 0.3, 0.5, 954.537_147_721_052),
-    ] {
-        let done = leaning_step(th, ax, k, r, round).unwrap_or_else(|e| panic!("{th}: {e}"));
-        let doc = Document::default();
-        let mut cx = PlainCx::new();
-        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
-        assert_eq!(f.class, scx_check::Class::Solid, "{th}");
-        assert!(f.is_clean(), "{th}: {f:?}");
-        let v = scx_volume(&done).unwrap();
-        assert!(
-            (v - pin).abs() <= 2e-5 * pin,
-            "{th}: {v} against the pin's {pin}"
-        );
-    }
-}
-
 /// Row `PF1664`: `box_diff_cyl`'s block `[-5, 5]^3` with its `+x` side the cylinder about `z`
 /// of radius `rr` through `x = 5` at `y = 0`, less the block `x >= 0, 1 <= y, z >= 0` (an
 /// L-step): the step's edge `K` along `x` (at `y = 1, z = 0`) ends on the curved side `T`,
@@ -4804,8 +4776,6 @@ fn sphere_step(rr: f64, k: f64, r: f64) -> Result<Brep, String> {
 /// The volume `on_curved_t` asserts.
 #[derive(Clone, Copy)]
 enum CornerVolume {
-    /// Within `1e-5` of the pin's.
-    Pin(f64),
     /// Row `PF1716`: scx's own volume `scx` within `1e-6` (a regression value), the pin's
     /// `pin` recorded only. At `K` 1.0 every curved-`T` body sits 8.8e-6 to 1.5e-5 over the
     /// pin: a fill-shape difference (the corner interior is not unique; ruled as `PF1712`
@@ -4877,10 +4847,6 @@ fn on_curved_t_near(
     assert!(f.is_clean(), "{at}: {f:?}");
     let v = scx_volume(done).unwrap();
     match want {
-        CornerVolume::Pin(pin) => assert!(
-            (v - pin).abs() <= 1e-5 * pin,
-            "{at}: {v} against the pin's {pin}"
-        ),
         CornerVolume::Own { scx, pin } => assert!(
             (v - scx).abs() <= 1e-6,
             "{at}: {v} against scx's own {scx} (the pin's {pin})"
@@ -4962,25 +4928,18 @@ fn on_curved_t_near(
     }
 }
 
-/// Row `PF1664`: the concave N x N corner on a cylinder `T` (`curved_step`), as the pin
-/// builds it (the pin's probe at 303f928276; `on_curved_t`). Radius 8 with `K` 1.0 asserts
-/// scx's own volume (row `PF1716`, 8.8e-6 over the pin).
+/// Row `PF7525` (first `PF1664`): the concave N x N corner on a cylinder `T` (`curved_step`):
+/// `K`'s round goes first and the ball of the other rounds rolls round it, at the ball's
+/// volume, as on a sphere. The pin's probe (303f928276) builds a patch that is no ball's.
 #[test]
-fn a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route() {
-    use CornerVolume::{Own, Pin};
+fn a_concave_nxn_corner_on_a_cylinder_is_the_rolled_ball() {
+    let ball = |truth, pin| CornerVolume::Ball { truth, pin };
     // (radius of the side, K, the volume)
     for (rr, k, want) in [
-        (20.0, 0.3, Pin(878.249_224_135_011)),
-        (20.0, 1.0, Pin(879.248_684_980_870)),
-        (8.0, 0.3, Pin(852.706_879_172_222)),
-        (
-            8.0,
-            1.0,
-            Own {
-                scx: 853.703_822_145,
-                pin: 853.694_903_446_897,
-            },
-        ),
+        (20.0, 0.3, ball(878.251_320_894, 878.249_224_135_011)),
+        (20.0, 1.0, ball(879.220_807_785, 879.248_684_980_870)),
+        (8.0, 0.3, ball(852.709_439_638, 852.706_879_172_222)),
+        (8.0, 1.0, ball(853.669_962_304, 853.694_903_446_897)),
     ] {
         let done = curved_step(rr, k, 0.5).unwrap_or_else(|e| panic!("{rr} {k}: {e}"));
         let off = |p: Point3| ((p.x - (5.0 - rr)).hypot(p.y) - rr).abs();
@@ -4990,23 +4949,13 @@ fn a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route() {
 
 /// Row `PF2059`: `box_diff_cyl` (the 10 mm cube about the origin less the 2.5 mm half-pipe
 /// along `x` in its `+y` side, 5 mm long) with that side `T` the cylinder about `z` of radius
-/// `rr` through `y = 5` at `x = 0`, every edge rounded `r`. At `r` 1.0 the rounds' rails leave
-/// their faces past the pocket's four concave N x N corners on `T` (row `PT67h`), so each
-/// corner is the pin's fill, whose side on `T` lies on the cylinder; it was refused
-/// `concave_nxn_curved_fill`. At `r` 0.5 no rail leaves past `V` (the exact fill): both build,
-/// 925.099808809824 the pin's. At radius 10 and `r` 1.0 both refuse.
+/// `rr` through `y = 5` at `x = 0`, every edge rounded `r`. The end walls' half circles go first
+/// and the ball of the other rounds rolls round them (row `PF7525`), so the volume is the ball's,
+/// from outside the kernel. The pin (303f928276) builds a fill that is no ball's: 925.099808810
+/// at radius 20 and `r` 0.5, and at `r` 1.0 907.074064158, two opposite quarters 0.1765 mm^3
+/// below the other two (docs/12 `concave-nxn-curved-fill-lopsided`). The body is symmetric in
+/// `x = 0` and `z = 0`, and scx keeps both. At radius 10 and `r` 1.0 both refuse.
 ///
-/// The truth: the body is symmetric in the planes `x = 0` and `z = 0`, so its four quarters
-/// have one volume and each face its mirror images. scx keeps both (its quarters agree to 12
-/// digits; this test checks the faces). The pin (303f928276) does not: two
-/// opposite quarters are each 0.1765 mm^3 below the other two at radius 20 (0.1286 at 40,
-/// 0.1028 at 200, 0.1023 at 1000), while on the plane `T` all four agree, so the pin's body
-/// jumps as `T` flattens (docs/12 `concave-nxn-curved-fill-lopsided`). Its whole volume,
-/// 907.074064158101, is therefore not the one to match; four times its larger quarter,
-/// 907.427161043553, is. scx is `1.43e-4` over that: the fill's interior is built in a chart
-/// of `T` where the pin fits a lift of a curve in `T`'s parameters, and the gap shrinks with
-/// `T`'s curvature to the plane's own (per quarter 0.0325 at radius 20, 0.0174 at 40, 0.0109
-/// at 200, 0.0056 at 1000, 0.0051 on the plane), so the bound is `1.5e-4`.
 /// The `PF2059` body at side radius `rr` (above).
 fn pf2059_slot(rr: f64) -> Brep {
     let side = cyl([0.0, 5.0 - rr, -6.0], rr, 12.0);
@@ -5032,10 +4981,10 @@ fn pf2059_slot(rr: f64) -> Brep {
 }
 
 /// Rounds every edge of the `PF2059` body at side radius `rr` by `r` and checks it is a clean
-/// Solid within `bound` of `pin`; with `mirrors`, also Full-clean with each face's mirror
-/// images in `x = 0` and `z = 0` of its area. One `#[test]` per case so they run in parallel.
+/// Solid at `truth` with nothing in the `Full` check and each face's mirror images in `x = 0`
+/// and `z = 0` of its area. One `#[test]` per case so they run in parallel.
 #[allow(clippy::panic)]
-fn pf2059_case(rr: f64, r: f64, pin: f64, bound: f64, mirrors: bool) {
+fn pf2059_case(rr: f64, r: f64, truth: f64) {
     let b = pf2059_slot(rr);
     let all: Vec<EdgeId> = b.edges().map(|e| e.id()).collect();
     let at = format!("rr {rr} r {r}");
@@ -5048,14 +4997,9 @@ fn pf2059_case(rr: f64, r: f64, pin: f64, bound: f64, mirrors: bool) {
     assert!(import.is_clean(), "{at}: {import:?}");
     let v = scx_volume(&done).unwrap();
     assert!(
-        (v - pin).abs() <= bound * pin,
-        "{at}: {v} against the pin's {pin}"
+        (v - truth).abs() <= rolled_share() * truth,
+        "{at}: {v} against the ball's {truth}"
     );
-    if !mirrors {
-        return;
-    }
-    // newly built: no finding in full; the pairs it leaves undecided (the fills
-    // against their neighbours, as for the plane `T`'s fill on main) are not findings
     let full = found(scx_check::Scope::Full);
     assert!(full.list.is_empty(), "{at}: {full:?}");
     // symmetric in x = 0 and z = 0: each face's mirror images have its area
@@ -5097,16 +5041,16 @@ fn pf2059_case(rr: f64, r: f64, pin: f64, bound: f64, mirrors: bool) {
     }
 }
 
-/// `PF2059` at radius 20, `r` 1.0: four times the pin's larger quarter, bound `1.5e-4`.
+/// `PF2059` at radius 20, `r` 1.0: the rounds' rails leave their faces past the corners (`PT67h`).
 #[test]
-fn a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_takes_the_pins_fill() {
-    pf2059_case(20.0, 1.0, 907.427_161_043_553, 1.5e-4, true);
+fn a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_is_the_rolled_ball() {
+    pf2059_case(20.0, 1.0, 908.063_001_805);
 }
 
-/// `PF2059` at radius 20, `r` 0.5: no rail leaves past `V`; the pin's whole body.
+/// `PF2059` at radius 20, `r` 0.5: no rail leaves past `V`.
 #[test]
-fn a_concave_nxn_corner_on_a_cylinder_with_no_rail_leaving_matches_the_pin() {
-    pf2059_case(20.0, 0.5, 925.099_808_809_824, 1e-4, false);
+fn a_concave_nxn_corner_on_a_cylinder_with_no_rail_leaving_is_the_rolled_ball() {
+    pf2059_case(20.0, 0.5, 925.166_452_348);
 }
 
 /// `PF2059` at radius 10, `r` 1.0: both refuse.
@@ -5144,7 +5088,7 @@ fn cubic_wall(bulge: f64) -> Brep {
     .body
 }
 
-/// Row `PF2005`: `a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route`'s L-step on the
+/// Row `PF2005`: `a_concave_nxn_corner_on_a_nurbs_face_is_the_rolled_ball`'s L-step on the
 /// cubic wall (bulge 0 a plane) with every edge rounded 0.5 but the step edge `K` (rounded
 /// `k`) and `Eu`, the wall's edge on the floor `z = 0` (through `(x, 2.796875, 0)`, the
 /// Bezier at `t = 0.75`). The vertex `V = (5, 1, 0)` is a 3x2 corner (`K` concave, the
@@ -5246,10 +5190,12 @@ fn curved_t_step(cy: f64, r: f64) -> Brep {
 /// at 303f928276: 47 faces, valid).
 #[test]
 fn a_three_two_corner_split_across_the_mixed_passes_on_a_curved_t_builds() {
-    // (the wall's centre y, its radius, the pin's volume)
-    for (cy, r, pin) in [
-        (-5.0, 6.0, 874.919_134_669_850),
-        (-11.0, 12.0, 885.889_082_107_734),
+    // the wall's centre y, its radius, the pin's volume, and what its two rounds on the top
+    // `z = 5` take where the wall reaches it, against the integral: that corner's shared face
+    // is flat, so the ball rolls round it (row PF6826); the pin fills it at the small radius
+    for (cy, r, pin, corner, ball) in [
+        (-5.0, 6.0, 874.919_135, 0.348_168, 0.331_445),
+        (-11.0, 12.0, 885.889_082, 0.352_805, 0.352_806),
     ] {
         let b = curved_t_step(cy, r);
         let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
@@ -5275,9 +5221,10 @@ fn a_three_two_corner_split_across_the_mixed_passes_on_a_curved_t_builds() {
         assert!(f.is_clean(), "{cy} {r}: {f:?}");
         assert_eq!(done.faces().count(), 47, "{cy} {r}: the pin's face count");
         let v = scx_volume(&done).unwrap();
+        let want = pin + (corner - ball);
         assert!(
-            (v - pin).abs() <= 1e-5 * pin,
-            "{cy} {r}: {v} against the pin's {pin}"
+            (v - want).abs() <= 1e-6 * want,
+            "{cy} {r}: {v} against {want}"
         );
     }
 }
@@ -5409,25 +5356,17 @@ fn a_three_two_split_corner_on_a_torus_round_takes_the_second_pass() {
 /// parameters, as the pin's `calc_rail_rail_interpolation_with_solvers` (its probe at
 /// 303f928276), composed with `T` exactly. It was refused `concave_nxn_faces`. The side's
 /// distance from `T` is to the wall's Bezier by Newton from 64 samples (`on_curved_t`). The
-/// bulge 2 with `K` 1.0 asserts scx's own volume (row `PF1716`, 1.16e-5 over the pin: the
-/// corner face's interior); `K` 1.0 takes the WR-300 cubic, as the pin does.
+/// corner is the rolled ball now, at its volume (row `PF7525`); the pin's patch is no ball's.
 #[test]
-fn a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route() {
-    use CornerVolume::{Own, Pin};
+fn a_concave_nxn_corner_on_a_nurbs_face_is_the_rolled_ball() {
+    let ball = |truth, pin| CornerVolume::Ball { truth, pin };
     let p = Point2::new;
     // (the bulge, K, the volume)
     for (bulge, k, want) in [
-        (0.8, 0.3, Pin(929.693_115_920_926)),
-        (0.8, 1.0, Pin(930.770_850_683_616)),
-        (2.0, 0.3, Pin(983.644_644_477_356)),
-        (
-            2.0,
-            1.0,
-            Own {
-                scx: 984.897_302_706,
-                pin: 984.884_482_061_615,
-            },
-        ),
+        (0.8, 0.3, ball(929.684_734_628, 929.693_115_920_926)),
+        (0.8, 1.0, ball(930.772_835_451, 930.770_850_683_616)),
+        (2.0, 0.3, ball(983.636_125_473, 983.644_644_477_356)),
+        (2.0, 1.0, ball(984.893_189_474, 984.884_482_061_615)),
     ] {
         let (c1, c2) = (p(5.0 + bulge, -2.0), p(5.0 + bulge, 2.0));
         let side = cubic_wall(bulge);
@@ -5578,22 +5517,31 @@ fn turned_step(shape: &str, k: f64, r: f64) -> Result<Brep, String> {
 /// `on_curved_t`). A round beside `T` is a net round there (plane `y = 1` x cone, a
 /// hyperbola; plane x torus, a spiric curve; on the torus about `y` the plane `z = 0`
 /// through its axis, a meridian), whose NURBS rail stopped the corner at `Crossing`. The tori
-/// are the rolled ball, at its volume, as the sphere (row `PF7279`); the cone keeps the
-/// one-pass patch, whose own volume `K` 1.0 asserts (row `PF7525`).
+/// are the rolled ball, at its volume, as the sphere (row `PF7279`), and so is the cone (row
+/// `PF7525`).
 #[test]
-fn a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route() {
-    use CornerVolume::{Ball, Own, Pin};
+fn a_concave_nxn_corner_beside_a_net_round_is_the_rolled_ball() {
+    use CornerVolume::Ball;
     let (c0, rr, s) = (5.0 - 12.0 - 8.0, 20.0, 0.25);
     type Off = fn(Point3, f64, f64, f64) -> f64;
     let cone: Off = |p, _, rr, s| ((p.x - (5.0 - rr)).hypot(p.y) - (rr - s * p.z)).abs();
     let torusz: Off = |p, c0, _, _| (((p.x - c0).hypot(p.y) - 12.0).hypot(p.z + 1.0) - 8.0).abs();
     let torusy: Off = |p, c0, _, _| (((p.x - c0).hypot(p.z) - 12.0).hypot(p.y) - 8.0).abs();
-    let own = |scx, pin| Own { scx, pin };
     let ball = |truth, pin| Ball { truth, pin };
     // (T, K, the volume, T's distance)
     for (shape, k, want, off) in [
-        ("cone", 0.3, Pin(890.709_315_361_820), cone),
-        ("cone", 1.0, own(891.705_563_226, 891.694_916_309_750), cone),
+        (
+            "cone",
+            0.3,
+            ball(890.711_724_424, 890.709_315_361_820),
+            cone,
+        ),
+        (
+            "cone",
+            1.0,
+            ball(891.669_838_754, 891.694_916_309_750),
+            cone,
+        ),
         (
             "torusz",
             0.3,
@@ -5621,37 +5569,6 @@ fn a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route() {
     ] {
         let done = turned_step(shape, k, 0.5).unwrap_or_else(|e| panic!("{shape} {k}: {e}"));
         on_curved_t(&done, &format!("{shape} {k}"), want, &|p| off(p, c0, rr, s));
-    }
-}
-
-/// Row `PF1663`: walls leaning out (lean -25 about `(1, -1, 0)` or `(1, -3, 0)`, or -20 with
-/// rest `r = 1`) put a mate on `T` past `V` along its rail. The side on `T` leaves each mate the way its
-/// rail's run goes into its corner end, as the pin's `calc_rail_rail_interpolation` takes the
-/// incoming rail tangent; scx turned it toward `V`, which reversed it there (a conic of negative
-/// weight: `concave_nxn_patch` `Table`; a side that folded back: `Finish` `SidesDisagree`; the
-/// side not the pin's and a fill that folded: a check finding about `x`).
-/// Built, a solid with no findings, near the pin's volume (the corner face's interior is not
-/// the pin's; with `r` 1 main already sits 7.6e-5 off the pin about `(1, -3, 0)`).
-#[test]
-fn a_concave_nxn_corner_whose_mate_lies_past_the_vertex_builds() {
-    // (lean, axis, K, rest, the pin's volume, relative bound)
-    for (th, ax, k, r, pin, rel) in [
-        (-25.0, -1.0, 0.2, 0.5, 759.767_913_926_005, 2e-5),
-        (-25.0, -3.0, 0.2, 0.5, 773.811_178_188_267, 2e-5),
-        (-20.0, -1.0, 0.1, 1.0, 768.775_183_094_849, 1e-4),
-        (-25.0, 0.0, 0.2, 0.5, 797.059_030_342_390, 2e-5),
-    ] {
-        let done = leaning_step(th, ax, k, r, round).unwrap_or_else(|e| panic!("{th} {ax}: {e}"));
-        let doc = Document::default();
-        let mut cx = PlainCx::new();
-        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
-        assert_eq!(f.class, scx_check::Class::Solid, "{th} {ax}");
-        assert!(f.is_clean(), "{th} {ax}: {f:?}");
-        let v = scx_volume(&done).unwrap();
-        assert!(
-            (v - pin).abs() <= rel * pin,
-            "{th} {ax}: {v} against the pin's {pin}"
-        );
     }
 }
 
@@ -5803,65 +5720,6 @@ fn a_step_corner_beside_a_drafted_spline_wall_is_set_back_along_its_lines() {
         let v = scx_volume(&done).unwrap();
         assert!(
             (v - pin).abs() <= 1e-9 * pin,
-            "{at}: {v} against the pin's {pin}"
-        );
-    }
-}
-
-/// [`step_by_drafted_spline`] with every edge rounded 0.5 and `K` `k`: `K`'s wall end is a
-/// concave N x N corner whose `T` is the procedural drafted wall (row PF2045; main refused
-/// `ConcaveNxN { step: Faces }`). The side on the wall is built in the wall's own parameters
-/// through its definition's certified fit over the corner's window (bound 7.8e-12 at draft
-/// -0.05 `K` 1, 4.5e-13 at draft 0, far inside the tolerance the contact is held to). The pin
-/// builds both (its probe at 303f928276, `DraftCorner::Tangent`, check valid); the volumes
-/// differ by the corner faces' interiors (the pin lifts its side by a fit and fills the corner
-/// its own way: row PF1716), within 5e-6 relative.
-#[test]
-fn a_concave_corner_on_a_drafted_spline_wall_is_built_in_its_own_parameters() {
-    // (draft, K, the pin's volume)
-    for (draft, k, pin) in [
-        (-0.05, 1.0, 1_027.464_322_703_335),
-        (0.0, 0.3, 1_004.612_378_459_868),
-    ] {
-        let at = format!("draft {draft} K {k}");
-        let b = step_by_drafted_spline(draft, 2.0);
-        let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
-        // every other edge but the wall's seam (a face on both sides)
-        let rest: Vec<EdgeId> = b
-            .edges()
-            .filter(|e| {
-                let fs: Vec<_> = e.uses().map(|u| u.face().id()).collect();
-                e.id() != kk && !(fs.len() == 2 && fs[0] == fs[1])
-            })
-            .map(|e| e.id())
-            .collect();
-        let built = blend_body(
-            &b,
-            &[round(&rest, 0.5), round(&[kk], k)],
-            &BlendOptions::default(),
-        );
-        let done = built.unwrap_or_else(|e| panic!("{at}: {:?}", e.map(|e| format!("{e:?}"))));
-        let doc = Document::default();
-        let f = scx_check::check(
-            &done,
-            &mut PlainCx::new().cx(&doc),
-            scx_check::Scope::Import,
-        )
-        .unwrap();
-        assert_eq!(f.class, scx_check::Class::Solid, "{at}");
-        // no finding; the spline wall's radial orders are left undecided, as on the step above
-        assert!(f.list.is_empty(), "{at}: {f:?}");
-        assert!(
-            f.undecided.iter().all(|u| matches!(
-                u,
-                scx_check::Undecided::RadialOrder { .. }
-                    | scx_check::Undecided::PcurveOffEdge { .. }
-            )),
-            "{at}: {f:?}"
-        );
-        let v = scx_volume(&done).unwrap();
-        assert!(
-            (v - pin).abs() <= 5e-6 * pin,
             "{at}: {v} against the pin's {pin}"
         );
     }
@@ -6277,11 +6135,12 @@ fn no_trim_findings(done: &Brep, at: &str) {
 /// Row `PF1664` close-out (blend-rails-6): the concave N x N corner on an offset `T`, the
 /// `curved_step` L-step cut into the block `[-5, 15] x [-5, 5]^2` against `offset_wall(0.8,
 /// 0.5)`. scx builds through `OwnChart::procedural` (the offset's certified fit over the
-/// corner's window); the pin builds on its B-spline offset (probe at ba1011fe0d), whose
-/// own check finds `K` 0.3 invalid. Both volumes within `1e-5` of the pin's (4.2e-6, 5.9e-6).
+/// corner's window). Both are the rolled ball at its volume (row `PF7525`). The pin builds
+/// 969.800956686176 and 970.976603514265 on its B-spline offset (probe at ba1011fe0d); its own
+/// check finds `K` 0.3 invalid.
 #[test]
-fn a_concave_nxn_corner_on_an_offset_face_matches_the_pins_volume() {
-    for (k, pin) in [(0.3, 969.800_956_686_176), (1.0, 970.976_603_514_265)] {
+fn a_concave_nxn_corner_on_an_offset_face_is_the_rolled_ball() {
+    for (k, truth) in [(0.3, 969.792_678_787), (1.0, 970.978_507_904)] {
         let done = curved_side(
             &bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]),
             &offset_wall(0.8, 0.5),
@@ -6289,7 +6148,9 @@ fn a_concave_nxn_corner_on_an_offset_face_matches_the_pins_volume() {
             0.5,
         )
         .unwrap_or_else(|e| panic!("offset {k}: {e}"));
-        clean_solid_near(&done, &format!("offset {k}"), pin, 1e-5);
+        // 5e-5 mm3: at `K` 0.3 the body is 2.3e-5 over the truth under Prove and 2.9e-5 under
+        // Sample (the pin's 8.3e-3)
+        clean_solid_near(&done, &format!("offset {k}"), truth, 5e-5 / truth);
     }
 }
 
@@ -6449,148 +6310,77 @@ fn step_rounded(b: &Brep, k: f64, r: f64) -> Result<Brep, String> {
     .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
 }
 
-/// Row `PF2845`: concave N x N corners whose exact G1 fill has no solution take the pin's
-/// fill. The L-step on the cubic wall (`curved_side`, bulge 0.4 and 0.6) with `K` 1.5, and on
-/// the drafted spline wall at draft 0 (`step_by_drafted_spline`, bulge 2) with `K` 0.6 and 1.0,
-/// every other edge 0.5: the pin builds all four valid (its probe at 22ba5d37ce). scx refused
-/// them `TwistsIncompatible` (the twists at the corner disagree past `1e-8` of its size). The
-/// corner is now the pin's own fill (`corner_blend_4` with WR-547, as past the corner): a
-/// clean solid with no `Full` finding, tangent to its neighbours within WR-547's half degree,
-/// its ribs Sampled (`Owed::MixedCorner`). scx's own volumes are asserted (under Prove; within
-/// 1e-8 under Defer and Sample); each is within
-/// 1.1e-5 of the pin's (the corner's interior is not unique, row `PF1716`).
+/// Rows `PF2845`, `PF2045`: concave N x N corners whose one-pass fill had no solution (the cubic
+/// wall, and the drafted spline wall, `T` procedural there) are the rolled ball, at its volume
+/// (row `PF7525`), smooth, with nothing in the `Full` check. The pin (22ba5d37ce, 303f928276)
+/// fills them with a patch that is no ball's.
 #[test]
-fn pf2845_concave_nxn_corners_with_no_exact_fill_take_the_pins_fill() {
-    let blk = bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]);
-    // (the case, the body, K, scx's volume, the pin's)
-    let cases: [(&str, Brep, f64, f64, f64); 4] = [
+fn concave_nxn_corners_on_cubic_and_drafted_walls_are_the_rolled_ball() {
+    let nurbs = |bulge: f64| {
+        let blk = bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]);
+        let b = op(&blk, &cubic_wall(bulge), BooleanOp::Intersect);
+        minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]))
+    };
+    let draft = |a: f64| step_by_drafted_spline(a, 2.0);
+    // (the case, the body, K, the ball's volume, the pin's)
+    let cases: [(&str, Brep, f64, f64, f64); 7] = [
         (
             "nurbs 0.4",
-            op(&blk, &cubic_wall(0.4), BooleanOp::Intersect),
+            nurbs(0.4),
             1.5,
-            914.143_269_813_2,
-            914.133_304_581_9,
+            914.099_349_160,
+            914.133_304_582,
         ),
         (
             "nurbs 0.6",
-            op(&blk, &cubic_wall(0.6), BooleanOp::Intersect),
+            nurbs(0.6),
             1.5,
-            923.227_916_978_9,
-            923.223_888_783_4,
+            923.186_172_459,
+            923.223_888_783,
         ),
         (
             "draft 0",
-            step_by_drafted_spline(0.0, 2.0),
+            draft(0.0),
+            0.3,
+            1_004.610_141_221,
+            1_004.612_378_460,
+        ),
+        (
+            "draft 0",
+            draft(0.0),
             0.6,
-            1_004.987_552_094_1,
-            1_004.990_824_743_8,
+            1_004.983_274_098,
+            1_004.990_824_744,
         ),
         (
             "draft 0",
-            step_by_drafted_spline(0.0, 2.0),
+            draft(0.0),
             1.0,
-            1_005.919_026_134_7,
-            1_005.922_644_388_4,
-        ),
-    ];
-    for (name, b, k, scx, pin) in cases {
-        let at = format!("{name} K {k}");
-        let b = if name.starts_with("nurbs") {
-            minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]))
-        } else {
-            b
-        };
-        let done = step_rounded(&b, k, 0.5).unwrap_or_else(|e| panic!("{at}: {e}"));
-        let v = scx_volume(&done).unwrap();
-        // under Defer and Sample the net rounds beside the corner are their deferred fits: the
-        // volume moves by up to 4e-9 (nurbs 0.4 K 1.5)
-        let rel = if crate::proofs::proofs().defers() {
-            1e-8
-        } else {
-            1e-9
-        };
-        clean_solid_near(&done, &at, scx, rel);
-        assert!(
-            (v - pin).abs() <= 1.1e-5 * pin,
-            "{at}: {v} against the pin's {pin}"
-        );
-        let doc = Document::default();
-        let f =
-            scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
-        assert!(f.list.is_empty(), "{at}: {:?}", f.list);
-        assert_eq!(sampled::owed(&done), Some(Owed::MixedCorner), "{at}");
-        let near = |p: Point3| p.x > 2.0 && (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
-        let worst =
-            corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
-        assert!(worst < 0.5_f64.to_radians(), "{at}: seam angle {worst:.3e}");
-    }
-}
-
-/// Row `PF2845` under `Proofs::Sample` (SolidCraft's default): a net round's certificate is
-/// deferred there, so the exact fill's field is not turned onto the side on `T` (row
-/// `PF2843`'s cap needs it) and its first-order solve fails at the mate. Every concave N x N
-/// corner on the cubic and drafted walls was refused `SideLeavesTangentPlane` under Sample
-/// while Prove built it. It is now the pin's fill, as the pin builds it: the cubic wall's
-/// bulge 0.8 with `K` 1.0 and the drafted wall's draft -0.05 with `K` 0.6 are clean solids
-/// with no `Full` finding, their corners Sampled (`Owed::MixedCorner`), scx's own volumes
-/// asserted, each within 3.1e-6 of the pin's (its probe at 22ba5d37ce).
-#[test]
-fn pf2845_under_sample_a_net_rounds_concave_nxn_corner_takes_the_pins_fill() {
-    let blk = bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]);
-    let step = |b: &Brep| minus(b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]));
-    // (the case, the body, K, scx's volume, the pin's)
-    let cases: [(&str, Brep, f64, f64, f64); 2] = [
-        (
-            "nurbs 0.8",
-            step(&op(&blk, &cubic_wall(0.8), BooleanOp::Intersect)),
-            1.0,
-            930.776_708_670_2,
-            930.777_336_454_6,
+            1_005.869_397_361,
+            1_005.922_644_388,
         ),
         (
             "draft -0.05",
-            step_by_drafted_spline(-0.05, 2.0),
+            draft(-0.05),
             0.6,
-            1_026.486_091_998_3,
-            1_026.489_259_702_4,
+            1_026.481_710_269,
+            1_026.489_259_702,
+        ),
+        (
+            "draft -0.05",
+            draft(-0.05),
+            1.0,
+            1_027.411_077_841,
+            1_027.464_322_703,
         ),
     ];
-    let settings = Settings::new()
-        .with_budget(BUDGET)
-        .with_proofs(scx_brep::op::Proofs::Sample);
-    for (name, b, k, scx, pin) in cases {
-        let at = format!("{name} K {k}");
-        let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
-        let rest: Vec<EdgeId> = b
-            .edges()
-            .filter(|e| {
-                let fs: Vec<_> = e.uses().map(|u| u.face().id()).collect();
-                e.id() != kk && !(fs.len() == 2 && fs[0] == fs[1])
-            })
-            .map(|e| e.id())
-            .collect();
-        let doc = Document::default();
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let done = scx_blend::blend_with(
-            &b,
-            &[round(&rest, 0.5), round(&[kk], k)],
-            &BlendOptions::default(),
-            &mut cx,
-        )
-        .unwrap_or_else(|e| panic!("{at}: {e:?}"))
-        .done
-        .body;
-        let v = scx_volume(&done).unwrap();
-        clean_solid_near(&done, &at, scx, 1e-9);
-        assert!(
-            (v - pin).abs() <= 3.1e-6 * pin,
-            "{at}: {v} against the pin's {pin}"
-        );
-        let f =
-            scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
-        assert!(f.list.is_empty(), "{at}: {:?}", f.list);
-        assert_eq!(sampled::owed(&done), Some(Owed::MixedCorner), "{at}");
+    let near = |p: Point3| p.x > 2.0 && (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
+    for (name, b, k, truth, pin) in cases {
+        let at = format!("{name} K {k} (the pin's {pin})");
+        let done = step_rounded(&b, k, 0.5).unwrap_or_else(|e| panic!("{at}: {e}"));
+        clean_solid_near(&done, &at, truth, rolled_share());
+        nothing_found_in_full(&done, &at);
+        smooth_joins(&done, &at, &near);
     }
 }
 
@@ -6599,47 +6389,25 @@ fn pf2845_under_sample_a_net_rounds_concave_nxn_corner_takes_the_pins_fill() {
 /// curvature at both its smooth joints). The pin trims the offsets where they cross and
 /// builds the wall; scx now does too (scx-taper
 /// `a_cubics_wall_folding_at_its_smooth_joints_is_cut_where_the_moved_curves_cross`), and
-/// the step's concave N x N corner blends as on the other drafts: a clean solid with no
-/// `Full` finding, scx's own volume asserted (Prove and Defer the exact corner fill, Sample
-/// the pin's), within 1.7e-5 of the pin's (22ba5d37ce). The rest of the gap to the pin is
-/// the fill-shape band of row `PF1716` (2.3e-5 at draft 0.02).
+/// the step's corners blend as on the other drafts, with no `Full` finding (row `PF7525`).
+/// The built wall stands up to 1.3e-3 and 4.4e-3 mm off the cubic's exact offset, so what is held
+/// is what the ball takes off: near what it takes off the exact wall, from outside the kernel. The
+/// one-pass patch took 6.0e-3 and 1.35e-2 mm3 less than that.
 #[test]
 fn pf2845_a_drafted_wall_folding_at_its_joints_builds_and_its_corner_blends() {
-    // (draft, K, scx's volume under Prove and Defer, under Sample, the pin's)
-    let cases = [
-        (
-            0.05,
-            0.3,
-            983.067_350_561_7,
-            983.064_991_905_7,
-            983.060_287_000_7,
-        ),
-        (
-            0.087,
-            0.6,
-            967.341_963_352_4,
-            967.338_261_872_4,
-            967.326_470_485_1,
-        ),
-    ];
-    for (draft, k, prove, sample, pin) in cases {
+    // (draft, K, what the ball takes off the exact wall's body, how near)
+    for (draft, k, truth, within) in [
+        (0.05, 0.3, 6.441_101_240, 1.5e-3),
+        (0.087, 0.6, 6.056_712_728, 4e-3),
+    ] {
         let at = format!("draft {draft} K {k}");
         let b = step_by_drafted_spline(draft, 2.0);
         let done = step_rounded(&b, k, 0.5).unwrap_or_else(|e| panic!("{at}: {e:?}"));
-        let v = scx_volume(&done).unwrap();
-        let scx = if matches!(crate::proofs::proofs(), scx_brep::op::Proofs::Sample) {
-            sample
-        } else {
-            prove
-        };
-        clean_solid_near(&done, &at, scx, 1e-9);
+        nothing_found_in_full(&done, &at);
+        let taken = scx_volume(&b).unwrap() - scx_volume(&done).unwrap();
         assert!(
-            (v - pin).abs() <= 1.7e-5 * pin,
-            "{at}: {v} against the pin's {pin}"
+            (taken - truth).abs() <= within,
+            "{at}: {taken} taken for {truth}"
         );
-        let doc = Document::default();
-        let f =
-            scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
-        assert!(f.list.is_empty(), "{at}: {:?}", f.list);
     }
 }

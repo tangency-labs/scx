@@ -61,6 +61,7 @@
 //! **Budget** (74 R6): each edge in id order gets an equal share of what is left; what it
 //! does not spend passes on. An edge whose share runs out lists what it reached.
 
+use core::cell::OnceCell;
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
@@ -70,6 +71,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, Licence, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -117,6 +119,8 @@ pub(crate) struct Found {
     /// record so taken; and (`crate::curves`, row PF4439) the edges whose tests 12 and 14 the
     /// pin's sampled minimiser read under `Proofs::Sample`.
     pub(crate) unchecked: Vec<(EdgeId, Owed)>,
+    /// The faces of the pairs whose answer owes a proof, with the proof: the face pairs' alone.
+    pub(crate) owed: Vec<(Entity, Owed)>,
     /// Whether an item asked for more than its share of the budget, whatever its entry then
     /// says or if it has none ([`Findings::ran_short`](crate::Findings::ran_short)): the
     /// boundaries' pairs and the orders about an edge tell it here.
@@ -207,7 +211,7 @@ pub(crate) fn trim_bound<'r>(
     records: impl IntoIterator<Item = Option<&'r Recorded>>,
     zone: f64,
 ) -> Option<f64> {
-    trim_bound_by(u, records, zone, Lifts::SEARCHED)
+    trim_bound_by(u, records, zone, Lifts::SEARCHED, &KeptLifts::default())
 }
 
 /// How a crossing search reads a use's lift where [`trim_bound`] measures it: by the certified
@@ -236,7 +240,8 @@ impl Lifts {
     }
 }
 
-/// [`trim_bound`] with the lift read as `lifts` says. Under [`Lifts::sampled`] a [`costly`]
+/// [`trim_bound`] with the lift read as `lifts` says, a searched one kept in `kept`. Under
+/// [`Lifts::sampled`] a [`costly`]
 /// use's lift is the pin's trim samples' largest distance, doubled ([`sampled_use`]'s reading,
 /// the pin's `sampled_trim_gap`), where that is within the allowance; a use not seen, or seen
 /// past it, is searched as under [`Lifts::SEARCHED`]. The samples pick the route before any
@@ -249,11 +254,43 @@ pub(crate) fn trim_bound_by<'r>(
     records: impl IntoIterator<Item = Option<&'r Recorded>>,
     zone: f64,
     lifts: Lifts,
+    kept: &KeptLifts,
 ) -> Option<f64> {
     raised(u, records, zone, |allowed| {
         let seen = lifts.samples().then(|| seen_lift(u, allowed)).flatten();
-        seen.or_else(|| lift(u, zone))
+        seen.or_else(|| kept.lift(u, zone))
     })
+}
+
+/// The lifts one pair's proofs have searched ([`lift`]), by use, each searched once: it is of
+/// the use alone, and the pair's bands and each of its corners at the edge's ends ask it (row
+/// `PF7996`). A lift charges no budget, so a kept one changes no answer and no count.
+#[derive(Default)]
+pub(crate) struct KeptLifts(BTreeMap<(EdgeId, FaceId, bool), OnceCell<Option<f64>>>);
+
+impl KeptLifts {
+    /// Room for every use of `edges`, none searched yet.
+    pub(crate) fn of(body: &Brep, edges: &[EdgeId]) -> Self {
+        let uses = edges.iter().filter_map(|&e| body.edge(e));
+        let uses = uses.flat_map(Edge::uses);
+        Self(uses.map(|u| (Self::key(u), OnceCell::new())).collect())
+    }
+
+    /// A seam's two uses on one face differ by sense.
+    fn key(u: Use<'_>) -> (EdgeId, FaceId, bool) {
+        let fin = u.fin();
+        (u.edge().id(), fin.face, fin.sense == Sense::Forward)
+    }
+
+    /// [`lift`] of `u`, as first searched; searched afresh for an edge there is no room for.
+    // perf: a search over the edge's every span, asked eight times of each cut of a round
+    // over a bitten disc's rim (some 3800 knots) before.
+    fn lift(&self, u: Use<'_>, zone: f64) -> Option<f64> {
+        match self.0.get(&Self::key(u)) {
+            Some(kept) => *kept.get_or_init(|| lift(u, zone)),
+            None => lift(u, zone),
+        }
+    }
 }
 
 /// [`trim_bound`], the lift it measures charged to `budget`: the points the search evaluated, and
@@ -1433,6 +1470,7 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
         Finding::EdgesOverlap { face, a, b, .. } => loops_key(19, *face, *a, *b),
         Finding::SurfaceFlaw { face, .. } => (16, Entity::Face(*face), None, 0, 0),
         Finding::FaceFolds { face, .. } => (26, Entity::Face(*face), None, 0, 0),
+        Finding::FacePinched { face, at } => (28, Entity::Face(*face), None, 0, at.z.to_bits()),
         Finding::Slit { face, edge, .. } => {
             (27, Entity::Face(*face), Some(Entity::Edge(*edge)), 0, 0)
         }
@@ -1933,6 +1971,34 @@ mod trim_tests {
             }
         }
         (fin(d), f, id)
+    }
+
+    /// Row PF7996: a use's lift is searched once for a pair and given again as found: each
+    /// use of its own (a wall's seam has two on one face), the bound `trim_bound` gives.
+    #[test]
+    fn a_kept_lift_is_the_one_searched() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let made = scx_testkit::bodies::made::cylinder(
+            &scx_num::frame::Frame::WORLD,
+            mm(5.0),
+            mm(3.0),
+            &doc,
+        );
+        let body = made.unwrap().body;
+        let zone = body.resolution().zone().mm();
+        let edges: Vec<EdgeId> = body.edges().map(Edge::id).collect();
+        let kept = KeptLifts::of(&body, &edges);
+        let mut uses = 0;
+        for u in body.faces().flat_map(scx_brep::Face::uses) {
+            uses += 1;
+            for _ in 0..3 {
+                let got = trim_bound_by(u, [None], zone, Lifts::SEARCHED, &kept);
+                assert_eq!(got, trim_bound(u, [None], zone));
+            }
+        }
+        let searched = kept.0.values().filter(|k| k.get().is_some()).count();
+        assert_eq!((uses, searched), (6, 6));
     }
 
     /// F1: the use's bound recorded at 100 zones and its lift 50, the edge unrecorded. The

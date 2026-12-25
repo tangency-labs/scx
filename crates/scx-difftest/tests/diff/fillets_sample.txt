@@ -1,15 +1,10 @@
-1213-round-end-circle-of-bent-tube#3 built sampled pin=built owed=PinRetry
-14755-round-between-cone-and-plane-chamfers#0 built truth pin=built -
-15858-chamfer-spline-loft-larger-end-rim#4 built - pin=built - differs=1e-6
-15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 built - pin=built -
-15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 built - pin=built -
-15858-round-spline-loft-equal-sections-rim#4 built - pin=built -
-15858-round-spline-loft-larger-end-rim#4 built - pin=built -
-18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built sampled pin=built owed=BandCutSections
+1207-fillet-straight-edge-ending-on-boss#3 built sampled pin=built owed=TraceMargin
+14755-round-between-cone-and-plane-chamfers#0 built sampled pin=built owed=EndBallGrown
+15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=BandCutSections differs=1e-4
+15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=BandCutSections differs=1e-4
+18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built sampled pin=built owed=BandCutSections differs=1e-4
 21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2 unsupported - pin=refused BL16: blend_unrolled NotLine
-23831-chamfer-chain-folds-onto-a-step-over-a-cove#9 built truth pin=built -
-24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5 built sampled pin=built owed=TraceMargin
-25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 built truth pin=built -
+24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5 built sampled pin=built owed=NurbsEdgeFoot
 31207-fillet-closed-tangent-chain-pinching-at-a-revolve-boss#2 built - pin=built -
 31367-fillet-closed-tangent-chain-pinching-at-a-three-edge-vertex#2 built - pin=built -
 31466-fillet-round-r0-25-traced-from-where-a-torus-and-a-cone-touch#2 built truth pin=built -
@@ -18,11 +13,24 @@
 31466-fillet-round-r3-traced-from-where-a-torus-and-a-cone-touch#2 built truth pin=built -
 31466-fillet-round-traced-from-where-a-torus-and-a-cone-touch#2 built truth pin=built -
 31466-fillet-small-round-traced-from-where-a-torus-and-a-cone-touch#2 built truth pin=built -
+324-fillet-over-hole-cut-by-overlong-cylinder#3 built sampled pin=built owed=TraceMargin
+324-fillet-over-hole-overlap#3 built sampled pin=built owed=TraceMargin
+3779-chamfer-all-spline-spans#3 built sampled pin=built owed=BandCutSections
+4141-fillet-corner-after-wedge-cut-beside-bspline#3 built sampled pin=built owed=TraceMargin
 4143-fillet-notch-rim-on-bspline-ramp#3 built truth pin=built -
+5158-fillet-adjacent-plate-edges-as-thick-as-plate#3 built sampled pin=built owed=TraceMargin
 851-chamfer-knife-edge-tip-2-box-less-cylinder#3 built sampled pin=built owed=BandCutSections
 851-chamfer-knife-edge-tip-2-sketched#3 built sampled pin=built owed=BandCutSections
 851-chamfer-knife-edge-tip-5#3 built sampled pin=built owed=BandCutSections differs=1e-5
 851-fillet-knife-edge-tip-r2#3 built sampled pin=built owed=BandCutSections
-report-peg-concave-round-r3-then-front-round-r1-5#3 built - pin=built -
-report-peg-concave-round-then-front-round-r2#3 built - pin=built -
+851-fillet-top-front-and-front-left-upright#3 built sampled pin=built owed=TraceMargin
+chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 built sampled pin=built owed=BandCutSections differs=1e-6
+chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 built sampled pin=built owed=BandCutSections differs=1e-5
+cov-fillet-g2-oblique-three-edge-corner#3 opened sampled pin=opened owed=TraceMargin differs=1e-3
+every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 built sampled pin=built owed=TraceMargin
+report-peg-concave-round-r3-then-front-round-r1-5#3 built sampled pin=built owed=EndBallGrown
+report-peg-concave-round-then-front-round-r2#3 built sampled pin=built owed=EndBallGrown
 report-round-branch-tube-under-flange-ledge#20 built sampled pin=built owed=RailMeetings
+report-round-inside-corner-ending-on-coves#13 built sampled pin=built owed=TraceMargin
+report-round-wider-than-a-round-the-edge-ends-on#5 built sampled pin=built owed=TraceMargin
+t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1 unsupported - pin=built geom_joint_past_rail

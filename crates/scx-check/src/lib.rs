@@ -116,6 +116,7 @@ mod largest_gap;
 mod loops;
 mod nest;
 mod nest_loops;
+mod pinched_walls;
 mod radial;
 mod rolled;
 mod sampled;
@@ -149,11 +150,14 @@ pub use findings::{
     TrimFault, Undecided, VanishingTouch, Why, check, check_edit, check_feature, check_proved,
     check_since, edge_gaps, faces_cross, faces_cross_except, faces_cross_lifted, faces_cross_new,
     faces_cross_of, faces_cross_of_capped, faces_cross_pairs, faces_cross_pairs_marched,
-    faces_cross_since, faces_since, gaps, lifts_by_samples, loops_cross, pairs_since, pairs_taken,
-    radius_failures, radius_failures_read, shapes, trim_shape, tube_clearance, vertex_clearance,
+    faces_cross_since, faces_since, faces_touch_pairs, gaps, lifts_by_samples, loops_cross,
+    pairs_since, pairs_taken, radius_failures, radius_failures_read, shapes, trim_shape,
+    tube_clearance, vertex_clearance,
 };
 pub use knee::{Knee, reads_knees, true_knee};
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};
+pub use nest::{Placed, shells_placed};
+pub use nest_loops::loops_unnested;
 /// What [`contract`] does with an edge of more than two fins (see the crate doc); defined
 /// in scx-brep beside the proof a contract keeps on a body ([`ContractProof`]).
 pub use scx_brep::Contacts;

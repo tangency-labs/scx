@@ -637,8 +637,17 @@ fn fill(
     // perf: the foot is traced a second time, every wall continued, once `read` has taken it: a foot
     // refused past here (a hole in the fill) costs 6.4 G instructions in Sample and 23.7 G in
     // Prove, where it was refused at 1.1 G and 1.6 G before
-    let past = crate::plan::plan_walls(body, asks, foot.base, tolerance, budget, cx.stop, proofs)
-        .map_err(|e| match e {
+    let past = crate::plan::plan_walls(
+        body,
+        asks,
+        foot.base,
+        tolerance,
+        budget,
+        cx.stop,
+        proofs,
+        cx.promotes(),
+    )
+    .map_err(|e| match e {
         crate::PlanError::Exhausted(_) | crate::PlanError::Stopped => {
             Halt::End(InsertError::Plan(e))
         }
@@ -660,6 +669,7 @@ fn fill(
         stations: &[],
         turned: &turned,
         proofs,
+        balls: &[],
     };
     let (mut all, mut blends) = (Vec::new(), Vec::new());
     for k in 0..past.chains().len() {
@@ -703,7 +713,7 @@ fn fill(
                 cause,
             }),
         })?;
-        if let Some(owed) = owed {
+        for owed in owed {
             cx.scratch.owe(owed, None);
         }
     }

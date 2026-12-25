@@ -420,7 +420,7 @@ pub(super) fn close(
         Approach::Above
     };
     let knot = blend
-        .rail_knot(&st, side)
+        .rail_knot_at_end(&st, side)
         .map_err(|cause| TraceError::Rail { edge, cause })?;
     let piece = blend
         .tangent_close(&knot, tip, at(tip), ask.tol)

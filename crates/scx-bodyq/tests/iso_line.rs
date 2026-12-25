@@ -401,3 +401,86 @@ fn a_plane_face_is_its_sketch_plane_and_a_cylinder_wall_is_not() {
         None
     );
 }
+
+/// Row PF7868: iso lines of a face on an offset of a saddle, whose net is a fit. Each is the net's
+/// row with how far it lies from the face, on the net's own word: certified for one fitted under
+/// Prove, an estimate that owes its proof for one fitted under Sample, which
+/// `pcurve_net_proof` then proves along the line. The offset of `z = x y / 20` over a square of
+/// side 10 by 1 is read from its closed form.
+#[test]
+fn an_iso_line_of_a_fitted_offset_says_how_far_it_lies_and_on_what() {
+    use scx_curve::{Curve2, Line2};
+    use scx_num::Proofs;
+    use scx_num::cert::{Basis, Owed};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Offset, WholeBox, pcurve_net_proof};
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 5.0],
+    ];
+    let saddle = NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap();
+    let saddle = Surface::Nurbs(Arc::new(saddle));
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let truth = |uv: Point2| {
+        let (x, y) = (10.0 * uv.x, 10.0 * uv.y);
+        let n = Vec3::new(-y / 20.0, -x / 20.0, 1.0);
+        Point3::new(x, y, x * y / 20.0) + n * (1.0 / n.length())
+    };
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let o = Offset::regular_on(
+            saddle.clone(),
+            mm(1.0),
+            whole,
+            (whole, &WholeBox),
+            (1e-5, proofs),
+            &mut budget(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let p = Procedural::new(o).unwrap();
+        let net = p.net().clone();
+        let s = Surface::Procedural(Arc::new(p));
+        let (body, face) = iso_sheet(
+            &s,
+            &net,
+            box_loops(&whole).unwrap(),
+            true,
+            &mut budget(),
+            Document::default(),
+        )
+        .unwrap();
+        let s = body.face(face).unwrap().surface();
+        for (running, fixed) in [(Running::U, 0.0), (Running::U, 0.3), (Running::V, 0.7)] {
+            let got = iso_pieces(&body, face, running, fixed, &mut budget(), &Stop::new()).unwrap();
+            assert_eq!(got.len(), 1, "{proofs:?} {running:?} {fixed}: {got:?}");
+            let piece = &got[0];
+            let fit = piece.fit.unwrap();
+            let within = fit.acc.length().mm();
+            assert!(within > 0.0 && within <= 1e-5, "{proofs:?}: {within}");
+            let at = |t: f64| match running {
+                Running::U => Point2::new(t, fixed),
+                Running::V => Point2::new(fixed, t),
+            };
+            let off = (0..=200)
+                .map(|i| f64::from(i) / 200.0)
+                .map(|t| piece.curve.point(t).distance(truth(at(t))))
+                .fold(0.0, f64::max);
+            // the closed form's own rounding
+            assert!(off <= within + 1e-14, "{proofs:?}: {off} past {within}");
+            let line = Curve2::Line(Line2::new(at(0.0), at(1.0) - at(0.0)).unwrap());
+            let proof = pcurve_net_proof(s, &line, &piece.interval);
+            if proofs == Proofs::Prove {
+                assert!(matches!(fit.basis, Basis::Certified(c) if c.bound == fit.acc.length()));
+                assert_eq!(proof, None);
+            } else {
+                assert_eq!(fit.basis.deferred(), Some(Owed::OffsetFit));
+                let (gap, _) = proof.unwrap();
+                assert!(off <= gap + 1e-13 && gap <= 1e-5, "{off} {gap}");
+            }
+        }
+    }
+}

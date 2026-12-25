@@ -1,16 +1,20 @@
 // Written for solidcorex. Apache-2.0.
 //! Two parallel rods sunk a hair into each other (PF6253): each end of their lens is cut once,
-//! and a pair of walls parted into many faces is decided within its budget.
+//! and a pair of walls parted into many faces is decided within its budget. A chamfer's edge that
+//! crosses the other wall on its seam meets that seam (PF7021).
 
 use core::f64::consts::PI;
 
 use scx_brep::FaceId;
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_surface::{Plane, Surface};
-use scx_testkit::bodies::made::cylinder;
+use scx_testkit::bodies::made::{cone, cylinder};
 
 use super::*;
+use crate::contact::{Contact, interferences};
 use crate::faceface::face_face;
+use crate::given::Given;
 use crate::own_crossing::OwnCrossings;
 use crate::pairs::face_pairs;
 use crate::{Tool, split_faces};
@@ -181,4 +185,144 @@ fn walls_in_many_faces_are_decided_once_within_the_budget() {
         OwnCrossings::of(ops, &pairs, &mut Budget::unlimited(), &stop).unwrap_err(),
         BooleanError::Cancelled
     );
+}
+
+/// The one straight edge of `body` between two faces, or two sides of one, that `on` says yes to.
+fn ruling(body: &Brep, on: fn(&Surface) -> bool) -> scx_brep::EdgeId {
+    let mut found = body.edges().filter(|e| {
+        matches!(
+            e.shape(),
+            scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Line(_),
+                ..
+            }
+        ) && e
+            .fins()
+            .all(|fin| body.face(fin.face).is_some_and(|f| on(f.surface())))
+    });
+    let e = found.next().unwrap().id();
+    assert!(found.next().is_none());
+    e
+}
+
+/// A rod with a 45 degree chamfer on its end, and a longer one sunk 1.2e-5 into it, their seams in the
+/// plane of the two axes: the chamfer's seam crosses the other wall on that wall's seam, 1.2e-5 over
+/// the rim. Both readings of the two edges, each against the face the other bounds, hold the meeting of
+/// the two, in either order of the operands: the chamfer's edge passes the far end of the wall, 20 off,
+/// and nothing else of it. Where the wall ends at that very place, the chamfer's edge meets the end of
+/// the seam, and one point holds all of it. The corner on the rim stays a place of its own.
+#[test]
+fn a_chamfer_s_seam_meets_the_other_wall_s_seam() {
+    let doc = Document::default();
+    let depth = 1.2e-5;
+    let at = pt([R - depth, 0.0, 30.0 + depth]);
+    let frame = Frame::new(
+        pt([0.0, 0.0, 30.0]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let radii = [R, 4.0].map(Length::from_mm);
+    let top = cone(&frame, radii, Length::from_mm(1.0), &doc).unwrap();
+    let plain = rod(0.0, [-30.0, 30.0], 0.0, doc);
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let chamfered = boolean(&plain.body, &top.body, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let leaves = ruling(&chamfered, |s| matches!(s, Surface::Cone(_)));
+    for (end, at_end) in [(50.0, false), (30.0 + depth, true)] {
+        let other = rod(2.0 * R - depth, [-30.0, end], PI, doc);
+        let seam = ruling(&other.body, |s| matches!(s, Surface::Cylinder(_)));
+        let corner = other
+            .body
+            .edge(seam)
+            .unwrap()
+            .ends()
+            .into_iter()
+            .find(|&v| other.body.vertex(v).unwrap().point().z > 0.0)
+            .unwrap();
+        for swapped in [false, true] {
+            let (a, b) = if swapped {
+                (&other.body, &chamfered)
+            } else {
+                (&chamfered, &other.body)
+            };
+            let ops = Operands { a, b };
+            let pairs = face_pairs(ops, &stop).unwrap();
+            let found = interferences(
+                ops,
+                &pairs,
+                &Given::NONE,
+                &mut crate::contact::Sampling::new(Proofs::Prove),
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap();
+            let (mine, theirs) = if swapped { (1, 0) } else { (0, 1) };
+            let on = |c: &Contact, i: usize, e| {
+                let member: Option<&crate::contact::Member> = c.members.get(i);
+                matches!(member, Some(m) if matches!(m.on, On::Edge { edge, .. } if edge == e))
+            };
+            let tag = format!("wall to {end}, swapped {swapped}");
+            let both: Vec<_> = found
+                .contacts
+                .iter()
+                .filter(|c| on(c, mine, leaves) && on(c, theirs, seam))
+                .collect();
+            let near = |p: Point3| p.distance(at) < 1e-12;
+            assert!(
+                both.iter()
+                    .all(|c| c.members.iter().all(|m| near(m.point)) && !c.tangent),
+                "{tag}: {both:?}"
+            );
+            let ended = found.contacts.iter().any(|c| {
+                on(c, mine, leaves)
+                    && c.members
+                        .get(theirs)
+                        .is_some_and(|m| m.on == On::Vertex(corner))
+            });
+            assert_eq!(
+                (both.len(), ended),
+                (if at_end { 0 } else { 2 }, at_end),
+                "{tag}"
+            );
+            // merged, one point holds them, and not the corner the chamfer's edge starts at
+            let met = run(a, b).unwrap();
+            let holds: Vec<_> = met
+                .points
+                .iter()
+                .filter(|p| p.at.distance(at) < 1e-5)
+                .collect();
+            let [p] = holds.as_slice() else {
+                panic!("{tag}: {holds:?}");
+            };
+            assert!(near(p.at), "{tag}: {p:?}");
+            let has = |i: usize, x: On| {
+                p.on.get(i)
+                    .is_some_and(|on| on.iter().any(|o| o.key() == x.key()))
+            };
+            assert!(
+                has(
+                    mine,
+                    On::Edge {
+                        edge: leaves,
+                        t: 0.0
+                    }
+                ),
+                "{tag}: {p:?}"
+            );
+            let theirs_on = if at_end {
+                On::Vertex(corner)
+            } else {
+                On::Edge { edge: seam, t: 0.0 }
+            };
+            assert!(has(theirs, theirs_on), "{tag}: {p:?}");
+            assert!(
+                p.on.get(mine)
+                    .is_some_and(|on| on.iter().all(|o| !matches!(o, On::Vertex(_)))),
+                "{tag}: {p:?}"
+            );
+        }
+    }
 }

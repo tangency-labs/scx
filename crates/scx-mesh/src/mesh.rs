@@ -12,6 +12,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
 use crate::error::{MeshError, MeshRefusal};
+use crate::fins::Gone;
 
 /// A vertex of a mesh: an index into its positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -61,6 +62,8 @@ pub struct TriMesh {
     accuracy: Length,
     /// The first edge one triangle alone uses, in edge order, as that triangle runs it.
     open: Option<[VertexId; 2]>,
+    /// The fins the weld took out, by their triangles in the soup.
+    fins: Vec<[TriangleId; 2]>,
 }
 
 impl TriMesh {
@@ -78,7 +81,74 @@ impl TriMesh {
             triangles,
             accuracy,
             open,
+            fins: Vec::new(),
         })
+    }
+
+    /// [`TriMesh::checked`] of the triangles of a welded soup that stay, in the soup's order. A
+    /// refusal names a triangle by its index in the soup and a vertex by its index in
+    /// `positions`; the mesh's own vertices are those a triangle that stays is on, in order.
+    pub(crate) fn of_soup(
+        positions: Vec<Point3>,
+        triangles: Vec<[VertexId; 3]>,
+        gone: Gone,
+        accuracy: Length,
+    ) -> Result<Self, MeshError> {
+        if !gone.gone.contains(&true) {
+            return Self::checked(positions, triangles, accuracy);
+        }
+        let (from, mut triangles): (Vec<u32>, Vec<[VertexId; 3]>) = (0_u32..)
+            .zip(triangles)
+            .filter(|&(t, _)| gone.stays(t as usize))
+            .unzip();
+        let open = check(&triangles).map_err(|e| match e {
+            MeshError::Refused(MeshRefusal::Winding { triangle }) => {
+                let triangle = from
+                    .get(triangle.index())
+                    .map_or(triangle, |&t| TriangleId(t));
+                MeshError::Refused(MeshRefusal::Winding { triangle })
+            }
+            other => other,
+        })?;
+        // Each vertex's number among those used, in the same order.
+        let mut number = vec![None; positions.len()];
+        for v in triangles.iter().flatten() {
+            if let Some(slot) = number.get_mut(v.index()) {
+                *slot = Some(0_u32);
+            }
+        }
+        for (n, slot) in (0_u32..).zip(number.iter_mut().flatten()) {
+            *slot = n;
+        }
+        let renumbered =
+            |v: VertexId| VertexId(number.get(v.index()).copied().flatten().unwrap_or(v.0));
+        for t in &mut triangles {
+            *t = t.map(renumbered);
+        }
+        let open = open.map(|e| e.map(renumbered));
+        let positions = positions
+            .into_iter()
+            .zip(&number)
+            .filter(|(_, n)| n.is_some())
+            .map(|(p, _)| p)
+            .collect();
+        Ok(Self {
+            positions,
+            triangles,
+            accuracy,
+            open,
+            fins: gone.fins,
+        })
+    }
+
+    /// The pairs of triangles the weld took out: two on the same three vertices that run them
+    /// opposite ways, as a face two solids share corner for corner leaves. Such a pair bounds
+    /// nothing. Each triangle is named by its index in the soup the mesh was welded from, the
+    /// earlier first; every other triangle of a [`weld`](crate::weld)'s soup is in the mesh, in
+    /// the soup's order. Empty for a mesh that no weld made (a reduced one, a part).
+    #[must_use]
+    pub fn fins(&self) -> &[[TriangleId; 2]] {
+        &self.fins
     }
 
     /// How far each coordinate of a position may lie from the value it stands for: 0 for

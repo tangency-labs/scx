@@ -49,6 +49,7 @@ use scx_num::certified::{UNDERFLOW_ROOT, gamma};
 use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -61,9 +62,9 @@ use super::walls::{SweepFaces, reach};
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{Arcs, one_curve_kinds};
-use crate::flat_side::{dot, flattened, level, lies_flat, onto_axis, sizes, square_to};
+use crate::flat_side::{dot, flattened, level, lies_flat, onto_axis, sizes, square_to, touches};
 use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Station, Stop, frames};
-use crate::revolve::{Lens, Notes, Turn, Wall, revolve_joined_lens};
+use crate::revolve::{AsDrawn, Notes, Turn, Wall, revolve_joined_noted};
 use scx_num::budget::Stopped;
 use scx_num::units::{Length, Resolution};
 
@@ -794,11 +795,132 @@ struct Drawn<'r> {
     placed: [Vec3; 2],
     /// Square to the axis in the section's plane, past it.
     across: Vec3,
+    /// Along the axis, the way the bend turns: the heights of the cut's pieces.
+    up: Vec3,
     /// Whether `placed` is as given: no turn before the bend rounded it.
     given: bool,
     /// The sizes a place is made of besides its own, and how many turns rounded it.
     size: f64,
     turns: f64,
+}
+
+/// The most parts of a segment [`Drawn::passing`] looks at.
+const MOST_LOOKS: usize = 1024;
+
+/// How a drawn segment passes a point of a bend's axis ([`Drawn::passing`]).
+struct Passing {
+    /// Where all of it that comes by the point is one run across the axis, how far that run is from
+    /// the point at most, by the less of two bounds: the point's distance along the axis to the
+    /// crossing, and the run's distance off the axis at the point's own height.
+    through: Option<f64>,
+    /// How far off the axis the farthest place by the point stands where it turns back or runs
+    /// along the axis, at most: 0 with none.
+    turn: f64,
+}
+
+/// The part of `[a, b]` that Newton's method on enclosures, with halving, leaves for the one zero
+/// there of `off`, a function that rises over all of it, or falls: `off(t)` encloses its value at
+/// `t`, and `rate(a, b)` its derivative over `[a, b]`, which does not hold 0. It is below 0 at the one
+/// end and above it at the other, proved. The zero stays in the part: an end moves in only to a place
+/// that is proved on that end's own side of the zero.
+fn bracketed(
+    (mut a, mut b): (f64, f64),
+    rising: bool,
+    off: impl Fn(f64) -> Ivl,
+    rate: impl Fn(f64, f64) -> Ivl,
+) -> (f64, f64) {
+    // whether a value is proved the one that `off` has before the zero, or after it
+    let before = |v: Ivl| if rising { v.hi < 0.0 } else { v.lo > 0.0 };
+    let after = |v: Ivl| if rising { v.lo > 0.0 } else { v.hi < 0.0 };
+    loop {
+        let m = a + 0.5 * (b - a);
+        if m <= a || m >= b {
+            return (a, b);
+        }
+        let at = off(m);
+        let to = Ivl::from(m) - at / rate(a, b);
+        let (lo, hi) = (a.max(to.lo), b.min(to.hi));
+        (a, b) = if lo <= hi && hi - lo < 0.5 * (b - a) {
+            (lo, hi)
+        } else if after(at) {
+            // the rate changes too much over it for a step to halve it
+            (a, m)
+        } else if before(at) {
+            (m, b)
+        } else {
+            // its middle is not told from the zero: a quarter goes where its inner end is proved on
+            // the side that the outer one is on, until neither does
+            let quarter = 0.25 * (b - a);
+            let (lo, hi) = (a + quarter, b - quarter);
+            match (lo > a && before(off(lo)), hi < b && after(off(hi))) {
+                (false, false) => return (a, b),
+                (low, high) => (if low { lo } else { a }, if high { hi } else { b }),
+            }
+        };
+    }
+}
+
+/// A drawn vertex or centre by a bend's axis.
+struct NearAxis {
+    /// Where it stands past the axis and along it, as the cut's pieces are given.
+    at: Point2,
+    /// How far off the axis it is at most, 0 only where it is proved on it.
+    off: f64,
+    rounding: f64,
+}
+
+/// The profile as drawn, as the revolve of a cut's piece asks of it (PF7684).
+struct Seen<'d, 'r> {
+    drawn: &'d Drawn<'r>,
+    /// The drawn points a point of the cut's within the resolution of the axis can be.
+    near: Vec<NearAxis>,
+    zone: f64,
+}
+
+impl AsDrawn for Seen<'_, '_> {
+    /// The cut keeps a drawn point within the resolution of where it was drawn (its vertices are
+    /// clustered by that), so `q` is one of those that near it, and is as far off as the farthest
+    /// of them; with none it is a point the cut made ([`Drawn::cut_off`]).
+    fn off(&self, q: Point2) -> f64 {
+        (self.near.iter())
+            .filter(|p| {
+                let reach = self.zone + p.rounding;
+                (p.at.x - q.x).abs() <= reach && (p.at.y - q.y).abs() <= reach
+            })
+            .map(|p| p.off)
+            .reduce(f64::max)
+            .unwrap_or_else(|| self.drawn.cut_off(q, self.zone))
+    }
+
+    fn touches(&self, centre: Point2, radius: f64) -> bool {
+        let d = self.drawn;
+        // the drawn arcs this circle can be, which must all touch
+        let mut found = false;
+        for s in d.segments() {
+            let (c, r) = match *s {
+                Segment::Arc {
+                    centre, start, end, ..
+                } => (
+                    centre,
+                    0.5 * ((start - centre).length() + (end - centre).length()),
+                ),
+                Segment::Circle { centre, radius, .. } => (centre, radius),
+                _ => continue,
+            };
+            let reach = self.zone + d.rounding(c);
+            let at = Point2::new(d.past(c).0, d.along(c));
+            if (r - radius).abs() <= reach
+                && (at.x - centre.x).abs() <= reach
+                && (at.y - centre.y).abs() <= reach
+            {
+                if !d.touches(s, c) {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
+    }
 }
 
 impl<'r> Drawn<'r> {
@@ -824,10 +946,40 @@ impl<'r> Drawn<'r> {
             from: [st.at, centre],
             placed: axes.map(|v| st.turn.apply(v)),
             across: frame.x().as_vec(),
+            up: frame.y().as_vec(),
             given: st.turn == Rotation::IDENTITY,
             size: sizes(&[centre, st.at]) + bend.radius,
             turns: (bend.piece + 1) as f64,
         })
+    }
+
+    /// The profile's segments, every loop's.
+    fn segments(&self) -> impl Iterator<Item = &'r Segment> {
+        core::iter::once(self.profile.outer())
+            .chain(self.profile.holes())
+            .flat_map(scx_planar::Loop::segments)
+    }
+
+    /// The most the place of the drawn point `q` is out by.
+    fn rounding(&self, q: Point2) -> f64 {
+        gamma(8) * (self.size + fmath::hypot(q.x, q.y)) * 4.0 * self.turns
+    }
+
+    /// How far past the axis the drawn point `q` stands, exactly, where no turn before the bend
+    /// rounded the section's axes.
+    fn past_exact(&self, q: Point2) -> Option<Expansion> {
+        self.given.then(|| self.exactly(q, self.across))
+    }
+
+    /// Where the drawn point `q` stands along `d`, `across` the axis or `up` it, by the section's
+    /// axes as they are held: only their own rounding is left out.
+    fn exactly(&self, q: Point2, d: Vec3) -> Expansion {
+        let [x, y] = self.placed;
+        let [at, centre] = self.from;
+        dot(at - Point3::ORIGIN, d)
+            .sub(&dot(centre - Point3::ORIGIN, d))
+            .add(&Expansion::of(q.x).mul(&dot(x, d)))
+            .add(&Expansion::of(q.y).mul(&dot(y, d)))
     }
 
     /// How far past the axis the drawn point `q` stands, and whether it is on it, proved.
@@ -835,14 +987,295 @@ impl<'r> Drawn<'r> {
         let [x, y] = self.placed;
         let [at, centre] = self.from;
         let off = (at - centre + x * q.x + y * q.y).dot(self.across);
-        let on = self.given
-            && dot(at - Point3::ORIGIN, self.across)
-                .sub(&dot(centre - Point3::ORIGIN, self.across))
-                .add(&Expansion::of(q.x).mul(&dot(x, self.across)))
-                .add(&Expansion::of(q.y).mul(&dot(y, self.across)))
-                .sign()
-                == 0;
+        let on = self.past_exact(q).is_some_and(|d| d.sign() == 0);
         (off, on)
+    }
+
+    /// Where the drawn point `q` stands along the axis.
+    fn along(&self, q: Point2) -> f64 {
+        let [x, y] = self.placed;
+        let [at, centre] = self.from;
+        (at - centre + x * q.x + y * q.y).dot(self.up)
+    }
+
+    /// Whether the arc or circle `s` about `centre` is drawn touching the axis, proved
+    /// ([`touches`]). [`Drawn::past_exact`] is a distance in the section's own measure only where
+    /// it changes by exactly 1 over a length of 1, `across` and the section's axes being rounded.
+    fn touches(&self, s: &Segment, centre: Point2) -> bool {
+        let [x, y] = self.placed.map(|v| dot(v, self.across));
+        let unit = x.mul(&x).add(&y.mul(&y)).sub(&Expansion::of(1.0)).sign() == 0;
+        unit && (self.past_exact(centre)).is_some_and(|off| touches(s, &off))
+    }
+
+    /// How far past the axis the points of the drawn segment `s` at the parameters `[a, b]` stand,
+    /// how far along it, and how fast they go past it and along it by the parameter, enclosed but
+    /// for the rounding of the place ([`Drawn::rounding`]).
+    fn over(&self, s: &Segment, a: f64, b: f64) -> [Ivl; 4] {
+        let [x, y] = self.placed;
+        let [at, centre] = self.from;
+        let read = |d: Vec3, p: [Ivl; 2]| p[0] * x.dot(d).into() + p[1] * y.dot(d).into();
+        let place = |d: Vec3, p: Point2<Ivl>| read(d, [p.x, p.y]) + (at - centre).dot(d).into();
+        let (p, v) = s.enclose_over(a, b);
+        let past = read(self.across, [v.x, v.y]);
+        // the two coordinates apart lose how they move together: met with the mean value's
+        let m = a + 0.5 * (b - a);
+        let mean = place(self.across, s.enclose_over(m, m).0) + past * (Ivl::new(a, b) - m.into());
+        let own = place(self.across, p);
+        let off = Ivl::new(own.lo.max(mean.lo), own.hi.min(mean.hi));
+        [off, place(self.up, p), past, read(self.up, [v.x, v.y])]
+    }
+
+    /// How the drawn segment `s` passes the point `q` of the axis: all of it that comes within
+    /// `reach` of `q`, along the axis and across it, found by halving its parameters and keeping
+    /// each part its enclosure cannot rule out. `None` where that does not settle.
+    // perf: some tens of enclosures for each segment by a point the cut made on the axis
+    fn passing(&self, s: &Segment, q: Point2, reach: f64, rounding: f64) -> Option<Passing> {
+        let mut runs: Vec<(f64, f64, bool)> = Vec::new();
+        let mut turn = None;
+        let mut parts = vec![(0.0, 1.0)];
+        let mut looks = 0;
+        while let Some((a, b)) = parts.pop() {
+            looks += 1;
+            if looks > MOST_LOOKS {
+                return None;
+            }
+            let [off, up, past, _] = self.over(s, a, b);
+            if !(off.is_finite() && up.is_finite() && past.is_finite()) {
+                return None;
+            }
+            if (off - q.x.into()).mig() > reach || (up - q.y.into()).mig() > reach {
+                continue;
+            }
+            let one_way = past.mig() > 0.0;
+            if one_way && off.hi - off.lo <= reach && up.hi - up.lo <= reach {
+                let rising = past.lo > 0.0;
+                match runs.last_mut() {
+                    Some((_, end, way)) if *end == a && *way == rising => *end = b,
+                    _ => runs.push((a, b, rising)),
+                }
+            } else if !one_way && past.mag() * (b - a) <= rounding {
+                turn = Some(off.mag().max(turn.unwrap_or(0.0)));
+            } else {
+                let m = a + 0.5 * (b - a);
+                if m <= a || m >= b {
+                    return None;
+                }
+                parts.extend([(m, b), (a, m)]);
+            }
+        }
+        let through = match (runs.as_slice(), turn) {
+            (&[(a, b, rising)], None) => {
+                // from the crossing to `q`'s height the run goes past the axis by no more than its
+                // height changes times the most it leans: how far off the axis it is at `q`, which
+                // is what a rounding of the place across the axis changes, not the height
+                let [_, _, past, climb] = self.over(s, a, b);
+                let lean = if climb.mig() > 0.0 {
+                    (past / climb).mag().min(1.0)
+                } else {
+                    1.0
+                };
+                (self.crossing(s, q, (a, b), rising, rounding))
+                    .map(|apart| (Ivl::from(apart) * lean.into()).hi)
+            }
+            _ => None,
+        };
+        Some(Passing {
+            through,
+            turn: turn.unwrap_or(0.0),
+        })
+    }
+
+    /// How far along the axis from the point `q` of it the drawn segment `s` crosses it, at most,
+    /// between the parameters `a` and `b`, over which it runs one way past the axis. `None` unless
+    /// it is proved on one side at `a` and on the other at `b`, by more than `rounding`.
+    fn crossing(
+        &self,
+        s: &Segment,
+        q: Point2,
+        (a, b): (f64, f64),
+        rising: bool,
+        rounding: f64,
+    ) -> Option<f64> {
+        let off = |t: f64| self.over(s, t, t)[0];
+        let (low, high) = if rising { (a, b) } else { (b, a) };
+        if !(off(low).hi < -rounding && off(high).lo > rounding) {
+            return None;
+        }
+        // a straight side's own, exactly: no parameter need be near enough to it
+        if let Segment::Line { start, end } = *s {
+            let [from, to] = [start, end].map(|p| {
+                let up = self.exactly(p, self.up).sub(&Expansion::of(q.y));
+                (self.exactly(p, self.across), up)
+            });
+            let apart = from.1.mul(&to.0).sub(&to.1.mul(&from.0));
+            let run = to.0.sub(&from.0);
+            return Some((apart.enclosure() / run.enclosure()).mag());
+        }
+        if let Some(apart) = self.turn_crossing(s, q, rising) {
+            return Some(apart.mag());
+        }
+        let (a, b) = bracketed((a, b), rising, off, |a, b| self.over(s, a, b)[2]);
+        // the crossing is somewhere in it, so all of its height counts
+        Some((self.over(s, a, b)[1] - q.y.into()).mag())
+    }
+
+    /// How far along the axis from the point `q` of it the drawn arc, circle or ellipse arc `s`
+    /// crosses it where it goes past it `rising`, or falling, by the parameter: `None` for another
+    /// kind, and where its circle is not told from touching the axis.
+    ///
+    /// With the centre `c` and the semi-axes `k a` and `k b`, each read across the axis (`x`) and
+    /// along it (`y`), it crosses where `c_x + k (a_x cos + b_x sin) = 0`. That gives the cosine and
+    /// the sine, and the height
+    /// `c_y + (-c_x (a_x a_y + b_x b_y) +- (a_x b_y - b_x a_y) root) / m`, `m = a_x^2 + b_x^2` and
+    /// `root^2 = k^2 m - c_x^2`, where `x` changes by the angle at the rate `-+ root`. So no angle is
+    /// rounded: all but the root and the quotient is exact.
+    fn turn_crossing(&self, s: &Segment, q: Point2, rising: bool) -> Option<Ivl> {
+        let square = |v: &Expansion| v.mul(v);
+        let (centre, a, ratio, sense, reach) = match *s {
+            Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => {
+                // the arc's circle by each of its ends
+                let to = [start, end].map(|p| {
+                    let x = Expansion::difference(p.x, centre.x);
+                    let y = Expansion::difference(p.y, centre.y);
+                    square(&x).add(&square(&y))
+                });
+                (centre, Point2::new(1.0, 0.0), 1.0, sense, to)
+            }
+            Segment::Circle {
+                centre,
+                radius,
+                sense,
+                ..
+            } => {
+                let to = square(&Expansion::of(radius));
+                (centre, Point2::new(1.0, 0.0), 1.0, sense, [to.clone(), to])
+            }
+            Segment::Ellipse {
+                centre,
+                major,
+                ratio,
+                sense,
+                ..
+            } => {
+                let one = Expansion::of(1.0);
+                let to = [one.clone(), one];
+                (centre, Point2::new(major.x, major.y), ratio, sense, to)
+            }
+            _ => return None,
+        };
+        let b = Point2::new(-a.y, a.x);
+        let ratio = Expansion::of(ratio);
+        let [(cx, ax, bx), (cy, ay, by)] = [self.across, self.up].map(|d| {
+            let from = self.exactly(Point2::ORIGIN, d);
+            let along = |v: Point2| self.exactly(v, d).sub(&from);
+            (self.exactly(centre, d), along(a), along(b).mul(&ratio))
+        });
+        let m = square(&ax).add(&square(&bx));
+        let [one, other] = reach.map(|k| k.mul(&m).sub(&square(&cx)).enclosure());
+        let past = one.hull(other);
+        if !past.is_positive() || m.sign() <= 0 {
+            return None;
+        }
+        let across = ax.mul(&by).sub(&bx.mul(&ay)).enclosure() * past.sqrt();
+        let still = (cy.sub(&Expansion::of(q.y)).mul(&m))
+            .sub(&cx.mul(&ax.mul(&ay).add(&bx.mul(&by))))
+            .enclosure();
+        let up = if rising == (sense == scx_planar::Sense::Forward) {
+            still - across
+        } else {
+            still + across
+        };
+        Some(up / m.enclosure())
+    }
+
+    /// How far off the axis the profile is drawn at `q`, at most: a point of the cut's within the
+    /// resolution `zone` of the axis that is no drawn end.
+    ///
+    /// The cut puts one where the profile crosses the axis, and there is nothing to move: 0, where
+    /// each segment drawn there is proved to cross it once, passing by `q`, and to do nothing else
+    /// within the resolution of `q` ([`Drawn::passing`]), or to touch it there ([`Drawn::touches`]).
+    /// Two roundings are allowed there, each no more than that of a place: how far `q` stands off the
+    /// axis, and how far the side stands from `q`. Such a 0 says how far `q` was moved across the axis.
+    /// It does not say where along the axis the side crosses: one that leans little may cross much
+    /// farther from `q` than that. A side not placed that well counts for as far from `q` as it may be.
+    ///
+    /// The cut puts one too where the profile comes only within the resolution of the axis, and then
+    /// the profile was that far off: by its nearest point, or by its farthest turning place there. A
+    /// crossing elsewhere, however near, says nothing of `q`.
+    fn cut_off(&self, q: Point2, zone: f64) -> f64 {
+        let [x, y] = self.placed;
+        let [at, centre] = self.from;
+        let place = centre - at + self.across * q.x + self.up * q.y;
+        let p = Point2::new(place.dot(x), place.dot(y));
+        let rounding = self.rounding(p);
+        let here = q.x.abs() + rounding;
+        self.segments()
+            .filter_map(|s| {
+                let near = s.point_at(s.closest_param(p)?);
+                let apart = (near - p).length();
+                if apart > zone + rounding {
+                    return None;
+                }
+                let on = q.x.abs() <= rounding;
+                let off = self.past(near).0.abs();
+                // its nearest point to `q` on the axis: the place it touches at, to the rounding
+                if let Segment::Arc { centre, .. } | Segment::Circle { centre, .. } = *s
+                    && on
+                    && off <= rounding
+                    && self.touches(s, centre)
+                {
+                    return Some(0.0);
+                }
+                let moved = here.max(off.max(apart) + rounding);
+                // all that is known of any is that it is no farther than the cut moves it
+                let most = zone + rounding;
+                Some(match self.passing(s, q, most, rounding) {
+                    Some(Passing { through, turn }) => match through {
+                        Some(apart) if on && apart <= rounding => 0.0,
+                        Some(apart) => moved.max(apart.min(most)),
+                        None => moved.max(turn + rounding),
+                    },
+                    None => moved.max(most),
+                })
+            })
+            .reduce(f64::max)
+            // no drawn end and no drawn side: farther than the cut moves anything
+            .unwrap_or(here + 2.0 * zone)
+    }
+
+    /// The profile as the revolve of a cut's piece asks of it.
+    fn seen(&self, zone: f64) -> Seen<'_, 'r> {
+        let mut near = Vec::new();
+        for s in self.segments() {
+            let middle = match *s {
+                Segment::Arc { centre, .. }
+                | Segment::Circle { centre, .. }
+                | Segment::Ellipse { centre, .. } => Some(centre),
+                _ => None,
+            };
+            for q in core::iter::once(s.start()).chain(middle) {
+                let rounding = self.rounding(q);
+                let (off, on) = self.past(q);
+                // one within the resolution of a point that is within it of the axis
+                if off.abs() <= 2.0 * zone + rounding {
+                    near.push(NearAxis {
+                        at: Point2::new(off, self.along(q)),
+                        off: if on { 0.0 } else { off.abs() + rounding },
+                        rounding,
+                    });
+                }
+            }
+        }
+        Seen {
+            drawn: self,
+            near,
+            zone,
+        }
     }
 
     /// The profile's segments the piece's segment lies on.
@@ -862,8 +1295,7 @@ impl<'r> Drawn<'r> {
     /// What the walls of the straight segments of `piece`, one of the cut's, leave out or fill,
     /// turned through `angle`: laid on the plane at their middle height ([`flattened`]) unless the
     /// segment drawn is proved square to the axis, or with a drawn end within the resolution of the
-    /// axis put on it ([`onto_axis`]). An end the cut made is the segment's own point on the axis,
-    /// so putting it there moves nothing.
+    /// axis put on it ([`onto_axis`]), or an end the cut made as [`Drawn::cut_off`] reads it.
     fn left_out(
         &self,
         piece: &Region,
@@ -911,9 +1343,9 @@ impl<'r> Drawn<'r> {
                     .map(|q| {
                         let drawn = near.iter().filter(|&&(_, on)| !on);
                         let most = drawn.fold(0.0, |m: f64, (off, _)| m.max(off.abs() + rounding));
-                        // with none, the segment's own point on the axis, to rounding
-                        if near.is_empty() && q.x.abs() > rounding {
-                            q.x.abs() + rounding
+                        // with none, a point the cut made
+                        if near.is_empty() {
+                            self.cut_off(q, zone)
                         } else {
                             most
                         }
@@ -989,6 +1421,7 @@ fn sides(
     };
     let mapped = Region::new(outer, holes, res)?;
     let drawn = Drawn::of(profile, plane, path, bend, &frame)?;
+    let seen = drawn.seen(zone);
     let mut out = Vec::new();
     for sign in [-1.0, 1.0] {
         let near = sign < 0.0;
@@ -1070,12 +1503,7 @@ fn sides(
         // zone keeps the whole circle (the cut reads the lens as on the axis): cut it off
         // perf: the lens cut and the exact spindle pieces it leads to about double the op of
         // the horn torus main swept these with (4.8M -> 9.5M instructions, R100 r5 half turn)
-        let lens = if near && lone && bend.lens_under_zone(profile, zone) {
-            Lens::Exact
-        } else {
-            Lens::Horn
-        };
-        let cut = if lens == Lens::Exact {
+        let cut = if near && lone && bend.lens_under_zone(profile, zone) {
             cut.into_iter()
                 .map(|p| lens_cut(p, res))
                 .collect::<Result<Vec<_>, _>>()?
@@ -1092,7 +1520,7 @@ fn sides(
                 *basis = piece.basis;
             }
             let piece_joins = side_joins(profile, joins, &piece.region, &src);
-            let made = revolve_joined_lens(
+            let (made, left) = revolve_joined_noted(
                 &piece.region,
                 &piece_joins,
                 &frame,
@@ -1112,8 +1540,8 @@ fn sides(
                         to: turn,
                     }
                 },
-                (Arcs::Join, lens),
-                Notes::Caller,
+                Arcs::Join,
+                Notes::Caller(&seen),
                 cx,
             )?;
             let walls = named_walls(profile, &src, &made.faces.walls)?;
@@ -1126,6 +1554,7 @@ fn sides(
                 turn
             };
             removed.extend(drawn.left_out(&piece.region, &src, angle, zone));
+            removed.extend(left);
             out.push((
                 if near { 1 } else { 2 },
                 Part {
@@ -2418,5 +2847,271 @@ mod tests {
             .unwrap();
             assert!(mirror_symmetric(&full, &plane, &path, zone), "full r {r}");
         }
+    }
+
+    /// `profile` seen from a bend about the section's own `y` axis.
+    fn seen_from(profile: &Region) -> Drawn<'_> {
+        let [x, y] = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];
+        Drawn {
+            profile,
+            axes: None,
+            axis: y,
+            from: [Point3::ORIGIN; 2],
+            placed: [x, y],
+            across: x,
+            up: y,
+            given: true,
+            size: 1.0,
+            turns: 1.0,
+        }
+    }
+
+    /// What a straight-sided piece with a corner the cut made at `at` records, its three sides
+    /// read as the drawn sides `from`, whose own ends are not by `at`.
+    fn straight_end(drawn: &Drawn<'_>, at: Point2, from: [usize; 3], zone: f64) -> f64 {
+        let piece = [at, p(4.0, -1.0), p(4.0, 1.0)];
+        let sides = (0..3).map(|i| Segment::line(piece[i], piece[(i + 1) % 3]));
+        let res = Document::default().resolution();
+        let piece = Region::new(sides.collect(), Vec::new(), res).unwrap();
+        let source = |segment| {
+            vec![scx_planar::SegmentSource {
+                operand: Which::A,
+                region: 0,
+                in_loop: LoopId::Outer,
+                segment,
+                whole: false,
+            }]
+        };
+        let src = scx_planar::Sources {
+            outer: from.map(source).to_vec(),
+            holes: Vec::new(),
+        };
+        let out = drawn.left_out(&piece, &src, 1.0, zone);
+        out.iter().map(|r| r.bound).sum()
+    }
+
+    /// `PF7684`: a point of the cut's a hair beside the crossing of a side so long that no two
+    /// parameters of it near the crossing are as close as that is not taken for the crossing.
+    #[test]
+    fn a_point_a_hair_beside_a_long_sides_crossing_is_not_at_it() {
+        let res = Document::default().resolution();
+        let zone = res.zone().mm();
+        // the diagonal crosses at the origin, a third of the way along: the parameters on either
+        // side of 1/3 stand 2^-34 below it and 2^-33 above
+        let l = f64::from(1 << 20);
+        let corners = [p(-l, -l), p(2.0 * l, 2.0 * l), p(-l, 2.0 * l)];
+        let line = Segment::line(corners[0], corners[1]);
+        let curve = Segment::cubic(corners[0], p(0.0, 0.0), p(l, l), corners[1]);
+        let hair = 1.0 / (32_768.0 * l);
+        for side in [line, curve] {
+            let rest = [1, 2].map(|i| Segment::line(corners[i], corners[(i + 1) % 3]));
+            let sides = core::iter::once(side).chain(rest).collect();
+            let region = Region::new(sides, Vec::new(), res).unwrap();
+            let drawn = seen_from(&region);
+            for q in [p(0.0, hair), p(0.0, -hair)] {
+                assert!(drawn.seen(zone).off(q) >= hair, "{side:?} {q:?}");
+                assert!(straight_end(&drawn, q, [0; 3], zone) > 0.0);
+            }
+            // the line's crossing is read exactly; the curve's is not known to the rounding
+            let at = drawn.seen(zone).off(p(0.0, 0.0));
+            let straight = straight_end(&drawn, p(0.0, 0.0), [0; 3], zone);
+            if matches!(side, Segment::Line { .. }) {
+                assert_eq!((at, straight), (0.0, 0.0));
+            } else {
+                assert!(at < 1e-8, "{at}");
+            }
+        }
+    }
+
+    /// `PF7684`: where the middle of the bracket is not told from the zero, a quarter goes by the side
+    /// its inner end is proved on, not by its being off the zero: the reviewer's control, the zero at
+    /// 1/5 with both quarters' ends past it, and its mirror images.
+    #[test]
+    fn a_bracket_with_both_quarters_on_one_side_keeps_its_zero() {
+        for (zero, loose) in [(0.2, Ivl::new(-0.01, 0.61)), (0.8, Ivl::new(-0.61, 0.01))] {
+            for rising in [true, false] {
+                let turned = |v: Ivl| if rising { v } else { Ivl::new(-v.hi, -v.lo) };
+                let off = |t: f64| {
+                    let at = t - zero;
+                    turned(if t == 0.5 {
+                        loose
+                    } else {
+                        Ivl::new(at - 1e-15, at + 1e-15)
+                    })
+                };
+                // both quarters' ends on one side
+                assert_eq!(off(0.25).lo > 0.0, off(0.75).lo > 0.0);
+                let (a, b) = bracketed((0.0, 1.0), rising, off, |_, _| turned(Ivl::from(1.0)));
+                assert!(a <= zero && zero <= b, "{zero} {rising}: {a} {b}");
+                assert!(b - a < 1e-14, "{zero} {rising}: {a} {b}");
+            }
+        }
+        // nothing told anywhere inside: all of it stays
+        let blind = |_: f64| Ivl::new(-1.0, 1.0);
+        let kept = bracketed((0.0, 1.0), true, blind, |_, _| Ivl::from(1.0));
+        assert_eq!(kept, (0.0, 1.0));
+    }
+
+    /// `PF7684`: a point the cut has on the axis moved nothing only where the profile crosses the
+    /// axis there. A drawn end near it is as far off as it was drawn, one just past the resolution
+    /// too, and so is a side that comes near and turns back.
+    #[test]
+    fn a_point_on_the_axis_moved_nothing_only_where_the_profile_crosses_it() {
+        let res = Document::default().resolution();
+        let zone = res.zone().mm();
+        let region = |v: &[Point2]| {
+            let n = v.len();
+            let lines = (0..n).map(|i| Segment::line(v[i], v[(i + 1) % n]));
+            Region::new(lines.collect(), Vec::new(), res).unwrap()
+        };
+        // two sides across the axis, at 0 and at 3
+        let slab = region(&[p(-1.0, 0.0), p(4.0, 0.0), p(4.0, 3.0), p(-1.0, 3.0)]);
+        let drawn = seen_from(&slab);
+        assert_eq!(drawn.seen(zone).off(p(0.0, 0.0)), 0.0);
+        assert_eq!(drawn.seen(zone).off(p(0.0, 3.0)), 0.0);
+        // one the cut left beside the axis moves by that
+        assert!(drawn.seen(zone).off(p(4e-6, 3.0)) >= 4e-6);
+        // a tip short of the axis, as near as the cut can leave it, on the axis or not
+        for e in [3e-6, 0.95 * zone, 1.05 * zone] {
+            let tip = region(&[p(e, 0.0), p(4.0, -3.0), p(4.0, 3.0)]);
+            let drawn = seen_from(&tip);
+            for q in [0.0, 1e-6, e.min(zone)] {
+                assert!(drawn.seen(zone).off(p(q, 0.0)) >= e, "{e} {q}");
+            }
+        }
+        // a parabola's turn 4e-6 short of the axis, no drawn point near
+        let turn = Segment::parabola(p(1.0, -2.0), p(8e-6 - 1.0, 0.0), p(1.0, 2.0));
+        let bowl = Region::new(
+            vec![turn, Segment::line(p(1.0, 2.0), p(1.0, -2.0))],
+            Vec::new(),
+            res,
+        );
+        let bowl = bowl.unwrap();
+        assert!(seen_from(&bowl).seen(zone).off(p(0.0, 0.0)) >= 4e-6);
+    }
+
+    /// `PF7684`: a crossing of the axis within a few resolutions of a point of the cut's is not a
+    /// crossing at it. The cubic `x = 1/4 + (u^2 - u^3) / 32`, `y = u` (in resolutions) stands a
+    /// quarter of one off the axis at the origin and crosses it only between heights 2 and 3.
+    #[test]
+    fn a_crossing_beside_a_point_of_the_cut_is_not_one_at_it() {
+        let res = Document::default().resolution();
+        let zone = res.zone().mm();
+        let z = |x: f64, y: f64| p(x * zone, y * zone);
+        let cubic = Segment::cubic(
+            z(8.125, -6.0),
+            z(-6.875, -2.0),
+            z(6.625, 2.0),
+            z(-5.375, 6.0),
+        );
+        let (low, high) = (p(4.0, -3.0), p(4.0, 3.0));
+        let sides = vec![
+            cubic,
+            Segment::line(cubic.end(), high),
+            Segment::line(high, low),
+            Segment::line(low, cubic.start()),
+        ];
+        let region = Region::new(sides, Vec::new(), res).unwrap();
+        let drawn = seen_from(&region);
+        // the curved walls' reading, and the straight ones' at the end of a side
+        assert!(drawn.seen(zone).off(p(0.0, 0.0)) >= 0.25 * zone);
+        let straight = |at: Point2| straight_end(&drawn, at, [3, 2, 1], zone);
+        assert!(straight(p(0.0, 0.0)) > 0.0);
+
+        // where it does cross: 8 + u^2 - u^3 = 0
+        let mut u = 2.4_f64;
+        for _ in 0..20 {
+            u -= (8.0 + u * u - u * u * u) / (2.0 * u - 3.0 * u * u);
+        }
+        assert_eq!(drawn.seen(zone).off(z(0.0, u)), 0.0);
+        assert_eq!(straight(z(0.0, u)), 0.0);
+        // and by a thousandth of the resolution beside that it is another point
+        assert!(drawn.seen(zone).off(z(0.0, u + 1e-3)) > 1e-4 * zone);
+    }
+
+    /// `PF7684`: curves that cross the axis cleanly are proved to, at any slope and in a section
+    /// turned about the axis's normal; two crossings within the resolution prove nothing.
+    #[test]
+    fn a_curves_own_crossing_is_proved_at_its_place() {
+        let res = Document::default().resolution();
+        let zone = res.zone().mm();
+        // y^2 = x + 1, from (3, -2) by (-1, 0) to (3, 2): it crosses at heights -1 and 1
+        let bowl = |low: f64| {
+            let turn = Segment::parabola(p(3.0, -2.0), p(2.0 * low - 3.0, 0.0), p(3.0, 2.0));
+            Region::new(
+                vec![turn, Segment::line(p(3.0, 2.0), p(3.0, -2.0))],
+                Vec::new(),
+                res,
+            )
+            .unwrap()
+        };
+        let region = bowl(-1.0);
+        for y in [-1.0, 1.0] {
+            assert_eq!(seen_from(&region).seen(zone).off(p(0.0, y)), 0.0, "{y}");
+        }
+        // a circle of radius 5 about (3, 0): at heights -4 and 4
+        let circle = Segment::circle(p(3.0, 0.0), 5.0, scx_planar::Sense::Forward);
+        let disc = Region::new(vec![circle], Vec::new(), res).unwrap();
+        for y in [-4.0, 4.0] {
+            assert_eq!(seen_from(&disc).seen(zone).off(p(0.0, y)), 0.0, "{y}");
+        }
+        // the section's axes turned by the angle of (3, 4, 5): the axis at 3x + 4y = 0
+        let turned = Drawn {
+            placed: [Vec3::new(0.6, 0.8, 0.0), Vec3::new(-0.8, 0.6, 0.0)],
+            ..seen_from(&disc)
+        };
+        // the centre stands at (1.8, 2.4): 4.6647 above and below it
+        let half = (25.0_f64 - 1.8 * 1.8).sqrt();
+        for y in [2.4 - half, 2.4 + half] {
+            assert_eq!(turned.seen(zone).off(p(0.0, y)), 0.0, "{y}");
+        }
+        // half an ellipse of semi-axes 5 and 2.5 about (2, 0), its major axis along (3, 4), over that
+        // axis: by its equation it crosses at height 3/2, and its other half at -111/26
+        let (centre, major) = (p(2.0, 0.0), scx_num::vector2d::Vec2::new(3.0, 4.0));
+        let ends = [p(5.0, 4.0), p(-1.0, -4.0)];
+        let half = Segment::ellipse(centre, major, 0.5, ends, scx_planar::Sense::Forward);
+        let corner = p(5.0, -4.0);
+        let rest = [
+            Segment::line(ends[1], corner),
+            Segment::line(corner, ends[0]),
+        ];
+        let over = core::iter::once(half).chain(rest).collect();
+        let over = Region::new(over, Vec::new(), res).unwrap();
+        assert_eq!(seen_from(&over).seen(zone).off(p(0.0, 1.5)), 0.0);
+        assert!(seen_from(&over).seen(zone).off(p(0.0, 1.5 + 1e-3 * zone)) > 1e-4 * zone);
+        // past the axis by a hair: it crosses twice within the resolution of the point between
+        let hair = bowl(-1e-12);
+        assert!(seen_from(&hair).seen(zone).off(p(0.0, 0.0)) >= 1e-12);
+    }
+
+    /// `PF7684`: the circle a cut's arc is on was drawn touching the axis where every drawn arc it
+    /// can be is proved to, by both its ends' radii and not by their mean.
+    #[test]
+    fn a_circle_was_drawn_touching_only_where_both_ends_radii_say_so() {
+        let res = Document::default().resolution();
+        let zone = res.zone().mm();
+        let half = |low: f64, high: f64| {
+            let (a, b) = (p(10.0, -low), p(10.0, high));
+            let arc = Segment::arc(p(10.0, 0.0), a, b, scx_planar::Sense::Forward);
+            Region::new(vec![arc, Segment::line(b, a)], Vec::new(), res).unwrap()
+        };
+        let asked = |low: f64, high: f64| {
+            let region = half(low, high);
+            let drawn = seen_from(&region);
+            drawn.seen(zone).touches(p(10.0, 0.0), 0.5 * (low + high))
+        };
+        assert!(asked(10.0, 10.0));
+        assert!(!asked(9.999_999, 10.000_005));
+        assert!(!asked(10.0, 10.000_004));
+        assert!(!asked(10.0, 10.0_f64.next_up()));
+        // no arc of that circle: nothing says it touches
+        let region = half(10.0, 10.0);
+        assert!(!seen_from(&region).seen(zone).touches(p(5.0, 0.0), 5.0));
+        // axes that a turn before the bend rounded prove nothing
+        let drawn = Drawn {
+            given: false,
+            ..seen_from(&region)
+        };
+        assert!(!drawn.seen(zone).touches(p(10.0, 0.0), 10.0));
     }
 }

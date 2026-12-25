@@ -41,7 +41,7 @@ Rules that follow, until Brett says otherwise:
 - Every crate's manifest states its licence, and a check fails the build if a file with a derivation
   header sits in a crate offering MIT.
 - Test data: permissive sources only, each with a recorded origin (standing rule).
-- Dependencies: MIT, Apache-2.0 or compatible; nothing copyleft.
+- Dependencies: MIT, Apache-2.0 or compatible; nothing copyleft. Each is reviewed first (01 §1.6).
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 

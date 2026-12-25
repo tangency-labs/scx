@@ -7,6 +7,8 @@
 # PF7313: pt/pt-12643e9c2fce47b2#0 (held until PF6562; faces 1 and 2 undecided, the body is right)
 # PF7781: pt/pt-2c58aabc3a03bb86#0 pt/pt-2d619fe3a9a5b5b1#0 pt/pt-4fb114c9a10ba060#0 pt/pt-5c23c79e0e38e0be#0 pt/pt-d3a6d89a7f2474f8#0 (built at a wrong area until 12-23)
 # PF7783: 4055-chamfer-bar-edge-over-joined-pin#3 (built at a wrong volume until 12-24)
+# PF8090: pt/pt-27e0da6e3b34640f#0 report-peg-concave-round-then-front-round-r2#3 (the same bodies as when they read held: the exact ones became Full-clean with PF7317, which shows the nets' one undecided pair; the volumes are right)
+# PF8091: bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 (no prior record, refused on every revision checked, as its r 1.9)
 # differs PF6008: 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 cov-fillet-section-chamfer-pipe-on-plate-2#3 pt/pt-2a9feb56ac5daa17#0 pt/pt-4952074070b19a50#0 pt/pt-7185e676043b4b4c#0 pt/pt-ac68784778b51b6f#0 pt/pt-fb315feef96198d4#0
 # differs PF6876: 32020-chamfer-ball-pocket-ends-meet-at-side-x-plus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-minus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-plus#4 32020-chamfer-ball-pocket-ends-meet-beside-seam#4
 # differs PF6877: pt/pt-a324a057b28c50aa#0
@@ -318,6 +320,7 @@ bt/19949-fillet-stem-foot-over-narrow-corner-rounds-r8#5 held
 bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#5 held
 bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8 refuses trace_station (along the edge: the station at t = 0.08503505705593914 is not proved (residual 0.46259475274100403))
 bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#5 held
+bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 refuses trace_station (along the edge: the station at t = 0.08503505705593914 is not proved (residual 0.4900203181246462))
 bt/20515-chamfer-bar-top-end-edge-over-a-pocket-d5#11 held
 bt/20515-chamfer-bar-top-end-edge-over-a-pocket-d5#14 held
 bt/20515-chamfer-bar-top-end-edge-over-a-pocket-d5#17 held
@@ -725,7 +728,7 @@ pt/pt-273d782601099a86#0 held
 pt/pt-279bbc6fd03917da#0 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(11), cause: Unresolved { at: Point3 { x: -36.00000000000116, y: -89.99999667261002, z: 9.999974729987247 }, size: Length(5.0540025506862...
 pt/pt-27a2c0d4b7dd15a1#0 refuses blend_loop
 pt/pt-27df67a7ad206b58#0 held (kept 1 faces)
-pt/pt-27e0da6e3b34640f#0 held (base not Full-clean)
+pt/pt-27e0da6e3b34640f#0 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(11), cause: Unresolved { at: Point3 { x: -36.00000000000119, y: -89.99999659807476, z: 9.999974729987247 }, size: Length(5.0540025506862...
 pt/pt-281f098ab365385c#0 held
 pt/pt-2843158d623f9f68#0 held
 pt/pt-2858c1a450fa4a54#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Unresolved { at: Point3 { x: -0.8111063029930217, y: -0.33323953735744716, z: 0.42624286033526326 }, size: Length(9.999899234...
@@ -762,7 +765,7 @@ pt/pt-2ba5b69ddfeb725f#0 held
 pt/pt-2bd1d470eb839545#0 held
 pt/pt-2c10495009889db6#0 held faces 6->8 edges 15->20
 pt/pt-2c52c2afec08ebb1#0 refuses geom_rail_at_seam
-pt/pt-2c58aabc3a03bb86#0 refuses geom_end_plane
+pt/pt-2c58aabc3a03bb86#0 held
 pt/pt-2c6324af02f676a4#0 held
 pt/pt-2c67ca2e1cd04406#0 refuses BL47b: trace_roll_on (the rail along the edge crosses the boundary edge and rolls on onto the face: the roll-on piece is not built)
 pt/pt-2ca9edb5577c50ff#0 held
@@ -770,7 +773,7 @@ pt/pt-2cbf1fd638fbb8a0#0 refuses BL16: blend_unrolled Interacts
 pt/pt-2cc702612cd34d52#0 held
 pt/pt-2d0dc89ba840a626#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-2d5e2dc08a5e49cd#0 refuses blend_corner_solve
-pt/pt-2d619fe3a9a5b5b1#0 refuses geom_end_plane
+pt/pt-2d619fe3a9a5b5b1#0 held
 pt/pt-2d818dfa62fcdbd4#0 held
 pt/pt-2d9ea6601801ad99#0 held
 pt/pt-2daf0464440856c8#0 held
@@ -951,7 +954,7 @@ pt/pt-4f1eaf9535cc671b#0 held
 pt/pt-4f40478b61f3ce9a#0 held
 pt/pt-4f770267ded9e4ca#0 invalid 3 findings, first TrimShape { face: FaceId(1), edge: EdgeId(22), fault: Sharp, at: 2.269602724851387e-10, value: 2.3431672780072077e-5, tol: 0.00011156750158743001, basis: Sampled { owed: Trim...
 pt/pt-4fa1cddab12f78d7#0 held
-pt/pt-4fb114c9a10ba060#0 refuses geom_end_plane
+pt/pt-4fb114c9a10ba060#0 held
 pt/pt-4fbe772f0be0d5ca#0 held
 pt/pt-4fc06ad3ae4bab05#0 held
 pt/pt-4fe04cef8586c651#0 held
@@ -1048,7 +1051,7 @@ pt/pt-5bbe7bd622e6d005#0 held
 pt/pt-5bdfce33b0ed979e#0 refuses blend_bands_cross
 pt/pt-5bf60261670c9017#0 held
 pt/pt-5bf8224e3eebe182#0 refuses blend_touching_faces
-pt/pt-5c23c79e0e38e0be#0 refuses geom_end_plane
+pt/pt-5c23c79e0e38e0be#0 held
 pt/pt-5c2e9b456c19da4a#0 refuses geom_past_side_edge fits 2.0000000
 pt/pt-5c445c630aa558ef#0 held
 pt/pt-5c4e6634c0067ac6#0 held
@@ -1801,7 +1804,7 @@ pt/pt-d35549516be9439c#0 held
 pt/pt-d35a8916bd957438#0 refuses geom_past_side_edge fits 2.0000000
 pt/pt-d396c53f7d92b163#0 held
 pt/pt-d3a1be8c33422976#0 differs volume 9313.048040380356 vs 9296.076593955504 (differ 1.697e1, band 1.022e-1) edges 20->21
-pt/pt-d3a6d89a7f2474f8#0 refuses geom_end_plane
+pt/pt-d3a6d89a7f2474f8#0 held
 pt/pt-d3b3d23462c1f8bf#0 held
 pt/pt-d3c1470cc92e2006#0 refuses blend_bands_cross
 pt/pt-d3d552efd42424e6#0 differs volume 12176.431358378826 vs 12173.434612447361 (differ 2.997e0, band 7.540e-2) faces 10->15 edges 22->36
@@ -2076,7 +2079,7 @@ report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 refuses
 report-fillet-edge-tangent-at-one-end-into-cylinder#3 held
 report-peg-concave-chamfer-d2#3 held
 report-peg-concave-round-r3-then-front-round-r1-5#3 invalid 1 undecided, first SsiRefused { a: FaceId(4), b: FaceId(9), cause: Unresolved { at: Point3 { x: 39.999975723384374, y: 7.366570328558814e-11, z: 12.999977392689065 }, size: Length(4.8553231266...
-report-peg-concave-round-then-front-round-r2#3 held (base not Full-clean)
+report-peg-concave-round-then-front-round-r2#3 invalid 1 undecided, first SsiRefused { a: FaceId(4), b: FaceId(9), cause: Unresolved { at: Point3 { x: 39.999975723384374, y: 7.365859785823055e-11, z: 11.999974865923537 }, size: Length(5.0268152923...
 report-peg-front-and-concave-chamfers-together-d2#3 invalid 1 undecided, first SsiRefused { a: FaceId(5), b: FaceId(8), cause: Unresolved { at: Point3 { x: 33.44255175175658, y: 3.417438219578007, z: 11.999999998075548 }, size: Length(9.830475944383466...
 report-peg-front-and-concave-rounds-together-r2#5 refuses blend_rails_cross
 report-peg-front-and-concave-rounds-together-r5#5 refuses blend_corner_solve

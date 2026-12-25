@@ -15,11 +15,12 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend};
 use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_num::budget::Stop;
 use scx_num::fmath;
-use scx_num::vector3d::Point3;
+use scx_num::frame::Frame;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -172,19 +173,19 @@ fn a_chamfer_of_a_ball_socket_open_at_a_plate_s_side_builds_between_sizes_that_d
 /// gives the same to 1e-12). SolidCraft's test holds 62.454944260573, the same integral with
 /// a straight 2 on the ball. The same at 0.8 of the size takes off 0.512 of it.
 ///
-/// The NURBS twin is put on its ball and takes off the same where the ball's pole is one point as
-/// numbers: at radius 4, about the origin and x 2048, whose products `w P` are exact. At radius 5
-/// they round apart, so the net's side is not proved beside the pole and the twin is refused by
-/// name (row `PF7505`); so is every twin with geometry promotion disabled.
+/// The NURBS twin is put on its ball and takes off the same. At radius 4, about the origin and x 2048,
+/// the products `w P` of the ball's pole are exact and the net's own side is proved. At radius 5 they
+/// round apart: the net is taken with its poles made points, which the result says
+/// (`PolesMadePoints`, row `PF7505`). With geometry promotion disabled every twin is refused.
 #[test]
 fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
     let formula = open_socket_chamfer(5.0, 6.0, 2.0);
     assert!((formula - 62.128_810_801_355).abs() < 1e-7, "{formula}");
-    for (x, r, builds) in [
-        (0.0, 5.0, false),
-        (2000.0, 5.0, false),
-        (0.0, 4.0, true),
-        (2048.0, 4.0, true),
+    for (x, r, rounded) in [
+        (0.0, 5.0, true),
+        (2000.0, 5.0, true),
+        (0.0, 4.0, false),
+        (2048.0, 4.0, false),
     ] {
         let k = r / 5.0;
         let want = 62.128_810_801_355 * k * k * k;
@@ -197,7 +198,7 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
         for (form, b, promoted, builds) in [
             ("analytic", &plain, true, true),
             ("analytic", &plain, false, true),
-            ("NURBS", &twin, true, builds),
+            ("NURBS", &twin, true, true),
             ("NURBS", &twin, false, false),
         ] {
             let case = format!("{form} of {r} at x {x}, promotion {promoted}");
@@ -226,13 +227,29 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
                 size: Size::Chamfer(Chamfer::Equal(mm(2.0 * k))),
                 section: Section::Chord,
             };
-            let done = blend(b, &[ask], cx).map(|b| b.done.body);
+            let done = blend(b, &[ask], cx).map(|b| b.done);
             if !builds {
-                let e = refused(done);
+                let e = refused(done.map(|d| d.body));
                 assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
                 continue;
             }
-            let after = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let done = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let made: Vec<f64> = (done.report.warnings.iter())
+                .filter_map(|w| match w.kind {
+                    WarningKind::PolesMadePoints { by, within } => {
+                        assert!(by < within && within.mm() < 1e-9, "{case}: {within:?}");
+                        Some(by.mm())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let said = usize::from(rounded && form == "NURBS");
+            assert_eq!(made.len(), said, "{case}: {made:?}");
+            assert!(
+                made.iter().all(|&by| by > 0.0 && by < 1e-12),
+                "{case}: {made:?}"
+            );
+            let after = done.body;
             sound(&case, &after);
             let taken = vol(b) - vol(&after);
             assert!((taken - want).abs() < 1e-6, "{case}: {taken}");
@@ -241,6 +258,59 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
                 |f| matches!(f.surface(), Surface::Sphere(s) if (s.radius().mm() - r).abs() < 1e-6),
             );
             assert!(ball, "{case}: the pocket is no sphere");
+        }
+    }
+}
+
+/// Row `PF7505` (t2 1260X): the same pocket with the whole part tilted, the ball's seam toward the plate's
+/// open side, so the chamfer runs past the side across the seam. The twin's ball is a net, and it takes
+/// off what the analytic pocket does, its repair said once.
+#[test]
+fn a_tilted_ball_pocket_s_chamfer_runs_past_the_side_across_its_seam() {
+    let want = 62.128_810_801_355;
+    for (o, z, x) in [
+        ([0.0; 3], [0.3, -0.4, 0.86], [1.0, 0.2, 0.0]),
+        ([2000.0, 0.3, -1.7], [-0.5, 0.2, 0.7], [0.3, 1.0, 0.1]),
+    ] {
+        let up = frame(o, z, x);
+        let [ax, ay, az] = [up.x(), up.y(), up.z()].map(Vec3::from);
+        let corner = up.origin() + ax * -20.0 + ay * -24.0 + az * -10.0;
+        let (plate, ball) = with_cx(|cx| {
+            let f = Frame::new(corner, az, ax).unwrap();
+            let plate = scx_make::block(&f, [mm(40.0), mm(30.0), mm(10.0)], cx).unwrap();
+            let f = Frame::new(up.origin(), az, ay).unwrap();
+            (plate.body, scx_make::sphere(&f, mm(5.0), cx).unwrap().body)
+        });
+        let plain = cut(&plate, &ball);
+        let twin = scx_bodyq::nurbs_twin(&plain, &[]).unwrap();
+        assert!(twin.kept.is_empty(), "{:?}", twin.kept);
+        for (form, b) in [("analytic", &plain), ("NURBS", &twin.body)] {
+            let case = format!("{form} at {o:?}");
+            let edges: Vec<EdgeId> = (b.edges())
+                .filter(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => [0.0, 0.37, 1.0].iter().all(|k| {
+                        let d = curve.point(interval.min() + k * interval.length()) - up.origin();
+                        d.dot(az).abs() < 1e-7 && (d.length() - 5.0).abs() < 1e-7
+                    }),
+                    EdgeShape::Collapsed => false,
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert!(!edges.is_empty(), "{case}: no rim");
+            let ask = BlendAsk {
+                edges,
+                size: Size::Chamfer(Chamfer::Equal(mm(2.0))),
+                section: Section::Chord,
+            };
+            let done = with_cx(|cx| blend(b, &[ask], cx).map(|b| b.done));
+            let done = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &done.body);
+            let taken = vol(b) - vol(&done.body);
+            assert!((taken - want).abs() < 1e-6, "{case}: {taken}");
+            let made = (done.report.warnings.iter())
+                .filter(|w| matches!(w.kind, WarningKind::PolesMadePoints { .. }))
+                .count();
+            assert_eq!(made, usize::from(form == "NURBS"), "{case}");
         }
     }
 }

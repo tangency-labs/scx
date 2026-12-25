@@ -1,4 +1,4 @@
-# pin c72e97cac71f68bc803810ef8b4b2cf04eebd583 driver d7323f3f575e5a1f
+# pin d917cbe37fe31a56665c1226ee670f3d3eab26a5 driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -63,7 +63,7 @@
 17130-shell-slot-wall-chamfer-consumed-by-a-2-mm-inward-shell%233 be26b82d11e1f3e7 built ok 40c2081800000001 ok
 17130-shell-slot-wall-chamfer-consumed-with-the-side-open%233 5056078689b184d8 built ok 40c309c000000000 ok
 17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r2%235 d3692ff56bdca95c built ok 40e1d940eac792ce ok
-17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6%235 bf29447690af38dc built ok 40dd1d0fdc328c12 ok
+17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6%235 bf29447690af38dc built ok 40dd1d0fdc328c11 ok
 17991-fillet-head-bottom-round-then-neck-underside-round-r8%235 bfbba19c4bc6fadf built ok 41100e0f489fb1d1 ok
 17991-fillet-head-bottom-round-then-neck-underside-round-r8%238 3d66014ec9fa9d6e built ok 41101f83b3bfd317 ok
 17991-fillet-neck-underside-round-then-head-bottom-round-r8%235 2fa3601064b5d738 built ok 4110336f6faceb06 ok

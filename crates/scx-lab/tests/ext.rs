@@ -564,15 +564,19 @@ fn hole_rim_over_round_unblended_has_its_closed_form() {
 /// A round's face carries the origins of the faces it joins (PF5977): the hole's rim on the
 /// round lies between the hole and the box `l` that gave the rounded edge's left face (which
 /// the round took whole), so `between(hole, l)` picks it; and the default chamfer of 8 over
-/// `between(hole, t)`, the whole rim, builds PF5366's truth 21698.958397 mm^3 (a chamfer of
-/// the top arcs alone would stop at the round's tangent line).
+/// `between(hole, t)`, the whole rim, builds the held distances' truth 21698.958082 mm^3 (a
+/// chamfer of the top arcs alone would stop at the round's tangent line). The truth is the
+/// section integral of PF5366 in the limit of its chords (400 a face section: 21698.95898,
+/// falling as their square). The chamfer's 250 mm^2 of net at the accuracy asked, 1e-5, could
+/// miss it by 2.5e-3; held tighter here, so that a rail off between its knots (row PF6732,
+/// 3.1e-4 high) is seen.
 #[test]
 fn a_rounds_face_keeps_the_origins_of_the_faces_it_joins() {
     let on_round = HOLE_RIM_OVER_ROUND.replace("between(hole, t), d)", "between(hole, l), d)");
     let (_, faces) = built(&on_round, &[("d", Value::Num(0.5))]);
     assert_eq!(faces, 10);
     let (v, _) = built(HOLE_RIM_OVER_ROUND, &[]);
-    assert!((v - 21698.958397).abs() <= 1e-6, "{v}");
+    assert!((v - 21_698.958_082).abs() <= 1e-4, "{v}");
 }
 
 /// H, the whole rim chamfered 0.5 (row PF5986): each foot 0.5 along its face's section in the
@@ -580,7 +584,8 @@ fn a_rounds_face_keeps_the_origins_of_the_faces_it_joins() {
 /// the wedge's section in each normal plane of the rim, swept, 10-point Gauss on 8 and 16
 /// panels per quarter, 50 to 400 chords per face section) gives 23150.293600 at every
 /// resolution from 100 chords on (23150.293602 at 50), the base 23154.281738 less 3.988138.
-/// scx builds 9 faces at it (6e-6 high under Sample). The pin's 23150.323154 (10 faces) holds
+/// scx builds 9 faces at it, the two arcs on the top, of one circle, one exact cone (row PF1992;
+/// one net before). The pin's 23150.323154 (10 faces) holds
 /// the setback at every station, short on the round: docs/12
 /// `chamfer-held-at-feet-short-on-a-round`.
 #[test]

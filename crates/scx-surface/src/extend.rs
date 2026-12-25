@@ -93,6 +93,23 @@ pub enum Continuity {
     Curvature,
 }
 
+/// Whether `surface` is a revolution or an extrusion along a NURBS generator, which [`extend`]
+/// continues by the generator's end spans' own polynomial pieces. An angle's quarter arcs state
+/// such a wall's rows on its own domain and not past an end on a break, where the turn takes up the
+/// next arc's formula and the piece runs on by its own.
+#[must_use]
+pub fn swept_along_net(surface: &Surface) -> bool {
+    let generator = match surface {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Revolution(r) => r.generator(),
+            Definition::Extrusion(e) => e.generator(),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    matches!(generator, crate::Generator::Nurbs(_))
+}
+
 /// Whether `e` lies in `d`: inside its ends, and no longer than its period.
 pub(crate) fn within(d: ParamDomain, e: Extent1d) -> bool {
     match d {

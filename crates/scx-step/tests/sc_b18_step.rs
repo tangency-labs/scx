@@ -604,26 +604,65 @@ fn a_degenerate_toroidal_band_imports_as_a_closed_body() {
     near(area(&b.body), surface, 1e-4, "band");
 }
 
-/// `a_plane_that_does_not_confirm_a_sphere_faces_loop_leaves_it_the_patch` (#25090): a dome,
-/// the sphere (radius 5) above z = 3 with its axis along x, and its flat, each with a loop the
-/// wrong way round. The sphere face stays the patch its loop encloses: V = π·2²(3·5 − 2)/3.
+/// SolidCraft's `a_plane_that_does_not_confirm_a_sphere_faces_loop_leaves_it_the_patch`
+/// (#25090), split by whether the flat is right in itself (row PF8246): a sphere of radius 5
+/// cut at z = 3 and its flat, each with one loop on the cut's circle. Read alike wherever the
+/// sphere's poles are: off the sphere face, on it, or one on the circle.
+///
+/// - A flat that is right says which side of it the body is, and a sphere face that runs the
+///   circle the same way as the flat is turned: under -z the dome above, V = 52 pi / 3 and
+///   A = 36 pi; under +z the rest, V = 448 pi / 3 and A = 96 pi.
+/// - A flat whose loop disagrees with its normal says neither. One mistake explains the file,
+///   and it is the flat's: the body is the side of the circle the sphere face's loop says.
+///
+/// The one face that is wrong is noted.
 #[test]
-fn a_plane_that_does_not_confirm_a_sphere_faces_loop_leaves_it_the_patch() {
-    for (what, normal, flat, rest) in [
-        (
-            "the dome's loop run like the flat's",
-            "0.,0.,-1.",
-            ".F.",
-            ".F.",
-        ),
-        ("the flat clockwise", "0.,0.,-1.", ".T.", ".F."),
+fn a_flat_that_is_right_says_which_side_of_it_a_ball_is() {
+    let (dome, rest) = ((52.0, 36.0), (448.0, 96.0));
+    let mut failed = Vec::new();
+    for (normal, flat, sphere, (volume, surface), turned) in [
+        ("0.,0.,-1.", ".F.", ".T.", dome, None),
+        ("0.,0.,-1.", ".F.", ".F.", dome, Some(22)),
+        ("0.,0.,1.", ".T.", ".F.", rest, None),
+        ("0.,0.,1.", ".T.", ".T.", rest, Some(22)),
+        ("0.,0.,-1.", ".T.", ".F.", rest, Some(13)),
+        ("0.,0.,-1.", ".T.", ".T.", dome, Some(13)),
+        ("0.,0.,1.", ".F.", ".T.", dome, Some(13)),
+        ("0.,0.,1.", ".F.", ".F.", rest, Some(13)),
     ] {
-        let b = solid(
-            &ball_cut_flat(normal, flat, rest, "1.,0.,0.", "0.,0.,1."),
-            what,
-        );
-        near(vol(&b.body), 52.0 * PI / 3.0, 1e-6, what);
+        for (axis, reference) in [
+            ("1.,0.,0.", "0.,0.,1."),
+            ("0.,0.,1.", "1.,0.,0."),
+            ("0.,0.,-1.", "1.,0.,0."),
+            ("0.48,0.6,0.64", "1.,0.,0."),
+            ("0.8,0.,0.6", "0.,1.,0."),
+        ] {
+            let what = format!("flat {normal} {flat}, sphere {sphere}, axis {axis}");
+            let b = solid(&ball_cut_flat(normal, flat, sphere, axis, reference), &what);
+            // The full check too: the two faces run the circle against each other.
+            full_solid(&b.body, &what);
+            let want_v = volume * PI / 3.0;
+            let want_a = surface * PI;
+            let (v, a) = (vol(&b.body), area(&b.body));
+            let faces: Vec<u64> = b
+                .notes
+                .iter()
+                .filter_map(|n| match n {
+                    Note::TurnedFace { face } => Some(*face),
+                    _ => None,
+                })
+                .collect();
+            if (v - want_v).abs() > 1e-6 * want_v
+                || (a - want_a).abs() > 1e-6 * want_a
+                || faces != Vec::from_iter(turned)
+            {
+                failed.push(format!(
+                    "{what}: {v} for {want_v}, {a} for {want_a}, turned {faces:?}"
+                ));
+            }
+        }
     }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// `a_rational_net_ending_just_short_of_its_edge_within_the_tolerance_imports_closed` (#20530):

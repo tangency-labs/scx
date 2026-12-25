@@ -19,20 +19,26 @@
     clippy::panic
 )]
 
+use std::sync::Arc;
+
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, RollWhy, Size, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, UseGeom};
 use scx_check::Scope;
+use scx_curve::{Curve2, Line2};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::NurbsCurve;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
@@ -1365,19 +1371,31 @@ fn a_part_all_of_nurbs_faces_is_rounded_the_same() {
 /// gives the sharp rim's 11.742318 at 1.1 and 24.179879 at 1.5 with the cube's face in the
 /// chamfer's place), and of the flux through the exact ball's strips. The chamfer keeps its
 /// edges away from the groove. The sides as made, and every face a NURBS one with promotion
-/// disabled; rolled past the chamfer as made is refused, its face not run on past itself.
+/// disabled.
 ///
-/// The groove's own seam is turned off the cube faces' middles, where it would cut a chamfer's
-/// face in two ([`a_chamfer_cut_at_the_grooves_seam_bounds_the_round`]).
+/// The groove's own seam changes no shape: turned to 45 degrees it is off the chamfers the
+/// round reaches; at 0 it is at a cube face's middle, where it cuts the chamfer in two and the
+/// round goes over the cut (row PF7079).
 #[test]
 fn a_round_goes_past_or_rolls_on_a_chamfered_rim() {
-    let b = body_turned(Point3::ORIGIN, 0.0, 45.0);
+    past_or_on_a_chamfered_rim(45.0);
+}
+
+/// [`a_round_goes_past_or_rolls_on_a_chamfered_rim`] with the chamfers cut at the seam.
+#[test]
+fn a_round_goes_past_or_rolls_on_a_chamfered_rim_cut_at_the_seam() {
+    past_or_on_a_chamfered_rim(0.0);
+}
+
+fn past_or_on_a_chamfered_rim(seam: f64) {
+    let b = body_turned(Point3::ORIGIN, 0.0, seam);
     let (keep, past) = (EdgeOverflow::KeepEdges, EdgeOverflow::RollPast);
-    for (chamfer, r, how, added) in [
+    let cases = [
         (0.3, 0.9, keep, 7.484_496_642),
         (0.2, 1.2, keep, 13.985_282_080),
         (0.2, 1.2, past, 14.295_369_042),
-    ] {
+    ];
+    for (chamfer, r, how, added) in cases {
         let rim = chamfered(&b, chamfer);
         let edges = upper(&rim, true);
         let far = away_from_the_groove(&rim);
@@ -1387,10 +1405,6 @@ fn a_round_goes_past_or_rolls_on_a_chamfered_rim() {
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let at = format!("{chamfer} {r} {how:?} {proofs:?} nurbs {nurbs}");
                 let got = as_stored(part, &edges, r, how, proofs, nurbs);
-                if how == past && !nurbs {
-                    not_exact(&got.unwrap_err());
-                    continue;
-                }
                 let got = got.unwrap_or_else(|e| panic!("{at}: {e:?}"));
                 full_clean(&got);
                 assert_stand(&rim, &far, &got);
@@ -1399,10 +1413,127 @@ fn a_round_goes_past_or_rolls_on_a_chamfered_rim() {
             }
         }
     }
-    // sections with the chamfer run on that are not one arc between the run's two ends: at 0.3
-    // it meets the round again by the sphere, at 0.5 it would cut it through
-    for (chamfer, r) in [(0.3, 0.9), (0.5, 1.2)] {
-        let rim = chamfered(&b, chamfer);
+}
+
+/// The cut chamfer's round does not turn on how its two pieces are written (row PF7079, t2
+/// 1230J): `u` and `v` exchanged on the net of either piece at a seam or of both, and the edge's
+/// fins the other way round. The volume added is [`a_round_goes_past_or_rolls_on_a_chamfered_rim`]'s.
+#[test]
+fn a_chamfer_cut_at_the_seam_is_one_face_however_its_pieces_are_written() {
+    let rim = chamfered(&body(), 0.2);
+    let edges = upper(&rim, true);
+    let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
+    let joints = joints(&rim);
+    assert_eq!(joints.len(), 1);
+    let base = volume(&twin);
+    let faces: Vec<_> = twin
+        .edge(joints[0])
+        .unwrap()
+        .fins()
+        .map(|f| f.face)
+        .collect();
+    let [a, b] = faces[..] else {
+        panic!("{faces:?}")
+    };
+    let ways: [(&[_], bool); 5] = [
+        (&[a], false),
+        (&[b], false),
+        (&[a, b], false),
+        (&[], true),
+        (&[a], true),
+    ];
+    for (turned, fins) in ways {
+        let part = rewritten(&twin, turned, fins.then_some(joints[0]));
+        full_clean(&part);
+        let got = as_stored(
+            &part,
+            &edges,
+            1.2,
+            EdgeOverflow::RollPast,
+            Proofs::Sample,
+            true,
+        );
+        let got = got.unwrap_or_else(|e| panic!("{turned:?} {fins}: {e:?}"));
+        full_clean(&got);
+        let v = volume(&got) - base;
+        assert!(
+            (v - 14.295_369_042).abs() < 5e-5,
+            "{turned:?} {fins}: adds {v}"
+        );
+    }
+}
+
+/// The upper edges between two pieces of the rim's chamfer where the groove's seam ends.
+fn joints(b: &Brep) -> Vec<EdgeId> {
+    let on_wall = |e: &scx_brep::Edge<'_>| {
+        let mut on = e.fins().filter_map(|f| b.face(f.face));
+        on.all(|f| matches!(f.surface(), Surface::Torus(_)))
+    };
+    let cut = |v: scx_brep::Vertex<'_>| v.point().z > 0.0 && v.edges().any(|e| on_wall(&e));
+    let chamfer = |e: &scx_brep::Edge<'_>| {
+        let mut on = e.fins().filter_map(|f| b.face(f.face));
+        on.all(|f| matches!(f.surface(), Surface::Procedural(_)))
+    };
+    let found = b
+        .edges()
+        .filter(|e| chamfer(e) && (cut(e.start()) || cut(e.end())));
+    found.map(scx_brep::Edge::id).collect()
+}
+
+/// `b` with `u` and `v` exchanged on the nets of `turned`, the new `u` negated so that
+/// the normals and the loops stand, and the order of the fins of `fins` reversed.
+fn rewritten(b: &Brep, turned: &[scx_brep::FaceId], fins: Option<EdgeId>) -> Brep {
+    let mut draft = b.edit();
+    for f in turned {
+        let edited = draft.edit_face(*f, |r| {
+            let Surface::Nurbs(n) = &r.surface else {
+                panic!("no net")
+            };
+            let at = |x: f64, y: f64| [-y, x];
+            let turn = |c: &Curve2| match c {
+                Curve2::Line(l) => {
+                    let (p, d) = (l.point(0.0), l.direction());
+                    let p = at(p.x, p.y);
+                    Curve2::Line(Line2::new(Point2::new(p[0], p[1]), Vec2::new(-d.y, d.x)).unwrap())
+                }
+                Curve2::Nurbs(n) => {
+                    let points = n.points().iter().map(|[x, y]| at(*x, *y)).collect();
+                    let weights = n.weights().map(<[f64]>::to_vec);
+                    let turned = NurbsCurve::new(n.knot_vector().clone(), points, weights);
+                    Curve2::Nurbs(Arc::new(turned.unwrap()))
+                }
+                other => panic!("{other:?}"),
+            };
+            for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                if let UseGeom::Pcurve { curve, .. } = &mut u.geom {
+                    *curve = turn(curve);
+                }
+            }
+            r.surface = Surface::Nurbs(Arc::new(n.swapped().reversed(ParamAxis::U)));
+        });
+        edited.unwrap();
+    }
+    if let Some(e) = fins {
+        draft.adjacency_mut(e).unwrap().fins.reverse();
+    }
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// Sections with the chamfer run on that are not one arc between the run's two ends: at 0.3 it
+/// meets the round again by the sphere, at 0.5 it would cut it through. At 0.2 the chamfer at a
+/// cube face's middle reaches rounds up to 1.318554 only (the ball's circle there touches the
+/// chamfer's line at that size), so 1.4 passes it by and nothing ends the round.
+#[test]
+fn a_round_past_a_chamfered_rim_ends_on_the_chamfer_or_is_refused() {
+    let past = EdgeOverflow::RollPast;
+    let none = [
+        (0.3, 0.9, 45.0),
+        (0.5, 1.2, 45.0),
+        (0.2, 1.4, 45.0),
+        (0.2, 1.4, 0.0),
+    ];
+    for (chamfer, r, seam) in none {
+        let rim = chamfered(&body_turned(Point3::ORIGIN, 0.0, seam), chamfer);
         let edges = upper(&rim, true);
         let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
         for (part, nurbs) in [(&rim, false), (&twin, true)] {
@@ -1424,26 +1555,13 @@ fn not_exact(e: &InsertError) {
     assert!(named, "{e:?}");
 }
 
-/// The groove's seam at the middle of a cube face cuts the rim's chamfer there in two: a corner
-/// of the rim, which the round may not pass under either option. It names the size that reaches
-/// it, in closed form for the chord of a ball 0.2 (module docs' `r` at the chamfer's foot on the
-/// wall, `rho = 9.8 + 0.2 * 2.2 / 5.2`).
-#[test]
-fn a_chamfer_cut_at_the_grooves_seam_bounds_the_round() {
-    let rim = chamfered(&body(), 0.2);
-    let limit = 0.918_604_651;
-    for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
-        let e = round_with(&rim, upper(&rim, true), 1.2, how, Proofs::Sample).unwrap_err();
-        let InsertError::TooLarge { fits, .. } = e else {
-            panic!("{how:?}: {e:?}");
-        };
-        assert!(fits < limit && limit - fits < 0.0101, "{how:?}: {fits}");
-    }
-}
-
 /// A third pick in the blend of the rim's round and the junction's: the junction adds what it
-/// adds without it (9.862565, the two rounds' quadrature), or, where the third pick meets the
-/// rim's round, the blend is refused.
+/// adds without it (9.862565, the two rounds' quadrature), also where the top edges' own rounds
+/// cross past those edges' ends (from `10 - 11 / sqrt 2` = 2.2 on). Where the third pick meets
+/// the rim's round (the rim's contact on the cube's face rises to 5.2 at its middle and higher
+/// beside it, the tops' comes down to `10 - r`) the blend is refused for that, and the junction
+/// changes nothing in the answer: its meeting with the rim's round, 0.6687, is a size neither is
+/// bound by (row PF7080).
 #[test]
 fn a_third_round_beside_the_rims_and_the_junctions() {
     let b = body();
@@ -1467,7 +1585,12 @@ fn a_third_round_beside_the_rims_and_the_junctions() {
             && (along(p.x, q.x) || along(p.y, q.y))
     });
     assert_eq!((uprights.len(), tops.len()), (8, 4));
-    for (name, third, r) in [("uprights", &uprights, 1.0), ("tops", &tops, 2.0)] {
+    for (name, third, r) in [
+        ("uprights", &uprights, 1.0),
+        ("tops", &tops, 2.0),
+        ("tops", &tops, 3.0),
+        ("tops", &tops, 4.0),
+    ] {
         let two = [(rim.clone(), 1.0), (third.clone(), r)];
         let all = [two[0].clone(), two[1].clone(), (junction.clone(), 1.0)];
         let without = asked(&b, &two, how, Proofs::Sample).unwrap();
@@ -1475,13 +1598,25 @@ fn a_third_round_beside_the_rims_and_the_junctions() {
         full_clean(&got);
         let v = volume(&got) - volume(&without);
         let added = 9.465_827_44 + 0.396_737_61;
-        assert!((v - added).abs() < 5e-5, "{name}: adds {v}");
+        assert!((v - added).abs() < 5e-5, "{name} {r}: adds {v}");
     }
-    // the tops' rounds at 5 and the rim's meet on the cube's faces, junction or not
-    let two = [(rim, 1.0), (tops, 5.0)];
-    let all = [two[0].clone(), two[1].clone(), (junction, 1.0)];
-    assert!(asked(&b, &two, how, Proofs::Sample).is_err());
-    assert!(asked(&b, &all, how, Proofs::Sample).is_err());
+    for r in [4.7, 5.0] {
+        let two = [(rim.clone(), 1.0), (tops.clone(), r)];
+        let all = [two[0].clone(), two[1].clone(), (junction.clone(), 1.0)];
+        let without = asked(&b, &two, how, Proofs::Sample).unwrap_err();
+        let got = asked(&b, &all, how, Proofs::Sample).unwrap_err();
+        // the tops at 5 also cross each other past their ends, which alone would be built in
+        // turns; the rim's round across a top's is what refuses them
+        let InsertError::BandsCross {
+            edges, past_ends, ..
+        } = &got
+        else {
+            panic!("{r}: {got:?}");
+        };
+        let with_rim = edges.iter().any(|e| rim.contains(e));
+        assert!(with_rim && past_ends.is_empty(), "{r}: {got:?}");
+        assert_eq!(format!("{got:?}"), format!("{without:?}"), "{r}");
+    }
 }
 
 /// The edges above z = 0 on neither the groove nor the ball.

@@ -762,6 +762,58 @@ fn a_round_a_hair_off_its_cylinder_opens_right_or_not_at_all() {
     table.done();
 }
 
+/// That round opened alone, with the cap beside it, and with the flat it runs into (row PF8490). The
+/// cylinder stands off its edges, so a wall moved in meets it on both sides of the old edge. The
+/// near crossing is the one off the round: the cavity ran on past the edge to it, up to the wall's
+/// outside, a sound solid of 1463.10 for 1700.17 at wall 1 with the cap open, 1.2e-5 off.
+#[test]
+fn no_wall_runs_past_a_round_a_hair_off_its_cylinder() {
+    let mut table = Table::default();
+    let mut built = 0;
+    for delta in [3e-6, 5e-6, 1e-5, 1.2e-5, 2e-5, 3e-5] {
+        let b = conic_block(delta);
+        let round = on(&b, |s| !matches!(s, Surface::Plane(_)));
+        let cap = flat(&b, [0.0, 0.0, 30.0], [0.0, 0.0, 1.0]);
+        let side = flat(&b, [0.0, 14.0, 0.0], [0.0, 1.0, 0.0]);
+        assert_eq!([round.len(), cap.len(), side.len()], [1, 1, 1]);
+        // Each wall reaches the round before the other.
+        for t in [0.5, 1.0, 1.4] {
+            let (part, whole) = conic_corner(delta, t);
+            let (d, w, h) = (5.0 - t, 16.0 - 2.0 * t, 14.0 - 2.0 * t);
+            let inside = w * h - d * d + part;
+            // With the flat open one wall alone cuts the corner: half of what both cut.
+            let to_side = w * (14.0 - t) - 5.0 * d + 0.5 * (whole + part);
+            let block = 30.0 * (16.0 * 14.0 - 25.0 + whole);
+            for (with, open, cavity) in [
+                ("alone", round.clone(), (30.0 - 2.0 * t) * inside),
+                (
+                    "and the cap",
+                    [round.clone(), cap.clone()].concat(),
+                    (30.0 - t) * inside,
+                ),
+                (
+                    "and the flat",
+                    [round.clone(), side.clone()].concat(),
+                    (30.0 - 2.0 * t) * to_side,
+                ),
+            ] {
+                let Ok(made) = shelled(&b, &open, t) else {
+                    continue;
+                };
+                built += 1;
+                let (v, want) = (vol(&made), block - cavity);
+                if class(&made, Scope::Full) != Class::Solid || (v - want).abs() > 1e-3 {
+                    table
+                        .0
+                        .push(format!("off {delta}, wall {t}, {with}: {v} for {want}"));
+                }
+            }
+        }
+    }
+    assert!(built > 0);
+    table.done();
+}
+
 /// A corner with its three edges rounded 5, open at the ball alone: the rounds keep their walls,
 /// each ending in the plane of the ball's arc, and the ball's octant is open. Closed form; the
 /// pin 0711cd35e3 gives the same five volumes (1857.7854 at wall 1 to 5305.6548 at 4).
@@ -788,6 +840,161 @@ fn a_rounded_corner_opens_at_its_ball_alone() {
             }
         }
         table.case(&format!("wall {t}"), &made, want, Some(6 + 3 + 6 + 3 + 3));
+    }
+    table.done();
+}
+
+/// `b` stretched by `by` along the world's axes, then turned by `turn` about a slanted axis. Its
+/// cylinders become nets where the stretch is not the same all ways.
+fn stretched(b: &Brep, by: [f64; 3], turn: f64) -> Brep {
+    let doc = Document::default();
+    let mut draft = b.edit();
+    let axis = frame([1.0, 2.0, 3.0], [1.0, 2.0, 2.0], [2.0, 1.0, -2.0]);
+    let spun = |v: Vec3| {
+        let k = *axis.z();
+        v * cos(turn) + k.cross(v) * sin(turn) + k * (k.dot(v) * (1.0 - cos(turn)))
+    };
+    let map = scx_num::math::Affine::from_axes(
+        spun(Vec3::X) * by[0],
+        spun(Vec3::Y) * by[1],
+        spun(Vec3::Z) * by[2],
+        Point3::ORIGIN,
+    );
+    draft.transform(&map, &doc).unwrap();
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The rounded block, whole and with its round split at two places.
+fn whole_and_split() -> Vec<(&'static str, Brep)> {
+    let whole = rounded_block();
+    let at = |z: f64| split(&whole, &rounds(&whole), [0.0, 0.0, z], [0.0, 0.0, 1.0]);
+    vec![
+        ("whole", whole.clone()),
+        ("split in halves", at(9.0 + 5.0 * 0.5_f64.sqrt())),
+        ("split at 11", at(11.0)),
+    ]
+}
+
+/// The rounded block's section inside walls of `t`, open at its round.
+fn section_inside(t: f64) -> f64 {
+    let d = 5.0 - t;
+    let sharp = (16.0 - 2.0 * t) * (14.0 - 2.0 * t);
+    if t > 5.0 * (1.0 - 0.5_f64.sqrt()) {
+        return sharp + 6.25 * PI - d * d;
+    }
+    // up to the round between the two planes' crossings with it
+    let up = (25.0 - d * d).sqrt();
+    sharp - d * d + d * up + 12.5 * (0.5 * PI - 2.0 * asin(up / 5.0))
+}
+
+/// PF7518. The block stretched to twice its length holds its round as a net, still the same
+/// cylinder, and opens at it as the block of that length does: the walls that pass each other
+/// before the round end square where it begins, and it is said. Lying along the axes and turned.
+#[test]
+fn a_block_stretched_along_its_round_opens_at_it() {
+    let mut table = Table::default();
+    for (what, b) in whole_and_split() {
+        let faces = rounds(&b);
+        for turn in [0.0, 0.7] {
+            let long = stretched(&b, [2.0, 1.0, 1.0], turn);
+            assert!(
+                faces
+                    .iter()
+                    .all(|&f| matches!(long.face(f).unwrap().surface(), Surface::Nurbs(_)))
+            );
+            for t in [1.0, 1.4, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5] {
+                let what = format!("{what}, turned {turn}, wall {t}");
+                let solid = 60.0 * (16.0 * 14.0 - 25.0 + 6.25 * PI);
+                let want = solid - (60.0 - 2.0 * t) * section_inside(t);
+                let done = told(&long, &faces, t);
+                if let Ok(d) = &done {
+                    let said = if t < 1.45 { vec![] } else { faces.clone() };
+                    if across(d) != said || class(&d.body, Scope::Full) != Class::Solid {
+                        table.0.push(format!("{what}: {:?}", d.report.warnings));
+                    }
+                }
+                // Split off its middle, a thin wall's plane meets the round on the other piece's net.
+                if what.starts_with("split at 11") && t < 1.45 && done.is_err() {
+                    continue;
+                }
+                table.case(&what, &done.map(|d| d.body), want, None);
+            }
+        }
+    }
+    table.done();
+}
+
+/// A net proved a cylinder, its walls facing each other over part of its length only, so they are
+/// not proved to pass. In two parts with one open the far wall is refused. Set back 1 over half the
+/// length, the body is refused or is the shell of the block before it was cut, less the cut
+/// grown by the wall: never closed on the net past its tangent lines.
+#[test]
+fn a_net_round_whose_walls_face_each_other_in_part_is_never_wrong() {
+    let (quarter, _) = wedge(0.5 * PI, 12.0, 0.0);
+    let cut = op(
+        &quarter,
+        &block([20.0, -1.0, -1.0], [5.0, 30.0, 16.0]),
+        BooleanOp::Subtract,
+    );
+    let far = flat(&quarter, [21.0, 10.0, 0.0], [1.0, 0.0, 0.0]);
+    let parted = split(&quarter, &far, [0.0, 0.0, 15.0], [0.0, 0.0, 1.0]);
+    let part = flat(&parted, [21.0, 10.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(part.len(), 2);
+    // Under y = 5 - sqrt(25 - x^2), from 0 to `w`.
+    let under = |w: f64| 5.0 * w - 0.5 * w * (25.0 - w * w).sqrt() - 12.5 * asin(w / 5.0);
+    let quarter_section = 21.0 * 17.0 - 25.0 + 6.25 * PI;
+    let solid = 60.0 * quarter_section - 30.0 * (17.0 - (under(5.0) - under(4.0)));
+    let mut table = Table::default();
+    for (what, b, open) in [
+        ("cut", &cut, rounds(&cut)),
+        ("parted", &parted, vec![rounds(&parted)[0], part[0]]),
+    ] {
+        let long = stretched(b, [1.0, 1.0, 2.0], 0.0);
+        let held = long.face(open[0]).unwrap().surface();
+        assert!(matches!(held, Surface::Nurbs(_)), "{held:?}");
+        for t in [1.0, 1.4, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0] {
+            let made = shelled(&long, &open, t);
+            if made.is_err() {
+                continue;
+            }
+            let (d, w) = (5.0 - t, (4.0 - t).max(0.0));
+            let passed = t > 5.0 * (1.0 - 0.5_f64.sqrt());
+            let up = (25.0 - d * d).sqrt();
+            let open_part = if passed {
+                6.25 * PI - d * d
+            } else {
+                d * up - d * d + 12.5 * (0.5 * PI - 2.0 * asin(up / 5.0))
+            };
+            let tall = (21.0 - 2.0 * t) * (17.0 - 2.0 * t) + open_part;
+            let back = (20.0 - 2.0 * t) * (17.0 - 2.0 * t);
+            let back = back + if passed { t * w - under(w) } else { 0.0 };
+            let want = solid - 30.0 * back - (30.0 - 2.0 * t) * tall;
+            // the parted wall's shell has no closed form here: none is built
+            let want = if what == "cut" { want } else { f64::NAN };
+            table.case(&format!("{what}, wall {t}"), &made, want, None);
+        }
+    }
+    table.done();
+}
+
+/// Outward too, the stretched block's walls stand as those of the block of that length.
+#[test]
+fn a_stretched_block_grown_open_at_its_round_is_as_the_long_one() {
+    let long = rounded(&block([-30.0, -8.0, 0.0], [60.0, 16.0, 14.0]), 5.0, |p| {
+        (p.y + 8.0).abs() < 1e-9 && (p.z - 14.0).abs() < 1e-9
+    })
+    .unwrap();
+    let whole = rounded_block();
+    let net = stretched(&whole, [2.0, 1.0, 1.0], 0.0);
+    let mut table = Table::default();
+    for t in [0.5, 2.0, 6.0] {
+        let want = vol(&shelled(&long, &rounds(&long), -t).unwrap());
+        table.case(
+            &format!("wall {t}"),
+            &shelled(&net, &rounds(&whole), -t),
+            want,
+            None,
+        );
     }
     table.done();
 }

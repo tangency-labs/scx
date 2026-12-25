@@ -60,7 +60,7 @@ use scx_surface::{Along, AlongForm, Surface};
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{Side, edge_foot, face_foot, surface_foot};
-use crate::split_faces::{Cut, Sectioned};
+use crate::split_faces::{Cut, Held};
 use crate::trim::Joined;
 use crate::trim_dropped::curve_box;
 
@@ -88,6 +88,9 @@ const EDGE_PARTS: usize = 256;
 
 /// The even steps a walk is read again at, where its doubled ones passed over a cut.
 const ACROSS: u32 = 24;
+
+/// The parts a stretch of an edge is boxed in.
+const STRETCH_PARTS: u32 = 8;
 
 /// Where along a cut it is walked from: the first, and the others where that one shows no
 /// side. Not the middle, which two crossing cuts of one tool may share.
@@ -1210,10 +1213,51 @@ fn bound_beside(
 struct Line<'a> {
     cut: &'a Cut,
     edge: Edge<'a>,
+    /// The part of the edge it is asked over, `None` for all of it.
+    over: Option<Extent1d>,
     /// The faces on its left and right; `None` where it has not one on each side.
     sides: Option<[FaceId; 2]>,
     /// The regions beside it.
     beside: Vec<usize>,
+}
+
+/// A line [`crossing`] is asked of: its edge in the target imprinted, the part of that edge it
+/// is (`None` for all), and what cuts there.
+pub(crate) type Asked<'a> = (EdgeId, Option<Extent1d>, &'a Cut);
+
+impl Line<'_> {
+    /// Its curve and the part of it the line is.
+    fn stretch(&self) -> Option<(&Curve, Extent1d)> {
+        match self.edge.shape() {
+            EdgeShape::Curve { curve, interval } => Some((curve, self.over.unwrap_or(*interval))),
+            EdgeShape::Collapsed => None,
+        }
+    }
+
+    /// A box holding it, and its ends.
+    fn extent(&self) -> Option<(Extent3d, [Point3; 2])> {
+        let Some(over) = self.over else {
+            let ends = [self.edge.start().point(), self.edge.end().point()];
+            return Some((self.edge.bounding_box()?, ends));
+        };
+        let (curve, _) = self.stretch()?;
+        let step = (over.max() - over.min()) / f64::from(STRETCH_PARTS);
+        let mut out: Option<Extent3d> = None;
+        let mut a = over.min();
+        for i in 1..=STRETCH_PARTS {
+            // Each part starts where the last ended, so that none is left out by rounding.
+            let b = if i == STRETCH_PARTS {
+                over.max()
+            } else {
+                over.min() + step * f64::from(i)
+            };
+            let p = curve.enclose_over(a, b);
+            let part = Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)?;
+            out = Some(out.map_or(part, |x| x.union(part)));
+            a = b;
+        }
+        Some((out?, [curve.point(over.min()), curve.point(over.max())]))
+    }
 }
 
 /// The target as its cuts part it.
@@ -1234,8 +1278,14 @@ impl Parted<'_> {
     /// The regions as the cuts of `patch` alone part the target.
     fn by(&self, patch: &Patch) -> Joined {
         let mut out = Joined::new(self.regions);
+        let of: BTreeSet<EdgeId> = self
+            .lines
+            .iter()
+            .filter(|l| Self::is_of(l, patch))
+            .map(|l| l.edge.id())
+            .collect();
         for l in &self.lines {
-            if !Self::is_of(l, patch) {
+            if !of.contains(&l.edge.id()) {
                 for w in l.beside.windows(2) {
                     if let [a, b] = *w {
                         out.join(a, b);
@@ -1550,7 +1600,7 @@ impl Met<'_, '_> {
         let Some(l) = std::iter::once(l).chain(&self.on.lines).find(of) else {
             return Ok(None);
         };
-        let EdgeShape::Curve { curve, interval } = l.edge.shape() else {
+        let Some((curve, interval)) = l.stretch() else {
             return Ok(None);
         };
         let [t, ..] = FROM;
@@ -1600,15 +1650,15 @@ fn place_on(
     Ok(None)
 }
 
-/// The point `t` of the way along `edge`, its direction there, and that to its left on `f`.
+/// The point `t` of the way along `l`, its direction there, and that to its left on `f`.
 fn across(
-    edge: Edge<'_>,
+    l: &Line<'_>,
     t: f64,
     f: Face<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Point3, [Vec3; 2])>, BooleanError> {
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+    let Some((curve, interval)) = l.stretch() else {
         return Ok(None);
     };
     let t = interval.min() + t * (interval.max() - interval.min());
@@ -1751,9 +1801,11 @@ fn walk(
     Ok(out)
 }
 
-/// For each of `made`'s cuts, the tool's faces that pass through the target there, none where
-/// it is a touch (module docs);
-/// `body` is the target with them imprinted and `edges` their edges in it.
+/// For each of `lines`, the faces of the tool `held` that pass through the target there, none
+/// where it is a touch (module docs);
+/// `body` is the target with them imprinted and `lines` they and the target's own joins on the
+/// tool ([`Own`](crate::split_faces::Own)), each with its edge in it. A join may be asked of in
+/// parts, each judged where it is.
 ///
 /// perf: a few feet a cut on every trim and split, on the tool's own face alone; the proof's
 /// boxes only beside a touch (PF6582).
@@ -1763,8 +1815,8 @@ fn walk(
 /// [`BooleanUnsupported::TouchDepth`]; the feet's errors, the budget's and the stop's.
 pub(crate) fn crossing(
     body: &Brep,
-    edges: &[EdgeId],
-    made: &Sectioned<'_>,
+    lines: &[Asked<'_>],
+    held: &[Option<Held<'_>>],
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<Vec<FaceId>>, BooleanError> {
@@ -1773,8 +1825,8 @@ pub(crate) fn crossing(
             .chain(c.also.iter().map(|a| a.1))
             .collect()
     };
-    let Some(tool) = made.held.first().and_then(Option::as_ref) else {
-        return Ok(made.cuts.iter().map(all).collect());
+    let Some(tool) = held.first().and_then(Option::as_ref) else {
+        return Ok(lines.iter().map(|l| all(l.2)).collect());
     };
     let tool = Sheet::new(tool.get(), Side::B);
     let stop = cx.stop;
@@ -1783,10 +1835,11 @@ pub(crate) fn crossing(
         .filter_map(Brep::bounding_box)
         .map(|b| b.max_distance_to_point(Point3::ORIGIN))
         .fold(0.0_f64, f64::max);
-    let cut_edges: BTreeSet<EdgeId> = edges.iter().copied().collect();
+    let cut_edges: BTreeSet<EdgeId> = lines.iter().map(|l| l.0).collect();
     let region = crate::trim::regions(body, &cut_edges);
-    let mut lines = Vec::with_capacity(made.cuts.len());
-    for (cut, &e) in made.cuts.iter().zip(edges) {
+    let made = lines;
+    let mut lines = Vec::with_capacity(made.len());
+    for &(e, over, cut) in made {
         let edge = body.edge(e).ok_or_else(defect)?;
         let fins: Vec<(Sense, FaceId)> = edge.fins().map(|f| (f.sense, f.face)).collect();
         // A forward use has its face on the left.
@@ -1798,6 +1851,10 @@ pub(crate) fn crossing(
         lines.push(Line {
             cut,
             edge,
+            over: match edge.shape() {
+                EdgeShape::Curve { interval, .. } => over.filter(|t| t != interval),
+                EdgeShape::Collapsed => None,
+            },
             sides,
             beside: fins
                 .iter()
@@ -1901,7 +1958,7 @@ fn passes(
         let mut two = Vec::with_capacity(2);
         for (f, behind, way) in [(sides[0], sides[1], 1.0), (sides[1], sides[0], -1.0)] {
             let face = met.on.sheet.face(f)?;
-            let Some((p, [run, left])) = across(l.edge, t, face, budget, stop)? else {
+            let Some((p, [run, left])) = across(l, t, face, budget, stop)? else {
                 return Ok(Passes::Unproved);
             };
             let path = Path {
@@ -2032,11 +2089,11 @@ fn no_deeper(
         .map(|&r| by.of(r))
         .collect();
     let mut pieces: BTreeSet<FaceId> = l.sides.into_iter().flatten().collect();
-    let own = l.edge.bounding_box().ok_or_else(defect)?;
+    let (own, [from, to]) = l.extent().ok_or_else(defect)?;
     // A straight cut's strip is to the side walked, not both: the other side's crossings are
     // not its. A walk through shallow pieces is covered by their boxes.
     // (The box of a straight edge is grown by the zone and its record on each side.)
-    let chord = l.edge.start().point().distance(l.edge.end().point());
+    let chord = from.distance(to);
     let straight = own.size().length() - chord <= 8.0 * met.reach;
     let mut band = own;
     for w in walks.iter().filter(|w| w.shallow.is_empty()) {

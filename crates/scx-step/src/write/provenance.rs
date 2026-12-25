@@ -12,7 +12,7 @@ use core::fmt;
 use std::collections::BTreeMap;
 
 use scx_brep::op::Marks;
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Debts, Owed};
 use scx_surface::NetProof;
 
 /// What starts each of the writer's lines: a reader looks for it.
@@ -76,13 +76,18 @@ impl Provenance {
 
     /// Counts a written body's edge or vertex's marks.
     pub fn mark(&mut self, m: Marks) {
-        if let Some(o) = m.sampled {
+        self.debts(m.0);
+    }
+
+    /// Counts each of `debts` in its group.
+    fn debts(&mut self, debts: Debts) {
+        for o in debts.sampled() {
             *self.sampled.entry(o).or_default() += 1;
         }
-        if let Some(o) = m.deferred {
+        for o in debts.deferred() {
             *self.deferred.entry(o).or_default() += 1;
         }
-        if let Some(o) = m.decided {
+        for o in debts.decided() {
             *self.decided.entry(o).or_default() += 1;
         }
     }
@@ -107,12 +112,7 @@ impl Provenance {
         let bound = match proof {
             NetProof::Certified { bound } | NetProof::Unproven { bound, .. } => bound,
             NetProof::Deferred { estimate, basis } => {
-                match basis {
-                    Basis::Sampled { owed } => *self.sampled.entry(owed).or_default() += 1,
-                    Basis::Deferred { owed } => *self.deferred.entry(owed).or_default() += 1,
-                    Basis::Decided { owed } => *self.decided.entry(owed).or_default() += 1,
-                    Basis::Measured | Basis::Certified(_) | Basis::Unproven(_) | Basis::Stated => {}
-                }
+                self.debts(basis.debts());
                 estimate
             }
         };
@@ -229,6 +229,7 @@ impl Provenance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::cert::Basis;
 
     /// The lines name each kind with its proofs' record words and counts, and read back to
     /// the same provenance; a net with no finite estimate counts as deferred and unbounded.
@@ -236,11 +237,13 @@ mod tests {
     fn the_lines_read_back() {
         let mut p = Provenance::default();
         assert!(p.lines().is_empty());
-        p.mark(Marks {
-            sampled: Some(Owed::RibTrace),
-            deferred: Some(Owed::PcurveEdgeGap),
-            decided: None,
-        });
+        let rib = Basis::Sampled {
+            owed: Owed::RibTrace,
+        };
+        let gap = Basis::Deferred {
+            owed: Owed::PcurveEdgeGap,
+        };
+        p.mark(Marks(rib.join(gap).debts()));
         p.net(NetProof::Deferred {
             estimate: f64::INFINITY,
             basis: Basis::Deferred {

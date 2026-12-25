@@ -327,3 +327,113 @@ fn an_apex_is_regular_only_where_its_normal_has_a_limit() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(!found[0].regular, "{found:?}");
 }
+
+/// A positive proof and the search for a counterexample have different
+/// stopping points. At x = 1 the last row is very short, not collapsed.
+/// The point bound is open and cutting the whole seam cannot change it.
+#[test]
+fn a_station_can_preclude_a_rail_proof_without_proving_a_crease() {
+    let k = || KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+    let plane = |width| {
+        let points = vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., width, 0.]];
+        NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap()
+    };
+    let test = |width, budget: &mut Budget, stop: &Stop| {
+        crate::seam_proved_within(
+            &x_axis(),
+            &over(0., 1.),
+            [&plane(1.), &plane(width)],
+            5. * PI / 180.,
+            budget,
+            stop,
+        )
+    };
+    let stop = Stop::new();
+    assert!(!test(1e-16, &mut Budget::new(500), &stop).unwrap());
+    // Both an ordinary trapezoid and an exactly collapsed, regular
+    // apex can still be proved over the entire interval.
+    for width in [0.25, 0.] {
+        assert!(test(width, &mut Budget::new(500), &stop).unwrap());
+    }
+    assert!(matches!(
+        test(1e-16, &mut Budget::new(0), &stop),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(_),
+            ..
+        })
+    ));
+    stop.set();
+    assert!(matches!(
+        test(1e-16, &mut Budget::unlimited(), &stop),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        })
+    ));
+}
+
+/// The short proof says yes exactly where the full two-sided search ends with its upper end
+/// within the limit, whichever station is the open one: a point's upper end is never lowered,
+/// so nothing the full search would prove is lost by ending early.
+#[test]
+fn a_rail_proof_is_yes_exactly_where_the_full_search_bounds_the_angle() {
+    let limit = 5. * PI / 180.;
+    let stop = Stop::new();
+    let k = || KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+    // A flat strip along the x axis, its row at the middle knot or at an end `width` wide,
+    // turned about the axis by `turn`.
+    let strip = |widths: [f64; 3], turn: f64| {
+        let (y, z) = (fmath::cos(turn), fmath::sin(turn));
+        let rows = [0., 0.5, 1.].into_iter().zip(widths);
+        let points = rows
+            .flat_map(|(x, w)| [[x, 0., 0.], [x, w * y, w * z]])
+            .collect();
+        let along = KnotVector::new(1, vec![0., 0., 0.5, 1., 1.]).unwrap();
+        NurbsSurface::new(along, k(), Net::new(3, 2, points).unwrap(), None).unwrap()
+    };
+    // the x axis cut at 0.5 where the middle row is, as an edge on that knot line would be
+    let axis = Curve::Nurbs(
+        scx_nurbs::NurbsCurve::new(
+            KnotVector::new(1, vec![0., 0., 0.5, 1., 1.]).unwrap(),
+            vec![[0., 0., 0.], [0.5, 0., 0.], [1., 0., 0.]],
+            None,
+        )
+        .unwrap()
+        .into(),
+    );
+    let flat = strip([1.; 3], PI);
+    let mut answers = [0, 0];
+    for widths in [
+        [1., 1., 1.],
+        [0.25, 1., 0.25],
+        [1., 1., 0.],
+        [1., 1., 1e-16],
+        [1e-16, 1., 1.],
+        [1., 1e-16, 1.],
+        [1., 1., 1e-9],
+    ] {
+        for turn in [0., 0.5 * limit, 0.99 * limit, 1.01 * limit, 2. * limit, 1.] {
+            let side = strip(widths, turn);
+            let sides = [&flat, &side];
+            let mut whole = Budget::new(1 << 20);
+            let full = seam_angle(
+                &axis,
+                &over(0., 1.),
+                sides,
+                Aim::Against(limit),
+                &mut whole,
+                &stop,
+            );
+            let full = matches!(full, Ok(b) if b.exceeds(limit) == Some(false));
+            let mut short = Budget::new(1 << 20);
+            let got =
+                crate::seam_proved_within(&axis, &over(0., 1.), sides, limit, &mut short, &stop);
+            let got = matches!(got, Ok(true));
+            assert_eq!(got, full, "{widths:?} turned {turn}");
+            assert!(!got || turn < limit, "{widths:?} turned {turn}: a crease");
+            assert!(short.used() <= whole.used(), "{widths:?} turned {turn}");
+            answers[usize::from(got)] += 1;
+        }
+    }
+    assert!(answers.iter().all(|&n| n > 5), "{answers:?}");
+}

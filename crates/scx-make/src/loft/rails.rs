@@ -41,7 +41,8 @@
 //!   guided points, an inverse-multiquadric field takes up the rest, solved through the curve.
 //!
 //! The loft's direction at a station is the central difference of the plain loft's middles
-//! over `1e-4` of the skin's parameter, the pin's convention. The maps move the row's control
+//! over `1e-4` of the skin's parameter, the pin's convention; a section whose middles do not
+//! part over it takes the nearest section's ([`direction_at`]). The maps move the row's control
 //! points and keep its weights, so the station keeps its form and its `u`: the rail's node
 //! on a station is the guided `u` and the crossing's parameter. MK10's loop
 //! ([`loft_guided`](super::loft_guided)) places the stations where its certificate asks.
@@ -62,6 +63,7 @@ use std::sync::{Arc, OnceLock};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::certified::gamma;
 use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
@@ -793,14 +795,7 @@ impl<'a> Railed<'a> {
         };
         let planes: Vec<Option<Vec3>> = plan.placed.iter().map(|p| Some(p.n)).collect();
         let plain = &plan.plain.surface;
-        let mut normals = section_normals(&planes, |k| {
-            let v = plan
-                .v
-                .get(k)
-                .copied()
-                .ok_or(LoftError::Refused(LoftRefusal::Guide { wire: k }))?;
-            heading(plain, &plan.v, v, k.min(plan.v.len().saturating_sub(2)))
-        })?;
+        let mut normals = section_normals(&planes, |k| direction_at(plain, &plan.v, k))?;
         let mut anchors = Vec::with_capacity(rails.len());
         let mut held = Vec::new();
         for (rail, at) in plan.crossings.iter().enumerate() {
@@ -1278,8 +1273,8 @@ fn guided_at_the_middles(
     let tiny = 1e-6 * size.max(1e-9);
     let last_span = vs.len().saturating_sub(2);
     for (k, (anchor, &v)) in anchors.iter().zip(vs).take(sections).enumerate() {
-        let row = plain.iso(ParamAxis::V, v)?;
-        let (mid, dir) = middle(plain, vs, &row, v, k.min(last_span))?;
+        let dir = direction_at(plain, vs, k)?;
+        let mid = centroid(&plain.iso(ParamAxis::V, v)?, k.min(last_span))?;
         let a = anchor.on - mid;
         if (a - dir * a.dot(dir)).length() > tiny {
             return Ok(false);
@@ -1291,7 +1286,7 @@ fn guided_at_the_middles(
 /// The middle of `row`, the row of `plain` at `v`, and the plain loft's unit direction
 /// there: the central difference of the middles over `1e-4` of the skin's parameter, `vs`
 /// the sections' parameters.
-pub(super) fn middle(
+fn middle(
     plain: &NurbsSurface<3>,
     vs: &[f64],
     row: &NurbsCurve<3>,
@@ -1303,22 +1298,85 @@ pub(super) fn middle(
 }
 
 /// The plain loft's unit direction at `v` ([`middle`]'s).
-pub(super) fn heading(
+fn heading(plain: &NurbsSurface<3>, vs: &[f64], v: f64, span: usize) -> Result<Vec3, LoftError> {
+    let [behind, ahead] = rows_beside(plain, vs, v, span)?;
+    let dir = (centroid(&ahead, span)? - centroid(&behind, span)?)
+        .normalized()
+        .ok_or(LoftError::Refused(LoftRefusal::Shrinks { span }))?;
+    Ok(dir.as_vec())
+}
+
+/// The rows of `plain` `1e-4` of the skin's parameter before and after `v`, held to its ends.
+fn rows_beside(
     plain: &NurbsSurface<3>,
     vs: &[f64],
     v: f64,
     span: usize,
-) -> Result<Vec3, LoftError> {
+) -> Result<[NurbsCurve<3>; 2], LoftError> {
     let (Some(&first), Some(&last)) = (vs.first(), vs.last()) else {
         return Err(LoftError::Refused(LoftRefusal::Shrinks { span }));
     };
     let h = 1e-4 * (last - first);
-    let ahead = centroid(&plain.iso(ParamAxis::V, (v + h).min(last))?, span)?;
-    let behind = centroid(&plain.iso(ParamAxis::V, (v - h).max(first))?, span)?;
-    let dir = (ahead - behind)
-        .normalized()
-        .ok_or(LoftError::Refused(LoftRefusal::Shrinks { span }))?;
-    Ok(dir.as_vec())
+    Ok([
+        plain.iso(ParamAxis::V, (v - h).max(first))?,
+        plain.iso(ParamAxis::V, (v + h).min(last))?,
+    ])
+}
+
+/// The way the loft runs at section `k`, for what reads a facing there: the plain loft's own
+/// direction ([`own_direction`]), else that of the nearest section that has one, the later of
+/// two as near (PF7396: a dish whose middle rises as `v^3` leaves its first section with no
+/// direction; the pin, with three or more rails, faces that section by its neighbour too).
+///
+/// # Errors
+///
+/// [`LoftRefusal::Shrinks`] where no section has a direction: the sections share one middle.
+// perf: two rows and their middles per section asked, and as many again for each neighbour
+// asked in the place of one with no direction.
+pub(super) fn direction_at(
+    plain: &NurbsSurface<3>,
+    vs: &[f64],
+    k: usize,
+) -> Result<Vec3, LoftError> {
+    let last_span = vs.len().saturating_sub(2);
+    for away in 0..vs.len() {
+        let before = k.checked_sub(away).filter(|_| away > 0);
+        for j in [Some(k + away), before].into_iter().flatten() {
+            if let Some(&v) = vs.get(j)
+                && let Some(d) = own_direction(plain, vs, v, j.min(last_span))?
+            {
+                return Ok(d);
+            }
+        }
+    }
+    Err(LoftError::Refused(LoftRefusal::Shrinks {
+        span: k.min(last_span),
+    }))
+}
+
+/// The plain loft's own unit direction at `v` ([`heading`]'s), `None` where the middles beside
+/// `v` part by so little that rounding could turn it by [`ALONG`], the bar its facings are
+/// read past.
+fn own_direction(
+    plain: &NurbsSurface<3>,
+    vs: &[f64],
+    v: f64,
+    span: usize,
+) -> Result<Option<Vec3>, LoftError> {
+    let rows = rows_beside(plain, vs, v, span)?;
+    let [behind, ahead] = &rows;
+    let step = centroid(ahead, span)? - centroid(behind, span)?;
+    // A middle is a mean of the row's points at positive weights: each of its `8 n` nodes is
+    // summed twice (above and below the bar), a point and its speed some 32 roundings.
+    let size = rows
+        .iter()
+        .flat_map(|r| r.points().iter().flatten())
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    let nodes = GAUSS_8.len() * ahead.knots().len();
+    let rounding = 2.0 * gamma(2 * nodes + 32) * size;
+    Ok((step.length() * ALONG > rounding)
+        .then(|| step.normalized().map(UnitVec3::as_vec))
+        .flatten())
 }
 
 impl Guides for Railed<'_> {
@@ -1913,12 +1971,9 @@ mod tests {
     /// #12032): a keel on an upright plane and a sheer on a level one, at 90 degrees, face along
     /// the loft whichever way the keel's plane faces; sections within 60 degrees turn the short
     /// way, even where the loft's direction reverses; a first section along the loft takes its
-    /// facing from the next section the loft decides. Where the loft has no direction at the
-    /// first section the pin takes the facing from the next section too; scx's direction is the
-    /// plain loft's difference of middles, which refuses where it has none. That refusal is
-    /// what this asserts, not that it is right: a shallow dish of four sections along four
-    /// rails, its middles rising as the cube of the way, meets it and the pin builds it
-    /// (PF7396).
+    /// facing from the next section the loft decides. The pin's case of a loft with no
+    /// direction at the first section is [`super::direction_at`]'s, before the facings are read
+    /// (`rails_carry_a_dish_whose_middle_starts_level`).
     #[test]
     fn section_normals_face_along_the_loft_and_turn_the_short_way() {
         let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);

@@ -224,6 +224,9 @@ fn read(
             Ok(PcurveFit::Exact(p)) => p,
             Ok(PcurveFit::Fitted(f)) => f.curve(),
             Err(PcurveFitError::OffSurface { .. }) => return Err(refuse(CutRefusal::OffFace(i))),
+            Err(PcurveFitError::AtAim { .. }) => {
+                return Err(unsupported(CutUnsupported::Undecided(i)));
+            }
             Err(PcurveFitError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
             Err(PcurveFitError::Stopped) => return Err(BooleanError::Cancelled),
             Err(PcurveFitError::ProceduralFace) => {

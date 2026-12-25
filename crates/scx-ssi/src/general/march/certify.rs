@@ -73,10 +73,60 @@ fn jets<const N: usize>(
         .ok()
 }
 
+/// The points and the first partials of `n` over the box `uv` ([`jets`]), as `[p, u, v]`,
+/// every piece it meets.
+pub(super) fn tangents(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Vec3<Ivl>; 3]> {
+    let j = jets::<1>(n, uv, 0)?;
+    Some([part(&j, 0, 0)?, part(&j, 1, 0)?, part(&j, 0, 1)?])
+}
+
 /// The first partials of `n` over the box `uv` ([`jets`]), every piece it meets.
 pub(super) fn firsts(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Vec3<Ivl>; 2]> {
     let j = jets::<1>(n, uv, 0)?;
     Some([part(&j, 1, 0)?, part(&j, 0, 1)?])
+}
+
+/// The first and second partials of `n` over the box `uv` ([`jets`]), as
+/// `[u, v, uu, uv, vv]`: `None` where its first partials jump in it.
+pub(super) fn seconds(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Vec3<Ivl>; 5]> {
+    let j = jets::<2>(n, uv, 1)?;
+    Some([
+        part(&j, 1, 0)?,
+        part(&j, 0, 1)?,
+        part(&j, 2, 0)?,
+        part(&j, 1, 1)?,
+        part(&j, 0, 2)?,
+    ])
+}
+
+/// A piece of a surface about a point: its place and first partials there (`[p, u, v]`), and its
+/// partials over a box (`[u, v, uu, uv, vv]`).
+pub(super) type Piece1 = ([Vec3<Ivl>; 3], [Vec3<Ivl>; 5]);
+
+/// `n` about the point `at` and over the box `uv`: as one where its first partials are
+/// continuous there ([`seconds`]), else each piece the box meets ([`rough_pieces`]) by itself,
+/// its polynomial continued over all of the box and to `at`. A full circle's net has double
+/// knots at its quarters, where the surface is smooth and its homogeneous form is not.
+pub(super) fn pieces_about(n: &NurbsSurface<3>, at: Point2, uv: [Ivl; 2]) -> Option<Vec<Piece1>> {
+    let at = [Ivl::from(at.x), Ivl::from(at.y)];
+    if let Some(over) = seconds(n, uv) {
+        return Some(vec![(tangents(n, at)?, over)]);
+    }
+    let of = |span: [usize; 2]| {
+        let p = n.partials_over_piece::<1>(span, at, About::Middle).ok()?;
+        let j = n.partials_over_piece::<2>(span, uv, About::Middle).ok()?;
+        Some((
+            [part(&p, 0, 0)?, part(&p, 1, 0)?, part(&p, 0, 1)?],
+            [
+                part(&j, 1, 0)?,
+                part(&j, 0, 1)?,
+                part(&j, 2, 0)?,
+                part(&j, 1, 1)?,
+                part(&j, 0, 2)?,
+            ],
+        ))
+    };
+    rough_pieces(n, uv)?.into_iter().map(of).collect()
 }
 
 /// One surface's first partials over a span's box and over that box widened about its
@@ -113,6 +163,48 @@ impl<'n> Firsts<'n> {
             }
         }
         jets::<1>(self.n, uv, 0)
+    }
+
+    /// The first partials over `uv` of a rational piece by the mean value theorem about the
+    /// box's middle `m`, met with `jet`'s, [`Self::over`]'s over the same box:
+    /// `S_u(q) = S_u(m) + S_uu (q - m)_u + S_uv (q - m)_v` with the second partials over the
+    /// box, and so `S_v`. The quotient encloses `S_u = (A_u - S w_u) / w` with `S` and `A_u`
+    /// apart, so its width grows as the box's length even along a ruling, where `S_u` does
+    /// not change at all; here it grows as the second partials' own change over the box.
+    /// `None` for a polynomial piece (its Taylor form has no quotient) and where the box
+    /// crosses a knot line: past the domain the end piece runs on, as [`jets`] reads it.
+    fn centred(&self, uv: [Ivl; 2], jet: &SurfaceJet<[Ivl; 3], 1>) -> Option<[Vec3<Ivl>; 2]> {
+        self.n.weights()?;
+        let one = |axis: ParamAxis, t: Ivl| {
+            let kv = self.n.knot_vector(axis);
+            let d = kv.domain();
+            let i = kv
+                .span(t.mid().clamp(d.min(), d.max()), Approach::Above)
+                .ok()?;
+            let (lo, hi) = (*kv.knots().get(i)?, *kv.knots().get(i + 1)?);
+            let held = (lo <= t.lo || lo <= d.min()) && (t.hi <= hi || hi >= d.max());
+            held.then_some(i)
+        };
+        let [u, v] = uv;
+        let span = [one(ParamAxis::U, u)?, one(ParamAxis::V, v)?];
+        let e = self.n.expansion::<2>(span, uv, About::Middle).ok()?;
+        let [mu, mv] = e.at().map(iv);
+        let (at, over) = (e.partials_over([mu, mv]).ok()?, e.partials_over(uv).ok()?);
+        let (du, dv) = (u - mu, v - mv);
+        let one = |i: usize, k: usize| {
+            let mean = part(&at, i, k)?
+                + part(&over, i + 1, k)?.map(|x| x * du)
+                + part(&over, i, k + 1)?.map(|x| x * dv);
+            let was = part(jet, i, k)?;
+            // Both hold the partial, so they meet.
+            let meet = |a: Ivl, b: Ivl| Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi));
+            Some(Vec3::new(
+                meet(mean.x, was.x),
+                meet(mean.y, was.y),
+                meet(mean.z, was.z),
+            ))
+        };
+        Some([one(1, 0)?, one(0, 1)?])
     }
 }
 
@@ -771,7 +863,11 @@ impl March<'_, '_> {
                             stuck,
                             ..s.fresh()
                         };
-                        let short = (b.p - a.p).length() <= self.res || s.depth >= MAX_DEPTH;
+                        // A span on to a stated end is not split: a vertex inside the end's disc
+                        // is on the curve that passes the end by, off the way to it.
+                        let short = (b.p - a.p).length() <= self.res
+                            || s.depth >= MAX_DEPTH
+                            || self.tied_span(&a, &b_in);
                         // A span proved against the walls splits at a wall point
                         // (`wall_vert`), chosen from where its ends lie, as its proof is.
                         let m = if short {
@@ -887,6 +983,7 @@ impl March<'_, '_> {
                 definitions,
                 walls,
                 read,
+                displaced: false,
             },
         ))
     }
@@ -1151,6 +1248,13 @@ impl March<'_, '_> {
         })
     }
 
+    /// Whether the span from `a` to `b` stays in one cell of each surface ([`Self::cell`]) as it is:
+    /// nothing in [`Self::certify`] would then cut it or limit its velocities.
+    pub(super) fn stays(&self, a: &Vert, b: &Vert) -> bool {
+        self.straddle(a, b).is_none()
+            && (0..2).all(|k| (0..2).all(|axis| self.leaves(a, b, k, axis).is_none()))
+    }
+
     /// The first surface and axis on which the span from `a` to `b` has its pcurve's extreme
     /// inside it and leaves the cell ([`Leaves::turns`]).
     fn turn(&self, a: &Vert, b: &Vert) -> Option<(usize, usize)> {
@@ -1262,6 +1366,37 @@ impl March<'_, '_> {
         (lo, hi)
     }
 
+    /// Whether the span from `a` to `b` joins a stated end to the curve that passes it by: from a
+    /// point inside the end's proved disc (a walk's last, [`March::walk`]), or over a strip proved
+    /// to hold no other curve on the way there ([`March::join_by`]).
+    pub(super) fn tied_span(&self, a: &Vert, b: &Vert) -> bool {
+        self.touch.iter().enumerate().any(|(k, t)| {
+            t.held > 0.0
+                && [(a, b), (b, a)].iter().any(|(end, from)| {
+                    end.node.is_some()
+                        && (end.p - t.point).length() <= super::NEAR * self.tol
+                        && ((from.p - t.point).length() <= t.held || {
+                            let c = Hermite::new(a.p, a.t, b.p, b.t);
+                            (self.alone.iter()).any(|(of, strip)| *of == k && strip.covers(t, c.b))
+                        })
+                })
+        })
+    }
+
+    /// The distances of such a span from the two surfaces, enclosed along its whole length;
+    /// `None` where one is not enclosed or is past the bar.
+    pub(super) fn tied_bound(&mut self, a: &Vert, b: &Vert) -> Option<[f64; 2]> {
+        let c = Hermite::new(a.p, a.t, b.p, b.t);
+        let delta = span_length(a.p, a.t, b.p, b.t);
+        let ([ua, ub], [wa, wb]) = (a.uv, b.uv);
+        let ([va, vb], [xa, xb]) = (a.vel, b.vel);
+        let pc = [bez2(ua, va, wa, xa, delta), bez2(ub, vb, wb, xb, delta)];
+        let bar = RESIDUAL * self.tol;
+        let x = self.residual(0, a, b, &pc[0], &c, delta)?;
+        let y = self.residual(1, a, b, &pc[1], &c, delta)?;
+        (x <= bar && y <= bar).then_some([x, y])
+    }
+
     /// The test of the span from `a` to `b` (module docs).
     fn span(&mut self, a: &Vert, b: &Vert, s: &Span, nodes: &[(Point3, f64)]) -> Verdict {
         if s.knots
@@ -1285,6 +1420,24 @@ impl March<'_, '_> {
             };
             bez2(ua, va, ub, vb, delta)
         });
+        // The span from a stated end to the curve that passes it by ([`Self::tied_span`]) stands for
+        // the section there, and the end's accuracy, how far off the curve passes, is no measure of
+        // it: it is judged and recorded by its own distance from both surfaces, enclosed, in either
+        // mode, as a span in a crossing strip is (below).
+        if self.tied_span(a, b) {
+            return match self.tied_bound(a, b) {
+                Some([x, y]) => Verdict::Proved(Proved {
+                    on: [x, y],
+                    dist: x.max(y),
+                    def: None,
+                    read: None,
+                }),
+                None => Verdict::Split {
+                    conceded: None,
+                    stuck: false,
+                },
+            };
+        }
         if self.rule.samples() {
             return self.sampled_span(a, b, s, &c, &pc, nodes);
         }
@@ -2046,7 +2199,7 @@ impl March<'_, '_> {
 
     /// The vertex the corrector finds on the plane across the span's middle; `None` when
     /// it finds none between `a` and `b`.
-    fn mid_vert(&mut self, a: &Vert, b: &Vert) -> Result<Option<Vert>, SsiError> {
+    pub(super) fn mid_vert(&mut self, a: &Vert, b: &Vert) -> Result<Option<Vert>, SsiError> {
         // In the pin's zone of a torus/cylinder tacnode the middle is the branch's point by
         // its closed form halfway along the cylinder's axis (`Owed::TacnodeSpan`'s site, row
         // PF5124), where the corrector, from a guess between two branches lying within the
@@ -2460,11 +2613,46 @@ impl March<'_, '_> {
         }
         let ja = fa.over(wa)?;
         let jb = fb.over(wb)?;
-        let (au, av) = (part(&ja, 1, 0)?, part(&ja, 0, 1)?);
-        let (bu, bv) = (part(&jb, 1, 0)?, part(&jb, 0, 1)?);
+        let first = |j: &SurfaceJet<[Ivl; 3], 1>| Some([part(j, 1, 0)?, part(j, 0, 1)?]);
+        let (pa, pb) = (first(&ja)?, first(&jb)?);
+        let test = Contraction { m, z, r, on, nrm };
+        if let Some(d) = test.closes(pa, pb) {
+            return Some(d);
+        }
+        // Not closed: before the span is split, the same test with a rational side's partials
+        // enclosed the narrower way, which a split does not have to buy. A straight crossing
+        // thins to one span however long it is, and at a small angle the wider form closes
+        // only on pieces of that span under a length the angle sets: 17 mm of a cylinder's
+        // net 1e-3 short of tangent took 256 of them, 1,700 mm took 65,536.
+        // perf: the second partials of each rational side, over the box and at its middle, for
+        // a span the first form leaves open; a span it closes pays nothing.
+        let (ca, cb) = (fa.centred(wa, &ja), fb.centred(wb, &jb));
+        if ca.is_none() && cb.is_none() {
+            return None;
+        }
+        test.closes(ca.unwrap_or(pa), cb.unwrap_or(pb))
+    }
+}
+
+/// The Krawczyk test's numbers that do not change with how the partials are enclosed: the
+/// mid Jacobian's inverse `m`, the residual's image `z`, the offsets' radius `r`, the
+/// residuals `on` and the normal `nrm` of the plane across the curve.
+struct Contraction {
+    m: [[f64; 4]; 4],
+    z: [f64; 4],
+    r: [f64; 4],
+    on: [f64; 2],
+    nrm: Vec3,
+}
+
+impl Contraction {
+    /// The distance to the intersection proved with the first partials `[S_u, S_v]` of each
+    /// side enclosed over the widened boxes; `None` where the test does not close.
+    fn closes(&self, [au, av]: [Vec3<Ivl>; 2], [bu, bv]: [Vec3<Ivl>; 2]) -> Option<f64> {
+        let Self { m, z, r, on, nrm } = self;
         let neg = |v: Vec3<Ivl>| v.map(|x| Ivl::new(-x.hi, -x.lo));
         let jc = [au, av, neg(bu), neg(bv)];
-        let n3 = iv3(nrm);
+        let n3 = iv3(*nrm);
         let hj = |v: Vec3<Ivl>| iv(0.5) * n3.dot(v);
         let jrows: [[Ivl; 4]; 4] = [
             jc.map(|v| v.x),
@@ -2500,7 +2688,7 @@ impl March<'_, '_> {
 /// The mid Jacobian of the Krawczyk test's four equations (module docs) in the offsets of
 /// the pcurves' points, from the columns `cols` (the first partials of `S_A`, then those of
 /// `S_B` negated) and the normal `nrm` of the plane across the curve.
-fn jacobian(cols: [Vec3; 4], nrm: Vec3) -> [[f64; 4]; 4] {
+pub(in crate::general) fn jacobian(cols: [Vec3; 4], nrm: Vec3) -> [[f64; 4]; 4] {
     let row = |r: usize| {
         cols.map(|v| match r {
             0 => v.x,
@@ -2521,7 +2709,7 @@ fn spread(m: &[[f64; 4]; 4], f: [f64; 4]) -> [f64; 4] {
 /// The Krawczyk test's radius in the offsets (module docs): twice `z`, the box form of the
 /// residual's image, plus the rounding of the uv boxes `uv` (`A`'s, then `B`'s) at their size.
 /// A test that closes proves each offset under it.
-fn radius(z: [f64; 4], uv: [[Ivl; 2]; 2]) -> [f64; 4] {
+pub(in crate::general) fn radius(z: [f64; 4], uv: [[Ivl; 2]; 2]) -> [f64; 4] {
     let scale = |b: &[Ivl; 2]| b.iter().fold(0.0_f64, |s, x| s.max(x.mag())) + 1.0;
     let [xa, xb] = uv;
     let (sa, sb) = (scale(&xa), scale(&xb));
@@ -2532,7 +2720,7 @@ fn radius(z: [f64; 4], uv: [[Ivl; 2]; 2]) -> [f64; 4] {
 }
 
 /// An upper bound of the length of `x S_u + y S_v`, the partials enclosed as `u` and `v`.
-fn reach(u: Vec3<Ivl>, v: Vec3<Ivl>, x: f64, y: f64) -> f64 {
+pub(in crate::general) fn reach(u: Vec3<Ivl>, v: Vec3<Ivl>, x: f64, y: f64) -> f64 {
     let c = |a: Ivl, b: Ivl| up(a.mag() * x + b.mag() * y);
     let (cx, cy, cz) = (c(u.x, v.x), c(u.y, v.y), c(u.z, v.z));
     up((cx * cx + cy * cy + cz * cz).sqrt())
@@ -2687,7 +2875,7 @@ fn fourth_weights(b: &[Vec2<Ivl>; 4], dl: Ivl) -> Option<FourthWeights> {
 }
 
 /// The inverse of the 4 x 4 matrix `m`, column by column ([`solve4`]).
-fn inv4(m: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
+pub(in crate::general) fn inv4(m: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
     let mut out = [[0.0; 4]; 4];
     for c in 0..4 {
         let aug: [[f64; 5]; 4] = core::array::from_fn(|r| {
@@ -2854,6 +3042,70 @@ mod tests {
         }
         let line = [r(0.2, 0.3), Ivl::from(0.15)];
         assert!(Firsts::new(&n, line, false).near.is_none());
+    }
+
+    /// The partials about the middle hold the partials at the box's points, inside a piece and
+    /// past the domain's edge, and are no wider than the quotient's. Along a cylinder's
+    /// ruling they do not widen with the box, where the quotient's do. A box across an inner
+    /// knot line has none.
+    #[test]
+    fn centred_partials_hold_the_partials_and_do_not_widen_along_a_ruling() {
+        let r = Ivl::new;
+        let n = surface();
+        for x in [
+            [r(0.2, 0.3), r(0.1, 0.2)],
+            [r(-0.01, 0.3), r(0.1, 0.39)],
+            [r(0.6, 1.01), r(0.5, 1.02)],
+        ] {
+            let f = Firsts::new(&n, x, false);
+            let wide = f.over(x).unwrap();
+            let [su, sv] = f.centred(x, &wide).unwrap();
+            for (cu, cv) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0), (0.3, 0.6)] {
+                let q = [
+                    x[0].lo + cu * (x[0].hi - x[0].lo),
+                    x[1].lo + cv * (x[1].hi - x[1].lo),
+                ];
+                let at = jets::<1>(&n, q.map(iv), 0).unwrap();
+                for (got, was, p) in [
+                    (su, part(&wide, 1, 0).unwrap(), part(&at, 1, 0).unwrap()),
+                    (sv, part(&wide, 0, 1).unwrap(), part(&at, 0, 1).unwrap()),
+                ] {
+                    for (g, w, p) in [
+                        (got.x, was.x, p.x),
+                        (got.y, was.y, p.y),
+                        (got.z, was.z, p.z),
+                    ] {
+                        assert!(g.lo <= p.mid() && p.mid() <= g.hi, "{g:?} misses {p:?}");
+                        assert!(w.lo <= g.lo && g.hi <= w.hi, "{g:?} passes {w:?}");
+                    }
+                }
+            }
+        }
+        let across = [r(0.45, 0.55), r(0.1, 0.2)];
+        let f = Firsts::new(&n, across, false);
+        assert!(f.centred(across, &f.over(across).unwrap()).is_none());
+
+        // A quarter of a cylinder of radius 11 about z, 1,700 long, as its exact net.
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let mut points = Vec::new();
+        for (x, y) in [(11.0, 0.0), (11.0, 11.0), (0.0, 11.0)] {
+            points.extend([[x, y, 0.0], [x, y, 1700.0]]);
+        }
+        let quarter = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, points).unwrap(),
+            Some(Net::new(3, 2, vec![1.0, 1.0, s, s, 1.0, 1.0]).unwrap()),
+        )
+        .unwrap();
+        let thin = [r(0.4, 0.4 + 1e-9), r(0.0, 1.0)];
+        let f = Firsts::new(&quarter, thin, false);
+        let wide = f.over(thin).unwrap();
+        let [su, _] = f.centred(thin, &wide).unwrap();
+        let w = |v: Vec3<Ivl>| (v.x.hi - v.x.lo).max(v.y.hi - v.y.lo).max(v.z.hi - v.z.lo);
+        assert!(w(part(&wide, 1, 0).unwrap()) > 100.0);
+        // The second partials are still quotients, a few lengths wide, times the box's 1e-9 in u.
+        assert!(w(su) < 10.0 * 1700.0 * 1e-9, "{:e}", w(su));
     }
 
     /// PF2601: a box crossing a knot line the surface is not twice differentiable across

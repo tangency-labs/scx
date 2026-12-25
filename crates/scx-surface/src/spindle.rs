@@ -332,7 +332,7 @@ impl Revolution {
 }
 
 /// The circle of a rational quadratic NURBS curve each of whose pieces is an exact arc of it
-/// (`None` otherwise): every interior knot doubled (so each piece is the Bezier arc of three
+/// (`None` otherwise): every interior knot and the domain's ends doubled (so each piece is the Bezier arc of three
 /// control points `P0, P1, P2`), each piece's ends on the circle, its middle point where the
 /// tangents at both ends meet, in the circle's plane, and its weight, against its ends'
 /// (`w1 / sqrt(w0 w2)`), the cosine of half the piece's angle (`r / |P1 - C|`), each within the
@@ -355,10 +355,17 @@ fn nurbs_circle(n: &scx_nurbs::NurbsCurve<3>) -> Option<GeneratorCircle> {
     {
         return None;
     }
-    // Interior knots doubled: the knots are k k k, then pairs, then k k k.
+    // Interior knots doubled, and the knot at each end of the domain too (the first and the
+    // last knot of all carry nothing). With an end's knots spread out the triple there is not its
+    // piece's Bezier polygon: the piece can leave its first point along the circle's tangent
+    // and still not be on the circle.
     let knots = n.knots();
     let inner = knots.get(3..knots.len().checked_sub(3)?)?;
-    if inner.len() != pts.len() - 3 || inner.chunks(2).any(|p| p.first() != p.last()) {
+    if inner.len() != pts.len() - 3
+        || inner.chunks(2).any(|p| p.first() != p.last())
+        || knots.get(1) != knots.get(2)
+        || knots.iter().rev().nth(1) != knots.iter().rev().nth(2)
+    {
         return None;
     }
     let (p0, p1, p2) = (*pts.first()?, *pts.get(1)?, *pts.get(2)?);
@@ -380,7 +387,12 @@ fn nurbs_circle(n: &scx_nurbs::NurbsCurve<3>) -> Option<GeneratorCircle> {
         let (w0, w1, w2) = (*ws.get(k)?, *ws.get(k + 1)?, *ws.get(k + 2)?);
         let on = |q: Point3| ((q - centre).length() - r).abs() <= tol;
         let flat = |q: Point3| (q - centre).dot(unit.as_vec()).abs() <= tol;
-        let tangent = |end: Point3| (q1 - end).dot(end - centre).abs() <= tol * (size + r);
+        // each leg is known to `tol`, whatever the distance from the origin: the product to that
+        // over the legs' own lengths
+        let tangent = |end: Point3| {
+            let (leg, out) = (q1 - end, end - centre);
+            leg.dot(out).abs() <= tol * (leg.length() + out.length())
+        };
         let reach = (q1 - centre).length();
         // The weight's rounding is the geometry's, relative to the radius.
         let cos = r / reach;

@@ -1,0 +1,48 @@
+points 1
+pin d917cbe37f
+
+point drilled
+  note The acid test's stage 4 without its thread: pads, a bore and eight more, two of them through a pad's edge. Derived volume 143330.577.
+  mode sample
+  param drilled yes
+  param notch 0.0
+  param nurbs off
+  param rounds no
+  param wall 0.0
+  pin {"area":19083.69039568915,"edges":123,"faces":56,"outcome":"valid","rank":4,"vertices":82,"volume":143330.57702504884}
+  expect match
+
+point drilled_shell
+  note Measured failure: scx refuses the closed shell with the bores (stage 6). The volume is not derived.
+  row PF7693
+  mode sample
+  param drilled yes
+  param notch 0.0
+  param nurbs off
+  param rounds no
+  param wall 1.2
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":31,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":31,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+
+point pads_shell_rounds
+  note Stages 6 and 7 without the bores: shelled closed, then the top outline rounded 0.5. Derived volume 20723.330.
+  mode sample
+  param drilled no
+  param notch 0.0
+  param nurbs off
+  param rounds yes
+  param wall 1.2
+  pin {"area":34515.12989309771,"edges":176,"faces":76,"outcome":"valid","rank":4,"vertices":116,"volume":20723.329806607733}
+  expect match
+
+point notch_1e_5
+  note The acid test's stage 5: the notch would leave a wall 1e-5 thick, thinner than the resolution, so scx refuses it by rule. Derived volume 143316.440.
+  mode sample
+  param drilled yes
+  param notch 1e-5
+  param nurbs off
+  param rounds no
+  param wall 0.0
+  pin {"area":19090.539692860693,"edges":128,"faces":58,"outcome":"valid","rank":4,"vertices":85,"volume":143316.4398581077}
+  expect refused refused thinner_than_resolution at 32 bug sub-resolution-wall-pinched-to-four-fins

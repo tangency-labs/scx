@@ -501,3 +501,114 @@ fn countersink_exports_one_cone() {
     assert!(rel(vol(&b.body), want) < 1e-9);
     sound_solid("countersunk plate", &b.body);
 }
+
+/// A block 10 x 20 x 30 mm standing on z = 0 whose upright edges at (10, 0) and (10, 20) are
+/// rounded `r`, each round written as a face of 85 degrees and one of 5 beside it, in a file that
+/// states an uncertainty of 0.01 mm.
+fn block_with_a_strip_on_two_rounds(r: f64) -> String {
+    let mut w = Synthetic::default();
+    // the outline, anticlockwise: each piece's start, and its circle's centre where an arc
+    let on = |c: [f64; 2], deg: f64| {
+        let a = deg.to_radians();
+        [c[0] + r * a.det_cos(), c[1] + r * a.det_sin()]
+    };
+    let (low, high) = ([10.0 - r, r], [10.0 - r, 20.0 - r]);
+    let outline = [
+        ([0.0, 0.0], None),
+        ([10.0 - r, 0.0], Some(low)),
+        (on(low, -5.0), Some(low)),
+        ([10.0, r], None),
+        ([10.0, 20.0 - r], Some(high)),
+        (on(high, 85.0), Some(high)),
+        ([10.0 - r, 20.0], None),
+        ([0.0, 20.0], None),
+    ];
+    let n = outline.len();
+    let up = |p: [f64; 2], z: f64| [p[0], p[1], z];
+    let rings = [0.0, 30.0].map(|z| {
+        let ends: Vec<(u64, [f64; 3])> = outline
+            .iter()
+            .map(|(p, _)| (w.vertex(up(*p, z)), up(*p, z)))
+            .collect();
+        let edges: Vec<u64> = (0..n)
+            .map(|i| {
+                let (a, b) = (ends[i], ends[(i + 1) % n]);
+                let Some(c) = outline[i].1 else {
+                    return w.line_edge(a, b);
+                };
+                let (o, d, x) = (
+                    w.point(up(c, z)),
+                    w.direction([0.0, 0.0, 1.0]),
+                    w.direction([1.0, 0.0, 0.0]),
+                );
+                let f = w.add(format_args!("AXIS2_PLACEMENT_3D('',#{o},#{d},#{x})"));
+                let k = w.add(format_args!("CIRCLE('',#{f},{r:?})"));
+                w.add(format_args!("EDGE_CURVE('',#{},#{},#{k},.T.)", a.0, b.0))
+            })
+            .collect();
+        (ends, edges)
+    });
+    let [(low_ends, low_edges), (high_ends, high_edges)] = rings;
+    let sides: Vec<u64> = (0..n)
+        .map(|i| w.line_edge(low_ends[i], high_ends[i]))
+        .collect();
+    let mut faces = Vec::new();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (p, q) = (outline[i].0, outline[j].0);
+        let surface = match outline[i].1 {
+            None => w.plane(up(p, 0.0), [q[1] - p[1], p[0] - q[0], 0.0], [0.0, 0.0, 1.0]),
+            Some(c) => {
+                let (o, d, x) = (
+                    w.point(up(c, 0.0)),
+                    w.direction([0.0, 0.0, 1.0]),
+                    w.direction([1.0, 0.0, 0.0]),
+                );
+                let f = w.add(format_args!("AXIS2_PLACEMENT_3D('',#{o},#{d},#{x})"));
+                w.add(format_args!("CYLINDRICAL_SURFACE('',#{f},{r:?})"))
+            }
+        };
+        let uses = [
+            (low_edges[i], true),
+            (sides[j], true),
+            (high_edges[i], false),
+            (sides[i], false),
+        ];
+        faces.push(w.face(&uses, surface));
+    }
+    let lid = w.plane([0.0, 0.0, 30.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let uses: Vec<(u64, bool)> = high_edges.iter().map(|&e| (e, true)).collect();
+    faces.push(w.face(&uses, lid));
+    let floor = w.plane([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    let uses: Vec<(u64, bool)> = low_edges.iter().rev().map(|&e| (e, false)).collect();
+    faces.push(w.face(&uses, floor));
+    let list: Vec<String> = faces.iter().map(|f| format!("#{f}")).collect();
+    let shell = w.add(format_args!("CLOSED_SHELL('',({}))", list.join(",")));
+    let solid = w.add(format_args!("MANIFOLD_SOLID_BREP('block',#{shell})"));
+    w.file(&[solid])
+        .replace("LENGTH_MEASURE(1.E-05)", "LENGTH_MEASURE(0.01)")
+}
+
+/// SolidCraft's `an_import_0_69_0_left_open_for_a_strip_on_each_of_two_rounds_becomes_a_solid`
+/// (`imported_strips_on_two_rounds_saved.rs`, #37990, #28748): two rounds of radius 0.01, each
+/// with a strip 0.87 um wide beside it, in a file good to 0.01. Read as SolidCraft reads (gaps
+/// closed, healed) and as it stands, all ten faces come in and close, 30 times the profile:
+/// `200 - 2 (r^2 - pi r^2 / 4)`.
+#[test]
+fn a_strip_on_each_of_two_rounds_keeps_the_solid() {
+    let r = 0.01;
+    let text = block_with_a_strip_on_two_rounds(r);
+    let want = 30.0 * (200.0 - 2.0 * (r * r - PI * r * r / 4.0));
+    let plain = ReadOptions::default().assuming_units(Units::default());
+    for (what, opts) in [
+        ("as it stands", plain),
+        ("closing gaps", plain.closing_gaps().healing()),
+    ] {
+        let imp = import_with(&text, &opts);
+        let b = the_body(&imp, SolidOrSheet::Solid, what);
+        assert_eq!(b.body.faces().count(), 10, "{what}");
+        let v = vol(&b.body);
+        assert!(rel(v, want) < 1e-9, "{what}: {v} for {want}");
+        sound_solid(what, &b.body);
+    }
+}

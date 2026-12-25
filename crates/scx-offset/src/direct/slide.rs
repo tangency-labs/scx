@@ -105,7 +105,9 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
             let v = l.direction();
             let fixed = if a { e.end() } else { e.start() };
             if a == z
-                || e.geometry().accuracy.is_some()
+                // a length inside the resolution says no more than none (row PF8011)
+                || e.accuracy()
+                    .is_some_and(|r| r.beyond(b.resolution().zone()))
                 || v.cross(n).length() > ANGLE * v.length()
                 || fixed
                     .bounding_box()?

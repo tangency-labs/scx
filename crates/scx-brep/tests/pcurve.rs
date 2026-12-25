@@ -1684,7 +1684,7 @@ fn an_edge_off_its_face_within_the_sum_is_fitted() {
         );
         (e, got)
     };
-    for off in [0.6 * zone, zone, 1.5 * zone, 1.9 * zone] {
+    for off in [0.5 * zone, 0.6 * zone, zone, 1.5 * zone, 1.9 * zone] {
         let (e, got) = written(off);
         let (_, fitted) = got.unwrap_or_else(|err| panic!("{off}: {err:?}"));
         assert_eq!(fitted.len(), 1);
@@ -1959,11 +1959,65 @@ fn a_spline_off_its_surface_between_samples_is_recorded_or_refused() {
             let got = r.acc.length().mm();
             assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
             assert!((3e-6 * (1.0 - 1e-6)..3.01e-6).contains(&got), "{got}");
+            // inside a thousandth of the zone too: past rounding it is a gap (row PF7143)
+            let r = written(s, at(3e-9)).unwrap().unwrap();
+            let got = r.acc.length().mm();
+            assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
+            assert!((3e-9 * (1.0 - 1e-5)..1e-8).contains(&got), "{got}");
             let off = written(s, at(1.0));
             assert!(
                 matches!(off, Err(PcurveWriteError::PastReach { .. })),
                 "{off:?}"
             );
+        }
+    }
+}
+
+/// A mark of no length on an edge says which proof it owes, not that it lies on its faces (row
+/// PF7143): the exact writer still records how far the spline stands off its pcurve.
+#[test]
+fn a_mark_of_no_length_does_not_make_a_use_exact() {
+    let wall = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(10.0), Sense::Forward).unwrap());
+    let a = 0.45_f64;
+    let k = 4.0 / 3.0 * fmath::tan(0.25 * a);
+    let (s, c) = fmath::sin_cos(a);
+    let ends = [[10.0, 0.0, 0.0], [10.0 * c, 10.0 * s, 3.0]];
+    let arc = spline(
+        3,
+        vec![
+            ends[0],
+            [10.0, 10.0 * k, 1.0],
+            [10.0 * (c + k * s), 10.0 * (s - k * c), 2.0],
+            ends[1],
+        ],
+    );
+    let off = (0..=1000)
+        .map(|i| {
+            let p = arc.point(f64::from(i) / 1000.0);
+            (fmath::hypot(p.x, p.y) - 10.0).abs()
+        })
+        .fold(0.0, f64::max);
+    for basis in [
+        Basis::Sampled {
+            owed: Owed::NurbsEdgeFoot,
+        },
+        Basis::Decided {
+            owed: Owed::CoincidenceCheck,
+        },
+    ] {
+        let (mut d, _) = solid();
+        let v = ends.map(|[x, y, z]| vertex(&mut d, Point3::new(x, y, z)));
+        let e = edge(&mut d, arc.clone(), span(0.0, 1.0), v);
+        d.edge_mut(e).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::ZERO,
+            basis,
+        }));
+        let recs = d
+            .exact_loops(&wall, &[vec![(e, FWD), (e, REV)]], &doc())
+            .unwrap();
+        for u in &recs[0].uses {
+            let got = u.bound.as_ref().unwrap().acc.length().mm();
+            assert!((off..=1e-5).contains(&got), "{got:e}, off by {off:e}");
         }
     }
 }
@@ -2729,6 +2783,80 @@ fn a_circle_off_a_cone_is_not_taken_for_its_parallel() {
     }
 }
 
+/// A quarter of the unit sphere, pole to pole, whose first side is a circle that starts at the
+/// south pole and ends `d` = 1.6e-5 beside the north one: past the zone (1e-5), within the sum
+/// (2e-5), so near enough to stand for the meridian at `u = 0`. It ends a quarter turn round
+/// the pole from that meridian, and its vertex there decides the form:
+///
+/// - with no record the vertex stands clear of the pole. The other side leaves it along the
+///   meridian at a quarter turn, so the circle must end there too: it is fitted;
+/// - recorded 1.7e-5 it reaches the pole. A collapsed edge makes the quarter turn, so the
+///   circle must end on the pole: it is the meridian, where a fit would stop short.
+#[test]
+fn a_circle_beside_a_pole_is_the_meridian_only_where_its_vertex_reaches_the_pole() {
+    let (d, half_turn) = (1.6e-5, core::f64::consts::PI);
+    let ball = Surface::Sphere(Sphere::new(Frame::WORLD, mm(1.0), FWD).unwrap());
+    let south = Point3::new(0.0, 0.0, -1.0);
+    let end = Point3::new(0.0, fmath::sin(d), fmath::cos(d));
+    // The circle whose diameter runs from the south pole to the end, by way of +x.
+    let half = (south - end) * 0.5;
+    let beside = Curve::Circle(
+        Circle::new(
+            Frame::new(end + half, half.cross(Vec3::X), half).unwrap(),
+            mm(half.length()),
+            FWD,
+        )
+        .unwrap(),
+    );
+    assert!((beside.point(0.0) - south).length() < 1e-15);
+    assert!((beside.point(half_turn) - end).length() < 1e-15);
+    assert!(beside.point(FRAC_PI_2).x > 0.9);
+    let side = mer_at(Frame::WORLD, FRAC_PI_2);
+    for merged in [false, true] {
+        let (mut dr, _) = solid();
+        let bottom = vertex(&mut dr, south);
+        let mut top = VertexRecord::new(end);
+        if merged {
+            top.accuracy = Accuracy::new(mm(1.7e-5)).map(|acc| {
+                let basis = Basis::Measured;
+                Arc::new(Recorded { acc, basis })
+            });
+        }
+        let top = dr.add_vertex(top).unwrap();
+        let first = edge(&mut dr, beside.clone(), span(0.0, half_turn), [bottom, top]);
+        let to = if merged { FRAC_PI_2 } else { FRAC_PI_2 - d };
+        let up = edge(&mut dr, side.clone(), span(-FRAC_PI_2, to), [bottom, top]);
+        let mut turn = |v| {
+            dr.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+                .unwrap()
+        };
+        let mut uses = vec![(turn(bottom), FWD), (up, FWD)];
+        if merged {
+            uses.push((turn(top), FWD));
+        }
+        uses.push((first, REV));
+        let (_, fitted) = dr
+            .fitted_loops(
+                &ball,
+                &[uses],
+                &[],
+                &doc(),
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|err| panic!("merged {merged}: {err:?}"));
+        let f = *fitted
+            .iter()
+            .find(|f| f.edge == first)
+            .unwrap_or_else(|| panic!("merged {merged}: {fitted:?}"));
+        // The meridian is an exact form, no fits, and stands `d` off the circle at its end; a
+        // fit follows the circle.
+        assert_eq!(f.fits == 0, merged, "{f:?}");
+        assert_eq!(f.bound >= d * (1.0 - 1e-6), merged, "{f:?}");
+    }
+}
+
 /// Half a cone round its apex: the face between two rulings half a turn apart, its base
 /// arc and its apex's collapsed edge. The pole pass runs half a turn, which rounds to a whole
 /// period either way ([`f64::round`] of a half): where its side of the pole's line was read
@@ -3457,6 +3585,50 @@ fn a_gap_far_inside_the_zone_is_covered_on_every_basis() {
             let got = r.acc.length().mm();
             assert!((off * (1.0 - 1e-6)..1.5 * off).contains(&got), "{got:e}");
             assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
+        }
+    }
+}
+
+/// A spline 5e-6 outside its cylinder at one end and on it at the other, its edge certified to
+/// 2e-12, as an edge is that was proved on the wall it had before this one (PF8506): its pcurve is
+/// its image through the cylinder's chart, and the use states the gap there. A record that holds
+/// here is kept as it is.
+#[test]
+fn a_record_of_another_wall_is_not_the_chart_images_gap() {
+    let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(10.0), Sense::Forward).unwrap());
+    let points = [0.0, 1.0, 2.0, 3.0].map(|i| {
+        let (r, turn) = (10.0 + 5e-6 * (1.0 - i / 3.0), 1e-4 * i);
+        [r * fmath::cos(turn), r * fmath::sin(turn), 1e-4 * i]
+    });
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let c = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+    ));
+    let off = (0..=64).fold(0.0_f64, |far, i| {
+        let p = c.point(f64::from(i) / 64.0);
+        far.max((fmath::hypot(p.x, p.y) - 10.0).abs())
+    });
+    assert!((4.9e-6..5.1e-6).contains(&off), "{off:e}");
+    for (stated, holds) in [(2e-12, false), (5.5e-6, true)] {
+        let edge = Recorded {
+            acc: Accuracy::new(mm(stated)).unwrap(),
+            basis: Basis::Certified(Cert {
+                claim: Claim::CurveToIntersection,
+                bound: mm(stated),
+                method: Method::Krawczyk,
+                reads: Reads::NONE,
+            }),
+        };
+        let w = there_and_back(&s, &c, Some(edge), false);
+        for u in w.records.iter().flat_map(|l| &l.uses) {
+            let r = u.bound.as_ref().unwrap();
+            let got = r.acc.length().mm();
+            assert!(
+                (off - 1e-13..1.2 * off).contains(&got),
+                "{stated:e}: {got:e}"
+            );
+            assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
+            assert!(!holds || got == stated, "{got:e}");
         }
     }
 }

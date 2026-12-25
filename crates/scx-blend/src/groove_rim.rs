@@ -18,19 +18,200 @@
 //! where `|q + r n - s| = R + r`, so `r = (|q - s|^2 - R^2) / (2 (R - (q - s).n))`; the least
 //! over the rim's corners.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
-use scx_num::budget::{Budget, Stop};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
+use scx_curve::Curve2;
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::AXIS_TOLERANCE;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::chain::Chain;
 use crate::groove_net::Flat;
-use crate::{Bend, BlendAsk, Plan, Planned, TraceError};
+use crate::{Bend, BlendAsk, InsertError, Plan, Planned, TraceError};
+
+/// An edge between the two pieces of an outer face the wall's seam cuts ([`Groove::joints`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Joint {
+    pub(crate) edge: EdgeId,
+    /// The pieces, each with where the edge runs on it.
+    pub(crate) sides: [(FaceId, Stand); 2],
+}
+
+impl Joint {
+    pub(crate) fn faces(&self) -> [FaceId; 2] {
+        self.sides.map(|s| s.0)
+    }
+
+    /// Where the edge runs on the piece `f`.
+    pub(crate) fn on(&self, f: FaceId) -> Option<Stand> {
+        self.sides.iter().find(|s| s.0 == f).map(|s| s.1)
+    }
+}
+
+/// Where a [`Joint`]'s edge runs on one piece: the parameter line `axis` = `at`, the piece on
+/// the side `above` it or below.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stand {
+    pub(crate) axis: ParamAxis,
+    pub(crate) at: f64,
+    pub(crate) above: bool,
+}
+
+impl Stand {
+    /// The parameter line the pcurve `curve` runs along over all of `interval` on `surface`, no
+    /// point of it farther than `off` from the line's (the pcurve's enclosure across the line,
+    /// by the most the surface moves there per unit), the face's box `fbox` to one side of it as
+    /// closely, by the most the surface moves over what the box has past the line. `None` where the pcurve bends or leans off both parameters' lines, or the face
+    /// is on both sides.
+    fn of(
+        curve: &Curve2,
+        interval: Extent1d,
+        fbox: Extent2d,
+        surface: &Surface,
+        off: f64,
+    ) -> Option<Self> {
+        let across = [ParamAxis::U, ParamAxis::V].map(|axis| {
+            across(curve, interval, surface, axis, None).filter(|(x, by)| (x.hi - x.lo) * by <= off)
+        });
+        let mid = curve.point(interval.mid());
+        let (axis, at, [lo, hi]) = match across {
+            [Some(_), None] => (ParamAxis::U, mid.x, [fbox.x_min(), fbox.x_max()]),
+            [None, Some(_)] => (ParamAxis::V, mid.y, [fbox.y_min(), fbox.y_max()]),
+            _ => return None,
+        };
+        // a blend's face is carried on across its section alone, along its `u` lines
+        if matches!(surface, Surface::Procedural(_)) && axis == ParamAxis::V {
+            return None;
+        }
+        // whether the face has nothing farther than `off` past the line, on to `end`
+        let clear = |end: f64, past: f64| {
+            let (x, y) = match axis {
+                ParamAxis::U => ([at.min(end), at.max(end)], [fbox.y_min(), fbox.y_max()]),
+                ParamAxis::V => ([fbox.x_min(), fbox.x_max()], [at.min(end), at.max(end)]),
+            };
+            past <= 0.0
+                || Extent2d::from_bounds(x[0], y[0], x[1], y[1])
+                    .and_then(|over| speed(surface, over, axis))
+                    .is_some_and(|by| past * by <= off)
+        };
+        let sides = [clear(lo, at - lo), clear(hi, hi - at)];
+        (sides[0] != sides[1]).then_some(Self {
+            axis,
+            at,
+            above: sides[0],
+        })
+    }
+
+    /// Whether the pcurve `curve` runs along this line over all of `interval` on `surface`,
+    /// within `off`: by the most the surface moves from the pcurve on to the line, which the
+    /// pcurve's own box need not reach.
+    pub(crate) fn holds(
+        &self,
+        curve: &Curve2,
+        interval: Extent1d,
+        surface: &Surface,
+        off: f64,
+    ) -> bool {
+        across(curve, interval, surface, self.axis, Some(self.at))
+            .is_some_and(|(x, by)| (x.hi - self.at).max(self.at - x.lo) * by <= off)
+    }
+
+    /// `over` cut at the line, to the piece's side of it.
+    pub(crate) fn keep(&self, over: Extent2d) -> Option<Extent2d> {
+        let (mut x, mut y) = ((over.x_min(), over.x_max()), (over.y_min(), over.y_max()));
+        let cut = match self.axis {
+            ParamAxis::U => &mut x,
+            ParamAxis::V => &mut y,
+        };
+        if self.above {
+            cut.0 = self.at;
+        } else {
+            cut.1 = self.at;
+        }
+        Extent2d::from_bounds(x.0, y.0, x.1, y.1)
+    }
+}
+
+/// The parameter `axis` over all of `curve` on `interval`, enclosed, and the most a point of
+/// `surface` moves per unit of it, there and on the way to the parameter `to`.
+fn across(
+    curve: &Curve2,
+    interval: Extent1d,
+    surface: &Surface,
+    axis: ParamAxis,
+    to: Option<f64>,
+) -> Option<(Ivl, f64)> {
+    let hull = curve.enclose_over(interval.min(), interval.max());
+    let (mut x, mut y) = ([hull.x.lo, hull.x.hi], [hull.y.lo, hull.y.hi]);
+    if let Some(to) = to {
+        let along = match axis {
+            ParamAxis::U => &mut x,
+            ParamAxis::V => &mut y,
+        };
+        *along = [along[0].min(to), along[1].max(to)];
+    }
+    let by = speed(
+        surface,
+        Extent2d::from_bounds(x[0], y[0], x[1], y[1])?,
+        axis,
+    )?;
+    let on = match axis {
+        ParamAxis::U => hull.x,
+        ParamAxis::V => hull.y,
+    };
+    (by > 0.0).then_some((on, by))
+}
+
+/// The most a point of `surface` moves per unit of the parameter `axis`, over all of `over`.
+fn speed(surface: &Surface, over: Extent2d, axis: ParamAxis) -> Option<f64> {
+    // a blend's face is its net, on the same parameters
+    let net = match surface {
+        Surface::Procedural(p) => {
+            p.exact_net()?;
+            Some(Surface::Nurbs(std::sync::Arc::clone(p.shared_net())))
+        }
+        _ => None,
+    };
+    let jet = net.as_ref().unwrap_or(surface).jet1_over(over)?;
+    let d = match axis {
+        ParamAxis::U => jet.su,
+        ParamAxis::V => jet.sv,
+    };
+    let by = d.dot(d).hi.sqrt().next_up();
+    by.is_finite().then_some(by)
+}
+
+/// Whether the two faces at `edge` are proved to meet within `off` and one tangent plane, to
+/// [`TANGENT`](crate::touching_faces::TANGENT), all along it.
+fn smooth_along(
+    body: &Brep,
+    edge: EdgeId,
+    off: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let within = scx_bodyq::JoinTolerances {
+        gap: scx_num::units::Length::from_mm(off),
+        angle: crate::touching_faces::TANGENT,
+        // no bound on the curvature is asked
+        curvature: 1.0 / off,
+    };
+    match scx_bodyq::join(body, edge, &within, budget, stop) {
+        Ok(j) => Ok(j.tangent()),
+        Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+            Err(InsertError::Exhausted(Exhausted { limit }))
+        }
+        Err(scx_bodyq::BodyqError::Cancelled) => Err(InsertError::Stopped),
+        Err(_) => Ok(false),
+    }
+}
 
 /// The groove's two faces at a turned edge: its wall, a torus about the axis, and the ball in
 /// it, a sphere centred on the axis.
@@ -182,6 +363,7 @@ impl Groove {
         &self,
         body: &Brep,
         flats: &BTreeMap<FaceId, Flat>,
+        joints: &BTreeMap<VertexId, Joint>,
         tol: f64,
         to: impl Fn(Point3) -> Option<f64>,
     ) -> Option<(f64, Point3)> {
@@ -190,7 +372,7 @@ impl Groove {
             let e = body.edge(u.record().edge)?;
             for v in [e.start(), e.end()] {
                 let q = v.point();
-                if !self.off_ball(q, tol) || !self.beside(q) || !self.corner(v, flats) {
+                if !self.off_ball(q, tol) || !self.beside(q) || !self.corner(v, flats, joints) {
                     continue;
                 }
                 if let Some(r) = to(q)
@@ -244,9 +426,97 @@ impl Groove {
         (q - self.centre).dot(self.axis) * self.up > 0.0
     }
 
+    /// The [`Joint`]s of the rim beside the edge rounded, by the vertices where the wall's own seam
+    /// ends on it.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    // perf: PF7079: only where the wall's seam ends at an edge between two faces neither of them
+    // flat: one continuity proof of that edge (G1), and the enclosures of its two pcurves.
+    // Chamfer 0.2 cut at the seam, round 1.2 rolled past: 12M instructions of 2.43G under Sample
+    // and Prove alike; the refusal at 1.4, 17M -> 28M
+    pub(crate) fn joints(
+        &self,
+        body: &Brep,
+        flats: &BTreeMap<FaceId, Flat>,
+        off: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BTreeMap<VertexId, Joint>, InsertError> {
+        let mut out = BTreeMap::new();
+        let ends = body
+            .face(self.face)
+            .into_iter()
+            .flat_map(scx_brep::Face::uses)
+            .flat_map(|u| [u.edge().start(), u.edge().end()])
+            .filter(|v| self.beside(v.point()));
+        let mut read = BTreeSet::new();
+        for v in ends {
+            if !read.insert(v.id()) {
+                continue;
+            }
+            let Some(joint) = self.joint(v, flats, off) else {
+                continue;
+            };
+            if smooth_along(body, joint.edge, off, budget, stop)? {
+                out.insert(v.id(), joint);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The edge between two outer faces that the wall's own seam cut one face into, by the
+    /// vertex `v` where the seam ends on the rim (a rim's chamfer, cut there; row `PF7079`): on
+    /// each face the edge is one parameter line all along, within `off`, the face to one side of
+    /// it ([`Stand`]). `None` where `v` is no such point. Whether the faces are smooth across it
+    /// is [`smooth_along`]'s.
+    fn joint(
+        &self,
+        v: scx_brep::Vertex<'_>,
+        flats: &BTreeMap<FaceId, Flat>,
+        off: f64,
+    ) -> Option<Joint> {
+        let on_wall = |f: FaceId| f == self.face;
+        let seam =
+            |e: &scx_brep::Edge<'_>| e.fins().count() == 2 && e.fins().all(|f| on_wall(f.face));
+        if !v.edges().any(|e| seam(&e)) {
+            return None;
+        }
+        let mut between = v.edges().filter(|e| !e.fins().any(|f| on_wall(f.face)));
+        let (edge, None) = (between.next()?, between.next()) else {
+            return None;
+        };
+        let stand = |u: scx_brep::Use<'_>| {
+            let face = u.face();
+            if flats.contains_key(&face.id()) {
+                return None;
+            }
+            let UseGeom::Pcurve { curve, interval } = &u.record().geom else {
+                return None;
+            };
+            let stand = Stand::of(curve, *interval, face.uv_box()?, face.surface(), off)?;
+            Some((face.id(), stand))
+        };
+        let uses: Vec<_> = edge.uses().map(stand).collect::<Option<_>>()?;
+        let mut sides: [(FaceId, Stand); 2] = uses.try_into().ok()?;
+        // by the faces, not by the order of the edge's fins
+        sides.sort_by_key(|s| s.0);
+        (sides[0].0 != sides[1].0).then_some(Joint {
+            edge: edge.id(),
+            sides,
+        })
+    }
+
     /// Whether two or more faces other than the wall meet at `v`, the rounds of one flat
-    /// face's rim taken as one.
-    fn corner(&self, v: scx_brep::Vertex<'_>, flats: &BTreeMap<FaceId, Flat>) -> bool {
+    /// face's rim taken as one, and the two pieces of a face the wall's seam cuts (`joints`,
+    /// [`Self::joints`]).
+    fn corner(
+        &self,
+        v: scx_brep::Vertex<'_>,
+        flats: &BTreeMap<FaceId, Flat>,
+        joints: &BTreeMap<VertexId, Joint>,
+    ) -> bool {
         let mut others: Vec<FaceId> = v
             .edges()
             .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
@@ -255,7 +525,7 @@ impl Groove {
             .collect();
         others.sort_unstable();
         others.dedup();
-        others.len() > 1
+        others.len() > 1 && !joints.contains_key(&v.id())
     }
 }
 
@@ -313,7 +583,149 @@ pub(crate) fn takes(body: &Brep, plan: &Plan, tol: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_curve::Line2;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Cylinder;
+
     use super::*;
+
+    /// The parameter line an edge runs along on a piece, read over all of it (row PF7079, t2
+    /// 1230J), on a cylinder of radius 2: a mm along its axis is one of `v`, and one of `u` is at
+    /// most two of them. A line of either parameter is one, the face on the side of it its box is
+    /// on. The bent trim `u = v^2 / 8` meets both ends' lines, and its ends' and middle's
+    /// directions pass a test at the vertex; it is none, and nor is a leaning line, nor a line
+    /// with the face on both sides.
+    #[test]
+    fn a_line_of_the_piece_is_read_all_along_the_edge() {
+        let on = Surface::Cylinder(
+            Cylinder::new(
+                Frame::WORLD,
+                Length::from_mm(2.0),
+                scx_num::frame::Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let line = |p: [f64; 2], d: [f64; 2]| {
+            let at = Point2::new(p[0], p[1]);
+            Curve2::Line(Line2::new(at, Vec2::new(d[0], d[1])).unwrap())
+        };
+        let fbox = |x: [f64; 2], y: [f64; 2]| Extent2d::from_bounds(x[0], y[0], x[1], y[1]);
+        let of = |c: &Curve2, x: [f64; 2], y: [f64; 2]| {
+            Stand::of(c, whole, fbox(x, y).unwrap(), &on, 1e-6)
+        };
+        let stand = |axis, at, above| Some(Stand { axis, at, above });
+        let up = line([0.5, 0.0], [0.0, 1.0]);
+        let along = line([0.0, 0.5], [1.0, 0.0]);
+        let (u, v) = (ParamAxis::U, ParamAxis::V);
+        assert_eq!(of(&up, [0.5, 0.9], [0.0, 1.0]), stand(u, 0.5, true));
+        assert_eq!(of(&up, [0.1, 0.5], [0.0, 1.0]), stand(u, 0.5, false));
+        assert_eq!(of(&along, [0.0, 1.0], [0.5, 0.9]), stand(v, 0.5, true));
+        assert_eq!(of(&along, [0.0, 1.0], [0.1, 0.5]), stand(v, 0.5, false));
+        assert_eq!(of(&up, [0.1, 0.9], [0.0, 1.0]), None);
+        assert_eq!(
+            of(&line([0.5, 0.0], [0.01, 1.0]), [0.5, 0.9], [0.0, 1.0]),
+            None
+        );
+        let bent = |a: f64| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0, 0.0], [0.0, 0.5], [a, 1.0]];
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+        };
+        assert_eq!(of(&bent(0.125), [0.0, 0.9], [0.0, 1.0]), None);
+        assert_eq!(of(&bent(0.0), [0.0, 0.9], [0.0, 1.0]), stand(u, 0.0, true));
+        let at = Stand {
+            axis: u,
+            at: 0.0,
+            above: true,
+        };
+        assert!(at.holds(&bent(0.0), whole, &on, 1e-6));
+        assert!(!at.holds(&bent(0.125), whole, &on, 1e-6));
+        assert!(!at.holds(&up, whole, &on, 1e-6));
+        let over = fbox([-1.0, 1.0], [-1.0, 1.0]).unwrap();
+        assert_eq!(at.keep(over), fbox([0.0, 1.0], [-1.0, 1.0]));
+        let below = Stand {
+            axis: v,
+            at: 0.5,
+            above: false,
+        };
+        assert_eq!(below.keep(over), fbox([-1.0, 1.0], [-1.0, 0.5]));
+    }
+
+    /// t2 1246V: on the net `(u^2 + 1e-6 u, v, 0)` the speed across `u = 0` is 1e-6 and the
+    /// whole square is 1 wide: the distance to a line, and what a face has past one, are
+    /// measured by the speed all the way there, not beside the pcurve. In either parameter.
+    #[test]
+    fn the_way_to_a_line_is_measured_by_the_speed_all_along_it() {
+        const SLOW: f64 = 1e-6;
+        const OFF: f64 = 1e-5;
+        let ends = |d: usize| {
+            let knots = [vec![0.0; d + 1], vec![1.0; d + 1]].concat();
+            KnotVector::new(d, knots).unwrap()
+        };
+        // `t^2 + SLOW t` on its three poles
+        let slow = [0.0, 0.5 * SLOW, 1.0 + SLOW];
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let swap = axis == ParamAxis::V;
+            let net = if swap {
+                let poles = [0.0, 1.0].iter();
+                let poles = poles.flat_map(|&u| slow.map(|x| [x, u, 0.0])).collect();
+                NurbsSurface::new(ends(1), ends(2), Net::new(2, 3, poles).unwrap(), None)
+            } else {
+                let poles = slow.iter();
+                let poles = poles
+                    .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
+                    .collect();
+                NurbsSurface::new(ends(2), ends(1), Net::new(3, 2, poles).unwrap(), None)
+            };
+            let on = Surface::Nurbs(Arc::new(net.unwrap()));
+            // the line at `t` across the slow parameter
+            let line = |t: f64| {
+                let (at, d) = if swap {
+                    ([0.0, t], [1.0, 0.0])
+                } else {
+                    ([t, 0.0], [0.0, 1.0])
+                };
+                let at = Point2::new(at[0], at[1]);
+                Curve2::Line(Line2::new(at, Vec2::new(d[0], d[1])).unwrap())
+            };
+            let stand = |at: f64| Stand {
+                axis,
+                at,
+                above: false,
+            };
+            let holds = |at: f64, t: f64| stand(at).holds(&line(t), whole, &on, OFF);
+            assert!(!holds(1.0, 0.0), "1.000001 mm off, {axis:?}");
+            assert!(!holds(0.0, 1.0), "{axis:?}");
+            assert!(!holds(0.01, 0.0), "1e-4 off, {axis:?}");
+            assert!(holds(0.001, 0.0), "1e-6 off, {axis:?}");
+            assert!(holds(1.0, 1.0), "{axis:?}");
+            let of = |lo: f64, hi: f64| {
+                let fbox = if swap {
+                    Extent2d::from_bounds(0.0, lo, 1.0, hi)
+                } else {
+                    Extent2d::from_bounds(lo, 0.0, hi, 1.0)
+                };
+                Stand::of(&line(0.0), whole, fbox.unwrap(), &on, OFF)
+            };
+            let above = Stand {
+                axis,
+                at: 0.0,
+                above: true,
+            };
+            assert_eq!(of(0.0, 1.0), Some(above), "the face is 1 mm wide, {axis:?}");
+            assert_eq!(of(0.0, 0.001), None, "1e-6 wide, no side known, {axis:?}");
+        }
+    }
 
     /// The groove 12/5 with a sphere R 10 whose centre is `d` off the axis.
     fn groove(d: f64) -> Groove {

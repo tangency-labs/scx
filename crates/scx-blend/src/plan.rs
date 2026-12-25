@@ -224,6 +224,10 @@ pub struct Corner {
     /// is mitred across the one sharp edge, and the seam is re-ended where the rails meet it.
     /// Kept as a side edge where it is the only one (a teardrop prism's tip: the crease itself).
     turn_seams: Vec<EdgeId>,
+    /// At a [`CornerKind::Turn`] across one of [`Corner::turn_seams`]: whether its rib is the
+    /// line on both rounds ([`crate::turn::slight`], row `PF7802`). Decided once, here, as the
+    /// two rounds' rails may then reach the split as far apart as the pin's corner tolerance.
+    slight: bool,
     /// At an [`EndKind::OnEndFace`] end of one round: an edge not asked continues the round's
     /// tangentially along one of its faces, the round run on past the vertex running out of
     /// the part there ([`runs_on_past`]; [`at_smooth`] took every one that keeps it): the
@@ -275,6 +279,11 @@ impl Corner {
     /// [`Corner::others`] (the field's docs): re-ended with them.
     pub(crate) fn turn_seams(&self) -> &[EdgeId] {
         &self.turn_seams
+    }
+
+    /// Whether the turn is [`crate::turn::slight`]'s (the field's docs).
+    pub(crate) const fn slight(&self) -> bool {
+        self.slight
     }
 
     /// Whether the side edge of `support` at an end between two end faces bends as the
@@ -573,6 +582,12 @@ impl Planned {
         out
     }
 
+    /// Each run that meets the next link at a smooth seam's crossing with no piece between,
+    /// and that crossing.
+    pub(crate) fn joined(&self) -> &[(usize, Crossing)] {
+        &self.joined
+    }
+
     /// The chain's roll-ons past smooth seams (row `BL47b`).
     pub(crate) fn seams(&self) -> &[Seam] {
         &self.seams
@@ -778,6 +793,7 @@ fn roll_on(
         swing,
         beyond: None,
         cut: None,
+        owed: l.owed_along(),
     };
     // a piece to the run's own end, traced with the plan ([`onto_ends`]): its cap is cut on it
     if let Some(traced) = to_end {
@@ -1260,6 +1276,7 @@ fn onto_ends(
             swing: 0.0,
             beyond: end_reach(body, run, vertex, &l, scale),
             cut: end_cut(body, run, vertex, rims),
+            owed: l.owed_along(),
         };
         // the gate above holds: the ball rolls on over the seam, and a piece the march does
         // not build is refused by name, as a join's is
@@ -1328,6 +1345,7 @@ fn read_onto_ends(
             swing: 0.0,
             beyond: end_reach(body, run, vertex, l, scale),
             cut: end_cut(body, run, vertex, rims),
+            owed: l.owed_along(),
         };
         if let Some(piece) =
             crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop)
@@ -1790,7 +1808,8 @@ fn stall_capped(body: &Brep, run: &Run, ls: &[Leave], end: usize, v: VertexId) -
 /// before the corners are built; scx's decision site `StallFit` names a stalled trace by it,
 /// [`crate::insert::ends_past_side_before_trace`]). The pin sizes that End before it caps
 /// anything, so a stall such a fit names is not settled by the End's cap ([`stall_capped`]):
-/// it is refused, and named, as the stall it is (pt-2ed1184276428415).
+/// it is refused, and named, as the stall it is (pt-2ed1184276428415, until row PF7410 left
+/// its link's end undecided before any march).
 ///
 /// perf: the fit is read only for a stall [`stall_capped`] would settle; F21's two (not
 /// measured apart).
@@ -2590,6 +2609,7 @@ fn back_on(
             swing: 0.0,
             beyond: None,
             cut: None,
+            owed: l.owed_along(),
         };
         if roll_on_next(body, t.runs(), k, at).is_some() {
             return Ok(Backed::Not);
@@ -2687,6 +2707,7 @@ fn onto_links(
                 swing: 0.0,
                 beyond: None,
                 cut: None,
+                owed: l.owed_along(),
             };
             roll_on_next(body, t.runs(), k, at).is_some()
         })
@@ -2759,6 +2780,7 @@ fn joins_read(
                     swing: 0.0,
                     beyond: None,
                     cut: None,
+                    owed: l.owed_along(),
                 };
                 roll_on_next(body, t.runs(), k, at).is_some()
             })
@@ -2805,6 +2827,9 @@ pub struct Plan {
     /// Row `PF6638`: what held back the plan across seams this one was kept over
     /// (`insert.rs` `across_seams`).
     seams_held: Option<crate::overflow::SeamsHeld>,
+    /// Row `PF7782`: whether the lone round keeps the far edge, where the sampled arm of
+    /// [`scx_num::cert::DecisionSite::NetOwnPlane`] decided it.
+    net_sampled: Option<bool>,
     /// Row `PF7628`: the ends that meet a chamfer of another pass ([`Earlier::ends`]).
     meets: Vec<(EdgeId, VertexId)>,
     /// Row `PF7319`: the proof owed where a run's smooth crossings, or its stall past an End's
@@ -3025,6 +3050,18 @@ impl Plan {
         self
     }
 
+    /// Row `PF7782`: this plan with what the points tried on a net decided, so that the site is
+    /// asked once a blend.
+    pub(crate) const fn with_net_sampled(mut self, kept: Option<bool>) -> Self {
+        self.net_sampled = kept;
+        self
+    }
+
+    /// Row `PF7782`: what the points tried on a net decided ([`Self::with_net_sampled`]).
+    pub(crate) const fn net_sampled(&self) -> Option<bool> {
+        self.net_sampled
+    }
+
     /// Row `PF6638`: what held back the plan across seams ([`Self::kept_over`]).
     pub(crate) const fn seams_held(&self) -> Option<crate::overflow::SeamsHeld> {
         self.seams_held
@@ -3073,6 +3110,7 @@ pub fn plan(
         None,
         (Earlier::default(), &[]),
         Proofs::Prove,
+        false,
     )
     .0
 }
@@ -3103,6 +3141,38 @@ pub fn plan_under(
         None,
         (Earlier::default(), &[]),
         proofs,
+        false,
+    )
+    .0
+}
+
+/// [`plan_under`] for an operation, with whether it promotes geometry
+/// ([`scx_brep::op::Cx::promotes`]): only then is a wall revolved from an arc read as the
+/// spindle torus it is ([`Support::on_spindle`](scx_surface::blend::Support::on_spindle), row
+/// `PF7124`). The plans with no operation ([`plan`], [`plan_under`], [`plan_across_seams`])
+/// have no such setting and do not.
+pub(crate) fn plan_as(
+    body: &Brep,
+    asks: &[BlendAsk],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+    proofs: Proofs,
+    promotes: bool,
+) -> Result<Plan, PlanError> {
+    plan_ends(
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        RunOut::No,
+        false,
+        TracePast::No,
+        None,
+        (Earlier::default(), &[]),
+        proofs,
+        promotes,
     )
     .0
 }
@@ -3123,6 +3193,7 @@ pub(crate) fn plan_after(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3136,6 +3207,7 @@ pub(crate) fn plan_after(
         None,
         (earlier, &[]),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3157,6 +3229,7 @@ pub(crate) fn plan_beside(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3170,6 +3243,7 @@ pub(crate) fn plan_beside(
         None,
         (Earlier::default(), laid),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3184,6 +3258,7 @@ pub(crate) fn plan_past(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3197,6 +3272,7 @@ pub(crate) fn plan_past(
         None,
         (Earlier::default(), &[]),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3211,6 +3287,7 @@ pub(crate) fn plan_walls(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3224,6 +3301,7 @@ pub(crate) fn plan_walls(
         None,
         (Earlier::default(), &[]),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3241,6 +3319,7 @@ pub(crate) fn plan_continuing(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3254,6 +3333,37 @@ pub(crate) fn plan_continuing(
         None,
         (Earlier::default(), &[]),
         proofs,
+        promotes,
+    )
+    .0
+}
+
+/// Row `PF7140`: [`plan_continuing`] of a closed edge's round, whose trace whole round it is
+/// sampled under [`Proofs::Sample`] as a trace on its faces is ([`crate::closed::Rims::whole_round`]):
+/// the caller ([`crate::crease_ring`]) decides on it and marks what it makes.
+pub(crate) fn plan_whole_round(
+    body: &Brep,
+    asks: &[BlendAsk],
+    faces: [FaceId; 2],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+    proofs: Proofs,
+    promotes: bool,
+) -> Result<Plan, PlanError> {
+    plan_ends(
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        RunOut::No,
+        false,
+        TracePast::Whole(faces),
+        None,
+        (Earlier::default(), &[]),
+        proofs,
+        promotes,
     )
     .0
 }
@@ -3280,6 +3390,9 @@ enum TracePast {
     /// These faces, from the start, each run's march past its open ends stopped at the
     /// given stations ([`plan_continuing`]).
     Faces([FaceId; 2], [Option<f64>; 2]),
+    /// These faces, from the start, under a closed edge's round whose trace takes the caller's
+    /// proofs ([`plan_whole_round`]).
+    Whole([FaceId; 2]),
     /// Each chain's face other than this one, from the start ([`plan_walls`]).
     Beside(FaceId),
 }
@@ -3329,6 +3442,7 @@ pub fn plan_across_seams(
         None,
         (Earlier::default(), &[]),
         Proofs::Prove,
+        false,
     )
     .0
 }
@@ -3344,6 +3458,7 @@ pub(crate) fn plan_across_seams_after(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3357,6 +3472,7 @@ pub(crate) fn plan_across_seams_after(
         Some(before),
         (Earlier::default(), &[]),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3380,6 +3496,7 @@ pub(crate) fn plan_run_out(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3393,6 +3510,7 @@ pub(crate) fn plan_run_out(
         Some(before),
         (Earlier::default(), &[]),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3410,6 +3528,7 @@ fn plan_ends(
     before: Option<&Plan>,
     (earlier, laid): (Earlier<'_>, &[FaceId]),
     proofs: Proofs,
+    promotes: bool,
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
     let plan = plan_body(
@@ -3424,6 +3543,7 @@ fn plan_ends(
         before,
         (earlier, laid),
         proofs,
+        promotes,
         &mut tried,
     );
     (plan, tried)
@@ -3444,6 +3564,7 @@ fn plan_body(
     before: Option<&Plan>,
     (earlier, laid): (Earlier<'_>, &[FaceId]),
     proofs: Proofs,
+    promotes: bool,
     tried: &mut bool,
 ) -> Result<Plan, PlanError> {
     // The asked edges in first-appearance order, each with its ask and convexity.
@@ -3559,13 +3680,30 @@ fn plan_body(
         {
             let size = ask_of.get(&a).and_then(|&i| asks.get(i));
             let size = size.map_or(0.0, |a| a.size.scale().mm());
+            // Row PF7170: where the faces meet tangentially at the vertex the round's section
+            // has no width, so neither round has anything to run on into the other with: each
+            // closes on the vertex ([`EndKind::Vanishes`]), as it does asked alone
+            let allowed = (tolerance.mm(), tolerance.mm() / size);
+            let closing = closes_at(body, v, [a, b], allowed, budget, stop)?;
+            if closing == Closing::Closes {
+                continue;
+            }
             let others = others_at(body, v, &[a, b])?;
             let pair = crate::join_gap::asked([a, b], asks, &ask_of);
             let chamfer = ask_of
                 .get(&a)
                 .and_then(|&i| asks.get(i))
                 .is_some_and(|x| matches!(x.size, Size::Chamfer(_)));
-            match side_at(body, v, pair, &others, size, &mut spans, budget, stop)? {
+            let side = side_at(body, v, pair, &others, size, &mut spans, budget, stop)?;
+            // where the faces' normals at the vertex do not decide, whether the rounds run on there
+            // is not told; where they turn there anyway nothing rests on it
+            if let Closing::Unread { edge } = closing
+                && !matches!(side, SideAt::Turns)
+            {
+                let cause = TraceError::ClosingUndecided { edge, vertex: v };
+                return Err(PlanError::Read { edge, cause });
+            }
+            match side {
                 SideAt::Turns => {
                     if chamfer {
                         mitred.insert(v, [a, b]);
@@ -3735,7 +3873,9 @@ fn plan_body(
         .rolling_to(to_ends)
         .meeting(earlier.ends)
         .settling_stalls()
-        .under(proofs);
+        .whole_round(matches!(past, TracePast::Whole(_)))
+        .under(proofs)
+        .promoting(promotes);
     // a round in a groove too wide to touch both its faces is off its wall from the start (row
     // PF7062): kept on the rim it may still build ([`crate::groove_ring`])
     let of: Vec<_> = built
@@ -3786,6 +3926,10 @@ fn plan_body(
             walls.dedup();
             traced_past(
                 body, &chain, &a.size, a.section, tolerance, &walls, &rims, budget, stop,
+            )
+        } else if let TracePast::Whole(faces) = past {
+            traced_past(
+                body, &chain, &a.size, a.section, tolerance, &faces, &rims, budget, stop,
             )
         } else if let TracePast::Faces(faces, to) = past {
             crate::trace::traced_past_to(
@@ -3891,8 +4035,36 @@ fn plan_body(
             body.face(f)
                 .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
         };
+        // row PF5708: a held chamfer whose foot leaves the plane over a smooth edge rolls onto the
+        // face beyond it (a strip whose rim is rounded): it is not run on past that edge on the
+        // plane continued, off the body
+        let mut runs_on = false;
+        if let Err(TraceError::StartsOutside { face, .. }) = &traced
+            && a.size.held_law(a.section)
+            && plane(*face)
+        {
+            let along: Vec<EdgeId> = (chain.links().iter())
+                .flat_map(|l| l.pieces().iter())
+                .collect();
+            for x in crate::on_edge::face_edges(body, *face) {
+                if along.contains(&x) {
+                    continue;
+                }
+                match crate::chain::smooth_seam(body, x, budget, stop) {
+                    Ok(true) => {
+                        runs_on = true;
+                        break;
+                    }
+                    Err(cause @ (TraceError::Exhausted(_) | TraceError::Stopped)) => {
+                        return Err(PlanError::trace(ask, cause));
+                    }
+                    Ok(false) | Err(_) => {}
+                }
+            }
+        }
         let off_plane = |face: FaceId| {
             bend == Bend::Concave
+                && !runs_on
                 && !neighbours
                 && same.is_none()
                 && !chain.is_closed()
@@ -3904,9 +4076,33 @@ fn plan_body(
                     _ => false,
                 }
         };
+        // row PF7802: so too a round between two planes whose rail enters that face past an end
+        // of the edge, where the end faces cut it (pin #36708: a wall on a floor between two
+        // barrels)
+        let past_an_end = match (&traced, &a.size, chain.links()) {
+            (Err(TraceError::StartsOutside { edge, face }), Size::Radius(r), [_])
+                if past == TracePast::No
+                    && !neighbours
+                    && same.is_none()
+                    && !chain.is_closed()
+                    && bend == Bend::Concave
+                    && a.section == Section::Circle
+                    && body.edge(*edge).is_some_and(|x| {
+                        x.ends()
+                            .iter()
+                            .all(|&v| crate::runout::one_end(body, *edge, v))
+                    }) =>
+            {
+                crate::enters_past_end::rail_middle(body, *edge, *face, r.mm(), budget, stop)
+                    .map_err(|cause| PlanError::trace(ask, cause))?
+                    .is_some()
+            }
+            _ => false,
+        };
         let traced = match traced {
             Err(TraceError::StartsOutside { edge, face })
                 if past == TracePast::Off
+                    || past_an_end
                     || (off_plane(face)
                         // row PF1953: not a chain the edge roll takes (its far edge sharp and
                         // convex, the ball on it): the pin decides that (`sharp`) before its
@@ -4637,6 +4833,7 @@ fn plan_body(
                         sides: None,
                         short_seams: Vec::new(),
                         turn_seams: Vec::new(),
+                        slight: false,
                         runs_out: false,
                         hold: None,
                     });
@@ -4685,6 +4882,7 @@ fn plan_body(
         retried,
         ledges: Vec::new(),
         seams_held: None,
+        net_sampled: None,
         meets: earlier.ends.to_vec(),
         ends_owed,
     };
@@ -4931,19 +5129,27 @@ fn corner_at(
     // cross it apart, or one does not reach it, the split stays a side edge and the turn is
     // stepped there (rows PF528, PF962, PF1192: the pin splits the vertex).
     let (mut turn_seams, mut rest) = (Vec::new(), Vec::with_capacity(others.len()));
+    let mut slight = false;
     for o in others {
-        if kind == CornerKind::Turn
-            && (shared_seam(body, o, &blended)
-                || (split_support(body, o, &blended)
-                    && rails_cross_once(body, v, o, &blended, ctx)?
-                    && character(body, o, size, budget, stop)? == Character::Smooth))
+        let split = kind == CornerKind::Turn && split_support(body, o, &blended);
+        let at_once = if split {
+            rails_cross_once(body, v, o, &blended, ctx)?
+        } else {
+            None
+        };
+        if kind == CornerKind::Turn && shared_seam(body, o, &blended) {
+            turn_seams.push(o);
+        } else if let Some(line) = at_once
+            && character(body, o, size, budget, stop)? == Character::Smooth
         {
+            slight |= line;
             turn_seams.push(o);
         } else {
             rest.push(o);
         }
     }
     let others = rest;
+    slight &= !others.is_empty();
     let (turn_seams, others) = if others.is_empty() {
         (Vec::new(), turn_seams)
     } else {
@@ -4977,6 +5183,7 @@ fn corner_at(
             sides,
             short_seams,
             turn_seams,
+            slight,
             runs_out: runs_out && kind == CornerKind::End(EndKind::OnEndFace),
             hold,
         },
@@ -5311,6 +5518,57 @@ fn side_at(
     }
 }
 
+/// Whether rounds of two edges close on the vertex they share ([`closes_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    /// Each closes on it: both edges' faces are tangent there, by bounded normals.
+    Closes,
+    /// Not both do, by bounded normals.
+    Open,
+    /// The normals at the end of `edge` do not decide it: one is not bounded, or the opening is
+    /// within their error of the sine asked.
+    Unread { edge: EdgeId },
+}
+
+/// Whether each of `edges` has its two faces tangent at its end at `v`, so that a round of either
+/// closes on `v`. A round of radius `r` between faces that open by the sine `s` has a section `r s`
+/// wide, so they are tangent where that is within the tolerance `tol`: `within` is `tol` over the
+/// size. The width is that of a round by its radius alone: a chamfer is held to the same sine by
+/// its setback, and a law by its largest size.
+///
+/// It is the end's own normals that decide ([`crate::end_read`]), at a pole the limits the edge
+/// comes in to: how long the edge is, how it is split and how its curve is parameterised have no
+/// part in it. Where they do not decide nothing stands in for them.
+fn closes_at(
+    body: &Brep,
+    v: VertexId,
+    edges: [EdgeId; 2],
+    (tol, within): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Closing, PlanError> {
+    let mut unread = None;
+    for e in edges {
+        let read = |cause| match cause {
+            TraceError::Exhausted(x) => PlanError::Exhausted(x),
+            TraceError::Stopped => PlanError::Stopped,
+            cause => PlanError::Read { edge: e, cause },
+        };
+        let (_, [t0, t1]) = curve_of(body, e).map_err(read)?;
+        let starts = body.edge(e).is_some_and(|x| x.start().id() == v);
+        let t = if starts { t0 } else { t1 };
+        let end = crate::end_read::end(body, e, t, (tol, within), budget, stop).map_err(read)?;
+        if end.held {
+            if end.tangent {
+                continue;
+            }
+            return Ok(Closing::Open);
+        }
+        unread = unread.or(Some(e));
+    }
+    Ok(unread.map_or(Closing::Closes, |edge| Closing::Unread { edge }))
+}
+
 /// Whether every run of the `blended` edges at `v` vanishes there, both rails
 /// ([`TraceEnd::Vanishes`]).
 fn vanishes_at(v: VertexId, blended: &[EdgeId], ctx: &Ctx<'_>) -> bool {
@@ -5348,6 +5606,12 @@ fn end_at(
     // #24959): no face across it ends the round, and none of the other ends' tests reads it
     if open_at(body, v) {
         return Ok(Retried::clean((CornerKind::End(EndKind::Open), false)));
+    }
+    if let Some(edge) = held_to_tangent_end(body, v, e, others, ctx, budget, stop)? {
+        return Ok(Retried::clean((
+            CornerKind::End(EndKind::AtSmooth { edge }),
+            false,
+        )));
     }
     // A tangent continuation into an unasked sharp edge of the same bend comes first: it
     // is a fact of the body, where a rail running out is a fact of the trace (the spine
@@ -5398,9 +5662,11 @@ fn end_at(
         .flat_map(Trace::runs)
         .find(|r| r.covers(e))
         .is_some_and(|r| {
-            r.ends()
-                .iter()
-                .any(|rail| matches!(rail.get(side), Some(TraceEnd::RunsOut { .. })))
+            // row PF5695: a rail cut at its partner's led exit ([`Run::led_cut`]) does not run
+            // out there: the roll-on piece past the exit carries it on
+            r.ends().iter().enumerate().any(|(j, rail)| {
+                matches!(rail.get(side), Some(TraceEnd::RunsOut { .. })) && !r.led_cut(1 - j, side)
+            })
         });
     if runs_out {
         return Ok(Retried {
@@ -5695,6 +5961,74 @@ fn ends(body: &Brep, e: EdgeId) -> Result<[VertexId; 2], PlanError> {
     Ok([edge.start().id(), edge.end().id()])
 }
 
+/// The edge of `others` that `e` runs on into at `v` where the faces of both turn tangent there and
+/// change bend, or the body is smooth all round `v` ([`runs_on_tangent`]), and the chamfer of `e`
+/// comes to it held to its distances (row `PF1992`: the outer half of a mitred elbow's joint, whose
+/// chord lies inside the part): an [`EndKind::AtSmooth`] end, its cap the region between the chord
+/// and the faces. A blend that vanishes there is [`EndKind::Vanishes`] before this is asked ([`vanishes_at`]).
+fn held_to_tangent_end(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    ctx: &Ctx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, PlanError> {
+    let held = (ctx.chains.iter())
+        .filter_map(|p| p.trace.as_ref())
+        .flat_map(Trace::runs)
+        .any(|r| r.covers(e) && r.blend().held_along());
+    if !held {
+        return Ok(None);
+    }
+    runs_on_tangent(body, v, e, others, budget, stop).map_err(|cause| match cause {
+        TraceError::Exhausted(x) => PlanError::Exhausted(x),
+        _ => PlanError::Stopped,
+    })
+}
+
+/// The edge of `others`, open and beside a face of `e`, that `e` runs on into at `v` where the faces
+/// of both turn tangent there: the crease goes on past `v` and changes its bend. Where the body is
+/// smooth all round `v` instead, the first edge beside a face of `e`: the crease dies out there (a
+/// corner where two rounds of one size meet the face above them), with no face across `v` to end a
+/// chamfer that comes to it as wide as anywhere.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`].
+pub(crate) fn runs_on_tangent(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, TraceError> {
+    if !crate::corner::tangent_at(body, e, v, budget, stop)?.value {
+        return Ok(None);
+    }
+    for &o in others {
+        if shares_face(body, e, o)
+            && continues_at(body, e, o, v)
+            && crate::corner::tangent_at(body, o, v, budget, stop)?.value
+        {
+            return Ok(Some(o));
+        }
+    }
+    // no edge at `v` turns the body: the crease dies out in it, and no face across `v` ends it
+    let mut first = None;
+    for &o in others {
+        if !crate::corner::tangent_at(body, o, v, budget, stop)?.value {
+            return Ok(None);
+        }
+        if first.is_none() && shares_face(body, e, o) {
+            first = Some(o);
+        }
+    }
+    Ok(first)
+}
+
 /// The edge of `others` at `v` that `e` runs on into there as an [`EndKind::AtSmooth`] end
 /// ([`end_at`]'s rule): not asked, along a face of `e` (row `PF982`), tangent, sharp in `e`'s
 /// bend, and not running out of the part ([`run_on_leaves`]).
@@ -5927,17 +6261,22 @@ fn split_support(body: &Brep, o: EdgeId, blended: &[EdgeId]) -> bool {
 /// point need no adjustment, the turn's mitre takes them there; apart, the pin splits the
 /// vertex, a stepped turn). Each round's crossing is its traced rail's leave across `o` at
 /// its run's end at `v`; a round with none there does not cross it.
+///
+/// Two rounds whose rib is the line on both ([`crate::turn::slight::turns`], row `PF7802`) reach
+/// the split `r (1 / cos a - 1)` apart at a turn `a`: one point to the pin up to its corner
+/// tolerance ([`crate::turn::corner_tol`]), and to that rib alone. `None` where they do not
+/// cross it at one point, else whether the rib is that line.
 fn rails_cross_once(
     body: &Brep,
     v: VertexId,
     o: EdgeId,
     blended: &[EdgeId],
     ctx: &Ctx<'_>,
-) -> Result<bool, PlanError> {
+) -> Result<Option<bool>, PlanError> {
     let &[a, b] = blended else {
-        return Ok(false);
+        return Ok(None);
     };
-    let crossing = |e: EdgeId| -> Result<Option<Leave>, PlanError> {
+    let crossing = |e: EdgeId| -> Result<Option<(&Run, Leave)>, PlanError> {
         for planned in ctx.chains {
             let Some(trace) = planned.trace() else {
                 continue;
@@ -5951,17 +6290,23 @@ fn rails_cross_once(
                     .iter()
                     .find(|l| l.edge() == o && ev.get(l.end()) == Some(&v))
                 {
-                    return Ok(Some(*l));
+                    return Ok(Some((run, *l)));
                 }
             }
         }
         Ok(None)
     };
-    let (Some(la), Some(lb)) = (crossing(a)?, crossing(b)?) else {
-        return Ok(false);
+    let (Some((ra, la)), Some((rb, lb))) = (crossing(a)?, crossing(b)?) else {
+        return Ok(None);
     };
     let apart = (la.on_edge() - lb.on_edge()).length();
-    Ok(apart <= ctx.tolerance + la.gap() + lb.gap())
+    let line = crate::turn::slight::turns(body, v, o, [a, b], [ra, rb]);
+    let within = if line {
+        ctx.tolerance.max(crate::turn::corner_tol(body, [a, b]))
+    } else {
+        ctx.tolerance
+    };
+    Ok((apart <= within + la.gap() + lb.gap()).then_some(line))
 }
 
 fn is_closed(body: &Brep, e: EdgeId) -> Result<bool, PlanError> {
@@ -6883,8 +7228,8 @@ fn past_end_face(
     if f != g || sa == sb {
         return Ok(Retried::clean(None));
     }
-    let plane_first = match body.face(f).map(scx_brep::Face::surface) {
-        Some(Surface::Plane(plane)) => {
+    let plane_first = match end_plane(body, run, f, tol, budget, stop)? {
+        Some(plane) => {
             let n = Vec3::from(plane.normal(Point2::ORIGIN));
             let at = vertex.point();
             let side = |p: Point3| n.dot(p - at);
@@ -6924,6 +7269,34 @@ fn past_end_face(
         value: seam.value.then_some(Past::Seam),
         retried: seam.retried,
     })
+}
+
+/// The plane of end face `f` of `run` where the run is cut by it as by a plane: `f` stored as one,
+/// or, for a held chamfer with a curved wall, the plane its whole net is (row `PF1992`: its rail on
+/// a flat net runs on as far as on the plane, `room::flat_past`). A round past a net is cut by the
+/// crossing proved on the net itself (row `PF7438`), and a blend between nets that are planes is
+/// made on those planes ([`crate::flat::corner_flats`]).
+fn end_plane(
+    body: &Brep,
+    run: &Run,
+    f: FaceId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<scx_surface::Plane>, PlanError> {
+    if let Some(Surface::Plane(plane)) = body.face(f).map(scx_brep::Face::surface) {
+        return Ok(Some(*plane));
+    }
+    if !run.blend().held_along() {
+        return Ok(None);
+    }
+    for wall in run.faces() {
+        if crate::flat::whole_plane(body, wall, tol, budget, stop)?.is_none() {
+            let read = crate::flat::whole_plane(body, f, tol, budget, stop)?;
+            return Ok(read.map(|(plane, _)| plane));
+        }
+    }
+    Ok(None)
 }
 
 /// How a leave lies past its end face ([`past_end_face`]).
@@ -8012,6 +8385,9 @@ impl scx_brep::Located for Overflow {
 }
 
 #[cfg(test)]
+mod closing_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         BTreeMap, EdgeId, EndPlane, HIGHEST_ORDER, decided, dropped, height_series, lifted,
@@ -8083,10 +8459,20 @@ mod tests {
         }
         let mut left = |ends: RunOut<'_>| {
             let p = Proofs::Prove;
-            plan_run_out(&body, &asks, tolerance, &first, ends, &mut budget, &stop, p)
-                .unwrap()
-                .overflows()
-                .to_vec()
+            plan_run_out(
+                &body,
+                &asks,
+                tolerance,
+                &first,
+                ends,
+                &mut budget,
+                &stop,
+                p,
+                false,
+            )
+            .unwrap()
+            .overflows()
+            .to_vec()
         };
         assert_eq!(left(RunOut::These(&[*one])), [*other]);
         assert_eq!(left(RunOut::These(&[*other])), [*one]);

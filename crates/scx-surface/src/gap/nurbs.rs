@@ -96,27 +96,43 @@ fn parts(kv: &KnotVector, t: Ivl, o: Ivl) -> Option<(Vec<Part>, bool)> {
         .iter()
         .zip(ends.iter().skip(1))
         .map(|(&a, &b)| {
-            let span = kv.span(a + (b - a) / 2.0, Approach::Above).ok()?;
-            Some((o, Ivl::new(a, b), span))
+            // The span that runs up from the low end. The middle of ends an ulp apart is one of
+            // them, and at the high one the span after this part's.
+            let span = kv.span(a, Approach::Above).ok()?;
+            let (lo, hi) = (*kv.knots().get(span)?, *kv.knots().get(span + 1)?);
+            let holds = (lo <= a || lo <= dlo) && (b <= hi || dhi <= hi);
+            holds.then_some((o, Ivl::new(a, b), span))
         })
         .collect::<Option<Vec<_>>>()?;
     Some((out, c1))
 }
 
 /// A part of a box: the whole periods taken off, the part's box, and its span.
-type Part = (Ivl, Ivl, usize);
+pub(super) type Part = (Ivl, Ivl, usize);
 
 /// One direction of a uv box taken into the surface's domain by whole periods: for each
 /// shift `o` (an enclosure of `k` periods) whose box `t - o` meets the domain, `o` with
 /// [`parts`] of that box kept within the domain, and whether every line crossed keeps the
 /// surface C1 (the cut is taken as not, where the box crosses it). A direction without a
 /// period, or a box in the domain, has the one shift zero and [`parts`] of `t` itself (an
-/// end span continued past the domain). `None` where `t` is not finite, or a period wide
-/// or wider.
-fn homed(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<(Vec<Part>, bool)> {
+/// end span continued past the domain): at the domain's high end that is the limit from
+/// inside, where the surface is evaluated at the low end ([`wraps`]). `None` where `t` is not
+/// finite, or a period wide or wider.
+pub(super) fn homed(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<(Vec<Part>, bool)> {
+    homed_by(n, axis, t, n.period(axis))
+}
+
+/// [`homed`] with `period` in place of the direction's own: the domain's length, where a
+/// bounded direction is walked round as if it closed.
+pub(super) fn homed_by(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    t: Ivl,
+    period: Option<f64>,
+) -> Option<(Vec<Part>, bool)> {
     let kv = n.knot_vector(axis);
     let (a, b) = kv.ends();
-    let Some(p) = n.period(axis).filter(|_| !(a <= t.lo && t.hi <= b)) else {
+    let Some(p) = period.filter(|_| !(a <= t.lo && t.hi <= b)) else {
         return parts(kv, t, Ivl::from(0.0));
     };
     if !(t.lo.is_finite() && t.hi.is_finite() && t.hi - t.lo < p) {
@@ -137,6 +153,26 @@ fn homed(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<(Vec<Part>, boo
         out.extend(parts);
     }
     (shifts > 0).then_some((out, c1 && shifts == 1))
+}
+
+/// `t` along `axis` as the surface is evaluated there ([`Approach::Above`]): the domain's start where
+/// [`NurbsSurface::home`] takes it there, as it does the high end of a period; else `t` itself.
+pub(super) fn read_at(n: &NurbsSurface<3>, axis: ParamAxis, t: f64) -> f64 {
+    let a = n.knot_vector(axis).ends().0;
+    if n.home(axis, t, Approach::Above).0 == a {
+        a
+    } else {
+        t
+    }
+}
+
+/// Whether the surface at the high end of `t` is read at the domain's start ([`read_at`]), so that
+/// the row there is not the limit of the box's own points: the two end rows of a net whose period
+/// is stated may stand apart ([`NurbsSurface::with_stated_period`]). [`homed`] of such a box may
+/// hold that limit alone.
+pub(super) fn wraps(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> bool {
+    let a = n.knot_vector(axis).ends().0;
+    t.hi != a && read_at(n, axis, t.hi) == a
 }
 
 /// The partials of `n` to order `N` over the box `uv`, hulled over its pieces, and whether
@@ -176,7 +212,7 @@ pub(super) fn point_over(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Ivl; 3]> 
 }
 
 /// `j` with `o` taken off its value (exactly when `o` is zero).
-fn shifted(j: Jet2, o: Ivl) -> Jet2 {
+pub(super) fn shifted(j: Jet2, o: Ivl) -> Jet2 {
     if o.lo == 0.0 && o.hi == 0.0 {
         return j;
     }
@@ -526,8 +562,9 @@ pub(super) struct NetPad {
 }
 
 impl NetPad {
-    /// The pad of `p` read through its net: its bound over the net's box, and the periods
-    /// the definition and the net share.
+    /// The pad of `p` read through its net: its bound over the net's box, an estimate where the
+    /// net was fitted without its proof ([`NetPad::proved`]), and the periods the definition and
+    /// the net share.
     pub(super) fn of(p: &crate::Procedural) -> Self {
         let net = p.net();
         let own = p.domain();
@@ -541,6 +578,69 @@ impl NetPad {
                 shared(ParamAxis::V, own.v.period()),
             ],
         }
+    }
+
+    /// The pad with its bound proved, where `p`'s is only an estimate, over what `pcurve` reads
+    /// of the net along `(lo, hi)` (row PF7877): the cells of the net that hold its image
+    /// ([`Procedural::proved_gap_about`](crate::Procedural::proved_gap_about)). It is a bound
+    /// along that image alone, and infinite where nothing is proved.
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's, from that proof.
+    pub(super) fn proved(
+        self,
+        p: &crate::Procedural,
+        pcurve: &Curve2,
+        (lo, hi): (f64, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, Short> {
+        if !p.pad_is_estimate() {
+            return Ok(self);
+        }
+        let bound = p
+            .proved_gap_about(&self.read_by(pcurve, (lo, hi)), budget, stop)
+            .map_err(|e| match e {
+                SurfaceError::Exhausted(x) => Short::Exhausted(x),
+                SurfaceError::Stopped => Short::Stopped,
+                _ => Short::Precision,
+            })?;
+        Ok(Self { bound, ..self })
+    }
+
+    /// Boxes in the net's box that hold the image of `pcurve` over `(lo, hi)` (at `lo` where the
+    /// two are one), where that lies in it: a piece's enclosure cut to the box, one along a shared
+    /// period moved into it by whole periods (in two where it runs over the net's end). A part of
+    /// the image past an end that is no period's is in none of them: nothing is said of it here.
+    pub(super) fn read_by(&self, pcurve: &Curve2, (lo, hi): (f64, f64)) -> Vec<Extent2d> {
+        /// Pieces a stretch between two knots is enclosed in: a curved image's box is taken no
+        /// wider than a quarter of the stretch makes it. More only narrows the cells proved.
+        const PIECES: usize = 4;
+        let (min, max) = (self.box_.min(), self.box_.max());
+        let mut out = Vec::new();
+        let mut read = |p: Point2<Ivl>| {
+            let us = home_stretches(p.x, (min.x, max.x), self.periods[0]);
+            let vs = home_stretches(p.y, (min.y, max.y), self.periods[1]);
+            for &(u0, u1) in &us {
+                for &(v0, v1) in &vs {
+                    out.push(Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(self.box_));
+                }
+            }
+        };
+        let cuts = super::cuts_in(lo, hi, &super::knots2(pcurve), |_, _| PIECES);
+        if cuts.len() < 2 {
+            read(pcurve.point_over(Ivl::from(lo)));
+        }
+        for w in cuts.windows(2) {
+            let &[a, b] = w else { continue };
+            read(
+                pcurve
+                    .jet_over::<Ivl, 0>(Ivl::new(a, b), Approach::Above)
+                    .point,
+            );
+        }
+        out
     }
 
     /// Whether the enclosure `(u, v)` lies in the box, within the rounding at its edges, or
@@ -557,6 +657,36 @@ impl NetPad {
         let [pu, pv] = self.periods;
         within(u, lo.x, hi.x, pu) && within(v, lo.y, hi.y, pv)
     }
+}
+
+/// The stretches of `[a, b]`, one direction of a net's box, that hold what `x` reads there: `x`
+/// cut to it, or along a period every copy of `x` moved by whole periods that meets it. The moves
+/// are [`homed`]'s: the turns either side of the rounded one too, each taken off outward, so a
+/// copy that ends at the net's end is found on both sides of it whatever the size of the
+/// parameters. The whole of `[a, b]` where `x` is a period wide, or the turns cannot be told
+/// apart. Never empty.
+fn home_stretches(x: Ivl, (a, b): (f64, f64), period: Option<f64>) -> Vec<(f64, f64)> {
+    /// Past this many turns the next one is not another double.
+    const TURNS: f64 = 1.0 / f64::EPSILON;
+    let whole = vec![(a, b)];
+    if !(x.lo.is_finite() && x.hi.is_finite()) {
+        return whole;
+    }
+    let slack = EDGE_SLACK * x.lo.abs().max(x.hi.abs()).max(1.0);
+    let x = Ivl::new(round_down(x.lo - slack), round_up(x.hi + slack));
+    let Some(q) = period else {
+        return vec![(x.lo.clamp(a, b), x.hi.clamp(a, b))];
+    };
+    let turn = ((x.lo - a) / q).floor();
+    if !(x.hi - x.lo < q && turn.abs() < TURNS) {
+        return whole;
+    }
+    let out: Vec<_> = (-2..=2_i32)
+        .map(|i| x.sub_ulp(Ivl::from(turn + f64::from(i)).mul_ulp(Ivl::from(q))))
+        .filter(|s| s.lo <= b && a <= s.hi)
+        .map(|s| (s.lo.max(a), s.hi.min(b)))
+        .collect();
+    if out.is_empty() { whole } else { out }
 }
 
 impl Field for PcurveOnNurbs<'_> {

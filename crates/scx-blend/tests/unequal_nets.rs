@@ -2,7 +2,7 @@
 //! Rows `PF7566` and `PF7351`: three rounds of one convexity at a corner, one of another size,
 //! between nets (every face its exact NURBS image). The corner is the one stored planes give:
 //! where the odd round is the larger, the torus the pair's ball sweeps round it, against Pappus;
-//! where it is the smaller, refused by name, not filled with another solid.
+//! where it is the smaller, the small ball rolled along the crease of the pair's rounds.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,10 +14,12 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, InsertError, SetbackWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, Blended, GeomError, InsertError, PlanError, SetbackWhy, Size, TraceError, blend,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -30,7 +32,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{RailError, Section};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -169,6 +171,19 @@ impl Corner {
         self.odd * big * big * (cot - 0.5 * turn)
             + 2.0 * (self.pair - big * cot) * section
             + turn * (big * section - r * r * r * (5.0 / 6.0 - 0.25 * PI))
+    }
+
+    /// What rounding the pair `r` and the odd edge `small < r` takes (or fills, concave): the
+    /// sections' lengths, and the small ball's band along the crease of the pair's rounds
+    /// (`scx_testkit::tight_corner`).
+    fn creased(&self, r: f64, small: f64) -> f64 {
+        let (cot, turn) = (
+            scx_num::fmath::cos(self.half) / scx_num::fmath::sin(self.half),
+            PI - 2.0 * self.half,
+        );
+        self.odd * small * small * (cot - 0.5 * turn)
+            + 2.0 * (self.pair - r * cot) * r * r * (1.0 - 0.25 * PI)
+            + scx_testkit::tight_corner::holds(r, small, turn)
     }
 
     fn rounded(
@@ -318,25 +333,120 @@ fn a_larger_odd_round_between_nets_is_rolled_round() {
     }
 }
 
-/// The odd round the smaller: refused by name until the tight corner is built beside nets.
+/// Whether a blend is refused where a rail's crossing of a knot of a round's net is not proved.
+fn at_a_knot(e: &InsertError) -> bool {
+    matches!(
+        e,
+        InsertError::Plan(PlanError::Trace {
+            cause: TraceError::Rail {
+                cause: RailError::KnotLine { .. },
+                ..
+            },
+            ..
+        })
+    )
+}
+
+/// The odd round the smaller at one corner: the pair's rounds first, and the small ball along the
+/// crease they leave, the solid of the tight corner on stored planes. Every setting at size 1, in
+/// both orders where `orders` says so, and `Prove` and `Sample` with promotion off at 0.5 and 1.8.
+/// Under `Prove` with promotion off the crease crosses a knot of both rounds' nets at one station,
+/// where the trace proves no joint: refused by name at 0.5 and 1, built at 1.8.
+fn rolled_along_the_crease(c: &Corner, orders: bool) {
+    let net = twin(&c.body);
+    for small in [0.5, 1.0, 1.8] {
+        let moved = c.creased(2.0, small);
+        let want = vol(&c.body) + if c.concave { moved } else { -moved };
+        for (i, (mode, s)) in settings().into_iter().enumerate() {
+            for reversed in [false, true] {
+                let one = reversed == (i == 1);
+                let asked = if small == 1.0 {
+                    orders || one
+                } else {
+                    i % 2 == 1 && one
+                };
+                if !asked {
+                    continue;
+                }
+                let name = format!("{} R {small} {mode} reversed {reversed}", c.name);
+                let out = match c.rounded(&net, [2.0, small], reversed, &s) {
+                    Ok(out) => out,
+                    // settings()[1]: Prove, promotion off
+                    Err(e) if i == 1 && small < 1.5 && at_a_knot(&e) => continue,
+                    Err(e) => panic!("{name}: {e:?}"),
+                };
+                let body = &out.done.body;
+                assert!(out.fills.is_empty(), "{name}: filled");
+                assert_eq!(body.faces().count(), c.body.faces().count() + 4, "{name}");
+                let v = vol(body);
+                // the rounds' area by the tolerance, as above
+                let area = 0.5 * PI * (2.0 * c.pair * 2.0 + c.odd * small) + 8.0 * PI * small;
+                let tol = body.resolution().approx().mm();
+                assert!((v - want).abs() <= area * tol, "{name}: {v} for {want}");
+                let found = with_cx(&s, |cx| scx_check::check(body, cx, Scope::Full)).unwrap();
+                assert_eq!(found.class, Class::Solid, "{name}");
+                assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+            }
+        }
+    }
+}
+
+// one test a corner, so that each is short; the orders are turned about at the first
 #[test]
-fn a_smaller_odd_round_between_nets_is_refused_by_name() {
-    for c in corners() {
-        let net = twin(&c.body);
-        for small in [0.5, 1.0] {
-            assert!(
-                (c.rounded(&c.body, [2.0, small], false, &Settings::new())).is_ok(),
-                "{} on planes",
-                c.name
-            );
-            for (mode, s) in settings() {
-                for reversed in [false, true] {
-                    let got = c.rounded(&net, [2.0, small], reversed, &s);
-                    let why = match got {
-                        Err(InsertError::ViaSetback { why, .. }) => why,
-                        other => panic!("{} R {small} {mode}: {:?}", c.name, other.map(|_| ())),
+fn a_smaller_odd_round_between_nets_is_rolled_along_the_crease() {
+    rolled_along_the_crease(&kite(90.0), true);
+}
+
+#[test]
+fn a_smaller_odd_round_at_a_sharp_corner_of_nets_is_rolled_along_the_crease() {
+    rolled_along_the_crease(&kite(45.0), false);
+}
+
+#[test]
+fn a_smaller_odd_round_at_a_blunt_corner_of_nets_is_rolled_along_the_crease() {
+    rolled_along_the_crease(&kite(120.0), false);
+}
+
+#[test]
+fn a_smaller_odd_round_in_a_pocket_of_nets_is_rolled_along_the_crease() {
+    rolled_along_the_crease(&pocket(), false);
+}
+
+/// The smaller odd round under a top that is no plane: the crease is read off the pair's rounds
+/// as built. To first order what it takes changes by -9.222498 per mm the top is bowed (the
+/// rounds' push, as [`SIDE`]'s, over the pair's rounds and the crease's band). Beside the tolerance
+/// (5e-6) `Sample` builds it; wider bows, and `Prove`, are refused by the passes, and never filled.
+#[test]
+fn a_smaller_odd_round_under_a_bowed_top_is_rolled_or_refused() {
+    let c = plate(20.0);
+    for (bow, built) in [(1e-6, true), (-1.5e-5, true), (1e-3, false), (-1e-2, false)] {
+        let net = bowed(twin(&c.body), [10.0, 10.0, 20.0], [0.0, 0.0, 1.0], bow);
+        for (i, (mode, s)) in settings().into_iter().enumerate().skip(1).step_by(2) {
+            let name = format!("bow {bow:e} {mode}");
+            match c.rounded(&net, [2.0, 1.0], false, &s) {
+                Ok(o) => {
+                    assert!(o.fills.is_empty(), "{name}: filled");
+                    let took = vol(&net) - vol(&o.done.body);
+                    let off = took - c.creased(2.0, 1.0) + 9.222_498 * bow;
+                    assert!(
+                        off.abs() <= slack(&net) + 10.0 * bow * bow,
+                        "{name}: {off:e}"
+                    );
+                }
+                // `Prove`, the crease at a knot of the pair's nets; `Sample`, the pair's piece not
+                // traced over its joint with a wide bow's round
+                Err(e) => {
+                    let named = match &e {
+                        InsertError::Geom {
+                            cause:
+                                GeomError::RollOn {
+                                    cause: TraceError::RollOn { .. },
+                                },
+                            ..
+                        } => i == 3 && !built,
+                        e => i == 1 && at_a_knot(e),
                     };
-                    assert_eq!(why, SetbackWhy::UnequalSizes, "{} R {small} {mode}", c.name);
+                    assert!(named, "{name}: {e:?}");
                 }
             }
         }
@@ -394,6 +504,79 @@ fn a_corner_under_a_bowed_top_is_rolled_round() {
     }
 }
 
+/// Row `PF7949`: the pair alone under a bowed top. Under a flat one two rounds of 2 mitred at the
+/// corner take `36 s + 8/3`, `s = 4 - pi` a round's section: 20 mm of each, less what both take
+/// near the corner. To first order in the bow each ball rises with the top where it touches it,
+/// 2 from its edge: with `B(t) = t (20 - t) / 100` that takes `2 B(x) (B(y) - B(2))` more over
+/// `0 < y < 2`, `y < x < 20`, whose integral is -9.2014222.
+#[test]
+fn a_pair_under_a_bowed_top_is_mitred() {
+    let c = plate(20.0);
+    for bow in [1e-6, -1.5e-5, 1e-3, -1e-3, 1e-2, -1e-2] {
+        let net = bowed(twin(&c.body), [10.0, 10.0, 20.0], [0.0, 0.0, 1.0], bow);
+        for (mode, s) in settings() {
+            let name = format!("bow {bow:e} {mode}");
+            let pair = BlendAsk {
+                edges: vec![edge_at(&net, c.at[0]), edge_at(&net, c.at[1])],
+                size: Size::Radius(mm(2.0)),
+                section: Section::Circle,
+            };
+            let o = with_cx(&s, |cx| blend(&net, &[pair], cx));
+            let o = o.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(o.done.body.faces().count(), 8, "{name}");
+            let want = 36.0 * (4.0 - PI) + 8.0 / 3.0 - 9.201_422_2 * bow;
+            let off = vol(&net) - vol(&o.done.body) - want;
+            assert!(
+                off.abs() <= slack(&net) + 10.0 * bow * bow,
+                "{name}: {off:e}"
+            );
+            let found = with_cx(&s, |cx| scx_check::check(&o.done.body, cx, Scope::Full)).unwrap();
+            assert_eq!(found.class, Class::Solid, "{name}");
+            assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+            assert!(found.undecided.is_empty(), "{name}: {:?}", found.undecided);
+        }
+    }
+}
+
+/// The edge between the pair's two pieces, from `(2, 3, 20)` to `(0, 3, 18)`: each use's record
+/// covers what its face stands off the edge, read at 257 points. Beside a side bowed in one of
+/// them stands off by a quarter of the bow at least; beside one bowed out the pieces meet.
+fn joint_is_recorded(body: &Brep, bow: f64, name: &str) {
+    let near = |p: Point3, q: [f64; 3]| (p - Point3::new(q[0], q[1], q[2])).length() < 1e-3;
+    let ends = |e: &scx_brep::Edge<'_>| [e.start().point(), e.end().point()];
+    let joint = |e: &scx_brep::Edge<'_>| {
+        let [a, b] = ends(e);
+        let (top, low) = ([2.0, 3.0, 20.0], [0.0, 3.0, 18.0]);
+        near(a, top) && near(b, low) || near(b, top) && near(a, low)
+    };
+    let edge = body.edges().find(joint).unwrap();
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        panic!("{name}: no curve");
+    };
+    let mut widest = 0.0_f64;
+    for u in edge.uses() {
+        let UseGeom::Pcurve {
+            curve: pc,
+            interval,
+        } = u.geom()
+        else {
+            panic!("{name}: no pcurve");
+        };
+        let off = (0..=256)
+            .map(|i| interval.evaluate(f64::from(i) / 256.0))
+            .map(|t| (u.face().surface().point(pc.point(t)) - curve.point(t)).length())
+            .fold(0.0, f64::max);
+        let held = u.bound().map_or(1e-12, |r| r.acc.length().mm());
+        assert!(off <= held, "{name}: {off:e} past {held:e}");
+        widest = widest.max(off);
+    }
+    if bow < 0.0 {
+        assert!(widest > -bow / 4.0, "{name}: {widest:e}");
+    } else {
+        assert!(widest < 1e-12, "{name}: {widest:e}");
+    }
+}
+
 /// What the larger odd round takes more, to first order, per mm its side wall is bowed out: the
 /// bow over the wall it takes away, less the bow's push on the rounds (each ball's centre moves
 /// with the wall where it touches it), integrated without the kernel. The same sum for a bowed
@@ -402,13 +585,13 @@ const SIDE: f64 = -14.314_219;
 
 /// Row `PF7761`: a side wall bowed out, by less and by more than the tolerance (5e-6). Under
 /// `Sample` the round along it is fitted, and meets the pair's piece at the fit's angle: the
-/// second pass rolls on over it, as over any joint within the pin's tangency tolerance. (Some
-/// other bows, 1.5e-5 inward among them, are refused by the passes, `Rib` or a rail not
-/// decided, as main's fill refused them all.)
+/// second pass rolls on over it, as over any joint within the pin's tangency tolerance. Bowed in by
+/// 1.5e-5 to 2e-5 (row `PF7872`) the pair's two pieces stand 5.1e-6 to 7.3e-6 apart at the joint,
+/// past a fit's tolerance and within a join's.
 #[test]
 fn a_corner_beside_a_bowed_side_is_rolled_round() {
     let c = plate(20.0);
-    for size in [1e-7, 1e-6, 4e-6, 3e-5] {
+    for size in [1e-7, 1e-6, 4e-6, 1.5e-5, 2e-5, 3e-5] {
         for bow in [size, -size] {
             let net = bowed(twin(&c.body), [10.0, 0.0, 10.0], [0.0, -1.0, 0.0], bow);
             for (mode, s) in settings().into_iter().skip(1).step_by(2) {
@@ -421,6 +604,65 @@ fn a_corner_beside_a_bowed_side_is_rolled_round() {
                     off.abs() <= slack(&net) + 10.0 * size * size,
                     "{name}: {off:e}"
                 );
+                if (1.2e-5..2.5e-5).contains(&size) {
+                    joint_is_recorded(&o.done.body, bow, &name);
+                    let found =
+                        with_cx(&s, |cx| scx_check::check(&o.done.body, cx, Scope::Full)).unwrap();
+                    assert_eq!(found.class, Class::Solid, "{name}");
+                    assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+                    assert!(found.undecided.is_empty(), "{name}: {:?}", found.undecided);
+                }
+            }
+        }
+    }
+}
+
+/// Where two corners at the ends of one edge ask its round first and second, the refusal names the
+/// corner turned about there (the smaller odd round), not another such corner of the blend that
+/// agrees with itself: an L's edge between uprights of 1 and 3, its other edges there 2, and a
+/// corner of 2, 2 and 1 apart from it, below it and above it.
+#[test]
+fn an_order_two_corners_do_not_agree_on_is_refused_where_they_meet() {
+    let ell = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 15.0],
+        [15.0, 15.0],
+        [15.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let net = twin(&prism(&ell, 0.0, 20.0));
+    for (z, other) in [(20.0, 0.0), (0.0, 20.0)] {
+        let one = |q: [f64; 3], r: f64| BlendAsk {
+            edges: vec![edge_at(&net, q)],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let apart = [
+            one([0.0, 20.0, 10.0], 1.0),
+            one([0.0, 10.0, other], 2.0),
+            one([7.5, 20.0, other], 2.0),
+        ];
+        let met = [
+            one([20.0, 0.0, 10.0], 1.0),
+            one([20.0, 15.0, 10.0], 3.0),
+            one([10.0, 0.0, z], 2.0),
+            one([20.0, 7.5, z], 2.0),
+            one([17.5, 15.0, z], 2.0),
+        ];
+        let at = Point3::new(20.0, 0.0, z);
+        for (mode, s) in settings().into_iter().skip(1).step_by(2) {
+            let name = format!("z {z} {mode}");
+            let alone = with_cx(&s, |cx| blend(&net, &met, cx));
+            let both = with_cx(&s, |cx| blend(&net, &[&apart[..], &met[..]].concat(), cx));
+            for got in [alone, both] {
+                let got = got.map(|o| vol(&o.done.body));
+                let Err(InsertError::ViaSetback { vertex, why, .. }) = got else {
+                    panic!("{name}: {got:?}");
+                };
+                assert_eq!(why, SetbackWhy::UnequalSizes, "{name}");
+                let p = net.vertex(vertex).unwrap().point();
+                assert!((p - at).length() < 1e-9, "{name}: {p:?}");
             }
         }
     }
@@ -428,8 +670,8 @@ fn a_corner_beside_a_bowed_side_is_rolled_round() {
 
 /// A net's part outside its face says nothing of the corner. An L's top, flat over the face and
 /// raised only over the corner cut away, and a top whose one bump a hole takes: each is the
-/// corner of the same solid on flat nets, the larger odd round rolled round, the smaller refused
-/// by name. (The box of either face holds four points of the net no plane is near.)
+/// corner of the same solid on flat nets, the larger odd round rolled round, the smaller
+/// rolled along the pair's crease. (The box of either face holds four points of the net no plane is near.)
 #[test]
 fn a_net_raised_outside_its_face_leaves_the_corner_as_it_is() {
     let ell = prism(
@@ -480,11 +722,15 @@ fn a_net_raised_outside_its_face_leaves_the_corner_as_it_is() {
                 assert!(o.fills.is_empty(), "{name}: filled");
                 let off = vol(&flat) - vol(&o.done.body) - c.moved(2.0, 3.0);
                 assert!(off.abs() <= slack(&body), "{name}: {off:e}");
-                let got = c.rounded(&body, [2.0, 1.0], false, &s);
-                let Err(InsertError::ViaSetback { why, .. }) = got else {
-                    panic!("{name}: {:?}", got.map(|_| ()));
-                };
-                assert_eq!(why, SetbackWhy::UnequalSizes, "{name}");
+                // `Prove` on nets, refused as above
+                if s.proofs == Proofs::Prove {
+                    continue;
+                }
+                let o = c.rounded(&body, [2.0, 1.0], false, &s);
+                let o = o.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert!(o.fills.is_empty(), "{name}: filled");
+                let off = vol(&flat) - vol(&o.done.body) - c.creased(2.0, 1.0);
+                assert!(off.abs() <= slack(&body), "{name}: {off:e}");
             }
         }
     }

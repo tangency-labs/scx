@@ -705,6 +705,17 @@ impl<'a, S: Stage> Edge<'a, S> {
 }
 
 impl<'a> Edge<'a, Finished> {
+    /// The point at the middle of its curve's interval, or its vertex where it is
+    /// collapsed. `None` where that is not finite.
+    #[must_use]
+    pub fn middle(self) -> Option<Point3> {
+        let p = match self.shape() {
+            EdgeShape::Curve { curve, interval } => curve.point(interval.mid()),
+            EdgeShape::Collapsed => self.start().point(),
+        };
+        p.is_finite().then_some(p)
+    }
+
     /// The uses on faces selected by `keep`, in radial order as in [`Self::uses`].
     /// Tests the face of each fin before looking through its loops for the use.
     pub fn uses_on(

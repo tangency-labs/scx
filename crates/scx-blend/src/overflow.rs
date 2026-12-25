@@ -540,6 +540,15 @@ pub enum RollWhy {
         /// Where the circles touch.
         vertex: VertexId,
     },
+    /// The rounds of two circles of one ball only just cross: the lens between them is no deeper
+    /// than two zones, so the sharp line they meet in is not told from a touch (row `PF7547`). A
+    /// smaller round keeps them apart.
+    LensUnresolved {
+        /// An arc of the one circle.
+        edge: EdgeId,
+        /// An arc of the other.
+        other: EdgeId,
+    },
 }
 
 impl RollWhy {
@@ -708,6 +717,11 @@ impl fmt::Display for RollWhy {
                 f,
                 "the rounds of two circles that touch at a point are to meet in a sharp line \
                  there, and their crossing is not made at this size"
+            ),
+            Self::LensUnresolved { .. } => write!(
+                f,
+                "the rounds of two circles only just cross, less deep than the part resolves, so \
+                 the sharp line they meet in is not made; a smaller round keeps them apart"
             ),
             Self::ReachUndecided { .. } => write!(
                 f,
@@ -2281,8 +2295,8 @@ impl At<'_> {
                     rails,
                     ends,
                     turned: [None, None],
-                    ends_owed: [[None; 2]; 2],
-                    side_meet: [None; 2],
+                    ends_owed: crate::geom::EndSlots::default(),
+                    meet: [[None; 2]; 2],
                     against: false,
                     surface_group: [None; 2],
                     moved: 0.0,
@@ -2615,8 +2629,8 @@ impl At<'_> {
                         FaceEnd::Join { vertex: v0, rib },
                     ],
                     turned: [None, None],
-                    ends_owed: [[None; 2]; 2],
-                    side_meet: [None; 2],
+                    ends_owed: crate::geom::EndSlots::default(),
+                    meet: [[None; 2]; 2],
                     against: false,
                     surface_group: [None; 2],
                     moved: 0.0,
@@ -3086,6 +3100,7 @@ impl scx_brep::Located for RollWhy {
             | Self::Rollover { edge }
             | Self::Loose { edge }
             | Self::KeepsNothing { edge } => edge.loci(),
+            Self::LensUnresolved { edge, other } => [edge.loci(), other.loci()].concat(),
             Self::Crowded { vertex }
             | Self::Corner { vertex }
             | Self::NotMirror { vertex }

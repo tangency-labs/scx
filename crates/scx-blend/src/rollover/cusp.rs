@@ -299,9 +299,7 @@ pub(crate) fn roll(
         edge_turns: rules,
         ..opts.clone()
     };
-    // the second pass (the pin's `RollOverStep::Concave`): no single open round's seam turn
-    let pass = crate::insert::Entry::ConcaveChain;
-    let second = match crate::insert::blend_as(at, core::slice::from_ref(&ask), &then, pass, cx) {
+    let second = match crate::insert::blend_as(at, core::slice::from_ref(&ask), &then, cx) {
         Ok(second) => second,
         Err(e) if passes_on(&e) => return Err(e),
         // its one ask is every concave round's, of one size: the ask named is the first that

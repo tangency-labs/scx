@@ -197,6 +197,11 @@ impl Copies {
         (a_drops && !b_drops).then_some((self.pieces[1], self.pieces[0], self.faces[0]))
     }
 
+    /// `a`'s face, then `b`'s.
+    pub(crate) const fn faces(&self) -> [FaceId; 2] {
+        self.faces
+    }
+
     /// What the selection's choice of copy removed, with the copy it kept (named): `kept`
     /// says which pieces it kept, `solid` whether a region of one operand's material alone
     /// is solid in the result (`a`'s, then `b`'s). Where it kept one copy and dropped the

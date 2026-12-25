@@ -11,9 +11,11 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Cylinder, Plane, Sphere, Surface};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface};
 
-use super::{Turned, ball_gap, far_from, piece_reach, plane_far, radii, strip_gap, turned_box_far};
+use super::{
+    Turned, ball_gap, bent_gap, far_from, piece_reach, plane_far, radii, strip_gap, turned_box_far,
+};
 
 fn corners(lo: [f64; 3], hi: [f64; 3]) -> [Point3; 8] {
     core::array::from_fn(|i| {
@@ -339,6 +341,96 @@ fn a_piece_on_a_turned_plane_is_near_it_in_any_frame() {
     assert!(got < 1e-8, "{got}");
     let boxed = far_from(&Surface::Plane(g), &corners(lo, hi)).unwrap();
     assert!(boxed > 1e-5, "{boxed}");
+}
+
+/// PF6749: the strip of a parabolic wall that dips `d` under a plane, between its two crossings,
+/// lies `d` off it at most, and the bound over cells says so to within the reach, where one box
+/// over the strip says three times that.
+#[test]
+fn a_nets_strip_between_its_crossings_is_as_far_from_the_plane_as_it_dips() {
+    let plane = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap());
+    for d in [1e-7, 5e-6, 9.9e-6] {
+        let h = f64::sqrt(d);
+        let row = |y: f64| vec![[-h, y, 0.0], [0.0, y, -2.0 * d], [h, y, 0.0]];
+        let net = scx_nurbs_surface::NurbsSurface::new(
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap(),
+            scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(2, 3, [row(0.0), row(10.0)].concat()).unwrap(),
+            None,
+        )
+        .unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(net));
+        let uv = Extent2d::from_bounds(0.0, 0.0, 10.0, 1.0).unwrap();
+        let whole = plane_far(&s, uv, &Surface::Plane(plane)).unwrap();
+        assert!(whole > 2.9 * d, "{d}: {whole}");
+        let (gap, _) = bent_gap(&s, uv, &plane, 1e-5).unwrap();
+        assert!(gap >= d && gap <= 1e-5, "{d}: {gap}");
+        assert!(bent_gap(&s, uv, &plane, 0.9 * d).is_none(), "{d}");
+    }
+}
+
+/// A disc that folds over within the reach of a plane is not read as the plane's strip: over the
+/// square `|u|, |v| <= 1`, `S = (u - 0.6 F, v, 1e-7 F)` with `F = (1 - u)^2 (1 + u)^4 (1 - v^2)` is
+/// bounded by the plane's square, once round, and under 2e-7 high, but at its middle its projection
+/// runs backwards (`1 - 0.6 * 2 = -0.2`), as nowhere on its boundary (t2's control, PF6749). The same
+/// disc folded less, `0.2 F`, faces one way all over and is read.
+#[test]
+fn a_disc_folded_over_within_the_reach_is_no_strip() {
+    let plane = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap());
+    let ends = |n: usize| [vec![0.0; n + 1], vec![1.0; n + 1]].concat();
+    for flip in [1.0, -1.0] {
+        for (fold, want) in [(0.6, None), (0.2, Some(flip > 0.0))] {
+            let mut points = Vec::new();
+            for i in 0..=6_u32 {
+                for j in 0..=2_u32 {
+                    // F's only control height, of degree 6 by 2: 64 / 15 * 2
+                    let f = if (i, j) == (4, 1) { 128.0 / 15.0 } else { 0.0 };
+                    let (u, v) = (f64::from(i) / 3.0 - 1.0, f64::from(j) - 1.0);
+                    points.push([u - fold * f, flip * v, 1e-7 * f]);
+                }
+            }
+            let net = scx_nurbs_surface::NurbsSurface::new(
+                scx_nurbs::KnotVector::new(6, ends(6)).unwrap(),
+                scx_nurbs::KnotVector::new(2, ends(2)).unwrap(),
+                scx_nurbs_surface::Net::new(7, 3, points).unwrap(),
+                None,
+            )
+            .unwrap();
+            let s = Surface::Nurbs(std::sync::Arc::new(net));
+            let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            assert!(plane_far(&s, uv, &Surface::Plane(plane)).unwrap() < 1e-5);
+            let got = bent_gap(&s, uv, &plane, 1e-5);
+            assert_eq!(got.map(|(_, with)| with), want, "{fold} {flip}: {got:?}");
+        }
+    }
+}
+
+/// A cone's strip along the plane it touches (PF6749, PF7411): as far off it as the strip's corners
+/// at its wide end, the way its own normal says whichever way that points. A strip five times as
+/// wide, past the reach, is not read, nor one that runs up to the apex, where the cone faces no way.
+#[test]
+fn a_cones_strip_beside_its_tangent_plane_is_read_the_way_it_faces() {
+    // `u` is a turn over [0, 1]: a strip 1.1e-3 radians each side of the line
+    let (angle, h) = (0.5_f64, 2e-4);
+    let apex = -1.0 / fmath::tan(angle);
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let cone = Cone::new(world(), Length::from_mm(1.0), angle, sense).unwrap();
+        let s = Surface::Cone(cone);
+        let mid = Point2::new(0.0, 0.5);
+        let n = s.normal(mid, [scx_nurbs::Approach::Above; 2]).unwrap();
+        for turn in [1.0, -1.0] {
+            let along = Vec3::new(0.0, 1.0, 0.0);
+            let plane = Plane::new(Frame::new(s.point(mid), n.as_vec() * turn, along).unwrap());
+            let uv = |h: f64, from: f64| Extent2d::from_bounds(-h, from, h, 1.0).unwrap();
+            let (gap, with) = bent_gap(&s, uv(h, 0.0), &plane, 1e-5).unwrap();
+            let corner = s.point(Point2::new(h, 1.0)) - s.point(mid);
+            let most = corner.dot(n.as_vec()).abs();
+            assert!(most > 8e-7 && gap >= most && gap <= 1e-5, "{gap} {most}");
+            assert_eq!(with, turn > 0.0, "{sense:?}");
+            assert!(bent_gap(&s, uv(5.0 * h, 0.0), &plane, 1e-5).is_none());
+            assert!(bent_gap(&s, uv(h, apex), &plane, 1e-5).is_none());
+        }
+    }
 }
 
 /// A cone's piece against a plane it crosses: the bound holds over a fine sampling of the

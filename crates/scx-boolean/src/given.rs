@@ -941,6 +941,12 @@ pub(crate) struct Rail {
 pub(crate) struct Rails(Vec<Rail>);
 
 impl Rails {
+    /// These, taken as proved.
+    #[cfg(test)]
+    pub(crate) const fn stated(rails: Vec<Rail>) -> Self {
+        Self(rails)
+    }
+
     /// The rails stated and proved of `face` of the other operand with a support that `edge` of
     /// `side` bounds, and so lies on: `face` meets that support nowhere but along its contact
     /// line, all it holds of which these are ([`covering`]). All of one support, the first stated. Empty where no

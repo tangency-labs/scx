@@ -31,6 +31,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, Sense};
 use scx_surface::blend::Section;
+use scx_surface::{Definition, Surface};
 
 pub mod b3;
 pub mod b4;
@@ -354,6 +355,44 @@ pub fn vol(b: &Brep) -> f64 {
     )
     .unwrap()
     .value
+}
+
+/// How far off its volume `after` itself says it may be by the faces it has and `before` has not:
+/// each one's area times the largest of the accuracies recorded on its edges and their uses and
+/// the bound its own net states. A face with none counts for nothing, so a body that states no
+/// bound states 0.
+pub fn stated(before: &Brep, after: &Brep) -> f64 {
+    after
+        .faces()
+        .filter(|f| before.face(f.id()).is_none())
+        .map(|f| {
+            let far = f
+                .uses()
+                .flat_map(|u| [u.edge().accuracy(), u.bound()])
+                .flatten()
+                .filter_map(scx_num::cert::Recorded::stated)
+                .fold(0.0, |m: f64, a| m.max(a.length().mm()));
+            let net = match f.surface() {
+                Surface::Procedural(p) => match p.definition() {
+                    Definition::Blend(b) => {
+                        let net = b.base();
+                        net.bound().or_else(|| net.sampled()).unwrap_or(0.0)
+                    }
+                    _ => 0.0,
+                },
+                _ => 0.0,
+            };
+            let far = far.max(net);
+            let area = scx_mass::face_area(
+                f,
+                RelAccuracy::new(1e-6).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            far * area.unwrap().value
+        })
+        .sum()
 }
 
 pub fn area(b: &Brep) -> f64 {

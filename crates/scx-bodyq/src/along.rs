@@ -44,6 +44,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
+use crate::form::Form;
 use crate::net_use::{NetUse, Reading};
 use crate::tangent::Image;
 
@@ -641,7 +642,7 @@ impl<'a> Faces<'a> {
                 field.sign = sense * k;
                 return Ok(Side::Field(field));
             }
-            match (NetUse::net_of(s), p) {
+            match (Form::of(s), p) {
                 (Some(net), Some((p, run))) => Ok(Side::Net(NetUse::new(net, p, interval, run, k))),
                 _ => Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
                     at: Entity::Face(f),
@@ -1167,6 +1168,7 @@ pub(crate) enum AtPoint {
 }
 
 /// How the proof over an edge ended.
+#[derive(Debug)]
 pub(crate) enum Proof {
     /// Proved over every piece: the hull of the quantity's ranges.
     Holds(Ivl),
@@ -1490,7 +1492,7 @@ impl<'a> Side<'a> {
                 .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
                     entity: Entity::Face(fin.face),
                 }))?;
-        let net = NetUse::net_of(surface).ok_or(nurbs)?;
+        let net = Form::of(surface).ok_or(nurbs)?;
         let e = body
             .edge(edge)
             .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {

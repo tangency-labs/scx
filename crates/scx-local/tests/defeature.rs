@@ -2046,6 +2046,173 @@ fn a_groove_s_rims_both_closed_by_its_own_patch_are_the_whole_tube() {
     }
 }
 
+/// Row PF8107: the box of what a groove's own patch adds is held in the frame the check of the
+/// part's other faces reads. A post beside the drum with an arm over it, both a hole's breadth
+/// clear of the whole tube, or both into it (the tube reaches out to 10 and up to 12): closed at
+/// both rims, or at one with the neighbour at the other run on, the clear one builds as without the
+/// post and the other is refused, as built and turned in space.
+#[test]
+fn a_groove_s_own_patch_is_not_run_into_a_post_however_the_part_is_turned() {
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Point3;
+    let block = |lo: [f64; 3], hi: [f64; 3]| {
+        let f = scx_num::frame::Frame::new(lo.into(), Vec3::Z, Vec3::X).unwrap();
+        let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]].map(mm);
+        scx_make::block(&f, size, &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    let turns = [
+        Affine::rotation(Point3::ORIGIN, Vec3::X, std::f64::consts::FRAC_PI_4).unwrap(),
+        Affine::rotation(
+            Point3::new(10.0, -20.0, 30.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            0.7,
+        )
+        .unwrap(),
+    ];
+    let ways = [
+        (Rebuild::FromFeature, Rebuild::FromFeature),
+        (Rebuild::FromFeature, Rebuild::Extend),
+        (Rebuild::Extend, Rebuild::FromFeature),
+    ];
+    let (drum, _) = grooved_drum(10.0, 2.0);
+    let mut wrong = Vec::new();
+    for (post, arm, clear) in [(12.0, 12.5, true), (9.0, 11.0, false)] {
+        let part = [
+            block([5.0, -2.0, 0.0], [14.0, 2.0, 2.0]),
+            block([post, -3.0, 0.0], [14.0, 3.0, 15.0]),
+            block([4.0, -2.5, arm], [13.0, 2.5, 14.0]),
+        ]
+        .iter()
+        .fold(drum.clone(), |a, b| union(&a, b));
+        let lid = part
+            .faces()
+            .find(|f| {
+                let b = f.bounding_box().unwrap();
+                (b.min().z - 10.0).abs() < 1e-3 && (b.max().z - 10.0).abs() < 1e-3
+            })
+            .unwrap()
+            .id();
+        let (groove, top, wall) = groove_rims(&part, lid);
+        for turn in [None].into_iter().chain(turns.map(Some)) {
+            let part = turn.map_or_else(
+                || part.clone(),
+                |t| {
+                    let mut d = part.edit();
+                    d.transform(&t, &doc()).unwrap();
+                    d.finish(&doc()).map_err(|u| u.cause).unwrap().0
+                },
+            );
+            for (at_top, at_wall) in ways {
+                let feature = |g| {
+                    Feature::extended(vec![g])
+                        .loop_closed_by(top, at_top)
+                        .loop_closed_by(wall, at_wall)
+                };
+                let added = run(&part, &[feature(groove)]).map(|d| vol(&d.body) - vol(&part));
+                let alone = clear.then(|| {
+                    let (b, lid) = grooved_drum(10.0, 2.0);
+                    let (g, top, wall) = groove_rims(&b, lid);
+                    let f = Feature::extended(vec![g])
+                        .loop_closed_by(top, at_top)
+                        .loop_closed_by(wall, at_wall);
+                    vol(&run(&b, &[f]).unwrap().body) - vol(&b)
+                });
+                let ok = match (&added, alone) {
+                    (Ok(v), Some(w)) => (v - w).abs() < 1e-6,
+                    (Err(_), None) => true,
+                    _ => false,
+                };
+                if !ok {
+                    wrong.push((clear, turn.is_some(), at_top, at_wall, added));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row PF8107, the third body: a hole with a round wall (radius 7 about its middle) closed at its
+/// top by its own ball run on over the pole, 2 over the drum's top at 12, and flat at its bottom. An
+/// arm of a post beside the drum over it, half clear of the pole or 1 into the cap.
+#[test]
+fn a_hole_s_own_cap_is_not_run_into_a_post_however_the_part_is_turned() {
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Point3;
+    let block = |lo: [f64; 3], hi: [f64; 3]| {
+        let f = scx_num::frame::Frame::new(lo.into(), Vec3::Z, Vec3::X).unwrap();
+        let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]].map(mm);
+        scx_make::block(&f, size, &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    let turns = [
+        Affine::rotation(Point3::ORIGIN, Vec3::X, std::f64::consts::FRAC_PI_4).unwrap(),
+        Affine::rotation(
+            Point3::new(10.0, -20.0, 30.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            0.7,
+        )
+        .unwrap(),
+    ];
+    let p = Point2::new;
+    let r = 24f64.sqrt();
+    let wall = Segment::arc(p(0.0, 5.0), p(r, 10.0), p(r, 0.0), Sense::Reversed);
+    let (drum, _, _) = holed_drum(8.0, (r, r), wall);
+    // the hole filled between its rims, and the cap over the top one
+    let cap = 76.0 * PI / 3.0;
+    let fill = PI * 343.0 * 4.0 / 3.0 - 2.0 * cap;
+    let mut wrong = Vec::new();
+    for (arm, clear) in [(12.5, true), (11.0, false)] {
+        let part = [
+            block([7.5, -2.0, 0.0], [14.0, 2.0, 2.0]),
+            block([12.0, -3.0, 0.0], [14.0, 3.0, 15.0]),
+            block([-2.0, -2.5, arm], [13.0, 2.5, 14.0]),
+        ]
+        .iter()
+        .fold(drum.clone(), |a, b| union(&a, b));
+        let hole = part
+            .faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        let flat = |z: f64| {
+            part.faces()
+                .find(|f| {
+                    let b = f.bounding_box().unwrap();
+                    (b.min().z - z).abs() < 1e-3 && (b.max().z - z).abs() < 1e-3
+                })
+                .unwrap()
+                .id()
+        };
+        let up = loop_edge(&part, hole, flat(10.0));
+        let down = loop_edge(&part, hole, flat(0.0));
+        for turn in [None].into_iter().chain(turns.map(Some)) {
+            let part = turn.map_or_else(
+                || part.clone(),
+                |t| {
+                    let mut d = part.edit();
+                    d.transform(&t, &doc()).unwrap();
+                    d.finish(&doc()).map_err(|u| u.cause).unwrap().0
+                },
+            );
+            let feature = Feature::extended(vec![hole])
+                .loop_closed_by(up, Rebuild::FromFeature)
+                .loop_closed_by(down, Rebuild::PlanarCap);
+            let added = run(&part, &[feature]).map(|d| vol(&d.body) - vol(&part));
+            let ok = match &added {
+                Ok(v) => clear && (v - fill - cap).abs() < 1e-6,
+                Err(_) => !clear,
+            };
+            if !ok {
+                wrong.push((clear, turn.is_some(), added));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// One piece of a meridian section's boundary in (radius, height): a line, or an arc of the
 /// circle about `c` of radius `r` from angle `t0` to `t1` (radians, signed sweep).
 enum Mer {

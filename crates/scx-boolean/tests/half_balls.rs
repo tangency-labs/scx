@@ -3,7 +3,7 @@
 //! `z`) united with the half of the same ball on the side `x > 0`, made about the `x` axis
 //! (its poles and seam elsewhere). The two sphere faces are one surface whose uv map into each
 //! other by a rotation, which the closed forms leave to the general intersector; the pair is
-//! read as one sphere instead (`faceface::same_sphere`), its region placed by points inside
+//! read as one sphere instead (`one_sphere::one_sphere`), its region placed by points inside
 //! both faces and outlined by their own edges. The union is three quarters of the ball,
 //! `pi r^3`; the pin gives 392.6990816987242.
 

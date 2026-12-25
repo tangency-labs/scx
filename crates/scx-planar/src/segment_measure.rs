@@ -14,6 +14,7 @@ use core::f64::consts::{FRAC_PI_2, TAU};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::{Extent2d, Hull2d};
+use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 
 use crate::Segment;
@@ -58,6 +59,17 @@ impl Segment {
             Self::Bezier(b) => b.controls().iter().fold(true, |ok, &p| ok & add(p)),
         };
         if finite && rest { hull.finish() } else { None }
+    }
+
+    /// Boxes that hold its points and its derivatives at every parameter of `[a, b]`, within
+    /// `[0, 1]`, by the parameter of [`Segment::point_at`]. Rounded outward: a proof may rest on
+    /// them. A turn's are of the one circle or ellipse [`Segment::point_at`] reads.
+    #[must_use]
+    pub fn enclose_over(&self, a: f64, b: f64) -> (Point2<Ivl>, Vec2<Ivl>) {
+        let param = crate::general::Param::of(self);
+        let p = param.enclose(a, b);
+        let d = param.deriv(Iv(Ivl::new(a, b)));
+        (Point2::new(p.x.0, p.y.0), Vec2::new(d.x.0, d.y.0))
     }
 
     /// It cut at `s`, strictly inside `(0, 1)`, into the piece before and the piece after,
@@ -393,10 +405,7 @@ impl Segment {
                 let par = crate::general::Param::of(self);
                 let mut d2 = 0.0_f64;
                 for i in 0..16_u32 {
-                    let s = Iv(scx_num::interval::Ivl::new(
-                        f64::from(i) / 16.0,
-                        f64::from(i + 1) / 16.0,
-                    ));
+                    let s = Iv(Ivl::new(f64::from(i) / 16.0, f64::from(i + 1) / 16.0));
                     let [_, q, ..] = par.derivs(s);
                     let ax = q.x.0.lo.abs().max(q.x.0.hi.abs());
                     let ay = q.y.0.lo.abs().max(q.y.0.hi.abs());
@@ -544,10 +553,7 @@ impl Segment {
                 let par = crate::general::Param::of(self);
                 let mut d2 = 0.0_f64;
                 for i in 0..16_u32 {
-                    let s = Iv(scx_num::interval::Ivl::new(
-                        f64::from(i) / 16.0,
-                        f64::from(i + 1) / 16.0,
-                    ));
+                    let s = Iv(Ivl::new(f64::from(i) / 16.0, f64::from(i + 1) / 16.0));
                     let [_, q, ..] = par.derivs(s);
                     let l = len(q);
                     if !l.is_finite() {

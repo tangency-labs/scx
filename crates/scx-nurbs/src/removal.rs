@@ -80,6 +80,26 @@ impl<const D: usize> NurbsCurve<D> {
     /// strictly inside the domain) and [`NurbsError::RemovalMultiplicity`] for more copies
     /// than `u` has.
     pub fn remove_knot(&self, u: f64, times: usize, tolerance: f64) -> Result<KnotRemoval<D>> {
+        self.remove_knot_against(self, u, times, tolerance)
+    }
+
+    /// [`NurbsCurve::remove_knot`] on this curve, held to another, `drawn`, that it came from by
+    /// earlier removals: a copy goes only while the curve left is within `tolerance` of `drawn`
+    /// over all the removal changes, so removals one after another do not each take a fresh
+    /// tolerance. `bound` is from `drawn` there. Elsewhere this curve is kept bit for bit, so
+    /// after a run of such calls the largest of their bounds holds everywhere.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsCurve::remove_knot`]. A `drawn` whose domain has another start or end is not an
+    /// error: nothing is removed, and the curve comes back as it is.
+    pub fn remove_knot_against(
+        &self,
+        drawn: &Self,
+        u: f64,
+        times: usize,
+        tolerance: f64,
+    ) -> Result<KnotRemoval<D>> {
         if !(tolerance.is_finite() && tolerance >= 0.0) {
             return Err(NurbsError::Tolerance { value: tolerance });
         }
@@ -91,6 +111,10 @@ impl<const D: usize> NurbsCurve<D> {
             removed: 0,
             bound: 0.0,
         };
+        // The bound over a window takes any two curves that both cover it, so it does not tell.
+        if self.domain() != drawn.domain() {
+            return Ok(best);
+        }
         for _ in 0..times {
             let Ok(candidate) = best.curve.remove_one(u) else {
                 break;
@@ -103,10 +127,10 @@ impl<const D: usize> NurbsCurve<D> {
             // depends on its own weights even where the pieces agree, so a rational curve is
             // read whole.
             let bound = match changed {
-                Some(window) if !self.is_rational() && !candidate.is_rational() => {
-                    deviation::distance_within(self, &candidate, window)
+                Some(window) if !drawn.is_rational() && !candidate.is_rational() => {
+                    deviation::distance_within(drawn, &candidate, window)
                 }
-                _ => deviation::distance(self, &candidate),
+                _ => deviation::distance(drawn, &candidate),
             };
             match bound {
                 Ok(bound) if bound <= tolerance => {

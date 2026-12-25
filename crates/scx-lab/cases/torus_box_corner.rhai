@@ -12,6 +12,9 @@
 // by both (scx (gate 1093) blend_mitre, the pin 'too large').
 // The box's upright edges alone (edges uprights, the default: a point both build valid) round to
 // the same body on both, 7596.117233 mm3 at r 1, the faces split differently.
+// One upright and one cut curve that meets it (edges one_curve, row PF7352): both
+// build it at r 0.25 and 0.5. The pin's corner patch is folded at 0.75 and 1; scx refuses the corner by
+// name there, but builds the NURBS twin at 0.75, its patch not folded.
 // Expected: the pin as reference.
 
 // The default is a point both kernels build (the viewer draws and compares each published case at
@@ -20,7 +23,7 @@ describe("torus_box_corner", "A torus with a box cut from its middle; the box co
 
 let half  = param("half", 16.0, #{ min: 15.0, max: 17.5, unit: "mm" });
 let r     = param("r", 1.0, #{ min: 0.25, max: 1.5, unit: "mm" });
-let edges = choice("edges", "uprights", ["none", "uprights", "curves", "corner"]);
+let edges = choice("edges", "uprights", ["none", "uprights", "curves", "corner", "one_curve"]);
 
 const L = 40.0;
 let ring = torus(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 20.0, 5.0);
@@ -36,6 +39,11 @@ if edges != "none" {
         round(body, between(ring, hole), r)
     } else if edges == "uprights" {
         round(body, between(bx, by), r)
+    } else if edges == "one_curve" {
+        // the upright at (-half, half) and the upper curve on the wall x = -half that ends on it
+        let wall = face(bx, "-x");
+        let curve = on_side(between(ring, wall), [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        round(body, [curve, between(wall, face(by, "+y"))], r)
     } else {
         round(body, [between(ring, hole), between(bx, by)], r)
     };

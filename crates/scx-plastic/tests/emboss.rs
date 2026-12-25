@@ -16,7 +16,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_bodyq::{PointClass, classify_point, nurbs_twin};
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Finding, Scope, check};
 use scx_make::{Span, Turn, extrude, polyhedron, revolve};
@@ -1043,14 +1043,12 @@ fn a_leaning_profile_leaves_the_far_side_of_an_opening() {
     }
 }
 
-/// The same lean, sunk 2, with the profile's side on the hole's rim at the face, or 4e-6 either side of it: below
-/// the face the side is in the hole, so the pocket and the hole are one opening, and the walls left
-/// on either side of it run out at the rim's one point. The solid touches itself there alone, by the
-/// geometry: it is built whole, the warning says where, and the full check finds that vertex and nothing else.
-/// The pocket's side cuts the hole's wall in an ellipse, which runs past the rim by up to 7e-6 near that point
-/// (PF6779).
+/// The same lean, sunk 2, with the profile's side on the hole's rim at the face, or up to 4e-6 into the hole or
+/// 6e-6 short of it: below the face the side is in the hole, so the pocket and the hole are one opening, and the walls
+/// left on either side of it run out at the rim's one point. The slab joins them elsewhere, so each is taken
+/// back to a corner of its own, recorded and warned, as for any cut (PF8475).
 #[test]
-fn a_leaning_side_on_a_hole_s_rim_leaves_a_touch_that_is_named() {
+fn a_leaning_side_on_a_hole_s_rim_ends_in_two_corners() {
     let (body, top) = drilled_slab();
     let (sin, cos) = (PI / 6.0).sin_cos();
     let r = rect(6.0 * cos, 4.0);
@@ -1058,8 +1056,11 @@ fn a_leaning_side_on_a_hole_s_rim_leaves_a_touch_that_is_named() {
     for (at, touch) in [
         (23.99, false),
         (23.999_996, true),
+        (23.999_999, true),
         (24.0, true),
+        (24.000_001, true),
         (24.000_004, true),
+        (24.000_006, true),
         (24.01, false),
     ] {
         let e = Emboss {
@@ -1075,58 +1076,84 @@ fn a_leaning_side_on_a_hole_s_rim_leaves_a_touch_that_is_named() {
         let gone = |s: f64| beyond(at - 23.0 + s * sin / cos);
         let want = 48.0 - integral(-2.0, 0.0, gone);
         near(volume(&body) - volume(out), want, 1e-5);
-        let named: Vec<Point3> = done
+        let found = with_cx(|cx| check(out, cx, Scope::Full)).unwrap();
+        assert!(found.is_clean(), "{at}: {found:?}");
+        let how = Removal::Opened;
+        let opened: Vec<Entity> = done
             .report
             .warnings
             .iter()
-            .filter_map(|w| match w.kind {
-                WarningKind::Pinched { at } => Some(p(at[0].mm(), at[1].mm(), at[2].mm())),
-                _ => None,
-            })
+            .filter(|w| w.kind == WarningKind::FeatureRemoved { how })
+            .map(|w| w.entity)
             .collect();
-        let found = with_cx(|cx| check(out, cx, Scope::Full)).unwrap();
-        if touch {
-            let [Finding::VertexNotManifold { vertex, pieces: 2 }] = found.list[..] else {
-                panic!("{at}: {found:?}");
+        assert_eq!(opened.len(), usize::from(touch), "{at}");
+        assert!(
+            !(done.report.warnings.iter()).any(|w| matches!(w.kind, WarningKind::Pinched { .. })),
+            "{at}"
+        );
+        for v in opened {
+            let Entity::Vertex(v) = v else {
+                panic!("{at}: {v:?}");
             };
-            let v = out.vertex(vertex).unwrap().point();
-            near((v - p(21.0, 15.0, 10.0)).length(), 0.0, 1e-5);
-            assert_eq!(named, [v]);
-            // Off by `t`, the side meets the hole's wall there `t` / tan 30 below the rim, or stands `t` short
-            // of the rim, which bulges past it between two points 0.0028 either side of the vertex. What the
-            // vertex and its edges stand for holds both: each edge ends at the vertex, and the side's edges on
-            // the top are nowhere further than `t` from the arc they stand in for.
-            let t: f64 = at - 24.0;
-            let zone = doc().resolution().zone().mm();
-            let reach = |r: Option<&scx_num::Recorded>| {
-                r.and_then(scx_num::Recorded::stated)
-                    .map_or(zone, |a| a.length().mm().max(zone))
-            };
-            let at_vertex = out.vertex(vertex).unwrap();
-            let holds = reach(at_vertex.accuracy());
-            assert!(holds >= t.abs() * cos / sin && holds >= t.abs(), "{holds}");
-            let mut sides = 0;
-            for edge in at_vertex.edges() {
-                let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
-                    panic!("{:?}", edge.id());
-                };
-                let ends = [interval.min(), interval.max()].map(|s| (curve.point(s) - v).length());
-                assert!(ends[0].min(ends[1]) <= holds, "{ends:?}");
-                let mid = curve.point(0.5 * (interval.min() + interval.max()));
-                if (mid.z - 10.0).abs() < 1e-9 && mid.x > 20.5 {
-                    sides += 1;
-                    near(mid.x, at - 3.0, 1e-9);
-                    assert!(reach(edge.accuracy()) >= t.abs());
-                }
-            }
-            assert_eq!(sides, 2);
-        } else {
-            assert!(found.is_clean(), "{at}: {found:?}");
-            assert_eq!(named, []);
+            let v = out.vertex(v).unwrap().point();
+            near((v - p(21.0, 15.0, 10.0)).length(), 0.0, 0.01);
         }
         assert!(open_at(out, p(20.0, 15.0, 9.0)) && open_at(out, p(21.0, 15.0, 9.0)));
         assert!(!open_at(out, p(20.9, 16.2, 9.9)));
     }
+}
+
+/// The lean again, on a bar that ends across the hole's middle, sunk through: the two prongs beside the hole
+/// are left with the rim's one point between them and nothing else. That contact is all that holds them
+/// together, so it stays one vertex, named (PF8475).
+#[test]
+fn a_leaning_side_that_leaves_two_prongs_one_point_names_it() {
+    let bar = block(
+        &frame([20.0, 13.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        [20.0, 4.0, 10.0].map(Length::from_mm),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let drill = cylinder(
+        &frame([20.0, 15.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(1.0),
+        Length::from_mm(12.0),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| boolean(&bar, &drill, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let top = the_face(&body, |f| f.bounding_box().unwrap().min().z > 9.0);
+    let (sin, cos) = (PI / 6.0).sin_cos();
+    let r = rect(6.0 * cos, 6.0);
+    let e = Emboss {
+        regions: std::slice::from_ref(&r),
+        plane: frame([24.0, 15.0, 10.0], [sin, 0.0, cos], [cos, 0.0, -sin]),
+        face: top,
+        at: p(35.0, 15.0, 10.0),
+        depth: -12.0,
+    };
+    let done = with_cx(|cx| emboss(&body, &e, cx)).unwrap();
+    let out = done.body.body();
+    let found = with_cx(|cx| check(out, cx, Scope::Full)).unwrap();
+    let [Finding::VertexNotManifold { vertex, pieces: 2 }] = found.list[..] else {
+        panic!("{found:?}");
+    };
+    let v = out.vertex(vertex).unwrap().point();
+    near((v - p(21.0, 15.0, 10.0)).length(), 0.0, 1e-5);
+    let named: Vec<Point3> = done
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::Pinched { at } => Some(p(at[0].mm(), at[1].mm(), at[2].mm())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, [v]);
 }
 
 /// `body` cut by the faces of the box from `lo` to `hi`, its solid as it was.

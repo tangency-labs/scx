@@ -25,7 +25,7 @@ use scx_check::{Class, Scope};
 use scx_make::{Turn, revolve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_planar::{Region, Segment};
@@ -254,7 +254,11 @@ fn radius_two_rounds_touch_the_bottom_edge_once_and_take_the_quadrature_s_volume
 /// The body less the equal chamfer `d` on the trapezoid turned `turn`, after the check
 /// passes it as a solid, or the refusal.
 fn chamfered(turn: f64, d: f64) -> Result<f64, InsertError> {
-    let doc = Document::default();
+    chamfered_in(Document::default(), turn, d)
+}
+
+/// [`chamfered`] in the document `doc`.
+fn chamfered_in(doc: Document, turn: f64, d: f64) -> Result<f64, InsertError> {
     let (body, edge, _) = wedge_turned(doc, turn);
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -280,28 +284,30 @@ fn chamfered(turn: f64, d: f64) -> Result<f64, InsertError> {
 /// Row PF1290: a chamfer on the cone wall's ruling, its rail leaving the cone partway over
 /// the far side edge, is the cone wall's region with the chord for its face (the pin's
 /// `trim_sheet_into` trims its sheet as a round's; scx refused it `NotPlane`). Its chord
-/// joins the feet of the ball at the chamfer's offsets, here `d tan(wedge / 2)`, the wedge a
-/// right angle all along the ruling. Each builds valid at the pin's volume (pin 303f928276,
-/// `blend` with `Blend::Chamfer`, every SolidCraft fix) within 1e-9 of it (scx takes off
-/// 2e-8 to 6e-8 less). The pin's own check
-/// fails some of these bodies (docs/12 `cone-wall-round-curves-fail-check`): those marked.
+/// joins the feet `d` along the plane and `d` round the cone at every station (rulings D59,
+/// D70 = B); the volumes are the moving-plane integral of
+/// `blends_on_a_chain_from_a_cone_wall_ruling_take_their_truths`, 40 and 90 steps along each
+/// foot's walk agreeing to 1e-9. The pin (303f928276) takes the feet of the ball of offset `d`,
+/// which lie past `d` round the narrowing cone: 51.299, 41.909, 85.941, 69.433, 115.108,
+/// 109.610, 98.339, 79.665 and 156.670 in this order, some failing its own check (docs/12
+/// `cone-wall-round-curves-fail-check`).
 #[test]
-fn chamfers_on_the_cone_wall_take_the_pin_s_volume() {
-    for (turn, d, pin, pin_valid) in [
-        (0.2, 1.0, 51.299_025_210_270, true),
-        (0.2, 1.5, 41.908_704_499_381, false),
-        (0.3, 0.5, 85.941_041_694_347, true),
-        (0.3, 1.5, 69.432_566_645_322, false),
-        (0.4, 0.5, 115.107_708_361_013, false),
-        (0.4, 1.0, 109.609_847_832_629, true),
-        (0.4, 1.5, 98.338_571_099_306, true),
-        (0.4, 2.0, 79.664_758_226_997, false),
-        (0.6, 1.5, 156.670_384_722_546, true),
+fn chamfers_on_the_cone_wall_take_their_held_volumes() {
+    for (turn, d, truth) in [
+        (0.2, 1.0, 52.639_217_938),
+        (0.2, 1.5, 45.754_628_545),
+        (0.3, 0.5, 86.088_728_142),
+        (0.3, 1.5, 74.591_856_181),
+        (0.4, 0.5, 115.255_394_809),
+        (0.4, 1.0, HELD_1),
+        (0.4, 1.5, HELD_1_5),
+        (0.4, 2.0, HELD_2),
+        (0.6, 1.5, 162.091_855_989),
     ] {
         let v = chamfered(turn, d).unwrap_or_else(|e| panic!("turn {turn} d {d}: {e:?}"));
         assert!(
-            (v - pin).abs() < 1e-9 * pin,
-            "turn {turn} d {d} (pin valid {pin_valid}): {v} against {pin}"
+            (v - truth).abs() < held_within(Document::default()),
+            "turn {turn} d {d}: {v} against {truth}"
         );
     }
 }
@@ -376,6 +382,45 @@ fn split_wedge(doc: Document) -> (Brep, Vec<EdgeId>) {
     (body, edges)
 }
 
+/// The trapezoid turned 0.4 rad, its ruling chamfered 1, 1.5 and 2 with the distance held along
+/// the plane and round the cone at every station (rulings D59, D70 = B): the section square to
+/// the ruling at `(5 + t / 2, t, 0)` is the corner between the plane's line and the cone's arc,
+/// each the distance long, cut by the chord; integrated along the ruling run on past both ends
+/// and clipped by the caps `y = 0`, `y = 10` and the far side at 0.4 rad (Chebyshev in `t`,
+/// Gauss-Legendre in the section, two orders agreeing to 1e-9; at 2, which the far side clips,
+/// by the moving-plane integral of `blends_on_a_chain_from_a_cone_wall_ruling_take_their_truths`). The pin takes the feet of the ball of offset `d`, which lie past `d` round the
+/// narrowing cone: 109.609847832629, 98.338571099306 and 79.664758226997.
+const HELD_1: f64 = 110.972_551_265;
+const HELD_1_5: f64 = 103.758_522_655;
+const HELD_2: f64 = 93.573_467_447;
+/// The held chamfer is a net fitted to its sections within the document's resolution, and its
+/// volume is off by that fit: within one resolution (mm3 per mm), at 1e-5 as at 4e-6, 2e-6 and
+/// 1e-6 (`a_held_chamfer_s_miss_on_the_cone_wall_shrinks_with_the_resolution`: 6.0e-6, 9.2e-7,
+/// 7.0e-7 and 3.8e-7 off for 1.5 at 0.2 rad, 5.5e-6, 2.5e-6, 8.3e-7 and 6.2e-7 for 2 at 0.4).
+fn held_within(doc: Document) -> f64 {
+    doc.resolution().zone().mm()
+}
+
+/// The held chamfer's volume comes nearer its truth as the resolution its net is fitted to is made
+/// finer: at the sizes farthest off at 1e-5.
+#[test]
+fn a_held_chamfer_s_miss_on_the_cone_wall_shrinks_with_the_resolution() {
+    let mut out = Vec::new();
+    for (turn, d, truth) in [(0.2, 1.5, 45.754_628_545), (0.4, 2.0, HELD_2)] {
+        for zone in [1e-5, 4e-6, 2e-6, 1e-6] {
+            let res = Resolution::new(Length::from_mm(zone)).unwrap();
+            let doc = Document::with_resolution(res);
+            let within = held_within(doc);
+            let v = chamfered_in(doc, turn, d);
+            let miss = v.as_ref().map(|v| v - truth);
+            if !miss.as_ref().is_ok_and(|m| m.abs() < within) {
+                out.push(format!("turn {turn} d {d} at {zone}: {miss:?}"));
+            }
+        }
+    }
+    assert!(out.is_empty(), "{out:?}");
+}
+
 /// Row PF1290: the blend on both pieces of the split ruling is the blend on the whole one
 /// (`wedge`), as in the pin (303f928276, every SolidCraft fix), which builds these at the
 /// one-ruling volumes. A round takes the split out first (`own_splits`, the two cone records
@@ -408,7 +453,7 @@ fn a_blend_on_a_cone_wall_ruling_split_in_two_is_the_blend_on_the_whole_ruling()
         (
             Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(1.0))),
             Section::Chord,
-            109.609_847_832_629,
+            HELD_1,
         ),
     ] {
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -434,15 +479,20 @@ fn a_blend_on_a_cone_wall_ruling_split_in_two_is_the_blend_on_the_whole_ruling()
         )
         .unwrap()
         .value;
-        assert!((v - truth).abs() < 1e-7, "{what}: {v} against {truth}");
+        let within = if section == Section::Chord {
+            held_within(doc)
+        } else {
+            1e-7
+        };
+        assert!((v - truth).abs() < within, "{what}: {v} against {truth}");
     }
 }
 
 /// Ruling 12-07 (PF1290's chamfer leaving the face): equal chamfers 1.5 and 2 on both pieces
 /// of the split ruling, whose rails leave the cone over the far side edge, take the split out
 /// up front as the round does (`own_splits`, the pieces collinear on one plane face, the two
-/// cone records one surface) and build the one-ruling chamfer: the pin's volumes on the whole
-/// ruling (`chamfers_on_the_cone_wall_take_the_pin_s_volume`, turn 0.4; the pin builds the split
+/// cone records one surface) and build the one-ruling chamfer, its
+/// distances held (`HELD_1_5`, `HELD_2`; the pin builds the split
 /// ones too, keeping two cone faces: docs/12 `split-ruling-chamfer-one-cone-face`), one cone
 /// face left, and a full check (`Scope::Full`) Solid. Before, both were refused (`ConeWall`:
 /// the region takes one edge).
@@ -456,7 +506,7 @@ fn chamfers_leaving_a_split_ruling_build_the_whole_ruling_s() {
             .count()
     };
     assert_eq!(cones(&body), 2);
-    for (d, pin) in [(1.5, 98.338_571_099_306), (2.0, 79.664_758_226_997)] {
+    for (d, held) in [(1.5, HELD_1_5), (2.0, HELD_2)] {
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let ask = BlendAsk {
@@ -482,11 +532,11 @@ fn chamfers_leaving_a_split_ruling_build_the_whole_ruling_s() {
         .value;
         let whole = chamfered(0.4, d).unwrap();
         assert!(
-            (v - pin).abs() < 1e-9 * pin,
-            "d {d}: {v} against the pin's {pin}"
+            (v - held).abs() < held_within(doc),
+            "d {d}: {v} against the held distances' {held}"
         );
         assert!(
-            (v - whole).abs() < 1e-9 * pin,
+            (v - whole).abs() < 1e-9 * whole,
             "d {d}: {v} against the whole ruling's {whole}"
         );
     }
@@ -537,23 +587,25 @@ fn wedge_less_rod(doc: Document, rod: f64) -> (Brep, EdgeId) {
 /// Row PF1996: the probe's ruling between the cone and the cylinder comes out of the Boolean as
 /// the exact line (`scx-ssi`'s shared generator), so the blend reads the cone as a wall along
 /// it, and rounds and chamfers of 0.5, 1 and 1.5 on it build valid, taking off the pin's
-/// volumes (pin 303f928276, `blend` with every SolidCraft fix, all valid there) within 1e-9 of
-/// the body's (the chamfers at 1.5 take off 1.1e-8 less, as the plane's chamfers do in
-/// `chamfers_on_the_cone_wall_take_the_pin_s_volume`). Before, the
+/// volumes for the rounds (pin 303f928276, `blend` with every SolidCraft fix, all valid there)
+/// and the held distances' for the chamfers (each foot the distance along the cylinder's and
+/// the cone's section at every station, the moving-plane integral of
+/// `blends_on_a_chain_from_a_cone_wall_ruling_take_their_truths`; the pin's fixed offsets take
+/// off 1.494, 6.473, 16.026 and 1.537, 6.852, 17.496), within 1e-9 of the body's. Before, the
 /// edge was a cubic NURBS, which `crease::ruling` did not read, and 1.5 refused
 /// `Unrolled { Leaves }` (0.5 and 1 already matched).
 #[test]
-fn blends_on_a_ruling_shared_with_a_cylinder_take_the_pin_s_volumes() {
+fn blends_on_a_ruling_shared_with_a_cylinder_take_their_truths() {
     for (rod, rounds, chamfers) in [
         (
             20.0,
             [0.638_171_942_697, 2.744_216_319_628, 6.726_551_181_385],
-            [1.494_491_755_520, 6.473_022_717_083, 16.025_848_030_871],
+            [1.405_847_726_9, 5.653_959_856_3, 12.783_686_808_0],
         ),
         (
             60.0,
             [0.655_299_727_228, 2.898_511_246_247, 7.330_050_200_467],
-            [1.536_919_417_646, 6.851_893_568_237, 17.496_464_046_219],
+            [1.409_496_101_3, 5.681_245_474_5, 12.869_258_199_7],
         ),
     ] {
         let doc = Document::default();
@@ -578,7 +630,7 @@ fn blends_on_a_ruling_shared_with_a_cylinder_take_the_pin_s_volumes() {
         };
         let before = volume(&body);
         for (i, r) in [0.5, 1.0, 1.5].into_iter().enumerate() {
-            for (chamfer, pin) in [(false, rounds[i]), (true, chamfers[i])] {
+            for (chamfer, truth) in [(false, rounds[i]), (true, chamfers[i])] {
                 let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
                 let ask = BlendAsk {
@@ -603,8 +655,8 @@ fn blends_on_a_ruling_shared_with_a_cylinder_take_the_pin_s_volumes() {
                 assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
                 let removed = before - volume(&done);
                 assert!(
-                    (removed - pin).abs() < 1e-9 * before,
-                    "{what}: {removed} against the pin's {pin}"
+                    (removed - truth).abs() < if chamfer { HELD_NET } else { 1e-9 * before },
+                    "{what}: {removed} against {truth}"
                 );
             }
         }
@@ -660,14 +712,32 @@ fn arc_wedge(doc: Document) -> (Brep, Vec<EdgeId>) {
     (body, edges)
 }
 
+/// How far a held chamfer's volume may be off its truth on `arc_wedge`'s chains and on the
+/// ruling shared with a cylinder, at the default resolution (1e-5): its net is sampled to the
+/// resolution, and the miss shrinks with it. At 1e-5, 4e-6, 2e-6 and 1e-6: three links at 1.45
+/// +1.08e-6, -2.3e-7, +4.9e-7, +2.2e-7; the rod of 20 at 0.5 1.49e-6, 6.5e-7, 6.5e-7, 2.8e-7,
+/// and at 1.5, the largest, 3.77e-6, 2.28e-6, 1.35e-6, 4.1e-7.
+const HELD_NET: f64 = 5e-6;
+
 /// Row PF1290 (blend-trim-sheet-1): blends on a chain whose first link is a cone wall's ruling
-/// (`arc_wedge`, the ruling and the arc, or all three links), at the pin's volumes (pin
-/// ba1011fe0d, `blend` with every SolidCraft fix, all valid there) within 1e-9 relative, Solid.
-/// None of these leaves the cone. The pin's equal chamfers 1.45, 1.5 and 1.55 on these chains
+/// (`arc_wedge`, the ruling and the arc, or all three links), Solid within 1e-9 relative of
+/// the pin's volumes for the rounds (pin ba1011fe0d, `blend` with every SolidCraft fix, all
+/// valid there) and of the held distances' for the chamfers (rulings D59, D70 = B; the pin's
+/// fixed offsets leave 98.756, 91.686, 85.004, 94.557 and 90.051).
+///
+/// The chamfers' truth, apart from both kernels: at each station of the chain the section in
+/// the plane square to it is the corner between the start plane's line and the profile's own
+/// curve, walked `d` long by Runge-Kutta on the cone, over its smooth seam onto the torus and
+/// on onto the cylinder, cut by the chord. A moving plane sweeps `|P'| A - M . N'` a unit of the
+/// station, `A` and `M` the section's area and first moment about the edge's point `P` and `N`
+/// its normal; the section is clipped by `y = 0` and the far side at 0.4 rad, and the integral
+/// is adaptive (40 and 80 steps to a walk agree to 1e-9).
+///
+/// None of the pin's leaves the cone. The pin's equal chamfers 1.45, 1.5 and 1.55 on these chains
 /// leave it over the far side and are trimmed at their creases (`trim_sheet_into`): row
 /// PF2558, `a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_its_creases`.
 #[test]
-fn blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes() {
+fn blends_on_a_chain_from_a_cone_wall_ruling_take_their_truths() {
     let doc = Document::default();
     let (body, edges) = arc_wedge(doc);
     let volume = |b: &Brep| {
@@ -686,18 +756,18 @@ fn blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes() {
         (before - 100.256_561_562_336).abs() < 1e-9 * before,
         "{before}"
     );
-    // (links, chamfer, size, the pin's volume)
-    for (links, chamfer, d, pin) in [
+    // (links, chamfer, size, the volume)
+    for (links, chamfer, d, truth) in [
         (3, false, 0.5, 99.617_687_759_915),
         (3, false, 1.1, 96.644_765_750_828),
         (3, false, 1.4, 93.863_392_134_221),
-        (3, true, 0.5, 98.755_938_939_967),
-        (3, true, 1.1, 91.685_845_395_209),
-        (3, true, 1.4, 85.003_559_897_140),
+        (3, true, 0.5, 98.911_627_215_8),
+        (3, true, 1.1, 93.671_600_772_0),
+        (3, true, 1.4, 89.536_810_809_1),
         (2, false, 1.1, 97.858_377_976_521),
         (2, false, 1.4, 95.989_433_453_192),
-        (2, true, 1.1, 94.556_802_854_425),
-        (2, true, 1.4, 90.050_948_356_601),
+        (2, true, 1.1, 95.929_469_753_0),
+        (2, true, 1.4, 93.209_714_363_4),
     ] {
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -723,8 +793,8 @@ fn blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes() {
         assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
         let v = volume(&done);
         assert!(
-            (v - pin).abs() < 1e-9 * before,
-            "{what}: {v} against the pin's {pin}"
+            (v - truth).abs() < if chamfer { HELD_NET } else { 1e-9 * before },
+            "{what}: {v} against {truth}"
         );
     }
 }
@@ -735,8 +805,9 @@ fn blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes() {
 /// creases (`trim_sheet_into`, `cliff_overflow` set). Here by the same route
 /// (`crease_sheet::sheet_trim`): the sheet traced past the faces, its pieces in the material
 /// kept, their free edges imprinted on the faces they lie on (the far side among them), the
-/// faces between taken off, the pieces sewn in. At the pin's volumes (pin ba1011fe0d,
-/// `blend` with every SolidCraft fix, all valid there) within 1e-9 relative, Solid under the
+/// faces between taken off, the pieces sewn in. At the held distances' volumes (derived at
+/// `blends_on_a_chain_from_a_cone_wall_ruling_take_their_truths`; the pin's fixed offsets leave
+/// 83.621, 82.151, 80.597, 89.112, 88.114 and 87.057) within [`HELD_NET`], Solid under the
 /// full check.
 ///
 /// The same chamfers on the first two links (cone-wall-chain-2 slice 2): the arc's edge runs
@@ -760,14 +831,13 @@ fn a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_
         .unwrap()
         .value
     };
-    let before = volume(&body);
-    for (links, d, pin) in [
-        (3, 1.45, 83.620_567_186_233),
-        (3, 1.5, 82.151_436_122_785),
-        (3, 1.55, 80.597_403_609_715),
-        (2, 1.45, 89.112_481_409_796),
-        (2, 1.5, 88.113_873_496_501),
-        (2, 1.55, 87.057_470_433_576),
+    for (links, d, truth) in [
+        (3, 1.45, 88.748_490_597_9),
+        (3, 1.5, 87.931_741_097_6),
+        (3, 1.55, 87.086_534_103_4),
+        (2, 1.45, 92.691_018_925_5),
+        (2, 1.5, 92.153_570_097_2),
+        (2, 1.55, 91.597_346_523_0),
     ] {
         let d_links = format!("{links} links {d}");
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -814,8 +884,8 @@ fn a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_
         }
         let v = volume(&done);
         assert!(
-            (v - pin).abs() < 1e-9 * before,
-            "{d_links}: {v} against the pin's {pin}"
+            (v - truth).abs() < HELD_NET,
+            "{d_links}: {v} against {truth}"
         );
     }
 }

@@ -132,6 +132,14 @@ pub(super) fn folds(
             }
             n as usize
         };
+        let Some(cell) = Extent2d::from_bounds(
+            pi.x.min(pj.x),
+            pi.y.min(pj.y),
+            pi.x.max(pj.x),
+            pi.y.max(pj.y),
+        ) else {
+            continue;
+        };
         let mut verts = Vec::with_capacity(steps + 1);
         verts.push((pi, ei));
         let (_, aj) = split(&kj, pj);
@@ -159,6 +167,8 @@ pub(super) fn folds(
             sag,
             net: sag,
             d2,
+            // `d2` is read for the stretch of the line between the ports.
+            cell,
         });
         for x in [i, *j] {
             if let Some(t) = taken.get_mut(x) {

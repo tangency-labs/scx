@@ -221,8 +221,9 @@ fn sound_owing(b: &Brep, allowed: &[Owed]) {
         assert_eq!(report.class, Class::Solid, "{report:?}");
         scx_check::contract(b, cx, Contacts::Refused).unwrap();
     });
-    // certified: nothing recorded on the body owes a proof (the uneven corners' run-out is
-    // decided up front, row PF1204, so no retry is owed either)
+    // what the body's records owe is of the kinds `allowed`, however often, and nothing where that is
+    // empty (the uneven corners' run-out is decided up front, row PF1204, so no retry is owed
+    // either). What the operation itself warns of is not read here ([`owes_only_its_reading`])
     let owed = scx_brep::op::sampled_warnings(b);
     assert!(
         owed.iter().all(|w| matches!(w.kind, scx_brep::op::WarningKind::Sampled { owed } if allowed.contains(&owed))),
@@ -257,6 +258,21 @@ fn sound_owing(b: &Brep, allowed: &[Owed]) {
             }
         }
     }
+}
+
+/// The operation that made a moved basin's chamfer warns of no proof but that its distances are
+/// read between the stations: not that its wedge is unproved, as its walls are flat to a rounding.
+fn owes_only_its_reading(got: &Blended) {
+    let warned = &got.done.report.warnings;
+    let read = |w: &scx_brep::op::Warning| {
+        matches!(
+            w.kind,
+            scx_brep::op::WarningKind::Sampled {
+                owed: Owed::ChamferAlong
+            }
+        )
+    };
+    assert!(warned.iter().all(read), "{warned:?}");
 }
 
 /// A case of the pin's corpus: front rim at `y0`, the rim edges blended, the size, the
@@ -369,7 +385,13 @@ fn a_rim_between_nurbs_walls_turned_about_an_oblique_axis() {
         for map in [relations::turned(), relations::mirrored()] {
             let body = relations::moved(&body, &map).unwrap();
             let got = run(&body, edges.clone(), case.2, case.3).unwrap();
-            sound(&got.done.body);
+            // a rounding off their planes, as in [`a_rail_resting_on_another_edge_ends_there`]
+            let owed: &[Owed] = match case.3 {
+                Section::Chord => &[Owed::ChamferAlong],
+                _ => &[],
+            };
+            sound_owing(&got.done.body, owed);
+            owes_only_its_reading(&got);
             assert_eq!(counts(&got.done.body), counts(&straight));
             let (v, a) = measures(&got.done.body);
             assert!((v - case.4).abs() <= 1e-9 * case.4, "{v} != {}", case.4);
@@ -518,6 +540,7 @@ fn a_rail_resting_on_another_edge_ends_there() {
         (1.0, Some(relations::turned())),
         (1.0, Some(relations::mirrored())),
     ] {
+        let moved = map.is_some();
         let body = map.map_or_else(|| body.clone(), |m| relations::moved(&body, &m).unwrap());
         for (zones, want) in [
             (-2.0, [12, 27, 18]),
@@ -531,11 +554,13 @@ fn a_rail_resting_on_another_edge_ends_there() {
         ] {
             let leg = s + zones * zone;
             let got = run(&body, vec![e], leg, Section::Chord);
-            let out = got
-                .unwrap_or_else(|e| panic!("{s} {zones}: {e:?}"))
-                .done
-                .body;
-            sound(&out);
+            let got = got.unwrap_or_else(|e| panic!("{s} {zones}: {e:?}"));
+            owes_only_its_reading(&got);
+            let out = got.done.body;
+            // moved, the walls' stored points are a rounding off one plane: nets, whose distances
+            // are read between the stations and not proved (row PF1992, PF8080)
+            let owed: &[Owed] = if moved { &[Owed::ChamferAlong] } else { &[] };
+            sound_owing(&out, owed);
             assert_eq!(counts(&out), want, "{s} {zones}");
             // the front edge stays where it was, and the chamfer meets the front's plane off
             // it by at most this, along 60: what the faces' integral then lacks

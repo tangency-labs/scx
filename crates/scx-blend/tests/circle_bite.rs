@@ -31,12 +31,13 @@ use scx_blend::{
     BlendAsk, BlendOptions, EdgeOverflow, InsertError, MadeBlend, Size, blend, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, PlainCx};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::op::{NotHonoured, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -158,7 +159,7 @@ fn vol(b: &Brep) -> f64 {
     volume(
         b,
         RelAccuracy::new(1e-12).unwrap(),
-        &mut scx_brep::op::Scratch::new(),
+        &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -768,4 +769,66 @@ fn a_pocket_inside_the_turn_is_not_reached() {
             );
         }
     }
+}
+
+/// Sizes of the bite about 16.3125, the size a released version lost.
+const SIZES: [f64; 18] = [
+    16.0, 16.05, 16.1, 16.15, 16.2, 16.25, 16.28, 16.3, 16.31, 16.3125, 16.32, 16.33, 16.35, 16.4,
+    16.45, 16.5, 16.55, 16.6,
+];
+
+/// Row `PF8586`: the disc's top rim rounded `r 20`, as high as its wall, beside a bite of each of
+/// [`SIZES`]. The wall is used up exactly where the round meets the bottom rim, and the bite cuts
+/// the round there. The round is a quarter of a circle about `(30, 0)` in `(rho, z)`, so both
+/// overflow laws give one solid, [`rolled_truth`]'s. b5333a66c7 refused every one of the 13 sizes it
+/// was asked from 16 to 16.6 under Sample.
+fn as_high_as_the_wall(proofs: Proofs) {
+    let at = [49.471_238_414_780_3, -7.252_349_254_411_682];
+    for b in SIZES {
+        let body = part_of(&[at], b);
+        let asks = [BlendAsk {
+            edges: vec![top_arc(&body, PI)],
+            size: Size::Radius(mm(20.0)),
+            section: Section::Circle,
+        }];
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(proofs),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = blend(&body, &asks, &mut cx)
+            .unwrap_or_else(|x| panic!("{proofs:?} b {b}: {x}"))
+            .done
+            .body;
+        let (v, want) = (vol(&out), rolled_truth(20.0, b, fmath::hypot(at[0], at[1])));
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "{proofs:?} b {b}: {v} != {want}"
+        );
+        // the top, the round, the bite's wall and the bottom
+        assert_eq!(out.faces().count(), 4, "{proofs:?} b {b}");
+        // The full check costs seconds a body under Prove: it is run at the lost size and both
+        // ends there, at every size under Sample.
+        if proofs == Proofs::Prove && ![16.0, 16.3125, 16.6].contains(&b) {
+            continue;
+        }
+        let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "{proofs:?} b {b}: {report:?}");
+        assert!(
+            report.list.is_empty() && report.undecided.is_empty(),
+            "{proofs:?} b {b}: {report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_round_as_high_as_the_wall_builds_beside_every_bite_sampled() {
+    as_high_as_the_wall(Proofs::Sample);
+}
+
+#[test]
+fn a_round_as_high_as_the_wall_builds_beside_every_bite_proved() {
+    as_high_as_the_wall(Proofs::Prove);
 }

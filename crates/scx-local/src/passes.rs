@@ -55,10 +55,10 @@
 //! area) and on the volume the join moved (that area times the gap, read to what the inputs
 //! tell apart).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
-use scx_brep::{Brep, EdgeShape, Entity, EntityChanges, FaceId, Merge};
+use scx_brep::op::{Closure, Cx, Done, Mm, Removal, Removed, UsedUp, Warning, WarningKind};
+use scx_brep::{Brep, EdgeShape, Entity, EntityChanges, FaceId, Merge, VertexId};
 use scx_curve::{Curve, PointQuery, Zero};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -140,6 +140,7 @@ pub fn squeezed<K>(
         let Closings {
             faces: closing,
             steps,
+            after,
         } = first_closing(cur, &moved, distance, tol, cx.stop);
         if closing.is_empty() {
             break;
@@ -153,7 +154,8 @@ pub fn squeezed<K>(
         let Some(records) = step_records(cur, &cut.body, &steps, tol) else {
             break;
         };
-        let cut = stepped(cut, &records, cx)?;
+        let mut cut = stepped(cut, &records, cx)?;
+        cut.report.closed = closures(cur, &closing, &steps, &moved, after);
         done = Some(then(done, cut));
     }
     let cur = done.as_ref().map_or(body, |x| &x.body);
@@ -185,7 +187,9 @@ pub fn squeezed<K>(
         let Some(records) = step_records(cur, &cut.body, &steps, tol) else {
             return Ok(done.map(Squeezed::Closed));
         };
-        let cut = then(done, stepped(cut, &records, cx)?);
+        let mut cut = stepped(cut, &records, cx)?;
+        cut.report.closed = closures(cur, &gone, &steps, &moved, distance.abs());
+        let cut = then(done, cut);
         return Ok(Some(if all && others.is_empty() {
             Squeezed::Landed(cut)
         } else {
@@ -193,6 +197,64 @@ pub fn squeezed<K>(
         }));
     }
     Ok(done.map(Squeezed::Closed))
+}
+
+/// The faces `gone` from `body` at one event, `after` along the move, as the report states it
+/// ([`Closure`]): one for each set of them that touch, at an edge or a vertex. Neither a landed
+/// plane (one of `moved`), which goes on in the face it joins, nor a face left under the
+/// resolution, which its step names ([`stepped`]), is used up.
+fn closures(
+    body: &Brep,
+    gone: &[FaceId],
+    steps: &[Step],
+    moved: &Moving,
+    after: f64,
+) -> Vec<Closure> {
+    let used = gone
+        .iter()
+        .filter(|&&f| !moved.contains(f) && !steps.iter().any(|s| s.warned.contains(&f)))
+        .filter_map(|&f| Some((used_up(body.face(f)?, moved)?, after)))
+        .collect();
+    Closure::events(body, used, body.resolution().zone().mm())
+}
+
+/// Where the closing face `face` closes beside the moved planes: at the longest of its edges
+/// that touch none of theirs, which the event leaves where it is, between a moved face and the
+/// face across it, or at a vertex away from them where it has no such edge.
+fn used_up(face: scx_brep::Face<'_>, moved: &Moving) -> Option<UsedUp> {
+    let by = |e: scx_brep::Edge<'_>| e.fins().map(|x| x.face).find(|&f| moved.contains(f));
+    let mover = face.uses().find_map(|u| by(u.edge()))?;
+    let near: BTreeSet<VertexId> = face
+        .uses()
+        .filter(|u| by(u.edge()).is_some())
+        .flat_map(|u| [u.edge().start().id(), u.edge().end().id()])
+        .collect();
+    let mm = |p: Point3| [Mm::new(p.x), Mm::new(p.y), Mm::new(p.z)];
+    let far = face
+        .uses()
+        .map(scx_brep::Use::edge)
+        .filter(|e| !near.contains(&e.start().id()) && !near.contains(&e.end().id()))
+        .map(|e| ((e.end().point() - e.start().point()).length(), e))
+        .reduce(|a, b| if b.0 > a.0 { b } else { a });
+    if let Some((_, e)) = far {
+        let across = e.fins().map(|x| x.face).find(|&f| f != face.id());
+        return Some(UsedUp {
+            face: face.id(),
+            at: mm(e.middle()?),
+            met: across.map_or_else(Vec::new, |g| vec![mover, g]),
+            asked: None,
+        });
+    }
+    let v = face
+        .uses()
+        .flat_map(|u| [u.edge().start(), u.edge().end()])
+        .find(|v| !near.contains(&v.id()))?;
+    Some(UsedUp {
+        face: face.id(),
+        at: mm(v.point()),
+        met: Vec::new(),
+        asked: None,
+    })
 }
 
 /// The moved levels in request order for visiting and naming faces.
@@ -764,6 +826,7 @@ fn first_closing(body: &Brep, moved: &Moving, distance: f64, tol: f64, stop: &St
     let none = || Closings {
         faces: Vec::new(),
         steps: Vec::new(),
+        after: 0.0,
     };
     let mut planes = Vec::with_capacity(moved.asked.len());
     for &f in &moved.asked {
@@ -838,6 +901,7 @@ fn first_closing(body: &Brep, moved: &Moving, distance: f64, tol: f64, stop: &St
         return none();
     }
     let mut out = none();
+    out.after = first.min(distance.abs());
     // the steps, by the moved face beside them
     let mut by: Vec<FaceId> = Vec::new();
     for x in &closing {
@@ -883,6 +947,8 @@ struct Closer {
 struct Closings {
     faces: Vec<FaceId>,
     steps: Vec<Step>,
+    /// How far along the move they close, no more than the distance.
+    after: f64,
 }
 
 /// Face `f`'s plane with its normal turned out of the solid, `None` for a face that is not a

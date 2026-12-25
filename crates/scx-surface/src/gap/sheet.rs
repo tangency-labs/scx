@@ -41,12 +41,45 @@
 //!   where neither holds (a procedural surface with no certified net) no point is proved off,
 //!   and a gap past the allowance is undecided.
 //!
+//! **The slide.** `phi` keeps the corners' feet but not the pace between them, so where `to` has
+//! another parametrisation than `from`, `D = S - T(phi)` has a part along `to` of the second
+//! order in the cell's size though the surfaces touch, and a bound on `|D|` pays for it as if it
+//! were a gap. Any other point of `to` serves as well: the one straight across from `S`. With
+//! `t_u`, `t_v` two vectors near `to`'s partials over the cell, `m` their unit normal and `a`, `b`
+//! dual to them, a foot `q` with `a . (S - T(q)) = b . (S - T(q)) = 0` leaves `|m . (S - T(q))|`
+//! alone. There is one near `q_0 = phi`: `q -> q + (a, b) . (S - T(q))` moves `q_0 + d` to `q_0 +
+//! (a, b) . D + (I - (a, b) . M) d`, `M` in the hull of `to`'s first partials over the box (the
+//! mean value along the segment, across any line `to` is only C0 across), so where `|(a, b) . D| +
+//! |I - (a, b) . M| r <= r` it takes the box of half-sides `r` about `q_0` into itself, and has a
+//! fixed point there (Brouwer), a foot straight across. Its distance is at most `|m . D| + |m .
+//! M_u| r_u + |m . M_v| r_v`: third order, and what `to`'s partials do along `to` itself (a pace
+//! that jumps at a knot) costs nothing. Where the box leaves `to`'s domain the map stops at the
+//! side, the fixed point is there, and what it falls short of its aim by is added at `to`'s pace
+//! (second order, in the cells along that side alone). A net's domain is its knots' even where it
+//! has a period: Brouwer asks for a continuous `T`, and the two end rows of a net whose period is
+//! only stated may stand apart ([`sides`]).
+//!
+//! **Two nets** are composed instead ([`difference`]), a cell of many knot spans at once, and
+//! cut one direction at a time.
+//!
+//! **The end of a period.** A net is read at the high end of its period as at the low end, and where the
+//! period is only stated the two rows may stand apart. A cell of `from` that comes to that end from
+//! inside is bounded with the row its points there are read from: between nets composed, by a block
+//! of its own; else by the step between the two rows ([`Sheet::step`]).
+//!
+//! **A witness** is a point proved inside the region. The largest gap is often on the region's
+//! boundary (a face that runs on past the end of `to`), where no point is proved inside, so from
+//! such a corner a point a little way into the cell is asked instead ([`Sheet::witness`]):
+//! otherwise the cells are cut down to the strip past the allowance, a millionth of the face.
+//!
 //! A surface read by its own formula (the analytic kinds, a procedural revolution, closed-form
 //! extrusion or one-piece sweep, `super::own_formula`) takes its jets on each arc a box meets,
 //! cut at a NURBS generator's knots too, hulled; a NURBS surface its partials over the box
-//! (`super::nurbs::partials`), and no chord bound where the box crosses a line the surface is
-//! only C0 across. A procedural surface not read by its formula gets the direct enclosure
-//! alone ([`Surface::box_over`]), which converges at the first order.
+//! (`super::nurbs::partials`). A procedural surface that is exactly a net (a blend's face) is
+//! read as that net. Where a cell crosses a line `from` is only C0 across it has no chord bound,
+//! and is cut at the line first; where its feet cross one of `to`, it has one from each of the
+//! pieces they meet (`pieces`). Any other procedural surface not read by its formula gets
+//! the direct enclosure alone ([`Surface::box_over`]), which converges at the first order.
 //!
 //! One budget unit per cell and per corner evaluated, and a NURBS foot's search its own; the
 //! stop flag is polled per cell.
@@ -68,7 +101,11 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::nurbs::{chain, partials, point_over, short};
+mod difference;
+
+use difference::{Block, Difference, Walk, composes, differences};
+
+use super::nurbs::{chain, homed, partials, point_over, read_at, shifted, short, wraps};
 use super::{
     About, Bracket, Dist, GapError, Kind, Loc, Short, arcs_of, bracket_of, eval_ivl, eval_jet,
     extrusion_arcs, kind_of, sub3, through_net,
@@ -84,6 +121,13 @@ const MAX_PARTS: usize = 8;
 /// The most cells a direction of the first cell is cut into at `from`'s knots and arcs; past
 /// it the cuts are spread evenly over them (the search quarters the rest).
 const MAX_FIRST: usize = 64;
+
+/// The steps a foot is walked in between two corners of the first cell.
+const STRIDES: u32 = 8;
+
+/// A foot past the allowance is still taken from its neighbours' within this many allowances;
+/// farther off the neighbours may be on another sheet of `to`.
+const FAR: f64 = 16.0;
 
 /// Where a uv cell or point lies against the region a gap is asked over ([`Region`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +169,10 @@ pub enum SheetGap {
     /// Every point of the region lies within `bound` of `to`; `bound` is at most the
     /// allowance.
     Within {
-        /// The proved upper bound on the distance.
+        /// The proved upper bound on the distance from each of the region's points, those on its
+        /// boundary with them, to the nearest point of the whole of `to`. Never less than the
+        /// largest such distance; it may be more, a cell being cut no further once its own bound
+        /// is within the allowance.
         bound: f64,
     },
     /// A point of the region proved farther from `to` than the allowance.
@@ -166,9 +213,29 @@ pub fn sheet_surface_gap(
     if ![lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite()) {
         return Err(GapError::NotFinite);
     }
+    // A surface that is exactly its net is read as that net, `from` and `to` alike.
+    let (from_net, to_net) = (exact_net(from), exact_net(to));
+    let from = from_net.as_ref().unwrap_or(from);
+    let to = to_net.as_ref().unwrap_or(to);
+    // Two nets are composed block by block, their knots no concern of the cells'.
+    let nets = match (from, to) {
+        (Surface::Nurbs(a), Surface::Nurbs(b)) if composes(a, b) => Some(Nets {
+            from: a,
+            to: b,
+            walk: Walk::of(b, allowance),
+        }),
+        _ => None,
+    };
+    let breaks = if nets.is_some() {
+        [Vec::new(), Vec::new()]
+    } else {
+        first_breaks(from, cell)
+    };
     let mut s = Sheet {
         from,
         to: To::of(to),
+        nets,
+        breaks,
         allowance,
         coaxial: coaxial_pad(from, cell, to, allowance),
         corners: HashMap::new(),
@@ -176,8 +243,19 @@ pub fn sheet_surface_gap(
         settled: 0.0,
         stuck: None,
         last_foot: None,
+        last_at: None,
     };
     s.run(cell, region, budget, stop)
+}
+
+/// The NURBS surface `s` is exactly, where it is a procedural surface that evaluates as one (a
+/// blend's face, [`Procedural::exact_net`]): the same points at the same parameters, so a gap
+/// from or to it is the gap from or to `s`, with the partials only a net gives here.
+fn exact_net(s: &Surface) -> Option<Surface> {
+    let Surface::Procedural(p) = s else {
+        return None;
+    };
+    p.exact_shared_net().cloned().map(Surface::Nurbs)
 }
 
 /// How the distance to `to` is read.
@@ -215,12 +293,26 @@ struct Corner {
     tried: bool,
 }
 
+impl Corner {
+    /// The corner of a point within `step` of this one's: every distance read here changes by no more
+    /// than the point moves.
+    fn within(mut self, step: f64) -> Self {
+        let by = Ivl::new(-step, step);
+        self.g = self.g + by;
+        self.perp = self.perp + by;
+        self.p = self.p.map(|x| x + by);
+        self
+    }
+}
+
 /// A cell waiting to be quartered, keyed by its bound.
 struct Cell {
     upper: f64,
     ext: Extent2d,
     /// Which directions to cut it in, `(u, v)`.
     split: (bool, bool),
+    /// How many cuts made it.
+    depth: u32,
 }
 
 impl PartialEq for Cell {
@@ -240,10 +332,86 @@ impl Ord for Cell {
     }
 }
 
+/// Two nets whose difference is composed ([`difference`]).
+struct Nets<'a> {
+    from: &'a NurbsSurface<3>,
+    to: &'a NurbsSurface<3>,
+    walk: Walk,
+}
+
+impl Nets<'_> {
+    /// The corners' feet walked on from the first's.
+    fn walked(&self, f: [Point2; 4]) -> [Point2; 4] {
+        let first = f[0];
+        f.map(|p| {
+            Point2::new(
+                self.walk.beside(0, p.x, first.x),
+                self.walk.beside(1, p.y, first.y),
+            )
+        })
+    }
+
+    /// A foot walked past `to`'s domain taken back into it.
+    fn home(&self, p: Point2) -> Point2 {
+        let d = self.to.domain();
+        let mid = d.min() + (d.max() - d.min()) / 2.0;
+        Point2::new(
+            self.walk.beside(0, p.x, mid.x),
+            self.walk.beside(1, p.y, mid.y),
+        )
+    }
+
+    /// `phi` at `uv` of the cell `ext`, its corners' `feet` walked on.
+    fn phi(uv: Point2, ext: Extent2d, [a, b, c, d]: &[Point2; 4]) -> Point2 {
+        let (lo, hi) = (ext.min(), ext.max());
+        let (s, t) = ((uv.x - lo.x) / (hi.x - lo.x), (uv.y - lo.y) / (hi.y - lo.y));
+        let (low, high) = (*a + (*b - *a) * s, *c + (*d - *c) * s);
+        low + (high - low) * t
+    }
+
+    /// How far `S - T(phi)` strays, on the cell's sides that run along `u` and on those along `v`,
+    /// abreast of `at`, from the line between that side's ends: what the bilinear `phi` misses of
+    /// each direction, which a cut in it takes away. The ends' own part is no direction's (where a
+    /// face runs on past the end of `to` it is the same all along that side). Read at eight points in
+    /// floating point: it chooses a cut, and proves nothing.
+    fn bulge(&self, ext: Extent2d, feet: [Point2; 4], at: Point2) -> (f64, f64) {
+        let (lo, hi) = (ext.min(), ext.max());
+        let feet = self.walked(feet);
+        let off = |x: f64, y: f64| {
+            let uv = Point2::new(x, y);
+            let foot = self.home(Self::phi(uv, ext, &feet));
+            let side = [scx_nurbs::Approach::Above; 2];
+            match (
+                self.from.point(uv.to_array(), side),
+                self.to.point(foot.to_array(), side),
+            ) {
+                (Ok([a, b, c]), Ok([x, y, z])) => Vec3::new(a - x, b - y, c - z),
+                _ => Vec3::splat(f64::INFINITY),
+            }
+        };
+        let [o00, o10, o01, o11] = [
+            off(lo.x, lo.y),
+            off(hi.x, lo.y),
+            off(lo.x, hi.y),
+            off(hi.x, hi.y),
+        ];
+        let (s, t) = ((at.x - lo.x) / (hi.x - lo.x), (at.y - lo.y) / (hi.y - lo.y));
+        let stray = |d: Vec3, a: Vec3, b: Vec3, s: f64| (d - (a + (b - a) * s)).length();
+        (
+            stray(off(at.x, lo.y), o00, o10, s).max(stray(off(at.x, hi.y), o01, o11, s)),
+            stray(off(lo.x, at.y), o00, o01, t).max(stray(off(hi.x, at.y), o10, o11, t)),
+        )
+    }
+}
+
 struct Sheet<'a> {
     from: &'a Surface,
     to: To<'a>,
+    /// Both surfaces as nets, where their difference is composed.
+    nets: Option<Nets<'a>>,
     allowance: f64,
+    /// `from`'s knots and arc breaks strictly inside the first cell, along `u` and `v`.
+    breaks: [Vec<f64>; 2],
     /// Where `from` and `to` turn about one axis: the distance is then the same at every `u`
     /// of a `v` to within this pad ([`coaxial_pad`]), and cells are read and cut in `v` alone.
     coaxial: Option<f64>,
@@ -256,6 +424,8 @@ struct Sheet<'a> {
     stuck: Option<f64>,
     /// The last foot found, a warm start for the next.
     last_foot: Option<Point2>,
+    /// The corner of the first cells last walked to ([`Sheet::walk_to`]).
+    last_at: Option<Point2>,
 }
 
 /// What a cell's evaluation came to.
@@ -268,10 +438,17 @@ enum Outcome {
 }
 
 /// A cell's bound and how much of it each direction's curvature term gives.
+#[derive(Clone, Copy)]
 struct Bound {
     upper: f64,
     term_u: f64,
     term_v: f64,
+    /// Which directions to cut the cell in, where that is known before any bound.
+    cut: Option<(bool, bool)>,
+    /// The middle of the block it is of, between nets.
+    at: Option<Point2>,
+    /// The blocks composed for it.
+    blocks: u64,
 }
 
 impl Bound {
@@ -279,7 +456,42 @@ impl Bound {
         upper: f64::INFINITY,
         term_u: f64::INFINITY,
         term_v: f64::INFINITY,
+        cut: None,
+        at: None,
+        blocks: 0,
     };
+    const ZERO: Self = Self {
+        upper: 0.0,
+        term_u: 0.0,
+        term_v: 0.0,
+        cut: None,
+        at: None,
+        blocks: 0,
+    };
+
+    const fn of((upper, term_u, term_v): (f64, f64, f64)) -> Self {
+        Self {
+            upper,
+            term_u,
+            term_v,
+            cut: None,
+            at: None,
+            blocks: 0,
+        }
+    }
+
+    /// The bound of what is within either; not a number counts as infinite.
+    fn max(self, o: Self) -> Self {
+        let of = |a: f64, b: f64| most([a, b].into_iter());
+        Self {
+            upper: of(self.upper, o.upper),
+            term_u: of(self.term_u, o.term_u),
+            term_v: of(self.term_v, o.term_v),
+            cut: self.cut.or(o.cut),
+            at: self.at.or(o.at),
+            blocks: self.blocks + o.blocks,
+        }
+    }
 }
 
 impl Sheet<'_> {
@@ -291,7 +503,7 @@ impl Sheet<'_> {
         stop: &Stop,
     ) -> Result<SheetGap, GapError> {
         let mut heap: BinaryHeap<Cell> = BinaryHeap::new();
-        let (us, vs) = first_cuts(self.from, cell);
+        let (us, vs) = first_cuts(&self.breaks, cell);
         let us = if self.coaxial.is_some() {
             vec![cell.min().x, cell.max().x]
         } else {
@@ -302,7 +514,7 @@ impl Sheet<'_> {
                 let Some(ext) = Extent2d::from_bounds(u0, v0, u1, v1) else {
                     continue;
                 };
-                match self.push(ext, region, &mut heap, budget, stop) {
+                match self.push(ext, None, region, &mut heap, budget, stop) {
                     Ok(Some(done)) => return Ok(done),
                     Ok(None) => {}
                     // The cell being evaluated has no bound yet.
@@ -312,8 +524,8 @@ impl Sheet<'_> {
         }
         while let Some(top) = heap.pop() {
             let (lo, hi) = (top.ext.min(), top.ext.max());
-            let mu = lo.x + (hi.x - lo.x) / 2.0;
-            let mv = lo.y + (hi.y - lo.y) / 2.0;
+            let mu = cut_at(&self.breaks[0], lo.x, hi.x);
+            let mv = cut_at(&self.breaks[1], lo.y, hi.y);
             let su = top.split.0 && lo.x < mu && mu < hi.x;
             let sv = top.split.1 && lo.y < mv && mv < hi.y;
             // A direction asked but not cuttable leaves the other; neither, the cell is stuck.
@@ -334,7 +546,14 @@ impl Sheet<'_> {
                     let Some(ext) = Extent2d::from_bounds(u0, v0, u1, v1) else {
                         continue;
                     };
-                    match self.push(ext, region, &mut heap, budget, stop) {
+                    match self.push(
+                        ext,
+                        Some((top.ext, top.depth)),
+                        region,
+                        &mut heap,
+                        budget,
+                        stop,
+                    ) {
                         Ok(Some(done)) => return Ok(done),
                         Ok(None) => {}
                         // The cut cell's bound holds over the child, and is the largest
@@ -364,19 +583,25 @@ impl Sheet<'_> {
     }
 
     /// Evaluates `ext` and files it: dropped, settled, or on the heap. `Some` when a point
-    /// is proved past the allowance.
+    /// is proved past the allowance. `parent` is the cell it was cut from and the cuts that made that.
     fn push(
         &mut self,
         ext: Extent2d,
+        parent: Option<(Extent2d, u32)>,
         region: &mut dyn Region,
         heap: &mut BinaryHeap<Cell>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<SheetGap>, Short> {
-        match self.cell(ext, region, budget, stop)? {
+        match self.cell(ext, parent, region, budget, stop)? {
             Outcome::Drop => {}
             Outcome::Settled(b) => self.settled = self.settled.max(b),
-            Outcome::Open(upper, split) => heap.push(Cell { upper, ext, split }),
+            Outcome::Open(upper, split) => heap.push(Cell {
+                upper,
+                ext,
+                split,
+                depth: parent.map_or(0, |(_, d)| d + 1),
+            }),
             Outcome::Exceeds(g) => return Ok(Some(g)),
         }
         Ok(None)
@@ -385,6 +610,7 @@ impl Sheet<'_> {
     fn cell(
         &mut self,
         ext: Extent2d,
+        parent: Option<(Extent2d, u32)>,
         region: &mut dyn Region,
         budget: &mut Budget,
         stop: &Stop,
@@ -395,6 +621,7 @@ impl Sheet<'_> {
             return Ok(Outcome::Drop);
         }
         let (lo, hi) = (ext.min(), ext.max());
+        let depth = parent.map_or(0, |(_, d)| d + 1);
         // Coaxial: the corners at the cell's least `u` stand for every `u`; a witness is
         // placed at its middle `u`, its distance within the pad of theirs.
         let at = if self.coaxial.is_some() {
@@ -412,13 +639,24 @@ impl Sheet<'_> {
                 Point2::new(hi.x, hi.y),
             ]
         };
-        let mid_u = lo.x + (hi.x - lo.x) / 2.0;
+        let mid = lo + (hi - lo) / 2.0;
+        let mid_u = mid.x;
         let mut cs = Vec::with_capacity(4);
         for &uv in &at {
-            let c = self.corner(uv, budget, stop)?;
+            let mut enough = self.allowance;
+            match parent {
+                Some((p, _)) => {
+                    if let Some((near, far)) = self.expected(uv, p) {
+                        self.last_foot = Some(near);
+                        enough = far;
+                    }
+                }
+                None => self.walk_to(uv, budget, stop)?,
+            }
+            let c = self.corner(uv, enough, budget, stop)?;
             if c.upper > self.allowance
                 && !c.tried
-                && let Some(g) = self.witness(uv, mid_u, region, budget, stop)?
+                && let Some(g) = self.witness(uv, mid_u, Some(mid), region, budget, stop)?
             {
                 return Ok(Outcome::Exceeds(g));
             }
@@ -428,11 +666,38 @@ impl Sheet<'_> {
             return Err(Short::Defect("a corner of a cell was not kept"));
         };
         let b = self.bound(ext, &[c00, c10, c01, c11]);
+        budget.charge(b.blocks).map_err(Short::Exhausted)?;
         if b.upper <= self.allowance {
             return Ok(Outcome::Settled(b.upper));
         }
+        // Between nets a cell is cut one way at a time, so its corners may stay on the region's
+        // boundary, where nothing is proved off: every third cut looks at its middle as well.
+        if depth % 3 == 2
+            && let Some((near, far)) = self.expected(mid, ext)
+        {
+            self.last_foot = Some(near);
+            if self.corner(mid, far, budget, stop)?.upper > self.allowance
+                && let Some(g) = self.witness(mid, mid_u, None, region, budget, stop)?
+            {
+                return Ok(Outcome::Exceeds(g));
+            }
+        }
         let split = if self.coaxial.is_some() {
             (false, true)
+        } else if let Some(n) = &self.nets {
+            // One direction at a time, the one `phi` misses more of, while that is what the bound
+            // is of; else the one the worst block's difference varies more along; else both.
+            let at = b.at.unwrap_or(mid);
+            let (u, v) = n.bulge(ext, [c00, c10, c01, c11].map(|c| c.foot), at);
+            let part = |x: f64, y: f64| 8.0 * x.max(y) >= b.upper;
+            match b.cut {
+                Some(cut) => cut,
+                _ if part(u, v) => (u >= v, u < v),
+                _ if part(b.term_u, b.term_v) => (b.term_u >= b.term_v, b.term_u < b.term_v),
+                // The same all over the cell: no cut lowers it, and the cell is cut for the
+                // region's sake, to leave it or to prove a point of it inside.
+                _ => (true, true),
+            }
         } else if b.term_u > 2.0 * b.term_v {
             (true, false)
         } else if b.term_v > 2.0 * b.term_u {
@@ -443,13 +708,64 @@ impl Sheet<'_> {
         Ok(Outcome::Open(b.upper, split))
     }
 
-    /// The corner at `uv`, evaluated once.
-    fn corner(&mut self, uv: Point2, budget: &mut Budget, stop: &Stop) -> Result<Corner, Short> {
+    /// Between nets, takes the last foot along to `uv` from where it was found, in [`STRIDES`]
+    /// short Newtons: the first cell's corners are far apart, and one Newton from the last
+    /// corner's foot would stop anywhere.
+    fn walk_to(&mut self, uv: Point2, budget: &mut Budget, stop: &Stop) -> Result<(), Short> {
+        let from = self.last_at.replace(uv);
+        let (Some(n), Some(at), Some(mut foot)) = (&self.nets, from, self.last_foot) else {
+            return Ok(());
+        };
+        for k in 1..STRIDES {
+            let p = at + (uv - at) * (f64::from(k) / f64::from(STRIDES));
+            let q = mid3(read(self.from, p));
+            let near = self.allowance / 64.0;
+            let found = nurbs_invert::foot_within(n.to, q, foot, near, budget, stop);
+            if let Some((f, _)) = found.map_err(short)? {
+                foot = f;
+            }
+        }
+        self.last_foot = Some(foot);
+        Ok(())
+    }
+
+    /// Between nets, where the foot of `uv` is expected, at `phi` of the cell it was cut from, and
+    /// how far off a foot found from there may be to serve: the allowance, or as far as that cell's
+    /// corners are where they are off by [`FAR`] allowances at most.
+    fn expected(&self, uv: Point2, parent: Extent2d) -> Option<(Point2, f64)> {
+        let n = self.nets.as_ref()?;
+        let (lo, hi) = (parent.min(), parent.max());
+        let at = |x: f64, y: f64| self.corners.get(&key(Point2::new(x, y)));
+        let c = [
+            at(lo.x, lo.y)?,
+            at(hi.x, lo.y)?,
+            at(lo.x, hi.y)?,
+            at(hi.x, hi.y)?,
+        ];
+        let far = most(c.iter().map(|c| c.upper));
+        let far = if far <= FAR * self.allowance {
+            far.max(self.allowance)
+        } else {
+            self.allowance
+        };
+        let feet = n.walked(c.map(|c| c.foot));
+        Some((n.home(Nets::phi(uv, parent, &feet)), far))
+    }
+
+    /// The corner at `uv`, evaluated once; a foot that Newton reaches from the last serves within
+    /// `enough`.
+    fn corner(
+        &mut self,
+        uv: Point2,
+        enough: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Corner, Short> {
         if let Some(c) = self.corners.get(&key(uv)) {
             return Ok(*c);
         }
         budget.charge(1).map_err(Short::Exhausted)?;
-        let p = point_at(self.from, uv);
+        let p = read(self.from, uv);
         let whole = Ivl::whole();
         let c = match &self.to {
             To::Kind { kind, about } => {
@@ -471,10 +787,26 @@ impl Sheet<'_> {
             }
             To::Feet(t) => {
                 let q = mid3(p);
-                let inv = t
-                    .invert(q, self.last_foot, None, budget, stop)
-                    .map_err(short)?;
-                let foot = inv.foot().at;
+                // perf: any point of `t` serves as a foot, so the one Newton reaches from the
+                // expected one is taken where it is within the allowance, or no farther than the
+                // corners it is expected from, and Newton stops once it is a small part of the
+                // allowance; the nearest is searched for past that alone (a witness searches for
+                // its own). A search for each corner was 95% of the work between two nets, and
+                // then again along an end where `from` runs past `to` by more than the allowance.
+                let near = match (t, self.last_foot) {
+                    (Surface::Nurbs(n), Some(start)) => {
+                        nurbs_invert::foot_within(n, q, start, self.allowance / 64.0, budget, stop)
+                            .map_err(short)?
+                            .filter(|&(_, d)| d <= enough)
+                    }
+                    _ => None,
+                };
+                let foot = if let Some((uv, _)) = near {
+                    uv
+                } else {
+                    let inv = t.invert(q, self.last_foot, None, budget, stop);
+                    inv.map_err(short)?.foot().at
+                };
                 self.last_foot = Some(foot);
                 let s = point_at(t, foot);
                 let g = norm(sub3(p, s));
@@ -496,10 +828,15 @@ impl Sheet<'_> {
     /// A witness at the corner `uv` (already evaluated): its lower bound, where it lies
     /// inside the region; `Some` when that is past the allowance. Coaxial, the witness is
     /// the point at `mid_u` of the same `v`, its lower bound the corner's less the pad.
+    ///
+    /// A corner on the region's boundary is not inside it, however far off. Moved by `x` along
+    /// `from` its distance falls by `x` at most, so it is then looked at a little toward `into`,
+    /// a point of the cell: by half of what it is past the allowance.
     fn witness(
         &mut self,
         uv: Point2,
         mid_u: f64,
+        into: Option<Point2>,
         region: &mut dyn Region,
         budget: &mut Budget,
         stop: &Stop,
@@ -514,7 +851,18 @@ impl Sheet<'_> {
             None => (uv, 0.0),
         };
         if region.point(at) != CellPlace::Inside {
-            return Ok(None);
+            let near = match into {
+                Some(into) if self.coaxial.is_none() => self.toward(uv, &c, into),
+                _ => None,
+            };
+            let Some(near) = near.filter(|&p| region.point(p) == CellPlace::Inside) else {
+                return Ok(None);
+            };
+            self.last_foot = Some(c.foot);
+            if self.corner(near, c.upper, budget, stop)?.upper <= self.allowance {
+                return Ok(None);
+            }
+            return self.witness(near, mid_u, None, region, budget, stop);
         }
         let lower = match &self.to {
             To::Kind { kind, about } => {
@@ -537,7 +885,7 @@ impl Sheet<'_> {
             return Ok(None);
         }
         let point = if self.coaxial.is_some() {
-            mid3(point_at(self.from, at))
+            mid3(read(self.from, at))
         } else {
             mid3(c.p)
         };
@@ -546,6 +894,15 @@ impl Sheet<'_> {
             point,
             lower,
         }))
+    }
+
+    /// The point from the corner `c` at `uv` toward `into`, half as far along `from` as `c` is past
+    /// the allowance.
+    fn toward(&self, uv: Point2, c: &Corner, into: Point2) -> Option<Point2> {
+        let all = (mid3(read(self.from, into)) - mid3(c.p)).length();
+        let part = 0.5 * (c.upper - self.allowance) / all;
+        let near = uv + (into - uv) * part.min(1.0);
+        (part > 0.0 && near != uv).then_some(near)
     }
 
     /// An upper bound on the distance over the cell `ext` with these corners (`[u0 v0, u1
@@ -558,6 +915,11 @@ impl Sheet<'_> {
             None => (Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y)),
         };
         let h = (round_up(u.hi - u.lo), round_up(hi.y - lo.y));
+        // The jets are of the cell's inside and its limits; a corner read across a cut is within the
+        // step there of the limit, and so is every point read across it.
+        let step = self.step((u, v));
+        let stepped = c.map(|c| c.within(step));
+        let c = if step > 0.0 { &stepped } else { c };
         let mut b = match &self.to {
             To::Kind { kind, about } => self.kind_bound(*kind, about, (u, v), h, c),
             To::Feet(t) => self.feet_bound(t, (u, v), h, c),
@@ -565,10 +927,39 @@ impl Sheet<'_> {
         if let Some(pad) = self.coaxial {
             b.upper = round_up(b.upper + pad);
         }
+        if step > 0.0 {
+            b.upper = round_up(b.upper + step);
+        }
         if b.upper.is_nan() {
             b.upper = f64::INFINITY;
         }
         b
+    }
+
+    /// How far the points of `from` read at the cell's high sides may be from the limits there of the
+    /// points inside: the gap between a net's two end rows where the cell comes to the end of a
+    /// period ([`wraps`]), both directions' at a corner; infinite where it has no bound. Zero
+    /// between nets composed, where the row has a block of its own ([`difference`]).
+    fn step(&self, (u, v): (Ivl, Ivl)) -> f64 {
+        let Surface::Nurbs(n) = self.from else {
+            return 0.0;
+        };
+        if self.nets.is_some() {
+            return 0.0;
+        }
+        let one = |axis: ParamAxis, t: Ivl| {
+            if wraps(n, axis, t) {
+                n.cut_gap(axis).unwrap_or(f64::INFINITY)
+            } else {
+                0.0
+            }
+        };
+        let (a, b) = (one(ParamAxis::U, u), one(ParamAxis::V, v));
+        if a == 0.0 || b == 0.0 {
+            a.max(b)
+        } else {
+            round_up(a + b)
+        }
     }
 
     /// The jets of `from` along `u` (`v` held) and along `v` (`u` held) over the box, `None`
@@ -630,11 +1021,7 @@ impl Sheet<'_> {
             };
             let upper = round_up(e + round_up(tu + tv)).min(direct);
             if upper < best.upper || best.upper.is_nan() {
-                best = Bound {
-                    upper,
-                    term_u: tu,
-                    term_v: tv,
-                };
+                best = Bound::of((upper, tu, tv));
             }
         }
         best
@@ -648,7 +1035,37 @@ impl Sheet<'_> {
         bracket_of(&kind.dist(&loc(&b.map(Jet2::lift_ivl), about))).upper
     }
 
+    /// The bound over a cell between two nets: the largest of its blocks'.
+    fn nets_bound(&self, n: &Nets<'_>, t: &Surface, uv: (Ivl, Ivl), c: &[Corner; 4]) -> Bound {
+        let feet = n.walked(c.map(|k| k.foot));
+        let blocks = match differences(n.from, n.to, uv, &feet, &n.walk) {
+            Ok(b) => b,
+            Err(cut) => {
+                return Bound {
+                    cut: Some(cut),
+                    ..Bound::NONE
+                };
+            }
+        };
+        let composed = blocks.len() as u64;
+        let mut worst = Bound::ZERO;
+        for Block { on, feet, mid } in blocks {
+            // no chord terms: the sides are not read
+            let b = self.parts_bound(t, (0.0, 0.0), &[Part::Net(on)], feet, None);
+            if b.upper > worst.upper || b.upper.is_nan() {
+                worst = Bound { at: Some(mid), ..b };
+            }
+        }
+        Bound {
+            blocks: composed,
+            ..worst
+        }
+    }
+
     fn feet_bound(&self, t: &Surface, (u, v): (Ivl, Ivl), h: (f64, f64), c: &[Corner; 4]) -> Bound {
+        if let Some(n) = &self.nets {
+            return self.nets_bound(n, t, (u, v), c);
+        }
         // The feet, each periodic direction within half a period of the first's.
         let dom = t.domain();
         let first = c[0].foot;
@@ -663,77 +1080,371 @@ impl Sheet<'_> {
             )
         });
         let f = closed_ends(t, f);
-        // The corners' residuals at the feet as moved, the map the chord forms read: a foot
-        // moved across a seam may not be the same point of `t`.
-        let e = c
-            .iter()
-            .zip(&f)
-            .map(|(k, &at)| norm(sub3(k.p, point_at(t, at))).mag())
-            .fold(
-                0.0,
-                |a: f64, b| if b.is_nan() { f64::INFINITY } else { a.max(b) },
-            );
-        let hull4 = |a: f64, b: f64, c: f64, d: f64| {
-            Ivl::new(a.min(b).min(c.min(d)), a.max(b).max(c.max(d)))
-        };
-        let fu = hull4(f[0].x, f[1].x, f[2].x, f[3].x);
-        let fv = hull4(f[0].y, f[1].y, f[2].y, f[3].y);
+        let [fu, fv] = feet_box(&f);
         let slope = |a: f64, b: f64, w: Ivl| (Ivl::from(b) - Ivl::from(a)) / w;
         let zero = Ivl::from(0.0);
         let direct = || match (box_of(self.from, u, v), box_of(t, fu, fv)) {
             (Some(a), Some(b)) => norm(sub3(a, b)).mag(),
             _ => f64::INFINITY,
         };
-        // Along `v` (`u` held): the slopes of the two columns, hulled.
-        let hv_i = Ivl::from(v.hi) - Ivl::from(v.lo);
-        let dv_x = slope(f[0].x, f[2].x, hv_i).hull(slope(f[1].x, f[3].x, hv_i));
-        let dv_y = slope(f[0].y, f[2].y, hv_i).hull(slope(f[1].y, f[3].y, hv_i));
-        let tv = jets_over(t, Jet2::new(fu, dv_x, zero), Jet2::new(fv, dv_y, zero));
-        let (Some((along_u, sv)), Some(tv)) = (self.sheet_jets((u, v)), tv) else {
+        let Some((along_u, sv)) = self.sheet_jets((u, v)) else {
             return Bound {
                 upper: direct(),
                 ..Bound::NONE
             };
         };
-        let dv = minus(sv, tv);
-        // Along `u` (`v` held), unless coaxial.
-        let du = match along_u {
-            None => None,
-            Some(su) => {
-                let hu_i = Ivl::from(u.hi) - Ivl::from(u.lo);
-                let du_x = slope(f[0].x, f[1].x, hu_i).hull(slope(f[2].x, f[3].x, hu_i));
-                let du_y = slope(f[0].y, f[1].y, hu_i).hull(slope(f[2].y, f[3].y, hu_i));
-                let tu = jets_over(t, Jet2::new(fu, du_x, zero), Jet2::new(fv, du_y, zero));
-                let Some(tu) = tu else {
-                    return Bound {
-                        upper: direct(),
-                        ..Bound::NONE
-                    };
-                };
-                Some(minus(su, tu))
-            }
+        // The map along `v` (`u` held), the slopes of the two columns hulled, and along `u`
+        // (`v` held), unless coaxial.
+        let hv_i = Ivl::from(v.hi) - Ivl::from(v.lo);
+        let dv_x = slope(f[0].x, f[2].x, hv_i).hull(slope(f[1].x, f[3].x, hv_i));
+        let dv_y = slope(f[0].y, f[2].y, hv_i).hull(slope(f[1].y, f[3].y, hv_i));
+        let map_v = [Jet2::new(fu, dv_x, zero), Jet2::new(fv, dv_y, zero)];
+        let map_u = along_u.map(|su| {
+            let hu_i = Ivl::from(u.hi) - Ivl::from(u.lo);
+            let du_x = slope(f[0].x, f[1].x, hu_i).hull(slope(f[2].x, f[3].x, hu_i));
+            let du_y = slope(f[0].y, f[1].y, hu_i).hull(slope(f[2].y, f[3].y, hu_i));
+            (su, [Jet2::new(fu, du_x, zero), Jet2::new(fv, du_y, zero)])
+        });
+        let tv = jets_over(t, map_v[0], map_v[1]);
+        let du = map_u.map(|(su, [x, y])| jets_over(t, x, y).map(|tu| minus(su, tu)));
+        let whole = match (tv, du) {
+            (Some(tv), None) => Some((None, minus(sv, tv))),
+            (Some(tv), Some(Some(du))) => Some((Some(du), minus(sv, tv))),
+            _ => None,
         };
-        let d2 = |d: Option<[Jet2; 3]>| d.map_or(0.0, |d| norm(d.map(|j| j.d2)).mag());
-        let (tu_d, tv_d) = terms(h, d2(du), norm(dv.map(|j| j.d2)).mag());
-        let by_d = round_up(e + round_up(tu_d + tv_d));
-        // `|D|^2`, whose second partials stay small where `|D|` is near constant as `D` turns.
-        let q = |d: [Jet2; 3]| d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        let (tu_q, tv_q) = terms(h, du.map_or(0.0, |d| q(d).d2.mag()), q(dv).d2.mag());
-        let by_q = round_up(round_up(round_up(e * e) + round_up(tu_q + tv_q)).sqrt());
-        let mut natural = norm(dv.map(|j| j.f)).mag();
-        if let Some(du) = du {
-            natural = natural.min(norm(du.map(|j| j.f)).mag());
+        // The corners' residuals are read at the feet as moved: a foot moved across a seam may
+        // not be the same point of `t`.
+        let parts = match (whole, t) {
+            (Some((du, dv)), _) => Some(vec![Part::Jets(Box::new(Jets {
+                du,
+                dv,
+                ends: {
+                    let ([a, b, c, d], [p, q, r, s]) = (c, f);
+                    [(a, p), (b, q), (c, r), (d, s)].map(|(c, f)| sub3(c.p, point_at(t, f)))
+                },
+            }))]),
+            (None, Surface::Nurbs(n)) => pieces(n, (map_u, (sv, map_v)), (c, &f)),
+            (None, _) => None,
+        };
+        let Some(parts) = parts else {
+            return Bound {
+                upper: direct(),
+                ..Bound::NONE
+            };
+        };
+        let across = if whole.is_none() {
+            Some(direct())
+        } else {
+            None
+        };
+        self.parts_bound(t, h, &parts, feet_box(&f), across)
+    }
+
+    /// The bound over a cell from the difference on each of its `parts`: the largest, or `direct`
+    /// where that is less, or the feet's slide's.
+    fn parts_bound(
+        &self,
+        t: &Surface,
+        h: (f64, f64),
+        parts: &[Part],
+        feet: [Ivl; 2],
+        direct: Option<f64>,
+    ) -> Bound {
+        let mut b = parts.iter().fold(Bound::ZERO, |b, p| b.max(p.whole(h)));
+        if let Some(d) = direct {
+            b.upper = b.upper.min(d);
         }
-        let mut upper = by_d.min(natural);
-        if !by_q.is_nan() {
-            upper = upper.min(by_q);
+        // perf: a cell the plain bound settles needs no closer one.
+        if b.upper > self.allowance
+            && let Some(slid) = slid_bound(t, h, parts, feet, b.upper)
+            && slid.upper < b.upper
+        {
+            return slid;
         }
-        Bound {
-            upper,
-            term_u: tu_d,
-            term_v: tv_d,
+        b
+    }
+}
+
+/// `from`'s jets along one direction of a cell and the map of the feet along it.
+type Along = ([Jet2; 3], [Jet2; 2]);
+
+/// The difference `D = S - P(phi)` over a cell, `P` one smooth piece of `to` (all of it where
+/// the cell's feet cross no line it is only C0 across).
+enum Part {
+    /// Read from the two surfaces' own jets.
+    Jets(Box<Jets>),
+    /// One polynomial, of two nets ([`difference`]).
+    Net(Difference),
+}
+
+/// The difference's jets over a cell.
+struct Jets {
+    /// Along `u`; `None` coaxial.
+    du: Option<[Jet2; 3]>,
+    /// Along `v`.
+    dv: [Jet2; 3],
+    /// Its values at the cell's corners.
+    ends: [[Ivl; 3]; 4],
+}
+
+impl Part {
+    /// The bound on `|w . D|` over the cell of sides `h`, and its curvature terms.
+    fn along(&self, h: (f64, f64), w: [f64; 3]) -> Bound {
+        let dot = |d: [Ivl; 3]| {
+            let [x, y, z] = w.map(Ivl::from);
+            (d[0] * x + d[1] * y + d[2] * z).mag()
+        };
+        match self {
+            Self::Net(d) => Bound::of(d.most(dot)),
+            Self::Jets(j) => {
+                let Jets { du, dv, ends } = &**j;
+                let e = most(ends.iter().map(|&d| dot(d)));
+                let d2 = |j: [Jet2; 3]| dot(j.map(|j| j.d2));
+                let (term_u, term_v) = terms(h, du.map_or(0.0, d2), d2(*dv));
+                let upper = round_up(e + round_up(term_u + term_v)).min(dot(dv.map(|j| j.f)));
+                Bound::of((upper, term_u, term_v))
+            }
         }
     }
+
+    /// The bound on `|D|` over the cell of sides `h`, and its terms.
+    fn whole(&self, h: (f64, f64)) -> Bound {
+        match self {
+            Self::Net(d) => Bound::of(d.most(|x| norm(x).mag())),
+            Self::Jets(j) => chord(h, j.du, j.dv, &j.ends),
+        }
+    }
+}
+
+/// The box of the feet.
+fn feet_box(f: &[Point2; 4]) -> [Ivl; 2] {
+    let of = |x: [f64; 4]| {
+        let [a, b, c, d] = x;
+        Ivl::new(a.min(b).min(c.min(d)), a.max(b).max(c.max(d)))
+    };
+    [of(f.map(|p| p.x)), of(f.map(|p| p.y))]
+}
+
+/// The largest of `xs`, infinite where one is not a number.
+fn most(xs: impl Iterator<Item = f64>) -> f64 {
+    xs.fold(
+        0.0,
+        |a: f64, b| if b.is_nan() { f64::INFINITY } else { a.max(b) },
+    )
+}
+
+/// The bound on `|D|` over a cell of sides `h`: the chord bounds of `D` and of `|D|^2`, and the
+/// direct enclosure (module docs).
+fn chord(h: (f64, f64), du: Option<[Jet2; 3]>, dv: [Jet2; 3], ends: &[[Ivl; 3]; 4]) -> Bound {
+    let e = most(ends.iter().map(|&d| norm(d).mag()));
+    let d2 = |d: Option<[Jet2; 3]>| d.map_or(0.0, |d| norm(d.map(|j| j.d2)).mag());
+    let (tu_d, tv_d) = terms(h, d2(du), norm(dv.map(|j| j.d2)).mag());
+    let by_d = round_up(e + round_up(tu_d + tv_d));
+    // `|D|^2`, whose second partials stay small where `|D|` is near constant as `D` turns.
+    let q = |d: [Jet2; 3]| d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    let (tu_q, tv_q) = terms(h, du.map_or(0.0, |d| q(d).d2.mag()), q(dv).d2.mag());
+    let by_q = round_up(round_up(round_up(e * e) + round_up(tu_q + tv_q)).sqrt());
+    let mut natural = norm(dv.map(|j| j.f)).mag();
+    if let Some(du) = du {
+        natural = natural.min(norm(du.map(|j| j.f)).mag());
+    }
+    let mut upper = by_d.min(natural);
+    if !by_q.is_nan() {
+        upper = upper.min(by_q);
+    }
+    Bound::of((upper, tu_d, tv_d))
+}
+
+/// The difference over a cell whose feet's box crosses a knot line of `n` across which `n` is
+/// not proved C1, piece by piece, as the curve gaps take it ([`super::nurbs`], "Piece by
+/// piece"): at each point of the cell `T(phi)` is one of the polynomial pieces `P` the box
+/// meets, so whatever bounds every `S - P(phi)` bounds `S - T(phi)`, and each of those is smooth
+/// over the cell, `P` continued past its span. `None` where a piece is not enclosed.
+fn pieces(
+    n: &NurbsSurface<3>,
+    (along_u, (sv, [vx, vy])): (Option<Along>, Along),
+    (corners, feet): (&[Corner; 4], &[Point2; 4]),
+) -> Option<Vec<Part>> {
+    let (us, _) = homed(n, ParamAxis::U, vx.f)?;
+    let (vs, _) = homed(n, ParamAxis::V, vy.f)?;
+    let mut out = Vec::with_capacity(us.len() * vs.len());
+    for &(ou, _, span_u) in &us {
+        for &(ov, _, span_v) in &vs {
+            let spans = [span_u, span_v];
+            let mut ends = [[Ivl::whole(); 3]; 4];
+            for ((d, k), at) in ends.iter_mut().zip(corners).zip(feet) {
+                let at = [Ivl::from(at.x).sub_ulp(ou), Ivl::from(at.y).sub_ulp(ov)];
+                let s = n
+                    .partials_over_piece::<0>(spans, at, scx_nurbs_surface::About::Middle)
+                    .ok()?
+                    .point();
+                *d = sub3(k.p, s);
+            }
+            let (x, y) = (shifted(vx, ou), shifted(vy, ov));
+            let s = n
+                .partials_over_piece::<2>(spans, [x.f, y.f], scx_nurbs_surface::About::Middle)
+                .ok()?;
+            let dv = minus(sv, chain(&s, x, y)?);
+            let du = match along_u {
+                None => None,
+                Some((f, [x, y])) => Some(minus(f, chain(&s, shifted(x, ou), shifted(y, ov))?)),
+            };
+            out.push(Part::Jets(Box::new(Jets { du, dv, ends })));
+        }
+    }
+    Some(out)
+}
+
+/// The bound over a cell from the feet straight across from its points (module docs, "The
+/// slide"), `feet` the box of `phi` and `far` a bound on `|D|`. `None` where `t`'s first partials
+/// are not enclosed or do not span a plane, or no such feet are proved.
+fn slid_bound(
+    t: &Surface,
+    h: (f64, f64),
+    parts: &[Part],
+    feet: [Ivl; 2],
+    far: f64,
+) -> Option<Bound> {
+    let mid = |d: [Ivl; 3]| Vec3::new(d[0].mid(), d[1].mid(), d[2].mid());
+    let near = firsts(t, feet)?;
+    let [tu, tv] = near.map(mid);
+    let n = tu.cross(tv);
+    let nn = n.length_squared();
+    if !(nn.is_finite() && nn > 0.0) {
+        return None;
+    }
+    // `D = tu (a . D) + tv (b . D) + m (m . D)`, up to the rounding of these.
+    let (a, b, m) = (tv.cross(n) / nn, n.cross(tu) / nn, n / nn.sqrt());
+    let sup = |w: Vec3| {
+        let w = [w.x, w.y, w.z];
+        parts.iter().fold(Bound::ZERO, |s, p| s.max(p.along(h, w)))
+    };
+    let (off, du, dv) = (sup(m), sup(a), sup(b));
+    let aims = [du.upper, dv.upper];
+    if !aims.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let iv = |w: Vec3| [Ivl::from(w.x), Ivl::from(w.y), Ivl::from(w.z)];
+    let dot = |x: [Ivl; 3], y: [Ivl; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    let (tu, tv, a, b, m) = (iv(tu), iv(tv), iv(a), iv(b), iv(m));
+    // `|I - (a, b) . M|`, `M` in the hull of the partials `slopes`.
+    let turned = |[mu, mv]: [[Ivl; 3]; 2]| {
+        let one = Ivl::from(1.0);
+        [
+            [(one - dot(a, mu)).mag(), dot(a, mv).mag()],
+            [dot(b, mu).mag(), (one - dot(b, mv)).mag()],
+        ]
+    };
+    // The box the feet are looked for in, a quarter larger than the least `r = |(a, b) . D| + |I -
+    // (a, b) . M| r` with `M` over the box of `phi` alone, kept in the domain; where that has no
+    // `r`, a larger box has none.
+    let sides = sides(t, feet)?;
+    let [[k00, k01], [k10, k11]] = turned(near);
+    let det = (1.0 - k00) * (1.0 - k11) - k01 * k10;
+    if !(k00 < 1.0 && k11 < 1.0 && det > 0.0) {
+        return None;
+    }
+    let reach = [
+        1.25 * ((1.0 - k11) * aims[0] + k01 * aims[1]) / det,
+        1.25 * (k10 * aims[0] + (1.0 - k00) * aims[1]) / det,
+    ];
+    let to = both(both(feet, reach), sides).map(|((f, r), side)| {
+        let x = f + Ivl::new(-r, r);
+        match side {
+            Some((lo, hi)) => Ivl::new(x.lo.max(lo).min(f.lo), x.hi.min(hi).max(f.hi)),
+            None => x,
+        }
+    });
+    let slopes = firsts(t, to)?;
+    let k = turned(slopes);
+    // Where the map takes the box of half-sides `r`.
+    let taken = |r: [f64; 2]| {
+        both(aims, k)
+            .map(|(aim, [x, y])| round_up(aim + round_up(round_up(x * r[0]) + round_up(y * r[1]))))
+    };
+    let slides = taken(reach);
+    if !both(slides, reach).iter().all(|(s, r)| s <= r) {
+        return None;
+    }
+    // The box it is taken into is taken into itself as well, and so on.
+    let slides = taken(taken(slides));
+    // How far short of its aim a foot stops at a side.
+    let short = both(both(feet, slides), sides).map(|((f, s), side)| {
+        side.map_or(0.0, |(lo, hi)| {
+            let x = f + Ivl::new(-s, s);
+            round_up(x.hi - hi).max(round_up(lo - x.lo)).max(0.0)
+        })
+    });
+    // What the three parts of `D` leave of it: the rounding of the three pairs of vectors.
+    let mut left = 0.0_f64;
+    for (i, ((tu, tv), mi)) in tu.into_iter().zip(tv).zip(m).enumerate() {
+        for (j, ((a, b), mj)) in a.into_iter().zip(b).zip(m).enumerate() {
+            let one = Ivl::from(if i == j { 1.0 } else { 0.0 });
+            left = round_up(left + (one - tu * a - tv * b - mi * mj).mag());
+        }
+    }
+    let sum = |x: [f64; 2]| round_up(round_up(x[0] * slides[0]) + round_up(x[1] * slides[1]));
+    let lift = [dot(m, slopes[0]).mag(), dot(m, slopes[1]).mag()];
+    let pace = [norm(tu).mag(), norm(tv).mag()];
+    let stop = round_up(round_up(pace[0] * short[0]) + round_up(pace[1] * short[1]));
+    let far = round_up(far + sum([norm(slopes[0]).mag(), norm(slopes[1]).mag()]));
+    let upper = round_up(round_up(off.upper + sum(lift)) + round_up(stop + round_up(left * far)));
+    if upper.is_nan() {
+        return None;
+    }
+    // Each direction's share: of the part across, and of each slide by what a unit of it costs.
+    let cost = both(both(lift, pace), short)
+        .map(|((lift, pace), short)| lift + if short > 0.0 { pace } else { 0.0 });
+    Some(Bound::of((
+        upper,
+        off.term_u + cost[0] * du.term_u + cost[1] * dv.term_u,
+        off.term_v + cost[0] * du.term_v + cost[1] * dv.term_v,
+    )))
+}
+
+/// The ends in each direction of the rectangle about `feet` a foot may slide in: `t` is continuous
+/// over it. A net's is its knots' in a periodic direction too, taken along by the whole periods
+/// the feet are off by: a period may be stated of a net whose two end rows stand apart
+/// ([`NurbsSurface::with_stated_period`]), so nothing slides across them. A formula's periodic
+/// direction is an angle, continuous all round, and has none. `None` where the feet are on both
+/// sides of a net's end.
+fn sides(t: &Surface, feet: [Ivl; 2]) -> Option<[Option<(f64, f64)>; 2]> {
+    let Surface::Nurbs(n) = t else {
+        let dom = t.domain();
+        return Some([dom.u, dom.v].map(|d| match d {
+            ParamDomain::Bounded(e) => Some((e.min(), e.max())),
+            _ => None,
+        }));
+    };
+    let one = |axis: ParamAxis, f: Ivl| {
+        let (a, b) = n.knot_vector(axis).ends();
+        let inside = a <= f.lo && f.hi <= b;
+        let Some(p) = n.period(axis).filter(|_| !inside) else {
+            return Some((a, b));
+        };
+        let o = Ivl::from(((f.mid() - a) / p).floor()) * Ivl::from(p);
+        let (lo, hi) = ((Ivl::from(a) + o).hi, (Ivl::from(b) + o).lo);
+        (lo <= f.lo && f.hi <= hi).then_some((lo, hi))
+    };
+    let [u, v] = feet;
+    Some([Some(one(ParamAxis::U, u)?), Some(one(ParamAxis::V, v)?)])
+}
+
+/// The two directions' of each, together.
+fn both<A, B>([a0, a1]: [A; 2], [b0, b1]: [B; 2]) -> [(A, B); 2] {
+    [(a0, b0), (a1, b1)]
+}
+
+/// `t`'s first partials over the box `uv`, enclosed on either side of every line it crosses, so
+/// `T(q) - T(p)` is `(q - p)` times a mean of them for any `p`, `q` in the box.
+fn firsts(t: &Surface, uv: [Ivl; 2]) -> Option<[[Ivl; 3]; 2]> {
+    if let Surface::Nurbs(n) = t {
+        let (p, _) = partials::<1>(n, uv)?;
+        return Some([p.get(1, 0)?, p.get(0, 1)?]);
+    }
+    let along_u = jets_over(t, Jet2::variable(uv[0]), Jet2::lift_ivl(uv[1]))?;
+    let along_v = jets_over(t, Jet2::lift_ivl(uv[0]), Jet2::variable(uv[1]))?;
+    Some([along_u.map(|j| j.d1), along_v.map(|j| j.d1)])
 }
 
 /// The feet moved across the seam of a bounded direction in which `t` closes (its two ends
@@ -837,7 +1548,7 @@ fn coaxial_pad(from: &Surface, cell: Extent2d, to: &Surface, allowance: f64) -> 
     .mag();
     // `|x - o1|` is the same at every `u` of a `v`: read at the cell's least `u`, an eighth
     // of a piece of `v` at a time (a rational piece's enclosure over all of it can be whole).
-    let (_, vs) = first_cuts(from, cell);
+    let (_, vs) = first_cuts(&first_breaks(from, cell), cell);
     let mut reach = 0.0_f64;
     for (&v0, &v1) in vs.iter().zip(vs.iter().skip(1)) {
         let at = |k: u32| v0 + (v1 - v0) * f64::from(k) / 8.0;
@@ -1076,9 +1787,22 @@ fn point_at(s: &Surface, uv: Point2) -> [Ivl; 3] {
     box_of(s, Ivl::from(uv.x), Ivl::from(uv.y)).unwrap_or([Ivl::whole(); 3])
 }
 
-/// The first cuts of `cell` in each direction: its ends and `from`'s knots (a NURBS surface)
-/// or arc breaks and knots (a formula) strictly inside, thinned evenly past [`MAX_FIRST`].
-fn first_cuts(from: &Surface, cell: Extent2d) -> (Vec<f64>, Vec<f64>) {
+/// The point of `from` that `uv` is, enclosed as [`Surface::point`] reads it: at the end of a net's
+/// period the first row's, not the limit [`point_at`] gives there.
+fn read(from: &Surface, uv: Point2) -> [Ivl; 3] {
+    let uv = match from {
+        Surface::Nurbs(n) => Point2::new(
+            read_at(n, ParamAxis::U, uv.x),
+            read_at(n, ParamAxis::V, uv.y),
+        ),
+        _ => uv,
+    };
+    point_at(from, uv)
+}
+
+/// `from`'s knots (a NURBS surface) or arc breaks and knots (a formula) strictly inside `cell`,
+/// in each direction, in order.
+fn first_breaks(from: &Surface, cell: Extent2d) -> [Vec<f64>; 2] {
     let (lo, hi) = (cell.min(), cell.max());
     let inner = |a: f64, b: f64, axis: usize| -> Vec<f64> {
         let mut k: Vec<f64> = match from {
@@ -1103,15 +1827,37 @@ fn first_cuts(from: &Surface, cell: Extent2d) -> (Vec<f64>, Vec<f64>) {
         k.retain(|&x| x > a && x < b);
         k.sort_by(f64::total_cmp);
         k.dedup();
-        if k.len() + 1 > MAX_FIRST {
-            let step = k.len().div_ceil(MAX_FIRST - 1);
-            k = k.into_iter().step_by(step).collect();
-        }
-        let mut out = Vec::with_capacity(k.len() + 2);
-        out.push(a);
-        out.extend(k);
+        k
+    };
+    [inner(lo.x, hi.x, 0), inner(lo.y, hi.y, 1)]
+}
+
+/// The first cuts of `cell` in each direction: its ends and `breaks`, thinned evenly past
+/// [`MAX_FIRST`] (a cell left with a break inside is cut there first, [`cut_at`]).
+fn first_cuts([us, vs]: &[Vec<f64>; 2], cell: Extent2d) -> (Vec<f64>, Vec<f64>) {
+    let (lo, hi) = (cell.min(), cell.max());
+    let cuts = |a: f64, b: f64, breaks: &[f64]| -> Vec<f64> {
+        let step = (breaks.len() + 1).div_ceil(MAX_FIRST);
+        let mut out = vec![a];
+        out.extend(breaks.iter().skip(step - 1).step_by(step));
         out.push(b);
         out
     };
-    (inner(lo.x, hi.x, 0), inner(lo.y, hi.y, 1))
+    (cuts(lo.x, hi.x, us), cuts(lo.y, hi.y, vs))
+}
+
+/// Where a cell's side `[a, b]` is cut in two: at the break inside it nearest its middle, so
+/// that its parts come to lie on one piece of `from` each (halving alone never meets a knot, and
+/// a cell across one has no second partials), else at its middle.
+fn cut_at(breaks: &[f64], a: f64, b: f64) -> f64 {
+    let mid = a + (b - a) / 2.0;
+    let first = breaks.partition_point(|&k| k <= a);
+    let last = breaks.partition_point(|&k| k < b);
+    breaks
+        .get(first..last)
+        .unwrap_or(&[])
+        .iter()
+        .copied()
+        .min_by(|x, y| (x - mid).abs().total_cmp(&(y - mid).abs()))
+        .unwrap_or(mid)
 }

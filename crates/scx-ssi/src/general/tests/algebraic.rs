@@ -353,3 +353,43 @@ fn the_strided_rows_read_alone_are_every_cells_rows_a_stride_apart() {
     }
     fits(&s, &e, 4);
 }
+
+/// A fitted form's touches are the answer where they hold every start the sides leave, though
+/// the sides' own reading finds fewer (row PF7324). The whole NURBS tube of radius 2 along `x`,
+/// and over it the patch `z = 2 + c x^2 (1/2 - x)` on `[-1/2, 1/2]^2`, which stands on the tube at
+/// `(0, 0, 2)` and at `(1/2, 0, 2)` on its side and off it elsewhere: `z - 2 >= 0`, and the tube
+/// is under `z = 2` away from `y = 0`.
+#[test]
+fn a_fitted_form_s_touches_are_kept_past_the_sides_reading() {
+    let axis = Frame::new(
+        Point3::new(-1.5, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -1.0),
+    )
+    .unwrap();
+    let (tube, over) = nurbs_tube(axis, 2.0, 3.0);
+    let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
+    let acc = [scx_num::units::Accuracy::new(mm(1e-6)).unwrap(); 2];
+    let stop = scx_num::budget::Stop::new();
+    for c in [1.0, 0.1, 0.01] {
+        // The cubic's control points: the blossom of x^2 (1/2 - x) at the ends' mixes.
+        let points = [-0.5, -1.0 / 6.0, 1.0 / 6.0, 0.5]
+            .into_iter()
+            .zip([0.25, -1.0 / 6.0, 1.0 / 12.0, 0.0])
+            .flat_map(|(x, z)| [-0.5, 0.5].map(|y| [x, y, 2.0 + c * z]))
+            .collect();
+        let (sheet, all) = bezier(3, 1, points);
+        for (s, se, o, oe) in [(&tube, &over, &sheet, &all), (&sheet, &all, &tube, &over)] {
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let (t, owed) =
+                intersect_sampled(s, se, o, oe, acc, res, mm(1e-3), &mut budget, &stop).unwrap();
+            assert_eq!(owed, Some(scx_num::cert::Owed::FittedForm));
+            assert!(t.branches.is_empty() && t.coincident.is_empty(), "{t:?}");
+            for x in [0.0, 0.5] {
+                let at = Point3::new(x, 0.0, 2.0);
+                let here = t.touches.iter().filter(|q| q.point.distance(at) <= 1e-3);
+                assert_eq!(here.count(), 1, "{x}: {:?}", t.touches);
+            }
+        }
+    }
+}

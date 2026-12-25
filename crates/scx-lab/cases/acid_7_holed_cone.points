@@ -1,0 +1,168 @@
+points 1
+pin c72e97cac7
+
+point rounds
+  note The smallest body scx refused before PF7688: rounds along a rim the holes break through. Derived volume 202861.602, allowance 0.5 (the points where the rounds meet are left out).
+  mode sample
+  param lean 18_deg
+  param nurbs off
+  param pocket no
+  param rounds yes
+  param seams outside
+  param wall 2.0
+  pin {"area":203943.66818572392,"edges":112,"faces":41,"outcome":"valid","rank":4,"vertices":74,"volume":202861.5972888064}
+  expect match
+
+point rounds_nurbs
+  note NURBS twin of rounds. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: The smallest body scx refused before PF7688: rounds along a rim the holes break through. Derived volume 202861.602, allowance 0.5 (the points where the rounds meet are left out).
+  row PF7834
+  mode sample
+  param lean 18_deg
+  param nurbs on
+  param pocket no
+  param rounds yes
+  param seams outside
+  param wall 2.0
+  pin {"area":203943.66820599957,"edges":112,"faces":41,"outcome":"valid","rank":4,"vertices":74,"volume":202861.5972888048}
+  expect known
+  scx {"area":null,"kind":"refused","name":"offset_wall_too_thin","node":15,"outcome":"offset_wall_too_thin","rank":0,"volume":null}
+  twin scx PF7834 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point rounds_pocket
+  note The acid test's stage 6: the same with the pocket, two solids (outer wall and the pocket's lining). Derived volume 288338.055, allowance 0.55.
+  mode sample
+  param lean 18_deg
+  param nurbs off
+  param pocket yes
+  param rounds yes
+  param seams outside
+  param wall 2.0
+  pin {"area":290199.2360826853,"edges":118,"faces":46,"outcome":"valid","rank":4,"vertices":78,"volume":288338.0502076789}
+  expect match
+
+point rounds_pocket_nurbs
+  note NURBS twin of rounds_pocket. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: The acid test's stage 6: the same with the pocket, two solids (outer wall and the pocket's lining). Derived volume 288338.055, allowance 0.55.
+  row PF7834
+  mode sample
+  param lean 18_deg
+  param nurbs on
+  param pocket yes
+  param rounds yes
+  param seams outside
+  param wall 2.0
+  pin {"area":290199.23610296095,"edges":118,"faces":46,"outcome":"valid","rank":4,"vertices":78,"volume":288338.05020767543}
+  expect known
+  scx {"area":null,"kind":"refused","name":"offset_wall_too_thin","node":17,"outcome":"offset_wall_too_thin","rank":0,"volume":null}
+  twin scx PF7834 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point holes_draft
+  note Control: holes and draft, no rounds. Derived volume 202872.719.
+  mode sample
+  param lean 18_deg
+  param nurbs off
+  param pocket no
+  param rounds no
+  param seams outside
+  param wall 2.0
+  pin {"area":203988.56823802082,"edges":76,"faces":29,"outcome":"valid","rank":4,"vertices":50,"volume":202872.71918583591}
+  expect match
+
+point holes_draft_nurbs
+  note NURBS twin of holes_draft. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: holes and draft, no rounds. Derived volume 202872.719.
+  row PF7834
+  mode sample
+  param lean 18_deg
+  param nurbs on
+  param pocket no
+  param rounds no
+  param seams outside
+  param wall 2.0
+  pin {"area":203988.5682380638,"edges":76,"faces":29,"outcome":"valid","rank":4,"vertices":50,"volume":202872.71918583638}
+  expect known
+  scx {"area":null,"kind":"exhausted","name":"offset_faces_undecided","node":14,"outcome":"offset_faces_undecided","rank":0,"volume":null}
+  twin scx PF7834 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point holes_draft_pocket
+  note Control: holes, draft and pocket, no rounds: two solids. Derived volume 288349.172, 85476.453 of it the lining.
+  mode sample
+  param lean 18_deg
+  param nurbs off
+  param pocket yes
+  param rounds no
+  param seams outside
+  param wall 2.0
+  pin {"area":290244.13613498217,"edges":82,"faces":34,"outcome":"valid","rank":4,"vertices":54,"volume":288349.1721047086}
+  expect match
+
+point holes_draft_pocket_nurbs
+  note NURBS twin of holes_draft_pocket. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: holes, draft and pocket, no rounds: two solids. Derived volume 288349.172, 85476.453 of it the lining.
+  row PF7834
+  mode sample
+  param lean 18_deg
+  param nurbs on
+  param pocket yes
+  param rounds no
+  param seams outside
+  param wall 2.0
+  pin {"area":290244.1361350252,"edges":82,"faces":34,"outcome":"valid","rank":4,"vertices":54,"volume":288349.1721047082}
+  expect known
+  scx {"area":null,"kind":"exhausted","name":"offset_faces_undecided","node":16,"outcome":"offset_faces_undecided","rank":0,"volume":null}
+  twin scx PF7834 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point holes
+  note Control: the holes and no draft, so the rim is whole. The volume is not derived; both kernels agree on it.
+  mode sample
+  param lean none
+  param nurbs off
+  param pocket no
+  param rounds no
+  param seams outside
+  param wall 2.0
+  pin {"area":213973.269918562,"edges":59,"faces":29,"outcome":"valid","rank":4,"vertices":39,"volume":212722.80093372051}
+  expect match
+
+point holes_nurbs
+  note NURBS twin of holes. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: the holes and no draft, so the rim is whole. The volume is not derived; both kernels agree on it.
+  row PF7834
+  mode sample
+  param lean none
+  param nurbs on
+  param pocket no
+  param rounds no
+  param seams outside
+  param wall 2.0
+  pin {"area":213973.26991856206,"edges":59,"faces":29,"outcome":"valid","rank":4,"vertices":39,"volume":212722.80093372217}
+  expect known
+  scx {"area":null,"kind":"exhausted","name":"offset_faces_undecided","node":13,"outcome":"offset_faces_undecided","rank":0,"volume":null}
+  twin scx PF7834 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point rounds_seam_inside
+  note The round alone, no shell, with one hole's seam facing the axis, so that hole's arc of the rim is two edges that meet at a smooth vertex. The round takes the whole outline on both kernels. The volume is not derived.
+  mode sample
+  param lean 18_deg
+  param nurbs off
+  param pocket no
+  param rounds yes
+  param seams one_inside
+  param wall 0.0
+  pin {"area":133451.90995865857,"edges":76,"faces":28,"outcome":"valid","rank":4,"vertices":50,"volume":3061171.1701658987}
+  expect match
+
+point rounds_seam_inside_nurbs
+  note NURBS twin of rounds_seam_inside. With nurbs on: scx builds the round with 32 faces for the pin's 28, the volume the same. Of the body with nurbs off: The round alone, no shell, with one hole's seam facing the axis, so that hole's arc of the rim is two edges that meet at a smooth vertex. The round takes the whole outline on both kernels. The volume is not derived.
+  mode sample
+  param lean 18_deg
+  param nurbs on
+  param pocket no
+  param rounds yes
+  param seams one_inside
+  param wall 0.0
+  pin {"area":133451.90947831946,"edges":76,"faces":28,"outcome":"valid","rank":4,"vertices":50,"volume":3061171.1701659}
+  expect match
+  twin scx PF6007 patches right=analytic
+  equivalence required the exact NURBS twin is the same solid, so the same round must give the same body on both

@@ -1427,8 +1427,8 @@ fn made_merged(body: &Brep, made: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
     }
     for v in ends {
         // a vertex the merge took away, or one that joins anything else, stays as it is
-        let _joined =
-            draft.join_edges_at(v, &none).is_ok() || draft.join_curves_at(v, cx.doc).is_ok();
+        let _joined = draft.join_edges_at(v, &none, cx.doc).is_ok()
+            || draft.join_curves_at(v, cx.doc).is_ok();
     }
     draft.finish(cx.doc).ok()
 }
@@ -1445,7 +1445,8 @@ fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Change
             continue;
         }
         // a join the two curves refuse leaves the vertex (the pin's rollback)
-        if draft.join_edges_at(v, &none).is_ok() || draft.join_curves_at(v, cx.doc).is_ok() {
+        if draft.join_edges_at(v, &none, cx.doc).is_ok() || draft.join_curves_at(v, cx.doc).is_ok()
+        {
             any = true;
         }
     }

@@ -152,7 +152,7 @@ pub enum CutUnsupported {
     Pcurve(usize),
     /// Where the curve (by index) meets the face's boundary or another curve, or which side
     /// of the boundary a stretch of it lies on, is not decided: a touch, or a shared
-    /// stretch.
+    /// stretch. Or whether it lies on the face at all, its distance not told from the zone.
     Undecided(usize),
 }
 
@@ -381,6 +381,7 @@ pub(crate) fn imprint_kept(
         links: None,
         touches: Vec::new(),
         shortened: Vec::new(),
+        shut: Vec::new(),
     };
     let ff = FaceFace {
         sections: kept

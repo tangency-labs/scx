@@ -112,3 +112,42 @@ fn a_spline_top_split_by_an_edge_with_a_trim_past_4096_points_full_check_decides
         sound_solid(&format!("{poles} poles"), &b.body);
     }
 }
+
+/// SolidCraft's `a_spline_top_split_by_a_plain_edge_that_needs_its_5000_points_imports_closed`
+/// and `a_part_with_a_long_plain_edge_saved_open_by_0_69_0_opens_as_the_solid` (#36731, #36728;
+/// PF8096): the same block, its splitting edge rippled by 1 um at every other control point so
+/// that no fewer hold it. All seven faces come in and close, at the volume that no split
+/// changes, a full check finds nothing, and the body written out reads back the same.
+#[test]
+fn a_spline_top_split_by_an_edge_that_needs_its_points_imports_closed() {
+    for poles in [700, 5_000] {
+        rippled_split_top_is_whole(poles);
+    }
+}
+
+/// The same with 20,000 control points: past any one search's cap several times over.
+#[test]
+fn a_spline_top_split_by_an_edge_that_needs_its_20000_points_imports_closed() {
+    rippled_split_top_is_whole(20_000);
+}
+
+#[track_caller]
+fn rippled_split_top_is_whole(poles: usize) {
+    let what = format!("{poles} poles, rippled");
+    let mut w = Synthetic::default();
+    let block = w.rippled_split_top_block(poles, 1e-3);
+    let sound = |imp: &Import, what: &str| {
+        let b = the_body(imp, SolidOrSheet::Solid, what);
+        assert_eq!(b.body.faces().count(), 7, "{what}");
+        let v = vol(&b.body);
+        assert!(rel(v, 100_000.0) < 1e-9, "{what}: {v}");
+        sound_solid(what, &b.body);
+    };
+    let imp = read_text(&w.file(&[block]));
+    sound(&imp, &what);
+    let body = scx_step::write::Body::new("body", &imp.built[0].body);
+    let opts = scx_step::write::WriteOptions::default();
+    let file = run(|cx| scx_step::write::write_bodies("part", &[body], &opts, cx)).unwrap();
+    let text = file.into_parts().0.text;
+    sound(&read_text(&text), &format!("{what}, read back"));
+}

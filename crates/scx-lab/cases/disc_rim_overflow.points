@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point unblended
   note The disc with its through bite, no round.
@@ -90,7 +90,7 @@ point small_round
   param overflow roll_past
   param r 5.0
   param turn2 0.0
-  pin {"area":21225.458553095435,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":152528.81067111713}
+  pin {"area":21225.45855309544,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":152528.81067111713}
   expect match
 
 point keep_edges_spindle
@@ -270,7 +270,7 @@ point rim_bite_across_the_seam
   expect ahead
 
 point rim_bite_one_round_face_nurbs
-  note NURBS twin of rim_bite_one_round_face: scx refuses geom_run_out (row PF7107). The pin refuses TooLarge.
+  note NURBS twin of rim_bite_one_round_face: scx refuses geom_run_out, as the lab blends a twin with geometry promotion disabled; with promotion on the nets are put on their planes and cylinders and the round is the analytic one (row PF7107, rim_across_seam). The pin refuses TooLarge.
   row PF7107
   mode sample
   param R 50.0
@@ -286,3 +286,21 @@ point rim_bite_one_round_face_nurbs
   expect match
   twin scx PF7107 verdict right=analytic
   equivalence required the images are the same faces, so the round is one solid: scx builds it from the analytic faces and refuses the images' (geom_run_out); the pin refuses both ways
+
+point rim_bite_one_chamfer_face_nurbs
+  note NURBS twin of rim_bite_one_chamfer_face: scx refuses geom_run_out, as the lab blends a twin with geometry promotion disabled; with promotion on the nets are put on their planes and cylinders and the chamfer is the analytic one (row PF7107, rim_across_seam). The pin refuses TooLarge.
+  row PF7107
+  mode sample
+  param R 50.0
+  param at -30.0
+  param b 10.0
+  param blend chamfer
+  param h 20.0
+  param nurbs on
+  param overflow keep_edges
+  param r 12.0
+  param turn2 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF7107 verdict right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid: scx builds it from the analytic faces and refuses the images' (geom_run_out); the pin refuses both ways

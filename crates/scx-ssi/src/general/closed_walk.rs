@@ -3,7 +3,7 @@
 //! closed form gives each of its curves as a point of one angle `t` on one `Way` ([`Walk::at`]),
 //! with the point's uv on both surfaces; the curves are cut at their tangent nodes into pieces,
 //! each walked span by span until the span's bounds ([`Walk::span`]) meet the bar, then clipped
-//! to both extents ([`clip`]) and made a certified branch ([`branch`]): a cubic through the
+//! to both extents ([`clip`]) and made a certified branch ([`branches`]): a cubic through the
 //! vertices, its tangent there the normals' cross product (C1 wherever the normals give one;
 //! along its chord at a node or on a contact curve, [`Walk::normals`]), each span within
 //! [`bulge`] of its chord (PF2292: a polyline's every vertex is a corner, and near a knee of
@@ -13,6 +13,7 @@
 //! module docs give its form and its bounds (`tube`: a ring torus and a cylinder;
 //! `ring_pair`: two ring tori of one size).
 
+use core::ops::Range;
 use std::sync::Arc;
 
 use scx_curve::Curve2;
@@ -111,6 +112,10 @@ pub(super) struct Piece {
 pub(super) struct Bounds {
     pub(super) on: [f64; 2],
     pub(super) to: f64,
+    /// The chord's distance to a crossing of the two surfaces: `to`, but of a pair the numbers do
+    /// not tell from the form's ([`Walk::told`]) only where the surfaces are proved to cross
+    /// beside the span, else infinite.
+    pub(super) cross: f64,
 }
 
 /// A closed form walked along its curves: its points, its curves' way between two points, the
@@ -140,12 +145,25 @@ pub(super) trait Walk {
     /// surfaces, not to a crossing).
     fn contact(&self, vs: &[RunPt]) -> bool;
 
+    /// Whether the pair's numbers tell that it is the form's. Where they do not, a run is a
+    /// crossing only over the spans that prove one ([`Bounds::cross`]), and is split from the
+    /// rest, beside its nodes ([`branches`]).
+    fn told(&self) -> bool {
+        true
+    }
+
     /// `a`'s angle on the curve from `a` to `b` (the one [`Walk::at`] takes on
     /// [`Walk::way`]): its `t`, unless a node shared by curves on different angles (a tube's
     /// secant pair, PF2620) stands elsewhere on this one. Bisections between two points read
     /// both ends here, else one between a node and its neighbour mixes two angles.
     fn place(&self, a: &Pt, _b: &Pt) -> f64 {
         a.t
+    }
+
+    /// How far the surfaces stand from the pair the curves are of, where they are read as one a
+    /// gap away: each normal is told only to it ([`tangent`]).
+    fn read_across(&self) -> f64 {
+        0.0
     }
 
     /// `v`'s uv on each surface moved into its extent, or `None` outside it.
@@ -155,8 +173,13 @@ pub(super) trait Walk {
         })
     }
 
+    /// Whether a span's bounds meet the bar. A pair the numbers do not tell from the form's
+    /// ([`Walk::told`]) keeps a quarter of it for what parts a crossing of the surfaces from the
+    /// form's curve: a span that filled the bar would prove none however little that is, and end
+    /// the crossing's branch wherever the walk's steps put one.
     fn ok(&self, b: &Bounds) -> bool {
-        b.on[0] <= self.bar() && b.on[1] <= self.bar() && b.to <= self.bar()
+        let share = if self.told() { 1.0 } else { 0.75 };
+        b.on[0] <= self.bar() && b.on[1] <= self.bar() && b.to <= share * self.bar()
     }
 
     /// The vertices of a stretch from its start (excluded) to its end, each span meeting
@@ -217,13 +240,16 @@ impl Bounds {
         Self {
             on: self.on.map(|x| up(x + lift)),
             to: up(self.to + lift),
+            cross: up(self.cross + lift),
         }
     }
 }
 
 /// The curve's unit tangent at `a`, signed along `along`: the normals' cross product
 /// ([`Walk::normals`]), or `along` itself where that has no direction beyond the normals'
-/// rounding (a node, where the normals are parallel). Any direction makes a valid span ([`bulge`] bounds what it costs);
+/// rounding (a node, where the normals are parallel) and the gap the pair is read across
+/// ([`Walk::read_across`]: at a node read so the normals are parallel but for the tilt, and
+/// their cross product is the tilt's direction, not a curve's: PF7390). Any direction makes a valid span ([`bulge`] bounds what it costs);
 /// this one makes it close to the curve.
 pub(super) fn tangent(cx: &(impl Walk + ?Sized), a: &Pt, along: Vec3) -> Vec3 {
     let [na, nb] = cx.normals(a);
@@ -232,7 +258,7 @@ pub(super) fn tangent(cx: &(impl Walk + ?Sized), a: &Pt, along: Vec3) -> Vec3 {
     // the normals' rounding, each within a few units of the point's size: a cross product
     // no longer than its share of that has no direction
     let size = a.p.x.abs().max(a.p.y.abs()).max(a.p.z.abs()).max(1.0);
-    let noise = 32.0 * f64::EPSILON * size * (na.length() + nb.length());
+    let noise = (32.0 * f64::EPSILON * size + cx.read_across()) * (na.length() + nb.length());
     if lt > noise && lt.is_finite() {
         let t = t / lt;
         if t.dot(along) < 0.0 { -t } else { t }
@@ -421,6 +447,7 @@ pub(super) fn clip(
                             q.uv
                         },
                         kind: NodeKind::Seam,
+                        owed: None,
                     });
                     let mut endq = q;
                     endq.uv = align(q.uv, last.uv, periods);
@@ -623,15 +650,33 @@ pub(super) fn seam_cut(
 #[derive(Debug)]
 pub(super) struct Unmet;
 
-/// The branch of a run: oriented along `n_a x n_b`, on a chord-length parameter, with its
-/// certificate (module docs).
-pub(super) fn branch(
+/// The span from `a` to `b`, its cubic leaving them along `t`: its bounds.
+fn bounds(cx: &impl Walk, a: &RunPt, b: &RunPt, t: [Vec3; 2]) -> Bounds {
+    cx.span(&a.pt, &b.pt).lifted(bulge(t, &a.pt, &b.pt))
+}
+
+/// The tangents at the ends of the span from `a` to `b`, signed along its chord.
+fn tangents(cx: &impl Walk, a: &RunPt, b: &RunPt) -> [Vec3; 2] {
+    let d = b.pt.p - a.pt.p;
+    [tangent(cx, &a.pt, d), tangent(cx, &b.pt, d)]
+}
+
+/// The branches of a run, oriented along `n_a x n_b`, each on a chord-length parameter with its
+/// certificate (module docs): one, but of a pair the numbers do not tell from the form's
+/// ([`Walk::told`]), where the longest stretch of spans that prove a crossing is a branch of its
+/// own ([`CurveBound::ToIntersection`]), split at a [`NodeKind::Seam`] node of `nodes` from what
+/// lies beside the run's nodes, where only the distance to both surfaces is proved: those are
+/// [`CurveBound::ToSurfaces`], and the selected crossing's curve goes on through them
+/// ([`Certificate::walls`]). A run with no span that proves a crossing, or a closed one with only
+/// some, is one such branch whole.
+fn branches(
     cx: &impl Walk,
     mut vs: Vec<RunPt>,
     mut ends: [End; 2],
     surfaces: [&Surface; 2],
     swap: bool,
-) -> Result<Option<Branch>, Unmet> {
+    nodes: &mut Vec<Node>,
+) -> Result<Vec<Branch>, Unmet> {
     vs.dedup_by(|b, a| (b.pt.p - a.pt.p).length() == 0.0);
     let closed = ends[0] == CLOSED;
     // A curve the surfaces touch along is within its bound of both, not of a crossing.
@@ -640,10 +685,26 @@ pub(super) fn branch(
         vs.push(f);
     }
     if vs.len() < 2 {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    // orientation at the middle chord
-    let m = (vs.len() - 1) / 2;
+    let told = contact || cx.told();
+    let crosses = |w: &[RunPt]| match w {
+        [a, b] => bounds(cx, a, b, tangents(cx, a, b)).cross <= cx.bar(),
+        _ => false,
+    };
+    // orientation at the middle chord, or at the nearest one that proves a crossing: beside a
+    // node the normals' cross product may be the tilt's
+    let mid = (vs.len() - 1) / 2;
+    let m = if told {
+        mid
+    } else {
+        vs.windows(2)
+            .enumerate()
+            .filter(|(_, w)| crosses(w))
+            .map(|(i, _)| i)
+            .min_by_key(|i| i.abs_diff(mid))
+            .unwrap_or(mid)
+    };
     let (va, vb) = (vs.get(m).ok_or(Unmet)?, vs.get(m + 1).ok_or(Unmet)?);
     let uv_of = |v: &RunPt| if swap { [v.uv[1], v.uv[0]] } else { v.uv };
     let [ua, ub] = uv_of(va);
@@ -666,23 +727,127 @@ pub(super) fn branch(
     let tans: Vec<[Vec3; 2]> = vs
         .windows(2)
         .filter_map(|w| match w {
-            [a, b] => {
-                let d = b.pt.p - a.pt.p;
-                Some([tangent(cx, &a.pt, d), tangent(cx, &b.pt, d)])
-            }
+            [a, b] => Some(tangents(cx, a, b)),
             _ => None,
         })
         .collect();
+    let spans: Vec<Bounds> = vs
+        .windows(2)
+        .zip(&tans)
+        .filter_map(|(w, t)| match w {
+            [a, b] => Some(bounds(cx, a, b, *t)),
+            _ => None,
+        })
+        .collect();
+    let part = |r: Range<usize>, claim: Claim, ends: [End; 2]| {
+        let (Some(vs), Some(tans), Some(spans)) = (
+            vs.get(r.start..=r.end),
+            tans.get(r.clone()),
+            spans.get(r.clone()),
+        ) else {
+            return Err(Unmet);
+        };
+        branch(vs, tans, spans, claim, ends, swap)
+    };
+    let all = 0..spans.len();
+    if told {
+        let claim = if contact {
+            Claim::Contact
+        } else {
+            Claim::Crossing
+        };
+        return Ok(part(all, claim, ends)?.into_iter().collect());
+    }
+    let proved = longest(spans.iter().map(|b| b.cross <= cx.bar()));
+    if proved.is_empty() || (closed && proved != all) {
+        return Ok(part(all, Claim::Through, ends)?.into_iter().collect());
+    }
+    let mut at = |i: usize| -> Result<End, Unmet> {
+        let v = vs.get(i).ok_or(Unmet)?;
+        nodes.push(Node {
+            point: v.pt.p,
+            uv: uv_of(v),
+            kind: NodeKind::Seam,
+            owed: None,
+        });
+        Ok(End::Node(nodes.len() - 1))
+    };
+    let from = if proved.start == 0 {
+        ends[0]
+    } else {
+        at(proved.start)?
+    };
+    let to = if proved.end == all.end {
+        ends[1]
+    } else {
+        at(proved.end)?
+    };
+    let mut out = Vec::new();
+    if proved.start > 0 {
+        out.extend(part(0..proved.start, Claim::Through, [ends[0], from])?);
+    }
+    out.extend(part(proved.clone(), Claim::Crossing, [from, to])?);
+    if proved.end < all.end {
+        out.extend(part(proved.end..all.end, Claim::Through, [to, ends[1]])?);
+    }
+    Ok(out)
+}
+
+/// What a branch of a walk claims.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Claim {
+    /// The surfaces cross along it.
+    Crossing,
+    /// They touch along it.
+    Contact,
+    /// The selected crossing's curve goes on along it: its distance to both surfaces is proved,
+    /// a crossing there is not. Mostly a piece beside a node, but a whole run where no span proves
+    /// one.
+    Through,
+}
+
+/// The longest run of `true`, the first of equals; empty where there is none.
+fn longest(flags: impl Iterator<Item = bool>) -> Range<usize> {
+    let (mut best, mut start) = (0..0, 0);
+    for (i, f) in flags.enumerate() {
+        if !f {
+            start = i + 1;
+        } else if i + 1 - start > best.len() {
+            best = start..i + 1;
+        }
+    }
+    best
+}
+
+/// One branch over the vertices `vs`, its spans' end tangents and bounds given.
+fn branch(
+    vs: &[RunPt],
+    tans: &[[Vec3; 2]],
+    bounds: &[Bounds],
+    claim: Claim,
+    ends: [End; 2],
+    swap: bool,
+) -> Result<Option<Branch>, Unmet> {
+    let closed = ends[0] == CLOSED;
     let mut on = [0.0_f64; 2];
     let mut to = 0.0_f64;
-    for (w, [t0, t1]) in vs.windows(2).zip(&tans) {
-        let [a, b] = w else { continue };
-        let bd = cx
-            .span(&a.pt, &b.pt)
-            .lifted(bulge([*t0, *t1], &a.pt, &b.pt));
+    for bd in bounds {
         on = [on[0].max(bd.on[0]), on[1].max(bd.on[1])];
-        to = to.max(bd.to);
+        to = to.max(if claim == Claim::Crossing {
+            bd.cross
+        } else {
+            bd.to
+        });
     }
+    let walls = (claim == Claim::Through).then(|| {
+        vs.windows(2)
+            .zip(bounds)
+            .filter_map(|(w, bd)| match w {
+                [a, b] => Some(([a.pt.p, b.pt.p], bd.to)),
+                _ => None,
+            })
+            .collect()
+    });
     // the curve: a cubic, each span the Bezier cubic of [`bulge`]; the pcurves: the chords'
     // (within [`Walk::span`]'s `on` of the chord, so within the lifted bound of the cubic)
     let mut knots = vec![0.0, 0.0];
@@ -692,7 +857,7 @@ pub(super) fn branch(
     // knot-weighted mean (C1); where they do not it is triple and the vertex a pole (C0)
     let mut p3: Vec<[f64; 3]> = Vec::with_capacity(2 * vs.len());
     let mut t = 0.0;
-    let mut spans = vs.windows(2).zip(&tans).peekable();
+    let mut spans = vs.windows(2).zip(tans).peekable();
     while let Some((w, [t0, t1])) = spans.next() {
         let [a, b] = w else {
             continue;
@@ -743,10 +908,10 @@ pub(super) fn branch(
         pcurves: [Curve2::Nurbs(Arc::new(pa)), Curve2::Nurbs(Arc::new(pb))],
         ends,
         certificate: Certificate {
-            curve: if contact {
-                CurveBound::ToSurfaces(Length::from_mm(to))
-            } else {
+            curve: if claim == Claim::Crossing {
                 CurveBound::ToIntersection(Length::from_mm(to))
+            } else {
+                CurveBound::ToSurfaces(Length::from_mm(to))
             },
             on_surface: [
                 OnSurface::Within(Length::from_mm(oa)),
@@ -754,15 +919,16 @@ pub(super) fn branch(
             ],
             away: None,
             definitions: None,
-            walls: None,
+            walls,
             read: None,
+            displaced: false,
         },
     }))
 }
 
 /// The branches, nodes and touches of a closed form within the extents `ext` (the walk's order):
 /// each piece of `cuts` walked from its start ([`Walk::stretch`]), its ends put on its nodes
-/// exactly, then clipped ([`clip`]) and made a branch ([`branch`]); the nodes and `touches`
+/// exactly, then clipped ([`clip`]) and made branches ([`branches`]); the nodes and `touches`
 /// inside both extents kept. `Ok(None)` where a span cannot meet the bar (the pair is the
 /// general method's); [`SsiError::Stalled`] where a piece passes [`MAX_WALK_VERTICES`].
 pub(super) fn traced(
@@ -832,6 +998,7 @@ fn clipped(
                     point: n.p,
                     uv: order([t, k]),
                     kind: NodeKind::Crossing,
+                    owed: None,
                 });
             }
             _ => node_ix.push(None),
@@ -848,9 +1015,8 @@ fn clipped(
     for piece in walk_pieces {
         let runs = clip(cx, &piece, ext, &node_ix, &mut out.nodes)?;
         for (vs, ends) in runs {
-            if let Some(br) = branch(cx, vs, ends, surfaces, swap).ok()? {
-                out.branches.push(br);
-            }
+            let found = branches(cx, vs, ends, surfaces, swap, &mut out.nodes).ok()?;
+            out.branches.extend(found);
         }
     }
     Some(out)

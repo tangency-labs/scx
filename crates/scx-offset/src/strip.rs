@@ -57,6 +57,9 @@
 //!
 //! **Strips of a ball** (the pin's #34118, solidcraft#34026; row `PF7214`): what a ball leaves of
 //! a corner of planes, eliminated once the corner's inset ridge is in the inset ball ([`ball`]).
+//!
+//! **Short walls** (the pin's #37233, solidcraft#37004; row `PF7861`): a wall between a pocket's
+//! corner and a hole it runs into, one corner reentrant and the other convex ([`short`]).
 
 use std::collections::BTreeSet;
 
@@ -74,6 +77,7 @@ use crate::extinct::{Halfspace, one_sided, plane_of};
 
 mod ball;
 mod curved;
+mod short;
 
 use curved::{MeridianCurve, closed_curved_section};
 
@@ -222,6 +226,9 @@ fn rails(body: &Brep, p: FaceId, d: f64, tol: f64, moved: &BTreeSet<FaceId>) -> 
         };
         if ea == eb || f1 == f2 || !moved.contains(&f1) || !moved.contains(&f2) {
             continue;
+        }
+        if short::closes(body, p, [ea, eb], d, tol, parallel) {
+            return Some(Eliminated::Mated);
         }
         let (Some(strip), Some(n1), Some(n2)) =
             (plane_of(body, p), plane_of(body, f1), plane_of(body, f2))

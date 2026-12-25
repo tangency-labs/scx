@@ -909,6 +909,20 @@ impl Size {
         }
     }
 
+    /// Whether the size on `section` is a chamfer of distances on the chord profile, which
+    /// is held at every station: each foot the asked distance from the edge along its face's
+    /// section in the plane square to the edge ([`DefSize::Chords`]), on every link of every
+    /// chain alike (row `PF1992`, Brett's ruling D70 = B, D59). A distance and angle
+    /// (row `PF5618`), explicit offsets and a two-distance conic keep their wedge's offsets.
+    #[must_use]
+    pub fn held_law(&self, section: Section) -> bool {
+        section == Section::Chord
+            && matches!(
+                self,
+                Self::Chamfer(Chamfer::Equal(_) | Chamfer::Distances { .. })
+            )
+    }
+
     /// A chamfer's setbacks in the trace's support order, `faces`, to be held at every
     /// station where the trace holds them ([`DefSize::Setbacks`]; module docs), else `None`: a radius, a chord width,
     /// a law, or a distance and angle (whose second setback follows the wedge).
@@ -1354,10 +1368,11 @@ pub enum SizeError {
         edge: EdgeId,
         /// The face in the way.
         face: FaceId,
-        /// For an equal chamfer that cuts: a size whose line clears the faces beside every edge
-        /// of the chain, one a rounding wider not doing so; the largest that does where one of
-        /// the two faces is straight in the section. `None` where the chain's sections are not
-        /// all exact, a foot of that size is off its face, or the ask is another.
+        /// A size (the first distance, a second one in the asked proportion) whose line clears the
+        /// faces beside every edge of the chain and whose feet stand on them, one a rounding
+        /// wider not doing so; the largest that does where one of the two faces is straight in
+        /// the section. `None` where the chain's sections are not all exact, a foot of that size is
+        /// off its face, or the ask is another.
         fits: Option<Length>,
     },
     /// A distance-and-angle chamfer beside a curved face whose supports have no class that

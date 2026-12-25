@@ -1,0 +1,621 @@
+// Written for solidcorex. Apache-2.0.
+
+//! Where one pair of offsets is the chamfer asked by distances all along a run and past its
+//! ends (row `PF6877`).
+//!
+//! A chamfer by distances is stood for by one pair of offsets, right at the wedge they were
+//! measured at. A run traced on past its end by the whole of its supports' domains
+//! ([`crate::runout::REACH`]) leaves the nets' own domains, where the basis functions take both
+//! signs and no mean of the poles holds the surface: a wall whose rulings differ by 2e-7 inside
+//! leans 0.056 three quarters of its length past it (t2 1257N). So nothing read or enclosed
+//! inside says what the longer run finds; it is proved over the box the run may use.
+
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::{Ivl, round_up};
+use scx_num::vector3d::Vec3;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::Surface;
+
+use crate::wedge::length;
+
+/// The most pieces a net's box is cut into along its sweep.
+const PIECES: usize = 256;
+
+/// Whether one pair of offsets is proved to set a chamfer back by the same distances wherever a
+/// run on `supports` goes within `boxes` (each `[u, v]`, `[lo, hi]`, past the net's domain or
+/// not): one is swept along one direction and the other stands square to it all over its box,
+/// and both keep a normal and positive weights there. The section across the edge is then
+/// straight on both, at a right angle, and each foot's distance is the other face's offset.
+///
+/// The angle by which the two are not so, at most `lean`, moves a foot by no more than `4 reach
+/// lean`, `reach` the greater offset; that must be within `tol`. `false` proves nothing, and is
+/// the answer for any pair not square, its wedge constant or not.
+pub(crate) fn square_over(
+    supports: [&Surface; 2],
+    boxes: [[[f64; 2]; 2]; 2],
+    reach: f64,
+    tol: f64,
+) -> bool {
+    let lean = |wall: usize, floor: usize| -> Option<f64> {
+        let (Surface::Nurbs(w), Surface::Nurbs(f)) = (*supports.get(wall)?, *supports.get(floor)?)
+        else {
+            return None;
+        };
+        let swept = Swept::of(w, *boxes.get(wall)?)?;
+        let d = swept.along;
+        let n = supports
+            .get(floor)?
+            .normal_direction_over(extent(on_domain(f, *boxes.get(floor)?)?)?)?;
+        let square = length(n);
+        if !(square.lo > 0.0 && regular(supports.get(wall)?, &swept)) {
+            return None;
+        }
+        let off = length(n.cross(d)) / (square * length(d));
+        Some(round_up(off.hi + swept.lean))
+    };
+    [lean(0, 1), lean(1, 0)]
+        .into_iter()
+        .flatten()
+        .any(|x| round_up(round_up(4.0 * reach) * x) <= tol)
+}
+
+/// Whether a run whose spans keep to `cells` (per span and support a box in the support's own uv
+/// that holds the exact feet and the stored rail all along the span,
+/// [`scx_surface::blend::RailSpan::cells`]) stays in `boxes`, between its stations too.
+pub(crate) fn inside(
+    cells: impl IntoIterator<Item = [Extent2d; 2]>,
+    boxes: [[[f64; 2]; 2]; 2],
+) -> bool {
+    cells.into_iter().all(|span| {
+        span.iter().zip(boxes).all(|(c, [u, v])| {
+            let (lo, hi) = (c.min(), c.max());
+            let holds = |[a, b]: [f64; 2], x: f64, y: f64| a <= x && y <= b;
+            holds(u, lo.x, hi.x) && holds(v, lo.y, hi.y)
+        })
+    })
+}
+
+/// `over` with a direction the net repeats in cut to its domain, which holds every value there;
+/// `None` for a box not finite else.
+fn on_domain(net: &NurbsSurface<3>, over: [[f64; 2]; 2]) -> Option<[[f64; 2]; 2]> {
+    let one = |axis: ParamAxis, r: [f64; 2]| {
+        if net.period(axis).is_some() {
+            let (a, b) = net.knot_vector(axis).ends();
+            return Some([a, b]);
+        }
+        r.iter().all(|x| x.is_finite()).then_some(r)
+    };
+    let [u, v] = over;
+    Some([one(ParamAxis::U, u)?, one(ParamAxis::V, v)?])
+}
+
+fn extent([[u0, u1], [v0, v1]]: [[f64; 2]; 2]) -> Option<Extent2d> {
+    use scx_num::extent1d::Extent1d;
+    Some(Extent2d::from_intervals(
+        Extent1d::new(u0, u1)?,
+        Extent1d::new(v0, v1)?,
+    ))
+}
+
+/// A net of one row of rulings, read over a box.
+struct Swept {
+    /// The first ruling.
+    along: Vec3<Ivl>,
+    /// The most any ruling over the box leans from it, as a share of its length: above the sine
+    /// of the angle between them.
+    lean: f64,
+    /// The box, cut to the domain where the net repeats.
+    over: [[f64; 2]; 2],
+    /// The axis the rulings are swept along.
+    axis: ParamAxis,
+}
+
+impl Swept {
+    /// `net` over the box `over`: every ruling there, however far past the domain.
+    ///
+    /// With `A_i`, `B_i` the stored homogeneous poles of ruling `i`, `w_i` the weight of both, the
+    /// ruling at `t` is `sum N_i(t) (B_i - A_i) / w(t)`, `w = sum N_i w_i`. With `d` the first
+    /// ruling's own translation that is `d + sum N_i (B_i - A_i - w_i d) / w`, so it is off `d`
+    /// by at most `growth * most / least`: `growth` above `sum |N_i|` ([`growth`]), `most` the
+    /// longest of those differences and `least` the least weight over the box.
+    fn of(net: &NurbsSurface<3>, over: [[f64; 2]; 2]) -> Option<Self> {
+        let over = on_domain(net, over)?;
+        let pairs = net.ruling_pairs()?;
+        // the first pair of poles stands across `u` or across `v`: the sweep is along the other
+        let [(p0, _), (q0, _)] = *pairs.first()?;
+        let axis = if p0 == q0 { ParamAxis::U } else { ParamAxis::V };
+        let poles = net.weighted_points().unwrap_or_else(|| net.points());
+        let at = |(i, j): (usize, usize)| -> Option<(Vec3<Ivl>, f64)> {
+            let w = net.weights().map_or(Some(1.0), |w| w.get(i, j).copied())?;
+            let [x, y, z] = *poles.get(i, j)?;
+            Some((Vec3::new(Ivl::from(x), Ivl::from(y), Ivl::from(z)), w))
+        };
+        let scaled = |v: Vec3<Ivl>, w: Ivl| Vec3::new(v.x * w, v.y * w, v.z * w);
+        let mut along: Option<Vec3<Ivl>> = None;
+        let mut most = 0.0_f64;
+        let mut weights = Vec::with_capacity(pairs.len());
+        for [p, q] in pairs {
+            let ((a, wa), (b, wb)) = (at(p)?, at(q)?);
+            if wa != wb || !wa.is_finite() || wa <= 0.0 {
+                return None;
+            }
+            let w = Ivl::from(wa);
+            let ruling = b - a;
+            let d =
+                *along.get_or_insert_with(|| Vec3::new(ruling.x / w, ruling.y / w, ruling.z / w));
+            let off = length(ruling - scaled(d, w)).hi;
+            if !off.is_finite() {
+                return None;
+            }
+            most = most.max(off);
+            weights.push([wa]);
+        }
+        let along = along?;
+        let range = match axis {
+            ParamAxis::U => over[0],
+            ParamAxis::V => over[1],
+        };
+        let knots = net.knot_vector(axis);
+        let grows = if net.period(axis).is_some() {
+            1.0
+        } else {
+            growth(knots, range)?
+        };
+        let least = least_weight(knots, weights, range)?;
+        let lean = (Ivl::from(grows) * Ivl::from(most)
+            / (Ivl::from(least) * Ivl::from(length(along).lo)))
+        .hi;
+        (length(along).lo > 0.0 && lean.is_finite()).then_some(Self {
+            along,
+            lean,
+            over,
+            axis,
+        })
+    }
+}
+
+/// A bound on `sum |N_i(t)|` over `range`, the end pieces' polynomials carried on past the
+/// domain. Inside it is one. Past an end, each of the `p` steps of de Boor's recursion takes `(1 -
+/// a) x + a y` with `a = (t - U_i) / (U_(i+p+1-r) - U_i)`, which grows the sum by at most `|a| +
+/// |1 - a|`; that is greatest at the range's own end.
+fn growth(knots: &KnotVector, [lo, hi]: [f64; 2]) -> Option<f64> {
+    let (p, u) = (knots.degree(), knots.knots());
+    let (first, last) = knots.ends();
+    let past = |t: f64, side: Approach, end: f64| -> Option<f64> {
+        let s = knots.span(end, side).ok()?;
+        let mut all = Ivl::from(1.0);
+        for r in 1..=p {
+            let mut worst = 1.0_f64;
+            for i in (s + r).checked_sub(p)?..=s {
+                let (a, b) = (*u.get(i)?, *u.get(i + p + 1 - r)?);
+                if b <= a {
+                    return None;
+                }
+                let x = (Ivl::from(t) - Ivl::from(a)) / (Ivl::from(b) - Ivl::from(a));
+                worst = worst.max(round_up(x.mag() + (Ivl::from(1.0) - x).mag()));
+            }
+            all = all * Ivl::from(worst);
+        }
+        all.hi.is_finite().then_some(all.hi)
+    };
+    let below = if lo < first {
+        past(lo, Approach::Above, first)?
+    } else {
+        1.0
+    };
+    let above = if hi > last {
+        past(hi, Approach::Below, last)?
+    } else {
+        1.0
+    };
+    Some(below.max(above))
+}
+
+/// A positive lower bound on the weight over `range`, its end pieces carried on past the domain;
+/// `None` where none is found in [`PIECES`] pieces.
+fn least_weight(knots: &KnotVector, weights: Vec<[f64; 1]>, [lo, hi]: [f64; 2]) -> Option<f64> {
+    let least = weights.iter().fold(f64::INFINITY, |m, [w]| m.min(*w));
+    let same = weights.iter().all(|[w]| *w == least);
+    if same {
+        return (least > 0.0).then_some(least);
+    }
+    let w = NurbsCurve::<1>::new(knots.clone(), weights, None).ok()?;
+    let mut found = f64::INFINITY;
+    for [a, b] in cut([lo, hi], PIECES) {
+        let [x] = w.point_over(Ivl::new(a, b), Approach::Above);
+        if !(x.is_finite() && x.lo > 0.0) {
+            return None;
+        }
+        found = found.min(x.lo);
+    }
+    (found.is_finite()).then_some(found)
+}
+
+/// `[lo, hi]` in `n` pieces end to end.
+fn cut([lo, hi]: [f64; 2], n: usize) -> impl Iterator<Item = [f64; 2]> {
+    #[allow(clippy::cast_precision_loss)]
+    let at = move |k: usize| match k {
+        0 => lo,
+        k if k == n => hi,
+        k => lo + (hi - lo) * (k as f64 / n as f64),
+    };
+    (0..n).map(move |k| [at(k), at(k + 1)])
+}
+
+/// Whether the swept net keeps a normal over its box, in [`PIECES`] pieces along the sweep at
+/// most. The enclosure behind it stands only where the weights are positive.
+///
+/// The net is `C(t) + h D(t)` with `D` the ruling, the weight the same at every `h`, so its
+/// normal `(C' + h D') x D` is, at each `t`, a mean of the ones at the two ends of the `h` range:
+/// a box that holds both ends' and not zero holds every height's. Over the whole range at once
+/// the enclosure of a wall stood at an angle holds zero, however short the piece.
+fn regular(s: &Surface, swept: &Swept) -> bool {
+    let [u, v] = swept.over;
+    let clear = |piece: [f64; 2]| {
+        let normal = |end: usize| {
+            let over = match swept.axis {
+                ParamAxis::U => [piece, [*v.get(end)?; 2]],
+                ParamAxis::V => [[*u.get(end)?; 2], piece],
+            };
+            s.normal_direction_over(extent(over)?)
+        };
+        let hull = |a: Ivl, b: Ivl| Ivl::new(a.lo.min(b.lo), a.hi.max(b.hi));
+        normal(0).zip(normal(1)).is_some_and(|(a, b)| {
+            length(Vec3::new(hull(a.x, b.x), hull(a.y, b.y), hull(a.z, b.z))).lo > 0.0
+        })
+    };
+    let range = match swept.axis {
+        ParamAxis::U => u,
+        ParamAxis::V => v,
+    };
+    let mut open = vec![range];
+    let mut asked = 0;
+    while let Some([a, b]) = open.pop() {
+        asked += 1;
+        if asked > 2 * PIECES {
+            return false;
+        }
+        if !clear([a, b]) {
+            let m = 0.5 * (a + b);
+            if !(a < m && m < b) {
+                return false;
+            }
+            open.extend([[a, m], [m, b]]);
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs_surface::Net;
+    use scx_surface::blend::{Blend, Section, Side, Size, Support};
+
+    use super::*;
+
+    /// `s`'s domain grown by all of its size on every side.
+    fn grown(s: &Surface) -> [[f64; 2]; 2] {
+        let Surface::Nurbs(n) = s else {
+            panic!("a net")
+        };
+        [ParamAxis::U, ParamAxis::V].map(|x| {
+            let (a, b) = n.knot_vector(x).ends();
+            [a - (b - a), b + (b - a)]
+        })
+    }
+
+    /// [`square_over`] of `face` and `wall` over their grown boxes is `want` in both orders, and
+    /// with each run reversed.
+    fn both_orders(what: &str, face: &Surface, wall: &Surface, want: bool) {
+        let turned = |s: &Surface| match s {
+            Surface::Nurbs(n) => Surface::Nurbs(Arc::new(n.reversed(ParamAxis::U))),
+            _ => panic!("a net"),
+        };
+        for (way, a, b) in [
+            ("as given", face.clone(), wall.clone()),
+            ("reversed", turned(face), turned(wall)),
+        ] {
+            for [x, y] in [[&a, &b], [&b, &a]] {
+                let got = square_over([x, y], [grown(x), grown(y)], 1.0, 5e-6);
+                assert_eq!(got, want, "{what}, {way}");
+            }
+        }
+    }
+
+    fn net(u: KnotVector, rows: Vec<[Point3; 2]>, weights: Option<Vec<f64>>) -> Surface {
+        let n = rows.len();
+        let points = rows
+            .into_iter()
+            .flatten()
+            .map(|p| [p.x, p.y, p.z])
+            .collect();
+        let weights = weights.map(|w| {
+            Net::new(n, 2, w.into_iter().flat_map(|w| [w, w]).collect::<Vec<_>>()).unwrap()
+        });
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(u, v, Net::new(n, 2, points).unwrap(), weights).unwrap(),
+        ))
+    }
+
+    /// The net over `u` in `[0, 1]` with rows `row(1024 t, b)`, `v` straight across, `b` zero but
+    /// for a plateau of one on `[35/128, 37/128]` with cubic smoothsteps 1/128 wide on both sides.
+    fn plateau(row: impl Fn(f64, f64) -> [Point3; 2]) -> Surface {
+        let at = [0.0, 34.0, 35.0, 37.0, 38.0, 128.0].map(|k| k / 128.0);
+        let inner = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+        let mut poles = vec![(0.0, 0.0)];
+        for (w, b) in at.windows(2).zip(inner) {
+            let third = (w[1] - w[0]) / 3.0;
+            poles.push((w[0] + third, b[0]));
+            poles.push((w[1] - third, b[1]));
+        }
+        poles.push((1.0, 0.0));
+        let mut knots = vec![0.0; 4];
+        knots.extend(at[1..5].iter().flat_map(|&k| [k, k]));
+        knots.extend([1.0; 4]);
+        let net = poles
+            .iter()
+            .flat_map(|&(t, b)| row(1024.0 * t, b))
+            .map(|p| [p.x, p.y, p.z])
+            .collect();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(
+                KnotVector::new(3, knots).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(poles.len(), 2, net).unwrap(),
+                None,
+            )
+            .unwrap(),
+        ))
+    }
+
+    /// Row PF6877, t2's control (1254I): a straight rim whose wedge is square at every
+    /// sixteenth and 45 degrees between two of them is not one pair of offsets' to run on; the
+    /// same rim with a wall square all along it is, a wall leaning all along it is not.
+    #[test]
+    fn a_wedge_that_turns_between_stations_is_not_squarely_swept() {
+        let wall = plateau(|x, _| [Point3::new(x, 0.0, 0.0), Point3::new(x, 0.0, 1.0)]);
+        let turning = plateau(|x, b| [Point3::new(x, 0.0, 0.0), Point3::new(x, 1.0, b)]);
+        let floor = plateau(|x, _| [Point3::new(x, 0.0, 0.0), Point3::new(x, 1.0, 0.0)]);
+        let leaning = plateau(|x, _| [Point3::new(x, 0.0, 0.0), Point3::new(x, 1.0, 0.1)]);
+        let cos = |t: f64| {
+            let n = turning.normal_over(Extent2d::from_intervals(
+                Extent1d::new(t, t).unwrap(),
+                Extent1d::new(0.0, 0.0).unwrap(),
+            ));
+            let n = n.unwrap();
+            (n.y / length(n)).hi.abs()
+        };
+        for k in 0..=16 {
+            assert!(cos(f64::from(k) / 16.0) < 1e-12, "station {k}");
+        }
+        assert!((cos(36.0 / 128.0) - 0.5_f64.sqrt()).abs() < 1e-9);
+        for (what, face, want) in [
+            ("turning", &turning, false),
+            ("floor", &floor, true),
+            ("leaning", &leaning, false),
+        ] {
+            both_orders(what, face, &wall, want);
+        }
+    }
+
+    /// Row PF6877, t2's control (1257N): rulings within 2e-7 of one another inside the domain,
+    /// a C1 quadratic from t .999 on, lean 0.056 at t 1.75. The box inside passes, the longer
+    /// one does not.
+    #[test]
+    fn a_wall_that_leans_past_its_end_is_not_square_there() {
+        let line = |t: f64| 10.0 * t;
+        // the quadratic's poles: b is 0, 0, 0 and 0, 0, 1e-7 over the two pieces
+        let at = [0.0, 0.4995, 0.9995, 1.0];
+        let b = [0.0, 0.0, 0.0, 1e-7];
+        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.999, 1.0, 1.0, 1.0]).unwrap();
+        let rows = |far: &dyn Fn(f64, f64) -> Point3| -> Vec<[Point3; 2]> {
+            at.iter()
+                .zip(b)
+                .map(|(&t, b)| [Point3::new(line(t), 0.0, 0.0), far(line(t), b)])
+                .collect()
+        };
+        let floor = net(knots(), rows(&|x, _| Point3::new(x, 1.0, 0.0)), None);
+        let bent = net(knots(), rows(&|x, b| Point3::new(x, 2.0 * b, 2.0)), None);
+        let straight = net(knots(), rows(&|x, _| Point3::new(x, 0.0, 2.0)), None);
+        let inside = [[0.0, 1.0]; 2];
+        assert!(square_over([&floor, &bent], [inside; 2], 1.0, 5e-6));
+        both_orders("bent", &floor, &bent, false);
+        both_orders("straight", &floor, &straight, true);
+    }
+
+    /// The nets of a slot's end, its half circle in two rational arcs, stood any way round: the
+    /// rulings differ by rounding there, and the longer box is square all the same. A half circle
+    /// whose floor leans is not.
+    #[test]
+    fn a_half_circle_stood_any_way_round_is_square_past_its_ends() {
+        let c = 0.5_f64.sqrt();
+        let arc = [
+            (0.9, 0.0, 1.0),
+            (0.9, 0.9, c),
+            (0.0, 0.9, 1.0),
+            (-0.9, 0.9, c),
+            (-0.9, 0.0, 1.0),
+        ];
+        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap();
+        let flat = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        for (a, b) in [(0.0_f64, 0.0_f64), (0.35, 0.6), (2.1, -1.2)] {
+            let (z, x) = (
+                Vec3::new(
+                    fmath::sin(b) * fmath::cos(a),
+                    fmath::sin(b) * fmath::sin(a),
+                    fmath::cos(b),
+                ),
+                Vec3::new(
+                    fmath::cos(b) * fmath::cos(a),
+                    fmath::cos(b) * fmath::sin(a),
+                    -fmath::sin(b),
+                ),
+            );
+            let y = z.cross(x);
+            let at = |p: f64, q: f64, h: f64| Point3::new(3.0, -7.0, 11.0) + x * p + y * q + z * h;
+            let wall = net(
+                knots(),
+                arc.iter()
+                    .map(|&(p, q, _)| [at(p, q, 0.0), at(p, q, 10.0)])
+                    .collect(),
+                Some(arc.iter().map(|x| x.2).collect()),
+            );
+            let floor = |lean: f64| {
+                net(
+                    flat(),
+                    vec![
+                        [at(-10.0, -10.0, 0.0), at(-10.0, 10.0, 0.0)],
+                        [at(10.0, -10.0, lean), at(10.0, 10.0, lean)],
+                    ],
+                    None,
+                )
+            };
+            both_orders(&format!("half circle {a} {b}"), &floor(0.0), &wall, true);
+            both_orders("half circle, floor leaning", &floor(1e-3), &wall, false);
+        }
+    }
+
+    /// A span's cells, the feet predicted at its end from its start, and the feet at both.
+    type Stepped = ([Extent2d; 2], [Point2; 2], [[Point2; 2]; 2]);
+
+    /// The span of a unit chamfer between `floor` and `wall` along `spine` from `a` to `b`, the
+    /// feet predicted at `b` from `a`, and the feet at both; `None` where the step is too long to
+    /// certify.
+    fn span(
+        [floor, wall]: [(Surface, Side); 2],
+        spine: Curve,
+        [a, b]: [f64; 2],
+        seeds: [[Point2; 2]; 2],
+    ) -> Option<Stepped> {
+        let [at_a, at_b] = seeds;
+        let support = |(s, side): (Surface, Side), uv: Point2| {
+            Support::new(Arc::new(s), side, crate::closed::constant2(uv).unwrap())
+        };
+        let blend = Blend::new(
+            [support(floor, at_a[0]), support(wall, at_a[1])],
+            spine,
+            Size::Offsets([Length::from_mm(1.0); 2]),
+            Section::Chord,
+        )
+        .unwrap();
+        let knot = |t: f64, seed: [Point2; 2], side: Approach| {
+            let s = blend.station_from(t, seed).unwrap();
+            blend.rail_knot(&s, side).unwrap()
+        };
+        let (from, to) = (
+            knot(a, at_a, Approach::Above),
+            knot(b, at_b, Approach::Below),
+        );
+        let cells = blend.rail_span(&from, &to).ok()?.cells();
+        Some((cells, from.ahead(b - a), [from.near().uv, to.near().uv]))
+    }
+
+    const WIDE: [[f64; 2]; 2] = [[-100.0, 100.0]; 2];
+
+    /// Row PF6877, t2's control (1262W): along a straight spine run at `1.5 + 0.4 s + 0.4 s^3` the
+    /// feet predicted from its start fall short of the ones found, so a clip on the prediction
+    /// does not hold the run in the box.
+    #[test]
+    fn a_step_predicted_inside_that_ends_outside_is_not_inside() {
+        let flat = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let rows = |far: Vec3| {
+            [0.0, 10.0]
+                .map(|x| [Point3::new(x, 0.0, 0.0), Point3::new(x, 0.0, 0.0) + far])
+                .to_vec()
+        };
+        let floor = net(flat(), rows(Vec3::Y), None);
+        let wall = net(flat(), rows(Vec3::Z), None);
+        let cubic = KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+        let poles = [1.5, 1.5 + 0.4 / 3.0, 1.5 + 0.8 / 3.0, 2.3]
+            .map(|u| [10.0 * u, 0.0, 0.0])
+            .to_vec();
+        let spine = Curve::Nurbs(Arc::new(NurbsCurve::new(cubic, poles, None).unwrap()));
+        // a quarter of the way in, past which the whole step's certificate is not asked
+        let u = |s: f64| 1.5 + 0.4 * s + 0.4 * s * s * s;
+        let (a, b) = (0.5, 0.75);
+        let seeds = [a, b].map(|s| [Point2::new(u(s), 1.0); 2]);
+        let (cells, ahead, ends) = span(
+            [(floor, Side::Front), (wall, Side::Back)],
+            spine,
+            [a, b],
+            seeds,
+        )
+        .unwrap();
+        let limit = 0.5 * (ahead[0].x + ends[1][0].x);
+        assert!(
+            ahead[0].x < limit && limit < ends[1][0].x,
+            "{ahead:?} {ends:?}"
+        );
+        let boxed = |hi: f64| [[[-1.0, hi], [-1.0, 2.0]], WIDE];
+        assert!(!inside([cells], boxed(limit)));
+        assert!(inside([cells], boxed(ends[1][0].x + 0.15)), "{cells:?}");
+        // the same on the other support
+        let [f, w] = boxed(limit);
+        assert!(!inside([cells], [w, f]));
+    }
+
+    /// Row PF6877 (t2 1262W): a rail that leaves the box between two stations inside it.
+    #[test]
+    fn a_run_that_bulges_out_between_its_stations_is_not_inside() {
+        let flat = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let floor = net(
+            flat(),
+            [-10.0, 10.0]
+                .map(|x| [Point3::new(x, 0.0, 0.0), Point3::new(x, 10.0, 0.0)])
+                .to_vec(),
+            None,
+        );
+        let mm = Length::from_mm;
+        // turned, so that the top is not at a quarter turn, where two pieces of the circle meet
+        let turn = 0.3_f64;
+        let x = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+        let world = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+        let wall =
+            Surface::Cylinder(scx_surface::Cylinder::new(world, mm(5.0), Sense::Forward).unwrap());
+        let spine = Curve::Circle(scx_curve::Circle::new(world, mm(5.0), Sense::Forward).unwrap());
+        // the circle runs by the angle, the cylinder by its quarter arcs' parameter
+        // (`scx_curve::arcs`), here on the first
+        let (quarter, eighth) = (2.5 * std::f64::consts::PI, std::f64::consts::FRAC_PI_4);
+        let k = 2.0 * fmath::tan(0.5 * eighth) / quarter;
+        let top = std::f64::consts::FRAC_PI_2 - turn;
+        let at = |t: f64| {
+            let (c, s) = (fmath::cos(t + turn), fmath::sin(t + turn));
+            let u = 0.5 * quarter + fmath::tan(0.5 * (t - eighth)) / k;
+            [
+                Point2::new((10.0 + 4.0 * c) / 20.0, 0.4 * s),
+                Point2::new(u, 1.0),
+            ]
+        };
+        // the longest step about the top that is certified, halved as the march halves one
+        let (cells, _, ends) = [0.1, 0.05, 0.025, 0.0125]
+            .into_iter()
+            .find_map(|h| {
+                let (a, b) = (top - h, top + h);
+                span(
+                    [(floor.clone(), Side::Front), (wall.clone(), Side::Back)],
+                    spine.clone(),
+                    [a, b],
+                    [at(a), at(b)],
+                )
+            })
+            .unwrap();
+        // the rail's top, between the ends, is at v 0.4
+        let end = ends[0][0].y.max(ends[1][0].y);
+        assert!(end < 0.4 - 1e-6, "{ends:?}");
+        let limit = 0.5 * (end + 0.4);
+        let boxed = |hi: f64| [[[-1.0, 2.0], [-1.0, hi]], WIDE];
+        assert!(!inside([cells], boxed(limit)));
+        assert!(inside([cells], boxed(0.45)), "{cells:?}");
+    }
+}

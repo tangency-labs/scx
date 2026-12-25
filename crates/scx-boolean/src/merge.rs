@@ -221,7 +221,7 @@ pub(crate) fn merge_for<'a>(
             tool: Membership::of(i + 1).ok_or_else(build_defect)?,
         };
         let at = |e: BooleanError| e.at_step(k);
-        let mut sampling = Sampling::new(cx.settings.proofs);
+        let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
         let (met, _) = meet_sampling(
             ops,
             &Incidences::NONE,
@@ -268,7 +268,7 @@ pub(crate) fn merge_for<'a>(
         b: tool.get(),
     };
     let asked = pinch.filter(|_| cells.is_none());
-    let mut sampling = Sampling::new(cx.settings.proofs);
+    let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
     let (met, _) = meet_sampling(
         ops,
         &Incidences::NONE,
@@ -495,7 +495,7 @@ impl Fold<'_> {
                     && self.asked != Some(pinch)
                     && crate::mouth::pinches(ops, &meet.ff, pinch, &mut budget, cx.stop)? =>
             {
-                let mut sampling = Sampling::new(cx.settings.proofs);
+                let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
                 let (mut again, _) = meet_sampling(
                     ops,
                     &Incidences::NONE,

@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Pairs along one sweep (12-05 ruling "Extrusion SSI route"; research 88, boolean-strips
 //! port slice 1 as built): a NURBS surface that is an extrusion, against a cylinder whose
-//! axis runs along the sweep or a plane that does; and a NURBS revolution against a
+//! axis runs along the sweep, a plane that does or an extrusion along it; and a NURBS revolution against a
 //! cylinder on its axis (row PF2241), the same reading turned.
 //!
 //! **The extrusion.** A net whose rows along one direction are translates of its first row
@@ -49,9 +49,18 @@
 //!   axis, from the profile's derivatives by Leibniz's rule), for `k` 3 or 5, where that
 //!   changes sign over the run, the zero is simple and `d` there is within the slack (row
 //!   PF2036).
-//! - **A run between clear pieces on one side** is one tangent ruling at its deepest point
-//!   (the least `|d|` among the run's piece ends and middles). The surfaces part there by no
-//!   more than the tolerance. Contact: `Tangent`.
+//! - **A run between clear pieces on one side** is one tangent ruling at its deepest point,
+//!   the extremum of `d` away from that side. The run's own samples are not the touch: `d` is
+//!   flat there, so one within `tol / 1000` of the surface may stand `sqrt(tol r / 500)` along
+//!   it from the touch, far past the tolerance, and an edge ending at the touch then has two
+//!   ends (row PF8174). From the deepest of the run's piece ends and middles, downhill, the
+//!   zero of `h'` is held between two points where its sign is past rounding. Where that
+//!   bracket is within the resolution along the surface its middle is the touch. Where it is
+//!   wider (a touch of order 4, or a flat minimum) nothing read tells where in it the touch
+//!   is, a higher derivative's zero no more than a small depth (t2 1267N), and the sample
+//!   stands; so it does where the extremum is shallower than the sample. Where the
+//!   parameter's own steps are wider than the resolution there, the form is left. The surfaces
+//!   part there by no more than the tolerance. Contact: `Tangent`.
 //! - **A run that reaches an end of the window** is a crossing only when `d` at that end is
 //!   clearly (past `w`) on the side opposite the run's other neighbour; otherwise it is one
 //!   ruling at its deepest point, a crossing (`Transversal`) where the normals there stand
@@ -73,8 +82,8 @@
 //! runs along `e`, the construction's direction. A span no longer than the tolerance is a
 //! point.
 //!
-//! Not built: two extrusions along one sweep (a 2D curve-curve problem). Such pairs fall
-//! through.
+//! **Two extrusions along one sweep** (row PF7702) meet along the rulings where their
+//! profiles cross, a problem of two plane curves: [`pair`].
 //!
 //! **The revolution (row PF2241).** A net that [`net_revolution`] proves the revolution of a
 //! meridian `M` about an axis, against a cylinder on that axis, is the same problem turned:
@@ -106,11 +115,17 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Plane, Surface, net_revolution};
 
 use super::clip::{Axes, Clip, Part, Raw, Shape};
+use super::extruded::parallel::fine::Fine;
 use super::section::Order;
 use super::{Contact, Intersection, IntersectionCurve, IntersectionPoint, TANGENT_SINE};
+use crate::one_place;
 
 /// The relative rounding allowed each bound's terms, as [`super::extruded`]'s.
 const REL_SLACK: f64 = 1e-12;
+
+/// The rounding of a point of a profile relative to the numbers it is computed from: 32 units
+/// in the last place, for a de Boor evaluation of moderate degree.
+const ROUNDING: f64 = 32.0 * f64::EPSILON;
 
 /// The most pieces one profile may be cut into; past it the pair falls through.
 const MAX_PIECES: usize = 4096;
@@ -118,12 +133,25 @@ const MAX_PIECES: usize = 4096;
 /// The narrowest piece, relative to the window, a halving may make: `2^-30`.
 const MIN_SPLIT: f64 = 1.0 / 1_073_741_824.0;
 
+/// How often a run is halved to tell where in it the plane may be, and the most pieces kept open
+/// ([`one_meeting`]).
+const MEETING_HALVINGS: usize = 40;
+const MEETING_PIECES: usize = 32;
+
 /// The most halvings of a crossing's bisection (each halves the bracket).
 const BISECTIONS: usize = 128;
 
 /// The orders `m` of `h^(m)` a tangent crossing is placed by: the crossings of odd order
 /// `k = m + 1`, 3 and 5 (module docs).
 const PLACING: [usize; 2] = [2, 4];
+
+/// A ruling found, its contact, and the stretch of the profile it was read from.
+#[derive(Clone, Copy, Debug)]
+struct Ruling {
+    at: f64,
+    contact: Contact,
+    run: [f64; 2],
+}
 
 fn pt(p: [f64; 3]) -> Point3 {
     Point3::new(p[0], p[1], p[2])
@@ -134,6 +162,7 @@ fn vc(p: [f64; 3]) -> Vec3 {
 }
 
 /// A NURBS surface that is an extrusion (module docs): `S(s, p) = G(p) + lambda(s) e`.
+#[derive(Clone)]
 struct Swept {
     /// `G`, the first row's curve, along the profile's axis.
     profile: NurbsCurve<3>,
@@ -147,6 +176,8 @@ struct Swept {
     rising: bool,
     /// The net's distance from the exact extrusion, with its rounding.
     off: f64,
+    /// The same with no more than a few roundings allowed for ([`one_meeting`]).
+    close: f64,
 }
 
 impl Swept {
@@ -217,6 +248,8 @@ impl Swept {
         if !(rising || falling) {
             return None;
         }
+        // the weights are the first row's to 4 roundings, which move a point 8 of its net's size
+        let close = off + 32.0 * f64::EPSILON * scale;
         let off = off + REL_SLACK * (1.0 + scale);
         if off.is_nan() || off > bar {
             return None;
@@ -235,6 +268,7 @@ impl Swept {
             sweep,
             rising,
             off,
+            close,
         })
     }
 
@@ -251,11 +285,16 @@ impl Swept {
     /// the profile's derivative read from `side` (at a knot the two sides differ).
     fn normal(&self, p: f64, side: Approach) -> Option<Vec3> {
         let [_, d] = self.profile.derivs::<2>(p, side).ok()?;
-        let (g, s) = (vc(d), if self.rising { self.e } else { -self.e });
-        Some(match self.sweep {
+        Some(self.normal_of(vc(d)))
+    }
+
+    /// [`Swept::normal`] where the profile's derivative is `g`.
+    fn normal_of(&self, g: Vec3) -> Vec3 {
+        let s = if self.rising { self.e } else { -self.e };
+        match self.sweep {
             ParamAxis::U => s.cross(g),
             ParamAxis::V => g.cross(s),
-        })
+        }
     }
 }
 
@@ -341,6 +380,35 @@ impl Other<'_> {
                 Some(sum)
             }
         }
+    }
+
+    /// A bound of what [`Self::power`] is off by for `h'` at a point and a derivative `g` of the
+    /// profile, each off by its `e`.
+    fn slope_noise(self, g: [Vec3; 2], e: [f64; 2]) -> f64 {
+        let ([at, along], [off, slope_off]) = (g, e);
+        match self {
+            Self::Plane(_) => slope_off,
+            Self::Cylinder(c) => {
+                let r = radial(c, Point3::new(at.x, at.y, at.z)).length();
+                4.0 * (r * slope_off + along.length() * off)
+            }
+        }
+    }
+
+    /// The size of the numbers `d` is computed from over a profile of `points` moved by
+    /// `shift`: on a plane the terms of the heights alone, all that its derivatives read.
+    fn size(self, points: &[[f64; 3]], shift: Vec3) -> f64 {
+        let of = |p: &[f64; 3]| {
+            let p = vc(*p) + shift;
+            match self {
+                Self::Plane(k) => {
+                    let z = Vec3::from(k.frame().z());
+                    (z.x * p.x).abs() + (z.y * p.y).abs() + (z.z * p.z).abs()
+                }
+                Self::Cylinder(_) => self.scale() + p.x.abs() + p.y.abs() + p.z.abs(),
+            }
+        };
+        points.iter().map(of).fold(0.0, f64::max)
     }
 
     /// The scale of the surface's own data, for the rounding.
@@ -437,7 +505,15 @@ pub(super) fn revolution(
         };
         Some(Vec3::from(ns.normal(uv(start, p), sides)?))
     };
-    let rulings = find(&nr.meridian, Vec3::ZERO, &normal, other, [p0, p1], w, tol)?;
+    let rulings = find(
+        &nr.meridian,
+        Vec3::ZERO,
+        &normal,
+        other,
+        [p0, p1],
+        w,
+        [tol, res],
+    )?;
     let axes = Axes::new(c.frame(), Sense::Forward);
     let angle = |q: Point3| {
         let [x, y, _] = axes.local(q);
@@ -466,7 +542,7 @@ pub(super) fn revolution(
     let mut points = Vec::new();
     // A closed meridian finds a root at its seam from both ends: one parallel.
     let mut seen: Vec<Point3> = Vec::new();
-    for (p, contact) in rulings {
+    for Ruling { at: p, contact, .. } in rulings {
         let m = pt(nr.meridian.point(p, Approach::Above).ok()?);
         if seen.iter().any(|&q| (q - m).length() <= tol) {
             continue;
@@ -579,6 +655,7 @@ fn meet(
         .fold(other.scale(), |m, x| m.max(x.abs()))
         + mid.abs();
     let w = sw.off + lean + REL_SLACK * (1.0 + scale);
+    let close = sw.close + lean + 32.0 * f64::EPSILON * scale;
     let rulings = find(
         &sw.profile,
         shift,
@@ -586,8 +663,9 @@ fn meet(
         other,
         [p0, p1],
         w,
-        tol,
+        [tol, res],
     )?;
+    let rulings = one_each(&sw.profile, shift, other, rulings, close, tol)?;
     let mut curves = Vec::new();
     let mut points = Vec::new();
     let clip = Clip::new(part, part, tol);
@@ -675,8 +753,8 @@ fn find(
     other: Other<'_>,
     [p0, p1]: [f64; 2],
     w: f64,
-    tol: f64,
-) -> Option<Vec<(f64, Contact)>> {
+    [tol, res]: [f64; 2],
+) -> Option<Vec<Ruling>> {
     // The profile at the middle of the sweep, and the distance there.
     let g = |p: f64| -> Option<Point3> { Some(pt(curve.point(p, Approach::Above).ok()?) + shift) };
     let f = |p: f64| g(p).map(|x| other.at(x));
@@ -713,7 +791,8 @@ fn find(
     // is simple (`h^(k)` of one sign there and at the ends, and not small at it) and `d`
     // there is within `w`; else it is left at the root of `d`.
     let power = |q: f64, m: usize| -> Option<f64> {
-        let d: [[f64; 3]; 6] = curve.derivs::<6>(q, Approach::Above).ok()?;
+        // from inside the window, as the normals below
+        let d: [[f64; 3]; 6] = curve.derivs::<6>(q, read_side(q, [p0, p1])).ok()?;
         let mut v = d.map(vc);
         if let Some(v0) = v.first_mut() {
             *v0 += shift;
@@ -755,9 +834,149 @@ fn find(
         }
         Some((p, Contact::Tangent))
     };
+    // `h'` at `q` read from `side`, and its rounding there: the profile's derivative is a
+    // combination of its points' differences over the knot span read, `2 n / span` of their size.
+    let size = other.size(curve.points(), shift);
+    let degree = curve.degree() as f64;
+    let read = |q: f64, side: Approach| -> Option<[f64; 2]> {
+        let knots = curve.knots();
+        let i = match side {
+            Approach::Above => knots.partition_point(|&k| k <= q),
+            Approach::Below => knots.partition_point(|&k| k < q),
+        };
+        let span = *knots.get(i)? - *knots.get(i.checked_sub(1)?)?;
+        let [at, along] = curve.derivs::<2>(q, side).ok()?.map(vc);
+        let v = [at + shift, along];
+        let off = ROUNDING * size;
+        let noise = other.slope_noise(v, [off, off * 2.0 * degree / span]);
+        Some([other.power(&v, 1)?, noise])
+    };
+    // A touch: the extremum of `d` beside `at`, the sample where `d` is deepest away from the
+    // side `positive`, between the samples `a` and `b` either side of it (module docs).
+    // perf: a few hundred readings of the profile's derivatives a tangent run.
+    let touch = |[a, at, b]: [f64; 3], positive: bool| -> Option<f64> {
+        // the sign of `h'` where past its rounding, turned so that `d` is least at the touch
+        let sign = |q: f64, side: Approach| -> Option<bool> {
+            let [h, e] = read(q, side)?;
+            (h.abs() > e).then_some((h > 0.0) == positive)
+        };
+        // downhill from the sample, and both ways where it is level there. The sample may be a
+        // knot, whose two spans run at speeds of their own: each side is read by its own span
+        let before = (at > a).then(|| sign(at, Approach::Below)).flatten();
+        let after = (at < b).then(|| sign(at, Approach::Above)).flatten();
+        let [a, b] = match [before, after] {
+            [Some(true), _] => [a, at],
+            [_, Some(false)] => [at, b],
+            [Some(false), Some(true)] => return Some(at),
+            _ => [a, b],
+        };
+        // from inside `[a, b]`
+        let slope = |q: f64| {
+            let side = if q < b {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            sign(q, side)
+        };
+        if slope(a) != Some(false) {
+            return Some(at);
+        }
+        let Some([lo, hi]) = bracket(&slope, a, b) else {
+            return Some(at);
+        };
+        let mid = 0.5 * (lo + hi);
+        let foot = g(mid)?;
+        // along the surface, not in height: `d` is flat here
+        let here = |q: f64| g(q).map(|x| (x - foot).length() <= res);
+        if !(here(lo)? && here(hi)?) {
+            // Neighbouring numbers further apart than the resolution: no parameter places the
+            // touch, the sample's no more than another.
+            if mid <= lo || mid >= hi {
+                return None;
+            }
+            // Within its rounding `h'` is zero over a longer stretch, and nothing read there
+            // tells where in it the touch is. The zero of a higher derivative does not: a flat
+            // minimum's stands beside the touch as a touch of order 4's stands on it, and the
+            // two differ by less than the rounding (t2 1267N).
+            return Some(at);
+        }
+        // an extremum shallower than the sample is not the one the sample stands beside
+        let above = if positive {
+            f(mid)? - f(at)?
+        } else {
+            f(at)? - f(mid)?
+        };
+        Some(if above <= REL_SLACK * (1.0 + size) {
+            mid
+        } else {
+            at
+        })
+    };
     let pieces = cut(curve, p0, p1, &classify)?;
     let pieces = settle(pieces, (p1 - p0) * MIN_SPLIT, &classify)?;
-    rulings(&pieces, [p0, p1], &f, w, &crossing, &tangent_at)
+    rulings(&pieces, [p0, p1], &f, w, &crossing, &touch, &tangent_at)
+}
+
+/// The rulings of `found`, each with the run it was read from, where one stands for all the run
+/// may hold: against a plane, the places of the run not proved off it, every height widened by `close`,
+/// lie within the tolerance of the ruling. `None` where they are not proved to (PF7402): a run
+/// within the tolerance may be a dip whose two crossings are farther apart than that, or one arm of a
+/// section that opens along the sweep. Against a cylinder the runs are read as before.
+// perf: up to some hundred heights to twice the precision for a contact with a plane.
+fn one_each(
+    curve: &NurbsCurve<3>,
+    shift: Vec3,
+    other: Other<'_>,
+    found: Vec<Ruling>,
+    close: f64,
+    tol: f64,
+) -> Option<Vec<(f64, Contact)>> {
+    if let Other::Plane(k) = other
+        && !found.is_empty()
+    {
+        let f = k.frame();
+        let fine = Fine::new(curve, f.origin() - shift, *f.z())?;
+        for r in &found {
+            one_meeting(curve, &fine, r, close, tol).then_some(())?;
+        }
+    }
+    Some(found.into_iter().map(|r| (r.at, r.contact)).collect())
+}
+
+/// Whether all of the run of `r` not proved off the plane is within `tol` of its ruling.
+fn one_meeting(curve: &NurbsCurve<3>, fine: &Fine<'_>, r: &Ruling, close: f64, tol: f64) -> bool {
+    let mut open = vec![r.run];
+    for _ in 0..MEETING_HALVINGS {
+        open.retain(|&x| fine.over(x).is_none_or(|h| h.mig() <= close));
+        let (Some([a, _]), Some([_, b])) = (open.first(), open.last()) else {
+            return true;
+        };
+        // the hull of the profile over all that is left, from the ruling
+        let hull = Extent1d::new(a.min(r.at), b.max(r.at)).and_then(|e| curve.trimmed(e).ok());
+        let near = hull.is_some_and(|c| {
+            let at = curve.point(r.at, Approach::Above);
+            at.is_ok_and(|at| {
+                c.points()
+                    .iter()
+                    .all(|&q| one_place((pt(q) - pt(at)).length(), tol))
+            })
+        });
+        if near {
+            return true;
+        }
+        if open.len() > MEETING_PIECES {
+            return false;
+        }
+        open = open
+            .into_iter()
+            .flat_map(|[a, b]| {
+                let m = 0.5 * (a + b);
+                [[a, m], [m, b]]
+            })
+            .collect();
+    }
+    false
 }
 
 /// The window `[p0, p1]` cut at the profile's knots and halved until `classify` decides
@@ -881,8 +1100,9 @@ fn rulings(
     f: &dyn Fn(f64) -> Option<f64>,
     w: f64,
     crossing_at: &dyn Fn(f64, f64) -> Option<(f64, Contact)>,
+    touch_at: &dyn Fn([f64; 3], bool) -> Option<f64>,
     tangent_at: &dyn Fn(f64) -> Option<bool>,
-) -> Option<Vec<(f64, Contact)>> {
+) -> Option<Vec<Ruling>> {
     let side = |i: Option<usize>| match i.and_then(|i| pieces.get(i)) {
         Some((_, Class::Clear { positive, .. })) => Some(*positive),
         _ => None,
@@ -927,15 +1147,14 @@ fn rulings(
             (None, Some(r)) if a == p0 => ((clearly(a) == Some(!r)).then_some((a, b)), true),
             _ => return None,
         };
-        out.push(if let Some((a, b)) = crossing {
+        let run = [a, b];
+        let (at, contact) = if let Some((a, b)) = crossing {
             crossing_at(a, b)?
         } else {
-            // The run lies within the band (`|d| <= w` over every piece of it), so each of its
-            // points is a contact within the tolerance; the ruling is placed at the least
-            // `|d|` among the run's samples (`deepest`: the nearest sampled, not a proved
-            // minimum, which the band makes enough), which need not be where `d` changes sign
-            // (a touch has none).
-            let q = deepest(pieces.get(start..i)?, f)?;
+            // Every point of the run is a contact within the tolerance; the ruling is placed
+            // at the touch, the extremum of `d` beside the deepest of the run's samples.
+            let positive = left.or(right)?;
+            let q = touch_at(deepest(pieces.get(start..i)?, f, positive)?, positive)?;
             // A run at the window's end the surfaces cross at with their normals apart (past
             // the tangent angle, read from inside the window) is a crossing there, on the end
             // (row `PF5879`: an offset cubic starting square to the floor's offset, met at its
@@ -945,7 +1164,8 @@ fn rulings(
             } else {
                 (q, Contact::Tangent)
             }
-        });
+        };
+        out.push(Ruling { at, contact, run });
     }
     Some(out)
 }
@@ -971,19 +1191,79 @@ fn root(f: &dyn Fn(f64) -> Option<f64>, mut a: f64, mut b: f64) -> Option<f64> {
     Some(0.5 * (a + b))
 }
 
-/// The point of the run's piece ends and middles where `|f|` is least.
-fn deepest(run: &[([f64; 2], Class)], f: &dyn Fn(f64) -> Option<f64>) -> Option<f64> {
-    let mut best: Option<(f64, f64)> = None;
-    for ([a, b], _) in run {
-        for p in [*a, 0.5 * (a + b), *b] {
-            let d = f(p)?.abs();
-            if best.is_none_or(|(_, bd)| d < bd) {
-                best = Some((p, d));
+/// The part of `[a, b]` a zero lies in for certain: `sign` reads a side only where the
+/// function is past its rounding, and the two ends returned are read so, one each way. `None`
+/// where `a` and `b` are not.
+fn bracket(sign: &dyn Fn(f64) -> Option<bool>, mut a: f64, mut b: f64) -> Option<[f64; 2]> {
+    let from = sign(a)?;
+    if sign(b)? == from {
+        return None;
+    }
+    // Both ends close in until a point has no sign; from there each comes up to it alone.
+    let mut level = None;
+    for _ in 0..BISECTIONS {
+        let m = 0.5 * (a + b);
+        if m <= a || m >= b {
+            break;
+        }
+        match sign(m) {
+            Some(x) if x == from => a = m,
+            Some(_) => b = m,
+            None => {
+                level = Some(m);
+                break;
             }
         }
     }
-    best.map(|(p, _)| p)
+    let Some(level) = level else {
+        return Some([a, b]);
+    };
+    let up_to = |mut end: f64, is: bool| {
+        let mut near = level;
+        for _ in 0..BISECTIONS {
+            let m = 0.5 * (end + near);
+            if m == end || m == near {
+                break;
+            }
+            if sign(m) == Some(is) {
+                end = m;
+            } else {
+                near = m;
+            }
+        }
+        end
+    };
+    Some([up_to(a, from), up_to(b, !from)])
 }
+
+/// The point of the run's piece ends and middles where `f` is deepest, the least where the
+/// surfaces part on the side `positive` and else the greatest, between the points either side of
+/// it (itself at an end of the run).
+fn deepest(
+    run: &[([f64; 2], Class)],
+    f: &dyn Fn(f64) -> Option<f64>,
+    positive: bool,
+) -> Option<[f64; 3]> {
+    let mut at: Vec<f64> = Vec::with_capacity(2 * run.len() + 1);
+    at.extend(run.first().map(|([a, _], _)| *a));
+    for ([a, b], _) in run {
+        at.extend([0.5 * (a + b), *b]);
+    }
+    let mut best: Option<(usize, f64)> = None;
+    for (i, &p) in at.iter().enumerate() {
+        let d = if positive { f(p)? } else { -f(p)? };
+        if best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((i, d));
+        }
+    }
+    let (i, _) = best?;
+    let p = *at.get(i)?;
+    let beside = |k: Option<usize>| k.and_then(|k| at.get(k)).copied().unwrap_or(p);
+    Some([beside(i.checked_sub(1)), p, beside(i.checked_add(1))])
+}
+
+mod pair;
+pub(super) use pair::pair;
 
 #[cfg(test)]
 mod tests;

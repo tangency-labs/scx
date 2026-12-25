@@ -147,7 +147,7 @@ pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use general::conic_share_lift;
 pub use general::{
     Clearance, CornerCut, one_wall_across, one_wall_over_cut, smooth_joint, smooth_joint_moved,
-    walls_apart, walls_apart_cut,
+    surely_one_curve, walls_apart, walls_apart_cut,
 };
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,

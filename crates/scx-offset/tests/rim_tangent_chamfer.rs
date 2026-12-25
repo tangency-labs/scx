@@ -11,13 +11,17 @@ use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Scope, Undecided};
 use scx_make::{block, cylinder};
-use scx_num::budget::Stop;
+use scx_mass::{RelAccuracy, face_area, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported, offset_faces, shell};
+use scx_offset::{Join, OffsetError, offset_faces, shell};
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -108,41 +112,141 @@ fn grown(b: &Brep, d: f64) -> Result<Brep, OffsetError> {
     with_cx(|cx| offset_faces(b, &asks, Join::Extend, cx)).map(|done| done.body)
 }
 
-/// Whether `e` is the offset's typed refusal of a held chamfer's face of `body`: its size is
-/// a law (`Size::Chords`, D59), which no reblend is asked at ([`BlendWhy::Size`]).
-fn refused_held(e: &OffsetError, body: &Brep) -> bool {
-    let OffsetError::Unsupported(OffsetUnsupported::Blend {
-        face,
-        why: BlendWhy::Size,
-    }) = e
-    else {
-        return false;
-    };
-    body.face(*face)
-        .is_some_and(|f| matches!(f.surface(), Surface::Procedural(_)))
+/// Whether `e` says by name what the offset can't do, and is no fault of its own.
+fn refused_by_name(e: &OffsetError) -> bool {
+    e.kind() != ErrorKind::Defect
 }
 
 /// The chamfer split at both of its rim's joints (hx 13, d 8.1) is Full clean; offset either
-/// way, and shelled inward 0.5 with no face open, it is refused as every held chamfer is (the
-/// offset does not reblend a chamfer whose size is held along the face chain, `BlendWhy::Size`,
-/// split or not: the same at hx 12, d 1, whose pieces turn 0.03 degrees), naming one of the
-/// chamfer's pieces: never a body across the new edges that is not one.
+/// way, and shelled inward 0.5 with no face open, it is refused by name: never a body across the
+/// new edges that is not one, and never a defect (row `PF1992`: the offset net's fit ran in on a
+/// place of the held net it can't follow until its breaks were a few roundings apart). At hx 12,
+/// d 1, whose pieces turn 0.03 degrees, the offsets are refused so too and the shell is built at
+/// its truth ([`shelled_at_its_truth`]).
 #[test]
-fn a_rim_chamfer_split_at_its_joints_is_refused_by_offset_as_any_held_chamfer() {
+fn a_rim_chamfer_split_at_its_joints_is_refused_by_offset_by_name_or_shelled_at_its_truth() {
     for (hx, d) in [(13.0, 8.1), (12.0, 1.0)] {
         let body = chamfered(hx, d);
         let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
+        // row `PF8080`: at hx 12, d 1 the proof of the chamfer's cone against its two pieces on
+        // the round is owed where they share a rib (scx-blend's `rim_tangent_chamfer`,
+        // `owed_at_a_rib`, which also holds the body to its volume and to a clean Sample check)
+        let owed = |u: &Undecided| {
+            let Undecided::SsiRefused { a, b, cause } = u else {
+                return false;
+            };
+            let kinds = [*a, *b].map(|f| match body.face(f).unwrap().surface() {
+                Surface::Cone(_) => 1,
+                Surface::Procedural(_) => 2,
+                _ => 0,
+            });
+            let shares = body
+                .face(*a)
+                .unwrap()
+                .uses()
+                .any(|u| u.edge().fins().any(|fin| fin.face == *b));
+            (hx, d) == (12.0, 1.0)
+                && (kinds == [1, 2] || kinds == [2, 1])
+                && shares
+                && matches!(cause, SsiError::Unresolved { size, .. } if size.mm() <= 1e-5)
+        };
         assert!(
-            report.is_clean() && report.class == Class::Solid,
+            report.list.is_empty()
+                && report.undecided.iter().all(owed)
+                && report.class == Class::Solid,
             "hx {hx} d {d}: {report:?}"
         );
         for t in [0.1, -0.1] {
             let e = grown(&body, t).map(|_| ()).unwrap_err();
-            assert!(refused_held(&e, &body), "hx {hx} d {d} offset {t}: {e:?}");
+            assert!(refused_by_name(&e), "hx {hx} d {d} offset {t}: {e:?}");
+        }
+        if (hx, d) == (12.0, 1.0) {
+            shelled_at_its_truth(&body);
+            continue;
         }
         let e = with_cx(|cx| shell(&body, &[], mm(-0.5), Join::Extend, cx))
             .map(|_| ())
             .unwrap_err();
-        assert!(refused_held(&e, &body), "hx {hx} d {d} shell: {e:?}");
+        assert!(refused_by_name(&e), "hx {hx} d {d} shell: {e:?}");
+    }
+}
+
+/// The body at hx 12, d 1 shelled inward 0.5 with no face open, at its truth.
+///
+/// The truth is the chamfered body's D59 volume, 23127.081833, less the inner solid's,
+/// 19800.717146: every face moved in 0.5 and extended. That is the unchamfered body moved in
+/// (19808.888429, a closed form and a quadrature over the hole's disc) less its part nearer
+/// than 0.5 to the chamfer's ruled surface, 8.171283, integrated in the surface's normal
+/// coordinates with the overlap at the 0.0318 degree crease on each joint's rib taken off
+/// (the same integration gives the chamfer's own wedge at its D59 truth, 16.671841).
+///
+/// The miss allowed is what the chamfer's faces are held to, the zone, over their area on both
+/// skins, measured here: the other faces are exact planes and cylinders.
+///
+/// Row `PF8080`: under Prove three pairs are left undecided, each by its place and size
+/// ([`OWED`]): the outer skin's two, the chamfered body's own, and one on the inner skin between
+/// two pieces across the edge they share. Nothing is found, and the shell made and checked under
+/// Sample is clean at the same volume.
+fn shelled_at_its_truth(body: &Brep) {
+    const TRUTH: f64 = 23_127.081_833 - 19_800.717_146;
+    const OWED: [([f64; 3], f64); 3] = [
+        ([10.249_037, 20.316_341, 9.000_253], 1e-5),
+        ([10.166_658, 30.185_447, 9.5], 1e-5),
+        ([10.056_161, 19.502_056, 9.124_350], 1e-5),
+    ];
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let doc = Document::default();
+        let mut settings = Settings::new();
+        settings.proofs = proofs;
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = shell(body, &[], mm(-0.5), Join::Extend, &mut cx)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"))
+            .body;
+        let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+        let rel = RelAccuracy::new(1e-12).unwrap();
+        let mut budget = Budget::unlimited();
+        let v = volume(&made, rel, &mut Scratch::new(), &mut budget, &stop)
+            .unwrap()
+            .value;
+        let chamfer: f64 = made
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
+            .map(|f| {
+                let rel = RelAccuracy::new(1e-6).unwrap();
+                face_area(f, rel, &mut Scratch::new(), &mut budget, &stop)
+                    .unwrap()
+                    .value
+            })
+            .sum();
+        let allowed = doc.resolution().zone().mm() * chamfer;
+        assert!(
+            (v - TRUTH).abs() <= allowed,
+            "{proofs:?}: {v} against {TRUTH}, {allowed:e} allowed"
+        );
+        let owed = |u: &Undecided| {
+            let Undecided::SsiRefused {
+                cause: SsiError::Unresolved { at, size },
+                ..
+            } = u
+            else {
+                return false;
+            };
+            OWED.iter().any(|&([x, y, z], most)| {
+                (*at - Point3::new(x, y, z)).length() < 1e-3 && size.mm() <= most
+            })
+        };
+        assert!(
+            report.list.is_empty() && report.class == Class::Solid,
+            "{proofs:?}: {report:?}"
+        );
+        assert!(
+            report
+                .undecided
+                .iter()
+                .all(|u| proofs == Proofs::Prove && owed(u)),
+            "{proofs:?}: {:?}",
+            report.undecided
+        );
     }
 }

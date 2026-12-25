@@ -13,6 +13,11 @@ for its own reason (a seam, a contracted box test, an earlier round's net) keeps
 but for one kind: a run sampled at its support's own seam (`Owed::TraceAtSeam`) with an end
 where its faces meet tangentially takes this one (row PF6047), as only this trace starts at
 such an end; its knots are then solved by Newton alone and its faces record this decision.
+A crease ring's round (`scx-blend` `crease_ring`, row PF7140), traced a second time whole round its
+edge on the supports run on past their faces (`Rims::whole_round`: a closed edge has no open end to
+run past), takes this arm too: which faces it cuts and how is
+then read from the sampled rails, and the creases, the ribs and the vertices of the round's loop
+carry the kind beside its uses.
 Twin: scx-blend::slant_rim::a_round_is_traced_by_samples_under_sample_only
 The fork is the trace's run (`trace::run`, the one place a plan's tracer is made); traces
 asked outside a plan (`trace`, the band cut's sections, contacts) run the Prove arm in every

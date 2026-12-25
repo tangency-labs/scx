@@ -545,6 +545,75 @@ fn acid_4_s_two_cylinders_overlapping_by_the_resolution_cross() {
     assert!((v - 9424.777955112526).abs() <= 1e-9, "{v}");
 }
 
+/// Acid-4's pair held as NURBS nets (row PF8248), about the zone as the cylinders are: at the zone and
+/// past it one valid solid less the lens once, under it two that touch along a line. With the seams on
+/// that line and turned off it, in both orders, whether or not the operation may read the nets as the
+/// cylinders they are.
+#[test]
+fn acid_4_s_pair_as_nets_touches_under_the_zone_and_crosses_from_it() {
+    let doc = Document::default();
+    let mut wrong = Vec::new();
+    for x_axis in [[1.0, 0.0], [0.8178681931579774, 0.5754056122601738]] {
+        let at = |x: f64| {
+            let frame = Frame::new(
+                Point3::new(x, 0.0, -30.0),
+                Vec3::Z,
+                Vec3::new(x_axis[0], x_axis[1], 0.0),
+            )
+            .unwrap();
+            let (r, h) = (Length::from_mm(5.0), Length::from_mm(60.0));
+            let made = made::cylinder(&frame, r, h, &doc).unwrap();
+            scx_bodyq::nurbs_twin(&made.body, &[]).unwrap().body
+        };
+        for (zones, solids) in [(0.5, 2), (0.999, 2), (1.0, 1), (1.001, 1), (2.0, 1)] {
+            let xb = 36.0 - zones * 1e-5;
+            let (a, b) = (at(26.0), at(xb));
+            let lens = equal_lens(5.0, xb - 26.0, 60.0);
+            let sum = core::f64::consts::PI * 25.0 * 120.0;
+            // a touch stands for the lens, which both solids then hold
+            let want = if solids == 1 { sum - lens } else { sum };
+            for plain in [false, true] {
+                for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
+                    let what = format!("{zones} zones, x axis {x_axis:?}, plain {plain}, {order}");
+                    let settings = Settings::new().with_geometry_promotion_disabled(plain);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let body = match boolean(x, y, BooleanOp::Union, &mut cx) {
+                        Ok(done) => done.body,
+                        Err(e) => {
+                            wrong.push(format!("{what}: {e:?}"));
+                            continue;
+                        }
+                    };
+                    let contacts = if solids == 1 {
+                        Contacts::Refused
+                    } else {
+                        Contacts::Radial
+                    };
+                    let (n, got) = (
+                        body.regions().filter(|r| r.is_solid()).count(),
+                        volume(&body),
+                    );
+                    let near = (got - want).abs()
+                        <= if solids == 1 {
+                            0.1 * lens
+                        } else {
+                            lens + 1e-9 * sum
+                        };
+                    let valid = contract(&body, contacts);
+                    if n != solids || !near || valid.is_err() {
+                        wrong.push(format!(
+                            "{what}: {n} solids, off by {:e}, lens {lens:e}, {valid:?}",
+                            got - want
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The controls about the zone for acid-4's pair (PF6232): an overlap a hair under the zone
 /// (`0.999` of it), half of it and an exact touch read as one touch (two solids sharing its
 /// line's edge of four fins, D5), as a gap of the zone does; one and a half zones cross. Also
@@ -1681,7 +1750,7 @@ fn three_pins_in_a_row_united_first_then_their_block_close_both_crevices() {
 #[test]
 fn an_operand_taken_apart_carries_its_records_once() {
     let doc = Document::default();
-    let r = 0.07;
+    let (r, pi) = (0.07, core::f64::consts::PI);
     let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
     let s = slab([1.0, -0.5, -0.5], [1.0, 1.0, 0.1], doc);
     let x = in_turn(&[
@@ -1693,16 +1762,31 @@ fn an_operand_taken_apart_carries_its_records_once() {
     let a = union(&x, &p3);
     assert_eq!(a.regions().filter(|r| r.is_solid()).count(), 2);
     let turn = in_turn(&[&x, &blk, &p3]);
-    let bound = |b: &Brep| b.removed().iter().map(|r| r.bound).sum::<f64>();
+    // The areas: a record's bound counts what the walls beside its film add, and which walls are
+    // beside it goes with the order (PF7541), a pin touching the film's rod along its rim or not.
+    let area = |b: &Brep| b.removed().iter().map(|r| r.area).sum::<f64>();
+    let zone = doc.resolution().zone().mm();
     for (what, body) in [("A u blk", union(&a, &blk)), ("blk u A", union(&blk, &a))] {
         assert_joined(&body, volume(&turn), what);
         assert_eq!(body.removed().len(), turn.removed().len(), "{what}");
         assert!(
-            (bound(&body) - bound(&turn)).abs() <= 1e-3 * bound(&turn),
-            "{what}: bound {} against {}",
-            bound(&body),
-            bound(&turn)
+            (area(&body) - area(&turn)).abs() <= 1e-3 * area(&turn),
+            "{what}: area {} against {}",
+            area(&body),
+            area(&turn)
         );
+        // A film between two touching pins has the other pin for a wall, read over all of the pins
+        // above the small block, z -0.4 to 0.16: on each side an arc within 8 zones of touching, the
+        // two no longer than `pi (8 zone r)^(1/2)`. Past that only the zones' share of the radius.
+        let beside = pi * (8.0 * zone * r).sqrt() * 0.56;
+        for gone in body.removed().iter().chain(turn.removed()) {
+            let least = gone.area * zone;
+            let most = (least + beside * zone) * (1.0 + 16.0 * zone / r);
+            assert!(
+                gone.bound >= least && gone.bound <= most,
+                "{what}: {gone:?}, at most {most}"
+            );
+        }
     }
 }
 

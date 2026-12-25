@@ -725,11 +725,8 @@ impl OnChart {
         let Some(period) = period else {
             return w;
         };
-        let pick = |p: Point2| if axis == 0 { p.x } else { p.y };
-        let (t0, t1) = (self.over.min(), self.over.max());
-        let (w0, w1) = (pick(self.reference[0]), pick(self.reference[1]));
         let l = T::lift;
-        let line = l(w0) + (t - l(t0)) * l((w1 - w0) / (t1 - t0));
+        let line = self.line_at(t, axis);
         let (lo, hi) = ((line - w) / l(period)).ends();
         let (klo, khi) = (lo.round(), hi.round());
         if !(klo.is_finite() && khi.is_finite()) || khi - klo > 2.0 {
@@ -742,6 +739,57 @@ impl OnChart {
             k += 1.0;
         }
         out
+    }
+
+    /// Whether this pcurve is `other` over `[a, b]` of their one parameter too: one 3-D curve
+    /// on one chart at one shift, and `other`'s values there proved within a quarter period
+    /// of this one's reference line, run on past its own span, as a pcurve made over both
+    /// spans would be checked (the module docs). Two pieces of one rail, each lifted over its
+    /// own span, are then one pcurve (row `PF7073`). `false` also where not proved.
+    #[must_use]
+    pub fn serves(&self, other: &Self, a: f64, b: f64) -> bool {
+        if self.curve != other.curve || self.chart != other.chart || self.shift != other.shift {
+            return false;
+        }
+        if self.over == other.over && self.reference == other.reference {
+            return true;
+        }
+        let periods = self.chart.periods();
+        // perf: at most 2^8 boxes, and one box where a rail turns a little on its wall
+        let mut open = vec![(a, b, 8_u32)];
+        while let Some((a, b, halvings)) = open.pop() {
+            let ts = self.curve_span(a, b);
+            let at = other.enclose_over(a, b);
+            let near =
+                [at.x, at.y]
+                    .into_iter()
+                    .zip(periods)
+                    .enumerate()
+                    .all(|(axis, (w, period))| {
+                        period.is_none_or(|p| {
+                            let off = w - self.line_at(ts, axis);
+                            off.lo >= -0.25 * p && off.hi <= 0.25 * p
+                        })
+                    });
+            if near {
+                continue;
+            }
+            let mid = 0.5 * (a + b);
+            if halvings == 0 || !(a < mid && mid < b) {
+                return false;
+            }
+            open.extend([(a, mid, halvings - 1), (mid, b, halvings - 1)]);
+        }
+        true
+    }
+
+    /// Coordinate `axis` of the reference line at the 3-D curve's parameter `t`.
+    fn line_at<T: Trig>(&self, t: T, axis: usize) -> T {
+        let pick = |p: Point2| if axis == 0 { p.x } else { p.y };
+        let (t0, t1) = (self.over.min(), self.over.max());
+        let (w0, w1) = (pick(self.reference[0]), pick(self.reference[1]));
+        let l = T::lift;
+        l(w0) + (t - l(t0)) * l((w1 - w0) / (t1 - t0))
     }
 
     /// The same pcurve run the other way, `C'(t) = C(-t)`: the 3-D curve reversed, the
@@ -1471,6 +1519,25 @@ pub(crate) mod tests {
                 oc.point(t)
             );
         }
+        // A piece lifted over its own quarter turn is the whole's there, whichever is asked;
+        // the piece's line run on is the whole's too. Not a turn off, nor a line that leaves.
+        let made = |over: [f64; 2], us: [f64; 2]| {
+            let refs = us.map(|u| Point2::new(u, 0.0));
+            OnChart::new(
+                oc.curve().clone(),
+                ch,
+                Extent1d::new(over[0], over[1]).unwrap(),
+                refs,
+            )
+            .unwrap()
+        };
+        let piece = made([0.0, 0.25 * TAU], [0.0, 0.25 * p]);
+        assert!(oc.serves(&piece, 0.0, 0.25 * TAU));
+        assert!(piece.serves(&oc, 0.25 * TAU, 2.0 * TAU));
+        let off = made([0.0, 0.25 * TAU], [p, 1.25 * p]);
+        assert!(!oc.serves(&off, 0.0, 0.25 * TAU));
+        let steep = made([0.0, 0.25 * TAU], [0.0, 0.4 * p]);
+        assert!(!steep.serves(&oc, 0.25 * TAU, 2.0 * TAU));
         // Shifted by a turn, and reversed.
         let s = oc.shifted([-1.0, 5.0]).unwrap();
         assert!((s.point(1.0).x - (oc.point(1.0).x - p)).abs() < 1e-12);

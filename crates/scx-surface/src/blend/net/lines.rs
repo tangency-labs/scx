@@ -4,7 +4,7 @@
 
 use scx_num::interval::Ivl;
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{CopySpan, NurbsSurface, ParamAxis};
 
 use super::super::{Blend, Support, breaks, station};
 use super::{Lines, OFF_LINES, Over, progress_on};
@@ -65,10 +65,13 @@ pub(super) fn progress_across(
         let x = station::point_root_on(blend, mid, Approach::Above, x, lines)?;
         let ov = station::over_met_on(blend, ts, Approach::Above, x, lines).ok()?;
         least = least.min(progress_on(blend, ts, x, lines, &ov)?);
-        for ((line, foot), crossed) in lines.iter().flatten().zip(ov.root).zip(&mut crossed) {
+        for (q, ((line, foot), crossed)) in
+            (lines.iter().flatten().zip(ov.root).zip(&mut crossed)).enumerate()
+        {
+            let off = |k: f64| breaks::slip(blend, q, k);
             *crossed |= match *line {
-                Some((Approach::Below, k)) => foot.hi >= k,
-                Some((Approach::Above, k)) => foot.lo <= k,
+                Some((Approach::Below, k)) => foot.hi >= k - off(k),
+                Some((Approach::Above, k)) => foot.lo <= k + off(k),
                 None => false,
             };
         }
@@ -123,7 +126,7 @@ fn passes(blend: &Blend, lines: Lines, q: usize, width: bool) -> Option<bool> {
     };
     let (_, k) = (*lines.get(s)?.get(c)?)?;
     let axis = if c == 0 { ParamAxis::U } else { ParamAxis::V };
-    if width && times_at(n, axis, k) + 1 >= n.knot_vector(axis).degree() {
+    if width && times_at(n, axis, k).saturating_add(1) >= n.knot_vector(axis).degree() {
         return Some(false);
     }
     Some(normals_meet(support, n, axis, k))
@@ -182,13 +185,7 @@ pub(super) fn one_branch(blend: &Blend, t: f64, before: &Proved, after: &Proved,
         let Some((below, feet)) = feet() else {
             return false;
         };
-        // a foot past its piece's line stands on the next piece
-        let past = (lines.iter().flatten().zip(&feet)).any(|(line, foot)| match line {
-            Some((Approach::Below, k)) => foot.lo > *k,
-            Some((Approach::Above, k)) => foot.hi < *k,
-            None => false,
-        });
-        if past {
+        if past_line(blend, *lines, &feet) {
             continue;
         }
         met = true;
@@ -217,13 +214,49 @@ pub(super) fn one_branch(blend: &Blend, t: f64, before: &Proved, after: &Proved,
     met
 }
 
-/// The knot spans of the pieces the feet `x` on `lines` are read on, by unknown; `None` for an
+/// Whether the feet at `t`, an end of the span `span`, are proved to lie in the box `y`: on every
+/// piece of the span they may stand on, of which there has to be one. Membership only: the box
+/// may hold other feet at `t` too, and says nothing of the run past it.
+pub(super) fn feet_within(blend: &Blend, t: f64, span: &Proved, y: [Ivl; 4]) -> bool {
+    let mut met = false;
+    for (lines, x, ov) in &span.pieces {
+        let feet = || -> Option<[Ivl; 4]> {
+            let x = station::point_root_on(blend, t, Approach::Above, *x, *lines)?;
+            let root = station::over_point(blend, t, Approach::Above, x, *lines)?.root;
+            breaks::within(root, ov.region).then_some(root)
+        };
+        let Some(feet) = feet() else {
+            return false;
+        };
+        if past_line(blend, *lines, &feet) {
+            continue;
+        }
+        met = true;
+        if !breaks::within(feet, y) {
+            return false;
+        }
+    }
+    met
+}
+
+/// Whether one of the feet `feet` is proved past its piece's line, so that it stands on the
+/// next piece.
+fn past_line(blend: &Blend, lines: Lines, feet: &[Ivl; 4]) -> bool {
+    (lines.iter().flatten().zip(feet).enumerate()).any(|(q, (line, foot))| match line {
+        Some((Approach::Below, k)) => foot.lo > *k + breaks::slip(blend, q, *k),
+        Some((Approach::Above, k)) => foot.hi < *k - breaks::slip(blend, q, *k),
+        None => false,
+    })
+}
+
+/// The knot spans, with the copy each is on, of the pieces the feet `x` on `lines` are read on, by
+/// unknown; `None` for an
 /// analytic support's.
-fn spans_of(blend: &Blend, x: [f64; 4], lines: Lines) -> [Option<usize>; 4] {
+fn spans_of(blend: &Blend, x: [f64; 4], lines: Lines) -> [Option<CopySpan>; 4] {
     let [a, b] = station::homes_on(x, lines);
     let [s, t] = blend.supports();
     let of = |s: &Surface, axis: ParamAxis, at: f64, side: Approach| match s {
-        Surface::Nurbs(n) => n.knot_vector(axis).span(at, side).ok(),
+        Surface::Nurbs(n) => n.copy_span(axis, at, side),
         _ => None,
     };
     [
@@ -251,14 +284,16 @@ pub(super) fn lines_met(blend: &Blend, at: [[f64; 4]; 3]) -> Option<Lines> {
             let q = 2 * s + c;
             let [p0, pm, p1] = at.map(|x| x.get(q).copied().unwrap_or(f64::NAN));
             let (lo, hi) = (p0.min(p1).min(pm), p0.max(p1).max(pm));
-            let kv = n.knot_vector(axis);
             // twice the margin at the reach's ends holds the margin of every knot by them
             let (from, to) = (
                 lo - 2.0 * station::on_knot(lo),
                 hi + 2.0 * station::on_knot(hi),
             );
             // how far each line near the feet stands from their reach, nought within it
-            let mut near: Vec<(f64, f64)> = breaks::knots(kv, from, to)
+            if breaks::holds_cuts(n, axis, from, to) {
+                return None;
+            }
+            let mut near: Vec<(f64, f64)> = breaks::knots(n, axis, from, to)?
                 .map(|k| ((lo - k).max(k - hi).max(0.0), k))
                 .filter(|&(off, k)| off <= station::on_knot(k))
                 .collect();
@@ -280,10 +315,13 @@ pub(super) fn lines_met(blend: &Blend, at: [[f64; 4]; 3]) -> Option<Lines> {
     Some(first)
 }
 
-/// How often the knot `k` of `axis` is repeated.
+/// How often the knot of the line `k` of `axis` is repeated, on whichever copy the line is: nought
+/// at no line, and the most there is where the lines cannot be told.
 fn times_at(n: &NurbsSurface<3>, axis: ParamAxis, k: f64) -> usize {
-    let knots = n.knot_vector(axis).knots();
-    knots.partition_point(|&x| x <= k) - knots.partition_point(|&x| x < k)
+    match n.copies_met(axis, k, k) {
+        None if n.period(axis).is_some() => usize::MAX,
+        _ => breaks::line_at(n, axis, k).map_or(0, |l| l.times),
+    }
 }
 
 /// Whether the pieces of the support `s`, the net `n`, either side of the knot `k` of `axis` have
@@ -295,5 +333,7 @@ fn times_at(n: &NurbsSurface<3>, axis: ParamAxis, k: f64) -> usize {
 /// reads, where it is smooth there ([`super::super::corrected::Corrected::passes`]).
 fn normals_meet(s: &Support, n: &NurbsSurface<3>, axis: ParamAxis, k: f64) -> bool {
     times_at(n, axis, k) < n.knot_vector(axis).degree()
-        || s.corrected().is_some_and(|c| c.passes(axis, k))
+        || breaks::line_at(n, axis, k)
+            .zip(s.corrected())
+            .is_some_and(|(l, c)| c.passes(axis, l.own))
 }

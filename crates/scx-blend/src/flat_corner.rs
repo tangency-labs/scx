@@ -512,16 +512,18 @@ fn overlap(
     let n = outward(body, f)?;
     let n_e = outward(body, side(body, f, e)?)?;
     let n_g = outward(body, side(body, f, g)?)?;
-    overlap_on(body, asks, [e, g], [n, n_e, n_g], tol)
+    overlap_on(body, asks, [e, g], [n, n_e, n_g], tol, 0.0)
 }
 
-/// [`overlap`] with the outward normals of the shared face and of the face past each edge.
+/// [`overlap`] with the outward normals of the shared face and of the face past each edge, each
+/// size read `more` larger than asked.
 fn overlap_on(
     body: &Brep,
     asks: &[BlendAsk],
     [e, g]: [EdgeId; 2],
     [n, n_e, n_g]: [Vec3; 3],
     tol: f64,
+    more: f64,
 ) -> Option<bool> {
     let (p, q) = (pick_of(asks, e)?, pick_of(asks, g)?);
     let (at_e, t, len_e) = line(body, e, tol)?;
@@ -535,15 +537,17 @@ fn overlap_on(
         return Some(false);
     }
     let bands = match (p, q) {
-        (Pick::Round(r), Pick::Round(s)) => r * half_turn_tan(n_e, n) + s * half_turn_tan(n_g, n),
-        (Pick::Chamfer(d), Pick::Chamfer(c)) => d + c,
+        (Pick::Round(r), Pick::Round(s)) => {
+            (r + more) * half_turn_tan(n_e, n) + (s + more) * half_turn_tan(n_g, n)
+        }
+        (Pick::Chamfer(d), Pick::Chamfer(c)) => d + c + 2.0 * more,
         _ => return Some(false),
     };
     Some(off.length() < bands)
 }
 
 /// The nets to put on the planes they are before `asks` are read (row `PF7483`): where the
-/// bands of two asked edges overlap on a face they share and one of the faces read there is a
+/// bands of two asked edges overlap, or meet within the edges' accuracy, on a face they share and one of the faces read there is a
 /// NURBS face proved a plane, every such face round the asked edges. Everything that reads
 /// overlapping bands ([`find`], [`each_alone`], the insert's tie of crossing bands) reads
 /// planes, so a body on nets answers as the body does. Empty where no bands overlap so: the
@@ -594,7 +598,15 @@ pub(crate) fn nets(
             let (Some(n), Some(n_e), Some(n_g)) = (normal(f)?, normal(a)?, normal(b)?) else {
                 continue;
             };
-            if overlap_on(body, asks, [e, g], [n, n_e, n_g], tol) == Some(true) {
+            // bands that meet within the edges' accuracy too: the face between is taken at its
+            // limit ([`crate::taken_whole`], row `PF7618`). Its own test allows some roundings
+            // more than that accuracy; read twice as wide this one always holds first
+            let more = [e, g]
+                .iter()
+                .filter_map(|&x| body.edge(x))
+                .map(|x| 2.0 * crate::chain::accuracy(body, x))
+                .fold(0.0, f64::max);
+            if overlap_on(body, asks, [e, g], [n, n_e, n_g], tol, more) == Some(true) {
                 let all = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
                 return flats.round_edges(body, &all, budget, cx);
             }

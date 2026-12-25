@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point bores_only
   note Two bores, B radius 5.5, no blend.
@@ -20,7 +20,7 @@ point bores_only_nurbs
   param nurbs on
   param r 1.0
   param rb 5.5
-  pin {"area":2902.383212786217,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":4839.747000824584}
+  pin {"area":2902.383212786217,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":4839.747000824583}
   expect match
 
 point rb4_round1
@@ -42,7 +42,7 @@ point rb4_round1_nurbs
   param nurbs on
   param r 1.0
   param rb 4.0
-  pin {"area":2948.331675225784,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":5294.820518872668}
+  pin {"area":2948.331675225784,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":5294.820518872667}
   expect match
 
 point rb5_5_round1
@@ -64,7 +64,7 @@ point rb5_5_round1_nurbs
   param nurbs on
   param r 1.0
   param rb 5.5
-  pin {"area":2891.1731952798978,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":4833.568642321551}
+  pin {"area":2891.1731952798978,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":4833.56864232155}
   expect match
 
 point equal_round0_5
@@ -170,8 +170,8 @@ point lean67_5_round1_5_nurbs
   equivalence required the rolling-ball round exists whatever the faces' kind: scx builds it from the analytic bores (PF5982, PF7084), so a refusal of their NURBS images is no answer; the pin refuses both ways
 
 point lean63_5_chamfer1_5
-  note Equal bores leaning 63.5 chamfered 1.5. Truth: slices x = const (four lines and the chamfer's chord), 300 against 150, no kernel (tests/crossed_bores_lean.rs). The pin refuses CornerUnsupported.
-  row PF7084
+  note Equal bores leaning 63.5 chamfered 1.5: the chamfers meet at the bores' corner, which scx refuses (blend_via_setback, PF8082) since each foot stands its distance at every station (PF1992). A failure: it can be built, its volume not derived yet; 4496.844443 was the one-station law's. The pin refuses CornerUnsupported.
+  row PF8082
   mode sample
   param blend chamfer
   param lean 63.5
@@ -179,11 +179,12 @@ point lean63_5_chamfer1_5
   param r 1.5
   param rb 6.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect truth 4496.844443 tol 0.001 bug equal-bores-crossing-rounds-refused
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":5,"outcome":"blend_via_setback","rank":0,"volume":null}
 
 point lean63_5_chamfer1_5_nurbs
-  note NURBS twin of lean63_5_chamfer1_5: Equal bores leaning 63.5 chamfered 1.5. Truth: slices x = const (four lines and the chamfer's chord), 300 against 150, no kernel (tests/crossed_bores_lean.rs). The pin refuses CornerUnsupported.
-  row PF7084
+  note NURBS twin of lean63_5_chamfer1_5: Equal bores leaning 63.5 chamfered 1.5: the chamfers meet at the bores' corner, which scx refuses (trace_station, PF8082) since each foot stands its distance at every station (PF1992). A failure: it can be built, its volume not derived yet; 4496.844443 was the one-station law's.
+  row PF8082
   mode sample
   param blend chamfer
   param lean 63.5
@@ -191,9 +192,8 @@ point lean63_5_chamfer1_5_nurbs
   param r 1.5
   param rb 6.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6046 verdict right=analytic
-  equivalence required the rolling-ball round exists whatever the faces' kind: scx builds it from the analytic bores (PF5982, PF7084), so a refusal of their NURBS images is no answer; the pin refuses both ways
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_station","node":5,"outcome":"trace_station","rank":0,"volume":null}
 
 point rb5_9_lean63_5_round0_5
   note A smaller second bore leaning 63.5 rounded 0.5: one contact runs past the top face; the pin builds it.
@@ -204,7 +204,7 @@ point rb5_9_lean63_5_round0_5
   param nurbs off
   param r 0.5
   param rb 5.9
-  pin {"area":2813.5987722512273,"edges":38,"faces":11,"outcome":"valid","rank":4,"vertices":25,"volume":4567.569713799014}
+  pin {"area":2813.598772251228,"edges":38,"faces":11,"outcome":"valid","rank":4,"vertices":25,"volume":4567.569713799014}
   expect match
 
 point rb5_9_lean63_5_round0_5_nurbs
@@ -216,7 +216,7 @@ point rb5_9_lean63_5_round0_5_nurbs
   param nurbs on
   param r 0.5
   param rb 5.9
-  pin {"area":2813.5993466739537,"edges":38,"faces":11,"outcome":"valid","rank":4,"vertices":25,"volume":4567.569713799014}
+  pin {"area":2813.599346673953,"edges":38,"faces":11,"outcome":"valid","rank":4,"vertices":25,"volume":4567.569713799013}
   expect match
 
 point rb5_5_lean63_5_round1
@@ -228,7 +228,7 @@ point rb5_5_lean63_5_round1
   param nurbs off
   param r 1.0
   param rb 5.5
-  pin {"area":2848.552234262999,"edges":38,"faces":11,"outcome":"valid","rank":4,"vertices":25,"volume":4734.450041302397}
+  pin {"area":2848.5522342629997,"edges":38,"faces":11,"outcome":"valid","rank":4,"vertices":25,"volume":4734.450041302395}
   expect match
 
 point rb5_5_lean63_5_round1_nurbs
@@ -240,7 +240,7 @@ point rb5_5_lean63_5_round1_nurbs
   param nurbs on
   param r 1.0
   param rb 5.5
-  pin {"area":2848.552827714014,"edges":38,"faces":11,"outcome":"valid","rank":4,"vertices":25,"volume":4734.450041302392}
+  pin {"area":2848.552827714014,"edges":38,"faces":11,"outcome":"valid","rank":4,"vertices":25,"volume":4734.450041302395}
   expect match
 
 point rb5_9_lean63_5_round1_5

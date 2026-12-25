@@ -231,6 +231,9 @@ pub enum TraceError {
         face: Option<FaceId>,
         /// The spine parameter.
         t: f64,
+        /// The widest first distance, millimetres, whose chord is clear at every station of
+        /// this link read, the second in proportion; `None` where none is found.
+        fits: Option<f64>,
     },
     /// A leg of the march reached its most spans (65,536) at `t`: the rails' system turns
     /// ill-conditioned there faster than the march can follow (a step rule that shrinks
@@ -254,6 +257,16 @@ pub enum TraceError {
         edge: EdgeId,
         /// The end's spine parameter.
         t: f64,
+    },
+    /// Two rounds meet at `vertex`, and whether they close on it or run on into each other is
+    /// not decided by the normals of the faces of `edge` there: one is not bounded (a pole of
+    /// higher order, a surface with no normal at the point), or the angle the faces open by is
+    /// within the normals' error of the least that counts (row PF7170). In both modes.
+    ClosingUndecided {
+        /// The edge.
+        edge: EdgeId,
+        /// The vertex the rounds share.
+        vertex: VertexId,
     },
     /// The edge is closed and its rail on NURBS face `face` must cross the face's own seam:
     /// the loop holding the edge holds another edge twice, so the edge runs in `uv` from
@@ -297,6 +310,26 @@ pub enum TraceError {
         /// too wide to settle the sign ([`ErrorKind::Unsupported`]).
         turns: bool,
     },
+    /// Past an end of its edge, the curve a held chamfer's sections are measured from
+    /// ([`Size::Chords`](scx_surface::blend::Size::Chords)) stands off one of the two walls at `t`
+    /// by more than the tolerance (row `PF1992`): the walls stop meeting there, or the trace runs
+    /// on past where their curve was followed. A distance held from it is not the chamfer's.
+    SpineOffWall {
+        /// The edge.
+        edge: EdgeId,
+        /// The spine parameter of the station.
+        t: f64,
+        /// How far the curve stands off the wall, in mm; infinite where the wall has no foot of it.
+        off: f64,
+    },
+    /// The curve the faces of an edge a chamfer is held from meet in is not solved, or is
+    /// further from the edge than the edge's accuracy (row `PF5548`).
+    Rim {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: scx_surface::blend::RimError,
+    },
     /// The widest wedge along an edge of a chamfer of unequal sizes cannot be bounded
     /// (research 80 row `BL54b`): an edge without two pcurve uses, or whose faces' normals are
     /// not enclosed clear of zero length in the pieces allowed. Without the bound the
@@ -317,6 +350,16 @@ pub enum TraceError {
         edge: EdgeId,
         /// The cause.
         cause: StationError,
+    },
+    /// Which of the balls in the plane at an end of the edge is the round's is not decided: the
+    /// edge could not be grown to the size there, or the march along the balls' centres did not
+    /// arrive at that ball (row PF7410). It names no size: a search that fails does not show
+    /// the size too large.
+    EndBall {
+        /// The edge.
+        edge: EdgeId,
+        /// Its parameter at that end.
+        t: f64,
     },
     /// A span of the rails along the edge is not certified (the step is not halved).
     Rail {
@@ -479,10 +522,13 @@ impl TraceError {
         | Self::RailPastAxis { edge, .. }
         | Self::Stalled { edge, .. }
         | Self::TangentEnd { edge, .. }
+        | Self::ClosingUndecided { edge, .. }
         | Self::Folds { edge, .. }
         | Self::LeavesWedge { edge, .. }
+        | Self::SpineOffWall { edge, .. }
         | Self::WedgeUnbounded { edge }
         | Self::Station { edge, .. }
+        | Self::EndBall { edge, .. }
         | Self::Rail { edge, .. }
         | Self::Support { edge, .. } = &mut self
         {
@@ -535,15 +581,19 @@ impl TraceError {
             | Self::NoFoot { .. }
             | Self::RegionUnproved { .. }
             | Self::Station { .. }
+            | Self::EndBall { .. }
             | Self::Rail { .. }
             | Self::Procedural { .. }
             | Self::NoCrossing { .. }
             | Self::Grazing { .. }
             | Self::Stalled { .. }
             | Self::TangentEnd { .. }
+            | Self::ClosingUndecided { .. }
             | Self::AtSeam { .. }
             | Self::Folds { .. }
             | Self::LeavesWedge { .. }
+            | Self::SpineOffWall { .. }
+            | Self::Rim { .. }
             | Self::WedgeUnbounded { .. }
             | Self::Undecided { .. }
             | Self::JoinUncrossed { .. }
@@ -617,12 +667,16 @@ impl TraceError {
             Self::ChordCrosses { .. } => "trace_chord_crosses",
             Self::Stalled { .. } => "trace_stalled",
             Self::TangentEnd { .. } => "trace_tangent_end",
+            Self::ClosingUndecided { .. } => "trace_closing_undecided",
             Self::AtSeam { .. } => "trace_at_seam",
             Self::Folds { .. } => "trace_folds",
             Self::LeavesWedge { .. } => "trace_leaves_wedge",
+            Self::SpineOffWall { .. } => "trace_spine_off_wall",
+            Self::Rim { .. } => "trace_rim",
             Self::WedgeUnbounded { .. } => "trace_wedge_unbounded",
             Self::RegionUnproved { .. } => "trace_region_unproved",
             Self::Station { .. } => "trace_station",
+            Self::EndBall { .. } => "trace_end_ball",
             Self::Rail { .. } => "trace_rail",
             Self::Blend { .. } => "trace_blend",
             Self::Size { .. } => "trace_size",
@@ -771,12 +825,18 @@ impl fmt::Display for TraceError {
                 "a rail of the blend would lie on the far side of its arc's axis, its section \
                  through the axis; no size shown to build is named"
             ),
-            Self::ChordCrosses { t, .. } => write!(
-                f,
-                "at t = {t} along the edge the chamfer's flat is not clear of one of its own \
-                 faces before it reaches its far side: read at samples, it crosses that face, \
-                 touches it, or runs too near it to be told apart"
-            ),
+            Self::ChordCrosses { t, fits, .. } => {
+                write!(
+                    f,
+                    "at t = {t} along the edge the chamfer's flat is not clear of one of its own \
+                     faces before it reaches its far side: read at samples, it crosses that face, \
+                     touches it, or runs too near it to be told apart"
+                )?;
+                match fits {
+                    Some(fits) => write!(f, "; along this edge {fits} mm fits"),
+                    None => Ok(()),
+                }
+            }
             Self::Stalled { t, step, .. } => write!(
                 f,
                 "along the edge the march stalls at t = {t}: its step has shrunk to {step} \
@@ -786,6 +846,11 @@ impl fmt::Display for TraceError {
                 f,
                 "the edge's faces meet tangentially at its end t = {t}: the march cannot \
                  reach it"
+            ),
+            Self::ClosingUndecided { .. } => write!(
+                f,
+                "whether the rounds that meet at the edge's end close on it or run on into each \
+                 other is not decided: its faces' normals there do not tell"
             ),
             Self::AtSeam { .. } => write!(
                 f,
@@ -803,6 +868,24 @@ impl fmt::Display for TraceError {
                  over t = {}..{}",
                 t[0], t[1]
             ),
+            Self::SpineOffWall { t, off, .. } => write!(
+                f,
+                "past the edge's end the curve the chamfer's distances are measured from stands \
+                 {off:e} mm off a wall at t = {t}"
+            ),
+            Self::Rim { cause, .. } => match cause {
+                scx_surface::blend::RimError::Unsolved { t } => write!(
+                    f,
+                    "the edge's two faces have no point in common found beside it at t = {t}"
+                ),
+                scx_surface::blend::RimError::Strays { by } => write!(
+                    f,
+                    "the curve the edge's two faces meet in runs {by} mm from the edge, further \
+                     than the edge's accuracy"
+                ),
+                scx_surface::blend::RimError::Exhausted(e) => e.fmt(f),
+                scx_surface::blend::RimError::Stopped => f.write_str("stopped"),
+            },
             Self::WedgeUnbounded { .. } => write!(
                 f,
                 "the widest wedge along the edge cannot be bounded, so unequal chamfer \
@@ -810,6 +893,11 @@ impl fmt::Display for TraceError {
             ),
             Self::RegionUnproved { .. } => write!(f, "the face's region is not proved"),
             Self::Station { cause, .. } => write!(f, "along the edge: {cause}"),
+            Self::EndBall { t, .. } => write!(
+                f,
+                "at the edge's end (t = {t}) more than one ball touches both faces, or none was \
+                 found: which one the round ends on is not decided"
+            ),
             Self::Rail { cause, .. } => write!(f, "along the edge: {cause}"),
             Self::Blend { cause } => write!(f, "{cause}"),
             Self::Size { cause, .. } => write!(f, "at the edge: {cause}"),
@@ -1084,8 +1172,11 @@ impl scx_brep::Located for TraceError {
             | Self::TangentEnd { edge, .. }
             | Self::Folds { edge, .. }
             | Self::LeavesWedge { edge, .. }
+            | Self::SpineOffWall { edge, .. }
+            | Self::Rim { edge, .. }
             | Self::WedgeUnbounded { edge }
             | Self::Station { edge, .. }
+            | Self::EndBall { edge, .. }
             | Self::Rail { edge, .. }
             | Self::Support { edge, .. } => edge.loci(),
             Self::NotSmooth { vertex } => vertex.loci(),
@@ -1107,7 +1198,9 @@ impl scx_brep::Located for TraceError {
             | Self::Extended { face, .. }
             | Self::Continued { face, .. } => face.loci(),
             Self::Size { edge, cause } => [edge.loci(), cause.loci()].concat(),
-            Self::JoinUncrossed { edge, vertex } => [edge.loci(), vertex.loci()].concat(),
+            Self::JoinUncrossed { edge, vertex } | Self::ClosingUndecided { edge, vertex } => {
+                [edge.loci(), vertex.loci()].concat()
+            }
             Self::Grazing { edge, boundary } | Self::Undecided { edge, boundary } => {
                 [edge.loci(), boundary.loci()].concat()
             }

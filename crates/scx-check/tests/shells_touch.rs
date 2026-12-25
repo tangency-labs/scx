@@ -17,20 +17,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, RegionId,
-    ShellId, ShellRecord, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
+    LoopRecord, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
-use scx_check::{Finding, Findings, Scope, Undecided};
-use scx_curve::{Curve, Line, ParamShift};
-use scx_num::budget::Stop;
+use scx_check::{Finding, Findings, Scope, Undecided, faces_touch_pairs};
+use scx_curve::{Circle, Curve, Line, ParamShift};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Plane, Surface, UvMap};
+use scx_surface::{Cylinder, Plane, Surface, UvMap};
 use scx_testkit::bodies::{Kind, generate};
 
 fn found(b: &Brep, scope: Scope) -> Findings {
@@ -701,4 +703,369 @@ fn a_bowed_void_edge_through_the_skin_beside_a_shared_corner_touches_it() {
         let open = |u: &Undecided| matches!(u, Undecided::ShellsTouch { .. });
         assert!(!f.undecided.iter().any(open), "{h} {:?}", f.undecided);
     }
+}
+
+/// Two flat sheets through points of `at`, each on its ring, with no edge in common whatever
+/// vertices they share; as nets where `nets` says.
+fn two_sheets(at: &[[f64; 3]], rings: [&[usize]; 2], nets: bool) -> (Brep, [FaceId; 2]) {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let pts: Vec<Point3> = at.iter().map(|&[x, y, z]| Point3::new(x, y, z)).collect();
+    let v: BTreeMap<usize, VertexId> = rings
+        .concat()
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|i| (i, d.add_vertex(VertexRecord::new(pts[i])).unwrap()))
+        .collect();
+    let faces = rings.map(|ring| {
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let uses: Vec<_> = (0..ring.len())
+            .map(|i| {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                let curve = Curve::Line(Line::new(pts[a], pts[b] - pts[a]).unwrap());
+                let interval = Extent1d::new(0.0, 1.0).unwrap();
+                let shape = EdgeShape::Curve { curve, interval };
+                let e = d.add_edge(EdgeGeom::new(shape, [v[&a], v[&b]])).unwrap();
+                (e, Sense::Forward)
+            })
+            .collect();
+        let p = pts[ring[0]];
+        let n = (1..ring.len() - 1).fold(Vec3::new(0.0, 0.0, 0.0), |s, i| {
+            s + (pts[ring[i]] - p).cross(pts[ring[i + 1]] - p)
+        });
+        let plane = Surface::Plane(Plane::new(Frame::new(p, n, pts[ring[1]] - p).unwrap()));
+        let loops = d.exact_loops(&plane, &[uses], &doc).unwrap();
+        d.add_face(FaceRecord::new(plane, [shell, shell], loops))
+            .unwrap()
+    });
+    let b = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    if !nets {
+        return (b, faces);
+    }
+    let mut d = b.clone().into_draft();
+    for id in faces {
+        let f = b.face(id).unwrap();
+        let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+        d.face_mut(id).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    }
+    (d.finish(&doc).map_err(|u| u.cause).unwrap().0, faces)
+}
+
+fn asked((b, [f, g]): &(Brep, [FaceId; 2])) -> (Vec<Finding>, Vec<Undecided>) {
+    faces_touch_pairs(b, &[(*f, *g)], &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+/// Row PF6547: two rectangles at a right angle along one side, which each has as an edge of its
+/// own. They cross nowhere, and what lies between the ends of the side is no vertex's, whether
+/// they share both of its ends, one or none.
+#[test]
+fn faces_along_a_side_they_do_not_share_as_an_edge_touch() {
+    let at = [
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 4.0, 0.0],
+        [0.0, 4.0, 0.0],
+        [2.0, 0.0, 4.0],
+        [0.0, 0.0, 4.0],
+        // a longer side for the second to run on past the first's end, and before it
+        [3.0, 0.0, 0.0],
+        [3.0, 0.0, 4.0],
+        [-1.0, 0.0, 0.0],
+        [-1.0, 0.0, 4.0],
+    ];
+    for (name, second) in [
+        ("both ends", [0, 1, 4, 5]),
+        ("one end", [0, 6, 7, 5]),
+        ("neither", [8, 6, 7, 9]),
+    ] {
+        for nets in [false, true] {
+            let (found, open) = asked(&two_sheets(&at, [&[0, 1, 2, 3], &second], nets));
+            assert!(
+                !found.is_empty() || !open.is_empty(),
+                "{name}, nets {nets}: passed over"
+            );
+            assert!(
+                found
+                    .iter()
+                    .all(|f| matches!(f, Finding::ShellsTouch { .. })),
+                "{name}, nets {nets}: {found:?}"
+            );
+            if nets {
+                continue;
+            }
+            let [Finding::ShellsTouch { witness: w, .. }] = found[..] else {
+                panic!("{name}: {found:?} {open:?}")
+            };
+            // on the side, and off its ends
+            assert!(w.y.abs() < 1e-5 && w.z.abs() < 1e-5, "{name}: {w:?}");
+            assert!(w.x > 1e-5 && w.x < 2.0 - 1e-5, "{name}: {w:?}");
+        }
+    }
+}
+
+/// A sheet standing on a corner of a flat one, its edges there 3 and 5 long, comes down on it again
+/// at a point 0.5 along: a touch there, however near the shared corner. Held up by 0.01 it is none.
+#[test]
+fn a_contact_that_comes_back_beside_a_shared_corner_is_a_touch() {
+    let r = 0.5f64.sqrt();
+    for (up, touch) in [(0.0, true), (0.01, false)] {
+        // the upright sheet's teeth, along the flat one's diagonal
+        let on = |s: f64, z: f64| [s * r, s * r, z];
+        let at = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 4.0, 0.0],
+            [0.0, 4.0, 0.0],
+            on(0.3, 3.0),
+            on(0.5, up),
+            on(2.0, 3.0),
+            on(2.0, 5.0),
+            on(-1.0, 5.0),
+        ];
+        for nets in [false, true] {
+            let (found, open) = asked(&two_sheets(&at, [&[0, 1, 2, 3], &[0, 4, 5, 6, 7, 8]], nets));
+            if !touch {
+                assert!(found.is_empty() && open.is_empty(), "{found:?} {open:?}");
+                continue;
+            }
+            assert!(!found.is_empty() || !open.is_empty(), "nets {nets}");
+            for f in &found {
+                let Finding::ShellsTouch { witness, .. } = f else {
+                    panic!("{f:?}")
+                };
+                let tip = Point3::new(0.5 * r, 0.5 * r, 0.0);
+                assert!((*witness - tip).length() < 1e-4, "{witness:?}");
+            }
+        }
+    }
+}
+
+/// A sheet that leaves a flat one from a corner they share at a hundredth, or a thousandth, of its
+/// length stays within the allowance of it for a hundred, or a thousand, times that: it is proved to
+/// leave, and is no touch. One that lies in it all along is.
+#[test]
+fn a_sheet_leaving_a_shared_corner_at_a_small_angle_does_not_touch() {
+    for (rise, touch) in [(0.03, false), (0.003, false), (0.0, true)] {
+        let at = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 4.0, 0.0],
+            [0.0, 4.0, 0.0],
+            [3.0, 3.0, rise],
+            [3.0, 3.0, 3.0],
+        ];
+        for nets in [false, true] {
+            let (found, open) = asked(&two_sheets(&at, [&[0, 1, 2, 3], &[0, 4, 5]], nets));
+            assert_eq!(
+                !found.is_empty() || !open.is_empty(),
+                touch,
+                "rise {rise}, nets {nets}: {found:?} {open:?}"
+            );
+        }
+    }
+}
+
+/// A ramp up a step `h` high and the step's wall at the ramp's side: the ramp's edge runs in the
+/// wall's plane, over the step, from one corner of the wall to another. It meets the wall at the two
+/// corners alone.
+#[test]
+fn a_ramp_over_a_step_meets_its_wall_only_at_the_corners() {
+    for h in [2.0, 0.5, 0.05] {
+        let at = [
+            [5.0, 0.0, 10.0],
+            [10.0, 0.0, 10.0 - h],
+            [10.0, 10.0, 10.0 - h],
+            [5.0, 10.0, 10.0],
+            [5.0, 0.0, 10.0 - h],
+            [10.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 10.0],
+        ];
+        for nets in [false, true] {
+            let (found, open) = asked(&two_sheets(&at, [&[0, 1, 2, 3], &[0, 4, 1, 5, 6, 7]], nets));
+            // a net's side is not told beside an edge at so small an angle: left undecided there, or a
+            // touch, never a crossing
+            if nets && h < 0.5 {
+                assert!(
+                    found
+                        .iter()
+                        .all(|f| matches!(f, Finding::ShellsTouch { .. })),
+                    "{found:?}"
+                );
+                continue;
+            }
+            assert!(
+                found.is_empty() && open.is_empty(),
+                "h {h}, nets {nets}: {found:?} {open:?}"
+            );
+        }
+    }
+}
+
+/// The box `[0, 3]^3` and in it a cylindrical void of radius 1/2 and length 2 along `y`, its top
+/// line `x = 1.5` in the box's top face, from the vertex at `y = 0.5` the two
+/// share (a point loop in the top): the body, the box's top face and the cylinder's side.
+fn cylinder_void_sharing_a_vertex() -> (Brep, FaceId, FaceId) {
+    use core::f64::consts::{PI, TAU};
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let solid = d.add_region(true).unwrap();
+    let hollow = d.add_region(false).unwrap();
+    let wall = d.add_shell(ShellRecord::new(solid)).unwrap();
+    let lining = d.add_shell(ShellRecord::new(solid)).unwrap();
+    let void = d.add_shell(ShellRecord::new(hollow)).unwrap();
+    let pts: Vec<Point3> = (0..8)
+        .map(|i| {
+            let at = |bit: i32| 3.0 * f64::from(i >> bit & 1);
+            Point3::new(at(0), at(1), at(2))
+        })
+        .collect();
+    let v: Vec<VertexId> = pts
+        .iter()
+        .map(|&p| d.add_vertex(VertexRecord::new(p)).unwrap())
+        .collect();
+    // The void's axis runs under the top line; its circles start at their lowest points.
+    let r = Length::from_mm(0.5);
+    let (y, up) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let axis = |at: f64| Point3::new(1.5, at, 2.5);
+    let [top, low, far] = [
+        axis(0.5) + up * 0.5,
+        axis(0.5) - up * 0.5,
+        axis(2.5) - up * 0.5,
+    ]
+    .map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+    let mut curved = |curve: Curve, lo: f64, hi: f64, ends: [VertexId; 2]| {
+        let interval = Extent1d::new(lo, hi).unwrap();
+        d.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
+            .unwrap()
+    };
+    let circle = |at: f64| {
+        let frame = Frame::new(axis(at), y, -up).unwrap();
+        Curve::Circle(Circle::new(frame, r, Sense::Forward).unwrap())
+    };
+    let rise = curved(circle(0.5), 0.0, PI, [low, top]);
+    let fall = curved(circle(0.5), PI, TAU, [top, low]);
+    let end = curved(circle(2.5), 0.0, TAU, [far, far]);
+    let seam = Line::new(axis(0.5) - up * 0.5, y * 2.0).unwrap();
+    let seam = curved(Curve::Line(seam), 0.0, 1.0, [low, far]);
+    let mut edges: BTreeMap<(usize, usize), EdgeId> = BTreeMap::new();
+    let skin = [
+        [4, 5, 7, 6],
+        [0, 2, 3, 1],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ]
+    .map(|ring: [usize; 4]| {
+        let mut uses = Vec::new();
+        for (i, &a) in ring.iter().enumerate() {
+            let b = ring[(i + 1) % 4];
+            let (lo, hi) = (a.min(b), a.max(b));
+            let e = *edges.entry((lo, hi)).or_insert_with(|| {
+                let line = Line::new(pts[lo], pts[hi] - pts[lo]).unwrap();
+                curved(Curve::Line(line), 0.0, 1.0, [v[lo], v[hi]])
+            });
+            uses.push((
+                e,
+                if a < b {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                },
+            ));
+        }
+        let (p, q, w) = (pts[ring[0]], pts[ring[1]], pts[ring[2]]);
+        let plane = Frame::new(p, (q - p).cross(w - p), q - p).unwrap();
+        (Surface::Plane(Plane::new(plane)), uses)
+    });
+    let mut ids = Vec::new();
+    for (surface, uses) in skin {
+        let loops = d.exact_loops(&surface, &[uses], &doc).unwrap();
+        let record = FaceRecord::new(surface, [outside, wall], loops);
+        ids.push(d.add_face(record).unwrap());
+    }
+    let point = d
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [top, top]))
+        .unwrap();
+    // The top face's frame is the box's own `x` and `y` at the corner `(0, 0, 3)`.
+    let at = UseGeom::Point(Point2::new(1.5, 0.5));
+    let lone = LoopRecord::new(vec![EdgeUse::new(point, Sense::Forward, at)]);
+    d.edit_face(ids[0], |f| f.loops.push(lone)).unwrap();
+    let side = Cylinder::new(Frame::new(axis(0.5), y, -up).unwrap(), r, Sense::Forward).unwrap();
+    let cap =
+        |at: f64, out: Vec3| Surface::Plane(Plane::new(Frame::new(axis(at), out, -up).unwrap()));
+    let (ahead, back) = (Sense::Forward, Sense::Reversed);
+    for (surface, uses) in [
+        (
+            Surface::Cylinder(side),
+            vec![
+                (rise, ahead),
+                (fall, ahead),
+                (seam, ahead),
+                (end, back),
+                (seam, back),
+            ],
+        ),
+        (cap(0.5, -y), vec![(fall, back), (rise, back)]),
+        (cap(2.5, y), vec![(end, ahead)]),
+    ] {
+        let loops = d.exact_loops(&surface, &[uses], &doc).unwrap();
+        let record = FaceRecord::new(surface, [lining, void], loops);
+        ids.push(d.add_face(record).unwrap());
+    }
+    let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    (body, ids[0], ids[6])
+}
+
+/// Row PF7363: a cylindrical void touching the skin along a line inside both faces, from a vertex
+/// the two share. No rim but at that vertex is near the other face, yet the line past the vertex
+/// is no contact of the vertex's: the shells touch along it.
+#[test]
+fn a_void_touching_the_skin_along_a_line_from_a_shared_vertex_touches_it() {
+    let (b, top, side) = cylinder_void_sharing_a_vertex();
+    let f = found(&b, Scope::Full);
+    let got = touches(&f);
+    assert!(
+        got.iter()
+            .any(|&(x, y, _)| (x, y) == (top.min(side), top.max(side))),
+        "{f:?}"
+    );
+    for (_, _, w) in got {
+        assert!(
+            (w.x - 1.5).abs() < 1e-2 && (w.z - 3.0).abs() < 2e-5,
+            "{w:?}"
+        );
+    }
+}
+
+/// The box with the void from its corner, emptied and filled again: the void shares one vertex with
+/// the skin and stays a void, `27 - 4/6` of material between them.
+#[test]
+fn a_void_that_meets_the_skin_in_a_point_is_not_filled() {
+    let doc = Document::default();
+    let (body, ..) = void_from_a_corner(1.0, [false; 2]);
+    let mut d = body.edit();
+    for r in body.regions().filter(|r| r.is_solid()) {
+        d.region_mut(r.id()).unwrap().solid = false;
+    }
+    let empty = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    assert!(!empty.regions().any(|r| r.is_solid()));
+    let filled = empty.fill_closed_shells(&doc).unwrap();
+    for (a, b) in filled.regions().zip(body.regions()) {
+        assert_eq!((a.id(), a.is_solid()), (b.id(), b.is_solid()));
+    }
+    let v = scx_mass::volume(
+        &filled,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let want = 27.0 - 4.0 / 6.0;
+    assert!((v - want).abs() < 1e-9 * want, "{v} {want}");
 }

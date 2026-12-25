@@ -36,11 +36,12 @@ use scx_num::fmath;
 use scx_num::interval::{Ivl, cmax};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::algebraic::{Fitted, PROOF};
 use super::axial::Axial;
-use super::net::{Net, scale_inexact, up};
+use super::net::{Held, Net, scale_inexact, up};
 
 /// The canonical shape, in local coordinates.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +85,9 @@ pub struct Implicit {
     /// planar NURBS patch's control points' distance from its plane ([`Implicit::planar`],
     /// row PF2068); 0 for the analytic kinds.
     slack: f64,
+    /// Whether the patch is a plane only by what its points' rounding can add, not by its shape
+    /// alone ([`Implicit::planar`], row PF7345).
+    by_rounding: bool,
 }
 
 impl Implicit {
@@ -230,6 +234,7 @@ impl Implicit {
             shape,
             eta,
             slack: 0.0,
+            by_rounding: false,
         })
     }
 
@@ -242,6 +247,13 @@ impl Implicit {
     /// farther from the plane than the farthest of them; that distance, enclosed, is the
     /// form's [`slack`](Self::shift). The plane passes through the control points' centre,
     /// spanned by the one farthest from it and the one farthest off that line.
+    ///
+    /// The distance is held to [`PROOF`] of the patch's size and what the rounding of its
+    /// clipped points can add ([`Net::delta`], row PF7345), so a flat sheet is one in a window
+    /// of any size, wherever it stands. That says which patches are taken. The slack carried is a
+    /// bound of the surface's own distance from the plane, read of its stored numbers over the
+    /// window ([`Held`]): the clipped points are another net's, by what cancelled in the clip, and
+    /// a patch whose bound is past what an unclipped net of its size rounds to is not taken.
     ///
     /// `None` too for a patch with a side collapsed to a point (the field path finds a field
     /// side's pole from its period, which a NURBS patch has not: `algebraic::wraps`), and
@@ -262,7 +274,7 @@ impl Implicit {
     /// and its fence there (row PF4778: a plane's NURBS twin is crossed as the plane is).
     #[must_use]
     pub fn planar(s: &Surface, e: &Extent2d) -> Option<Self> {
-        let Surface::Nurbs(_) = s else {
+        let Surface::Nurbs(own) = s else {
             return None;
         };
         let n = s.to_nurbs(e).ok()?;
@@ -330,8 +342,42 @@ impl Implicit {
         }
         let norm = Ivl::from(1.0) - Ivl::from(eta);
         let slack = (Ivl::from(off) / norm).hi;
-        let flat = slack.is_finite() && norm.lo > 0.0 && slack <= PROOF * length && eta <= 1e-6;
-        if !flat || !leans_under(s, *e, [x, y, z]) || super::algebraic::wraps(s, e, slack) {
+        // Beside the patch's own size, what the rounding of its clipped points can add (row
+        // PF7345): on a window a few 1e-6 mm wide 100 mm out, the last places of the points
+        // stand past `PROOF` of the window, and a flat sheet was not taken as one.
+        // perf: one net more for a patch past `PROOF` of its size.
+        let by_shape = slack <= PROOF * length;
+        let by_rounding = || Net::of(s, e).is_some_and(|net| slack <= PROOF * length + net.delta);
+        let flat = slack.is_finite() && norm.lo > 0.0 && eta <= 1e-6 && (by_shape || by_rounding());
+        if !flat {
+            return None;
+        }
+        // The surface's own distance: over a patch, no more than the most of `z . (H - c W) / W`
+        // over its coefficients. Never read from the clipped points, which round apart from it.
+        // perf: one more reading of the window's spans for a patch taken as a plane.
+        let c = [centre.x, centre.y, centre.z].map(Ivl::from);
+        let (mut own_off, mut far, mut lean) = (0.0_f64, 0.0_f64, 1.0_f64);
+        for held in Held::over(own, e)? {
+            for (h, w) in &held.net {
+                let d = h
+                    .iter()
+                    .zip(&c)
+                    .zip(&zi)
+                    .fold(Ivl::from(0.0), |s, ((h, c), z)| s + *z * (*h - *c * *w));
+                own_off = cmax(own_off, (d / *w).mag());
+                far = h.iter().fold(far, |m, h| cmax(m, (*h / *w).mag()));
+                lean = cmax(lean, cmax(w.hi, 1.0 / w.lo));
+            }
+        }
+        let (p, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+        let rounds = up(gamma(64 + 16 * (p + q)) * far * lean * lean);
+        let own_slack = (Ivl::from(own_off) / norm).hi;
+        let room = PROOF * length + rounds;
+        if !own_slack.is_finite() || !room.is_finite() || own_slack > room {
+            return None;
+        }
+        let slack = cmax(slack, own_slack);
+        if !leans_under(s, *e, [x, y, z]) || super::algebraic::wraps(s, e, slack) {
             return None;
         }
         Some(Self {
@@ -340,7 +386,14 @@ impl Implicit {
             shape: Shape::Plane,
             eta,
             slack,
+            by_rounding: !by_shape,
         })
+    }
+
+    /// Whether the form is the plane of a patch so small that only the rounding of its points keeps
+    /// it from being one by its shape ([`Self::planar`]).
+    pub(super) const fn by_rounding(&self) -> bool {
+        self.by_rounding
     }
 
     /// A plane form's plane, a point of it and its unit normal (the frame's third row), with
@@ -389,6 +442,7 @@ impl Implicit {
             },
             eta: 0.0,
             slack: 0.0,
+            by_rounding: false,
         })
     }
 

@@ -8,8 +8,11 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs_surface::{Boundary, NurbsSurface};
 
-use super::{ABOVE, GAUSS8, heading, seam_point, walk_section};
-use crate::blend::{Blend, ChordCrossing, ChordError, Size, StationError};
+use super::cover::Graph;
+use super::{
+    ABOVE, GAUSS8, Work, alone, heading, held_lengths, lead_on, seam_met, walk_section, wedge_read,
+};
+use crate::blend::{Blend, ChordCrossing, ChordError, RolledOff, Size, StationError};
 use crate::{Surface, SurfaceError};
 
 /// How often a cubic is halved to settle its sign: past 2^-20 of a node's interval it touches
@@ -17,20 +20,18 @@ use crate::{Surface, SurfaceError};
 const HALVED: usize = 20;
 
 /// A piece of a support's section: along `surface` from `from` to its point at `uv`; `off` on the
-/// face the foot rolled off.
+/// face the foot rolled off, 1 the last before its own, 2 the one before that (row `PF1992`).
 #[derive(Clone, Copy)]
 struct Leg<'a> {
-    off: bool,
+    off: usize,
     surface: &'a Surface,
     from: Vec3,
     uv: Point2,
 }
 
-/// A section from the spine's point to its foot: one leg, or two across the seam a foot rolled
-/// over.
+/// A section from the spine's point to its foot, a leg on each face it runs over.
 struct Path<'a> {
-    first: Leg<'a>,
-    then: Option<Leg<'a>>,
+    legs: Vec<Leg<'a>>,
     foot: Vec3,
 }
 
@@ -55,6 +56,9 @@ impl Blend {
     /// trace on the surface's tangent plane, by its normal there: a pole of a net, where the edge
     /// may run, has a normal and no partials to walk by (row `PF6850`). A
     /// plane's section is a straight line from `c`, which meets the chord at the foot alone.
+    /// Where the wedge limits the chamfer (row `PF1992`: its chord brought to touch a face at the
+    /// foot, short of the distances asked) the chord runs along that section at the foot by its
+    /// law, and only what lies short of it is asked.
     ///
     /// # Errors
     ///
@@ -87,10 +91,20 @@ impl Blend {
         let across = d.cross(p1.foot - p0.foot);
         let from = (c - p0.foot).dot(across);
         let across = if from < 0.0 { -across } else { across };
-        for (support, path) in [p0, p1].iter().enumerate() {
-            for (leg, ends) in path.legs() {
+        let work = &mut Work::new(budget, stop);
+        let limited = self.limited_at((t, c, d), uv, tol, work);
+        if let Some(end) = work.why() {
+            return Err(end);
+        }
+        for (support, (path, limited)) in [p0, p1].iter().zip(limited).enumerate() {
+            for (k, leg) in path.legs.iter().enumerate() {
+                let end = match (k + 1 == path.legs.len(), limited) {
+                    (false, _) => End::Seam,
+                    (true, false) => End::Foot,
+                    (true, true) => End::Limit,
+                };
                 if !leg
-                    .stays((c, d), across, path.foot, ends, tol, budget, stop)?
+                    .stays((c, d), across, path.foot, end, tol, budget, stop)?
                     .ok_or_else(|| unread(support))?
                 {
                     return Ok(Some(ChordCrossing {
@@ -103,6 +117,37 @@ impl Blend {
         Ok(None)
     }
 
+    /// The support whose face the chord touches at its foot where the wedge limits the station at
+    /// `t`, its feet at `uv`, on a link that narrows ([`Blend::narrowing_to`]); `None` where it
+    /// touches neither.
+    #[must_use]
+    pub fn touched(&self, t: f64, uv: [Point2; 2], tol: f64) -> Option<usize> {
+        let (c, d) = heading(self, t);
+        alone(|work| self.limited_at((t, c, d), uv, tol, work))
+            .iter()
+            .position(|l| *l)
+    }
+
+    /// Per support, whether the chord touches that support's section at the foot (within `tol`)
+    /// at the station at `t` of a link that narrows to an end ([`Blend::narrowing_to`]; no
+    /// other's chord may touch a face at its foot): where the wedge limits the chamfer short of the length asked, and
+    /// at the station the limit starts from, its length still the one asked.
+    fn limited_at(
+        &self,
+        (t, c, d): (f64, Vec3, Vec3),
+        uv: [Point2; 2],
+        tol: f64,
+        work: &mut Work<'_>,
+    ) -> [bool; 2] {
+        if self.narrows() == [false; 2] {
+            return [false; 2];
+        }
+        let wedge = held_lengths(self, t, c, d, uv, work)
+            .ok()
+            .and_then(|held| wedge_read(self, t, c, d, uv, held, work));
+        wedge.map_or([false; 2], |w| w.gap.map(|g| g.abs() <= tol))
+    }
+
     /// The section of support `k` to its foot at `uv`; `None` where it does not read.
     ///
     /// # Errors
@@ -113,7 +158,7 @@ impl Blend {
         &self,
         k: usize,
         t: f64,
-        (c, d): (Vec3, Vec3),
+        at: (Vec3, Vec3),
         uv: Point2,
         tol: f64,
         budget: &mut Budget,
@@ -122,73 +167,110 @@ impl Blend {
         let Some(support) = self.supports().get(k) else {
             return Ok(None);
         };
-        let surface = support.surface();
-        let Some(foot) = surface.jet::<0>(uv, ABOVE).get(0, 0) else {
-            return Ok(None);
-        };
-        let own = |from| Leg {
-            off: false,
-            surface,
-            from,
-            uv,
-        };
-        let whole = |from| Path {
-            first: own(from),
-            then: None,
-            foot,
-        };
-        let Some(lead) = support.lead_at(t) else {
-            return Ok(Some(whole(c)));
-        };
-        let Some(seam) = seam_point(lead, c, d, foot) else {
-            // as the length: at a joint the section is the support's own
-            return Ok(lead.past.is_some().then(|| whole(c)));
-        };
-        let x = seam - Point3::ORIGIN;
-        if (x - c).length() <= tol {
-            return Ok(Some(whole(x)));
-        }
-        let at_seam = match lead.surface.point_near(seam, lead.seed, budget, stop) {
-            Ok(Some(at)) => at,
-            Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
-            Err(SurfaceError::Stopped) => return Err(ChordError::Stopped),
-            Ok(None) | Err(_) => return Ok(None),
-        };
-        let first = Leg {
-            off: true,
-            surface: &lead.surface,
-            from: c,
-            uv: at_seam,
-        };
-        // a foot on the seam, or short of it by the faces' tolerance, ends the first leg
-        if (foot - x).length() <= tol || (foot - x).dot(x - c) < 0.0 {
-            return Ok(Some(Path {
-                first,
-                then: None,
-                foot: x,
-            }));
-        }
-        Ok(Some(Path {
-            first,
-            then: Some(own(x)),
-            foot,
-        }))
+        let lead = support.lead_at(t);
+        path_over((support.surface(), lead), 0, t, at, uv, tol, budget, stop)
     }
 }
 
-impl<'a> Path<'a> {
-    /// Its legs from the spine's point on, each with whether it ends at the foot.
-    fn legs(&self) -> impl Iterator<Item = (Leg<'a>, bool)> {
-        [(self.first, self.then.is_none())]
-            .into_iter()
-            .chain(self.then.map(|leg| (leg, true)))
+/// The section over `surface` to its point at `uv`, led over `lead`, itself led over the face
+/// before it where the foot rolled off one after the other ([`RolledOff::before`]); `off` as
+/// [`Leg::off`]. `None` where it does not read.
+///
+/// # Errors
+///
+/// The budget's and the stop's, from the inversion of a seam's point.
+#[allow(clippy::too_many_arguments)]
+fn path_over<'a>(
+    (surface, lead): (&'a Surface, Option<&'a RolledOff>),
+    off: usize,
+    t: f64,
+    (c, d): (Vec3, Vec3),
+    uv: Point2,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Path<'a>>, ChordError> {
+    let Some(foot) = surface.jet::<0>(uv, ABOVE).get(0, 0) else {
+        return Ok(None);
+    };
+    let own = |from| Leg {
+        off,
+        surface,
+        from,
+        uv,
+    };
+    let whole = |from| Path {
+        legs: vec![own(from)],
+        foot,
+    };
+    let Some(lead) = lead else {
+        return Ok(Some(whole(c)));
+    };
+    let (seam, s_at) = match seam_met(lead, surface, t, c, d, uv) {
+        None => return Ok(None),
+        // as the length: the section is the support's own
+        Some(None) => return Ok(Some(whole(c))),
+        Some(Some(at)) => at,
+    };
+    let x = seam - Point3::ORIGIN;
+    if (x - c).length() <= tol {
+        return Ok(Some(whole(x)));
     }
+    let at_seam = match lead.surface.point_near(seam, lead.seed, budget, stop) {
+        Ok(Some(at)) => at,
+        Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
+        Err(SurfaceError::Stopped) => return Err(ChordError::Stopped),
+        Ok(None) | Err(_) => return Ok(None),
+    };
+    // the section's way on across the seam, as the length reads it ([`lead_on`])
+    let Some(on) = lead_on(lead, at_seam, s_at, d) else {
+        return Ok(None);
+    };
+    // the spine's point past the seam: nothing of the section is on the face rolled off
+    if (x - c).dot(on) < 0.0 {
+        return Ok(Some(whole(c)));
+    }
+    let before = lead.before.as_deref().filter(|b| b.holds(t));
+    let first = path_over(
+        (&lead.surface, before),
+        off + 1,
+        t,
+        (c, d),
+        at_seam,
+        tol,
+        budget,
+        stop,
+    )?;
+    let Some(mut path) = first else {
+        return Ok(None);
+    };
+    // a foot on the seam, or short of it by the faces' tolerance, ends the leg before it
+    if (foot - x).length() <= tol || (foot - x).dot(on) < 0.0 {
+        path.foot = x;
+        return Ok(Some(path));
+    }
+    path.legs.push(own(x));
+    path.foot = foot;
+    Ok(Some(path))
+}
+
+/// How a leg ends: at a seam the section runs on across, at its foot on the chord, or at a foot
+/// the wedge limits, where the section runs along the chord.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    Seam,
+    Foot,
+    Limit,
 }
 
 impl Leg<'_> {
     /// Whether the leg stays on the side `across` points to of the line through `on` square to
-    /// `across`; `ends` where the leg ends at `on`, `tol` how far apart two points are one. `None`
-    /// where it does not read.
+    /// `across`, `on` its foot where it ends there (`end`), `tol` how far apart two points are one.
+    /// `None` where it does not read.
+    ///
+    /// Where the wedge limits the chamfer, a section all within `tol` of the chord runs along it
+    /// and stays: into an end the faces turn tangent at the chamfer closes to nothing, and its
+    /// last chords lie nearer the face than the station's feet are solved to.
     ///
     /// # Errors
     ///
@@ -199,33 +281,79 @@ impl Leg<'_> {
         (c, d): (Vec3, Vec3),
         across: Vec3,
         on: Vec3,
-        ends: bool,
+        end: End,
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<bool>, ChordError> {
         let side = |p: Vec3| (p - on).dot(across);
-        let Some(end) = self.surface.jet::<0>(self.uv, ABOVE).get(0, 0) else {
+        let Some(last_point) = self.surface.jet::<0>(self.uv, ABOVE).get(0, 0) else {
             return Ok(None);
         };
         if matches!(self.surface, Surface::Plane(_)) {
-            return Ok(Some(side(self.from) > 0.0 && (ends || side(end) > 0.0)));
+            return Ok(Some(
+                side(self.from) > 0.0 && (end != End::Seam || side(last_point) > 0.0),
+            ));
         }
-        let inner = || GAUSS8.iter().rev().map(|&(node, _)| node);
         // the distance and its rate by `tau`, from the foot back
         let mut read = Vec::with_capacity(GAUSS8.len() + 2);
-        let nodes = core::iter::once(1.0).chain(inner());
-        let last = walk_section(self.surface, (c, d), self.from, self.uv, nodes, |p, v| {
-            read.push((side(p), v.dot(across)));
-        });
+        let mut work = Work::new(budget, stop);
+        let last = walk_section(
+            self.surface,
+            (c, d),
+            self.from,
+            self.uv,
+            &mut work,
+            |tau, _, p, v| read.push((tau, side(p), v.dot(across))),
+        );
+        if let Some(end) = work.why() {
+            return Err(end);
+        }
         let Some(last) = last else {
             return Ok(None);
         };
-        let Some(leaving) = self.leaving(d, end - self.from, last, tol, budget, stop)? else {
+        // how far from the start the nearest place read is
+        let first = read.last().map_or(1.0, |&(tau, ..)| tau);
+        let e = last_point - self.from;
+        let leaving = self.leaving(d, e, (last, first), tol, budget, stop)?;
+        let own = || self.own_start((c, d), e, (last, first), tol);
+        let Some((start, leaving)) = leaving.map(|v| (self.from, v)).or_else(own) else {
             return Ok(None);
         };
-        read.push((side(self.from), leaving.dot(across)));
-        Ok(clear(&read, ends))
+        // the edge's point and the face's beside it: the one nearer the chord counts
+        let from = side(self.from).min(side(start));
+        read.push((0.0, from, leaving.dot(across)));
+        if end == End::Limit
+            && read
+                .iter()
+                .all(|(_, q, _)| q.abs() <= tol * across.length())
+        {
+            return Ok(Some(true));
+        }
+        Ok(clear(&read, end))
+    }
+
+    /// The section's own point at `tau = 0` and `dP/dtau` there, where the leg's start stands farther
+    /// than `tol` off the surface: an edge's curve may, a fitted wall's by as much as the body allows
+    /// (report 25210: 6.8e-6 mm for a `tol` of 5e-6), and that says nothing of the chord. By the walk's
+    /// two equations from the nearest place read, `last` at `first`, so no tolerance picks it. `None`
+    /// at a pole, which [`Self::leaving`] alone reads, and where the point is farther from the start
+    /// than that place is along the chord: another part of the surface.
+    fn own_start(
+        &self,
+        at: (Vec3, Vec3),
+        e: Vec3,
+        (last, first): (Point2, f64),
+        tol: f64,
+    ) -> Option<(Vec3, Vec3)> {
+        if self.pole(last, tol).is_some() {
+            return None;
+        }
+        let graph = Graph::new(self.surface, at, self.from, self.uv)?;
+        let near = (first, last, graph.read(last, first, ABOVE)?);
+        let (_, _, own) = graph.settled(graph.ahead(&near, 0.0), 0.0)?;
+        let beside = (own.p - self.from).length() <= first * e.length();
+        beside.then(|| (own.p, graph.along(&own)))
     }
 
     /// `dP/dtau` at the start of the section the plane square to `d` cuts, `tau` along `e` as
@@ -234,7 +362,7 @@ impl Leg<'_> {
     /// where the partials vanish it is their limit ([`NurbsSurface::pole_normal`] at a pole,
     /// [`Surface::stalled_normal`] at a side the surface stands still across), and beside a pole
     /// the parameters turn too fast for the walk's step to follow. `last` is the parameters of the
-    /// point nearest the start the walk read; the start's own are the foot found from there, at most
+    /// point nearest the start the walk read, at `first` of `tau`; the start's own are the foot found from there, at most
     /// `tol` from it. `None` where there is none, no normal, a pole of higher order or one
     /// with more than one tangent plane (which of its normals the section leaves by is not read), or
     /// the section starts square to `e`.
@@ -251,7 +379,7 @@ impl Leg<'_> {
         &self,
         d: Vec3,
         e: Vec3,
-        last: Point2,
+        (last, first): (Point2, f64),
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
@@ -264,7 +392,6 @@ impl Leg<'_> {
             };
             let normal = Vec3::from_array(normal.normal);
             // the start then moves the section by at most `tol` over its run to the first node
-            let [(first, _), ..] = GAUSS8;
             let Some(slopes) = Slopes::new(normal, (d, e)) else {
                 return Ok(None);
             };
@@ -281,18 +408,30 @@ impl Leg<'_> {
             held.then_some(normal)
         } else {
             let start = Point3::ORIGIN + self.from;
-            let at = match self.surface.point_near(start, last, budget, stop) {
-                Ok(Some(at)) => at,
+            let on_start = |at: Point2| {
+                let p = self.surface.jet::<0>(at, ABOVE).get(0, 0);
+                p.is_some_and(|p| (p - self.from).length() <= tol)
+            };
+            let near = match self.surface.point_near(start, last, budget, stop) {
+                Ok(at) => at.filter(|at| on_start(*at)),
                 Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
                 Err(SurfaceError::Stopped) => return Err(ChordError::Stopped),
-                Ok(None) | Err(_) => return Ok(None),
+                Err(_) => None,
+            };
+            let at = match near {
+                Some(at) => at,
+                // the walk's last parameters may lie outside the net or turns away from the
+                // start beside a pole, where the search from them ends elsewhere or nowhere
+                None => match self.surface.invert(start, None, None, budget, stop) {
+                    Ok(found) => found.foot().at,
+                    Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
+                    Err(SurfaceError::Stopped) => return Err(ChordError::Stopped),
+                    Err(_) => return Ok(None),
+                },
             };
             let normal = self.surface.normal(at, ABOVE);
             let normal = normal.or_else(|| self.surface.stalled_normal(at));
-            normal.map(UnitVec3::as_vec).filter(|_| {
-                let miss = self.surface.jet::<0>(at, ABOVE).get(0, 0);
-                miss.is_some_and(|p| (p - self.from).length() <= tol)
-            })
+            normal.map(UnitVec3::as_vec).filter(|_| on_start(at))
         };
         Ok(normal.and_then(|n| {
             let t = n.cross(d);
@@ -557,26 +696,24 @@ fn above_zero(
     Ok(true)
 }
 
-/// Whether a section stays clear of the chord's line by `read`, its distance from the line and
-/// that by `tau` at 1, at [`GAUSS8`]'s nodes and at 0; `ends` where it ends on the line. `None`
-/// where a value is not finite.
-fn clear(read: &[(f64, f64)], ends: bool) -> Option<bool> {
-    let nodes = GAUSS8.iter().rev().map(|&(node, _)| node);
-    let taus = core::iter::once(1.0).chain(nodes).chain([0.0]);
-    let taus: Vec<f64> = taus.collect();
+/// Whether a section stays clear of the chord's line by `read`: by `tau`, from the foot at 1 back to
+/// the start at 0, its distance from the line and that by `tau`, twice where it crosses a line of its
+/// surface, its rate on either side of it; `end` how it ends at 1. `None` where a value is not finite.
+fn clear(read: &[(f64, f64, f64)], end: End) -> Option<bool> {
     // from the foot back: each cubic from the point nearer the start
-    for (k, (tau, at)) in taus.windows(2).zip(read.windows(2)).enumerate() {
-        let (&[far, near], &[(q1, v1), (q0, v0)]) = (tau, at) else {
+    for (k, at) in read.windows(2).enumerate() {
+        let &[(far, q1, v1), (near, q0, v0)] = at else {
             return None;
         };
         let third = (far - near) / 3.0;
-        let foot = ends && k == 0;
-        let q1 = if foot { 0.0 } else { q1 };
+        let end = if k == 0 { end } else { End::Seam };
+        let q1 = if end == End::Seam { q1 } else { 0.0 };
+        let v1 = if end == End::Limit { 0.0 } else { v1 };
         let cubic = [q0, q0 + v0 * third, q1 - v1 * third, q1];
         if !cubic.iter().all(|b| b.is_finite()) {
             return None;
         }
-        if !positive(cubic, foot, HALVED) {
+        if !positive(cubic, end, HALVED) {
             return Some(false);
         }
     }
@@ -584,14 +721,20 @@ fn clear(read: &[(f64, f64)], ends: bool) -> Option<bool> {
 }
 
 /// Whether the cubic of the Bernstein coefficients `b` stays above zero, but for its end where
-/// that is zero (`foot`).
-fn positive(b: [f64; 4], foot: bool, halved: usize) -> bool {
+/// that is zero: with its slope ([`End::Limit`]) or alone ([`End::Foot`]).
+fn positive(b: [f64; 4], end: End, halved: usize) -> bool {
     let [b0, b1, b2, b3] = b;
-    // before a zero end the cubic has the sign of the coefficient next to it
-    if b0 <= 0.0 || if foot { b2 <= 0.0 } else { b3 <= 0.0 } {
+    // before a zero end the cubic has the sign of the coefficient next to it that is not zero
+    // by the end's kind
+    let last = match end {
+        End::Seam => b3,
+        End::Foot => b2,
+        End::Limit => b1,
+    };
+    if b0 <= 0.0 || last <= 0.0 {
         return false;
     }
-    if b1 > 0.0 && b2 > 0.0 {
+    if b1 > 0.0 && (end == End::Limit || b2 > 0.0) {
         return true;
     }
     if halved == 0 {
@@ -601,7 +744,7 @@ fn positive(b: [f64; 4], foot: bool, halved: usize) -> bool {
     let (ab, bc, cd) = (mid(b0, b1), mid(b1, b2), mid(b2, b3));
     let (abc, bcd) = (mid(ab, bc), mid(bc, cd));
     let m = mid(abc, bcd);
-    positive([b0, ab, abc, m], false, halved - 1) && positive([m, bcd, cd, b3], foot, halved - 1)
+    positive([b0, ab, abc, m], End::Seam, halved - 1) && positive([m, bcd, cd, b3], end, halved - 1)
 }
 
 #[cfg(test)]
@@ -665,7 +808,10 @@ mod tests {
             seam: line(Point3::new(0.0, 3.0, 0.0)),
             span: [-5.0, 5.0],
             seed,
-            past: None,
+            on: [None; 2],
+            fin: Sense::Reversed,
+            vertex: None,
+            before: None,
         };
         let mm = Length::from_mm;
         Blend::new(
@@ -686,6 +832,45 @@ mod tests {
             .unwrap()
     }
 
+    /// Report 25210: a wall the edge stands a few thousandths or hundredths of a micron off, as a
+    /// fitted wall's edge does, still says whether the chord crosses it; one bulging over the chord is
+    /// crossed either way.
+    #[test]
+    fn an_edge_off_its_wall_is_still_read() {
+        let (mut free, stop) = (Budget::unlimited(), Stop::new());
+        for off in [0.0, 6.8e-6, 5e-5] {
+            for (bend, clear) in [(0.05, true), (-0.05, false)] {
+                // z over x: 0 at both ends, up by half of `bend` between them; the start `off` above
+                let net = [[0.0, 0.0], [0.5, bend], [1.0, 0.0]];
+                let net = net
+                    .iter()
+                    .flat_map(|&[x, z]| [-1.0, 1.0].map(|y| [x, y, z]));
+                let net = Net::new(3, 2, net.collect()).unwrap();
+                let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+                let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let wall = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+                let leg = Leg {
+                    surface: &wall,
+                    from: Vec3::new(0.0, 0.0, off),
+                    uv: Point2::new(1.0, 0.5),
+                    off: 0,
+                };
+                // the chord comes to the foot from above the wall's own line, by a hundredth in one
+                let across = Vec3::new(-0.01, 0.0, 1.0);
+                let got = leg.stays(
+                    (leg.from, Vec3::Y),
+                    across,
+                    Vec3::new(1.0, 0.0, 0.0),
+                    End::Foot,
+                    5e-6,
+                    &mut free,
+                    &stop,
+                );
+                assert_eq!(got.unwrap(), Some(clear), "{off} {bend}");
+            }
+        }
+    }
+
     /// The leg the chord comes out through is the one named. The chord runs from `(0, -1)` in
     /// `(y, z)`. To a foot at `(4, 0)` on a level face it stands at -0.75 at `y = 1`: the sheet
     /// rolled off is at `-4 (4/9)` = -1.78 there with its control at -4, and at -0.44 with it at
@@ -703,7 +888,7 @@ mod tests {
                 rolled_off,
             })
         };
-        assert_eq!(crossing(&deep, on), named(true));
+        assert_eq!(crossing(&deep, on), named(1));
         let shallow = led(sheet(0.0, [0.0, -1.0, 0.0, 0.0]), near, level());
         assert_eq!(crossing(&shallow, on), None);
         let past = led(
@@ -712,7 +897,7 @@ mod tests {
             sheet(3.0, [0.0, 0.0, -4.0, 0.0]),
         );
         let foot = Point2::new((T + 5.0) / 10.0, 0.98);
-        assert_eq!(crossing(&past, foot), named(false));
+        assert_eq!(crossing(&past, foot), named(0));
     }
 
     /// The sheet over `x` in `[-5, 5]` with `y = 3 v` whose section in `z` is the cubic spline with
@@ -742,7 +927,7 @@ mod tests {
         let deep = led(dipping(0.019, -3.0), near, level());
         let named = ChordCrossing {
             support: 0,
-            rolled_off: true,
+            rolled_off: 1,
         };
         assert_eq!(crossing(&deep, on), Some(named));
         let shallow = led(dipping(0.019, -1.0), near, level());
@@ -754,7 +939,7 @@ mod tests {
     fn started(surface: &Surface, uv: Point2, on: Vec3) -> (Vec3, Vec3, Option<bool>) {
         let from = Vec3::ZERO;
         let leg = Leg {
-            off: false,
+            off: 0,
             surface,
             from,
             uv,
@@ -763,8 +948,8 @@ mod tests {
         let (mut free, stop) = (Budget::unlimited(), Stop::new());
         let e = surface.jet::<0>(uv, ABOVE).get(0, 0).unwrap();
         let last = Point2::new(uv.x, 0.1 * uv.y);
-        let slope = leg.leaving(d, e, last, 1e-6, &mut free, &stop);
-        let stays = leg.stays((from, d), up, on, false, 1e-6, &mut free, &stop);
+        let slope = leg.leaving(d, e, (last, GAUSS8[0].0), 1e-6, &mut free, &stop);
+        let stays = leg.stays((from, d), up, on, End::Seam, 1e-6, &mut free, &stop);
         (slope.unwrap().unwrap(), e, stays.unwrap())
     }
 
@@ -878,13 +1063,20 @@ mod tests {
         assert!(net.boundary_collapsed(Boundary::VMin, 0.0).unwrap());
         let half = core::f64::consts::FRAC_1_SQRT_2;
         let leg = Leg {
-            off: false,
+            off: 0,
             surface: &Surface::Nurbs(Arc::new(net)),
             from: Vec3::new(0.0, 0.0, 1.0),
             uv: Point2::new(0.0, 1.0),
         };
         let (d, e) = (Vec3::new(half, 0.0, half), Vec3::new(0.0, 1.0, 0.0));
-        leg.leaving(d, e, Point2::new(0.5, 0.02), 1e-6, budget, stop)
+        leg.leaving(
+            d,
+            e,
+            (Point2::new(0.5, 0.02), GAUSS8[0].0),
+            1e-6,
+            budget,
+            stop,
+        )
     }
 
     /// The fan is the plane `z = 1` and leaves its pole along `y`. With its side drawn out by one
@@ -924,14 +1116,14 @@ mod tests {
         assert!(net.pole_normals(Boundary::VMin).is_err());
         let half = core::f64::consts::FRAC_1_SQRT_2;
         let leg = Leg {
-            off: false,
+            off: 0,
             surface: &Surface::Nurbs(Arc::new(net)),
             from: Vec3::new(0.0, 0.0, 10.0),
             uv: Point2::new(0.0, 1.0),
         };
         let (d, e) = (Vec3::new(half, 0.0, half), Vec3::new(0.0, 1.0, 0.0));
         let (mut free, last) = (Budget::unlimited(), Point2::new(0.5, 0.02));
-        let slope = leg.leaving(d, e, last, 1e-6, &mut free, &Stop::new());
+        let slope = leg.leaving(d, e, (last, GAUSS8[0].0), 1e-6, &mut free, &Stop::new());
         let slope = slope.unwrap().unwrap();
         assert!((slope - e).length() < 1e-9, "{slope:?}");
     }
@@ -956,7 +1148,7 @@ mod tests {
                 };
                 assert_eq!(net.pole_normals(Boundary::VMin).is_ok(), ulps == 0.0);
                 let leg = Leg {
-                    off: false,
+                    off: 0,
                     surface: &sheet,
                     from: Vec3::new(0.0, 0.0, 10.0),
                     uv: Point2::new(0.75, 0.5),
@@ -964,7 +1156,8 @@ mod tests {
                 let (e, last) = (Vec3::new(0.0, 1.5, 0.0), Point2::new(0.75, 0.02));
                 for speed in SPEEDS {
                     let (d, mut free) = (Vec3::new(speed, 0.0, 0.0), Budget::unlimited());
-                    let slope = leg.leaving(d, e, last, 1e-6, &mut free, &Stop::new());
+                    let slope =
+                        leg.leaving(d, e, (last, GAUSS8[0].0), 1e-6, &mut free, &Stop::new());
                     let slope = slope.unwrap();
                     assert_eq!(slope.is_some(), read, "{k} {ulps} {speed}: {slope:?}");
                     if let Some(slope) = slope {
@@ -987,7 +1180,7 @@ mod tests {
         for (k, read) in [(36.0, false), (1e-9, true)] {
             let sheet = sharp(k);
             let leg = Leg {
-                off: false,
+                off: 0,
                 surface: &sheet,
                 from: Vec3::ZERO,
                 uv: Point2::new(0.75, 1.0),
@@ -995,7 +1188,7 @@ mod tests {
             let (e, last) = (Vec3::new(0.0, 3.0, 0.0), Point2::new(0.75, first));
             for speed in SPEEDS {
                 let (d, mut free) = (Vec3::new(speed, 0.0, 0.0), Budget::unlimited());
-                let slope = leg.leaving(d, e, last, 1e-6, &mut free, &Stop::new());
+                let slope = leg.leaving(d, e, (last, GAUSS8[0].0), 1e-6, &mut free, &Stop::new());
                 let slope = slope.unwrap();
                 assert_eq!(slope.is_some(), read, "{k} {speed}: {slope:?}");
             }
@@ -1066,13 +1259,15 @@ mod tests {
                     let near = Point3::ORIGIN + pole + e * 0.02;
                     let last = s.invert(near, None, None, free, &stop);
                     let leg = Leg {
-                        off: false,
+                        off: 0,
                         surface: &s,
                         from: pole,
                         uv: at.unwrap().foot().at,
                     };
                     let last = last.unwrap().foot().at;
-                    let slope = leg.leaving(d, e, last, 1e-6, free, &stop).unwrap();
+                    let slope = leg
+                        .leaving(d, e, (last, GAUSS8[0].0), 1e-6, free, &stop)
+                        .unwrap();
                     let slope = slope.unwrap_or_else(|| panic!("{what}: no slope"));
                     let want = Vec3::new(0.0, e.dot(e) / e.y, 0.0);
                     assert!((slope - want).length() < 1e-7, "{what}: {slope:?} {want:?}");
@@ -1143,7 +1338,7 @@ mod tests {
                     let at = s.invert(Point3::ORIGIN + foot, None, None, free, &stop);
                     let uv = at.unwrap().foot().at;
                     let leg = Leg {
-                        off: false,
+                        off: 0,
                         surface: s,
                         from: c,
                         uv,
@@ -1151,15 +1346,55 @@ mod tests {
                     let e = foot - c;
                     let last = s.invert(Point3::ORIGIN + c + e * 0.02, None, None, free, &stop);
                     let last = last.unwrap().foot().at;
-                    let slope = leg.leaving(d, e, last, 1e-6, free, &stop).unwrap();
+                    let slope = leg
+                        .leaving(d, e, (last, GAUSS8[0].0), 1e-6, free, &stop)
+                        .unwrap();
                     let want = Vec3::new(0.0, e.dot(e) / e.y, 0.0);
                     let slope = slope.unwrap_or_else(|| panic!("{what}: no slope"));
                     assert!((slope - want).length() < 1e-7, "{what}: {slope:?} {want:?}");
                     let across = d.cross(c * 1.1 - foot);
                     let across = across * (c - foot).dot(across).signum();
-                    let stays = leg.stays((c, d), across, foot, true, 1e-6, free, &stop);
+                    let stays = leg.stays((c, d), across, foot, End::Foot, 1e-6, free, &stop);
                     assert_eq!(stays, Ok(Some(true)), "{what}");
                 }
+            }
+        }
+    }
+
+    /// The section of a ball of radius 10 on its net past the net's pole, from a point `back` short of
+    /// it to one a tenth of a radian on, `beside` it by that angle: its arc is 1 long, however far the
+    /// parameters jump on the way. Read along the parameters alone it came out as another length, or
+    /// none.
+    #[test]
+    fn a_section_past_a_pole_has_its_own_length() {
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let ball = crate::Sphere::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap();
+        let ball = Surface::Sphere(ball);
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let net = Surface::Nurbs(Arc::new(ball.to_nurbs(&over).unwrap()));
+        let free = &mut Budget::unlimited();
+        let stop = Stop::new();
+        for back in [0.005, 0.017_453_3, 0.05, 0.09] {
+            for beside in [0.0, 1e-9, 1e-6, 1e-4, 1e-3, 3e-3, 0.01, 0.03] {
+                let (sin, cos) = (fmath::sin(beside), fmath::cos(beside));
+                // the great circle through the pole's direction leant by `beside` about y
+                let up = Vec3::new(sin, 0.0, cos);
+                let on = |a: f64| up * (10.0 * fmath::cos(a)) + Vec3::Y * (10.0 * fmath::sin(a));
+                let (c, foot) = (on(-back), on(0.1 - back));
+                let d = Vec3::new(cos, 0.0, -sin);
+                let at = net.invert(Point3::ORIGIN + foot, None, None, free, &stop);
+                let got =
+                    alone(|w| super::super::section_arc(&net, c, d, c, at.unwrap().foot().at, w));
+                let off = got.map(|l| l - 1.0);
+                assert!(
+                    off.is_some_and(|x| x.abs() < 1e-9),
+                    "{back} {beside}: {off:?}"
+                );
             }
         }
     }
@@ -1215,18 +1450,21 @@ mod tests {
     /// its ends, touching it, and ending at zero from above and from below.
     #[test]
     fn a_cubic_is_read_between_its_ends() {
-        assert!(positive([1.0, 1.0, 1.0, 1.0], false, 20));
+        assert!(positive([1.0, 1.0, 1.0, 1.0], End::Seam, 20));
         // its middle is (1 - 3 + 3 (-1) + 1) / 8 < 0
-        assert!(!positive([1.0, -1.0, -1.0, 1.0], false, 20));
+        assert!(!positive([1.0, -1.0, -1.0, 1.0], End::Seam, 20));
         // its middle is (1 - 0.3 - 0.3 + 1) / 8 > 0, its inner coefficients below zero
-        assert!(positive([1.0, -0.1, -0.1, 1.0], false, 20));
+        assert!(positive([1.0, -0.1, -0.1, 1.0], End::Seam, 20));
         // 3 (1 - 2 t)^2: a double zero at the middle
-        assert!(!positive([3.0, -1.0, -1.0, 3.0], false, 20));
-        assert!(positive([1.0, 1.0, 0.1, 0.0], true, 20));
-        assert!(!positive([1.0, 1.0, -0.1, 0.0], true, 20));
-        assert!(!positive([1.0, 1.0, 0.0, 0.0], true, 20));
+        assert!(!positive([3.0, -1.0, -1.0, 3.0], End::Seam, 20));
+        assert!(positive([1.0, 1.0, 0.1, 0.0], End::Foot, 20));
+        assert!(!positive([1.0, 1.0, -0.1, 0.0], End::Foot, 20));
+        assert!(!positive([1.0, 1.0, 0.0, 0.0], End::Foot, 20));
+        // (1 - t)^2: runs along zero at its end
+        assert!(positive([1.0, 1.0 / 3.0, 0.0, 0.0], End::Limit, 20));
+        assert!(!positive([1.0, -0.1, 0.0, 0.0], End::Limit, 20));
         // dips and comes back above zero before the zero end
-        assert!(!positive([1.0, -2.0, 0.5, 0.0], true, 20));
+        assert!(!positive([1.0, -2.0, 0.5, 0.0], End::Foot, 20));
     }
 
     /// Quadratics by their coefficients: `1 - 3 t (1 - t)` is 1/4 at its least with a coefficient

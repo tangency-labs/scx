@@ -39,7 +39,10 @@
 //! points of the answer, and the curves are cut at them. Two cylinders of one radius whose
 //! axes meet are the plainest case: the planes bisect the axes, the conics are ellipses.
 //!
-//! The pair is a Miller-Goldman one when moving `b`'s axis onto `a`'s point nearest it and
+//! Two cylinders are one only where their branches cross in space, decided by
+//! [`super::crossing`], which gives the section of every other pair of nearly equal cylinders.
+//!
+//! Any other pair is a Miller-Goldman one when moving `b`'s axis onto `a`'s point nearest it and
 //! changing its size to the sphere's moves no point by more than the tolerance (the axes'
 //! distance plus the spheres' radii apart); past it the pair is [`Closed::General`], so the
 //! general path sees the near case. So is a pair whose sections hold a tangent piece or a
@@ -68,6 +71,7 @@ use scx_surface::{Closed, Surface};
 use super::Contact::{Tangent, Transversal};
 use super::clip::{Clip, Raw, Shape};
 use super::coaxial::{Depth, Form, Meet, Revolution, circles};
+use super::crossing;
 use super::section::{self, Found};
 use super::{Intersection, ThinLens};
 
@@ -91,7 +95,7 @@ pub(super) fn pair(
         return answer;
     }
     if let Some(answer) = parallel_walls(ra, rb, clip, tol) {
-        if matches!(answer, Closed::General) {
+        if matches!(answer, Closed::General) || lens == ThinLens::Closing {
             return equal_slopes((a, ae), [ra, rb], clip, tol);
         }
         return answer;
@@ -116,6 +120,7 @@ pub(super) fn pair(
                 }
             })
         }
+        (Surface::Cylinder(_), Surface::Cylinder(_)) => cylinders((a, ae), [ra, rb], clip, tol),
         (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
             match miller_goldman((a, ae), [ra, rb], clip, tol) {
                 // A cone and a cylinder sharing a generator (PF1996). perf: a few dot
@@ -742,6 +747,55 @@ fn inscribed(rev: &Revolution, o: Point3) -> Option<(f64, Polar)> {
     }
 }
 
+/// Two cylinders whose axes are not parallel: where the bisecting planes' ellipses are proved
+/// within the tolerance of the section ([`crossing::Pair::node`]), those, crossing in two nodes,
+/// else the section itself ([`crossing`]). Decided by where the branches run, not by how near the
+/// two are to equal: radii `1e-7` apart on axes `3.4e-4` rad apart pass each other 0.08 mm apart,
+/// and cut as if they crossed a face there had two sides (PF7179). Pairs that are not nearly equal
+/// ([`crossing::Pair::of`]) are the general method's.
+fn cylinders(
+    (a, ae): (&Surface, &Extent2d),
+    [ra, rb]: [&Revolution; 2],
+    clip: &Clip<'_>,
+    tol: f64,
+) -> Closed<Intersection> {
+    let Some(pair) = crossing::Pair::of(ra, rb, tol) else {
+        return Closed::General;
+    };
+    // Owed: the lobes of a node at one side alone. The section's proof has no rate at a node, and
+    // `nodal`'s near tee takes the radii's difference only well past the opening. Read as two
+    // nodes, the pair builds where the other neck is short beside what it bounds, and is refused
+    // on nearly one axis. Nothing bounds how far these ellipses stand from the section.
+    if pair.touches(tol) {
+        return miller_goldman((a, ae), [ra, rb], clip, tol);
+    }
+    let Some(near) = pair.node(tol) else {
+        return crossing::section(&pair, clip, tol).unwrap_or(Closed::General);
+    };
+    let mut answer = miller_goldman((a, ae), [ra, rb], clip, tol);
+    if near > 0.0
+        && let Closed::Solved(Intersection::Pieces { curves, .. }) = &mut answer
+    {
+        for k in curves {
+            k.near = Length::from_mm(near);
+            // Read off the ellipse as it is written, whatever its plane, centre and frame were
+            // rounded by. A point of the ideal one is on one wall with `|y'| = |y|`, so `d` and the
+            // radii's difference at most off the other: rounds of 15 whose axes a rounding parts by
+            // `8e-14`, 0.46 rad apart, have branches `2.3e-6` from ellipses on both walls to `1e-12`.
+            let off = |w: &Revolution, r: f64| {
+                scx_surface::conic_off_wall(&k.curve, (w.axes.o, w.axes.z), Length::from_mm(r))
+            };
+            k.on_surfaces = match (ra.form, rb.form) {
+                (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) => {
+                    off(ra, r1).zip(off(rb, r2)).map(|(a, b)| a.max(b))
+                }
+                _ => None,
+            };
+        }
+    }
+    answer
+}
+
 /// Two cylinders or cones sharing an inscribed sphere within the tolerance: `a`'s sections
 /// by the planes `L_a = +- L_b`, cut at the branch points.
 fn miller_goldman(
@@ -809,15 +863,7 @@ fn miller_goldman(
         let n = m / ml;
         let p0 = o - n * (h / ml);
         let solved = match a {
-            Surface::Cylinder(k) => section::cylinder(
-                k,
-                ae,
-                n,
-                p0,
-                [f64::NEG_INFINITY, f64::INFINITY],
-                tol,
-                &mut found,
-            ),
+            Surface::Cylinder(k) => section::cylinder_exact(k, ae, n, p0, tol, &mut found),
             Surface::Cone(k) => section::cone(k, ae, n, p0, tol, &mut found),
             _ => None,
         };

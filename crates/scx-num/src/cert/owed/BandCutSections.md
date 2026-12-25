@@ -8,6 +8,9 @@ edge (or along the smooth chain of asked edges beyond its end), cuts the part, u
 size keeping material at each cutting section is found by halving and 40 bisections of the
 size, least over them. Sampled: a bridge narrower than a step between two sections is not
 seen (the blend is built and cuts the part), and a section's middle on a thin web counts as
-kept, as the pin's. Owed: the band's region bounded in closed form along each span of the
+kept, as the pin's. A section whose ball's foot lies past a pole (on a net, past a side that is
+one point, row `PF7787`) is not judged: a cut whose only sections land there is not seen. The
+test of a cut beside a pole (a bridge over a slot) does not cover that, nor does it ask that
+the bridge builds at the size that leaves it whole, only that it is not refused as too large. Owed: the band's region bounded in closed form along each span of the
 edge (the section swept between stations, its rails' certified bound), proved to meet the
 part's material or not, and the cutting size solved where the section first touches it.

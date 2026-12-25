@@ -11,7 +11,8 @@ use core::fmt;
 
 use scx_bodyq::BodyqError;
 use scx_brep::{
-    Absent, EdgeId, Entity, FaceId, FinishCause, PcurveWriteError, ReverseError, TableFull,
+    Absent, EdgeId, Entity, FaceId, FinishCause, OpenError, PcurveWriteError, ReverseError,
+    TableFull,
 };
 use scx_curve::CurveError;
 use scx_make::{EditableError, MakeError};
@@ -178,7 +179,7 @@ pub enum LocalDefect {
     /// A face's pcurves could not be written.
     Pcurves(PcurveWriteError),
     /// A sphere face taken to be run on over the flats that cut it off, whose cap could not be
-    /// written ([`crate::cap_run_on`]).
+    /// written ([`crate::ball_run_on`]).
     Cap {
         /// The sphere face.
         face: FaceId,
@@ -401,6 +402,15 @@ impl From<TableFull> for LocalError {
     }
 }
 
+impl From<OpenError> for LocalError {
+    fn from(e: OpenError) -> Self {
+        match e {
+            OpenError::Full(e) => e.into(),
+            OpenError::Absent(e) => e.into(),
+        }
+    }
+}
+
 impl From<Absent> for LocalError {
     fn from(e: Absent) -> Self {
         Self::Defect(LocalDefect::Absent(e))
@@ -616,6 +626,9 @@ impl fmt::Display for DomeUnsupported {
                 f,
                 "the outline's star shape was not decided on an edge within {limit} subdivisions"
             ),
+            Self::WeightRange { .. } => f.write_str(
+                "the outline's curves have weights too far apart to be written as one curve",
+            ),
         }
     }
 }
@@ -655,11 +668,15 @@ impl fmt::Display for MoveRefusal {
             Self::Separates { .. } => {
                 f.write_str("the move would cut the body into separate pieces")
             }
+            Self::NoSolid { .. } => f.write_str("the move leaves no solid"),
             Self::Touches { .. } => f.write_str("the move would leave the body touching itself"),
             Self::PassesAsNet { .. } => f.write_str(
                 "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and reading \
                  such a face as the analytic surface it is is turned off",
             ),
+            Self::PassesThrough { .. } => {
+                f.write_str("the move would take a face through another face of the body")
+            }
             Self::PassesEnd { .. } => f.write_str(
                 "the move takes the face past the end of a wall beside it: a hole's floor, a shelf or \
                  a boss's foot or top; move it less far, or remove the hole, step or boss first",

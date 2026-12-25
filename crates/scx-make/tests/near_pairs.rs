@@ -116,6 +116,46 @@ fn a_tube_coped_round_another_is_its_gap_away() {
     }
 }
 
+/// A tube of radius 20 or 12 coped round one of radius 20 with a gap of 2 or 0.01 (row PF8277): its walls reach past
+/// the rim into the other tube, and at the small gap their cells there took more than SolidCraft's whole work limit. In
+/// the frame's axes and in ones square to none. They took at most 4 300 units in the frame's when this was written.
+#[test]
+fn a_tube_coped_close_round_another_is_its_gap_away() {
+    let sevenths = |p: [f64; 3]| p.map(|x| x / 7.0);
+    let tube = |base: [f64; 3], axis: [f64; 3], r: f64, len: f64| {
+        let before = [0, 1, 2].map(|i| base[i] - axis[i]);
+        let bore = cyl(before, axis, r - 3.0, len + 2.0);
+        cut(&cyl(base, axis, r, len), &bore)
+    };
+    for (x, y) in [
+        ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        (sevenths([2.0, 3.0, 6.0]), sevenths([3.0, -6.0, 2.0])),
+    ] {
+        let across = tube(x.map(|c| -200.0 * c), x, 20.0, 400.0);
+        for r in [20.0, 12.0] {
+            let into = tube([0.0; 3], y, r, 100.0);
+            for gap in [2.0, 0.01] {
+                let coped = cut(&into, &cyl(x.map(|c| -100.0 * c), x, 20.0 + gap, 200.0));
+                let what = format!("a tube of radius {r} coped {gap} off, across {x:?}");
+                both(&across, &coped, gap, 1e-6, 20_000, &what);
+            }
+        }
+    }
+}
+
+/// A rod of radius 5 square to a bore of radius 20 and inside it, from 2 to 10 off the bore's axis: nearest where the far
+/// end's rim is 5 aside of the axis, `sqrt(10^2 + 5^2)` from it.
+#[test]
+fn a_rod_across_a_bore_is_nearest_at_its_rim() {
+    let hub = cut(
+        &cyl([-50.0, 0.0, 0.0], [1.0, 0.0, 0.0], 30.0, 100.0),
+        &cyl([-51.0, 0.0, 0.0], [1.0, 0.0, 0.0], 20.0, 102.0),
+    );
+    let rod = cyl([0.0, 2.0, 0.0], [0.0, 1.0, 0.0], 5.0, 8.0);
+    let want = 20.0 - 125.0_f64.sqrt();
+    both(&hub, &rod, want, 1e-12, TEE_WORK, "a rod across a bore");
+}
+
 /// Coped with no gap: the end lies on the tube.
 #[test]
 fn a_tube_coped_onto_another_touches_it() {

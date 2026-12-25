@@ -185,8 +185,9 @@ fn a_crossing_s_certificate_is_within_the_callers_bound_in_any_box() {
 fn a_tube_and_a_cylinder_beside_it_are_in_closed_form() {
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
     let within = Length::from_mm(6.25e-7);
-    assert!(in_closed_form(&tube(), &boss(), res, within));
-    assert!(in_closed_form(&boss(), &tube(), res, within));
+    let all = bx(0.0, 0.0, 1.0, 1.0);
+    assert!(in_closed_form(&tube(), &all, &boss(), &all, res, within));
+    assert!(in_closed_form(&boss(), &all, &tube(), &all, res, within));
     let drum = Surface::Cylinder(
         Cylinder::new(
             Frame::new(
@@ -200,7 +201,7 @@ fn a_tube_and_a_cylinder_beside_it_are_in_closed_form() {
         )
         .unwrap(),
     );
-    assert!(!in_closed_form(&tube(), &drum, res, within));
+    assert!(!in_closed_form(&tube(), &all, &drum, &all, res, within));
     let top = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
-    assert!(!in_closed_form(&tube(), &top, res, within));
+    assert!(!in_closed_form(&tube(), &all, &top, &all, res, within));
 }

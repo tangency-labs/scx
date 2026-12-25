@@ -20,9 +20,8 @@ use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
-use scx_nurbs::Approach;
 use scx_surface::Surface;
-use scx_surface::blend::{Blend, RailSpan, Spine, Support, rail_curve_closed};
+use scx_surface::blend::{Blend, Piece, RailSpan, RolledOff, Spine, Support, rail_curve_closed};
 
 use crate::TraceError;
 use crate::chain::curve_of;
@@ -35,7 +34,8 @@ pub(crate) struct JoinedRun {
     /// The spine joined across the group's links (the run's own once marched).
     pub(crate) spine: Spine,
     /// Per link after the first, in order: `(joint, at, scale)`, the link's own parameter
-    /// `u` read at spine parameter `joint + (u - at) / scale`.
+    /// `u` read at spine parameter `joint + (u - at) / scale`. Its edge's two ends read at the
+    /// joint and at the spine's end of its piece.
     maps: Vec<(f64, f64, f64)>,
 }
 
@@ -52,12 +52,14 @@ impl JoinedRun {
 
 /// `first`'s run marched on past its end `end` (0 its start) along the spine joined across
 /// `links` in order (each across the vertex the one before ends at), to spine parameter
-/// `to`'s first (the module docs). The joined run may run on past that end ([`super::past_end`])
+/// `to`'s first (the module docs). `last` is the last link's own run and its end away from the
+/// group. The joined run may run on past that end ([`super::past_end`])
 /// as far as `to`'s second, the last link's own run's limit read on the joined spine (row
-/// PF2544), as its own run may past its own end. `None` where the group is not one smooth spine
+/// PF2544), as its own run may past its own end. Each link's stretch is led as the link's own
+/// run is ([`led_along`]): `links` gives each one's supports, in `first`'s order. `None` where the group is not one smooth spine
 /// ([`super::join_link`]), `first` is a closed form's run, closes at an end, or is on a
-/// spine joined already, or the march does not reach `to`: its faces are then built each on its
-/// own net, as before.
+/// spine joined at that end to other pieces than the group's, or the march does not reach `to`:
+/// its faces are then built each on its own net, as before.
 ///
 /// # Errors
 ///
@@ -67,14 +69,15 @@ pub(crate) fn joined_run(
     body: &Brep,
     first: &Run,
     end: usize,
-    links: &[EdgeId],
+    links: &[(EdgeId, [&Support; 2])],
+    last: (&Run, usize),
     to: impl Fn(&JoinedRun) -> Option<(f64, f64)>,
     size: f64,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<JoinedRun>, TraceError> {
-    match march_joined(body, first, end, links, to, size, tol, budget, stop) {
+    match march_joined(body, first, end, links, last, to, size, tol, budget, stop) {
         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
         Err(_) => Ok(None),
         ok => ok,
@@ -86,7 +89,8 @@ fn march_joined(
     body: &Brep,
     first: &Run,
     end: usize,
-    links: &[EdgeId],
+    links: &[(EdgeId, [&Support; 2])],
+    last: (&Run, usize),
     to: impl Fn(&JoinedRun) -> Option<(f64, f64)>,
     size: f64,
     tol: f64,
@@ -94,24 +98,33 @@ fn march_joined(
     stop: &Stop,
 ) -> Result<Option<JoinedRun>, TraceError> {
     let e = first.sole();
-    if first.closed.is_some()
-        || first.closes.iter().any(Option::is_some)
-        || !first.blend.spine().is_single()
-    {
+    if first.closed.is_some() || first.closes.iter().any(Option::is_some) {
         return Ok(None);
     }
-    let (Some(from), Some(last)) = (first.spans.first(), first.spans.last()) else {
+    let (Some(from), Some(until)) = (first.spans.first(), first.spans.last()) else {
         return Ok(None);
     };
     let (_, edge_t) = curve_of(body, e)?;
     // the spine joined across the links, each from the far end of the one before
-    let mut spine = Spine::from(first.blend.spine().own().clone());
+    // (row PF7073: a first run already traced on past an end, along the next link's edge to the
+    // section their join holds ([`super::spine_past`]): what is joined at its other end stays,
+    // and at this end the links are joined anew, which must give the pieces it was traced on)
+    let held = first.blend.spine();
+    let (before, after) = if end == 1 {
+        (held.before().to_vec(), Vec::new())
+    } else {
+        (Vec::new(), held.after().to_vec())
+    };
+    let Ok(mut spine) = Spine::from_pieces(held.own().clone(), before, after) else {
+        return Ok(None);
+    };
     let (mut link, mut at_end) = (e, end);
     let mut joint = if end == 0 { edge_t[0] } else { edge_t[1] };
     let mut maps = Vec::with_capacity(links.len());
     // the faces whose own seam a joint is on (row PF2703): the rails cross it there
     let mut at_seam = [false; 2];
-    for &next in links {
+    let mut on_rim = first.rim;
+    for &(next, _) in links {
         let shared = body
             .edge(link)
             .ok_or(TraceError::NoEdge { edge: link })?
@@ -119,8 +132,17 @@ fn march_joined(
             .get(at_end)
             .copied()
             .ok_or(TraceError::NoEdge { edge: link })?;
+        // row PF5548: a chamfer held from the edge runs on along each link's own meeting
+        let rim = match first.blend.size() {
+            scx_surface::blend::Size::Chords([a, b]) if first.on_meeting => {
+                super::next_rim(body, next, a.mm().max(b.mm()), budget, stop)?
+            }
+            _ => None,
+        };
+        on_rim = on_rim.or_else(|| rim.is_some().then_some(Owed::RimBetween));
+        let rim = rim.as_ref();
         let Some((joined, far)) =
-            join_link(body, link, &spine, joint, shared, end == 1, next, size)?
+            join_link(body, link, &spine, joint, shared, end == 1, next, rim, size)?
         else {
             return Ok(None);
         };
@@ -132,14 +154,66 @@ fn march_joined(
         let Some(p) = piece else {
             return Ok(None);
         };
-        maps.push((p.joint, p.at, p.scale));
+        // the link's own ends are the joint and the piece's far end, also where the piece was cut
+        // at a knot beside one ([`super::join_link`]): read by the cut's own map such an end
+        // came out as far past the spine's, and the face with it (row PF6732)
+        let (_, [na, nb]) = curve_of(body, next)?;
+        let edge = body.edge(next).ok_or(TraceError::NoEdge { edge: next })?;
+        let [near, off] = if edge.start().id() == shared {
+            [na, nb]
+        } else {
+            [nb, na]
+        };
+        let scale = if near == p.at && p.t(off) == far {
+            p.scale
+        } else {
+            (off - near) / (far - p.joint)
+        };
+        maps.push((p.joint, near, scale));
         for (slot, f) in at_seam.iter_mut().zip(first.faces) {
             *slot |= on_own_seam(body, shared, f);
         }
         // the next join is at the far end of this link, the end away from the vertex shared
-        let edge = body.edge(next).ok_or(TraceError::NoEdge { edge: next })?;
         at_end = usize::from(edge.start().id() == shared);
         (spine, link, joint) = (joined, next, far);
+    }
+    let (ran_on, joined) = if end == 1 {
+        (held.after(), spine.after())
+    } else {
+        (held.before(), spine.before())
+    };
+    if !joined.starts_with(ran_on) {
+        return Ok(None);
+    }
+    // the last link's run may itself be traced on past its far end, to the section its join
+    // with the link beyond holds: the group's spine runs on along the same pieces, read on the
+    // joined spine through that link's map
+    let (last, far) = last;
+    let beyond = if far == 1 {
+        last.blend.spine().after()
+    } else {
+        last.blend.spine().before()
+    };
+    if let (Some(&(joint, at, scale)), false) = (maps.last(), beyond.is_empty()) {
+        let on = beyond.iter().map(|p| Piece {
+            curve: p.curve.clone(),
+            joint: joint + (p.joint - at) / scale,
+            at: p.at,
+            scale: p.scale * scale,
+            gap: p.gap,
+        });
+        let (mut before, mut after) = (spine.before().to_vec(), spine.after().to_vec());
+        if end == 1 {
+            after.extend(on);
+        } else {
+            before.extend(on);
+        }
+        let Ok(whole) = Spine::from_pieces(spine.own().clone(), before, after) else {
+            return Ok(None);
+        };
+        spine = whole;
+        // the pieces beyond may run on the meeting of an edge that is no link here
+        on_rim = on_rim.or(last.rim);
     }
     let mut out = JoinedRun {
         run: first.clone(),
@@ -153,7 +227,7 @@ fn march_joined(
     let (t0, span) = if end == 0 {
         (from.t()[0], *from)
     } else {
-        (last.t()[1], *last)
+        (until.t()[1], *until)
     };
     if !((limit - t0) * dir > 0.0) {
         return Ok(None);
@@ -195,13 +269,23 @@ fn march_joined(
         *slot = Some((axis, l));
     }
     let at_seam = unrolled.iter().any(Option::is_some);
+    let each = supports.iter_mut().zip(first.blend.supports()).enumerate();
+    for (j, (s, own)) in each {
+        let later: Vec<_> = (out.maps.iter().copied())
+            .zip(links.iter().filter_map(|(_, x)| x.get(j)))
+            .map(|(map, x)| (map, x.leads()))
+            .collect();
+        let leads = led_along(own.leads(), &later, end == 1);
+        *s = s.clone().led_only_by(leads);
+    }
     let blend = Blend::new(
         supports,
         spine,
         first.blend.size().clone(),
         first.blend.section(),
     )
-    .map_err(|cause| TraceError::Blend { cause })?;
+    .map_err(|cause| TraceError::Blend { cause })?
+    .narrowing_as(&first.blend);
     // a support unrolled across its seam is no longer the face's surface ruled past its domain
     let mut ruled = first.ruled;
     let mut continued = first.continued;
@@ -223,6 +307,8 @@ fn march_joined(
         vanish: [None, None],
         zeros: [None, None],
         runs_out: [false; 2],
+        extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
+        proved: [None, None],
         settles: false,
         past: [true, true],
         unrolled,
@@ -236,7 +322,16 @@ fn march_joined(
             .or_else(|| at_seam.then_some(Owed::TraceAtSeam)),
         exits: first.exits,
         exit_past_end: first.exit_past_end,
+        to_crossing: [0.0; 2],
+        fold: first.fold,
+        rim: on_rim,
+        on_meeting: first.on_meeting,
         proofs: first.proofs,
+        grown: None,
+        flat_past: [[None; 2]; 2],
+        planned: None,
+        far_edge: [None; 2],
+        free_end: false,
         creased: None,
     };
     // each rail's control at the span's end the march leaves from
@@ -250,7 +345,7 @@ fn march_joined(
         .map_err(|cause| TraceError::Station { edge: e, cause })?;
     budget.charge(1)?;
     let k0 = tracer
-        .rail_knot(&station, Approach::Above)
+        .first_knot(&station, dir)
         .map_err(|cause| TraceError::Rail { edge: e, cause })?;
     tracer.held_before(&first.spans, &k0, dir, budget)?;
     let leg = tracer.march(&k0, dir, limit, None, false, budget, stop)?;
@@ -292,7 +387,8 @@ fn march_joined(
         tracer.blend.size().clone(),
         tracer.blend.section(),
     )
-    .map_err(|cause| TraceError::Blend { cause })?;
+    .map_err(|cause| TraceError::Blend { cause })?
+    .narrowing_as(&tracer.blend);
     // a leg that winds past the copies its support is unrolled into is off the face there
     // (row PF7289): the group is kept apart
     if !on_copies(body, &blend, run, (end, limit), tol, budget)? {
@@ -306,21 +402,107 @@ fn march_joined(
             limit
         };
     }
+    let wedge_unkept = run.wedge_unkept || tracer.sides.unkept(&spans);
     out.run = Run {
         blend,
         spans,
         joints,
         lims,
+        // the joined spine's parameter is not the member's: its run on keeps these limits
+        room: run.room.map(|r| super::room::Room { caps: lims, ..r }),
         // the group's face is its net: no closed form is read off the joined spine
         exact: None,
         sampled: tracer.sampled,
+        // the first link may keep its edge's curve where a later one runs on its faces' meeting
+        rim: tracer.rim,
         // row PF2811: a run's stations are on its own spine, not the joined one
         stations: Vec::new(),
         contacts: Vec::new(),
         valleys: valleys_on(run, &leg, end),
+        wedge_unkept,
         ..run.clone()
     };
     Ok(Some(out))
+}
+
+/// A later link's map onto the joined spine ([`JoinedRun`]) and its support's leads.
+type Later<'a> = ((f64, f64, f64), &'a [RolledOff]);
+
+/// `lead` read on the joined spine, whose parameter at the link's own `u` is
+/// `joint + (u - at) / scale`.
+fn read_along(lead: &RolledOff, map: (f64, f64, f64)) -> RolledOff {
+    let (joint, at, scale) = map;
+    let t = |u: f64| joint + (u - at) / scale;
+    RolledOff {
+        on: if scale > 0.0 {
+            lead.on.map(|u| u.map(t))
+        } else {
+            let [lo, hi] = lead.on;
+            [hi.map(t), lo.map(t)]
+        },
+        vertex: lead
+            .vertex
+            .map(|v| scx_surface::blend::SeamVertex { t: t(v.t), ..v }),
+        before: (lead.before.as_deref()).map(|b| Arc::new(read_along(b, map))),
+        ..lead.clone()
+    }
+}
+
+/// The leads of one support along a joined run (row `PF1992`): `own`, the first link's, on its
+/// stretch and each later link's on its own, `later` its map ([`JoinedRun`]) and leads in
+/// order, the links run up the spine where `up`. The groove block's second top is reached from
+/// the groove over the second round, and from the round's link over the round alone: with the
+/// first link's leads all along, the groove's stations were measured with no leg on the groove
+/// (6e-4 long at 0.5).
+///
+/// A lead's stretch ([`RolledOff::on`]) is cut at its link's joints, so the links led may come
+/// in any order. The farthest link's is told first, and one that reaches a joint the next link
+/// is led from runs on under it: the station at the joint itself is led too.
+fn led_along(own: &[RolledOff], later: &[Later<'_>], up: bool) -> Vec<RolledOff> {
+    let beyond = |t: f64, than: f64| if up { t > than } else { t < than };
+    let mut out = Vec::new();
+    // the joint the link ends at, and how far a lead that reaches it runs on
+    let (mut joint, mut reach): (Option<f64>, Option<f64>) = (None, None);
+    let mut cut = |leads: Vec<RolledOff>, near: Option<f64>| {
+        let mut on_from_near = near;
+        for lead in leads {
+            let [lo, hi] = lead.on;
+            let (from, to) = if up { (lo, hi) } else { (hi, lo) };
+            let from = match (from, near) {
+                (Some(a), Some(b)) if beyond(a, b) => Some(a),
+                (a, None) => a,
+                (_, b) => b,
+            };
+            let to = match (to, reach) {
+                (Some(a), Some(b)) if beyond(b, a) => Some(a),
+                (a, None) => a,
+                (_, b) => b,
+            };
+            // on no station of its link: past the end the link is joined at
+            let none =
+                |end: Option<f64>| matches!((from, end), (Some(a), Some(b)) if !beyond(b, a));
+            if none(joint) || none(to) {
+                continue;
+            }
+            if from == near {
+                on_from_near = match (on_from_near, to) {
+                    (Some(a), Some(b)) => Some(if beyond(b, a) { b } else { a }),
+                    _ => None,
+                };
+            }
+            let on = if up { [from, to] } else { [to, from] };
+            out.push(RolledOff { on, ..lead });
+        }
+        (joint, reach) = (near, on_from_near);
+    };
+    for (map, leads) in later.iter().rev() {
+        cut(
+            leads.iter().map(|l| read_along(l, *map)).collect(),
+            Some(map.0),
+        );
+    }
+    cut(own.to_vec(), None);
+    out
 }
 
 /// Whether both rails of `blend`, `run`'s run on past its end `end` to `limit`, are proved to stay
@@ -358,4 +540,98 @@ fn on_own_seam(body: &Brep, v: VertexId, face: FaceId) -> bool {
             matches!((fs.next(), fs.next(), fs.next()), (Some(a), Some(b), None) if a == b && a == face)
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_curve::{Curve, Line};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Plane;
+
+    /// A lead told by its seed, holding on `on`.
+    fn lead(id: f64, on: [Option<f64>; 2]) -> RolledOff {
+        RolledOff {
+            surface: Arc::new(Surface::Plane(Plane::new(Frame::WORLD))),
+            seam: Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap()),
+            span: [0.0, 1.0],
+            fin: Sense::Forward,
+            seed: Point2::new(id, 0.0),
+            on,
+            vertex: None,
+            before: None,
+        }
+    }
+
+    /// The seed of the lead that holds at `t`, 0 where none does.
+    fn at(leads: &[RolledOff], t: f64) -> f64 {
+        leads.iter().find(|l| l.holds(t)).map_or(0.0, |l| l.seed.x)
+    }
+
+    /// Row PF1992: each stretch of a joined run is led by its own link's leads and by none
+    /// where its link has none, in every order of led and unled links, up the spine and down
+    /// it, the links' own parameters running with the spine or against it. A joint between two
+    /// led links is led.
+    #[test]
+    fn each_stretch_is_led_as_its_own_link() {
+        const ALL: [Option<f64>; 2] = [None, None];
+        let joints = [5.0, 9.0, 12.0];
+        for (up, dir) in [(true, 1.0), (false, -1.0)] {
+            for (which, with) in (0..16_u32).flat_map(|w| [(w, 1.0), (w, -1.0)]) {
+                let led = |i: u32| which & (1 << i) != 0;
+                let id = |i: u32| f64::from(i) + 1.0;
+                let of = |i: u32| {
+                    if led(i) {
+                        vec![lead(id(i), ALL)]
+                    } else {
+                        Vec::new()
+                    }
+                };
+                let (own, rest) = (of(0), [of(1), of(2), of(3)]);
+                let later: Vec<Later<'_>> = (joints.iter().zip(&rest))
+                    .map(|(j, l)| ((j * dir, 4.0, 2.0 * with), l.as_slice()))
+                    .collect();
+                let got = led_along(&own, &later, up);
+                let how = format!("links {which:04b} up {up} with {with}");
+                for (i, t) in (0..4).zip([[1.0, 4.9], [5.1, 8.9], [9.1, 11.9], [12.1, 40.0]]) {
+                    let want = if led(i) { id(i) } else { 0.0 };
+                    assert_eq!(t.map(|t| at(&got, t * dir)), [want; 2], "{how} link {i}");
+                }
+                for (i, j) in (0..3).zip(joints) {
+                    if led(i) && led(i + 1) {
+                        assert!(got.iter().any(|l| l.holds(j * dir)), "{how} joint {j}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Row PF1992: a link's lead past its own end (row `PF6113`) keeps that end on the joined
+    /// spine; past the end another link is joined at, that link's own leads are read instead.
+    #[test]
+    fn a_lead_past_a_link_s_end_gives_way_to_the_link_joined_there() {
+        for (up, dir) in [(true, 1.0), (false, -1.0)] {
+            // the bounds of "past `t` the way the links run", and the other way
+            let ahead = |t: f64| if up { [Some(t), None] } else { [None, Some(t)] };
+            let behind = |t: f64| if up { [None, Some(t)] } else { [Some(t), None] };
+            let read = |own: &[RolledOff], later: &[Later<'_>]| {
+                [-2.0, 2.0, 7.0, 11.0].map(|t| at(&led_along(own, later, up), t * dir))
+            };
+            // the first link from 0 to 5, the second from 5 to 10, its own parameter 4 at 5
+            // and running with the spine
+            let map = (5.0 * dir, 4.0, 1.0);
+            let own = [lead(1.0, behind(0.0)), lead(2.0, ahead(5.0 * dir))];
+            let next = [lead(3.0, behind(4.0)), lead(4.0, ahead(4.0 + 5.0 * dir))];
+            assert_eq!(read(&own, &[(map, &next)]), [1.0, 0.0, 0.0, 4.0], "up {up}");
+            assert_eq!(read(&own, &[(map, &[])]), [1.0, 0.0, 0.0, 0.0], "up {up}");
+            // against the spine: above its own 4 is behind the joint, below -1 past its end
+            let map = (5.0 * dir, 4.0, -1.0);
+            let next = [lead(3.0, ahead(4.0)), lead(4.0, behind(4.0 - 5.0 * dir))];
+            assert_eq!(read(&own, &[(map, &next)]), [1.0, 0.0, 0.0, 4.0], "up {up}");
+        }
+    }
 }

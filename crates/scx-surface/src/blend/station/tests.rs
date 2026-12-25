@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::fmath::{sin, tan};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -20,7 +20,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::super::{Blend, KnotLine, Section, Side, Size, Support};
+use super::super::{Blend, KnotLine, SeamVertex, Section, Side, Size, Support};
 use super::left;
 use crate::patch::Patch;
 use crate::{Plane, Surface};
@@ -98,9 +98,11 @@ fn the_centre_over_a_span_uses_the_proved_root() {
         let ts = Ivl::new(t - 0.01, t + 0.01);
         let x = [t, (R + 1.0) / 3.0, t, -R];
         let radius = [0.02; 4];
-        let (centre, region) = super::centre_over(&b, ts, x, radius).unwrap();
-        let ov = super::over_box(&b, ts, x, radius).unwrap();
-        let value = super::system_over(&b, ts, Approach::Above, x).unwrap();
+        let (centre, region) = super::centre_over(&b, ts, x, radius, super::Held::Read).unwrap();
+        let ov = super::over_box(&b, ts, x, radius, super::Held::Read).unwrap();
+        let value = super::system_over(&b, ts, Approach::Above, x, super::Held::Read)
+            .unwrap()
+            .0;
         let v = value(ov.root).unwrap().unwrap();
         assert_eq!(region, ov.region);
         assert_eq!(centre, v.centres[0]);
@@ -705,7 +707,10 @@ fn a_held_chamfer_rolled_onto_a_plane_is_solved_on_its_seam_as_off_it() {
             seam: seam.clone(),
             span: [-10.0, 10.0],
             seed: Point2::new(FRAC_PI_2 + th, -t),
-            past: None,
+            on: [None; 2],
+            fin: Sense::Reversed,
+            vertex: None,
+            before: None,
         };
         Blend::new(
             [
@@ -797,7 +802,10 @@ fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
                 seam: Curve::Line(Line::new(a, z).unwrap()),
                 span: [-1.0, 1.0],
                 seed: Point2::new(0.0, 0.0),
-                past: None,
+                on: [None; 2],
+                fin: Sense::Forward,
+                vertex: None,
+                before: None,
             };
             let b = Blend::new(
                 [
@@ -829,6 +837,1303 @@ fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
             );
         }
     }
+}
+
+/// Row PF5703 (t2 1218zzEJ): a held chamfer asked past its wedge tapers on the face its chord
+/// touches. A unit cylinder about `z` and a plane through the spine `x = 1, y = 0` along `z`,
+/// the plane leaving the edge along `F_2 - c` with `F_1 = (cos 0.2, sin 0.2)` and `F_2 = F_1 -
+/// 0.6 (-sin 0.2, cos 0.2)` on the cylinder's tangent line at `F_1`: asked twice the sections'
+/// lengths there, `(0.4, 0.8037)`, the chord touches the cylinder at `F_1` at half of each,
+/// both arms, from the feet themselves. Scored in millimetres the plane's shortfall outweighed
+/// its clearance (scores `-0.2` and `-0.372`), the plane was picked and both calls settled
+/// with the cylinder's foot at `-0.4` rad and the plane's at `-2 (F_2 - c)`, across the edge.
+/// At 1.01 times the asks (the control) the same feet.
+#[test]
+fn a_held_chamfer_asked_past_its_wedge_tapers_on_the_face_it_touches() {
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use crate::Cylinder;
+
+    let th = 0.2;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let c = Point3::new(1.0, 0.0, 0.0);
+    let f1 = Point3::new(cos(th), sin(th), 0.0);
+    let f2 = f1 - Vec3::new(-sin(th), cos(th), 0.0) * 0.6;
+    let reach = (f2 - c).length();
+    let u = (f2 - c) * (1.0 / reach);
+    let plane = Surface::Plane(Plane::new(Frame::new(c, u.cross(z), u).unwrap()));
+    let f = Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let cyl = Cylinder::new(f, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let spine = Curve::Line(Line::new(c, z).unwrap());
+    let seed = [cyl.invert(f1, None).foot().at, Point2::new(reach, 0.0)];
+    for scale in [2.0, 2.02] {
+        let b = Blend::new(
+            [
+                Support::new(Arc::new(Surface::Cylinder(cyl)), Side::Front, rail()),
+                Support::new(Arc::new(plane.clone()), Side::Front, rail()),
+            ],
+            spine.clone(),
+            Size::Chords([Length::from_mm(scale * th), Length::from_mm(scale * reach)]),
+            Section::Chord,
+        )
+        .unwrap()
+        .narrowing_to([true; 2]);
+        let sampled = b.feet_from(0.0, seed).unwrap();
+        let proved = b
+            .station_from(0.0, seed)
+            .unwrap_or_else(|e| panic!("{scale}: {e:?}"));
+        assert_eq!(proved.feet(), sampled.feet, "{scale}");
+        for (got, want) in sampled.feet.iter().zip([f1, f2]) {
+            assert!(
+                (*got - want).length() <= 1e-9,
+                "{scale}: {got:?} vs {want:?}"
+            );
+        }
+    }
+}
+
+/// Row PF5703 (t2 1218zzEU): the wedge's turn is the sections' where they leave the edge. A unit
+/// cylinder about `z` (its `u = 0` at `+y`) and a plane leaving it at `c = (1, 0)` along `v =
+/// (a, -1)`, asked a quarter turn round the cylinder and `|v|` along the plane: the chord's
+/// clearance from the cylinder, `(1 + a s) cos(pi s / 2) - s sin(pi s / 2) - 1` at fraction `s`,
+/// falls to zero at 0.3198 for `a = 0.99` (0.3224 for `a = 1`), so the chamfer tapers there.
+/// Seeded at the full-size feet the feet's chords turned the other way about the spine (their
+/// turn reverses at `s = 4 atan(a) / pi`), both normals turned with it, the clearance read `+2`
+/// and both arms accepted the full size; seeded at 0.32 they tapered. Each seed now gives the
+/// taper, both arms, and `a = 1.01` (the control) the same from either seed. With the
+/// quarter turn asked at the length's own quadrature of it, `1.5707960137538457` against `a =
+/// 1`'s plane, the wedge was not read at the full-size root and the root was accepted as it
+/// stood: it tapers too.
+#[test]
+fn a_held_chamfer_s_wedge_turns_as_its_sections_leave_the_edge() {
+    use core::f64::consts::FRAC_PI_2;
+
+    let cases = [
+        (0.99, FRAC_PI_2, Some(0.319_771)),
+        (1.0, FRAC_PI_2, Some(0.322_435)),
+        (1.0, 1.570_796_013_753_845_7, Some(0.322_435)),
+        (1.01, FRAC_PI_2, None),
+    ];
+    for (a, quarter, want) in cases {
+        let fractions = [1.0, 0.32].map(|seed| {
+            let fraction = round_and_plane(a, quarter, 1.0, seed)
+                .unwrap_or_else(|e| panic!("{a} {seed}: {e}"));
+            assert!(fraction < 0.99, "{a} {seed}: full size {fraction}");
+            if let Some(want) = want {
+                assert!((fraction - want).abs() <= 1e-6, "{a} {seed}: {fraction}");
+            }
+            fraction
+        });
+        assert!(
+            (fractions[0] - fractions[1]).abs() <= 1e-12,
+            "{a}: {fractions:?}"
+        );
+    }
+}
+
+/// t2 1218zzEU's fixture ([`a_held_chamfer_s_wedge_turns_as_its_sections_leave_the_edge`]): the
+/// unit cylinder about `Z` (frame X along `+Y`, forward), the spine `Line::new(c, Z * speed)`
+/// from `c = (1, 0, 0)`, the plane through `c` and `c + v`, `v = (a, -1, 0)`, square to `u x Z`
+/// (`u` along `v`), asked `(quarter, |v|)`, from the seed fraction `seed` (the cylinder's foot at
+/// `((seed - 1) pi / 2, 0)`, the plane's at `((seed - 1) |v|, 0)`) at `t = 0`: the plane's foot's
+/// fraction `|F_2 - c| / |v|` where both arms agree on the feet, else the error of either.
+fn round_and_plane(a: f64, quarter: f64, speed: f64, seed: f64) -> Result<f64, String> {
+    match round_and_plane_arms(a, quarter, speed, seed) {
+        [Ok(sampled), Ok(proved)] if sampled == proved => Ok(sampled),
+        arms => Err(format!("{arms:?}")),
+    }
+}
+
+/// [`round_and_plane`]'s blend and seed, its faces tangent at both ends of its link.
+fn round_and_plane_blend(a: f64, quarter: f64, speed: f64, seed: f64) -> (Blend, [Point2; 2]) {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_num::frame::Sense;
+
+    use crate::Cylinder;
+
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let c = Point3::new(1.0, 0.0, 0.0);
+    let f = Frame::new(Point3::ORIGIN, z, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let cyl = Cylinder::new(f, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let spine = Curve::Line(Line::new(c, z * speed).unwrap());
+    let v = Vec3::new(a, -1.0, 0.0);
+    let reach = v.length();
+    let u = v * (1.0 / reach);
+    let plane = Surface::Plane(Plane::new(Frame::new(c + v, u.cross(z), u).unwrap()));
+    let b = Blend::new(
+        [
+            Support::new(Arc::new(Surface::Cylinder(cyl)), Side::Front, rail()),
+            Support::new(Arc::new(plane), Side::Front, rail()),
+        ],
+        spine,
+        Size::Chords([Length::from_mm(quarter), Length::from_mm(reach)]),
+        Section::Chord,
+    )
+    .unwrap()
+    .narrowing_to([true; 2]);
+    let at = [
+        Point2::new((seed - 1.0) * FRAC_PI_2, 0.0),
+        Point2::new((seed - 1.0) * reach, 0.0),
+    ];
+    (b, at)
+}
+
+/// [`round_and_plane`]'s fraction in each arm, sampled then proved.
+fn round_and_plane_arms(
+    a: f64,
+    quarter: f64,
+    speed: f64,
+    seed: f64,
+) -> [Result<f64, super::super::StationError>; 2] {
+    let (b, at) = round_and_plane_blend(a, quarter, speed, seed);
+    let (c, reach) = (Point3::new(1.0, 0.0, 0.0), Vec3::new(a, -1.0, 0.0).length());
+    [
+        b.feet_from(0.0, at).map(|n| n.feet[1]),
+        b.station_from(0.0, at).map(|s| s.feet()[1]),
+    ]
+    .map(|f| f.map(|f| (f - c).length() / reach))
+}
+
+/// Row PF5703 (t2 1218zzFG): the wedge's turn is read in the heading's direction alone and
+/// its sign kept wherever its reads resolve it. On the 45 deg fixture at `a = 0.99` with the
+/// quadrature's ask, a spine of speed 1.3e-12 read a turn of 9.2e-13 through `C'` itself, took
+/// the sections' bend for it, turned both normals and stood full size from seed 1 (a
+/// clearance of -2 through the round; seed 0.32 was `Undecided`); and at speed 1 with `a =
+/// 2^-41` the turn, -4.6e-13, was under the fixed in-line bound and full size was accepted
+/// the same way. Both seeds taper, both arms: at 0.319771 on the slow spine, and short of
+/// full size at `a = 2^-41` (its taper, about `0.357 a`, is under the rounding of the feet:
+/// a root within `1e-6` of the edge, or refused).
+#[test]
+fn a_held_chamfer_s_wedge_turn_is_kept_wherever_it_is_resolved() {
+    let quarter = 1.570_796_013_753_845_7;
+    for seed in [1.0, 0.32] {
+        let slow = round_and_plane(0.99, quarter, 1.3e-12, seed).unwrap();
+        assert!((slow - 0.319_771).abs() <= 1e-6, "{seed}: {slow}");
+        for arm in round_and_plane_arms(f64::from_bits((1023 - 41) << 52), quarter, 1.0, seed) {
+            assert!(arm.as_ref().map_or(true, |f| *f <= 1e-6), "{seed}: {arm:?}");
+        }
+    }
+}
+
+/// Row PF5703 (t2 1218zzFG, ruling D75 b): the run-out's limit is the taper's, from the side
+/// the wedge approaches on. The 45 deg fixture with the plane turned towards the round's
+/// tangent plane, `a` down to 0: the wedge outside the round narrows to its tangent plane and
+/// the chamfer tapers with it, its fraction `0.3566 a` to first order, the same from either
+/// seed in both arms; at `a = 0` the faces are tangent all along the spine, no wedge
+/// approaches and the sections' bend alone (which puts the wedge inside the round) decides
+/// nothing: `Undecided` in both arms from either seed, where full size was accepted.
+#[test]
+fn a_held_chamfer_tapers_to_nothing_as_its_faces_turn_tangent() {
+    use super::super::StationError;
+
+    let quarter = 1.570_796_013_753_845_7;
+    for a in [0.1, 1e-2, 1e-4] {
+        let fractions = [1.0, 0.32].map(|seed| round_and_plane(a, quarter, 1.0, seed).unwrap());
+        for f in fractions {
+            assert!((f / a - 0.3566).abs() <= 2e-3, "{a}: {fractions:?}");
+        }
+        assert!(
+            (fractions[0] - fractions[1]).abs() <= 1e-12,
+            "{a}: {fractions:?}"
+        );
+    }
+    for seed in [1.0, 0.32] {
+        for arm in round_and_plane_arms(0.0, quarter, 1.0, seed) {
+            assert!(
+                matches!(arm, Err(StationError::Undecided { residual: None, .. })),
+                "{seed}: {arm:?}"
+            );
+        }
+    }
+}
+
+/// Row PF5703 (ruling D75's scope): only on a link its faces turn tangent at an end of is a
+/// held chamfer narrowed. The plane turned to `a = 1.5`, where the chord at full size runs through the round
+/// and still passes the edge on the wedge's side: named so at either end it narrows to 0.439155 of its asks, the station said
+/// to; named at none it stands its whole distances (D59, D70) and the chord is refused.
+#[test]
+fn a_held_chamfer_narrows_only_on_a_link_with_a_tangent_end() {
+    use scx_num::budget::{Budget, Stop};
+
+    let quarter = 1.570_796_013_753_845_7;
+    let (b, at) = round_and_plane_blend(1.5, quarter, 1.0, 1.0);
+    let reach = Vec3::new(1.5, -1.0, 0.0).length();
+    let read = |ends| {
+        let b = b.clone().narrowing_to(ends);
+        let near = b.feet_from(0.0, at).unwrap();
+        let uv = near.uv;
+        let crossed = b
+            .chord_crosses(0.0, uv, 1e-9, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        let length = (near.feet[1] - Point3::new(1.0, 0.0, 0.0)).length();
+        (length / reach, b.narrowed(0.0, uv, 1e-9), crossed)
+    };
+    for ends in [[true, false], [false, true], [true, true]] {
+        let (f, narrowed, crossed) = read(ends);
+        assert!((f - 0.439_155).abs() <= 1e-6, "{ends:?}: {f}");
+        assert!(narrowed && crossed.is_none(), "{ends:?}: {crossed:?}");
+    }
+    let (f, narrowed, crossed) = read([false; 2]);
+    assert!((f - 1.0).abs() <= 1e-9 && !narrowed, "{f}");
+    assert_eq!(crossed.map(|c| c.support), Some(0));
+}
+
+/// Row PF5703 (t2 1218zzGF): a taper's root is accepted only as the wedge's limit, a touch
+/// whose clearance closes as the fraction grows. The 45 deg fixture's plane turned to `a` off
+/// the round's tangent plane, asked the quadrature's quarter and the plane's reach: the plane's
+/// foot at fraction `s` is `(1 + a s, -s)` and the round's `(cos q s, sin q s)`, and the chord
+/// is clear of the round while `(1 + a s) cos q s - s sin q s >= 1` (its far foot on the round's
+/// tangent line or outside it). That clearance is zero at `s = 0` with slope `a`, so the wedge
+/// opens there, and closes again at its positive root `s*` (by bisection here: 0.0071311 at `a
+/// = 0.02`, `0.35657 a` to first order). From a seed at the edge (`1e-10`, `1e-8`, `1e-12` of
+/// the asks) both arms settled on the zero root, both faces touched at `1e-14` to `1e-12`, and
+/// accepted it; now each refuses (`Undecided`) or finds `s*`, and from seed 1 finds `s*`. The
+/// bound `1e-9` covers the clearance's rounding over its slope `a` at the root.
+#[test]
+fn a_held_chamfer_s_zero_root_on_an_opening_wedge_is_no_limit() {
+    use scx_num::fmath::cos;
+
+    let quarter = 1.570_796_013_753_845_7;
+    for (a, tiny) in [(0.02, 1e-10), (1e-3, 1e-8), (1e-4, 1e-12)] {
+        let clear = |s: f64| (1.0 + a * s) * cos(quarter * s) - s * sin(quarter * s) - 1.0;
+        let (mut lo, mut hi) = (a / 10.0, a);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if clear(mid) > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let truth = 0.5 * (lo + hi);
+        for arm in round_and_plane_arms(a, quarter, 1.0, 1.0) {
+            let f = arm.unwrap();
+            assert!((f - truth).abs() <= 1e-9, "{a}: {f} vs {truth}");
+        }
+        for arm in round_and_plane_arms(a, quarter, 1.0, tiny) {
+            assert!(
+                arm.as_ref().map_or(true, |f| (f - truth).abs() <= 1e-9),
+                "{a} seed {tiny}: {arm:?} vs {truth}"
+            );
+        }
+    }
+}
+
+/// The section's length on the leaning joint's cylinder `A` ([`leaning_joint_feet`]) from the
+/// spine's point at `u` to the foot at `phi`, `int_phi^u sqrt(1 + (cos(u - p) / (k cos u))^2) dp`
+/// (t2 1218zzHD), by Simpson's rule on 512 panels.
+fn leaning_joint_length(k: f64, u: f64, phi: f64) -> f64 {
+    use scx_num::fmath::cos;
+    let n = 512;
+    let h = (u - phi) / f64::from(n);
+    let f = |p: f64| (1.0 + (cos(u - p) / (k * cos(u))) * (cos(u - p) / (k * cos(u)))).sqrt();
+    let mut sum = f(phi) + f(u);
+    for i in 1..n {
+        let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += w * f(phi + h * f64::from(i));
+    }
+    sum * h / 3.0
+}
+
+/// Row PF5703 (t2 1218zzHD): the leaning joint's station near its tangent point. Two unit
+/// cylinders, `A` about the x axis and `B` its mirror in the plane `x = k z` (`k = cot 15
+/// deg`), meet on the ellipse `(k cos t, sin t, cos t)`; at `u = t - 3 pi / 2` a section of `A`
+/// is `(x, -cos phi, sin phi)`, `x = k sin u + sin(u - phi) / (k cos u)`, and `B`'s is its
+/// mirror. The chord between mirrored feet touches both faces at `phi = 0` (both feet on `y =
+/// -1`, clearances `2 k sin phi (x - k sin phi) / (1 + k^2)`, closing there), and full size
+/// lies just past it: at t 4.760682743564306 a 0.05 chord crosses both faces by 9.3e-10, so the
+/// chamfer tapers to the touch, 0.049999990006584 of 0.05 (at t 4.808961305178468, 0.0999999622
+/// of 0.1). From a seed overshooting the touch Newton picked the distances, then the taper,
+/// and its settling test, comparing the taper's first step with the distances' last, returned
+/// the iterate before the taper's correction, which acceptance refused (`Undecided`): from
+/// the joint trace's own starts at those stations (recorded), as from seeds derived past the
+/// touch. Both arms, both support orders (the tie between the two touching faces), both sides
+/// and both seam placements of `B` settle at the touch: the limiting length within 1e-9 (the Simpson
+/// length's own error is under 1e-12) and both clearances within 1e-12 of zero, not below.
+#[test]
+fn a_leaning_joint_s_chamfer_tapers_to_its_touch_from_a_seed_past_it() {
+    use core::f64::consts::PI;
+    use scx_num::fmath::{atan2, cos};
+    use scx_num::frame::Sense;
+
+    use crate::Cylinder;
+    use scx_curve::Ellipse;
+
+    let k = 1.0 / tan(PI / 12.0);
+    let s2 = 1.0 + k * k;
+    let x_axis = Vec3::new(1.0, 0.0, 0.0);
+    let y_axis = Vec3::new(0.0, 1.0, 0.0);
+    let z_b = Vec3::new((k * k - 1.0) / s2, 0.0, 2.0 * k / s2);
+    let major = Vec3::new(k, 0.0, 1.0) * (1.0 / s2.sqrt());
+    let ellipse = Ellipse::new(
+        Frame::new(Point3::ORIGIN, major.cross(y_axis), major).unwrap(),
+        Length::from_mm(s2.sqrt()),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    // the frame's own x and y for a cylinder about `z` with `hint`
+    let axes = |z: Vec3, hint: Vec3| {
+        let x = hint - z * hint.dot(z);
+        let x = x * (1.0 / x.length());
+        (x, z.cross(x))
+    };
+    let uv_on = |z: Vec3, hint: Vec3, p: Vec3| {
+        let (x, y) = axes(z, hint);
+        // the angle in [0, 2 pi), as the joint's faces read it (`A`'s feet near pi)
+        Point2::new(atan2(p.dot(y), p.dot(x)).rem_euclid(2.0 * PI), p.dot(z))
+    };
+    let mirror = |p: Vec3| {
+        let n = Vec3::new(1.0, 0.0, -k) * (1.0 / s2.sqrt());
+        p - n * (2.0 * p.dot(n))
+    };
+    // the joint trace's starts at the refused stations (lean_cylinders_joint, d 0.05 and
+    // 0.1, `B`'s seam on y and on x): (ask, seam, t, A's uv, B's uv)
+    let traces = [
+        (
+            0.05,
+            x_axis,
+            4.760_682_743_564_306,
+            [3.141_592_665_502_664_7, 3.193_115_073_414_89],
+            [4.712_388_968_471_818, 0.193_115_073_414_890_04],
+        ),
+        (
+            0.05,
+            y_axis,
+            4.760_682_743_564_32,
+            [3.141_592_665_502_647, 3.193_115_073_414_942_7],
+            [3.141_592_641_676_939, 0.193_115_073_414_942_66],
+        ),
+        (
+            0.1,
+            x_axis,
+            4.808_961_305_178_468,
+            [3.141_592_703_598_941_5, 3.385_810_102_315_615],
+            [4.712_388_930_375_541, 0.385_810_102_315_614_97],
+        ),
+        (
+            0.1,
+            y_axis,
+            4.808_961_305_178_496,
+            [3.141_592_703_598_904, 3.385_810_102_315_715_7],
+            [3.141_592_603_580_682, 0.385_810_102_315_715_6],
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (t, ask, limit) in [
+        (4.760_682_743_564_306, 0.05, 0.049_999_990_006_584),
+        (4.808_961_305_178_468, 0.1, 0.099_999_962_236_628),
+    ] {
+        let u = t - 1.5 * PI;
+        for hint_b in [y_axis, x_axis] {
+            let cyl_a = Cylinder::new(
+                // `A` from x = -3, as the joint's fixture puts it (its v read from there)
+                Frame::new(Point3::new(-3.0, 0.0, 0.0), x_axis, y_axis).unwrap(),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap();
+            let cyl_b = Cylinder::new(
+                Frame::new(Point3::ORIGIN, z_b, hint_b).unwrap(),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap();
+            for (order, side) in [[0, 1], [1, 0]]
+                .into_iter()
+                .flat_map(|o| [(o, Side::Front), (o, Side::Back)])
+            {
+                let surfaces = [Surface::Cylinder(cyl_a), Surface::Cylinder(cyl_b)];
+                let [first, second] = order.map(|i| surfaces[i].clone());
+                let b = Blend::new(
+                    [
+                        Support::new(Arc::new(first), side, rail()),
+                        Support::new(Arc::new(second), side, rail()),
+                    ],
+                    Curve::Ellipse(ellipse),
+                    Size::Chords([Length::from_mm(ask), Length::from_mm(ask)]),
+                    Section::Chord,
+                )
+                .unwrap()
+                .narrowing_to([true; 2]);
+                // seeds past the touch: at the full size's overshoot, well past it, and
+                // apart; and the joint trace's own start at this station (its `B` on the
+                // seam `hint_b` puts, its `A` from x = -3), whose first taper correction the
+                // settling test skipped
+                let at = |phi: f64| {
+                    let foot_x = k * sin(u) + sin(u - phi) / (k * cos(u));
+                    Vec3::new(foot_x, -cos(phi), sin(phi))
+                };
+                let mut starts: Vec<(f64, [Point2; 2])> =
+                    [(-1e-8, -1e-8), (-1e-3, -1e-3), (-1e-3, -5e-4)]
+                        .map(|(phi, phi_b)| {
+                            let seeds = [
+                                uv_on(x_axis, y_axis, at(phi)) + Vec2::new(0.0, 3.0),
+                                uv_on(z_b, hint_b, mirror(at(phi_b))),
+                            ];
+                            (t, order.map(|i| seeds[i]))
+                        })
+                        .to_vec();
+                let traced = traces
+                    .iter()
+                    .filter(|(ask_at, hint, ..)| *ask_at == ask && *hint == hint_b)
+                    .map(|(_, _, t_at, a, b_uv)| {
+                        let seeds = [Point2::new(a[0], a[1]), Point2::new(b_uv[0], b_uv[1])];
+                        (*t_at, order.map(|i| seeds[i]))
+                    });
+                starts.extend(traced);
+                for (t, seed) in starts {
+                    let arms = [
+                        b.feet_from(t, seed).map(|n| n.feet),
+                        b.station_from(t, seed).map(|s| s.feet()),
+                    ];
+                    for arm in arms {
+                        let feet = match arm {
+                            Ok(feet) => feet,
+                            Err(e) => {
+                                failed.push(format!(
+                                    "t {t} hint {hint_b:?} {order:?} {side:?} {seed:?}: {e:?}"
+                                ));
+                                continue;
+                            }
+                        };
+                        let a_foot = feet[order.iter().position(|i| *i == 0).unwrap()];
+                        let a_foot = Vec3::new(a_foot.x, a_foot.y, a_foot.z);
+                        let phi_at = atan2(a_foot.z, -a_foot.y);
+                        let len = leaning_joint_length(k, t - 1.5 * PI, phi_at);
+                        let gap = 2.0 * k * sin(phi_at) * (a_foot.x - k * sin(phi_at)) / s2;
+                        if !((len - limit).abs() <= 1e-9 && (-1e-12..=1e-12).contains(&gap)) {
+                            failed.push(format!(
+                                "t {t} hint {hint_b:?} {order:?} {side:?} {seed:?}: length {len} gap {gap}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Row PF1992: a held chamfer's mirror root, behind both faces, is refused whatever the start. The
+/// leaning joint's fixture (two unit cylinders at 30 degrees, `u` along the edge from the end
+/// where they turn tangent, asked 0.1): the chamfer stands on `A` from the edge toward its crest
+/// (`phi` falling) and on `B` as mirrored; the mirror root stands on the two surfaces run on
+/// past the edge (`phi` rising), at the same lengths, its chord clear of both. Started at it,
+/// each arm finds it (checked: with the edge's opening not known it is the answer) and refuses
+/// it once the opening is known; started at the chamfer's own feet the chamfer is found, narrowed
+/// before the touch at `u` 0.0966 and whole past it.
+#[test]
+fn a_held_chamfer_s_mirror_root_behind_both_faces_is_refused() {
+    use core::f64::consts::PI;
+    use scx_num::fmath::{atan2, cos};
+    use scx_num::frame::Sense;
+
+    use super::super::StationError;
+    use crate::Cylinder;
+    use scx_curve::Ellipse;
+
+    let k = 1.0 / tan(PI / 12.0);
+    let s2 = 1.0 + k * k;
+    let x_axis = Vec3::new(1.0, 0.0, 0.0);
+    let y_axis = Vec3::new(0.0, 1.0, 0.0);
+    let z_b = Vec3::new((k * k - 1.0) / s2, 0.0, 2.0 * k / s2);
+    let major = Vec3::new(k, 0.0, 1.0) * (1.0 / s2.sqrt());
+    let ellipse = Ellipse::new(
+        Frame::new(Point3::ORIGIN, major.cross(y_axis), major).unwrap(),
+        Length::from_mm(s2.sqrt()),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let uv_on = |z: Vec3, p: Vec3| {
+        let y = z.cross(y_axis);
+        Point2::new(
+            atan2(p.dot(y), p.dot(y_axis)).rem_euclid(2.0 * PI),
+            p.dot(z),
+        )
+    };
+    let normal = Vec3::new(1.0, 0.0, -k) * (1.0 / s2.sqrt());
+    let mirror = |p: Vec3| p - normal * (2.0 * p.dot(normal));
+    let cylinder = |z: Vec3| {
+        let frame = Frame::new(Point3::ORIGIN, z, y_axis).unwrap();
+        Surface::Cylinder(Cylinder::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap())
+    };
+    let ask = 0.1;
+    for side in [Side::Front, Side::Back] {
+        let blend = Blend::new(
+            [x_axis, z_b].map(|z| Support::new(Arc::new(cylinder(z)), side, rail())),
+            Curve::Ellipse(ellipse),
+            Size::Chords([Length::from_mm(ask); 2]),
+            Section::Chord,
+        )
+        .unwrap();
+        // the edge's middle, `u = pi / 2` at `(k, 0, 1)`, where it runs along y: into `A` is
+        // along its axis, into `B` the mirror image of that
+        let out = Vec3::new(0.0, 0.0, 1.0);
+        let read = |b: &Blend| {
+            b.clone().opening(
+                2.0 * PI,
+                [x_axis, mirror(x_axis)],
+                [out, mirror(out)],
+                [1.5 * PI, 2.5 * PI],
+            )
+        };
+        for (u, narrows) in [
+            (0.0019, true),
+            (0.03, true),
+            (0.06, true),
+            (0.12, true),
+            (0.12, false),
+        ] {
+            let t = 1.5 * PI + u;
+            // `A`'s point at angle `phi` in the plane square to the edge at `u`
+            let at = |phi: f64| {
+                let x = k * sin(u) + sin(u - phi) / (k * cos(u));
+                Vec3::new(x, -cos(phi), sin(phi))
+            };
+            // where the section from the edge has the length asked, `way` round
+            let far = |way: f64| {
+                let (mut lo, mut hi) = (0.0, 0.3);
+                for _ in 0..80 {
+                    let mid = 0.5 * (lo + hi);
+                    let n = 4000;
+                    let len: f64 = (0..n)
+                        .map(|i| {
+                            let p = |i: i32| at(u + way * mid * f64::from(i) / f64::from(n));
+                            (p(i + 1) - p(i)).length()
+                        })
+                        .sum();
+                    if len < ask { lo = mid } else { hi = mid }
+                }
+                at(u + way * lo)
+            };
+            let b = blend.clone().narrowing_to([narrows, false]);
+            let known = read(&b);
+            let feet = |p: Vec3| [uv_on(x_axis, p), uv_on(z_b, mirror(p))];
+            let behind = far(1.0);
+            let found = b.feet_from(t, feet(behind)).unwrap().feet[0];
+            assert!(
+                (found - Point3::ORIGIN - behind).length() < 1e-6,
+                "{side:?} {u}: {found:?}, the mirror root {behind:?}"
+            );
+            for arm in [
+                known.feet_from(t, feet(behind)).map(|n| n.feet),
+                known.station_from(t, feet(behind)).map(|s| s.feet()),
+            ] {
+                assert!(
+                    matches!(arm, Err(StationError::Undecided { .. })),
+                    "{side:?} {u}: {arm:?}"
+                );
+            }
+            let own = known.feet_from(t, feet(far(-1.0))).unwrap().feet[0];
+            let phi = atan2(own.z, -own.y);
+            assert!(
+                phi < u && phi > -1e-9,
+                "{side:?} {u}: the chamfer's angle {phi}"
+            );
+        }
+    }
+}
+
+/// Row PF5703 (t2 1218zzEJ): the wedge's side of a face is read along its section's traversal,
+/// not its chord from the spine. The quarter-turn case with the spine 4 from the seam: `c =
+/// (1, -4)`, the lead plane `x = 1` up to the seam `(1, 0)`, then the unit cylinder round to
+/// `(cos th, sin th)`; the side plane `y = -4`. Asked `(4 + th, 0.5)` from the feet themselves,
+/// the chord's dot with the foot's tangent, `sin th + 4 cos th`, changes sign between 1.8 and 1.9
+/// rad though the section runs on; read by it the cylinder's normal turned, the taper was
+/// picked at 1.9 (its true clearance `1 - 0.5 cos th + 4 sin th = 4.95`) and the proof was
+/// `Undecided` (residual 4.91), with the cylinder's sense and axis either way. Both feet stand
+/// their distances, both arms, at 1.8 (the control) and 1.9.
+#[test]
+fn a_held_chamfer_after_a_long_lead_keeps_its_wedge_side_past_its_chord_s_turn() {
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use super::super::RolledOff;
+    use crate::Cylinder;
+
+    let [x, y, z] = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let c = Point3::new(1.0, -4.0, 0.0);
+    let a = Point3::new(1.0, 0.0, 0.0);
+    let lead_plane = Surface::Plane(Plane::new(Frame::new(a, x, y).unwrap()));
+    let side = Surface::Plane(Plane::new(Frame::new(c, y, z).unwrap()));
+    let spine = Curve::Line(Line::new(c, z).unwrap());
+    for (sense, axis) in [
+        (Sense::Forward, z),
+        (Sense::Reversed, z),
+        (Sense::Forward, -z),
+        (Sense::Reversed, -z),
+    ] {
+        let f = Frame::new(Point3::ORIGIN, axis, x).unwrap();
+        let cyl = Cylinder::new(f, Length::from_mm(1.0), sense).unwrap();
+        for th in [1.8, 1.9] {
+            let lead = RolledOff {
+                surface: Arc::new(lead_plane.clone()),
+                seam: Curve::Line(Line::new(a, z).unwrap()),
+                span: [-1.0, 1.0],
+                seed: Point2::new(0.0, 0.0),
+                on: [None; 2],
+                fin: Sense::Forward,
+                vertex: None,
+                before: None,
+            };
+            let b = Blend::new(
+                [
+                    Support::new(Arc::new(Surface::Cylinder(cyl)), Side::Front, rail())
+                        .led_by(lead),
+                    Support::new(Arc::new(side.clone()), Side::Front, rail()),
+                ],
+                spine.clone(),
+                Size::Chords([Length::from_mm(4.0 + th), Length::from_mm(0.5)]),
+                Section::Chord,
+            )
+            .unwrap()
+            .narrowing_to([true; 2]);
+            let want = [
+                Point3::new(cos(th), sin(th), 0.0),
+                Point3::new(0.5, -4.0, 0.0),
+            ];
+            let seed = [cyl.invert(want[0], None).foot().at, Point2::new(0.0, -0.5)];
+            let sampled = b.feet_from(0.0, seed).unwrap();
+            let proved = b
+                .station_from(0.0, seed)
+                .unwrap_or_else(|e| panic!("{sense:?} {axis:?} {th}: {e:?}"));
+            assert_eq!(proved.feet(), sampled.feet, "{sense:?} {axis:?} {th}");
+            // the round's foot to the length's quadrature (eight nodes over the lead and a turn
+            // of up to 1.9 rad: 4e-6), the plane's exactly
+            for ((got, want), tol) in sampled.feet.iter().zip(want).zip([5e-5, 1e-12]) {
+                assert!(
+                    (*got - want).length() <= tol,
+                    "{sense:?} {axis:?} {th}: {got:?} vs {want:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Row PF5703 (t2 1218zzEJ): a held chamfer's switch between its distances and its wedge's
+/// taper is not at a span's middle. A cone (half-angle 0.3 about `z`, radius 1 at `z = 0`) and a
+/// plane through its generator `u = 0`, leaving it as the plane of
+/// [`a_held_chamfer_asked_past_its_wedge_tapers_on_the_face_it_touches`] leaves its cylinder, asked
+/// that test's `(0.4, 0.8037)`: the section's radius grows along the generator, so the stations
+/// near the apex taper and those past radius about 2 hold their distances. Over the span from
+/// 2.5 to 4.9 along the spine the switch falls in its first third; the span's middle holds the
+/// distances. Each station solves its own system (the taper's chord touching the cone at one
+/// fraction of both asks, or both distances with both clearances), and the switch, found by
+/// bisecting the stations' systems, is off the middle: a box picked at the middle reads one
+/// branch, which is why a held chamfer's span stays sampled (`Owed::ChamferAlong`).
+#[test]
+fn a_held_chamfer_s_switch_to_its_taper_lies_off_its_span_s_middle() {
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use super::{Held, heading, held_lengths, held_picked, wedge_read};
+    use crate::Cone;
+
+    let al = 0.3_f64;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let f = Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let cone = Cone::new(f, Length::from_mm(1.0), al, Sense::Forward).unwrap();
+    // the generator `u = 0`, its outward normal and the cone's way round from it
+    let along = Vec3::new(sin(al), 0.0, cos(al));
+    let out = Vec3::new(cos(al), 0.0, -sin(al));
+    let round = Vec3::new(0.0, 1.0, 0.0);
+    // the plane's way off the edge, as the cylinder's test leaves its unit circle
+    let th = 0.2;
+    let off = Vec3::new(cos(th) + 0.6 * sin(th) - 1.0, sin(th) - 0.6 * cos(th), 0.0);
+    let reach = off.length();
+    let w = (out * off.x + round * off.y) * (1.0 / reach);
+    let p0 = Point3::new(1.0, 0.0, 0.0);
+    let plane = Surface::Plane(Plane::new(Frame::new(p0, w.cross(along), w).unwrap()));
+    let b = Blend::new(
+        [
+            Support::new(Arc::new(Surface::Cone(cone)), Side::Front, rail()),
+            Support::new(Arc::new(plane), Side::Front, rail()),
+        ],
+        Curve::Line(Line::new(p0, along).unwrap()),
+        Size::Chords([Length::from_mm(2.0 * th), Length::from_mm(2.0 * reach)]),
+        Section::Chord,
+    )
+    .unwrap()
+    .narrowing_to([true; 2]);
+    // the station at `t`, from the feet a circle of the section's radius would take
+    let station = |t: f64| {
+        let rho = (1.0 + t * sin(al)) / cos(al);
+        let edge = p0 + along * t;
+        let phi = 0.4 / rho;
+        let guess = edge + out * (rho * (cos(phi) - 1.0)) + round * (rho * sin(phi));
+        let seed = [cone.invert(guess, None).foot().at, Point2::new(0.8, t)];
+        let near = b
+            .feet_from(t, seed)
+            .unwrap_or_else(|e| panic!("{t}: {e:?}"));
+        let x = [near.uv[0].x, near.uv[0].y, near.uv[1].x, near.uv[1].y];
+        (near, held_picked(&b, t, x))
+    };
+    // each station's own law at its root
+    for t in [2.5, 2.7, 3.7, 4.9] {
+        let (near, held) = station(t);
+        let (c, d) = heading(&b, t);
+        let lengths = super::alone(|work| held_lengths(&b, t, c, d, near.uv, work)).unwrap();
+        let wedge = super::alone(|work| wedge_read(&b, t, c, d, near.uv, lengths, work)).unwrap();
+        let s = [wedge.len[0] / wedge.ask[0], wedge.len[1] / wedge.ask[1]];
+        match held {
+            Held::Tapered(0) => {
+                assert!(t < 3.0, "{t}: {held:?}");
+                assert!(wedge.gap[0].abs() <= 1e-9, "{t}: {wedge:?}");
+                assert!(wedge.gap[1] > 0.0, "{t}: {wedge:?}");
+                assert!((s[0] - s[1]).abs() <= 1e-9 && s[0] < 1.0, "{t}: {s:?}");
+            }
+            Held::Chords => {
+                assert!(t > 3.0, "{t}: {held:?}");
+                assert!(wedge.gap.iter().all(|g| *g >= 0.0), "{t}: {wedge:?}");
+                assert!(s.iter().all(|s| (s - 1.0).abs() <= 1e-9), "{t}: {s:?}");
+            }
+            Held::Tapered(_) | Held::Read => panic!("{t}: {held:?}"),
+        }
+    }
+    // the switch, between the span's start (the taper's) and its middle (the distances')
+    let (t0, t1) = (2.5, 4.9);
+    let (mut lo, mut hi) = (t0, 0.5 * (t0 + t1));
+    assert_eq!(station(lo).1, Held::Tapered(0));
+    assert_eq!(station(hi).1, Held::Chords);
+    for _ in 0..30 {
+        let mid = 0.5 * (lo + hi);
+        if station(mid).1 == Held::Chords {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let at = (lo - t0) / (t1 - t0);
+    assert!((0.1..0.4).contains(&at), "the switch at {at} of the span");
+    // row PF1992: that switch is found on the way to it, and not where there is none
+    let seed = |t: f64| station(t).0.uv;
+    let found = b.narrows_from(t1, t0, seed(t1), 1e-5).unwrap();
+    assert!((found - lo).abs() <= 1e-8, "{found} against {lo}");
+    assert_eq!(b.narrows_from(t1, 3.5, seed(t1), 1e-5), None);
+    // not from where it is limited already
+    assert_eq!(b.narrows_from(t0, t1, seed(t0), 1e-5), None);
+}
+
+/// Row PF5629: a chamfer held from the edge, on its roll-on piece at an open end where the
+/// edge's vertex lies on the round's seam (the tilted top's arc alone, `two_distance_rim`):
+/// the station through the vertex meets the seam at the spine's point itself, its end, one ulp
+/// off (the numbers are the ones read there). Told by the trace that this station passes
+/// through the seam's vertex ([`SeamVertex`]), the section is the wall's own from the spine's
+/// point, so the length to a foot 0.8 down the wall is 0.8. Without it nearness to the plane
+/// is never read as the vertex (t2 1218zzAA): the seam's line is crossed (row PF5695), within
+/// rounding of the spine's point, and the foot's side of the seam is the topology's (the round
+/// lies on the far side of the seam from the wall, [`super::super::RolledOff::fin`]), so the
+/// length is 0.8 there too. Read from the chord `X - c` (1e-15 long, its direction rounding) it
+/// came out -0.8.
+#[test]
+fn a_led_section_through_the_seam_s_vertex_is_the_support_s_own() {
+    let axis = Frame::new(
+        Point3::new(15.0, 15.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let round = crate::Cylinder::new(axis, Length::from_mm(5.0), Sense::Forward).unwrap();
+    let seam =
+        Curve::Line(Line::new(Point3::new(20.0, 15.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap());
+    let top = 4.540_446_486_006_964;
+    let t = 1.5 * core::f64::consts::PI;
+    let unknown = super::super::RolledOff {
+        surface: Arc::new(Surface::Cylinder(round)),
+        seam,
+        span: [0.0, top],
+        fin: Sense::Reversed,
+        seed: Point2::new(0.0, top),
+        on: [None; 2],
+        vertex: None,
+        before: None,
+    };
+    let known = super::super::RolledOff {
+        vertex: Some(SeamVertex { t, at_end: true }),
+        ..unknown.clone()
+    };
+    let wall = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::new(20.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let c = Vec3::new(20.0, 14.999_999_999_999_998, top);
+    let d = Vec3::new(9.184_850_993_605_148e-16, 5.0, -1.819_851_171_331_012);
+    let uv = Point2::new(14.726_383_862_612_808, 3.788_692_399_949_492_4);
+    let f = wall.jet::<0>(uv, super::ABOVE).get(0, 0).unwrap();
+    let chord = (f - c).length();
+    assert!((chord - 0.8).abs() < 1e-8, "{chord}");
+    let l = led_len(&known, &wall, t, c, d, uv).unwrap();
+    assert!((l - chord).abs() < 1e-12, "{l} vs {chord}");
+    // a station not told of the vertex crosses the seam's line at the spine's point, and the
+    // foot lies past it by the topology's side, not the rounding's
+    for l in [
+        led_len(&unknown, &wall, t, c, d, uv),
+        led_len(&known, &wall, t - 1e-3, c, d, uv),
+    ] {
+        let l = l.unwrap();
+        assert!((l - chord).abs() < 1e-12, "{l} vs {chord}");
+    }
+    // the round on the wall's side of the seam (the other fin): the foot is short of the seam
+    let other = super::super::RolledOff {
+        fin: Sense::Forward,
+        ..unknown.clone()
+    };
+    let l = led_len(&other, &wall, t, c, d, uv).unwrap();
+    assert!((l + chord).abs() < 1e-12, "{l} vs -{chord}");
+}
+
+/// Two coplanar faces at height `z` (the plane `z`, `uv = (x, y)`), a led support on the one
+/// with its face rolled off the other, across the line seam `seam`; the station through
+/// `c = (0, 0, z)` square to `y` (t2 1218zzAA's probes for PF5629).
+fn coplanar_lead(
+    z: f64,
+    seam: Line,
+    span: [f64; 2],
+    seed: Point2,
+) -> (super::super::RolledOff, Surface) {
+    let flat = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let lead = super::super::RolledOff {
+        surface: Arc::new(flat.clone()),
+        seam: Curve::Line(seam),
+        span,
+        fin: Sense::Forward,
+        seed,
+        on: [None; 2],
+        vertex: None,
+        before: None,
+    };
+    (lead, flat)
+}
+
+/// t2's first probe (1218zzAA): a seam nearly square to the station's plane, `C(t) = (x,
+/// m (x - 1/8), z)`, `x = t - 5/4`, `m = 2^-43`, meets it once, at `x = 1/8`. The foot at
+/// `x = 3/16` lies `1/8 + 1/16` along the section at every height: a residual of the plane
+/// within rounding at a sample is not a crossing there (a scan that read it so took
+/// `x = -1/4` and gave `-3/16` at `z = 32`).
+#[test]
+fn a_seam_nearly_square_to_the_plane_is_crossed_where_its_sign_changes() {
+    let m = 1.0 / 8_796_093_022_208.0; // 2^-43
+    for z in [0.0, 32.0] {
+        let seam = Line::new(
+            Point3::new(-1.25, m * (-1.25 - 0.125), z),
+            Vec3::new(1.0, m, 0.0),
+        )
+        .unwrap();
+        let (lead, flat) = coplanar_lead(z, seam, [0.0, 16.0], Point2::new(0.125, 0.0));
+        let c = Vec3::new(0.0, 0.0, z);
+        let l = led_len(
+            &lead,
+            &flat,
+            0.0,
+            c,
+            Vec3::new(0.0, 1.0, 0.0),
+            Point2::new(0.1875, 0.0),
+        )
+        .unwrap();
+        assert!((l - 0.1875).abs() < 1e-12, "z {z}: {l}");
+    }
+}
+
+/// t2's second probe (1218zzAA): the seam `C(t) = (2^-46, t, z)` meets the plane at `t = 0`,
+/// 2^-46 from the spine's point. A foot at `x = -3/16`, on the support read back past the
+/// seam, is short of it: its length is `-3/16` at every height (a nearness rule that read the
+/// seam's point as the spine's point gave `+3/16` at `z = 32`, and the foot at `x = +3/16`
+/// stays `+3/16`).
+#[test]
+fn a_seam_point_a_hair_from_the_spine_keeps_its_direction() {
+    let tiny = 1.0 / 70_368_744_177_664.0; // 2^-46
+    for z in [0.0, 32.0] {
+        let seam = Line::new(Point3::new(tiny, 0.0, z), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        let (lead, flat) = coplanar_lead(z, seam, [-1.0, 1.0], Point2::new(tiny, 0.0));
+        let c = Vec3::new(0.0, 0.0, z);
+        let d = Vec3::new(0.0, 1.0, 0.0);
+        for (x, expect) in [(-0.1875, -0.1875), (0.1875, 0.1875)] {
+            let l = led_len(&lead, &flat, 0.0, c, d, Point2::new(x, 0.0)).unwrap();
+            assert!((l - expect).abs() < 1e-12, "z {z}, x {x}: {l}");
+        }
+    }
+}
+
+/// Row PF5695: the spine's point already past the seam, on the support's side of it (near the
+/// seam's end, `two_distance_rim`'s arc 9e-5 past it): the seam `x = -1/16` with the face rolled
+/// off on `x < -1/16`, the spine's point `c = 0` and the foot at `x = 3/16`. The section lies
+/// on the support alone, `3/16` long: the part from `c` back to the seam counts negative (read
+/// unsigned it was `1/16 + 1/4`, and the foot's side read from the chord `X - c` negated it).
+#[test]
+fn a_spine_point_past_the_seam_reads_its_part_back() {
+    let seam = Line::new(Point3::new(-0.0625, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let (lead, flat) = coplanar_lead(0.0, seam, [-1.0, 1.0], Point2::new(-0.0625, 0.0));
+    let c = Vec3::new(0.0, 0.0, 0.0);
+    let d = Vec3::new(0.0, 1.0, 0.0);
+    let l = led_len(&lead, &flat, 0.0, c, d, Point2::new(0.1875, 0.0)).unwrap();
+    assert!((l - 0.1875).abs() < 1e-12, "{l}");
+}
+
+/// t2's reproducer (1218zzB5) for PF5629's vertex shortcut: a curved seam through the vertex
+/// that meets the section's plane twice. The face rolled off is `z = (y + x - x^2)^2 / 4` on
+/// `y >= x^2 - x` (one Bezier patch of degree (4, 2), `u = x`, `v = y`), the face beyond it the
+/// plane `z = 0`, tangent to it along the seam `C(s) = (s, s^2 - s, 0)`, `s` in `[0, 1.5]`,
+/// which starts at the spine's point `c = 0`. The plane `y = 0` through `c` meets the seam at
+/// `x = 0` and again at `x = 1`; the section runs on the curved face from 0 to 1 and only
+/// there reaches the plane. The length to the foot at `x = 1.25` is the curved arc from 0 to
+/// 1, `integral of sqrt(1 + (x (1 - x) (1 - 2x) / 2)^2)`, plus 0.25: 1.250594978190 (t2, by
+/// 100,000 midpoint panels). Told the seam ends at the station's vertex, a shortcut that read
+/// the section as the plane's own from `c` gave 1.25: only a straight seam crossing the plane
+/// meets it at the vertex alone.
+#[test]
+fn a_curved_seam_through_the_vertex_is_crossed_where_the_section_reaches_the_face() {
+    let mut pts = Vec::new();
+    let rows = [
+        (0.0, 0.0, 0.0),
+        (0.5, 0.5, 0.0),
+        (1.0, 1.0 / 3.0, 2.0 / 3.0),
+        (1.5, -0.5, -2.0),
+        (2.0, -2.0, 4.0),
+    ];
+    for (x, p, q) in rows {
+        for (y, r) in [(-1.0, 1.0), (0.0, -1.0), (1.0, 1.0)] {
+            pts.push([x, y, (q + 2.0 * p * y + r) / 4.0]);
+        }
+    }
+    let u = KnotVector::new(4, vec![0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0, 2.0]).unwrap();
+    let v = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+    let bump = NurbsSurface::new(u, v, Net::new(5, 3, pts).unwrap(), None).unwrap();
+    let bump = Surface::Nurbs(Arc::new(bump));
+    // the patch is the graph asked for, on the seam and off it
+    for (x, y) in [(0.5, -0.25), (1.25, 0.3125), (1.0, 0.5), (0.3, 0.9)] {
+        let p = bump
+            .jet::<0>(Point2::new(x, y), super::ABOVE)
+            .get(0, 0)
+            .unwrap();
+        let want = (y + x - x * x) * (y + x - x * x) / 4.0;
+        assert!((p.x - x).abs() < 1e-12 && (p.y - y).abs() < 1e-12, "{p:?}");
+        assert!((p.z - want).abs() < 1e-12, "({x}, {y}): {} vs {want}", p.z);
+    }
+    let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 2.0, 2.0, 2.0]).unwrap();
+    let seam = scx_nurbs::NurbsCurve::new(
+        kv,
+        vec![[0.0, 0.0, 0.0], [1.0, -1.0, 0.0], [2.0, 2.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    let unknown = super::super::RolledOff {
+        surface: Arc::new(bump),
+        seam: Curve::Nurbs(Arc::new(seam)),
+        span: [0.0, 1.5],
+        fin: Sense::Forward,
+        seed: Point2::new(1.25, 0.3125),
+        on: [None; 2],
+        vertex: None,
+        before: None,
+    };
+    let known = super::super::RolledOff {
+        vertex: Some(SeamVertex {
+            t: 0.0,
+            at_end: false,
+        }),
+        ..unknown.clone()
+    };
+    let flat = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let (c, d, uv) = (Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0), Point2::new(1.25, 0.0));
+    let truth = 1.250_594_978_190;
+    for lead in [&unknown, &known] {
+        let l = led_len(lead, &flat, 0.0, c, d, uv).unwrap();
+        assert!(
+            (l - truth).abs() < 1e-9,
+            "{:?}: {l} vs {truth}",
+            lead.vertex
+        );
+    }
+}
+
+/// Row PF1992: a lead rolled off a face that was itself rolled off another
+/// ([`super::super::RolledOff::before`], a roll-on piece that rolls on again) measures over
+/// each face in turn. In the plane `y = 0` of the station through `c = 0` the section runs 1
+/// along the plane `z = 0` to the seam `x = 1`, `sqrt(2)` up the 45 degree plane to the seam
+/// `x = 2, z = 1`, and 0.5 along the plane `z = 1` to the foot at `x = 2.5`. Read from the
+/// middle face alone, as before the chain was kept, it is not that length.
+#[test]
+fn a_chain_of_leads_measures_over_each_face_rolled_off() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let plane =
+        |o: Point3, n: Vec3, u: Vec3| Surface::Plane(Plane::new(Frame::new(o, n, u).unwrap()));
+    let floor = plane(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let ramp = plane(
+        Point3::new(1.0, 0.0, 0.0),
+        Vec3::new(-h, 0.0, h),
+        Vec3::new(h, 0.0, h),
+    );
+    let top = plane(
+        Point3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let seam = |x: f64, z: f64| {
+        Curve::Line(Line::new(Point3::new(x, -8.0, z), Vec3::new(0.0, 1.0, 0.0)).unwrap())
+    };
+    let first = super::super::RolledOff {
+        surface: Arc::new(floor),
+        seam: seam(1.0, 0.0),
+        span: [0.0, 16.0],
+        fin: Sense::Forward,
+        seed: Point2::new(1.0, 0.0),
+        on: [None; 2],
+        vertex: None,
+        before: None,
+    };
+    let alone = super::super::RolledOff {
+        surface: Arc::new(ramp),
+        seam: seam(2.0, 1.0),
+        seed: Point2::new(core::f64::consts::SQRT_2, 0.0),
+        ..first.clone()
+    };
+    let chained = super::super::RolledOff {
+        before: Some(Arc::new(first)),
+        ..alone.clone()
+    };
+    let c = Vec3::new(0.0, 0.0, 0.0);
+    let d = Vec3::new(0.0, 1.0, 0.0);
+    let foot = Point2::new(2.5, 0.0);
+    let l = led_len(&chained, &top, 0.0, c, d, foot).unwrap();
+    let want = 1.0 + core::f64::consts::SQRT_2 + 0.5;
+    assert!((l - want).abs() < 1e-12, "{l} vs {want}");
+    let one = led_len(&alone, &top, 0.0, c, d, foot);
+    assert!(one.is_none_or(|one| (one - want).abs() > 0.1), "{one:?}");
+}
+
+/// Row PF5695: a straight seam is its line, also past its edge's span. The seam `x = 1` on
+/// the plane `z = 0`, its edge's span reaching only `y` in `[-8, -2]`, short of the station's
+/// plane `y = 0` through `c = 0` (a held neighbour run's station near the vertex its seam
+/// ends at): the section runs 1 along the plane rolled off to the seam's line and 0.5 up the
+/// 45 degree plane to the foot. Read over the span alone no sample changed sign and the
+/// station refused `NoSection`.
+#[test]
+fn a_straight_seam_is_crossed_past_its_edge_s_span() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let plane =
+        |o: Point3, n: Vec3, u: Vec3| Surface::Plane(Plane::new(Frame::new(o, n, u).unwrap()));
+    let floor = plane(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let ramp = plane(
+        Point3::new(1.0, 0.0, 0.0),
+        Vec3::new(-h, 0.0, h),
+        Vec3::new(h, 0.0, h),
+    );
+    let lead = super::super::RolledOff {
+        surface: Arc::new(floor),
+        seam: Curve::Line(
+            Line::new(Point3::new(1.0, -8.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap(),
+        ),
+        span: [0.0, 6.0],
+        fin: Sense::Forward,
+        seed: Point2::new(1.0, -2.0),
+        on: [None; 2],
+        vertex: None,
+        before: None,
+    };
+    let c = Vec3::new(0.0, 0.0, 0.0);
+    let d = Vec3::new(0.0, 1.0, 0.0);
+    let l = led_len(&lead, &ramp, 0.0, c, d, Point2::new(0.5, 0.0)).unwrap();
+    assert!((l - 1.5).abs() < 1e-12, "{l}");
+    // the foot back on the far side of the seam's line, 0.25 short of it: signed, 0.75
+    let back = led_len(&lead, &ramp, 0.0, c, d, Point2::new(-0.25, 0.0)).unwrap();
+    assert!((back - 0.75).abs() < 1e-12, "{back}");
+}
+
+/// t2's reproducer (1218zzEH, row PF5695): the edge ends at an interior C0 knot of its stored
+/// curve. A degree-one seam, knots `[0, 0, 1, 2, 2]`, poles `(1/8, -1)`, `(1/8, 0)`, `(1/4, q)`
+/// in the plane `z = 0`, its edge the trim `[0, 1]`: it runs up `y` and ends on the station's
+/// plane `y = 0` at `X = (1/8, 0)`. The section from `c = 0` runs 1/8 to `X` and 1/16 on to the
+/// foot at `x = 3/16`: `3/16` whatever the curve does past the trim, whichever way the curve is
+/// stored (the same edge as the reversed poles trimmed to `[1, 2]`, its fin reversed), and
+/// whichever way `d` points. Read past the trim (the piece beyond the knot, turning back down
+/// for `q = -1`) the section's way across the seam reversed and the length was `-3/16`.
+/// Also with the first knot at `a = -1.2` and `-1.3` (knots `[a, a, 1, 2, 2]`, trim `[a, 1]`;
+/// t2 1218zzEZ), whose last sample `a + (1 - a) * 16 / 16` rounded past 1 or short of it.
+#[test]
+fn an_edge_ending_at_a_knot_of_its_curve_reads_its_own_tangent() {
+    let flat = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let seam = |a: f64, poles: [[f64; 3]; 3]| {
+        let kv = KnotVector::new(1, vec![a, a, 1.0, 2.0, 2.0]).unwrap();
+        Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(kv, poles.to_vec(), None).unwrap(),
+        ))
+    };
+    let (c, foot) = (Vec3::ZERO, Point2::new(0.1875, 0.0));
+    // t2 1218zzEZ: a first knot whose span's last sample `a + (1 - a) * 16 / 16` rounds off 1
+    for (a, q) in [0.0, -1.2, -1.3]
+        .into_iter()
+        .flat_map(|a| [(a, 1.0), (a, -1.0)])
+    {
+        let poles = [[0.125, -1.0, 0.0], [0.125, 0.0, 0.0], [0.25, q, 0.0]];
+        let [p0, p1, p2] = poles;
+        let forward = super::super::RolledOff {
+            surface: Arc::new(flat.clone()),
+            seam: seam(a, poles),
+            span: [a, 1.0],
+            fin: Sense::Forward,
+            seed: Point2::new(0.125, 0.0),
+            on: [None; 2],
+            vertex: None,
+            before: None,
+        };
+        let reversed = super::super::RolledOff {
+            seam: seam(a, [p2, p1, p0]),
+            span: [1.0, 2.0],
+            fin: Sense::Reversed,
+            ..forward.clone()
+        };
+        for (name, lead) in [("forward", &forward), ("reversed", &reversed)] {
+            for d in [Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, -1.0, 0.0)] {
+                let l = led_len(lead, &flat, 0.0, c, d, foot).unwrap();
+                assert!(
+                    (l - 0.1875).abs() < 1e-12,
+                    "a {a}, q {q}, {name}, d {d:?}: {l}"
+                );
+            }
+        }
+    }
+}
+
+/// t2's reproducer (1218zzBX): [`a_chain_of_leads_measures_over_each_face_rolled_off`]'s chain
+/// with the earliest lead rolled off only below spine parameter 1 (its stretch `[None, Some(1)]`), read at
+/// the spine's `t = 0`, where it holds. The length is `1 + sqrt(2) + 0.5` however the outer
+/// seam is parameterized: its crossing at seam parameter 8 (origin `y = -8`) or 0.5 (origin
+/// `y = -1/2`). Judged at the seam's root instead of the station, the earlier lead was dropped
+/// at 8 (2.736) and kept at 0.5.
+#[test]
+fn an_earlier_lead_is_judged_at_the_station_not_the_seam_s_root() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let plane =
+        |o: Point3, n: Vec3, u: Vec3| Surface::Plane(Plane::new(Frame::new(o, n, u).unwrap()));
+    let floor = plane(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let ramp = plane(
+        Point3::new(1.0, 0.0, 0.0),
+        Vec3::new(-h, 0.0, h),
+        Vec3::new(h, 0.0, h),
+    );
+    let top = plane(
+        Point3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let seam = |x: f64, y: f64, z: f64| {
+        Curve::Line(Line::new(Point3::new(x, y, z), Vec3::new(0.0, 1.0, 0.0)).unwrap())
+    };
+    let first = Arc::new(super::super::RolledOff {
+        surface: Arc::new(floor),
+        seam: seam(1.0, -8.0, 0.0),
+        span: [0.0, 16.0],
+        fin: Sense::Forward,
+        seed: Point2::new(1.0, 0.0),
+        on: [None, Some(1.0)],
+        vertex: None,
+        before: None,
+    });
+    let want = 1.0 + core::f64::consts::SQRT_2 + 0.5;
+    for (y, span) in [(-8.0, [0.0, 16.0]), (-0.5, [-7.5, 8.5])] {
+        let chained = super::super::RolledOff {
+            surface: Arc::new(ramp.clone()),
+            seam: seam(2.0, y, 1.0),
+            span,
+            fin: Sense::Forward,
+            seed: Point2::new(core::f64::consts::SQRT_2, 0.0),
+            on: [None; 2],
+            vertex: None,
+            before: Some(first.clone()),
+        };
+        let (c, d) = (Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+        let l = led_len(&chained, &top, 0.0, c, d, Point2::new(2.5, 0.0)).unwrap();
+        assert!((l - want).abs() < 1e-12, "origin y {y}: {l} vs {want}");
+    }
+}
+
+/// Row `PF1992`: a support rolled onto off one led past each end of its link is led, at each
+/// station, over the lead that held there on the support left ([`super::super::Support::led_over`]):
+/// the start's before the first joint, the end's past the second, none between. Its first
+/// lead read everywhere was the start's past the end too.
+#[test]
+fn a_support_rolled_onto_keeps_the_leads_of_each_end() {
+    let plane = |z: f64| {
+        let (o, up) = (Point3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, 1.0));
+        Surface::Plane(Plane::new(
+            Frame::new(o, up, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+        ))
+    };
+    let lead = |z: f64, on| super::super::RolledOff {
+        surface: Arc::new(plane(z)),
+        seam: Curve::Line(Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap()),
+        span: [-1.0, 1.0],
+        fin: Sense::Forward,
+        seed: Point2::new(0.0, 0.0),
+        on,
+        vertex: None,
+        before: None,
+    };
+    let rail = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap());
+    let bare = |z: f64| Support::new(Arc::new(plane(z)), Side::Front, rail.clone());
+    let (start, end) = (lead(1.0, [None, Some(0.0)]), lead(2.0, [Some(1.0), None]));
+    let off = bare(3.0).led_by_all(vec![start.clone(), end.clone()]);
+    let on = bare(4.0).led_over(&off, lead(3.0, [None; 2]));
+    let before = |t: f64| on.lead_at(t).unwrap().before.as_deref().cloned();
+    assert_eq!(before(-0.5), Some(start));
+    assert_eq!(before(0.5), None);
+    assert_eq!(before(1.5), Some(end));
+}
+
+/// [`super::led_arc`]'s length alone (its gradient is the station's, tested there).
+fn led_len(
+    lead: &super::super::RolledOff,
+    s: &Surface,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: Point2,
+) -> Option<f64> {
+    super::alone(|work| super::led_arc(lead, s, t, c, d, uv, work)).map(|(l, _)| l)
 }
 
 /// Compare the factored cylinder derivative on a box to the general
@@ -866,6 +2171,117 @@ fn the_offset_tangent_covers_both_senses_of_a_turned_cylinder() {
     }
 }
 
+/// The section's length to a foot that is the point it is measured from, the two read apart by
+/// a rounding along the edge's own direction `d`, is that rounding and no refusal, on a curved
+/// face as on a plane: a roll-on piece's first station stands on the seam (row `PF1992`, the
+/// slanted strip's chamfer of 1.5 rolling onto its rim's round).
+#[test]
+fn the_length_to_a_foot_on_the_seam_is_none_of_the_round() {
+    use crate::Cylinder;
+    let round = Cylinder::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).unwrap();
+    let round = Surface::Cylinder(round);
+    let uv = Point2::new(0.3, 2.5);
+    let foot = round.point(uv) - Point3::ORIGIN;
+    for by in [0.0, 4.4e-16, -4.4e-16, 1e-14] {
+        let from = foot + Vec3::Z * by;
+        let len =
+            super::alone(|work| super::section_arc(&round, foot, Vec3::Z * 10.0, from, uv, work))
+                .unwrap();
+        assert!(len <= 1.1e-14, "{by}: {len}");
+    }
+    // and just past it the arc, its chord's length to the chord's cube over 24 radii squared
+    let from = round.point(Point2::new(0.3 - 1e-6, 2.5)) - Point3::ORIGIN;
+    let len = super::alone(|work| super::section_arc(&round, foot, Vec3::Z * 10.0, from, uv, work))
+        .unwrap();
+    let chord = (foot - from).length();
+    assert!(chord > 1e-7 && (len - chord).abs() < 1e-14, "{len} {chord}");
+}
+
+/// Row `PF1992`: where a held chamfer closes at a tangent end its section is its two feet, one
+/// point, with no chord for a held length to be read along: the section's own limit. There the
+/// feet stand on the edge exactly; a little before the end the points are the ones the whole
+/// section reads, and they run to the edge as the chord does.
+#[test]
+fn a_closed_chord_section_is_its_two_feet() {
+    let c = Vec3::new(1.0, 0.0, 0.0);
+    let reach = Vec3::new(0.99, -1.0, 0.0).length();
+    // the seed fraction 1 puts both feet at the asked distance, 0 on the edge
+    let (b, whole) = round_and_plane_blend(0.99, 1.57, 1.0, 1.0);
+    assert!((super::points_at(&b, whole).unwrap()[1] - c).length() > 0.99 * reach);
+    let (b, at_end) = round_and_plane_blend(0.99, 1.57, 1.0, 0.0);
+    let closed = super::points_at(&b, at_end).unwrap();
+    // the whole section has an answer there only where the length to a foot on the edge is read
+    // as none ([`super::section_arc`]), and then the same points
+    assert!(super::feet_at(&b, 0.0, at_end).is_none_or(|f| f.p == closed));
+    for p in closed {
+        assert!((p - c).length() <= 1e-15, "{p:?}");
+    }
+    for short in [1e-3, 1e-6] {
+        let (b, near) = round_and_plane_blend(0.99, 1.57, 1.0, short);
+        let read = super::feet_at(&b, 0.0, near).unwrap().p;
+        assert_eq!(super::points_at(&b, near).unwrap(), read, "{short}");
+        let off = (read[1] - c).length() / reach;
+        assert!((off - short).abs() <= 1e-9, "{short}: {off}");
+    }
+}
+
+/// Two equal round bars of 10 mitred square, a chamfer of 0.5 along the hollow half: from the
+/// half's middle to its end, where the bars turn tangent, the chamfer starts to narrow where its
+/// chord lies along the bars, its feet on their top lines. There the edge stands `0.5 / sqrt 2`
+/// off each line to the third order, so `0.5 / (10 sqrt 2)` of a turn's angle from the end. The
+/// search steps along the edge further than the chamfer is wide, and no start was found.
+#[test]
+fn a_hollow_mitre_s_chamfer_starts_to_narrow_where_its_feet_reach_the_bars_top_lines() {
+    use crate::Cylinder;
+    use core::f64::consts::{FRAC_PI_2, SQRT_2};
+    use scx_curve::Ellipse;
+
+    let o = Point3::ORIGIN;
+    let [x, y, z] =
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|[x, y, z]| Vec3::new(x, y, z));
+    let r = Length::from_mm(10.0);
+    let bar =
+        |axis, from| Cylinder::new(Frame::new(o, axis, from).unwrap(), r, Sense::Forward).unwrap();
+    let (down, along) = (bar(z, x), bar(x, z));
+    let e = Vec3::new(1.0, 0.0, -1.0) * (1.0 / SQRT_2);
+    let spine = Ellipse::new(
+        Frame::new(o, e.cross(y), e).unwrap(),
+        Length::from_mm(10.0 * SQRT_2),
+        r,
+        Sense::Forward,
+    )
+    .unwrap();
+    for d in [0.5, 0.05] {
+        let b = Blend::new(
+            [down, along]
+                .map(|c| Support::new(Arc::new(Surface::Cylinder(c)), Side::Front, rail())),
+            Curve::Ellipse(spine),
+            Size::Chords([d; 2].map(Length::from_mm)),
+            Section::Chord,
+        )
+        .unwrap()
+        .narrowing_to([true; 2]);
+        let seed = [
+            down.invert(Point3::new(10.0, 0.0, -10.0 - d), None)
+                .foot()
+                .at,
+            along
+                .invert(Point3::new(10.0 + d, 0.0, -10.0), None)
+                .foot()
+                .at,
+        ];
+        let want = d / (10.0 * SQRT_2);
+        for end in [FRAC_PI_2, -FRAC_PI_2] {
+            let found = b.narrows_from(0.0, end, seed, 1e-5).unwrap();
+            let left = (end - found).abs();
+            assert!(
+                (left - want).abs() < 2.0 * want * want * want,
+                "{d} {end}: {left}, {want}"
+            );
+        }
+    }
+}
+
 /// Row `PF7364`: each entry of the system as a distance: a foot 0.5 from the spine's point and held
 /// at 1 is 0.5 off, one 0.25 off the station's plane is that at any length of the plane's normal,
 /// the squares of which leave the range here. With no direction there is no distance.
@@ -883,5 +2299,334 @@ fn what_is_left_of_a_station_is_a_distance() {
     for x in [0.0, f64::INFINITY, f64::NAN] {
         let d = Vec3::new(x, 0.0, 0.0);
         assert_eq!(left(&ball, [0.0; 4], [1.0, 1.0], d), None, "{x}");
+    }
+}
+
+/// t2 1245A point 2: a Newton step whose end has no foot is halved into one that has, and the
+/// station is found: the first end's reason is not the answer. The floor `z = 0` stands still
+/// across its last strip (every `v` below 0.3 is `y = 2`), so no normal is there. From the slow
+/// strip near `y = 0.3` the full step ends in it, half of it at `y > 1` on the steep strip, and the
+/// next step is the root `y = 1`: for a chamfer held 1 from the edge along the `x` axis, and for
+/// a ball of radius 1 along `(t, 1, -1)`.
+#[test]
+fn a_step_halved_back_onto_the_face_is_no_missing_foot() {
+    let us = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let vs = KnotVector::new(1, vec![0.0, 0.0, 0.3, 0.6, 0.9, 1.0, 1.0]).unwrap();
+    let ys = [2.0, 2.0, 0.5, 0.2, 0.0];
+    let net = [0.0, 1.0].iter().flat_map(|&x| ys.map(|y| [x, y, 0.0]));
+    let net = Net::new(2, 5, net.collect()).unwrap();
+    let floor = NurbsSurface::new(us, vs, net, None).unwrap();
+    let floor = Surface::Nurbs(Arc::new(floor));
+    let t = 0.5;
+    let mm = Length::from_mm;
+    let held = (
+        Point3::ORIGIN,
+        Size::Chords([mm(1.0), mm(1.0)]),
+        Section::Chord,
+    );
+    let ball = (
+        Point3::new(0.0, 1.0, -1.0),
+        Size::Constant(mm(1.0)),
+        Section::Circle,
+    );
+    for (from, size, section) in [held, ball] {
+        let spine = Curve::Line(Line::new(from, Vec3::X).unwrap());
+        let b = Blend::new(
+            [floor.clone(), wall()].map(|s| Support::new(Arc::new(s), Side::Front, rail())),
+            spine,
+            size,
+            section,
+        )
+        .unwrap();
+        let start = [Point2::new(t, 0.8), Point2::new(t, 1.0)];
+        let near = b.feet_settled_from(t, start).unwrap();
+        for (got, want) in near
+            .feet
+            .iter()
+            .zip([Point3::new(t, 1.0, 0.0), Point3::new(t, 0.0, -1.0)])
+        {
+            assert!((*got - want).length() < 1e-12, "{got:?} for {want:?}");
+        }
+        // a start on the strip itself has no foot, and says so
+        let none = b.feet_settled_from(t, [Point2::new(t, 0.1), Point2::new(t, 1.0)]);
+        assert_eq!(
+            none,
+            Err(super::super::StationError::NoFoot { t, support: 0 })
+        );
+    }
+}
+
+/// The face `y = h(x)` along `z`, `h` the cubic B-spline bump on the knots 0.45, 0.475, 0.5, 0.525,
+/// 0.55 with `peak` at 0.5, over `x` in `[0, 1]`: as a sweep of its curve and as a net.
+fn rib(peak: f64) -> [Surface; 2] {
+    rib_on([0.45, 0.475, 0.5, 0.525, 0.55], peak)
+}
+
+/// [`rib`] on the five even knots `inner` about 0.5.
+fn rib_on(inner: [f64; 5], peak: f64) -> [Surface; 2] {
+    let knots: Vec<f64> = [0.0; 4].into_iter().chain(inner).chain([1.0; 4]).collect();
+    // the point over each basis function at its Greville abscissa, so `x` is the parameter
+    let points: Vec<[f64; 3]> = (0..9)
+        .map(|i| {
+            let x = (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
+            [x, if i == 4 { 1.5 * peak } else { 0.0 }, 0.0]
+        })
+        .collect();
+    let kv = KnotVector::new(3, knots).unwrap();
+    let curve = scx_nurbs::NurbsCurve::new(kv.clone(), points.clone(), None).unwrap();
+    let range = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+    let up = scx_num::extent1d::Extent1d::new(-2.0, 2.0).unwrap();
+    let swept = crate::Extrusion::new(&Curve::Nurbs(Arc::new(curve)), range, Vec3::Z, up).unwrap();
+    let swept = Surface::Procedural(Arc::new(crate::Procedural::new(swept).unwrap()));
+    let net = points
+        .iter()
+        .flat_map(|&[x, y, _]| [[x, y, -2.0], [x, y, 2.0]]);
+    let net = Net::new(9, 2, net.collect()).unwrap();
+    let across = KnotVector::new(1, vec![-2.0, -2.0, 2.0, 2.0]).unwrap();
+    let net = NurbsSurface::new(kv, across, net, None).unwrap();
+    [swept, Surface::Nurbs(Arc::new(net))]
+}
+
+/// t2 1245A point 1: a rib between two of the nodes a section's length was read at. Its two sides
+/// count: the length to `(1, 0)` past a rib 0.2 high on a foot 0.1 wide is 1.33, not 1, by the
+/// bump's own closed slope summed apart from any surface. And a rib 0.6 high comes through the
+/// chord from `(1, 0)` to `(0, 1)`, which one 0.2 high does not reach.
+#[test]
+fn a_rib_between_two_nodes_is_part_of_the_section() {
+    let (o, up) = (Vec3::ZERO, Vec3::Z);
+    // the slope of the bump of height 1 at `x`, by the cardinal cubic spline's two pieces
+    let slope = |x: f64| {
+        let s = (x - 0.5) / 0.025;
+        let a = s.abs();
+        let by = if a < 1.0 {
+            2.0 * a - 1.5 * a * a
+        } else {
+            0.5 * (2.0 - a) * (2.0 - a)
+        };
+        -1.5 * by * s.signum() / 0.025
+    };
+    let truth = |peak: f64| {
+        let n = 4000;
+        let h = 0.1 / f64::from(n);
+        let speed = |k: i32| scx_num::fmath::hypot(peak * slope(0.45 + h * f64::from(k)), 1.0);
+        let inner: f64 = (1..n)
+            .map(|k| speed(k) * if k % 2 == 0 { 2.0 } else { 4.0 })
+            .sum();
+        0.9 + (speed(0) + speed(n) + inner) * h / 3.0
+    };
+    assert!(truth(0.2) > 0.9 + 2.0 * scx_num::fmath::hypot(0.05, 0.2));
+    let side = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+    let side = Surface::Plane(Plane::new(side));
+    // and t2 1257M point 1: the same rib on five knots 2^-33 apart, all within 1e-9 of the chord, is
+    // up and down again, twice its peak on a foot of no width to speak of. As a sweep its rates are
+    // not enclosed over spans so thin, and it is not read: never read as the flat face beside it
+    let close = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|k| 0.5 + k * scx_num::fmath::powi(2.0, -33));
+    let mut ribs = Vec::new();
+    for (peak, crossed) in [(0.2, false), (0.6, true)] {
+        ribs.extend(rib(peak).map(|face| (peak, crossed, face, truth(peak))));
+        let [swept, net] = rib_on(close, peak);
+        let foot = Point2::new(1.0, 0.0);
+        let read = super::alone(|w| super::section_arc(&swept, o, up, o, foot, w));
+        assert_eq!(read, None, "{peak}");
+        ribs.push((peak, crossed, net, 1.0 + 2.0 * peak));
+    }
+    for (peak, crossed, face, want) in ribs {
+        let foot = Point2::new(1.0, 0.0);
+        let len = super::alone(|w| super::section_arc(&face, o, up, o, foot, w))
+            .unwrap_or_else(|| panic!("{peak}, want {want}: not read"));
+        assert!((len - want).abs() < 2e-3 * want, "{peak}: {len} for {want}");
+        let on_side = side.invert(
+            Point3::new(0.0, 1.0, 0.0),
+            None,
+            None,
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        );
+        let feet = [foot, on_side.unwrap().foot().at];
+        let b = Blend::new(
+            [face, side.clone()].map(|s| Support::new(Arc::new(s), Side::Front, rail())),
+            Curve::Line(Line::new(Point3::ORIGIN, Vec3::Z).unwrap()),
+            Size::Chords([want, 1.0].map(Length::from_mm)),
+            Section::Chord,
+        )
+        .unwrap();
+        let cross = b
+            .chord_crosses(
+                0.0,
+                feet,
+                1e-9,
+                &mut scx_num::budget::Budget::unlimited(),
+                &scx_num::budget::Stop::new(),
+            )
+            .unwrap();
+        assert_eq!(cross.map(|c| c.support), crossed.then_some(0), "{peak}");
+    }
+}
+
+/// t2 1245A point 1, a span entered and left again between two nodes: the face is flat up to its
+/// knot line and rises at `steep` beyond it, and its parameters are bent so that the section passes
+/// the line by 0.00064 over the 0.08 about its middle, where no node of the whole stands. Its length
+/// is the flat part's and twice a parabola's arm.
+#[test]
+fn a_span_touched_between_two_nodes_is_part_of_the_section() {
+    let (o, d) = (Vec3::ZERO, Vec3::Y);
+    let (line, steep) = (0.09936, 100.0);
+    // `y = v - 0.4 u (1 - u)`, `z = steep (v - line)` past the line
+    let bend = [0.0, 0.2, 0.0];
+    let rows = [(-0.5, 0.0), (line, 0.0), (0.6, steep * (0.6 - line))];
+    let net = [0.0, 0.5, 1.0]
+        .into_iter()
+        .zip(bend)
+        .flat_map(|(x, q)| rows.map(|(v, z)| [x, v - q, z]));
+    let net = Net::new(3, 3, net.collect()).unwrap();
+    let us = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let vs = KnotVector::new(1, vec![-0.5, -0.5, line, 0.6, 0.6]).unwrap();
+    let face = Surface::Nurbs(Arc::new(NurbsSurface::new(us, vs, net, None).unwrap()));
+    let len =
+        super::alone(|w| super::section_arc(&face, o, d, o, Point2::new(1.0, 0.0), w)).unwrap();
+    // z' = steep * 0.4 (1 - 2u): from the middle out, the slope runs from 0 to `most`
+    let half = 0.04;
+    let most: f64 = steep * 0.8 * half;
+    let edge = scx_num::fmath::hypot(most, 1.0);
+    let arm = 0.5 * half * (edge + scx_num::fmath::ln(most + edge) / most);
+    let want = 1.0 - 2.0 * half + 2.0 * arm;
+    assert!(want > 1.07, "{want}");
+    // four nodes on the bent part, which the quadrature reads to 1.1e-3
+    assert!((len - want).abs() < 2e-3, "{len} for {want}");
+}
+
+/// A section along a knot line, and one on a slant over many, are read as on the one span the same
+/// face is with no lines: a bent sheet `z = x (1 - x)` cut into spans.
+#[test]
+fn a_section_along_a_knot_line_reads_as_on_one_span() {
+    let sheet = |cuts: usize| {
+        let us = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let vs = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = [[0.0, 0.0], [0.5, 0.5], [1.0, 0.0]];
+        let net = net.iter().flat_map(|&[x, z]| [[x, -1.0, z], [x, 1.0, z]]);
+        let net = Net::new(3, 2, net.collect()).unwrap();
+        let mut n = NurbsSurface::new(us, vs, net, None).unwrap();
+        for k in 1..cuts {
+            let k = k as f64 / cuts as f64;
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                n = n.insert_knot(axis, k, 1).unwrap();
+            }
+        }
+        Surface::Nurbs(Arc::new(n))
+    };
+    for (d, to) in [
+        (Vec3::Y, Point2::new(1.0, 0.5)),
+        (Vec3::new(-0.7, 1.0, 0.0), Point2::new(1.0, 0.85)),
+    ] {
+        let read = |cuts: usize| {
+            let s = sheet(cuts);
+            super::alone(|w| super::section_arc(&s, Vec3::ZERO, d, Vec3::ZERO, to, w)).unwrap()
+        };
+        let whole = read(1);
+        for cuts in [2, 8] {
+            let len = read(cuts);
+            assert!((len - whole).abs() < 1e-7, "{cuts}: {len} for {whole}");
+        }
+    }
+}
+
+/// t2 1245C: a point's distance is read at a station the chamfer has. Along the `x` axis over
+/// `[0, 1]` the point `(100, 1, 0)` of the plane stands 1 from the axis, at `t = 100`: no distance of
+/// this chamfer's, as it is over a span that holds that station, or its end.
+#[test]
+fn a_distance_is_read_only_at_a_station_of_the_span() {
+    let floor = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let floor = Surface::Plane(Plane::new(floor));
+    let b = Blend::new(
+        [floor, wall()].map(|s| Support::new(Arc::new(s), Side::Front, rail())),
+        Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap()),
+        Size::Chords([Length::from_mm(1.0); 2]),
+        Section::Chord,
+    )
+    .unwrap();
+    let past = |x: f64, over, past| {
+        b.held_to(0, Point3::new(x, 1.0, 0.0), Point2::new(x, 1.0), over, past)
+    };
+    let read = |x: f64, over| past(x, over, [0.0; 2]);
+    // where the chamfer runs on past its span, as far as that and no farther
+    assert_eq!(past(3.0, [0.0, 1.0], [2.5, 1.5]), None);
+    assert_eq!(past(3.0, [0.0, 1.0], [0.0, 2.5]), Some(1.0));
+    assert_eq!(past(-2.0, [0.0, 1.0], [2.5, 0.0]), Some(1.0));
+    assert_eq!(read(100.0, [0.0, 1.0]), None);
+    assert_eq!(read(-0.5, [0.0, 1.0]), None);
+    for (x, over) in [(100.0, [0.0, 100.0]), (0.5, [0.0, 1.0]), (1.0, [0.0, 1.0])] {
+        let d = read(x, over).unwrap();
+        assert!((d - 1.0).abs() < 1e-12, "{x}: {d}");
+    }
+}
+
+/// t2 1246W: the length along a face's section is the same however thin the net's knots make a span
+/// across the section. A parabola of `x` to 1, extruded over two spans in `z`, the first of
+/// parameter width `h`, whose foot moves at a speed of `1/h` there.
+#[test]
+fn a_section_across_a_thin_span_has_its_own_length() {
+    // to eight Gauss nodes' own error on this arc, 1.4e-12, which is a sampled length's
+    let truth = 0.25 * (2.0_f64.sqrt() + scx_num::fmath::ln(1.0 + 2.0_f64.sqrt()));
+    let side = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+    let side = Surface::Plane(Plane::new(side));
+    for h in [0.5, scx_num::fmath::powi(2.0, -48)] {
+        let points = [[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]];
+        let net = points
+            .iter()
+            .flat_map(|&[x, y]| [0.0, 1.0, 2.0].map(|z| [x, y, z]));
+        let net = Net::new(3, 3, net.collect()).unwrap();
+        let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let across = KnotVector::new(1, vec![0.0, 0.0, h, 1.0, 1.0]).unwrap();
+        let face = NurbsSurface::new(along, across, net, None).unwrap();
+        let face = Surface::Nurbs(Arc::new(face));
+        let (c, d) = (Vec3::new(0.0, 0.0, 0.5), Vec3::Z);
+        let foot = Point2::new(0.5, 0.5 * h);
+        let len = super::alone(|w| super::section_arc(&face, c, d, c, foot, w));
+        assert!(
+            len.is_some_and(|l| (l - truth).abs() < 1e-11),
+            "{h}: {len:?} for {truth}"
+        );
+        // and in what a station takes off the chord, 5^(1/2) / 4
+        let b = Blend::new(
+            [face, side.clone()].map(|s| Support::new(Arc::new(s), Side::Front, rail())),
+            Curve::Line(Line::new(Point3::ORIGIN, Vec3::Z).unwrap()),
+            Size::Chords([1.0; 2].map(Length::from_mm)),
+            Section::Chord,
+        )
+        .unwrap();
+        let feet = [foot, Point2::new(0.5, 0.0)];
+        let held = super::alone(|w| Some(super::held_lengths(&b, 0.5, c, d, feet, w))).unwrap();
+        let short = held.map(|[(short, _), _]| short);
+        assert!(
+            short.is_ok_and(|s| (s - (truth - 0.25 * 5.0_f64.sqrt())).abs() < 1e-11),
+            "{h}: {short:?}"
+        );
+    }
+}
+
+/// Case 15858: the length is read at Newton's iterates too, whose feet stand off the station's plane.
+/// A plate of two spans in `z` that lean against each other at the line `z = 1`; the plane just above
+/// the line, the foot read just below it. The length is the one to the foot's place on the plane.
+#[test]
+fn a_foot_off_its_plane_across_a_line_has_a_length() {
+    let net = [0.0, 1.0]
+        .iter()
+        .flat_map(|&x| [0.0, 1.0, 2.0].map(|z| [x, 0.1 * (1.0_f64 - z).abs(), z]));
+    let net = Net::new(2, 3, net.collect()).unwrap();
+    let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let face = Surface::Nurbs(Arc::new(NurbsSurface::new(along, up, net, None).unwrap()));
+    for off in [0.0, 1e-7, 1e-6, 1e-4] {
+        // a plane that leans by a rounding of the iso-line's own way, as a fitted spine's does
+        let (c, d) = (
+            Vec3::new(0.0, 0.1 * off, 1.0 + off),
+            Vec3::new(3e-5, 0.0, 1.0),
+        );
+        let foot = Point2::new(1.0, 1.0 - 6.5e-7);
+        let len = super::alone(|w| super::section_arc(&face, c, d, c, foot, w));
+        assert!(
+            len.is_some_and(|l| (l - 1.0).abs() < 1e-4),
+            "{off}: {len:?}"
+        );
     }
 }

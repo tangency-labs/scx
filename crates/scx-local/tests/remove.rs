@@ -390,6 +390,54 @@ fn a_solid_no_removed_face_bounds_stays() {
     assert!(rel(volume_of(out), 1000.0) < 1e-12);
 }
 
+/// Two cubes apart, the far one a sheet closed on itself with a lone vertex in its void. With a
+/// face of the near cube off, the voids a face left parts are one, the far cube's too: this
+/// operation leaves sheets, and its faces are sheets of the outside with the vertex among them.
+/// The stitch keeps such a void (`stitch_onto_solid`).
+#[test]
+fn a_closed_sheet_far_from_the_removed_face_is_a_sheet_of_the_outside() {
+    let two = with_cx(|cx| {
+        scx_boolean::boolean(
+            &block_at([0.0; 3], [10.0; 3]),
+            &block_at([20.0, 0.0, 0.0], [10.0; 3]),
+            scx_boolean::BooleanOp::Union,
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let (near, far) = (face_on(&two, 0, 0.0), face_on(&two, 0, 30.0));
+    let within = two.face(far).unwrap().record().sides;
+    let within = within
+        .map(|s| two.shell(s).unwrap().record().region)
+        .into_iter()
+        .find(|&r| r != scx_brep::RegionId::OUTSIDE)
+        .unwrap();
+    let mut d = two.edit();
+    d.region_mut(within).unwrap().solid = false;
+    let v = d
+        .add_vertex(scx_brep::VertexRecord::new(scx_num::vector3d::Point3::new(
+            24.0, 4.0, 4.0,
+        )))
+        .unwrap();
+    let mut shell = scx_brep::ShellRecord::new(within);
+    shell.lone_vertices.push(v);
+    d.add_shell(shell).unwrap();
+    let two = d.finish(&doc()).unwrap().0;
+    let r = with_cx(|cx| remove_faces(&two, &[near], cx)).unwrap();
+    let out = &r.done.body;
+    assert_eq!(out.faces().len(), 11);
+    assert_eq!(out.regions().count(), 1);
+    let [front, back] = out.face(far).unwrap().record().sides;
+    assert_eq!(front, back);
+    let lone: Vec<_> = out
+        .shells()
+        .filter(|s| s.record().lone_vertices == [v])
+        .map(|s| s.record().region)
+        .collect();
+    assert_eq!(lone, [scx_brep::RegionId::OUTSIDE]);
+}
+
 /// SolidCraft's `a_free_edge_across_the_contour_is_refused_with_its_cause` (PF4910): the ball
 /// of radius 6 about the origin on the boss of radius 5 from z = -20 to 0, united, with every
 /// face but the ball's taken away (SolidCraft's copy of the sphere face as a sheet). The

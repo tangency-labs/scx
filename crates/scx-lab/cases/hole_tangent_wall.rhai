@@ -36,31 +36,44 @@ let plate = box(frame([0.0, 0.0, -10.0], [0.0, 0.0, 1.0]), 40.0, 30.0, 10.0);
 let wall  = box(frame([0.0, 20.0, 0.0], [0.0, 0.0, 1.0]), 40.0, 10.0, 10.0);
 let solid = union(plate, wall);
 // faces: the plate's top, bottom and the hole's wall, floor and blend, plus the outside
-// (front, back, two ends, each walls' top joined in one) and each wall's inner face; then per
-// corner (a side wall meeting the back wall) the pieces the corner cuts off:
-//   the blend's corner piece: with both gaps 0 the cut-offs start at the rim itself (rho = a),
-//   so the band between them is a face of its own;
-//   the top's corner piece: where the band covers both gaps (s > gap, s > side_gap) the top
-//   in the corner is cut off from the rest, and it survives while the band stops short of
-//   the corner (a + s < hypot(a + gap, a + side_gap)).
+// (front, back, two ends, each walls' top joined in one) and each wall's inner face; then the
+// pieces the blend and the top are parted into. Both are rings round the hole, so the first cut
+// across a ring opens it and each one more makes a piece:
+//   the blend is cut across at each foot the rim itself touches (gap 0);
+//   the top is cut across at each foot the blend reaches (s >= gap), and at the plate's front
+//   edge where it reaches that (a + s >= 20 - a - gap). A piece of it between two square to
+//   each other is a corner's, gone once the blend covers the corner (a + s >= the corner's
+//   distance from the axis).
 let faces = 11;
-let corners = 0;
+let sides = 0;
 if walls != "back" {
     let x0 = 20.0 + a + side_gap;
     solid = union(solid, box(frame([x0, 0.0, 0.0], [0.0, 0.0, 1.0]), 40.0 - x0, 30.0, 10.0));
     faces += 1;
-    corners = 1;
+    sides = 1;
 }
 if walls == "back+sides" {
     solid = union(solid, box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 20.0 - a - side_gap, 30.0, 10.0));
     faces += 1;
-    corners = 2;
+    sides = 2;
 }
-if gap == 0.0 && side_gap == 0.0 {
-    faces += corners;
+let front = 20.0 - a - gap;
+let touched = (if gap == 0.0 { 1 } else { 0 }) + (if side_gap == 0.0 { sides } else { 0 });
+if touched > 1 {
+    faces += touched - 1;
 }
-if s > gap && s > side_gap && a + s < hypot(a + gap, a + side_gap) {
-    faces += corners;
+let back_cut = s >= gap;
+let front_cut = a + s >= front;
+let side_cuts = if s >= side_gap { sides } else { 0 };
+let cuts = side_cuts + (if back_cut { 1 } else { 0 }) + (if front_cut { 1 } else { 0 });
+if cuts > 1 {
+    faces += cuts - 1;
+}
+if back_cut && a + s >= hypot(a + gap, a + side_gap) {
+    faces -= side_cuts;
+}
+if front_cut && a + s >= hypot(front, a + side_gap) {
+    faces -= side_cuts;
 }
 let hole  = cylinder(frame([20.0, 20.0 - a - gap, -5.0], [0.0, 0.0, 1.0]), a, 5.0);
 let body  = subtract(solid, hole);

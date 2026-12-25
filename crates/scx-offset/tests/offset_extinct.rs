@@ -144,3 +144,57 @@ fn two_ribs_go_and_a_wide_pad_stays() {
     assert_eq!(class(&m), Class::Solid);
     assert_eq!(m.faces().count(), 12);
 }
+
+#[test]
+fn a_ribbed_taper_whose_flats_were_deleted_loses_its_rib_in_the_offset() {
+    // A taper 17 high, 11 below and 10 above, with three flats on its wall (the first at the
+    // small rim or beside it) and a rib 2 wide, 10 long and 5 high on its top. The flats are
+    // deleted together; the offset then takes the rib off and moves the healed wall and caps.
+    let (h, lean) = (17.0, 1.0 / 17.0);
+    for near in [-5e-6, 0.0, 5e-6, 1e-2] {
+        let doc = Document::default();
+        let taper = scx_make::cone(
+            &at(0.0, 0.0, 0.0),
+            [mm(11.0), mm(10.0)],
+            mm(h),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let clip = block([-10.0 + near, -9.6, -5.0], [30.0, 19.1, 30.0]);
+        let cut = op(&taper, &clip, BooleanOp::Intersect);
+        let b = op(
+            &cut,
+            &block([-1.0, -5.0, h], [2.0, 10.0, 5.0]),
+            BooleanOp::Union,
+        );
+        let flats: Vec<_> = b
+            .faces()
+            .filter(|f| {
+                matches!(f.surface(), scx_surface::Surface::Plane(p)
+                    if p.frame().z().as_vec().z.abs() < 0.01)
+                    && f.uses().all(|u| u.start().point().z < h + 1e-6)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(flats.len(), 3, "{near}");
+        let round = with_cx(|cx| scx_offset::direct::delete_faces(&b, &flats, cx))
+            .unwrap()
+            .body;
+        close(
+            &format!("{near} healed"),
+            vol(&round),
+            PI * h * 331.0 / 3.0 + 100.0,
+        );
+        for e in [1.0, 1.5] {
+            let m = inset(&round, -e);
+            // the wall stands `e` in along its normal, the caps `e` in along the axis
+            let r = |z: f64| 11.0 - lean * z - e * (1.0 + lean * lean).sqrt();
+            let (r0, r1) = (r(e), r(h - e));
+            let want = PI * (h - 2.0 * e) * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0;
+            close(&format!("{near} {e}"), vol(&m), want);
+            assert_eq!(class(&m), Class::Solid, "{near} {e}");
+            assert_eq!(m.faces().count(), 3, "{near} {e}");
+        }
+    }
+}

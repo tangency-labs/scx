@@ -60,12 +60,15 @@ mod distance;
 mod error;
 mod extrusion;
 mod faceted;
+mod fins;
+mod joined;
 mod levels;
 mod mass;
 mod mesh;
 mod mesh_boolean;
 mod mixed;
 mod needles;
+mod nesting;
 mod parts;
 mod placed_copy;
 mod qualify;
@@ -101,7 +104,7 @@ pub use qualify::{
     CapTolerance, FlatCap, NoCap, NotABox, box_front, rectangle_clears_box, stable_winding,
     triangles_apart, view_stays_down,
 };
-pub use reconstruct::{Form, Reconstructed, reconstruct, reconstruct_with_budget};
+pub use reconstruct::{Form, Part, Reconstructed, reconstruct, reconstruct_with_budget};
 pub use reduce::{Reduced, Report, Target, reduce};
 pub use repeats::{Unrepeated, weld_without_repeats};
 pub use revolution::{MAX_RINGS, NotRevolution, Revolved, revolution};

@@ -215,8 +215,8 @@ gate(#{ w: 6.0, d: 6.0, rise: 5.0, sink: 2.0, fillet: 1.0, edges: "both" });
 // volume moving with the turn and the poles (bug:pin-sphere-box-all-edges-volume-moves-with-seam)
 gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, angle: 30.0, poles: "horizontal", edges: "all" });
 // chamfers (Brett 12-20): the upright edges (both kernels at the closed form), the junction loop
-// (PF6101; both at their own chamfer law's derived volume), the square box's upright edges (scx at the closed form, the
-// pin refuses, bug:pin-sphere-box-upright-chamfer-refused)
+// (PF6101; both at their own chamfer law's derived volume), the square box's upright edges (both
+// at the closed form, the pin since c72e97cac7)
 gate(#{ blend: "chamfer", edges: "vertical" });
 gate(#{ blend: "chamfer" });
 gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, blend: "chamfer", edges: "vertical" });

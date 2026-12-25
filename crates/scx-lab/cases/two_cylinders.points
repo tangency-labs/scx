@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point square_union
   note Two cylinders crossing square, united, no blend.
@@ -9,7 +9,7 @@ point square_union
   param nurbs off
   param rb 0.5
   param size 0.1
-  pin {"area":50.444952944844665,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":20.445730417644807}
+  pin {"area":50.444952944844665,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":20.445730417644803}
   expect match
 
 point square_union_nurbs
@@ -20,7 +20,7 @@ point square_union_nurbs
   param nurbs on
   param rb 0.5
   param size 0.1
-  pin {"area":50.444948661915774,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":20.445730417644796}
+  pin {"area":50.44494866191577,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":20.445730417644796}
   expect match
 
 point square_round
@@ -31,7 +31,7 @@ point square_round
   param nurbs off
   param rb 0.5
   param size 0.1
-  pin {"area":50.372152911418134,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.4496864780316}
+  pin {"area":50.372152911418134,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.449686478031598}
   expect match
 
 point square_round_nurbs
@@ -42,34 +42,30 @@ point square_round_nurbs
   param nurbs on
   param rb 0.5
   param size 0.1
-  pin {"area":50.3721400704284,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.44968647803159}
+  pin {"area":50.37214007042839,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.44968647803159}
   expect match
 
 point lean60_chamfer
-  note The second cylinder leaning to 60 degrees, the rims chamfered 0.1. Open question: the wedge varies round the rims, and scx reads the chamfer's distance at one station (docs/12 equal-chamfer-distance-held-at-one-station), as the pin did up to 6fc7c8262c (20.454172). Since #36160 the pin holds a closed rim station by station: 20.466009. No truth is derived.
-  row PF1992
+  note The second cylinder leaning to 60 degrees, the rims chamfered 0.1: 20.465451479, each foot 0.1 along its wall at every station (an integral, tests/data/chamfer_wrap/lean_rim_truth.py). The pin holds the rim station by station (#36160): 20.466009, 5.6e-4 over.
   mode sample
   param blend chamfer
   param lean 60.0
   param nurbs off
   param rb 0.5
   param size 0.1
-  pin {"area":50.216819283879275,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.46600928299323}
-  expect known
-  scx {"area":50.26430181808266,"edges":8,"faces":6,"outcome":"warned","rank":3,"vertices":5,"volume":20.454172096850396}
+  pin {"area":50.216819283879275,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.466009282993223}
+  expect truth 20.465451 tol 0.000001 bug equal-chamfer-distance-held-at-one-station
 
 point lean60_chamfer_nurbs
-  note NURBS twin of lean60_chamfer: The second cylinder leaning to 60 degrees, the rims chamfered 0.1. Open question: the wedge varies round the rims, and scx reads the chamfer's distance at one station (docs/12 equal-chamfer-distance-held-at-one-station), as the pin did up to 6fc7c8262c (20.454172). Since #36160 the pin holds a closed rim station by station: 20.466009. No truth is derived.
-  row PF1992
+  note NURBS twin of lean60_chamfer: The second cylinder leaning to 60 degrees, the rims chamfered 0.1: 20.465451479, each foot 0.1 along its wall at every station (an integral, tests/data/chamfer_wrap/lean_rim_truth.py). The pin holds the rim station by station (#36160): 20.466009, 5.6e-4 over.
   mode sample
   param blend chamfer
   param lean 60.0
   param nurbs on
   param rb 0.5
   param size 0.1
-  pin {"area":50.21680644288954,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.46600928299324}
-  expect known
-  scx {"area":50.26430162663476,"edges":8,"faces":6,"outcome":"warned","rank":3,"vertices":5,"volume":20.45417209684857}
+  pin {"area":50.216806442889535,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.466009282993234}
+  expect truth 20.465451 tol 0.000001 bug equal-chamfer-distance-held-at-one-station
 
 point lean15_round
   note A shallow lean (15 degrees), a small round: the rims turn sharply.
@@ -90,7 +86,7 @@ point lean15_round_nurbs
   param nurbs on
   param rb 0.5
   param size 0.05
-  pin {"area":53.08843970715825,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":13,"volume":21.147512627252773}
+  pin {"area":53.08843970715825,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":13,"volume":21.14751262725277}
   expect match
 
 point tangent_walls_round
@@ -102,7 +98,7 @@ point tangent_walls_round
   param nurbs off
   param rb 1.0
   param size 0.1
-  pin {"area":57.871634535977876,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":7,"volume":25.613043910894}
+  pin {"area":57.87163453597787,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":7,"volume":25.613043910893996}
   expect match
 
 point tangent_walls_round_nurbs
@@ -333,7 +329,7 @@ point seam_beside_corner_15
   param nurbs off
   param rb 0.49
   param size 0.11
-  pin {"area":52.855382157861584,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":21.05262767331979}
+  pin {"area":52.85538215786157,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":21.05262767331979}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
 
@@ -346,7 +342,7 @@ point seam_beside_corner_15_nurbs
   param nurbs on
   param rb 0.49
   param size 0.11
-  pin {"area":52.85537338800065,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":21.052627463115392}
+  pin {"area":52.855373388000636,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":21.05262746311539}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_capped_foot","node":3,"outcome":"blend_capped_foot","rank":0,"volume":null}
   twin pin PF7209 undecided-shape right=undecided
@@ -361,7 +357,7 @@ point seam_beside_corner_16
   param nurbs off
   param rb 0.49
   param size 0.11
-  pin {"area":52.23018745805644,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":20.90997700280076}
+  pin {"area":52.23018745805644,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":20.909977002800762}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
 
@@ -374,7 +370,7 @@ point seam_beside_corner_16_nurbs
   param nurbs on
   param rb 0.49
   param size 0.11
-  pin {"area":52.23017717744343,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":20.90997694169972}
+  pin {"area":52.23017717744342,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":20.909976941699718}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_capped_foot","node":3,"outcome":"blend_capped_foot","rank":0,"volume":null}
   twin pin PF7209 undecided-shape right=undecided

@@ -11,7 +11,8 @@
 //! ([`SeamPiece::meets`], row `PF7087`). The side of the face each loop crosses with says
 //! which stretches of the seam lie in the face; those stay, the others go with the hole, and
 //! the loops are joined at the cuts. A loop that touches the seam and does not cross it (row
-//! `PF7166`) is joined to it there, on the side it lies on, and every stretch stays. The seam
+//! `PF7166`) is joined to it there, on the side it lies on, and every stretch stays, but for one
+//! that then has a loop on each side: it goes, and the seam ends at the touch (row `PF7082`). The seam
 //! may be in any number of pieces, split by features, and a hole may take the vertex between
 //! two of them, or a torus's corner, with it.
 
@@ -285,15 +286,23 @@ pub(super) struct Across {
 impl Across {
     /// These cuts without the `j`th stretch of the `i`th piece, which goes as those in the holes do,
     /// and without the crossings at its ends: past each the piece is out of the face already, so the
-    /// edge there is not split. `None` where an end of it is a touch, or a vertex the seam runs on from.
+    /// edge there is not split. At a touch the seam ends on the loop from its other side, as at a
+    /// crossing. `None` where an end of it is a touch on the vertex between two pieces, or a vertex the
+    /// seam runs on from.
     fn without(&self, draft: &Draft, face: FaceId, i: usize, j: usize) -> Option<Self> {
         let mut out = self.clone();
         let p = out.pieces.get_mut(i)?;
         let last = p.cuts.len();
-        let crossed = |c: &Cut| matches!(c.turn, Turn::Cross { .. });
+        let mut past: Vec<usize> = Vec::new();
         for (k, cut) in [(0, j.checked_sub(1)), (1, (j < last).then_some(j))] {
-            if let Some(c) = cut {
-                p.cuts.get(c).filter(|c| crossed(c))?;
+            if let Some(at) = cut {
+                let c = p.cuts.get_mut(at)?;
+                match (c.turn, c.end) {
+                    (Turn::Cross { .. }, _) => past.push(at),
+                    // the stretch goes ahead of the touch (`k` 0) or behind it
+                    (Turn::Touch { .. }, None) => c.turn = Turn::Cross { ahead: k == 1 },
+                    (Turn::Touch { .. }, Some(_)) => return None,
+                }
                 continue;
             }
             let v = *p.ends.get(k)?;
@@ -309,7 +318,9 @@ impl Across {
                     !seam(u.edge) && draft.edge(u.edge).is_some_and(|e| e.ends().contains(&v))
                 })?;
         }
-        p.cuts.drain(j.saturating_sub(1)..(j + 1).min(last));
+        for at in past.into_iter().rev() {
+            p.cuts.remove(at);
+        }
         p.kept = p.cuts.first().is_some_and(|c| c.kept()[0]);
         Some(out)
     }

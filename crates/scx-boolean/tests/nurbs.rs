@@ -809,7 +809,9 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
 /// the rod and its hollow wall lies against the first. Walls of more than half the way round
 /// that face each other share two regions. Every operation against the closed forms, the
 /// contract and the full check; one case turned and one mirrored. The walls of more than half a
-/// turn, which are not read as the rod's cylinder, owe the shared region. The two unions of the
+/// turn are not read as the rod's cylinder. Facing each other they are proved nets of one
+/// revolution (row PF6060) and owe nothing; with one normal, or dented away from what they
+/// share so that they are no revolution, they owe the shared region. The two unions of the
 /// hollow body within the height stop at the contract: the full check takes about ten seconds
 /// on each.
 #[test]
@@ -877,6 +879,7 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
         ),
         ("within the height", None, 1.2, 1.1, 0.5, 1.0, 2.0),
         ("two regions", None, -0.5, 2.5, PI, 1.0, 2.0),
+        ("two regions, dented", None, -0.5, 2.5, PI, 1.0, 2.0),
         ("turned", Some(&turned), 1.2, 1.1, 0.5, 1.3, 4.0),
         ("mirrored", Some(&mirrored), 1.2, 1.1, 0.5, 1.3, 4.0),
         (
@@ -889,6 +892,7 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
             4.0,
         ),
     ] {
+        let dent = name == "two regions, dented";
         let shared_h = h.min(4.0 - z);
         let common = if d < 0.0 {
             2.0 * strip(-d)
@@ -901,6 +905,9 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
             2.0 * w * (3.0 + d) - strip(w)
         };
         let placed = |b: Brep| {
+            if dent {
+                return dented(&b, DENT);
+            }
             map.map_or_else(
                 || b.clone(),
                 |m| {
@@ -917,9 +924,14 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
             } else {
                 hollow(d, w, 0.3 + turn, z, h)
             });
-            let va = 4.0 * segment(d);
-            let vb = h * if same { segment(d) } else { outside };
             let both = if same { shared_h * common } else { 0.0 };
+            let vb = h * if same { segment(d) } else { outside };
+            // a dent lies outside the other body, so each body's own volume carries it
+            let [va, vb] = if dent {
+                [&a, &b].map(|x| volume(x).unwrap())
+            } else {
+                [4.0 * segment(d), vb]
+            };
             for (v, x) in [(va, &a), (vb, &b)] {
                 let got = volume(x).unwrap();
                 assert!((got - v).abs() <= 1e-6 * v, "{name} {same}: {got} want {v}");
@@ -948,8 +960,19 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
                             owed: Owed::CoincidentPatches,
                         };
                         // A wall of less than half a turn is read as the rod's cylinder
-                        // (`reading`, PF907b): only the others reach the shared region.
-                        if name == "two regions" && !owed.iter().any(|w| w.kind == region) {
+                        // (`reading`, PF907b), a longer one as a net of the other's
+                        // revolution: only walls with one normal, or dented, reach the shared region.
+                        // Sample's own arm marches the dented ones, marked on an edge of a wall.
+                        let marked = if dent && proofs == scx_num::cert::Proofs::Sample {
+                            marked_on_nets(&x, Owed::MarchCert, 1)
+                        } else {
+                            owed.iter().any(|w| w.kind == region)
+                        };
+                        // walls proved one are not marched either
+                        if d < 0.0 && !dent && !same && marked_on_nets(&x, Owed::MarchCert, 0) {
+                            return Err("a march of walls proved one".to_owned());
+                        }
+                        if d < 0.0 && marked != (dent || same) {
                             return Err(format!("owes {owed:?}"));
                         }
                         scx_check::contract(&x, &mut cx, Contacts::Refused)
@@ -976,7 +999,7 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
 }
 
 /// Row PF3740 (the owner, 12-12: a sampled result is indicated, never rejected): the union of
-/// [`walls_that_share_their_sides_are_united_and_owe_the_boundary_curve`]'s two halves holds
+/// [`walls_that_share_their_sides_are_united_and_owe_the_boundary_curve`]'s two dented halves holds
 /// Sampled records owing the boundary-curve step's proof, and its report warns of each of
 /// them, by edge or vertex with the proof owed; under both modes.
 #[test]
@@ -991,7 +1014,8 @@ fn a_union_owing_the_boundary_curve_warns_of_it() {
             let block = made::block(&frame(o, Z, x), [8.0, 16.0, 12.0].map(mm), &doc)
                 .unwrap()
                 .body;
-            curved(&run_with(&drum, &block, BooleanOp::Intersect, doc, proofs).unwrap())
+            let cut = run_with(&drum, &block, BooleanOp::Intersect, doc, proofs).unwrap();
+            dented(&cut, DENT)
         };
         let (p, q) = (half(1.0), half(-1.0));
         let mut scratch = Scratch::new();
@@ -1004,7 +1028,12 @@ fn a_union_owing_the_boundary_curve_warns_of_it() {
         let boundary = WarningKind::Sampled {
             owed: Owed::BoundaryCurve,
         };
-        assert!(owed.iter().any(|w| w.kind == boundary), "{owed:?}");
+        // under Sample its own arm marches the pair, marked on the edge between the two walls
+        let marked = match proofs {
+            scx_num::cert::Proofs::Sample => marked_on_nets(&done.body, Owed::MarchCert, 2),
+            _ => owed.iter().any(|w| w.kind == boundary),
+        };
+        assert!(marked, "{proofs:?}: {owed:?} {decided:?}");
         let missing: Vec<_> = owed
             .iter()
             .chain(&decided)
@@ -1019,9 +1048,10 @@ fn a_union_owing_the_boundary_curve_warns_of_it() {
 }
 
 /// `PF693`: a drum in two halves, each half's wall a net of its own, so the two walls meet
-/// along two whole sides and run on into each other there. No proof answers that pair, the
-/// pin's boundary-curve step does, and the union owes that step's proof where it can be seen,
-/// though no section of the pair is left to carry it.
+/// along two whole sides and run on into each other there. The round drum's are proved nets of
+/// one revolution (row PF6060) and the union owes nothing. With each wall dented in its middle, no
+/// proof answers the pair, the pin's boundary-curve step does, and the union owes that step's
+/// proof where it can be seen, though no section of the pair is left to carry it.
 #[test]
 fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve() {
     walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
@@ -1042,7 +1072,12 @@ fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
     proofs: scx_num::cert::Proofs,
 ) {
     let doc = Document::default();
-    for turn in [0.0_f64, 0.6131] {
+    for (turn, dent) in [
+        (0.0_f64, false),
+        (0.6131, false),
+        (0.0, true),
+        (0.6131, true),
+    ] {
         let (s, c) = fmath::sin_cos(turn);
         let drum = cyl([0.0; 3], Z, [-s, c, 0.0], 5.0, 10.0, doc);
         let half = |sign: f64| {
@@ -1051,15 +1086,27 @@ fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
             let block = made::block(&frame(o, Z, x), [8.0, 16.0, 12.0].map(mm), &doc)
                 .unwrap()
                 .body;
-            curved(&run_with(&drum, &block, BooleanOp::Intersect, doc, proofs).unwrap())
+            let cut = run_with(&drum, &block, BooleanOp::Intersect, doc, proofs).unwrap();
+            if dent {
+                dented(&cut, DENT)
+            } else {
+                curved(&cut)
+            }
         };
         let (p, q) = (half(1.0), half(-1.0));
         for (a, b) in [(&p, &q), (&q, &p)] {
             let got = run_with(a, b, BooleanOp::Union, doc, proofs)
-                .unwrap_or_else(|e| panic!("{turn}: {e:?}"));
+                .unwrap_or_else(|e| panic!("{turn} {dent}: {e:?}"));
             let v = volume(&got).unwrap();
-            let want = 250.0 * PI;
-            assert!((v - want).abs() <= 1e-8 * want, "{turn}: {v} want {want}");
+            let want = if dent {
+                volume(&p).unwrap() + volume(&q).unwrap()
+            } else {
+                250.0 * PI
+            };
+            assert!(
+                (v - want).abs() <= 1e-8 * want,
+                "{turn} {dent}: {v} want {want}"
+            );
             let owed: Vec<_> = scx_brep::op::sampled_warnings(&got)
                 .iter()
                 .map(|w| w.kind)
@@ -1067,15 +1114,55 @@ fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
             let boundary = WarningKind::Sampled {
                 owed: Owed::BoundaryCurve,
             };
-            assert!(owed.contains(&boundary), "{turn}: {owed:?}");
+            let decided = scx_brep::op::decided_warnings(&got);
+            if dent {
+                // under Sample its own arm marches the pair, marked on the edge between the walls
+                let marked = match proofs {
+                    scx_num::cert::Proofs::Sample => marked_on_nets(&got, Owed::MarchCert, 2),
+                    _ => owed.contains(&boundary),
+                };
+                assert!(marked, "{turn}: {owed:?} {decided:?}");
+            } else {
+                // nothing about the two walls: what Sample decides here is edges' roots and feet
+                assert!(owed.is_empty(), "{turn}: {owed:?}");
+                let of_edges = |w: &scx_brep::op::Warning| {
+                    let WarningKind::Decided { owed } = w.kind else {
+                        return false;
+                    };
+                    matches!(owed, Owed::SampledRoots | Owed::SurfaceFoot)
+                };
+                assert!(decided.iter().all(of_edges), "{turn}: {decided:?}");
+            }
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let settings = Settings::new();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let found = scx_check::check(&got, &mut cx, scx_check::Scope::Full).unwrap();
-            assert!(found.list.is_empty(), "{turn}: {:?}", found.list);
+            assert!(found.list.is_empty(), "{turn} {dent}: {:?}", found.list);
         }
     }
 }
+
+/// Whether an edge of `body` with at least `nets` of its faces on nets is marked for `kind`, as
+/// owed or as decided by a sampled arm. The edge between two dented walls has two: a mark there
+/// is of that pair, and of no other the operation met.
+fn marked_on_nets(body: &Brep, kind: Owed, nets: usize) -> bool {
+    scx_brep::op::sampled_warnings(body)
+        .iter()
+        .chain(&scx_brep::op::decided_warnings(body))
+        .filter(|w| {
+            matches!(w.kind, WarningKind::Sampled { owed } | WarningKind::Decided { owed } if owed == kind)
+        })
+        .any(|w| {
+            let scx_brep::Entity::Edge(e) = w.entity else {
+                return false;
+            };
+            let on = |u: &scx_brep::Use<'_>| matches!(u.face().surface(), Surface::Nurbs(_));
+            body.edge(e).unwrap().uses().filter(on).count() >= nets
+        })
+}
+
+/// How far [`dented`] pushes a wall that is to be no cylinder and no revolution.
+const DENT: f64 = 1e-3;
 
 /// The wall of `body` (its one cylinder, as a NURBS) pushed out by `d` at one point halfway
 /// up, opposite its seam: its rims and its seam are where they were.

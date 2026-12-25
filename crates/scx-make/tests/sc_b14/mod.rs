@@ -17,6 +17,7 @@
 )]
 
 pub mod centerline;
+pub mod centerline_walls;
 pub mod rails;
 pub mod roles;
 

@@ -46,6 +46,14 @@ pub struct Estimate {
     pub value: f64,
     /// The estimated absolute error, at least zero.
     pub error: f64,
+    /// Of an area, [`Mass::area_edges`]: an estimate, not a bound, and no part of `error`, of
+    /// what the stored edges' standing off the surfaces moves it by. Zero for a volume or a
+    /// length.
+    pub edges: f64,
+    /// As [`Mass::gaps_proved`]; true for a length.
+    pub gaps_proved: bool,
+    /// As [`Mass::area_owed`]; `None` for a volume or a length.
+    pub area_owed: Option<Owed>,
     /// [`Owed::ScxRetry`] where scx's own integration retry made part of the value (PF1222:
     /// a face's or edge's first attempt gave up and it was integrated again on looser terms);
     /// `None` otherwise. A caller holding an operation's scratch owes it on the result.
@@ -129,6 +137,30 @@ pub struct Mass {
     pub second: Sym3,
     /// `∫ 1 dA` over the boundary.
     pub area: f64,
+    /// An estimate, not a bound, in mm², of how far [`Mass::area`] stands from the exact body's
+    /// because its stored edges stand off its faces' surfaces (PF7143). Each face's area ends
+    /// at the feet of its stored edges; the ideal edge, where two surfaces meet, is about as
+    /// far from there along each face as the stored one is off the surfaces, and which way no
+    /// measure of the body can tell. It is the largest distance found along each use closed
+    /// onto its edge (one with a recorded accuracy), times the edge's length: to first order,
+    /// where the faces meet at a fair angle. At a sharp one the ideal edge lies further by one
+    /// over the angle's sine, so nothing may be proved from it. Separate from
+    /// [`Mass::error`], the measure's own, as [`Mass::removed`] is. Zero for a body with no
+    /// such edge; it is of the area only, not `area_first`.
+    pub area_edges: f64,
+    /// Whether every gap between a face's trims and its edges that [`Mass::error`] allows for is
+    /// proved no wider than it is taken for. False where one rests on a record nobody proved (a body
+    /// made under [`Proofs::Sample`](scx_num::cert::Proofs::Sample), an imported file's stated
+    /// accuracy) and measuring had no cause to prove it, or on one that a sample contradicts and no
+    /// search bounded: the error then counts the widest gap recorded or seen, and is no bound for
+    /// one wider in between. True for a body with no recorded gap.
+    pub gaps_proved: bool,
+    /// [`Owed::StripArea`] where the area's error (and `area_first`'s) is an estimate and no bound though
+    /// every gap may be proved: a face is closed onto an edge that stands off its trim, and its
+    /// surface is not proved to turn little enough in the gap. One that folds back over in it has
+    /// more area there than the gap is wide. Named beside [`Mass::owed`], which may hold a retry's
+    /// debt as well. It is of the areas only.
+    pub area_owed: Option<Owed>,
     /// `∫ p dA` over the boundary.
     pub area_first: Vec3,
     /// The error estimate of each.
@@ -151,7 +183,9 @@ pub struct Mass {
     /// bound on the volume.
     pub removed: f64,
     /// [`Owed::LensBound`] where an operation left out a lens no proved bound reads, or an edit
-    /// moved a part of what stands at one that has a bound (PF6251, PF6834): it is no part of [`Mass::removed`], so `volume` has no proved distance from the
+    /// moved a part of what stands at one that has a bound (PF6251, PF6834);
+    /// [`Owed::FilmReadApart`] where it may have left out a film between two NURBS faces read in
+    /// contact at points only (PF8353). The first the body notes: it is no part of [`Mass::removed`], so `volume` has no proved distance from the
     /// exact body's. The body keeps the note through edits and when saved and reloaded
     /// (`Brep::noted`).
     pub removed_owed: Option<Owed>,
@@ -169,7 +203,10 @@ pub struct MassErrors {
     pub first: Vec3,
     /// Of [`Mass::second`], per entry.
     pub second: Sym3,
-    /// Of [`Mass::area`].
+    /// Of [`Mass::area`], as the area of each face's own surface up to the feet of its stored
+    /// edges on it, where an edge or a use of it records an accuracy, and up to its trims
+    /// where none does. How far the stored edges are from the ideal ones is not in it
+    /// ([`Mass::area_edges`]).
     pub area: f64,
     /// Of [`Mass::area_first`], per component.
     pub area_first: Vec3,

@@ -35,6 +35,7 @@ fn ask(a: &Patch, b: &Patch) -> Option<Traced> {
         [&a.0, &b.0],
         [&a.1, &b.1],
         ACC,
+        None,
         res(),
         None,
         &mut budget,

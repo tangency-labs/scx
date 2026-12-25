@@ -3527,3 +3527,39 @@ fn two_opposite_sides_with_straight_neighbours_are_moved_together() {
         }
     }
 }
+
+/// The pin's `the_two_edges_of_a_half_disc_each_move` and SolidCraft's
+/// `surface_extend_moves_either_edge_of_a_half_disc` (#36941, #37363): a flat face of two edges.
+/// The half disc's chord moved 3 out keeps the arc and adds a straight edge along its tangent at
+/// each end, a 20 x 3 strip: `50 pi + 60`. Its arc moved 3 out is the half circle of radius 13,
+/// the chord lengthened to its ends: `84.5 pi`.
+#[test]
+fn either_edge_of_a_half_disc_moves() {
+    let b = plate(
+        vec![
+            line([-10.0, 0.0], [10.0, 0.0]),
+            arc([0.0, 0.0], [10.0, 0.0], [-10.0, 0.0]),
+        ],
+        vec![],
+    );
+    for (at, want, area, n) in [
+        (
+            [0.0, 0.0, 0.0],
+            [-10.0, -3.0, 0.0, 10.0, 0.0, 0.0],
+            50.0 * PI + 60.0,
+            4,
+        ),
+        (
+            [0.0, 10.0, 0.0],
+            [-13.0, 0.0, 0.0, 13.0, 0.0, 0.0],
+            84.5 * PI,
+            2,
+        ),
+    ] {
+        let out = natural(&b, edge_through(&b, at), 3.0);
+        assert!(near_box(vbox(&out), want), "{at:?}: {:?}", vbox(&out));
+        assert_eq!(counts(&out), (1, n, n), "{at:?}");
+        assert!((total_area(&out) - area).abs() < 1e-9 * area, "{at:?}");
+        assert_eq!(class(&out), Class::Sheet, "{at:?}");
+    }
+}

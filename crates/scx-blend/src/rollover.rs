@@ -405,7 +405,15 @@ pub(crate) fn concave(
     // crease reads an off-face round's
     let blend = match (blend, asks.get(c.ask)) {
         (Some(b), _) => Some(b),
-        (None, Some(a)) => crate::crease::blend_of(body, c.ask, a, c.edge, budget, cx)?,
+        (None, Some(a)) => crate::crease::blend_of(
+            body,
+            c.ask,
+            a,
+            c.edge,
+            &crate::crease::Nets::default(),
+            budget,
+            cx,
+        )?,
         (None, None) => None,
     };
     let Some(blend) = blend else {

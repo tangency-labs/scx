@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! PF7662: an end round beside a narrow flat strip that runs on smoothly into a curved side.
+//! PF7662: an end round beside a narrow flat strip that runs on smoothly into a curved side,
+//! and an upright's round that ends on a rounded side's own contact line.
 //!
 //! **The strip plate.** An outline of the lines from `(0, 0)` to the end `x = 38 + 0.8 w`, up
 //! the end to a flat strip `w` wide that leans back at 3 in 4 to `(38, 20)`, a cubic that leaves
@@ -13,6 +14,12 @@
 //! rounded stretch of `D` and `θ` its turning, a quarter turn (both its ends are square to the
 //! plate's sharp sides). Over `s` from 0 to `r` that is
 //! `(1 - π/4) r² L - (5/3 - π/2) r³ θ / 2`.
+//!
+//! **The two-part plate.** A plate under `z = 0` whose side is an arc of radius 25, its top
+//! edge rounded by 2, with a plate 10 high standing on all of the flat that is left. The upright
+//! between the upper side and the end meets the rounded side at its contact line, an arc.
+//! **Truth.** The upright stands on the flat `z = 0`, so its round takes 10 times the corner
+//! between the end, the arc of radius 23 and the round's own arc.
 
 #![allow(
     clippy::unwrap_used,
@@ -25,13 +32,14 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -203,5 +211,102 @@ fn an_end_round_wider_than_its_strip_refuses() {
     for proofs in MODES {
         let b = side_rounded(proofs, 0.9);
         assert!(end_rounded(proofs, &b, 0.9).is_err(), "{proofs:?}");
+    }
+}
+
+/// The two-part plate.
+fn two_part(proofs: Proofs) -> Brep {
+    let p = Point2::new;
+    let outline = |r: f64| {
+        let k = p(38.0, (r * r - 225.0).sqrt());
+        vec![
+            Segment::line(p(0.0, 0.0), p(38.0, 0.0)),
+            Segment::line(p(38.0, 0.0), k),
+            Segment::arc(p(23.0, 0.0), k, p(23.0, r), Sense::Forward),
+            Segment::line(p(23.0, r), p(0.0, r)),
+            Segment::line(p(0.0, r), p(0.0, 0.0)),
+        ]
+    };
+    let lower = swept(outline(25.0), -10.0, 0.0);
+    let half = 0.5 * 0.6_f64.asin();
+    let edges = [
+        edge_at(&lower, [23.0 + 25.0 * half.sin(), 25.0 * half.cos(), 0.0]),
+        edge_at(&lower, [11.5, 25.0, 0.0]),
+    ];
+    let lower = round(proofs, &lower, &edges, R).unwrap();
+    let upper = swept(outline(25.0 - R), 0.0, 10.0);
+    with_cx(proofs, |cx| boolean(&lower, &upper, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// The corner a round of `r` takes between the end `x = 38` and the arc of 23 about `(23, 0)`.
+fn corner_area(r: f64) -> f64 {
+    let (big, reach) = (25.0 - R, 15.0);
+    let corner = [reach, (big * big - reach * reach).sqrt()];
+    let centre = [reach - r, ((big - r).powi(2) - (reach - r).powi(2)).sqrt()];
+    let foot = [reach, centre[1]];
+    let touch = centre.map(|x| x * big / (big - r));
+    let quad = [foot, corner, touch, centre];
+    let twice: f64 = (0..4)
+        .map(|i| {
+            let (a, b) = (quad[i], quad[(i + 1) % 4]);
+            a[0] * b[1] - a[1] * b[0]
+        })
+        .sum();
+    let turn = centre[1].atan2(centre[0]);
+    let beta = turn - corner[1].atan2(corner[0]);
+    0.5 * twice + 0.5 * big * big * (beta - beta.sin()) - 0.5 * r * r * turn
+}
+
+/// The upright's round ends on the flat its corner stands on, whose edge there is the lower
+/// round's contact line.
+#[test]
+fn an_upright_on_a_curved_contact_line_ends_on_the_flat() {
+    for proofs in MODES {
+        let b = two_part(proofs);
+        let e = edge_at(&b, [38.0, 304.0_f64.sqrt(), 5.0]);
+        for r in [0.5, 1.0, 2.0] {
+            let what = format!("{proofs:?}, r {r}");
+            let out = round(proofs, &b, &[e], r).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_solid(&out, &what);
+            let (took, want) = (vol(&b) - vol(&out), 10.0 * corner_area(r));
+            assert!(
+                (took - want).abs() < 1e-6,
+                "{what}: {took:.9} against {want:.9}"
+            );
+        }
+    }
+}
+
+/// A blind bore from below that opens on the round's end, in the lens between the contact line and
+/// its chord: the end is not proved clear of it, and the round is refused. One that opens beside
+/// the end leaves the round as it is.
+#[test]
+fn an_upright_whose_end_a_bore_opens_on_refuses() {
+    let bored = |x: f64, y: f64| {
+        let circle = Segment::circle(Point2::new(x, y), 0.001, Sense::Forward);
+        let tool = swept(vec![circle], -10.0, 0.05);
+        let b = two_part(Proofs::Prove);
+        with_cx(Proofs::Prove, |cx| {
+            boolean(&b, &tool, BooleanOp::Subtract, cx)
+        })
+        .unwrap()
+        .body
+    };
+    let e = |b: &Brep| edge_at(b, [38.0, 304.0_f64.sqrt(), 5.0]);
+    let across = bored(37.620_731_01, 17.751_406_44);
+    let beside = bored(34.0, 17.0);
+    for proofs in MODES {
+        let got = round(proofs, &across, &[e(&across)], R);
+        assert!(got.is_err(), "{proofs:?}: built over the bore");
+        let out = round(proofs, &beside, &[e(&beside)], R).unwrap();
+        assert_solid(&out, &format!("{proofs:?}, beside"));
+        let took = vol(&beside) - vol(&out);
+        let want = 10.0 * corner_area(R);
+        assert!(
+            (took - want).abs() < 1e-6,
+            "{proofs:?}: {took} against {want}"
+        );
     }
 }

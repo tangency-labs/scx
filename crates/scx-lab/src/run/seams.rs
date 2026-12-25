@@ -1,8 +1,11 @@
 // Written for solidcorex. Apache-2.0.
-//! A shape's smooth seams counted (PF7701, [`crate::case::Expect::seams`]): the edges the view
-//! leaves out because they lie inside one smooth surface. Each edge is asked of
-//! [`scx_bodyq::join`] at the tolerances SolidCraft asks it at, and has to be proved one way or
-//! the other: a seam (one tangent plane and one curvature across, G2) or a crease.
+//! A shape's smooth seams counted (PF7701, [`crate::case::Expect::seams`]): its curve edges
+//! proved G2 (one tangent plane and one curvature across) with no crease above [`CREASE`]
+//! witnessed on them. Each is asked of [`scx_bodyq::join`] at the tolerances SolidCraft asks it
+//! at, and has to be proved a seam or a crease; one that is neither fails the expectation.
+//!
+//! This is stricter than what the view leaves out: a crease of less than half a degree can pass
+//! as G2 too, and SolidCraft then hides it. Here it is a crease.
 
 use scx_bodyq::{JoinTolerances, join};
 use scx_brep::{Brep, Edge, EdgeShape};
@@ -56,8 +59,7 @@ fn smooth(body: &Brep, e: Edge<'_>, stop: &Stop) -> Result<bool, String> {
         curvature: ANGLE / length,
     };
     let j = join(body, e.id(), &tol, budget, stop).map_err(|e| e.to_string())?;
-    // A crease under the smooth angle is both to SolidCraft, which then hides it; a drafted
-    // oval has none, so here it is a crease.
+    // a crease under the smooth angle can be both: here it is a crease (module docs)
     if j.crease(CREASE) {
         Ok(false)
     } else if j.smooth() {

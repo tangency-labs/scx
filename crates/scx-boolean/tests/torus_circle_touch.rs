@@ -37,6 +37,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -245,6 +246,16 @@ fn a_sphere_tangent_to_the_inner_equator_builds_through_the_crossing_node() {
             let b = boolean(&t, &s, op, &mut cx).unwrap().body;
             let v = volume(&b);
             assert!((v - want).abs() <= 1e-9 * want, "{op:?} {d}: {v} vs {want}");
+            // PF8202: no graph is shown of the node's arms, and the body says that they were read
+            // (`Owed::NodeArmRead`) beside what else it owes.
+            let owes: Vec<_> = (b.noted().iter()).flat_map(|n| n.debts().iter()).collect();
+            let read = Basis::Sampled {
+                owed: Owed::NodeArmRead,
+            };
+            assert!(
+                owes.contains(&read) && owes.iter().any(|o| *o != read),
+                "{op:?} {d}: {owes:?}"
+            );
             let ck = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
             if op == BooleanOp::Subtract {
                 assert!(

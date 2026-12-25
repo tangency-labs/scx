@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point one_turned_45
   note A spindle joined with itself turned 45 degrees about its own axis: the spindle, 309.235462178 (closed form). The two are one surface with seams apart.
@@ -235,6 +235,7 @@ point stars_two_nurbs
   note NURBS twin of stars_two: Two stars of four spindles, 45 degrees apart about the spindle they share: 14 faces, 958.578016785 by quadrature.
   row PF7134
   mode sample
+  runs full
   param bodies star
   param copy moved
   param cut round
@@ -277,6 +278,7 @@ point stars_four_nurbs
   note NURBS twin of stars_four: Four stars 45 degrees apart about the spindle they share: 26 faces, 1420.839188280 by quadrature.
   row PF7134
   mode sample
+  runs full
   param bodies stars
   param copy moved
   param cut round
@@ -498,7 +500,7 @@ point star_made_45_nurbs
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point valleys_all
-  note Three spindles 45 degrees apart, all six valleys rounded 0.5 in one blend: 582.70332, 17 faces, as six blends in turn. scx refuses it: the rails at the shared points are not proved apart.
+  note Three spindles 45 degrees apart, all six valleys rounded 0.5 in one blend: 582.703315175 by an integral with no kernel in it, 17 faces, as six blends in turn. solidcore refuses it. Prove's check leaves pairs undecided: PF7304, PF7305.
   row PF7170
   mode sample
   param bodies three
@@ -515,11 +517,10 @@ point valleys_all
   param turn 45.0
   param valleys all
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":10,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":10,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect truth 582.703315175 tol 0.00002 bug pin-rounds-sharing-a-tangent-point-refused
 
 point valleys_all_nurbs
-  note NURBS twin of valleys_all: Three spindles 45 degrees apart, all six valleys rounded 0.5 in one blend: 582.70332, 17 faces, as six blends in turn. scx refuses it: the rails at the shared points are not proved apart.
+  note NURBS twin of valleys_all: Three spindles 45 degrees apart, all six valleys rounded 0.5 in one blend: 582.703315175 by an integral with no kernel in it, 17 faces, as six blends in turn. solidcore refuses it. Prove's check leaves pairs undecided: PF7304, PF7305.
   row PF7170
   mode sample
   param bodies three
@@ -536,11 +537,10 @@ point valleys_all_nurbs
   param turn 45.0
   param valleys all
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":10,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":10,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect truth 582.703315175 tol 0.00002 bug pin-rounds-sharing-a-tangent-point-refused
 
 point valleys_opposite
-  note The two opposite valleys of one pair of spindles rounded 0.5 in one blend: 582.08529. scx refuses it: the two run on into each other through a point where their faces are tangent.
+  note The two opposite valleys of one pair of spindles rounded 0.5 in one blend, meeting at a point where their faces are tangent: 582.085285023 by an integral with no kernel in it, 10 faces. solidcore refuses it. Prove's check leaves pairs undecided: PF7304, PF7305.
   row PF7170
   mode sample
   param bodies three
@@ -557,11 +557,10 @@ point valleys_opposite
   param turn 45.0
   param valleys opposite
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":10,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_tangent_end","node":10,"outcome":"trace_tangent_end","rank":0,"volume":null}
+  expect truth 582.085285023 tol 0.00002 bug pin-rounds-sharing-a-tangent-point-refused
 
 point valleys_opposite_nurbs
-  note NURBS twin of valleys_opposite: The two opposite valleys of one pair of spindles rounded 0.5 in one blend: 582.08529. scx refuses it: the two run on into each other through a point where their faces are tangent.
+  note NURBS twin of valleys_opposite: The two opposite valleys of one pair of spindles rounded 0.5 in one blend, meeting at a point where their faces are tangent: 582.085285023 by an integral with no kernel in it, 10 faces. solidcore refuses it. Prove's check leaves pairs undecided: PF7304, PF7305.
   row PF7170
   mode sample
   param bodies three
@@ -578,11 +577,10 @@ point valleys_opposite_nurbs
   param turn 45.0
   param valleys opposite
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":10,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_tangent_end","node":10,"outcome":"trace_tangent_end","rank":0,"volume":null}
+  expect truth 582.085285023 tol 0.00002 bug pin-rounds-sharing-a-tangent-point-refused
 
 point valleys_half
-  note Half of one valley of three spindles 45 degrees apart rounded 0.2, from the valley's middle to the point (0, -3, 0) where its faces are tangent: 8 faces, 581.646028. scx refuses it.
+  note Half of one valley of three spindles 45 degrees apart rounded 0.2, from the valley's middle to the point (0, -3, 0) where its faces are tangent: 8 faces, 581.646033669 by an integral with no kernel in it (solidcore 581.646028). Prove's check leaves pairs undecided: PF7304, PF7305.
   row PF7170
   mode sample
   param bodies three
@@ -599,11 +597,10 @@ point valleys_half
   param turn 45.0
   param valleys half
   pin {"area":461.6081936527873,"edges":21,"faces":8,"outcome":"valid","rank":4,"vertices":15,"volume":581.6460290283724}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_rib","node":10,"outcome":"blend_rib","rank":0,"volume":null}
+  expect match
 
 point valleys_half_nurbs
-  note NURBS twin of valleys_half: Half of one valley of three spindles 45 degrees apart rounded 0.2, from the valley's middle to the point (0, -3, 0) where its faces are tangent: 8 faces, 581.646028. scx refuses it.
+  note NURBS twin of valleys_half: Half of one valley of three spindles 45 degrees apart rounded 0.2, from the valley's middle to the point (0, -3, 0) where its faces are tangent: 8 faces, 581.646033669 by an integral with no kernel in it (solidcore 581.646028). Prove's check leaves pairs undecided: PF7304, PF7305.
   row PF7170
   mode sample
   param bodies three
@@ -620,8 +617,7 @@ point valleys_half_nurbs
   param turn 45.0
   param valleys half
   pin {"area":461.6081936599096,"edges":21,"faces":8,"outcome":"valid","rank":4,"vertices":15,"volume":581.6460290283725}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_rib","node":10,"outcome":"blend_rib","rank":0,"volume":null}
+  expect match
 
 point axes_seams_at_crossings
   note Three spindles on x, y and z, each seam through a point where two of them touch: 3764.929775500 (integral over directions).
@@ -783,8 +779,7 @@ point axes_rounded_nurbs
   expect ahead
 
 point axes_chamfered
-  note The twelve valleys chamfered 1, a failure: by D59 at every station 3808.8956 (two integrals with no kernel), scx 12.77 short and the pin 9.72.
-  row PF1992
+  note The twelve valleys chamfered 1: by D59 at every station 3808.8956 (two integrals with no kernel); the pin is 9.72 short.
   mode sample
   param bodies axes
   param copy none
@@ -800,14 +795,10 @@ point axes_chamfered
   param turn 45.0
   param valleys all
   pin {"area":1784.723881834217,"edges":69,"faces":23,"outcome":"valid","rank":4,"vertices":48,"volume":3799.1800434171478}
-  pin_wrong chamfer-open-chain-one-offset truth 3808.8956
-  expect known
-  scx {"area":1785.3057537689642,"edges":75,"faces":23,"outcome":"warned","rank":3,"vertices":48,"volume":3796.124558702365}
-  wrong scx
+  expect truth 3808.8956 tol 0.0001 bug chamfer-open-chain-one-offset
 
 point axes_chamfered_nurbs
-  note NURBS twin of axes_chamfered: The twelve valleys chamfered 1, a failure: by D59 at every station 3808.8956 (two integrals with no kernel), scx 12.77 short and the pin 9.72.
-  row PF1992
+  note NURBS twin of axes_chamfered: The twelve valleys chamfered 1: by D59 at every station 3808.8956 (two integrals with no kernel); the pin is 9.72 short.
   mode sample
   param bodies axes
   param copy none
@@ -823,7 +814,4 @@ point axes_chamfered_nurbs
   param turn 45.0
   param valleys all
   pin {"area":1784.7238818342225,"edges":69,"faces":23,"outcome":"valid","rank":4,"vertices":48,"volume":3799.1800434171487}
-  pin_wrong chamfer-open-chain-one-offset truth 3808.8956
-  expect known
-  scx {"area":1785.3057537689642,"edges":75,"faces":23,"outcome":"warned","rank":3,"vertices":48,"volume":3796.124558702365}
-  wrong scx
+  expect truth 3808.8956 tol 0.0001 bug chamfer-open-chain-one-offset

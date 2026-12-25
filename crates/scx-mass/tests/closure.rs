@@ -12,14 +12,17 @@
     clippy::panic
 )]
 
+use std::sync::Arc;
+
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, Draft, FaceId};
-use scx_mass::{Mass, MassSpec, RelAccuracy, mass, volume};
+use scx_mass::{Mass, MassSpec, RelAccuracy, area, face_area, mass, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
-use scx_num::vector3d::Point3;
-use scx_testkit::bodies::{Invariant, Kind, broken, loose};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_testkit::bodies::{Invariant, Kind, broken, generate, loose};
 use scx_testkit::solid;
 
 /// `draft` finished.
@@ -206,7 +209,7 @@ fn an_edge_recorded_on_itself_alone_is_closed() {
         }
         for (&e, &w) in &on_edge {
             d.edge_mut(e).unwrap().accuracy = keep.then(|| {
-                std::sync::Arc::new(Recorded {
+                Arc::new(Recorded {
                     acc: Accuracy::new(Length::from_mm(w)).unwrap(),
                     basis: Basis::Measured,
                 })
@@ -269,7 +272,7 @@ fn a_gap_wider_than_its_record_widens_the_error() {
                 .flat_map(|l| &mut l.uses)
             {
                 u.bound = seen.insert(u.edge).then(|| {
-                    std::sync::Arc::new(Recorded {
+                    Arc::new(Recorded {
                         acc: Accuracy::new(Length::from_mm(record)).unwrap(),
                         basis: Basis::Measured,
                     })
@@ -309,9 +312,7 @@ fn a_cubes_strips_close_in_one_piece_per_edge_use() {
 /// closure in (the pin's gap closure had no such case: it closed every face).
 #[test]
 fn an_exact_body_pays_nothing() {
-    let d = scx_testkit::bodies::generate(Kind::Block, 0, 1)
-        .unwrap()
-        .draft;
+    let d = generate(Kind::Block, 0, 1).unwrap().draft;
     let b = finish(d);
     // 6 faces x 4 uses' Green integrals only, each straight use on its plane one 3-point
     // Gauss piece over inner ones of one piece each (PF56, pin #23863; 378 with PF958's
@@ -356,4 +357,175 @@ fn a_loose_curved_body_holds_within_its_stated_error() {
 fn an_exact_pcurve_off_its_edge_is_refused_by_finish() {
     let d = broken(Invariant::PcurveOffEdge, 0, 1).unwrap().unwrap();
     assert!(d.finish(&Document::default()).is_err());
+}
+
+/// PF7143: a face's area is that of its surface up to its edges, however far inside or outside
+/// them its trims run. The loose bodies hold their closed forms (block `6`, cylinder
+/// `2 pi r h + 2 pi r^2`, cone `pi r (r + s)`) within the error stated, where the areas as
+/// trimmed (`open`) miss them to first order in the gap; and each face its own.
+#[test]
+fn a_loose_bodys_area_is_closed_onto_its_edges() {
+    use std::f64::consts::{PI, SQRT_2};
+    for (kind, want, offset, near) in [
+        (Kind::Block, 6.0, 1e-2, 1e-12),
+        (Kind::Block, 6.0, -1e-2, 1e-12),
+        (Kind::Cylinder, 6.0 * PI, 1e-3, 1e-8),
+        (Kind::Cylinder, 6.0 * PI, -1e-3, 1e-8),
+        (Kind::Cylinder, 6.0 * PI, 5e-6, 1e-12),
+        (Kind::Cone, PI * (1.0 + SQRT_2), 1e-5, 1e-9),
+        (Kind::Cone, PI * (1.0 + SQRT_2), -1e-5, 1e-9),
+    ] {
+        let name = format!("{} {offset:e}", kind.name());
+        let size = if kind == Kind::Block { 1 } else { 2 };
+        let d = loose(kind, 0, size, offset).unwrap();
+        let as_trimmed = open(d.clone());
+        let closed = finish(d);
+        let acc = RelAccuracy::new(1e-12).unwrap();
+        let read = |b: &Brep| {
+            let mut faces = (0.0, 0.0);
+            let (mut s, mut u, stop) = (Scratch::new(), Budget::unlimited(), Stop::new());
+            for f in b.faces() {
+                let a = face_area(f, acc, &mut s, &mut u, &stop).unwrap();
+                faces = (faces.0 + a.value, faces.1 + a.error);
+            }
+            (area(b, acc, &mut s, &mut u, &stop).unwrap(), faces)
+        };
+        let (a, faces) = read(&closed);
+        let miss = (a.value - want).abs();
+        assert!(
+            miss <= a.error,
+            "{name}: miss {miss:e}, stated {:e}",
+            a.error
+        );
+        assert!(miss <= near, "{name}: miss {miss:e}");
+        assert!(
+            (faces.0 - want).abs() <= faces.1 + 1e-14,
+            "{name}: {faces:?}"
+        );
+        let leak = (read(&as_trimmed).0.value - want).abs();
+        assert!(leak >= offset.abs(), "{name}: as trimmed {leak:e}");
+        // `mass` reads the same, and the area's centre with it.
+        let m = measure(&closed, 1e-12, ORIGIN);
+        assert!((m.area - want).abs() <= m.error.area, "{name}: {}", m.area);
+        let exact = measure(&finish(loose(kind, 0, size, 0.0).unwrap()), 1e-12, ORIGIN);
+        let off = m.area_first - exact.area_first;
+        let e = m.error.area_first + exact.error.area_first;
+        assert!(
+            off.x.abs() <= e.x && off.y.abs() <= e.y && off.z.abs() <= e.z,
+            "{name}: {off:?} stated {e:?}"
+        );
+    }
+}
+
+/// The same far from the origin and at other sizes: the area holds its closed form within
+/// the error stated, which stays far under the gap's own strip.
+#[test]
+fn a_loose_bodys_area_holds_far_out_and_scaled() {
+    for (scale, at) in [
+        (1.0, 1e4),
+        (100.0, 0.0),
+        (100.0, -3e4),
+        (0.05, 0.0),
+        (0.05, 200.0),
+    ] {
+        let res = Resolution::new(Length::from_mm(1e-3)).unwrap();
+        let doc = Document::with_resolution(res);
+        let offset = 1e-5;
+        for (kind, size, unit) in [
+            (Kind::Block, 1, 6.0),
+            (Kind::Cylinder, 2, 6.0 * std::f64::consts::PI),
+        ] {
+            let mut d = loose(kind, 0, size, offset).unwrap();
+            let map = Affine::from_axes(
+                Vec3::new(scale, 0.0, 0.0),
+                Vec3::new(0.0, scale, 0.0),
+                Vec3::new(0.0, 0.0, scale),
+                Point3::new(at, -0.5 * at, at),
+            );
+            d.transform(&map, &doc).unwrap();
+            let b = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let m = measure(&b, 1e-10, Point3::new(at, -0.5 * at, at));
+            let want = unit * scale * scale;
+            let miss = (m.area - want).abs();
+            let name = kind.name();
+            let e = m.error.area;
+            assert!(
+                miss <= e,
+                "{name} x{scale} at {at}: miss {miss:e}, stated {e:e}"
+            );
+            let strip = offset * scale * scale;
+            assert!(e <= 1e-2 * strip, "{name} x{scale} at {at}: stated {e:e}");
+        }
+    }
+}
+
+/// Row PF7143: the error rests on the gaps' records, and says where nobody proved one. A body whose
+/// records are a sampled maker's is measured to the bit as one whose are proved, and is told
+/// apart; asked for finer than its records allow, the gap is proved where it is far under them.
+#[test]
+fn an_error_that_rests_on_an_unproved_record_says_so() {
+    let with = |basis: Basis| {
+        let mut d = loose(Kind::Cylinder, 0, 2, 1e-5).unwrap();
+        let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
+        for f in faces {
+            for u in (d.face_mut(f).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses) {
+                u.bound = u
+                    .bound
+                    .take()
+                    .map(|r| Arc::new(Recorded { acc: r.acc, basis }));
+            }
+        }
+        finish(d)
+    };
+    let proved = with(Basis::Certified(Cert {
+        claim: Claim::PcurveOnSurface,
+        bound: Length::from_mm(1e-5),
+        method: Method::Interval,
+        reads: Reads::NONE,
+    }));
+    let sampled = with(Basis::Sampled {
+        owed: Owed::CurveOnSurface,
+    });
+    let [p, s] = [&proved, &sampled].map(|b| measure(b, 1e-6, ORIGIN));
+    assert_eq!(p.area.to_bits(), s.area.to_bits());
+    assert!(p.gaps_proved && !s.gaps_proved);
+    let e = [&proved, &sampled].map(|b| {
+        let (mut u, stop) = (Budget::unlimited(), Stop::new());
+        let acc = RelAccuracy::new(1e-6).unwrap();
+        volume(b, acc, &mut Scratch::new(), &mut u, &stop).unwrap()
+    });
+    assert!(e[0].gaps_proved && !e[1].gaps_proved);
+    assert!(
+        measure(
+            &finish(generate(Kind::Block, 0, 1).unwrap().draft),
+            1e-6,
+            ORIGIN
+        )
+        .gaps_proved
+    );
+}
+
+/// Row PF7143 (t2 1260K): the wall of a cone closed onto its straight edges is read about its apex,
+/// where no turn of the surface is bounded: the areas say that their error is an estimate, whatever is
+/// asked, the volume does not, and a cylinder's areas have a bound.
+#[test]
+fn an_area_error_with_no_bound_says_so() {
+    for (kind, owes) in [(Kind::Cylinder, None), (Kind::Cone, Some(Owed::StripArea))] {
+        let b = finish(loose(kind, 0, 2, 1e-5).unwrap());
+        for acc in [1e-2, 1e-6, 1e-10] {
+            let what = format!("{} at {acc:e}", kind.name());
+            assert_eq!(measure(&b, acc, ORIGIN).area_owed, owes, "{what}");
+            let (mut u, stop, mut s) = (Budget::unlimited(), Stop::new(), Scratch::new());
+            let acc = RelAccuracy::new(acc).unwrap();
+            let whole = area(&b, acc, &mut s, &mut u, &stop).unwrap();
+            assert_eq!(whole.area_owed, owes, "{what}");
+            let faces = b
+                .faces()
+                .map(|f| face_area(f, acc, &mut s, &mut u, &stop).unwrap());
+            let one = faces.fold(None, |o: Option<Owed>, f| o.or(f.area_owed));
+            assert_eq!(one, owes, "{what}");
+            let v = volume(&b, acc, &mut s, &mut u, &stop).unwrap();
+            assert_eq!(v.area_owed, None, "{what}");
+        }
+    }
 }

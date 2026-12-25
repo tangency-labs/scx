@@ -333,6 +333,64 @@ fn one_law_round_a_loop_fills_the_cones_volume() {
     }
 }
 
+/// Every tangent chain with a law to itself, all in one blend (`PF8126`). The volumes are
+/// integrals apart from both kernels: over each floor (or top) point the lowest of the chain's
+/// balls, carried on in a straight line past its ends (a cone's closed form on a straight
+/// edge), the higher of two rounds at a corner, by the midpoint rule, extrapolated. Sharp: each
+/// edge from corner to corner, 4 to 6 to 4, so that all four corners are alike (the edges one
+/// after another gave 78425.091046, each law stretched over what the last round had left);
+/// 4 to 6 from the end nearest (+, +), so the corners take 4 and 4, 4 and 6 twice, 6 and 6.
+/// Opposite: two chains of a line, an arc and a line, 4 to 6 on each from opposite corners, so
+/// that 4 meets 6 at both; started at one corner they would leave 78679.039. A round that is
+/// not a cone is a net built to 1e-5 mm: over the opposite chains' two arcs (130 mm^2) that is
+/// 1.3e-3 mm^3, over the smooth law's four edges (1580 mm^2 in the pocket, 2550 on the box)
+/// 1.6e-2 and 2.6e-2.
+#[test]
+fn a_law_on_each_chain_fills_the_balls_volume() {
+    for (shape, corners, law, three, want, within) in [
+        ("loop_in", "sharp", "linear", true, 78_458.966_127, 1e-5),
+        ("loop_in", "sharp", "smooth", true, 78_534.666_141, 1.6e-2),
+        ("loop_in", "sharp", "linear", false, 78_437.986_104, 1e-5),
+        (
+            "loop_in",
+            "opposite",
+            "linear",
+            false,
+            78_683.460_086,
+            1.3e-3,
+        ),
+        ("loop_out", "sharp", "linear", true, 100_687.213_714, 1e-5),
+        ("loop_out", "sharp", "smooth", true, 100_565.745_829, 2.6e-2),
+        (
+            "loop_out",
+            "opposite",
+            "linear",
+            false,
+            100_299.182_281,
+            1.3e-3,
+        ),
+    ] {
+        // three stations: 4 to 6 to 4; two: 4 to 6
+        let m = sample(&[
+            ("shape", text(shape)),
+            ("loop_law", text("per_edge")),
+            ("corners", text(corners)),
+            ("law", text(law)),
+            ("stations", text(if three { "three" } else { "two" })),
+            ("r0", Value::Num(4.0)),
+            ("r_mid", Value::Num(6.0)),
+            ("r1", Value::Num(if three { 4.0 } else { 6.0 })),
+        ]);
+        assert!(clean(m.as_ref()), "{shape} {corners} {law} {three}: {m:?}");
+        assert!(
+            m.as_ref()
+                .and_then(|m| m.volume)
+                .is_some_and(|(v, _)| (v - want).abs() < within),
+            "{shape} {corners} {law} {three}: want {want}: {m:?}"
+        );
+    }
+}
+
 /// The same loops on the bodies' NURBS twins (row `PF6661`), in both modes: no face is read as
 /// the plane it lies in, so each round is the net of its balls' touch circles and each corner
 /// two nets' mitre, and the volume is the cones' integral as on the planes.
@@ -448,6 +506,84 @@ fn a_rails_gate_off_the_round_fails() {
     assert!(clean(off(90.0).as_ref()), "{:?}", off(90.0));
 }
 
+/// The three edges at a cube's corner in one blend, 2 at the far ends to 3 at the corner
+/// (`PF8126`): one ball touching the three walls fills the corner, its radius `r = 3 / (1 + k)`
+/// for the slope `k`. The volumes are integrals apart from both kernels: beside the ball
+/// `r^3 (1 - pi / 6)`, and along each edge the lowest of the balls from there on, by the
+/// midpoint rule with 60, 120 and 240 divisions, extrapolated (to about 1e-5). The nets are
+/// built to 1e-5 mm, over the inside corner's three rounds 2.4e-3 mm^3, the cube's 4.8e-3. The
+/// inside corner on planes is refused (`PF8159`).
+#[test]
+fn three_law_rounds_at_once_end_on_one_ball() {
+    for (side, nurbs, want, within) in [
+        ("convex", "off", 63_841.536_905, 1e-4),
+        ("convex", "on", 63_841.536_905, 4.8e-3),
+        ("concave", "on", 56_076.826_745, 2.4e-3),
+    ] {
+        let m = sample(&[
+            ("shape", text("corner3")),
+            ("side", text(side)),
+            ("nurbs", text(nurbs)),
+        ]);
+        assert!(clean(m.as_ref()), "{side} {nurbs}: {m:?}");
+        assert!(
+            m.as_ref()
+                .and_then(|m| m.volume)
+                .is_some_and(|(v, _)| (v - want).abs() < within),
+            "{side} {nurbs}: want {want}: {m:?}"
+        );
+    }
+}
+
+/// Three law rounds one after another at a cube's corner, each a round of its own on the body
+/// the last left (`PF6408`; the case itself asks for the three in one blend): 2 at the far ends
+/// to 2, 3 and 4 at the corner, on a 40 cube and where an octant 20 on a side is cut from it,
+/// on planes and on their NURBS twins. solidcore's volumes on planes (it refuses the twins).
+#[test]
+fn three_law_rounds_in_turn_at_a_corner() {
+    for (body, k, far, want) in [
+        ("cube", 40.0, 0.0, 63_831.701_730),
+        (
+            "subtract(cube, box(frame([20.0, 20.0, 20.0], Z, X), 21.0, 21.0, 21.0))",
+            20.0,
+            40.0,
+            56_084.121_665,
+        ),
+    ] {
+        let script = format!(
+            r#"
+            describe("in_turn", "three law rounds in turn");
+            const Z = [0.0, 0.0, 1.0];
+            const X = [1.0, 0.0, 0.0];
+            let cube = box(frame([0.0, 0.0, 0.0], Z, X), 40.0, 40.0, 40.0);
+            let out = {body};
+            let k = {k:?};
+            let x = [k, 0.0, 0.0];
+            let y = [0.0, k, 0.0];
+            let z = [0.0, 0.0, k];
+            out = round(out, meeting(out, y, y, z, z), 2.0, #{{ law: [[1.0, 2.0]], start: [{far:?}, k, k] }});
+            out = round(out, meeting(out, z, z, x, x), 2.0, #{{ law: [[1.0, 3.0]], start: [k, {far:?}, k] }});
+            out = round(out, meeting(out, x, x, y, y), 2.0, #{{ law: [[1.0, 4.0]], start: [k, k, {far:?}] }});
+            expect(out, #{{ check: "clean" }});
+            show(out);
+            "#
+        );
+        for nurbs in ["off", "on"] {
+            let case = load(&script, &at(&[("nurbs", text(nurbs))]));
+            let m = case
+                .ok()
+                .and_then(|c| run(&c, &[Mode::Sample]).modes.into_iter().next());
+            assert!(clean(m.as_ref()), "{k} {nurbs}: {m:?}");
+            assert!(
+                m.as_ref()
+                    .and_then(|m| m.volume)
+                    .is_some_and(|(v, _)| (v - want).abs() < 1e-5),
+                "{k} {nurbs}: want {want}: {m:?}"
+            );
+        }
+    }
+}
+
 /// The script refuses a law a round cannot take: on a chamfer, without a start, with
 /// stations that do not rise to 1, and a rails gate on a round with no law.
 #[test]
@@ -470,6 +606,10 @@ fn bad_laws_are_script_errors() {
         (
             r"round(b, e, 2.0, #{ law: [[1.0, 3.0]] });",
             "no start point",
+        ),
+        (
+            r"round(b, e, 2.0, #{ law: [[1.0, 3.0]], start: [0.0, 0.0, 10.0], each: [#{}, #{}] });",
+            "2 laws for 1 selections",
         ),
         (
             r"round(b, e, 2.0, #{ law: [[0.5, 3.0]], start: [0.0, 0.0, 10.0] });",

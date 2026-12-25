@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point rounded
   note The block's top-left edge rounded 10, the hole through; no second blend.
@@ -98,7 +98,7 @@ point rim_chamfer_4
   param hx 10.0
   param nurbs off
   param second chamfer
-  pin {"area":6811.277772109048,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22859.5789866338}
+  pin {"area":6811.277772109049,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22859.578986633795}
   expect truth 22845.320087 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point rim_chamfer_4_nurbs
@@ -110,7 +110,7 @@ point rim_chamfer_4_nurbs
   param hx 10.0
   param nurbs on
   param second chamfer
-  pin {"area":6811.277720965771,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22859.57898663381}
+  pin {"area":6811.277720965771,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22859.578986633813}
   expect truth 22845.320087 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point rim_chamfer
@@ -122,7 +122,7 @@ point rim_chamfer
   param hx 10.0
   param nurbs off
   param second chamfer
-  pin {"area":6745.689115732276,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21705.536770057228}
+  pin {"area":6745.689113913602,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21705.53677005723}
   expect truth 21698.958082 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point rim_chamfer_nurbs
@@ -134,7 +134,7 @@ point rim_chamfer_nurbs
   param hx 10.0
   param nurbs on
   param second chamfer
-  pin {"area":6745.689062697459,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21705.53677005725}
+  pin {"area":6745.689062489452,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21705.536770057242}
   expect truth 21698.958082 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
   twin pin PF6041 patches right=both
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
@@ -148,7 +148,7 @@ point rim_chamfer_nurbs_prove
   param hx 10.0
   param nurbs on
   param second chamfer
-  pin {"area":6745.689062697459,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21705.53677005725}
+  pin {"area":6745.689062489452,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21705.536770057242}
   expect truth 21698.958082 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
   twin pin PF6041 patches right=both
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
@@ -173,11 +173,11 @@ point through_9_nurbs
   param hx 10.0
   param nurbs on
   param second chamfer
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
 
 point through_10
-  note Chamfer 10: expected 20749.4388 mm3 (docs/12 truth); both refuse (scx: PF5548, the wall rail leaves the bottom circle tangentially).
+  note Chamfer 10: the wall's whole height: scx builds the truth 20749.438749 mm3 (docs/12, PF5548), the wall gone; the pin refuses (NoRoom).
   row PF5548
   mode sample
   param R 10.0
@@ -185,11 +185,11 @@ point through_10
   param hx 10.0
   param nurbs off
   param second chamfer
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
 
 point through_10_nurbs
-  note NURBS twin of through_10: Chamfer 10: expected 20749.4388 mm3 (docs/12 truth); both refuse (scx: PF5548, the wall rail leaves the bottom circle tangentially).
+  note NURBS twin of through_10: Chamfer 10: the wall's whole height: scx builds the truth 20749.438749 mm3 (docs/12, PF5548), the wall gone; the pin refuses (BlendFailed).
   mode sample
   param R 10.0
   param d 10.0
@@ -197,7 +197,7 @@ point through_10_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point through_max
   note Chamfer 10 pi / 3, the foot at the round's lower end: scx builds it at 20503.402509 mm3 (a section integrator apart from the kernel; row PF6216). The pin refuses NoRoom.
@@ -220,7 +220,7 @@ point through_max_nurbs
   param hx 10.0
   param nurbs on
   param second chamfer
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
 
 point rim_round_2
@@ -376,7 +376,7 @@ point chamfer_9_8
   param hx 10.0
   param nurbs off
   param second chamfer
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
 
 point chamfer_9_8_nurbs
@@ -472,7 +472,7 @@ point hx_12_chamfer_8_1
   param hx 12.0
   param nurbs off
   param second chamfer
-  pin {"area":6781.267533640787,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21717.813398432634}
+  pin {"area":6781.267533640787,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21717.81339843263}
   expect truth 21589.527179 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_12_chamfer_8_1_nurbs
@@ -484,7 +484,7 @@ point hx_12_chamfer_8_1_nurbs
   param hx 12.0
   param nurbs on
   param second chamfer
-  pin {"area":6781.267382830712,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21717.813398432634}
+  pin {"area":6781.267423388998,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21717.813398432445}
   expect truth 21589.527179 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_12_chamfer_8_1_nurbs_prove
@@ -496,7 +496,7 @@ point hx_12_chamfer_8_1_nurbs_prove
   param hx 12.0
   param nurbs on
   param second chamfer
-  pin {"area":6781.267382830712,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21717.813398432634}
+  pin {"area":6781.267423388998,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21717.813398432445}
   expect truth 21589.527179 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_12_chamfer_4
@@ -508,7 +508,7 @@ point hx_12_chamfer_4
   param hx 12.0
   param nurbs off
   param second chamfer
-  pin {"area":6830.286373162045,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22845.753882095956}
+  pin {"area":6830.286373162048,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22845.753882095963}
   expect truth 22827.40764 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_12_chamfer_4_nurbs
@@ -520,7 +520,7 @@ point hx_12_chamfer_4_nurbs
   param hx 12.0
   param nurbs on
   param second chamfer
-  pin {"area":6830.286316099407,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22845.753882095978}
+  pin {"area":6830.286316099408,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22845.753882095978}
   expect truth 22827.40764 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_12_chamfer_4_nurbs_prove
@@ -532,7 +532,7 @@ point hx_12_chamfer_4_nurbs_prove
   param hx 12.0
   param nurbs on
   param second chamfer
-  pin {"area":6830.286316099407,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22845.753882095978}
+  pin {"area":6830.286316099408,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22845.753882095978}
   expect truth 22827.40764 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_12_chamfer_1
@@ -556,7 +556,7 @@ point hx_12_chamfer_1_nurbs
   param hx 12.0
   param nurbs on
   param second chamfer
-  pin {"area":6877.6378182423905,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23127.32966618112}
+  pin {"area":6877.6378182423905,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23127.329666181115}
   expect match
 
 point hx_11_chamfer_8_1
@@ -568,7 +568,7 @@ point hx_11_chamfer_8_1
   param hx 11.0
   param nurbs off
   param second chamfer
-  pin {"area":6764.516073302406,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062137}
+  pin {"area":6764.516073302404,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062137}
   expect truth 21619.443628 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_11_chamfer_8_1_nurbs
@@ -579,7 +579,7 @@ point hx_11_chamfer_8_1_nurbs
   param hx 11.0
   param nurbs on
   param second chamfer
-  pin {"area":6764.516019797632,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062148}
+  pin {"area":6764.516019797631,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062148}
   expect truth 21619.443628 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_11_chamfer_8_1_nurbs_prove
@@ -591,7 +591,7 @@ point hx_11_chamfer_8_1_nurbs_prove
   param hx 11.0
   param nurbs on
   param second chamfer
-  pin {"area":6764.516019797632,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062148}
+  pin {"area":6764.516019797631,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062148}
   expect truth 21619.443628 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_13_chamfer_8_1
@@ -615,7 +615,7 @@ point hx_13_chamfer_8_1_nurbs
   param hx 13.0
   param nurbs on
   param second chamfer
-  pin {"area":6794.726846709569,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21718.12850614399}
+  pin {"area":6794.726893426831,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21718.12850614414}
   expect truth 21565.863141 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_14_chamfer_8_1
@@ -627,7 +627,7 @@ point hx_14_chamfer_8_1
   param hx 14.0
   param nurbs off
   param second chamfer
-  pin {"area":6805.479956338162,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21711.269289833086}
+  pin {"area":6805.479956338161,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21711.269289833086}
   expect truth 21547.561275 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_14_chamfer_8_1_nurbs
@@ -639,5 +639,5 @@ point hx_14_chamfer_8_1_nurbs
   param hx 14.0
   param nurbs on
   param second chamfer
-  pin {"area":6805.479853915794,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21711.269289832966}
+  pin {"area":6805.479853915842,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21711.269289832973}
   expect truth 21547.561275 tol 0.001 bug chamfer-held-at-feet-short-on-a-round

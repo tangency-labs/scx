@@ -357,6 +357,12 @@ pub(crate) struct Touch {
     /// but the round is built on those readings, which is geometry promotion (PF6194): with it
     /// disabled [`roll`] refuses the round.
     pub(crate) promoted: bool,
+    /// How far the surfaces the round is built on are from the faces' own, at most, together: nets
+    /// read as planes, and an end net continued. Counted by [`crate::outline`] only.
+    pub(crate) carried: f64,
+    /// The nets among a straight edge's two faces, each with a point and the natural unit normal
+    /// of the plane the section is read on (row `PF7782`). Read by [`crate::outline`] only.
+    pub(crate) nets: Vec<(FaceId, Point3, Vec3)>,
     pub(crate) off: FaceId,
     pub(crate) onto: FaceId,
     /// The far edge the ball touches.
@@ -424,6 +430,8 @@ pub(crate) struct RolledPast {
 pub(crate) struct EndCut {
     /// The end face's surface.
     pub(crate) by: Surface,
+    /// How far `by` is from the end face's own surface, at most: a net read as its plane.
+    pub(crate) read: f64,
     /// Whether the strip is in front of the surface (the side its normal points to): the
     /// end face's outward normal at the strip's end points against the surface's.
     pub(crate) front: bool,
@@ -579,7 +587,10 @@ pub(crate) fn end_cut(
     } else {
         None
     };
-    let by = plane.map_or_else(|| face.surface().clone(), Surface::Plane);
+    let (by, read) = plane.map_or_else(
+        || (face.surface().clone(), 0.0),
+        |(p, off)| (Surface::Plane(p), off),
+    );
     // the face's outward normal is the surface's turned where the face's front is solid
     // ([`outward_at`]), so the strip, behind the outward normal, is in front of the surface
     // exactly there
@@ -602,7 +613,12 @@ pub(crate) fn end_cut(
         }
         _ => return Ok(None),
     };
-    Ok(Some(EndCut { by, front, reach }))
+    Ok(Some(EndCut {
+        by,
+        read,
+        front,
+        reach,
+    }))
 }
 
 /// The plane through `at` with normal `n`, pointing into the strip, as a cut: an end that is no
@@ -618,6 +634,7 @@ pub(crate) fn plane_cut(at: Point3, n: Vec3) -> Option<EndCut> {
     let frame = Frame::toward_first(at, n, &axes)?;
     Some(EndCut {
         by: Surface::Plane(Plane::new(frame)),
+        read: 0.0,
         front: true,
         reach: Reach::Plane(n),
     })
@@ -791,18 +808,18 @@ fn open_arc(
             .collect();
         beside.sort_unstable();
         beside.dedup();
-        let mut at_plane: Vec<(FaceId, Plane)> = Vec::new();
+        let mut at_plane: Vec<(FaceId, (Plane, f64))> = Vec::new();
         for f in &beside {
             let p = match whole_plane(body, *f, tol, budget, stop) {
                 Ok(p) => p,
                 Err(h) => return Some(Err(h)),
             };
             at_plane.extend(
-                p.filter(|p| Vec3::from(p.frame().z()).dot(a).abs() <= 1e-9)
+                p.filter(|(p, _)| Vec3::from(p.frame().z()).dot(a).abs() <= 1e-9)
                     .map(|p| (*f, p)),
             );
         }
-        let [(g, plane)] = at_plane.as_slice() else {
+        let [(g, (plane, plane_off))] = at_plane.as_slice() else {
             return None;
         };
         promoted |= is_net(body, *g);
@@ -830,6 +847,7 @@ fn open_arc(
             // plane's turned where the face's front is solid ([`end_cut`])
             let cut = EndCut {
                 by: Surface::Plane(*plane),
+                read: *plane_off,
                 front: body.face(*g)?.shell(FaceSide::Front).region().is_solid(),
                 reach: Reach::Plane(n),
             };
@@ -1354,6 +1372,8 @@ fn taken(
         kept,
         kept_as: s_kept,
         promoted,
+        carried: 0.0,
+        nets: Vec::new(),
         off,
         onto,
         far,
@@ -1742,7 +1762,7 @@ fn region(
 }
 
 /// What a refused step of a region answers: nothing, or the budget's or the stop's own cause.
-fn refused<T>(kind: ErrorKind, cx: &Cx<'_>) -> Result<Option<T>, InsertError> {
+pub(crate) fn refused<T>(kind: ErrorKind, cx: &Cx<'_>) -> Result<Option<T>, InsertError> {
     if stops(kind) {
         Err(stopped(kind, cx))
     } else {
@@ -2228,7 +2248,7 @@ fn inside_section(t: &Touch) -> Point2 {
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn cut_ends<'c>(
+pub(crate) fn cut_ends<'c>(
     mut swept: Brep,
     cuts: impl Iterator<Item = &'c EndCut>,
     inside: Point3,
@@ -2486,6 +2506,7 @@ mod tests {
             (
                 EndCut {
                     by,
+                    read: 0.0,
                     front: false,
                     reach,
                 },
@@ -2661,6 +2682,7 @@ mod tests {
         let end = ArcEnd {
             cut: EndCut {
                 by: Surface::Plane(Plane::new(Frame::WORLD)),
+                read: 0.0,
                 front: false,
                 reach: Reach::Plane(Vec3::X),
             },
