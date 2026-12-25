@@ -174,3 +174,8 @@ ordered, uniformly knotted biquadratic supports on one affine footprint.
 It assumes the four side walls and cannot recover trims or holes.
 See [note 114](../../docs/research/114-graph-quilt.md) for the construction
 and the four-file-pair check with Open CASCADE.
+
+The converter groups identical pairs of control heights when that
+reduces graph size. All four Z examples fit the existing 2,048-node
+GPU preview limit. Other nets may exceed it. To compare preview samples
+with the binary64 reader, see the commands in note 114.
