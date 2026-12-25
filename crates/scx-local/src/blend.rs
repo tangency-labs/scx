@@ -852,6 +852,15 @@ impl Reader<'_, '_, '_> {
         }
         let mut rounds = Vec::new();
         for (e, g) in across {
+            // A ball needs a round across every edge. A sphere can
+            // only be a ball itself. Reading that ball here would ask
+            // for this unfinished face again across the same edge.
+            if matches!(
+                self.body.face(g).map(scx_brep::Face::surface),
+                Some(Surface::Sphere(_))
+            ) {
+                return Ok(Local::Not(NotAFillet::BallOffRound { edge: e }));
+            }
             let fits = match self.local(g)? {
                 Local::Round(r) => r.radius.is_some_and(|x| (x - radius).abs() <= self.zone),
                 // row PF1097: a face across that is a round but for an undecided rail

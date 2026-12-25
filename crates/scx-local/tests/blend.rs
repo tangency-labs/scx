@@ -456,3 +456,26 @@ fn a_lone_nurbs_round_has_no_rails() {
     );
     assert_eq!(err.kind(), scx_num::error::ErrorKind::Exhausted);
 }
+
+#[test]
+fn adjacent_spheres_are_not_each_others_rounds() {
+    use scx_boolean::{BooleanOp, boolean};
+
+    let sphere = |z| {
+        let frame = Frame::new(Point3::new(0., 0., z), Vec3::Z, Vec3::X).unwrap();
+        with_cx(|cx| scx_make::sphere(&frame, mm(5.), cx))
+            .unwrap()
+            .body
+    };
+    let (a, b) = (sphere(0.), sphere(4.));
+    for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+        let solid = with_cx(|cx| boolean(&a, &b, op, cx)).unwrap().body;
+        assert_eq!(solid.faces().len(), 2);
+        for f in solid.faces() {
+            let NotAFillet::BallOffRound { edge } = why(&solid, f.id()) else {
+                panic!("a sphere on the far side is not a round");
+            };
+            assert!(solid.edge(edge).unwrap().fins().any(|g| g.face != f.id()));
+        }
+    }
+}
