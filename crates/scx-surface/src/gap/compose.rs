@@ -167,6 +167,17 @@ fn blossom<const K: usize>(
             if !(w.lo > 0.0) {
                 return None;
             }
+            // A point argument at a knot selects one control exactly.
+            // A nontrivial interval touching that knot still needs both.
+            if x.lo == x.hi {
+                if x.lo == u1 {
+                    continue;
+                }
+                if x.lo == u0 {
+                    *d.get_mut(i)? = *d.get(i - 1)?;
+                    continue;
+                }
+            }
             let al = (x - Ivl::from(u0)) / w;
             let be = one() - al;
             let prev = *d.get(i - 1)?;
