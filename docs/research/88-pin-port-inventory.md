@@ -167560,3 +167560,14 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   Why the steps are shorter was not looked into, and nothing here changes it.
 - pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
 - Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `rib_march::tests::a_curve_run_on_has_ended_only_at_a_side_of_a_wall` (that cylinder, and a net's side), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).
+
+### PF9346 as built (12-25)
+
+**A weld whose leg is a large share of the round face's radius is proved.** Rod r 3 with legs 2.9/2.9, r 10 with 8 on the rod and 4.8 up the plate: refused as `NotCertified` before, in both modes. The size table
+below lost 124 right bodies this way, among them the bore at 9/9, the ball at 9/9, the ring and two rods side by side.
+
+- The chain that ties a toe to its root (`foot::proof::Joint::prove_chain`) climbs the leg in boxes that grow by a quarter each. High up one box spans too much of the face's turn, and halving the piece along the joint does not make it shorter.
+- The pin had the same and mended it in #29531 (`CHAIN_HALVINGS`): a step up the leg that is not proved whole is cut in two, up to four times. That part of the pin was not ported (ledger `prove_chain`, partial, PF4753); it is now, with the pin's limit.
+- It also cures PF5116: the pin's own test of that change, a branch of 10 leaning 50 degrees and one of 20 turned 45, was ignored here and runs now.
+- Tests: scx-weld `clear::a_seat_leg_near_the_rods_radius_is_built`, `sc_d4_bead::beads_round_a_leaning_and_a_turned_branch_build`.
+- sampled: none. retries: none new (the halving is the pin's own). slow-downs: none, the first step is the one of before.
