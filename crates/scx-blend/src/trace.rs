@@ -11891,7 +11891,8 @@ fn touching_centre(
 /// centre's `offsets` meet, is marched once round from the centre at the edge's start
 /// `ta` (predictor along its tangent, [`centre_on`] as corrector in the plane normal to it)
 /// and parametrized by its arc length, scaled so one lap spans the edge's period
-/// `[ta, tb]`, closed on its first point: the ring's vertex has one centre at both ends.
+/// `[ta, tb]`, closed on its first point: the ring's vertex has one centre at both ends. It starts
+/// from the feet of that point itself.
 /// Its normal planes are the centre curve's own: they meet the centre curve once each, so
 /// its stations run on. Each station is still the
 /// exact ball in its plane, and the march checks the fold again along it. A foot not
@@ -11937,7 +11938,15 @@ fn centre_spine(
     });
     let h = n / CENTRE_STEPS;
     let scale = n.max(1.0);
+    // the start's own feet, as an open link's: `uv_seed` is the edge's middle's, half a lap away,
+    // and on an even section that is a foot of the start too, the farthest, whose ball is the one
+    // at the far side (row `PF5973`)
+    // perf: one search of each support a lap
     let mut uv = uv_seed;
+    for (s, slot) in supports.iter().zip(&mut uv) {
+        let found = s.surface().invert(mid.point, None, None, budget, stop);
+        *slot = found.map_err(|_| refuse(ta))?.foot().at;
+    }
     let (x0, mut tan) = centre_on(
         supports, &mut uv, offsets, mid.point, mid.point, mid.d[0], scale, aim, budget, stop,
     )
