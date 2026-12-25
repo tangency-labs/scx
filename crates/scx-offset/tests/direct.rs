@@ -6132,6 +6132,69 @@ fn a_blend_on_a_round_follows_the_floor_of_a_notch() {
     }
 }
 
+#[test]
+fn a_clipped_bar_regains_both_complete_rims() {
+    bar::in_both(|cx| {
+        let stock = scx_make::cylinder(&frame(0., 0., -3.), mm(10.), mm(6.), cx).unwrap();
+        let cap = stock.faces.top;
+        let turn = |angle| Motion::Rotate {
+            point: Point3::new(0., 0., 3.),
+            axis: Vec3::X.normalized().unwrap(),
+            angle,
+        };
+        for slope in [0.6_f64, 0.78, -0.9] {
+            let a = scx_num::fmath::atan(slope);
+            let cut = direct::move_faces(&stock.body, &[cap], turn(a), cx).unwrap();
+            let picked = cut.changes.faces.kept(cap);
+            assert_eq!(picked.len(), 1);
+            let back = direct::move_faces(&cut.body, &picked, turn(-a), cx).unwrap();
+            no_tool(&back.changes);
+            assert_eq!(back.changes.faces.kept(picked[0]), picked);
+            for f in cut.body.faces() {
+                assert_eq!(back.changes.faces.kept(f.id()).len(), 1);
+            }
+            assert_eq!(back.body.faces().len(), 3);
+            assert_eq!(back.body.edges().len(), 3);
+            assert_eq!(back.body.vertices().len(), 2);
+            assert!((valid(&back.body, cx) - 600. * core::f64::consts::PI).abs() < 1e-6);
+            let again = direct::move_faces(&back.body, &picked, turn(a), cx).unwrap();
+            assert!((valid(&again.body, cx) - valid(&cut.body, cx)).abs() < 1e-6);
+        }
+    });
+}
+
+#[test]
+fn both_bar_ends_part_on_a_common_slope_in_either_order() {
+    bar::in_both(|cx| {
+        let stock = scx_make::cylinder(&frame(0., 0., -3.), mm(10.), mm(6.), cx).unwrap();
+        let tilted = |id, z, angle| {
+            let a = Affine::rotation(Point3::new(0., 0., z), Vec3::Y, angle).unwrap();
+            stock
+                .body
+                .face(id)
+                .unwrap()
+                .surface()
+                .transformed(&a)
+                .unwrap()
+                .0
+        };
+        let (t, b) = (stock.faces.top, stock.faces.bottom);
+        let ask = [(t, tilted(t, 3., 0.5)), (b, tilted(b, -3., -0.5))];
+        let cut = direct::replace_faces(&stock.body, &ask, cx).unwrap();
+        let mut back = [
+            (cut.changes.faces.kept(t)[0], tilted(t, 3., 0.45)),
+            (cut.changes.faces.kept(b)[0], tilted(b, -3., 0.45)),
+        ];
+        for _ in 0..2 {
+            let out = direct::replace_faces(&cut.body, &back, cx).unwrap();
+            no_tool(&out.changes);
+            assert_eq!(out.body.faces().len(), 3);
+            assert!((valid(&out.body, cx) - 600. * core::f64::consts::PI).abs() < 1e-6);
+            back.reverse();
+        }
+    });
+}
+
 /// The last chamfer ends on a round which itself sits on the first
 /// chamfer. Moving both side walls must keep all three in that order.
 #[test]
