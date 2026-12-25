@@ -93,6 +93,7 @@
 //! [`pcurve_edge_gap`]: crate::pcurve_edge_gap
 
 use core::cell::OnceCell;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use scx_curve::{Chart, Curve, Curve2, OnChart, bounded_radius_tol};
@@ -648,6 +649,7 @@ pub fn spline_pcurve(
                     at,
                     corner: true,
                     along: source.joint(surface, at),
+                    turns: false,
                 })
                 .collect();
             let cut = !held.is_empty();
@@ -688,7 +690,9 @@ pub fn spline_pcurve(
             let may = !kinks.is_empty() || lines.iter().any(|l| !l.is_empty());
             let all = || {
                 let mut all = kinks;
+                let own = all.len();
                 all.extend(source.kinks(n, &lines, true)?);
+                source.turning(n, &lines, (&mut all, own), aim.within)?;
                 if hold {
                     for k in &mut all {
                         k.along = source.along(k.at)?;
@@ -775,6 +779,39 @@ fn sampled_stated(
 /// to a piece's end costs its fit next to nothing.
 const KINK_ROOM: f64 = 1e-6;
 
+/// The part of the aim under which a corner is at the end it stands by (PF9122): 1.2e-9 for the
+/// usual aim of 5e-6, where the feet of the two ends still give the short piece between them its
+/// direction.
+const CORNER_SHARE: f64 = 1.0 / 4096.0;
+
+/// The least turn of a corner nearer its neighbour than [`KINK_ROOM`] that the fit is cut at all the
+/// same ([`Kink::turns`]): how far the image of the straight uv across it bows off the line between
+/// its ends, as a part of its half length.
+const TURNS: f64 = 1e-2;
+
+/// The least distance between two points, as a part of their size, over which their rounding leaves
+/// a direction to a tenth of [`TURNS`].
+const DIRECTED: f64 = 8192.0 * f64::EPSILON;
+
+/// The parameters a fit may be cut at and the edge's ends, in order, each once, with the edge's
+/// points at those asked for ([`InverseSource::beside`]).
+struct Stops {
+    at: Vec<f64>,
+    points: BTreeMap<usize, Point3>,
+}
+
+impl Stops {
+    fn of(at: impl Iterator<Item = f64>) -> Self {
+        let mut at: Vec<f64> = at.collect();
+        at.sort_by(f64::total_cmp);
+        at.dedup();
+        Self {
+            at,
+            points: BTreeMap::new(),
+        }
+    }
+}
+
 /// A parameter at which a fit is cut ([`fit_by_pieces`]): where the uv is less smooth than a
 /// fit of degree `p` (`C^(p-1)`), and whether it is a corner there, one the fit must cut at
 /// where one search has not room to halve to every kink: a curve's knot
@@ -787,6 +824,11 @@ struct Kink {
     /// The uv direction the pieces on both sides are held to there, where they are to meet
     /// without a corner ([`UvSource::joint`], [`InverseSource::along`]).
     along: Option<[f64; 2]>,
+    /// Whether the uv is seen to turn there ([`InverseSource::turning`]), asked of a corner within
+    /// [`KINK_ROOM`] of an end or of another kink only. Such a corner is not dropped (PF9122): a fit
+    /// across it is within the aim, but its image is bent there, where the edge is not. A line of
+    /// a face that is a corner by its knots alone (a NURBS ball's quadrant) turns nothing.
+    turns: bool,
 }
 
 /// The parameters inside `over` at which the curve is less smooth than a fit of degree `p`
@@ -810,6 +852,7 @@ fn curve_kinks(curve: &Curve, over: Extent1d, p: usize, within: f64) -> Vec<Kink
                 at: k,
                 corner: jump_past_aim(n, k, (k - before).min(after - k), within),
                 along: None,
+                turns: false,
             });
         }
     }
@@ -932,7 +975,8 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
 /// is each piece's fit on its own interval and every span keeps its certificate.
 ///
 /// Kinks within [`KINK_ROOM`] of the interval's width of an end or of the last one kept are
-/// dropped. Where a piece's end points differ (a source whose point at a parameter is not the
+/// dropped, but for a corner that [`Kink::turns`]. Where a piece's end points differ (a source
+/// whose point at a parameter is not the
 /// same bits twice), the whole interval is fitted at once instead.
 ///
 /// Where the pieces at every kink would need more control points than one search may have
@@ -994,10 +1038,15 @@ fn fit_by_pieces<S: CurveFn<2>>(
     // perf: two one-sided jets a kink to sort corners (about 6% on a past-cap fit of a few
     // corners, 145 to 149G on the net-pole plane test), and a fit of pieces between corners
     // where main ran one search (33.7G against 31.5G on the ball on a plane or a cone).
+    let (curve, within) = (gap.curve, aim.within);
     let ends_at = |corners_only: bool| {
         let mut ends = vec![(lo, aim.start)];
         for k in kinks.iter().filter(|k| k.corner || !corners_only) {
-            if ends.last().is_some_and(|&(e, _)| k.at - e > room) && hi - k.at > room {
+            let clear = |e: f64| {
+                (k.at - e).abs() > room
+                    || k.turns && curve.point(k.at).distance(curve.point(e)) > CORNER_SHARE * within
+            };
+            if ends.last().is_some_and(|&(e, _)| k.at > e && clear(e)) && clear(hi) {
                 // a line has no direction to hold
                 ends.push((k.at, k.along.filter(|_| aim.degree > 1)));
             }
@@ -2380,6 +2429,7 @@ impl<'a> InverseSource<'a> {
                         at: x,
                         corner: kv.degree() <= m,
                         along: None,
+                        turns: false,
                     });
                 }
             }
@@ -2389,6 +2439,7 @@ impl<'a> InverseSource<'a> {
                     at: d.min(),
                     corner: true,
                     along: None,
+                    turns: false,
                 });
             }
             lines
@@ -2408,6 +2459,7 @@ impl<'a> InverseSource<'a> {
                     at,
                     corner: false,
                     along: None,
+                    turns: false,
                 })
                 .collect()
         })
@@ -2466,6 +2518,7 @@ impl<'a> InverseSource<'a> {
                                 at: self.crossing(t0, t, room, |uv| of(uv) - v)?,
                                 corner: line.corner,
                                 along: None,
+                                turns: false,
                             });
                             let Some(per) = period else { break };
                             v += per;
@@ -2476,6 +2529,143 @@ impl<'a> InverseSource<'a> {
             }
         }
         Ok(out)
+    }
+
+    /// Marks the corners among `kinks` that stand within [`KINK_ROOM`] of an end or of another kink
+    /// and turn the edge's uv ([`Kink::turns`]), and adds those by an end that [`Self::kinks`] does
+    /// not see, the end's own sample lying on a line to its tolerance. The first `own` of them are
+    /// the edge's own knots: a line of the face crossed within that room of one is that corner found
+    /// twice (a traced section's knot 1e-8 off the line it was cut at), and is dropped as before.
+    /// Two within [`CORNER_SHARE`] of the aim `within` are one, too near to read a turn between.
+    // perf: PF9122: two feet a corner this near an end or another kink, none for any other; a step a
+    // stop looked at.
+    fn turning(
+        &self,
+        n: &NurbsSurface<3>,
+        lines: &[Vec<Kink>; 2],
+        (kinks, own): (&mut Vec<Kink>, usize),
+        within: f64,
+    ) -> Result<(), PcurveFitError> {
+        let (lo, hi) = (self.over.min(), self.over.max());
+        let room = KINK_ROOM * (hi - lo);
+        let seen = kinks.len();
+        for (k, (axis, lines)) in [ParamAxis::U, ParamAxis::V]
+            .into_iter()
+            .zip(lines)
+            .enumerate()
+        {
+            let d = n.knot_vector(axis).domain();
+            let tol = KINK_ROOM * (d.max() - d.min());
+            let period = self.period.get(k).copied().flatten();
+            let of = |uv: Point2| if k == 0 { uv.x } else { uv.y };
+            let copy = |line: f64, x: f64| period.map_or(line, |per| nearest(line, x, per));
+            let on = |x: f64| lines.iter().any(|l| (x - copy(l.at, x)).abs() <= tol);
+            let off = |&&(_, uv): &&(f64, Point2)| !on(of(uv));
+            let ends = [
+                (self.walk.first(), self.walk.iter().find(off)),
+                (self.walk.last(), self.walk.iter().rev().find(off)),
+            ];
+            for (end, inner) in ends {
+                let (Some(&(t, uv)), Some(&(s, inner))) = (end, inner) else {
+                    continue;
+                };
+                let (x, y) = (of(uv), of(inner));
+                if !on(x) {
+                    continue;
+                }
+                for line in lines.iter().filter(|l| l.corner) {
+                    let v = copy(line.at, x);
+                    if (x < v) == (v < y) && x != v && v != y {
+                        let at = self.crossing(t.min(s), t.max(s), 0.0, |uv| of(uv) - v)?;
+                        kinks.push(Kink { at, ..*line });
+                    }
+                }
+            }
+        }
+        let mut knots: Vec<f64> = kinks.iter().take(own).map(|k| k.at).collect();
+        knots.sort_by(f64::total_cmp);
+        let by_a_knot = |t: f64| {
+            let i = knots.partition_point(|&x| x < t - room);
+            knots.get(i).is_some_and(|&x| x <= t + room)
+        };
+        let mut stops = Stops::of(kinks.iter().map(|k| k.at).chain([lo, hi]));
+        for (i, k) in kinks.iter_mut().enumerate().skip(own) {
+            if !k.corner || by_a_knot(k.at) {
+                continue;
+            }
+            let most = if i < seen { room } else { f64::INFINITY };
+            if let Some(h) = self.beside(&mut stops, k.at, most, within)? {
+                k.turns = self.turned(k.at, h)?;
+            }
+        }
+        let mut i = 0;
+        kinks.retain(|k| {
+            i += 1;
+            i <= seen || k.turns
+        });
+        Ok(())
+    }
+
+    /// How far either side of the corner `t` its uv may be read ([`Self::turned`]): half the way to
+    /// the nearest of the `stops` that stands apart from it, so never past an end of the edge.
+    /// `None` where none does within `most`, where the corner is at an end (that end does not stand
+    /// apart), and where no parameter lies between. Two stand apart that are farther from each other
+    /// than [`CORNER_SHARE`] of the aim `within`, and than the points' rounding leaves a direction to.
+    ///
+    /// The stops are looked at outward from `t`, each charged, its point found once.
+    fn beside(
+        &self,
+        stops: &mut Stops,
+        t: f64,
+        most: f64,
+        within: f64,
+    ) -> Result<Option<f64>, PcurveFitError> {
+        let here = self.curve.point(t);
+        let apart = (CORNER_SHARE * within).max(DIRECTED * here.to_vec().length());
+        let from = stops.at.partition_point(|&s| s < t);
+        let last = stops.at.len().saturating_sub(1);
+        let mut least = f64::INFINITY;
+        for up in [false, true] {
+            let mut i = from;
+            loop {
+                if i == if up { last } else { 0 } {
+                    // the end of the edge, no farther from `t` than its reach
+                    return Ok(None);
+                }
+                i = if up { i + 1 } else { i - 1 };
+                let Some(&s) = stops.at.get(i) else {
+                    return Ok(None);
+                };
+                if (s - t).abs() > most {
+                    break;
+                }
+                self.stop.check().map_err(|_| PcurveFitError::Stopped)?;
+                (lock(&self.budget).charge(1)).map_err(PcurveFitError::Exhausted)?;
+                let point = *(stops.points.entry(i)).or_insert_with(|| self.curve.point(s));
+                if here.distance(point) > apart {
+                    least = least.min((s - t).abs());
+                    break;
+                }
+            }
+        }
+        let h = (0.5 * least)
+            .min(t - self.over.min())
+            .min(self.over.max() - t);
+        Ok((least.is_finite() && t - h < t && t < t + h).then_some(h))
+    }
+
+    /// Whether the edge's uv turns at `t` by more than [`TURNS`], read over `h` either side: the
+    /// image of the middle of the straight uv between the two feet, off the line of the feet's own
+    /// images. (Not off the edge: it may stand its tolerance off the face, more than `h`.)
+    fn turned(&self, t: f64, h: f64) -> Result<bool, PcurveFitError> {
+        let foot = |t: f64| self.foot(t, self.guess(t));
+        let image = |uv: Point2| self.surface.point(self.home(uv));
+        let (a, b) = (foot(t - h)?, foot(t + h)?);
+        let (p, mid, q) = (image(a), image(a + (b - a) * 0.5), image(b));
+        let along = q - p;
+        let off = along.cross(mid - p).length() / along.length();
+        // (written to refuse: a NaN turns nothing)
+        Ok(off > TURNS * 0.5 * along.length())
     }
 
     /// The unit direction in uv of the edge at the kink `t`, where the image has one tangent
