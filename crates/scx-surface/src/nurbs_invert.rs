@@ -1798,15 +1798,23 @@ impl Search<'_> {
             let held =
                 |t: f64, g: f64, lo: f64, hi: f64| (t <= lo && g > 0.0) || (t >= hi && g < 0.0);
             // over the line one copy meets the next at: the same point read at the other end, where
-            // the same descent points in
-            let over = |repeats: bool, t: f64, g: f64, lo: f64, hi: f64| match held(t, g, lo, hi) {
-                true if repeats && t <= lo => hi,
-                true if repeats => lo,
-                _ => t,
+            // the same descent points in. A foot on the line itself, no farther over it than the
+            // search is out by, stays at the end it was reached from: which way its slope points is
+            // rounding
+            let q = Vec3::new(self.q.x, self.q.y, self.q.z);
+            let near = GAP_REL * (s.length() + q.length());
+            let over = |repeats: bool, t: f64, g: f64, along: Vec3, lo: f64, hi: f64| {
+                if !repeats || !held(t, g, lo, hi) || g.abs() <= along.length() * near {
+                    t
+                } else if t <= lo {
+                    hi
+                } else {
+                    lo
+                }
             };
             uv = Point2::new(
-                over(repeats[0], uv.x, g0, lo.x, hi.x),
-                over(repeats[1], uv.y, g1, lo.y, hi.y),
+                over(repeats[0], uv.x, g0, su, lo.x, hi.x),
+                over(repeats[1], uv.y, g1, sv, lo.y, hi.y),
             );
             let one = |h: f64, g2: f64, g: f64| {
                 if h > 0.0 {
