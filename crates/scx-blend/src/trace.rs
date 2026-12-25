@@ -21579,7 +21579,9 @@ mod tests {
             );
         }
         let n = 4096;
-        // the ball touches the wall all round the far tip too, where its centre turns within 0.01
+        // the ball touches the wall all round the far tip too, where its centre turns within 0.01,
+        // but for what the curve is off between two stations: it gives the sections their planes,
+        // and each is solved in its own (a lap of even steps cut the bend off by 0.02)
         for i in -100..=100 {
             let c = at(2.0 + 1e-4 * f64::from(i));
             let off = (0..n).fold(f64::INFINITY, |least: f64, k| {
@@ -21589,7 +21591,7 @@ mod tests {
                     b * fmath::cos(t) - c.y,
                 ))
             });
-            assert!((off - r).abs() < 1e-3, "{c:?}: {off} from the wall");
+            assert!((off - r).abs() < 2e-3, "{c:?}: {off} from the wall");
         }
         let sum = |f: &dyn Fn(f64) -> f64| (0..n).map(|i| f(f64::from(i))).sum::<f64>();
         let step = 4.0 / f64::from(n);

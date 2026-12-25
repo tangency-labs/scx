@@ -870,13 +870,13 @@ fn turned_lobe_round_at_9_99_follows_its_tip_radius() {
 /// `10 - 9.99 = 0.01` at each tip: far above the check's radius tolerance here (about
 /// `5e-4`), so a rail that follows it passes tests 13 and 14, and this one does. The run is on the
 /// centre curve, which turns within that hundredth at each tip (row PF5973: its lap began at the
-/// wrong tip, was refused, and the edge's own march ran in its place). The volume is the closed form: the section at height `z` is the
-/// inner parallel region at `d(z)`, of area `pi a b - P d + pi d²` (Steiner, while `d` is
-/// under the least radius 10), so the round removes `P r² (1 - pi/4) - pi r³ (5/3 - pi/2)`
-/// from the prism, `P` the ellipse's perimeter. The turned lobe's and the crossed ellipses'
-/// tip rails run on a centre-curve spine instead; before row PF5247 they read 3.8e-4 at the
-/// tip though within 2.2e-7 of the true rail in position, a kink of their fit that the check
-/// found, and now read the true radius as this one does.
+/// wrong tip, was refused, and the edge's own march ran in its place). The volume is the closed
+/// form: the section at height `z` is the inner parallel region at `d(z)`, of area
+/// `pi a b - P d + pi d²` (Steiner, while `d` is under the least radius 10), so the round removes
+/// `P r² (1 - pi/4) - pi r³ (5/3 - pi/2)` from the prism, `P` the ellipse's perimeter. The turned
+/// lobe's and the crossed ellipses' tip rails run on a centre-curve spine too; before row PF5247
+/// they read 3.8e-4 at the tip though within 2.2e-7 of the true rail in position, a kink of their
+/// fit that the check found, and now read the true radius as this one does.
 #[test]
 fn one_ellipse_round_at_9_99_follows_its_tip_radius() {
     let (a, b, h, r) = (SEMI_X, SEMI_Y, HEIGHT_B, 9.99);
