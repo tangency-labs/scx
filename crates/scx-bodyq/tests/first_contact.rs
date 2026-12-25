@@ -376,6 +376,70 @@ fn a_ball_meets_the_wall_of_a_countersink() {
     }
 }
 
+/// A ball goes straight through a long rod, 0 to a millionth of a millimetre off the line on which
+/// the middle of a span has it on the rod's axis but for rounding, 5000 along it. What is left
+/// between the two then points anywhere, along the axis too.
+#[test]
+fn a_ball_through_a_long_rod_meets_it() {
+    let (r, clearance) = (10.0, 0.01);
+    for f in frames() {
+        let rod = cylinder(&f, mm(r), mm(1e4), &Document::default())
+            .unwrap()
+            .body;
+        for dx in [0.0, 1e-12, 1e-11, 1e-10, 1e-9, 1e-6] {
+            for side in [1.0, -1.0] {
+                let small = ball(&f, side * (20.0 + dx), 0.0, 5000.0, 1.0);
+                let there = Travel::shift(way(&f, -side, 0.0, 0.0), mm(40.0)).unwrap();
+                let back = Travel::shift(way(&f, side, 0.0, 0.0), mm(40.0)).unwrap();
+                let want = 20.0 + dx - (r + 1.0 + clearance);
+                meets_at(&rod, &small, &there, clearance, 40.0, 1.0, want);
+                meets_at(&small, &rod, &back, clearance, 40.0, 1.0, want);
+            }
+        }
+    }
+}
+
+/// Two blocks with less than rounding of the way between them: they never meet where they part, for
+/// their faces would have met just before the start. Closing in they do.
+#[test]
+fn blocks_that_part_never_meet() {
+    let f = Frame::WORLD;
+    let still = between(&f, [-1.0; 3], [0.0, 1.0, 1.0]);
+    for (gap, long, aim) in [
+        (1e-12, 1e3, 1e-6),
+        (1e-9, 1e3, 1e-6),
+        (1e-7, 1e9, 0.01),
+        (1e-6, 1e9, 0.01),
+        (6e-6, 1e9, 0.01),
+    ] {
+        let block = between(&f, [gap, -0.5, -0.5], [1.0, 0.5, 0.5]);
+        for (a, b, x) in [(&still, &block, 1.0), (&block, &still, -1.0)] {
+            let goes = |x: f64| {
+                let way = Travel::shift(Vec3::X * x, mm(long)).unwrap();
+                let (mut budget, stop) = (Budget::new(MOST), Stop::new());
+                first_contact(a, b, &way, mm(0.0), &[], mm(aim), &mut budget, &stop).unwrap()
+            };
+            match goes(x) {
+                FirstContact::Clear { gap: least, .. } => assert!(least.lower() <= gap),
+                FirstContact::Short { .. } => {}
+                got => panic!("{gap} apart, parting by {long}: {got:?}"),
+            }
+            match goes(-x) {
+                FirstContact::At { from, to, .. } => {
+                    let s = gap / long;
+                    assert!(from <= s * (1.0 + 1e-3) && s * (1.0 - 1e-3) <= to);
+                }
+                // (a gap that the way's rounding hides)
+                FirstContact::Short { clear_to, .. } => {
+                    assert!(gap < 1e-9 || long > 1e6);
+                    assert!(clear_to * long <= gap);
+                }
+                got => panic!("{gap} apart, closing by {long}: {got:?}"),
+            }
+        }
+    }
+}
+
 /// Rows 7 to 9: a ball of radius 1 along a wall.
 #[test]
 fn a_ball_along_a_wall() {

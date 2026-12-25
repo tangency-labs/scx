@@ -318,18 +318,21 @@ impl<'a> System<'a> {
             }
         }
         let at = self.proved(x, ways, budget)?;
+        // (all of the places that may have the root are on the way: two bodies that lie rounding
+        // apart and only part have theirs just before it)
         Ok(at
-            .filter(|at| *at <= 1.0)
-            .and_then(|at| self.strike(x, at, ways)))
+            .filter(|s| s.lo >= 0.0 && s.hi <= 1.0)
+            .and_then(|s| self.strike(x, s.hi, ways)))
     }
 
-    /// Whether a box about `x` is proved to hold a root, and the last place on the way that has it.
+    /// Whether a box about `x` is proved to hold a root, and the places, which may lie off the way,
+    /// that one of them has it.
     fn proved(
         &self,
         x: [f64; 3],
         ways: Ways<'_>,
         budget: &mut Budget,
-    ) -> Result<Option<f64>, BodyqError> {
+    ) -> Result<Option<Ivl>, BodyqError> {
         let (_, d) = self.read(x, ways);
         let Some(c) = inverse3(d) else {
             return Ok(None);
@@ -343,7 +346,7 @@ impl<'a> System<'a> {
                 Ok(self.slopes(x, reach(x, over), ways).map(|j| j.map(row)))
             },
         )?;
-        Ok(root.map(|[_, _, s]| s.hi))
+        Ok(root.map(|[_, _, s]| s))
     }
 
     /// The two points at `x`, which meet no later than `at`.
@@ -395,4 +398,74 @@ pub(super) fn reach(x: [f64; 3], over: [Ivl; 3]) -> [f64; 3] {
     let far = |x: f64, over: Ivl| (over - Ivl::from(x)).mag();
     let [i, j, k] = over;
     [far(a, i), far(b, j), far(c, k)]
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use scx_brep::{Brep, Document};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made::block;
+
+    /// The point in the middle of an edge.
+    fn halfway(e: Edge<'_>) -> On<'_> {
+        let EdgeShape::Curve {
+            curve, interval, ..
+        } = e.shape()
+        else {
+            panic!("no curve");
+        };
+        on_edge(e, curve, 0.5 * (interval.min() + interval.max()))
+    }
+
+    /// Two cubes of 2 face each other 0.001 apart and close in: the two edges at `y = 1` run along
+    /// each other, and a point beside the one goes through the face at the other. These two faces
+    /// left out, nothing is met there; with the same two numbers the other way about, which are
+    /// other faces, it is.
+    #[test]
+    fn faces_left_out_are_not_met_beside_their_edges() {
+        let mm = Length::from_mm;
+        let cube = |x: f64| {
+            let f = Frame::new(Point3::new(x, -1.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+            block(&f, [mm(2.0); 3], &Document::default()).unwrap().body
+        };
+        let (a, b) = (cube(-2.0), cube(0.001));
+        // the face square to x at `x`, and its edge at y = 1
+        let side = |body: &Brep, x: f64| {
+            let on = |p: Point3| (p.x - x).abs() < 1e-9;
+            let ends = |e: &Edge<'_>| [e.start().point(), e.end().point()];
+            let face = body
+                .faces()
+                .find(|f| f.uses().all(|u| ends(&u.edge()).into_iter().all(on)));
+            let edge = body
+                .edges()
+                .find(|e| ends(e).into_iter().all(|p| on(p) && p.y > 0.9));
+            (face.unwrap().id(), edge.unwrap().id())
+        };
+        let ((fa, ea), (fb, eb)) = (side(&a, 0.0), side(&b, 0.001));
+        assert_ne!(fa, fb);
+        let way = Travel::shift(-Vec3::X, mm(1.0)).unwrap();
+        let back = way.reversed();
+        let ways = Ways {
+            there: &way,
+            back: &back,
+            size: 3.0,
+        };
+        let (pa, pb) = (halfway(a.edge(ea).unwrap()), halfway(b.edge(eb).unwrap()));
+        let pose = Pose::new(&way, 0.001, 0.0, 3.0);
+        let near = Near::of(pa, pb, &pose).unwrap();
+        let met = |out: &[(FaceId, FaceId)]| {
+            let out = out.iter().copied().collect();
+            let (mut budget, stop) = (Budget::new(10_000), Stop::new());
+            let got = strike(&near, 0.001, Some(0.01), &out, ways, &mut budget, &stop);
+            got.unwrap().map(|s| s.at)
+        };
+        for out in [&[][..], &[(fb, fa)]] {
+            let at = met(out).unwrap();
+            assert!((at - 0.001).abs() < 1e-9, "{at}");
+        }
+        assert_eq!(met(&[(fa, fb)]), None);
+    }
 }

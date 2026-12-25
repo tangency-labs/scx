@@ -167893,13 +167893,17 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 
 - `scx_bodyq::first_contact` says where a body that is shifted, turned or screwed (`Travel`) first comes within a clearance of another, proved for the whole way: `Clear`, `At` between two places, `Already`, or `Short` with how far
   the way is proved. It stands beside `contact` (`crates/scx-bodyq/src/contact/first/`) and uses its parts, boxes and ranges. The pin has no such query. Nothing calls it yet (D164).
-- Landing it, three things were changed:
+- Landing it, five things were changed:
   - A cylinder's or cone's `v` runs against its frame's `z` on a face of reversed sense, as the wall of a bore or a countersink. Two bounds read it along `z` and so put the wall on the wrong side of the frame's origin. Four of 1600
     random ways then had a wrong answer: a way called clear at 0.0466 whose gap was 0.0216 at the start, and a first contact given at 0.839 of a way that touches by 0.786.
   - The bound across a moving axis looked at the stretch of the axis near the feet of the other part, widened by what the axis itself moves there. A foot runs on by what its own point moves: a rod that turns 36 degrees about its
     middle was put 1.9 from a ball it comes within 0.04 of.
   - A pair of faces that is left out is also left out where a meeting is looked for a little beside two edges.
+  - The distance from an axis was read along what is left between the axis and the middle of a part, square to the axis but for rounding. Where the middle is all but on the axis that rest may point along it: a ball going through a
+    rod of 10,000 at its middle was called clear by 11 and by 3194. The direction is now made square to the axis, or any that is where nothing but rounding tells it.
+  - A meeting was taken as on the way when the last place that may have it was. Two blocks 1e-12 apart that part were said to meet: their faces met just before the start. All of the places that may have it must now be on the way.
 - The proof of a root is `scx_algo::krawczyk`, in place of a second copy. A box wider than the face is refused before the face's boundary is read, as near a graze it may be a million turns wide.
-- Tests: `first_contact::a_ball_meets_the_wall_of_a_countersink`, `first_contact::a_rod_that_turns_about_its_middle_meets_a_ball_beside_it` (closed forms), and `apart::tests::a_bound_across_an_axis_holds_while_the_axis_turns`.
+- Tests: `first_contact::a_ball_meets_the_wall_of_a_countersink`, `first_contact::a_rod_that_turns_about_its_middle_meets_a_ball_beside_it`, `first_contact::a_ball_through_a_long_rod_meets_it`, `first_contact::blocks_that_part_never_meet` (closed forms),
+  `apart::tests::a_bound_across_an_axis_holds_while_the_axis_turns` and `strike::tests::faces_left_out_are_not_met_beside_their_edges`.
 - Cost: a pin that goes down through the middle of its own hole takes about 200,000 units for the proof and four times that to narrow the least gap (12 s in a release build), as its end passes the plate's two faces 0.08 from the rim all round. The other ordinary ways of a pin or an arm at a plate take 400 to 8,000.
   A ball at the wall of a countersink takes 12,000 to 67,000 (0.15 to 0.8 s), at a bore 270 to 650: the bound at a cone narrows only with the cells' length along it. Open: a bound that takes a cone's lean into account.

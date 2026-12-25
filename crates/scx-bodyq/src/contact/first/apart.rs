@@ -482,8 +482,12 @@ fn off_middle(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Option<Vec3>) -> Option
     let far = scale(xb) + o.to_vec().length();
     let round = 4.0 * ROUND * far;
     let (mut lo, mut hi) = (0.0_f64, f64::INFINITY);
-    if let Some(out) = flat(xb.mid() - o).normalized() {
-        let out = out.as_vec();
+    let w = xb.mid() - o;
+    let out = d.map_or_else(
+        || w.normalized().map(UnitVec3::as_vec),
+        |d| square_towards(w, d),
+    );
+    if let Some(out) = out {
         let side = d.map_or_else(|| square_to(out), |d| Some(d.cross(out)))?;
         let up = if d.is_some() {
             Ivl::from(0.0)
@@ -498,7 +502,8 @@ fn off_middle(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Option<Vec3>) -> Option
         let e = flat(m - o);
         let (off, by) = match e.normalized() {
             Some(n) => (e.length(), along(n.as_vec(), m)?),
-            None => (0.0, Ivl::from(0.0)),
+            // (too short to have a direction, but not nothing)
+            None => (e.length(), Ivl::new(-r1, r1)),
         };
         let square = |r: f64, by: f64| off * off + 2.0 * off * by + r * r;
         let round = 8.0 * ROUND * (far + r1) * (far + r1);
@@ -506,6 +511,24 @@ fn off_middle(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Option<Vec3>) -> Option
         hi = hi.min((square(r1, by.hi) + round).max(0.0).sqrt());
     }
     (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
+/// A unit vector square to the unit `d`, on the side of it that `w` leans to where that is more than
+/// rounding: of a `w` that runs all but along `d`, what is left without its share along `d` is
+/// rounding, which may point along `d` itself. Read as square to it, that would take a length along
+/// the axis for a distance from it.
+fn square_towards(w: Vec3, d: Vec3) -> Option<Vec3> {
+    let mut n = w;
+    for _ in 0..3 {
+        let Some(unit) = (n - d * n.dot(d)).normalized() else {
+            break;
+        };
+        n = unit.as_vec();
+        if n.dot(d).abs() <= ROUND {
+            return Some(n);
+        }
+    }
+    square_to(d)
 }
 
 /// A unit vector square to the unit `n`.
