@@ -463,21 +463,6 @@ pub(crate) fn whole<S: Stage>(f: Face<'_, S>) -> Option<Extent2d> {
     Extent2d::from_bounds(u0, v0, u1, v1)
 }
 
-/// [`whole`], for a proof of the whole face from the spans of its surface alone: `None` where the
-/// face is not proved to stay within an open end of it. [`whole`] keeps such a face's own box, past
-/// the end; what runs on there is on the end piece continued, which those spans do not hold.
-pub(crate) fn whole_cover(f: Face<'_>) -> Option<Extent2d> {
-    let b = whole(f)?;
-    let domain = f.surface().domain();
-    let within = |d: ParamDomain, lo: f64, hi: f64| match d {
-        ParamDomain::Bounded(d) => d.min() <= lo && hi <= d.max(),
-        _ => true,
-    };
-    (within(domain.u, b.x_min(), b.x_max()) && within(domain.v, b.y_min(), b.y_max()))
-        .then(|| clipped(f.surface(), b))
-        .flatten()
-}
-
 /// The patch of the NURBS surface of `face` the face lies on, proved within `acc` of a plane
 /// as [`proved_plane`] proves it, for a caller that reads the plane off the patch itself.
 /// `None` where none is proved, or for another surface.

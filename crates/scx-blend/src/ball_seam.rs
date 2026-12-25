@@ -37,6 +37,7 @@ use scx_algo::bernstein::Bounded3;
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -254,8 +255,11 @@ fn touch_of(f: Face<'_>, pole: Point3, size: f64, zone: f64) -> Option<Touch> {
             Some(Touch { out, off: 0.0 })
         }
         s @ Surface::Nurbs(net) => {
-            let over = crate::flat::whole_cover(f)?;
-            is_ball(s, &over, zone)
+            // what the face runs past an open end by, a rounding at its pole, is charged
+            let (over, past) = f.net_cover_past()?;
+            let points = Extent3d::hull(net.points().points().iter().map(|&p| Point3::from(p)))?;
+            let room = zone - past * points.size().length() * (1.0 + 1e-12);
+            (room > 0.0 && is_ball(s, &over, room))
                 .then(|| touch_beside(net, pole, size, zone))
                 .flatten()
         }
