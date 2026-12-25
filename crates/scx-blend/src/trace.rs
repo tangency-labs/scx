@@ -21463,6 +21463,106 @@ mod tests {
         }
     }
 
+    /// Row `PF5973`: the lap of the centre curve round a closed rim starts beside the rim's own
+    /// start and goes once round. An ellipse 40 by 80 rounded 9.99 on its floor, its wall a net
+    /// that repeats, the feet given those of the rim's middle, at the far tip: seen from the start
+    /// they are its farthest foot, and the lap began there, at `(0, -30.01)`. The curve is the
+    /// ellipse's parallel, `P - 2 pi r` long.
+    #[test]
+    fn a_closed_rims_lap_starts_at_the_rims_own_start() {
+        use scx_brep::op::PlainCx;
+        use scx_curve::Line2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        use scx_surface::Plane;
+        let (a, b, r) = (20.0, 40.0, 9.99);
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        // from the tip (0, 40) round by (-20, 0)
+        let square = [
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [-1.0, -1.0],
+            [0.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ];
+        let points = square
+            .iter()
+            .flat_map(|[x, y]| [0.0, 20.0].map(|z| [a * x, b * y, z]));
+        let weights = (0..9).flat_map(|i| [if i % 2 == 0 { 1.0 } else { w }; 2]);
+        let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let wall = NurbsSurface::new(
+            KnotVector::new(2, knots.to_vec()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 20.0, 20.0]).unwrap(),
+            Net::new(9, 2, points.collect()).unwrap(),
+            Some(Net::new(9, 2, weights.collect()).unwrap()),
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let rim = Curve::Nurbs(Arc::new(wall.iso(ParamAxis::V, 0.0).unwrap()));
+        let on = |s: Surface, side: Side| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(Arc::new(s), side, Curve2::Line(rail))
+        };
+        let supports = [
+            on(Surface::Nurbs(Arc::new(wall)), Side::Back),
+            on(Surface::Plane(Plane::new(Frame::WORLD)), Side::Front),
+        ];
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let ten = Length::from_mm(10.0);
+        let body = scx_make::block(&Frame::WORLD, [ten; 3], &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let e = body.edges().next().unwrap().id();
+        let lap = centre_spine(
+            &rim,
+            [0.0, 4.0],
+            true,
+            &supports,
+            [Point2::new(2.0, 0.0), Point2::new(0.0, -b)],
+            [r; 2],
+            None,
+            [None; 2],
+            false,
+            e,
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(lap.lims, [0.0, 4.0]);
+        let at = |t: f64| lap.spine.point(t);
+        for t in [0.0, 4.0] {
+            assert!(
+                (at(t) - Point3::new(0.0, b - r, r)).length() < 1e-9,
+                "{:?}",
+                at(t)
+            );
+        }
+        // half way, to a step of the march
+        assert!(
+            (at(2.0) - Point3::new(0.0, r - b, r)).length() < 0.8,
+            "{:?}",
+            at(2.0)
+        );
+        let n = 4096;
+        let sum = |f: &dyn Fn(f64) -> f64| (0..n).map(|i| f(f64::from(i))).sum::<f64>();
+        let step = 4.0 / f64::from(n);
+        let long = sum(&|i| (at((i + 1.0) * step) - at(i * step)).length());
+        let turn = core::f64::consts::TAU / f64::from(n);
+        let round = sum(&|i| {
+            let t = (i + 0.5) * turn;
+            fmath::hypot(a * fmath::sin(t), b * fmath::cos(t)) * turn
+        });
+        let want = round - core::f64::consts::TAU * r;
+        assert!((long - want).abs() < 0.01 * want, "{long}, not {want}");
+    }
+
     /// Row `PF7460`: a run past an edge's end that creeps toward a limit point of the sections
     /// ends there, wherever a knot line of a support stands about it: well before it, a hair
     /// before it (the first spans past the line leave it behind, each half as far again from
