@@ -5,11 +5,14 @@
 //! may still pass. So a first touch is a root. A point that is fixed on the one body runs through a
 //! face of the other, which is three equations for the two parameters of the face and the place on
 //! the way; or an edge of the one runs through an edge of the other, three equations for the two
-//! parameters and the place. Newton's steps find it and Krawczyk's test proves it: the box it holds
-//! in has a root, and there the two boundaries share a point. Two bodies that only graze have a
+//! parameters and the place. Newton's steps find it and Krawczyk's test ([`scx_algo::krawczyk`])
+//! proves it: the box it holds in has a root, and there the two boundaries share a point. Two bodies that only graze have a
 //! double root, for which the test fails, as it must.
 
-use scx_brep::{Edge, EdgeShape, Face, Use, UvSide};
+use std::collections::BTreeSet;
+
+use scx_algo::krawczyk::{inverse3, krawczyk};
+use scx_brep::{Edge, EdgeShape, Face, FaceId, Use, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -28,9 +31,6 @@ use crate::geom::surface_foot;
 
 /// Newton's steps toward a root: each doubles the digits, from a start a few parts of the span off.
 pub(super) const STEPS: usize = 12;
-
-/// The sizes of the boxes a root is proved in, as multiples of the rounding of a moved point.
-pub(super) const BOXES: [f64; 4] = [64.0, 1024.0, 16384.0, 262_144.0];
 
 /// The ways a point is moved into a face from its edge, as turns of the `u` direction: even ones,
 /// off the directions a face's edges usually run along.
@@ -55,11 +55,13 @@ pub(super) struct Ways<'t> {
 
 /// The first place near `s` at which two points near those of `near` are proved to meet. `beside`
 /// is how far from the two a point is taken, into the faces there, for two points on edges that run
-/// along each other; `None` for the points themselves.
+/// along each other; `None` for the points themselves. Two faces of a pair in `out` are not asked
+/// about: a point beside an edge may be in one of them.
 pub(super) fn strike<'a>(
     near: &Near<'a>,
     s: f64,
     beside: Option<f64>,
+    out: &BTreeSet<(FaceId, FaceId)>,
     ways: Ways<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -76,7 +78,12 @@ pub(super) fn strike<'a>(
         if let Some(by) = beside {
             let goals = faces_at(&goal);
             for p in around(&runner, by, budget, stop)? {
-                for &f in &goals {
+                let asked = |f: &&Face<'_>| match p.at {
+                    At::Face(g) if flip => !out.contains(&(g.id(), f.id())),
+                    At::Face(g) => !out.contains(&(f.id(), g.id())),
+                    _ => true,
+                };
+                for &f in goals.iter().filter(asked) {
                     keep(through(f, p, flip, s, ways, budget, stop)?);
                 }
             }
@@ -171,7 +178,7 @@ enum System<'a> {
 }
 
 /// The value of a system and its derivatives by the three unknowns.
-type Read<T> = (Vec3<T>, [Vec3<T>; 3]);
+type Read = (Vec3, [Vec3; 3]);
 
 impl<'a> System<'a> {
     /// The motion of what runs, as the body of what stands still sees it.
@@ -183,7 +190,7 @@ impl<'a> System<'a> {
     }
 
     /// The system and its derivatives at `x`.
-    fn read(&self, [x, y, s]: [f64; 3], ways: Ways<'_>) -> Read<f64> {
+    fn read(&self, [x, y, s]: [f64; 3], ways: Ways<'_>) -> Read {
         let pose = Pose::new(self.way(ways), s, 0.0, ways.size);
         match self {
             Self::Face { face, p, .. } => {
@@ -201,11 +208,29 @@ impl<'a> System<'a> {
         }
     }
 
-    /// The system at `x`, enclosed, and its derivatives over the box `x - r` to `x + r`. `None`
-    /// where the box leaves the face or the edges.
-    fn enclose(&self, [x, y, s]: [f64; 3], r: [f64; 3], ways: Ways<'_>) -> Option<Read<Ivl>> {
+    /// The system at `x`, enclosed.
+    fn value(&self, [x, y, s]: [f64; 3], ways: Ways<'_>) -> Option<Vec3<Ivl>> {
+        let pose = Pose::new(self.way(ways), s, 0.0, ways.size);
+        match self {
+            Self::Face { face, p, .. } => {
+                let at = Extent2d::from_bounds(x, y, x, y)?;
+                let [px, py, pz] =
+                    [Vec3::X, Vec3::Y, Vec3::Z].map(|n| face.surface().range_along(n, at));
+                let q = pose.point(p.point);
+                Some(Vec3::new(px?, py?, pz?) - about(q.to_vec(), pose.rounding() + p.off))
+            }
+            Self::Edges([(_, c), (_, d)]) => {
+                let q = pose.point(d.point(y));
+                let on = c.point_over(Ivl::from(x)).to_vec();
+                Some(on - about(q.to_vec(), pose.rounding() + stands_off(d, y)))
+            }
+        }
+    }
+
+    /// The derivatives over the box `x - r` to `x + r`, enclosed. `None` where the box leaves the
+    /// face or the edges.
+    fn slopes(&self, [x, y, s]: [f64; 3], r: [f64; 3], ways: Ways<'_>) -> Option<[Vec3<Ivl>; 3]> {
         let pose = Pose::new(self.way(ways), s, r[2], ways.size);
-        let about = |v: Vec3, by: f64| v.map(|x| Ivl::new(x - by, x + by));
         let turn = pose.turn().length();
         // the velocity of a point near `q`, over the box: `moves` is the most the point moves in
         // its own body
@@ -214,28 +239,17 @@ impl<'a> System<'a> {
             let by = turn * (moves + v.length() * r[2] * (1.0 + turn * r[2])) + ROUND * v.length();
             about(-v, by + turn * pose.rounding())
         };
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
         match self {
             Self::Face { face, p, .. } => {
-                let s = face.surface();
-                let over = Extent2d::from_bounds(x - r[0], y - r[1], x + r[0], y + r[1])?;
-                if face.side_of_cell(over) != Some(UvSide::Inside) {
-                    return None;
-                }
-                let at = Extent2d::from_bounds(x, y, x, y)?;
-                let axes = [Vec3::X, Vec3::Y, Vec3::Z];
-                let [px, py, pz] = axes.map(|n| s.range_along(n, at));
-                let [dx, dy, dz] = axes.map(|n| s.along(n, over));
+                let over = inside([x, y], [r[0], r[1]], *face)?;
+                let [dx, dy, dz] = axes.map(|n| face.surface().along(n, over));
                 let (dx, dy, dz) = (dx?, dy?, dz?);
-                let q = pose.point(p.point);
-                let f = Vec3::new(px?, py?, pz?) - about(q.to_vec(), pose.rounding() + p.off);
-                Some((
-                    f,
-                    [
-                        Vec3::new(dx.du, dy.du, dz.du),
-                        Vec3::new(dx.dv, dy.dv, dz.dv),
-                        velocity(q, p.off),
-                    ],
-                ))
+                Some([
+                    Vec3::new(dx.du, dy.du, dz.du),
+                    Vec3::new(dx.dv, dy.dv, dz.dv),
+                    velocity(pose.point(p.point), p.off),
+                ])
             }
             Self::Edges([(e, c), (g, d)]) => {
                 let inside = |e: &Edge<'_>, t: f64, r: f64| match e.shape() {
@@ -256,7 +270,6 @@ impl<'a> System<'a> {
                 let ct = over(c, x, r[0]);
                 let dt = over(d, y, r[1]);
                 let long = dt.x.mag().max(dt.y.mag()).max(dt.z.mag()) * 2.0;
-                let axes = [Vec3::X, Vec3::Y, Vec3::Z];
                 let lean = turn * r[2] * long + 4.0 * ROUND * long;
                 // (the turned derivative: along each axis, the derivative along the axis turned
                 // back)
@@ -266,13 +279,11 @@ impl<'a> System<'a> {
                     Ivl::new(-k.hi - lean, -k.lo + lean)
                 });
                 let q = pose.point(d.point(y));
-                let on = c.point_over(Ivl::from(x)).to_vec();
-                let off = d.point_over(Ivl::from(y)).to_vec() - d.point(y).to_vec().map(Ivl::from);
-                let off = off.x.mag() + off.y.mag() + off.z.mag();
-                Some((
-                    on - about(q.to_vec(), pose.rounding() + off),
-                    [ct, Vec3::new(tx, ty, tz), velocity(q, long * r[1] + off)],
-                ))
+                Some([
+                    ct,
+                    Vec3::new(tx, ty, tz),
+                    velocity(q, long * r[1] + stands_off(d, y)),
+                ])
             }
         }
     }
@@ -288,10 +299,10 @@ impl<'a> System<'a> {
         for _ in 0..STEPS {
             budget.charge(1)?;
             let (f, d) = self.read(x, ways);
-            let Some(inverse) = inverted(d) else {
+            let Some(inverse) = inverse3(d) else {
                 return Ok(None);
             };
-            let step = inverse.map(|row| row.dot(f));
+            let step = inverse.map(|[x, y, z]| Vec3::new(x, y, z).dot(f));
             let [dx, dy, ds] = step;
             x = [x[0] - dx, x[1] - dy, (x[2] - ds).clamp(0.0, 1.0)];
             if !x.iter().all(|x| x.is_finite()) {
@@ -306,25 +317,33 @@ impl<'a> System<'a> {
                 break;
             }
         }
-        for k in BOXES {
-            budget.charge(1)?;
-            if let Some(at) = self.proved(x, k * pad, ways) {
-                return Ok((at <= 1.0).then(|| self.strike(x, at, ways)).flatten());
-            }
-        }
-        Ok(None)
+        let at = self.proved(x, ways, budget)?;
+        Ok(at
+            .filter(|at| *at <= 1.0)
+            .and_then(|at| self.strike(x, at, ways)))
     }
 
-    /// Whether the box of about `size` mm about `x` is proved to hold a root ([`krawczyk`]), and
-    /// the last place on the way that has it.
-    fn proved(&self, x: [f64; 3], size: f64, ways: Ways<'_>) -> Option<f64> {
+    /// Whether a box about `x` is proved to hold a root, and the last place on the way that has it.
+    fn proved(
+        &self,
+        x: [f64; 3],
+        ways: Ways<'_>,
+        budget: &mut Budget,
+    ) -> Result<Option<f64>, BodyqError> {
         let (_, d) = self.read(x, ways);
-        let c = inverted(d)?;
-        let r = d.map(|d| size / d.length());
-        let (f, j) = self.enclose(x, r, ways)?;
-        let [_, _, last] = krawczyk(f, j, c, r)?;
-        let at = x[2] + last.hi;
-        Some(at + ROUND * at.abs())
+        let Some(c) = inverse3(d) else {
+            return Ok(None);
+        };
+        let root = krawczyk(
+            x,
+            c,
+            |_| Ok::<_, BodyqError>(self.value(x, ways).map(row)),
+            |over| {
+                budget.charge(1)?;
+                Ok(self.slopes(x, reach(x, over), ways).map(|j| j.map(row)))
+            },
+        )?;
+        Ok(root.map(|[_, _, s]| s.hi))
     }
 
     /// The two points at `x`, which meet no later than `at`.
@@ -344,37 +363,36 @@ impl<'a> System<'a> {
     }
 }
 
-/// Krawczyk's test: the box of radii `r` about a point holds a root if it holds the image
-/// `-C f + (1 - C J) (X - x)`, with `f` the value there, `J` the enclosed derivatives over the box
-/// and `c` near their inverse. The image, about the point.
-pub(super) fn krawczyk(
-    f: Vec3<Ivl>,
-    j: [Vec3<Ivl>; 3],
-    c: [Vec3; 3],
-    r: [f64; 3],
-) -> Option<[Ivl; 3]> {
-    let dot = |row: Vec3, v: Vec3<Ivl>| {
-        Ivl::from(row.x) * v.x + Ivl::from(row.y) * v.y + Ivl::from(row.z) * v.z
-    };
-    let mut image = [Ivl::from(0.0); 3];
-    for (i, ((row, r_i), out)) in c.into_iter().zip(r).zip(&mut image).enumerate() {
-        let mut k = Ivl::from(0.0) - dot(row, f);
-        for (m, (col, r_m)) in j.into_iter().zip(r).enumerate() {
-            let unit = Ivl::from(if i == m { 1.0 } else { 0.0 });
-            k = k + (unit - dot(row, col)) * Ivl::new(-r_m, r_m);
-        }
-        if !(k.is_finite() && k.lo > -r_i && k.hi < r_i) {
-            return None;
-        }
-        *out = k;
-    }
-    Some(image)
+/// The box of radii `r` about the parameters `x`, where all of it is inside `face`.
+pub(super) fn inside([x, y]: [f64; 2], [rx, ry]: [f64; 2], face: Face<'_>) -> Option<Extent2d> {
+    let over = Extent2d::from_bounds(x - rx, y - ry, x + rx, y + ry)?;
+    // perf: near a graze the box asked for may be a million turns wide, and a face's boundary is
+    // read once for each turn of a box
+    let (all, wide) = (face.uv_box()?, over.max() - over.min());
+    let most = all.max() - all.min();
+    let fits = wide.x <= most.x && wide.y <= most.y;
+    (fits && face.side_of_cell(over) == Some(UvSide::Inside)).then_some(over)
 }
 
-/// The rows of the inverse of the matrix with the given columns; `None` where it has none.
-pub(super) fn inverted([a, b, c]: [Vec3; 3]) -> Option<[Vec3; 3]> {
-    let (bc, ca, ab) = (b.cross(c), c.cross(a), a.cross(b));
-    let det = a.dot(bc);
-    let k = 1.0 / det;
-    (k.is_finite() && det != 0.0).then(|| [bc * k, ca * k, ab * k])
+/// `v` with each coordinate off by up to `by`.
+fn about(v: Vec3, by: f64) -> Vec3<Ivl> {
+    v.map(|x| Ivl::new(x - by, x + by))
+}
+
+/// How far the point of `c` at `t` may stand off the curve's own there.
+fn stands_off(c: &Curve, t: f64) -> f64 {
+    let off = c.point_over(Ivl::from(t)).to_vec() - c.point(t).to_vec().map(Ivl::from);
+    off.x.mag() + off.y.mag() + off.z.mag()
+}
+
+pub(super) fn row(v: Vec3<Ivl>) -> [Ivl; 3] {
+    [v.x, v.y, v.z]
+}
+
+/// How far the box `over` reaches from the point `x` in it, along each unknown.
+pub(super) fn reach(x: [f64; 3], over: [Ivl; 3]) -> [f64; 3] {
+    let [a, b, c] = x;
+    let far = |x: f64, over: Ivl| (over - Ivl::from(x)).mag();
+    let [i, j, k] = over;
+    [far(a, i), far(b, j), far(c, k)]
 }

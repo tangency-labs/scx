@@ -850,7 +850,8 @@ impl<'a> Search<'a, '_> {
         let shares = beside.into_iter().flatten().map(|k| Some(k * self.aim));
         for by in core::iter::once(None).chain(shares) {
             for near in left.iter().filter_map(|l| l.near.as_ref()).take(TRIED) {
-                if let Some(Strike { at, near }) = strike(near, s, by, ways, budget, stop)?
+                if let Some(Strike { at, near }) =
+                    strike(near, s, by, self.out, ways, budget, stop)?
                     && at >= from
                 {
                     found.meets(at, &near);

@@ -8,9 +8,9 @@
 //! Krawczyk's test proves the root in a box about it. Boundaries that only touch have all their
 //! partials in one plane, for which the test fails, as it must.
 
-use scx_brep::{Brep, EdgeShape, Entity, UvSide};
+use scx_algo::krawczyk::{inverse3, krawczyk};
+use scx_brep::{Brep, EdgeShape, Entity};
 use scx_num::budget::{Budget, Stop};
-use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -18,7 +18,7 @@ use scx_nurbs::Approach;
 
 use super::super::{Foot, ROUND, Witness};
 use super::near::{At, Near, On, on_edge, on_face};
-use super::strike::{BOXES, STEPS, Ways, inverted, krawczyk, partials};
+use super::strike::{STEPS, Ways, inside, partials, reach, row};
 use super::travel::Pose;
 use crate::error::{BodyqError, BodyqUnsupported};
 use crate::geom::{curve_foot, surface_foot};
@@ -76,7 +76,7 @@ fn meet(
             return Ok(false);
         };
         let f = near.a.point - near.moved;
-        let step = inverse.map(|row| -row.dot(f));
+        let step = inverse.map(|[x, y, z]| -Vec3::new(x, y, z).dot(f));
         let by = |k: usize| {
             let of = free.iter().zip(step).find(|(f, _)| **f == k);
             of.map_or(0.0, |(_, s)| s)
@@ -90,13 +90,7 @@ fn meet(
             break;
         }
     }
-    for k in BOXES {
-        budget.charge(1)?;
-        if proved(&near, free, k * pad, pose) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    proved(&near, free, pose, budget)
 }
 
 /// The two points with each of their four parameters moved on.
@@ -189,9 +183,9 @@ fn picked<T: Copy>(of: &[Option<T>; 4], [i, j, k]: [usize; 3]) -> Option<[T; 3]>
 }
 
 /// The free columns and the rows of their inverse.
-fn solved(near: &Near<'_>, free: [usize; 3], pose: &Pose) -> Option<([Vec3; 3], [Vec3; 3])> {
+fn solved(near: &Near<'_>, free: [usize; 3], pose: &Pose) -> Option<([Vec3; 3], [[f64; 3]; 3])> {
     let d = picked(&columns(near, pose), free)?;
-    Some((d, inverted(d)?))
+    Some((d, inverse3(d)?))
 }
 
 /// The point of the same face or edge at the parameters `x`.
@@ -207,36 +201,56 @@ fn put<'a>(p: &On<'a>, x: [f64; 2]) -> Option<On<'a>> {
     }
 }
 
-/// Krawczyk's test in the box of about `size` mm about the two points.
-fn proved(near: &Near<'_>, free: [usize; 3], size: f64, pose: &Pose) -> bool {
-    let Some((d, inverse)) = solved(near, free, pose) else {
-        return false;
+/// Whether a box about the two points is proved to hold a root in the parameters `free`.
+fn proved(
+    near: &Near<'_>,
+    free: [usize; 3],
+    pose: &Pose,
+    budget: &mut Budget,
+) -> Result<bool, BodyqError> {
+    let ([a0, a1], [b0, b1]) = (near.a.x, near.b.x);
+    let of = [a0, a1, b0, b1].map(Some);
+    let (Some((_, inverse)), Some(x)) = (solved(near, free, pose), picked(&of, free)) else {
+        return Ok(false);
     };
-    let radii = d.map(|d| size / d.length());
+    let off = near.a.off + near.b.off + pose.rounding();
+    let f = (near.a.point - near.moved).map(|x| Ivl::new(x - off, x + off));
+    let root = krawczyk(
+        x,
+        inverse,
+        |_| Ok::<_, BodyqError>(Some(row(f))),
+        |over| {
+            budget.charge(1)?;
+            let j = slopes(near, free, reach(x, over), pose);
+            Ok(j.map(|j| j.map(row)))
+        },
+    )?;
+    Ok(root.is_some())
+}
+
+/// The free columns over the box of radii `radii` about the two points, enclosed. `None` where the
+/// box leaves a face or an edge.
+fn slopes(
+    near: &Near<'_>,
+    free: [usize; 3],
+    radii: [f64; 3],
+    pose: &Pose,
+) -> Option<[Vec3<Ivl>; 3]> {
     let r = |k: usize| {
         let of = free.iter().zip(radii).find(|(f, _)| **f == k);
         of.map_or(0.0, |(_, r)| r)
     };
     let (ra, rb) = ([r(0), r(1)], [r(2), r(3)]);
     let axes = [Vec3::X, Vec3::Y, Vec3::Z];
-    let (Some([au, av]), Some([bu, bv])) = (
-        over(&near.a, ra, axes),
-        over(&near.b, rb, axes.map(|n| pose.back(n))),
-    ) else {
-        return false;
-    };
+    let [au, av] = over(&near.a, ra, axes)?;
+    let [bu, bv] = over(&near.b, rb, axes.map(|n| pose.back(n)))?;
     let turned = |d: Option<Vec3<Ivl>>| {
         d.map(|d| {
             let by = 4.0 * ROUND * (d.x.mag() + d.y.mag() + d.z.mag());
             d.map(|x| Ivl::new(-x.hi - by, -x.lo + by))
         })
     };
-    let Some(j) = picked(&[au, av, turned(bu), turned(bv)], free) else {
-        return false;
-    };
-    let off = near.a.off + near.b.off + pose.rounding();
-    let f = (near.a.point - near.moved).map(|x| Ivl::new(x - off, x + off));
-    krawczyk(f, j, inverse, radii).is_some()
+    picked(&[au, av, turned(bu), turned(bv)], free)
 }
 
 /// The partials of a face or the derivative of an edge along three directions, enclosed over the
@@ -245,10 +259,7 @@ fn over(p: &On<'_>, r: [f64; 2], axes: [Vec3; 3]) -> Option<[Option<Vec3<Ivl>>; 
     let ([x, y], [rx, ry]) = (p.x, r);
     match p.at {
         At::Face(f) => {
-            let over = Extent2d::from_bounds(x - rx, y - ry, x + rx, y + ry)?;
-            if f.side_of_cell(over) != Some(UvSide::Inside) {
-                return None;
-            }
+            let over = inside([x, y], [rx, ry], f)?;
             let [dx, dy, dz] = axes.map(|n| f.surface().along(n, over));
             let (dx, dy, dz) = (dx?, dy?, dz?);
             let du = Vec3::new(dx.du, dy.du, dz.du);
