@@ -463,6 +463,21 @@ pub(crate) fn whole<S: Stage>(f: Face<'_, S>) -> Option<Extent2d> {
     Extent2d::from_bounds(u0, v0, u1, v1)
 }
 
+/// [`whole`], for a proof of the whole face from the spans of its surface alone: `None` where the
+/// face is not proved to stay within an open end of it. [`whole`] keeps such a face's own box, past
+/// the end; what runs on there is on the end piece continued, which those spans do not hold.
+pub(crate) fn whole_cover(f: Face<'_>) -> Option<Extent2d> {
+    let b = whole(f)?;
+    let domain = f.surface().domain();
+    let within = |d: ParamDomain, lo: f64, hi: f64| match d {
+        ParamDomain::Bounded(d) => d.min() <= lo && hi <= d.max(),
+        _ => true,
+    };
+    (within(domain.u, b.x_min(), b.x_max()) && within(domain.v, b.y_min(), b.y_max()))
+        .then(|| clipped(f.surface(), b))
+        .flatten()
+}
+
 /// The patch of the NURBS surface of `face` the face lies on, proved within `acc` of a plane
 /// as [`proved_plane`] proves it, for a caller that reads the plane off the patch itself.
 /// `None` where none is proved, or for another surface.
@@ -520,15 +535,23 @@ fn trimmed(f: Face<'_>, n: &NurbsSurface<3>, over: &Extent2d) -> Extent2d {
     Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(*over)
 }
 
-/// `b` clipped to `s`'s own domain where that is bounded; `None` where nothing is left.
+/// `b` clipped to `s`'s own domain where that is bounded; `None` where nothing is left. Along a
+/// period of a net a box as long as the net's turn, or longer, is put on the turn between its
+/// knots, which holds every point of it (row `PF6060`): the box of a face all round is a
+/// rounding past that turn, where a reader of the knots' own spans is not on the net.
 pub(crate) fn clipped(s: &Surface, b: Extent2d) -> Option<Extent2d> {
     let dom = s.domain();
-    let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
-        ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
+    let turn = |axis: ParamAxis| match s {
+        Surface::Nurbs(n) if n.period(axis).is_some() => Some(n.knot_vector(axis).ends()),
+        _ => None,
+    };
+    let clip = |lo: f64, hi: f64, d: ParamDomain, axis| match (d, turn(axis)) {
+        (ParamDomain::Bounded(e), _) => (lo.max(e.min()), hi.min(e.max())),
+        (_, Some((a, z))) if hi - lo >= z - a => (a, z),
         _ => (lo, hi),
     };
-    let (u0, u1) = clip(b.x_min(), b.x_max(), dom.u);
-    let (v0, v1) = clip(b.y_min(), b.y_max(), dom.v);
+    let (u0, u1) = clip(b.x_min(), b.x_max(), dom.u, ParamAxis::U);
+    let (v0, v1) = clip(b.y_min(), b.y_max(), dom.v, ParamAxis::V);
     Extent2d::from_bounds(u0, v0, u1, v1)
 }
 
@@ -3346,5 +3369,31 @@ mod tests {
                 assert_eq!(patch, Some(0.0), "{reversed} {far:?}");
             }
         }
+    }
+
+    /// Row `PF6060`: the box of a face all round a net that repeats is put on the turn between the
+    /// net's knots, a rounding past it at either end or on another copy; a shorter box, on any copy,
+    /// is as given. A net with no period is cut to its ends.
+    #[test]
+    fn a_whole_turn_s_box_is_the_nets_own_turn() {
+        use scx_num::frame::{Frame, Sense};
+        let rod =
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let turn = core::f64::consts::TAU;
+        let bounds = |a: f64, b: f64| Extent2d::from_bounds(a, 0.0, b, 1.0).unwrap();
+        let open = rod.to_nurbs(&bounds(0.0, turn)).unwrap();
+        let round = Surface::from(open.clone().with_period(ParamAxis::U).unwrap());
+        for (a, b) in [
+            (0.0, turn),
+            (-1e-15, turn + 2e-15),
+            (0.5, 0.5 + turn + 1e-9),
+        ] {
+            assert_eq!(clipped(&round, bounds(a, b)), Some(bounds(0.0, turn)));
+        }
+        for (a, b) in [(-1.0, 1.0), (turn, turn + 3.0)] {
+            assert_eq!(clipped(&round, bounds(a, b)), Some(bounds(a, b)));
+        }
+        let cut = clipped(&Surface::from(open), bounds(-1.0, 1.0));
+        assert_eq!(cut, Some(bounds(0.0, 1.0)));
     }
 }

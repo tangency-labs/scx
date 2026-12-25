@@ -1525,14 +1525,15 @@ fn most_crossings(sides: &[Option<bool>]) -> Option<usize> {
 }
 
 /// Whether a groove's host on `s` is a ring that option F takes: an analytic torus, or a net that
-/// closes exactly both ways, as a torus's image does and a rod's or a ball's does not. A net that
-/// records a period is the blend's (row `PF6703`).
+/// closes both ways, as a torus's image does and a rod's or a ball's does not: exactly, or by the
+/// period it records, which was proved when it was recorded. The ring is the same solid whether or
+/// not its net says that it repeats (row `PF5973`).
 fn rings(s: &Surface) -> bool {
     match s {
         Surface::Torus(_) => true,
         Surface::Nurbs(n) => [ParamAxis::U, ParamAxis::V]
             .into_iter()
-            .all(|axis| n.period(axis).is_none() && closed_exactly(n, axis).is_some()),
+            .all(|axis| n.period(axis).is_some() || closed_exactly(n, axis).is_some()),
         _ => false,
     }
 }
@@ -2579,6 +2580,13 @@ mod tests {
         ] {
             assert_eq!(mirrors(&host, n, p, 60.0, 1e-5), mirror, "{n:?} {p:?}");
         }
+        // and the same ring where its net says that it repeats, one way or both
+        let net = torus.to_nurbs(&whole).unwrap();
+        let one = net.with_period(ParamAxis::V).unwrap();
+        assert!(rings(&Surface::from(one.clone())));
+        assert!(rings(&Surface::from(
+            one.with_period(ParamAxis::U).unwrap()
+        )));
         let half = Extent1d::new(0.0, 0.5).unwrap();
         let part = Extent2d::from_intervals(half, turn);
         let arc = torus.to_nurbs(&part).unwrap();

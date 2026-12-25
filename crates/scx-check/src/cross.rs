@@ -99,6 +99,9 @@
 //! again (row `PF1826`: a disc's rim against a round running out through it, 267 asks
 //! where its mirror image, whose band proof the budget's share for the pair cut short, asked
 //! one).
+//! A face whose trim runs on past its seam has pcurves outside the one turn its box is cut to:
+//! a tube there also stands moved into the box by whole periods, the same points of the
+//! surface, or its strip was searched along the whole joint (row `PF6147`).
 //!
 //! **Cylinder rulings.** A cylindrical wall and a spline corner may share
 //! a planar curve even where the corner ends at a pole. Bound the heights
@@ -2661,6 +2664,22 @@ fn one_period(surface: &Surface, uv: Extent2d) -> Option<Extent2d> {
     Extent2d::from_bounds(lo.x, lo.y, end(d.u, lo.x, hi.x), end(d.v, lo.y, hi.y))
 }
 
+/// The whole-period moves of `b` along one direction that may meet `a`: `0` alone on an open
+/// direction (or where the reach is not finite).
+fn whole_moves(period: Option<f64>, a: Extent1d, b: Extent1d) -> Vec<f64> {
+    let Some(per) = period.filter(|p| p.is_finite() && *p > 0.0) else {
+        return vec![0.0];
+    };
+    let (k0, k1) = (
+        ((a.min() - b.max()) / per).floor(),
+        ((a.max() - b.min()) / per).ceil(),
+    );
+    if !(k0.is_finite() && k1.is_finite()) {
+        return vec![0.0];
+    }
+    (k0 as i64..=k1 as i64).map(|k| k as f64 * per).collect()
+}
+
 /// The pieces two faces of one surface in one parameterization share (module doc, "One NURBS
 /// surface"): their uv boxes' common box, the same polygon on both up to the lift. In a
 /// direction with a period the boxes are met at every lift of `eb` by whole periods that
@@ -2672,23 +2691,8 @@ fn one_period(surface: &Surface, uv: Extent2d) -> Option<Extent2d> {
 // perf: one box intersection per lift tried (about two to four on a periodic axis), only on a
 // pair of faces of one surface.
 fn one_surface_overlap(domain: UvDomain, ea: Extent2d, eb: Extent2d) -> Vec<analytic::Overlap> {
-    // The whole-period moves of `b`'s extent along one direction that may meet `a`'s: `0`
-    // alone on an open direction (or where the reach is not finite).
-    let moves = |period: Option<f64>, a: Extent1d, b: Extent1d| -> Vec<f64> {
-        let Some(per) = period.filter(|p| p.is_finite() && *p > 0.0) else {
-            return vec![0.0];
-        };
-        let (k0, k1) = (
-            ((a.min() - b.max()) / per).floor(),
-            ((a.max() - b.min()) / per).ceil(),
-        );
-        if !(k0.is_finite() && k1.is_finite()) {
-            return vec![0.0];
-        }
-        (k0 as i64..=k1 as i64).map(|k| k as f64 * per).collect()
-    };
-    let du = moves(domain.u.period(), ea.x_interval(), eb.x_interval());
-    let dv = moves(domain.v.period(), ea.y_interval(), eb.y_interval());
+    let du = whole_moves(domain.u.period(), ea.x_interval(), eb.x_interval());
+    let dv = whole_moves(domain.v.period(), ea.y_interval(), eb.y_interval());
     let mut out = Vec::new();
     for &mu in &du {
         for &mv in &dv {
@@ -3418,6 +3422,19 @@ fn pair<'n, 'b: 'n>(
             )
         };
         out.asked.short |= short;
+        // A face trimmed past its seam has pcurves outside the one turn its box is cut to: its
+        // tubes are read where the box holds them (module doc, "The band").
+        let domains = [nets[0].domain(), nets[1].domain()];
+        let bands: Vec<_> = bands
+            .into_iter()
+            .map(|(e, [s, t])| {
+                let strips = [
+                    s.turned_into(domains[0], ia_box),
+                    t.turned_into(domains[1], ib_box),
+                ];
+                (e, strips)
+            })
+            .collect();
         // Where no band holds the shared edges' ends, a net is asked all round a pole one of them
         // ends at (module doc, "Round a net's pole"; row PF4788).
         // perf: a wider ask of such a pair, whose crossings past the trim are traced too; the

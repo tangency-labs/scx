@@ -167888,3 +167888,45 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+## PF5973, PF6060 (step one), PF6147 as built (2026-12-25): a face's net repeats where the face does
+
+- The twin (`scx-bodyq` `twin.rs`): a face whose box is a period or more long is imaged over one whole turn, closed across its ends by `with_period` where the box is not on that turn. No face is kept as it was for running past a turn (`Kept::PastTurn` is gone).
+  The pin's `turn_to_nurbs` takes each surface's net over its natural domain in the same way.
+- What reads such a net:
+  - `nurbs_invert.rs`: a foot search goes on over the line a net repeats at. A foot on that line, no farther over it than the search is out by, stays at the end it was reached from:
+    crossing on the sign of a slope that is only rounding gave the reading a whole turn off, and a revolved cubic lost a silhouette, a moved rod's corner was not found and a round of 9.99 in an ellipse was refused.
+  - `recognize.rs` `within_a_turn`: a box a period or longer asks about the net's turn, so a ball's or a cylinder's net is known for what it is there too.
+  - `trim_image.rs` `pieces_met`: the check's radius of a trim's image is read on the net's own turn where the trim runs on past it. It read such a trim as off the net's knots, and never cleared it.
+    The turn is enclosed: a trim a rounding from a seam is read on both turns it may lie on, and one that spans more than three, or lies past 1024, is not bounded.
+  - `fit_pcurve.rs` `along`: the pieces of a trim that passes a pole keep the edge's direction at the seam of a net with a period as at its knot lines (PF8192 held them at the knot lines only).
+  - `flat.rs` `clipped`: a box as long as the net's turn is put on the turn between its knots.
+  - `past_face.rs` `joined_up`: a knot is taken out only where the period is proved again.
+  - `geom.rs` `held_by_period`: the box of a cut a turn past its face's box stays in the domain along the other direction, instead of running on over a pole.
+  - `scx-boolean` `build.rs` `pole_to_pole`: a net that records its period and is one point at both ends goes a ball's way in a merged group, so the kept seam's pieces are carried on through it (`seam_through`, PF8328).
+    Without it four balls joined with their nets (`pole_nets.rs`, turn 0) were refused `Build`.
+    A seam piece met at a vertex on the group's boundary is left out as a slit where its two uses lie at one place in the chart, or where the seam's run through it, in however many pieces, ends on the boundary both ways; otherwise the seam is carried on through it. Balls go by the same rule.
+  - `scx-surface` `to_nurbs.rs` `across`: the restriction of a net is joined at every copy's end its window crosses, one way or both, each by the closure test. It took one end only, and a ring's face crosses both its seams.
+  - `scx-ssi` `overlap.rs` `one_net`: two patches of one net share every turn both reach. A box wider than a turn was left to the general method, which cannot part a surface from itself.
+    The turns are a checked range of whole numbers, both ends counted: more than 20, or any past 1024 turns, where rounding leaves two of them alike, are left to the general method.
+  - `scx-ssi` `rim_curves.rs` `image`: where a window runs past the net's domain, its sides are read on the net's image there. The net has no line at such a side, so the sides were left undecided and a rim lying on the net was refused.
+  - `scx-blend` `groove_tip/host.rs` `rings`: option F takes a ring whose net records its period. The ring is the same solid whether or not its net says that it repeats.
+  - `scx-blend` `trace.rs` `seam_at_joint`: a rail runs on across a cut in the direction its net records no period in, whatever the other direction records. Where one was recorded the rail stopped at the cut in the other, and option F's second wall was refused `blend_seam_undecided`.
+  - `scx-blend` `ball_seam.rs` `touch_of`: where a round takes a ball's pole and its seam (PF7490's second place), a net proved to be a ball over the whole face by the recognition certificate gives them up too, promotion on or off. The net stays the face's surface.
+    The certificate bounds the net's place and not its normals, so the band is asked by the net's own normals on a line round the pole (`touch_beside`), their spread and the line's distance taken off the clearance; undecided, the seam stays an edge.
+    PF7490's test held the ball as a sphere under the name of its twin, since the twin kept a face past its turn; as a net, a round of 2 was refused `blend_seam_undecided`. No seam is laid again on a net: the other two places still read a sphere only.
+  - `scx-surface` `blend/station/cover.rs` `crossing`: a section's crossing with a net's line is solved. Only where none is found, an end that stands beside the line is taken for it,
+    and only where the surface between the end and the line, over the whole range of the other parameter, is enclosed within 1e-9: the section of a face beside its seam leaves it by 1.7e-11 over its whole length, and Newton on the plane found no crossing.
+    A net's lines are told for eight turns at most and to 2^20 turns out; a list that is not whole proves nothing.
+- A closed rim's centre curve (`trace.rs` `centre_spine`) starts from its own start's feet, where it took the edge's middle's, and shortens its step round a tight bend. A round of 9.99 along an ellipse whose tips have radius 10 ran on the edge's own march, as a retry.
+- PF6147: the check reads a joint's proved strip in the turn it asks of (`cross/band.rs` `turned_into`, one exact period rounded inward), and `cut_across_holes` writes a pcurve that has no exact form by a fit proved with no raise.
+  Without it, on the join with PF7311, five of the cross-cut post's points on nets are refused `blend_seam_across`.
+- The display (scx-tess `curved.rs` `Near`): the lower of two cylinders with tangent walls, its wall a net, has a loop that passes one vertex twice, read 3.4e-16 apart by its two pcurves, so the loop crossed itself and the face was missing from the mesh.
+  Two readings of one vertex are now one point on a net too, where the surface over the box between them is proved within the resolution. PF6325 did this for a cylinder, by its turn.
+- Case lab, on nets: four crossed bores and four cross-cut posts take their truth; four shells of the half torus, one of the drum and two cuts of the cone, where only the pin passed, match it.
+- Owed: the round of 1 on two leaning walls written as nets (bore 5.5, turned 45), under Prove, leaves one pair of the check undecided where main leaves none: the crossing of the two walls themselves, under the round and past both trims, is not certified (row PF8686). The body and its volume are right.
+- Refused again: a torus with a slit turned 2 degrees, on nets, both rims chamfered 1.4125, under Sample: `Unresolved`, 8.4e-6, the ring's net against the second bevel.
+  PF7393's change alone built it, with the ring's net cut at its seam into two faces. The ring is one face 0.992 of a turn round now, and the bevel's rail lies at both ends of its window:
+  every side is decided and two stretches are found, and the pair is left unresolved after that. Row PF8842 has it, with 1.412966. Under Prove both build.
+- Not here: a rail that crosses a line of each wall at one station (row PF6964), so under Prove the tangent walls' twin is refused at that knot line, where main refused it at the tangent corner.
+- sampled: no new site. retries: none. splits: none. slow-downs: a fit for each edge the cut face's net has no exact pcurve of; an enclosure for two readings of one vertex a rounding apart.

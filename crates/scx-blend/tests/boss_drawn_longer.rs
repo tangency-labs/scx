@@ -239,20 +239,13 @@ enum Nets {
 
 /// The body and the tool as `nets` has them.
 fn held_as(nets: Nets, body: &Brep, tool: &Brep) -> [Brep; 2] {
-    // A round or a wall whose box runs past one turn has no one image and stays as it is: the body's
-    // only, and never the tool's.
-    let all = |b: &Brep, whole: bool| {
+    let all = |b: &Brep| {
         let t = scx_bodyq::nurbs_twin(b, &[]).unwrap();
-        for (f, why) in &t.kept {
-            let s = b.face(*f).unwrap().surface();
-            let turns = matches!(s, Surface::Procedural(_) | Surface::Cone(_));
-            let kept = !whole && turns && *why == scx_bodyq::Kept::PastTurn;
-            assert!(kept, "{f} {why:?} {:?}", scx_surface::SurfaceKind::of(s));
-        }
+        assert!(t.kept.is_empty(), "{:?}", t.kept);
         t.body
     };
     match nets {
-        Nets::All => [all(body, false), all(tool, true)],
+        Nets::All => [all(body), all(tool)],
         Nets::Wall => {
             let wall: Vec<_> = tool
                 .faces()

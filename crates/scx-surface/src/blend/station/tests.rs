@@ -2570,6 +2570,74 @@ fn rib_on(inner: [f64; 5], peak: f64) -> [Surface; 2] {
     [swept, Surface::Nurbs(Arc::new(net))]
 }
 
+/// Row `PF5973`: a section that starts on a line of a net and leaves it by a hair over its whole
+/// length is read. On the net of a tube of radius 2, closed at 0, the plane leans off the ruling by
+/// 1e-9 down to 1e-12, to either side, through a point a rounding beside it, as an edge's is; the
+/// length to the foot 1 up is 1.
+#[test]
+fn a_section_all_but_along_the_line_it_starts_on_is_read() {
+    use scx_num::extent2d::Extent2d;
+    let tube = crate::Cylinder::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).unwrap();
+    let tube = Surface::Cylinder(tube);
+    let turn = tube.domain().u.period().unwrap();
+    let over = Extent2d::from_bounds(0.0, -3.0, turn, 3.0).unwrap();
+    let net = tube.to_nurbs(&over).unwrap();
+    let net = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()));
+    for line in [0.0, 0.25 * turn, turn] {
+        let from = net.point(Point2::new(line, 0.0)) - Point3::ORIGIN;
+        let round = Vec3::Z.cross(from) * 0.5;
+        let from = from + round * 3e-15;
+        for lean in [1e-9, 1.5e-11, 1e-12] {
+            for lean in [lean, -lean] {
+                let foot = Point2::new(line + lean, 1.0);
+                let square = round - Vec3::Z * lean;
+                let len = super::alone(|w| super::section_arc(&net, from, square, from, foot, w));
+                let len = len.unwrap_or_else(|| panic!("line {line}, lean {lean}: not read"));
+                assert!((len - 1.0).abs() < 1e-9, "line {line}, lean {lean}: {len}");
+            }
+        }
+    }
+}
+
+/// t2 1288T point 2: the section `y = 0` of a sheet creased along `x = 0`, from `x = -1` to 1, is cut
+/// at the crease wherever the net's own parameters start, `x = 256 (u - k)` at `k` 0 and 2^35. There
+/// both ends stand within a thousand roundings of the crease's line and a millimetre from it, and
+/// neither is its crossing. The chord is `(2, 0, 1/4)`: the crease is `2 / 4.0625` along it.
+#[test]
+fn a_crease_far_out_in_the_parameters_is_crossed_where_it_stands() {
+    for k in [0.0, 34_359_738_368.0] {
+        let points = [-0.25, 0.0, 0.25].into_iter().flat_map(|u: f64| {
+            let x = 256.0 * u;
+            [-1.0, 1.0].map(|y| [x, y, 0.25 * x.max(0.0)])
+        });
+        let net = NurbsSurface::new(
+            KnotVector::new(1, vec![k - 0.25, k - 0.25, k, k + 0.25, k + 0.25]).unwrap(),
+            KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, points.collect()).unwrap(),
+            None,
+        )
+        .unwrap();
+        let sheet = Surface::Nurbs(Arc::new(net));
+        let from = Vec3::new(-1.0, 0.0, 0.0);
+        let foot = Point2::new(k + 0.003_906_25, 0.0);
+        let g = super::cover::Graph::new(&sheet, (Vec3::ZERO, Vec3::Y), from, foot).unwrap();
+        let places = super::alone(|w| super::cover::cover(&g, foot, w)).unwrap();
+        assert_eq!(places.len(), 3, "{k}: {places:?}");
+        assert!((places[1].0 - 2.0 / 4.0625).abs() < 1e-12, "{places:?}");
+        assert_eq!(places[1].1, Some(Point2::new(k, 0.0)), "{places:?}");
+        assert_eq!((places[0].0, places[2].0), (1.0, 0.0), "{places:?}");
+        let len = super::alone(|w| super::section_arc(&sheet, Vec3::ZERO, Vec3::Y, from, foot, w));
+        // the two legs; at 2^35 a place between the ends has no parameter to write it by, and a
+        // length then is not read
+        let want = 1.0 + scx_num::fmath::hypot(1.0, 0.25);
+        assert!(len.is_some() || k > 0.0, "no length");
+        assert!(
+            len.is_none_or(|len| (len - want).abs() < 1e-12),
+            "{k}: {len:?}, not {want}"
+        );
+    }
+}
+
 /// t2 1245A point 1: a rib between two of the nodes a section's length was read at. Its two sides
 /// count: the length to `(1, 0)` past a rib 0.2 high on a foot 0.1 wide is 1.33, not 1, by the
 /// bump's own closed slope summed apart from any surface. And a rib 0.6 high comes through the

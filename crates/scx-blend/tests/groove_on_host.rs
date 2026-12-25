@@ -908,34 +908,33 @@ fn a_turned_slit_cut_under_sample_is_chamfered_under_prove() {
 /// Row `PF7393`: the same solid with every face on its NURBS image, whose net starts at the torus's
 /// outer circle, so each rail crosses the net's own start there. The volumes are the torus's.
 ///
-/// One pair, the two bevels, is left open at three sizes, as on the torus: at 2 degrees a debt of
-/// row `PF8080`, at 15 degrees and 1.41 of row `PF8736`.
+/// One pair, the two bevels, is left open at 15 degrees and 1.41, as on the torus cut under Sample
+/// (row `PF8736`).
 #[test]
 fn a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_sampled() {
     let built: Vec<_> = (TURNED.into_iter())
-        .filter(|&(tilt, s, _)| (tilt, s) != NEARLY_CLOSED)
+        .filter(|&(tilt, s, _)| !NEARLY_CLOSED.contains(&(tilt, s)))
         .collect();
-    turned_slits(
-        &built,
-        (Proofs::Sample, Proofs::Sample),
-        &[(2.0, 1.41), (2.0, 1.4125), (15.0, 1.41)],
-        true,
-    );
+    let sampled = (Proofs::Sample, Proofs::Sample);
+    turned_slits(&built, sampled, &[(15.0, 1.41)], true);
 }
 
-/// The size of [`TURNED`] left out above, a hair past where the two chamfers pass each other.
-const NEARLY_CLOSED: (f64, f64) = (2.0, 1.412_966);
+/// The sizes of [`TURNED`] left out above, a hair short of where the two chamfers pass each other
+/// and a hair past it.
+const NEARLY_CLOSED: [(f64, f64); 2] = [(2.0, 1.4125), (2.0, 1.412_966)];
 
-/// The size left out above. Under Prove it builds, on the torus in both modes.
+/// The sizes left out above. Under Prove they build, on the torus in both modes. 1.4125 built under
+/// Sample too while the ring's net was cut at its seam into two faces; it is one face 0.992 of a
+/// turn round since row `PF5973`, with the bevel's rail at both ends of its window.
 #[test]
 #[ignore = "PF8842: under Sample the ring's net against the second bevel is Unresolved, 8.4e-6 at the bevels' near meeting"]
 fn a_turned_slit_s_nurbs_twin_is_chamfered_where_the_bevels_nearly_pass_sampled() {
-    let (tilt, s) = NEARLY_CLOSED;
-    let size: Vec<_> = (TURNED.into_iter())
-        .filter(|&(t, z, _)| (t, z) == (tilt, s))
+    let sizes: Vec<_> = (TURNED.into_iter())
+        .filter(|&(tilt, s, _)| NEARLY_CLOSED.contains(&(tilt, s)))
         .collect();
-    assert_eq!(size.len(), 1);
-    turned_slits(&size, (Proofs::Sample, Proofs::Sample), &[], true);
+    assert_eq!(sizes.len(), 2);
+    let sampled = (Proofs::Sample, Proofs::Sample);
+    turned_slits(&sizes, sampled, &[], true);
 }
 
 /// [`a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_sampled`] under Prove.
@@ -2209,6 +2208,79 @@ fn a_slit_torus_on_nets_is_chamfered_at_option_f() {
             }
         }
     }
+}
+
+/// t2 1288T point 5: one slit torus on nets, its ring's net recording no period, either or both. The
+/// points and the trims are the same, and so is the chamfer, option F's.
+#[test]
+fn a_slit_torus_s_net_is_chamfered_alike_whatever_periods_it_records() {
+    for up in [true, false] {
+        alike_whatever_periods(up);
+    }
+}
+
+fn alike_whatever_periods(up: bool) {
+    let ring = on_nets(&slit_ring(up, 8.0, 10.0));
+    let rim = slit_rims(&ring, 10.0, 8.0);
+    let host = ring
+        .faces()
+        .find(|f| closes_both_ways(f.surface()))
+        .expect("the ring's face");
+    let Surface::Nurbs(given) = host.surface() else {
+        panic!("the ring is no net");
+    };
+    let plain = NurbsSurface::new(
+        given.knot_vector(ParamAxis::U).clone(),
+        given.knot_vector(ParamAxis::V).clone(),
+        given.points().clone(),
+        given.weights().cloned(),
+    )
+    .unwrap();
+    let uv = host.uv_box().unwrap();
+    assert!(
+        uv.is_contained_by(&plain.domain(), 1e-9),
+        "{uv:?} in {:?}",
+        plain.domain()
+    );
+    let mut volumes = Vec::new();
+    for axes in [
+        vec![],
+        vec![ParamAxis::U],
+        vec![ParamAxis::V],
+        vec![ParamAxis::U, ParamAxis::V],
+    ] {
+        let net = axes
+            .iter()
+            .fold(plain.clone(), |n, &a| n.with_period(a).unwrap());
+        let mut draft = ring.edit();
+        draft.face_mut(host.id()).unwrap().surface = Surface::Nurbs(net.into());
+        let done = draft.finish(&Document::with_resolution(ring.resolution()));
+        let body = done.map_err(|u| u.cause).unwrap().0;
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("axis up {up}, periods {axes:?} {proofs:?}");
+            let out = chamfer_nets(&body, &rim, 0.1, (false, proofs))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            at_option_f(&what, &out, 10.0, 0.1, 69_082.443_957_8);
+            volumes.push((what, vol(&out)));
+        }
+    }
+    let first = volumes[0].1;
+    for (what, v) in &volumes {
+        assert!((v - first).abs() < 1e-6, "{what}: {v}, not {first}");
+    }
+}
+
+/// Whether `s` is a net that closes both ways, by its points: the ring's among a slit torus's.
+fn closes_both_ways(s: &Surface) -> bool {
+    let Surface::Nurbs(n) = s else {
+        return false;
+    };
+    let d = n.domain();
+    let gap = |a: Point2, b: Point2| (s.point(a) - s.point(b)).length();
+    let (lo, hi, mid) = (d.min(), d.max(), d.min() + (d.max() - d.min()) * 0.5);
+    n.knot_vector(ParamAxis::U).degree() == 2
+        && gap(Point2::new(lo.x, mid.y), Point2::new(hi.x, mid.y)) < 1e-9
+        && gap(Point2::new(mid.x, lo.y), Point2::new(mid.x, hi.y)) < 1e-9
 }
 
 /// The same for the wider slit, and the narrow one either side of `s*` (1.412942), past which

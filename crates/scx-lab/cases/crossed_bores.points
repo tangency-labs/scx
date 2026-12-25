@@ -88,9 +88,7 @@ point equal_round0_5_nurbs
   param r 0.5
   param rb 6.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6046 verdict right=analytic
-  equivalence required the rolling-ball round exists whatever the faces' kind: scx builds it from the analytic bores (PF5982), so a refusal of their NURBS images is no answer; the pin refuses both ways
+  expect ahead
 
 point equal_round1
   note Equal bores rounded 1: scx builds the rolling ball's 4621.679710 mm3 (PF5982); the pin refuses CornerUnsupported.
@@ -113,9 +111,7 @@ point equal_round1_nurbs
   param r 1.0
   param rb 6.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6046 verdict right=analytic
-  equivalence required the rolling-ball round exists whatever the faces' kind: scx builds it from the analytic bores (PF5982), so a refusal of their NURBS images is no answer; the pin refuses both ways
+  expect ahead
 
 point lean63_5_round1_5
   note Brett's report (12-22): equal bores leaning 63.5 rounded 1.5, the ball past the top face takes the neck. Truth: slices x = const (four lines and the ball's envelope), 300 against 150, no kernel (tests/crossed_bores_lean.rs). The pin refuses CornerUnsupported.
@@ -139,9 +135,7 @@ point lean63_5_round1_5_nurbs
   param r 1.5
   param rb 6.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6046 verdict right=analytic
-  equivalence required the rolling-ball round exists whatever the faces' kind: scx builds it from the analytic bores (PF5982, PF7084), so a refusal of their NURBS images is no answer; the pin refuses both ways
+  expect truth 4510.406146 tol 0.001 bug equal-bores-crossing-rounds-refused
 
 point lean67_5_round1_5
   note Equal bores leaning 67.5 rounded 1.5. Truth: slices x = const (four lines and the ball's envelope), 300 against 150, no kernel (tests/crossed_bores_lean.rs). The pin refuses CornerUnsupported.
@@ -165,9 +159,7 @@ point lean67_5_round1_5_nurbs
   param r 1.5
   param rb 6.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6046 verdict right=analytic
-  equivalence required the rolling-ball round exists whatever the faces' kind: scx builds it from the analytic bores (PF5982, PF7084), so a refusal of their NURBS images is no answer; the pin refuses both ways
+  expect truth 4521.35207 tol 0.001 bug equal-bores-crossing-rounds-refused
 
 point lean63_5_chamfer1_5
   note Equal bores leaning 63.5 chamfered 1.5. Truth: each foot 1.5 along its wall, or on the wall's ruling by the touch; slices x = const, no kernel (tests/crossed_bores_lean.rs). The pin refuses CornerUnsupported.

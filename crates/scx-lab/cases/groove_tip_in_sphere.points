@@ -603,8 +603,6 @@ point torus_wrap_nurbs
   param zA 6.15
   pin {"area":13875.504925490312,"edges":37,"faces":11,"outcome":"valid","rank":4,"vertices":27,"volume":69048.89238687546}
   expect truth 69010.15243 tol 0.001902 bug pin-groove-rim-chamfer-short-of-option-f
-  twin scx PF6548 faces:5/6 right=analytic
-  equivalence required the NURBS twin is the same solid, its volume the truth and its shape the same to the sampled distances; only one face more is counted on the nets (PF6548; which one not looked at)
 
 point torus_tilt_wrap
   note Torus, slit turned 15 degrees, half 5, zA 6.15, chamfer 1.5, past the wrap. Truth: the two walls' chamfered parts' union (union_truth.py: two grids and a second integral of the same D59 section, which they do not check). The pin builds 69049.519527, cutting 38.99 less. scx's check of it leaves nothing undecided since PF7435. tol 4 pi 10 s 1e-5 / cos(half) + 1e-5 (rails in the zone).
@@ -637,8 +635,6 @@ point torus_tilt_wrap_nurbs
   param zA 6.15
   pin {"area":13878.78117348794,"edges":38,"faces":10,"outcome":"valid","rank":4,"vertices":29,"volume":69049.51952691848}
   expect truth 69010.53002 tol 0.001902 bug pin-groove-rim-chamfer-short-of-option-f
-  twin scx PF6548 faces:5/6 right=analytic
-  equivalence required the NURBS twin is the same solid, its volume the truth and its shape the same to the sampled distances; only one face more is counted on the nets (PF6548; which one not looked at)
 
 point torus_tilt_between
   note Torus, slit turned 15 degrees, half 5, zA 6.15, chamfer 1.412966, at the wrap threshold. Truth: the two walls' chamfered parts' union, 69019.16301 (union_truth.py: two grids and a second integral of the same D59 section, which they do not check). The pin builds 69051.494504, cutting 32.33 less.
@@ -671,8 +667,6 @@ point torus_tilt_between_nurbs
   param zA 6.15
   pin {"area":13879.063642732393,"edges":38,"faces":10,"outcome":"valid","rank":4,"vertices":29,"volume":69051.49450369211}
   expect truth 69019.16301 tol 0.001792 bug pin-groove-rim-chamfer-short-of-option-f
-  twin scx PF6548 faces:5/6 right=analytic
-  equivalence required the NURBS twin is the same solid, its volume the truth and its shape the same to the sampled distances; only one face more is counted on the nets (PF6548; which one not looked at)
 
 point cyl_chamfer
   note Rod, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 25105.411001. The pin removes 0.152 more (docs/12 pin-groove-rim-chamfer-short-of-option-f).

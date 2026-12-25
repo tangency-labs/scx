@@ -844,10 +844,31 @@ fn net_walls(b: &Brep, edges: &[EdgeId]) -> Vec<FaceId> {
     out
 }
 
+/// `body` with its faces written as NURBS surfaces and `nets` of the three walls among them:
+/// the upright bore's alone, that and the leaning bore's wall whose trim stays within a turn,
+/// or all. The others stay cylinders.
+fn as_nets(body: &Brep, edges: &[EdgeId], nets: usize) -> Brep {
+    let keep: Vec<FaceId> = body
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Cylinder(c) if Vec3::from(c.frame().z()).z.abs() < 0.999 => {
+                let turn = c.radius().mm() * core::f64::consts::TAU;
+                let past = f.uv_box().unwrap().x_length() > turn * (1.0 + 1e-6);
+                nets == 1 || (nets == 2 && past)
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    let twin = scx_bodyq::nurbs_twin(body, &keep).unwrap().body;
+    assert_eq!(net_walls(&twin, edges).len(), nets);
+    twin
+}
+
 /// Smaller second bores with their faces written as NURBS surfaces give the body the
 /// cylinders and planes do, geometry promotion off, and each wall keeps its net (row
-/// `PF7262`): `turn` turns the leaning bore's seam, which decides which of its faces has a
-/// net at all.
+/// `PF7262`): `nets` of the three walls ([`as_nets`]). `turn` turns the leaning bore's seam,
+/// so its walls' trims run past the one turn their nets hold, or do not (row `PF6060`).
 fn nets_give_the_same(rb: f64, turn: f64, how: (Kind, f64), nets: usize, proofs: Proofs) {
     nets_give_the_same_but(rb, turn, how, nets, proofs, |_| false);
 }
@@ -866,8 +887,7 @@ fn nets_give_the_same_but(
     let body = bored_turned(rb, 63.5, turn);
     // the edges keep their ids in the twin
     let edges = between(&body);
-    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
-    assert_eq!(net_walls(&twin, &edges).len(), nets, "{what}");
+    let twin = as_nets(&body, &edges, nets);
     let exact = blend_nets(&body, &edges, how, proofs, false).unwrap();
     let b = blend_nets(&twin, &edges, how, proofs, false).unwrap_or_else(|e| panic!("{what}: {e}"));
     sound_but(&b, proofs, &what, open);
@@ -891,8 +911,12 @@ fn nets_give_the_same_but(
 #[test]
 fn smaller_bores_written_as_nets_build() {
     for (rb, r) in [(5.5, 1.0), (5.9, 0.5), (5.9, 1.5)] {
-        nets_give_the_same(rb, 0.0, (Kind::Round, r), 1, Proofs::Sample);
+        for nets in [1, 3] {
+            nets_give_the_same(rb, 0.0, (Kind::Round, r), nets, Proofs::Sample);
+        }
     }
+    // the seam where both leaning walls' trims cross it
+    nets_give_the_same(5.9, 45.0, (Kind::Round, 1.5), 3, Proofs::Sample);
 }
 
 #[test]
@@ -930,6 +954,30 @@ fn both_walls_of_an_edge_written_as_nets_build_proved() {
     assert_eq!(near, proved);
 }
 
+/// `body`'s blend with `nets` of its walls written as nets, under Prove: the volume is the
+/// cylinders' and Full finds nothing. The body and what Full leaves undecided.
+fn right_under_prove(nets: usize, how: (Kind, f64)) -> (Brep, Vec<Undecided>) {
+    let body = bored_turned(5.5, 63.5, 45.0);
+    let edges = between(&body);
+    let twin = as_nets(&body, &edges, nets);
+    let exact = blend_nets(&body, &edges, how, Proofs::Prove, false).unwrap();
+    let b = blend_nets(&twin, &edges, how, Proofs::Prove, false).unwrap();
+    let report = in_mode(Proofs::Prove, |cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+    assert!(report.list.is_empty(), "{how:?}: {report:?}");
+    let (got, want, room) = (vol(&b), vol(&exact), reach(&b) + reach(&exact));
+    assert!((got - want).abs() <= room, "{how:?}: {got}, exact {want}");
+    (b, report.undecided)
+}
+
+/// All three walls nets, under Prove: Full leaves pairs of faces undecided (row `PF6973`).
+/// Once it decides them these are cases of [`nets_give_the_same`].
+#[test]
+fn three_walls_written_as_nets_build_under_prove() {
+    for how in [(Kind::Round, 1.0), (Kind::Chamfer, 1.0)] {
+        right_under_prove(3, how);
+    }
+}
+
 #[test]
 fn a_chamfer_on_a_wall_written_as_a_net_builds_proved() {
     nets_give_the_same(5.5, 0.0, (Kind::Chamfer, 1.0), 1, Proofs::Prove);
@@ -948,7 +996,7 @@ fn a_trim_past_its_nets_end_builds_right_or_is_no_part() {
     let body = bored(5.5, 63.5);
     let edges = between(&body);
     let how = (Kind::Round, 1.0);
-    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let twin = as_nets(&body, &edges, 1);
     let [wall] = net_walls(&twin, &edges)[..] else {
         panic!("one wall is a net");
     };
@@ -976,11 +1024,10 @@ fn a_trim_past_its_nets_end_builds_right_or_is_no_part() {
     }
 }
 
-/// The leaning bore's seam at 45 degrees: one of its faces is a net too, so both walls of an
-/// edge are.
+/// The leaning bore's walls are nets too, so both walls of an edge are.
 #[test]
 fn both_walls_of_an_edge_written_as_nets_build() {
-    nets_give_the_same(5.5, 45.0, (Kind::Round, 1.0), 2, Proofs::Sample);
+    nets_give_the_same(5.5, 45.0, (Kind::Round, 1.0), 3, Proofs::Sample);
 }
 
 #[test]
@@ -990,7 +1037,7 @@ fn a_chamfer_on_a_wall_written_as_a_net_builds() {
 
 #[test]
 fn a_chamfer_on_two_walls_written_as_nets_builds() {
-    nets_give_the_same(5.5, 45.0, (Kind::Chamfer, 1.0), 2, Proofs::Sample);
+    nets_give_the_same(5.5, 45.0, (Kind::Chamfer, 1.0), 3, Proofs::Sample);
 }
 
 /// A wall that is no cylinder: the upright bore's net dented where no edge runs, opposite its
@@ -1000,7 +1047,7 @@ fn a_chamfer_on_two_walls_written_as_nets_builds() {
 fn a_dented_net_wall_keeps_its_dent() {
     let body = bored(5.5, 63.5);
     let edges = between(&body);
-    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let twin = as_nets(&body, &edges, 1);
     let [wall] = net_walls(&twin, &edges)[..] else {
         panic!("one wall is a net");
     };

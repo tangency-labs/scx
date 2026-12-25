@@ -35,8 +35,6 @@ doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_9_twisted_loft bore_ball_nurbs
 pin concave_square_loft saved_seams
 pin concave_square_loft saved_seams_nurbs
-pin cone_flat_rim unblended_inside_nurbs
-pin cone_flat_rim unblended_touch_nurbs
 pin cylinder_out_of_nowhere follow_f2_3_nurbs
 pin post_pushed_back under_7_push_nurbs
 pin slanted_cut past_base_rim_round_2_nurbs
@@ -132,10 +130,14 @@ scx cone_flat_rim touch_round_5_prove
 scx cone_flat_rim touch_round_quarter
 scx cone_flat_rim touch_round_quarter_prove
 scx crossed_bores equal_round0_5
+scx crossed_bores equal_round0_5_nurbs
 scx crossed_bores equal_round1
+scx crossed_bores equal_round1_nurbs
 scx crossed_bores lean63_5_chamfer1_5
 scx crossed_bores lean63_5_round1_5
+scx crossed_bores lean63_5_round1_5_nurbs
 scx crossed_bores lean67_5_round1_5
+scx crossed_bores lean67_5_round1_5_nurbs
 scx crossed_bores rb5_9_lean63_5_round1_5
 scx crossed_bores rb5_9_lean63_5_round1_5_nurbs
 scx cylinder_out_of_nowhere arc_f2_3
@@ -319,7 +321,9 @@ scx post_cross_cut_seam chamfer_2_76_ring_seam_69_nurbs
 scx post_cross_cut_seam chamfer_3_seam_213
 scx post_cross_cut_seam chamfer_3_seam_213_nurbs
 scx post_cross_cut_seam ring_seam_100
+scx post_cross_cut_seam ring_seam_100_nurbs
 scx post_cross_cut_seam ring_seam_101
+scx post_cross_cut_seam ring_seam_101_nurbs
 scx post_cross_cut_seam ring_seam_265_nurbs
 scx post_cross_cut_seam ring_seam_272_nurbs
 scx post_cross_cut_seam ring_seam_274_nurbs
@@ -338,7 +342,9 @@ scx post_cross_cut_seam ring_seam_95_nurbs
 scx post_cross_cut_seam ring_seam_95_r1_45
 scx post_cross_cut_seam ring_seam_98
 scx post_cross_cut_seam seam_100
+scx post_cross_cut_seam seam_100_nurbs
 scx post_cross_cut_seam seam_260
+scx post_cross_cut_seam seam_260_nurbs
 scx post_cross_cut_seam seam_280
 scx post_cross_cut_seam seam_90_nurbs
 scx post_cross_cut_seam slot_mouth_chamfer

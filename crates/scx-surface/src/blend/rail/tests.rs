@@ -3066,3 +3066,173 @@ fn a_foot_whose_enclosure_just_excludes_the_line_is_not_held_on_it() {
         assert!(told >= 16, "{sign}: {read}");
     }
 }
+
+/// The ridge `z = -s |x|` on a degree-2 wall, `u` knots scaled by `h`, a round of radius 1
+/// to it and the plane `y = 0` along the spine `(t, 1, 1)`; the wall, the plane and the
+/// spine all moved by `dy` in `y` (their parameters unchanged), and where `lift` is set the
+/// wall closed into a ring of period `8` along `u` (its rows on past `x = 1.5` back under to
+/// `x = -2`, the ridge's span unchanged), the line and the seed read `lift` periods on.
+struct Ridge {
+    s: f64,
+    h: f64,
+    dy: f64,
+    lift: Option<f64>,
+    /// In place of the ridge, a wall `z = 0` over `x` in `[-2, 2]` closed into a ring of
+    /// period 8 whose seam is at `x = 0` (`u = 0`, `8`, `x = u` on the copy past it), the line
+    /// read at `u = 8`: a line the support turns across (multiplicity 3) where the rail runs
+    /// on smoothly, as a closed rail's foot meets its support's seam.
+    seam: bool,
+}
+
+impl Ridge {
+    const fn new(s: f64, h: f64) -> Self {
+        Self {
+            s,
+            h,
+            dy: 0.0,
+            lift: None,
+            seam: false,
+        }
+    }
+
+    /// The sampled joint over `[t0, t1]` across the ridge's line, from the near foot
+    /// `u = h (t0 + s / q)` ([`Blend::rail_joint_sampled`]).
+    fn joint(&self, t0: f64, t1: f64) -> Result<Option<RailJoint>, RailError> {
+        let Self {
+            s,
+            h,
+            dy,
+            lift,
+            seam,
+        } = *self;
+        let z = |x: f64| -s * x.abs();
+        let mut rows = vec![
+            [-2.0, z(-2.0)],
+            [-1.0, z(-1.0)],
+            [0.0, 0.0],
+            [1.0, z(1.0)],
+            [1.5, z(1.5)],
+        ];
+        let mut knots = vec![-2.0, -2.0, -2.0, 0.0, 0.0, 2.0, 2.0, 2.0];
+        if seam {
+            rows = vec![
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [2.0, 0.0],
+                [2.0, -1.5],
+                [0.0, -1.5],
+                [-2.0, -1.5],
+                [-2.0, 0.0],
+                [-1.0, 0.0],
+                [0.0, 0.0],
+            ];
+            knots = vec![0.0, 0.0, 0.0, 2.0, 2.0, 4.0, 4.0, 6.0, 6.0, 8.0, 8.0, 8.0];
+        } else if lift.is_some() {
+            rows.extend([[1.5, -3.0], [-0.25, -3.0], [-2.0, -3.0], [-2.0, z(-2.0)]]);
+            knots = vec![
+                -2.0, -2.0, -2.0, 0.0, 0.0, 2.0, 2.0, 4.0, 4.0, 6.0, 6.0, 6.0,
+            ];
+        }
+        let n = rows.len();
+        let points = rows
+            .into_iter()
+            .flat_map(|[x, z]| [-1.0, 4.0].map(|y| [x, y + dy, z]))
+            .collect();
+        let ku = KnotVector::new(2, knots.into_iter().map(|k| h * k).collect()).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let mut wall = NurbsSurface::new(ku, kv, Net::new(n, 2, points).unwrap(), None).unwrap();
+        if seam || lift.is_some() {
+            wall = wall.with_period(ParamAxis::U).unwrap();
+        }
+        let shift = if seam {
+            8.0 * h
+        } else {
+            lift.map_or(0.0, |k| k * 8.0 * h)
+        };
+        let spine = Curve::Line(
+            Line::new(Point3::new(0.0, 1.0 + dy, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+        );
+        let b = blend(
+            [
+                Surface::Nurbs(Arc::new(wall)),
+                plane(
+                    Point3::new(0.0, dy, 0.0),
+                    Vec3::new(0.0, 1.0, 0.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                ),
+            ],
+            spine,
+            1.0,
+        );
+        let line = KnotLine {
+            support: 0,
+            axis: ParamAxis::U,
+            knot: shift,
+        };
+        let q = (1.0 + s * s).sqrt();
+        let from = b
+            .rail_knot_sampled_from(
+                t0,
+                [
+                    Point2::new(h * (t0 + s / q) + shift, 0.4),
+                    Point2::new(t0, -1.0),
+                ],
+                Approach::Above,
+            )
+            .unwrap()
+            .unwrap();
+        b.rail_joint_sampled(line, &from, None, t1, None, 1e-5)
+    }
+}
+
+/// t2 1220zzL8 3: a ridge crossing is read on the parameters, wherever the model stands. The
+/// ridge `s = 0.0004` stepped from `-0.01` to `0.00045` crosses its line (the far foot about
+/// `5e-5` past it); moved `1e5` along `y`, wall, spine and plane together, it is the same
+/// ridge, where a margin read in model units (`1e-9 (1 + |p|)` of the far foot's point) put
+/// that step on the line and gave no joint.
+#[test]
+fn a_ridge_crossing_is_the_same_moved_far_from_the_origin() {
+    let s = 0.0004_f64;
+    let q = (1.0 + s * s).sqrt();
+    for dy in [0.0, 1e5] {
+        let j = Ridge {
+            dy,
+            ..Ridge::new(s, 1.0)
+        }
+        .joint(-0.01, 0.00045)
+        .unwrap()
+        .unwrap_or_else(|| panic!("{dy}: no joint"));
+        let super::JointContact::Ridge { near, far } = j.contact else {
+            panic!("{dy}: {:?}", j.contact);
+        };
+        assert!((near + s / q).abs() <= 1e-9, "{dy}: {near}");
+        assert!((far - s / q).abs() <= 1e-9, "{dy}: {far}");
+    }
+}
+
+/// t2 1220zzL8 2: the ridge's kink on a wall closed into a ring is the same turn on every
+/// copy: read on the line a period on or back, with the foot there, it is the same joint as
+/// on the net's own chart, its knot's coordinate on that copy (the turn was counted at the
+/// lifted knot, which the net's knots do not hold, and no joint was made).
+#[test]
+fn a_kink_of_a_closed_support_turns_on_every_copy() {
+    let s = 0.0004_f64;
+    let q = (1.0 + s * s).sqrt();
+    for lift in [0.0, 1.0, -1.0] {
+        let j = Ridge {
+            lift: Some(lift),
+            ..Ridge::new(s, 1.0)
+        }
+        .joint(-0.01, 0.01)
+        .unwrap()
+        .unwrap_or_else(|| panic!("{lift}: no joint"));
+        let super::JointContact::Ridge { near, far } = j.contact else {
+            panic!("{lift}: {:?}", j.contact);
+        };
+        assert!((near + s / q).abs() <= 1e-12, "{lift}: {near}");
+        assert!((far - s / q).abs() <= 1e-12, "{lift}: {far}");
+        // the march's coordinate stays on the copy it reads
+        let foot = j.near_knot.x()[0];
+        assert!((foot - 8.0 * lift).abs() <= 1e-12, "{lift}: {foot}");
+    }
+}

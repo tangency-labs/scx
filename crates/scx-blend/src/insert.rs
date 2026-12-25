@@ -32011,7 +32011,7 @@ impl Insert<'_> {
         if let Some(before) = rec.loops.get(li).and_then(|l| l.uses.get(k - 1)) {
             let mut run = vec![before.clone()];
             run.append(&mut news);
-            if !fit_loop(&mut run, 0, &rec.surface.domain()) {
+            if !fit_loop(&mut run, 0, &rec.surface) {
                 return Err(bad);
             }
             news = run.split_off(1);
@@ -36681,8 +36681,7 @@ fn whole_turns(body: &Brep, draft: &mut Draft) -> Vec<FaceId> {
             continue;
         }
         let domain = f.record().surface.domain();
-        let periods = [domain.u.period(), domain.v.period()];
-        if periods == [None, None] {
+        if [domain.u.period(), domain.v.period()] == [None, None] {
             continue;
         }
         // a use the body's face had, on the turn the face's other loops lie on
@@ -36693,7 +36692,7 @@ fn whole_turns(body: &Brep, draft: &mut Draft) -> Vec<FaceId> {
             })
         };
         for (k, l) in f.record().loops.iter().enumerate() {
-            match whole_loop(&l.uses, periods, held) {
+            match whole_loop(&l.uses, &f.record().surface, held) {
                 Turned::Whole => {}
                 Turned::Torn => torn.push(f.id()),
                 Turned::Fitted(uses) => {
@@ -36732,7 +36731,7 @@ enum Turned {
     Fitted(Vec<EdgeUse>),
 }
 
-/// The loop `uses` with the pieces between its jumps of whole turns (`periods`) moved onto one.
+/// The loop `uses` with the pieces between its jumps of whole turns of `surface` moved onto one.
 ///
 /// A jump is a gap between a use's end and the next one's start, the last use's and the first's
 /// among them, of a whole number of turns to 1e-9 of one. No other gap is a jump or is
@@ -36743,11 +36742,9 @@ enum Turned {
 /// The pieces go onto the one that holds a use `held` says is the face's own from before, so
 /// that the loop keeps its place among the face's others; a loop with none (a new face's) onto the
 /// first use's. Where two such uses would need different moves, none is right.
-fn whole_loop(
-    uses: &[EdgeUse],
-    periods: [Option<f64>; 2],
-    held: impl Fn(&EdgeUse) -> bool,
-) -> Turned {
+fn whole_loop(uses: &[EdgeUse], surface: &Surface, held: impl Fn(&EdgeUse) -> bool) -> Turned {
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
     // a jump is a whole number of turns to the rounding of its uses' ends
     const NEAR: f64 = 1e-9;
     let jump = |a: Point2, b: Point2| -> [f64; 2] {
@@ -36790,13 +36787,12 @@ fn whole_loop(
         if m == [0.0; 2] {
             continue;
         }
-        let UseGeom::Pcurve { curve, .. } = &mut u.geom else {
+        // with what the move rounds, on the use's record (row PF6147)
+        if matches!(u.geom, UseGeom::Point(_))
+            || scx_brep::pcurve::move_use(surface, u, m).is_none()
+        {
             return Turned::Torn;
-        };
-        let Some(moved) = scx_brep::pcurve::shifted(curve, m, periods) else {
-            return Turned::Torn;
-        };
-        *curve = moved;
+        }
     }
     Turned::Fitted(out)
 }
@@ -38584,6 +38580,13 @@ mod tests {
             .collect()
     }
 
+    /// A rod whose way round is 1 long.
+    fn one_round() -> scx_surface::Surface {
+        let r = Length::from_mm(core::f64::consts::TAU.recip());
+        let rod = scx_surface::Cylinder::new(Frame::WORLD, r, Sense::Forward);
+        scx_surface::Surface::Cylinder(rod.unwrap())
+    }
+
     /// Where each use of a loop starts, in turns.
     fn starts(uses: &[scx_brep::EdgeUse]) -> Vec<f64> {
         uses.iter()
@@ -38595,14 +38598,14 @@ mod tests {
     /// uses the face had, wherever the loop starts, so a hole beside them keeps its place.
     #[test]
     fn a_loop_across_a_seam_goes_back_to_the_uses_it_had() {
-        let periods = [Some(1.0), None];
+        let rod = one_round();
         let own = |ids: &'static [u32]| move |u: &scx_brep::EdgeUse| ids.contains(&u.edge.raw());
         let torn = turned_loop(&[[0.0, 0.4], [1.4, 1.6], [0.6, 0.8]]);
         for k in 0..3 {
             let mut at = torn.clone();
             at.rotate_left(k);
             // open from 0.8 to 0.0, which is no whole turn and is left so
-            let super::Turned::Fitted(got) = super::whole_loop(&at, periods, own(&[0, 2])) else {
+            let super::Turned::Fitted(got) = super::whole_loop(&at, &rod, own(&[0, 2])) else {
                 panic!("rotated {k}");
             };
             let mut want = vec![0.0, 0.4, 0.6];
@@ -38612,12 +38615,12 @@ mod tests {
             }
         }
         // held on the piece that lies a turn on, the others go to it
-        let super::Turned::Fitted(got) = super::whole_loop(&torn, periods, own(&[1])) else {
+        let super::Turned::Fitted(got) = super::whole_loop(&torn, &rod, own(&[1])) else {
             panic!("held a turn on");
         };
         assert!((starts(&got)[0] - 1.0).abs() < 1e-12 && got[1] == torn[1]);
         // held on both, no move is right
-        let both = super::whole_loop(&torn, periods, own(&[0, 1]));
+        let both = super::whole_loop(&torn, &rod, own(&[0, 1]));
         assert_eq!(both, super::Turned::Torn);
     }
 
@@ -38625,17 +38628,14 @@ mod tests {
     /// is moved. Nor is a loop once round the surface, wherever its jump is.
     #[test]
     fn a_gap_of_part_of_a_turn_is_no_jump() {
-        let periods = [Some(1.0), None];
+        let rod = one_round();
         let none = |_: &scx_brep::EdgeUse| false;
         let torn = turned_loop(&[[0.0, 0.4], [1.4, 1.6], [2.2, 2.3]]);
-        assert_eq!(super::whole_loop(&torn, periods, none), super::Turned::Torn);
+        assert_eq!(super::whole_loop(&torn, &rod, none), super::Turned::Torn);
         let round = turned_loop(&[[0.0, 0.4], [0.4, 1.0]]);
-        assert_eq!(
-            super::whole_loop(&round, periods, none),
-            super::Turned::Torn
-        );
+        assert_eq!(super::whole_loop(&round, &rod, none), super::Turned::Torn);
         let gap = turned_loop(&[[0.0, 0.4], [1.0, 1.2]]);
-        assert_eq!(super::whole_loop(&gap, periods, none), super::Turned::Whole);
+        assert_eq!(super::whole_loop(&gap, &rod, none), super::Turned::Whole);
     }
 
     /// Row PF6835 (t2 1222sV): a rail on a plane, run on past both ends of its curve's knots and off

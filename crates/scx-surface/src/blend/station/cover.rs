@@ -524,25 +524,29 @@ impl Cut {
 
     /// The lines of `axis` strictly between `lo` and `hi`, increasing, each with the widths of the
     /// depths a box may reach below and above it. No span is past a domain's end: its end pieces run on.
-    fn between(&self, axis: usize, lo: f64, hi: f64) -> Vec<(f64, [f64; 2])> {
+    /// `None` where they are not all told: on more than [`MOST_COPIES`] copies of a closed net, or past
+    /// [`FARTHEST_COPY`].
+    fn between(&self, axis: usize, lo: f64, hi: f64) -> Option<Vec<(f64, [f64; 2])>> {
         let mut out = Vec::new();
         let (Some(own), Some(period)) = (self.lines.get(axis), self.period.get(axis)) else {
-            return out;
+            return Some(out);
         };
         let (Some((first, _)), Some((last, _))) = (own.first(), own.last()) else {
-            return out;
+            return Some(out);
         };
         let copies = match period {
             None => vec![0.0],
             Some(p) => {
-                let (mut k, to) = (((lo - last) / p).floor(), ((hi - first) / p).ceil());
-                // the caller's box is no wider than a few turns
-                let mut all = Vec::new();
-                while k <= to && all.len() < 8 {
-                    all.push(k * p);
-                    k += 1.0;
+                let (from, to) = (((lo - last) / p).floor(), ((hi - first) / p).ceil());
+                // (written to accept: a NaN fails)
+                let told = from >= -FARTHEST_COPY && to <= FARTHEST_COPY && to - from < MOST_COPIES;
+                if !told {
+                    return None;
                 }
-                all
+                // whole numbers within `FARTHEST_COPY`
+                (from as i32..=to as i32)
+                    .map(|k| f64::from(k) * p)
+                    .collect()
             }
         };
         for by in copies {
@@ -572,7 +576,7 @@ impl Cut {
                 }
             }
         }
-        out
+        Some(out)
     }
 
     /// The first partials of `s` over the box `over`, on each span it meets.
@@ -595,13 +599,13 @@ impl Cut {
         } else {
             let (lo, hi) = (over.min(), over.max());
             let cuts = |axis: usize, lo: f64, hi: f64| {
-                let inner = self.between(axis, lo, hi);
+                let inner = self.between(axis, lo, hi)?;
                 let mut at = vec![lo];
                 at.extend(inner.iter().map(|(k, _)| *k));
                 at.push(hi);
-                at
+                Some(at)
             };
-            let (us, vs) = (cuts(0, lo.x, hi.x), cuts(1, lo.y, hi.y));
+            let (us, vs) = (cuts(0, lo.x, hi.x)?, cuts(1, lo.y, hi.y)?);
             for u in us.windows(2) {
                 for v in vs.windows(2) {
                     if let (&[u0, u1], &[v0, v1]) = (u, v) {
@@ -619,6 +623,14 @@ impl Cut {
             .collect()
     }
 }
+
+/// The most copies of a closed net whose lines are looked at at once: the box of a stretch is no wider
+/// than a few turns.
+const MOST_COPIES: f64 = 8.0;
+
+/// The farthest copy of a closed net whose lines are told apart from its neighbours': a shift by so
+/// many turns is exact to about 1e-10 of the period.
+const FARTHEST_COPY: f64 = 1_048_576.0;
 
 /// Whether the place `p` stands on the line `k` of `axis`, to what a place's parameters are known to.
 fn stands_on(axis: usize, k: f64, p: &Place) -> bool {
@@ -760,7 +772,7 @@ fn stretch(
             } else {
                 (p, q.next_up())
             };
-            for (k, _) in cut.between(axis, lo, hi) {
+            for (k, _) in cut.between(axis, lo, hi)? {
                 // of a section along the line the plane may meet it past the stretch, by the ends' own
                 // rounding, or nowhere (row PF8352)
                 let met = match g.crossing(cut, (axis, k), [a, b], held, work)? {
@@ -781,7 +793,7 @@ fn stretch(
                 || k - to.lo <= *below
                 || along(g, cut, (axis, *k), [a, b], held, work)
         };
-        if !cut.between(axis, to.lo, to.hi).iter().all(thin) {
+        if !cut.between(axis, to.lo, to.hi)?.iter().all(thin) {
             return None;
         }
     }
