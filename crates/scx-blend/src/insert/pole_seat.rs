@@ -21,7 +21,7 @@
 //! whose one open joint misses by the turn of a pole taken out is written; every other draft is
 //! left as it is, and the finish and the check read what is written as they read any face.
 //!
-//! Not here: a NURBS ball; a whole seam, laid by a pass before, whose pole a later pass takes.
+//! Not here: a seam laid on a NURBS ball, whose pole only goes with a round ([`crate::ball_seam`]); a whole seam, laid by a pass before, whose pole a later pass takes.
 
 use scx_brep::{
     EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, Origin, UseGeom, VertexId,

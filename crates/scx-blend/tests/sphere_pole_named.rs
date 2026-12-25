@@ -414,7 +414,10 @@ fn net_of(body: &Brep) -> Brep {
         .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
         .map(scx_brep::Face::id)
         .collect();
-    scx_bodyq::nurbs_twin_of(body, &balls).expect("a twin").body
+    let twin = scx_bodyq::nurbs_twin_of(body, &balls).expect("a twin").body;
+    let kept = |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Sphere(_));
+    assert!(!twin.faces().any(kept), "the ball is no net");
+    twin
 }
 
 /// The edges at `picks` rounded with `r`; `net` leaves promotion off.

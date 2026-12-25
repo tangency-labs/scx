@@ -25,12 +25,17 @@
 //! at the corner stays on the face's boundary where an edge of the face runs on over it, or comes to
 //! lie inside, or goes.
 //!
+//! A ball held as a net is read in the second place only, where the pole and the seam go and nothing
+//! is laid again on the net; the net is proved a ball first ([`ball_of`], row `PF5973`).
+//!
 //! **Not these.** The vertex of a closed edge or of a closed chain is no corner: the seam there is
 //! read by [`crate::short_seam`]. A seam cut short of its pole by another edge of the body, and
 //! the seams of other surfaces, stay the corner's edges.
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_surface::Surface;
+use scx_num::budget::{Budget, Stop};
+use scx_num::units::{Accuracy, Length};
+use scx_surface::{RecognizeKinds, Sphere, Surface, recognize_kinds};
 
 use crate::plan::Reach;
 
@@ -51,13 +56,18 @@ pub(crate) struct BallSeam {
 /// `seam`, an edge at the end `v` of the asked `edge`, as a ball's own seam that is no edge of that
 /// end: `v` on the ball's pole, or the seam along `edge` ([`along`]); `None` where it is not one.
 pub(crate) fn at_end(body: &Brep, v: VertexId, seam: EdgeId, edge: EdgeId) -> Option<BallSeam> {
-    own(body, v, seam).filter(|s| s.here.is_some() || along(body, v, seam, edge))
+    own(body, v, seam).filter(|s| s.here.is_some() || along(body, v, s, edge))
 }
 
 /// Whether `seam` runs on from `edge` past its end `v`, both arcs of one circle: centre, radius and
 /// plane equal as stored, the plane's normal either way.
 #[allow(clippy::float_cmp)]
-fn along(body: &Brep, v: VertexId, seam: EdgeId, edge: EdgeId) -> bool {
+fn along(body: &Brep, v: VertexId, s: &BallSeam, edge: EdgeId) -> bool {
+    let seam = s.seam;
+    // a net's seam would have to be laid again beside the rail
+    if !(body.face(s.face)).is_some_and(|f| matches!(f.surface(), Surface::Sphere(_))) {
+        return false;
+    }
     let circle = |e: EdgeId| match body.edge(e)?.shape() {
         EdgeShape::Curve {
             curve: scx_curve::Curve::Circle(c),
@@ -83,13 +93,18 @@ fn own(body: &Brep, v: VertexId, seam: EdgeId) -> Option<BallSeam> {
         return None;
     }
     let f = body.face(face)?;
-    let Surface::Sphere(ball) = f.surface() else {
-        return None;
-    };
     let zone = body.resolution().zone().mm();
-    let on_pole = |w: &scx_brep::Vertex<'_>| {
-        let at = w.point();
-        ball.poles().iter().any(|p| p.point.distance(at) <= zone)
+    // a net's pole by its line, a collapsed edge of the face: which net is a ball, and so whether
+    // its seam is a ball's, is asked last, by [`in_band`]
+    let on_pole = |w: &scx_brep::Vertex<'_>| match f.surface() {
+        Surface::Sphere(ball) => {
+            let at = w.point();
+            ball.poles().iter().any(|p| p.point.distance(at) <= zone)
+        }
+        Surface::Nurbs(_) => w
+            .edges()
+            .any(|e| matches!(e.shape(), EdgeShape::Collapsed) && e.fins().any(|x| x.face == face)),
+        _ => false,
     };
     let (near, far) = match [edge.start(), edge.end()] {
         [s, e] if s.id() == v => (s, e),
@@ -108,6 +123,11 @@ fn own(body: &Brep, v: VertexId, seam: EdgeId) -> Option<BallSeam> {
         collapsed.push(e.id());
     }
     if collapsed.is_empty() {
+        return None;
+    }
+    // no seam is laid to a pole inside a net: only a seam that goes with its pole is taken off one
+    let net = matches!(f.surface(), Surface::Nurbs(_));
+    if net && on_pole(&near) {
         return None;
     }
     let here = on_pole(&near).then(|| {
@@ -165,16 +185,7 @@ fn in_band(
     if !crate::plan::continues_at(body, a.id(), b.id(), v) {
         return false;
     }
-    let (Some(ball), Some(pole)) = (
-        body.face(s.face).and_then(|f| match f.surface() {
-            Surface::Sphere(ball) => Some(ball),
-            _ => None,
-        }),
-        body.vertex(s.pole).map(scx_brep::Vertex::point),
-    ) else {
-        return false;
-    };
-    let Some(out) = (pole - ball.frame().origin()).normalized() else {
+    let Some(pole) = body.vertex(s.pole).map(scx_brep::Vertex::point) else {
         return false;
     };
     // the pole between the edge's ends, each seen along the edge from it
@@ -184,7 +195,16 @@ fn in_band(
                 .is_some_and(|d| (pole - w.point()).dot(d) > 0.0)
         })
     };
+    if ![a, b].iter().any(beside) {
+        return false;
+    }
     let zone = body.resolution().zone().mm();
+    let Some(ball) = ball_of(body, s.face, zone) else {
+        return false;
+    };
+    let Some(out) = (pole - ball.frame().origin()).normalized() else {
+        return false;
+    };
     let reaches = |g: &Surface| {
         [*out, -*out].into_iter().all(|m| {
             crate::short_seam::ball_off(g, pole, m, size, zone).is_some_and(|d| d < size - zone)
@@ -198,13 +218,48 @@ fn in_band(
     })
 }
 
+/// The ball `face` lies on: its own, or the one its net is proved to be within `zone` over the whole
+/// face, promotion on or off (the net stays the face's surface; it is asked only where its pole
+/// goes). The side the net's normals take beside its pole, a line drawn to a point, may be left
+/// unproved: [`in_band`] reads the ball's place and asks both sides. `None` for any other surface,
+/// and where [`PIECES`] do not prove it.
+// perf: one certificate, for a net's pole beside a smooth joint of one round's edges
+fn ball_of(body: &Brep, face: FaceId, zone: f64) -> Option<Sphere> {
+    let f = body.face(face)?;
+    if let Surface::Sphere(ball) = f.surface() {
+        return Some(*ball);
+    }
+    let (over, acc) = (
+        crate::flat::cover(f)?,
+        Accuracy::new(Length::from_mm(zone))?,
+    );
+    let mut budget = Budget::new(PIECES);
+    match recognize_kinds(
+        f.surface(),
+        &over,
+        acc,
+        RecognizeKinds::UpToCylinder,
+        &mut budget,
+        &Stop::new(),
+    ) {
+        Ok(Some(r)) if r.deviation <= acc.length() => match r.surface {
+            Surface::Sphere(ball) => Some(ball),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The most pieces of a net [`ball_of`] reads: a ball's own net is proved on its first few.
+const PIECES: u64 = 1 << 10;
+
 /// `seam` at `v` as a ball's own seam that is no edge there for the rounds `asked` there, each edge
 /// with its own (module docs).
 fn no_edge(body: &Brep, v: VertexId, seam: EdgeId, asked: &[(EdgeId, Reach)]) -> Option<BallSeam> {
     let rolls = |e| asked.iter().find(|a| a.0 == e).map(|a| a.1);
     own(body, v, seam).filter(|s| {
         s.here.is_some()
-            || asked.iter().any(|&(e, _)| along(body, v, seam, e))
+            || asked.iter().any(|&(e, _)| along(body, v, s, e))
             || in_band(body, v, s, rolls)
     })
 }
