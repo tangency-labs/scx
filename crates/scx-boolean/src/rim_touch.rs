@@ -646,6 +646,7 @@ mod tests {
                 .map(|&contact| IntersectionPoint {
                     point: Point3::ORIGIN,
                     contact,
+                    narrow: false,
                 })
                 .collect(),
         })

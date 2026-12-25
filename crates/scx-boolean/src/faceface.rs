@@ -3979,6 +3979,25 @@ fn settled(
     Ok(Some(Verdict::Keep))
 }
 
+/// Whether `p` lies outside one of `faces`. Every face is asked: a boundary of one, as a cone's
+/// seam near its apex, says nothing of the others, so the answer does not hang on their order.
+fn outside_one(
+    ops: Operands<'_>,
+    ix: &Index,
+    faces: &[Of<'_>],
+    p: Point3,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for of in faces {
+        if let Place::Outside = place(ops, ix, *of, p, acc, Want::First, budget, stop)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The verdict on a piece from one boundary edge to another, so short that every sample is
 /// within coincidence of one of them: two walls crossing in a sliver from a rim of one to a
 /// rim of the other. A piece runs along an edge only with both ends on it
@@ -8793,6 +8812,17 @@ fn pairs<'o>(
                 crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])?
         {
             out.clipped.push(([fa, fb], at));
+        }
+        // A slim cone's tip past the plane by more than the coincidence, its section too narrow for
+        // an edge: nothing of this resolution can cut the tip off, and with no cut the tip was
+        // left on the cone and nothing said. Only where both faces have the section.
+        if let Closed::Solved(Intersection::Pieces { points, .. }) = &closed {
+            let acc = if pa_acc > pb_acc { pa_acc } else { pb_acc };
+            for p in points.iter().filter(|p| p.narrow) {
+                if !outside_one(ops, &ix, &of, p.point, acc, budget, stop)? {
+                    return Err(BooleanError::Refused(BooleanRefusal::ShorterThanResolution));
+                }
+            }
         }
         // Two parts of spindle tori (rows PF7135, PF7136): one method for them all, chosen here
         // from the two definitions where no closed form answers. Whether they are one surface is

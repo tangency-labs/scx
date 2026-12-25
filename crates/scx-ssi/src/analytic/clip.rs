@@ -306,6 +306,8 @@ pub(super) struct Raw {
     pub(super) contact: Contact,
     pub(super) sides: Vec<Side>,
     branches: Vec<f64>,
+    /// Too narrow for an edge ([`super::IntersectionPoint::narrow`]): its pieces are points.
+    pub(super) narrow: bool,
 }
 
 impl Raw {
@@ -315,6 +317,7 @@ impl Raw {
             contact,
             sides: Vec::new(),
             branches: Vec::new(),
+            narrow: false,
         }
     }
 
@@ -1113,6 +1116,28 @@ impl<'a> Clip<'a> {
             let turned = raw.contact == Contact::Transversal && backwards(*first);
             let (forward, reversed) = (raw.shape, raw.shape.reversed());
             let mut curve: [Option<Curve>; 2] = [None, None];
+            if raw.narrow {
+                // Along each piece, no two within the tolerance: a face that holds one end of a
+                // long piece need not hold the other.
+                let first = points.len();
+                for [t0, t1] in spans {
+                    for f in [0.5, 0.0, 0.25, 0.75, 1.0] {
+                        let p = raw.shape.at(t0 + (t1 - t0) * f);
+                        if points
+                            .iter()
+                            .skip(first)
+                            .all(|q| q.point.distance(p) > self.tol)
+                        {
+                            points.push(IntersectionPoint {
+                                point: p,
+                                contact: raw.contact,
+                                narrow: true,
+                            });
+                        }
+                    }
+                }
+                continue;
+            }
             for span in spans {
                 let back = if raw.contact == Contact::Transversal && !raw.branches.is_empty() {
                     backwards(span)
@@ -1131,6 +1156,7 @@ impl<'a> Clip<'a> {
                     points.push(IntersectionPoint {
                         point: mid,
                         contact: raw.contact,
+                        narrow: false,
                     });
                 } else {
                     let slot = curve.get_mut(usize::from(back))?;
@@ -1151,7 +1177,11 @@ impl<'a> Clip<'a> {
     /// Keeps `p` when it lies in both extents.
     pub(super) fn point(&self, p: Point3, contact: Contact, points: &mut Vec<IntersectionPoint>) {
         if self.contains(p) {
-            points.push(IntersectionPoint { point: p, contact });
+            points.push(IntersectionPoint {
+                point: p,
+                contact,
+                narrow: false,
+            });
         }
     }
 

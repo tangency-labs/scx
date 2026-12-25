@@ -135,7 +135,9 @@ pub enum BooleanRefusal {
     },
     /// The result needs an edge no longer than the document's resolution allows: a solid whose thickness is the resolution within rounding (two
     /// blocks whose faces stand the resolution apart, the first less the second, `PF1574`),
-    /// whose edges across it come out a hair under. No body of that resolution holds it; a
+    /// whose edges across it come out a hair under; or a slim cone's tip past a face by more
+    /// than the resolution, whose section by the face lies within it of the cone's own seam, or
+    /// within half of it of the cone's axis (PF8957). No body of that resolution holds it; a
     /// finer document's resolution builds it.
     ShorterThanResolution,
     /// A piece of `operand`'s face `face` lies within coincidence of the other operand's

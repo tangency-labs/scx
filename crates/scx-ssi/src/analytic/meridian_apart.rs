@@ -187,6 +187,7 @@ fn one_way(
                             scx_surface::Contact::Crossing => Contact::Transversal,
                             scx_surface::Contact::Tangent => Contact::Tangent,
                         },
+                        narrow: false,
                     });
                 }
             }

@@ -86,6 +86,7 @@ pub(super) fn parts(
         .map(|point| IntersectionPoint {
             point,
             contact: Contact::Tangent,
+            narrow: false,
         })
         .collect();
     Some(Intersection::pieces(Vec::new(), points))

@@ -83,6 +83,7 @@ pub(super) fn piece(
         return Some(Piece::Point(IntersectionPoint {
             point: mid,
             contact,
+            narrow: false,
         }));
     }
     Some(Piece::Curve(Box::new(IntersectionCurve {

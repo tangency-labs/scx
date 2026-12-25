@@ -341,7 +341,11 @@ pub(super) fn parallel(
             if !stands_alone(point, (at.points([t, t]), along), kept, near, tol) {
                 return None;
             }
-            points.push(IntersectionPoint { point, contact });
+            points.push(IntersectionPoint {
+                point,
+                contact,
+                narrow: false,
+            });
             continue;
         }
         // `n_s x n` (the surface first) is `E (G' . n)`: along `E` where the generator

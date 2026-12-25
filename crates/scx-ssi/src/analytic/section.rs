@@ -244,7 +244,13 @@ pub(super) fn section(
         // Either way's line is held to the faces' trims, which an extent does not tell of.
         Surface::Cone(k) => cone_touch(k, se, (plane, pe), &clip, &mut found)
             .or_else(|| cone(k, se, n, p0, tol, &mut found))
-            .and_then(|()| cone_kept(k, se, (plane, pe), &clip, &mut found)),
+            .and_then(|()| cone_kept(k, se, (plane, pe), &clip, &mut found))
+            .map(|()| {
+                for raw in &mut found.raws {
+                    raw.narrow = matches!(raw.shape, Shape::Conic { circle, .. }
+                        if narrow_tip(k, se, n, p0, circle, tol));
+                }
+            }),
         Surface::Sphere(k) => {
             sphere(k, plane, p0, tol, &mut found);
             Some(())
@@ -1264,8 +1270,10 @@ pub(super) fn cone(
         let hc = delta / nz;
         let rc = kk * hc;
         if s * rc.abs() * (kk * kk + 1.0).sqrt() <= tol * den {
-            // Square to the axis within the tolerance: a circle, the apex or nothing.
-            if rc.abs() <= tol {
+            // Square to the axis within the tolerance: a circle, the apex or nothing. A circle
+            // smaller than the tolerance is the apex only where the plane is within it of the
+            // apex: a slim cone's tip stands past the plane by more, and the circle is real.
+            if rc.abs() <= tol && delta.abs() <= tol {
                 found.touches.push(apex);
             } else if rc > 0.0 {
                 let c = apex + axes.z * hc;
@@ -1357,7 +1365,7 @@ fn conic(
         // semi-axes |delta k| / e along e1 and |delta k| / sqrt(e) along e_t, on the nappe
         // where k delta nz > 0.
         let sa = (delta * kk).abs() / e;
-        if sa <= tol {
+        if sa <= tol && delta.abs() <= tol {
             found.touches.push(apex);
             return Some(());
         }
@@ -1409,6 +1417,91 @@ fn conic(
         return Some(());
     }
     None
+}
+
+/// Whether the plane `n . p = n . p0` cuts the tip off a cone's face that runs to its apex,
+/// farther than `tol` from the apex, in a section no edge can carry: every point of it lies
+/// within `tol` of one of the generators that bound the face's sweep (its seam, where the
+/// sweep is a whole turn), so that an edge along the section runs along that one all the way.
+///
+/// This is the one place that says so. [`Clip::clip`] gives such a section as points marked
+/// [`super::IntersectionPoint::narrow`] and any other of a whole turn as its curve: its widest
+/// chord is over the tolerance, or a point of it could not be as far as that from a generator.
+///
+/// With `g(u)` the unit generator at the angle `u` and `l(u) = delta / n . g(u)` the section's
+/// distance from the apex along it, the point at `u` is `l(u) sin(a)` from the generator at
+/// `w`, `cos(a) = g(u) . g(w)`, and `l(u)` from its end at the apex where `a` is obtuse. Where
+/// [`cone`] gave a `circle` for the section it is read too: the edge made is that one, and
+/// neither may be too narrow.
+fn narrow_tip(k: &Cone, se: &Extent2d, n: Vec3, p0: Point3, circle: bool, tol: f64) -> bool {
+    /// Steps over the sweep. The distance is smooth in `u`, its greatest near the middle.
+    const STEPS: u32 = 64;
+    let axes = Axes::new(k.frame(), k.sense());
+    let kk = fmath::tan(k.half_angle());
+    if kk == 0.0 || !kk.is_finite() {
+        return false;
+    }
+    let za = -k.radius().mm() / kk;
+    let (sweep, face) = step_bounds(|p| k.to_step(p), se);
+    let [z0, z1] = [face[0].min(face[1]) - za, face[0].max(face[1]) - za];
+    // The nappe the face is on, from the apex: up or down the axis.
+    let up = if z0.abs() <= tol && z1 > tol {
+        1.0
+    } else if z1.abs() <= tol && z0 < -tol {
+        -1.0
+    } else {
+        return false;
+    };
+    let tall = z0.abs().max(z1.abs());
+    let apex = axes.point([0.0, 0.0, za]);
+    let delta = n.dot(p0 - apex);
+    if delta.abs() <= tol {
+        return false;
+    }
+    let c = 1.0 / (1.0 + kk * kk).sqrt();
+    let nl = axes.local_vec(n * delta.signum());
+    // The surface's radius `k z'` is signed: below the apex a generator is across from its angle.
+    let generator = |u: f64| {
+        [
+            kk * up * c * fmath::cos(u),
+            kk * up * c * fmath::sin(u),
+            up * c,
+        ]
+    };
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let bounds = sweep.map(generator);
+    let away = |g: [f64; 3], w: [f64; 3]| {
+        let cos = dot(g, w);
+        if cos <= 0.0 {
+            1.0
+        } else {
+            (1.0 - cos * cos).max(0.0).sqrt()
+        }
+    };
+    let level = delta.abs() / dot(nl, [0.0, 0.0, up * c]);
+    // Whether `test` holds of every generator over the sweep and the section's distance `l`
+    // along it, all of it on the face. From the middle of the sweep out, so that a section wide
+    // enough is told at once.
+    let every = |l: &dyn Fn([f64; 3]) -> f64, test: &dyn Fn([f64; 3], f64) -> bool| {
+        (0..=STEPS).all(|i| {
+            let half = f64::from(i.div_ceil(2)) / f64::from(STEPS);
+            let f = if i % 2 == 0 { 0.5 + half } else { 0.5 - half };
+            let g = generator(sweep[0] + (sweep[1] - sweep[0]) * f);
+            let l = l(g);
+            l > 0.0 && l * c <= tall && test(g, l)
+        })
+    };
+    let beside = |g: [f64; 3], l: f64| bounds.iter().any(|&w| l * away(g, w) <= tol);
+    let exact = |g: [f64; 3]| delta.abs() / dot(nl, g);
+    if every(&exact, &beside) {
+        return true;
+    }
+    if circle {
+        return every(&|_| level, &beside);
+    }
+    // An ellipse that passes the axis within half the tolerance has no pcurve on the cone.
+    let off_axis = |_: [f64; 3], l: f64| 2.0 * l * kk.abs() * c > tol;
+    every(&exact, &|_, _| true) && !every(&exact, &off_axis)
 }
 
 /// A sphere: a circle, a touch point or nothing.

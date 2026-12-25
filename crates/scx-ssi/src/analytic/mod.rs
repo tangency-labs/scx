@@ -323,6 +323,11 @@ pub struct IntersectionPoint {
     /// cross, the surfaces tangent), `Transversal` for a crossing curve whose piece inside
     /// the extents is no longer than the tolerance.
     pub contact: Contact,
+    /// Whether the point stands for a plane's section round a cone's apex that no edge of the
+    /// tolerance can carry: the plane is farther than the tolerance from the apex, so the tip
+    /// past it is real, but every point of the section lies within the tolerance of an edge
+    /// the cone's face has there. A longer such section is given by several points along it.
+    pub narrow: bool,
 }
 
 /// One piece of two coincident patches' overlap: the same region on both, a convex polygon
