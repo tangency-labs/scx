@@ -171127,4 +171127,10 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
   is not. A line meets a conic's plane once, so a line that passes the plane at the vertex and runs on past the resolution has no such lens
   (`crosses_once`), and the directions order the two. On curved faces only: near a plane face a conic in another plane (a ball's seam along a wall,
   PF8331) does meet the line again as the face sees them.
-- **Not touched.** The Full check stays undecided (`LoopsCross`) on some such bodies, right by volume. Pin: right in none (docs/12, `leaning-cone-tip-a-hair-past-a-face`).
+- **How it is proved.** On the curve as stored: its first derivative enclosed over the whole edge says that it is straight and always climbs over the
+  plane, and where it meets it is reckoned from its end at the vertex, rounding allowed for. Not as a line made of a net (`Curve::as_line`): its origin, at
+  parameter zero, loses a height of 1e-7 where the knots start at 2^40, and that reading is a promotion an operation may turn off (docs/research/112, F2).
+  Where rounding leaves it open, as for a stored line with its origin that far out, the old order stands.
+- **Counts.** Over three sweeps and both modes 898 answers were defects; none is now, and 50 of them are built with the Full check undecided (`LoopsCross`,
+  PF9367), right by volume. The 428 settings in docs/12 are something else: the distinct cones that ended in a defect or undecided before, 46 of them undecided now.
+- **Not touched.** The undecided check (PF9367). Pin: right in none (docs/12, `leaning-cone-tip-a-hair-past-a-face`).

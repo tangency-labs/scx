@@ -4040,16 +4040,21 @@ impl Build<'_> {
         })
     }
 
-    /// Whether the edges of `x` and `r`, leaving or reaching one vertex, share no point but that
-    /// one: one is a line and the other a conic, the line passes the conic's plane within `zone`
-    /// of the vertex and runs on to more than `zone` off it. A line meets a plane once, so
-    /// between the two there is no lens for [`lens_touch`] to read, whatever the conic's
-    /// curvature: their directions order them (PF9275: a cone's seam and the ellipse a plane
-    /// cuts beside the apex, whose radius is about the zone; the point where the curvatures
-    /// have them meet again is on the cone's far side). Asked on a curved face only: on a plane one
-    /// a conic in another plane is no section of the face but lies near it, as a ball's seam along
+    /// Whether the edges of `x` and `r`, leaving or reaching one vertex, are proved to share no point
+    /// but that one: one is a conic and the other runs straight across the conic's plane, meets it within
+    /// `zone` of the vertex and ends more than `zone` off it. It meets the plane once, so between the
+    /// two there is no lens for [`lens_touch`] to read, whatever the conic's curvature: their
+    /// directions order them (PF9275: a cone's seam and the ellipse a plane cuts beside the apex,
+    /// whose radius is about the zone; the point where the curvatures have them meet again is on the
+    /// cone's far side). `false` where rounding leaves it open. Asked on a curved face only: on a plane
+    /// one a conic in another plane is no section of the face but lies near it, as a ball's seam along
     /// a wall does (PF8331), and meets the line again as the face sees them.
-    // perf: up to three heights over a plane, where the curvatures alone read a touch.
+    ///
+    /// The straight edge is read as it is stored, from its end at the vertex and by its own first
+    /// derivative enclosed over all of it. A net is not read as a line: that is a promotion an
+    /// operation may have turned off (docs/research/112), and the line's origin, at parameter zero, may be
+    /// too far out to carry a height of the zone's size.
+    // perf: one derivative enclosure and two points, where the curvatures alone read a touch.
     fn crosses_once(&self, x: &Half, r: &Half, zone: f64) -> bool {
         let once = |line: &EdgeGeom, conic: &EdgeGeom| {
             let EdgeShape::Curve { curve, interval } = &line.shape else {
@@ -4058,7 +4063,9 @@ impl Build<'_> {
             let EdgeShape::Curve { curve: conic, .. } = &conic.shape else {
                 return None;
             };
-            let l = curve.as_line()?;
+            if !matches!(curve, Curve::Line(_) | Curve::Nurbs(_)) {
+                return None;
+            }
             let frame = match conic {
                 Curve::Circle(c) => c.frame(),
                 Curve::Ellipse(c) => c.frame(),
@@ -4066,11 +4073,33 @@ impl Build<'_> {
                 Curve::Parabola(c) => c.frame(),
                 _ => return None,
             };
-            let (o, n) = (frame.origin(), frame.z().as_vec());
-            let height = |p: Point3| (p - o).dot(n);
-            let ends = [interval.min(), interval.max()].map(|t| height(curve.point(t)).abs());
-            let at = l.origin() - l.direction() * (height(l.origin()) / l.direction().dot(n));
-            Some(ends[0].max(ends[1]) > zone && at.distance(x.start) <= zone)
+            let over = |p: Point3| p.map(Ivl::from);
+            let (o, n) = (over(frame.origin()), frame.z().as_vec().map(Ivl::from));
+            // the conic's own points stand off its plane by their rounding
+            let slack = crate::guard::coordinate_rounding(x.start.distance(frame.origin()));
+            let height = |p: Point3<Ivl>| (p - o).dot(n) + Ivl::new(-slack, slack);
+
+            let [lo, hi] = [interval.min(), interval.max()];
+            let off = |t: f64| curve.point(t).distance(x.start);
+            let (near, far) = if off(lo) <= off(hi) {
+                (lo, hi)
+            } else {
+                (hi, lo)
+            };
+            let [first] = curve.enclose_derivs_over::<1>(Ivl::new(lo, hi)).d;
+            let rate = first.dot(n);
+            // no farther than this off the straight line it starts along
+            let wide = first.map(|c| (Ivl::from(c.hi) - Ivl::from(c.lo)).mag());
+            let long = Ivl::from(hi) - Ivl::from(lo);
+            let bent = (wide.map(Ivl::from).norm() * long).hi;
+            if rate.mig() <= 0.0 || bent > 0.5 * zone {
+                return None;
+            }
+
+            let from = curve.point_over(Ivl::from(near));
+            let hit = from + first * (-height(from) / rate);
+            let past = height(curve.point_over(Ivl::from(far))).mig() > zone;
+            Some(past && (hit - over(x.start)).norm().hi <= zone)
         };
         let Some((gx, gr)) = self.geometry(x.edge).zip(self.geometry(r.edge)) else {
             return false;

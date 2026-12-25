@@ -225,3 +225,78 @@ fn an_arc_and_a_g2_curve_leaving_a_vertex_are_ordered_by_the_third_order_term() 
         }
     }
 }
+
+/// Whether the straight edge from `p` to `q` and the arc of `circle` over `on`, which both leave the
+/// vertex at `p`, are proved to meet once, asked with the straight edge first and with the arc first.
+fn meets_once(
+    line: (Curve, Extent1d),
+    [p, q]: [Point3; 2],
+    circle: Circle,
+    on: Extent1d,
+) -> [bool; 2] {
+    let doc = Document::default();
+    let (a, other) = (unit(doc), unit(doc));
+    let mut b = Build::new(Operands { a: &a, b: &other }, doc, Proofs::Prove);
+    let origin = b.draft.add_vertex(VertexRecord::new(p)).unwrap();
+    let line = leaving(&mut b, origin, line, q, false);
+    let far = circle.point(on.max());
+    let arc = leaving(&mut b, origin, (Curve::Circle(circle), on), far, false);
+    let zone = doc.resolution().zone().mm();
+    [
+        b.crosses_once(&line, &arc, zone),
+        b.crosses_once(&arc, &line, zone),
+    ]
+}
+
+/// The straight edge from `p` to `q` as a NURBS curve of degree 1 whose knots start at `from`, and as a
+/// stored line whose origin is that far back. Both hold `p` where `from` is zero.
+fn straight([p, q]: [Point3; 2], from: f64) -> [(Curve, Extent1d); 2] {
+    let over = Extent1d::new(from, from + 1.0).unwrap();
+    let knots = KnotVector::new(1, vec![from, from, from + 1.0, from + 1.0]).unwrap();
+    let net = [p, q].map(|p| [p.x, p.y, p.z]).to_vec();
+    let net = NurbsCurve::new(knots, net, None).unwrap();
+    let line = Line::new(p - (q - p) * from, q - p).unwrap();
+    [
+        (Curve::Nurbs(std::sync::Arc::new(net)), over),
+        (Curve::Line(line), over),
+    ]
+}
+
+/// A line that starts `2^-23` under a circle's plane and climbs `2^-9` a millimetre meets the plane
+/// `2^-14` on, over six zones from its start: it may meet the circle there too, and is not proved to meet it
+/// once. The same line started in the plane is. Its knots, starting at zero or at `2^40`, do not matter: a
+/// line written from parameter zero loses the `2^-23` there. Nor does it matter which edge is asked first.
+#[test]
+fn a_line_meets_a_circle_s_plane_where_its_own_points_have_it() {
+    let two = |n: i32| fmath::powi(2.0, n);
+    // the lower arc of a circle through the place where the line meets the plane, from beside `p`
+    let frame = Frame::new(
+        Point3::new(two(-14), 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, -1.0, 0.0),
+    )
+    .unwrap();
+    let circle = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let on = Extent1d::new(-fmath::asin(two(-14)), 1.0).unwrap();
+    for (low, want) in [(two(-23), false), (0.0, true)] {
+        let ends = [
+            Point3::new(0.0, 0.0, -low),
+            Point3::new(1.0, 0.0, two(-9) - low),
+        ];
+        for from in [0.0, two(40)] {
+            let [net, line] = straight(ends, from);
+            assert_eq!(
+                meets_once(net, ends, circle, on),
+                [want; 2],
+                "net {low} {from}"
+            );
+            // the stored line's origin has lost what it had to tell
+            let told = want && from == 0.0;
+            assert_eq!(
+                meets_once(line, ends, circle, on),
+                [told; 2],
+                "line {low} {from}"
+            );
+        }
+    }
+}
