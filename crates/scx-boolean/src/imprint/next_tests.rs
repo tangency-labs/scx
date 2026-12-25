@@ -300,3 +300,35 @@ fn a_line_meets_a_circle_s_plane_where_its_own_points_have_it() {
         }
     }
 }
+
+/// A line and a circle that both start within the zone of a vertex and meet `3 * 2^-18` from it, just over
+/// the zone, but within the zone of the circle's own start: how far off the meeting is, is read from the
+/// vertex, so that neither edge asked first is proved to meet the other there alone.
+#[test]
+fn how_far_off_two_edges_meet_is_read_from_their_vertex() {
+    let step = fmath::powi(2.0, -18);
+    let d = 3.0 * step;
+    let ends = [
+        Point3::new(0.0, 0.0, -d / 512.0),
+        Point3::new(1.0, 0.0, (1.0 - d) / 512.0),
+    ];
+    let frame = Frame::new(
+        Point3::new(d, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, -1.0, 0.0),
+    )
+    .unwrap();
+    let circle = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+    for back in [2.0 * step, step] {
+        let on = Extent1d::new(-fmath::asin(back), 1.0).unwrap();
+        for from in [0.0, fmath::powi(2.0, 40)] {
+            for (form, line) in ["net", "line"].into_iter().zip(straight(ends, from)) {
+                assert_eq!(
+                    meets_once(line, ends, circle, on),
+                    [false; 2],
+                    "{form} {from} {back}"
+                );
+            }
+        }
+    }
+}

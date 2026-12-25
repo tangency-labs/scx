@@ -4056,6 +4056,10 @@ impl Build<'_> {
     /// too far out to carry a height of the zone's size.
     // perf: one derivative enclosure and two points, where the curvatures alone read a touch.
     fn crosses_once(&self, x: &Half, r: &Half, zone: f64) -> bool {
+        // the vertex itself: each curve's own point there may stand its own way off it
+        let Some(at) = self.draft.vertex(x.from).map(scx_brep::Vertex::point) else {
+            return false;
+        };
         let once = |line: &EdgeGeom, conic: &EdgeGeom| {
             let EdgeShape::Curve { curve, interval } = &line.shape else {
                 return None;
@@ -4076,11 +4080,11 @@ impl Build<'_> {
             let over = |p: Point3| p.map(Ivl::from);
             let (o, n) = (over(frame.origin()), frame.z().as_vec().map(Ivl::from));
             // the conic's own points stand off its plane by their rounding
-            let slack = crate::guard::coordinate_rounding(x.start.distance(frame.origin()));
+            let slack = crate::guard::coordinate_rounding(at.distance(frame.origin()));
             let height = |p: Point3<Ivl>| (p - o).dot(n) + Ivl::new(-slack, slack);
 
             let [lo, hi] = [interval.min(), interval.max()];
-            let off = |t: f64| curve.point(t).distance(x.start);
+            let off = |t: f64| curve.point(t).distance(at);
             let (near, far) = if off(lo) <= off(hi) {
                 (lo, hi)
             } else {
@@ -4099,7 +4103,7 @@ impl Build<'_> {
             let from = curve.point_over(Ivl::from(near));
             let hit = from + first * (-height(from) / rate);
             let past = height(curve.point_over(Ivl::from(far))).mig() > zone;
-            Some(past && (hit - over(x.start)).norm().hi <= zone)
+            Some(past && (hit - over(at)).norm().hi <= zone)
         };
         let Some((gx, gr)) = self.geometry(x.edge).zip(self.geometry(r.edge)) else {
             return false;
