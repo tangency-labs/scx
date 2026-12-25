@@ -57,6 +57,39 @@ fn edge_rail() -> Curve2 {
     Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap())
 }
 
+#[test]
+fn a_plane_foot_has_a_constant_signed_normal_at_every_order() {
+    use super::{Home, K, Ser, foot_series};
+
+    let home = Home {
+        at: Point2::new(0.0, 0.0),
+        sides: ABOVE,
+        on_line: [false; 2],
+    };
+    for z in [Vec3::new(0.0, 0.0, 1.0), Vec3::new(2.0, -3.0, 4.0)] {
+        let plane = Plane::new(frame(Point3::new(5.0, -3.0, 7.0), z));
+        let normal = plane.frame().z().as_vec();
+        for side in [Side::Front, Side::Back] {
+            let s = Support::new(Arc::new(Surface::Plane(plane)), side, edge_rail());
+            for order in 1..=K {
+                let u = Ser::of([Ivl::new(-0.5, 1.0); K]).to_order(order);
+                let v = Ser::of([Ivl::new(-2.0, -1.0); K]);
+                let (p, m) = foot_series(&s, home, u, v).unwrap();
+                assert_eq!(p, plane.eval(u, v, home.at).to_vec());
+                for (x, want) in m.to_array().into_iter().zip(normal.to_array()) {
+                    assert_eq!(x.order(), order);
+                    let a = x.value();
+                    let d = want * side.sign();
+                    assert!(a.lo <= d && d <= a.hi && a.hi - a.lo < 1e-12);
+                    for k in 1..order {
+                        assert_eq!(x.at(k), Ivl::from(0.0));
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The round of the edge between `z = 0` and `y = 0` with the spine `spine`: its surface is
 /// the cylinder of radius `r` about the line `(x, r, r)`.
 fn square(r: f64, section: Section, spine: impl Into<Spine>) -> Blend {
