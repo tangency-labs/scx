@@ -56,8 +56,12 @@ fn controls(on: &NurbsCurve<3>, lo: f64, hi: f64) -> Option<([[Ivl; 4]; 5], Ivl,
     }
     let q = |index: usize| {
         let &[x, y, z] = on.points().get(index)?;
+        let &[qx, qy, qz] = on.weighted_points()?.get(index)?;
         let w = Ivl::from(*on.weights()?.get(index)?);
-        Some([Ivl::from(x) * w, Ivl::from(y) * w, Ivl::from(z) * w, w])
+        // With homogeneous input the stored numerator can differ
+        // from the product after division and rounding.
+        let enclose = |p, q| (Ivl::from(p) * w).hull(Ivl::from(q));
+        Some([enclose(x, qx), enclose(y, qy), enclose(z, qz), w])
     };
     Some((
         [q(k - 4)?, q(k - 3)?, q(k - 2)?, q(k - 1)?, q(k)?],
@@ -158,6 +162,18 @@ mod tests {
             weights.push(w);
         }
         Curve::Nurbs(NurbsCurve::new(k, pts, Some(weights)).unwrap().into())
+    }
+
+    #[test]
+    fn homogeneous_controls_include_the_stored_numerators() {
+        let k = KnotVector::new(4, vec![0., 0., 0., 0., 0., 1., 1., 1., 1., 1.]).unwrap();
+        // The second coordinate vanishes on division by its weight.
+        let edge =
+            NurbsCurve::from_homogeneous(k, vec![[1., 1e-250, 0.]; 5], vec![1e100; 5]).unwrap();
+        let (q, _, _) = controls(&edge, 0., 1.).unwrap();
+        for [_, y, _, _] in q {
+            assert!(y.lo <= 0. && y.hi >= 1e-250);
+        }
     }
 
     #[test]
