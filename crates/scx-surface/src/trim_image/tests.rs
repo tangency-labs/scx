@@ -555,3 +555,32 @@ fn bad_stretch_asks_are_refused() {
         Err(ImageRefusal::RationalTrim)
     );
 }
+
+/// Row `PF5973`: on a rod of radius 10 as a net over its turn, with its period, a circle round it
+/// has the radius 10 on whatever turn its trim is written, and where it runs on over the seam: it
+/// clears 9.9 and not 10.1. With no period the net ends at the turn and nothing past it clears.
+#[test]
+fn a_trim_past_the_turn_of_a_net_that_repeats_clears_as_on_it() {
+    use scx_num::extent2d::Extent2d;
+    use scx_nurbs_surface::ParamAxis;
+
+    let turn = 20.0 * PI;
+    let rod = crate::Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap();
+    let open = rod
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, turn, 20.0).unwrap())
+        .unwrap();
+    let round = Surface::Nurbs(Arc::new(open.clone().with_period(ParamAxis::U).unwrap()));
+    let open = Surface::Nurbs(Arc::new(open));
+    for turns in [-2.0, -1.0, 0.0, 1.0, 3.0] {
+        // within a turn, and over the seam at its end
+        for (from, to) in [(3.0, 50.0), (50.0, turn + 9.0)] {
+            let at = |u: f64| [u + turns * turn, 7.0];
+            let trim = bezier(&[at(from), at(to)]);
+            let what = format!("{turns} turns, {from} to {to}");
+            assert!(radius(&trim, &round, 0.0, 1.0, 9.9), "{what}");
+            assert!(!radius(&trim, &round, 0.0, 1.0, 10.1), "{what}");
+            let on_it = turns == 0.0 && to < turn;
+            assert_eq!(radius(&trim, &open, 0.0, 1.0, 9.9), on_it, "{what}");
+        }
+    }
+}

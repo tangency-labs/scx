@@ -51,6 +51,11 @@
 //! its knot span's control points' (the strong convex hull property, exact: the points are
 //! read, not computed), so a trim ending on the top of the surface's knot range is enclosed.
 //!
+//! On a net that repeats along an axis ([`NurbsSurface::with_period`]) a piece past the domain
+//! is moved back by whole periods, in rounded intervals: the surface there is the same one, and
+//! a trim that runs on over the seam is the trim of one turn after another. A piece that holds
+//! the seam is halved until its range passes the knots by rounding only.
+//!
 //! **Rounding.** Every coefficient is computed in rounded interval arithmetic ([`Ivl`]): the
 //! net and a polynomial trim's control points enter exactly, the basis derivatives are
 //! rounded intervals, and so is every sum and product after them. A NaN or an infinite
@@ -484,6 +489,7 @@ fn sliver_within(
     let Some((ur, vr)) = piece_range(trim, span_t, taylor) else {
         return false;
     };
+    let [ur, vr] = [(ParamAxis::U, ur), (ParamAxis::V, vr)].map(|(a, x)| x - turns_off(net, a, x));
     let Some(jacobian) = jacobian_over(net, ur, vr) else {
         return false;
     };
@@ -652,6 +658,14 @@ fn piece_clears(
     let Some((ur, vr)) = piece_range(trim, span_t, (range(&cu), range(&cv))) else {
         return Some(false);
     };
+    // On its own turn of a net that repeats: the same points, moved in `u` or `v` alone.
+    let [du, dv] = [(ParamAxis::U, ur), (ParamAxis::V, vr)].map(|(a, x)| turns_off(net, a, x));
+    let (ur, vr) = (ur - du, vr - dv);
+    for (c, by) in [(&mut cu, du), (&mut cv, dv)] {
+        if let Some(c0) = c.first_mut() {
+            *c0 = *c0 - by;
+        }
+    }
     let us = spans_met(
         net.knots(ParamAxis::U),
         net.knot_vector(ParamAxis::U).degree(),
@@ -696,6 +710,20 @@ fn piece_range(trim: &NurbsCurve<2>, k: usize, taylor: (Ivl, Ivl)) -> Option<(Iv
         (lo <= hi).then_some(Ivl::new(lo, hi))
     };
     Some((shared(taylor.0, hu)?, shared(taylor.1, hv)?))
+}
+
+/// The whole periods from the net's own turn along `axis` to the one `x`'s middle lies on, in
+/// rounded intervals; 0 inside the domain, and where the net does not repeat along `axis`. A trim
+/// that runs on over the net's seam has its pieces past it read there, where the knots are.
+fn turns_off(net: &NurbsSurface<3>, axis: ParamAxis, x: Ivl) -> Ivl {
+    let d = net.knot_vector(axis).domain();
+    let m = 0.5 * (x.lo + x.hi);
+    match net.period(axis) {
+        Some(p) if m < d.min() || m > d.max() => {
+            Ivl::from(((m - d.min()) / p).floor()) * Ivl::from(p)
+        }
+        _ => Ivl::from(0.0),
+    }
 }
 
 /// The non-empty knot spans `k` (`U[k] < U[k+1]`, `p <= k < n`) that `x` meets; `None`
