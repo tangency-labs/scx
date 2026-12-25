@@ -9,7 +9,7 @@
 //! would take very many pieces where the two touch. An edge that runs along the track is found
 //! first. Such a track is on the face's rim, which belongs to the face.
 
-use scx_brep::{CellSides, Edge, EdgeId, EdgeShape, Face, UvSide};
+use scx_brep::{CellSides, Edge, EdgeId, EdgeShape, Entity, Face, UvSide};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -165,6 +165,31 @@ impl<'a> Trimmed<'a> {
                 Some(UvSide::Outside) => return Ok(Some(false)),
                 Some(UvSide::Near) | None => {}
             }
+        }
+        Ok(None)
+    }
+
+    /// The edge of the face `p` lies on, or the vertex, to `slack`. `None` inside the face.
+    pub(super) fn boundary_at(
+        &self,
+        p: Point3,
+        slack: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Entity>, BodyqError> {
+        work.charge(self.rims.len() as u64 / RIMS)?;
+        for r in &self.rims {
+            if r.bx.min_distance_to_point(p) > slack || r.distance(p, work)? > slack {
+                continue;
+            }
+            let near = |e: &Point3| !r.round && e.distance(p) <= slack;
+            let vertex = r.ends().iter().position(near);
+            let edge = self
+                .face
+                .uses()
+                .map(scx_brep::Use::edge)
+                .find(|e| e.id() == r.id);
+            let vertex = edge.zip(vertex).and_then(|(e, i)| e.ends().get(i).copied());
+            return Ok(Some(vertex.map_or(Entity::Edge(r.id), Entity::Vertex)));
         }
         Ok(None)
     }

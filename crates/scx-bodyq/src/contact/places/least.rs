@@ -16,6 +16,7 @@
 //! one [`Level`], a place known to its width. One too wide to be a place ends the hunt
 //! ([`Halt::Fine`]): the list is complete or there is none.
 
+use scx_algo::krawczyk::Invert;
 use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -530,34 +531,14 @@ fn put<const N: usize>(m: &mut [[f64; N]; N], i: usize, j: usize, x: f64) {
     }
 }
 
-/// The solution of `h x = g` for a positive or negative definite `h`.
-fn solve<const N: usize>(h: &[[f64; N]; N], g: &[f64; N]) -> Option<[f64; N]> {
-    let (mut m, mut x) = (*h, *g);
-    for k in 0..N {
-        let pivot = cell(&m, k, k);
-        if pivot == 0.0 || !pivot.is_finite() {
-            return None;
-        }
-        for i in (k + 1)..N {
-            let f = cell(&m, i, k) / pivot;
-            for j in k..N {
-                let e = cell(&m, i, j) - f * cell(&m, k, j);
-                put(&mut m, i, j, e);
-            }
-            let e = at(&x, i) - f * at(&x, k);
-            if let Some(xi) = x.get_mut(i) {
-                *xi = e;
-            }
-        }
-    }
-    for k in (0..N).rev() {
-        let done: f64 = ((k + 1)..N).map(|j| cell(&m, k, j) * at(&x, j)).sum();
-        let e = (at(&x, k) - done) / cell(&m, k, k);
-        if let Some(xk) = x.get_mut(k) {
-            *xk = e;
-        }
-    }
-    x.iter().all(|v| v.is_finite()).then_some(x)
+/// The solution of `h x = g` for a symmetric `h`.
+fn solve<const N: usize>(h: &[[f64; N]; N], g: &[f64; N]) -> Option<[f64; N]>
+where
+    [[f64; N]; N]: Invert,
+{
+    let inverse = h.inverse_of_columns()?;
+    let x = inverse.map(|row| row.iter().zip(g).map(|(a, b)| a * b).sum());
+    x.iter().all(|v: &f64| v.is_finite()).then_some(x)
 }
 
 /// Every least place of `field` over `over` that is no farther than `ask` says and in the faces of
@@ -687,7 +668,10 @@ fn hunt_in<const N: usize>(
     ask: Ask,
     room: &mut Room<'_, '_>,
     work: &mut Work<'_>,
-) -> Result<Vec<Low>, Halt> {
+) -> Result<Vec<Low>, Halt>
+where
+    [[f64; N]; N]: Invert,
+{
     let mut out = Vec::new();
     let mut levels: Vec<Level<N>> = Vec::new();
     let widest = LEVEL_MOST * ask.touch;
@@ -755,7 +739,10 @@ fn weigh<const N: usize>(
     ask: Ask,
     room: &mut Room<'_, '_>,
     work: &mut Work<'_>,
-) -> Result<Piece, Halt> {
+) -> Result<Piece, Halt>
+where
+    [[f64; N]; N]: Invert,
+{
     let signed = field.is_signed();
     let most = if signed {
         ask.most
@@ -878,7 +865,10 @@ fn newton<const N: usize>(
     sign: f64,
     touch: f64,
     work: &mut Work<'_>,
-) -> Result<Option<Low>, Halt> {
+) -> Result<Option<Low>, Halt>
+where
+    [[f64; N]; N]: Invert,
+{
     let mut p = y.map(Ivl::mid);
     let mut last = f64::INFINITY;
     for _ in 0..STEPS {

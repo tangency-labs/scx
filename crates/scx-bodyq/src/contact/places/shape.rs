@@ -230,10 +230,13 @@ impl Shape {
         }
     }
 
-    /// The part of `q` square to the unit axis `a`, its length, and the part along the axis.
+    /// The part of `q` square to the axis `a`, its length, and the part along the axis.
+    ///
+    /// The axis is unit to a few ulps only. Far along it that is much against a small part square to
+    /// it, whose direction is read, so the part along it is taken off by the axis's own length.
     fn split(q: Vec3<Ivl>, a: Vec3<Ivl>) -> (Vec3<Ivl>, Ivl, Ivl) {
         let h = q.dot(a);
-        let away = q - a * h;
+        let away = q - a * (h / a.norm_squared());
         (away, away.norm(), h)
     }
 

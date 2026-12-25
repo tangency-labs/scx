@@ -11,6 +11,7 @@
 
 use scx_brep::{Entity, Face};
 use scx_curve::{Circle, Curve, Line, ParamShift};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
@@ -333,7 +334,7 @@ impl Shape {
         }
         match near.bend {
             Some(b) => {
-                let n = b.n.map(Ivl::mid);
+                let n = self.squared_up(p, b.n.map(Ivl::mid));
                 Some(ShapeFoot {
                     s,
                     n: Some(n),
@@ -354,7 +355,54 @@ impl Shape {
             None => None,
         }
     }
+
+    /// The unit normal `n` at `p` with the part along the shape's axis it has by the form. Beside
+    /// an axis and far along it the rounding of the direction away from it lies along it too, and
+    /// the radius carries that to the foot.
+    fn squared_up(&self, p: Point3, n: Vec3) -> Vec3 {
+        let (a, up) = match *self {
+            Self::Ball { .. } | Self::Plane { .. } => return n,
+            Self::Rod { a, .. } => (a, 0.0),
+            Self::Cone { a, sin, .. } => (a, -sin),
+            Self::Ring { o, a, big, .. } => {
+                let q = p - o;
+                let h = q.dot(a);
+                let out = (q - a * h).length() - big;
+                (a, h / fmath::hypot(out, h))
+            }
+        };
+        let away = n - a * (n.dot(a) / a.length_squared());
+        let wide = (1.0 - up * up).max(0.0).sqrt();
+        match away.normalized() {
+            Some(e) => e.as_vec() * wide + a * up,
+            None => n,
+        }
+    }
 }
 
 /// How near a point is on a core, as a share of the coordinates.
 const SAME: f64 = 1024.0 * f64::EPSILON;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A point a hair beside the axis of a long cylinder has its foot at its own height, whichever
+    /// way the axis leans: its rounding over the length is as great as that hair.
+    #[test]
+    fn a_foot_far_along_an_axis_is_at_the_height_of_its_point() {
+        for (x, y) in [(0.0, 0.0), (0.3, -0.2), (-0.7, 0.45), (0.11, 0.93)] {
+            let a = Vec3::new(x, y, 1.0) / (x * x + y * y + 1.0_f64).sqrt();
+            let e = a.any_perp().as_vec();
+            let o = Point3::new(3.0, -7.0, 11.0);
+            let rod = Shape::Rod { o, a, r: 10.0 };
+            for by in [1e-9, 1e-10, 3e-11] {
+                let foot = rod.foot(o + a * 5000.0 + e * by).unwrap();
+                let v = foot.point - o;
+                let h = v.dot(a);
+                assert!((h - 5000.0).abs() < 1e-9, "{x} {y} {by}: {h}");
+                assert!(((v - a * h).length() - 10.0).abs() < 1e-9, "{x} {y} {by}");
+            }
+        }
+    }
+}

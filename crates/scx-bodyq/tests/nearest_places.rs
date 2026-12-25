@@ -1347,3 +1347,55 @@ fn settle(a: &Brep, b: &Brep, start: Point3) -> Option<[Point3; 2]> {
     }
     None
 }
+
+/// The edges of a body far from the origin are short against its coordinates. The gap of two blocks
+/// 2 apart is as narrow there, and its rate is that of the two faces and of no place farther off.
+#[test]
+fn a_gap_far_from_the_origin_is_as_narrow() {
+    let doc = Document::default();
+    for f in frames() {
+        for far in [0.0, 5e3, 1e5] {
+            let on = |z: f64| {
+                let o = at(&f, far, -0.7 * far, 0.3 * far + z);
+                Frame::new(o, way(&f, 0.0, 0.0, 1.0), way(&f, 1.0, 0.0, 0.0)).unwrap()
+            };
+            let a = block(&on(0.0), [mm(3.0), mm(4.0), mm(5.0)], &doc).unwrap();
+            // one corner over the first block's inside, so the area has an edge there
+            let b = block(&on(7.0), [mm(2.0), mm(1.0), mm(1.0)], &doc).unwrap();
+            let got = places(&a.body, &b.body, 4.0);
+            let gap = got.gap();
+            assert!(gap.width() < 1e-6, "{far}: {gap:?}");
+            assert!((gap.upper() - 2.0).abs() < 1e-6, "{far}: {gap:?}");
+            let up = SmallMotion::shifted(way(&f, 0.0, 0.0, 1.0));
+            let rate = got.rate(&up).unwrap();
+            for (r, want) in [(rate.along, 1.0), (rate.against, -1.0)] {
+                assert!(
+                    (r.lower() - want).abs() < 1e-6 && r.width() < 1e-6,
+                    "{far}: {rate:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A cone in a countersink of its own angle keeps one distance from the wall, 1 across the axis.
+/// The rims of the two stand over each other 2 apart, and from there the cone's wall leads nearer:
+/// they are no place, though the flat faces the rims bound have none nearer.
+#[test]
+fn rims_that_slide_nearer_along_the_next_face_are_no_place() {
+    let doc = Document::default();
+    let f = Frame::WORLD;
+    let seat = countersink(&f, [mm(1.0), mm(2.5)], mm(3.0), mm(3.5), &doc)
+        .unwrap()
+        .body;
+    let top = Frame::new(at(&f, 0.0, 0.0, 5.0), -Vec3::Z, Vec3::X).unwrap();
+    let plug = cone(&top, [mm(2.5), mm(1.0)], mm(3.0), &doc).unwrap().body;
+    for (a, b) in [(&seat, &plug), (&plug, &seat)] {
+        let got = places(a, b, 1.5);
+        let [one] = got.places() else {
+            panic!("{:?}", got.places());
+        };
+        assert!(matches!(one.spread, Spread::Area(_)), "{one:?}");
+        check_gap(one, 2.0 / 5.0_f64.sqrt());
+    }
+}

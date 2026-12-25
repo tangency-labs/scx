@@ -275,10 +275,9 @@ impl<'a> Side<'a> {
                 apex |= is_collapsed(u) && !smooth;
             }
             let Some(rim) = Rim::of(e) else { continue };
-            for t in [rim.from, rim.to] {
-                let off = rim.curve.point(t).distance(vertex.point());
-                if e.ends().contains(&vertex.id()) && off < scale(&rim.bx) * 1e-3 {
-                    stray = stray.max(off);
+            for (t, end) in [rim.from, rim.to].into_iter().zip(e.ends()) {
+                if end == vertex.id() {
+                    stray = stray.max(rim.curve.point(t).distance(vertex.point()));
                 }
             }
             if !self.is_seam(e) {
@@ -1650,11 +1649,24 @@ impl<'a> Pair<'_, 'a> {
         Ok(out)
     }
 
-    /// Whether the points of a find on an edge or a vertex slide nearer along the faces beside it.
+    /// The side a point of a find lies on for [`Self::falls`]: the edge or the vertex where it lies on
+    /// the boundary of the patch's face, as the faces beside it go on from there.
+    fn stand_at(&self, side: usize, point: Point3, work: &mut Work<'_>) -> Result<Stand<'a>, Halt> {
+        let stand = self.stand(side, point);
+        let patch = if side == 0 { &*self.a } else { &*self.b };
+        let Ground::Face(face) = &patch.ground else {
+            return Ok(stand);
+        };
+        let entity = face.boundary_at(point, self.sizes.slack, work)?;
+        Ok(Stand {
+            entity: entity.unwrap_or(stand.entity),
+            ..stand
+        })
+    }
+
+    /// Whether the points of a find slide nearer along the faces beside the edge or the vertex they
+    /// lie on.
     fn falls(&mut self, f: &Find, work: &mut Work<'_>) -> Result<bool, Halt> {
-        if matches!(f.on, [Entity::Face(_), Entity::Face(_)]) {
-            return Ok(false);
-        }
         let mut at = Vec::new();
         match &f.form {
             Form::Pair | Form::Area(_) => at.push(f.witness),
@@ -1678,7 +1690,10 @@ impl<'a> Pair<'_, 'a> {
                 }
             };
             let Some(n) = n else { continue };
-            let (a, b) = (self.stand(0, p), self.stand(1, q));
+            let (a, b) = (self.stand_at(0, p, work)?, self.stand_at(1, q, work)?);
+            if matches!([a.entity, b.entity], [Entity::Face(_), Entity::Face(_)]) {
+                continue;
+            }
             let off = self.a.stray + self.b.stray + self.sizes.slack;
             let touch = self.sizes.touch;
             if slide(Some(&a), Some(&b), n, [d, off], touch, work)? == Slide::Falls {
