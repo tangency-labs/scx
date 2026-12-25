@@ -4335,3 +4335,103 @@ fn a_chart_curve_round_the_axis_moves_a_period_with_its_proof() {
         assert!(matches!(r.basis, Basis::Certified(_)), "{m:?}: {r:?}");
     }
 }
+
+/// t2's 1297W: a rational line across `v = 0` whose stored numerators are `1.5 * 2^45` either way, moved
+/// a turn along `u`. Its `v` is not moved, and is the same numbers after: a product made again from
+/// the divided point is a rounding larger, 0.0046 mm where the two cancel.
+#[test]
+fn a_coordinate_not_moved_keeps_its_stored_numbers() {
+    let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap());
+    let h = 1.5 * fmath::powi(2.0, 45);
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let weights = vec![0.71, 1.0];
+    let c = NurbsCurve::from_homogeneous(knots, vec![[0.0, h], [1.0, -h]], weights).unwrap();
+    let periods = [s.domain().u.period(), s.domain().v.period()];
+    let c = Curve2::Nurbs(Arc::new(c));
+    assert_eq!(c.point(0.5).y, 0.0);
+    for m in [[1.0, 0.0], [-3.0, 0.0]] {
+        let now = shifted(&c, m, periods).unwrap();
+        assert_eq!(now.point(0.5).y, 0.0, "{m:?}");
+        for bound in [None, Some(proved(1e-9))] {
+            let (r, [far, _]) = moved_on(&s, &c, span(0.0, 1.0), m, bound).unwrap();
+            let had = bound.map_or(0.0, |b| b.acc.length().mm());
+            let grown = r.map_or(0.0, |r| r.acc.length().mm()) - had;
+            assert!(
+                grown.max(1e-13) >= far,
+                "{m:?} {bound:?}: {grown:e} for {far:e}"
+            );
+        }
+    }
+}
+
+/// t2's 1297W: a pcurve that turns about its own angle moves by a period of the surface only where its
+/// chart's turn is that period. An angle's line and wave of turn 1 on a cylinder whose turn is
+/// `4 pi`, and the chart curve of a cylinder half as large, are not moved, whatever they record; along
+/// the axis, which has no period, nothing moves.
+#[test]
+fn a_chart_with_another_turn_is_not_moved() {
+    let post =
+        |r: f64| Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(r), Sense::Forward).unwrap());
+    let s = post(2.0);
+    let period = s.domain().u.period().unwrap();
+    let lines = |arcs: Arcs| {
+        let line = AngleLine2::new(arcs, AngleAxis::U, 0.0, Sense::Forward, 0.2, 0.7).unwrap();
+        let wave = scx_curve::AngleWave2::new(arcs, 0.0, Sense::Forward, 0.2, 0.5, 0.1).unwrap();
+        [Curve2::AngleLine(line), Curve2::AngleWave(wave)]
+    };
+    let rim = |r: f64| {
+        let circle = Curve::Circle(Circle::new(Frame::WORLD, mm(r), Sense::Forward).unwrap());
+        let ends = [Point2::new(0.0, 0.0), Point2::new(r, 0.0)];
+        let c = OnChart::new(circle, post(r).chart().unwrap(), span(0.0, 1.0), ends);
+        Curve2::OnChart(Arc::new(c.unwrap()))
+    };
+    let over = span(0.0, 1.0);
+    let other = [lines(Arcs::turn(1.0)).to_vec(), vec![rim(1.0)]].concat();
+    let own = [lines(Arcs::turn(period)).to_vec(), vec![rim(2.0)]].concat();
+    for bound in [None, Some(proved(1e-9))] {
+        for c in &other {
+            for m in [[1.0, 0.0], [-1.0, 0.0]] {
+                assert_eq!(moved_on(&s, c, over, m, bound), None, "{c:?} {m:?}");
+            }
+        }
+        for c in &own {
+            let (r, [far, _]) = moved_on(&s, c, over, [1.0, 0.0], bound).unwrap();
+            assert!(far < 1e-13, "{c:?}: {far:e}");
+            assert_eq!(r.is_some(), bound.is_some(), "{c:?}");
+        }
+        for c in other.iter().chain(&own) {
+            let (r, [far, _]) = moved_on(&s, c, over, [0.0, 1.0], bound).unwrap();
+            assert_eq!((r, far), (bound, 0.0), "{c:?}");
+        }
+    }
+}
+
+/// A hyperbola's row, its own parameter along `v` and its other coordinate the turn: that one moves
+/// as a line's does, near by to a rounding and from `2^50` with what it lost recorded. Its own
+/// parameter has no period and no move.
+#[test]
+fn a_boost_line_moves_its_turn_and_not_its_own_parameter() {
+    let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap());
+    let boosts = scx_curve::Boosts::new(0.0, 1.0, 2).unwrap();
+    let row = |axis, start: f64, other: f64| {
+        let c = scx_curve::BoostLine2::new(boosts, axis, start, Sense::Forward, other, 1.0);
+        Curve2::BoostLine(c.unwrap())
+    };
+    let h = fmath::powi(2.0, 50);
+    let near = row(AngleAxis::V, 0.0, 0.5);
+    let far_off = row(AngleAxis::V, h, h);
+    for m in [[1.0, 0.0], [-1.0, 0.0]] {
+        let over = span(0.0, 1.0);
+        assert_eq!(moved_on(&s, &near, over, m, None).unwrap().0, None);
+        let (r, [far, _]) = moved_on(&s, &near, over, m, Some(proved(1e-9))).unwrap();
+        let grown = r.unwrap().acc.length().mm() - 1e-9;
+        assert!((far..1e-12).contains(&grown), "{m:?}: {grown:e}, {far:e}");
+        for bound in [None, Some(proved(1e-9))] {
+            let (r, [far, _]) = moved_on(&s, &far_off, span(-h, 1.0 - h), m, bound).unwrap();
+            assert!(far > 0.02, "{m:?}: moved by {far:e}");
+            assert!(r.unwrap().acc.length().mm() >= far, "{m:?}: {far:e}");
+        }
+        let own = row(AngleAxis::U, 0.0, 0.5);
+        assert_eq!(moved_on(&s, &own, over, m, Some(proved(1e-9))), None);
+    }
+}

@@ -4082,10 +4082,13 @@ fn whole(gap: Vec2, periods: [Option<f64>; 2]) -> [f64; 2] {
 }
 
 /// `pc` moved by `m[i]` whole periods along u and v; `None` for a kind that has no exact
-/// move here (one `pcurve_of` gives only on a plane, which has no period). A NURBS
-/// pcurve (a fitted one) moves its control points, exact up to their rounding.
+/// move here (one `pcurve_of` gives only on a plane, which has no period), and for an angle or a
+/// chart's curve whose own turn is not the period ([`one_turn`]). A direction with no period does
+/// not move. A NURBS pcurve (a fitted one) moves its stored points, exact up to their rounding, and
+/// not at all in a direction it is not moved along.
 pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2> {
     let tau = core::f64::consts::TAU;
+    let m = turns_of(m, periods);
     let d = Vec2::new(
         m[0] * periods[0].unwrap_or(0.0),
         m[1] * periods[1].unwrap_or(0.0),
@@ -4114,10 +4117,11 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
         }
         Curve2::AngleLine(a) => {
             // The angle moves by whole turns, the other coordinate by the period itself.
-            let (turns, other) = match a.axis() {
-                AngleAxis::U => (m[0], d.y),
-                AngleAxis::V => (m[1], d.x),
+            let (turns, period, other) = match a.axis() {
+                AngleAxis::U => (m[0], periods[0], d.y),
+                AngleAxis::V => (m[1], periods[1], d.x),
             };
+            one_turn(turns, turn_of(a.arcs()), period)?;
             AngleLine2::new(
                 a.arcs(),
                 a.axis(),
@@ -4150,6 +4154,7 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
             .map(Curve2::BoostLine)
         }
         Curve2::AngleWave(w) => {
+            one_turn(m[0], turn_of(w.arcs()), periods[0])?;
             let (c, s) = w.amplitudes();
             AngleWave2::new(
                 w.arcs(),
@@ -4162,8 +4167,22 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
             .ok()
             .map(Curve2::AngleWave)
         }
-        // The chart's periods are the surface's.
-        Curve2::OnChart(o) => o.shifted(m).ok().map(Curve2::from),
+        Curve2::OnChart(o) => {
+            let own = o.chart().periods();
+            one_turn(m[0], own[0], periods[0])?;
+            one_turn(m[1], own[1], periods[1])?;
+            o.shifted(m).ok().map(Curve2::from)
+        }
+        // The curve is its weighted points over its weights: those are moved, since a product made
+        // again from a divided point need not be the one that was stored.
+        Curve2::Nurbs(n) if let Some((q, w)) = n.weighted_points().zip(n.weights()) => {
+            let on = |q: f64, w: f64, d: f64| if d == 0.0 { q } else { q + d * w };
+            let points = q.iter().zip(w);
+            let points = points.map(|(&[x, y], &w)| [on(x, w, d.x), on(y, w, d.y)]);
+            NurbsCurve::from_homogeneous(n.knot_vector().clone(), points.collect(), w.to_vec())
+                .ok()
+                .map(|c| Curve2::Nurbs(Arc::new(c)))
+        }
         Curve2::Nurbs(n) => {
             let points = n
                 .points()
@@ -4782,6 +4801,30 @@ fn nearest_first(loops: &mut [ExactLoop], domain: &UvDomain) -> Result<(), Pcurv
     Ok(())
 }
 
+/// `m` turns along u and v, none in a direction with no period.
+fn turns_of(m: [f64; 2], periods: [Option<f64>; 2]) -> [f64; 2] {
+    let of = |m: f64, p: Option<f64>| p.map_or(0.0, |_| m);
+    [of(m[0], periods[0]), of(m[1], periods[1])]
+}
+
+/// How far a whole turn of the angle moves the parameter of `arcs`; `None` where it does not go round.
+fn turn_of(arcs: Arcs) -> Option<f64> {
+    arcs.is_turn().then(|| arcs.length())
+}
+
+/// How far (at most) `m` turns of a pcurve's own chart, each `own` long, fall from `m` of the
+/// surface's `period`. A pcurve turned about its own angle lands on the surface's next copy only
+/// where the two are one length: `None` where they differ by more than their rounding, or one is
+/// missing, and nothing is moved so.
+fn one_turn(m: f64, own: Option<f64>, period: Option<f64>) -> Option<f64> {
+    if m == 0.0 {
+        return Some(0.0);
+    }
+    let (own, period) = own.zip(period)?;
+    let apart = Ivl::from(own).sub_ulp(Ivl::from(period)).mag();
+    (apart <= READ * period.abs()).then(|| Ivl::from(apart).mul_ulp(Ivl::from(m.abs())).hi)
+}
+
 /// A use's image on `surface` moved by `m` whole periods along u and v, as [`placed`] moves
 /// a loop after the first (a direction with no period does not move). `None` for a pcurve
 /// whose kind has no exact move by a period.
@@ -4868,7 +4911,7 @@ impl Along {
         )
     }
 
-    /// `off` and what both images are read to; a direction that does not move is read as it was.
+    /// `off` and what both images are read to; a direction with the same numbers is read as it was.
     fn by(&self) -> f64 {
         if self.off == 0.0 {
             return 0.0;
@@ -4891,8 +4934,12 @@ impl Shift {
             m[1] * periods[1].unwrap_or(0.0),
         ];
         let tau = core::f64::consts::TAU;
+        let m = turns_of(m, periods);
         // (how far `b` is from `a + d`, `d` itself a product rounded once; the larger of the two)
         let one = |a: f64, b: f64, d: f64| {
+            if d == 0.0 && a == b {
+                return (0.0, a.abs());
+            }
             let off = Ivl::from(b).sub_ulp(Ivl::from(a)).sub_ulp(Ivl::from(d));
             let d = Ivl::from(d.abs()).mul_ulp(Ivl::from(f64::EPSILON));
             (Ivl::from(off.mag()).add_ulp(d).hi, a.abs().max(b.abs()))
@@ -4924,14 +4971,15 @@ impl Shift {
             }
             (Curve2::Nurbs(a), Curve2::Nurbs(b)) => spline_shift(a, b, [dx, dy])?,
             (Curve2::AngleLine(a), Curve2::AngleLine(b)) => {
-                let (own, other, turns) = match a.axis() {
-                    AngleAxis::U => (dx, dy, m[0]),
-                    AngleAxis::V => (dy, dx, m[1]),
+                let (own, other, turns, period) = match a.axis() {
+                    AngleAxis::U => (dx, dy, m[0], periods[0]),
+                    AngleAxis::V => (dy, dx, m[1], periods[1]),
                 };
                 let own = if a.arcs().is_mobius() {
                     one(a.offset(), b.offset(), own)
                 } else {
-                    on_arcs(a.arcs(), one(a.start(), b.start(), turns * tau))
+                    let apart = one_turn(turns, turn_of(a.arcs()), period)?;
+                    on_arcs(a.arcs(), one(a.start(), b.start(), turns * tau), apart)
                 };
                 turned(a.axis(), own, one(a.other(), b.other(), other))
             }
@@ -4944,22 +4992,35 @@ impl Shift {
                 turned(a.axis(), (0.0, 0.0), one(a.other(), b.other(), other))
             }
             (Curve2::AngleWave(a), Curve2::AngleWave(b)) => [
-                on_arcs(a.arcs(), one(a.start(), b.start(), m[0] * tau)),
+                on_arcs(
+                    a.arcs(),
+                    one(a.start(), b.start(), m[0] * tau),
+                    one_turn(m[0], turn_of(a.arcs()), periods[0])?,
+                ),
                 one(a.mean(), b.mean(), dy),
             ],
             // no sum is stored: each point is the chart's own angle and the turns it lies on
-            (Curve2::OnChart(_), Curve2::OnChart(_)) => [one(0.0, dx, dx), one(0.0, dy, dy)],
+            (Curve2::OnChart(a), Curve2::OnChart(_)) => {
+                let own = a.chart().periods();
+                let of = |d: f64, apart: f64| {
+                    let (off, from) = one(0.0, d, d);
+                    (Ivl::from(off).add_ulp(Ivl::from(apart)).hi, from)
+                };
+                [
+                    of(dx, one_turn(m[0], own[0], periods[0])?),
+                    of(dy, one_turn(m[1], own[1], periods[1])?),
+                ]
+            }
             _ => return None,
         };
         let images = image_of(was, over).zip(image_of(now, over));
         Self::new(off, [dx, dy], images.map(|(a, b)| [a, b]))
     }
 
-    /// The shift from each coordinate's miss and largest number, with nothing in a direction that
-    /// does not move.
+    /// The shift from each coordinate's miss and largest number, asked in a direction that does not
+    /// move too: what is stored there may have been rounded again.
     fn new(of: [(f64, f64); 2], d: [f64; 2], images: Option<[[Ivl; 2]; 2]>) -> Option<Self> {
         let along = |(off, from): (f64, f64), step: f64, images| {
-            let (off, from) = if step == 0.0 { (0.0, 0.0) } else { (off, from) };
             (off.is_finite() && from.is_finite()).then_some(Along {
                 off,
                 from,
@@ -5032,6 +5093,9 @@ fn spline_shift(was: &NurbsCurve<2>, now: &NurbsCurve<2>, d: [f64; 2]) -> Option
         c.weighted_points().unwrap_or_else(|| c.points())
     }
     let one = |(off, from): (f64, f64), a: f64, b: f64, w: f64, d: f64| {
+        if d == 0.0 && a == b {
+            return (off, from.max(round_up(a.abs() / w)));
+        }
         let step = Ivl::from(b).sub_ulp(Ivl::from(a));
         let miss = step.sub_ulp(Ivl::from(d).mul_ulp(Ivl::from(w)));
         let miss = Ivl::from(miss.mag()).div_ulp(Ivl::from(w));
@@ -5053,11 +5117,12 @@ fn spline_shift(was: &NurbsCurve<2>, now: &NurbsCurve<2>, d: [f64; 2]) -> Option
 
 /// An angle's miss and largest number, in the parameter of quarter `arcs`: the angle turns by at most
 /// [`Arcs::rates_most`] at an arc's middle, and slower by `1 + tan^2(pi / 8)`, under 1.172, at its ends.
-fn on_arcs(arcs: Arcs, (off, from): (f64, f64)) -> (f64, f64) {
+/// `apart` is what its turns miss the surface's by, in the parameter already ([`one_turn`]).
+fn on_arcs(arcs: Arcs, (off, from): (f64, f64), apart: f64) -> (f64, f64) {
     let [most, _] = arcs.rates_most();
     let slowest = Ivl::from(1.25).div_ulp(Ivl::from(most));
     let on = |x: f64| slowest.mul_ulp(Ivl::from(x)).hi;
-    (on(off), on(from))
+    (Ivl::from(on(off)).add_ulp(Ivl::from(apart)).hi, on(from))
 }
 
 /// `geom` moved by `m` whole `periods` along u and v.
