@@ -866,9 +866,11 @@ pub enum EdgeOverflow {
     /// spindle torus's apple band, row `PF6105`; the pin's `fillet_outline` takes only the
     /// ring), the edge is kept and the round ends on the body's outline. Where it does not,
     /// the round rolls past the edge as under [`EdgeOverflow::RollPast`] and the edge is gone:
-    /// a preference, not a promise. On an open circular arc rolled past so, the pick is named
-    /// by a [`NotHonoured::EdgeRolledPast`](scx_brep::op::NotHonoured::EdgeRolledPast) warning
-    /// and its faces are [`MadeBlend::Rolled`](crate::MadeBlend::Rolled) (row `PF5959`). The
+    /// a preference, not a promise. The pick is then named by a
+    /// [`NotHonoured::EdgeRolledPast`](scx_brep::op::NotHonoured::EdgeRolledPast) warning, whatever route
+    /// built the blend (rows `PF5959`, `PF9129`, `PF9256`): read along a straight edge between planes, or
+    /// nets, and an arc or circle between a plane square to its axis and a cylinder about it. Between end faces that are hollow (bites cut into the ends of the
+    /// narrow face) the edge is kept as between planes, and they cut the round (row `PF9129`). The
     /// spindle boundary (on the bitten disc of `tests/circle_bite.rs`, `r 25.27864045`) is a
     /// change of the torus's form only: the kept round holds on both sides of it (row
     /// `PF6105`, superseding `PF5959`'s switch there).

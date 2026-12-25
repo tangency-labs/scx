@@ -167888,3 +167888,25 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+## PF9129 and PF9256 as built (2026-12-25): a round keeps its far edge between curved ends, and one rolled past always says so
+
+A round wider than the side beside it, asked to keep that side's far edge (`EdgeOverflow::KeepEdges`, the default), rolled past it and said
+nothing where the edge's ends are curved (row PF9129) or where a side goes on past the edge's end (row PF9256).
+
+- `outline/open_ends.rs`: the kept round's strip runs on past an end that is a hollow plane, cylinder or ball (read in a net too) facing out along the
+  edge, into clear air, and the end face cuts it. An end that bulges, one that turns out past the edge, and a strip another face stands in are left to
+  the other routes.
+- A slab 30 by 40 by 10, bites of radius 10 along the side's normal at both ends, round of 12: 614.188, the ball's section integrated over the slab's
+  width at each height. Rolled past, as before, it took 649.212.
+- `outline::feet_passed`, one place after the route is chosen, reads every round's far edges. A round asked to keep one and
+  taken past it carries `NotHonoured::EdgeRolledPast`. Keeping stays a preference, never a refusal; `RollPast` says nothing.
+- `used_up` does not take a top whole for a round asked to keep an edge the top reaches.
+- An edge 10 long, a top 10 wide, 20 high, round of 11, asked to keep: the side in line with the edge past its end (arc of 30, or straight), and the arc
+  turned in by 5 degrees, give 259.516519 with the warning. That arc on planes gave 410.946156 before, with no warning. Asked to roll past, planes
+  still give 410.946156 there and nets 259.516519: not cured here.
+- Rolled past with the warning, not kept: two upright bites on planes (kept on nets), ball bites as nets (kept on stored balls), and bores that lean.
+- Test change: `cylinder_end_overflow`'s two rounds past a cylindrical end held the pin's rolled-past volumes under the default; they ask for `RollPast`
+  now, those volumes unchanged, and hold the kept ones beside them (4969.920628 for 4939.110365, 6065.052929 for 6004.704404 at 12, each the closed form
+  of the kept section). Past a conical end the round still rolls past, with the warning. `consumed` and `sc_corner_rounds`: a round wider than both its
+  faces says that it rolls past. New in `kept_far_edge.rs`: bitten ends, leaning bores, a side that goes on.

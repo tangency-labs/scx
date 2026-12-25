@@ -1469,3 +1469,183 @@ fn kept_section(r: f64) -> f64 {
     let under = 0.5 * (r * r * (core::f64::consts::FRAC_PI_2 - fmath::asin(off / r)) - off * level);
     10.0 * level - under
 }
+
+/// The slab 30 x 40 x 10, its side `x = 30` cut into at its ends by through bites of radius 10.
+fn bitten_slab(bites: &[([f64; 3], [f64; 3])]) -> Brep {
+    let slab = block([0.0, -20.0, 0.0], [30.0, 40.0, 10.0]);
+    bites.iter().fold(slab, |b, (at, along)| {
+        cut(&b, &cylinder(*at, *along, 10.0, 60.0))
+    })
+}
+
+/// `b` with `e` rounded by `r` under `law` and `proofs`: what that takes and whether it says that
+/// `e` rolls past, once sound.
+fn law_round(
+    b: &Brep,
+    e: EdgeId,
+    r: f64,
+    law: EdgeOverflow,
+    proofs: Proofs,
+) -> Result<(f64, bool), String> {
+    let ask = [BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    let options = BlendOptions {
+        edge_overflow: law,
+        ..BlendOptions::default()
+    };
+    let settings = Settings::new().with_proofs(proofs);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = blend_with(b, &ask, &options, cx).map_err(|e| format!("refused: {e:.260}"))?;
+    crate::sc::sound("a round past its face", &made.done.body);
+    let past = said(&made)
+        .0
+        .contains(&(Entity::Edge(e), NotHonoured::EdgeRolledPast));
+    Ok((vol(b) - vol(&made.done.body), past))
+}
+
+/// How far in from the edge the arc of a round of `r` stands, `t` down a face 10 wide that it is wider
+/// than: kept on the face's far edge, or rolled past it.
+fn arc_in(r: f64, kept: bool, t: f64) -> f64 {
+    let foot = if kept {
+        (r * r - (r - 10.0) * (r - 10.0)).sqrt()
+    } else {
+        r
+    };
+    foot - (r * r - (r - t) * (r - t)).max(0.0).sqrt()
+}
+
+/// That arc's reach over the whole face times `width` there (by `t = u^2`, smooth where it starts).
+fn arc_over(r: f64, kept: bool, width: &dyn Fn(f64) -> f64) -> f64 {
+    integral(0.0, 10.0_f64.sqrt(), |u| {
+        2.0 * u * arc_in(r, kept, u * u) * width(u * u)
+    })
+}
+
+/// A round wider than the side of a slab whose ends are hollow bites: the edge below is kept, the ball
+/// resting on the top and passing through it, and the bites cut the round. What it takes is the section
+/// times the slab's width at each height (bites along the side's normal) or depth (an upright one).
+/// Asked to roll past, the round takes its nominal section. Neither says anything. As planes and as
+/// nets. Row PF9129: the edge was rolled past, and nothing said so.
+#[test]
+fn a_round_between_bitten_ends_keeps_the_far_edge() {
+    type Truth<'a> = &'a dyn Fn(f64, bool) -> f64;
+    let bite = |y: f64, z: f64| ([-1.0, y, z], [1.0, 0.0, 0.0]);
+    let chord = |h: f64| (100.0 - h * h).sqrt();
+    // beside one upright bite: the slab's whole width less the bite's at the depth `10 sin t`
+    let beside = |r: f64, kept: bool| {
+        let foot = arc_in(r, kept, 0.0);
+        let down = |d: f64| (r - (r * r - (foot - d) * (foot - d)).max(0.0).sqrt()).min(10.0);
+        arc_over(r, kept, &|_| 40.0)
+            - integral(0.0, 0.5 * PI, |t| {
+                100.0 * fmath::cos(t) * fmath::cos(t) * down(10.0 * fmath::sin(t))
+            })
+    };
+    let one = |r: f64, kept: bool| arc_over(r, kept, &|t| 40.0 - chord(5.0 - t));
+    let two = |r: f64, kept: bool| arc_over(r, kept, &|t| 40.0 - 2.0 * chord(5.0 - t));
+    let parts: [(&str, Brep, Truth<'_>); 3] = [
+        ("one bite", bitten_slab(&[bite(20.0, 5.0)]), &one),
+        (
+            "two bites",
+            bitten_slab(&[bite(20.0, 5.0), bite(-20.0, 5.0)]),
+            &two,
+        ),
+        (
+            "an upright bite",
+            bitten_slab(&[([30.0, 20.0, -1.0], [0.0, 0.0, 1.0])]),
+            &beside,
+        ),
+    ];
+    let mut cases = Cases::default();
+    for (what, b, truth) in parts {
+        let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        for (form, b) in [("planes", &b), ("nets", &nets)] {
+            let e = edge_at(b, [30.0, 0.0, 10.0]);
+            for (law, proofs) in [
+                (EdgeOverflow::KeepEdges, Proofs::Sample),
+                (EdgeOverflow::KeepEdges, Proofs::Prove),
+                (EdgeOverflow::RollPast, Proofs::Sample),
+            ] {
+                let want = truth(12.0, law == EdgeOverflow::KeepEdges);
+                let line = law_round(b, e, 12.0, law, proofs).and_then(|(took, past)| {
+                    let line = format!("took {took}, wanted {want}, rolled past {past}");
+                    if (took - want).abs() < 1e-5 && !past {
+                        Ok(line)
+                    } else {
+                        Err(line)
+                    }
+                });
+                cases.say(&format!("{what}, {form}, {law:?}, {proofs:?}"), line);
+            }
+        }
+    }
+    cases.done();
+}
+
+/// Where the far edge is not kept the round says that it rolls past it, whatever route built it: here
+/// between bores that lean into the slab. Asked to roll past it takes the same and says nothing, and
+/// short of the far edge there is nothing to say. Row PF9129.
+#[test]
+fn a_round_that_does_not_keep_the_far_edge_says_so() {
+    let slab = block([0.0, -20.0, 0.0], [30.0, 40.0, 10.0]);
+    let lean = [0.4, 0.0, 0.84_f64.sqrt()];
+    let b = [20.0, -20.0].iter().fold(slab, |b, y| {
+        cut(&b, &cylinder([26.0, *y, -4.0], lean, 9.0, 40.0))
+    });
+    let e = edge_at(&b, [30.0, 0.0, 10.0]);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let round = |r, law| law_round(&b, e, r, law, proofs).unwrap();
+        let (kept, said) = round(12.0, EdgeOverflow::KeepEdges);
+        let (rolled, unasked) = round(12.0, EdgeOverflow::RollPast);
+        assert!((kept - rolled).abs() < 1e-9, "{proofs:?}: {kept} {rolled}");
+        assert!(said && !unasked, "{proofs:?}: {said} {unasked}");
+        assert!(!round(9.0, EdgeOverflow::KeepEdges).1, "{proofs:?}");
+    }
+}
+
+/// A round of 11 on an edge 10 long of a top 10 wide, where the side goes on past the edge's end in
+/// line with it, straight or as an arc of 30: it rolls past the top's far edge, ending square at the
+/// edge's end, and says so. Asked to roll past it is the same round and says nothing. Row PF9256: it said
+/// nothing in either case.
+#[test]
+fn a_round_beside_a_side_that_goes_on_says_it_rolls_past() {
+    let far = [30.0 * fmath::cos(0.2) - 30.0, 10.0 + 30.0 * fmath::sin(0.2)];
+    let straight = [0.0, 16.0];
+    let want = arc_over(11.0, false, &|_| 10.0);
+    let mut cases = Cases::default();
+    for (what, to, side) in [
+        ("arc", far, crate::sc::arc([-30.0, 10.0], 30.0, 0.2, -0.2)),
+        ("straight", straight, crate::sc::line(straight, [0.0, 10.0])),
+    ] {
+        let line = crate::sc::line;
+        let outline = vec![
+            line([0.0, 0.0], [10.0, 0.0]),
+            line([10.0, 0.0], [10.0, to[1]]),
+            line([10.0, to[1]], to),
+            side,
+            line([0.0, 10.0], [0.0, 0.0]),
+        ];
+        let b = crate::sc::extrude_xy(outline, Vec::new(), 0.0, 20.0);
+        let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        for (form, b) in [("planes", &b), ("nets", &nets)] {
+            let e = edge_at(b, [0.0, 5.0, 20.0]);
+            for law in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let said = law_round(b, e, 11.0, law, proofs).and_then(|(took, past)| {
+                        let said = format!("took {took}, wanted {want}, rolled past {past}");
+                        if (took - want).abs() < 1e-5 && past == (law == EdgeOverflow::KeepEdges) {
+                            Ok(said)
+                        } else {
+                            Err(said)
+                        }
+                    });
+                    cases.say(&format!("{what}, {form}, {law:?}, {proofs:?}"), said);
+                }
+            }
+        }
+    }
+    cases.done();
+}

@@ -278,7 +278,7 @@ fn normal_at(body: &Brep, f: FaceId, v: VertexId) -> Option<Vec3> {
 }
 
 /// [`normal_at`], away from the solid.
-fn outward_at(body: &Brep, f: FaceId, v: VertexId) -> Option<Vec3> {
+pub(crate) fn outward_at(body: &Brep, f: FaceId, v: VertexId) -> Option<Vec3> {
     if is_plane(body, f) {
         return outward(body, f);
     }

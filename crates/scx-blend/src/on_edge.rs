@@ -377,6 +377,9 @@ pub(crate) struct Touch {
     /// (row `PF2305`). And a line edge's length along z.
     pub(crate) ends: Vec<FaceId>,
     pub(crate) length: f64,
+    /// A line edge between curved end faces: the run along z, past both, that the region is swept
+    /// over uncut ([`crate::outline`], row `PF9129`).
+    pub(crate) run: Option<[f64; 2]>,
     /// Line edges: the end faces not square to the edge, which cut the strip's region
     /// (module docs: **Ends**), each with its end's place along the edge from the strip's
     /// start (0 or `length`); empty where both are planes square to it.
@@ -1392,6 +1395,7 @@ fn taken(
         over,
         ends,
         length,
+        run: None,
         cuts,
         reach,
         past,

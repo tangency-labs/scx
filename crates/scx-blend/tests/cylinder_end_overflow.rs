@@ -11,10 +11,10 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, Size, blend_with};
 use scx_bodyq::closest_to_point;
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -98,21 +98,39 @@ fn block_less_cylinder(size: [f64; 3], axis: [f64; 2], radius: f64) -> Brep {
         .body
 }
 
-/// Rounds edge `at` of `body` by `r`: one solid, its volume `want` to 1e-10 relative.
-fn rounds_to(body: &Brep, at: [f64; 3], r: f64, want: f64) -> Result<(), String> {
+/// Rounds edge `at` of `body` by `r` under `overflow`: one solid, its volume `want` to 1e-10 relative,
+/// and by `past` the warning that it goes past the edge it was asked to keep.
+fn rounds_to(
+    body: &Brep,
+    overflow: EdgeOverflow,
+    at: [f64; 3],
+    r: f64,
+    want: f64,
+    past: bool,
+) -> Result<(), String> {
     let ask = BlendAsk {
         edges: vec![edge_at(body, at)],
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     };
-    let made = with_cx(|cx| blend(body, &[ask], cx))
+    let opts = BlendOptions {
+        edge_overflow: overflow,
+        ..BlendOptions::default()
+    };
+    let made = with_cx(|cx| blend_with(body, &[ask], &opts, cx))
         .map_err(|e| format!("r {r}: {e:?}"))?
-        .done
-        .body;
+        .done;
+    let rolled = WarningKind::PickNotHonoured {
+        why: NotHonoured::EdgeRolledPast,
+    };
+    let said = made.report.warnings.iter().any(|w| w.kind == rolled);
+    let made = made.body;
     let class = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap().class);
     let got = vol(&made);
-    if class != Class::Solid || (got - want).abs() > 1e-10 * want {
-        return Err(format!("r {r}: {class:?}, volume {got}, want {want}"));
+    if class != Class::Solid || (got - want).abs() > 1e-10 * want || said != past {
+        return Err(format!(
+            "r {r}, {overflow:?}: {class:?}, volume {got}, want {want}, said past {said}"
+        ));
     }
     Ok(())
 }
@@ -134,17 +152,24 @@ fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
 /// its far edge x = 0 (a cliff overflow) and reaches the cylindrical end. The box less the
 /// cylinder's cut less the round's corner section (`r - sqrt(r^2 - (x - 10 + r)^2)` high at
 /// x, from x = 0 past r = 10) along y from 0 to the cylinder, `y = 30 - sqrt(144 - (x - 5)^2)`.
+/// Asked to keep the far edge (row PF9129), the round touches the side x = 10 and passes through that
+/// edge: the same arc `r - sqrt(r^2 - (r - 10)^2)` higher.
 #[test]
 fn an_overflow_past_a_cylindrical_end_is_cut_by_the_cylinder_continued() {
     let end_at = |x: f64| 30.0 - (144.0 - (x - 5.0) * (x - 5.0)).sqrt();
-    let want = |r: f64| {
+    let want = |r: f64, kept: bool| {
         let n = 4000;
+        let foot = if kept && r > 10.0 {
+            (r * r - (r - 10.0) * (r - 10.0)).sqrt()
+        } else {
+            r
+        };
         let cut = simpson(|x| (20.0 - end_at(x)) * 30.0, 0.0, 10.0, n);
         let from = fmath::asin(((r - 10.0) / r).max(0.0));
         let removed = simpson(
             |t| {
                 let x = 10.0 - r + r * fmath::sin(t);
-                (r - r * fmath::cos(t)) * end_at(x) * r * fmath::cos(t)
+                (foot - r * fmath::cos(t)) * end_at(x) * r * fmath::cos(t)
             },
             from,
             core::f64::consts::FRAC_PI_2,
@@ -155,7 +180,13 @@ fn an_overflow_past_a_cylindrical_end_is_cut_by_the_cylinder_continued() {
     let body = block_less_cylinder([10.0, 20.0, 30.0], [5.0, 30.0], 12.0);
     let failed: Vec<String> = [6.0, 9.9, 10.01, 12.0]
         .into_iter()
-        .filter_map(|r| rounds_to(&body, [10.0, 9.0, 30.0], r, want(r)).err())
+        .flat_map(|r| {
+            [EdgeOverflow::RollPast, EdgeOverflow::KeepEdges].map(|o| {
+                let want = want(r, o == EdgeOverflow::KeepEdges);
+                rounds_to(&body, o, [10.0, 9.0, 30.0], r, want, false).err()
+            })
+        })
+        .flatten()
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -165,7 +196,9 @@ fn an_overflow_past_a_cylindrical_end_is_cut_by_the_cylinder_continued() {
 /// less an upright cylinder of radius 30 about (-25, 10), its top edge at y = 20 rounded 12,
 /// past the 10 high side. Across the edge the round's section at y is the column above its
 /// arc about (y, z) = (20 - r, 10 - r), from the cylinder's end `x = -25 + sqrt(900 - (y -
-/// 10)^2)` to x = 40 (the pin's closed form, 6004.70440429 at R12).
+/// 10)^2)` to x = 40 (the pin's closed form, 6004.70440429 at R12). Asked to keep the side's far edge
+/// (row PF9129), the round touches the top and passes through that edge: its arc is about `y = 20 -
+/// sqrt(r^2 - (r - 10)^2)`.
 #[test]
 fn an_overflow_of_a_cliff_past_a_cylindrical_end_is_cut_by_the_cylinder_continued() {
     let want = |r: f64| {
@@ -184,8 +217,24 @@ fn an_overflow_of_a_cliff_past_a_cylindrical_end_is_cut_by_the_cylinder_continue
         "{}",
         want(12.0)
     );
+    let kept = |r: f64| {
+        let n = 4000;
+        let end = |y: f64| -25.0 + (900.0 - (y - 10.0) * (y - 10.0)).sqrt();
+        let cut = simpson(|y| end(y) * 10.0, 0.0, 20.0, n);
+        let foot = (r * r - (r - 10.0) * (r - 10.0)).sqrt();
+        let column = |t: f64| {
+            let y = 20.0 - foot + r * fmath::sin(t);
+            (r - r * fmath::cos(t)) * (40.0 - end(y)) * r * fmath::cos(t)
+        };
+        8000.0 - cut - simpson(column, 0.0, fmath::asin(foot / r), n)
+    };
     let body = block_less_cylinder([40.0, 20.0, 10.0], [-25.0, 10.0], 30.0);
-    rounds_to(&body, [30.0, 20.0, 10.0], 12.0, want(12.0)).unwrap();
+    for (o, want) in [
+        (EdgeOverflow::RollPast, want(12.0)),
+        (EdgeOverflow::KeepEdges, kept(12.0)),
+    ] {
+        rounds_to(&body, o, [30.0, 20.0, 10.0], 12.0, want, false).unwrap();
+    }
 }
 
 /// The pin's #26204 cut for a conical end face (`cut_fillet_at_open_end` with
@@ -242,7 +291,17 @@ fn an_overflow_past_a_conical_end_is_cut_by_the_cone_continued() {
         .body;
     let failed: Vec<String> = [6.0, 9.9, 10.01, 12.0]
         .into_iter()
-        .filter_map(|r| rounds_to(&body, [10.0, 5.0, 30.0], r, want(r)).err())
+        .filter_map(|r| {
+            rounds_to(
+                &body,
+                EdgeOverflow::KeepEdges,
+                [10.0, 5.0, 30.0],
+                r,
+                want(r),
+                r > 10.0,
+            )
+            .err()
+        })
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -296,7 +355,17 @@ fn an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued() {
         .body;
     let failed: Vec<String> = [6.0, 9.9, 10.01, 12.0]
         .into_iter()
-        .filter_map(|r| rounds_to(&body, [10.0, 5.0, 30.0], r, want(r)).err())
+        .filter_map(|r| {
+            rounds_to(
+                &body,
+                EdgeOverflow::KeepEdges,
+                [10.0, 5.0, 30.0],
+                r,
+                want(r),
+                r > 10.0,
+            )
+            .err()
+        })
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

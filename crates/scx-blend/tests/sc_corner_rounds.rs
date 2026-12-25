@@ -441,6 +441,17 @@ fn a_and_b(bx: &Brep, r: f64, b_first: bool, taken: TakenWhole) -> Blended {
     crate::sc::b4::base::with_cx(|cx| scx_blend::blend_with(bx, &asks, &opts, cx)).unwrap()
 }
 
+/// The warning that edge a's round goes past the far edges of its faces, 20 wide (row PF9129).
+fn a_goes_past(bx: &Brep) -> Warning {
+    let (_, a, ..) = setup();
+    Warning {
+        entity: Entity::Edge(crate::sc::b4::base::edge_at(bx, a)),
+        kind: WarningKind::PickNotHonoured {
+            why: NotHonoured::EdgeRolledPast,
+        },
+    }
+}
+
 /// The warning that edge b was taken away whole by edge a's round and its own adds nothing.
 fn taken_by_a(bx: &Brep) -> Warning {
     let (_, a, b, _) = setup();
@@ -455,7 +466,8 @@ fn taken_by_a(bx: &Brep) -> Warning {
 }
 
 /// [`a_and_b`] in both ask orders: Full-clean, of volume `v` (to `1e-9` relative), `n` faces
-/// and, by `named`, the warning that b was taken by a's round (else none).
+/// and, by `named`, the warning that b was taken by a's round. Past 20 a's round says that it goes
+/// past its faces; else nothing is said.
 fn a_and_b_give(bx: &Brep, r: f64, taken: TakenWhole, v: f64, n: Option<usize>, named: bool) {
     let want = if named {
         vec![taken_by_a(bx)]
@@ -483,12 +495,16 @@ fn a_and_b_give(bx: &Brep, r: f64, taken: TakenWhole, v: f64, n: Option<usize>, 
                 owed: scx_num::cert::Owed::FilmLocal,
             },
         };
-        let warned: Vec<_> = (r == 30.93)
+        let mut warned: Vec<_> = (r == 30.93)
             .then_some(film)
             .into_iter()
             .chain(want.clone())
+            .chain((r > 20.0).then(|| a_goes_past(bx)))
             .collect();
-        assert_eq!(got.done.report.warnings, warned, "{what}");
+        warned.sort();
+        let mut said = got.done.report.warnings;
+        said.sort();
+        assert_eq!(said, warned, "{what}");
     }
 }
 
@@ -497,7 +513,7 @@ fn a_and_b_give(bx: &Brep, r: f64, taken: TakenWhole, v: f64, n: Option<usize>, 
 /// whole. By the owner's rule (12-12: each edge rounded alone, the results intersected; a
 /// warning where a round contributes nothing) R2 still takes the 0.442 mm³ of its region
 /// that R25 leaves ([`b_taken_beside`]), carried (row `PF2798`, [`TakenWhole::Carry`], the
-/// default): six faces, no warning. SolidCraft's `fillet_radii` builds the same. Left out
+/// default): six faces, no warning of b. SolidCraft's `fillet_radii` builds the same. Left out
 /// ([`TakenWhole::Drop`]) it is the pin's body, R25's section alone, `20 (g(√600) - g(5) -
 /// 5 (√600 - 5))` with `g(t) = (t √(625 - t²) + 625 asin(t/25)) / 2` ([`edge_a_alone`]),
 /// five faces, b named. Both ask orders.
@@ -527,7 +543,7 @@ fn a_round_past_both_faces_takes_the_round_beside_it() {
 /// 20 - r` lives on). Just under, at R19 and R19.99, the two rounds go together and build
 /// the intersection of the single rounds. Just over, at R20.01 and on to R30, b is taken
 /// whole and carried to that same intersection (continuous through 20, where R2 takes
-/// 3.248 mm³), with no warning: R2 still takes something, at R30 0.0004 mm³ (a sliver up to
+/// 3.248 mm³), with no warning of b: R2 still takes something, at R30 0.0004 mm³ (a sliver up to
 /// 0.02 wide, far above the resolution). From `22 + √80` (30.944, where the circle meets
 /// `x = 0` at the band's foot `z = 18`) R2's region lies wholly in what the round takes:
 /// at R31 the body is the round alone and b is named. Just short of it the sliver R2 would

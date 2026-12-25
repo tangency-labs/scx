@@ -86,6 +86,12 @@
 //! along the rim (that surface in place of the face, the round's rail the rim); here the
 //! decision is the pin's and the round is written in closed form.
 //!
+//! **Curved ends** (row `PF9129`, beyond the pin, whose outline takes plane ends). A straight edge may end
+//! at hollow faces that cut into the narrow face (bites). The region is then swept past both ends into the
+//! air and not cut: the bites cut the round ([`open_ends`]). That is done only where every face in the
+//! sweep's way is read to let each line along the edge out of the part once; otherwise the round rolls
+//! past the far edge, and says so.
+//!
 //! **Open arcs** (row `PF4981`, beyond the pin, whose outline takes only a closed circle: a
 //! disc with a bite `r 10` cut through its rim, the rim's big arc rounded `r 22` past the 20 mm
 //! wall). An open circular edge is decided as a closed one, in the same section, where its two
@@ -169,6 +175,7 @@ use crate::{
     MadeCorner, MadeFace, Overflow, Plan, RollWhy, WallFoot,
 };
 
+mod open_ends;
 mod sampled;
 
 /// What [`keep`] answers: the body, its changes, the made faces and fills (none).
@@ -480,8 +487,12 @@ fn rims_of_face(
                 let [a0, a1] = ends.map(along);
                 let [r0, r1] = rim_ends.map(along);
                 let covers = r0.min(r1) <= a0.min(a1) + tol && r0.max(r1) >= a0.max(a1) - tol;
-                if !covers
-                    && !joined_rim(body, (e, face), (x, spine), r, (ends, tol), budget, stop)?
+                // or, an outer one, ends on the end faces the edge does (row PF9129)
+                if !(covers
+                    || joined_rim(body, (e, face), (x, spine), r, (ends, tol), budget, stop)?
+                    || ends_alike(body, e, x, face)
+                        && crate::plan::convex(body, x, r, budget, stop)
+                            .map_err(InsertError::Plan)?)
                 {
                     continue;
                 }
@@ -535,6 +546,27 @@ fn rims_of_face(
         }
     }
     Ok(rims)
+}
+
+/// Whether the straight edges `e` and `x` of `face` end on the same other faces, one at each end: one
+/// outline drawn in or out between them, as by the bites or slants the face ends at.
+fn ends_alike(body: &Brep, e: EdgeId, x: EdgeId, face: FaceId) -> bool {
+    let beside = |y: EdgeId| {
+        let own = faces_of(body, y);
+        body.edge(y).map(|y| {
+            y.ends().map(|v| {
+                let mut at = faces_at(body, v);
+                at.retain(|g| *g != face && !own.contains(g));
+                at
+            })
+        })
+    };
+    let (Some(from), Some(to)) = (beside(e), beside(x)) else {
+        return false;
+    };
+    let ([a, b], [c, d]) = (&from, &to);
+    let one = |at: &Vec<FaceId>| at.len() == 1;
+    from.iter().chain(&to).all(one) && ((a, b) == (c, d) || (a, b) == (d, c))
 }
 
 /// Whether edge `x` of `face` is a piece of one rim that, its pieces taken together, runs along the
@@ -801,7 +833,7 @@ fn reaches(ask: &BlendAsk, wedge: f64, faces: [FaceId; 2], into: [Vec2; 2]) -> O
 }
 
 /// A far edge that bounds a face beside a blended edge along the whole of it, nearer than the
-/// blend reaches (row `PF7858`): a wall's foot, or for a chamfer an outer edge too.
+/// blend reaches: a wall's foot (row `PF7858`) or an outer edge (rows `PF7858`, `PF9129`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FarEdge {
     /// The foot, the first of its edges where it is split.
@@ -892,9 +924,10 @@ pub(crate) fn reaches_far_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
-    let outer = ask.section == Section::Circle;
-    let resting = !(outer && as_wide_as_its_end(body, ask, e));
-    Ok(far_edge_beside(body, ask, e, (outer, resting), budget, stop)?.is_some())
+    let round = ask.section == Section::Circle;
+    let resting = !(round && as_wide_as_its_end(body, ask, e));
+    let far = far_edge_beside(body, ask, e, resting, budget, stop)?;
+    Ok(far.is_some_and(|far| round || !far.outer))
 }
 
 /// Whether the arc or circle `e` goes round a flat disc, whole or with others, whose radius is the
@@ -951,7 +984,7 @@ pub(crate) fn ends_as_one_kept(body: &Brep, ends: [(EdgeId, VertexId); 2], promo
     !arc || g == h && read
 }
 
-/// The foot the blend `ask` of `e` reaches past ([`far_edge_beside`]), or for a chamfer an outer edge.
+/// The foot or outer edge the blend `ask` of `e` reaches past ([`far_edge_beside`]).
 ///
 /// # Errors
 ///
@@ -963,11 +996,10 @@ pub(crate) fn foot_beside(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FarEdge>, InsertError> {
-    let outer = ask.section == Section::Chord;
-    far_edge_beside(body, ask, e, (outer, false), budget, stop)
+    far_edge_beside(body, ask, e, false, budget, stop)
 }
 
-/// The far edge the blend `ask` of `e` reaches past, an outer one only where `outer`, and
+/// The far edge the blend `ask` of `e` reaches past, a foot or an outer edge, and
 /// one it comes to and does not pass where `resting`, where the edge is convex and straight between
 /// planes, or an arc or a circle between a plane square to its axis and a cylinder about it.
 ///
@@ -981,7 +1013,7 @@ fn far_edge_beside(
     body: &Brep,
     ask: &BlendAsk,
     e: EdgeId,
-    (outer, resting): (bool, bool),
+    resting: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FarEdge>, InsertError> {
@@ -1165,7 +1197,13 @@ fn far_edge_beside(
             let Some((slanted, spans)) = found else {
                 continue;
             };
+            // (an outer edge that ends on the pick's own end faces is passed all along too: row PF9129)
+            let alike = !spans
+                && !slanted
+                && matches!(spine, Spine::Straight { .. })
+                && ends_alike(body, e, x, f);
             if !(spans
+                || alike
                 || !slanted
                     && joined_rim(body, (e, f), (x, spine), size, (ends, tol), budget, stop)?)
             {
@@ -1184,13 +1222,13 @@ fn far_edge_beside(
                 slanted,
                 outer,
             };
-            if sharp(x, Bend::Concave, budget)? {
+            if !alike && sharp(x, Bend::Concave, budget)? {
                 return Ok(Some(found(false)));
             }
             // an outer edge past one face gives way to a foot past the other; a rail within the zone
             // of one rests on it and does not pass it
             let rests = d - near_by <= reach;
-            if beyond.is_none() && !rests && outer && sharp(x, Bend::Convex, budget)? {
+            if beyond.is_none() && !rests && sharp(x, Bend::Convex, budget)? {
                 beyond = Some(found(true));
             }
         }
@@ -1222,7 +1260,8 @@ fn far_edge_beside(
 /// which is said ([`NotHonoured::EdgeRolledPast`]) where [`EdgeOverflow::KeepEdges`] is asked.
 /// Whether a pick kept its foot is what its own build decided ([`keep`]), not what still stands on the
 /// foot's curve after: a piece of a longer foot, or another arc of its circle, stands whichever
-/// way the pick went. A chamfer never keeps an outer far edge, nor any blend a slanted foot.
+/// way the pick went. A chamfer never keeps an outer far edge, a round does where its ball rests on it
+/// (rows `PF9129`, `PF9256`), and no blend keeps a slanted foot.
 /// Edges picked themselves are not kept, and under [`WallFoot::CutUnder`], a pick, no foot is.
 ///
 /// # Errors
@@ -1271,7 +1310,7 @@ pub(crate) fn feet_passed(
                     },
                 ) if own(x) && (edge == foot.edge || one_curve(body, edge, foot.edge)))
             });
-            if foot.outer || foot.slanted || !(rests || stops) {
+            if foot.slanted || !(rests || stops) {
                 passed.push(e);
             }
         }
@@ -3305,8 +3344,8 @@ struct Setup {
     /// face: the ledge's point and its normal into the round
     /// ([`crate::free_cap::ledge_plane`]).
     ledges: [Option<(Point3, Vec3)>; 2],
-    /// Whether an end stands on a curved face no plane is read for, so that no region is cut there: the
-    /// far edge is not kept.
+    /// Whether an end stands on a curved face no plane is read for, so that no region is cut there: it
+    /// runs past both ends ([`open_ends`]), or the far edge is not kept.
     uncut: bool,
     spine: Spine,
     spine_curve: Curve,
@@ -3423,6 +3462,7 @@ fn setup(
                 // a net end: the plane its own corners span through the vertex (row PF7782)
                 if ledge.is_none()
                     && let Some(own) = own
+                    && !matches!(own, OwnPlane::Off { .. })
                 {
                     *ledge = Some(own.plane());
                     nets.push((*g, own));
@@ -3703,6 +3743,7 @@ fn touch(
     };
     // the contact along a straight edge: a point of it, its direction and the edge's span
     let mut line = None;
+    let mut on_face = true;
     match spine {
         // along a straight edge, the ball's contact line on the kept face stays on that face
         // over the whole edge
@@ -3712,7 +3753,9 @@ fn touch(
             let contact = sect.lift(f);
             let c0 = along(contact);
             let span = [a0.min(a1) - c0, a0.max(a1) - c0];
-            if !contact_on_face(body, kept, e, contact, du, span, !ball, tol) {
+            on_face = contact_on_face(body, kept, e, contact, du, span, !ball, tol);
+            // (between curved ends the run past them reads the kept face instead, [`open_ends`])
+            if !(uncut || on_face) {
                 return Ok(None);
             }
             line = Some((contact, du, span));
@@ -3780,6 +3823,7 @@ fn touch(
     let foot = !crate::plan::convex(body, far, r, budget, stop).map_err(InsertError::Plan)?;
     // a blend wide enough clears a tapering face altogether: it keeps no foot across it
     if foot
+        && !uncut
         && line.is_some_and(|(contact, du, span)| {
             !stretch_in_face(body, kept, e, (contact, du), span, tol)
         })
@@ -3788,11 +3832,6 @@ fn touch(
     }
     if foot_only && !foot {
         return Ok(None);
-    }
-    // no region is cut at an end on a curved face with no plane there: past an outer edge the
-    // round rolls, and says so as beside a net's end
-    if uncut {
-        return Ok((!foot).then_some(Taken::Past { edge: e, far }));
     }
     let Some(onto) = faces_of(body, far).into_iter().find(|g| *g != off) else {
         return Ok(None);
@@ -3832,6 +3871,7 @@ fn touch(
             stop,
         )?;
     }
+    let mut run = None;
     let (length, cuts, swept, ended) = match spine {
         Spine::Straight { du } => {
             let length = (ends3[1] - ends3[0]).dot(du);
@@ -3843,7 +3883,21 @@ fn touch(
             };
             let mut cuts: Vec<(EndCut, f64)> = Vec::new();
             let mut ended: f64 = 0.0;
-            for (i, ((g, at), ledge)) in ends.iter().zip(ends3).zip(ledges).enumerate() {
+            if uncut {
+                let strip = open_ends::Strip {
+                    corners: [p, f, q].map(|x| sect.lift(x)),
+                    du,
+                    length,
+                };
+                run = strip.run(body, (e, far), &ends, [kept, off, onto], tol, budget, stop)?;
+                // past an outer edge the round then rolls, and says so as beside a net's end
+                if run.is_none() {
+                    return Ok((!foot && on_face).then_some(Taken::Past { edge: e, far }));
+                }
+            }
+            // (nothing cuts a region that runs past its ends)
+            let cut_by = if uncut { &[][..] } else { &ends[..] };
+            for (i, ((g, at), ledge)) in cut_by.iter().zip(ends3).zip(ledges).enumerate() {
                 let cut = match ledge {
                     Some((o, n)) => crate::on_edge::plane_cut(o, n),
                     None => {
@@ -3972,6 +4026,7 @@ fn touch(
         over,
         ends,
         length,
+        run,
         cuts,
         reach: swept.reach,
         past: swept.past,
@@ -4218,6 +4273,7 @@ fn rolled(
         over,
         ends,
         length: 0.0,
+        run: None,
         cuts: Vec::new(),
         reach: 0.0,
         past: 0.0,
@@ -4755,9 +4811,10 @@ fn region(
             .map(|m| m.body)
             .map_err(|e| refused(CreaseError::Make(e)))?
     } else if t.cuts.is_empty() {
+        let [from, to] = t.run.unwrap_or([0.0, t.length]);
         let span = Span {
-            start: Length::from_mm(0.0),
-            end: Length::from_mm(t.length),
+            start: Length::from_mm(from),
+            end: Length::from_mm(to),
         };
         extrude(&section, &t.sect.frame, span, cx)
             .map(|m| m.body)
