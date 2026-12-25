@@ -306,8 +306,22 @@ pub(super) struct Raw {
     pub(super) contact: Contact,
     pub(super) sides: Vec<Side>,
     branches: Vec<f64>,
-    /// Too narrow for an edge ([`super::IntersectionPoint::narrow`]): its pieces are points.
-    pub(super) narrow: bool,
+    /// What the section does to a cone's tip.
+    pub(super) tip: Tip,
+}
+
+/// What a plane's section does to the tip of a cone's face that runs to its apex.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tip {
+    /// Nothing known: no such face, the plane within the tolerance of the apex, or a section
+    /// that is not all on the face.
+    #[default]
+    None,
+    /// It cuts the tip off, farther than the tolerance from the apex.
+    Past,
+    /// As `Past`, and no edge can carry it ([`super::IntersectionPoint::narrow`]): its pieces
+    /// are points.
+    Narrow,
 }
 
 impl Raw {
@@ -317,7 +331,7 @@ impl Raw {
             contact,
             sides: Vec::new(),
             branches: Vec::new(),
-            narrow: false,
+            tip: Tip::None,
         }
     }
 
@@ -1116,7 +1130,7 @@ impl<'a> Clip<'a> {
             let turned = raw.contact == Contact::Transversal && backwards(*first);
             let (forward, reversed) = (raw.shape, raw.shape.reversed());
             let mut curve: [Option<Curve>; 2] = [None, None];
-            if raw.narrow {
+            if raw.tip == Tip::Narrow {
                 // Along each piece, no two within the tolerance: a face that holds one end of a
                 // long piece need not hold the other.
                 let first = points.len();
@@ -1153,10 +1167,12 @@ impl<'a> Clip<'a> {
                 let (p0, p1) = (shape.at(t0), shape.at(t1));
                 let tol = self.tol;
                 if p0.distance(mid) <= tol && p1.distance(mid) <= tol && p0.distance(p1) <= tol {
+                    // A whole turn round a tip that stands past the plane is no point, whatever
+                    // the rounding here makes of its width: with no edge the tip would stay on.
                     points.push(IntersectionPoint {
                         point: mid,
                         contact: raw.contact,
-                        narrow: false,
+                        narrow: raw.tip == Tip::Past && t1 - t0 >= FULL_TURN,
                     });
                 } else {
                     let slot = curve.get_mut(usize::from(back))?;

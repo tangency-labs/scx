@@ -324,9 +324,13 @@ pub struct IntersectionPoint {
     /// the extents is no longer than the tolerance.
     pub contact: Contact,
     /// Whether the point stands for a plane's section round a cone's apex that no edge of the
-    /// tolerance can carry: the plane is farther than the tolerance from the apex, so the tip
-    /// past it is real, but every point of the section lies within the tolerance of an edge
-    /// the cone's face has there. A longer such section is given by several points along it.
+    /// tolerance can carry, though the plane is farther than the tolerance from the apex, so
+    /// that the tip past it is real. Either every point of the section lies within the
+    /// tolerance of an edge the cone's face has there: it is given by points alone, several
+    /// along a longer one. Or it is an ellipse that passes the cone's axis within half the
+    /// tolerance, where it has no pcurve on the cone: its curve is given, and this point is its
+    /// nearest to the axis. The rest of such an ellipse may lie far from every edge of the face,
+    /// and a face that leaves the point out may hold a piece that an edge can carry.
     pub narrow: bool,
 }
 

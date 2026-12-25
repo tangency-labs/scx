@@ -6,7 +6,7 @@
 //! the kind's origin. Where the plane leans off the axis, `s = |(nx, ny)|`, `e_r` is the
 //! horizontal unit vector along `(nx, ny)` and `e_t = z x e_r`: `e_t` lies in the plane.
 
-use core::f64::consts::{FRAC_PI_2, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_curve::Curve2;
 use scx_num::extent2d::Extent2d;
@@ -17,7 +17,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cone, Cylinder, Definition, Plane, Sphere, Surface, Torus};
 
 use super::Contact::{Tangent, Transversal};
-use super::clip::{Axes, Clip, Part, Raw, Shape, Side, step_bounds};
+use super::clip::{Axes, Clip, Part, Raw, Shape, Side, Tip, step_bounds};
 use super::extruded::parallel::beside;
 use super::{Intersection, extruded, nodal, swept};
 use crate::general::Branch;
@@ -37,6 +37,9 @@ pub(super) struct Found {
     pub(super) raws: Vec<Raw>,
     pub(super) touches: Vec<Point3>,
     pub(super) branches: Vec<Point3>,
+    /// Points of the curves where a surface can write no pcurve for them
+    /// ([`super::IntersectionPoint::narrow`]).
+    unwritable: Vec<Point3>,
 }
 
 impl Found {
@@ -247,8 +250,11 @@ pub(super) fn section(
             .and_then(|()| cone_kept(k, se, (plane, pe), &clip, &mut found))
             .map(|()| {
                 for raw in &mut found.raws {
-                    raw.narrow = matches!(raw.shape, Shape::Conic { circle, .. }
-                        if narrow_tip(k, se, n, p0, circle, tol));
+                    if let Shape::Conic { circle, .. } = raw.shape {
+                        let cut = tip_cut(k, se, n, p0, circle, tol);
+                        raw.tip = cut.0;
+                        found.unwritable.extend(cut.1);
+                    }
                 }
             }),
         Surface::Sphere(k) => {
@@ -271,6 +277,7 @@ pub(super) fn clipped(clip: &Clip<'_>, found: Found, tol: f64) -> Closed<Interse
         mut raws,
         touches,
         branches,
+        unwritable,
     } = found;
     for raw in &mut raws {
         for &p in &branches {
@@ -283,6 +290,13 @@ pub(super) fn clipped(clip: &Clip<'_>, found: Found, tol: f64) -> Closed<Interse
     }
     for p in touches.into_iter().chain(branches) {
         clip.point(p, Tangent, &mut points);
+    }
+    let first = points.len();
+    for p in unwritable {
+        clip.point(p, Transversal, &mut points);
+    }
+    for p in points.iter_mut().skip(first) {
+        p.narrow = true;
     }
     Closed::Solved(Intersection::pieces(curves, points))
 }
@@ -1419,27 +1433,31 @@ fn conic(
     None
 }
 
-/// Whether the plane `n . p = n . p0` cuts the tip off a cone's face that runs to its apex,
-/// farther than `tol` from the apex, in a section no edge can carry: every point of it lies
-/// within `tol` of one of the generators that bound the face's sweep (its seam, where the
-/// sweep is a whole turn), so that an edge along the section runs along that one all the way.
+/// What the plane `n . p = n . p0` does to the tip of a cone's face that runs to its apex, and
+/// the point of its section where the cone can write no pcurve for it, if there is one.
 ///
-/// This is the one place that says so. [`Clip::clip`] gives such a section as points marked
-/// [`super::IntersectionPoint::narrow`] and any other of a whole turn as its curve: its widest
-/// chord is over the tolerance, or a point of it could not be as far as that from a generator.
+/// The tip is cut off where the plane is farther than `tol` from the apex and its section lies
+/// all on the face. No edge can carry that section where every point of it lies within `tol` of
+/// one of the generators that bound the face's sweep (its seam, where the sweep is a whole
+/// turn): an edge along it would run along that one all the way. This is the one place that says
+/// so, and [`Clip::clip`] follows it. An ellipse that passes the axis within half the tolerance
+/// has no pcurve on the cone there; the rest of it may be anywhere.
 ///
-/// With `g(u)` the unit generator at the angle `u` and `l(u) = delta / n . g(u)` the section's
-/// distance from the apex along it, the point at `u` is `l(u) sin(a)` from the generator at
-/// `w`, `cos(a) = g(u) . g(w)`, and `l(u)` from its end at the apex where `a` is obtuse. Where
-/// [`cone`] gave a `circle` for the section it is read too: the edge made is that one, and
-/// neither may be too narrow.
-fn narrow_tip(k: &Cone, se: &Extent2d, n: Vec3, p0: Point3, circle: bool, tol: f64) -> bool {
-    /// Steps over the sweep. The distance is smooth in `u`, its greatest near the middle.
-    const STEPS: u32 = 64;
+/// Where [`cone`] gave a `circle` for the section it is read too: the edge made is that one,
+/// and neither may be too narrow.
+fn tip_cut(
+    k: &Cone,
+    se: &Extent2d,
+    n: Vec3,
+    p0: Point3,
+    circle: bool,
+    tol: f64,
+) -> (Tip, Option<Point3>) {
+    let none = (Tip::None, None);
     let axes = Axes::new(k.frame(), k.sense());
     let kk = fmath::tan(k.half_angle());
     if kk == 0.0 || !kk.is_finite() {
-        return false;
+        return none;
     }
     let za = -k.radius().mm() / kk;
     let (sweep, face) = step_bounds(|p| k.to_step(p), se);
@@ -1450,58 +1468,129 @@ fn narrow_tip(k: &Cone, se: &Extent2d, n: Vec3, p0: Point3, circle: bool, tol: f
     } else if z1.abs() <= tol && z0 < -tol {
         -1.0
     } else {
-        return false;
+        return none;
     };
     let tall = z0.abs().max(z1.abs());
     let apex = axes.point([0.0, 0.0, za]);
     let delta = n.dot(p0 - apex);
     if delta.abs() <= tol {
-        return false;
+        return none;
     }
-    let c = 1.0 / (1.0 + kk * kk).sqrt();
-    let nl = axes.local_vec(n * delta.signum());
-    // The surface's radius `k z'` is signed: below the apex a generator is across from its angle.
-    let generator = |u: f64| {
-        [
-            kk * up * c * fmath::cos(u),
-            kk * up * c * fmath::sin(u),
-            up * c,
-        ]
+    // The generator at `u` is `(kk up cos u, kk up sin u, up)` over the height `z'` from the
+    // apex, so the plane meets it at the height `|delta| / (e + f cos(u - at))`.
+    let [nx, ny, nz] = axes.local_vec(n * delta.signum());
+    let section = Section {
+        delta: delta.abs(),
+        e: nz * up,
+        f: fmath::hypot(nx, ny) * kk.abs(),
+        at: fmath::atan2(ny * kk * up, nx * kk * up),
     };
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let bounds = sweep.map(generator);
-    let away = |g: [f64; 3], w: [f64; 3]| {
-        let cos = dot(g, w);
-        if cos <= 0.0 {
-            1.0
+    if !section.highest(sweep).is_some_and(|h| h <= tall) {
+        return none;
+    }
+    let level = Section { f: 0.0, ..section };
+    if section.beside(kk, sweep, tol) || circle && level.beside(kk, sweep, tol) {
+        return (Tip::Narrow, None);
+    }
+    let (u, h) = section.lowest(sweep);
+    let near = (!circle && 2.0 * h * kk.abs() <= tol).then(|| {
+        let rho = kk * up * h;
+        axes.point([rho * fmath::cos(u), rho * fmath::sin(u), za + up * h])
+    });
+    (Tip::Past, near)
+}
+
+/// A plane's section of a cone from its apex: at the angle `u` its height from the apex along
+/// the axis is `delta / (e + f cos(u - at))`, `f` not negative.
+#[derive(Clone, Copy)]
+struct Section {
+    delta: f64,
+    e: f64,
+    f: f64,
+    at: f64,
+}
+
+impl Section {
+    /// The height at `u`.
+    fn height(&self, u: f64) -> f64 {
+        self.delta / (self.e + self.f * fmath::cos(u - self.at))
+    }
+
+    /// The greatest height over the angles `over`: opposite `at` where they hold that, else at
+    /// an end. `None` where the plane does not meet every generator there.
+    fn highest(&self, [lo, hi]: [f64; 2]) -> Option<f64> {
+        let least = if holds_angle([lo, hi], self.at + PI) {
+            self.e - self.f
         } else {
-            (1.0 - cos * cos).max(0.0).sqrt()
+            let at = |u: f64| self.e + self.f * fmath::cos(u - self.at);
+            at(lo).min(at(hi))
+        };
+        (least > 0.0).then(|| self.delta / least)
+    }
+
+    /// The angle in `over` where the height is least, and that height; [`Section::highest`]
+    /// holds there.
+    fn lowest(&self, [lo, hi]: [f64; 2]) -> (f64, f64) {
+        if holds_angle([lo, hi], self.at) {
+            return (self.at, self.delta / (self.e + self.f));
         }
-    };
-    let level = delta.abs() / dot(nl, [0.0, 0.0, up * c]);
-    // Whether `test` holds of every generator over the sweep and the section's distance `l`
-    // along it, all of it on the face. From the middle of the sweep out, so that a section wide
-    // enough is told at once.
-    let every = |l: &dyn Fn([f64; 3]) -> f64, test: &dyn Fn([f64; 3], f64) -> bool| {
-        (0..=STEPS).all(|i| {
-            let half = f64::from(i.div_ceil(2)) / f64::from(STEPS);
-            let f = if i % 2 == 0 { 0.5 + half } else { 0.5 - half };
-            let g = generator(sweep[0] + (sweep[1] - sweep[0]) * f);
-            let l = l(g);
-            l > 0.0 && l * c <= tall && test(g, l)
-        })
-    };
-    let beside = |g: [f64; 3], l: f64| bounds.iter().any(|&w| l * away(g, w) <= tol);
-    let exact = |g: [f64; 3]| delta.abs() / dot(nl, g);
-    if every(&exact, &beside) {
-        return true;
+        let (a, b) = (self.height(lo), self.height(hi));
+        if a <= b { (lo, a) } else { (hi, b) }
     }
-    if circle {
-        return every(&|_| level, &beside);
+
+    /// Whether every point of the section over `sweep` lies within `tol` of one of the two
+    /// generators at its ends, on a cone of the slope `kk`.
+    ///
+    /// The point at `u` lies `h 2 k q sqrt((1 + k^2 (1 - q^2)) / (1 + k^2))` from the generator
+    /// at `w`, `h` its height and `q = |sin((u - w) / 2)|` (the cross product of the two
+    /// generators, which keeps its digits on a slim cone, as one less the square of their dot
+    /// does not), and `h sqrt(1 + k^2)` from its end at the apex where the two are obtuse. That
+    /// grows with `q` and with `h`, so over a stretch of angles it is no more than its value at
+    /// the greatest of each. A stretch so bounded is within `tol`; one whose middle is farther
+    /// settles the answer; any other is halved. A stretch still open at `FLOOR` of the sweep has
+    /// a point within about that part of `tol` from the bound itself: it is taken as within, for
+    /// a section refused is told and a tip left on is not.
+    fn beside(&self, kk: f64, sweep: [f64; 2], tol: f64) -> bool {
+        const FLOOR: f64 = 1.0 / 1_048_576.0;
+        let k2 = kk * kk;
+        let away = |h: f64, q: f64| {
+            if 1.0 + k2 * (1.0 - 2.0 * q * q) <= 0.0 {
+                h * (1.0 + k2).sqrt()
+            } else {
+                h * 2.0 * kk.abs() * q * ((1.0 + k2 * (1.0 - q * q)) / (1.0 + k2)).sqrt()
+            }
+        };
+        let q = |u: f64, w: f64| fmath::sin(0.5 * (u - w)).abs();
+        let nearest =
+            |h: f64, q: &dyn Fn(f64) -> f64| away(h, q(sweep[0])).min(away(h, q(sweep[1])));
+        let floor = (sweep[1] - sweep[0]) * FLOOR;
+        let mut open = vec![sweep];
+        while let Some([lo, hi]) = open.pop() {
+            let mid = 0.5 * (lo + hi);
+            if nearest(self.height(mid), &|w| q(mid, w)) > tol {
+                return false;
+            }
+            let Some(h) = self.highest([lo, hi]) else {
+                return false;
+            };
+            let most = |w: f64| {
+                if holds_angle([lo, hi], w + PI) {
+                    1.0
+                } else {
+                    q(lo, w).max(q(hi, w))
+                }
+            };
+            if nearest(h, &most) > tol && hi - lo > floor {
+                open.extend([[lo, mid], [mid, hi]]);
+            }
+        }
+        true
     }
-    // An ellipse that passes the axis within half the tolerance has no pcurve on the cone.
-    let off_axis = |_: [f64; 3], l: f64| 2.0 * l * kk.abs() * c > tol;
-    every(&exact, &|_, _| true) && !every(&exact, &off_axis)
+}
+
+/// Whether the angles from `lo` to `hi` hold `at` or a whole number of turns from it.
+fn holds_angle([lo, hi]: [f64; 2], at: f64) -> bool {
+    at + ((lo - at) / TAU).ceil() * TAU <= hi
 }
 
 /// A sphere: a circle, a touch point or nothing.

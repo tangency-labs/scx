@@ -16,6 +16,7 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -193,11 +194,24 @@ fn tip_past(
 
 /// [`tip_past`]'s cone and block.
 fn tip_and_block(r0: f64, d: f64, lean: f64) -> [Brep; 2] {
+    tall_tip_and_block(r0, 0.2, d, (lean, -0.5 * PI))
+}
+
+/// A cone `h` high, `r0` wide at its base, leaning by `lean` about its tip towards the angle
+/// `to` from its seam, and a block whose face its tip stands `d` past.
+fn tall_tip_and_block(r0: f64, h: f64, d: f64, (lean, to): (f64, f64)) -> [Brep; 2] {
     let doc = Document::default();
-    let c = cone(&at([0.0; 3]), [mm(r0), mm(0.0)], mm(0.2), &doc).unwrap();
-    let under = at([-1.0, -1.0, 0.2 - d]);
-    let b = block(&under, [2.0, 2.0, 1.0].map(mm), &doc).unwrap();
-    let turn = Affine::rotation(Point3::new(0.0, 0.0, 0.2), Vec3::X, lean).unwrap();
+    let c = cone(&at([0.0; 3]), [mm(r0), mm(0.0)], mm(h), &doc).unwrap();
+    let half = 1.0 + 2.0 * d * fmath::tan(lean);
+    let under = at([-half, -half, h - d]);
+    let b = block(
+        &under,
+        [2.0 * half, 2.0 * half, (2.0 * d).max(1.0)].map(mm),
+        &doc,
+    )
+    .unwrap();
+    let about = Vec3::new(-fmath::sin(to), fmath::cos(to), 0.0);
+    let turn = Affine::rotation(Point3::new(0.0, 0.0, h), about, lean).unwrap();
     [moved(&c.body, &turn), b.body]
 }
 
@@ -279,16 +293,41 @@ fn tip_of(
     if !report.is_clean() || report.class != Class::Solid {
         return Err(format!("{report:?}").chars().take(300).collect());
     }
-    let near = 0.5 * (apex.z - face);
+    // no corner of the block is as near
+    let near = (0.5 * (apex.z - face)).min(0.1);
     let tip = (body.vertices()).any(|v| v.point().distance(apex) <= near);
     let cut = body.edges().any(|e| match e.shape() {
         EdgeShape::Curve { curve, interval } => [0.0, 0.3, 0.7].iter().all(|f| {
             let p = curve.point(interval.min() + interval.length() * f);
-            (p.z - face).abs() <= 1e-5 && p.distance(apex) <= 1e-3
+            (p.z - face).abs() <= 1e-5 && p.distance(apex) <= 3.0 * (apex.z - face) + 1e-3
         }),
         EdgeShape::Collapsed => false,
     });
     Ok((body.faces().count(), tip, cut))
+}
+
+/// Whether every operation cuts the tip off, with an edge round it and the apex gone from the
+/// cone less the block and from the union (`true`), or every one is refused as shorter than the
+/// resolution (`false`); else what each gave. In both orders, the apex `h` high and `d` past.
+fn cut_or_refused(pair: &[Brep; 2], h: f64, d: f64, proofs: Proofs) -> Result<bool, String> {
+    let asks = [
+        (0, BooleanOp::Subtract, (3, false, true)),
+        (1, BooleanOp::Subtract, (7, true, true)),
+        (0, BooleanOp::Intersect, (2, true, true)),
+        (1, BooleanOp::Intersect, (2, true, true)),
+        (0, BooleanOp::Union, (8, false, true)),
+        (1, BooleanOp::Union, (8, false, true)),
+    ];
+    let at = (Point3::new(0.0, 0.0, h), h - d);
+    let got = asks.map(|(first, op, _)| tip_of([&pair[first], &pair[1 - first]], op, proofs, at));
+    let short = Err("Refused(ShorterThanResolution)".to_owned());
+    if got.iter().all(|g| *g == short) {
+        Ok(false)
+    } else if got.iter().zip(&asks).all(|(g, a)| *g == Ok(a.2)) {
+        Ok(true)
+    } else {
+        Err(format!("{got:?}"))
+    }
 }
 
 /// Through the width at which an edge can stand for the section, upright and leaning, in both
@@ -298,15 +337,6 @@ fn tip_of(
 /// asked: the whole tip is under any bound on it.
 #[test]
 fn a_tip_is_cut_off_or_refused_at_every_width() {
-    let apex = Point3::new(0.0, 0.0, 0.2);
-    let asks = [
-        (0, BooleanOp::Subtract, (3, false, true)),
-        (1, BooleanOp::Subtract, (7, true, true)),
-        (0, BooleanOp::Intersect, (2, true, true)),
-        (1, BooleanOp::Intersect, (2, true, true)),
-        (0, BooleanOp::Union, (8, false, true)),
-        (1, BooleanOp::Union, (8, false, true)),
-    ];
     let mut failures = Vec::new();
     for (lean, d) in [
         (0.0, 1.5e-5),
@@ -326,21 +356,10 @@ fn a_tip_is_cut_off_or_refused_at_every_width() {
         for r0 in radii {
             let pair = tip_and_block(r0, d, lean);
             for proofs in [Proofs::Prove, Proofs::Sample] {
-                let got = asks.map(|(first, op, _)| {
-                    tip_of(
-                        [&pair[first], &pair[1 - first]],
-                        op,
-                        proofs,
-                        (apex, 0.2 - d),
-                    )
-                });
-                let short = Err("Refused(ShorterThanResolution)".to_owned());
-                if got.iter().all(|g| *g == short) {
-                    refused += 1;
-                } else if got.iter().zip(&asks).all(|(g, a)| *g == Ok(a.2)) {
-                    cut += 1;
-                } else {
-                    failures.push(format!("{lean} {d:e} {r0} {proofs:?}: {got:?}"));
+                match cut_or_refused(&pair, 0.2, d, proofs) {
+                    Ok(true) => cut += 1,
+                    Ok(false) => refused += 1,
+                    Err(got) => failures.push(format!("{lean} {d:e} {r0} {proofs:?}: {got}")),
                 }
             }
         }
@@ -349,6 +368,52 @@ fn a_tip_is_cut_off_or_refused_at_every_width() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Cones so slim that the square of their half angle is lost beside one: a needle under the
+/// resolution wide and 240 long is refused (it stayed on, clean in Full), and one several
+/// times as wide is cut.
+#[test]
+fn a_very_slim_cones_tip_is_cut_off_or_refused() {
+    for (r0, h, d, cut) in [
+        (1e-4, 5e3, 240.0, false),
+        (2e-5, 1e3, 240.0, false),
+        (2e-3, 1e5, 240.0, false),
+        (1e-4, 2e4, 900.0, false),
+        (1e-4, 2e4, 5e3, true),
+        (5e-4, 1e5, 1e4, true),
+    ] {
+        let pair = tall_tip_and_block(r0, h, d, (0.0, 0.0));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = cut_or_refused(&pair, h, d, proofs);
+            assert_eq!(got, Ok(cut), "{r0:e} {h:e} {d:e} {proofs:?}");
+        }
+    }
+}
+
+/// An ellipse that passes the cone's axis 4.999e-6 off, inside half the resolution, has no
+/// pcurve on the cone, wherever about the axis it passes: refused by name for every way the
+/// cone leans.
+#[test]
+fn an_ellipse_beside_the_axis_is_refused_whichever_way_the_cone_leans() {
+    let step = PI / 64.0;
+    for to in [
+        0.0,
+        step,
+        0.5 * PI - step,
+        0.5 * PI,
+        0.5 * PI + step,
+        PI - step,
+        PI,
+        PI + step,
+    ] {
+        let d = 1.352_528_560_673_854_1e-5;
+        let pair = tall_tip_and_block(0.05, 0.2, d, (1.1, to));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = cut_or_refused(&pair, 0.2, d, proofs);
+            assert_eq!(got, Ok(false), "{to} {proofs:?}");
+        }
+    }
 }
 
 /// The block bored through where the tip is: the two are apart, whichever is first, and the
