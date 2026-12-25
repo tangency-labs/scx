@@ -1,7 +1,7 @@
 // Written for SCX. Integration test with the real SolidCraft CLI.
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
-import {mkdtempSync, rmSync, readFileSync} from "node:fs";
+import {mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {test} from "node:test";
@@ -27,6 +27,15 @@ test("portable preview, stale edit, rebuild and refusal of mismatched geometry",
       {input:JSON.stringify([{command:"document.metadata.set",params:{key:"org.tangency.scx.mount",value:record}}])});
     alter({...first.record,meshSha256:next.record.meshSha256},"wrong");
     assert.throws(()=>rebuild(path("wrong"),path("refused")),/preview or component/);
+    const extra=join(dir,"extra.obj");
+    writeFileSync(extra,"v 50 0 0\nv 51 0 0\nv 50 1 0\nv 50 0 1\nf 1 3 2\nf 1 2 4\nf 2 3 4\nf 3 1 4\n");
+    execFileSync(cli,["run","-","--in",path("original"),"--save",path("modified"),"--quiet"],
+      {input:JSON.stringify([{command:"file.insert_mesh",params:{path:extra,name:"Extra",units:"mm",origin:false}}])});
+    const modified=inspect(path("modified"));
+    assert.deepEqual(modified.record,first.record);
+    assert.deepEqual(modified.stale,["preview"]);
+    assert.throws(()=>rebuild(path("modified"),path("blocked")),/preview or component/);
+    assert.equal(existsSync(path("blocked")),false);
     alter({...first.record,graph:{header:"old"}},"old");
     assert.deepEqual(inspect(path("old")).stale,["graph"]);
     alter({...first.record,version:5},"future");

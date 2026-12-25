@@ -4,6 +4,9 @@ Follow-up to the #229 design discussion. The two authoring modules and graph
 tests in ../field-ts are from that draft. The document prototype uses
 SolidCraft CLI 0.71.0, Node 22.18 with type stripping and Rust 1.100.
 No desktop, external source path or application changes are required.
+Create and rebuild stage the document beside its destination and publish
+with a hard link after verification. The destination filesystem must support
+hard links. An existing path is never replaced.
 
 From the SCX root, with solidcraft-cli on PATH and fresh output filenames:
 

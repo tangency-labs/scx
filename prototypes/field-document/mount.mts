@@ -1,9 +1,9 @@
 // Written for SCX. Dedicated one-mount documents, never in-place edits.
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {constants, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join, resolve} from "node:path";
+import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {mount, volume} from "../field-ts/mount.ts";
 
@@ -16,8 +16,8 @@ const binary = fileURLToPath(new URL("./target/release/field-document"+suffix,im
 const sha = (bytes:Uint8Array|string) => createHash("sha256").update(bytes).digest("hex");
 const step = (command:string,params:object={}) => ({command,params});
 
-function withTemp<T>(run:(dir:string)=>T):T {
-  const dir=mkdtempSync(join(tmpdir(),"scx-doc-"));
+function withTemp<T>(run:(dir:string)=>T, parent=tmpdir()):T {
+  const dir=mkdtempSync(join(parent,"scx-doc-"));
   try { return run(dir); }
   finally { rmSync(dir,{recursive:true,force:true}); }
 }
@@ -79,9 +79,12 @@ export function make(gap:number,out:string) {
     const source=join(dir,"mount.sc");
     const checked=inspect(source);
     if (checked.stale.length || checked.gap!==gap) throw Error("round-trip mismatch");
-    copyFileSync(source,resolve(out),constants.COPYFILE_EXCL);
+    // Create the destination entry only after verification. A hard link
+    // cannot overwrite an existing file. Staging beside it keeps both
+    // names on the same volume, even with a different system temp drive.
+    linkSync(source,resolve(out));
     return checked;
-  });
+  },dirname(resolve(out)));
 }
 
 export function rebuild(path:string,out:string) {
