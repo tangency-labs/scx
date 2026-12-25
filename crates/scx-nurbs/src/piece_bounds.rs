@@ -370,6 +370,17 @@ fn blossom(
             // alpha = (x - U[j]) / (U[j + p + 1 - r] - U[j]), j = span - p + i.
             let j = span - p + i;
             let (&uj, &uk) = (knots.get(j)?, knots.get(j + p + 1 - r)?);
+            // With a positive knot interval an endpoint selects one
+            // control exactly. Repeated knots make this common on full spans.
+            if uj < uk {
+                if x == uk {
+                    continue;
+                }
+                if x == uj {
+                    *d.get_mut(i)? = *d.get(i - 1)?;
+                    continue;
+                }
+            }
             let den = Ivl::from(uk) - Ivl::from(uj);
             let alpha = (Ivl::from(x) - Ivl::from(uj)) / den;
             let beta = (Ivl::from(uk) - Ivl::from(x)) / den;
@@ -614,6 +625,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(arc.bezier_piece(0.4, 0.41), None);
+    }
+
+    #[test]
+    fn a_whole_bezier_span_keeps_the_enclosed_controls_exactly() {
+        let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.]).unwrap();
+        let net: Vec<_> = (0..7)
+            .map(|i| {
+                let x = f64::from(i);
+                [
+                    Ivl::new(x, x + 0.125),
+                    Ivl::from(-x),
+                    Ivl::from(1e8 + x),
+                    Ivl::from(1. + x),
+                ]
+            })
+            .collect();
+        assert_eq!(enclosed_piece(&knots, &net, 0., 1.).unwrap(), net[..4]);
+        assert_eq!(enclosed_piece(&knots, &net, 1., 2.).unwrap(), net[3..]);
+        let part = enclosed_piece(&knots, &net, 1., 1.5).unwrap();
+        assert_eq!(part[0], net[3]);
+        assert!(part[3][1].lo <= -4.5 && part[3][1].hi >= -4.5);
     }
 
     /// `(x, y, z, w) = (u^2, 1 / 1024 + u, 0, 1)` as a quadratic on knots 0, 1, 2: over `[1.5, 3]`,
