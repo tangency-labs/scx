@@ -213,57 +213,30 @@ fn one_rim_removal(body: &Brep, edges: Vec<EdgeId>, d: f64) -> f64 {
     V0 - vol(&out)
 }
 
-/// Row PF5802: each rim alone, chamfered by 0.3 and 0.05 and ending at the groove's two
-/// tips, builds a solid with no fault (see [`one_rim_removal`] for the check). Before, it
-/// refused "a loop of the face does not close": the rail on the sphere is split at the
-/// sphere's seam and ends short of both tips, and the sphere's loop was not ordered across
-/// those two gaps.
-///
-/// The chamfer is today's law for an open chain (row PF1992, carried): the sizes become one
-/// ball of radius `d tan(alpha_m / 2)` with a chord section, `alpha_m = 112.7695` deg the
-/// material angle at the rim's middle by arc length (`s = 49.138` of 98.275), so the setback
-/// runs `d tan(alpha_m / 2) / tan(alpha / 2)` along the rim (0.55 down to 0.08 at 0.3, for
-/// `alpha` from 77.9 to 160.4 deg). Its legs as straight lines integrate to `A d^2`,
-/// `A = 56.817` (the rim's angle sampled at 100000 stations; coord derivation
-/// `rim_laws.py`); the faces' bend in the section and the tips' ends add terms of order
-/// `d^3`, bounded here by `6 d^3` (scx's are 4.7 d^3 at 0.3 and 4.4 d^3 at 0.05). That
-/// rejects the D59 truth (each rim `41.7373 d^2`: 3.7564 and 0.10434) and the pin (2.8002 at
-/// 0.3, refused at 0.05, docs/12 `coil-groove-rim-chamfer-tapered-setback`).
-#[test]
-fn each_rim_alone_takes_the_one_station_chamfer() {
-    const A: f64 = 56.817;
-    let b = body();
-    for d in [0.3, 0.05] {
-        let mut got = Vec::new();
-        for rim in rims(&b) {
-            for edges in [rim.clone(), rim.iter().rev().copied().collect()] {
-                let r = one_rim_removal(&b, edges, d);
-                assert!(
-                    (r - A * d * d).abs() <= 6.0 * d * d * d,
-                    "d {d}: removal {r}"
-                );
-                got.push(r);
-            }
-        }
-        // the two rims are mirror images, and the ask's order changes nothing
-        for r in &got {
-            assert!((r - got[0]).abs() < 1e-6 * got[0], "d {d}: {got:?}");
-        }
-    }
-}
-
 /// Row PF5802 under ruling D59 (each foot its distance along its face's section at every
 /// station): each rim alone removes `41.7373 d^2` plus its tips' `d^3` closures, the integral
 /// of `d^2 sin(alpha) / 2` along it (coord derivation `rim_laws.py`, the drop's
-/// `alpha_check.py` geometry), half of PF5768's both-rim estimate.
+/// `alpha_check.py` geometry), half of PF5768's both-rim estimate. Each builds a solid with no
+/// fault ([`one_rim_removal`]): the rail on the sphere is split at the sphere's seam and ends
+/// short of both tips, and the sphere's loop is ordered across those two gaps. The pin takes
+/// 2.8002 at 0.3 and refuses 0.05 (docs/12 `coil-groove-rim-chamfer-tapered-setback`).
 #[test]
-#[ignore = "PF1992: an open chain's chamfer keeps its one-station offsets until it is held from the edge"]
 fn each_rim_alone_takes_the_d59_removal() {
     let b = body();
     for (d, want) in [(0.3, 3.7564), (0.05, 0.10434)] {
-        for rim in rims(&b) {
-            let r = one_rim_removal(&b, rim, d);
+        let mut asks = rims(&b);
+        if d < 0.1 {
+            let turned = asks.iter().map(|r| r.iter().rev().copied().collect());
+            asks.extend(turned.collect::<Vec<_>>());
+        }
+        let got: Vec<f64> = asks
+            .into_iter()
+            .map(|rim| one_rim_removal(&b, rim, d))
+            .collect();
+        // the two rims are mirror images, and the ask's order changes nothing
+        for r in &got {
             assert!((r - want).abs() <= 6.0 * d * d * d, "d {d}: removal {r}");
+            assert!((r - got[0]).abs() < 1e-6 * got[0], "d {d}: {got:?}");
         }
     }
 }

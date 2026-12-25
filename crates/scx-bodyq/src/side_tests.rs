@@ -19,6 +19,7 @@ use scx_brep::{Brep, Document, FaceSide, RegionId};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -26,7 +27,7 @@ use scx_ssi::analytic::Contact;
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 use scx_testkit::bodies::made::{block, sphere};
 
-use super::{Along, Sheet, side_at, sides_on};
+use super::{Along, Read, Sheet, side_at, sides_on};
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::{side_at_touch, sides_along};
 
@@ -103,6 +104,10 @@ fn sides(f: &Surface, g: &Surface, along: &Along<'_>) -> Option<[FaceSide; 2]> {
         &Stop::new(),
     )
     .unwrap()
+    .map(|r| {
+        assert_eq!(r.clear, [true; 2]);
+        r.sides
+    })
 }
 
 fn touch(f: &Surface, g: &Surface, at: [f64; 3]) -> Option<FaceSide> {
@@ -297,6 +302,45 @@ fn plane_tangent_to_cylinder() {
     each_sense(|sf, sg| (round(sf), flat(sg)), &on, [Front, Front]);
 }
 
+/// PF7411: the plane `z = 0` and the cylinder of radius 2 along `x` whose lowest ruling is
+/// `C / 4` under it, labelled tangent, read along one of the two rulings they cross in, at
+/// `y = -sqrt(C)` (they part by no more than `C / 4` between them). A plane that runs on
+/// past both is outside on either side, as at a touch. One that ends at the second ruling, or
+/// just past it where the surfaces have not yet parted by `C`, or at the first, shows no clear side
+/// that way, and is outside the other way.
+#[test]
+fn a_tangency_of_two_crossings_is_read_only_where_both_faces_run_past_them() {
+    let y = -C.sqrt();
+    let ruling = line([0.0, y, 0.0], X);
+    let on = along(&ruling, [-1.0, 1.0], Contact::Tangent);
+    let flat = plane([0.0; 3], Z, X, Forward);
+    let round = cylinder([0.0, 0.0, 2.0 - 0.25 * C], X, Y, 2.0, Forward);
+    let to = |end: f64| Sheet {
+        surface: &flat,
+        window: Extent2d::from_bounds(-2.0, -1.0, 2.0, end),
+        face: scx_brep::FaceId::from_raw(0),
+    };
+    let read = |f: &Sheet<'_>, g: &Sheet<'_>| {
+        sides_on(f, g, &on, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    let whole = Sheet::whole(&round);
+    // whether the side towards the second ruling is clear: the plane's left, the cylinder's right
+    for (end, towards) in [
+        (1.0, true),
+        (-y, false),
+        (-1.5 * y, false),
+        (-3.0 * y, true),
+        (y, false),
+    ] {
+        let [flat, round] = [[towards, true], [true, towards]].map(|clear| Read {
+            sides: [Front; 2],
+            clear,
+        });
+        assert_eq!(read(&to(end), &whole), Some(flat), "f ends at {end}");
+        assert_eq!(read(&whole, &to(end)), Some(round), "g ends at {end}");
+    }
+}
+
 /// `A`: radius 1 about the x axis. Outside it, `B`: radius 2 about `y = 0, z = 3`; inside
 /// it... the other way, `B'`: radius 2 about `y = 0, z = -1`, holding `A`. Both touch `A`
 /// along `y = 0, z = 1`, run `+x`; `n_A = +z`, `II_A = -1`, `II_B = -1/2`.
@@ -333,6 +377,60 @@ fn osculating_surfaces_read_no_side() {
     let c = cylinder([0.0; 3], X, Y, 1.0, Forward);
     let d = cylinder([0.0; 3], X, Z, 1.0, Forward);
     assert_eq!(sides(&c, &d, &on), None);
+}
+
+/// A wall along `y` over the clamped spline of `x = t` and the heights `z` over `[0, 2]`, with
+/// one knot at 1.
+fn wall(degree: usize, z: &[f64]) -> Surface {
+    let knots: Vec<f64> = core::iter::repeat_n(0.0, degree + 1)
+        .chain([1.0])
+        .chain(core::iter::repeat_n(2.0, degree + 1))
+        .collect();
+    let points = z
+        .iter()
+        .zip(knots[1..].windows(degree))
+        .flat_map(|(&z, k)| {
+            let x = k.iter().sum::<f64>() / degree as f64;
+            [[x, -1.0, z], [x, 1.0, z]]
+        })
+        .collect();
+    Surface::from(
+        scx_nurbs_surface::NurbsSurface::new(
+            scx_nurbs::KnotVector::new(degree, knots.clone()).unwrap(),
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(z.len(), 2, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    )
+}
+
+/// A cubic wall in the floor `z = 0` over `x` in `[0, 1]` and leaving it with equal curvature
+/// at `x = 1` agrees with it to second order there, and its points known to a rounding (2e-15
+/// to either side, as a turned copy's are) say no more: no side, whichever way the rounding
+/// bends it (PF7486). A quadratic one leaves with curvature `2 h / 4`, a side at any height that
+/// is a height.
+#[test]
+fn a_wall_leaving_a_floor_with_equal_curvature_reads_no_side() {
+    let y = line([1.0, 0.0, 0.0], Y);
+    let on = along(&y, [-0.5, 0.5], Contact::Tangent);
+    let floor = plane([0.0; 3], Z, X, Forward);
+    for e in [0.0, 2e-15, -2e-15] {
+        for end in [1.0, -1.0] {
+            let cubic = wall(3, &[e, -e, e, -e, end]);
+            assert_eq!(sides(&cubic, &floor, &on), None, "{e:e}, {end}");
+            assert_eq!(sides(&floor, &cubic, &on), None, "{e:e}, {end}");
+        }
+    }
+    // A floor turned by rounding alone: a slope of 1.2e-14 is no crossing.
+    let flat = wall(3, &[0.0, 0.0, 0.0, 0.0, 1.0]);
+    let turned = plane([1.0, 0.0, 0.0], [-1.2e-14, 0.0, 1.0], Y, Forward);
+    assert_eq!(sides(&flat, &turned, &on), None);
+    assert_eq!(sides(&turned, &flat, &on), None);
+    for (end, side) in [(1e-6, Front), (1.0, Front), (-1e-6, Back)] {
+        let square = wall(2, &[2e-15, -2e-15, 2e-15, end]);
+        assert_eq!(sides(&square, &floor, &on), Some([side, side]), "{end:e}");
+    }
 }
 
 // Touch points.

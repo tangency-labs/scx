@@ -11,7 +11,10 @@
 //! and the offset is made on that body, as the pin's B-spline subclasses are their nets.
 //!
 //! **Which nets.** Only a net whose certificate came within its aim
-//! ([`NetProof::Certified`]); an unproven one stays the executive's refusal. A blend is not
+//! ([`NetProof::Certified`]); an unproven one stays the executive's refusal, but for a chamfer
+//! held along its faces' sections ([`scx_surface::blend::Blend::held_along`], row `PF1992`):
+//! its net is always the sampled fit, its bound an estimate, and it is read as a fitted net is,
+//! owing the same. A blend is not
 //! read: the blend route carries it by its definition (`crate::blends`), but for a chamfer
 //! (a chord section) asked itself, or a smooth (Gn) round asked with both its supports at its
 //! distance, whose offset is no such blend: it is read on its net, as the pin's `ProceduralBlend` is (rows `PF770`, `PF2002`).
@@ -86,7 +89,9 @@ pub(crate) fn read(
         // a chamfer is read only where it is asked itself, a smooth round only where it is
         // asked with both its supports at its distance (`crate::blends`; apart from them it
         // stays that route's `Distance` refusal)
+        let mut held = false;
         if let Definition::Blend(b) = p.definition() {
+            held = b.base().blend().held_along();
             let ask = |g: FaceId| asks.iter().find(|&&(a, _)| a == g).map(|&(_, d)| d);
             let read_it = ask(f).is_some()
                 && match b.base().blend().section() {
@@ -101,7 +106,10 @@ pub(crate) fn read(
                 continue;
             }
         }
-        if !matches!(p.proof(), NetProof::Certified { .. }) {
+        // a held chamfer's sampled spans claim no bound, so its proof is never one to its aim
+        let certified = matches!(p.proof(), NetProof::Certified { .. });
+        let estimated = held && !certified;
+        if !certified && !estimated {
             return Ok(None);
         }
         // The face's box is a rounded-out enclosure: a face running to the profile's ends
@@ -113,7 +121,7 @@ pub(crate) fn read(
         let Some((net, _)) = window.and_then(|uv| p.net_over(&uv)) else {
             return Ok(None);
         };
-        nets.push((f, Surface::Nurbs(Arc::clone(net)), fitted(p)));
+        nets.push((f, Surface::Nurbs(Arc::clone(net)), estimated || fitted(p)));
     }
     if nets.is_empty() {
         return Ok(None);

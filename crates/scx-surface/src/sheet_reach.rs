@@ -33,7 +33,7 @@
 //! the degree.
 
 use crate::Surface;
-use crate::patch::{Jet1, Patch};
+use crate::patch::{Jet1, Met, Patch};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent2d::Extent2d;
@@ -243,6 +243,13 @@ impl<'s> SheetCover<'s> {
         self.boxes.iter().fold(0.0, |m, (_, p)| m.max(p.bound))
     }
 
+    /// Whether [`SheetCover::bound`] holds at `uv` of `s`'s: a box kept here holds it, so the
+    /// point there is proved within that box's bound of the partner's piece.
+    #[must_use]
+    pub fn holds(&self, uv: Point2) -> bool {
+        self.boxes.iter().any(|(b, _)| b.contains_point(uv, 0.0))
+    }
+
     /// Cuts the boxes of the largest bounds further while the cover's bound is over twice the
     /// largest distance read at a box's middle (never under `floor`): a heuristic for when to
     /// stop, not a bound. A box goes only when all that replaces it is read and placed on the
@@ -352,7 +359,16 @@ fn knot_in(s: &Surface, b: Extent2d) -> Option<(ParamAxis, f64)> {
         return None;
     };
     let near = |axis: ParamAxis, lo: f64, hi: f64| {
-        let (kv, mid) = (n.knot_vector(axis), 0.5 * (lo + hi));
+        let mid = 0.5 * (lo + hi);
+        if n.period(axis).is_some() {
+            // the copies' lines too: past the cut the net's own are none of the box's (PF8464)
+            return n
+                .knot_lines(axis, lo, hi)?
+                .map(|k| k.at)
+                .min_by(|x, y| (x - mid).abs().total_cmp(&(y - mid).abs()))
+                .map(|k| (axis, k));
+        }
+        let kv = n.knot_vector(axis);
         let up = kv.breakpoints_from(mid).next();
         let down = kv.breakpoints_down_from(mid).next();
         [up, down]
@@ -476,41 +492,55 @@ impl Piece {
         w: Point2,
         budget: &mut Budget,
     ) -> Result<Option<Self>, Exhausted> {
-        let Some(map) = Map::of(s, b, g, w) else {
+        // The pieces of `s` the box lies on, and every read of `s` through them: past its cut a
+        // line is rounded as written, so a box cut at one may hold points of the span past it, and
+        // the middle of any box may round onto the line it ends on, whose piece from above is not
+        // the box's (row PF8464).
+        let over = |a: f64, c: f64| Ivl::new(a, c);
+        let sides = [over(b.x_min(), b.x_max()), over(b.y_min(), b.y_max())];
+        let Some(met) = Met::as_read(s, sides, budget)? else {
+            return Ok(None);
+        };
+        let Some(map) = Map::of(&met, b, g, w) else {
             return Ok(None);
         };
         let spans = spans_met(g, map.image[0], map.image[1]);
-        if map.narrow && spans > 1 {
-            budget.charge(1)?;
-            let [iu, iv] = map.image;
-            let over = Patch::jet1_over_pieces(g, iu, iv, budget)?;
-            return Ok(over.and_then(|gb| Self::over_knots(s, map, &gb, spans)));
-        }
         if !map.narrow {
             return Ok(map.unread(spans));
         }
-        Ok(Self::in_one_span(s, g, map))
+        if let Some(own) = met.one().filter(|_| spans == 1) {
+            return Ok(Self::in_one_span(&met, own, g, map));
+        }
+        budget.charge(1)?;
+        let [iu, iv] = map.image;
+        let over = Patch::jet1_over_pieces(g, iu, iv, budget)?;
+        Ok(over.and_then(|gb| Self::over_knots(&met, map, &gb, spans)))
     }
 
     /// The mean value bound alone, `gb` the hull of `g`'s partials over the spans the image
-    /// meets (the module's note on nets).
-    fn over_knots(s: &Surface, map: Map, gb: &Jet1, spans: usize) -> Option<Self> {
+    /// meets (the module's note on nets), with what `s` steps by at a cut the box meets
+    /// ([`Met::step`]) and what its points are read past the box ([`Met::travel`]). The image is in the domain of `g`, over no cut of it.
+    fn over_knots(s: &Met<'_>, map: Map, gb: &Jet1, spans: usize) -> Option<Self> {
         let Map { m, h: [hu, hv], .. } = map;
-        let sb = Patch::at(s, m)?.jet1(around(m.x, hu), around(m.y, hv))?;
+        let [u, v] = s.out([around(m.x, hu), around(m.y, hv)]);
+        let sb = s.jet1(u, v)?;
         let (du, dv) = map.first((sb.su, sb.sv), (gb.su, gb.sv));
         let adds = [up_mul(length(du), hu), up_mul(length(dv), hv)];
         let middle = map.middle();
         let speeds = [length(gb.su), length(gb.sv)];
+        let travel = s.travel([length(sb.su), length(sb.sv)]);
         map.done(
             middle,
-            up_sum(&[middle, adds[0], adds[1]]),
+            up_sum(&[middle, adds[0], adds[1], s.step()?, travel]),
             adds,
             (spans, speeds),
         )
     }
 
-    /// The mean value and the second-order bounds, the smaller.
-    fn in_one_span(s: &Surface, g: &Surface, map: Map) -> Option<Self> {
+    /// The mean value and the second-order bounds, the smaller, on the one piece `own` of `s`,
+    /// with what `s` steps by for a box that ends at its cut ([`Met::step`]) and what its points
+    /// are read past the box ([`Met::travel`]).
+    fn in_one_span(s: &Met<'_>, own: &Patch<'_>, g: &Surface, map: Map) -> Option<Self> {
         let Map {
             m,
             w,
@@ -520,8 +550,8 @@ impl Piece {
             ..
         } = map;
         let (sm, gw) = (map.sm, map.gw);
-        let wide = around;
-        let sb = Patch::at(s, m)?.jet(wide(m.x, hu), wide(m.y, hv))?;
+        let [u, v] = s.out([around(m.x, hu), around(m.y, hv)]);
+        let sb = own.jet(u, v)?;
         let gb = Patch::at(g, w)?.jet(iu, iv)?;
         let [[a00, a01], [a10, a11]] = a.map(|r| r.map(Ivl::from));
         let middle = map.middle();
@@ -556,7 +586,8 @@ impl Piece {
             up_mul(length(duv), up_mul(hu, hv)),
             up_mul(0.5 * length(dvv), up_mul(hv, hv)),
         ]);
-        let bound = mean.min(taylor);
+        let travel = s.travel([length(sb.su), length(sb.sv)]);
+        let bound = up_sum(&[mean.min(taylor), s.step()?, travel]);
         // What each direction adds to the bound beyond the middle's (the mixed term shared):
         // the box is cut across the one that adds more.
         let mixed = 0.5 * length(duv) * hu * hv;
@@ -678,10 +709,10 @@ struct Map {
 }
 
 impl Map {
-    fn of(s: &Surface, b: Extent2d, g: &Surface, w: Point2) -> Option<Self> {
+    fn of(s: &Met<'_>, b: Extent2d, g: &Surface, w: Point2) -> Option<Self> {
         let m = b.mid();
         let at = |x: f64| Ivl::from(x);
-        let sm = Patch::at(s, m)?.jet1(at(m.x), at(m.y))?;
+        let sm = s.jet1(at(m.x), at(m.y))?;
         let gw = Patch::at(g, w)?.jet1(at(w.x), at(w.y))?;
         let a = fit(&gw, &sm)?;
         let half_of = |lo: f64, hi: f64, m: f64| (at(hi) - at(m)).hi.max((at(m) - at(lo)).hi);
@@ -993,6 +1024,218 @@ mod tests {
         let b = ribbon(&[(0.0, 0.0), (0.5, 0.5), (0.7, 0.3), (1.0, 0.0)]);
         assert!(whole(&a, &b, 1e-9).unwrap().bound() <= 1e-9);
         assert!(whole(&b, &a, 1e-9).unwrap().bound() <= 1e-9);
+    }
+
+    /// The four walls of a unit square tube along `y`, one whole period of `u` in `[0, 4]`, a side to a
+    /// unit from the floor's `(0, 0)`.
+    fn tube() -> Surface {
+        tube_on([0.0, 1.0, 2.0, 3.0, 4.0])
+    }
+
+    /// [`tube`] with its corners at `at`.
+    fn tube_on(at: [f64; 5]) -> Surface {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)];
+        let points = corners
+            .iter()
+            .flat_map(|&(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+            .collect();
+        let ku = [&at[..1], &at[..], &at[4..]].concat();
+        let n = NurbsSurface::new(
+            KnotVector::new(1, ku).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        Surface::Nurbs(std::sync::Arc::new(n.with_period(ParamAxis::U).unwrap()))
+    }
+
+    /// Row `PF8464`: a piece of a tube round a corner of it stands up to 0.3 off the floor, on the net's
+    /// own copy and past its cut alike: no cover proves it on the floor. Its floor side alone is.
+    #[test]
+    fn a_piece_round_a_corner_past_the_cut_is_not_on_the_floor() {
+        let (s, floor) = (tube(), ribbon(&[(-1.0, 0.0), (2.0, 0.0)]));
+        let on_floor = |lo: f64, hi: f64| {
+            let uv = Extent2d::from_bounds(lo, 0.2, hi, 0.6).unwrap();
+            let near = Point2::new(uv.mid().x.rem_euclid(4.0), 0.4);
+            SheetCover::prove(
+                &s,
+                (uv, near),
+                &floor,
+                1e-6,
+                &mut |_| Some(true),
+                &mut |_| Some(true),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .is_some()
+        };
+        for at in [0.0, 4.0, -4.0, 40.0] {
+            assert!(!on_floor(at + 0.4, at + 1.3), "{at}");
+            assert!(on_floor(at + 0.4, at + 0.9), "{at}");
+        }
+    }
+
+    /// t2 1269V: a box one step of `f64` long on the wall that comes down to the cut, from 2^-17 off the
+    /// floor. It lies on that wall alone, and its middle rounds onto the cut, where the floor side
+    /// begins: read by the piece at the middle it was on the floor. On turn 2^34, and on the net's own
+    /// copy under a wall 2^-34 of parameter high.
+    #[test]
+    fn a_box_whose_middle_rounds_onto_the_cut_is_read_by_its_own_piece() {
+        let floor = ribbon(&[(-1.0, 0.0), (2.0, 0.0)]);
+        let up = scx_num::fmath::powi(2.0, -17);
+        let short = scx_num::fmath::powi(2.0, -34);
+        let far = scx_num::fmath::powi(2.0, 36);
+        for (s, cut) in [
+            (tube(), far),
+            (tube_on([0.0, 1.0, 2.0, 4.0 - short, 4.0]), 4.0),
+        ] {
+            let uv = Extent2d::from_bounds(cut.next_down(), 0.2, cut, 0.6).unwrap();
+            assert_eq!(uv.mid().x, cut);
+            assert_eq!(s.point(uv.min()).z, up);
+            let bound = |aim: f64| {
+                SheetCover::prove(
+                    &s,
+                    (uv, Point2::new(0.0, 0.4)),
+                    &floor,
+                    aim,
+                    &mut |_| Some(true),
+                    &mut |_| Some(true),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .map(|c| c.bound())
+            };
+            assert_eq!(bound(1e-6), None, "{cut}");
+            let b = bound(1e-4).unwrap();
+            assert!((up..1e-4).contains(&b), "{b} {cut}");
+        }
+    }
+
+    /// t2 1270J: a net's ends may stand apart by what the proof of its period allows, and the
+    /// point at the upper one is the lower one's. A floor side that comes down to the cut lies on
+    /// the floor to the bit, but for that point: no cover proves the closed box nearer than it
+    /// stands. Where the two ends are one it is proved, and so is a box short of the cut. The same
+    /// one period on, and (t2 1272H) on knots from -4, where the last `f64` before the cut one
+    /// period on, and two on, is read at it: the box lists the copy past the first, but not past
+    /// the second.
+    #[test]
+    fn a_box_that_ends_at_the_cut_holds_the_point_there() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let floor = ribbon(&[(-1.0, 0.0), (2.0, 0.0)]);
+        // the last side along the floor, from (1, 0) to (0, 0), the first corner `gap` up
+        let side = |from: f64, gap: f64, high: f64| {
+            let corners = [(0.0, gap), (0.0, high), (1.0, high), (1.0, 0.0), (0.0, 0.0)];
+            let points = corners
+                .iter()
+                .flat_map(|&(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+                .collect();
+            let n = NurbsSurface::new(
+                KnotVector::new(
+                    1,
+                    [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0].map(|k| from + k).into(),
+                )
+                .unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(5, 2, points).unwrap(),
+                None,
+            );
+            let n = n.unwrap().with_stated_period(ParamAxis::U).unwrap();
+            Surface::Nurbs(std::sync::Arc::new(n))
+        };
+        for (gap, high, aim) in [(2e-5, 4096.0, 1e-5), (1e-9, 1.0, 1e-10)] {
+            for (from, turn, end) in [
+                (0.0, 0.0, 4.0),
+                (0.0, 4.0, 4.0),
+                (0.0, -4.0, 4.0),
+                (-4.0, 0.0, 4.0),
+                (-4.0, 0.0, 4.0_f64.next_down()),
+                (-4.0, 4.0, 8.0_f64.next_down() - 4.0),
+            ] {
+                let (apart, joined) = (side(from, gap, high), side(from, 0.0, high));
+                let bound = |s: &Surface, hi: f64, aim: f64| {
+                    let uv = Extent2d::from_bounds(turn + 3.25, 0.25, turn + hi, 0.75).unwrap();
+                    SheetCover::prove(
+                        s,
+                        (uv, Point2::new(0.375, 0.5)),
+                        &floor,
+                        aim,
+                        &mut |_| Some(true),
+                        &mut |_| Some(true),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap()
+                    .map(|c| c.bound())
+                };
+                let there = apart.point(Point2::new(turn + end, 0.5));
+                assert_eq!((there.x, there.z), (0.0, gap));
+                assert_eq!(bound(&apart, end, aim), None, "{gap} {turn}");
+                let b = bound(&apart, end, 4.0 * gap).unwrap();
+                assert!(b >= gap, "{b} {gap} {turn}");
+                assert!(bound(&apart, 3.75, aim).is_some(), "{gap} {turn}");
+                assert!(bound(&joined, end, aim).is_some(), "{gap} {turn}");
+            }
+        }
+    }
+
+    /// t2 1273N: taking the last parameter of the box home rounds it over the cut and a little up
+    /// the wall there, 4096 high on a base 2^-20 wide, though the box itself is on the floor and
+    /// the net's two ends are one. The point is 2^-16 off the floor, and no cover proves less.
+    /// The same net a little short of the cut is proved.
+    #[test]
+    fn a_box_holds_a_point_read_up_the_next_wall() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let h = 4.0 * f64::EPSILON;
+        let (a, b) = (-5.0 - 8.0 * h, 0.5 - 3.0 * h);
+        let points = [
+            (0.0, 0.0),
+            (0.0, 4096.0),
+            (1.0, 4096.0),
+            (1.0, 0.0),
+            (0.0, 0.0),
+        ]
+        .iter()
+        .flat_map(|&(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+        let foot = 1.0 / f64::from(1 << 20);
+        let n = NurbsSurface::new(
+            KnotVector::new(1, vec![a, a, a + foot, -2.0, b - 1.0, b, b]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, points).unwrap(),
+            None,
+        );
+        let s = Surface::Nurbs(std::sync::Arc::new(
+            n.unwrap().with_stated_period(ParamAxis::U).unwrap(),
+        ));
+        let floor = ribbon(&[(-1.0, 0.0), (2.0, 0.0)]);
+        let end = 61.0 + 48.0 * h;
+        let up = s.point(Point2::new(end, 0.5)).z;
+        assert_eq!(up, 1.0 / 65536.0);
+        let bound = |hi: f64, aim: f64| {
+            let uv = Extent2d::from_bounds(end - 0.75, 0.25, hi, 0.75).unwrap();
+            SheetCover::prove(
+                &s,
+                (uv, Point2::new(0.375, 0.5)),
+                &floor,
+                aim,
+                &mut |_| Some(true),
+                &mut |_| Some(true),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .map(|c| c.bound())
+        };
+        assert_eq!(bound(end, 1e-5), None);
+        assert!(bound(end, 1e-3).unwrap() >= up);
+        assert!(bound(end - 0.25, 1e-5).is_some());
     }
 
     /// A spike 1e-4 high on a base 1e-6 wide: every point of the floor is within 1e-5 of the

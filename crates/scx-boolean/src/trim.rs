@@ -9,7 +9,9 @@
 //!    their origins.
 //! 2. **Regions.** Faces of the cut target that share an edge which is not a cut line are
 //!    in one region: a join of the target's own faces stays a join unless the tool crosses
-//!    it. A tool that crosses nothing, or whose cut lines all have one region on both sides
+//!    it. Where it crosses the target along such a join (a ring halved in the plane of its
+//!    seam, a tube through its seam's ruling) no edge is made, and the join is a cut line.
+//!    A tool that crosses nothing, or whose cut lines all have one region on both sides
 //!    (a cut that does not go round: a slit, or a line along a closed tube), does not cut
 //!    ([`TrimRefusal::DoesNotCut`]). A line where the tool only touches the target (a plane
 //!    tangent to a cylinder), or dips past it and back by no more than their coincidence, is
@@ -22,8 +24,8 @@
 //!    near one side of it as the other) picks nothing for sure and is refused
 //!    ([`TrimRefusal::AmbiguousPick`]); there is no tie-break by id.
 //! 4. **Kept.** The faces of the regions no point picks go, with the edges and vertices only
-//!    they used; the faces left are put in one shell of the outside per connected piece
-//!    (faces that share a vertex).
+//!    they used; the faces left are put in one shell per connected piece (faces that share a
+//!    vertex) and region. A piece the cut leaves closed keeps the empty space inside it.
 //!
 //! The target is operand 0 of the result's lineage, the tool operand 1. Both are read only.
 
@@ -31,19 +33,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, BodyqUnsupported, pick_at};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, Entity, EntityKind, FaceId, Operand, Origin, RegionId, ShellRecord};
+use scx_brep::{
+    Brep, EdgeId, Entity, EntityKind, FaceId, FaceSide, Operand, Origin, RegionId, ShellRecord,
+};
 use scx_brep::{Changes, VertexId};
 use scx_num::budget::Budget;
+use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::{Length, coincident};
 use scx_num::vector3d::Point3;
 
 use crate::boolean::{NoItems, same_document};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
-use crate::geom::accuracy_near;
+use crate::geom::{Operands, accuracy_near};
 use crate::grazing;
 use crate::split::{SplitRefusal, Tool};
-use crate::split_faces::{cuts_of, imprinted};
+use crate::split_faces::{Own, cuts_of, imprinted, own_lines};
 
 /// Why a trim is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,43 +311,90 @@ fn cut_regions(
     // 1. The cut.
     let mut found = cuts_of(target, &faces, &[tool], budget, cx).map_err(stops_short)?;
     let (mut cut, edges) = imprinted(target, &faces, &found, budget, cx).map_err(stops_short)?;
-    let parted = regions_of(&cut)?;
+    // The target's own joins on the tool are lines too: no edge is made there.
+    let coin = Operands {
+        a: target,
+        b: target,
+    }
+    .coincidence(None, None);
+    let mut own = own_lines(&cut, &found.own, coin);
+    let parted = regions_of(&cut, &own)?;
     if touch == Touch::Stops {
+        owe_own(&own, cx);
         return Ok((cut, parted));
     }
     // perf: where a cut is dropped as a touch and others stay, the cuts left are imprinted
     // afresh, a second stage 5 over sections found once; the pieces the first left are what
     // the touches are read on (PF6582).
-    let keep = grazing::crossing(&cut.body, &edges, &found, budget, cx)?;
+    let lines: Vec<grazing::Asked<'_>> = edges
+        .iter()
+        .copied()
+        .zip(&found.cuts)
+        .map(|(e, c)| (e, None, c))
+        .chain(own.iter().map(|(e, o)| (*e, Some(o.cut().t), o.cut())))
+        .collect();
+    let mut keep = grazing::crossing(&cut.body, &lines, &found.held, budget, cx)?;
+    if keep.iter().all(Vec::is_empty) {
+        return Err(refused(TrimRefusal::OnlyTouches));
+    }
+    let through = keep.split_off(found.cuts.len());
+    let joins = own.len();
+    // The faces beside a join meet over all of it: one the tool only touches at some part of
+    // is no line, though it passes through at another.
+    let touched: BTreeSet<EdgeId> = own
+        .iter()
+        .zip(&through)
+        .filter(|(_, by)| by.is_empty())
+        .map(|(o, _)| o.0)
+        .collect();
+    own.retain(|o| !touched.contains(&o.0));
     // Whole: every face of every cut passes through. A line one face crosses at and another
     // only touches along stays, without the other in its lineage.
     let whole = keep
         .iter()
         .zip(&found.cuts)
         .all(|(k, c)| k.len() == 1 + c.also.len());
-    let region = if whole {
+    let region = if whole && own.len() == joins {
         parted
     } else {
-        if keep.iter().all(Vec::is_empty) {
-            return Err(refused(TrimRefusal::OnlyTouches));
+        if !whole {
+            found.retain(&keep, budget, cx.stop)?;
+            cut = imprinted(target, &faces, &found, budget, cx)
+                .map_err(stops_short)?
+                .0;
+            let kept: Vec<Own> = own.into_iter().map(|(_, o)| o).collect();
+            own = own_lines(&cut, &kept, coin);
         }
-        found.retain(&keep, budget, cx.stop)?;
-        cut = imprinted(target, &faces, &found, budget, cx)
-            .map_err(stops_short)?
-            .0;
-        regions_of(&cut)?
+        regions_of(&cut, &own)?
     };
+    owe_own(&own, cx);
     Ok((cut, region))
 }
 
-/// Step 2: each face's region of the cut target.
+/// Owes the proof that each of `own`, the target's joins a result is parted along, lies on the
+/// tool, where stages 2 and 4 only sampled or decided that ([`Own::owes`]), each once.
+fn owe_own(own: &[(EdgeId, Own)], cx: &mut Cx<'_>) {
+    let owes: BTreeSet<Owed> = own
+        .iter()
+        .flat_map(|(_, o)| o.owes.iter().copied())
+        .collect();
+    for owed in owes {
+        cx.scratch.rest_on(owed);
+    }
+}
+
+/// Step 2: each face's region of the cut target, `own` its own joins the tool meets it along.
 ///
 /// # Errors
 ///
 /// [`TrimRefusal::DoesNotCut`] where no cut line has two regions beside it.
-fn regions_of(cut: &Done<NoItems>) -> Result<BTreeMap<FaceId, usize>, BooleanError> {
+fn regions_of(
+    cut: &Done<NoItems>,
+    own: &[(EdgeId, Own)],
+) -> Result<BTreeMap<FaceId, usize>, BooleanError> {
     let body = &cut.body;
-    let lines = cut_lines(body, &cut.changes);
+    let mut lines = cut_lines(body, &cut.changes);
+    lines.extend(own.iter().map(|o| o.0));
     let region = regions(body, &lines);
     let separates = lines.iter().any(|&e| {
         let mut fins = body.edge(e).into_iter().flat_map(scx_brep::Edge::fins);
@@ -506,8 +558,46 @@ fn find(root: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// `body` (a sheet) less `removed`, with the edges and vertices only they used, the faces left
-/// in one shell of the outside per piece (faces that share a vertex).
+/// The regions on `face`'s front and back.
+fn sides_of(face: scx_brep::Face<'_>) -> [RegionId; 2] {
+    [FaceSide::Front, FaceSide::Back].map(|s| face.shell(s).region().id())
+}
+
+/// A body's regions joined into sets, each named by the outside where it holds it, else by its
+/// first in id order.
+struct JoinedRegions {
+    ids: Vec<RegionId>,
+    sets: Joined,
+}
+
+impl JoinedRegions {
+    fn new(body: &Brep) -> Self {
+        let others = body.regions().map(scx_brep::Region::id);
+        let ids: Vec<RegionId> = core::iter::once(RegionId::OUTSIDE)
+            .chain(others.filter(|&r| r != RegionId::OUTSIDE))
+            .collect();
+        let sets = Joined::new(ids.len());
+        Self { ids, sets }
+    }
+
+    fn at(&self, r: RegionId) -> usize {
+        self.ids.iter().position(|&x| x == r).unwrap_or(0)
+    }
+
+    fn join(&mut self, [a, b]: [RegionId; 2]) {
+        self.sets.join(self.at(a), self.at(b));
+    }
+
+    fn of(&mut self, r: RegionId) -> RegionId {
+        let i = self.sets.of(self.at(r));
+        self.ids.get(i).copied().unwrap_or(RegionId::OUTSIDE)
+    }
+}
+
+/// `body` (a sheet) less `removed`, with the edges and vertices only they used. A removed face
+/// joins the regions on its two sides, so a piece left open has one region on both sides and a
+/// closed one that lost nothing keeps the empty space inside it. The faces left are in one shell
+/// per piece (faces that share a vertex) and region.
 pub(crate) fn without(
     body: &Brep,
     removed: &BTreeSet<FaceId>,
@@ -574,28 +664,46 @@ pub(crate) fn without(
     for &v in &lone {
         draft.remove_vertex(v);
     }
-    let mut shells: BTreeMap<usize, scx_brep::ShellId> = BTreeMap::new();
+    let mut joined = JoinedRegions::new(body);
+    // A solid cut open is a sheet: its solid and void regions go.
+    if body.regions().any(scx_brep::Region::is_solid) {
+        for r in body.regions() {
+            joined.join([RegionId::OUTSIDE, r.id()]);
+        }
+    }
+    for &f in removed {
+        if let Some(face) = body.face(f) {
+            joined.join(sides_of(face));
+        }
+    }
+    let mut shells: BTreeMap<(usize, RegionId), scx_brep::ShellId> = BTreeMap::new();
     for (i, &f) in left.iter().enumerate() {
         let r = find(&mut root, i);
-        let s = if let Some(&s) = shells.get(&r) {
-            s
-        } else {
-            let s = draft
-                .add_shell(ShellRecord::new(RegionId::OUTSIDE))
-                .map_err(|_| defect())?;
-            shells.insert(r, s);
-            s
-        };
-        draft.face_mut(f).ok_or_else(defect)?.sides = [s, s];
+        let mut sides = [scx_brep::ShellId::from_raw(0); 2];
+        let at = body.face(f).map(sides_of).ok_or_else(defect)?;
+        for (side, region) in sides.iter_mut().zip(at) {
+            let region = joined.of(region);
+            *side = if let Some(&s) = shells.get(&(r, region)) {
+                s
+            } else {
+                let s = draft
+                    .add_shell(ShellRecord::new(region))
+                    .map_err(|_| defect())?;
+                shells.insert((r, region), s);
+                s
+            };
+        }
+        draft.face_mut(f).ok_or_else(defect)?.sides = sides;
     }
     for s in body.shells() {
         if s.wires().next().is_none() && s.lone_vertices().next().is_none() {
             draft.remove_shell(s.id());
+        } else {
+            draft.shell_mut(s.id()).ok_or_else(defect)?.region = joined.of(s.region().id());
         }
     }
-    // A solid cut open is a sheet: the solid and void regions go (none, for a sheet).
     for r in body.regions().map(scx_brep::Region::id) {
-        if r != RegionId::OUTSIDE {
+        if joined.of(r) != r {
             draft.remove_region(r);
         }
     }

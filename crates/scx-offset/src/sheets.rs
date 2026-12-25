@@ -22,11 +22,12 @@
 //! A face whose offset is the [`Defined`](Route::Defined) or [`Identity`](Route::Identity)
 //! route is on a procedural offset: each edge's image is the certified cubic fit of
 //! `t -> S(map(p(t)))` over its pcurve `p`, and the pcurve under the map is kept (the pin's
-//! `offset_surface_rail`, row PF1107; [`rail`]). An edge of a closed-form offset whose image
-//! is neither a line nor a circle is refused by name.
+//! `offset_surface_rail`, row PF1107; [`rail`]). A seam's two sides stay one edge where the
+//! offset still closes there, and are two edges where it does not ([`Sheet::seams`]). An edge
+//! of a closed-form offset whose image is neither a line nor a circle is refused by name.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use core::fmt;
 
@@ -41,6 +42,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -49,7 +51,9 @@ use scx_stitch::{
     NoItems, Seam, SolidFault, StitchError, StitchRefusal, StitchReport, Want, stitch_along,
 };
 
-use scx_surface::{Surface, UvMap, revolution_axis};
+use scx_surface::{
+    Aim, Flaw, GapError, Short, Surface, UvMap, pcurve_edge_gap, procedural_health, revolution_axis,
+};
 
 use crate::error::OffsetFacesError;
 use crate::faces::{FaceOffset, offset_surfaces};
@@ -171,6 +175,16 @@ pub enum OffsetSheetsError {
         /// Why.
         cause: PcurveWriteError,
     },
+    /// The face closes on itself with a corner across a seam, and moved this way its two sides
+    /// there cross each other farther apart than the tolerance they may be joined at: left
+    /// open, the sheet would run through itself. Moved the other way, or stitched at a
+    /// tolerance that holds the gap, it builds.
+    SidesCross {
+        /// The face.
+        face: FaceId,
+        /// The two parameters on its offset surface that meet.
+        at: [[f64; 2]; 2],
+    },
     /// The stitch refused or could not finish.
     Stitch(Box<StitchError>),
     /// The sheet's draft did not finish, a table ran out of ids, or the stitch lost a face:
@@ -200,7 +214,10 @@ impl OffsetSheetsError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::NoFaces | Self::NotAim { .. } | Self::Pcurves { .. } => ErrorKind::Refused,
+            Self::NoFaces
+            | Self::NotAim { .. }
+            | Self::Pcurves { .. }
+            | Self::SidesCross { .. } => ErrorKind::Refused,
             Self::Faces(e) => e.kind(),
             Self::NeedsEdgeCurves { .. } | Self::Edge { .. } => ErrorKind::Unsupported,
             Self::Stitch(e) => stitch_kind(e),
@@ -218,6 +235,7 @@ impl OffsetSheetsError {
             Self::NeedsEdgeCurves { .. } => "offset_sheets_needs_edge_curves",
             Self::Edge { .. } => "offset_sheets_edge_image",
             Self::Pcurves { .. } => "offset_sheets_pcurves",
+            Self::SidesCross { .. } => "offset_sheets_sides_cross",
             Self::Stitch(_) => "offset_sheets_stitch",
             Self::Defect(_) => "offset_sheets_defect",
         }
@@ -289,6 +307,10 @@ impl fmt::Display for OffsetSheetsError {
             Self::Pcurves { .. } => {
                 write!(f, "a face has no exact pcurves on the offset surface")
             }
+            Self::SidesCross { .. } => f.write_str(
+                "the two sides of a face's seam cross each other when it is moved, farther \
+                 apart than the tolerance joins",
+            ),
             Self::Stitch(_) => f.write_str("the offset faces could not be stitched"),
             Self::Defect(c) => write!(f, "offset_sheets defect: {c}"),
         }
@@ -345,6 +367,8 @@ fn absent() -> OffsetSheetsError {
 /// - [`OffsetSheetsError::NeedsEdgeCurves`] and [`OffsetSheetsError::Edge`] (Unsupported)
 ///   for a face or edge this step does not carry yet;
 /// - [`OffsetSheetsError::Pcurves`] where an image does not lie on its surface;
+/// - [`OffsetSheetsError::SidesCross`] where a seam the offset opens past `aim` has sides
+///   found to cross each other (a sheet given open is not proved clear of itself);
 /// - [`OffsetSheetsError::Stitch`] for the stitch's refusals, budget and stop;
 /// - [`OffsetSheetsError::Defect`] for the operation's own fault.
 pub fn offset_sheets(
@@ -412,6 +436,7 @@ pub fn offset_sheets(
         let face = result_face(&stitched.done.changes, i, sheet_face).ok_or_else(|| {
             OffsetSheetsError::Defect(Box::new(DefectCause::FaceLost { sheet: i }))
         })?;
+        uncrossed(body, &offset, &stitched.done.body, face)?;
         faces.push(SheetFace { offset, face });
     }
     Ok(OffsetSheets {
@@ -420,6 +445,42 @@ pub fn offset_sheets(
         joined: stitched.report,
         faces,
     })
+}
+
+/// Refuses the moved face `face` of the result `made` where the stitch left a seam of its source
+/// open and its surface crosses itself: the two sides of a corner across the seam, moved to its
+/// far side, pass each other (row PF7493). Joined, the crossing lies within the seam edge's
+/// accuracy; open, nothing holds it and the sheet runs through itself. The pin gives that sheet.
+///
+/// A crossing found is refused. None found is no proof that the open sheet is clear of itself:
+/// the search may miss one or be cut short, and the sheet is then given.
+// perf: one search of the surface for a crossing, only where a seam is left open
+fn uncrossed(
+    body: &Brep,
+    offset: &FaceOffset,
+    made: &Brep,
+    face: FaceId,
+) -> Result<(), OffsetSheetsError> {
+    let seams = |b: &Brep, f| -> Result<usize, OffsetSheetsError> {
+        let mut seen = BTreeSet::new();
+        let uses = b.face(f).ok_or_else(absent)?;
+        Ok(uses.uses().filter(|u| !seen.insert(u.edge().id())).count())
+    };
+    let Surface::Procedural(p) = &offset.offset.surface else {
+        return Ok(());
+    };
+    if seams(made, face)? >= seams(body, offset.face)? {
+        return Ok(());
+    }
+    for flaw in procedural_health(p).flaws {
+        if let Flaw::SelfIntersecting { at } = flaw {
+            return Err(OffsetSheetsError::SidesCross {
+                face: offset.face,
+                at,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Sheet `i`'s face in the stitched body: sheet 0 is edited in place and keeps its ids; the
@@ -437,6 +498,9 @@ fn result_face(changes: &Changes, i: usize, sheet_face: FaceId) -> Option<FaceId
         .map(|&(f, _)| f)
 }
 
+/// Each source edge with its image on a sheet, in the order written.
+type Images = Vec<(EdgeId, EdgeId)>;
+
 /// The face `made` of `body` as a sheet of one face on its offset surface, its edges moved
 /// with it; the sheet, the face's id in it and each source edge's image there. The `first` sheet carries the features `body`
 /// left out.
@@ -448,7 +512,7 @@ fn sheet_of(
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Brep, FaceId, BTreeMap<EdgeId, EdgeId>), OffsetSheetsError> {
+) -> Result<(Brep, FaceId, Images), OffsetSheetsError> {
     let route = made.offset.route;
     let source = body.face(made.face).ok_or_else(absent)?;
     let rec = source.record();
@@ -457,6 +521,9 @@ fn sheet_of(
         draft: Draft::new(),
         vertices: BTreeMap::new(),
         edges: BTreeMap::new(),
+        images: Vec::new(),
+        apart: BTreeSet::new(),
+        ready: BTreeMap::new(),
         rails: matches!(route, Route::Defined | Route::Identity | Route::Revolved).then_some(aim),
         route,
         given: Vec::new(),
@@ -465,18 +532,22 @@ fn sheet_of(
         sheet.draft.carry(body);
     }
     let shell = sheet.draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
+    sheet.seams(made, &rec.loops, budget, stop)?;
+    let corners = corners(body, &rec.loops, &sheet.apart)?;
+    let mut corners = corners.iter();
     let mut loops: Vec<Vec<(EdgeId, Sense)>> = Vec::with_capacity(rec.loops.len());
     let mut copied: Vec<LoopRecord> = Vec::new();
     for lp in &rec.loops {
         let mut uses = Vec::with_capacity(lp.uses.len());
         let mut kept = Vec::with_capacity(lp.uses.len());
         for u in &lp.uses {
+            let at = *corners.next().ok_or_else(absent)?;
             let edge = match sheet.edges.get(&u.edge) {
-                Some(&e) => {
+                Some(&e) if !sheet.apart.contains(&u.edge) => {
                     sheet.again(made, u, e)?;
                     e
                 }
-                None => sheet.edge_of(made, u, budget, stop)?,
+                _ => sheet.edge_of(made, u, at, budget, stop)?,
             };
             uses.push((edge, u.sense));
             let mut moved = EdgeUse::new(edge, u.sense, u.geom.clone());
@@ -538,7 +609,7 @@ fn sheet_of(
     let face = sheet
         .draft
         .add_face(FaceRecord::new(surface, [shell, shell], records))?;
-    let edges = std::mem::take(&mut sheet.edges);
+    let edges = std::mem::take(&mut sheet.images);
     let (sheet, _) = sheet
         .draft
         .finish(&doc)
@@ -546,13 +617,83 @@ fn sheet_of(
     Ok((sheet, face, edges))
 }
 
+/// Each use's groups at its edge's start and end, the uses in loop order: the corners of
+/// `loops` at one source vertex that are still one vertex once the seams `apart` are two edges
+/// have one group. Two corners are held together by an edge that stays one and ends at both,
+/// and by a collapsed edge, one point; a vertex no such seam ends at is one group.
+fn corners(
+    body: &Brep,
+    loops: &[LoopRecord],
+    apart: &BTreeSet<EdgeId>,
+) -> Result<Vec<[usize; 2]>, OffsetSheetsError> {
+    let mut ends = Vec::new();
+    for l in loops {
+        let (first, n) = (ends.len(), l.uses.len());
+        for (k, u) in l.uses.iter().enumerate() {
+            let (from, to) = (first + k, first + (k + 1) % n);
+            ends.push(match u.sense {
+                Sense::Forward => [from, to],
+                Sense::Reversed => [to, from],
+            });
+        }
+    }
+    if apart.is_empty() {
+        return Ok(vec![[0; 2]; ends.len()]);
+    }
+    let mut group: Vec<usize> = (0..ends.len()).collect();
+    let mut join = |a: usize, b: usize| {
+        if let (Some(&x), Some(&y)) = (group.get(a), group.get(b)) {
+            for g in &mut group {
+                if *g == x.max(y) {
+                    *g = x.min(y);
+                }
+            }
+        }
+    };
+    let mut seen: BTreeMap<EdgeId, [usize; 2]> = BTreeMap::new();
+    let mut opened: BTreeSet<VertexId> = BTreeSet::new();
+    let mut at = Vec::with_capacity(ends.len());
+    for (u, &[a, b]) in loops.iter().flat_map(|l| &l.uses).zip(&ends) {
+        let geom = body.edge(u.edge).ok_or_else(absent)?.geometry();
+        at.push(geom.ends);
+        if apart.contains(&u.edge) {
+            opened.extend(geom.ends);
+            continue;
+        }
+        if matches!(geom.shape, EdgeShape::Collapsed) {
+            join(a, b);
+        }
+        if let Some([c, d]) = seen.insert(u.edge, [a, b]) {
+            join(a, c);
+            join(b, d);
+        }
+    }
+    let named = |v: VertexId, corner: usize| match group.get(corner) {
+        Some(g) if opened.contains(&v) => g + 1,
+        _ => 0,
+    };
+    Ok(ends
+        .iter()
+        .zip(at)
+        .map(|(&[a, b], [v, w])| [named(v, a), named(w, b)])
+        .collect())
+}
+
 /// A sheet being written: its draft and the source's vertices and edges as the draft has
 /// them.
 struct Sheet<'b> {
     body: &'b Brep,
     draft: Draft,
-    vertices: BTreeMap<VertexId, VertexId>,
+    /// By the source vertex and the group of its corners ([`corners`]).
+    vertices: BTreeMap<(VertexId, usize), VertexId>,
     edges: BTreeMap<EdgeId, EdgeId>,
+    /// Every image written of a source edge: two of a seam taken `apart`, sewn as any edge
+    /// two faces share.
+    images: Images,
+    /// The seams whose two sides the offset takes apart ([`Sheet::seams`]).
+    apart: BTreeSet<EdgeId>,
+    /// The images of the seams' first uses, fitted to tell whether they stay closed.
+    ready: BTreeMap<EdgeId, rail::Image>,
     /// On a procedural offset or a fitted revolution, the aim its edges' images are fitted
     /// to ([`rail`]).
     rails: Option<f64>,
@@ -563,8 +704,87 @@ struct Sheet<'b> {
 }
 
 impl Sheet<'_> {
-    /// The vertex for source vertex `v`, made at `at` the first time.
-    fn vertex(&mut self, v: VertexId, at: Point3) -> Result<VertexId, OffsetSheetsError> {
+    /// Which seams of the face's `loops` the offset takes apart, on a route whose edges take a
+    /// fitted image: an edge the face uses twice whose image by its second use's pcurve is not
+    /// proved within the writer's tube (the edge's reach and the zone, both the zone here) of
+    /// its image by the first. A sheet that closes with a corner across its seam, however
+    /// slight, moves its two sides apart by about the distance times the turn (a cubic through
+    /// 41 stations round a circle of 8 turns 1.4e-3 at the seam: 2.8e-5 at 0.02, row PF7493).
+    /// Each side is then its own edge, and the stitch at the caller's tolerance makes one of
+    /// them again, its accuracy the gap, or leaves the sheet open there, as the pin does, which
+    /// moves each face on its own and stitches it at that tolerance.
+    // perf: one more gap search a seam that stays closed (the writer's own follows)
+    fn seams(
+        &mut self,
+        made: &FaceOffset,
+        loops: &[LoopRecord],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), OffsetSheetsError> {
+        let Some(aim) = self.rails else {
+            return Ok(());
+        };
+        let zone = self.body.resolution().zone().mm();
+        let source = &self
+            .body
+            .face(made.face)
+            .ok_or_else(absent)?
+            .record()
+            .surface;
+        let mut seen: BTreeMap<EdgeId, &EdgeUse> = BTreeMap::new();
+        for u in loops.iter().flat_map(|l| &l.uses) {
+            let Some(first) = seen.insert(u.edge, u) else {
+                continue;
+            };
+            let edge = self.body.edge(u.edge).ok_or_else(absent)?;
+            let (
+                EdgeShape::Curve { curve, interval },
+                UseGeom::Pcurve { curve: one, .. },
+                UseGeom::Pcurve { curve: two, .. },
+            ) = (edge.shape(), &first.geom, &u.geom)
+            else {
+                continue;
+            };
+            if !fitted_on(self.route, source, curve, *interval, made.along.mm()) {
+                continue;
+            }
+            let fail = |r| OffsetSheetsError::Edge {
+                face: made.face,
+                edge: u.edge,
+                why: EdgeImage::Rail(r),
+            };
+            let (surface, map) = (&made.offset.surface, &made.offset.map);
+            let image =
+                rail::image(surface, map, one, *interval, aim, budget, stop).map_err(fail)?;
+            let two = crate::smooth::mapped(two, map).ok_or_else(|| fail(Rail::Unmapped))?;
+            let tube = Aim::Decide {
+                allowance: 2.0 * zone,
+                width: zone / 64.0,
+            };
+            let gap = pcurve_edge_gap(surface, &two, &image.curve, interval, tube, budget, stop);
+            let together = match gap {
+                Ok(b) => b.upper() <= 2.0 * zone,
+                Err(GapError::Undecided { reached, why }) => match why {
+                    Short::Exhausted(x) => return Err(fail(Rail::Fit(x.into()))),
+                    Short::Stopped => {
+                        stop.check().map_err(|e| fail(Rail::Fit(e.into())))?;
+                        false
+                    }
+                    _ => reached.upper() <= 2.0 * zone,
+                },
+                Err(_) => false,
+            };
+            if !together {
+                self.apart.insert(u.edge);
+            }
+            self.ready.insert(u.edge, image);
+        }
+        Ok(())
+    }
+
+    /// The vertex for the corner `v` (a source vertex and its group), made at `at` the first
+    /// time.
+    fn vertex(&mut self, v: (VertexId, usize), at: Point3) -> Result<VertexId, OffsetSheetsError> {
         if let Some(&w) = self.vertices.get(&v) {
             return Ok(w);
         }
@@ -574,11 +794,13 @@ impl Sheet<'_> {
     }
 
     /// The draft's edge for the source edge `use`d, moved with the surface: the source's
-    /// own for a distance of zero, else its image.
+    /// own for a distance of zero, else its image. `at` is the groups of its ends' corners
+    /// ([`corners`]).
     fn edge_of(
         &mut self,
         made: &FaceOffset,
         u: &EdgeUse,
+        at: [usize; 2],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<EdgeId, OffsetSheetsError> {
@@ -593,6 +815,13 @@ impl Sheet<'_> {
             let at = made.offset.map.apply(pc.point(t));
             made.offset.surface.point(at)
         };
+        let corner = [(geom.ends[0], at[0]), (geom.ends[1], at[1])];
+        let source = &self
+            .body
+            .face(made.face)
+            .ok_or_else(absent)?
+            .record()
+            .surface;
         let new = match (&geom.shape, &u.geom) {
             (EdgeShape::Collapsed, use_geom) => {
                 let p = match use_geom {
@@ -609,28 +838,31 @@ impl Sheet<'_> {
                         .record()
                         .point
                 };
-                let v = self.vertex(geom.ends[0], at)?;
+                let v = self.vertex(corner[0], at)?;
                 EdgeGeom::new(EdgeShape::Collapsed, [v, v])
             }
             (EdgeShape::Curve { curve, interval }, UseGeom::Pcurve { curve: pc, .. })
                 if let Some(aim) = self.rails
-                    && fitted_on(self.route, curve) =>
+                    && fitted_on(self.route, source, curve, *interval, made.along.mm()) =>
             {
-                let fit = rail::image(
-                    &made.offset.surface,
-                    &made.offset.map,
-                    pc,
-                    *interval,
-                    aim,
-                    budget,
-                    stop,
-                )
-                .map_err(|r| fail(EdgeImage::Rail(r)))?;
+                let fit = match self.ready.remove(&u.edge) {
+                    Some(fit) => fit,
+                    None => rail::image(
+                        &made.offset.surface,
+                        &made.offset.map,
+                        pc,
+                        *interval,
+                        aim,
+                        budget,
+                        stop,
+                    )
+                    .map_err(|r| fail(EdgeImage::Rail(r)))?,
+                };
                 let ends = [
                     fit.curve.point(interval.min()),
                     fit.curve.point(interval.max()),
                 ];
-                let (a, b) = (geom.ends[0], geom.ends[1]);
+                let [a, b] = corner;
                 let va = self.vertex(a, ends[0])?;
                 let vb = if a == b { va } else { self.vertex(b, ends[1])? };
                 let id = self.draft.add_edge(EdgeGeom::new(
@@ -648,6 +880,7 @@ impl Sheet<'_> {
                     bound: fit.recorded,
                 });
                 self.edges.insert(u.edge, id);
+                self.images.push((u.edge, id));
                 return Ok(id);
             }
             (EdgeShape::Curve { curve, interval }, use_geom) => {
@@ -655,15 +888,9 @@ impl Sheet<'_> {
                     let UseGeom::Pcurve { curve: pc, .. } = use_geom else {
                         return Err(fail(EdgeImage::NoPcurve));
                     };
-                    let surface = &self
-                        .body
-                        .face(made.face)
-                        .ok_or_else(absent)?
-                        .record()
-                        .surface;
                     let moved_start = image(interval.min(), pc);
                     let (c, iv) =
-                        certified_image(surface, curve, *interval, moved_start).map_err(fail)?;
+                        certified_image(source, curve, *interval, moved_start).map_err(fail)?;
                     let ends = [c.point(iv.min()), c.point(iv.max())];
                     (
                         EdgeShape::Curve {
@@ -676,18 +903,19 @@ impl Sheet<'_> {
                     let ends = [curve.point(interval.min()), curve.point(interval.max())];
                     (geom.shape.clone(), ends)
                 };
-                let (a, b) = (geom.ends[0], geom.ends[1]);
-                let va = self.vertex(a, self.start_point(moved, a, ends[0])?)?;
+                let [a, b] = corner;
+                let va = self.vertex(a, self.start_point(moved, a.0, ends[0])?)?;
                 let vb = if a == b {
                     va
                 } else {
-                    self.vertex(b, self.start_point(moved, b, ends[1])?)?
+                    self.vertex(b, self.start_point(moved, b.0, ends[1])?)?
                 };
                 EdgeGeom::new(shape, [va, vb])
             }
         };
         let id = self.draft.add_edge(new)?;
         self.edges.insert(u.edge, id);
+        self.images.push((u.edge, id));
         Ok(id)
     }
 
@@ -738,16 +966,73 @@ impl Sheet<'_> {
     }
 }
 
-/// Whether an edge on `curve` takes the fitted image of its pcurve ([`rail::image`]) on an
-/// offset made by `route`: every curve on a procedural offset (`Defined`, `Identity`); on a
-/// fitted revolution (`Revolved`) every curve but a line or circle, whose image is in closed
-/// form or refused by name ([`certified_image`]). Decided by the curve's kind, before any fit.
-pub(crate) fn fitted_on(route: Route, curve: &Curve) -> bool {
+/// Whether an edge on `curve` over `interval` of the face on `surface` takes the fitted image
+/// of its pcurve ([`rail::image`]) on an offset by `d` mm made by `route`: every curve on a
+/// procedural offset (`Defined`, `Identity`); on a fitted revolution (`Revolved`) every curve
+/// but a circle and a line the offset is proved to translate ([`translated`]), whose images are
+/// in closed form or refused by name ([`certified_image`]). Any other line on a revolution (a
+/// ruling of a hyperboloid) has normals that turn along it, so its image is no line. Decided
+/// from the curve, the surface and the distance, before any fit.
+pub(crate) fn fitted_on(
+    route: Route,
+    surface: &Surface,
+    curve: &Curve,
+    interval: Extent1d,
+    d: f64,
+) -> bool {
     match route {
         Route::Defined | Route::Identity => true,
-        Route::Revolved => !matches!(curve, Curve::Line(_) | Curve::Circle(_)),
+        Route::Revolved => match curve {
+            Curve::Circle(_) => false,
+            Curve::Line(l) => !translated(surface, l, interval, d),
+            _ => true,
+        },
         _ => false,
     }
+}
+
+/// Whether the offset by `d` mm of a revolution ([`revolution_axis`]) is proved to move every
+/// point of its line `l` over `interval` by one vector, to [`IMAGE`] mm: a meridian of a cylinder
+/// or cone, or a line across a flat part.
+///
+/// At the line's point `p` the surface holds the line's direction `c` and the parallel's
+/// `z x (p - o)`, `z` the axis's direction and `o` a point of it, so its normal is along
+/// `N = c x (z x (p - o))`. `N` is linear along the line: its direction turns one way from one
+/// end's to the other's and never leaves the angle between them, so the two ends' unit normals
+/// apart by `t` bound the difference between any two moves by `|d| t`.
+///
+/// All of it is enclosed from the line and the axis as they are stored, so what an end's point
+/// loses where a far origin and a long way along the line cancel is counted. So is the rounding
+/// of the line's image as [`certified_image`] stores it: that of the point its move is read at,
+/// and of the moved origin. A line or an axis stored so far off that this is not proved is
+/// fitted. The axis is the one the surface is read by: a net's own distance from its revolution
+/// is not counted here.
+fn translated(surface: &Surface, l: &Line, interval: Extent1d, d: f64) -> bool {
+    let Some((o, z)) = revolution_axis(surface) else {
+        return false;
+    };
+    let lift = |v: Vec3| v.map(Ivl::from);
+    let (o, z, c) = (lift(o.to_vec()), lift(z), lift(l.direction()));
+    let start = l.point_over(Ivl::from(interval.min())).to_vec();
+    let end = l.point_over(Ivl::from(interval.max())).to_vec();
+    let [Some(n0), Some(n1)] = [start, end].map(|p| {
+        let n = c.cross(z.cross(p - o));
+        let length = (n.x.square() + n.y.square() + n.z.square()).sqrt();
+        length.is_positive().then(|| n / length)
+    }) else {
+        return false;
+    };
+    let turn = n0 - n1;
+    let apart = (turn.x.square() + turn.y.square() + turn.z.square()).sqrt();
+    let size = |v: Vec3| Ivl::from(v.x.abs()) + Ivl::from(v.y.abs()) + Ivl::from(v.z.abs());
+    let width = |x: Ivl| Ivl::from(x.hi) - Ivl::from(x.lo);
+    let d = Ivl::from(d.abs());
+    let stored = width(start.x)
+        + width(start.y)
+        + width(start.z)
+        + (size(l.origin().to_vec()) + d) * Ivl::from(f64::EPSILON);
+    // ends turned further than this may be opposite, with `N` through zero between them
+    apart.hi < 1.0 && (d * apart + stored).hi <= IMAGE
 }
 
 /// The fitted image ([`rail::image`]) of the edge whose use runs along `pcurve` over `over`,
@@ -791,6 +1076,7 @@ fn point_image(made: &FaceOffset, uv: Point2) -> Point3 {
 /// | torus | meridian circle (the tube's) | scaled about its own centre |
 /// | revolution ([`revolution_axis`]) | circle about the axis | as on a cylinder |
 /// | revolution | circle in a plane through the axis (a meridian) | scaled about its own centre |
+/// | revolution | line whose normals are proved one vector ([`translated`]) | translated |
 /// | plane | any other curve | translated ([`similar_image`]) |
 /// | sphere | any other curve | scaled about the centre ([`similar_image`]) |
 /// | cylinder | any other curve | scaled square to the axis, about it ([`similar_image`]) |
@@ -823,7 +1109,7 @@ pub(crate) fn certified_image(
                         + *k.frame().z() * (k.sense().sign() * -k.radius().mm() / k.slope());
                     through(l.origin(), l.direction(), apex)
                 }
-                _ => false,
+                _ => translated(surface, l, interval, delta.length()),
             };
             if !(ruling && delta.length().is_finite()) {
                 return Err(off(sname, "line"));
@@ -1029,7 +1315,7 @@ impl scx_brep::Located for OffsetSheetsError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Faces(c0) => c0.loci(),
-            Self::NeedsEdgeCurves { face, .. } => face.loci(),
+            Self::NeedsEdgeCurves { face, .. } | Self::SidesCross { face, .. } => face.loci(),
             Self::Edge { face, edge, .. } => [face.loci(), edge.loci()].concat(),
             Self::Pcurves { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::Stitch(c0) => c0.loci(),
@@ -1129,6 +1415,89 @@ mod tests {
                 curve: "circle"
             }
         );
+    }
+
+    /// The revolution of the segment `a b` about the axis along z stored at the height `z`, and
+    /// the line of the segment.
+    fn turned(a: Point3, b: Point3, z: f64) -> (Surface, Curve) {
+        use scx_surface::{Procedural, Revolution};
+        let g = Curve::Line(Line::through(a, b).unwrap());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let r = Revolution::new(&g, over, Point3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, 1.0));
+        let s = Procedural::new(r.unwrap()).unwrap();
+        (Surface::Procedural(std::sync::Arc::new(s)), g)
+    }
+
+    /// Row PF7472: a line of a revolution with one normal along it (a cone's meridian, a line of
+    /// a flat part) is moved as it is, wherever on its axis the axis is stored.
+    #[test]
+    fn a_revolutions_straight_meridian_is_moved_as_it_is() {
+        for z in [0.0, 1000.0] {
+            let (a, b) = (Point3::new(3.0, 0.0, 0.0), Point3::new(4.0, 0.0, 2.0));
+            let (cone, meridian) = turned(a, b, z);
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            assert!(
+                !fitted_on(Route::Revolved, &cone, &meridian, over, 1.5),
+                "{z}"
+            );
+            // the cone's normal along that meridian, (2, 0, -1) / sqrt 5
+            let step = Vec3::new(2.0, 0.0, -1.0) * (1.5 / 5.0_f64.sqrt());
+            let start = meridian.point(0.0);
+            let (img, on) = certified_image(&cone, &meridian, over, start + step).unwrap();
+            assert_eq!(on, over);
+            for t in [0.0, 0.5, 1.0] {
+                assert!((img.point(t) - (meridian.point(t) + step)).length() < 1e-12);
+            }
+            let (disc, across) = turned(Point3::new(1.0, 0.5, 7.0), Point3::new(3.0, 1.0, 7.0), z);
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            assert!(
+                !fitted_on(Route::Revolved, &disc, &across, over, 1.5),
+                "{z}"
+            );
+        }
+    }
+
+    /// Row PF7472: a line skew to the axis has normals that turn along it, and takes the fitted
+    /// image. Which point of the axis is stored does not decide it: the segment from
+    /// `(0, 0.01, 0)` by `(0.01, 0, 0.01)` has the end normals `(0, 1, 0)` and
+    /// `(1, 1, -1) / sqrt 3`, and a plane test scaled by the distance to a stored point 1.7e7
+    /// away took it for a meridian. One a hair skew is fitted once the two moves differ.
+    #[test]
+    fn a_skew_ruling_is_fitted_wherever_the_axis_is_stored() {
+        use scx_surface::{Procedural, Revolution};
+        for z in [0.0, -1000.0, -16_777_216.0] {
+            let (a, b) = (Point3::new(0.0, 0.01, 0.0), Point3::new(0.01, 0.01, 0.01));
+            let (s, ruling) = turned(a, b, z);
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            for d in [0.001, -1.0] {
+                assert!(fitted_on(Route::Revolved, &s, &ruling, over, d), "{z} {d}");
+                let moved = a + Vec3::new(0.0, d, 0.0);
+                assert!(
+                    certified_image(&s, &ruling, over, moved).is_err(),
+                    "{z} {d}"
+                );
+            }
+        }
+        // Its origin is far off and its trim near the axis, `2^19` along it: a product's last
+        // place, `2^-34`, is lost where the two cancel. The ends' normals differ by 4e-9 along
+        // `(-1, 1, 0)`; from the rounded points they seem to by 3e-11.
+        let (far, e, r) = (524_288.0, 1.0 / 17_179_869_184.0, 1.0 / 256.0);
+        let a = far + 1.0;
+        let l = Line::new(
+            Point3::new(r - a - far * e, r - a, -a),
+            Vec3::new(1.0 + e, 1.0, 1.0),
+        );
+        let l = Curve::Line(l.unwrap());
+        let over = Extent1d::new(a, a + 1.0).unwrap();
+        let r = Revolution::new(&l, over, Point3::ORIGIN, Vec3::Z).unwrap();
+        let s = Surface::Procedural(std::sync::Arc::new(Procedural::new(r).unwrap()));
+        assert!(fitted_on(Route::Revolved, &s, &l, over, 1.0));
+        // 10 out and 10 long, leaning `e` sideways: the end normals `e / 10` radians apart
+        for (e, fit) in [(1e-6, true), (1e-10, false)] {
+            let (s, l) = turned(Point3::new(10.0, 0.0, 0.0), Point3::new(10.0, e, 10.0), 0.0);
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            assert_eq!(fitted_on(Route::Revolved, &s, &l, over, 1.0), fit, "{e}");
+        }
     }
 
     /// Row PF1466: a spline rim on a sphere goes to its scaling about the centre and on a

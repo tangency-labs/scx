@@ -238,7 +238,7 @@ fn capsule_shell(t: f64) -> f64 {
 }
 
 /// The pin's `a_capsule_open_at_a_split_dome_keeps_the_dome_up_to_the_inner_wall`, without its
-/// count of the faces left and its halves split again across: scx gives the whole dome's result (`shell_open_smooth.rs`).
+/// count of the faces left: scx gives the whole dome's result (`shell_open_smooth.rs`).
 #[test]
 fn a_capsule_open_at_a_dome_split_any_way_opens_as_one_does() {
     let flat = |z: f64| ([0.0, 0.0, z], [0.0, 0.0, 1.0]);
@@ -250,6 +250,18 @@ fn a_capsule_open_at_a_dome_split_any_way_opens_as_one_does() {
         ("on both sides", vec![flat(14.0), flat(12.0)], 3),
         ("leaning", vec![([0.0, 0.0, 12.5], [-0.3, 0.0, 1.0])], 2),
         ("halves", vec![halves], 2),
+        ("halves, then across", vec![halves, flat(12.5)], 4),
+        ("across, then halves", vec![flat(12.5), halves], 4),
+        (
+            "across at both ends of the wall",
+            vec![halves, flat(13.0)],
+            4,
+        ),
+        (
+            "quarters",
+            vec![halves, ([0.0, 0.2, 0.0], [0.0, 1.0, 0.0])],
+            4,
+        ),
     ] {
         for seam in SEAMS {
             for t in [1.0, 2.0] {
@@ -282,6 +294,32 @@ fn a_split_dome_with_a_pole_beside_its_rim_opens_as_one_does() {
     let b = split(&b, &domes(&b), [0.7, 0.0, 0.0], [1.0, 0.0, 0.0]);
     assert!(domes(&b).len() >= 4);
     table.case("split", &shelled(&b, &domes(&b), 1.0), 124.0 * PI, None);
+    table.done();
+}
+
+// ---- #37405: a dome split through its axis, its pieces picked in any order --------------
+
+/// The pin's `a_dome_split_through_its_axis_shells_the_same_in_any_pick_order`: a cylinder of
+/// radius 4 and height 10 under a half ball, split upright through the axis at 30 and 45 degrees
+/// (also along the ball's own seam and square to it), shelled 2 inward and open at the dome. The
+/// inner side of the wall meets the ball `sqrt 12` over the edge: `pi (128 + 16 sqrt 3)`.
+#[test]
+fn a_dome_split_through_its_axis_opens_the_same_in_any_pick_order() {
+    let want = PI * (128.0 + 16.0 * 3.0_f64.sqrt());
+    let mut table = Table::default();
+    for degrees in [0.0, 30.0, 45.0, 90.0] {
+        let (s, c) = (sin(degrees * DEG), cos(degrees * DEG));
+        let ball = sphere(&about([0.0, 0.0, 10.0], 0.0), 4.0);
+        let b = op(&cylinder([0.0; 3], 4.0, 10.0, 0.0), &ball, BooleanOp::Union);
+        let b = split(&b, &domes(&b), [0.0; 3], [-s, c, 0.0]);
+        let mut open = domes(&b);
+        assert!(open.len() >= 2, "{degrees}");
+        for first in 0..open.len() {
+            let what = format!("{degrees} degrees, piece {first} first");
+            table.case(&what, &shelled(&b, &open, 2.0), want, None);
+            open.rotate_left(1);
+        }
+    }
     table.done();
 }
 

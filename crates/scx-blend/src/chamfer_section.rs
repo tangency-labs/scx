@@ -61,6 +61,26 @@ pub(crate) enum Asked {
     DistanceAngle { distance: f64, angle: f64 },
 }
 
+impl Asked {
+    /// The size's first distance.
+    fn first(self) -> f64 {
+        match self {
+            Self::Distances([d, _]) | Self::DistanceAngle { distance: d, .. } => d,
+        }
+    }
+
+    /// The size with its distances times `s`, its angle kept.
+    fn scaled(self, s: f64) -> Self {
+        match self {
+            Self::Distances(d) => Self::Distances(d.map(|x| x * s)),
+            Self::DistanceAngle { distance, angle } => Self::DistanceAngle {
+                distance: distance * s,
+                angle,
+            },
+        }
+    }
+}
+
 /// What the exact section gives for a chamfer's sizes ([`offsets`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Section {
@@ -740,6 +760,43 @@ impl Exact {
         Some(if on == 0 { self.along } else { self.across })
     }
 
+    /// The first distance of the largest share of the refused size (an angle, and the two
+    /// distances' proportion, kept) that has a chamfer here, runs through no face and stands both
+    /// its feet on their faces, by halving; `None` where none down to a millionth does. A refused
+    /// size's feet leave its faces once as it grows from the edge.
+    ///
+    /// perf: on the refusal alone, two point-on-face queries a step, 50 steps.
+    ///
+    /// # Errors
+    ///
+    /// [`on_face`]'s.
+    fn largest_share(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<scx_num::units::Length>, TraceError> {
+        let (p, [x, y]) = self.at;
+        let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+        for _ in 0..50 {
+            let mid = 0.5 * (lo + hi);
+            let asked = self.asked.scaled(mid);
+            let mut holds = Self { asked, ..*self }.in_the_way().is_none();
+            if let (true, Section::Fits { feet, .. }) =
+                (holds, offsets(self.wedge, self.kappa, asked))
+            {
+                for (face, f) in [self.along, self.across].into_iter().zip(feet) {
+                    let q = p + x * f.x + y * f.y;
+                    holds = holds && on_face(body, self.edge, face, q, budget, stop)?;
+                }
+            } else {
+                holds = false;
+            }
+            if holds { lo = mid } else { hi = mid }
+        }
+        Ok((lo > 1e-6).then(|| scx_num::units::Length::from_mm(lo * self.asked.first())))
+    }
+
     /// This section asked an equal chamfer of `d`, on its faces' curves, where it has one.
     fn at_size(&self, d: f64) -> Option<(Self, Section)> {
         let asked = Asked::Distances([d, d]);
@@ -1056,20 +1113,34 @@ pub(crate) fn measured<'s>(
                 return Ok(straight_read);
             };
             let point = p + into * f.x + towards * f.y;
-            if scx_bodyq::face_contains(body, face, point, budget, stop).map_err(|cause| {
-                match cause {
-                    scx_bodyq::BodyqError::Cancelled => TraceError::Stopped,
-                    scx_bodyq::BodyqError::Exhausted { limit } => {
-                        TraceError::Exhausted(scx_num::budget::Exhausted { limit })
-                    }
-                    _ => TraceError::NoFoot { edge: e, face },
-                }
-            })? {
+            if on_face(body, e, face, point, budget, stop)? {
                 return Ok(Measure::Through { exact, face });
             }
             Ok(straight_read)
         }
     }
+}
+
+/// Whether `point`, a foot of edge `e`'s chamfer, is on `face`.
+///
+/// # Errors
+///
+/// The budget's and the stop's; [`TraceError::NoFoot`] where the face does not read.
+fn on_face(
+    body: &Brep,
+    e: EdgeId,
+    face: FaceId,
+    point: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    scx_bodyq::face_contains(body, face, point, budget, stop).map_err(|cause| match cause {
+        scx_bodyq::BodyqError::Cancelled => TraceError::Stopped,
+        scx_bodyq::BodyqError::Exhausted { limit } => {
+            TraceError::Exhausted(scx_num::budget::Exhausted { limit })
+        }
+        _ => TraceError::NoFoot { edge: e, face },
+    })
 }
 
 /// The cosine between the faces' normals at the feet of the setbacks `distances` along the
@@ -1216,6 +1287,105 @@ fn straight_along(faces: [&Surface; 2], curve: &Curve) -> bool {
         })
 }
 
+/// Row `PF1992` (D70 = B, t2 1218zz90): whether a chamfer of distances on edge `e` between
+/// `faces` keeps constant offsets at its own wedge, a performance shortcut giving the same
+/// feet as holding it at every station ([`Size::held_law`]). Proved from the faces' exact
+/// classes only: both sections square to the edge are straight lines meeting at the spine at
+/// one wedge over the whole edge. Two planes on their line; or an edge on a circle whose two
+/// faces are each a plane square to its axis or a coaxial cylinder or cone (straight
+/// meridians), an axis or a plane that leans or stands off moving neither foot, `reach` mm out at
+/// most, by more than a line is read within ([`turned_about`]). Not a sphere or torus (curved meridians), and
+/// not a cylinder or cone along a generator: its section square to the edge is a circle or a
+/// conic, along which the asked distance is measured.
+pub(crate) fn sections_straight(body: &Brep, e: EdgeId, faces: [FaceId; 2], reach: f64) -> bool {
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    let (Some(a), Some(b)) = (surface(faces[0]), surface(faces[1])) else {
+        return false;
+    };
+    if matches!((a, b), (Surface::Plane(_), Surface::Plane(_))) {
+        return true;
+    }
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    let scx_brep::EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        ..
+    } = edge.shape()
+    else {
+        return false;
+    };
+    let (o, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
+    let tol = crate::split_support::fine(body);
+    let within = c.radius().mm() + reach;
+    [a, b].iter().all(|s| turned_about(s, o, z, within, tol))
+}
+
+/// Whether surface `s` is a plane square to the axis `(o, a)` or a cylinder or cone about it, no
+/// point of it within `within` mm of `o` standing off the one that is exactly so by more than
+/// `tol`. A lean of the axis is charged over that length, and the axis's own distance is read
+/// beside `o`: far along a leaning axis its frame's origin may lie on `a` where the wall beside
+/// the edge does not (row `PF1992`, review 1245B; a fixed angle bounds neither).
+fn turned_about(s: &Surface, o: Point3, a: Vec3, within: f64, tol: f64) -> bool {
+    let lean = |z: Vec3| z.cross(a).length() * within;
+    let on_axis = |f: &scx_num::frame::Frame| {
+        let z = Vec3::from(f.z());
+        let d = o - f.origin();
+        (d - z * d.dot(z)).length() + lean(z) <= tol
+    };
+    match s {
+        Surface::Plane(p) => lean(p.frame().z().into()) <= tol,
+        Surface::Cylinder(c) => on_axis(c.frame()),
+        Surface::Cone(c) => on_axis(c.frame()),
+        _ => false,
+    }
+}
+
+/// Row `PF1992`: the constant offsets that hold the distances of a chamfer `size` at every
+/// station of an edge whose faces' sections square to it are exactly lines or circles, the same
+/// all along it ([`scx_surface::blend::sections_exact`]: a cylinder cut along its generator, a
+/// sphere or torus beside a coaxial face), at the link's own wedge ([`measured`]); `None` for
+/// other faces, and where the section has no chamfer of those distances and no face is in its
+/// way, which is held station by station. The feet are the asked distances along the faces'
+/// sections, the law of [`scx_surface::blend::Size::Chords`] ([`Size::held_law`]), read once:
+/// the blend is then the closed form the held sections are fitted to. `stand_in` gives the
+/// analytic surface a face stands for, where the plan read one.
+///
+/// # Errors
+///
+/// As [`measured`]: [`SizeError::ChamferThroughFace`] for distances past the face in the way.
+pub(crate) fn held_constant<'s>(
+    body: &'s Brep,
+    e: EdgeId,
+    r: &Reading,
+    size: &Size,
+    stand_in: impl Fn(FaceId) -> Option<&'s Surface>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Curved>, TraceError> {
+    let [b0, b1] = r.into;
+    let wedge = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
+    let m = measured(body, e, r, wedge, size, stand_in, budget, stop)?;
+    let Some(face) = m.through(Profile::Chord) else {
+        return Ok(m.curved());
+    };
+    let fits = match m.exact() {
+        Some(x) if x.cut && matches!(size, Size::Chamfer(Chamfer::Equal(_))) => {
+            largest(body, core::slice::from_ref(x), 0.0, budget, stop)?
+        }
+        Some(x) => x.largest_share(body, budget, stop)?,
+        None => None,
+    };
+    Err(TraceError::Size {
+        edge: e,
+        cause: SizeError::ChamferThroughFace {
+            edge: e,
+            face,
+            fits,
+        },
+    })
+}
+
 /// `v`, given in a reading's face order, with the face `first` names first (and back).
 fn swap_first(v: [f64; 2], first: usize) -> [f64; 2] {
     if first == 0 { v } else { [v[1], v[0]] }
@@ -1256,7 +1426,12 @@ pub(crate) fn on_chain(
     stop: &Stop,
 ) -> Result<Vec<scx_brep::op::Warning>, TraceError> {
     let mut notes = Vec::new();
-    if !matches!(section, Profile::Chord | Profile::Conic(_)) {
+    // row PF1992 (D70 = B): a chamfer of distances on the chord profile is held at every
+    // station, each distance along its face's section ([`Size::held_law`]); the straight
+    // distances read here are not its law, and decide nothing for it
+    if !matches!(section, Profile::Chord | Profile::Conic(_))
+        || sizes.iter().all(|s| s.held_law(section))
+    {
         return Ok(notes);
     }
     let mut links = Vec::with_capacity(measured.len());
@@ -2009,6 +2184,50 @@ mod tests {
             };
             assert!(matches!(m.reading, Err(TraceError::Exhausted(_))));
             assert!(m.chain_bend != crate::chain::ChainBend::Straight);
+        }
+    }
+
+    /// Review 1245B: a wall counts as turned about the edge's circle (radius 10, a chamfer of 1)
+    /// only where what it leans and stands off moves no foot by 1e-8. A lean of 9e-10 moves one by
+    /// 9.9e-9 and passes; at a radius of 1000 it moves it by 9e-7, and its axis, met with the
+    /// circle's 1 km along, stands 9e-4 off beside the edge.
+    #[test]
+    fn a_leaning_axis_is_charged_over_the_length_it_leans() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let frame = |o: Point3, lean: f64| {
+            Frame::new(o, Vec3::new(lean, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.0)).unwrap()
+        };
+        let rod = |o: Point3, lean: f64| {
+            let r = Length::from_mm(10.0);
+            let c = scx_surface::Cylinder::new(frame(o, lean), r, Sense::Forward);
+            Surface::Cylinder(c.unwrap())
+        };
+        let cap = |lean: f64| Surface::Plane(scx_surface::Plane::new(frame(Point3::ORIGIN, lean)));
+        let turned =
+            |s: &Surface, within: f64| turned_about(s, Point3::ORIGIN, Vec3::Z, within, 1e-8);
+        let far = Point3::new(0.0, 0.0, 1e6);
+        for (s, within, want, what) in [
+            (rod(Point3::ORIGIN, 0.0), 11.0, true, "a rod about the axis"),
+            (rod(far, 0.0), 11.0, true, "the same, its frame 1 km along"),
+            (rod(Point3::ORIGIN, 9e-10), 11.0, true, "leaning"),
+            (rod(Point3::ORIGIN, 9e-10), 1001.0, false, "leaning, wide"),
+            (
+                rod(far, 9e-10),
+                11.0,
+                false,
+                "leaning, its frame 1 km along",
+            ),
+            (
+                rod(Point3::new(1e-7, 0.0, 0.0), 0.0),
+                11.0,
+                false,
+                "beside the axis",
+            ),
+            (cap(9e-10), 11.0, true, "a cap leaning"),
+            (cap(9e-10), 1001.0, false, "a wide cap leaning"),
+        ] {
+            assert_eq!(turned(&s, within), want, "{what}");
         }
     }
 

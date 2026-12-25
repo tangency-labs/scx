@@ -29,6 +29,34 @@ impl<const D: usize> CurveData<D> {
     }
 }
 
+/// A cubic by linear net over `[-80, 80]` each way, `y` its `v`: its `x` runs as `u` within `even`
+/// of the middle and a tenth as fast beyond, and its height is `z` of that `x`, both at the control
+/// points; over a knot span each is in its control points' hull. What lies within a reach of the
+/// middle runs on far past the parameters that the partials there ask for (row `PF7997`).
+#[must_use]
+pub fn slowed_net(even: f64, z: impl Fn(f64) -> f64) -> SurfaceData<3> {
+    let mut knots_u = vec![-80.0; 3];
+    knots_u.extend((-160..=160).map(|i| 0.5 * f64::from(i)));
+    knots_u.extend([80.0; 3]);
+    let inner = knots_u.get(1..knots_u.len() - 1).unwrap_or_default();
+    let points = inner
+        .windows(3)
+        .flat_map(|w| {
+            let u = w.iter().sum::<f64>() / 3.0;
+            let near = u.clamp(-even, even);
+            let x = near + (u - near) / 10.0;
+            [-80.0, 80.0].map(|y| [x, y, z(x)])
+        })
+        .collect();
+    SurfaceData {
+        degrees: (3, 1),
+        knots_u,
+        knots_v: vec![-80.0, -80.0, 80.0, 80.0],
+        points,
+        weights: None,
+    }
+}
+
 /// A B-spline or NURBS surface as plain doubles, control points row-major (`i * nv + j`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceData<const D: usize> {

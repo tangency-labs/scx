@@ -28,7 +28,9 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{Circle, Curve, Line};
-use scx_make::{GordonFaces, GordonFit, PatchError, PatchRefusal, PatchSide, gordon, loft_curves};
+use scx_make::{
+    GordonFaces, GordonFit, PatchError, PatchRefusal, PatchSide, gordon, loft_curves, seamed, tube,
+};
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -312,11 +314,29 @@ fn curves_running_together_are_refused() {
     assert_eq!(refusal(&us, &vs), PatchRefusal::Touching { u: 0, v: 1 });
 }
 
+/// Curves given out of their order across the others are put in it (PF7807, the pin's `build`):
+/// the square again, each curve within the zone of it.
 #[test]
-fn crossings_out_of_order_are_refused() {
-    let (us, mut vs) = square(3);
+fn curves_given_out_of_order_are_the_square() {
+    let (mut us, mut vs) = square(4);
+    us.swap(2, 3);
     vs.swap(1, 2);
-    assert_eq!(refusal(&us, &vs), PatchRefusal::Order(0));
+    let (s, f) = made(&us, &vs);
+    assert_eq!((f.us.len(), f.vs.len()), (4, 4));
+    all_within(&f);
+    for (u, v) in grid() {
+        assert!(at(&s, u, v).distance(p(u, v, 0.0)) <= 1e-12);
+    }
+}
+
+/// Curves no order fits are refused: the inner v-curves `x = 0.3 + 0.4 y` and `x = 0.4` cross at
+/// `y = 0.25`, so the u-curve at 0 meets them one way round and the one at 1/2 the other.
+#[test]
+fn crossings_in_no_one_order_are_refused() {
+    let (us, mut vs) = square(3);
+    vs[1] = line(p(0.3, 0.0, 0.0), p(0.7, 1.0, 0.0));
+    vs.insert(2, line(p(0.4, 0.0, 0.0), p(0.4, 1.0, 0.0)));
+    assert_eq!(refusal(&us, &vs), PatchRefusal::Order(1));
 }
 
 /// Curves that run on past the outer curves of the other family are cut at their outer
@@ -717,4 +737,90 @@ fn one_curved_cross_curve_over_two_curves_that_meet_fills_the_patch() {
         &[line(o, p(r, 0.0, 0.0)), line(o, p(0.0, r, 0.0))],
     );
     assert!((area(&t, 200) - quarter).abs() < 1e-6);
+}
+
+/// The unit circle at height `z` as four cubics (the usual controls, off the circle by 2.7e-4),
+/// from (1, 0) round to (1.000008, 0): a ring whose ends are 8e-6 apart.
+fn nearly_closed(z: f64) -> NurbsCurve<3> {
+    let k = 0.552_284_749_8;
+    let points = [
+        [1.0, 0.0],
+        [1.0, k],
+        [k, 1.0],
+        [0.0, 1.0],
+        [-k, 1.0],
+        [-1.0, k],
+        [-1.0, 0.0],
+        [-1.0, -k],
+        [-k, -1.0],
+        [0.0, -1.0],
+        [k, -1.0],
+        [1.0, -k],
+        [1.000_008, 0.0],
+    ]
+    .map(|[x, y]| [x, y, z])
+    .to_vec();
+    let mut knots = vec![0.0; 4];
+    knots.extend([0.25; 3]);
+    knots.extend([0.5; 3]);
+    knots.extend([0.75; 3]);
+    knots.extend([1.0; 4]);
+    NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap()
+}
+
+/// A ring cut away from its start is joined there at the middle of its two ends, so the tube
+/// passes both by half their distance: the bound returned is of the ring as given, and counts
+/// it. The tube is the profile's extrusion, so an end is 4e-6 off it.
+#[test]
+fn a_rings_bound_covers_the_ends_it_was_given() {
+    let [low, high] = [nearly_closed(0.0), nearly_closed(10.0)];
+    assert!(8e-6 <= zone());
+    // the seam at the joint opposite the opening, and inside a span
+    for seam in [0.5, 0.35] {
+        let [a, b] = [&low, &high].map(|c| {
+            let [x, y, z] = c.point(seam, Approach::Above).unwrap();
+            p(x, y, z)
+        });
+        let across = [line(a, b)];
+        let whole = |c: &NurbsCurve<3>| {
+            PatchSide::new(
+                Curve::Nurbs(Arc::new(c.clone())),
+                Extent1d::new(0.0, 1.0).unwrap(),
+            )
+        };
+        let back = PatchSide::new(
+            Curve::Nurbs(Arc::new(high.clone())).reversed(),
+            Extent1d::new(-1.0, 0.0).unwrap(),
+        );
+        for (way, second) in [("alike", whole(&high)), ("reversed", back)] {
+            let d = doc();
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx(&d);
+            let s = seamed(&[whole(&low), second], &across, cx).unwrap();
+            let m = tube(&s, cx).unwrap();
+            assert_eq!(m.faces.us.len(), 2);
+            for (k, got) in m.faces.us.iter().enumerate() {
+                let got = bounded(*got);
+                assert!(
+                    (3.99e-6..=zone()).contains(&got),
+                    "seam {seam}, {way}, ring {k}: {got:e}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_open_curve_is_no_ring() {
+    let d = doc();
+    let turn = 4.0 * FRAC_PI_2;
+    let got = seamed(
+        &[arc(0.0, 1.0, 0.0, turn), arc(5.0, 1.0, 0.0, 0.75 * turn)],
+        &[],
+        &mut PlainCx::new().cx(&d),
+    );
+    assert!(
+        matches!(got, Err(PatchError::Refused(PatchRefusal::Open(1)))),
+        "{got:?}"
+    );
 }

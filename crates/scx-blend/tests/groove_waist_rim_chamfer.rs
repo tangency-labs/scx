@@ -148,22 +148,11 @@ fn removal(flat_only: bool) -> f64 {
     V0 - vol(&out)
 }
 
-/// Today's law (row PF1992's carried bug): each open arc keeps the offsets of its middle's
-/// wedge. Delete when PF1992 lands (the truth test below then runs).
-#[test]
-fn each_open_arc_takes_its_middle_s_offsets() {
-    let flat = removal(true);
-    assert!((flat - 37.092_96).abs() < 5e-4, "flat arcs remove {flat}");
-    let rims = removal(false);
-    assert!((rims - 56.667_39).abs() < 5e-4, "both rims remove {rims}");
-}
-
 /// Ruling D59 under D70 B: the chamfer holds 1 along each face's section from the edge at
 /// every station, the arcs meeting by a mitre at the corners. The tolerances are the
 /// derivation's spread (3e-5 and 2e-4) with room for fitted nets (the held stack a036a6fbdd:
 /// 37.128983, 59.303528); they reject one station by 0.036 and 2.64.
 #[test]
-#[ignore = "PF1992: an open chain's chamfer keeps its one-station offsets until it is held from the edge"]
 fn the_rims_hold_their_distance_at_every_station() {
     let flat = removal(true);
     assert!((flat - 37.128_966).abs() < 5e-5, "flat arcs remove {flat}");

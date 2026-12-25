@@ -1161,6 +1161,143 @@ fn a_narrow_wall_past_the_tangent_line_keeps_its_crossing() {
     }
 }
 
+/// The cone `rho = 1 + z / 8` over the heights 0 to 8 and a plane along its generator at angle 0,
+/// `0.5` tolerances inside it at the bottom and `0.9` clear of it at the top (row PF7624): the
+/// distance over that slope, the cone's half angle and the plane's normal and point. A cone of
+/// reversed sense runs down, `up` -1, and the plane with it.
+fn cone_along_a_plane(up: f64) -> (f64, f64, Vec3, Point3) {
+    let unit = TOL * fmath::hypot(1.0, 0.125);
+    let slope = 0.125 + 1.4 * unit / 8.0;
+    (
+        unit,
+        fmath::atan2(1.0, 8.0),
+        v(1.0, 0.0, -slope * up),
+        p(1.0 - 0.5 * unit, 0.0, 0.0),
+    )
+}
+
+/// The one crossing of `got`, its two ends the one nearer the cone's narrow rim first.
+fn one_crossing(name: &str, up: f64, got: &Closed<Intersection>) -> [Point3; 2] {
+    let Some(Intersection::Pieces { curves, points }) = got.as_solved() else {
+        panic!("{name}: {got:?}");
+    };
+    assert_eq!((curves.len(), points.len()), (1, 0), "{name}: {got:?}");
+    let c = &curves[0];
+    assert_eq!(c.contact, Contact::Transversal, "{name}: {got:?}");
+    let mut ends = [c.span.min(), c.span.max()].map(|t| c.curve.point(t));
+    ends.sort_by(|a, b| (up * a.z).total_cmp(&(up * b.z)));
+    ends
+}
+
+/// A cone's wall that begins a hair past the generator a plane lies along: the generator is
+/// within the tolerance of the plane from end to end, but it is not on the wall, nor is either
+/// side of the wall within it all the way up. The plane crosses the wall from its bottom rim to
+/// its side, and that is the answer, not a miss (row PF7624).
+#[test]
+fn a_cone_s_wall_past_the_touch_line_keeps_its_crossing() {
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let up = sense.sign();
+        let (unit, half, n, o) = cone_along_a_plane(up);
+        let pl = big_plane(o, n, Vec3::Y);
+        let from = (0.3 * unit).sqrt();
+        for (u, side) in [([from, 0.1], 1.0), ([-0.1, -from], -1.0)] {
+            let k = cone(world(), 1.0, half, sense, u, [0.0, 8.0]);
+            let name = format!("{sense:?} {u:?}");
+            let got = check(&name, &k, &pl, Expect::Generators);
+            let [low, high] = one_crossing(&name, up, &got);
+            // At the rim the chord half a tolerance deep; at the side the wall's own angle.
+            let y = side * (unit * (1.0 - 0.25 * unit)).sqrt();
+            assert!(low.z.abs() <= 1e-9, "{name}: {low:?}");
+            assert!((low.y - y).abs() <= 1e-9, "{name}: {low:?} not {y}");
+            let at = fmath::atan2(high.y, high.x);
+            assert!((at - side * from).abs() <= 1e-9, "{name}: {high:?}");
+        }
+        // The wall that holds the generator touches along it, all the way up.
+        for u in [TURN, [-0.1, 0.1]] {
+            let k = cone(world(), 1.0, half, sense, u, [0.0, 8.0]);
+            let got = check("whole", &k, &pl, Expect::Generators);
+            assert_eq!(kinds(&got), vec![(Class::Line, Contact::Tangent)], "{u:?}");
+        }
+    }
+}
+
+/// The whole cone, the plane a face that keeps the flank and not the generator: beside it, or
+/// cut off skew to it so that the touch line would end short of the meeting (row PF7624).
+#[test]
+fn a_plane_face_beside_a_cone_s_touch_line_keeps_its_crossing() {
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let up = sense.sign();
+        let (unit, half, n, o) = cone_along_a_plane(up);
+        let from = (0.3 * unit).sqrt();
+        // Up the wall in the plane.
+        let w = *v(-up * n.z, 0.0, up).normalized().unwrap();
+        let k = cone(world(), 1.0, half, sense, TURN, [0.0, 8.0]);
+        for side in [1.0, -1.0] {
+            // The plane face's `y` runs up the wall, its `x` away from the generator.
+            let x = Vec3::Y * side;
+            let toward = if x.cross(w).dot(n) > 0.0 { n } else { -n };
+            let pl = plane_side(frame(o, toward, x), [from, 9.0], [-9.0, 9.0]);
+            let name = format!("{sense:?} side {side}");
+            let got = check(&name, &k, &pl, Expect::Generators);
+            let [low, high] = one_crossing(&name, up, &got);
+            let y = side * (unit * (1.0 - 0.25 * unit)).sqrt();
+            assert!(low.z.abs() <= 1e-9, "{name}: {low:?}");
+            assert!((low.y - y).abs() <= 1e-9, "{name}: {low:?} not {y}");
+            assert!((high.y - side * from).abs() <= 1e-9, "{name}: {high:?}");
+        }
+        // A plane face whose side leaves the generator at 45 degrees, 2 up the wall: the crossing
+        // on one flank runs `1.2e-4` past where the generator leaves the face.
+        let (sn, cs) = fmath::sin_cos(0.25 * PI);
+        let x = w * cs + Vec3::Y * sn;
+        let pl = plane_side(frame(o + w * 2.0, n, x), [0.0, 30.0], [-30.0, 30.0]);
+        let got = check("skew", &k, &pl, Expect::Generators);
+        assert!(
+            kinds(&got).iter().all(|k| k.1 == Contact::Transversal) && counts(&got).0 > 0,
+            "{sense:?}: {got:?}"
+        );
+        // Cut square to it the line stands for all there is.
+        let pl = plane_side(frame(o, n, w), [2.0, 5.0], [-9.0, 9.0]);
+        let got = check("square", &k, &pl, Expect::Generators);
+        assert_eq!(kinds(&got), vec![(Class::Line, Contact::Tangent)]);
+    }
+}
+
+/// A plane face with one side nearly along the touch line, 0.45 tolerances off it for each unit
+/// of height: by its middle the line's upper half is on the face, `0.9` tolerances out, but from the
+/// height 7.2, where the plane first reaches the cone, to the rim it is `1.4` to `1.8` out. The
+/// crossing on the flank is on the face, and is the answer (row PF7624).
+#[test]
+fn a_plane_side_nearly_along_a_cone_s_touch_line_keeps_the_crossing() {
+    let m = 0.125 - 0.125 * TOL;
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let up = sense.sign();
+        let k = cone(
+            world(),
+            1.0,
+            fmath::atan2(1.0, 8.0),
+            sense,
+            TURN,
+            [0.0, 8.0],
+        );
+        let n = v(1.0, 0.0, -m * up);
+        // The side runs through (1.5, 0, 4) put on the plane, the face on its `y` side.
+        let over = (1.5 - 4.0 * m - 1.0 - 0.9 * TOL) / (1.0 + m * m);
+        let o = p(1.5 - over, 0.0, up * (4.0 + over * m));
+        for side in [1.0, -1.0] {
+            let lean = 0.45 * TOL / (1.0 + m / 8.0);
+            let inward = v(-lean * m, side, -lean * up);
+            let pl = plane_side(frame(o, n, inward), [0.0, 50.0], [-50.0, 50.0]);
+            let name = format!("{sense:?} side {side}");
+            let got = check(&name, &k, &pl, Expect::Generators);
+            let [low, high] = one_crossing(&name, up, &got);
+            assert!((up * low.z - 7.2).abs() < 1e-3, "{name}: {low:?}");
+            assert!((up * high.z - 8.0).abs() <= 1e-9, "{name}: {high:?}");
+            let y = side * (0.4 * TOL - 0.01 * TOL * TOL).sqrt();
+            assert!((high.y - y).abs() <= 1e-9, "{name}: {high:?} not {y}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Planar nets (row PF2068): a plane cut along a knot line or rim of a NURBS net.
 

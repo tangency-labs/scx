@@ -87,7 +87,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use crate::Pole;
-use crate::approximate::{ApproximateError, Ended};
+use crate::approximate::{ApproximateError, BoxJet, Ended, NetCells};
 use crate::blend::NetError;
 use crate::edit::{UvMap, scale_of, similar};
 use crate::error::SurfaceError;
@@ -114,7 +114,7 @@ mod turned_twin;
 
 use base::{Depth, Top};
 pub use blend::BlendSurface;
-pub use draft::{DraftWall, MAX_DRAFT_PIECES};
+pub use draft::{DraftWall, MAX_DRAFT_PIECES, MAX_WALL_ORDER};
 pub use in_volume::InVolume;
 use meridian::Meridian;
 pub use meridian::SectionFault;
@@ -126,8 +126,9 @@ pub use path::{Carry, PathMotion, RailPiece};
 pub(crate) use revolved::revolution_offset;
 pub use revolved::{
     MAX_PIECES as MAX_REVOLVED_PIECES, NetRevolution, PLANE as REVOLVED_PLANE,
-    RECOGNISED as REVOLVED_RECOGNISED, RevolvedError, RevolvedOffset, collapses_everywhere,
-    continued_along_meridian, net_revolution, offset_revolved, revolution_axis,
+    RECOGNISED as REVOLVED_RECOGNISED, RevolvedError, RevolvedOffset, Turning,
+    collapses_everywhere, continued_along_meridian, net_revolution, offset_revolved,
+    revolution_axis, turning,
 };
 pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
@@ -137,7 +138,7 @@ pub use screwed::{
     meridian_rail, net_screw, offset_screwed, screw_line,
 };
 pub use smoothness::Smoothness;
-pub use turned_twin::{RevolutionTwin, revolution_twin};
+pub use turned_twin::{Climb, RevolutionTwin, climb, revolution_twin};
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
 /// `[0, 1]`.
@@ -479,6 +480,29 @@ impl Closed {
         }
     }
 
+    /// [`Self::point`] as a box jet in `u` over `t`, a conic's from its Taylor coefficients
+    /// in closed form ([`Arcs::cos_sin_taylor`]).
+    fn box_jet<const W: usize>(&self, t: Ivl, near: f64) -> Point3<BoxJet<W>> {
+        match *self {
+            Self::Line { .. } => self.point(BoxJet::variable(t, 0), near),
+            Self::Conic { o, a, b } => {
+                let cs = TURN.cos_sin_taylor::<W>(t, TURN.piece(near, Approach::Above));
+                let axis = |o: f64, a: f64, b: f64| {
+                    let mut x = cs.map(|(c, s)| Ivl::from(a) * c + Ivl::from(b) * s);
+                    if let Some(p) = x.first_mut() {
+                        *p = Ivl::from(o) + *p;
+                    }
+                    BoxJet::along_u(x)
+                };
+                Point3::new(
+                    axis(o.x, a.x, b.x),
+                    axis(o.y, a.y, b.y),
+                    axis(o.z, a.z, b.z),
+                )
+            }
+        }
+    }
+
     fn jet<const D: usize>(&self, t: f64, side: Approach) -> CurveJet<D> {
         match *self {
             Self::Line { o, d } => CurveJet {
@@ -671,12 +695,6 @@ fn arc_controls<T: Ring>(o: Point3<T>, a: Vec3, b: Vec3, range: Extent1d) -> Con
 /// ([`Arcs::bezier`]: a handful of `f64` operations on values of at most 2): 16 roundings.
 const ARC_PAD: f64 = 16.0 * f64::EPSILON;
 
-/// The most, in radians, the arcs of a net run on past their breaks may be off the definition at
-/// the same parameter, along one direction, both ends of it together ([`Arcs::runs_on`]). It is
-/// an allowance for that angle alone, given to each direction by itself; the rounding of
-/// evaluating the arc comes on top of it.
-const SAME_UV: f64 = 4.0 * f64::EPSILON;
-
 impl Profile {
     /// The generator `curve` over `range` (in the curve's own parameter: radians for a
     /// conic).
@@ -774,6 +792,16 @@ impl Profile {
             Shape::Closed(c) => c.point(t, near),
             Shape::Nurbs(n) => Point3::from_array(n.point_over(t, side)),
             Shape::Meridian(m) => m.point(t, side),
+        }
+    }
+
+    /// [`Self::point_on`] as a box jet in `u` over `t`, from above at a knot.
+    fn box_jet<const W: usize>(&self, t: Ivl, near: f64) -> Point3<BoxJet<W>> {
+        match &self.shape {
+            Shape::Closed(c) => c.box_jet(t, near),
+            Shape::Nurbs(_) | Shape::Meridian(_) => {
+                self.point_on(BoxJet::variable(t, 0), near, Approach::Above)
+            }
         }
     }
 
@@ -2123,7 +2151,7 @@ pub struct Procedural {
     rebuilt: Rebuilt,
     /// The proved gap of a net whose bound is an estimate, once asked for
     /// ([`Procedural::proved_gap`]): knowledge about the value, no part of it.
-    proved: OnceLock<ProvedGap>,
+    proved: Proved,
 }
 
 /// [`Procedural::proved_gap`]'s answer, kept with the work it took: a later ask is charged the
@@ -2132,6 +2160,21 @@ pub struct Procedural {
 struct ProvedGap {
     gap: f64,
     work: u64,
+}
+
+/// What has been proved of a net whose bound is an estimate: its whole gap, and the gap over each
+/// of its cells asked for ([`Procedural::proved_gap_about`]).
+#[derive(Debug, Clone, Default)]
+struct Proved {
+    whole: OnceLock<ProvedGap>,
+    cells: OnceLock<Option<ProvedCells>>,
+}
+
+/// The pieces of a net and the proved gap of each asked for.
+#[derive(Debug, Clone)]
+struct ProvedCells {
+    cells: NetCells,
+    gaps: Box<[OnceLock<ProvedGap>]>,
 }
 
 /// The surface's value: its definition, net, bound and how its fit ended. What is known
@@ -2279,7 +2322,7 @@ impl Procedural {
                 bound,
                 ended,
                 rebuilt: Rebuilt::Fitted,
-                proved: OnceLock::new(),
+                proved: Proved::default(),
             }
             .with_net_periods());
         }
@@ -2296,7 +2339,7 @@ impl Procedural {
                 bound,
                 ended,
                 rebuilt: Rebuilt::Fitted,
-                proved: OnceLock::new(),
+                proved: Proved::default(),
             }
             .with_net_periods());
         }
@@ -2319,7 +2362,7 @@ impl Procedural {
             bound,
             ended,
             rebuilt: Rebuilt::Fitted,
-            proved: OnceLock::new(),
+            proved: Proved::default(),
         }
         .with_net_periods())
     }
@@ -2446,7 +2489,7 @@ impl Procedural {
             } else {
                 Rebuilt::Unknown
             },
-            proved: OnceLock::new(),
+            proved: Proved::default(),
         })
     }
 
@@ -2497,7 +2540,7 @@ impl Procedural {
             bound,
             ended,
             rebuilt: Rebuilt::Unknown,
-            proved: OnceLock::new(),
+            proved: Proved::default(),
         }
         .with_net_periods())
     }
@@ -2518,7 +2561,7 @@ impl Procedural {
             bound,
             ended: base.ended,
             rebuilt: Rebuilt::Placed(base),
-            proved: OnceLock::new(),
+            proved: Proved::default(),
         })
     }
 
@@ -2777,7 +2820,7 @@ impl Procedural {
             return Ok(self.net_pad());
         }
         stop.check().map_err(|_| SurfaceError::Stopped)?;
-        if let Some(p) = self.proved.get() {
+        if let Some(p) = self.proved.whole.get() {
             budget.charge(p.work).map_err(SurfaceError::Exhausted)?;
             return Ok(p.gap);
         }
@@ -2791,7 +2834,90 @@ impl Procedural {
         };
         let work = budget.used().saturating_sub(before);
         // two threads that prove it at once find the same
-        Ok(self.proved.get_or_init(|| ProvedGap { gap, work }).gap)
+        Ok(self
+            .proved
+            .whole
+            .get_or_init(|| ProvedGap { gap, work })
+            .gap)
+    }
+
+    /// [`Procedural::proved_gap`] at the parameters in `boxes` alone (inside the net's box; row
+    /// PF7877): the certificate of the net's pieces ([`NetCells`]) that meet them. What the fit's samples missed
+    /// in the middle of a face says nothing of its rim. Each piece is proved at the first ask for
+    /// it and kept with the surface; a later ask charges `budget` the same work. Infinite where
+    /// the boxes meet no piece: what was not looked at is not proved.
+    ///
+    /// # Errors
+    ///
+    /// As [`Procedural::proved_gap`].
+    pub(crate) fn proved_gap_about(
+        &self,
+        boxes: &[Extent2d],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, SurfaceError> {
+        let Definition::Offset(o) = &self.def else {
+            return Ok(self.net_pad());
+        };
+        if !self.pad_is_estimate() {
+            return Ok(self.net_pad());
+        }
+        let known = self.proved.cells.get_or_init(|| {
+            let cells = o.net_cells()?;
+            let gaps = (0..cells.len()).map(|_| OnceLock::new()).collect();
+            Some(ProvedCells { cells, gaps })
+        });
+        let Some(ProvedCells { cells, gaps }) = known else {
+            return Ok(f64::INFINITY);
+        };
+        // perf: every piece proved before, so nothing is set up to prove one: the same charges
+        // and the same answer as below
+        let kept = |at: usize| gaps.get(at).and_then(OnceLock::get);
+        let mut places = cells.places(boxes).peekable();
+        if places.peek().is_none() {
+            return Ok(f64::INFINITY);
+        }
+        if let Some(known) = places.map(kept).collect::<Option<Vec<_>>>() {
+            let mut most = 0.0_f64;
+            for p in known {
+                stop.check().map_err(|_| SurfaceError::Stopped)?;
+                budget.charge(p.work).map_err(SurfaceError::Exhausted)?;
+                most = most.max(p.gap);
+                if most == f64::INFINITY {
+                    break;
+                }
+            }
+            return Ok(most);
+        }
+        let got = o.net_gap_about(
+            (cells, boxes),
+            &|at, budget, prove| {
+                let slot = gaps.get(at);
+                if let Some(p) = slot.and_then(OnceLock::get) {
+                    budget.charge(p.work)?;
+                    return Ok(p.gap);
+                }
+                let before = budget.used();
+                let gap = match prove(budget) {
+                    Err(e @ (ApproximateError::Exhausted(_) | ApproximateError::Stopped(_))) => {
+                        return Err(e);
+                    }
+                    // no enclosure of the net or its definition there: no bound is proved
+                    got => got.unwrap_or(f64::INFINITY),
+                };
+                let work = budget.used().saturating_sub(before);
+                // two threads that prove it at once find the same
+                Ok(slot.map_or(gap, |s| s.get_or_init(|| ProvedGap { gap, work }).gap))
+            },
+            budget,
+            stop,
+        );
+        match got {
+            Ok(gap) => Ok(gap),
+            Err(ApproximateError::Exhausted(e)) => Err(SurfaceError::Exhausted(e)),
+            Err(ApproximateError::Stopped(_)) => Err(SurfaceError::Stopped),
+            Err(_) => Ok(f64::INFINITY),
+        }
     }
 
     /// How far this surface's points lie from its net's at the same parameters, over the
@@ -3435,6 +3561,25 @@ impl Procedural {
     /// [`SurfaceError::Nurbs`] only on overflow; [`SurfaceError::Procedural`] with
     /// [`ProceduralError::Inexact`] (`Unsupported`) for a sweep, whose net is not exact.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
+        self.image(over, |n| crate::to_nurbs::restrict(n, over))
+    }
+
+    /// [`Procedural::to_nurbs`] over a box that encloses a trimmed region
+    /// ([`Surface::to_nurbs_about`](crate::Surface::to_nurbs_about)).
+    pub(crate) fn to_nurbs_about(
+        &self,
+        over: &Extent2d,
+        trim: &crate::to_nurbs::Enclosed,
+    ) -> Result<NurbsSurface<3>, SurfaceError> {
+        self.image(over, |n| crate::to_nurbs::restrict_about(n, over, trim))
+    }
+
+    /// The exact net that covers `over`, cut to it by `cut`.
+    fn image(
+        &self,
+        over: &Extent2d,
+        cut: impl Fn(&NurbsSurface<3>) -> Result<NurbsSurface<3>, SurfaceError>,
+    ) -> Result<NurbsSurface<3>, SurfaceError> {
         if matches!(
             self.def,
             Definition::Sweep(_)
@@ -3454,7 +3599,7 @@ impl Procedural {
         if !(ur || vr)
             && let Some((n, _)) = self.net_over(over)
         {
-            return crate::to_nurbs::restrict(n, over);
+            return cut(n);
         }
         let have = self.net.domain();
         let cover = |axis, want: Extent1d, pd: ParamDomain, have: Extent1d| {
@@ -3487,15 +3632,16 @@ impl Procedural {
         let uq = along(ParamAxis::U, ur, over.x_interval(), d.u, have.x_interval())?;
         let vq = along(ParamAxis::V, vr, over.y_interval(), d.v, have.y_interval())?;
         let (n, _) = build(&self.def, uq, vq).map_err(SurfaceError::Procedural)?;
-        crate::to_nurbs::restrict(&n, over)
+        cut(&n)
     }
 
     /// Whether `want` along `axis`, inside the domain `pd`, passes a quarter arc's break by a
     /// rounding at either end, so that the arc before the break runs on to that end
     /// ([`Arcs::runs_on`]). Cut out of whole quarter arcs, such an end would keep a span of its
     /// own a few ulps long, on which no Newton step or box test can place a point. Only where the
-    /// net then keeps the definition's points at the same uv ([`SAME_UV`]): many turns from zero
-    /// the ulps of the parameter are a real part of an arc, and the quarter arcs stay.
+    /// net then keeps the definition's points at the same uv ([`crate::to_nurbs::SAME_UV`]): many
+    /// turns from zero the ulps of the parameter are a real part of an arc, and the quarter arcs
+    /// stay.
     fn runs_on(&self, axis: ParamAxis, want: Extent1d, pd: ParamDomain) -> bool {
         let (min, max) = (want.min(), want.max());
         let inside = match pd {
@@ -3507,7 +3653,7 @@ impl Procedural {
             && min.abs().max(max.abs()) < 1e9
             && self
                 .arcs_along(axis)
-                .is_some_and(|a| a.runs_on(min, max, SAME_UV))
+                .is_some_and(|a| a.runs_on(min, max, crate::to_nurbs::SAME_UV))
     }
 
     /// The quarter arcs the exact net is made of along `axis`: a revolution's turn, and a
@@ -3750,7 +3896,7 @@ impl Procedural {
                 }
                 _ => Rebuilt::Unknown,
             },
-            proved: OnceLock::new(),
+            proved: Proved::default(),
         };
         (s, UvMap::negating(axis))
     }
@@ -3822,7 +3968,7 @@ impl Procedural {
                     bound,
                     ended: self.ended,
                     rebuilt,
-                    proved: OnceLock::new(),
+                    proved: Proved::default(),
                 };
                 return Ok((s, UvMap::IDENTITY));
             }

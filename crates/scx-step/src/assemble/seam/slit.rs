@@ -678,40 +678,9 @@ impl Assembler<'_> {
         work: &mut Work<'_>,
     ) -> Result<Option<Vec<(EdgeId, Sense)>>> {
         let reach = self.allowance();
-        let (ulo, uhi) = n.knot_vector(ParamAxis::U).ends();
-        let (lo, hi) = n.knot_vector(ParamAxis::V).ends();
-        // The meridian's `u`: the first edge's middle's foot, brought into the knots.
-        let Some(&(e0, _)) = path.first() else {
+        let Some((u, column, over)) = self.column_of(path, surface, n, work) else {
             return Ok(None);
         };
-        let Some(x0) = self.edge_in(e0) else {
-            return Ok(None);
-        };
-        let mid = x0
-            .curve
-            .point(0.5 * (x0.interval.min() + x0.interval.max()));
-        let Ok(foot) = surface.invert(mid, None, None, work.budget, work.stop) else {
-            return Ok(None);
-        };
-        let mut u = foot.into_foot().at.x;
-        if let Some(period) = n.period(ParamAxis::U) {
-            u = ulo + (u - ulo).rem_euclid(period);
-            if u >= uhi {
-                u = ulo;
-            }
-        }
-        let (Ok(column), Some(over)) = (n.iso(ParamAxis::U, u), Extent1d::new(lo, hi)) else {
-            return Ok(None);
-        };
-        let column = Curve::Nurbs(Arc::new(column));
-        for &(e, _) in path {
-            let Some(x) = self.edge_in(e) else {
-                return Ok(None);
-            };
-            if !self.lies_along(x, &column, &over, work) {
-                return Ok(None);
-            }
-        }
         let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
             return Ok(None);
         };
@@ -732,6 +701,41 @@ impl Assembler<'_> {
         }
         let [va, vb] = vs;
         self.run_to_poles(entity, path, surface, poles, u, [va, vb])
+    }
+
+    /// The meridian of `surface`, the spline `n` closed round `u` alone, that holds the whole of
+    /// `path`: its `u`, that of the first edge's middle's foot brought into the knots, and the
+    /// spline's iso curve there over its range. `None` when an edge is not certified within the
+    /// allowance of it ([`Self::lies_along`]).
+    pub(super) fn column_of(
+        &self,
+        path: &[(EdgeId, Sense)],
+        surface: &Surface,
+        n: &NurbsSurface<3>,
+        work: &mut Work<'_>,
+    ) -> Option<(f64, Curve, Extent1d)> {
+        let (ulo, uhi) = n.knot_vector(ParamAxis::U).ends();
+        let (lo, hi) = n.knot_vector(ParamAxis::V).ends();
+        let first = self.edge_in(path.first()?.0)?;
+        let mid = first.curve.point(first.interval.mid());
+        let foot = surface
+            .invert(mid, None, None, work.budget, work.stop)
+            .ok()?;
+        let mut u = foot.into_foot().at.x;
+        if let Some(period) = n.period(ParamAxis::U) {
+            u = ulo + (u - ulo).rem_euclid(period);
+            if u >= uhi {
+                u = ulo;
+            }
+        }
+        let column = Curve::Nurbs(Arc::new(n.iso(ParamAxis::U, u).ok()?));
+        let over = Extent1d::new(lo, hi)?;
+        for &(e, _) in path {
+            if !self.lies_along(self.edge_in(e)?, &column, &over, work) {
+                return None;
+            }
+        }
+        Some((u, column, over))
     }
 
     /// The slit `path` along the meridian `u` of `surface` (a revolution's, or a spline's

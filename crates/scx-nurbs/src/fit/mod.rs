@@ -58,7 +58,7 @@ pub use periodic::{MAX_PERIODIC_POINTS, interpolate_periodic};
 pub use shared::{HeldKnot, SharedFit, fit_shared_knots, fit_shared_knots_spaced};
 pub use spline_bounds::{FitSplineBounds, FitSplineError, fit_spline_bounds};
 pub use within::{
-    CLOSE, Certified, CurveFn, Ended, FLOOR_UNITS, FitAim, Fitted, Held, Joined,
+    CLOSE, Certified, CurveFn, Ended, FLOOR_UNITS, FitAim, Fitted, Held, Joined, Joint,
     MAX_CONTROL_POINTS, MAX_PIECES, SpanBound, SpanCertificate, WEIGHT_RATIO, fit_within,
     fit_within_by, fit_within_most, fit_within_most_by, fit_within_under,
 };

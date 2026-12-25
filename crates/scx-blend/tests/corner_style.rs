@@ -60,7 +60,7 @@ fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut PlainCx::new().cx(&Document::default()))
 }
 
-fn solid(c: &[Point3], rings: &[Vec<usize>]) -> Brep {
+pub(crate) fn solid(c: &[Point3], rings: &[Vec<usize>]) -> Brep {
     with_cx(|cx| scx_make::polyhedron(c, rings, cx))
         .unwrap()
         .body

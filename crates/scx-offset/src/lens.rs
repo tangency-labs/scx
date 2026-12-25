@@ -37,6 +37,12 @@
 //! - a strip whose opposite neighbours `N1`, `N2` are planes meeting in a line square to `n`:
 //!   its height is constant, from a point of the line ([`line_top`]).
 //!
+//! **A face of any other number of sides among planes** (row `PF7962`): a tapered block's top of
+//! three or five sides, or of four no two of which meet level, where its walls meet by the end
+//! of the move, the face pushed out or the walls in. Its closing is read from the planes
+//! ([`crate::used_up::closing`]). Past the point the winding rule winds once round the walls run
+//! on turned over, and built that second cone too, its slab test notwithstanding.
+//!
 //! **A lens on a sphere or a cylinder** (research 88 "offset-exec2 slice 1 as built"), its
 //! material inside: the same event, with "below the moved plane" read as "within the moved
 //! radius of the centre or axis" ([`round_lens`]). The meet must be a circle (a plane and a
@@ -74,6 +80,17 @@
 //! ([`meet_oval`]), read the same way by a lower bound exact at its nearest point
 //! ([`Oval::below`], ledger-offset-42).
 //!
+//! **A notch's ceiling** (row PF7686): a plane lens between a bore and the round skin it breaks
+//! out of (a torus or a sphere, both about axes square to the plane within the angle
+//! tolerance, their lean enclosed), concave along the bore
+//! and convex along the skin. Moved in, the ceiling rises, the bore grows and the skin sinks,
+//! and the ceiling is gone once the skin over the whole grown bore lies below it
+//! ([`ceiling_lens`], closed form): for the tube of radius 8 about a circle of radius 30 less
+//! the bore of radius 0.7 along the axis at 38 from it, its ceiling 3 over the tube's centre
+//! plane, between 0.1 and 0.3. The body is the one without the ceiling, its bore run on through
+//! the skin, joined with the material over the ceiling; that material's offset is empty, so
+//! the offset is the other body's.
+//!
 //! A face the asked planes close as they pass it, by the pin's offset of faces' reading
 //! ([`crate::passes::closes`]: a chamfer beside a block's top lowered past it), is no lens
 //! here: the passes squeeze it out with every face closing beside it, where deleting it alone
@@ -94,7 +111,10 @@
 //! along the normal of the grown solid's tangent plane at the meet's nearest point at least
 //! the plane's level, [`About::tangent`]; for a NURBS lens every face's box at least the
 //! lens's move from the surface by the same bound, and one vertex of each shell in the body's
-//! material, [`spline_clear`]). A deletion refused, or an offset not shown inside, is
+//! material, [`spline_clear`]). Among planes that close the face and meet over it only the
+//! faces they became are held to `P'`'s height: every other face of the body, high or low, must keep
+//! clear of the tip they make, before the move ([`tip_alone`]) and after it ([`Lens::tip_clear`]). A
+//! deletion refused, or an offset not shown inside, is
 //! [`OffsetUnsupported::TopologyChanges`] naming the lens.
 //!
 //! The pin decides the event from its edges' trims (neither curve reaches the third offset at
@@ -106,17 +126,19 @@
 //! past their event too: ledger-offset-28 slice 2, ledger-offset-42 slice 1); a lens on a
 //! NURBS face whose neighbours meet in neither a circle nor a plane's ellipse; a round lens
 //! whose meet is neither a circle nor a plane's ellipse on a cylinder or cone; a strip on a
-//! curved face; a concave lens (a notch's ceiling: the shell builds the pin's slotted frustum
-//! by its own route); other neighbour pairs; and a collapsed face of other shapes.
+//! curved face; a notch's ceiling under another skin, a NURBS one among them (the shell
+//! builds the pin's slotted frustum by its own route); other neighbour pairs; and a collapsed
+//! face of other shapes.
 
 use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, ConvexAlong, PointClass, classify_point_under, convex_along};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Closure, Cx, Done, Mm, UsedUp};
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
 use scx_local::{Deleted, LocalError};
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -126,6 +148,7 @@ use scx_surface::Surface;
 
 use crate::consumed::extent;
 use crate::error::{OffsetError, OffsetUnsupported};
+use crate::join::Offset;
 use crate::thin::{net_hull, outward_plane};
 
 mod twin;
@@ -511,20 +534,90 @@ pub(crate) fn empty(
             found = Some((f.id(), side));
             break;
         }
+        if let Some((o, n)) = outward_plane(f)
+            && let Some(bore) = ceiling_lens(body, f, asks, (o, n), tol)
+            && !closes()
+            && under_skin(body, f, bore, cx)?
+        {
+            found = Some((f.id(), Side::Ceiling));
+            break;
+        }
     }
     let Some((lens, side)) = found else {
         return Ok(None);
     };
-    let cut = scx_local::delete_faces(body, &[lens], cx).map_err(|e| match e {
+    let mut cut = scx_local::delete_faces(body, &[lens], cx).map_err(|e| match e {
         LocalError::Refused(_) | LocalError::Unsupported(_) => refused(lens),
         LocalError::Stopped => OffsetError::Stopped,
         e => OffsetError::Local(e),
     })?;
+    cut.report.closed = body
+        .face(lens)
+        .and_then(|f| shut(body, f, asks))
+        .into_iter()
+        .collect();
     Ok(Some(Lens {
         cut,
         face: lens,
         side,
     }))
+}
+
+/// The greatest height of two faces' meet along a normal, once moved.
+type Top = fn(&Brep, [FaceId; 2], &[(FaceId, Length)], Vec3) -> Option<f64>;
+
+/// The closing of the empty lens or strip `f`, as the report states it (row `PF7500`). Among
+/// planes it is read as the winding route's are ([`crate::used_up::closing`]): past a point
+/// more than two faces meet. Otherwise its two neighbours meet over it, and on a plane face the
+/// first moment that meet and the face's plane are one height is a ratio, where both heights go
+/// evenly with the distances. They do beside planes, a cylinder and a cone (whose section only
+/// scales about its apex), not beside a ball that moves or whose cutting plane does: its circle's
+/// radius is `√(R² - e²)`. There, and on a curved face, how far the move had gone is not told.
+fn shut(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)]) -> Option<Closure> {
+    let far = crate::used_up::farthest(asks);
+    let one = crate::used_up::one_distance(asks, far);
+    let convex = crate::polygons::convex(body);
+    if let Some((used, after)) = crate::used_up::closing(body, f, asks, far, convex) {
+        return Some(Closure {
+            faces: vec![used],
+            after: one.then(|| Mm::new(after)),
+        });
+    }
+    let of_plane = |pair: [FaceId; 2], top: Top| {
+        let (o, n) = outward_plane(f)?;
+        let level = n.dot(o.to_vec());
+        let before = top(body, pair, &[], n)? - level;
+        let over = top(body, pair, asks, n)? - level - asked(asks, f.id());
+        (before > 0.0 && before > over).then(|| (before / (before - over)).min(1.0))
+    };
+    let evenly = |pair: [FaceId; 2]| {
+        let ball = moved(body, pair, &[]).is_none_or(|m| matches!(m.round, Round::Ball { .. }));
+        !ball || pair.iter().all(|&g| asked(asks, g) == 0.0)
+    };
+    let (pair, part) = if let Some(pair) = lens_of(f) {
+        (pair, of_plane(pair, meet_top).filter(|_| evenly(pair)))
+    } else {
+        strip_of(f)?
+            .into_iter()
+            .filter_map(|pair| Some((pair, Some(of_plane(pair, line_top)?))))
+            .reduce(|a, b| if b.1 < a.1 { b } else { a })?
+    };
+    let (mut at, mut corners) = (Vec3::ZERO, 0.0);
+    for u in f.uses() {
+        at += u.start().point().to_vec();
+        corners += 1.0;
+    }
+    let at = at / corners;
+    let own = asked(asks, f.id());
+    Some(Closure {
+        faces: vec![UsedUp {
+            face: f.id(),
+            at: [at.x, at.y, at.z].map(Mm::new),
+            met: pair.to_vec(),
+            asked: (own != 0.0).then(|| Mm::new(own)),
+        }],
+        after: part.filter(|_| one).map(|t| Mm::new(t * far)),
+    })
 }
 
 /// The side of the plane face `f` (point `o`, outward normal `n`) moved by `asks`, where `f`
@@ -552,7 +645,190 @@ fn plane_lens(
     } else {
         false
     };
-    empty.then_some(Side::Plane { n, height })
+    let among = crate::used_up::shut_among_planes(body, f, asks, height, tol);
+    (empty || among).then_some(Side::Plane { n, height, among })
+}
+
+/// The bore of the lens `f` (point `o`, outward normal `n`), the ceiling of a bore that breaks
+/// out of a round skin beside it, where `asks` leaves its offset empty (module docs, **A
+/// notch's ceiling**): a cylinder with its material outside and a torus or sphere with its
+/// material inside, each about an axis along `n` within the angle tolerance. `None` for other
+/// faces, and where the ceiling stays or is not shown to go.
+///
+/// Heights are taken into the material, against `n`, from the skin's centre. The most the sunk
+/// skin stands over the grown bore anywhere above the moved ceiling is bounded from above
+/// ([`Notch::over`]), every rounding, the bore's lean and the skin's outward. The ceiling goes
+/// where that bound is no higher than the moved ceiling: nothing of its offset is left; or
+/// higher by no more than `tol`, the section tolerance (two zones): what is left is thinner
+/// than an intersection is placed to, and is dropped as an allowance, not shown empty.
+fn ceiling_lens(
+    body: &Brep,
+    f: Face<'_>,
+    asks: &[(FaceId, Length)],
+    (o, n): (Point3, Vec3),
+    tol: f64,
+) -> Option<FaceId> {
+    let up = -n;
+    let [x, y] = lens_of(f)?.map(|g| body.face(g));
+    let (x, y) = (x?, y?);
+    let (hole, bore, skin) = match (x.surface(), y.surface()) {
+        (Surface::Cylinder(c), _) => (x, c, y),
+        (_, Surface::Cylinder(c)) => (y, c, x),
+        _ => return None,
+    };
+    // A sphere's axis is any: the plane's own.
+    let (at, own, major, tube, out) = match skin.surface() {
+        Surface::Torus(t) => (
+            t.frame().origin(),
+            t.frame().z().as_vec(),
+            t.major().mm(),
+            t.minor().mm(),
+            t.sense().sign() * out_sign(skin),
+        ),
+        Surface::Sphere(s) => (
+            s.frame().origin(),
+            up,
+            0.0,
+            s.radius().mm(),
+            s.sense().sign() * out_sign(skin),
+        ),
+        _ => return None,
+    };
+    let axis = bore.frame().z().as_vec();
+    let hollow = bore.sense().sign() * out_sign(hole) < 0.0;
+    let along = |a: Vec3| a.is_parallel_to(n, EFF_ZERO_RAD);
+    if out <= 0.0 || !hollow || !along(axis) || !along(own) {
+        return None;
+    }
+    let up = enclosed(up);
+    let (own, axis) = (enclosed(own), enclosed(axis));
+    let own = if dot(own, up).hi < 0.0 {
+        own.map(|c| Ivl::from(0.0) - c)
+    } else {
+        own
+    };
+    let from = apart(bore.frame().origin(), at);
+    let notch = Notch {
+        up,
+        axis,
+        from,
+        tilt: length([0, 1, 2].map(|i| part(own, i) - part(up, i))).hi,
+        major,
+    };
+    // Outward moves grow the skin and close the bore; the face's own is against the height.
+    let level = dot(apart(o, at), up);
+    let moved = level - Ivl::from(asked(asks, f.id()));
+    let (tube, radius) = (Ivl::from(tube), Ivl::from(bore.radius().mm()));
+    let sunk = tube + Ivl::from(asked(asks, skin.id()));
+    let grown = radius - Ivl::from(asked(asks, hole.id()));
+    if !(sunk.lo > tol && grown.lo > tol) {
+        return None;
+    }
+    let before = notch.over(tube, radius, level.lo)?;
+    let after = notch.over(sunk, grown, moved.lo)?;
+    ((before - level).lo > tol && (after - moved).hi <= tol).then(|| hole.id())
+}
+
+/// A bore beside a round skin, both within the angle tolerance of square to a plane, read from
+/// the skin's centre ([`ceiling_lens`]).
+struct Notch {
+    /// The plane's normal into the material.
+    up: [Ivl; 3],
+    /// The bore's axis, and a point on it from the skin's centre.
+    axis: [Ivl; 3],
+    from: [Ivl; 3],
+    /// How far apart the skin's own unit axis and `up` are.
+    tilt: f64,
+    /// The skin's major radius, zero for a sphere.
+    major: f64,
+}
+
+impl Notch {
+    /// The greatest height, over the skin's centre, of a point at `floor` or higher in both the
+    /// skin's solid of tube `r` and the bore's of radius `b`, enclosed; `None` where the two
+    /// are not shown to meet.
+    ///
+    /// The bore's axis runs by the height `z` through `L + z up`, square to `up`, with
+    /// `L = w - h up + (a / c - up) (z - h)` for its point `w`, `h = w . up` and `c = a . up`:
+    /// the same line whichever of its points `w` is. Only the heights from `floor` to the
+    /// skin's top count. The bore's section there is an ellipse about `L`, its half axes `b`
+    /// and `b / |c|`. The skin turned upright about its centre moves none of its points by more
+    /// than the farthest one's distance times `tilt`: by so much the distances from its axis
+    /// and the heights may differ.
+    fn over(&self, r: Ivl, b: Ivl, floor: f64) -> Option<Ivl> {
+        let far = (Ivl::from(self.major) + r).hi;
+        // The second part covers `up` not being of length one to the last digit.
+        let slip = (Ivl::from(far) * (Ivl::from(self.tilt) + Ivl::from(1e-15))).hi;
+        let top = round_up(r.hi + slip);
+        let z = Ivl::new(floor.min(top), top);
+        let c = dot(self.axis, self.up);
+        let h = dot(self.from, self.up);
+        let rise = z - h;
+        let off = length([0, 1, 2].map(|i| {
+            let (w, u, a) = (part(self.from, i), part(self.up, i), part(self.axis, i));
+            (w - h * u) + (a / c - u) * rise
+        }));
+        let wide = b / Ivl::new(c.mig(), c.mag());
+        // The distances from the skin's axis the section covers run at most from `off - wide`
+        // to `off + wide`, and at least from `off - b` to `off + b`. Their nearest to the
+        // skin's circle is then no nearer than `least` and no farther than `most`.
+        let (major, slack) = (Ivl::from(self.major), Ivl::from(slip));
+        let least = (off - wide - major).lo.max((major - off - wide).lo);
+        let most = (off - b - major).hi.max((major - off - b).hi);
+        let least = (Ivl::from(least.max(0.0)) - slack).lo.max(0.0);
+        let most = (Ivl::from(most.max(0.0)) + slack).hi;
+        let (hi, lo) = (
+            r.square() - Ivl::from(least).square(),
+            r.square() - Ivl::from(most).square(),
+        );
+        (lo.lo > 0.0).then(|| Ivl::new((lo.sqrt() - slack).lo, (hi.sqrt() + slack).hi))
+    }
+}
+
+/// `v` as it is, each part an interval of no width.
+fn enclosed(v: Vec3) -> [Ivl; 3] {
+    [v.x, v.y, v.z].map(Ivl::from)
+}
+
+/// `p - q`, enclosed.
+fn apart(p: Point3, q: Point3) -> [Ivl; 3] {
+    [(p.x, q.x), (p.y, q.y), (p.z, q.z)].map(|(p, q)| Ivl::from(p) - Ivl::from(q))
+}
+
+fn part(v: [Ivl; 3], i: usize) -> Ivl {
+    v.get(i).copied().unwrap_or(Ivl::whole())
+}
+
+fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
+    let [x, y, z] = [0, 1, 2].map(|i| part(a, i) * part(b, i));
+    x + y + z
+}
+
+fn length(v: [Ivl; 3]) -> Ivl {
+    let [x, y, z] = v.map(Ivl::square);
+    (x + y + z).sqrt()
+}
+
+/// Whether the lens `f` meets its bore `hole` concave and its other neighbour convex, each
+/// edge along its whole length.
+///
+/// # Errors
+///
+/// Those of [`convex`].
+fn under_skin(body: &Brep, f: Face<'_>, hole: FaceId, cx: &Cx<'_>) -> Result<bool, OffsetError> {
+    let mut budget = cx.budget();
+    for u in f.loops().flat_map(scx_brep::Loop::uses) {
+        let e = u.edge();
+        let inner = e.fins().any(|x| x.face == hole);
+        match convex_along(body, e.id(), EFF_ZERO_RAD, &mut budget, cx.stop) {
+            Ok(ConvexAlong::Concave) if inner => {}
+            Ok(ConvexAlong::Convex) if !inner => {}
+            Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+            Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// The side of the lens `f` on a sphere, a cylinder or a cone with its material inside, moved
@@ -1603,6 +1879,68 @@ fn far(face: Face<'_>, about: About) -> Option<f64> {
     Some(most)
 }
 
+/// Whether taking the plane face `face` off `body` added the tip its neighbours, all planes,
+/// make over it and nothing else, the rest of the body keeping clear of that tip: `cut` is then
+/// the body and the tip, side by side along the face. It says nothing of the move: that the moved
+/// tip ends under the face's moved plane, and that nothing moved into it, is read on the finished
+/// body ([`Lens::tip_clear`]); [`crate::used_up::shut_among_planes`] only picked the route. `None`
+/// where it is not read.
+///
+/// The tip is the hull of the face's corners and of the corners `cut` has over it, each on
+/// neighbours alone. A face of the rest is clear of it where it lies under the face's plane, or
+/// outside a neighbour's, or where its own plane leaves the whole tip on one side.
+fn tip_alone(body: &Brep, cut: &Brep, face: FaceId) -> Option<bool> {
+    let zone = body.resolution().zone().mm();
+    let tol = body.resolution().xsect().mm();
+    let p = body.face(face)?;
+    let (o, n) = outward_plane(p)?;
+    let beside: BTreeSet<FaceId> = p
+        .uses()
+        .flat_map(|u| u.edge().fins())
+        .map(|x| x.face)
+        .filter(|&f| f != face)
+        .collect();
+    let mut old = Vec::new();
+    let mut planes = vec![];
+    for &f in &beside {
+        let f = body.face(f)?;
+        planes.push(outward_plane(f)?);
+        old.extend(f.uses().map(|u| u.start().point()));
+    }
+    let mut tip: Vec<Point3> = p.uses().map(|u| u.start().point()).collect();
+    for &f in &beside {
+        for v in cut.face(f)?.uses().map(scx_brep::Use::start) {
+            let at = v.point();
+            if old.iter().any(|q| (*q - at).length() <= zone) {
+                continue;
+            }
+            let own = v
+                .edges()
+                .flat_map(|e| e.fins().map(|x| x.face))
+                .all(|x| beside.contains(&x));
+            if !own || n.dot(at - o) <= 0.0 {
+                return Some(false);
+            }
+            tip.push(at);
+        }
+    }
+    let clear = |f: Face<'_>| {
+        extent(f, n).is_some_and(|(_, hi)| hi <= n.dot(o.to_vec()) + tol)
+            || planes
+                .iter()
+                .any(|(q, m)| extent(f, *m).is_some_and(|(lo, _)| lo > m.dot(q.to_vec()) + zone))
+            || outward_plane(f).is_some_and(|(q, m)| {
+                tip.iter().all(|t| m.dot(*t - q) > zone)
+                    || tip.iter().all(|t| m.dot(*t - q) < -zone)
+            })
+    };
+    Some(
+        body.faces()
+            .filter(|f| f.id() != face && !beside.contains(&f.id()))
+            .all(clear),
+    )
+}
+
 /// The refusal for a lens whose offset is not shown empty.
 fn refused(lens: FaceId) -> OffsetError {
     OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
@@ -1614,8 +1952,9 @@ fn refused(lens: FaceId) -> OffsetError {
 /// Where an empty lens's moved surface bounds the offset.
 #[derive(Clone, Debug)]
 enum Side {
-    /// A plane: its outward normal `n` and its moved height along it.
-    Plane { n: Vec3, height: f64 },
+    /// A plane: its outward normal `n` and its moved height along it; whether it is held to
+    /// be closed `among` planes ([`crate::used_up::shut_among_planes`]), whose tip is then checked.
+    Plane { n: Vec3, height: f64, among: bool },
     /// A sphere, cylinder or cone with its material inside: within `radius` of `about` (for
     /// a cone, at a level at most `radius`).
     Round { about: About, radius: f64 },
@@ -1630,6 +1969,10 @@ enum Side {
         uv: Extent2d,
         keep: f64,
     },
+    /// A notch's ceiling ([`ceiling_lens`]): the grown bore meets the moved skin below the
+    /// moved ceiling all over, in closed form, so there is no material for the ceiling to
+    /// bound and nothing of the result is left to read.
+    Ceiling,
 }
 
 /// An empty lens deleted ([`empty`]).
@@ -1642,7 +1985,94 @@ pub(crate) struct Lens {
 }
 
 impl Lens {
-    /// Checks that the offset `done` of the body without the lens lies on the inner side of
+    /// Whether `made`, the offset of the body without this lens, a plane face among planes that
+    /// close it, has the tip its neighbours make, under `level` along the face's normal `n`, and
+    /// nothing else of the body in it. The height is asked of the faces the neighbours became,
+    /// and of them alone: another face under it can still cut the tip.
+    ///
+    /// The tip added is what those faces bound from their own corners down to where the face
+    /// stood, or the corners alone where they came to lie under that. Every other face must be
+    /// clear of the whole of it, the corners of its foot too: under its foot, outside a neighbour's plane, or with it on one
+    /// side of the face's own plane. The body may have moved with the neighbours, so what
+    /// [`tip_alone`] read before the move does not say this. `None` where it is not read; not
+    /// clear where the neighbours have no corner of their own or something cuts them short of
+    /// the foot.
+    fn tip_clear(&self, body: &Brep, made: &Done<Offset>, n: Vec3, level: f64) -> Option<bool> {
+        let zone = body.resolution().zone().mm();
+        let tol = body.resolution().xsect().mm();
+        let face = body.face(self.face)?;
+        let near: BTreeSet<FaceId> = face
+            .uses()
+            .flat_map(|u| u.edge().fins())
+            .map(|x| x.face)
+            .filter(|&f| f != self.face)
+            .flat_map(|f| self.cut.changes.faces.kept(f))
+            .flat_map(|f| made.changes.faces.kept(f))
+            .collect();
+        let walls: Vec<Face<'_>> = near
+            .iter()
+            .map(|&f| made.body.face(f))
+            .collect::<Option<_>>()?;
+        let planes: Vec<_> = walls
+            .iter()
+            .map(|&f| outward_plane(f))
+            .collect::<Option<_>>()?;
+        let stood = n.dot(face.uses().next()?.start().point().to_vec());
+        let own = |v: scx_brep::Vertex<'_>| {
+            v.edges()
+                .flat_map(|e| e.fins().map(|x| x.face))
+                .all(|x| near.contains(&x))
+        };
+        let mut tip = Vec::new();
+        // Nothing of the tip is lower than this, along `n`.
+        let mut foot = stood + tol;
+        for u in walls.iter().flat_map(|f| f.uses()) {
+            let e = u.edge();
+            // An edge between two of them: each bounds the tip from a corner of its own to its
+            // foot, and something else that ends it over the foot is in the tip.
+            if !e.fins().all(|x| near.contains(&x.face)) {
+                continue;
+            }
+            for (v, w) in [(e.start(), e.end()), (e.end(), e.start())] {
+                let (top, end) = (v.point(), w.point());
+                let (hi, lo) = (n.dot(top.to_vec()), n.dot(end.to_vec()));
+                if !own(v) {
+                    if hi > stood + tol {
+                        return Some(false);
+                    }
+                    continue;
+                }
+                tip.push(top);
+                if hi <= stood + tol {
+                    foot = foot.min(hi - zone);
+                } else if lo < stood {
+                    tip.push(top + (end - top) * ((hi - stood) / (hi - lo)));
+                } else {
+                    // it stops at the foot, within the resolution, or at another corner
+                    tip.push(end);
+                }
+            }
+        }
+        if tip.is_empty() {
+            return Some(false);
+        }
+        Some(made.body.faces().all(|f| {
+            let under = |h: f64| extent(f, n).is_some_and(|(_, hi)| hi <= h);
+            if near.contains(&f.id()) {
+                return under(level);
+            }
+            under(foot)
+                || planes.iter().any(|(q, m)| {
+                    extent(f, *m).is_some_and(|(lo, _)| lo > m.dot(q.to_vec()) + zone)
+                })
+                || outward_plane(f).is_some_and(|(q, m)| {
+                    tip.iter().all(|t| m.dot(*t - q) > zone)
+                        || tip.iter().all(|t| m.dot(*t - q) < -zone)
+                })
+        }))
+    }
+
+    /// Checks that the offset `made` of the body without the lens lies on the inner side of
     /// the lens's moved surface, so the lens's offset cuts nothing from it. `body` is the body
     /// with the lens, read for a NURBS lens ([`spline_lens`]).
     ///
@@ -1653,14 +2083,22 @@ impl Lens {
     pub(crate) fn inside(
         &self,
         body: &Brep,
-        done: &Brep,
+        made: &Done<Offset>,
         cx: &mut Cx<'_>,
     ) -> Result<(), OffsetError> {
+        let done = &made.body;
         let tol = done.resolution().xsect().mm();
         let shown = match &self.side {
-            &Side::Plane { n, height } => done
-                .faces()
-                .all(|f| extent(f, n).is_some_and(|(_, hi)| hi <= height + tol)),
+            Side::Ceiling => true,
+            &Side::Plane { n, height, among } => {
+                if among {
+                    tip_alone(body, &self.cut.body, self.face).unwrap_or(false)
+                        && self.tip_clear(body, made, n, height + tol).unwrap_or(false)
+                } else {
+                    done.faces()
+                        .all(|f| extent(f, n).is_some_and(|(_, hi)| hi <= height + tol))
+                }
+            }
             &Side::Round { about, radius } => done
                 .faces()
                 .all(|f| far(f, about).is_some_and(|r| r <= radius + tol)),
@@ -2012,5 +2450,168 @@ mod tests {
             convex(&b, face, &spent.cx(&doc)),
             Err(OffsetError::Exhausted)
         );
+    }
+
+    /// A ball of radius 10 kept under `z = -6` and inside `x = 7`: the small flat at `x = 7` has
+    /// a chord and an arc, and over it the ball and the level plane meet at `x = 8`. The ball
+    /// taken in 3.5 closes the flat at `10 - √85 = 0.78046`, no even way to `x = 2.5`: a ratio
+    /// says `3.5 / 5.5`. So the flat is named and no distance is told (row `PF7500`). The flat
+    /// itself moved out goes evenly: closed after 1 of 2. The level plane alone taken down 2.5
+    /// closes it too, at `√51 - 6 = 1.14143`, no more evenly.
+    #[test]
+    fn a_ball_taken_in_closes_a_flat_at_no_told_distance() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let ball = scx_make::sphere(&Frame::WORLD, Length::from_mm(10.0), cx)
+            .unwrap()
+            .body;
+        let corner = Frame::new(Point3::new(-20.0, -20.0, -20.0), Vec3::Z, Vec3::X).unwrap();
+        let keep = scx_make::block(&corner, [27.0, 40.0, 14.0].map(Length::from_mm), cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&ball, &keep, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let flat = b
+            .faces()
+            .find(|&f| outward_plane(f).is_some_and(|(_, n)| n.x > 0.5))
+            .unwrap();
+        let round = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        let told = |face: FaceId, by: f64| {
+            let closed = shut(&b, flat, &[(face, Length::from_mm(by))]).unwrap();
+            let [used] = &closed.faces[..] else {
+                panic!("{closed:?}")
+            };
+            assert_eq!(used.face, flat.id());
+            assert!(used.met.contains(&round));
+            closed.after.map(Mm::mm)
+        };
+        assert_eq!(told(round, -3.5), None);
+        let lid = b
+            .faces()
+            .find(|&f| outward_plane(f).is_some_and(|(_, n)| n.z > 0.5))
+            .unwrap();
+        assert_eq!(told(lid.id(), -2.5), None);
+        assert!((told(flat.id(), 2.0).unwrap() - 1.0).abs() < 1e-9);
+    }
+
+    /// What keeps an arm out of the tip of three to five even walls (5 from the axis at the foot,
+    /// 6 high, meeting at 10) on a plate beside a post 20 high, the top asked out by 19, so that
+    /// every face of the result is under the asked plane (row `PF7962`). An arm that stands 8 to 12
+    /// up: the deletion of the top is refused. One whose underside comes down from 12 to 8: clear
+    /// before the move, and only the finished body shows it in the tip. The post without an arm,
+    /// and an underside that stops at 11, are clear.
+    ///
+    /// The moves join a crossing arm to the walls, and the tip has no corner of its own left. So
+    /// [`Lens::tip_clear`] alone is also asked of an arm laid into the finished body unjoined, the
+    /// whole tip standing: its underside at 8, across the tip, and at 11, clear of it. The plate is
+    /// as it was, raised to where the top stood, or to half the resolution over that: the walls
+    /// then end on it there, and the tip still reaches down to it.
+    #[test]
+    fn an_arm_under_the_asked_plane_is_kept_out_of_the_tip() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let cuboid = |lo: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+            let at = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, size.map(Length::from_mm), cx)
+                .unwrap()
+                .body
+        };
+        let plate = cuboid([-30.0, -20.0, -12.0], [60.0, 40.0, 12.0], cx);
+        let post = cuboid([12.0, -5.0, 0.0], [10.0, 10.0, 20.0], cx);
+        let low = cuboid([-5.0, -5.0, 8.0], [17.0, 10.0, 4.0], cx);
+        let high = cuboid([-5.0, -5.0, 12.0], [17.0, 10.0, 4.0], cx);
+        let level = |b: &Brep, z: f64| {
+            b.faces()
+                .find(|f| f.uses().all(|u| (u.start().point().z - z).abs() < 1e-9))
+                .unwrap()
+                .id()
+        };
+        for sides in [3_u8, 4, 5] {
+            let step = std::f64::consts::TAU / f64::from(sides);
+            let ring = |r: f64, z: f64| {
+                (0..sides).map(move |k| {
+                    let (s, c) = scx_num::fmath::sin_cos(step * f64::from(k));
+                    let r = r / scx_num::fmath::cos(step / 2.0);
+                    Point3::new(r * c, r * s, z)
+                })
+            };
+            let points: Vec<_> = ring(5.0, 0.0).chain(ring(2.0, 6.0)).collect();
+            let m = usize::from(sides);
+            let mut faces = vec![(0..m).rev().collect::<Vec<_>>(), (m..2 * m).collect()];
+            faces.extend((0..m).map(|k| vec![k, (k + 1) % m, (k + 1) % m + m, k + m]));
+            let mut b = scx_make::polyhedron(&points, &faces, cx).unwrap().body;
+            let mut join = |b: &Brep, part: &Brep| {
+                scx_boolean::boolean(b, part, scx_boolean::BooleanOp::Union, cx)
+                    .unwrap()
+                    .body
+            };
+            b = join(&b, &plate);
+            b = join(&b, &post);
+            let cases = [
+                (b.clone(), None, Some([true, true])),
+                (join(&b, &low), None, None),
+                (join(&b, &high), Some(4.0), Some([true, false])),
+                (join(&b, &high), Some(1.0), Some([true, true])),
+            ];
+            for (i, (b, down, want)) in cases.into_iter().enumerate() {
+                // the plate's own underside out by 1, so that something always moves
+                let mut rest = vec![(level(&b, -12.0), Length::from_mm(1.0))];
+                rest.extend(down.map(|d| (level(&b, 12.0), Length::from_mm(d))));
+                let top = level(&b, 6.0);
+                let mut asks = rest.clone();
+                asks.push((top, Length::from_mm(19.0)));
+                let found = empty(&b, &asks, cx);
+                let Some(want) = want else {
+                    assert_eq!(found.err(), Some(refused(top)), "{sides} {i}");
+                    continue;
+                };
+                let lens = found.unwrap().unwrap();
+                assert_eq!(lens.face, top);
+                let made =
+                    crate::join::offset_faces(&lens.cut.body, &rest, crate::Join::Extend, cx)
+                        .unwrap();
+                let tol = b.resolution().xsect().mm();
+                let got = [
+                    tip_alone(&b, &lens.cut.body, top),
+                    lens.tip_clear(&b, &made, Vec3::Z, 25.0 + tol),
+                ];
+                assert_eq!(got, want.map(Some), "{sides} {i}");
+                assert_eq!(lens.inside(&b, &made, cx).is_ok(), want == [true, true]);
+                if i > 0 {
+                    continue;
+                }
+                for raised in [0.0, 6.0, 6.0 + 0.5 * tol] {
+                    let mut rest = rest.clone();
+                    if raised > 0.0 {
+                        rest.push((level(&b, 0.0), Length::from_mm(raised)));
+                    }
+                    let stands =
+                        crate::join::offset_faces(&lens.cut.body, &rest, crate::Join::Extend, cx)
+                            .unwrap();
+                    for (under, clear) in [(8.0, false), (11.0, true)] {
+                        let arm = cuboid([-5.0, -5.0, under], [16.0, 10.0, 16.0 - under], cx);
+                        let mut made = stands.clone();
+                        made.body = scx_stitch::gather(&[&stands.body, &arm], cx).unwrap().body;
+                        let whole = made.body.vertices().any(|v| {
+                            (v.point() - Point3::new(0.0, 0.0, 10.0)).length() < 1e-9
+                                && v.edges().count() == m
+                        });
+                        assert!(whole, "{sides} {raised} {under}");
+                        assert_eq!(
+                            lens.tip_clear(&b, &made, Vec3::Z, 25.0 + tol),
+                            Some(clear),
+                            "{sides} {raised} {under}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

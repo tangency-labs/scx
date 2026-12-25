@@ -394,6 +394,18 @@ pub(crate) struct InBand {
     /// at a corner (#21749, [`in_corner_wedge`]) or past a free end of the sample's own edge
     /// too (#22798).
     pub(crate) past_end: Option<Point3>,
+    /// Where the piece of the rail the sample lies on crosses the band's rail, at each end of it
+    /// that is such a place: the meetings this overlap runs from.
+    pub(crate) meets: [Option<Point3>; 2],
+}
+
+impl InBand {
+    /// Whether the overlap the sample is of runs from meetings of the two rails that are `past`
+    /// alone: at least one end of its piece is a meeting, and every one that is is `past`.
+    pub(crate) fn runs_from(&self, past: impl Fn(Point3) -> bool) -> bool {
+        let mut met = self.meets.iter().flatten().peekable();
+        met.peek().is_some() && met.all(|&q| past(q))
+    }
 }
 
 /// The curve's certified boxes over `over` on [`BAND_PIECES`] pieces; `None` where one cannot be enclosed.
@@ -996,6 +1008,20 @@ pub(crate) fn rail_in_band(
             _ => None,
         }));
     }
+    // the piece's ends that are meetings; a closed rail's first and last pieces are one
+    let closed = (rail.curve().point(over.min()) - rail.curve().point(over.max())).length() <= tol;
+    let meets = |t: f64| {
+        let before = cuts.iter().copied().filter(|&c| c <= t);
+        let after = cuts.iter().copied().filter(|&c| c > t);
+        let round = |all: Option<f64>| all.filter(|_| closed);
+        let last = cuts.iter().copied().max_by(f64::total_cmp);
+        let first = cuts.iter().copied().min_by(f64::total_cmp);
+        [
+            before.max_by(f64::total_cmp).or_else(|| round(last)),
+            after.min_by(f64::total_cmp).or_else(|| round(first)),
+        ]
+        .map(|c| c.map(|c| rail.curve().point(c)))
+    };
     let mut inside = Vec::new();
     for t in at {
         let p = rail.curve().point(t);
@@ -1046,6 +1072,7 @@ pub(crate) fn rail_in_band(
                     width,
                     free_ends: Vec::new(),
                     past_end: Some(e),
+                    meets: meets(t),
                 });
             }
             continue;
@@ -1086,6 +1113,7 @@ pub(crate) fn rail_in_band(
                 width,
                 free_ends,
                 past_end: None,
+                meets: meets(t),
             });
         }
     }
@@ -2843,6 +2871,48 @@ mod tests {
         assert!((x.width - 2.0).abs() < 1e-12, "{}", x.width);
         assert!(read(&arc_about(12.0)).is_empty());
         assert!(read(&arc_about(12.02)).is_empty());
+    }
+
+    /// Row PF7080: an overlap is told from another of the same two rails by the meetings it runs
+    /// from. The arc of radius 451 through `(-10, 2)`, past the end of the band's edge at
+    /// `x = 0`, and `(50, 2)`, beside it, dips 1 into the band between them. Over the whole arc
+    /// the overlap runs from both, so it is not of meetings past the edge's end alone. Cut off
+    /// at its lowest point, `x = 20`, it runs from the first alone, though samples of it lie
+    /// beside the edge as well as past its end; cut off there on the other side, from the second.
+    #[test]
+    fn an_overlap_is_known_by_the_meetings_it_runs_from() {
+        use core::f64::consts::PI;
+        let edge = Curve::Line(Line::new(p(0.0, 0.0), Vec3::new(100.0, 0.0, 0.0)).unwrap());
+        let run = edge_run(&edge);
+        let band = line(p(-20.0, 2.0), p(120.0, 2.0));
+        let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
+        // half the chord 30, the rise 1: the radius (30^2 + 1) / 2
+        let r = 450.5;
+        let frame = Frame::new(
+            p(20.0, 1.0 + r),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let circle = Circle::new(frame.unwrap(), Length::from_mm(r), Sense::Forward).unwrap();
+        let (low, half) = (1.5 * PI, scx_num::fmath::asin(30.0 / r));
+        let past = |q: Point3| q.x < 0.0;
+        let read = |lo: f64, hi: f64| {
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let a = rail(Curve::Circle(circle), lo, hi);
+            rail_in_band(&a, &band, &run, own, 1e-6, &mut budget, &Stop::new())
+                .ok()
+                .unwrap()
+        };
+        let whole = read(low - 1.2 * half, low + 1.2 * half);
+        assert!(whole.len() > 8, "{}", whole.len());
+        assert!(whole.iter().all(|x| !x.runs_from(past)));
+        let first = read(low - 1.2 * half, low);
+        assert!(first.iter().any(|x| x.past_end.is_none()));
+        assert!(first.iter().any(|x| x.past_end.is_some()));
+        assert!(first.iter().all(|x| x.runs_from(past)));
+        let second = read(low, low + 1.2 * half);
+        assert!(!second.is_empty());
+        assert!(second.iter().all(|x| !x.runs_from(past)));
     }
 
     /// Row PF2278 (the pin cuts at every `curve_crossings` point, #18178): a rail that

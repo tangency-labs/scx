@@ -24,7 +24,7 @@ use scx_planar::{Segment, Sense};
 
 use crate::sc::{
     Where, arc, block, chain, chamfer, chamfer_chain, classify, cut, cylinder, edges_at,
-    extrude_in, extrude_xy, frame, line, p2, rect, rel, sound, union, vol, with_cx,
+    extrude_in, extrude_xy, frame, line, p2, rect, rel, sound, stated, union, vol, with_cx,
 };
 
 /// The plane z = `z` with the world's x and y.
@@ -87,12 +87,12 @@ fn crease_mid(x: f64, y: f64) -> [f64; 3] {
     ]
 }
 
-/// A volume of a body with loft walls good to a part in 10^9: enough to hold it below the
-/// loft's, a 12-digit one costs far more on spline walls.
+/// A volume of a body with loft walls good to a part in 10^10, 4e-6 of the loft's 38,000: enough
+/// to hold what a chamfer takes to 2e-5, a 12-digit one costs far more on spline walls.
 fn loft_vol(b: &Brep) -> f64 {
     scx_mass::volume(
         b,
-        scx_mass::RelAccuracy::new(1e-9).unwrap(),
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
         &mut scx_brep::op::Scratch::new(),
         &mut scx_num::budget::Budget::unlimited(),
         &scx_num::budget::Stop::new(),
@@ -141,6 +141,22 @@ fn chamfer_square_to_circle_loft() {
     for (i, (point, d)) in edges.into_iter().enumerate() {
         let made = chamfer(&body, &edges_at(&body, &[point]), d)
             .unwrap_or_else(|e| panic!("{point:?} at {d}: {e:?}"));
+        // what each kind of edge loses, its distance along each face in the plane square to the
+        // edge (D59), integrated apart from both kernels: a quarter circle's chamfer ends square
+        // at the creases; the crease's integral is steady to 5e-5
+        let want = match i {
+            0..4 => 302.342_888,
+            4..8 => 17.705_014,
+            _ => 43.503_37,
+        };
+        let removed = loft_volume - loft_vol(&made);
+        // no farther off than the body itself says, but for the crease's integral
+        let (miss, says) = (removed - want, stated(&body, &made));
+        let truth = if i < 8 { 1e-6 } else { 5e-5 };
+        assert!(
+            miss.abs() <= says + truth,
+            "{point:?} at {d}: removed {removed}, off {miss:e}, stated {says:e}"
+        );
         if i < 8 {
             sound(&format!("{point:?} at {d}"), &made);
         } else {

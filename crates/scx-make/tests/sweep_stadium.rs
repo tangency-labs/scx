@@ -17,13 +17,13 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
-use scx_make::{Path, PathFrame, Piece, Shape, sweep};
+use scx_make::{MakeError, Path, PathFrame, Piece, Shape, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 
@@ -163,6 +163,16 @@ fn swept_disc(pieces: &[Piece], doc: Document, r: f64) -> Brep {
 
 /// [`swept_disc`] under `proofs`.
 fn swept_under(pieces: &[Piece], doc: Document, r: f64, proofs: Proofs) -> Brep {
+    swept_region(&full_disc(doc, r), pieces, doc, proofs).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// The plain sweep of `region` along `pieces`, square to the path at its start.
+fn swept_region(
+    region: &Region,
+    pieces: &[Piece],
+    doc: Document,
+    proofs: Proofs,
+) -> Result<Brep, MakeError> {
     let t = pieces[0].tangents().unwrap().0.as_vec();
     let start = ends(&pieces[0]).0;
     let frame = Frame::new(start, t, Vec3::new(0.0, 1.0, 0.0).cross(t)).unwrap();
@@ -173,14 +183,13 @@ fn swept_under(pieces: &[Piece], doc: Document, r: f64, proofs: Proofs) -> Brep 
         Stop::new(),
     );
     sweep(
-        &full_disc(doc, r),
+        region,
         &frame,
         &path,
         &PathFrame::Shaped(Shape::PLAIN),
         &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
     )
-    .unwrap_or_else(|e| panic!("{e:?}"))
-    .body
+    .map(|made| made.body)
 }
 
 /// Checked clean as one solid; its volume.
@@ -203,11 +212,11 @@ fn clean_volume(b: &Brep, doc: Document) -> f64 {
 
 /// A stretch and the end after it: the stretch's cylinder, and Pappus over the disc's part
 /// on the far side of the end's axis (its part across the axis turns into the cylinder):
-/// `pi R^2 L + pi (A D - M)`, `M` the first moment about the axis of the segment past it.
-fn stretch_and_end() -> f64 {
-    let a = PI * R * R;
-    let h = (R * R - D * D).sqrt();
-    let segment = R * R * fmath::acos(D / R) - D * h;
+/// `pi r^2 L + pi (A D - M)`, `M` the first moment about the axis of the segment past it.
+fn stretch_and_end(r: f64) -> f64 {
+    let a = PI * r * r;
+    let h = (r * r - D * D).sqrt();
+    let segment = r * r * fmath::acos(D / r) - D * h;
     let m = D * segment - 2.0 / 3.0 * h * h * h;
     a * L + PI * (a * D - m)
 }
@@ -227,7 +236,7 @@ fn a_spindle_end_unites_with_its_stretch_tangent_along_the_rim() {
         .unwrap_or_else(|e| panic!("{e:?}"))
         .body;
     let v = clean_volume(&body, doc);
-    let want = stretch_and_end();
+    let want = stretch_and_end(R);
     assert!((v - want).abs() <= 1e-9 * want, "volume {v} want {want}");
 }
 
@@ -235,7 +244,7 @@ fn a_spindle_end_unites_with_its_stretch_tangent_along_the_rim() {
 fn a_stretch_and_its_spindle_end_sweep_as_one() {
     let doc = Document::default();
     let v = clean_volume(&swept(&stadium()[..2], doc), doc);
-    let want = stretch_and_end();
+    let want = stretch_and_end(R);
     assert!((v - want).abs() <= 1e-9 * want, "volume {v} want {want}");
 }
 
@@ -311,4 +320,40 @@ fn a_full_disc_round_a_tight_stadium_sweeps_under_sample() {
             "r {r}: not marked sampled"
         );
     }
+}
+
+/// The disc's circle drawn whole, so that each piece's wall is one face with a seam (row PF4788): the seam in
+/// the path's plane, on the side of the ends' axes or away from them, or square to it. The same bodies as
+/// from two half circles, whose walls end where a seam lies here.
+#[test]
+fn a_disc_of_one_whole_circle_sweeps_as_one_of_two_halves() {
+    let (doc, r) = (Document::default(), 2.5);
+    let st = stadium();
+    let mut wrong = Vec::new();
+    for seam in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
+        let circle = Segment::Circle {
+            centre: Point2::new(0.0, 0.0),
+            radius: r,
+            seam: Vec2::new(seam[0], seam[1]).normalized().unwrap(),
+            sense: Sense::Forward,
+        };
+        let region = Region::new(vec![circle], vec![], doc.resolution()).unwrap();
+        for (pieces, want) in [(&st[..2], stretch_and_end(r)), (&st[..], stadium_volume(r))] {
+            let body = match swept_region(&region, pieces, doc, Proofs::Prove) {
+                Ok(body) => body,
+                Err(e) => {
+                    wrong.push(format!("{seam:?} {} pieces: {e:?}", pieces.len()));
+                    continue;
+                }
+            };
+            let v = clean_volume(&body, doc);
+            if (v - want).abs() > 1e-9 * want {
+                wrong.push(format!(
+                    "{seam:?} {} pieces: volume {v} want {want}",
+                    pieces.len()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

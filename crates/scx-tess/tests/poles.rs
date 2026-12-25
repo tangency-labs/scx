@@ -995,3 +995,161 @@ fn a_sampled_display_mesh_fills_a_nurbs_face_crossing_itself_on_its_surface() {
         assert!(s.mm() <= chord * (1.0 + 1e-9), "{f:?} sag {s:?}");
     }
 }
+
+/// The octant of the ball of radius 1 about the origin with x, y, z >= 0, its round face the
+/// pin's one biquadratic patch (#36192): `u` round z from x to y, `v` from the equator to the
+/// pole, where the row `v = 1` is one point at a corner of the three-sided face.
+fn octant() -> Brep {
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let (w, round) = ([1.0, s, 1.0], [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    let (mut pts, mut ws) = (Vec::new(), Vec::new());
+    for i in 0..3 {
+        for j in 0..3 {
+            pts.push([
+                round[i][0] * round[j][0],
+                round[i][1] * round[j][0],
+                round[j][1],
+            ]);
+            ws.push(w[i] * w[j]);
+        }
+    }
+    let patch = NurbsSurface::new(
+        unit_knots(),
+        unit_knots(),
+        Net::new(3, 3, pts).unwrap(),
+        Some(Net::new(3, 3, ws).unwrap()),
+    )
+    .unwrap();
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let r = d.add_region(true).unwrap();
+    let inside = d.add_shell(ShellRecord::new(r)).unwrap();
+    let at = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let [o, x, y, z] = at.map(|[a, b, c]| {
+        d.add_vertex(VertexRecord::new(Point3::new(a, b, c)))
+            .unwrap()
+    });
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let mut edge = |curve: Curve, ends| {
+        let shape = EdgeShape::Curve {
+            curve,
+            interval: unit,
+        };
+        d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+    };
+    let arc = |a: usize, b: usize| {
+        let mid = [0, 1, 2].map(|k| at[a][k] + at[b][k]);
+        let weights = Some(vec![1.0, s, 1.0]);
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(unit_knots(), vec![at[a], mid, at[b]], weights).unwrap(),
+        ))
+    };
+    let ray = |a: usize| {
+        let v = Vec3::new(at[a][0], at[a][1], at[a][2]);
+        Curve::Line(Line::new(Point3::ORIGIN, v).unwrap())
+    };
+    let (equator, east, south) = (
+        edge(arc(1, 2), [x, y]),
+        edge(arc(2, 3), [y, z]),
+        edge(arc(1, 3), [x, z]),
+    );
+    let (ox, oy, oz) = (
+        edge(ray(1), [o, x]),
+        edge(ray(2), [o, y]),
+        edge(ray(3), [o, z]),
+    );
+    let pole = d
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [z, z]))
+        .unwrap();
+    let (fw, rv) = (Sense::Forward, Sense::Reversed);
+    let uses = vec![
+        EdgeUse::new(equator, fw, seg([0.0, 0.0], [1.0, 0.0])),
+        EdgeUse::new(east, fw, seg([1.0, 0.0], [1.0, 1.0])),
+        EdgeUse::new(pole, fw, seg([1.0, 1.0], [0.0, 1.0])),
+        EdgeUse::new(south, rv, seg([0.0, 0.0], [0.0, 1.0])),
+    ];
+    d.add_face(FaceRecord::new(
+        Surface::Nurbs(Arc::new(patch)),
+        [outside, inside],
+        vec![LoopRecord::new(uses)],
+    ))
+    .unwrap();
+    let flats = [
+        (
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+            [(oy, fw), (equator, rv), (ox, rv)],
+        ),
+        (
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [(oz, fw), (east, rv), (oy, rv)],
+        ),
+        (
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [(ox, fw), (south, fw), (oz, rv)],
+        ),
+    ];
+    for (n, a, ring) in flats {
+        let v = |c: [f64; 3]| Vec3::new(c[0], c[1], c[2]);
+        let plane = Surface::Plane(Plane::new(Frame::new(Point3::ORIGIN, v(n), v(a)).unwrap()));
+        let loops = d.exact_loops(&plane, &[ring.to_vec()], &doc).unwrap();
+        d.add_face(FaceRecord::new(plane, [outside, inside], loops))
+            .unwrap();
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The pin's `a_sphere_octant_with_its_pole_at_a_corner_meshes` and its cone whose seam has no
+/// node between the pole and the rim (#36192, from faces of NIST's STC-10 and FTC-10): a face
+/// with a pole at a corner is meshed closed at chords as large as the body, drawn and shaped.
+/// The truths are the closed forms pi/6 and pi L^3 / 3; both are convex, so a mesh lies inside.
+#[test]
+fn a_face_with_its_pole_at_a_corner_meshes_at_any_chord() {
+    use core::f64::consts::PI;
+    let cone = revolution_solid(cone_profile());
+    let bodies = [
+        ("octant", octant(), PI / 6.0),
+        ("cone", cone, PI * L * L * L / 3.0),
+    ];
+    let mut wrong = Vec::new();
+    for (name, body, exact) in &bodies {
+        let b = body.bounding_box().unwrap();
+        let size = (b.max() - b.min()).length();
+        let v = volume_of(body);
+        assert!((v - exact).abs() < 1e-9 * exact, "{name}: {v}");
+        for chord in [0.01, 0.05, 0.2, 0.5, 1.0, 2.0].map(|share| share * size) {
+            for shaped in [false, true] {
+                let mut spec = TessSpec::new(Length::from_mm(chord), body.resolution()).unwrap();
+                if shaped {
+                    spec = spec.with_min_angle(25_f64.to_radians()).unwrap();
+                }
+                let got = tessellate(body, &spec, &mut Budget::unlimited(), &Stop::new());
+                let m = match got {
+                    Ok(m) => m,
+                    Err(e) => {
+                        println!("C30 {name} {chord} {shaped}: {e:?}");
+                        wrong.push(format!("{name} {chord} {shaped}: {e:?}"));
+                        continue;
+                    }
+                };
+                let m = oracle::Mesh {
+                    vertices: m.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
+                    triangles: m.triangles,
+                };
+                let bad = oracle::violations(&m, oracle::Limits::default());
+                let gap = oracle::volume_gap(&m, *exact, oracle::chord_bound(chord, m.area()));
+                println!(
+                    "C30 {name} {chord} {shaped}: {} triangles, {bad:?}, {gap:?}",
+                    m.triangles.len()
+                );
+                if !bad.is_empty() || !gap.holds() {
+                    wrong.push(format!("{name} {chord} {shaped}: {bad:?} {gap:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

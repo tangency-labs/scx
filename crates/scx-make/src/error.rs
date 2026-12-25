@@ -300,10 +300,6 @@ pub enum JoinedRoute {
     /// procedural walls (module `sweep::along`), whose walls and rims are walked segment by
     /// segment through the pinches.
     Pinched,
-    /// An open chain on the skin through the stations (a plain or parallel chain along a path
-    /// with a helix piece), lofted as one sheet through sections that do not take joins yet;
-    /// the pin sweeps it along the helix and joins.
-    Skin,
 }
 
 /// Valid input this build does not make yet, by name.
@@ -804,7 +800,6 @@ impl fmt::Display for MakeError {
                 "a sweep {} does not join a run of segments into one wall yet",
                 match route {
                     JoinedRoute::Pinched => "of a pinched region",
-                    JoinedRoute::Skin => "of an open chain along a helix",
                 }
             ),
             Self::Refused(Refusal::CrossesAxis { at }) => {

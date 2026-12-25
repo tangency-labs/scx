@@ -79,3 +79,9 @@ cut by a triangle-section coil groove, built from plain values), written by soli
 6c45a2264dc0f39cf6bf706764ca78e9345cdfd7be463aaf4dcea23631a4440c. It is generated from formulas
 by the kernel; none of it comes from another program. Same licence as SolidCraft (MIT OR
 Apache-2.0).
+
+tiny_rounds_stepped_bar.step and rounded-cylinder-0.69.0.step are copied unchanged from
+https://github.com/tangency-labs/solidcraft at commit c72e97cac7, files
+tests/step-regressions/tiny_rounds_stepped_bar.step (written entity by entity from formulas) and
+crates/engine/src/tests/fixtures/rounded-cylinder-0.69.0.step (a synthetic part exported by
+SolidCraft 0.69.0). Copyright the SolidCraft contributors, MIT OR Apache-2.0.

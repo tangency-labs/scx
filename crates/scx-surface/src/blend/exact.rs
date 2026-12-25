@@ -18,6 +18,8 @@
 //!   [`Torus`] (a horn torus where the centre's distance from the axis is `r`) or, with the
 //!   centre on the axis, a [`Sphere`]; a chord gives the [`Plane`], [`Cylinder`] or [`Cone`]
 //!   the chord between the feet sweeps.
+//!   A wall revolved from an arc whose circle reaches past the axis is a band of a spindle
+//!   torus, read as its circle where the caller asks for it ([`Support::on_spindle`]).
 //! - **A ball that does not move.** A cylinder or torus of radius `r` with the ball inside
 //!   offsets to its axis or its core circle; where that curve crosses the other support's
 //!   offset at one point (an oblique plane, a sphere, a cylinder or a cone, or another such
@@ -37,7 +39,8 @@
 //!   round of that radius.
 //!
 //! Every other blend is `None`: a Gⁿ or conic section, a chord width or a cross-section
-//! round where the radius varies along the round, a NURBS or procedural support, and the
+//! round where the radius varies along the round, a NURBS or procedural support (but for a
+//! stand-in and a spindle torus above), and the
 //! classes a ball sweeps that are not one of these kinds (the pin's rational and nodal
 //! classes, a spindle torus).
 //!
@@ -67,7 +70,8 @@ use scx_curve::{Curve, Curve2};
 use super::{Blend, Law, LawRound, Measure, Section, Side, Size, Support};
 use crate::invert::Closest;
 use crate::{
-    Cone, Cylinder, Plane, Procedural, Sphere, SpindlePart, StandInError, Surface, Torus, TorusPart,
+    Cone, Cylinder, Plane, Procedural, Sphere, SpindlePart, SpindleView, StandInError, Surface,
+    Torus, TorusPart,
 };
 use scx_num::invert::Foot;
 
@@ -179,6 +183,9 @@ impl Blend {
         let (Section::Circle, &Size::Constant(r)) = (self.section, &self.size) else {
             return None;
         };
+        if on_spindle(self) {
+            return None;
+        }
         let (reads, tol) = reads(self)?;
         let sides = self.supports.each_ref().map(Support::side);
         still(&reads, r.mm(), tol, slack.mm().max(tol), sides)
@@ -646,9 +653,17 @@ enum Kind {
 
 #[derive(Debug, Clone, Copy)]
 enum Axial {
-    Cylinder { radius: f64, away: f64 },
+    Cylinder {
+        radius: f64,
+        away: f64,
+    },
     Cone,
-    Torus { major: f64, minor: f64, away: f64 },
+    /// `major` is below zero on the lemon of a spindle torus ([`spindle_kind`]).
+    Torus {
+        major: f64,
+        minor: f64,
+        away: f64,
+    },
 }
 
 impl Kind {
@@ -757,11 +772,13 @@ fn seed_param(blend: &Blend) -> f64 {
     };
     // a line's or a circle's own middle may be far from the run traced along it. An analytic
     // support has a class anywhere; one standing for it ([`Support::standing_for`]) is only
-    // near it where its rail runs, so the class is read there (row `PF6347`)
+    // near it where its rail runs, so the class is read there (row `PF6347`). A wall read as a
+    // spindle torus ([`Support::on_spindle`]) too: past its run the rail may leave the wall's
+    // arc, and the centre nearest that point is the circles' other crossing (row `PF7124`)
     let run = blend
         .supports
         .iter()
-        .filter(|s| s.stand_in().is_some())
+        .filter(|s| s.stand_in().is_some() || s.spindle().is_some())
         .filter_map(|s| match s.rail().domain() {
             ParamDomain::Bounded(e) => Some((e.min(), e.max())),
             _ => None,
@@ -780,10 +797,16 @@ impl Blend {
     /// end, where its end piece is continued, so a claim that does not reach there is proved
     /// again over its box joined with the rail's ([`StandIn::over_too`]).
     /// One not proved there stays as it was, and does not hold (row `PF6347`).
+    /// The blend a net keeps: a spindle reading ([`Support::on_spindle`]) is dropped.
     ///
     /// [`StandIn::over_too`]: crate::StandIn::over_too
     pub(crate) fn stood_over(&self, range: Extent1d) -> Self {
         let mut out = self.clone();
+        // a net keeps no spindle reading ([`Support::on_spindle`]): its record does not hold
+        // one, and the face has to answer a later operation as it does read back
+        for s in &mut out.supports {
+            s.spindle = None;
+        }
         if self.stand_ins_hold(Some(range)).is_ok() {
             return out;
         }
@@ -877,7 +900,10 @@ fn read(support: &Support, t: f64) -> Option<Read> {
     let n = Vec3::from(s.normal(uv, ABOVE)?);
     let side = support.side().sign();
     let Some(a) = support.analytic() else {
-        let (kind, size) = kind(s)?;
+        let (kind, size) = match support.spindle() {
+            Some(view) => spindle_kind(view, p, n)?,
+            None => kind(s)?,
+        };
         return Some(Read {
             kind,
             p,
@@ -901,6 +927,38 @@ fn read(support: &Support, t: f64) -> Option<Read> {
         side,
         size,
     })
+}
+
+/// Whether a support of `blend` is read as a spindle torus ([`Support::on_spindle`]).
+fn on_spindle(blend: &Blend) -> bool {
+    blend.supports.iter().any(|s| s.spindle().is_some())
+}
+
+/// The spindle torus `view` at its surface's point `p` with the normal `n` there, as the circle
+/// class reads a torus: its section in the half-plane of `p` is the tube's circle about
+/// `(R, 0)` on a band of the apple and about `(-R, 0)` on one of the lemon, whose tube is
+/// centred across the axis. `None` where `p` is not on that circle to rounding: on the wall's
+/// continuation past the axis, which is the other part.
+fn spindle_kind(view: &SpindleView, p: Point3, n: Vec3) -> Option<(Kind, f64)> {
+    let (o, a) = (view.frame().origin(), *view.frame().z());
+    let (r, minor) = (view.major().mm(), view.minor().mm());
+    let major = match view.generator_part()? {
+        TorusPart::Apple => r,
+        TorusPart::Lemon => -r,
+    };
+    let w = p - o;
+    let out = *(w - a * w.dot(a)).normalized()?;
+    let from = w - out * major;
+    let size = r + minor;
+    if (from.length() - minor).abs() > ROUNDING * size.max(p.max_dimension()) {
+        return None;
+    }
+    let shape = Axial::Torus {
+        major,
+        minor,
+        away: from.dot(n).signum(),
+    };
+    Some((Kind::Axial { o, a, shape }, size))
 }
 
 /// Whether two supports' sections square to their common edge are exactly lines or circles,
@@ -1029,6 +1087,11 @@ fn analyse_as(blend: &Blend, held: Held) -> Option<Analysis> {
             tol,
             signed: radii.iter().any(|r| *r <= 0.0),
         });
+    }
+    // the ball that does not move is not read on a spindle torus: its core circle is no torus's
+    // where the wall is a band of the lemon
+    if on_spindle(blend) {
+        return None;
     }
     let Size::Constant(r) = blend.size else {
         return None;
@@ -1662,6 +1725,11 @@ pub(super) struct Conic {
 /// rounding), and the class's centre off the axis. `None` for every other blend, whose net
 /// is the Hermite net.
 pub(super) fn revolved(blend: &Blend) -> Option<Revolved> {
+    // a record holds no spindle reading ([`Support::on_spindle`]), so a net made from one would
+    // not be the net its record is read back as
+    if on_spindle(blend) {
+        return None;
+    }
     let conic = match (blend.section, &blend.size) {
         (Section::Circle, Size::Constant(_)) => None,
         (Section::Conic(rho), Size::Constant(_)) => Some(Conic {

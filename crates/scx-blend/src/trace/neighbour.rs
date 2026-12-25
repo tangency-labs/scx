@@ -141,10 +141,54 @@ pub(super) struct Start<'r> {
     /// Each slot's seed point in space, before it was found on its face.
     pub(super) near: [Point3; 2],
     pub(super) lims: [f64; 2],
+    /// The limits with no reach ([`super::room::Room::caps`]).
+    pub(super) caps: [f64; 2],
     pub(super) reach: f64,
+    /// The along-edge reach at an oblique end ([`super::room::along_reach`]).
+    pub(super) along: f64,
     pub(super) joins: [Option<scx_brep::VertexId>; 2],
     pub(super) size: DefSize,
+    /// The setbacks held from the edge where the chamfer is asked so ([`DefSize::Chords`]),
+    /// also where the edge's own march keeps constant offsets between straight sections (its
+    /// `// perf:` shortcut, `sections_straight`): the run on a neighbour leaves those sections
+    /// and is held (row PF5695; the shortcut's constant law carried onto it was a split).
+    pub(super) held: Option<DefSize>,
     pub(super) section: Section,
+}
+
+/// `swapped`, the support on `onto` that a chamfer held from edge `e` reaches from `was` (on
+/// `face`) across their smooth `seam`, led over `face` and what `was` was led over in turn
+/// (rulings D59, D70 = B): its foot's distance runs from the spine's point over them to the
+/// seam and on. `at` is a `uv` of `was` near the seam. Bare where `onto` is one of the edge's
+/// own faces and `face` is not: the section is back on the face it starts on.
+///
+/// # Errors
+///
+/// Those of reading the seam's edge.
+pub(super) fn led_across(
+    body: &Brep,
+    e: EdgeId,
+    was: &Support,
+    (face, seam, onto): (FaceId, EdgeId, FaceId),
+    at: Point2,
+    swapped: Support,
+) -> Result<Support, TraceError> {
+    let own = crate::on_edge::faces_of(body, e);
+    if own.contains(&onto) && !own.contains(&face) {
+        return Ok(swapped);
+    }
+    let (curve, span) = crate::chain::curve_of(body, seam)?;
+    let lead = scx_surface::blend::RolledOff {
+        surface: super::room::led_from(was.shared()),
+        seam: curve.clone(),
+        span,
+        fin: crate::chain::fin_sense(body, seam, face)?,
+        seed: at,
+        on: [None; 2],
+        vertex: None,
+        before: None,
+    };
+    Ok(swapped.led_over(was, lead))
 }
 
 /// The run of `tracer`'s edge with slot `k`'s support swapped for a smooth neighbour's
@@ -161,6 +205,7 @@ pub(super) fn on_neighbour(
     stop: &Stop,
 ) -> Result<Option<Run>, TraceError> {
     let body = tracer.body;
+    let size = start.held.clone().unwrap_or_else(|| start.size.clone());
     let (Some(&face), Some(&other)) = (tracer.faces.get(k), tracer.faces.get(1 - k)) else {
         return Ok(None);
     };
@@ -191,19 +236,59 @@ pub(super) fn on_neighbour(
         }
         let [a, b] = tracer.blend.supports();
         let swapped = Support::new(Arc::new(nf.surface().clone()), side, placeholder(seed)?);
+        // row PF5695 (ruling D59): a chamfer held from the edge measures its foot on the
+        // neighbour along the section from the spine's point, over the edge's own face to
+        // their seam and on, as a roll-on piece's ([`super::roll_on`]); read on the
+        // neighbour alone, the run's foot where it rolls back onto the edge's face was not
+        // the piece's (chain_beside_a_window's slot face, 0.009 apart)
+        let swapped = match (&size, tracer.blend.supports().get(k)) {
+            (DefSize::Chords(_), Some(was)) => {
+                let at = start.seeds.get(k).copied().unwrap_or(seed);
+                led_across(body, tracer.edge, was, (face, seam, n), at, swapped)?
+            }
+            _ => swapped,
+        };
         let pair = if k == 0 {
             [swapped, b.clone()]
         } else {
             [a.clone(), swapped]
         };
+        // row PF5695: where the seam ends at a vertex of the edge, the station through that
+        // vertex has nothing of its section on the edge's face (row PF5629's roll-on piece
+        // end, [`super::roll_on::at_seam_vertex`]): known from the topology, never from how
+        // near the plane comes to the seam (chain_beside_a_window's round link on the groove,
+        // the seam ending at the link's end: read by signs there the foot was behind the
+        // seam, and the station refused `Undecided`)
+        let pair = match body.edge(tracer.edge) {
+            Some(edge) if matches!(size, DefSize::Chords(_)) => {
+                let mut pair = pair;
+                for vertex in edge.ends() {
+                    for t_v in tracer.edge_t {
+                        pair = super::roll_on::at_seam_vertex(
+                            body,
+                            pair,
+                            k,
+                            seam,
+                            vertex,
+                            tracer.blend.spine(),
+                            t_v,
+                            tracer.tol,
+                        );
+                    }
+                }
+                pair
+            }
+            _ => pair,
+        };
         let Ok(blend) = Blend::new(
             pair,
             tracer.blend.spine().clone(),
-            start.size.clone(),
+            size.clone(),
             start.section,
         ) else {
             continue;
         };
+        let blend = blend.narrowing_as(&tracer.blend);
         let t = Tracer {
             sides: super::Sides::default(),
             inward: [scx_num::vector2d::Vec2::default(); 2],
@@ -218,6 +303,8 @@ pub(super) fn on_neighbour(
             vanish: tracer.vanish,
             zeros: tracer.zeros,
             runs_out: [false; 2],
+            extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
+            proved: [None, None],
             settles: false,
             // the swapped rail is on its face; the other keeps its continued support
             past: {
@@ -247,38 +334,38 @@ pub(super) fn on_neighbour(
             sampled: tracer.sampled,
             exits: tracer.exits,
             exit_past_end: None,
+            to_crossing: [0.0; 2],
+            fold: None,
+            rim: tracer.rim,
+            on_meeting: tracer.on_meeting,
             proofs: tracer.proofs,
+            grown: None,
+            flat_past: [[None; 2]; 2],
+            planned: None,
+            far_edge: [None; 2],
+            free_end: false,
             creased: tracer.creased,
         };
         let reading = Reading {
             faces,
             ..*start.reading
         };
-        let marched = first_station(
-            &t,
-            &reading,
-            start.tm,
-            seeds,
-            None,
-            &start.size,
-            budget,
-            stop,
-        )
-        .and_then(|first| {
-            march_run::<Whole>(
-                &t,
-                &reading,
-                start.tm,
-                first,
-                seeds,
-                [start.lims, [start.reach, 0.0]],
-                (start.joins, [false; 2]),
-                start.size.clone(),
-                start.section,
-                budget,
-                stop,
-            )
-        });
+        let marched = first_station(&t, &reading, start.tm, seeds, None, &size, budget, stop)
+            .and_then(|first| {
+                march_run::<Whole>(
+                    &t,
+                    &reading,
+                    start.tm,
+                    first,
+                    seeds,
+                    [start.lims, [start.reach, start.along], start.caps],
+                    (start.joins, [false; 2]),
+                    size.clone(),
+                    start.section,
+                    budget,
+                    stop,
+                )
+            });
         match marched {
             Ok(run) => return Ok(Some(run)),
             Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),

@@ -76,11 +76,12 @@ use scx_surface::{
     SurfaceError, Sweep,
 };
 
+use super::skin::joined_in_sections;
 use super::{LawFault, Orientation, Placement, Shape};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, JoinedRoute, MakeError, Refusal, Unsupported};
-use crate::extrude::{given, one_curve_kinds, piece_nurbs, runs_of, segment_nurbs};
+use crate::extrude::{given, piece_nurbs, runs_of, segment_nurbs};
 use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
 use crate::screw::{ccw_sweep, circle_nurbs};
 use crate::sweep::walls::{Profile, Run, SweepFaces, farthest, rail_length, reach};
@@ -356,6 +357,8 @@ pub(super) fn build(
         on_line: straight && pinched.is_none() && !(parallel || oblique || back || tilted),
         zone,
         shape,
+        shaped: pinched.is_none() && (shape.twist != 0.0 || shape.end_scale != 1.0),
+        res,
         joins: &joins,
     };
     let Drawing {
@@ -587,6 +590,8 @@ pub(super) fn build_runs(
                 on_line: false,
                 zone,
                 shape,
+                shaped: false,
+                res,
                 joins: &joins,
             },
         )?;
@@ -722,6 +727,9 @@ struct Drawn<'a> {
     on_line: bool,
     zone: f64,
     shape: &'a Shape,
+    /// a twist or an end scale of an unpinched profile
+    shaped: bool,
+    res: Resolution,
     /// By loop, in the stored order: which segments go on the curve of the one before
     /// ([`Profile::stored_joins`]); empty for none.
     joins: &'a [Vec<bool>],
@@ -750,6 +758,7 @@ fn loops_of(profile: Profile<'_>, drawn: &Drawn<'_>) -> Result<Drawing, MakeErro
         zone,
         shape,
         joins,
+        ..
     } = *drawn;
     let unit = interval(0.0, 1.0)?;
     let mut loops = Vec::new();
@@ -1012,25 +1021,21 @@ fn joined_walls(
         ..
     } = *drawn;
     let n = segments.len();
-    let joined: Vec<bool> = (0..n)
-        .map(|i| {
-            n > 1
-                && !(open && i == 0)
-                && asked.get(i).copied().unwrap_or(false)
-                && segments
-                    .get((i + n - 1) % n)
-                    .zip(segments.get(i))
-                    .is_some_and(|(b, h)| one_curve_kinds(b, h))
-        })
-        .collect();
+    // a twist or an end scale shapes the sections (PF7381), at its most at an end
+    let own = drawn.shaped;
+    let carried = [
+        [drawn.x, drawn.y],
+        [(drawn.swing)(drawn.x), (drawn.swing)(drawn.y)],
+    ];
+    let joined = joined_in_sections(segments, !open, asked, own, &carried, drawn.res);
     let at = |i: usize| given(id, turned, n, i);
-    if !joined.contains(&true) {
+    let Some(joined) = joined else {
         return Ok(Joined {
             walls,
             starts: (0..n).collect(),
             given: (0..n).map(|i| vec![at(i).segment]).collect(),
         });
-    }
+    };
     let mut each: Vec<Option<Wall>> = walls.into_iter().map(Some).collect();
     let runs = runs_of(&joined, n);
     let mut out = Joined {

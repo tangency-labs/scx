@@ -51,6 +51,7 @@ use std::collections::BTreeMap;
 
 use scx_brep::{Brep, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -71,28 +72,79 @@ use crate::{Leave, Run};
 pub(super) struct Item<'r> {
     pub(super) run: Cow<'r, Run>,
     pub(super) ready: Ready,
-    pub(super) leaves: &'r [Leave],
     pub(super) net: NetBy,
     pub(super) proofs: Proofs,
-    /// Whether the run's leaves owing a proof are recorded on its face's ends (a run's, not a
-    /// roll-on piece's).
-    pub(super) owes: bool,
+    /// What its face's ends owe where the crossings they are cut at owe a proof.
+    pub(super) owes: Vec<EndOwes>,
 }
 
-/// Each leave of `leaves` owing a proof recorded on `face`'s end it is at (its own end, or the
-/// other where the face's ends are `swapped` against its run's), on its rail (the other
-/// where `flip`: the face's supports are in the other order from its run's).
-pub(super) fn owe_leaves(face: &mut BlendFace, leaves: &[Leave], swapped: bool, flip: bool) {
-    for l in leaves {
-        let end = if swapped { 1 - l.end() } else { l.end() };
-        let rail = if flip { 1 - l.rail() } else { l.rail() };
-        if let (Some(owed), Some(slot)) = (
-            l.owed,
-            face.ends_owed.get_mut(rail).and_then(|e| e.get_mut(end)),
-        ) {
-            *slot = Some((owed, l.gap()));
+/// The proof owed at a face's end `end` on rail `rail`, by the run's own ends and rails, with
+/// the gap measured there.
+#[derive(Clone, Copy)]
+pub(super) struct EndOwes {
+    pub(super) rail: usize,
+    pub(super) end: usize,
+    pub(super) owed: Owed,
+    pub(super) gap: f64,
+}
+
+impl EndOwes {
+    /// What the leave `l` owes at the end it is at.
+    pub(super) fn of(l: &Leave) -> Option<Self> {
+        l.owed.map(|owed| Self {
+            rail: l.rail(),
+            end: l.end(),
+            owed,
+            gap: l.gap(),
+        })
+    }
+}
+
+/// Each of `owes` recorded on `face`'s end it is at (its own end, or the other where the
+/// face's ends are `swapped` against its run's), on its rail (the other where `flip`: the
+/// face's supports are in the other order from its run's).
+pub(super) fn owe_ends(face: &mut BlendFace, owes: &[EndOwes], swapped: bool, flip: bool) {
+    for o in owes {
+        let end = if swapped { 1 - o.end } else { o.end };
+        let rail = if flip { 1 - o.rail } else { o.rail };
+        if let Some(slot) = face.ends_owed.get_mut(rail).and_then(|e| e.get_mut(end)) {
+            // a debt of another kind stands beside it (f20 under Sample: a crossing decided with a
+            // gap of 1.8e-15 and the held length); of one kind, the widest gap is what counts
+            match slot.iter_mut().find(|(owed, _)| *owed == o.owed) {
+                Some((_, gap)) => *gap = gap.max(o.gap),
+                None => slot.push((o.owed, o.gap)),
+            }
         }
     }
+}
+
+/// Whether `faces`, one item's, carry every debt of its `owes` (row `PF6732`): each on a face, at the
+/// rail and end it names, of its kind and with no smaller a gap. A face's rails and ends may stand the
+/// other way round from its run's, all of one item's alike.
+pub(super) fn debts_kept(faces: &[BlendFace], owes: &[EndOwes]) -> bool {
+    let slots: Vec<_> = faces.iter().map(|f| f.ends_owed.clone()).collect();
+    owed_at(&slots, owes)
+}
+
+/// What a face's rail ends owe, by rail and end ([`BlendFace::ends_owed`]).
+pub(crate) type EndSlots = [[Vec<(Owed, f64)>; 2]; 2];
+
+/// [`debts_kept`] of the faces' [`BlendFace::ends_owed`].
+fn owed_at(faces: &[EndSlots], owes: &[EndOwes]) -> bool {
+    [(false, false), (true, false), (false, true), (true, true)]
+        .into_iter()
+        .any(|(swapped, flip)| {
+            owes.iter().all(|o| {
+                let end = if swapped { 1 - o.end } else { o.end };
+                let rail = if flip { 1 - o.rail } else { o.rail };
+                faces.iter().any(|slots| {
+                    let slot = slots.get(rail).and_then(|e| e.get(end));
+                    slot.is_some_and(|s| {
+                        s.iter().any(|(owed, gap)| *owed == o.owed && *gap >= o.gap)
+                    })
+                })
+            })
+        })
 }
 
 /// The faces of `items` built on one net per group (module docs), by item; `None` for an item
@@ -133,7 +185,8 @@ pub(super) fn shared(
     let taken: Vec<bool> = out.iter().map(Option::is_some).collect();
     let free =
         |i: usize| !taken.get(i).copied().unwrap_or(true) && items.get(i).is_some_and(eligible);
-    for path in paths(body, items, usize::MAX, free)
+    // a ring on one net keeps one seam, however many its supports have (row PF7158)
+    for path in paths(body, items, 1, free)
         .into_iter()
         .filter_map(|p| led_by_radial(body, items, p, tol))
     {
@@ -450,8 +503,8 @@ fn paths(
 
 /// Each group of `next` that closes on itself (every member linked at both ends, back to the
 /// first) unlinked at its Joins on a support's seam: its one face would be closed, and a
-/// closed face keeps its seam. At most `cuts` of a ring's Joins are unlinked: a round group's
-/// one closed form needs one seam however many its supports have.
+/// closed face keeps its seam. At most `cuts` of a ring's Joins are unlinked: a round or net
+/// group's one closed surface needs one seam however many its supports have.
 fn cut_rings_at_seams(next: &mut Links, cuts: usize) {
     for start in 0..next.len() {
         let mut ring = Vec::new();
@@ -891,9 +944,7 @@ fn planar(
         )?;
         let mut face = super::one_face(&it.run, built)?;
         face.surface_group = [Some(key); 2];
-        if it.owes {
-            owe_leaves(&mut face, it.leaves, false, false);
-        }
+        owe_ends(&mut face, &it.owes, false, false);
         out.push(face);
     }
     Ok(Some(out))
@@ -1050,7 +1101,13 @@ fn group(
     let links: Vec<_> = path
         .iter()
         .skip(1)
-        .filter_map(|m| items.get(m.item).map(|it| it.run.sole()))
+        .filter_map(|m| {
+            let run = &items.get(m.item)?.run;
+            // its supports in the first member's order
+            let [a, b] = run.blend().supports();
+            let turned = run.faces() != m0.run.faces();
+            Some((run.sole(), if turned { [b, a] } else { [a, b] }))
+        })
         .collect();
     let k = path.len() - 1;
     // the march runs to the last member's far end, its own span's
@@ -1088,9 +1145,19 @@ fn group(
         crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
         _ => GeomError::Stopped,
     };
-    let Some(jr) =
-        crate::trace::joined_run(body, &m0.run, end0, &links, to, size, tol, budget, stop)
-            .map_err(typed)?
+    let Some(jr) = crate::trace::joined_run(
+        body,
+        &m0.run,
+        end0,
+        &links,
+        (&mk.run, far),
+        to,
+        size,
+        tol,
+        budget,
+        stop,
+    )
+    .map_err(typed)?
     else {
         return Ok(None);
     };
@@ -1172,10 +1239,23 @@ fn group(
         if !on {
             continue;
         }
-        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, budget, stop)? {
+        // the planned end of the member whose end the group's is ([`super::planned_until`])
+        let planes = members
+            .iter()
+            .find(|(_, (r, _), _)| {
+                if end == 0 {
+                    r.along.min() <= along.min()
+                } else {
+                    r.along.max() >= along.max()
+                }
+            })
+            .and_then(|(_, (r, _), _)| r.ends.get(end))
+            .map_or_else(Vec::new, |e| super::end_planes(body, e));
+        let planned = (planes.as_slice(), jr.run.blend().spine().point(along.mid()));
+        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
             (run_ahead, wide) = (r, over);
         } else {
-            wide = spans_on(&jr.run, wide, along, end);
+            wide = spans_on(&jr.run, wide, along, end, planned);
         }
     }
     let on = Ctx {
@@ -1191,6 +1271,7 @@ fn group(
     for (it, (r, swapped), flip) in members {
         let Ready {
             ends,
+            caps,
             crossed,
             mixed,
             turned,
@@ -1209,20 +1290,18 @@ fn group(
             fills,
             ..on
         };
-        let mut face = mine.on_shared(&net, wide, along, overs, ends, Some(group), budget)?;
+        let mut face = mine.on_shared(&net, along, overs, (ends, caps), Some(group), budget)?;
         face.edges = it.run.pieces().clone();
         face.turned = turned;
         face.against = swapped;
         for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {
             for (slot, owed) in slots.iter_mut().zip(owed) {
-                if slot.is_none() {
-                    *slot = owed.map(|o| (o, 0.0));
+                if slot.is_empty() {
+                    slot.extend(owed.map(|o| (o, 0.0)));
                 }
             }
         }
-        if it.owes {
-            owe_leaves(&mut face, it.leaves, swapped, flip);
-        }
+        owe_ends(&mut face, &it.owes, swapped, flip);
         out.push(face);
     }
     Ok(Some(out))
@@ -1237,6 +1316,53 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::Point3;
     use scx_testkit::bodies::made;
+
+    /// t2 1245C: a debt is kept where its own rail and end carry it, of its kind and with its gap,
+    /// the faces' rails and ends either way round. The same end owing on two pieces is one debt, and
+    /// a smaller gap or another kind does not cover it.
+    #[test]
+    fn a_debt_is_kept_at_its_own_end() {
+        use super::{EndOwes, Owed, owed_at};
+        let owes = |rail, end, gap| EndOwes {
+            rail,
+            end,
+            owed: Owed::ChamferAlong,
+            gap,
+        };
+        let face = |at: &[(usize, usize, Owed, f64)]| {
+            let mut slots = super::EndSlots::default();
+            for &(rail, end, owed, gap) in at {
+                slots[rail][end].push((owed, gap));
+            }
+            slots
+        };
+        let along = Owed::ChamferAlong;
+        let two = [owes(0, 0, 1e-4), owes(0, 1, 2e-4)];
+        let (first, last) = ((0, 0, along, 1e-4), (0, 1, along, 2e-4));
+        assert!(owed_at(&[face(&[first]), face(&[last])], &two));
+        // one end twice, the other lost
+        assert!(!owed_at(&[face(&[first]), face(&[first])], &two));
+        assert!(!owed_at(&[face(&[first, (0, 1, along, 1e-4)])], &two));
+        assert!(!owed_at(
+            &[face(&[first, (0, 1, Owed::TraceAtSeam, 2e-4)])],
+            &two
+        ));
+        // the other way round, by its ends and by its rails
+        let swapped = [(0, 1, along, 1e-4), (0, 0, along, 2e-4)];
+        let flipped = [(1, 0, along, 1e-4), (1, 1, along, 2e-4)];
+        assert!(owed_at(&[face(&swapped)], &two) && owed_at(&[face(&flipped)], &two));
+        assert!(owed_at(&[], &[]));
+        // two kinds at one end are two debts
+        let crossing = EndOwes {
+            owed: Owed::LeaveCross,
+            ..owes(0, 1, 1e-15)
+        };
+        let both = [crossing, owes(0, 1, 0.0)];
+        let only = |owed| [face(&[(0, 1, owed, 1e-15)])];
+        assert!(!owed_at(&only(Owed::LeaveCross), &both) && !owed_at(&only(along), &both));
+        let two = (0, 1, Owed::LeaveCross, 1e-15);
+        assert!(owed_at(&[face(&[two, (0, 1, along, 0.0)])], &both));
+    }
 
     /// A member of a group over `[lo, hi]` of the joined spine, ending at the joins `vs`.
     fn member([lo, hi]: [f64; 2], vs: [VertexId; 2]) -> Ready {

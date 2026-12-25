@@ -8,7 +8,7 @@
 //! | flaw | test | when run |
 //! |---|---|---|
 //! | [`Flaw::Point`] | the net's box is point sized (base test 2) | always |
-//! | [`Flaw::Curve`] | `Su` and `Sv` parallel, or one of them zero, at 13 points (base test 3) | not a point |
+//! | [`Flaw::Curve`] | `Su` and `Sv` parallel at 13 points, or the net within [`NET_TOL`] of its first control curve along `u` or `v` (base test 3) | not a point |
 //! | [`Flaw::FlatCorner`] | at a corner both partials are longer than the section tolerance and parallel within half a degree (base test 1) | neither of the above |
 //! | [`Flaw::Crease`] | across an interior knot of full multiplicity the one-sided tangents turn by more than half a degree and the normals by more than one (base test 4) | neither of the above |
 //! | [`Flaw::NearlySingular`] | a side is point sized within half the zone but not to rounding (base test 5) | neither of the above |
@@ -94,8 +94,10 @@ const MAX_REFINED_POINTS: usize = 32_768;
 pub enum Flaw {
     /// The whole surface is one point: its net's box is point sized.
     Point,
-    /// The surface is a curve: its partials are parallel, or one of them zero, everywhere
-    /// sampled.
+    /// The surface is a curve: its partials are parallel at the 13 points sampled, or its net
+    /// shows it within [`NET_TOL`] of its first control curve, the one its first row or its
+    /// first column of control points makes. Two rows on opposite sides of that curve may
+    /// stand up to twice as far from each other.
     Curve,
     /// The iso line at the interior knot `knot` of `axis` collapses to a point over a span:
     /// the control points that carry that span coincide.
@@ -276,10 +278,14 @@ fn partials(s: &NurbsSurface<3>, uv: [f64; 2]) -> Option<[Vec3; 2]> {
 
 /// `SmSurface::IsDegenerateCurve` (the base body, which the B-spline surface keeps): at the
 /// corners, four interior points, four diagonal points and the centre of the domain, in
-/// that order, the partials are all parallel within `EFF_ZERO_DEG`, or all `Su` (or all
-/// `Sv`) are zero within `tol` (or within the scaled zero of the corners when the length
-/// they span across the domain is too). A surface that cannot be evaluated is not shown a
-/// curve.
+/// that order, the partials are all parallel within `EFF_ZERO_DEG`; or the surface is within
+/// `tol` of its first control curve, along `u` or along `v` ([`is_thin`]). That is read off the
+/// net, not off the partials at those points (row `PF7499`): the pin holds the partials to
+/// `tol`, and calls a 20 mm round a curve where its edge runs `2e-7` mm to a unit of parameter;
+/// and what they span across the domain misses a short span that runs fast between the points.
+/// Nor does `tol` grow with the distance from the origin, as the pin's scaled zero of the
+/// corners does: that called a sound strip `2^-14` mm wide a curve at `x = 2^26`. A surface that
+/// cannot be evaluated is not shown a curve.
 fn is_curve(s: &NurbsSurface<3>, tol: f64) -> bool {
     let (u0, u1) = s.knot_vector(ParamAxis::U).ends();
     let (v0, v1) = s.knot_vector(ParamAxis::V).ends();
@@ -314,21 +320,90 @@ fn is_curve(s: &NurbsSurface<3>, tol: f64) -> bool {
     if d.iter().all(|[su, sv]| su.is_parallel_to(*sv, angle)) {
         return true;
     }
-    let tol = tol.max(EFF_ZERO);
-    // the scaled zero of the corners (0, 0) and (0, 1), as the pin's `d0[0]` and `d0[2]`
-    let size = |uv| {
-        s.point(uv, [Approach::Above; 2])
-            .map_or(0.0, |p| Point3::from_array(p).max_dimension())
+    [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .any(|axis| is_thin(s, axis, tol))
+}
+
+/// Whether the net shows that `s` stays within `tol` of one curve, the one its first control
+/// line across `axis` makes: a bound over every span, on any knots. Where it is not shown the
+/// surface may still be that thin, by the factor its net stands wider than itself.
+///
+/// With `P_ij = P_0j + e_ij` and `w_ij = c_i d_j (1 + r_ij)`, `i` along `axis`, a point of `s`
+/// is a mean of the `P_ij` whose weights stand within `(1 + r) / (1 - r)` of those of a point
+/// of the curve of the `P_0j` and `d_j`, so within `e + 2 r reach / (1 - r)` of it.
+///
+/// Rounding is charged to that measure, never added to `tol`: where it alone passes `tol` (a
+/// rational net some `1e9` mm from the origin) nothing is shown. The difference of two stored
+/// points rounds by a share of itself, wherever they stand. A rational surface is evaluated from
+/// `w P`, stored beside `P`, and the two agree only to a rounding of the coordinates, so there
+/// the points' own size counts.
+fn is_thin(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
+    fn get<P: Copy>(net: &Net<P>, axis: ParamAxis, i: usize, j: usize) -> Option<P> {
+        match axis {
+            ParamAxis::U => net.get(i, j).copied(),
+            ParamAxis::V => net.get(j, i).copied(),
+        }
+    }
+    let net = s.points();
+    let (along, across) = match axis {
+        ParamAxis::U => (net.nrows(), net.ncols()),
+        ParamAxis::V => (net.ncols(), net.nrows()),
     };
-    let scaled_zero = EFF_ZERO * (1.0 + size(at(0.0, 0.0)).max(size(at(0.0, 1.0))));
-    [(0, u1 - u0), (1, v1 - v0)].into_iter().any(|(k, side)| {
-        d.iter().all(|pair| {
-            let speed_sq = pair.get(k).map_or(0.0, |v| v.length_squared());
-            speed_sq <= tol * tol
-                || (speed_sq <= scaled_zero * scaled_zero
-                    && speed_sq * side * side <= scaled_zero * scaled_zero)
-        })
-    })
+    let point = |i, j| get(net, axis, i, j).map(Point3::from_array);
+    let Some(origin) = point(0, 0) else {
+        return false;
+    };
+    let (mut e, mut reach, mut size) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for j in 0..across {
+        let Some(first) = point(0, j) else {
+            return false;
+        };
+        reach = reach.max(first.distance(origin));
+        size = size.max(first.max_dimension());
+        for i in 1..along {
+            let Some(p) = point(i, j) else {
+                return false;
+            };
+            e = e.max(p.distance(first));
+            // perf: a surface of any width stops at its first control points
+            if e > tol {
+                return false;
+            }
+            size = size.max(p.max_dimension());
+        }
+    }
+    // a distance: three differences, their squares' sum and its root
+    let up = 1.0 + gamma(8);
+    let Some(weights) = s.weights() else {
+        return e * up <= tol;
+    };
+    let weight = |i, j| get(weights, axis, i, j).unwrap_or(f64::NAN);
+    // how each weight of a control line stands to the line's first; NaN where a weight or the
+    // quotient is too small to round by a share of itself
+    let share = |i, j| {
+        let (w, first) = (weight(i, j), weight(i, 0));
+        let q = w / first;
+        if w.is_normal() && first.is_normal() && q.is_normal() {
+            q
+        } else {
+            f64::NAN
+        }
+    };
+    let mut r = 0.0_f64;
+    for (i, j) in (1..along).flat_map(|i| (1..across).map(move |j| (i, j))) {
+        let off = (share(i, j) / share(0, j) - 1.0).abs();
+        if off.is_nan() || off >= 0.5 {
+            return false;
+        }
+        // three quotients, the ratio they make below 1.5
+        r = r.max(off + gamma(8));
+    }
+    // two points, each off its `w P` by a rounding of every coordinate (the 1: where that
+    // product is too small to round by a share of itself)
+    let slip = gamma(8) * (1.0 + size);
+    let (e, reach) = (e * up + slip, reach * up + slip);
+    (e + 2.0 * r * reach / (1.0 - r)) * up <= tol
 }
 
 /// The internal pole of `s` as [`nurbs_health`] finds it (its test 2, `HasInternalPole`, at
@@ -532,9 +607,16 @@ pub fn step_rounding(p: Point3, q: Point3) -> f64 {
     step_within_rounding(p, q)
 }
 
-/// Whether the polyline `line` turns back (`closed`: also across its closing step, from its
-/// last step to its first). A step within the rounding of its two points carries no
-/// direction and is passed over; the last step that had one is compared with the next.
+/// Whether the polyline `line` turns back (`closed`: also across its seam, from its last step to
+/// its first). A step within the rounding of its two points carries no direction and is passed
+/// over; the last step that had one is compared with the next.
+///
+/// The step that closes a closed line, from its last point to its first, carries none either
+/// where it is within [`NET_TOL`], the tolerance the direction was found closed at: it is the gap
+/// the closure allows, whatever made it. Every step between two points of the line is kept as it
+/// is, so a line and its reverse answer alike. The pin's `seam_turns_back` also wants a reversal
+/// read through the gap, so there a corner passes or not by the side its last point lies on
+/// (`sharp-seam-read-through-its-gap`).
 fn line_folds(line: &[Point3], closed: bool) -> bool {
     let n = line.len();
     if n < 2 {
@@ -543,7 +625,12 @@ fn line_folds(line: &[Point3], closed: bool) -> bool {
     let step = |(&p, &q): (&Point3, &Point3)| step_has_direction(p, q).then(|| q - p);
     let mut steps: Vec<Vec3> = Vec::with_capacity(n);
     if closed {
-        steps.extend(line.last().zip(line.first()).and_then(step));
+        let closing = line.last().zip(line.first());
+        steps.extend(
+            closing
+                .filter(|&(&p, &q)| (q - p).length() > NET_TOL)
+                .and_then(step),
+        );
     }
     steps.extend(line.iter().zip(line.iter().skip(1)).filter_map(step));
     if steps
@@ -736,9 +823,12 @@ mod base;
 mod crossing;
 #[path = "health/procedural.rs"]
 mod procedural;
+#[path = "health/seam.rs"]
+mod seam;
+
 #[cfg(test)]
 #[path = "health/tests.rs"]
 mod tests;
 
 pub use base::{crease, creased_at, flat_corner_params, flat_corners, partials_flat};
-pub use procedural::procedural_health;
+pub use procedural::{crossings_beside, procedural_health};

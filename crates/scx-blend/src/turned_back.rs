@@ -310,25 +310,7 @@ fn at_rail(
         return None;
     }
     // N at W: between P and a face other than S, one at least, none running on along E
-    let mut stops = false;
-    for n in body.vertex(far)?.edges() {
-        if n.id() == e || n.start().id() == n.end().id() {
-            continue;
-        }
-        let on_p = n.fins().any(|f| f.face == p_face);
-        let on_s = n.fins().any(|f| f.face == s_face);
-        if !on_p || on_s {
-            continue;
-        }
-        let Some(tn) = crate::runout::leaving(body, n.id(), far) else {
-            continue;
-        };
-        if !leaves_off_e(u, tn) {
-            return None;
-        }
-        stops = true;
-    }
-    if !stops {
+    if !stops_at(body, e, far, (s_face, p_face), u)? {
         return None;
     }
     // the cap edge from R to W on S: no boundary edge of S crosses it
@@ -549,6 +531,38 @@ const OFF_E_COS: f64 = core::f64::consts::FRAC_1_SQRT_2;
 /// leave off `E`: the comparison fails.
 pub(crate) fn leaves_off_e(te: Vec3, tn: Vec3) -> bool {
     te.dot(tn) < OFF_E_COS * te.length() * tn.length()
+}
+
+/// Whether end face `p_face` stops at `far`, the far vertex of its side edge `e` with support
+/// `s_face`, which arrives there along `u`: an open edge at `far` between `p_face` and a face
+/// other than `s_face` leaves, and each such edge leaves off `e` ([`leaves_off_e`]). `None`
+/// where `far` is no vertex of `body`.
+pub(crate) fn stops_at(
+    body: &Brep,
+    e: EdgeId,
+    far: VertexId,
+    (s_face, p_face): (FaceId, FaceId),
+    u: Vec3,
+) -> Option<bool> {
+    let mut stops = false;
+    for n in body.vertex(far)?.edges() {
+        if n.id() == e || n.start().id() == n.end().id() {
+            continue;
+        }
+        let on_p = n.fins().any(|f| f.face == p_face);
+        let on_s = n.fins().any(|f| f.face == s_face);
+        if !on_p || on_s {
+            continue;
+        }
+        let Some(tn) = crate::runout::leaving(body, n.id(), far) else {
+            continue;
+        };
+        if !leaves_off_e(u, tn) {
+            return Some(false);
+        }
+        stops = true;
+    }
+    Some(stops)
 }
 
 /// A cylinder's axis, through `origin` along the unit `axis`, and its `radius`.

@@ -164,3 +164,99 @@ fn a_rim_blend_touching_a_boss_along_its_straight_foot_is_cut_off_by_the_boss() 
 fn the_designs_rim_chamfer_touching_its_pockets_side_is_cut_off_by_the_side() {
     rim_blend_leaves(Wall::Design, false, 4.0, 126_443.100_482_333, 14);
 }
+
+/// What a blend of size `s` on the rim of radius `a` takes off where three walls square to one
+/// another touch the rim, each foot a tangent line: [`taken`]'s section, a point at `rho` cut off
+/// by each wall over the angle `2 acos(a / rho)` about the wall's own direction. Neighbours'
+/// angles overlap past `rho = a sqrt 2` and are counted once there. Simpson's rule in `rho = a +
+/// (rho_1 - a) t^2` on either side of that kink.
+fn taken_by_three(a: f64, s: f64, rounded: bool) -> f64 {
+    let h = |rho: f64| {
+        if rounded {
+            let u = a + s - rho;
+            s - (s * s - u * u).max(0.0).sqrt()
+        } else {
+            a + s - rho
+        }
+    };
+    let f = |rho: f64| {
+        let w = 2.0 * fmath::acos((a / rho).min(1.0));
+        h(rho) * rho * (2.0 * PI - 3.0 * w + 2.0 * (w - 0.5 * PI).max(0.0))
+    };
+    let part = |lo: f64, hi: f64| {
+        let g = |t: f64| f(lo + (hi - lo) * t * t) * 2.0 * (hi - lo) * t;
+        let n = 20_000_u32;
+        let step = 1.0 / f64::from(n);
+        let mut sum = g(0.0) + g(1.0);
+        for i in 1..n {
+            sum += if i % 2 == 1 { 4.0 } else { 2.0 } * g(f64::from(i) * step);
+        }
+        sum * step / 3.0
+    };
+    let corner = (a * 2.0_f64.sqrt()).min(a + s);
+    part(a, corner) + part(corner, a + s)
+}
+
+/// Three walls round a hole, the rim touching the foot of each (row PF5983): a step's wall behind
+/// and one on either side. The touches part the rim into three arcs, all picked, in either order.
+/// The blend is the hole's cut off by every wall carried down, at any size against the radius:
+/// where the back arcs' cut is far from the wall opposite, near it, and past the corners.
+#[test]
+fn a_rim_blend_touching_three_walls_is_cut_off_by_each() {
+    // the independent quadrature's value for radius 8, chamfer 2
+    let base = 19_794.690_350_851;
+    assert!((base - taken_by_three(8.0, 2.0, false) - 19_724.174_27).abs() < 1e-5);
+    for (r, size) in [
+        (8.0, 1.0),
+        (8.0, 2.0),
+        (8.0, 3.5),
+        (5.0, 1.0),
+        (5.0, 2.0),
+        (5.0, 3.0),
+        (2.0, 0.5),
+        (2.0, 1.5),
+        (2.0, 4.5),
+    ] {
+        let mut b = union(
+            &block([0.0, 0.0, -10.0], [40.0, 30.0, 10.0]),
+            &block([0.0, 20.0, 0.0], [40.0, 10.0, 10.0]),
+        );
+        for x in [0.0, 20.0 + r] {
+            b = union(&b, &block([x, 0.0, 0.0], [20.0 - r, 30.0, 10.0]));
+        }
+        let y = 20.0 - r;
+        let b = cut(&b, &cylinder([20.0, y, -5.0], [0.0, 0.0, 1.0], r, 5.0));
+        let d = r * 0.5_f64.sqrt();
+        let mut rim = [
+            edge_at(&b, [20.0 + d, y + d, 0.0]),
+            edge_at(&b, [20.0 - d, y + d, 0.0]),
+            edge_at(&b, [20.0, y - r, 0.0]),
+        ];
+        // the band past the corners leaves no floor in them
+        let faces = if r + size < r * 2.0_f64.sqrt() {
+            17
+        } else {
+            15
+        };
+        for rounded in [false, true] {
+            let expect = vol(&b) - taken_by_three(r, size, rounded);
+            for _ in 0..2 {
+                rim.reverse();
+                let at = format!("three walls r {r} round {rounded} {size} {rim:?}");
+                let made = if rounded {
+                    round(&b, &rim, size)
+                } else {
+                    chamfer(&b, &rim, size)
+                }
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                sound(&at, &made);
+                let got = vol(&made);
+                assert!(
+                    rel(got, expect) < 1e-9,
+                    "{at}: {got}, cut off by the walls {expect}"
+                );
+                assert_eq!(made.faces().count(), faces, "{at}: faces");
+            }
+        }
+    }
+}

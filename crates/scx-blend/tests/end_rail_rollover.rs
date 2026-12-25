@@ -122,6 +122,12 @@ const MIDDLE: [f64; 3] = [
 ];
 /// The closed forms' tolerance: off them by rounding only (the pin's).
 const EXACT_TOL: f64 = 1e-9;
+/// The bar of a traced round's feet on the round beside it (row PF8113). The net is fitted, and
+/// its feet stand where the fit put them: its proved bound is 5e-6 at most, half the body's
+/// resolution of 1e-5, so its feet are held to a hundredth of the
+/// resolution, not to rounding. The balls' centres too: each is computed as its foot less the
+/// radius along the round's normal there, so it is off by what the foot is.
+const FEET_TOL: f64 = 1e-7;
 /// The R2 round's radius, its axis along x at (y, z) = (-21 + 2, 10 - 2).
 const FRONT_R: f64 = 2.0;
 
@@ -509,7 +515,7 @@ fn check_top_end(b: &Brep, r: f64, rail_tol: f64) {
     let r2_rail = r2_rails[0];
     let round = blend_use(b, r2_rail, ["cylinder", "cylinder"]);
     // The face is a net fitted within its certified bound of the definition and meets it at
-    // the feet, so the feet and the balls hold to rounding; its normal there is the net's, off
+    // the feet, so the feet and the balls hold to the fit; its normal there is the net's, off
     // the definition's by an angle well inside that bound (measured at most 7e-9 against bounds
     // of 8e-7 to 5e-6; a sampled net, r 1.9, has no bound and its fitted tolerance serves), the
     // bar for the normal.
@@ -544,12 +550,12 @@ fn check_top_end(b: &Brep, r: f64, rail_tol: f64) {
         worst[0], worst[1], worst[2], worst[3]
     );
     assert!(
-        worst[0] <= EXACT_TOL,
+        worst[0] <= FEET_TOL,
         "the feet off the R2 round: {:e}",
         worst[0]
     );
     assert!(
-        worst[1] <= EXACT_TOL,
+        worst[1] <= FEET_TOL,
         "the balls off the wall: {:e}",
         worst[1]
     );

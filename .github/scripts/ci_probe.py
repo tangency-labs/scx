@@ -18,7 +18,7 @@ The words, after any of the settings in SETTINGS as SCX_NAME=value:
       select a whole suite is not noticed, and ends at LIMIT like any other probe.
   lab params CASE.rhai
   lab run|sweep|gate CASE.rhai [k=v ...] [--mode prove|sample|both] [--sweep NAME]
-  lab points check CASE.rhai FILE.points
+  lab points check CASE.rhai FILE.points [--regular | --marked]
       the scx-lab commands that only read. Files are named from the repository's root and must be
       plain files in it, reached through no symbolic link.
 
@@ -82,8 +82,8 @@ def lab(words):
     """The files a lab command reads, or Bad."""
     sub = words[0] if words else ""
     if sub == "points":
-        if len(words) != 4 or words[1] != "check":
-            raise Bad("lab points check CASE.rhai FILE.points, nothing else of points")
+        if len(words) not in (4, 5) or words[1] != "check" or words[4:] not in ([], ["--regular"], ["--marked"]):
+            raise Bad("lab points check CASE.rhai FILE.points [--regular | --marked], nothing else of points")
         return [case_file(words[2], ".rhai"), case_file(words[3], ".points")]
     if sub not in ("params", "run", "sweep", "gate"):
         raise Bad(f"lab: params, run, sweep, gate or points check, not {sub!r}")

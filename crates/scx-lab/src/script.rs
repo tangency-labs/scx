@@ -26,6 +26,9 @@
 //!   edges, radius)`, a curvature-continuous one (PF7661), with `round`'s options but a law;
 //! - `turned(shape, point, axis, deg)`, a copy of a shape turned about the line through `point`
 //!   along `axis`, right-handed ([`crate::revolved::Turned`], PF7134);
+//! - `push(shape, faces, d)` and `offset_faces(shape, faces, d)`, the faces `face(primitive, name)`
+//!   names, or an array of them, moved `d` along their outward normals (into the material where
+//!   negative) by the direct move or the face offset ([`crate::push`], PF7643);
 //! - `sheet(frame, path, width)`, a `line` or `arc_path` (as `swept` takes) pulled `width` along
 //!   the frame's `+y` into an open sheet; `trim(sheet, tool, [[x, y, z], ...])`, the regions of
 //!   `sheet` nearest the points, cut where the sheet `tool` crosses it; `split(body, tool,
@@ -50,11 +53,18 @@
 //!   junction circles). Each edge is read at its ends and seven parameters between, and all
 //!   nine readings must pass; a crossing between two readings is not seen, so the case must
 //!   keep its edges separated by the plane;
+//! - `edges_at([[x, y, z], ...])`: the edges of the blended body at the points, and
+//!   `shell(body, [[x, y, z], ...], wall)`, `body` hollowed with the faces at the points open,
+//!   and `draft(body, [[x, y, z], ...], frame, deg)`, the faces at the points drafted about the
+//!   frame's `x, y` plane ([`crate::hollow`], PF7686);
 //! - `loft(frame_a, profile_a, frame_b, profile_b[, #{ leave: [a0, a1], strength: [s0, s1],
-//!   limit_swell: true }])`,
+//!   limit_swell: true, hold: "points" }])`,
 //!   the solid loft between two profiles leaving each end at an angle (degrees, `()` for none),
 //!   and `loft_seams(shape)`, the edges a loft of `shape`'s made at its first section's corners
 //!   ([`crate::loft`], PF6126);
+//! - `rail_loft([frames], [profiles], [rails][, #{ fit: "scale", wires: "pieces" }])`, the solid
+//!   loft through the profiles held to guide rails, each the points of a polyline
+//!   ([`crate::railed`], PF7396);
 //! - `swept(frame, profile, path[, #{ twist: deg, scale: s }])`, a profile (or `holed(outer,
 //!   [inner, ...])`) swept along `line(length)`, `arc_path(radius, deg)`, `helix_path(radius,
 //!   pitch, turns)` or `spline_path([[x, y, z], ...])` in the frame's coordinates, twisted and
@@ -70,14 +80,16 @@
 //!   where a wall stands on its face inside its band: scx's option, `stop` when not given; the
 //!   pin's rounds stop and its chamfers cut under, whatever is asked); a round's options may also
 //!   give it a radius law, `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
-//!   each: bool }`, `radius` then its
+//!   each: bool | [#{ radius, law, start }, ..] }`, `radius` then its
 //!   radius at the start, `along` one law round edges that meet at sharp corners, `each` the
-//!   whole law on every edge by itself, from its own end nearest the start
-//!   ([`crate::law`], PF6354); and `setback: d` (without a law) sets every corner where
+//!   whole law on every tangent chain of the edges by itself, from its own end nearest the
+//!   start, all in one blend; as a list, one law per selection of `edges`, any key left out
+//!   as the round gives it ([`crate::law`], PF6354, PF8126); and `setback: d` (without a law) sets every corner where
 //!   three or more of the edges meet `d` back along each of them, the corner then filled
 //!   (each kernel's own default when not given);
-//! - `expect(shape, #{check: "clean", faces, edges, vertices, seams, rails, smooth, reduced})`, `show(shape)`,
-//!   `seams` how many edges lie inside one smooth surface, proved G2, every other one a crease ([`crate::case::Expect::seams`]),
+//! - `expect(shape, #{check: "clean", faces, edges, vertices, solids, volume, seams, rails, smooth, reduced})`, `show(shape)`,
+//!   `solids` how many solids the body is, `volume: [v, tol]` its volume and how closely that is known (mm³), derived outside both kernels,
+//!   `seams` how many curve edges are proved G2 with no crease above 1e-9 rad witnessed, every other one a crease ([`crate::case::Expect::seams`]),
 //!   `rails` a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis,
 //!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `smooth` a free corner's tangency gate
 //!   `#{ near: [x, y, z], within: mm, angle: degrees }` ([`crate::case::SmoothNear`]), `reduced` why the shape is held to
@@ -190,7 +202,8 @@ fn finite(x: f64, what: &str) -> Fallible<f64> {
 }
 
 /// A loft's ends and swell from its options map (`#{ leave: [a0, a1], strength: [s0, s1],
-/// limit_swell: true }`, any key left out for its default: no angle, strength 1, `false`; `()` for
+/// limit_swell: true, hold: "points" }`, any key left out for its default: no angle, strength 1,
+/// `false`, `"all"`; `()` for
 /// an end's angle 0), any other key refused.
 fn loft_of(
     at: [Place; 2],
@@ -199,7 +212,7 @@ fn loft_of(
 ) -> Fallible<crate::loft::Loft> {
     if let Some(k) = how
         .keys()
-        .find(|k| !["leave", "strength", "limit_swell"].contains(&k.as_str()))
+        .find(|k| !["leave", "strength", "limit_swell", "hold"].contains(&k.as_str()))
     {
         return fail(format!("loft: unknown option {k}"));
     }
@@ -229,12 +242,81 @@ fn loft_of(
         Some(Ok(on)) => on,
         Some(Err(_)) => return fail("loft limit_swell: not true or false".to_string()),
     };
+    let at_points = match how.get("hold").map(|d| d.clone().into_string()) {
+        None => false,
+        Some(Ok(hold)) if hold == "all" => false,
+        Some(Ok(hold)) if hold == "points" => true,
+        Some(_) => return fail("loft hold: not \"all\" or \"points\"".to_string()),
+    };
     Ok(crate::loft::Loft {
         at,
         profiles,
         leave: pair("leave", 0.0)?,
         strength: pair("strength", 1.0)?,
         limited,
+        at_points,
+    })
+}
+
+/// A railed loft from its script arguments ([`crate::railed`]): as many frames as profiles, each
+/// rail an array of points; `fit` (`"scale"` or `"stretch"`) and `wires` (`"pieces"` or
+/// `"nurbs"`), any other key refused.
+fn railed_of(
+    frames: &Array,
+    profiles: &Array,
+    rails: &Array,
+    how: &Map,
+) -> Fallible<crate::railed::Railed> {
+    if let Some(k) = how.keys().find(|k| !["fit", "wires"].contains(&k.as_str())) {
+        return fail(format!("rail_loft: unknown option {k}"));
+    }
+    let either = |key: &str, [no, yes]: [&str; 2]| match how.get(key) {
+        None => Ok(false),
+        Some(d) => match d.clone().into_string() {
+            Ok(s) if s == no => Ok(false),
+            Ok(s) if s == yes => Ok(true),
+            _ => fail(format!("rail_loft {key}: not {no} or {yes}")),
+        },
+    };
+    if frames.len() != profiles.len() {
+        return fail("rail_loft: not one frame per profile".to_string());
+    }
+    let sections = frames
+        .iter()
+        .zip(profiles)
+        .map(|(f, p)| {
+            match (
+                f.clone().try_cast::<Place>(),
+                p.clone().try_cast::<crate::taper::Profile>(),
+            ) {
+                (Some(f), Some(p)) => Ok((f, p)),
+                _ => fail("rail_loft: a section is a frame and a profile".to_string()),
+            }
+        })
+        .collect::<Fallible<Vec<_>>>()?;
+    let rails = rails
+        .iter()
+        .map(|r| {
+            let r = r
+                .read_lock::<Array>()
+                .ok_or_else(|| -> Box<EvalAltResult> { "rail_loft: a rail is points".into() })?;
+            r.iter()
+                .map(|p| {
+                    let p = p
+                        .read_lock::<Array>()
+                        .ok_or_else(|| -> Box<EvalAltResult> {
+                            "rail_loft: a rail's point is [x, y, z]".into()
+                        })?;
+                    vec3(&p, "rail_loft: a rail's point")
+                })
+                .collect::<Fallible<Vec<_>>>()
+        })
+        .collect::<Fallible<Vec<_>>>()?;
+    Ok(crate::railed::Railed {
+        sections,
+        rails,
+        stretch: either("fit", ["scale", "stretch"])?,
+        nurbs: either("wires", ["pieces", "nurbs"])?,
     })
 }
 
@@ -319,6 +401,22 @@ impl State {
     }
 }
 
+/// `expect`'s `volume: [v, tol]`: a volume and an allowance above 0.
+fn volume_of(v: &Dynamic) -> Fallible<(f64, f64)> {
+    let Some(a) = v.read_lock::<Array>() else {
+        return fail("expect volume: not [v, tol]".to_string());
+    };
+    let [volume, tol] = a.as_slice() else {
+        return fail("expect volume: not [v, tol]".to_string());
+    };
+    let volume = finite(num(volume, "expect volume")?, "expect volume")?;
+    let tol = finite(num(tol, "expect volume tol")?, "expect volume tol")?;
+    if tol <= 0.0 {
+        return fail(format!("expect volume tol: {tol} is not above 0"));
+    }
+    Ok((volume, tol))
+}
+
 fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
     let mut e = Expect {
         node,
@@ -330,7 +428,7 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                 "clean" => e.clean = true,
                 other => return fail(format!("expect check: {other} is not \"clean\"")),
             },
-            "faces" | "edges" | "vertices" | "seams" => {
+            "faces" | "edges" | "vertices" | "solids" | "seams" => {
                 let n = v
                     .as_int()
                     .ok()
@@ -339,10 +437,12 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                 match k.as_str() {
                     "faces" => e.faces = Some(n),
                     "edges" => e.edges = Some(n),
+                    "solids" => e.solids = Some(n),
                     "seams" => e.seams = Some(n),
                     _ => e.vertices = Some(n),
                 }
             }
+            "volume" => e.volume = Some(volume_of(v)?),
             "rails" => {
                 let Some(r) = v.read_lock::<Map>() else {
                     return fail("expect rails: not a map of path, angle and tol".to_string());
@@ -371,7 +471,7 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
 }
 
 /// A point given as `[x, y, z]`.
-fn point3(d: &Dynamic, what: &str) -> Fallible<[f64; 3]> {
+pub(crate) fn point3(d: &Dynamic, what: &str) -> Fallible<[f64; 3]> {
     let Some(a) = d.read_lock::<Array>() else {
         return fail(format!("{what}: not a point"));
     };
@@ -553,11 +653,38 @@ struct Options {
     setback: Option<f64>,
 }
 
+/// One selection's own law in a round's `each` list: a map of `radius`, `law` and `start`, any
+/// left out as the round `name` itself gives it (its `size` and `law`).
+fn own_law(name: &str, own: &Dynamic, size: f64, law: &Law) -> Fallible<Law> {
+    let Some(m) = own.read_lock::<Map>() else {
+        return fail(format!("{name} each: a law is not a map"));
+    };
+    let (mut r0, mut rest, mut start): (f64, Vec<[f64; 2]>, _) = (
+        size,
+        law.stations.iter().skip(1).copied().collect(),
+        law.start,
+    );
+    for (k, v) in m.iter() {
+        match k.as_str() {
+            "radius" => r0 = finite(num(v, "each radius")?, "each radius")?,
+            "law" => rest = stations_of(name, v)?,
+            "start" => {
+                let Some(a) = v.read_lock::<Array>() else {
+                    return fail(format!("{name} each start: not a point"));
+                };
+                start = vec3(&a, "start")?;
+            }
+            other => return fail(format!("{name} each: no key {other}")),
+        }
+    }
+    Law::new(r0, &rest, law.smooth, start).map_err(|e| format!("{name} each: {e}").into())
+}
+
 /// The [`Options`] of the map `m`, given to the blend `name` of size `size`.
 fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Options> {
     let (mut overflow, mut wall_foot, mut setback) = (None, None, None);
     let (mut stations, mut smooth, mut start) = (None, None, None);
-    let (mut along, mut each) = (None, None);
+    let (mut along, mut each, mut laws) = (None, None, None);
     for (k, v) in m {
         match k.as_str() {
             "overflow" => {
@@ -593,10 +720,17 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                 );
             }
             "each" => {
-                each = Some(
-                    v.as_bool()
-                        .map_err(|_| format!("{name} each: not true or false"))?,
-                );
+                (each, laws) = if let Some(list) = v.read_lock::<Array>() {
+                    if list.is_empty() {
+                        return fail(format!("{name} each: no laws"));
+                    }
+                    (Some(true), Some(list.clone()))
+                } else {
+                    let on = v
+                        .as_bool()
+                        .map_err(|_| format!("{name} each: not true, false or a list of laws"))?;
+                    (Some(on), None)
+                };
             }
             "start" => {
                 let Some(a) = v.read_lock::<Array>() else {
@@ -625,6 +759,9 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                 .map_err(|e| format!("{name}: {e}"))?;
             law.along = along.unwrap_or(false);
             law.each = each.unwrap_or(false);
+            for own in laws.iter().flatten() {
+                law.laws.push(own_law(name, own, size, &law)?);
+            }
             Some(law)
         }
         (None, _, _) => return fail(format!("{name}: smooth and start go with a law")),
@@ -673,6 +810,16 @@ fn blend(
         Some(m) => options_of(name, kind, m, size)?,
         None => Options::default(),
     };
+    if let Some(l) = &law
+        && !l.laws.is_empty()
+        && l.laws.len() != joints.len()
+    {
+        return fail(format!(
+            "{name} each: {} laws for {} selections",
+            l.laws.len(),
+            joints.len()
+        ));
+    }
     let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
     let body = st.known(body)?;
     for j in &joints {
@@ -915,6 +1062,19 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             );
         }
     }
+    let s = Rc::clone(state);
+    let make = move |f: &Array, p: &Array, r: &Array, how: &Map| -> Fallible<Shape> {
+        let node = Node::Railed(railed_of(f, p, r, how)?);
+        Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+    };
+    let plain = make.clone();
+    e.register_fn("rail_loft", move |f: Array, p: Array, r: Array| {
+        plain(&f, &p, &r, &Map::new())
+    });
+    e.register_fn(
+        "rail_loft",
+        move |f: Array, p: Array, r: Array, how: Map| make(&f, &p, &r, &how),
+    );
     for (name, op) in [
         ("union", Op::Union),
         ("subtract", Op::Subtract),
@@ -979,6 +1139,38 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             Ok(st.push(node))
         },
     );
+    for way in [crate::push::Way::Push, crate::push::Way::Offset] {
+        let s = Rc::clone(state);
+        e.register_fn(
+            way.name(),
+            move |body: Shape, faces: Dynamic, by: Dynamic| -> Fallible<Shape> {
+                let what = way.name();
+                let list = match faces.clone().try_cast::<Array>() {
+                    Some(list) => list,
+                    None => vec![faces],
+                };
+                let faces = list
+                    .into_iter()
+                    .map(|f| match f.try_cast::<Pick>() {
+                        Some(f @ Pick::Face(..)) => Ok(f),
+                        _ => fail(format!("{what}: the faces are face(primitive, name)")),
+                    })
+                    .collect::<Fallible<Vec<Pick>>>()?;
+                if faces.is_empty() {
+                    return fail(format!("{what}: no face given"));
+                }
+                let by = finite(num(&by, what)?, what)?;
+                let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+                let body = st.known(body)?;
+                Ok(st.push(Node::Pushed(crate::push::Pushed {
+                    body,
+                    faces,
+                    by,
+                    way,
+                })))
+            },
+        );
+    }
     let s = Rc::clone(state);
     e.register_fn(
         "sheet",
@@ -1220,6 +1412,46 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         }
         Ok(Joint(j))
     });
+    e.register_fn("edges_at", |points: Array| -> Fallible<Joint> {
+        let points = crate::hollow::points_of(&points, "edges_at point")?;
+        if points.is_empty() {
+            return fail("edges_at: no point".to_string());
+        }
+        Ok(Joint(Edges::At { points }))
+    });
+    let s = Rc::clone(state);
+    e.register_fn(
+        "shell",
+        move |body: Shape, open: Array, wall: Dynamic| -> Fallible<Shape> {
+            let wall = finite(num(&wall, "shell wall")?, "shell wall")?;
+            if wall <= 0.0 {
+                return fail(format!("shell: a wall of {wall} is not above 0"));
+            }
+            let open = crate::hollow::points_of(&open, "shell open face")?;
+            let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let body = st.known(body)?;
+            Ok(st.push(Node::Shell(crate::hollow::Shell { body, open, wall })))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "draft",
+        move |body: Shape, faces: Array, at: Place, angle: Dynamic| -> Fallible<Shape> {
+            let angle = finite(num(&angle, "draft angle")?, "draft angle")?;
+            let faces = crate::hollow::points_of(&faces, "draft face")?;
+            if faces.is_empty() || angle.abs() >= 90.0 {
+                return fail("draft: a face's point and an angle within 90 degrees".to_string());
+            }
+            let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let body = st.known(body)?;
+            Ok(st.push(Node::Draft(crate::hollow::Draft {
+                body,
+                faces,
+                at,
+                angle,
+            })))
+        },
+    );
     e.register_fn("loft_seams", |of: Shape| {
         Joint(Edges::LoftSeams { of: of.0 })
     });

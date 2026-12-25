@@ -63,6 +63,7 @@ mod room;
 mod round;
 mod round_end;
 mod rounded_seam;
+mod run_out;
 mod sampled;
 mod seams;
 mod sharpen;
@@ -83,6 +84,7 @@ mod thin;
 mod thread_separator;
 pub mod under;
 mod unsplit;
+mod used_up;
 
 pub use draft::draft_faces;
 pub use error::{

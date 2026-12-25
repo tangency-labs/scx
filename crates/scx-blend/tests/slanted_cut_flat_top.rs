@@ -9,11 +9,23 @@
 //! lies below the flat all the way round: the flat's own rim is gone and the band is one ring,
 //! cut by the flat's plane. Every size from there on was refused.
 //!
-//! The volumes are integrals apart from any kernel: over the normal planes of the ball's centre
-//! curve (the whole ellipse where the wall and the cut, each moved in by the ball's radius,
-//! meet), what lies past the ball, or past its chord, and under the flat's plane; and the
-//! crease's own band by its chords along the crease inside that body. A chamfer's ball is the
-//! one its size gives at the wall edge's middle, `x = 0`, `y > 0`.
+//! The volumes are integrals apart from any kernel. For a round: over the normal planes of the
+//! ball's centre curve (the whole ellipse where the wall and the cut, each moved in by the ball's
+//! radius, meet), what lies past the ball and under the flat's plane; and the crease's own band by
+//! its chords along the crease inside that body.
+//!
+//! A chamfer's feet stand its distance `d` along each face from the edge, everywhere on the edge
+//! (D59, D70 = B, row `PF1992`). So over the planes square to the whole ellipse: the region between
+//! the edge, the point `d` along the cut's line, the point where the wall's section is `d` long,
+//! and their chord, clipped by the flat's plane and by the crease's chamfer; its area is summed
+//! along the edge, each piece weighted by `1 - k . r` (`k` the edge's curvature, `r` the way to
+//! the piece's centre, Pappus). What the crease's plane leaves of the body is an integral over
+//! `z` of cut discs. 4000 and 16000 planes agree to 1e-5. The same sum over the ball's planes gives
+//! the volumes that stood here while the size was read at the edge's middle alone.
+//!
+//! In a chamfer's plane at the back (`x = 0`, `y < 0`) the wall's section is its ruling, so the
+//! flat's rim is gone from `d = 3.1376` at `h` 25, `t` 0.3: the edge is 2.9484 over the flat there,
+//! over the cosine of 20 degrees.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -22,7 +34,7 @@ use scx_blend::{
     blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, Origin};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Origin};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -38,6 +50,8 @@ const MODES: [Proofs; 2] = [Proofs::Sample, Proofs::Prove];
 #[derive(Clone, Copy, PartialEq)]
 enum Post {
     Cone,
+    /// The cone narrowing 28 degrees.
+    Steep,
     Cylinder,
 }
 
@@ -56,13 +70,14 @@ fn slanted(post: Post, h: f64, t: f64, seam: f64) -> Slanted {
         [0.0, 0.0, 1.0],
         [fmath::cos(turn), fmath::sin(turn), 0.0],
     );
-    let tan = fmath::tan(20f64.to_radians());
+    let lean: f64 = if post == Post::Steep { 28.0 } else { 20.0 };
+    let tan = fmath::tan(lean.to_radians());
     let (top, radius, k) = match post {
-        Post::Cone => (25.0, 20.0, tan),
+        Post::Cone | Post::Steep => (25.0, 20.0, tan),
         Post::Cylinder => (40.0, 10.0, 0.0),
     };
     let whole = with_cx(|cx| match post {
-        Post::Cone => {
+        Post::Cone | Post::Steep => {
             scx_make::cone(&up, [mm(20.0), mm(20.0 - 25.0 * tan)], mm(25.0), cx)
                 .unwrap()
                 .body
@@ -168,8 +183,9 @@ fn the_same_body_either_side_of_the_rims_end() {
         for (how, truth) in [
             (ball(3.3), 18_965.878_95),
             (ball(3.35), 18_964.931_01),
-            (flat(1.66), 18_904.921_71),
-            (flat(1.68), 18_902.322_36),
+            (flat(1.66), 18_937.048_75),
+            (flat(3.1), 18_785.264_93),
+            (flat(3.18), 18_773.483_93),
         ] {
             let name = format!("seam {seam} {how:?}");
             let out = built(&name, &s.body, s.around(), how, Proofs::Sample);
@@ -180,28 +196,29 @@ fn the_same_body_either_side_of_the_rims_end() {
 }
 
 /// Past it, both edges: the ring, and whether some of the flat is left between it and the crease's
-/// band (none at chamfer 4.5 and `h` 25, nor from round 2 at `h` 22).
+/// band (none at `h` 22, at chamfer 4.5 or from round 2). At `h` 23, `t` 0.8 a chamfer of 3 leaves the
+/// flat's rim, which goes at 5.54.
 #[test]
 fn both_edges_past_the_rims_end() {
     for (post, h, t, how, truth, flat_left) in [
-        (Post::Cone, 25.0, 0.3, flat(4.5), 17_951.643_16, false),
+        (Post::Cone, 25.0, 0.3, flat(4.5), 18_519.261_23, true),
         (Post::Cone, 25.0, 0.3, ball(4.5), 18_936.355_43, true),
         (Post::Cone, 25.0, 0.3, ball(8.0), 18_745.202_92, true),
         (Post::Cone, 25.0, 0.3, ball(11.0), 18_437.257_07, true),
         (Post::Cone, 22.0, 0.3, ball(2.0), 17_934.349_56, false),
         (Post::Cone, 22.0, 0.3, ball(8.0), 17_500.344_10, false),
-        (Post::Cone, 22.0, 0.3, flat(4.5), 16_578.366_38, false),
+        (Post::Cone, 22.0, 0.3, flat(4.5), 17_297.921_86, false),
         (Post::Cone, 23.0, 0.3, ball(2.0), 18_367.689_74, true),
         (Post::Cone, 23.0, 0.3, ball(6.0), 18_154.494_11, false),
         (Post::Cone, 26.0, 0.3, ball(4.5), 19_129.414_06, true),
         (Post::Cone, 27.0, 0.3, ball(6.0), 19_213.454_50, true),
         (Post::Cone, 21.0, 0.5, ball(2.0), 17_266.214_87, true),
         (Post::Cone, 21.0, 0.8, ball(3.5), 16_619.685_37, true),
-        (Post::Cone, 23.0, 0.8, flat(3.0), 14_910.483_1, false),
+        (Post::Cone, 23.0, 0.8, flat(3.0), 17_298.162_47, true),
         (Post::Cone, 25.0, 0.1, ball(2.0), 19_187.209_46, true),
         (Post::Cone, 25.0, 0.8, ball(6.0), 18_128.448_79, true),
         (Post::Cylinder, 40.0, 0.3, ball(4.0), 12_255.759_14, true),
-        (Post::Cylinder, 40.0, 0.3, flat(4.0), 11_724.726_13, true),
+        (Post::Cylinder, 40.0, 0.3, flat(4.0), 12_030.946_07, true),
     ] {
         let s = slanted(post, h, t, 0.0);
         let name = format!("h {h} t {t} {how:?}");
@@ -215,6 +232,36 @@ fn both_edges_past_the_rims_end() {
             near(&name, &out, truth, 1e-3);
             let top = if post == Post::Cone { 25.0 } else { 40.0 };
             assert_eq!(has_flat(&out, top), flat_left, "{name}");
+        }
+    }
+}
+
+/// The flat top left as a sliver 0.04 wide and 1.5 long, on a cone narrowing 28 degrees: the band
+/// takes all of it. Sized at one station the chamfer 0.5 took off 98 mm3 where 5.41 are due, with
+/// no word (rows `PF7434`, `PF1992`). The volumes are the body left as a height over the base, each
+/// height read off the band's own line through the point, and under the crease's plane.
+#[test]
+fn a_sliver_of_flat_top_goes_with_the_band() {
+    let s = slanted(Post::Steep, 23.0, 0.3, 0.0);
+    near("the body", &s.body, 14_795.382_825, 1e-3);
+    // not by the tangent chain: the flat's own rim leaves the corners less than 10 degrees off
+    let on_cut = |p: Point3| (p.z - 23.0 + 0.3 * p.y).abs() < 1e-7;
+    let edges: Vec<EdgeId> = (s.body.edges())
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), interval.mid(), interval.max()].map(|t| on_cut(curve.point(t)))
+                    == [true; 3]
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    for (d, truth) in [(0.5, 14_789.972_200), (1.0, 14_773.961_129)] {
+        for proofs in MODES {
+            let name = format!("{d} {proofs:?}");
+            let out = built(&name, &s.body, edges.clone(), flat(d), proofs);
+            near(&name, &out, truth, 1e-3);
+            assert!(!has_flat(&out, 25.0), "{name}");
         }
     }
 }
@@ -247,11 +294,15 @@ fn the_ring_with_its_seam_at_the_creases_end() {
 /// own step round the wall was refused `blend_trim`, as was a cylinder's at `h` 41.
 #[test]
 fn the_ring_at_every_seam() {
-    for seam in [0.0, 1.0, 10.0, 90.0, 181.0, 190.0, 270.0, 350.0, 359.0] {
+    for seam in [
+        0.0, 1.0, 10.0, 90.0, 181.0, 189.0, 190.0, 195.0, 270.0, 350.0, 359.0,
+    ] {
         let s = slanted(Post::Cone, 25.0, 0.3, seam);
         let name = format!("seam {seam}");
-        let out = built(&name, &s.body, s.around(), flat(4.5), Proofs::Sample);
-        near(&name, &out, 17_951.643_16, 1e-3);
+        let made = run(&s.body, s.around(), flat(4.5), Proofs::Sample);
+        let out = made.unwrap_or_else(|e| panic!("{name}: {e:?}")).done.body;
+        near(&name, &out, 18_519.261_23, 1e-3);
+        sound(&name, &out);
     }
     let s = slanted(Post::Cylinder, 41.0, 0.3, 0.0);
     let out = built("cylinder", &s.body, s.around(), ball(6.0), Proofs::Sample);
@@ -403,9 +454,9 @@ fn a_corner_pick_keeps_the_corners_path() {
 #[test]
 fn chamfers_whose_rails_cross_twice_when_run_on() {
     for (h, d, truth) in [
-        (27.0, 2.31, 19_174.563_9),
-        (27.0, 2.4, 19_165.957_1),
-        (26.9, 2.4, 19_154.731_4),
+        (27.0, 2.31, 19_195.876_36),
+        (27.0, 2.4, 19_190.518_23),
+        (26.9, 2.4, 19_181.509_18),
     ] {
         let s = slanted(Post::Cone, h, 0.3, 0.0);
         let out = built("run on", &s.body, s.around(), flat(d), Proofs::Sample);
@@ -431,10 +482,10 @@ fn past_the_slanted_face_is_refused_by_size() {
     let (rim, turn) = (s.wall[1], fmath::cos(fmath::atan(0.3)));
     let most = rim / (2.0 * turn);
     assert!((most - 6.388).abs() < 5e-4, "{most}");
-    // under it the ball passes the tightest bend of the ellipse, where planes square to the edge
+    // under it the round's ball passes the tightest bend of the ellipse, where planes square to the edge
     // stop cutting the band one to one, and the band is traced on the ball's centre ellipse (row
     // PF7256). Volumes by the integral
-    for (how, truth) in [(flat(6.0), 17_088.498_0), (ball(12.0), 18_304.105_9)] {
+    for (how, truth) in [(flat(6.0), 18_109.939_72), (ball(12.0), 18_304.105_9)] {
         for proofs in MODES {
             let out = built("large", &s.body, s.around(), how.clone(), proofs);
             let v = vol(&out);

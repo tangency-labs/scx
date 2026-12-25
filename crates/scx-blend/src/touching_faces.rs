@@ -50,6 +50,8 @@
 //! rounded on the cut body: what is left of each asked edge, and the cylinder's two end edges
 //! at the same radius, which take the rule of the asked edges' highest group. The faces are
 //! found by the Boolean's lineage, not by marks.
+//! Where the chain's ball stands still on a cylinder so cut, the corner is refused as well
+//! (row `PF8174`).
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done};
@@ -75,7 +77,7 @@ use crate::flat::{Halt, proved_plane};
 use crate::insert::{blend_past_touching, reported};
 use crate::keep_features::operand_origins;
 use crate::plan::{Bend, Character, character};
-use crate::{BlendAsk, Blended, InsertError, MadeFace, PlanError, Size};
+use crate::{BlendAsk, Blended, InsertError, MadeFace, PlanError, Size, TraceError};
 
 /// The least angle (radians) between the two planes' outward normals, and between them and
 /// their opposites, for a vertex to be planned: the pin's `MIN_WEDGE`, 5 degrees. Nearer
@@ -106,6 +108,9 @@ pub enum TouchingError {
         /// The asked edge.
         edge: EdgeId,
     },
+    /// The chain's round, as wide as the cylinder, stands still on it: it does not run on
+    /// from the cylinder's end edge.
+    StandsStill,
 }
 
 impl TouchingError {
@@ -115,7 +120,9 @@ impl TouchingError {
         match self {
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
-            Self::OtherMaterial | Self::EdgeGone { .. } => ErrorKind::Unsupported,
+            Self::OtherMaterial | Self::EdgeGone { .. } | Self::StandsStill => {
+                ErrorKind::Unsupported
+            }
             Self::Definition => ErrorKind::Defect,
         }
     }
@@ -132,6 +139,7 @@ impl core::fmt::Display for TouchingError {
             ),
             Self::Definition => write!(f, "the cylinder is not defined as a round"),
             Self::EdgeGone { .. } => write!(f, "the cut takes an asked edge whole"),
+            Self::StandsStill => write!(f, "the round stands still on the one between the faces"),
         }
     }
 }
@@ -434,7 +442,9 @@ fn round_at(
 /// Empty where there is none, where an ask is not a circular round of one radius, or where
 /// fewer than three edges are asked (four, or three with a closed one). The work is a count
 /// of each asked edge's vertices' edge ends; only a vertex of four asked edge ends at one
-/// radius reads its faces' planes, its edges' directions and its edges' convexity.
+/// radius reads its faces' planes, its edges' directions and its edges' convexity. `promotes`
+/// ([`Cx::promotes`]) is whether a net at a vertex may be read as a ball or plane, for whether two
+/// of a ball's rims touch there.
 ///
 /// # Errors
 ///
@@ -443,6 +453,7 @@ pub(crate) fn plan(
     body: &Brep,
     asks: &[BlendAsk],
     acc: Accuracy,
+    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Touching>, PlanError> {
@@ -486,7 +497,10 @@ pub(crate) fn plan(
             };
             // two rim circles of a ball: their rounds meet in a sharp line, continuous from the
             // smaller balls (decision D97, row PF6404), where the pin rolls the ball on
-            if crate::crease::rims_touch(body, v, body.resolution().approx().mm()).is_some() {
+            let tol = body.resolution().approx().mm();
+            let mut nets = crate::crease::Nets::new(promotes);
+            nets.read_beside(body, ends.iter().map(|x| x.edge), tol, budget, stop)?;
+            if crate::crease::rims_touch(body, &nets, v, tol).is_some() {
                 continue;
             }
             let Some(round) = round_at(body, v, &edges, radius, acc, budget, stop)? else {
@@ -688,7 +702,7 @@ pub(crate) fn first(
         return Ok(None);
     };
     let mut budget = cx.budget();
-    let rounds = plan(body, asks, acc, &mut budget, cx.stop);
+    let rounds = plan(body, asks, acc, cx.promotes(), &mut budget, cx.stop);
     cx.scratch.note_charged(budget.used());
     let rounds = rounds.map_err(InsertError::Plan)?;
     if rounds.is_empty() {
@@ -818,7 +832,26 @@ pub(crate) fn first(
         done,
         mut made,
         fills,
-    } = blend_past_touching(&at, &asked, &inner, cx)?;
+    } = blend_past_touching(&at, &asked, &inner, cx).map_err(|e| {
+        // the chain's ball stands still on a cylinder cut here: the two faces touch there
+        // still, as where the cut itself is refused, and the body with that cylinder is not
+        // the caller's (row `PF8174`)
+        let still = match &e {
+            InsertError::Plan(PlanError::Trace {
+                cause: TraceError::StandsStill { face, .. },
+                ..
+            }) => rounds
+                .iter()
+                .zip(&cylinders)
+                .find(|&(_, c)| c == face)
+                .map(|(round, _)| round),
+            _ => None,
+        };
+        match still {
+            Some(round) => refuse(round, TouchingError::StandsStill),
+            None => e,
+        }
+    })?;
     work += done.report.work;
     // a face made along what the cut left of an asked edge names the asked edge
     for m in &mut made {
@@ -857,7 +890,7 @@ impl scx_brep::Located for TouchingError {
             Self::Make(c0) => c0.loci(),
             Self::Boolean(c0) => c0.loci(),
             Self::EdgeGone { edge } => edge.loci(),
-            Self::OtherMaterial | Self::Definition => Vec::new(),
+            Self::OtherMaterial | Self::Definition | Self::StandsStill => Vec::new(),
         }
     }
 }

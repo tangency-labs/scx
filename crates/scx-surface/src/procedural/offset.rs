@@ -115,9 +115,10 @@ use super::dual::D1;
 use super::series::{self, Ser, SeriesPoint};
 use crate::Surface;
 use crate::approximate::{
-    ApproximateError, Approximation, BoxJet, Ended, NetBound, SurfaceAim, SurfaceFn, approximate,
-    approximate_budgeted, approximate_by_pieces, approximate_by_pieces_budgeted,
-    approximate_deferred, net_bound, net_bound_by_pieces, net_gap, net_gap_by_pieces,
+    ApproximateError, Approximation, BoxJet, Ended, KeepCell, NetBound, NetCells, SurfaceAim,
+    SurfaceFn, approximate, approximate_budgeted, approximate_by_pieces,
+    approximate_by_pieces_budgeted, approximate_deferred, net_bound, net_bound_by_pieces, net_gap,
+    net_gap_about, net_gap_by_pieces,
 };
 use crate::error::SurfaceError;
 
@@ -506,7 +507,8 @@ impl Offset {
     /// of the base's uv): a line across which a partial of the base of order up to 2 steps by
     /// more than rounding ([`NurbsSurface::steps`]), where the fit takes a knot three times.
     /// The fit's own decision, read from the base before anything is fitted; `false` for a
-    /// base that is no net. For choosing a route, never a premise of a bound.
+    /// base that is no net, `true` where its lines there cannot be told. For choosing a route, never a
+    /// premise of a bound.
     ///
     /// The exact offset is tangent continuous there. The net's two sides are fitted apart, each
     /// within the aim, so their tangent planes differ by about the aim over a span's length.
@@ -517,7 +519,7 @@ impl Offset {
             (ParamAxis::V, over.y_interval()),
         ]
         .into_iter()
-        .any(|(axis, along)| !joints(base, axis, along).1.is_empty())
+        .any(|(axis, along)| joints(base, axis, along).is_none_or(|j| !j.1.is_empty()))
     }
 
     /// The pin's implicit offset surface (`BSplineSurface::create_offset_surface`): `base`
@@ -616,7 +618,7 @@ impl Offset {
         };
         let source = Source {
             seams,
-            ..Source::new(def, over)
+            ..Source::new(def, over).map_err(ProceduralError::Fit)?
         };
         let aimed = SurfaceAim {
             within: aim,
@@ -780,6 +782,7 @@ impl Offset {
             });
         }
         let proved = Source::new(def, over)
+            .map_err(ProceduralError::Fit)?
             .bound(&net, stated, budget, stop)
             .map_err(ProceduralError::Fit)?;
         let bound = proved.bound;
@@ -896,7 +899,35 @@ impl Offset {
     /// definition cut at its base's breaks (the fit's own enclosures, through the base's
     /// partials, [`crate::approximate::jet_of`]); `None` where a part is not enclosed.
     pub(crate) fn defining_jet(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
-        crate::approximate::jet_of(&Source::new(self.def(), uv), uv)
+        crate::approximate::jet_of(&Source::new(self.def(), uv).ok()?, uv)
+    }
+
+    /// Whether its first partials are proved continuous inside its domain, wherever its normal
+    /// is enclosed: an analytic base, or a net twice differentiable by its knots alone. Every
+    /// knot line strictly inside is read, however near an end ([`joints`] skips those, and
+    /// decides by rounding), and none may be where one copy of a closed net meets the next. A
+    /// procedural base's own joins are not read, so it is not shown.
+    pub(crate) fn shown_smooth(&self) -> bool {
+        let n = match &self.base {
+            Surface::Procedural(_) => return false,
+            Surface::Nurbs(n) => n,
+            _ => return true,
+        };
+        let [fu, fv] = self.flip;
+        [
+            (ParamAxis::U, self.over.x_interval(), fu),
+            (ParamAxis::V, self.over.y_interval(), fv),
+        ]
+        .into_iter()
+        .all(|(axis, along, flip)| {
+            let along = if flip { along.negated() } else { along };
+            let k = n.knot_vector(axis);
+            let (a, b) = k.ends();
+            n.knot_lines(axis, along.min(), along.max())
+                .is_some_and(|mut lines| {
+                    lines.all(|l| l.own != a && l.own != b && l.times + 2 <= k.degree())
+                })
+        })
     }
 
     /// [`Offset::defining_jet`] of a net base's offset, for
@@ -905,7 +936,7 @@ impl Offset {
     /// not hold.
     pub(crate) fn jet_beside(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
         net_of(&self.base)?;
-        let src = Source::new(self.def(), self.over);
+        let src = Source::new(self.def(), self.over).ok()?;
         let (lo, hi) = (uv.min(), uv.max());
         let on = |axis, a: f64, b: f64| a == b && src.breaks(axis).contains(&a);
         if on(ParamAxis::U, lo.x, hi.x) || on(ParamAxis::V, lo.y, hi.y) {
@@ -922,7 +953,7 @@ impl Offset {
     /// without them its range stops at the net's bound and every cell near the extreme is
     /// halved to the depth cap (PF5291).
     pub(crate) fn slopes_over(&self, uv: Extent2d) -> Option<(Vec3<Ivl>, Vec3<Ivl>)> {
-        let src = Source::new(self.def(), uv);
+        let src = Source::new(self.def(), uv).ok()?;
         let cuts = |axis: ParamAxis, lo: f64, hi: f64| {
             let mut c = vec![lo];
             c.extend(
@@ -979,6 +1010,7 @@ impl Offset {
         within: f64,
     ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
         let fit = Source::new(self.def(), over)
+            .map_err(ProceduralError::Fit)?
             .fit(
                 &SurfaceAim {
                     within,
@@ -1057,13 +1089,58 @@ impl Offset {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<f64, ApproximateError> {
-        let source = Source::new(self.def(), self.net.domain());
+        let source = Source::new(self.def(), self.net.domain())?;
         match source.polynomial(&self.net, self.aim) {
             Some((polynomial, apart, within)) => {
                 let gap = net_gap_by_pieces(&source, &polynomial, within, budget, stop)?;
                 Ok(outward(gap, apart))
             }
             None => net_gap(&source, &self.net, self.aim, budget, stop),
+        }
+    }
+
+    /// The pieces [`Offset::net_gap_about`] proves one by one; `None` where the net has none.
+    pub(crate) fn net_cells(&self) -> Option<NetCells> {
+        NetCells::of(
+            &Source::new(self.def(), self.net.domain()).ok()?,
+            &*self.net,
+        )
+        .ok()
+    }
+
+    /// [`Offset::net_gap`] over the cells of the net that meet one of `boxes` alone (row PF7877):
+    /// how far the net lies from the definition at the parameters in them, the largest of the
+    /// cells' bounds, each taken through `keep` ([`net_gap_about`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Offset::net_gap`].
+    pub(crate) fn net_gap_about(
+        &self,
+        cells: (&NetCells, &[Extent2d]),
+        keep: &KeepCell<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, ApproximateError> {
+        let source = Source::new(self.def(), self.net.domain())?;
+        match source.polynomial(&self.net, self.aim) {
+            Some((polynomial, apart, within)) => {
+                let whole: &KeepCell<'_> =
+                    &|at, budget, prove| keep(at, budget, &mut |b| Ok(outward(prove(b)?, apart)));
+                net_gap_about(
+                    &source,
+                    true,
+                    &polynomial,
+                    cells,
+                    within,
+                    whole,
+                    budget,
+                    stop,
+                )
+            }
+            None => net_gap_about(
+                &source, false, &self.net, cells, self.aim, keep, budget, stop,
+            ),
         }
     }
 
@@ -1252,7 +1329,9 @@ impl Offset {
             .map(|(t, _)| t)
             .collect();
         breaks.dedup();
-        let source = Source::new(self.def(), self.over);
+        let Ok(source) = Source::new(self.def(), self.over) else {
+            return Ok(None);
+        };
         let mut proved = f64::INFINITY;
         while breaks.len() <= MAX_SUPPORT_SPANS + 1 {
             let mut section = vec![first];
@@ -1940,16 +2019,16 @@ fn fold(
 ) -> Result<Fold, ProceduralError> {
     let cuts = |axis, lo: f64, hi: f64, ext| {
         let mut c = vec![lo];
-        c.extend(breaks(base, axis, ext));
+        c.extend(breaks(base, axis, ext).ok_or(ProceduralError::Unbounded { cell: over })?);
         c.push(hi);
-        c
+        Ok::<_, ProceduralError>(c)
     };
     if clear_by_polynomial(base, d, over)? {
         return Ok(Fold::Clear);
     }
     let (lo, hi) = (over.min(), over.max());
-    let cu = cuts(ParamAxis::U, lo.x, hi.x, over.x_interval());
-    let cv = cuts(ParamAxis::V, lo.y, hi.y, over.y_interval());
+    let cu = cuts(ParamAxis::U, lo.x, hi.x, over.x_interval())?;
+    let cv = cuts(ParamAxis::V, lo.y, hi.y, over.y_interval())?;
     // Each piece with whether it is proved on the face whole.
     let mut queue: VecDeque<([f64; 4], bool)> = VecDeque::new();
     // The pieces between the breaks proved off the face, by their (u, v) index.
@@ -2143,9 +2222,11 @@ fn piece_shape(
     (at, clear)
 }
 
-/// Whether `at` is one of the base's breaks along `axis`: its pieces there may bend differently.
+/// Whether `at` is one of the base's breaks along `axis`, or cannot be told not to be: its pieces
+/// there may bend differently.
 fn on_break(base: &Surface, axis: ParamAxis, at: f64) -> bool {
-    Extent1d::new(at.next_down(), at.next_up()).is_none_or(|b| !breaks(base, axis, b).is_empty())
+    Extent1d::new(at.next_down(), at.next_up())
+        .is_none_or(|b| breaks(base, axis, b).is_none_or(|k| !k.is_empty()))
 }
 
 /// Whether a side of `over` is one point on an end of `regular`, inside `within`, that is a
@@ -2194,15 +2275,19 @@ fn unfolded(
                 hi.next_up().min(within.max()),
             ];
             c.dedup();
-            return c;
+            return Some(c);
         }
         let mut c = vec![lo];
-        c.extend(breaks(base, axis, over));
+        c.extend(breaks(base, axis, over)?);
         c.push(hi);
-        c
+        Some(c)
     };
-    let cu = cuts(ParamAxis::U, over.x_interval(), within.x_interval());
-    let cv = cuts(ParamAxis::V, over.y_interval(), within.y_interval());
+    let (Some(cu), Some(cv)) = (
+        cuts(ParamAxis::U, over.x_interval(), within.x_interval()),
+        cuts(ParamAxis::V, over.y_interval(), within.y_interval()),
+    ) else {
+        return false;
+    };
     cu.windows(2).all(|u| {
         cv.windows(2).all(|v| match (u, v) {
             (&[u0, u1], &[v0, v1]) => piece_shape(base, poles, d, [u0, u1, v0, v1]).1,
@@ -2459,16 +2544,16 @@ fn descend(
 /// On another copy of a closed base, the copy's inner knots are its joints, each read on the
 /// net's own knot (PF826). The place one copy meets the next is read there as the domain's
 /// end, where no step is read (as on the net's own copy); the fit's cells are cut there
-/// ([`breaks`]), so the bound holds across it.
-fn joints(base: &Surface, axis: ParamAxis, over: Extent1d) -> (Vec<f64>, Vec<f64>) {
+/// ([`breaks`]), so the bound holds across it. `None` where the lines cannot be told.
+fn joints(base: &Surface, axis: ParamAxis, over: Extent1d) -> Option<(Vec<f64>, Vec<f64>)> {
     let Surface::Nurbs(n) = base else {
-        return (Vec::new(), Vec::new());
+        return Some((Vec::new(), Vec::new()));
     };
     let k = n.knot_vector(axis);
     let near = EPS_REL * (1.0 + over.min().abs().max(over.max().abs()));
     let mut joints = Vec::new();
     let mut kinks = Vec::new();
-    for l in n.knot_lines(axis, over.min() + near, over.max() - near) {
+    for l in n.knot_lines(axis, over.min() + near, over.max() - near)? {
         if !(k.degree() < l.times + 3 && n.steps::<3>(axis, l.own).unwrap_or(true)) {
             continue;
         }
@@ -2477,7 +2562,7 @@ fn joints(base: &Surface, axis: ParamAxis, over: Extent1d) -> (Vec<f64>, Vec<f64
             kinks.push(l.at);
         }
     }
-    (joints, kinks)
+    Some((joints, kinks))
 }
 
 /// How closely, against the offset distance, a runaway fit is fitted at the coarsest
@@ -2608,18 +2693,25 @@ impl<'a> Source<'a> {
 
     /// The definition over `over`, a box of the surface's uv: the base's breaks, joints and
     /// kinks inside it, read through the flips.
-    fn new(def: Def<'a>, over: Extent2d) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// [`ApproximateError::Domain`] where the breaks there cannot be told.
+    fn new(def: Def<'a>, over: Extent2d) -> Result<Self, ApproximateError> {
         let cuts = |axis, along, flip| {
-            (
-                through_flip(along, flip, |o| breaks(def.base, axis, o)),
-                through_flip(along, flip, |o| joints(def.base, axis, o).0),
-                through_flip(along, flip, |o| joints(def.base, axis, o).1),
-            )
+            let all = (
+                through_flip(along, flip, |o| breaks(def.base, axis, o))?,
+                through_flip(along, flip, |o| Some(joints(def.base, axis, o)?.0))?,
+                through_flip(along, flip, |o| Some(joints(def.base, axis, o)?.1))?,
+            );
+            Some(all)
         };
         let [fu, fv] = def.flip;
-        let (bu, ju, ku) = cuts(ParamAxis::U, over.x_interval(), fu);
-        let (bv, jv, kv) = cuts(ParamAxis::V, over.y_interval(), fv);
-        Self {
+        let (bu, ju, ku) =
+            cuts(ParamAxis::U, over.x_interval(), fu).ok_or(ApproximateError::Domain)?;
+        let (bv, jv, kv) =
+            cuts(ParamAxis::V, over.y_interval(), fv).ok_or(ApproximateError::Domain)?;
+        Ok(Self {
             def,
             over,
             breaks: [bu, bv],
@@ -2627,7 +2719,7 @@ impl<'a> Source<'a> {
             kinks: [ku, kv],
             seams: [false; 2],
             patches: std::sync::OnceLock::new(),
-        }
+        })
     }
 
     /// Whether the error forms bound this source ([`forms::applies`], and no sliver: a break

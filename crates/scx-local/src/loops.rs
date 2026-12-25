@@ -4,11 +4,14 @@
 //! coordinates ([`plane_loops`]), a curved face's in its uv ([`uv_loops`]). Shared by
 //! [`extend`](crate::extend) and [`replace`](crate::replace).
 
+use core::cell::OnceCell;
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use core::ops::RangeInclusive;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Drafting, EdgeId, EdgeShape, Face, Stage, Use, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
+use scx_num::budget::{Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -1434,25 +1437,34 @@ enum Along {
     Far,
 }
 
-fn along(ring: &Ring<'_>, runs: &[Runs], i: usize, j: usize, shift: [i64; 2]) -> Along {
+/// How many times round the loop a piece seen `shift` whole periods on may be counted, for a
+/// loop whose lift advances `turn` once round.
+fn laps(turn: [i64; 2], shift: [i64; 2]) -> Option<RangeInclusive<i64>> {
+    if turn == [0, 0] {
+        return (shift == [0, 0]).then_some(-1..=1);
+    }
+    let lap = if turn[0] != 0 {
+        shift[0] / turn[0]
+    } else {
+        shift[1] / turn[1]
+    };
+    ([lap * turn[0], lap * turn[1]] == shift).then_some(lap..=lap)
+}
+
+fn along(
+    ring: &Ring<'_>,
+    runs: &[Runs],
+    tangents: &OnceCell<Tangents>,
+    [i, j]: [usize; 2],
+    shift: [i64; 2],
+) -> Along {
     let n = ring.pieces.len();
     let ni = i64::try_from(n).unwrap_or(i64::MAX);
     let (Ok(ii), Ok(ji)) = (i64::try_from(i), i64::try_from(j)) else {
         return Along::Far;
     };
-    let t = ring.turn;
-    let laps = if t == [0, 0] {
-        (shift == [0, 0]).then_some(-1..=1)
-    } else {
-        let lap = if t[0] != 0 {
-            shift[0] / t[0]
-        } else {
-            shift[1] / t[1]
-        };
-        ([lap * t[0], lap * t[1]] == shift).then_some(lap..=lap)
-    };
     let mut joint = false;
-    for lap in laps.into_iter().flatten() {
+    for lap in laps(ring.turn, shift).into_iter().flatten() {
         let jj = ji + lap * ni;
         if let Some(&Some((lo, hi))) = runs.get(i)
             && lo <= jj
@@ -1464,7 +1476,11 @@ fn along(ring: &Ring<'_>, runs: &[Runs], i: usize, j: usize, shift: [i64; 2]) ->
     }
     let same_edge =
         shift != [0, 0] && ring.pieces.get(i).map(|p| p.edge) == ring.pieces.get(j).map(|p| p.edge);
-    if shift == [0, 0] && (one_way(ring, i, j) || one_way(ring, j, i)) {
+    let either_way = || {
+        let t = tangents.get_or_init(|| Tangents::new(ring));
+        one_way(ring, t, i, j) || one_way(ring, t, j, i)
+    };
+    if shift == [0, 0] && either_way() {
         Along::OneRun
     } else if joint || same_edge {
         Along::Joint
@@ -1480,38 +1496,250 @@ fn along(ring: &Ring<'_>, runs: &[Runs], i: usize, j: usize, shift: [i64; 2]) ->
 /// a sharp corner between two runs, which turns by more than the [`RUN_DIRS`] cover (about
 /// 153 degrees), read as one run (PF1998: a wall cut where the foot crosses its top rim, at
 /// a corner of 14 degrees).
-// perf: a pass over the pieces between, only for two pieces of one loop whose boxes meet
-// and that no run along RUN_DIRS covers.
-fn one_way(ring: &Ring<'_>, from: usize, to: usize) -> bool {
+// perf: only for two pieces of one loop whose boxes meet and that no run along RUN_DIRS
+// covers. Read off a tree over the pieces ([`Tangents`]), not piece by piece: beside a
+// sphere's pole thousands of such pairs stand thousands of pieces apart (PF8318).
+fn one_way(ring: &Ring<'_>, tangents: &Tangents, from: usize, to: usize) -> bool {
     let n = ring.pieces.len();
-    if n == 0 {
+    if from >= n || to >= n {
         return false;
     }
-    // The tangent's enclosure over piece `k`, in the loop's sense.
-    let tangent = |k: usize| -> Option<(Vec2<Ivl>, f64)> {
-        let p = ring.pieces.get(k % n)?;
-        Some((p.tan?, if p.rev { -1.0 } else { 1.0 }))
-    };
-    let unit_mid = |(d, s): (Vec2<Ivl>, f64)| {
-        let v = Vec2::new(s * 0.5 * (d.x.lo + d.x.hi), s * 0.5 * (d.y.lo + d.y.hi));
+    let unit_mid = |k: usize| {
+        let d = tangents.of(k)?;
+        let v = Vec2::new(0.5 * (d.x.lo + d.x.hi), 0.5 * (d.y.lo + d.y.hi));
         let l = v.length();
         (l > 0.0 && l.is_finite()).then(|| v * (1.0 / l))
     };
-    let (Some(a), Some(b)) = (
-        tangent(from).and_then(unit_mid),
-        tangent(to).and_then(unit_mid),
-    ) else {
+    let (Some(a), Some(b)) = (unit_mid(from), unit_mid(to)) else {
         return false;
     };
     let w = a + b;
-    let span = (to + n - from) % n;
-    (0..=span).all(|step| {
-        let k = from + step;
-        (step == span || ring.joined.get(k % n).copied().unwrap_or(false))
-            && tangent(k).is_some_and(|(d, s)| {
-                (Ivl::from(s * w.x) * d.x + Ivl::from(s * w.y) * d.y).lo > 0.0
-            })
-    })
+    if from <= to {
+        tangents.unbroken(from, to) && tangents.advance(from, to, w)
+    } else {
+        // on past the ring's last piece, whose joint is to its first
+        tangents.unbroken(from, n)
+            && tangents.unbroken(0, to)
+            && tangents.advance(from, n - 1, w)
+            && tangents.advance(0, to, w)
+    }
+}
+
+/// A ring's tangent enclosures in the loop's sense, as a binary tree over its pieces: each
+/// node holds the hull of those under it, so one product clears a whole stretch.
+///
+/// The answers are those of a walk over the pieces, bit for bit. `Ivl`'s product by a point
+/// and its sum are inclusion monotone as computed (each rounds, then moves outward by an
+/// amount that grows with the value, and both steps keep order), so a hull that advances
+/// strictly along `w` holds only pieces that do. A hull that does not says nothing, and is
+/// opened down to its pieces.
+struct Tangents {
+    /// Node 1 is the root, `2 k` and `2 k + 1` are under node `k`, and piece `i` is node
+    /// `leaves + i`. `None` where a tangent under it has no bounded enclosure (a piece's own
+    /// node holds what its enclosure is).
+    nodes: Vec<Option<Vec2<Ivl>>>,
+    leaves: usize,
+    /// How many of the joints after pieces `0..k` are broken.
+    broken: Vec<usize>,
+}
+
+impl Tangents {
+    fn new(ring: &Ring<'_>) -> Self {
+        let leaves = ring.pieces.len().next_power_of_two();
+        let mut nodes = vec![None; 2 * leaves];
+        for (slot, p) in nodes.iter_mut().skip(leaves).zip(&ring.pieces) {
+            let back = |x: Ivl| Ivl::new(-x.hi, -x.lo);
+            *slot = p.tan.map(|d| {
+                if p.rev {
+                    Vec2::new(back(d.x), back(d.y))
+                } else {
+                    d
+                }
+            });
+        }
+        let bounded = |d: &Vec2<Ivl>| d.x.is_finite() && d.y.is_finite();
+        for k in (1..leaves).rev() {
+            let under = |k: usize| nodes.get(k).copied().flatten().filter(bounded);
+            let hull = under(2 * k)
+                .zip(under(2 * k + 1))
+                .map(|(a, b)| Vec2::new(a.x.hull(b.x), a.y.hull(b.y)));
+            if let Some(slot) = nodes.get_mut(k) {
+                *slot = hull;
+            }
+        }
+        let mut sum = 0;
+        let broken = core::iter::once(0)
+            .chain((0..ring.pieces.len()).map(|k| {
+                sum += usize::from(!ring.joined.get(k).copied().unwrap_or(false));
+                sum
+            }))
+            .collect();
+        Self {
+            nodes,
+            leaves,
+            broken,
+        }
+    }
+
+    /// The tangent enclosure of piece `k`, in the loop's sense.
+    fn of(&self, k: usize) -> Option<Vec2<Ivl>> {
+        self.nodes.get(self.leaves + k).copied().flatten()
+    }
+
+    /// Whether every joint after the pieces `from..to` holds.
+    fn unbroken(&self, from: usize, to: usize) -> bool {
+        matches!((self.broken.get(from), self.broken.get(to)), (Some(a), Some(b)) if a == b)
+    }
+
+    /// Whether each of the pieces `from..=to` advances strictly along `w`.
+    fn advance(&self, from: usize, to: usize, w: Vec2) -> bool {
+        // the fewest nodes that hold just those pieces
+        let (mut a, mut b) = (self.leaves + from, self.leaves + to + 1);
+        while a < b {
+            if a % 2 == 1 {
+                if !self.under(a, w) {
+                    return false;
+                }
+                a += 1;
+            }
+            if b % 2 == 1 {
+                b -= 1;
+                if !self.under(b, w) {
+                    return false;
+                }
+            }
+            a /= 2;
+            b /= 2;
+        }
+        true
+    }
+
+    /// Whether every piece under node `k` advances strictly along `w`.
+    fn under(&self, k: usize, w: Vec2) -> bool {
+        let clear = (self.nodes.get(k).copied().flatten())
+            .is_some_and(|d| (Ivl::from(w.x) * d.x + Ivl::from(w.y) * d.y).lo > 0.0);
+        clear || (k < self.leaves && self.under(2 * k, w) && self.under(2 * k + 1, w))
+    }
+}
+
+/// A ring's boxes and runs as a binary tree over its pieces, laid out as [`Tangents`]: each
+/// node holds the hull of the boxes under it and the [`Runs`] every piece under it has in
+/// common.
+///
+/// It gives every two pieces whose boxes meet, but for stretches it shows to be of one run
+/// ([`Along::OneRun`], which settles nothing): the hull is the least and the greatest of the
+/// ends themselves, so boxes that meet have hulls that meet.
+struct Boxes {
+    nodes: Vec<(Bx, i64, i64)>,
+    leaves: usize,
+    pieces: usize,
+}
+
+/// Two nodes of [`Boxes`] whose pieces are to be met, the second's seen `by` on (in the scaled
+/// uv), each its tree and its index; `laps` as [`laps`] gives them, where both are one loop's.
+struct Sides<'a> {
+    trees: [&'a Boxes; 2],
+    by: Vec2,
+    laps: Option<RangeInclusive<i64>>,
+    /// Whether both are one tree seen in one place: each two pieces are then met once.
+    same: bool,
+}
+
+impl Boxes {
+    fn new(ring: &Ring<'_>, runs: &[Runs]) -> Self {
+        let leaves = ring.pieces.len().next_power_of_two();
+        // no box, no piece
+        let none = Bx {
+            x0: f64::INFINITY,
+            x1: f64::NEG_INFINITY,
+            y0: f64::INFINITY,
+            y1: f64::NEG_INFINITY,
+        };
+        let mut nodes = vec![(none, i64::MIN, i64::MAX); 2 * leaves];
+        for ((slot, p), run) in nodes.iter_mut().skip(leaves).zip(&ring.pieces).zip(runs) {
+            let (lo, hi) = run.unwrap_or((i64::MAX, i64::MIN));
+            *slot = (p.bx, lo, hi);
+        }
+        for k in (1..leaves).rev() {
+            if let (Some(&a), Some(&b)) = (nodes.get(2 * k), nodes.get(2 * k + 1))
+                && let Some(slot) = nodes.get_mut(k)
+            {
+                let hull = Bx {
+                    x0: a.0.x0.min(b.0.x0),
+                    x1: a.0.x1.max(b.0.x1),
+                    y0: a.0.y0.min(b.0.y0),
+                    y1: a.0.y1.max(b.0.y1),
+                };
+                *slot = (hull, a.1.max(b.1), a.2.min(b.2));
+            }
+        }
+        Self {
+            nodes,
+            leaves,
+            pieces: ring.pieces.len(),
+        }
+    }
+
+    /// The pieces under node `k`, the first and the last; `None` where it has none.
+    fn under(&self, k: usize) -> Option<(usize, usize)> {
+        let down = self.leaves.ilog2() - k.checked_ilog2()?;
+        let first = (k << down) - self.leaves;
+        let last = (first + (1 << down)).min(self.pieces);
+        (first < last).then(|| (first, last - 1))
+    }
+}
+
+impl Sides<'_> {
+    /// Calls `met` with each two pieces under the nodes `a` and `b` whose boxes meet, but for
+    /// some of one run. A piece is not met with itself where both trees are one in one place.
+    fn meet(
+        &self,
+        [a, b]: [usize; 2],
+        stop: &Stop,
+        met: &mut impl FnMut(usize, usize) -> Result<(), Stopped>,
+    ) -> Result<(), Stopped> {
+        let [t, u] = self.trees;
+        let (Some(&(p, lo, hi)), Some(&(q, ..))) = (t.nodes.get(a), u.nodes.get(b)) else {
+            return Ok(());
+        };
+        let apart = p.x0 > q.x1 + self.by.x
+            || q.x0 + self.by.x > p.x1
+            || p.y0 > q.y1 + self.by.y
+            || q.y0 + self.by.y > p.y1;
+        if apart {
+            return Ok(());
+        }
+        let (Some((i, _)), Some((j, end))) = (t.under(a), u.under(b)) else {
+            return Ok(());
+        };
+        let at = |k: usize| i64::try_from(k).unwrap_or(i64::MAX);
+        let mut laps = self.laps.clone().into_iter().flatten();
+        if laps.any(|l| lo <= at(j) + l * at(u.pieces) && at(end) + l * at(u.pieces) <= hi) {
+            return Ok(());
+        }
+        let own = self.same && a == b;
+        match (a < t.leaves, b < u.leaves) {
+            (false, false) if own => Ok(()),
+            (false, false) => met(i, j),
+            (true, true) if own => {
+                stop.check()?;
+                self.meet([2 * a, 2 * a], stop, met)?;
+                self.meet([2 * a, 2 * a + 1], stop, met)?;
+                self.meet([2 * a + 1, 2 * a + 1], stop, met)
+            }
+            // the one of more pieces is opened, so that both come to single pieces together
+            (true, open) if !open || t.leaves >> a.ilog2() >= u.leaves >> b.ilog2() => {
+                stop.check()?;
+                self.meet([2 * a, b], stop, met)?;
+                self.meet([2 * a + 1, b], stop, met)
+            }
+            _ => {
+                stop.check()?;
+                self.meet([a, 2 * b], stop, met)?;
+                self.meet([a, 2 * b + 1], stop, met)
+            }
+        }
+    }
 }
 
 /// The largest speed of a rational quadratic quarter arc of a unit circle over a unit
@@ -1644,8 +1872,16 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
 /// `Apart` once nothing meets; `Near` once two pieces of different loops that meet are both
 /// no wider than the zone; `NearItself` the same for two pieces of one loop apart along
 /// it; `Unchecked` for neighbours (or one edge's two uses a period apart) no run shows
-/// apart at that size, past [`MAX_BOX_PIECES`], or for a non-finite box.
-pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
+/// apart at that size, past [`MAX_BOX_PIECES`], or for a box still unbounded after subdivision.
+///
+/// # Errors
+///
+/// [`Stopped`] once `stop` is set, polled each round and as two boxes are met.
+pub(crate) fn uv_boxes_apart(
+    face: Face<'_>,
+    zone: f64,
+    stop: &Stop,
+) -> Result<BoxVerdict, Stopped> {
     let pad = 0.5 * zone;
     let domain = face.surface().domain();
     let periods = [domain.u.period(), domain.v.period()];
@@ -1657,7 +1893,7 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
         && zone < 0.5 * period * sc[0]
         && band_apart(face, sc, period, zone)
     {
-        return BoxVerdict::Apart;
+        return Ok(BoxVerdict::Apart);
     }
     let boxed = |edge, curve, a, b, rev, off| piece(edge, curve, [a, b], rev, off, sc, pad);
     // The whole periods that bring `gap` within the zone of nought, if any.
@@ -1774,20 +2010,44 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
         periods.get(d).copied().flatten().is_some()
             && (!seamed.get(d).copied().unwrap_or(false) || wraps(d))
     });
+    let unbounded = |p: &Piece<'_>| {
+        ![p.bx.x0, p.bx.x1, p.bx.y0, p.bx.y1]
+            .iter()
+            .all(|v| v.is_finite())
+    };
+    // A chart projection can lose its bound over a wide interval even when the whole trim is
+    // regular: the box of a torus trim's points holds the tube's centre until the piece is
+    // about as short as the tube is thick, so a slender ring takes more halvings than a stout
+    // one. Only those pieces are halved. One on a true singularity (a pole) stays unbounded
+    // at any length: after as many halvings as a double has bits it is as short as its own
+    // rounding, and there is no proof.
+    // perf: a trim through a pole is refused after 53 rounds, each making two boxes a pole.
+    let mut halvings = f64::MANTISSA_DIGITS;
     loop {
+        stop.check()?;
         let total: usize = rings.iter().map(|r| r.pieces.len()).sum();
-        if total > MAX_BOX_PIECES
-            || rings.iter().flat_map(|r| &r.pieces).any(|p| {
-                ![p.bx.x0, p.bx.x1, p.bx.y0, p.bx.y1]
-                    .iter()
-                    .all(|v| v.is_finite())
-            })
-        {
-            return BoxVerdict::Unchecked;
+        if total > MAX_BOX_PIECES {
+            return Ok(BoxVerdict::Unchecked);
+        }
+        if rings.iter().flat_map(|r| &r.pieces).any(unbounded) {
+            if halvings == 0 {
+                return Ok(BoxVerdict::Unchecked);
+            }
+            halvings -= 1;
+            let marked = rings
+                .iter()
+                .map(|r| r.pieces.iter().map(unbounded).collect())
+                .collect();
+            if !bisect(&mut rings, marked, sc, pad) {
+                return Ok(BoxVerdict::Unchecked);
+            }
+            continue;
         }
         let small =
             |r: &Piece<'_>| r.bx.x1 - r.bx.x0 <= 2.0 * zone && r.bx.y1 - r.bx.y0 <= 2.0 * zone;
         let run_sets: Vec<Vec<Runs>> = rings.iter().map(runs).collect();
+        // Each ring's tree, made when two of its pieces first need it.
+        let trees: Vec<OnceCell<Tangents>> = rings.iter().map(|_| OnceCell::new()).collect();
         // Every piece, then its copies moved by whole periods where they may meet another.
         let mut all = Bx {
             x0: f64::INFINITY,
@@ -1813,73 +2073,60 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
             }
         };
         let (ku, kv) = (reach(0, all.x1 - all.x0), reach(1, all.y1 - all.y0));
-        let mut entries: Vec<(usize, usize, [i64; 2], Bx)> = Vec::with_capacity(total);
-        for su in -ku..=ku {
-            for sv in -kv..=kv {
-                let d = by([su, sv]);
-                let d = Vec2::new(d.x * sc[0], d.y * sc[1]);
-                for (li, r) in rings.iter().enumerate() {
-                    for (pi, p) in r.pieces.iter().enumerate() {
-                        let b = Bx {
-                            x0: p.bx.x0 + d.x,
-                            x1: p.bx.x1 + d.x,
-                            y0: p.bx.y0 + d.y,
-                            y1: p.bx.y1 + d.y,
-                        };
-                        if (su, sv) == (0, 0)
-                            || (b.x0 <= all.x1
-                                && all.x0 <= b.x1
-                                && b.y0 <= all.y1
-                                && all.y0 <= b.y1)
-                        {
-                            entries.push((li, pi, [su, sv], b));
-                        }
-                    }
-                }
-            }
-        }
-        entries.sort_by(|a, b| a.3.x0.total_cmp(&b.3.x0));
         let mut suspect: Vec<Vec<bool>> =
             rings.iter().map(|r| vec![false; r.pieces.len()]).collect();
         let (mut near, mut near_self, mut stuck) = (false, false, false);
-        let piece = |l: usize, i: usize| rings.get(l).and_then(|r| r.pieces.get(i));
-        for (k, &(li, pi, ps, pb)) in entries.iter().enumerate() {
-            for &(lj, pj, qs, qb) in entries.iter().skip(k + 1) {
-                if qb.x0 > pb.x1 {
-                    break;
-                }
-                if ps != [0, 0] && qs != [0, 0] {
-                    continue;
-                }
-                if (li, pi) == (lj, pj) || !(qb.y0 <= pb.y1 && pb.y0 <= qb.y1) {
-                    continue;
-                }
-                let (Some(p), Some(q)) = (piece(li, pi), piece(lj, pj)) else {
-                    continue;
-                };
-                let both_small = small(p) && small(q);
-                if li == lj {
-                    // `pi` seen at `ps`, `pj` at `qs`: one of them unmoved.
-                    let (i, j, s) = if ps == [0, 0] {
-                        (pi, pj, qs)
-                    } else {
-                        (pj, pi, ps)
-                    };
-                    let (Some(ring), Some(rs)) = (rings.get(li), run_sets.get(li)) else {
+        // perf: beside a pole one run can hold tens of thousands of pieces whose boxes all meet
+        // (a line along `v`): read off a tree, not two by two (PF8318).
+        let boxes: Vec<Boxes> = (rings.iter().zip(&run_sets))
+            .map(|(r, runs)| Boxes::new(r, runs))
+            .collect();
+        let shifts = (-ku..=ku).flat_map(|su| (-kv..=kv).map(move |sv| [su, sv]));
+        for shift in shifts {
+            let d = by(shift);
+            let still = shift == [0, 0];
+            // each two loops once where neither is moved, and else each loop with each moved one
+            for (li, ring) in rings.iter().enumerate() {
+                for (lj, other) in rings.iter().enumerate().skip(if still { li } else { 0 }) {
+                    let (Some(a), Some(b), Some(rs), Some(tree)) = (
+                        boxes.get(li),
+                        boxes.get(lj),
+                        run_sets.get(li),
+                        trees.get(li),
+                    ) else {
                         continue;
                     };
-                    match along(ring, rs, i, j, s) {
-                        Along::OneRun => continue,
-                        Along::Joint => stuck |= both_small,
-                        Along::Far => near_self |= both_small,
-                    }
-                } else {
-                    near |= both_small;
-                }
-                for (l, i) in [(li, pi), (lj, pj)] {
-                    if let Some(sm) = suspect.get_mut(l).and_then(|v| v.get_mut(i)) {
-                        *sm = true;
-                    }
+                    let sides = Sides {
+                        trees: [a, b],
+                        by: Vec2::new(d.x * sc[0], d.y * sc[1]),
+                        laps: (li == lj).then(|| laps(ring.turn, shift)).flatten(),
+                        same: li == lj && still,
+                    };
+                    sides.meet([1, 1], stop, &mut |i, j| {
+                        stop.check()?;
+                        if (li, i) == (lj, j) {
+                            return Ok(());
+                        }
+                        let (Some(p), Some(q)) = (ring.pieces.get(i), other.pieces.get(j)) else {
+                            return Ok(());
+                        };
+                        let both_small = small(p) && small(q);
+                        if li == lj {
+                            match along(ring, rs, tree, [i, j], shift) {
+                                Along::OneRun => return Ok(()),
+                                Along::Joint => stuck |= both_small,
+                                Along::Far => near_self |= both_small,
+                            }
+                        } else {
+                            near |= both_small;
+                        }
+                        for (l, i) in [(li, i), (lj, j)] {
+                            if let Some(sm) = suspect.get_mut(l).and_then(|v| v.get_mut(i)) {
+                                *sm = true;
+                            }
+                        }
+                        Ok(())
+                    })?;
                 }
             }
         }
@@ -1893,40 +2140,48 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
             }
         }
         if near {
-            return BoxVerdict::Near;
+            return Ok(BoxVerdict::Near);
         }
         if near_self {
-            return BoxVerdict::NearItself;
+            return Ok(BoxVerdict::NearItself);
         }
         if stuck {
-            return BoxVerdict::Unchecked;
+            return Ok(BoxVerdict::Unchecked);
         }
         if !suspect.iter().flatten().any(|&s| s) {
-            return BoxVerdict::Apart;
+            return Ok(BoxVerdict::Apart);
         }
-        for (r, sv) in rings.iter_mut().zip(suspect) {
-            let old = core::mem::take(&mut r.pieces);
-            let old_joined = core::mem::take(&mut r.joined);
-            for ((p, s), j) in old.into_iter().zip(sv).zip(old_joined) {
-                if !s {
-                    r.pieces.push(p);
-                    r.joined.push(j);
-                    continue;
-                }
-                let m = 0.5 * (p.a + p.b);
-                if !(p.a < m && m < p.b) {
-                    return BoxVerdict::Unchecked;
-                }
-                let lo = boxed(p.edge, p.curve, p.a, m, p.rev, p.off);
-                let hi = boxed(p.edge, p.curve, m, p.b, p.rev, p.off);
-                let (first, second) = if p.rev { (hi, lo) } else { (lo, hi) };
-                r.pieces.push(first);
-                r.joined.push(true);
-                r.pieces.push(second);
-                r.joined.push(j);
-            }
+        if !bisect(&mut rings, suspect, sc, pad) {
+            return Ok(BoxVerdict::Unchecked);
         }
     }
+}
+
+/// Split marked pieces in use order, keeping the joint at the far end.
+fn bisect(rings: &mut [Ring<'_>], suspect: Vec<Vec<bool>>, sc: [f64; 2], pad: f64) -> bool {
+    for (r, sv) in rings.iter_mut().zip(suspect) {
+        let old = core::mem::take(&mut r.pieces);
+        let old_joined = core::mem::take(&mut r.joined);
+        for ((p, s), j) in old.into_iter().zip(sv).zip(old_joined) {
+            if !s {
+                r.pieces.push(p);
+                r.joined.push(j);
+                continue;
+            }
+            let m = 0.5 * (p.a + p.b);
+            if !(p.a < m && m < p.b) {
+                return false;
+            }
+            let lo = piece(p.edge, p.curve, [p.a, m], p.rev, p.off, sc, pad);
+            let hi = piece(p.edge, p.curve, [m, p.b], p.rev, p.off, sc, pad);
+            let (first, second) = if p.rev { (hi, lo) } else { (lo, hi) };
+            r.pieces.push(first);
+            r.joined.push(true);
+            r.pieces.push(second);
+            r.joined.push(j);
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -1985,7 +2240,7 @@ mod tests {
     fn verdict(corners: &[(f64, f64)]) -> BoxVerdict {
         let body = polygon(corners);
         let face = body.faces().next().unwrap();
-        uv_boxes_apart(face, body.resolution().zone().mm())
+        uv_boxes_apart(face, body.resolution().zone().mm(), &Stop::new()).unwrap()
     }
 
     #[test]
@@ -2021,7 +2276,10 @@ mod tests {
             let wall = done.body.face(bar.faces.wall).unwrap();
             let period = wall.surface().domain().u.period().unwrap();
             assert_eq!(band_apart(wall, uv_scale(wall), period, zone), clear);
-            assert_eq!(uv_boxes_apart(wall, zone), BoxVerdict::Apart);
+            assert_eq!(
+                uv_boxes_apart(wall, zone, &Stop::new()),
+                Ok(BoxVerdict::Apart)
+            );
         }
     }
 
@@ -2035,6 +2293,57 @@ mod tests {
         assert_eq!(forward, 1 | (1 << 1) | (1 << 15));
         assert_eq!(back, forward.rotate_left(8));
         assert_eq!(advance_mask(Vec2::new(y, y)), 0);
+    }
+
+    /// Halves run in the loop's order whichever way the edge is used, keep the whole periods
+    /// their piece was lifted by, and join each other; the joint after a piece stays its own.
+    #[test]
+    fn a_halved_piece_keeps_its_order_its_lift_and_its_joint() {
+        let line = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        let curve = Curve2::Line(line);
+        let ring = |b: f64| Ring {
+            pieces: [(false, 0.0), (true, 2.0 * PI), (false, -2.0 * PI)]
+                .into_iter()
+                .map(|(rev, by)| {
+                    let (e, off) = (EdgeId::from_raw(0), Vec2::new(by, 0.0));
+                    piece(e, &curve, [1.0, b], rev, off, [1.0; 2], 0.0)
+                })
+                .collect(),
+            joined: vec![false, true, false],
+            turn: [0; 2],
+        };
+        let mut rings = [ring(2.0)];
+        assert!(bisect(
+            &mut rings,
+            vec![vec![true, true, false]],
+            [1.0; 2],
+            0.0
+        ));
+        let got: Vec<_> = rings[0]
+            .pieces
+            .iter()
+            .map(|p| (p.a, p.b, p.rev, p.off.x))
+            .collect();
+        let want = [
+            (1.0, 1.5, false, 0.0),
+            (1.5, 2.0, false, 0.0),
+            (1.5, 2.0, true, 2.0 * PI),
+            (1.0, 1.5, true, 2.0 * PI),
+            (1.0, 2.0, false, -2.0 * PI),
+        ];
+        assert_eq!(got, want);
+        assert_eq!(rings[0].joined, [true, false, true, true, false]);
+        for p in &rings[0].pieces {
+            assert!(p.bx.x0 <= p.a + p.off.x && p.b + p.off.x <= p.bx.x1);
+        }
+        // No number lies between the ends: no halves, and so no proof.
+        let mut thin = [ring(1.0_f64.next_up())];
+        assert!(!bisect(
+            &mut thin,
+            vec![vec![true, false, false]],
+            [1.0; 2],
+            0.0
+        ));
     }
 
     #[test]
@@ -2071,6 +2380,202 @@ mod tests {
             p.mask |= 4;
         }
         assert_eq!(runs(&ring), [Some((i64::MIN, i64::MAX)); 4]);
+    }
+
+    /// [`one_way`] as a walk over every piece from `from` on round to `to`.
+    fn walked(ring: &Ring<'_>, from: usize, to: usize) -> bool {
+        let n = ring.pieces.len();
+        let tangent = |k: usize| {
+            let p = &ring.pieces[k % n];
+            Some((p.tan?, if p.rev { -1.0 } else { 1.0 }))
+        };
+        let unit_mid = |(d, s): (Vec2<Ivl>, f64)| {
+            let v = Vec2::new(s * 0.5 * (d.x.lo + d.x.hi), s * 0.5 * (d.y.lo + d.y.hi));
+            let l = v.length();
+            (l > 0.0 && l.is_finite()).then(|| v * (1.0 / l))
+        };
+        let (Some(a), Some(b)) = (
+            tangent(from).and_then(unit_mid),
+            tangent(to).and_then(unit_mid),
+        ) else {
+            return false;
+        };
+        let w = a + b;
+        let span = (to + n - from) % n;
+        (0..=span).all(|step| {
+            let k = from + step;
+            (step == span || ring.joined[k % n])
+                && tangent(k).is_some_and(|(d, s)| {
+                    (Ivl::from(s * w.x) * d.x + Ivl::from(s * w.y) * d.y).lo > 0.0
+                })
+        })
+    }
+
+    /// The tree answers as the walk does for every two pieces: rings of every size to 40, turning
+    /// a little or a lot, used either way, some with a broken joint, some with a tangent of no
+    /// bound or none at all.
+    #[test]
+    fn a_stretch_is_one_way_by_the_tree_where_it_is_piece_by_piece() {
+        let line = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        let curve = Curve2::Line(line);
+        let mut seed = 8318_u64;
+        // a number in 0..1, the same ones each run
+        let mut any = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            f64::from(u32::try_from(seed >> 32).unwrap()) / f64::from(u32::MAX)
+        };
+        let mut seen = [0; 2];
+        for round in 0..240 {
+            let n = 1 + round % 40;
+            let turn = [0.02, 0.2, 1.0][round % 3];
+            let width = [0.0, 1e-3, 0.3][round / 3 % 3];
+            let mut angle = 6.0 * any();
+            let mut ring = Ring {
+                pieces: Vec::new(),
+                joined: Vec::new(),
+                turn: [0; 2],
+            };
+            for _ in 0..n {
+                angle += turn * (any() - 0.3);
+                let rev = any() < 0.5;
+                let long = if rev { -1.0 } else { 1.0 } * fmath::powf(10.0, 6.0 * any() - 3.0);
+                let mut p = piece(
+                    EdgeId::from_raw(0),
+                    &curve,
+                    [0.0, 1.0],
+                    rev,
+                    Vec2::new(0.0, 0.0),
+                    [1.0; 2],
+                    0.0,
+                );
+                let about = |x: f64| Ivl::new(x - width * long.abs(), x + width * long.abs());
+                p.tan = Some(Vec2::new(
+                    about(long * fmath::cos(angle)),
+                    about(long * fmath::sin(angle)),
+                ));
+                if round % 5 == 4 && any() < 0.05 {
+                    let end = [f64::INFINITY, f64::NAN][usize::from(any() < 0.5)];
+                    p.tan = (any() < 0.5).then(|| Vec2::new(Ivl::new(1.0, end), Ivl::from(0.5)));
+                }
+                ring.pieces.push(p);
+                ring.joined.push(round % 4 != 3 || any() < 0.9);
+            }
+            let tree = Tangents::new(&ring);
+            for from in 0..n {
+                for to in 0..n {
+                    let want = walked(&ring, from, to);
+                    let got = one_way(&ring, &tree, from, to);
+                    assert_eq!(got, want, "ring {round}, {from} to {to} of {n}");
+                    seen[usize::from(want)] += 1;
+                }
+            }
+        }
+        assert!(seen.iter().all(|&k| k > 10_000), "{seen:?}");
+    }
+
+    /// The tree gives every two pieces whose boxes meet once, and leaves out only some of one run:
+    /// crowded rings of every size to 40, open and turning round, seen in place, moved, and
+    /// against another ring.
+    #[test]
+    fn the_boxes_that_meet_are_the_same_by_the_tree() {
+        let line = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        let curve = Curve2::Line(line);
+        let mut seed = 1_u64;
+        let mut any = |n: u64| -> usize {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            usize::try_from((seed >> 32) % n).unwrap()
+        };
+        let whole = |k: usize| f64::from(u32::try_from(k).unwrap());
+        let mut ring = |n: usize, turn: i64| {
+            let pieces = (0..n).map(|k| {
+                let off = Vec2::new(0.0, 0.0);
+                let mut p = piece(
+                    EdgeId::from_raw(0),
+                    &curve,
+                    [0.0, 1.0],
+                    false,
+                    off,
+                    [1.0; 2],
+                    0.0,
+                );
+                let (x0, y0) = (whole(any(12)), whole(any(6)));
+                p.bx = Bx {
+                    x0,
+                    x1: x0 + whole(any(3)),
+                    y0,
+                    y1: y0 + whole(any(3)),
+                };
+                // runs of some length, now and then a piece on none
+                p.mask = [1, 3, 2][k / 9 % 3] * u16::from(any(12) != 0);
+                p.tan = None;
+                p
+            });
+            Ring {
+                pieces: pieces.collect(),
+                joined: (0..n).map(|k| k % 23 != 22).collect(),
+                turn: [turn, 0],
+            }
+        };
+        let (mut left, mut kept) = (0, 0);
+        for n in 1..=40 {
+            let rings = [ring(n, 0), ring(n, 1), ring(41 - n, 0)];
+            for (x, y, s) in [
+                (0, 0, 0),
+                (1, 1, 0),
+                (1, 1, 1),
+                (1, 1, -1),
+                (0, 0, 1),
+                (0, 2, 0),
+            ] {
+                let (a, b) = (&rings[x], &rings[y]);
+                let (ra, rb) = (runs(a), runs(b));
+                let by = 5.0 * f64::from(i32::try_from(s).unwrap());
+                let (ta, tb) = (Boxes::new(a, &ra), Boxes::new(b, &rb));
+                let sides = Sides {
+                    trees: [&ta, &tb],
+                    by: Vec2::new(by, 0.0),
+                    laps: (x == y).then(|| laps(a.turn, [s, 0])).flatten(),
+                    same: x == y && s == 0,
+                };
+                let mut got = BTreeSet::new();
+                let met = &mut |i: usize, j: usize| {
+                    assert!(got.insert((i, j)), "{i} and {j} twice");
+                    Ok(())
+                };
+                sides.meet([1, 1], &Stop::new(), met).unwrap();
+                for (i, p) in a.pieces.iter().enumerate() {
+                    let from = if sides.same { i + 1 } else { 0 };
+                    for (j, q) in b.pieces.iter().enumerate().skip(from) {
+                        let (p, q) = (p.bx, q.bx);
+                        let meet =
+                            p.x0 <= q.x1 + by && q.x0 + by <= p.x1 && p.y0 <= q.y1 && q.y0 <= p.y1;
+                        let found = got.remove(&(i, j));
+                        assert!(meet || !found, "{i} and {j} of {n} do not meet");
+                        kept += u32::from(found);
+                        if meet && !found {
+                            let cell = OnceCell::new();
+                            assert!(
+                                x == y && along(a, &ra, &cell, [i, j], [s, 0]) == Along::OneRun
+                            );
+                            left += 1;
+                        }
+                    }
+                }
+                assert!(got.is_empty(), "{got:?} of {n}");
+            }
+        }
+        assert!(left > 500 && kept > 500, "{left} left out, {kept} kept");
+    }
+
+    /// A set stop ends the reading, whatever the loop would be found to be.
+    #[test]
+    fn a_set_stop_ends_the_reading_of_a_loop() {
+        let body = polygon(&[(0.0, 0.0), (20.0, 0.0), (20.0, 20.0)]);
+        let face = body.faces().next().unwrap();
+        let stop = Stop::new();
+        assert_eq!(uv_boxes_apart(face, 1e-5, &stop), Ok(BoxVerdict::Apart));
+        stop.set();
+        assert_eq!(uv_boxes_apart(face, 1e-5, &stop), Err(Stopped));
     }
 
     #[test]

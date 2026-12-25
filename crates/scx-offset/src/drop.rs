@@ -526,6 +526,18 @@ pub(crate) fn hollow_dropped(
         .map_err(|e| wall(e, thickness, body))?;
     let (deleted, mut other) = match landed {
         Some(other) => after(source, other),
+        // The interiors of the source's bores may overlap once grown, as the body's may: the same
+        // proof takes the feature split, before any offset (rows `PF7690`, `PF7865`).
+        None if crate::features::bores_meet(&source.body, &open, thickness.mm(), cx)? => {
+            let made = crate::features::cavity(&source.body, &open, thickness, Join::Extend, cx)?;
+            let other = made.ok_or(OffsetError::Unsupported(
+                OffsetUnsupported::TopologyChanges {
+                    faces: Vec::new(),
+                    cause: None,
+                },
+            ))?;
+            after(source, other)
+        }
         None => {
             offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?
         }

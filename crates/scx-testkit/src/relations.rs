@@ -42,7 +42,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Draft, EdgeId, RegionId, ShellRecord, VertexId};
+use scx_brep::{Brep, Document, Draft, EdgeId, RegionId, ShellRecord, UseGeom, VertexId};
 use scx_check::{Contacts, Scope};
 use scx_mass::{MassSpec, RelAccuracy};
 use scx_num::budget::{Budget, Stop};
@@ -50,6 +50,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::math::Affine;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 
 /// The integrals' relative accuracy: far tighter than any band, so their stated error
 /// never decides a verdict.
@@ -998,4 +999,54 @@ impl Sweep {
         }
         s
     }
+}
+
+/// How far into its face, of the way to the middle of its box, [`turn_at`] reads a normal: past
+/// the rounding of the foot, which may put it on the other side of a knot at the joint.
+const INSIDE: f64 = 1e-7;
+
+/// The angle, in radians, between the normals of the two faces of `b` that meet in the edge from
+/// `at` to `to` (either way round, each end within `near`), read at `at`; `None` where no edge of
+/// two faces joins the two points, or a face has no normal there. A smooth joint kept as an edge
+/// has none to speak of; a real crease has the angle its shape gives it.
+#[must_use]
+pub fn turn_at(b: &Brep, at: Point3, to: Point3, near: f64) -> Option<f64> {
+    let is = |p: Point3, q: Point3| p.distance(q) <= near;
+    let edge = b.edges().find(|e| {
+        let (s, t) = (e.start().point(), e.end().point());
+        (is(s, at) && is(t, to)) || (is(s, to) && is(t, at))
+    })?;
+    // the end of the edge itself, and of its use in each face: the place asked may be off by `near`,
+    // past the joint on the next span of a net both faces share
+    let first = is(edge.start().point(), at);
+    let mut normals = edge.fins().map(|fin| {
+        let face = b.face(fin.face)?;
+        let surface = face.surface();
+        let own = face.uses().find(|u| u.edge().id() == edge.id())?;
+        let foot = match own.geom() {
+            UseGeom::Pcurve { curve, interval } => curve.point(if first {
+                interval.min()
+            } else {
+                interval.max()
+            }),
+            UseGeom::Point(p) => *p,
+        };
+        let foot = face
+            .uv_box()
+            .map_or(foot, |d| foot + (d.mid() - foot) * INSIDE);
+        // from the face's own side of the joint: two faces may share one net that breaks there
+        let side = |x: f64, d: scx_num::extent1d::Extent1d| {
+            if x > d.mid() {
+                Approach::Below
+            } else {
+                Approach::Above
+            }
+        };
+        let sides = face.uv_box().map_or([Approach::Above; 2], |d| {
+            [side(foot.x, d.x_interval()), side(foot.y, d.y_interval())]
+        });
+        Some(surface.normal(foot, sides)?.as_vec())
+    });
+    let (m, n) = (normals.next()??, normals.next()??);
+    Some(m.cross(n).length())
 }

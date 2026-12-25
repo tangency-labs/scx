@@ -196,6 +196,7 @@ fn answer(
             point: c.p,
             uv: if swap { [q, p] } else { [p, q] },
             kind,
+            owed: None,
         }
     };
     let mut out = Traced {
@@ -281,6 +282,9 @@ fn answer(
             return Err(Cut::Undecided);
         }
     }
+    for kind in rest.debts() {
+        out.owe(kind);
+    }
     let mut touches = Vec::with_capacity(rest.touches.len());
     for t in rest.touches {
         if !on_branch(t.point, &out.branches, reach, budget, stop)? {
@@ -302,7 +306,7 @@ fn answer(
     out.nodes.extend(rest.nodes);
     out.touches = touches;
     out.coincident = rest.coincident;
-    out.owed = out.owed.or(rest.owed);
+    out.by_fits |= rest.by_fits;
     Ok(out)
 }
 
@@ -852,6 +856,7 @@ fn branch(
         definitions: None,
         walls: None,
         read: None,
+        displaced: false,
     };
     let b = hermite_branch(&pts, ends, r.closed, certificate, swap).map_err(cut)?;
     debug_assert_eq!(r.closed, b.ends == Ends::Closed);

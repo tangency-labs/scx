@@ -442,7 +442,8 @@ mod tests {
     fn what_the_evidence_owes_is_carried() {
         let (body, edge) = post();
         for (proofs, traced) in [
-            (Proofs::Prove, None),
+            // held along the faces' sections, on a wall that is no plane (row PF1992)
+            (Proofs::Prove, Some(Owed::ChamferAlong)),
             (Proofs::Sample, Some(Owed::SampledTrace)),
         ] {
             let plan = plan(&body, edge, proofs);

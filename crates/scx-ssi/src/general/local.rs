@@ -14,18 +14,25 @@
 //! to a multiple of four times a power of two `s` at least their size, and zero (no move)
 //! while the pair sits within `4s` of the origin. Then:
 //!
-//! - the move in is exact: each coordinate `x` lies within a few `s` of a multiple of `s`
-//!   no smaller than its own last place, so `x - c` is representable (Sterbenz' lemma where
-//!   `c` is near `x`, a shorter significand on the same grid otherwise), their uv unchanged
-//!   (a translation maps a kind to the same kind with the same parameters). A rational net's
-//!   numerators `w P`, and what lies far outside the boxes, may round, at the size of the
-//!   moved number: [`Local::surface`] says by how much. The certificates do not add it;
+//! - the move in is exact, their uv unchanged (a translation maps a kind to the same kind with
+//!   the same parameters), so what is proved in the frame is proved of the surfaces given. A
+//!   distance added to the answer could not repair a proof that two surfaces cross, or do not
+//!   (row PF7345). What lies in the boxes moves exactly to that `c`, but not every number a
+//!   surface is stored by: the origin of an analytic kind's frame or a control point outside the
+//!   boxes may lie nearer the world's origin than `c`, with a last place finer than the
+//!   difference has room for, and a rational net's numerators carry the weights' last places.
+//!   Along such an axis `c` is taken on the first coarser grid (twice the step, and again) that
+//!   both surfaces move to exactly ([`Room`]), which is the world's own 0 where there is none. A pair with a
+//!   side written as one point keeps the first grid where that rounds, and its answer carries the
+//!   displacement ([`super::restated`], row `PF7605`);
 //! - the move out rounds once per coordinate, and that rounding is measured exactly (the
 //!   error of `fl(x + c)` by Knuth's two-sum) and added to every bound it touches, so no
 //!   certificate claims more than it proved;
-//! - inside, every coordinate is within `5s` of the origin, so the rounding the
-//!   certificates carry is relative to the pair's size wherever it is placed: the test is
-//!   frame-invariant at the source, and no bound is loosened.
+//! - inside, every coordinate of the pair along an axis moved by the first grid is within `5s`
+//!   of the origin, so the rounding the certificates carry is relative to the pair's size
+//!   wherever it is placed: the test is frame-invariant at the source, and no bound is loosened.
+//!   On a coarser grid the pair lies further out, and along an axis that is not moved where it
+//!   is given; the certificates count what they read, whichever it is.
 
 use std::sync::Arc;
 
@@ -50,15 +57,40 @@ pub(super) struct Local {
     c: Vec3,
 }
 
+/// A surface moved into the frame ([`Local::asked`]).
+#[derive(Clone, Debug)]
+pub(super) struct Asked {
+    /// The surface there.
+    pub(super) surface: Arc<Surface>,
+    /// How far at most a point of it lies from its exact place, at the same uv (mm).
+    pub(super) off: f64,
+    /// A side written as one point was moved as that point.
+    pub(super) pole: bool,
+}
+
 impl Local {
-    /// The local frame of `a` over `ae` and `b` over `be`, or `None` where the pair needs
-    /// no move (within `4s` of the origin) or its boxes cannot be enclosed.
-    pub(super) fn of(a: &Surface, ae: &Extent2d, b: &Surface, be: &Extent2d) -> Option<Self> {
-        Self::about(a.box_over(*ae)?.union(b.box_over(*be)?))
+    /// The local frame of `a` over `ae` and `b` over `be`, into which both move exactly (`rooms`,
+    /// [`Room::of`] each; the first grid where none is given), or `None` where the pair needs no move (within `4s` of the origin),
+    /// has none, or its boxes cannot be enclosed.
+    pub(super) fn of(
+        a: &Surface,
+        ae: &Extent2d,
+        b: &Surface,
+        be: &Extent2d,
+        rooms: &[Room],
+    ) -> Option<Self> {
+        Self::within(a.box_over(*ae)?.union(b.box_over(*be)?), rooms)
     }
 
     /// The local frame of what lies in `boxes`, or `None` where it needs no move.
     pub(super) fn about(boxes: Extent3d) -> Option<Self> {
+        Self::within(boxes, &[])
+    }
+
+    /// The local frame of what lies in `boxes`, its origin on each axis the nearest the middle on
+    /// the finest grid from which every surface of `rooms` moves exactly: the grid of `4s`, or
+    /// the first of its doublings, down to the world's own 0, which every surface has room for.
+    fn within(boxes: Extent3d, rooms: &[Room]) -> Option<Self> {
         let size = boxes.max_length();
         if !(size.is_finite() && size > 0.0) {
             return None;
@@ -66,8 +98,21 @@ impl Local {
         // The least power of two at least the size, and the grid four of them apart.
         let step = 4.0 * pow2_at_least(size);
         let m = boxes.mid();
-        let snap = |x: f64| (x / step).trunc() * step;
-        let c = Vec3::new(snap(m.x), snap(m.y), snap(m.z));
+        let snap = |axis: usize, x: f64| {
+            let mut step = step;
+            loop {
+                let c = (x / step).trunc() * step;
+                // 0, or not a number: a middle or a grid past the range
+                if c == 0.0 || c.is_nan() {
+                    return 0.0;
+                }
+                if rooms.iter().all(|r| r.takes(axis, c, step)) {
+                    return c;
+                }
+                step *= 2.0;
+            }
+        };
+        let c = Vec3::new(snap(0, m.x), snap(1, m.y), snap(2, m.z));
         (c != Vec3::ZERO && c.x.is_finite() && c.y.is_finite() && c.z.is_finite())
             .then_some(Self { c })
     }
@@ -99,6 +144,29 @@ impl Local {
         (kept && off.is_finite()).then_some((moved, off))
     }
 
+    /// `s` moved into the frame as the intersector asks it: [`Self::surface`], a NURBS side
+    /// written as one point kept one ([`NurbsSurface::less_with_poles`], row `PF7605`: beside a
+    /// pole that parted by the rounding of its far coordinates the walls' normals turn over, and
+    /// the search was left undecided there). With it, how far a point of it lies from its exact
+    /// place, which a pair with such a side carries into its answer ([`super::restated`]); a
+    /// pair with none is asked only where that is 0 (module doc).
+    ///
+    /// [`NurbsSurface::less_with_poles`]: scx_nurbs_surface::NurbsSurface::less_with_poles
+    pub(super) fn asked(&self, s: &Surface) -> Option<Asked> {
+        let (surface, off, pole) = if let Surface::Nurbs(n) = s {
+            let (moved, off, pole) = n.less_with_poles([self.c.x, self.c.y, self.c.z]).ok()?;
+            (moved.into(), off, pole)
+        } else {
+            let (moved, off) = self.surface(s)?;
+            (moved, off, false)
+        };
+        off.is_finite().then(|| Asked {
+            surface: Arc::new(surface),
+            off,
+            pole,
+        })
+    }
+
     /// `c` moved into the frame, and how far at most a point of it lies from its exact place
     /// ([`NurbsCurve::less`]).
     pub(super) fn curve_in(&self, c: &NurbsCurve<3>) -> Option<(NurbsCurve<3>, f64)> {
@@ -109,6 +177,12 @@ impl Local {
     /// A point of the frame, back in the world (rounded once; [`Self::traced`] bounds it).
     pub(super) fn point(&self, p: Point3) -> Point3 {
         p + self.c
+    }
+
+    /// A point of the world in the frame, rounded at most once, at the size of the frame's
+    /// coordinates or of the point's own.
+    pub(super) fn point_in(&self, p: Point3) -> Point3 {
+        p - self.c
     }
 
     /// The bits of the local origin, as a key of the moved copies (the same move gives the
@@ -138,7 +212,14 @@ impl Local {
                 gap,
             },
             SsiError::Untraced { at } => SsiError::Untraced { at: self.point(at) },
-            other => other,
+            SsiError::NodeArms { at } => SsiError::NodeArms { at: self.point(at) },
+            SsiError::Ceiling { at, size } => SsiError::Ceiling {
+                at: self.point(at),
+                size,
+            },
+            other @ (SsiError::Procedural { .. } | SsiError::Budget(_) | SsiError::Stopped) => {
+                other
+            }
         }
     }
 
@@ -277,6 +358,86 @@ impl Local {
     }
 }
 
+/// How far a surface can be moved exactly along each axis: the origins `c` for which every number
+/// it is stored by less `c` (a net's numerators `w P` less `c w`, an analytic kind's origin less
+/// `c`) is a double. A difference of doubles is a multiple of the lower of their last places, and
+/// is a double where it is at most 2^53 of those.
+///
+/// It decides which frame is proposed. That the move is exact is read of the move itself
+/// ([`Asked::off`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Room {
+    /// The origins the last places of the stored numbers allow.
+    origin: [[f64; 2]; 3],
+    /// The control points' own extent, and how many of the origin's grid steps one may stand from
+    /// it: `c w` has the last place of the weight times the grid, and a weight of 53 bits allows
+    /// one to two.
+    points: [[f64; 2]; 3],
+    steps: f64,
+}
+
+impl Room {
+    /// The room of `s`; `None` for a kind that is not moved.
+    pub(super) fn of(s: &Surface) -> Option<Self> {
+        let all = [f64::NEG_INFINITY, f64::INFINITY];
+        let mut room = Self {
+            origin: [all; 3],
+            points: [[f64::INFINITY, f64::NEG_INFINITY]; 3],
+            steps: f64::INFINITY,
+        };
+        if let Surface::Nurbs(n) = s {
+            match (n.weights(), n.weighted_points()) {
+                (Some(w), Some(h)) => {
+                    for (&h, &w) in h.points().iter().zip(w.points()) {
+                        room.read(h, w);
+                    }
+                }
+                _ => n.points().points().iter().for_each(|&p| room.read(p, 1.0)),
+            }
+        } else {
+            let o = frame(s)?.origin();
+            room.read([o.x, o.y, o.z], 1.0);
+        }
+        Some(room)
+    }
+
+    /// Takes in the stored numerators `h` of a point of weight `w`.
+    fn read(&mut self, h: [f64; 3], w: f64) {
+        self.steps = self.steps.min(whole(w) / w.abs());
+        for ((origin, points), h) in self.origin.iter_mut().zip(&mut self.points).zip(h) {
+            let (p, r) = (h / w, whole(h) / w.abs());
+            let [lo, hi] = *origin;
+            *origin = [lo.max(p - r), hi.min(p + r)];
+            let [lo, hi] = *points;
+            *points = [lo.min(p), hi.max(p)];
+        }
+    }
+
+    /// Whether the surface moves exactly along `axis` to an origin at `c`, on a grid of `step`.
+    fn takes(&self, axis: usize, c: f64, step: f64) -> bool {
+        let (Some([lo, hi]), Some([a, b])) = (self.origin.get(axis), self.points.get(axis)) else {
+            return false;
+        };
+        let reach = self.steps * step;
+        *lo <= c && c <= *hi && b - c <= reach && c - a <= reach
+    }
+}
+
+/// 2^53 of the last place `x` has a bit set in: every multiple of that place up to it is a
+/// double. Infinite for 0.
+fn whole(x: f64) -> f64 {
+    if x == 0.0 {
+        return f64::INFINITY;
+    }
+    let bits = x.to_bits();
+    let (e, m) = ((bits >> 52) & 0x7ff, bits & 0x000f_ffff_ffff_ffff);
+    let (e, m) = if e == 0 { (1, m) } else { (e, m | (1 << 52)) };
+    // the place is 2^(e - 1075 + zeros)
+    let zeros = m.trailing_zeros();
+    let e = i32::try_from(e).unwrap_or(i32::MAX) - 1022 + zeros.cast_signed();
+    scx_num::fmath::powi(2.0, e)
+}
+
 /// The frame of an analytic surface.
 const fn frame(s: &Surface) -> Option<&Frame> {
     match s {
@@ -306,9 +467,49 @@ fn two_sum_error(x: f64, d: f64, y: f64) -> f64 {
 mod tests {
     use scx_curve::Curve2;
     use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
 
     use super::super::traced::{Branch, Certificate, CurveBound, Ends};
     use super::*;
+
+    /// Row PF7345: the origin of a frame is on the finest grid both surfaces move to exactly.
+    /// Windows about `(1003, 0, 0)`, 1.5 wide: the first grid is of 8, and puts it at 1000.
+    /// - Plain points out to 0 along x: whole numbers move to 1000. `0.1` has room for a quarter
+    ///   either way only, and the pair is not moved.
+    /// - Weights of `0.7`, whose last place is 2^-52: a point may stand `2 / 0.7 = 2.86` steps from
+    ///   the origin. The net's far end at 1043 is 43 from 1000 (5.4 steps of 8) and 51 from 992 (3.2
+    ///   of 16, 1.6 of 32), so 992 is taken, on the grid of 32.
+    #[test]
+    fn a_frame_is_on_the_finest_grid_its_surfaces_move_to_exactly() {
+        let net = |xs: [f64; 2], w: Option<f64>| {
+            let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let at = |x: f64, y: f64| [x, y, 0.0];
+            let [a, b] = xs;
+            let points = vec![at(a, -0.75), at(a, 0.75), at(b, -0.75), at(b, 0.75)];
+            let weights = w.map(|w| Net::new(2, 2, vec![w; 4]).unwrap());
+            let points = Net::new(2, 2, points).unwrap();
+            Surface::from(NurbsSurface::new(kv(), kv(), points, weights).unwrap())
+        };
+        let boxes = Extent3d::from_corners(
+            Point3::new(1002.25, -0.75, 0.0),
+            Point3::new(1003.75, 0.75, 0.0),
+        )
+        .unwrap();
+        let ask = |xs, w| {
+            let s = net(xs, w);
+            let l = Local::within(boxes, &[Room::of(&s).unwrap()]);
+            // what the room promises, the move itself reads
+            assert!(
+                l.is_none_or(|l| l.asked(&s).is_some_and(|x| x.off == 0.0)),
+                "{xs:?} {w:?}"
+            );
+            l.map_or(0.0, |l| l.c.x)
+        };
+        assert_eq!(ask([0.0, 1003.75], None), 1000.0);
+        assert_eq!(ask([0.1, 1003.75], None), 0.0);
+        assert_eq!(ask([1002.25, 1003.75], Some(0.7)), 1000.0);
+        assert_eq!(ask([1002.25, 1043.0], Some(0.7)), 992.0);
+    }
 
     /// Row PF3006 (wedge-open-18): a branch's spans proved against the walls name the
     /// curve's knots by their end points, so they move out of the local frame with the
@@ -341,6 +542,7 @@ mod tests {
                 definitions: None,
                 walls: Some(vec![(ends, 1e-9)].into()),
                 read: None,
+                displaced: false,
             },
         };
         let moved = local

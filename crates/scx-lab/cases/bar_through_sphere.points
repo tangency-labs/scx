@@ -1,0 +1,146 @@
+points 1
+pin bce254529d
+
+point r_2
+  note Round 2: 36554.028660, the solid's opening (Steiner's formula on the balls' centres).
+  row PF7410
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 2.0
+  param seam 0.0
+  pin {"area":7502.8731085176005,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":36554.02865961717}
+  expect match
+
+point r_2_nurbs
+  note NURBS twin of r_2: Round 2: 36554.028660, the solid's opening (Steiner's formula on the balls' centres).
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 2.0
+  param seam 0.0
+  pin {"area":7502.8731090698475,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":36554.02865961717}
+  expect match
+
+point r_6
+  note Round 6: 29812.247815 by the same formula. The pin 0711cd35e3 refuses it for the bar's seam (docs/12 round-refused-on-a-seam); bce254529d builds it.
+  row PF7410
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 6.0
+  param seam 0.0
+  pin {"area":5608.555366213901,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":29812.247814785736}
+  expect match
+
+point r_6_nurbs
+  note NURBS twin of r_6: Round 6: 29812.247815 by the same formula. The pin 0711cd35e3 refuses it for the bar's seam (docs/12 round-refused-on-a-seam); bce254529d builds it.
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 6.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+  twin pin round-refused-on-a-seam verdict right=analytic
+  equivalence required both are the same solid, so the net owes the same round
+
+point r_6_5
+  note Round 6.5: 28411.181048, and 28411.29 by counting points. Past 6.275 the ball square to the edge at the bar's seam lies past the sphere's seam.
+  row PF7410
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 6.5
+  param seam 0.0
+  pin {"area":5337.7538562702675,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":28411.181048496706}
+  expect match
+
+point r_6_5_nurbs
+  note NURBS twin of r_6_5: Round 6.5: 28411.181048, and 28411.29 by counting points. Past 6.275 the ball square to the edge at the bar's seam lies past the sphere's seam.
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 6.5
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+  twin pin round-refused-on-a-seam verdict right=analytic
+  equivalence required both are the same solid, so the net owes the same round
+
+point r_8
+  note Round 8: 22902.959114, and 22902.51 by counting points. Past 6.712 no ball stands square to the edge at the bar's seam. The pin builds it from bce254529d.
+  row PF7410
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 8.0
+  param seam 0.0
+  pin {"area":4377.1175159214745,"edges":4,"faces":3,"outcome":"valid","rank":4,"vertices":3,"volume":22902.95911398024}
+  expect match
+
+point r_8_nurbs
+  note NURBS twin of r_8: Round 8: 22902.959114, and 22902.51 by counting points. Past 6.712 no ball stands square to the edge at the bar's seam. The pin builds it from bce254529d.
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 8.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+  twin pin round-refused-on-a-seam verdict right=analytic
+  equivalence required both are the same solid, so the net owes the same round
+
+point r_10
+  note Round 10: 6709.740452, and 6709.57 by counting points; the largest ball is 10.05. The pin refuses it (docs/12 round-refused-short-of-the-largest-ball).
+  row PF7410
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 10.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect ahead
+
+point r_10_nurbs
+  note NURBS twin of r_10: Round 10: 6709.740452, and 6709.57 by counting points; the largest ball is 10.05. The pin refuses it (docs/12 round-refused-short-of-the-largest-ball).
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 10.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point r_10_1
+  note Round 10.1: no ball fits (the solid is 20.1 thick under the bar), so a refusal is right.
+  row PF7410
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 10.1
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+
+point r_10_1_nurbs
+  note NURBS twin of r_10_1: Round 10.1: no ball fits (the solid is 20.1 thick under the bar), so a refusal is right.
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 10.1
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match

@@ -54,7 +54,7 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, note_owed};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
-use scx_check::{Finding, Undecided};
+use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
     LocalCause, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
@@ -74,7 +74,7 @@ use scx_surface::{Procedural, SideMargins, Surface};
 use crate::breakthrough::Read;
 use crate::error::{
     NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, TopologyCause,
-    WallContact,
+    WallContact, something_left,
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
@@ -108,7 +108,10 @@ impl scx_brep::op::NoSkips for Offset {
 /// `body` with each face of `asks` offset by its distance away from the material (positive
 /// grows a solid there), joined by `join` (module docs).
 ///
-/// The work in the report is the replacement's intersections plus the reach's units.
+/// The work in the report is the replacement's intersections plus the reach's units. A face
+/// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`); the shells
+/// and thickens made of the same steps say nothing of it. An offset that leaves nothing is
+/// refused, read off the body it made whatever route made it (row `PF8394`).
 ///
 /// # Errors
 ///
@@ -127,6 +130,18 @@ impl scx_brep::op::NoSkips for Offset {
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`];
 /// - [`OffsetError::Local`] for the replacement's other refusals and defects.
 pub fn offset_faces(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let picked: Vec<_> = asks.iter().map(|a| a.0).collect();
+    let done = something_left(offset_unsaid(body, asks, join, cx)?)?;
+    Ok(done.say_used_up(body, &picked))
+}
+
+/// [`offset_faces`], the faces used up on the way stated in the report and not yet said.
+fn offset_unsaid(
     body: &Brep,
     asks: &[(FaceId, Length)],
     join: Join,
@@ -197,8 +212,10 @@ pub fn offset_faces(
         Err(e @ OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {
             match whole_inset(body, asks, join) {
                 Some(wall) => match crate::features::inset_by_features(body, wall, join, cx)? {
-                    Some(done) => {
+                    Some(mut done) => {
                         split = true;
+                        // the features' own solids are none of the body's to name
+                        done.report.closed.clear();
                         Ok(done)
                     }
                     None => Err(e),
@@ -334,7 +351,11 @@ pub(crate) fn offset_faces_by(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    offset_faces_as(body, asks, Offsetting::Faces, join, cx).map(|g| g.done)
+    let done = offset_faces_as(body, asks, Offsetting::Faces, join, cx)?.done;
+    // A boss on a face, its foot past the face's edge at the new place, stays whole (PF8548).
+    // The pin leaves it cut open.
+    let picked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
+    scx_local::without_cut_open(body, &picked, done, cx).map_err(OffsetError::of_move)
 }
 
 /// [`offset_faces_by`] for a body offset whole (the pin's shell or solid offset,
@@ -452,7 +473,7 @@ fn offset_faces_as(
             // Removal: decide the carry up front from the body's faces and the distances.
             Err(e) if !matches!(e, OffsetError::Stopped) => {
                 match crate::smooth::carry(body, asks, cx)? {
-                    Some(c) => gate(&c.body, cx).map(|()| {
+                    Some(c) => gate_as(&c.body, offsetting, cx).map(|()| {
                         cx.scratch.owe(Owed::ScxRetry, None);
                         Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))
                     }),
@@ -461,7 +482,7 @@ fn offset_faces_as(
             }
             made => made,
         },
-        Ok(Some(c)) if c.rest.is_empty() => gate(&c.body, cx)
+        Ok(Some(c)) if c.rest.is_empty() => gate_as(&c.body, offsetting, cx)
             .map(|()| Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))),
         Ok(Some(c)) => joined(&c.body, &c.rest, offsetting, join, cx).map(|g| {
             g.after(|done| Done::new(c.body, c.changes, Report::empty(c.work)).then(done))
@@ -546,7 +567,7 @@ fn joined(
             .filter(|&(f, _)| lens.cut.body.face(f).is_some())
             .collect();
         let made = joined(&lens.cut.body, &rest, offsetting, join, cx)?;
-        lens.inside(body, &made.done.body, cx)?;
+        lens.inside(body, &made.done, cx)?;
         return Ok(made.after(|done| lens.cut.kind().then(done)));
     }
     match join {
@@ -570,7 +591,7 @@ fn joined(
                 made => made,
             },
         },
-        Join::Round => crate::round::round(body, asks, cx).map(Gated::unpassed),
+        Join::Round => crate::round::round(body, asks, offsetting, cx).map(Gated::unpassed),
     }
 }
 
@@ -666,13 +687,36 @@ fn extend_resolved_gated(
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
     kinds(body, asks, rounds)?;
+    // Past the floor of a hole in a moved face, or the top of a boss on it, the floor or top goes
+    // along (rows `PF8476`, `PF8492`, `crate::planar::past_ends`). Chosen from the input: on a
+    // body of planes alone, and the winding route makes it.
+    if matches!(offsetting, Offsetting::Faces) && rounds.is_empty() {
+        let mut budget = cx.budget();
+        if let Some(with) = crate::planar::past_ends(body, asks, &mut budget, cx.stop)? {
+            let changes = OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                faces: asks.iter().map(|a| a.0).collect(),
+                cause: None,
+            });
+            return resolve(body, &with, changes, &mut budget, cx).map(Gated::unpassed);
+        }
+        cx.scratch.note_unreported(budget.used());
+    }
+    // Planar ends pushed in past a face they become flush with cut their own footprints, by the
+    // direct move's rule (row `PF7643`, `crate::direct::pull`), chosen by geometry before
+    // anything is built. It ends on its own gate.
+    if matches!(offsetting, Offsetting::Faces)
+        && rounds.is_empty()
+        && let Some(done) = crate::direct::pull::offset_past_flush(body, asks, cx)?
+    {
+        return Ok(Gated::passed(done.kind()));
+    }
     // A face beside a moved plane that closes on the way is taken out first, and the move made
     // on the body without it (row `PF875`, `crate::passes`).
     // Where every moved plane lands on a face that stays, the move is made there, the faces
     // joined (`crate::passes::landing`).
     match crate::passes::squeezed(body, asks, cx)? {
         Some(crate::passes::Squeezed::Landed(done)) => {
-            gate(&done.body, cx)?;
+            gate_as(&done.body, offsetting, cx)?;
             Ok(Gated::passed(done))
         }
         Some(crate::passes::Squeezed::Closed(pre)) => {
@@ -720,7 +764,7 @@ fn gated(
     if matches!(offsetting, Offsetting::Faces)
         && let Some(done) = swept(body, asks, cx)?
     {
-        gate(&done.body, cx)?;
+        gate_moved(&done.body, cx)?;
         return Ok(Gated::passed(done));
     }
     let mut budget = cx.budget();
@@ -744,7 +788,7 @@ fn gated(
             let since = scx_check::pairs_since(&done.body, body);
             match crate::breakthrough::read(body, asks, &done, &since, cx)? {
                 Read::Through(through) => {
-                    return crate::breakthrough::opened(body, asks, through, cx)
+                    return crate::breakthrough::opened(body, asks, &through, cx)
                         .map(Gated::unpassed);
                 }
                 Read::Clear(clear) => clear,
@@ -793,7 +837,7 @@ fn swept(
                 ReplaceRefusal::LoopsCross { .. } | ReplaceRefusal::LoopCrossesItself { .. },
             ),
         )) => Ok(None),
-        Err(e) => Err(OffsetError::Local(e)),
+        Err(e) => Err(OffsetError::of_move(e)),
     }
 }
 
@@ -1520,7 +1564,9 @@ fn resolve(
             gate(&brep, cx)?;
             let mut report = Report::empty(budget.used());
             report.warnings = warnings;
-            Ok(Done::new(brep, changes, report))
+            let mut done = Done::new(brep, changes, report);
+            done.report.closed = crate::used_up::closures(body, asks, &done);
+            Ok(done)
         }
         // The winding path's own refusal hides no more telling cause.
         Err(e) if changes(&e) && !changes(&refused) => Err(refused),
@@ -1676,8 +1722,36 @@ fn tangent_end_outside(
 
 /// The result's plane faces have loops that do not cross, and no two faces of the body pass
 /// through each other.
+///
+/// For a body made whole, a shell or a body offset whole. Where faces moved and the rest were kept
+/// [`gate_moved`] is asked.
 pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     gated_pairs(body, Asked::All, cx)
+}
+
+/// [`gate`] on a body some faces of which moved, the rest kept: a loop that lies within another
+/// or outside its face's outline is refused on every face ([`face_loops_hold`]), as a hole wholly
+/// past another leaves it (row PF8428).
+///
+/// Not asked of a body made whole. The hollow that is grown past does not arise there, and the
+/// loops of a shell's rim are the pairs' to settle, whose refusal the shell does not answer with
+/// another construction.
+pub(crate) fn gate_moved(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+    loops_hold(body, face_loops_hold, |_| Ok(()))?;
+    pairs_asked(body, Asked::All, cx)
+}
+
+/// The gate of a body made as `offsetting` says: [`gate_moved`] or [`gate`].
+pub(crate) fn gate_as(
+    body: &Brep,
+    offsetting: Offsetting<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    if matches!(offsetting, Offsetting::Faces) {
+        gate_moved(body, cx)
+    } else {
+        gate(body, cx)
+    }
 }
 
 /// [`gate`] on the faces' offset `body` of `input`, where a crossing the search finds between
@@ -1691,7 +1765,7 @@ pub(crate) fn gate_keeping_contacts(
     clear: BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    loops_hold(body, |_| Ok(()))?;
+    loops_hold(body, face_loops_hold, |_| Ok(()))?;
     let mut met = prior_pairs(body, || Ok(()))?;
     met.extend(clear);
     check_pairs(body, Asked::All, met, Some(input), cx)
@@ -1721,7 +1795,7 @@ pub(crate) fn gate_since(
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
     for f in scx_check::faces_since(body, input) {
-        match plane_loops_hold(body, f) {
+        match face_loops_hold(body, f) {
             Loops::Undecided => {}
             read => loop_verdict(f, &read)?,
         }
@@ -1736,6 +1810,7 @@ pub(crate) fn gate_since(
         .collect();
     let (crossing, open) = crossings(body, Asked::Of(&pairs), BTreeSet::new(), Some(input), cx)?;
     faces_verdict(&crossing, &[])?;
+    cavities_hold(body, cx)?;
     owe_open(&open, body, cx);
     Ok(())
 }
@@ -1758,11 +1833,11 @@ pub(crate) fn pairs_cross(
     }
     let (crossing, open) = crossings(body, Asked::Of(&pairs), BTreeSet::new(), Some(input), cx)?;
     if let Some(through) = crossing.iter().find_map(|f| match f {
-        Finding::FacesCross { a, b, .. } => Some([*a, *b]),
+        Finding::FacesCross { a, b, .. } => Some(vec![*a, *b]),
         _ => None,
     }) {
         for f in scx_check::faces_since(body, input) {
-            if let read @ Loops::Touch(_) = plane_loops_hold(body, f) {
+            if let read @ Loops::Touch(_) = face_loops_hold(body, f) {
                 loop_verdict(f, &read)?;
             }
         }
@@ -1799,7 +1874,9 @@ fn owe_open(open: &[Undecided], body: &mut Brep, cx: &mut Cx<'_>) {
 /// [`gate`] on a body whose faces `kept` are carried over unchanged (surface and loops) from
 /// an input already known to have no two faces passing through each other: every face's loops
 /// are read, but a pair of two kept faces is not asked whether it crosses, since neither
-/// changed (row `PF1445`: a shell's outer faces are its input's). Nor is a pair of two faces
+/// changed (row `PF1445`: a shell's outer faces are its input's). A face proved a part of one of
+/// the input's (row `PF7708`: an inward shell's rim, `shell::part_of_its_face`) is kept too:
+/// it passes through no face that one does not. Nor is a pair of two faces
 /// of `copied`, each the same by identity as a face of another body that passed [`gate`]
 /// whole (row `PF2337`: a shell's cavity faces copied from its gated offset, `shell::unchanged`).
 /// `copied` is asked for only once every face's loops hold, so a body the loops refuse pays
@@ -1810,7 +1887,7 @@ pub(crate) fn gate_new(
     copied: impl FnOnce() -> BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    loops_hold(body, |_| Ok(()))?;
+    loops_hold(body, plane_loops_hold, |_| Ok(()))?;
     let copied = copied();
     pairs_asked(body, Asked::New(kept, &copied), cx)
 }
@@ -1843,7 +1920,7 @@ enum Asked<'a> {
 
 /// [`gate`], asking the pairs `asked` names.
 fn gated_pairs(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    loops_hold(body, |_| Ok(()))?;
+    loops_hold(body, plane_loops_hold, |_| Ok(()))?;
     pairs_asked(body, asked, cx)
 }
 
@@ -1861,7 +1938,7 @@ pub(crate) fn gate_in(
         cx.scratch.note_charged(units);
         budget.charge(units).map_err(|_| OffsetError::Exhausted)
     };
-    loops_hold(body, |face| {
+    loops_hold(body, face_loops_hold, |face| {
         charge(1)?;
         if matches!(face.surface(), Surface::Plane(_)) {
             for ring in face.loops() {
@@ -1874,14 +1951,16 @@ pub(crate) fn gate_in(
     cx.metered(budget, |cx| check_pairs(body, Asked::All, met, None, cx))
 }
 
-/// [`gate`]'s first half: every plane face's loops hold.
+/// The gates' first half: every face's loops hold, as `read` reads them ([`plane_loops_hold`]
+/// or [`face_loops_hold`]).
 fn loops_hold(
     body: &Brep,
+    read: impl Fn(&Brep, FaceId) -> Loops,
     mut visit: impl FnMut(Face<'_>) -> Result<(), OffsetError>,
 ) -> Result<(), OffsetError> {
     for face in body.faces() {
         visit(face)?;
-        loop_verdict(face.id(), &plane_loops_hold(body, face.id()))?;
+        loop_verdict(face.id(), &read(body, face.id()))?;
     }
     Ok(())
 }
@@ -1917,7 +1996,8 @@ fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), Off
 }
 
 /// [`pairs_asked`] on the pairs `met` leaves to ask, a crossing found between two faces read
-/// against the contacts `input` records where it is given ([`contact_kept`]).
+/// against the contacts `input` records where it is given ([`contact_kept`]); then the closed
+/// cavities ([`cavities_hold`]).
 fn check_pairs(
     body: &Brep,
     asked: Asked<'_>,
@@ -1926,7 +2006,26 @@ fn check_pairs(
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
     let (crossing, undecided) = crossings(body, asked, met, input, cx)?;
-    faces_verdict(&crossing, &undecided)
+    faces_verdict(&crossing, &undecided)?;
+    cavities_hold(body, cx)
+}
+
+/// Every closed cavity of `body` stands in its material ([`crate::breakthrough::cavities_stand`],
+/// row PF8428). One a moved face went wholly past is a change of topology that no pair of faces
+/// shows; one whose place is not settled is refused as one.
+fn cavities_hold(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+    let shell = match crate::breakthrough::cavities_stand(body, cx)? {
+        Placed::Well => return Ok(()),
+        Placed::Wrong(s) | Placed::Open(s) => s,
+    };
+    Err(OffsetError::Unsupported(
+        OffsetUnsupported::TopologyChanges {
+            faces: crate::breakthrough::face_of(body, shell)
+                .into_iter()
+                .collect(),
+            cause: None,
+        },
+    ))
 }
 
 /// What the search of [`check_pairs`]'s pairs finds: the crossings, less the contacts `input`
@@ -2345,7 +2444,7 @@ fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), Offset
 /// about 200 s each). Chosen from the body's records before anything is asked.
 fn met_at_stations(basis: Basis) -> bool {
     matches!(
-        basis,
+        basis.lead(),
         Basis::Sampled {
             owed: Owed::CreaseStations
         }
@@ -2368,7 +2467,7 @@ fn met_at_stations(basis: Basis) -> bool {
 // the op (about 1 s each) once the section was cut in closed form.
 fn met_in_closed_form(basis: Basis) -> bool {
     matches!(
-        basis,
+        basis.lead(),
         Basis::Decided {
             owed: Owed::ScrewCylinderSampled
         }
@@ -2401,7 +2500,7 @@ fn prior_pairs(
     Ok(met)
 }
 
-/// What the planar read makes of a face's loops ([`plane_loops_hold`]).
+/// What the planar read makes of a face's loops ([`face_loops_hold`]).
 enum Loops {
     /// They make a region, or the face is left to the full check.
     Hold,
@@ -2409,10 +2508,33 @@ enum Loops {
     /// vertices they share, or run along one another: the pin's `walls_touch`
     /// (`cut_at_crossings_refusing_touch`, solidcore#1442).
     Touch(WallContact),
-    /// They cross.
+    /// They cross, or lie one within the other or outside the outline.
     Fail,
     /// The certified arithmetic cannot settle the region.
     Undecided,
+}
+
+/// [`plane_loops_hold`], and a curved face, or a plane one with another edge than a line or an
+/// arc, is asked whether a loop is proved to lie within another hole or outside the outline
+/// ([`scx_check::loops_unnested`]). Loops that cross there belong to walls that do, which the
+/// pairs find.
+fn face_loops_hold(body: &Brep, f: FaceId) -> Loops {
+    let read = body.face(f).map(|face| (face, in_plane(face).is_some()));
+    match read {
+        Some((_, true)) => plane_loops_hold(body, f),
+        Some((face, false)) if scx_check::loops_unnested(face) => Loops::Fail,
+        _ => Loops::Hold,
+    }
+}
+
+/// The loops of a face on a plane in the plane's own coordinates, where every edge is a line or
+/// an arc.
+fn in_plane(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
+    let Surface::Plane(pl) = face.surface() else {
+        return None;
+    };
+    let fr = pl.frame();
+    plane_loops(face, fr.origin(), fr.x().as_vec(), fr.y().as_vec())
 }
 
 /// Whether the loops of face `f`, if it lies on a plane, make a region in the plane's own
@@ -2422,14 +2544,7 @@ enum Loops {
 /// replacement judges them ([`touching_loops_hold`]). Loops that touch anywhere else bound
 /// no face there, as the pin refuses them, by how they meet ([`contact_of`]).
 fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
-    let Some(face) = body.face(f) else {
-        return Loops::Hold;
-    };
-    let Surface::Plane(pl) = face.surface() else {
-        return Loops::Hold;
-    };
-    let fr = pl.frame();
-    let Some(loops) = plane_loops(face, fr.origin(), fr.x().as_vec(), fr.y().as_vec()) else {
+    let Some(loops) = body.face(f).and_then(in_plane) else {
         return Loops::Hold;
     };
     if loops.is_empty() {
@@ -2451,9 +2566,7 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
         _ => Loops::Fail,
     };
     // Read again (the region took them): only a face refused comes here.
-    let Some((outer, loops)) =
-        plane_loops(face, fr.origin(), fr.x().as_vec(), fr.y().as_vec()).map(segs)
-    else {
+    let Some((outer, loops)) = body.face(f).and_then(in_plane).map(segs) else {
         return Loops::Fail;
     };
     // A touch is named before any crossing, as the pin refuses it before cutting at them.

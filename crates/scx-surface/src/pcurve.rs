@@ -931,13 +931,7 @@ pub fn pcurve_standing(
     {
         return Ok((pc, fit));
     }
-    for (i, (&t, &p)) in ts.iter().zip(&points).enumerate() {
-        let miss = distance(surface, p).ok_or(no_form)?;
-        // NaN refuses (07 §6 rule 5).
-        if miss.is_nan() || miss > tol {
-            return Err(worst_miss(surface, &ts, &points, i, t, miss));
-        }
-    }
+    stands_within(curve, surface, over, (&ts, &points), tol)?;
     // A circle beside a sphere's meridian and not proved within the tolerance of it (cut
     // 9.9e-6 beside the pole of a ball of radius 10, within `NEAR` of the meridian's centre)
     // is not that meridian: it goes past the pole, and its form is the chart's (PF6288).
@@ -952,6 +946,75 @@ pub fn pcurve_standing(
     };
     let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
     Ok((pc, fit))
+}
+
+/// That `curve` over `over` stands within `tol` of `surface` at the samples `ts` (`points` the
+/// curve's there), and a circle or an ellipse over a plane also at the computed crests between
+/// them ([`conic_crest`]), allowing the rounding of reading them there. A pass is no gap
+/// certificate.
+///
+/// # Errors
+///
+/// [`PcurveError::NotOnSurface`] at the farthest place read, and [`PcurveError::NoClosedForm`]
+/// for a point with no distance.
+fn stands_within(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    (ts, points): (&[f64; SAMPLES], &[Point3; SAMPLES]),
+    tol: f64,
+) -> Result<(), PcurveError> {
+    let crest = match surface {
+        Surface::Plane(plane) => conic_crest(curve, plane, over),
+        _ => None,
+    };
+    for (i, (&t, &p)) in ts.iter().zip(points).enumerate() {
+        let miss = distance(surface, p).ok_or_else(|| PcurveError::NoClosedForm {
+            curve: CurveKind::of(curve),
+            surface: SurfaceKind::of(surface),
+        })?;
+        // NaN refuses (07 §6 rule 5).
+        if miss.is_nan() || miss > tol {
+            return Err(match (crest, worst_miss(surface, ts, points, i, t, miss)) {
+                (Some((at, most)), PcurveError::NotOnSurface { miss, .. }) if most > miss => {
+                    PcurveError::NotOnSurface { at, miss: most }
+                }
+                (_, e) => e,
+            });
+        }
+    }
+    match crest {
+        // past the rounding of the reading: a gap recorded at its crest reads within it
+        Some((at, miss)) if miss > tol + lift_rounding(curve, surface, points) => {
+            Err(PcurveError::NotOnSurface { at, miss })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Where, inside `over`, the circle or the ellipse `curve` stands farthest from `plane`, and how
+/// far; `None` for another curve, or where its height over the plane has no turning point in `over`
+/// (it is then farthest at an end, which the samples hold).
+///
+/// The height is `h + A cos t + B sin t`, which turns at `atan2(B, A)` and every half turn from it.
+/// Read only at even samples, a rod's rim leaning over another's end passed at the resolution where
+/// it stood `1.004` of it off between two of them, and nothing recorded the distance (PF8346).
+fn conic_crest(curve: &Curve, plane: &Plane, over: Extent1d) -> Option<(f64, f64)> {
+    let centre = match curve {
+        Curve::Circle(c) => c.frame().origin(),
+        Curve::Ellipse(c) => c.frame().origin(),
+        _ => return None,
+    };
+    let (o, z) = (plane.frame().origin(), *plane.frame().z());
+    let rise = |t: f64| (curve.point(t) - centre).dot(z);
+    let turn = fmath::atan2(rise(FRAC_PI_2), rise(0.0));
+    let first = ((over.min() - turn) / PI).ceil();
+    // an interval of one turn holds two of them, or three with both its ends
+    (0..3)
+        .map(|k| turn + PI * (first + f64::from(k)))
+        .filter(|&t| over.min() < t && t < over.max())
+        .map(|t| (t, (curve.point(t) - o).dot(z).abs()))
+        .max_by(|p, q| p.1.total_cmp(&q.1))
 }
 
 /// Whether `curve` is a circle [`closed_form`] would take for a meridian of the sphere
@@ -1740,13 +1803,8 @@ fn projection(
     };
     let ts = samples(over);
     let points = ts.map(|t| curve.point(t));
-    for (i, (&t, &p)) in ts.iter().zip(&points).enumerate() {
-        let miss = distance(surface, p).ok_or(no_form)?;
-        // NaN refuses (07 §6 rule 5); `within` NaN gives `reach` the tolerance.
-        if miss.is_nan() || miss > reach {
-            return Err(worst_miss(surface, &ts, &points, i, t, miss));
-        }
-    }
+    // `within` NaN gives `reach` the tolerance.
+    stands_within(curve, surface, over, (&ts, &points), reach)?;
     let mut feet = [Point3::ORIGIN; SAMPLES];
     for (f, &p) in feet.iter_mut().zip(&points) {
         *f = nearest(surface, p).ok_or(no_form)?;
@@ -4575,6 +4633,40 @@ mod tests {
         assert!((at - FRAC_PI_2).abs() <= 1e-15, "{at}");
         let top = c.point(FRAC_PI_2).z.abs();
         assert!((miss - top).abs() <= 1e-15, "{miss} against {top}");
+    }
+
+    /// PF8346: a rim leaning over a plane by `lean`, its crest midway between two samples
+    /// `PI / 8` apart, stands `lean` times its radius off there and `cos(PI / 16)` of that at the
+    /// samples. A tolerance between the two refuses it, at the crest and by its height; one
+    /// past the crest takes it, and so does any that holds a stretch without the crest.
+    #[test]
+    fn a_conic_over_a_plane_is_read_at_its_crest() {
+        let (r, lean) = (3.0, 1e-5);
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let tilted = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -lean, 1.0), Vec3::X).unwrap();
+        let circle = Curve::Circle(Circle::new(tilted, mm(r), Sense::Forward).unwrap());
+        let oval = Curve::Ellipse(Ellipse::new(tilted, mm(5.0), mm(r), Sense::Forward).unwrap());
+        // samples at odd sixteenths of pi: the crest, at pi / 2, halfway between two
+        let round = span(PI / 16.0, PI / 16.0 + PI);
+        for c in [&circle, &oval] {
+            let read = |over, tol| pcurve_of(c, &plane, over, res(tol));
+            for tol in [0.985 * r * lean, 0.999 * r * lean] {
+                let got = read(round, tol);
+                let Err(PcurveError::NotOnSurface { at, miss }) = got else {
+                    panic!("{got:?}")
+                };
+                assert!((at - FRAC_PI_2).abs() <= 1e-9, "{at}");
+                assert!((miss - r * lean).abs() <= 1e-9 * r * lean, "{miss}");
+                let near = pcurve_of_projection(c, &plane, round, res(1e-7), mm(tol));
+                assert!(
+                    matches!(near, Err(PcurveError::NotOnSurface { .. })),
+                    "{near:?}"
+                );
+            }
+            assert!(read(round, 1.001 * r * lean).is_ok());
+            // to pi / 3 it climbs to `sin(pi / 3)` of the crest, at its end
+            assert!(read(span(0.0, PI / 3.0), 0.87 * r * lean).is_ok());
+        }
     }
 
     /// Lines, circles, ellipses and a rational NURBS curve in a plane give the same kinds.

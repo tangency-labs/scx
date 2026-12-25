@@ -39,6 +39,7 @@ use scx_check::{Class, Scope, Undecided, Why, check};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -412,14 +413,28 @@ fn slot_split_at_an_arc(proofs: Proofs) {
 /// the band's volume and centroid, its face count, and the sleeve's volume. Both bodies are
 /// sound and the cut band is one solid of one shell.
 fn round_pocket(proofs: Proofs, z_lo: f64, z_hi: f64, chamfer: f64) -> (f64, Point3, usize, f64) {
-    let tag = format!("z {z_lo}..{z_hi} chamfer {chamfer}");
+    drawn_pocket(proofs, z_lo, z_hi, chamfer, &[0.0, PI])
+}
+
+/// [`round_pocket`] with its outline drawn as arcs that meet at the angles `at`: the same circle.
+fn drawn_pocket(
+    proofs: Proofs,
+    z_lo: f64,
+    z_hi: f64,
+    chamfer: f64,
+    at: &[f64],
+) -> (f64, Point3, usize, f64) {
+    let tag = format!("z {z_lo}..{z_hi} chamfer {chamfer} arcs {at:?}");
     let (c, r) = (Point2::new(0.0, ZC), RADIUS);
-    let (e, w) = (Point2::new(r, ZC), Point2::new(-r, ZC));
+    let on = |a: f64| {
+        let (sin, cos) = fmath::sin_cos(a);
+        Point2::new(r * cos, ZC + r * sin)
+    };
+    let next = at.iter().skip(1).chain(at.first());
+    let arcs = at.iter().zip(next);
     let region = Region::new(
-        vec![
-            Segment::arc(c, e, w, Sense::Forward),
-            Segment::arc(c, w, e, Sense::Forward),
-        ],
+        arcs.map(|(&a, &b)| Segment::arc(c, on(a), on(b), Sense::Forward))
+            .collect(),
         vec![],
         Document::default().resolution(),
     )
@@ -481,6 +496,18 @@ fn a_band_whose_ends_touch_a_full_depth_chamfered_round_pocket_is_cut() {
 fn a_wider_band_keeps_the_same_full_depth_chamfered_round_pocket() {
     let (band, c, _, sleeve) = round_pocket(Proofs::Prove, 14.5, 15.5, POCKET);
     holds_the_pocket("wide", band, sleeve, c);
+}
+
+/// Row PF8010: the same pocket with its outline's arcs meeting a hundredth of a radian off the
+/// middle height, so that nothing is even about the rim's lowest and highest points. Before, the
+/// wall was split 7.3e-3 beside the chamfer's touch with the rim, and the cut refused (`LoopSense`).
+/// With the net proved in longer spans the rail and the rim are read as one line over a
+/// stretch about the touch, and the wall is left whole.
+#[test]
+fn a_full_depth_chamfered_round_pocket_drawn_from_beside_its_middle_is_cut() {
+    let at = [0.01, 3.15];
+    let (band, c, _, sleeve) = drawn_pocket(Proofs::Prove, 14.5, 15.5, POCKET, &at);
+    holds_the_pocket(&format!("arcs {at:?}"), band, sleeve, c);
 }
 
 /// The same with every body built under [`Proofs::Sample`], and held to the same. Its sleeve

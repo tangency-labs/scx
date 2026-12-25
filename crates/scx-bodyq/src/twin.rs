@@ -24,6 +24,10 @@
 //! the loops past the cut off the image (PF4789: a cone's full turn ending past its domain,
 //! a pipe's face whose loops sit either side of the seam).
 //!
+//! The uv box encloses the loops, so where a face ends at a joint of its surface's net the box
+//! passes the joint by a rounding; the image keeps no span of that rounding
+//! ([`Surface::to_nurbs_about`], PF7771), within the face's accuracy and the body's resolution.
+//!
 //! **What stays.** A NURBS face stays (it is its own image); a procedural surface with no
 //! exact net (a sweep: [`ProceduralError::Inexact`](scx_surface::ProceduralError)) stays and
 //! is listed as kept with the reason; so does a face with no bounded uv box, and every face
@@ -124,7 +128,11 @@ pub fn nurbs_twin(body: &Brep, keep: &[FaceId]) -> Result<Twin, TwinError> {
             kept.push((id, Kept::NoBox));
             continue;
         };
-        match s.to_nurbs(&over) {
+        // the face's own reach, and how far its image may lie from it
+        let held = f.uv_extent().unwrap_or(over);
+        let zone = body.resolution().zone().mm();
+        let within = f.accuracy().map_or(zone, |a| a.length().mm().min(zone));
+        match s.to_nurbs_about(&over, &held, within) {
             Ok(n) => {
                 // The kind took the box, so it is at most one turn past by a rounding. Where
                 // it goes all round, the image is taken again over the whole turn, which

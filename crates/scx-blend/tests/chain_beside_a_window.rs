@@ -10,10 +10,17 @@
 //! made; where they overlap, by 0.004 or by only 0.0008, the call is refused.
 //!
 //! The volumes are worked out by hand and by quadrature, with no kernel output: the part
-//! without the window 4962.01269; the window 0.1; the chain's chamfer 0.44378, the material
-//! beyond the chord between the feet, its offset `0.4 tan(36.306 deg)` off the wall and off
-//! the slope, the round and the groove in turn, integrated on a 0.005 grid; the window's
-//! chamfer `0.4^2 / 2 * 0.2 = 0.016`. The whole is within 0.003.
+//! without the window 4962.01269; the window 0.1; the window's chamfer `0.4^2 / 2 * 0.2 =
+//! 0.016`; and what the chain's chamfer takes ([`REMOVED`]), each foot at its distance along its
+//! face in the plane square to the edge (rulings D59, D70 = B, row `PF1992`), the ends cut by the
+//! planes of the slot's back face and the block's front: each section's boundary in closed form,
+//! swept along the edge, the quadrature's error 2e-11 or less. The pin's chamfer is of one offset
+//! off both walls all along the chain, 0.44378 at 0.4, its feet off 0.4 where the walls' angle
+//! changes.
+//!
+//! By the distances the bands of two of the pin's four overlapping windows are apart: the chain's
+//! foot passes 0.0018 over the bevel at 1.75/5.1 and 0.0053 at 1.8/5.05; at 1.9/4.98 and
+//! 1.95/4.95 it stands 0.013 and 0.029 inside it.
 
 #![allow(
     clippy::unwrap_used,
@@ -34,13 +41,25 @@ use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
+
+/// What the chain's chamfer `d` and the window's take together: `(d, removed)`.
+const REMOVED: [(f64, f64); 6] = [
+    (0.2274, 0.094_124_185),
+    (0.2312, 0.097_283_180),
+    (0.25, 0.113_672_240),
+    (0.3, 0.163_400_680),
+    (0.35, 0.222_017_538),
+    (0.4, 0.289_476_905),
+];
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -214,6 +233,27 @@ fn chamfered_in(
     d: f64,
     order: [usize; 4],
 ) -> Result<Brep, InsertError> {
+    chamfered_under(b, (s, top), d, order, Proofs::Prove)
+}
+
+/// `out` is `b` less the two chamfers of `d`: one solid whose lost volume is [`REMOVED`]'s, to
+/// the resolution over the chamfers' area (under 4 for the lengths here, 5 along the chain by a
+/// width under 0.7).
+fn takes_off(b: &Brep, out: &Brep, d: f64, what: &str) {
+    assert_eq!(class(out), Class::Solid, "{what}");
+    let (_, want) = REMOVED.iter().find(|r| r.0 == d).unwrap();
+    let removed = vol(b) - vol(out);
+    assert!((removed - want).abs() < 4e-5, "{what}: {removed}, {want}");
+}
+
+/// [`chamfered_in`] under `proofs`.
+fn chamfered_under(
+    b: &Brep,
+    (s, top): (f64, f64),
+    d: f64,
+    order: [usize; 4],
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
     let (a, _) = wall();
     let on = |t: f64| [BACK[0] + a[0] * t, BACK[1] + a[1] * t, top];
     // the chain's links: with the slope, with the round and with the groove
@@ -236,7 +276,14 @@ fn chamfered_in(
         turn: TurnChoice::Mitre,
         ..BlendOptions::default()
     };
-    with_cx(|cx| blend_with(b, &[ask], &opts, cx)).map(|x| x.done.body)
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &[ask], &opts, &mut cx).map(|x| x.done.body)
 }
 
 /// The four edges in every order. The planner walks a chain the way its first given link is
@@ -247,19 +294,41 @@ fn chamfered_in(
 /// link is read at its first station only). The answer is the same.
 #[test]
 fn a_chain_and_a_window_whose_bands_are_apart_are_chamfered_together_in_any_order() {
-    for (s, top) in [(1.65, 5.1), (1.85, 4.95)] {
+    for (s, top) in [(1.65, 5.1), (1.85, 4.95), (1.75, 5.1), (1.8, 5.05)] {
         let b = part(s, top);
         let sharp = vol(&b);
         assert!((sharp - 4961.91269).abs() < 1e-4, "{sharp}");
         for order in orders() {
             let out = chamfered_in(&b, s, top, 0.4, order).unwrap();
-            assert_eq!(class(&out), Class::Solid, "{s} {order:?}");
-            let v = vol(&out);
-            assert!((v - 4961.45291).abs() < 0.003, "{s} {top} {order:?}: {v}");
+            takes_off(&b, &out, 0.4, &format!("{s} {top} {order:?}"));
             // the blend's faces: the chain's in three, cut where its foot rolls over the
-            // wall's seams (row PF2260), and one at the window; the pin's answer has as many
-            // (27 faces, the 18823 s1p65-top5p1 and s1p85-top4p95 d0p4 cases)
-            assert_eq!(out.faces().count(), b.faces().count() + 4, "{order:?}");
+            // wall's seams (row PF2260), and one at the window, as many as the pin's answer (27
+            // faces, the 18823 s1p65-top5p1 and s1p85-top4p95 d0p4 cases); and one more at each
+            // joint of the chain the chamfer turns at ([`turns`])
+            let most = Document::default().resolution().approx().mm();
+            let turned = turns(0.4).iter().filter(|&&t| t > most).count();
+            let want = b.faces().count() + 4 + turned;
+            assert_eq!(out.faces().count(), want, "{order:?}");
+        }
+        let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        for (body, on) in [(&b, "analytic"), (&nets, "nets")] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("{s} {top} {on} {proofs:?}");
+                let out = chamfered_under(body, (s, top), 0.4, [0, 1, 2, 3], proofs);
+                // the two windows whose bands stand within 0.0072 of the chain's: the window's
+                // chamfer, between flat walls written as nets, runs past its end face there and
+                // is not cut by it (its rail's crossing is proved on a net for a round only)
+                if on == "nets" && [(1.75, 5.1), (1.8, 5.05)].contains(&(s, top)) {
+                    assert!(
+                        matches!(out, Err(InsertError::Unrolled { .. })),
+                        "{what}: {:?}",
+                        out.map(|b| vol(&b))
+                    );
+                    continue;
+                }
+                let out = out.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                takes_off(body, &out, 0.4, &what);
+            }
         }
     }
 }
@@ -270,7 +339,7 @@ fn a_chain_and_a_window_whose_bands_are_apart_are_chamfered_together_in_any_orde
 /// corner of it, as the pin refuses them ("no room", `NoRoomReason::BandsOverlap`).
 #[test]
 fn a_chain_and_a_window_whose_bands_overlap_are_refused_as_crossing_bands() {
-    for (s, top) in [(1.75, 5.1), (1.8, 5.05), (1.9, 4.98), (1.95, 4.95)] {
+    for (s, top) in [(1.9, 4.98), (1.95, 4.95)] {
         let b = part(s, top);
         let (a, _) = wall();
         let on = |t: f64| [BACK[0] + a[0] * t, BACK[1] + a[1] * t, top];
@@ -296,26 +365,21 @@ fn a_chain_and_a_window_whose_bands_overlap_are_refused_as_crossing_bands() {
 /// The pin's engine test `a_chamfer_whose_band_overlaps_a_chain_chamfer_is_refused_naming_a_size_that_builds`
 /// (row `TG60`): the four overlapping windows ask 0.4, which the pin refuses as too large,
 /// "the largest distance that fits is" `named`, with 0.35 < `named` < 0.4, and `named` builds.
-/// The windows' bands overlap by about 0.01, 3e-4, 0.016 and 0.029 on the wall at 0.4, so a
-/// smaller distance clears them. The truth here is the geometry: 0.35 builds, with the
-/// volume the two chamfers remove apart (the chain's 0.44378 at 0.4 grows with the square of
-/// the distance, so it is not checked; the sharp part's volume less the window's bevel stays
-/// below the part's), and where scx names a size it must build and a little more must not.
+/// By the distances (row `PF1992`) the last two windows' bands overlap at 0.4, so a smaller
+/// distance clears them: 0.35 builds beside each of the four, taking off [`REMOVED`]'s volume,
+/// and where scx names a size it must build and a little more must not.
 #[test]
 fn a_chamfer_whose_band_overlaps_a_chain_chamfer_builds_a_little_smaller() {
     for (s, top) in [(1.75, 5.1), (1.8, 5.05), (1.9, 4.98), (1.95, 4.95)] {
         let b = part(s, top);
-        let sharp = vol(&b);
         for order in orders() {
             let out = chamfered_in(&b, s, top, 0.35, order)
                 .unwrap_or_else(|e| panic!("{s} {top} {order:?}: 0.35: {e:?}"));
             assert_eq!(class(&out), Class::Solid, "{s} {top} {order:?}");
-            let removed = sharp - vol(&out);
-            // between nothing and what 0.4 takes at both bands (0.44378 + 0.016)
-            assert!(
-                removed > 0.0 && removed < 0.44378 + 0.016,
-                "{s} {top} {order:?}: {removed}"
-            );
+            takes_off(&b, &out, 0.35, &format!("{s} {top} {order:?}"));
+        }
+        if s < 1.85 {
+            continue;
         }
         let e = chamfered_in(&b, s, top, 0.4, [0, 1, 2, 3]).unwrap_err();
         // the pin names the size; where scx does, it builds and a little more is refused
@@ -408,17 +472,27 @@ fn the_chain_s_sheet_is_one_lamina_of_a_piece_per_pair_of_supports() {
             .unwrap()
             .expect("the sheet");
     let faces = sheet.faces();
-    // one piece on each of the round's and the groove's links, three on the slope's: run on
-    // past the slope, its foot rolls onto the round and the groove across their seams, each
-    // piece on its own support beside the wall, each net certified within the tolerance
+    // a piece per support its foot stands on beside the wall: the groove's link has one, the
+    // round's two (from the groove across its seam) and the slope's two, each net within the
+    // tolerance
     assert_eq!(faces.len(), 5);
-    let slope: Vec<_> = faces.iter().filter(|f| f.edge() == edges[0]).collect();
-    assert_eq!(slope.len(), 3);
-    for w in slope.windows(2) {
+    let of = |e| -> Vec<_> { faces.iter().filter(|f| f.edge() == e).collect() };
+    let [slope, round, groove] = [of(edges[0]), of(edges[1]), of(edges[2])];
+    assert_eq!([slope.len(), round.len(), groove.len()], [2, 2, 1]);
+    for w in [&slope, &round] {
         assert_eq!(w[0].over()[1], w[1].over()[0]);
         assert_eq!(w[0].supports()[1], w[1].supports()[1]);
         assert_ne!(w[0].supports()[0], w[1].supports()[0]);
     }
+    // the slope is a right triangle, the link its hypotenuse from the corner `p`: 0.4 square to it,
+    // the foot is off the slope, on the round, until 0.4 by the ratio of its legs from `p`
+    let legs = [
+        std::f64::consts::SQRT_2 * (10.0 + p[1]),
+        2.579_351_123 - p[0],
+    ];
+    let onto = slope[0].over()[1] - slope[0].over()[0];
+    let want = 0.4 * legs[0] / legs[1];
+    assert!((onto - want).abs() < 1e-5, "{onto} {want}");
     for f in faces {
         assert!(f.bound() <= tol.mm(), "{}", f.bound());
     }
@@ -481,10 +555,10 @@ fn the_chain_s_sheet_keeps_its_pieces_inside_the_part() {
         scx_bodyq::classify_point(&b, p, &mut Budget::unlimited(), &Stop::new()).unwrap()
     };
     let solid = |c: &scx_bodyq::PointClass| matches!(c, scx_bodyq::PointClass::In(r) if *r != scx_brep::RegionId::OUTSIDE);
-    // the run past the chain's ends leaves the part: some piece of the sheet is outside it
+    // the run past the chain's ends leaves the part: some corner of the sheet is outside it
     let lamina = sheet.body();
-    assert!(lamina.faces().any(|f| {
-        let c = class(f.inner_point().unwrap());
+    assert!(lamina.vertices().any(|v| {
+        let c = class(v.point());
         matches!(c, scx_bodyq::PointClass::In(r) if r == scx_brep::RegionId::OUTSIDE)
     }));
     // what is kept is a lamina, every face of it inside the part: the piece run past the
@@ -705,6 +779,125 @@ fn across_seams_the_chain_is_planned_whole() {
     }
 }
 
+/// The groove's circle of radius 3, the round's of radius 1 and the slope in the section square to
+/// all three, by arc length `along` from the joint of the first two: the point, as `[x, off]` with
+/// `off` out of the slope, and the direction there. The slope starts at [`round_length`].
+fn profile(along: f64) -> ([f64; 2], [f64; 2]) {
+    let x = (16.0_f64 - 3.5 * 3.5).sqrt();
+    if along <= 0.0 {
+        let (sin, cos) = fmath::sin_cos(fmath::atan2(-3.5, x) + along / 3.0);
+        ([3.0 * cos, 2.5 + 3.0 * sin], [-sin, cos])
+    } else if along <= round_length() {
+        let (sin, cos) = fmath::sin_cos(fmath::atan2(3.5, -x) - along);
+        ([x + cos, -1.0 + sin], [sin, -cos])
+    } else {
+        ([x + along - round_length(), 0.0], [1.0, 0.0])
+    }
+}
+
+/// The arc length of the round between the groove and the slope.
+fn round_length() -> f64 {
+    fmath::atan2(3.5, -(16.0_f64 - 3.5 * 3.5).sqrt()) - std::f64::consts::FRAC_PI_2
+}
+
+/// How far the chain's chamfer `d` opens at its two joints, groove to round and round to slope:
+/// the most its normal turns from one side of the joint to the other, over the width there, times
+/// that width. The edge's bend jumps at a joint, and with it how fast the section square to the
+/// edge turns, so the foot on the curved faces sets off in another direction. Each foot stands its
+/// distance along the faces in the section's plane, that length integrated face by face.
+fn turns(d: f64) -> [f64; 2] {
+    let h = 0.5_f64.sqrt();
+    // a direction of the profile's plane, and the direction the three faces run in
+    let flat = |t: [f64; 2]| Vec3::new(t[0], -h * t[1], h * t[1]);
+    let run = Vec3::new(0.0, h, h);
+    let (a, _) = wall();
+    let normal = Vec3::new(a[1], -a[0], 0.0);
+    let start = Vec3::new(BACK[0], BACK[1], 0.0);
+    let feet = |along: f64| -> [Vec3; 2] {
+        let (c, t) = profile(along);
+        let q = flat(c) + Vec3::new(0.0, -10.0, 5.0);
+        let p = q - run * (normal.dot(q - start) / normal.dot(run));
+        let slope = flat(t);
+        let edge = slope - run * (normal.dot(slope) / normal.dot(run));
+        let edge = edge * (1.0 / edge.length());
+        // the section square to the edge: its point on the faces at `at`, and its length's rate
+        let on = |at: f64| {
+            let q = flat(profile(at).0) + Vec3::new(0.0, -10.0, 5.0);
+            q - run * ((q - p).dot(edge) / run.dot(edge))
+        };
+        let rate = |at: f64| {
+            let q = flat(profile(at).1);
+            (q * run.dot(edge) - run * q.dot(edge)).length() / run.dot(edge).abs()
+        };
+        // Simpson's rule on each of the three faces the section runs over
+        let length = |to: f64| {
+            let mut cuts = vec![along, to];
+            let (lo, hi) = (along.min(to), along.max(to));
+            cuts.extend(
+                [0.0, round_length()]
+                    .into_iter()
+                    .filter(|&c| c > lo && c < hi),
+            );
+            cuts.sort_by(f64::total_cmp);
+            let part = |a: f64, b: f64| {
+                let h = (b - a) / 40.0;
+                let sum = (0..=40).map(|k| {
+                    let w = if k == 0 || k == 40 {
+                        1.0
+                    } else {
+                        2.0 + 2.0 * f64::from(k % 2)
+                    };
+                    w * rate(a + h * f64::from(k))
+                });
+                sum.sum::<f64>() * h / 3.0
+            };
+            cuts.windows(2).map(|w| part(w[0], w[1])).sum::<f64>()
+        };
+        // toward the groove
+        let way = run.dot(edge).signum();
+        let mut at = along + way * d / rate(along);
+        for _ in 0..20 {
+            at += way * (d - length(at)) / rate(at);
+        }
+        let foot = on(at);
+        [foot, p - normal.cross(edge) * d]
+    };
+    [0.0, round_length()].map(|joint| {
+        let at = feet(joint);
+        let speeds = |h: f64| {
+            let (a, b) = (feet(joint + h), feet(joint + 2.0 * h));
+            [0, 1].map(|k| ((a[k] - at[k]) * 4.0 - (b[k] - at[k])) * (0.5 / h))
+        };
+        let (below, above) = (speeds(-3e-4), speeds(3e-4));
+        let across = at[1] - at[0];
+        let turn = (0..=20)
+            .map(|k| {
+                let v = f64::from(k) / 20.0;
+                let [m, n] = [below, above].map(|s| across.cross(s[0] * (1.0 - v) + s[1] * v));
+                m.cross(n).length() / (m.length() * n.length())
+            })
+            .fold(0.0, f64::max);
+        turn * across.length()
+    })
+}
+
+/// The chamfer turns at both joints by more than the 5e-6 mm it is built to at every size: real
+/// edges of the body, not seams. The figures are the same calculation's in another program, by
+/// another integrator.
+#[test]
+fn the_chain_s_chamfer_turns_at_both_its_joints() {
+    for (d, want) in [
+        (0.2274, [1.183e-5, 3.608e-5]),
+        (0.25, [1.588e-5, 4.710e-5]),
+        (0.3, [2.805e-5, 7.86e-5]),
+        (0.4, [6.977e-5, 1.764e-4]),
+    ] {
+        let got = turns(d);
+        let near = |k: usize| (got[k] - want[k]).abs() <= 2e-2 * want[k];
+        assert!(near(0) && near(1), "{d}: {got:?}");
+    }
+}
+
 /// Row `PF4438` (sc-calls body `715ef369`, the 1.85 part's slot wall at the top 5.1): the
 /// chain and the window's top edge chamfered 0.2274 to 0.25 in one call, given either way. The
 /// round's link's wall rail leaves the wall across the corner line to the back face before its
@@ -718,28 +911,21 @@ fn across_seams_the_chain_is_planned_whole() {
 /// joined spine). At 0.3 the round's and the slope's links both leave their faces before
 /// their join, each rolling over onto the round, and their two pieces meet at the join's
 /// section (row `PF4478`; scx refused it, the pin builds it as one geometry for the chain).
-/// The removed volumes are the pin's (22ba5d37ce, the same call) within 2e-6.
+/// The held chamfer turns at the chain's two joints ([`turns`]), and each is an edge between two
+/// of its faces (row `PF6113`; row `PF7141` is to fit it smooth where the turn is small).
+/// The removed volumes are the distances' ([`REMOVED`], row `PF1992`), not the pin's.
 #[test]
 fn the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds() {
     let (s, top) = (1.85, 5.1);
     let b = part(s, top);
-    let sharp = vol(&b);
-    for (d, pin) in [
-        (0.2274, 0.142_020_969),
-        (0.2312, 0.146_972_174),
-        (0.25, 0.172_787_415),
-        (0.3, 0.252_268_933),
-    ] {
+    for d in [0.2274, 0.2312, 0.25, 0.3] {
         for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
             let out = chamfered_in(&b, s, top, d, order).unwrap_or_else(|e| panic!("{d}: {e:?}"));
-            assert_eq!(class(&out), Class::Solid, "{d} {order:?}");
-            let removed = sharp - vol(&out);
-            // the pin's 26 faces
-            assert_eq!(out.faces().count(), 26, "{d} {order:?}");
-            assert!(
-                (removed - pin).abs() < 2e-6,
-                "{d} {order:?}: removed {removed}, the pin {pin}"
-            );
+            takes_off(&b, &out, d, &format!("{d} {order:?}"));
+            // the pin's 26 faces, and one more at each joint of the chain the chamfer turns at
+            let most = Document::default().resolution().approx().mm();
+            let turned = turns(d).iter().filter(|&&t| t > most).count();
+            assert_eq!(out.faces().count(), 26 + turned, "{d} {order:?}");
         }
     }
 }

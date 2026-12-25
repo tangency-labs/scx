@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point foot_2
   note The foot of a boss over the block's front edge rounded 2: 10 faces, the closed form 16420.338489209. The boss's own seam ends where the round does (PF6562).
@@ -16,7 +16,7 @@ point foot_2_nurbs
   param blend round
   param nurbs on
   param r 2.0
-  pin {"area":5399.854030009289,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16420.338489209335}
+  pin {"area":5399.854030009289,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16420.338489209327}
   expect match
 
 point foot_0_5
@@ -34,7 +34,7 @@ point foot_0_5_nurbs
   param blend round
   param nurbs on
   param r 0.5
-  pin {"area":5418.6475005886705,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16392.60627867292}
+  pin {"area":5418.6475005886705,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16392.606278672916}
   expect match
 
 point foot_4
@@ -52,5 +52,5 @@ point foot_4_nurbs
   param blend round
   param nurbs on
   param r 4.0
-  pin {"area":5379.357387490338,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16513.7198204796}
+  pin {"area":5379.357387490338,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":16513.719820479597}
   expect match

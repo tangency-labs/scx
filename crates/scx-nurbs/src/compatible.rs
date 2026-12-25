@@ -296,6 +296,43 @@ mod tests {
         assert_eq!(a, line(0.5, None));
     }
 
+    /// Row PF7472: a knot is never moved to meet another curve's. Beside a span `g = 2^-19` wide,
+    /// moving one by `2^-46` carries this curve 2.6e-5 mm past the line `x - y = l / 2` its first
+    /// span touches from below: `x - y = 2 l s (1 - s)` at the share `s` of that span.
+    #[test]
+    fn a_curve_beside_another_with_a_hair_different_knot_stays_where_it_is() {
+        let (l, g) = (20_000.0, 1.0 / 524_288.0);
+        let curve = |k: f64| {
+            let knots = vec![0.0, 0.0, 0.0, k, 2.0 * g, 2.0 * g, 1.0, 1.0, 1.0];
+            let points = [
+                [0., 0.],
+                [1., 0.],
+                [0., 1.],
+                [-1., 1.],
+                [-2., 1.],
+                [-3., 1.],
+            ]
+            .map(|p| p.map(|x| x * l))
+            .to_vec();
+            NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap()
+        };
+        let (a, b) = (curve(g), curve(g - 1.0 / 70_368_744_177_664.0));
+        let cc = CompatibleCurves::from_curves(&[a.clone(), b.clone()]).unwrap();
+        for (i, src) in [a, b].iter().enumerate() {
+            let c = cc.curve(i).unwrap();
+            for t in [0.25 * g, 0.5 * g, g, 1.5 * g, 0.3] {
+                let [got, want] = [&c, src].map(|c| c.point(t, Approach::Above).unwrap());
+                assert!((0..2).all(|k| (got[k] - want[k]).abs() < 1e-9), "{i} {t}");
+            }
+        }
+        let [x, y] = cc
+            .curve(0)
+            .unwrap()
+            .point(0.5 * g, Approach::Above)
+            .unwrap();
+        assert!(x - y <= 0.5 * l + 1e-9, "{x} {y}");
+    }
+
     #[test]
     fn refusals() {
         assert_eq!(

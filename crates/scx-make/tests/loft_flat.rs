@@ -8,6 +8,8 @@
 //! - the hollow reducer: the outer frustum (half widths 12 to 6 over 40) less the inner
 //!   one (half width `10 - 0.15 y`, carried a unit past each end), the difference of the two
 //!   frustums over `0 <= y <= 40`;
+//! - walls off flat by up to the zone (the top turned by a hair), and two such lofts joined
+//!   along one: the prismatoid's `V = h (A0 + 4 Am + A1) / 6`, `Am` the middle section's area;
 //! - a wall that is not flat (the top turned) or a square end keeps the skin's NURBS walls.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -165,4 +167,165 @@ fn the_hollow_reducer_is_the_frustums_difference() {
         frustum(40.0, 12.0, 6.0) - frustum(40.0, 10.0, 4.0),
         "hollow reducer",
     );
+}
+
+/// The outline through `p`.
+fn outline(p: &[[f64; 2]]) -> Vec<Segment> {
+    let q: Vec<Point2> = p.iter().map(|&a| Point2::from(a)).collect();
+    (0..q.len())
+        .map(|i| Segment::line(q[i], q[(i + 1) % q.len()]))
+        .collect()
+}
+
+/// `h (A0 + 4 Am + A1) / 6` for the loft of height `h` between the outlines `a` and `b`, matched
+/// corner to corner.
+fn prismatoid(h: f64, a: &[[f64; 2]], b: &[[f64; 2]]) -> f64 {
+    let area = |p: &[[f64; 2]]| {
+        let twice: f64 = (0..p.len())
+            .map(|i| {
+                let (q, r) = (p[i], p[(i + 1) % p.len()]);
+                q[0] * r[1] - q[1] * r[0]
+            })
+            .sum();
+        twice / 2.0
+    };
+    let middle: Vec<[f64; 2]> = a
+        .iter()
+        .zip(b)
+        .map(|(p, q)| [f64::midpoint(p[0], q[0]), f64::midpoint(p[1], q[1])])
+        .collect();
+    h * (area(a) + 4.0 * area(&middle) + area(b)) / 6.0
+}
+
+/// Half the width of [`hair_turned`]'s square, and its loft's height.
+const HALF: f64 = 9.0;
+const TALL: f64 = 14.0;
+
+/// A square and the same one turned until each wall's corners stand `off` from the plane through
+/// their centre, on alternate sides of it: `HALF * angle / 2`.
+fn hair_turned(off: f64) -> [Vec<[f64; 2]>; 2] {
+    let (s, c) = scx_num::fmath::sin_cos(2.0 * off / HALF);
+    let square = [[-HALF, -HALF], [HALF, -HALF], [HALF, HALF], [-HALF, HALF]];
+    [
+        square.to_vec(),
+        square
+            .iter()
+            .map(|q| [c * q[0] - s * q[1], s * q[0] + c * q[1]])
+            .collect(),
+    ]
+}
+
+fn between(
+    [a, b]: &[Vec<[f64; 2]>; 2],
+) -> Result<scx_make::Made<scx_make::loft::LoftFaces>, String> {
+    loft(
+        &[
+            Section::new(level_y(0.0), outline(a)),
+            Section::new(level_y(TALL), outline(b)),
+        ],
+        &Loft::new(),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .map_err(|e| format!("{e:?}"))
+}
+
+/// What is wrong with `body`, a solid of volume `want`: its structure, its full check, its volume.
+fn faults(body: &Brep, want: f64) -> Vec<String> {
+    let zone = Tolerance {
+        space: 1e-7,
+        uv: 1e-9,
+    };
+    let mut out: Vec<String> = violations(&body.edit(), zone)
+        .iter()
+        .map(|v| format!("{v:?}"))
+        .collect();
+    let found = scx_check::check(
+        body,
+        &mut PlainCx::new().cx(&Document::default()),
+        scx_check::Scope::Full,
+    )
+    .unwrap();
+    if !found.is_clean() {
+        out.push(format!("{:?} {:?}", found.list, found.undecided));
+    }
+    let v = volume(body);
+    if (v - want).abs() > 1e-9 * want {
+        out.push(format!("volume {v} vs {want}"));
+    }
+    out
+}
+
+/// A wall is flat up to the whole zone off the plane through its centre, and its loft is whole and
+/// of the closed form's volume (a plane stored through a wall's first corner made neither).
+#[test]
+fn walls_off_flat_by_up_to_the_zone_are_planes() {
+    let zone = Document::default().resolution().zone().mm();
+    let mut bad = Vec::new();
+    for (share, flat) in [
+        (0.2, 6),
+        (0.35, 6),
+        (0.45, 6),
+        (0.6, 6),
+        (0.8, 6),
+        (0.97, 6),
+        (1.1, 2),
+    ] {
+        let ends = hair_turned(share * zone);
+        match between(&ends) {
+            Err(e) => bad.push(format!("{share} of the zone off: {e}")),
+            Ok(m) => {
+                if planes(&m.body) != flat {
+                    bad.push(format!("{share}: {} planes", planes(&m.body)));
+                }
+                let f = faults(&m.body, prismatoid(TALL, &ends[0], &ends[1]));
+                if !f.is_empty() {
+                    bad.push(format!("{share}: {f:?}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Two lofts that share a wall off flat by a hair, its ring starting at another corner in each,
+/// join to one solid without it.
+#[test]
+fn lofts_sharing_a_wall_off_flat_join() {
+    let zone = Document::default().resolution().zone().mm();
+    let mut bad = Vec::new();
+    for share in [0.0, 0.2, 0.45, 0.6, 0.97] {
+        let one = hair_turned(share * zone);
+        // The second square stands on the first's side at x = HALF, whose corners it takes.
+        let two = [0, 1].map(|k: usize| {
+            let far = 3.0 * HALF;
+            vec![[far, -HALF], [far, HALF], one[k][2], one[k][1]]
+        });
+        let want = prismatoid(TALL, &one[0], &one[1]) + prismatoid(TALL, &two[0], &two[1]);
+        let (a, b) = match (between(&one), between(&two)) {
+            (Ok(a), Ok(b)) => (a, b),
+            (a, b) => {
+                bad.push(format!("{share}: {:?} {:?}", a.err(), b.err()));
+                continue;
+            }
+        };
+        match boolean(
+            &a.body,
+            &b.body,
+            BooleanOp::Union,
+            &mut PlainCx::new().cx(&Document::default()),
+        ) {
+            Err(e) => bad.push(format!("{share}: {e:?}")),
+            Ok(got) => {
+                let f = faults(&got.body, want);
+                if !f.is_empty() {
+                    bad.push(format!("{share}: {f:?}"));
+                }
+                let left = got.body.regions().filter(|r| r.is_solid()).count();
+                if left != 1 {
+                    bad.push(format!("{share}: {left} solids"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

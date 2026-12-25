@@ -254,8 +254,9 @@ fn maps() -> [Map; 3] {
 
 /// The arc whole, and cut deep in it at either of the pin's cuts there: cut deep, the two
 /// links' rounds are one group on one net (row PF2544, the pin's one geometry per smooth edge
-/// sequence), merged across their Join into one round face, as on the whole arc; the cut's
-/// vertex stays on the arc.
+/// sequence), merged across their Join into one round face, as on the whole arc. Each of its two
+/// rails is one edge too (row PF7073): the vertices where the cut's section met the rails parted
+/// smooth curves between the same two faces, so the counts are the whole arc's.
 #[test]
 fn the_arc_whole_and_cut_deep() {
     for map in maps() {
@@ -263,7 +264,7 @@ fn the_arc_whole_and_cut_deep() {
         assert_eq!(n, [9, 21, 14], "{}", map.name);
         for at in [PIN[0], PIN[1]] {
             let (_, n) = rounded(&cut_at(&part(), &[at]), &map);
-            assert_eq!(n, [9, 23, 16], "{}", map.name);
+            assert_eq!(n, [9, 21, 14], "{}", map.name);
         }
     }
 }
@@ -279,7 +280,7 @@ fn pieces_of_the_quartic_on_curves_of_their_own() {
         for at in [PIN[0], PIN[1]] {
             let (v, n) = rounded(&pieces(&cut_at(&part(), &[at])), &map);
             let (one, _) = rounded(&cut_at(&part(), &[at]), &map);
-            assert_eq!(n, [9, 23, 16], "{}", map.name);
+            assert_eq!(n, [9, 21, 14], "{}", map.name);
             assert!((v - one).abs() <= 1e-9 * one, "{} {v} {one}", map.name);
         }
     }
@@ -293,7 +294,7 @@ fn pieces_of_the_quartic_on_curves_of_their_own() {
 /// join's section, the section and the cut on, and the end link's round below the plane is
 /// a lens bounded by the section and the plane's cut round its tip. One round face per link
 /// cut near the end alone; with all three cuts two of the four links are one group, merged
-/// into one face (row PF2544: 11 faces, 12 before; the pin's
+/// into one face with one edge on each pipe (rows PF2544, PF7073: 11 faces, 12 before; the pin's
 /// own body of the case, cut by its Boolean, records 14 raw faces, scx 12 there, 13 before):
 /// the volume the analytic's, the body sound. On curves of their own as on one
 /// curve, placed as the case is, turned and mirrored.
@@ -302,7 +303,7 @@ fn cut_near_the_end_builds_a_lens_past_the_end() {
     for map in maps() {
         for (cut, n) in [
             (cut_at(&part(), &[PIN[2]]), [10, 24, 16]),
-            (cut_at(&part(), &PIN), [11, 29, 20]),
+            (cut_at(&part(), &PIN), [11, 27, 18]),
         ] {
             let (_, got) = rounded(&cut, &map);
             let (_, pgot) = rounded(&pieces(&cut), &map);

@@ -913,3 +913,31 @@ fn one_ellipse_round_at_9_99_follows_its_tip_radius() {
         );
     }
 }
+
+/// Row PF7425: rounds a hair under the walls' tightest radius 10 turn within 0.001 and 0.0001 at
+/// the tips, where a foot passes a knot line of its wall. Each span reads its own side's rate
+/// there, so every net comes within its tolerance (none owes `NetOverTolerance`), and the body has
+/// its closed-form volume. Before, nets were kept over it: 1.3e-3 off at 9.995, 0.11 at 9.9999.
+#[test]
+fn rounds_a_hair_under_the_wall_radius_come_within_their_tolerance() {
+    use scx_num::cert::Owed;
+    for joined in [true, false] {
+        for r in [9.995, 9.999, 9.9999] {
+            let b = rounds_in(r, joined, Proofs::Sample, false);
+            let over = b
+                .edges()
+                .flat_map(|e| {
+                    let uses = e.uses().filter_map(scx_brep::Use::bound);
+                    e.accuracy().into_iter().chain(uses).collect::<Vec<_>>()
+                })
+                .filter(|rec| {
+                    rec.basis
+                        .debts()
+                        .sampled()
+                        .any(|o| o == Owed::NetOverTolerance)
+                })
+                .count();
+            assert_eq!(over, 0, "r {r}, joined {joined}");
+        }
+    }
+}

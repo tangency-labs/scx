@@ -96,6 +96,7 @@ pub fn volume(
     let about = body_reference(body, None)?;
     let mut meter = Meter::new(budget, stop);
     let (mut value, mut error, mut owed) = (Sum::default(), 0.0, None);
+    let mut gaps_proved = true;
     let mut shells = Shells::default();
     for f in body.faces() {
         let sign = volume_sign(f);
@@ -108,12 +109,16 @@ pub fn volume(
         value.add(sign * r.value[1]);
         error += r.error[1];
         owed = owed.or(r.owed);
+        gaps_proved &= r.gaps_proved;
         shells.add(f, r.value[1], r.error[1]);
     }
     shells.check(body, scratch, budget, stop)?;
     Ok(Estimate {
         value: value.value(),
         error: error + value.bound(),
+        edges: 0.0,
+        gaps_proved,
+        area_owed: None,
         owed,
     })
 }
@@ -150,6 +155,8 @@ pub fn shell_estimate(
 }
 
 /// The boundary's area: every face but those between two solid regions, sheets included.
+/// Each face's is its surface's up to its edges, wherever its trims run beside them; how far the
+/// edges stand off the surfaces is beside the error ([`Estimate::edges`]).
 ///
 /// # Errors
 ///
@@ -162,16 +169,23 @@ pub fn area(
     stop: &Stop,
 ) -> Result<Estimate, MassError> {
     let mut meter = Meter::new(budget, stop);
-    let (mut value, mut error, mut owed) = (Sum::default(), 0.0, None);
+    let (mut value, mut error, mut edges, mut owed) = (Sum::default(), 0.0, 0.0, None);
+    let (mut gaps_proved, mut area_owed) = (true, None);
     for f in body.faces().filter(|&f| counts_in_area(f)) {
         let r = memo::integrate(f, Set::Area, accuracy.get(), scratch, &mut meter)?;
         value.add(r.value[0]);
         error += r.error[0];
+        edges += r.edges;
         owed = owed.or(r.owed);
+        gaps_proved &= r.gaps_proved;
+        area_owed = area_owed.or(r.area_owed);
     }
     Ok(Estimate {
         value: value.value(),
         error: error + value.bound(),
+        edges,
+        gaps_proved,
+        area_owed,
         owed,
     })
 }
@@ -193,6 +207,9 @@ pub fn face_area(
     Ok(Estimate {
         value: r.value[0],
         error: r.error[0],
+        edges: r.edges,
+        gaps_proved: r.gaps_proved,
+        area_owed: r.area_owed,
         owed: r.owed,
     })
 }
@@ -221,7 +238,8 @@ pub fn mass(
     let mut sums = [Sum::default(); MAX_COMPONENTS];
     let mut sum_err = [0.0; MAX_COMPONENTS];
     let mut shells = Shells::default();
-    let mut owed = None;
+    let (mut owed, mut area_edges, mut gaps_proved) = (None, 0.0, true);
+    let mut area_owed = None;
     let vi = monomial([0, 0, 1]);
     for f in body.faces() {
         let sign = volume_sign(f);
@@ -235,6 +253,11 @@ pub fn mass(
         let mut r = memo::integrate(f, Set::Full, spec.accuracy.get(), scratch, &mut meter)?;
         shift(Set::Full, r.reference - about, &mut r.value, &mut r.error);
         owed = owed.or(r.owed);
+        gaps_proved &= r.gaps_proved;
+        if in_area {
+            area_edges += r.edges;
+            area_owed = area_owed.or(r.area_owed);
+        }
         if sign != 0.0 {
             let at = |a: &[f64; MAX_COMPONENTS]| a.get(vi).copied().unwrap_or(0.0);
             shells.add(f, at(&r.value), at(&r.error));
@@ -292,6 +315,9 @@ pub fn mass(
             xy,
         },
         area: sum[0],
+        area_edges,
+        gaps_proved,
+        area_owed,
         area_first: Vec3::new(sum[1], sum[2], sum[3]),
         error: MassErrors {
             volume: e_volume,
@@ -310,8 +336,10 @@ pub fn mass(
         reach: reach(body, about),
         guard,
         removed: removed_bound(body),
-        removed_owed: (body.noted().iter())
-            .find_map(|n| n.owed().filter(|&o| o == Owed::LensBound)),
+        removed_owed: (body.noted().iter()).find_map(|n| {
+            n.owed()
+                .filter(|o| matches!(o, Owed::LensBound | Owed::FilmReadApart))
+        }),
         owed,
     })
 }

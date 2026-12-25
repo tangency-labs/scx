@@ -6,7 +6,8 @@
 //! an aperture (`face_hits_by_ray`), or the nearest edge to the ray (`edge_closest_to_ray`),
 //! each with its own tolerance argument. Here every place within the aperture of the ray is
 //! returned, sorted by (depth, id), and the caller chooses; it is [`pick_at`](crate::pick_at)
-//! for a ray, with the same aperture and the same ordering rule.
+//! for a ray, with the same aperture and the same ordering rule. [`pick_first`] returns the
+//! first face alone, without searching the faces that lie past it.
 //!
 //! **What is a hit.** The ray is the half-line from its origin, as far as the body's box
 //! reaches. A face has a hit at each place the ray crosses or touches the face as trimmed
@@ -82,6 +83,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
@@ -107,6 +109,15 @@ pub struct RayPicked {
     /// The point of the entity: where the ray crosses a face, else the entity's nearest point
     /// to the ray.
     pub at: Point3,
+}
+
+impl RayPicked {
+    /// The order of hits: by depth, then by entity.
+    fn along(&self, o: &Self) -> Ordering {
+        self.depth
+            .total_cmp(&o.depth)
+            .then(self.entity.cmp(&o.entity))
+    }
 }
 
 /// The ray: from `p` along the unit `d`, `t` in `[0, len]`.
@@ -172,6 +183,81 @@ impl Ray {
     }
 }
 
+/// A ray cast at a body: the ray as far as the body's box reaches, and how near an entity's box
+/// it must come for the entity to be searched.
+struct Cast {
+    ray: Ray,
+    aperture: f64,
+    /// The aperture and the body's coincidence.
+    reach: f64,
+    /// The box of the ray, grown by the reach.
+    window: Extent3d,
+}
+
+impl Cast {
+    /// `None` where nothing of the body can be near the ray.
+    fn new(
+        body: &Brep,
+        origin: Point3,
+        direction: Vec3,
+        aperture: Length,
+    ) -> Result<Option<Self>, BodyqError> {
+        let aperture = aperture.mm();
+        if !aperture.is_finite() || aperture < 0.0 {
+            return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
+        }
+        finite_point(origin)?;
+        let d = unit3(direction)?;
+        let Some(bx) = body.bounding_box() else {
+            return Ok(None);
+        };
+        let len = (bx.max_distance_to_point(origin) + aperture) * 1.0625 + 1.0;
+        let ray = Ray { p: origin, d, len };
+        let reach = aperture + coincidence(body, None);
+        let window = Extent3d::spanning(origin, ray.at(len)).and_then(|b| b.expanded(reach));
+        Ok(window.map(|window| Self {
+            ray,
+            aperture,
+            reach,
+            window,
+        }))
+    }
+
+    /// Whether the ray comes within the reach of an entity's box; an unbounded one is near.
+    fn comes_near(&self, bx: Option<Extent3d>) -> bool {
+        bx.and_then(|b| b.expanded(self.reach))
+            .is_none_or(|b| slab(&b, self.ray.p, self.ray.d, self.ray.len).is_some())
+    }
+
+    /// The faces whose boxes the ray comes near, each with its box, in id order.
+    fn faces<'a>(&self, body: &'a Brep) -> impl Iterator<Item = (Face<'a>, Option<Extent3d>)> {
+        body.faces_meeting(self.window)
+            .map(|f| (f, f.bounding_box()))
+            .filter(|&(_, bx)| self.comes_near(bx))
+    }
+
+    /// A depth no hit of `face` lies before: where the ray enters `bx`, the face's box, rounded
+    /// down, or 0 where that is not known.
+    ///
+    /// The box holds the face grown by its rim's records and the resolution. It is grown here by
+    /// the aperture and by as much once more, as a hit may lie within them of an edge that lies
+    /// within them of the surface. The depth's rounding, and that of the hits', is a rounding of
+    /// the ray's points, so it is taken as a growth of the box too.
+    fn entry(&self, face: Face<'_>, bx: Option<Extent3d>) -> f64 {
+        let Ray { p, d, len } = self.ray;
+        let size = len + p.x.abs().max(p.y.abs()).max(p.z.abs());
+        // perf: how far the box was grown is read off it: the records themselves are found by a
+        // walk of the rim, which on a face of many edges costs more than its search.
+        bx.zip(face.surface_box())
+            .and_then(|(b, own)| {
+                let grown = own.x_min() - b.x_min();
+                b.expanded(self.aperture + grown + rounding_of_copies(size).mm())
+            })
+            .and_then(|b| slab(&b, p, d, len))
+            .map_or(0.0, |(entry, _)| entry)
+    }
+}
+
 /// A unit direction's component as computed from a vector, enclosed about the exact one: fewer
 /// than eight operations made it.
 fn enclosed_unit(x: f64) -> Ivl {
@@ -217,33 +303,14 @@ pub fn pick(
             kind: want,
         }));
     }
-    let aperture = aperture.mm();
-    if !aperture.is_finite() || aperture < 0.0 {
-        return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
-    }
-    finite_point(origin)?;
-    let d = unit3(direction)?;
-    let Some(bx) = body.bounding_box() else {
+    let Some(cast) = Cast::new(body, origin, direction, aperture)? else {
         return Ok(Vec::new());
     };
-    let len = (bx.max_distance_to_point(origin) + aperture) * 1.0625 + 1.0;
-    let ray = Ray { p: origin, d, len };
-    let reach = aperture + coincidence(body, None);
-    let far = ray.at(len);
-    let Some(window) = Extent3d::spanning(origin, far).and_then(|b| b.expanded(reach)) else {
-        return Ok(Vec::new());
-    };
-    let near_ray = |b: &Extent3d| {
-        b.expanded(reach)
-            .is_none_or(|b| slab(&b, origin, d, len).is_some())
-    };
+    let (ray, aperture) = (cast.ray, cast.aperture);
     let mut hits: Vec<RayPicked> = Vec::new();
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
     let mut vertices: BTreeSet<VertexId> = BTreeSet::new();
-    for face in body.faces_meeting(window) {
-        if face.bounding_box().is_some_and(|b| !near_ray(&b)) {
-            continue;
-        }
+    for (face, _) in cast.faces(body) {
         stop.check()?;
         if want == EntityKind::Face {
             face_hits(body, face, &ray, aperture, &mut hits, budget, stop)?;
@@ -258,7 +325,7 @@ pub fn pick(
         }
         for id in edges {
             let Some(edge) = body.edge(id) else { continue };
-            if edge.bounding_box().is_some_and(|b| !near_ray(&b)) {
+            if !cast.comes_near(edge.bounding_box()) {
                 continue;
             }
             stop.check()?;
@@ -293,8 +360,66 @@ pub fn pick(
             }
         }
     }
-    hits.sort_by(|a, b| a.depth.total_cmp(&b.depth).then(a.entity.cmp(&b.entity)));
+    hits.sort_by(RayPicked::along);
     Ok(hits)
+}
+
+/// The first face of `body` along the ray from `origin` along `direction`, within `aperture` of
+/// it: the hit [`pick`] of faces puts first, the same to the bit and the same face where several
+/// tie, or `None` where it finds none.
+///
+/// Faces are searched in the order the ray enters their boxes, until a hit found lies before the
+/// ray enters any box left. A face entered at or before that hit is always searched, so a tie or
+/// a touch at a shared edge is not missed.
+///
+/// **What differs from [`pick`].** A face that cannot be decided refuses the ray only where the
+/// ray enters its box at or before the first hit; `pick` refuses wherever along the ray it lies.
+/// One wholly past the first hit cannot change the answer and is not searched.
+///
+/// Work is charged to `budget` and `stop` is checked before each face searched; the same body
+/// and ray charge the same work every time.
+///
+/// # Errors
+///
+/// As [`pick`] of faces, but for the difference above.
+pub fn pick_first(
+    body: &Brep,
+    origin: Point3,
+    direction: Vec3,
+    aperture: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RayPicked>, BodyqError> {
+    let Some(cast) = Cast::new(body, origin, direction, aperture)? else {
+        return Ok(None);
+    };
+    let mut faces: Vec<_> = cast
+        .faces(body)
+        .map(|(f, bx)| (cast.entry(f, bx), f))
+        .collect();
+    faces.sort_by(|(a, f), (b, g)| a.total_cmp(b).then(f.id().cmp(&g.id())));
+    let mut first: Option<RayPicked> = None;
+    let mut hits: Vec<RayPicked> = Vec::new();
+    for (entry, face) in faces {
+        if first.is_some_and(|h| h.depth < entry) {
+            break;
+        }
+        stop.check()?;
+        face_hits(
+            body,
+            face,
+            &cast.ray,
+            cast.aperture,
+            &mut hits,
+            budget,
+            stop,
+        )?;
+        first = first
+            .into_iter()
+            .chain(hits.drain(..))
+            .min_by(RayPicked::along);
+    }
+    Ok(first)
 }
 
 /// The hits of one face: each crossing, else the nearest approach.

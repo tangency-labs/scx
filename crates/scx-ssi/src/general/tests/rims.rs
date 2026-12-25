@@ -17,7 +17,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Contact, Surface};
+use scx_surface::{Contact, CurveSurfaceHit, Surface};
 
 use super::super::loops::Side;
 use super::super::rim_curves::{crossing_reach, strip_foot};
@@ -356,6 +356,85 @@ fn a_range_of_under_a_hundredth_is_a_point() {
                 }
             },
         );
+    }
+}
+
+/// The hundredth is read on where the side leaves the other patch, not on where the search's
+/// range of it ends (row PF2812). A range that runs off the floor's two sides may be read a
+/// 64th past the tolerance beyond each, and is cut back to them first: a tenth of the
+/// tolerance over or under the hundredth decides it.
+#[test]
+fn a_range_a_tenth_of_a_tolerance_from_a_hundredth_is_read_by_its_own_length() {
+    for (past, stretches) in [(-0.1, 0), (0.1, 1)] {
+        let width = 0.1 + past * TOL;
+        each(
+            |f| {
+                [
+                    wall(f, [0.0, 10.0], [0.0, 3.0]),
+                    floor(f, [4.0, 4.0 + width], [-0.5, 0.5], 0.0),
+                ]
+            },
+            |f, _, first, r| {
+                let foot = (first, Side::VLow);
+                assert_eq!(r.stretches.len(), stretches, "{past}: {r:?}");
+                for s in &r.stretches {
+                    assert_eq!(s.on, foot);
+                    assert!(
+                        (s.over.length() - width).abs() < 1e-3 * TOL,
+                        "{past}: {s:?}"
+                    );
+                }
+                // the floor's own sides cross the wall at the range's two ends, and asked first
+                // they are the points named
+                assert_eq!(r.points.len(), 2 * (1 - stretches), "{past}: {r:?}");
+                let ends = [4.0, 4.0 + width].map(|x| place(f, [x, 0.0, 0.0]));
+                for p in &r.points {
+                    assert!(ends.iter().any(|q| near(p.point, *q, 2.0 * TOL)), "{p:?}");
+                }
+                if stretches == 0 && first == 0 {
+                    assert_eq!(r.points[0].on, foot);
+                }
+            },
+        );
+    }
+}
+
+/// A side that rises off the floor along its edge, `z = k x^2` over a side 1 long, is on it to
+/// where it is the tolerance over it. The search's range of it ends within a 64th past that, so
+/// within 1/128 of its length: long at the tolerance is [`is_long`], and still under a
+/// hundredth a 64th past it is not (row PF2812).
+#[test]
+fn a_rising_range_is_long_by_where_it_leaves() {
+    let ce = Extent1d::new(0.0, 1.0).unwrap();
+    for f in frames() {
+        let (on, extent) = floor(&f, [-1.0, 2.0], [0.0, 5.0], 0.0);
+        for (width, long) in [(0.01002, true), (0.0099, false)] {
+            let k = TOL / (width * width);
+            let poles = [[0.0; 3], [0.5, 0.0, 0.0], [1.0, 0.0, k]].map(|p| {
+                let p = place(&f, p);
+                [p.x, p.y, p.z]
+            });
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let side = scx_nurbs::NurbsCurve::new(knots, poles.to_vec(), None).unwrap();
+            let c = scx_curve::Curve::Nurbs(Arc::new(side));
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let (hits, _) = scx_surface::intersect_curve_ranged(
+                &c,
+                &ce,
+                &on,
+                &extent,
+                res(),
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+            let [CurveSurfaceHit::Overlap { t }] = hits[..] else {
+                panic!("{width}: {hits:?}");
+            };
+            assert_eq!(t.min(), 0.0);
+            assert!(t.max() <= width * (1.0 + 1.0 / 128.0), "{width}: {t:?}");
+            assert_eq!(is_long(&t, &ce), long, "{width}: {t:?}");
+        }
     }
 }
 

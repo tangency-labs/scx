@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point wedge_only
   note The wedge, dimple and notch, no blend.
@@ -20,7 +20,7 @@ point wedge_only_nurbs
   param edges all
   param nurbs on
   param r 1.0
-  pin {"area":1878.0038901515195,"edges":25,"faces":10,"outcome":"valid","rank":4,"vertices":17,"volume":2815.7885912680536}
+  pin {"area":1878.0038901515195,"edges":25,"faces":10,"outcome":"valid","rank":4,"vertices":17,"volume":2815.788591268053}
   expect match
   twin pin PF6813 readback,undecided-patches,undecided-shape right=both
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
@@ -39,12 +39,13 @@ point round_1
 point round_1_nurbs
   note NURBS twin of round_1: The default: the dimple/notch curves rounded 1.
   mode sample
+  runs full
   param R 10.0
   param blend round
   param edges all
   param nurbs on
   param r 1.0
-  pin {"area":1854.9807258929386,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2803.706215233544}
+  pin {"area":1854.9807258929384,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2803.7062152335434}
   expect match
   twin pin PF6813 readback,undecided-patches,undecided-shape right=both
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
@@ -61,19 +62,15 @@ point chamfer_1
   expect match
 
 point chamfer_1_nurbs
-  note NURBS twin of chamfer_1. Failure: scx refuses it by name until a chamfer's feet on nets are held to its size (PF6008); it would build off by as much as the pin. The truth is 2802.733343973 mm3, chamfer_1's; the pin builds 2804.585664, 1.85 over it.
-  row PF6008
+  note NURBS twin of chamfer_1: the truth is 2802.733343973 mm3, chamfer_1's (D59); the pin builds 2804.585664, 1.85 over it (docs/12 pin-chamfer-on-nurbs-faces-cuts-short).
   mode sample
   param R 10.0
   param blend chamfer
   param edges all
   param nurbs on
   param r 1.0
-  pin {"area":1859.496736421635,"edges":33,"faces":14,"outcome":"valid","rank":4,"vertices":21,"volume":2804.585664106308}
-  pin_wrong pin-chamfer-on-nurbs-faces-cuts-short truth 2802.733343973
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6008 verdict right=analytic
+  pin {"area":1859.496736421635,"edges":33,"faces":14,"outcome":"valid","rank":4,"vertices":21,"volume":2804.5856641063074}
+  expect truth 2802.733344 tol 0.001 bug pin-chamfer-on-nurbs-faces-cuts-short
   twin pin pin-chamfer-on-nurbs-faces-cuts-short readback,volume,undecided-patches,undecided-shape right=analytic
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
 
@@ -91,6 +88,7 @@ point round_0_5
 point round_0_5_nurbs
   note NURBS twin of round_0_5: The curves rounded 0.5.
   mode sample
+  runs full
   param R 10.0
   param blend round
   param edges all
@@ -121,7 +119,7 @@ point curves_round_nurbs
   param edges curves
   param nurbs on
   param r 1.0
-  pin {"area":1866.350749815017,"edges":35,"faces":13,"outcome":"valid","rank":4,"vertices":24,"volume":2809.601056279908}
+  pin {"area":1866.350749815017,"edges":35,"faces":13,"outcome":"valid","rank":4,"vertices":24,"volume":2809.6010562799074}
   expect match
   twin pin PF6813 readback,undecided-patches,undecided-shape right=both
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
@@ -139,23 +137,20 @@ point curves_chamfer
   expect truth 2807.935693 tol 0.00001 bug chamfer-section-chord-setback
 
 point curves_chamfer_nurbs
-  note NURBS twin of curves_chamfer. Failure: scx refuses it by name until a chamfer's feet on nets are held to its size (PF6008); it would build off. The truth is 2807.935693 mm3, curves_chamfer's. The pin's body is not judged: it gives no volume, and its area is 0.38 mm2 over its own on the plain faces, which does not say which is off.
-  row PF6008
+  note NURBS twin of curves_chamfer: the truth is 2807.935693 mm3, curves_chamfer's (D59). The pin's body is not judged: it gives no volume, and its area is 0.38 mm2 over its own on the plain faces.
   mode sample
   param R 10.0
   param blend chamfer
   param edges curves
   param nurbs on
   param r 1.0
-  pin {"area":1869.1602043160708,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6008 verdict right=analytic
+  pin {"area":1869.1602043160703,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":null}
+  expect truth 2807.935693 tol 0.001 bug pin-chamfer-on-nurbs-faces-cuts-short
   twin pin pin-chamfer-on-nurbs-faces-cuts-short readback,undecided-patches,undecided-volume,undecided-shape right=undecided
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
 
 point wide_round_1_5
-  note Brett's case-lab report (12-21): the smaller dimple (R 9.2) rounded 1.5: the rounds' rails cross the dimple's rim on the slope: scx trims them there, 17 faces, since PF6220. The pin built the same (2880.108428) until 0711cd35e3 and refuses since bce254529d (docs/12 pin-wide-dimple-rounds-refused).
+  note Brett's case-lab report (12-21): the smaller dimple (R 9.2) rounded 1.5: the rounds' rails cross the dimple's rim on the slope: scx trims them there, 17 faces, since PF6220. The pin builds the same (2880.108428); it refused at bce254529d alone.
   row PF6220
   mode sample
   param R 9.2
@@ -163,8 +158,8 @@ point wide_round_1_5
   param edges all
   param nurbs off
   param r 1.5
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
+  pin {"area":1871.324934159112,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2880.1084275018884}
+  expect match
 
 point wide_round_1_5_nurbs
   note NURBS twin of wide_round_1_5. Failure: scx refuses it; the crease trim cuts these rounds with a section turned about the ball's own centre, which a net does not give. The pin builds 2880.108428 mm3, 17 faces, the volume integrated from the rounds' sections (row PF7501).
@@ -175,14 +170,14 @@ point wide_round_1_5_nurbs
   param edges all
   param nurbs on
   param r 1.5
-  pin {"area":1871.3249341127016,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2880.1084275018884}
+  pin {"area":1871.3249341127016,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2880.108427501888}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
   twin scx PF7501 verdict right=analytic
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
 
 point wide_round_2
-  note Brett's case-lab report (12-21): the smaller dimple (R 9.2) rounded 2: the pin built 17 faces (2863.735053) until 0711cd35e3 and refuses since bce254529d (docs/12 pin-wide-dimple-rounds-refused); scx builds them under Sample since PF6220 (whatever the order of the picks, PF6256). Under Prove: wide_round_2_prove (PF6279).
+  note Brett's case-lab report (12-21): the smaller dimple (R 9.2) rounded 2: the pin builds 17 faces (2863.735053), refused at bce254529d alone; scx builds them under Sample since PF6220 (whatever the order of the picks, PF6256). Under Prove: wide_round_2_prove (PF6279).
   row PF6220
   mode sample
   param R 9.2
@@ -190,8 +185,8 @@ point wide_round_2
   param edges all
   param nurbs off
   param r 2.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
+  pin {"area":1865.0992340841865,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194553}
+  expect match
 
 point wide_round_2_nurbs
   note NURBS twin of wide_round_2. Failure: scx refuses it; the crease trim cuts these rounds with a section turned about the ball's own centre, which a net does not give. The pin builds 2863.735053 mm3, 17 faces, the volume integrated from the rounds' sections (row PF7501).
@@ -202,14 +197,14 @@ point wide_round_2_nurbs
   param edges all
   param nurbs on
   param r 2.0
-  pin {"area":1865.0992988105218,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.735053019455}
+  pin {"area":1865.0992988105218,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194544}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
   twin scx PF7501 verdict right=analytic
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
 
 point wide_round_2_prove
-  note wide_round_2 under Prove: scx builds the 17 faces since PF6816 (the pin refuses since bce254529d, docs/12 pin-wide-dimple-rounds-refused); refused before (PF6279; the cause was not traced).
+  note wide_round_2 under Prove: scx builds the 17 faces since PF6816 (the pin too, refused at bce254529d alone); refused before (PF6279; the cause was not traced).
   row PF6279
   mode prove
   param R 9.2
@@ -217,8 +212,8 @@ point wide_round_2_prove
   param edges all
   param nurbs off
   param r 2.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
+  pin {"area":1865.0992340841865,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194553}
+  expect match
 
 point wide_round_2_prove_nurbs
   note NURBS twin of wide_round_2_prove. Failure: scx refuses it; the crease trim cuts these rounds with a section turned about the ball's own centre, which a net does not give. The pin builds 2863.735053 mm3, 17 faces, the volume integrated from the rounds' sections (row PF7501).
@@ -229,7 +224,7 @@ point wide_round_2_prove_nurbs
   param edges all
   param nurbs on
   param r 2.0
-  pin {"area":1865.0992988105218,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.735053019455}
+  pin {"area":1865.0992988105218,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194544}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
   twin scx PF7501 verdict right=analytic
@@ -256,7 +251,7 @@ point wide_chamfer_1_5_nurbs
   param edges all
   param nurbs on
   param r 1.5
-  pin {"area":1878.8079586441202,"edges":39,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":2885.3072195453074}
+  pin {"area":1878.8079586441202,"edges":39,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":2885.3072195453065}
   pin_wrong pin-chamfer-on-nurbs-faces-cuts-short truth 2879.667013
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
@@ -285,7 +280,7 @@ point wide_chamfer_2_nurbs
   param edges all
   param nurbs on
   param r 2.0
-  pin {"area":1872.9059404597765,"edges":39,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":2870.192895628556}
+  pin {"area":1872.9059404597765,"edges":39,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":2870.1928956285556}
   pin_wrong pin-chamfer-on-nurbs-faces-cuts-short truth 2857.499337
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}

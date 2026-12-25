@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point design
   note Brett's design: half-round nose (Fillet1 full, r 10), Fillet2 9. scx ends the round on the flat ledge at z = h (t2 zzLT, PF6133). Truth, closed form: 140000 - 200 k r1^2 - 20 k r2^2 (k = 1 - pi/4). The pin caps it with the nose cylinder continued into the block, 135353.911907. Ledge area 17778.495257772.
@@ -176,7 +176,7 @@ point f2_35
   expect ahead
 
 point f2_35_nurbs
-  note NURBS twin of f2_35: the final operation's inputs exact NURBS first. scx blend_unrolled where nurbs off builds the ledge (PF7094: as wide as the end cap or wider; narrower rounds build on it since PF6272). Should build f2_35's intended body, 130677.550054 (the ledge).
+  note NURBS twin of f2_35: the final operation's inputs exact NURBS first. scx the ledge since PF7782 (the cap's far edge kept on nets), the pin BlendFailed. Should build f2_35's intended body, 130677.550054 (the ledge).
   row PF7094
   mode sample
   param fillet1 full
@@ -188,9 +188,7 @@ point f2_35_nurbs
   param nurbs on
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF7094 verdict right=analytic
+  expect ahead
   equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point lip12_f2_28
@@ -242,7 +240,7 @@ point lip12_f2_29
   expect ahead
 
 point lip12_f2_29_nurbs
-  note NURBS twin of lip12_f2_29: the final operation's inputs exact NURBS first. scx blend_unrolled where nurbs off builds the ledge (PF7094: as wide as the end cap or wider; narrower rounds build on it since PF6272). Should build lip12_f2_29's intended body, 126241.952967 (the ledge).
+  note NURBS twin of lip12_f2_29: the final operation's inputs exact NURBS first. scx the ledge since PF7782 (the cap's far edge kept on nets), the pin TooLarge at Fillet1. Should build lip12_f2_29's intended body, 126241.952967 (the ledge).
   row PF7094
   mode sample
   param fillet1 radius
@@ -254,9 +252,7 @@ point lip12_f2_29_nurbs
   param nurbs on
   param t 12.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF7094 verdict right=analytic
+  expect ahead
   equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point ledge_9_99
@@ -456,7 +452,7 @@ point nose_alone_nurbs
   param nose_tilt 5.0
   param nurbs on
   param t 10.0
-  pin {"area":17855.751460911655,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":135707.96326794897}
+  pin {"area":17855.75146091166,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":135707.96326794897}
   expect match
   twin scx PF6041 patches right=both
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round as itself (PF6041), not because either body differs
@@ -518,7 +514,7 @@ point f1_10_nurbs
   param nose_tilt 5.0
   param nurbs on
   param t 10.0
-  pin {"area":17855.751460911655,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":135707.96326794897}
+  pin {"area":17855.75146091166,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":135707.96326794897}
   expect match
   twin scx PF6041 patches right=both
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round as itself (PF6041), not because either body differs
@@ -548,7 +544,7 @@ point none_f2_30_nurbs
   param nose_tilt 5.0
   param nurbs on
   param t 10.0
-  pin {"area":18542.477453442378,"edges":20,"faces":9,"outcome":"valid","rank":4,"vertices":13,"volume":136137.1669411541}
+  pin {"area":18542.477453442378,"edges":20,"faces":9,"outcome":"valid","rank":4,"vertices":13,"volume":136137.16694115408}
   expect match
 
 point none_f2_30_prove
@@ -576,7 +572,7 @@ point none_f2_30_prove_nurbs
   param nose_tilt 5.0
   param nurbs on
   param t 10.0
-  pin {"area":18542.477453442378,"edges":20,"faces":9,"outcome":"valid","rank":4,"vertices":13,"volume":136137.1669411541}
+  pin {"area":18542.477453442378,"edges":20,"faces":9,"outcome":"valid","rank":4,"vertices":13,"volume":136137.16694115408}
   expect match
 
 point union_f2_9
@@ -728,7 +724,7 @@ point union_tangent_back_nurbs
   param nose_tilt 5.0
   param nurbs on
   param t 22.0
-  pin {"area":16112.742796224718,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":122893.80098815467}
+  pin {"area":16112.74279622472,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":122893.80098815467}
   expect match
   twin scx PF6548 faces:7/9 right=undecided
   equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; equal merged patch counts, different raw face counts (PF6548, cause not looked at)
@@ -744,7 +740,7 @@ point spline_alone
   param nose_tilt 5.0
   param nurbs off
   param t 10.0
-  pin {"area":17855.746395517355,"edges":114,"faces":40,"outcome":"valid","rank":4,"vertices":76,"volume":135707.9171128113}
+  pin {"area":17855.74639551735,"edges":114,"faces":40,"outcome":"valid","rank":4,"vertices":76,"volume":135707.91711281132}
   expect match
 
 point spline_alone_nurbs
@@ -758,7 +754,7 @@ point spline_alone_nurbs
   param nose_tilt 5.0
   param nurbs on
   param t 10.0
-  pin {"area":17855.746395517355,"edges":114,"faces":40,"outcome":"valid","rank":4,"vertices":76,"volume":135707.9171128113}
+  pin {"area":17855.74639551735,"edges":114,"faces":40,"outcome":"valid","rank":4,"vertices":76,"volume":135707.91711281132}
   expect match
 
 point drafted_alone
@@ -852,7 +848,7 @@ point spline_f2_9_nurbs
   param nose_tilt 5.0
   param nurbs on
   param t 10.0
-  pin {"area":17779.259956430033,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135356.49200248992}
+  pin {"area":17779.25995643003,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135356.49200248995}
   pin_wrong pin-round-end-follows-nose-cylinder truth 135360.350562
   expect known
   scx {"area":null,"kind":"unsupported","name":"geom_rib_trace","node":4,"outcome":"geom_rib_trace","rank":0,"volume":null}

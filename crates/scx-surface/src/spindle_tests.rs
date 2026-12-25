@@ -614,3 +614,88 @@ fn a_nurbs_arc_revolution_reads_as_its_spindle_torus() {
             .is_none()
     );
 }
+
+/// A revolution about `z` through the origin of the rational quadratic with these `(radius,
+/// height)` control points, middle weights and knots.
+fn meridian(poles: &[(f64, f64)], ws: &[f64], knots: &[f64]) -> Revolution {
+    let pts = poles.iter().map(|&(r, z)| [r, 0.0, z]).collect();
+    let kv = scx_nurbs::KnotVector::new(2, knots.to_vec()).unwrap();
+    let n = scx_nurbs::NurbsCurve::new(kv, pts, Some(ws.to_vec())).unwrap();
+    let range = n.domain();
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    Revolution::new(
+        &Curve::Nurbs(std::sync::Arc::new(n)),
+        range,
+        Point3::ORIGIN,
+        z,
+    )
+    .unwrap()
+}
+
+/// Row `PF7124`: control points are a piece's Bezier polygon only where the knot at the domain's
+/// end is doubled. The quarter arc's own points and weights on knots spread out past either end
+/// draw another curve, which touches the circle at the other end, position and tangent, and
+/// leaves it: no view. The first and the last knot carry nothing, wherever they stand.
+#[test]
+fn an_arc_whose_end_knots_are_spread_out_is_no_spindle() {
+    let quarter = [(7.0, 0.0), (7.0, 5.0), (2.0, 5.0)];
+    let ws = [1.0, 0.5_f64.sqrt(), 1.0];
+    let back = [(2.0, 5.0), (7.0, 5.0), (7.0, 0.0)];
+    for knots in [
+        [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        [-1.0, 0.0, 0.0, 1.0, 1.0, 2.0],
+    ] {
+        for poles in [quarter, back] {
+            let v = meridian(&poles, &ws, &knots).spindle().unwrap();
+            assert!((v.major().mm() - 2.0).abs() < 1e-13, "{knots:?}: {v:?}");
+            assert!((v.minor().mm() - 5.0).abs() < 1e-13, "{knots:?}: {v:?}");
+            assert_eq!(v.generator_part(), Some(TorusPart::Apple), "{knots:?}");
+        }
+    }
+    let past = [0.0, 0.0, 0.0, 1.0, 2.0, 3.0];
+    let before = [-2.0, -1.0, 0.0, 1.0, 1.0, 1.0];
+    // the premise: off the circle by 1.8e-3 near the end where position and tangent agree
+    let off = |poles: &[(f64, f64)], knots: &[f64], v: f64| {
+        let s = crate::Surface::Procedural(std::sync::Arc::new(
+            Procedural::new(meridian(poles, &ws, knots)).unwrap(),
+        ));
+        let p = s.point(Point2::new(0.0, v));
+        (fmath::hypot(fmath::hypot(p.x, p.y) - 2.0, p.z) - 5.0).abs()
+    };
+    for (poles, knots, end, near) in [
+        (quarter, past, 0.0, 0.027),
+        (back, before, 1.0, 1.0 - 0.027),
+    ] {
+        assert!(off(&poles, &knots, end) < 1e-13, "{knots:?}");
+        assert!(off(&poles, &knots, near) > 1.8e-3, "{knots:?}");
+        assert!(
+            meridian(&poles, &ws, &knots).spindle().is_none(),
+            "{knots:?}"
+        );
+    }
+}
+
+/// Row `PF7124`: far from the origin a joint of two arcs is read by the size of the legs that meet
+/// there, not of the coordinates. Two quarter arcs a million along the axis are a spindle's; with
+/// the second one's middle point 0.005 off the tangent the joint is still on the circle and the
+/// arc after it is not.
+#[test]
+fn a_kinked_joint_far_from_the_origin_is_no_spindle() {
+    let h = 1e6;
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+    let at = |x: f64| {
+        let poles = [
+            (0.2, h - 0.5),
+            (0.7, h - 0.5),
+            (0.7, h),
+            (x, h + 0.5),
+            (0.2, h + 0.5),
+        ];
+        let w = 0.5 / fmath::hypot(x - 0.2, 0.5);
+        meridian(&poles, &[1.0, 0.5_f64.sqrt(), 1.0, w, 1.0], &knots).spindle()
+    };
+    let v = at(0.7).unwrap();
+    assert!((v.major().mm() - 0.2).abs() < 1e-9, "{v:?}");
+    assert!((v.minor().mm() - 0.5).abs() < 1e-9, "{v:?}");
+    assert!(at(0.705).is_none());
+}

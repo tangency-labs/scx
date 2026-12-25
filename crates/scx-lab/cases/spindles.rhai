@@ -55,12 +55,10 @@
 // 329.834763001 at tilt 1, 315.492186996 at 0.3, 310.175656540 at 0.045, 309.339934643 at
 // 0.005, 309.244864710 at 0.00045 (45 times the zone, 1e-5: two surfaces, never one).
 //
-// Known: PF7170 (valleys that meet at a point where their faces are tangent are refused in one
-// blend, and one valley's half is refused); PF7135 (at tilt 0.00045 to 0.045 the join of two
-// spindles runs without an end, so no test point stands there until it is bounded: run it by
-// hand); PF7136 (at tilt 0.1 `one`, and `crossed` at 0.045 and 1, are refused; so is a star
-// `made` at 45, where the four spindles touch at one point off the coordinate axes). With
-// `nurbs` on scx leaves a revolution as it is.
+// Known: PF7135 (at tilt 0.00045 to 0.045 the join of two spindles runs without an end, so no
+// test point stands there until it is bounded: run it by hand); PF7136 (at tilt 0.1 `one`, and
+// `crossed` at 0.045 and 1, are refused; so is a star `made` at 45, where the four spindles touch
+// at one point off the coordinate axes). With `nurbs` on scx leaves a revolution as it is.
 
 describe("spindles", "Sharp-ended spindles through one point, crossed and in stars, combined with a copy turned about a spindle's own axis, exactly or a hair off it");
 
@@ -188,6 +186,10 @@ if bodies == "axes" && valleys == "none" {
     expect(out, #{ check: "clean", faces: 6 });
 } else if tilt == 0.0 && bodies == "one" && op != "subtract" {
     expect(out, #{ check: "clean", faces: 1 });
+} else if bodies == "three" && tilt == 0.0 && valleys != "none" {
+    // one face a valley's piece between seams that part it for both its faces
+    let faces = if valleys == "half" { 8 } else if valleys == "opposite" { 10 } else if valleys == "one" { 8 } else { 17 };
+    expect(out, #{ check: "clean", faces: faces });
 } else if tilt == 0.0 && turn == 45.0 && op == "union" && copies > 0 {
     let faces = if bodies == "crossed" { 6 } else if bodies == "star" { 14 } else if bodies == "three" { 10 } else { 26 };
     expect(out, #{ check: "clean", faces: faces });

@@ -17,7 +17,7 @@
 
 use core::f64::consts::FRAC_1_SQRT_2;
 use scx_brep::op::{Removal, Warning, WarningKind};
-use scx_brep::{Brep, Entity};
+use scx_brep::{Brep, Entity, FaceId};
 use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal, move_faces};
 
 use scx_num::fmath::{acos, asin, cos};
@@ -26,6 +26,23 @@ use scx_offset::{Join, OffsetError, offset_faces, shell};
 use crate::sc_b11::{
     block, common, cylinder, extrude_xy, face_at, mm, polygon, sound, vol, with_cx,
 };
+
+/// `warnings` are the one that says `face` was used up alone, `after` along the move.
+fn used_up(case: &str, warnings: &[Warning], face: FaceId, after: f64) {
+    let [w] = warnings else {
+        panic!("{case}: {warnings:?}")
+    };
+    assert_eq!(w.entity, Entity::Face(face), "{case}");
+    let WarningKind::FaceUsedUp {
+        after: Some(got),
+        others: 0,
+        ..
+    } = w.kind
+    else {
+        panic!("{case}: {w:?}")
+    };
+    assert!((got.mm() - after).abs() < 1e-9, "{case}: {got:?} {after}");
+}
 
 /// An L-section bar 10 deep: a floor 20 wide at `y = 10`, its left half raised by a riser 3
 /// zones tall.
@@ -49,7 +66,8 @@ fn step(zone: f64) -> (Brep, f64) {
 /// The tread raised by `3 - k` zones, leaving a riser `k` zones tall (`k < 0`: past the top).
 /// Under the zone the tread lands on the top: 6 faces, the step gone with a warning on the
 /// riser and one `Collapsed` record whose bound holds the volume moved (the tread's 100 mm^2
-/// times the riser left) and is within `area x zone`; landed exactly, no warning. From the zone
+/// times the riser left) and is within `area x zone`; landed exactly, nothing is removed and the one
+/// warning says the riser was used up (Brett's D128, row PF7500). From the zone
 /// up the step stands (8 faces), exact: a riser of the zone itself (`k = +-1`) is no landing
 /// and no removal; `k = 1` passes Full too, its riser's length decided exactly (row PF3449).
 /// (`k = -1` is joined by the winding route, named and recorded, below.)
@@ -117,11 +135,8 @@ fn a_step_left_under_the_zone_is_gone_with_a_warning() {
         }
         assert_eq!(made.body.faces().len(), 6, "k {k}");
         if k == 0.0 {
-            assert!(
-                made.report.warnings.is_empty(),
-                "k {k}: {:?}",
-                made.report.warnings
-            );
+            // landed exactly: the riser is used up at the end of the move, nothing removed
+            used_up(&format!("k {k}"), &made.report.warnings, riser, d);
             assert!(made.body.removed().is_empty(), "k {k}");
             assert!((v - truth).abs() <= 1e-12 * truth, "k {k}: {v} {truth}");
             continue;
@@ -298,7 +313,7 @@ fn a_landing_bounds_the_region_it_replaces() {
 /// volume moved (the chamfer's triangle left) and is within `area x zone`. Left wider than
 /// the zone it stays, exact (9 faces), also where it is under the zone tall (heights 0.98, 1
 /// and 1.02 zone; width 1.02 zone); closed on the way (`k <= 0`) it is squeezed out as the
-/// pin's pass squeezes it, exact and silent.
+/// pin's pass squeezes it, exact, with one warning that it was used up after 2 (PF7500).
 #[test]
 fn a_chamfer_left_under_the_zone_past_the_distance_is_gone_with_a_warning() {
     let b = extrude_xy(
@@ -354,7 +369,11 @@ fn a_chamfer_left_under_the_zone_past_the_distance_is_gone_with_a_warning() {
             if !gone {
                 let faces = if k > 0.0 { 9 } else { 8 };
                 assert_eq!(body.faces().len(), faces, "{op} k {k}");
-                assert!(warnings.is_empty(), "{op} k {k}: {warnings:?}");
+                if k > 0.0 {
+                    assert!(warnings.is_empty(), "{op} k {k}: {warnings:?}");
+                } else {
+                    used_up(&format!("{op} k {k}"), warnings, chamfer, 2.0);
+                }
                 assert!(body.removed().is_empty(), "{op} k {k}");
                 assert!(
                     (v - truth).abs() <= 1e-12 * truth,
@@ -421,7 +440,7 @@ fn passed(e: &LocalError) -> bool {
 /// 0.02, the arc the zone long to the last bits included) it is gone with a `FeatureRemoved`
 /// warning and a record holding the volume moved (5 faces); closed at the distance or
 /// crossed, the flat meets the other flat inside the circle and the arc closes on the way,
-/// built exact (5 faces, no warning), never the long way round. Shelled 3.17 so the inner
+/// built exact (5 faces, one warning that the arc was used up, PF7500), never the long way round. Shelled 3.17 so the inner
 /// arc is `k` zones long: closed, the crossed cavity builds its corner exact (11 faces); open
 /// at the top, the crossed arc refuses `EndsPassed`.
 #[test]
@@ -456,7 +475,11 @@ fn a_short_arc_whose_ends_cross_is_never_built_the_long_way_round() {
             let v = vol(b);
             if k > 1.0 || k <= 0.0 {
                 assert_eq!(b.faces().len(), if k > 0.0 { 6 } else { 5 }, "{op} k {k}");
-                assert!(warnings.is_empty(), "{op} k {k}");
+                if k > 0.0 {
+                    assert!(warnings.is_empty(), "{op} k {k}");
+                } else {
+                    used_up(&format!("{op} k {k}"), warnings, arc, a0 - R * cos(phib));
+                }
                 assert!(b.removed().is_empty(), "{op} k {k}");
                 assert!(
                     (v - truth).abs() <= 1e-12 * truth,

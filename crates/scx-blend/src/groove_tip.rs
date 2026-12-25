@@ -66,6 +66,7 @@
 //! NURBS images of a torus, a coil's helicoidal walls) is the blend's.
 
 mod host;
+mod host_seam;
 
 use std::sync::Arc;
 
@@ -119,6 +120,15 @@ pub enum GrooveTipError {
     /// On the host cut by one wall alone, not exactly one loop of the wall runs through the
     /// groove's rim, or (with its cause) whether one does was not decided.
     RimLoop(Option<CurveError>),
+    /// The part runs out through the sides of the slab one wall is cut by: the host comes back
+    /// beside the wall's whole rim (row `PF7095`).
+    SlabSide,
+    /// A wall's whole-rim chamfer keeps one offset where its faces' angle changes along the
+    /// rim, so its distance is not held (row `PF1992`).
+    NotHeld,
+    /// The host's own seam, which a wall's cut took out of its part, was not put back in their
+    /// union: a cut that stood in for it did not come out (row `PF7095`).
+    Seam,
     /// The cut's result is not sound at `at`: a vertex whose faces fall in more than one
     /// piece, or two of the strip's faces that cross (row `PF6219`, the Boolean on the thin
     /// strip past `s*`).
@@ -145,9 +155,12 @@ impl GrooveTipError {
             Self::Check(e) => e.kind(),
             Self::RimLoop(Some(e)) => e.kind(),
             Self::LeavesNone | Self::NoConeFace | Self::Definition => ErrorKind::Defect,
-            Self::RimLoop(None) | Self::Broken { .. } | Self::Unresolved { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::RimLoop(None)
+            | Self::SlabSide
+            | Self::NotHeld
+            | Self::Seam
+            | Self::Broken { .. }
+            | Self::Unresolved { .. } => ErrorKind::Unsupported,
         }
     }
 }
@@ -167,6 +180,9 @@ impl core::fmt::Display for GrooveTipError {
                 )
             }
             Self::RimLoop(Some(e)) => write!(f, "the rim's loop is not found: {e}"),
+            Self::SlabSide => write!(f, "the part runs out beside one wall's whole rim"),
+            Self::NotHeld => write!(f, "a wall's whole rim is not chamfered at one distance"),
+            Self::Seam => write!(f, "the host's own seam is not put back"),
             Self::Broken { .. } => write!(f, "the cut is not sound where its strip is thin"),
             Self::Unresolved { .. } => {
                 write!(f, "whether the cut's strip faces cross is not decided")
@@ -185,6 +201,9 @@ impl Located for GrooveTipError {
             Self::Unresolved { at } => at.map_or_else(Vec::new, |p| p.loci()),
             Self::Check(_)
             | Self::RimLoop(_)
+            | Self::SlabSide
+            | Self::NotHeld
+            | Self::Seam
             | Self::LeavesNone
             | Self::NoConeFace
             | Self::Definition => Vec::new(),
@@ -506,9 +525,10 @@ pub(crate) fn chamfer_closing_groove(
     // ([`host`], rows PF6268, PF6270). A rod's waits for its whole rim's chamfer to hold its
     // setbacks (row PF1992: one offset there leaves option F 0.449 short at s 0.3, Prove and
     // Sample apart) and stays the blend's.
-    // perf: PF6268, where it applies: four blocks, two whole-rim chamfers and eight Booleans;
-    // measured (release, Sample, build wall s): the s 0.3 torus 4.75 against the pin's 0.20;
-    // at s 1.2 1.28 against the pin's 1.25
+    // perf: PF6268, where it applies: two whole-rim chamfers, and eight Booleans on a slit that
+    // mirrors the torus, five on a turned one; measured (release, build wall s, Sample / Prove, the
+    // groove's own cut in it): untilted s 0.3 6.14 / 4.41 against the pin's 0.17 / 0.40, s 1.2
+    // 1.49 / 2.28 against 1.01 / 1.79; turned 20 degrees, s 1.5, 1.52 / 2.19, which the pin refuses
     if body
         .face(g.ball)
         .is_some_and(|f| matches!(f.surface(), Surface::Torus(_)))

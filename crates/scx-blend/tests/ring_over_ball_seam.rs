@@ -25,6 +25,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 /// Half the cube's side.
@@ -35,9 +36,17 @@ fn mm(x: f64) -> Length {
 }
 
 fn with_cx<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    with_cx_on(proofs, true, f)
+}
+
+/// [`with_cx`], or with a net that is the image of a plane or a ball taken as the net it is
+/// (`promotes` false).
+fn with_cx_on<T>(proofs: Proofs, promotes: bool, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (
-        Settings::new().with_proofs(proofs),
+        Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(!promotes),
         Scratch::new(),
         Stop::new(),
     );
@@ -99,8 +108,15 @@ fn truth(r: f64, ask: Ask) -> f64 {
 }
 
 fn ring_is_one_face(r: f64, ask: Ask, proofs: Proofs) {
+    let out = ringed(&body(r), r, ask, proofs, true);
+    let (got, want) = (volume_of(&out), truth(r, ask));
     let name = format!("R {r} {ask:?} {proofs:?}");
-    let sharp = body(r);
+    assert!((got - want).abs() <= 1e-9 * want, "{name}: {got} {want}");
+}
+
+/// `sharp` with its circles blended, held to one face for each ring and a clean check.
+fn ringed(sharp: &Brep, r: f64, ask: Ask, proofs: Proofs, promotes: bool) -> Brep {
+    let name = format!("R {r} {ask:?} {proofs:?}");
     assert_eq!(sharp.faces().count(), 7, "{name}");
     // six circles, one of them in two where the ball's seam stands on it, and the seam's two
     // pieces
@@ -122,8 +138,8 @@ fn ring_is_one_face(r: f64, ask: Ask, proofs: Proofs) {
         size,
         section,
     }];
-    let out = with_cx(proofs, |cx| {
-        blend_with(&sharp, &asks, &BlendOptions::default(), cx)
+    let out = with_cx_on(proofs, promotes, |cx| {
+        blend_with(sharp, &asks, &BlendOptions::default(), cx)
     })
     .unwrap_or_else(|e| panic!("{name}: {e:?}"))
     .done
@@ -140,17 +156,19 @@ fn ring_is_one_face(r: f64, ask: Ask, proofs: Proofs) {
     });
     assert!(found.list.is_empty(), "{name}: {:?}", found.list);
     assert!(found.undecided.is_empty(), "{name}: {:?}", found.undecided);
-    let got = volume(
-        &out,
+    out
+}
+
+fn volume_of(b: &Brep) -> f64 {
+    volume(
+        b,
         RelAccuracy::new(1e-12).unwrap(),
         &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
     .unwrap()
-    .value;
-    let want = truth(r, ask);
-    assert!((got - want).abs() <= 1e-9 * want, "{name}: {got} {want}");
+    .value
 }
 
 #[test]
@@ -171,4 +189,25 @@ fn a_chamfered_circle_over_the_balls_seam_is_one_ring() {
         }
     }
     ring_is_one_face(10.5, Ask::Bevel(1.0), Proofs::Prove);
+}
+
+/// Row `PF7235`: the same rounds on the body's NURBS images. The ring's net runs over the ball's
+/// seam at both places the seam meets the circle, and keeps one seam of its own.
+#[test]
+fn a_rounded_circle_over_a_nurbs_balls_seam_is_one_ring() {
+    for (r, s) in [(10.5, 1.0), (12.0, 0.3)] {
+        let twin = scx_bodyq::nurbs_twin(&body(r), &[]).unwrap().body;
+        let ask = Ask::Round(s);
+        let out = ringed(&twin, r, ask, Proofs::Sample, false);
+        // built on nets, not on the planes and the ball they stand for
+        let plain = out
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)));
+        assert_eq!(plain.count(), 0, "R {r}");
+        let (got, want) = (volume_of(&out), truth(r, ask));
+        // each ring's net is within the resolution, 1e-5, of the round over an area under
+        // that of a tube's quarter as long as the ball's equator
+        let area = 6.0 * (core::f64::consts::TAU * r) * (s * core::f64::consts::FRAC_PI_2);
+        assert!((got - want).abs() <= 1e-5 * area, "R {r}: {got} {want}");
+    }
 }

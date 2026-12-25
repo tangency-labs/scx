@@ -27,6 +27,7 @@ use scx_brep::{EdgeId, Entity, Face, FaceId, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -36,10 +37,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, Overlap};
 use scx_ssi::general::{CurveBound, SharedRegion};
-use scx_surface::{Closed, Cylinder, Plane, RecognizeKinds, Surface, SurfaceKind};
+use scx_surface::{Closed, Cylinder, Plane, RecognizeKinds, Sphere, Surface, SurfaceKind};
 
 use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
-use crate::faceface::{SAME_SPHERE_LATTICE, in_both, widened};
+use crate::faceface::{IN_BOTH_LATTICE, in_both, widened};
 use crate::geom::{Operands, Side, surface_foot};
 
 /// The plane, cylinder or torus a NURBS face is.
@@ -68,7 +69,36 @@ struct Sided<'r> {
 
 /// The readings of an operation's faces: each NURBS face is read once.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub(crate) struct Readings(BTreeMap<(Side, FaceId), Option<Reading>>);
+pub(crate) struct Readings(BTreeMap<(Side, FaceId), Read>, Balls);
+
+/// Whether two faces are asked for one ball ([`Readings::one_ball`]): only where the operation
+/// promotes geometry (row `PF6194`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Balls {
+    #[default]
+    Unread,
+    Read,
+}
+
+/// What a NURBS face is proved to be.
+#[derive(Debug, Clone, PartialEq)]
+enum Read {
+    /// A plane, a cylinder or a torus, as the closed forms are asked of it.
+    As(Reading),
+    /// A ball within the bound (in mm): read only for whether another face lies on that ball
+    /// too ([`Readings::one_ball`]); its sections are its net's.
+    Ball(Sphere, f64),
+    Neither,
+}
+
+impl Read {
+    const fn reading(&self) -> Option<&Reading> {
+        match self {
+            Self::As(r) => Some(r),
+            Self::Ball(..) | Self::Neither => None,
+        }
+    }
+}
 
 /// The closed forms' answer to a pair of faces, at least one of them read.
 pub(crate) struct Answer {
@@ -84,10 +114,14 @@ pub(crate) struct Answer {
     pub(crate) touch: Option<Touching>,
     /// Each side's bound, in mm: 0 for a face that is its own surface.
     pub(crate) gaps: [f64; 2],
+    /// The surfaces the closed forms were asked of: each side's reading, or its own surface.
+    pub(crate) surfaces: [Surface; 2],
 }
 
 impl Answer {
-    /// What is proved of its curves; `None` where the surfaces read are the faces' own.
+    /// What is proved of its curves, their distance from each face; `None` where the surfaces
+    /// read are the faces' own. How far a crossing of two faces read as planes is, which is more,
+    /// stage 5 writes on the edge (`Build::read_shift`, row PF8316).
     pub(crate) fn bound(&self) -> Option<CurveBound> {
         let [a, b] = self.gaps;
         let d = a.max(b);
@@ -108,6 +142,12 @@ impl Reading {
 }
 
 impl Readings {
+    /// No face read yet; `promotes` is the caller's `Cx::promotes`.
+    pub(crate) fn promoting(promotes: bool) -> Self {
+        let balls = if promotes { Balls::Read } else { Balls::Unread };
+        Self(BTreeMap::new(), balls)
+    }
+
     /// The reading of NURBS face `face` of `side`, read once (PF2242: stage 2's edge-face
     /// test asks it too). `None` for a face that is no NURBS face or reads as neither.
     ///
@@ -129,7 +169,71 @@ impl Readings {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => e.insert(read(ops, side, face, budget, stop)?),
         }
-        .as_ref())
+        .reading())
+    }
+
+    /// Two faces on one ball, at least one of them a net proved to be it (a net whose whole ball
+    /// holds a round's narrow ring: PF6508, PF6451): the region they share, by
+    /// [`in_both`] (two analytic ones are `crate::one_sphere`'s). The centres `d` apart, the
+    /// radii differing by `dr` and the nets' bounds `g`, the faces are one surface within the
+    /// coincidence where `d + dr + g <= reach`. `None` for any other pair, where no lattice point
+    /// is in both, and where the operation promotes no geometry (row `PF6194`): the general
+    /// intersection answers then.
+    ///
+    /// # Errors
+    ///
+    /// [`read`]'s; the feet's.
+    // perf: the nets' readings are those the closed forms were asked by, read once; the lattice
+    // only for two faces on one ball.
+    pub(crate) fn one_ball(
+        &mut self,
+        ops: Operands<'_>,
+        faces: [Face<'_>; 2],
+        own: [&Extent2d; 2],
+        reach: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<SharedRegion>, BooleanError> {
+        let nets = faces
+            .iter()
+            .any(|f| matches!(f.surface(), Surface::Nurbs(_)));
+        if self.1 == Balls::Unread || !nets {
+            return Ok(None);
+        }
+        let mut balls = Vec::with_capacity(2);
+        // the analytic side first: a net beside anything but a ball is not read for this
+        let mut sides = [(Side::A, faces[0]), (Side::B, faces[1])];
+        sides.sort_by_key(|(_, f)| matches!(f.surface(), Surface::Nurbs(_)));
+        for (side, face) in sides {
+            let ball = match face.surface() {
+                Surface::Sphere(s) => Some((*s, 0.0)),
+                Surface::Nurbs(_) => {
+                    let _ = self.of(ops, side, face, budget, stop)?;
+                    match self.0.get(&(side, face.id())) {
+                        Some(Read::Ball(s, gap)) => Some((*s, *gap)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let Some(ball) = ball else {
+                return Ok(None);
+            };
+            balls.push(ball);
+        }
+        let [(p, g), (q, h)] = balls[..] else {
+            return Ok(None);
+        };
+        let apart = (p.frame().origin() - q.frame().origin()).length()
+            + (p.radius().mm() - q.radius().mm()).abs();
+        // a sum that is no number is no proof
+        let one = apart + g + h <= reach;
+        if !one {
+            return Ok(None);
+        }
+        in_both(faces, own, budget, |budget, turned, uv| {
+            on_other(faces, reach, turned, uv, budget, stop)
+        })
     }
 
     /// Reads each NURBS face of the pair not read yet, the second only where the first
@@ -152,7 +256,7 @@ impl Readings {
                 Entry::Occupied(e) => e.into_mut(),
                 Entry::Vacant(e) => e.insert(read(ops, side, face, budget, stop)?),
             };
-            if r.is_none() {
+            if r.reading().is_none() {
                 return Ok(());
             }
         }
@@ -168,7 +272,7 @@ impl Readings {
         uv: &'r Extent2d,
     ) -> Option<(Sided<'r>, f64)> {
         match face.surface() {
-            Surface::Nurbs(_) => self.0.get(&(side, face.id()))?.as_ref().map(|r| {
+            Surface::Nurbs(_) => self.0.get(&(side, face.id()))?.reading().map(|r| {
                 (
                     Sided {
                         surface: &r.surface,
@@ -241,9 +345,14 @@ impl Readings {
         };
         let (mut shared, mut touch) = (None, None);
         let met = match met {
-            // A nodal pair's lobes are fitted curves, a little off both surfaces.
+            // An exact nodal pair's lobes are fitted curves, a little off both surfaces, and do
+            // not say how far. A curve that does (two crossing cylinders', PF7179; a torus's by a plane
+            // off its inner equator by a rounding, PF7509) is taken at that
+            // and the faces' gaps (`Found::read`).
             Intersection::Pieces { ref curves, .. }
-                if curves.iter().any(|c| matches!(c.curve, Curve::Nurbs(_))) =>
+                if curves
+                    .iter()
+                    .any(|c| matches!(c.curve, Curve::Nurbs(_)) && c.near == Length::ZERO) =>
             {
                 return Ok(None);
             }
@@ -293,6 +402,7 @@ impl Readings {
             other => other,
         };
         Ok(Some(Answer {
+            surfaces: [a.surface.clone(), b.surface.clone()],
             met,
             in_both: shared,
             touch,
@@ -304,7 +414,8 @@ impl Readings {
 /// The overlap of two surfaces that are one in the faces' own uv, vertex for vertex. A
 /// corner of a flat net's box that the net does not reach (its image need not fill the box)
 /// moves to the net's nearest point, so every vertex lies on both faces' surfaces, over their
-/// uv boxes. Where one side is a net that goes half way round a cylinder or more, its polygon
+/// uv boxes, each on the copy of a closed net's uv the face lies on ([`in_cover`]); where a
+/// vertex has no place there the answer is `None`, and the pair the general intersector's. Where one side is a net that goes half way round a cylinder or more, its polygon
 /// is walked into the net's uv by [`round_pieces`], and a piece across the net's seam is cut
 /// there; where the net cannot be walked, the region is points inside both faces. `None`
 /// where both sides are such nets, or where a vertex is not on both.
@@ -335,6 +446,9 @@ fn own_uv(
         (Surface::Plane(_), Surface::Plane(_))
     );
     let moves = if flat { 2 } else { 0 };
+    // A face that is its own surface keeps the uv it was given: across a seam the foot's may
+    // be a period away.
+    let place = [a.read || flat, b.read || flat];
     let mut out = Vec::with_capacity(pieces.len());
     for piece in pieces {
         let mut own = Overlap {
@@ -343,13 +457,11 @@ fn own_uv(
         };
         for (&qa, &qb) in piece.on_a.iter().zip(&piece.on_b) {
             let p = a.surface.point(qa);
-            let Some([ua, ub]) = on_both(faces, p, moves, reach, budget, stop)? else {
+            let Some([ua, ub]) = on_both(faces, place, p, moves, reach, budget, stop)? else {
                 return Ok(None);
             };
-            // A face that is its own surface keeps the uv it was given: across a seam the
-            // foot's may be a period away.
-            own.on_a.push(if a.read || flat { ua } else { qa });
-            own.on_b.push(if b.read || flat { ub } else { qb });
+            own.on_a.push(if place[0] { ua } else { qa });
+            own.on_b.push(if place[1] { ub } else { qb });
         }
         out.push(own);
     }
@@ -710,6 +822,25 @@ fn round_uv(
     Ok(Some(moved))
 }
 
+/// The uv on one of `faces` of the other's point at `uv` (the second's where `turned`), where it is
+/// within `reach` of it.
+fn on_other(
+    [fa, fb]: [Face<'_>; 2],
+    reach: f64,
+    turned: bool,
+    uv: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point2>, BooleanError> {
+    let (from, to, side) = if turned {
+        (fb, fa, Side::A)
+    } else {
+        (fa, fb, Side::B)
+    };
+    let (foot, _, d) = surface_foot(to, side, from.surface().point(uv), budget, stop)?;
+    Ok((d <= reach).then_some(foot))
+}
+
 /// The region a coincident pair shares as points inside both faces ([`in_both`]), side
 /// `read` a net read round a cylinder that has no polygon in its own uv ([`round_pieces`]).
 /// Where no lattice point lies inside both faces but one inside a face is proved outside the
@@ -731,13 +862,7 @@ fn points_in_both(
 ) -> Result<Own, BooleanError> {
     let [fa, fb] = faces;
     let mut to_other = |budget: &mut Budget, turned: bool, uv: Point2| {
-        let (from, to, side) = if turned {
-            (fb, fa, Side::A)
-        } else {
-            (fa, fb, Side::B)
-        };
-        let (foot, _, d) = surface_foot(to, side, from.surface().point(uv), budget, stop)?;
-        Ok((d <= reach).then_some(foot))
+        on_other(faces, reach, turned, uv, budget, stop)
     };
     let region = in_both(faces, own, budget, &mut to_other)?;
     let touching = Touching {
@@ -766,7 +891,7 @@ fn one_outside(
     budget: &mut Budget,
     to_other: &mut impl FnMut(&mut Budget, bool, Point2) -> Result<Option<Point2>, BooleanError>,
 ) -> Result<bool, BooleanError> {
-    let n = SAME_SPHERE_LATTICE;
+    let n = IN_BOTH_LATTICE;
     for (from, bf, to, turned) in [(fa, ua, fb, false), (fb, ub, fa, true)] {
         let (lo, hi) = (bf.min(), bf.max());
         for i in 0..n * n {
@@ -966,9 +1091,12 @@ fn turned_net(net: &NurbsSurface<3>, cyl: &Cylinder, around: ParamAxis, reach: f
 
 /// The uv on each face's surface, over its uv box, of a point within `reach` of both: `p`, or
 /// where it comes to, moved up to `moves` times to the nearest point of the face it is
-/// farther from.
+/// farther from. The uv on a face of `place` is the one on the face's own copy of a closed
+/// net ([`in_cover`]), held to the same point within the same `reach`; `None` too where it
+/// has none.
 fn on_both(
     [fa, fb]: [Face<'_>; 2],
+    place: [bool; 2],
     mut p: Point3,
     moves: usize,
     reach: f64,
@@ -979,26 +1107,102 @@ fn on_both(
         let (ua, pa, da) = surface_foot(fa, Side::A, p, budget, stop)?;
         let (ub, pb, db) = surface_foot(fb, Side::B, p, budget, stop)?;
         if da.max(db) <= reach {
-            return Ok(Some([ua, ub]));
+            let own = |face, uv, place| {
+                if place {
+                    in_cover(face, uv, p, reach)
+                } else {
+                    Some(uv)
+                }
+            };
+            return Ok(own(fa, ua, place[0])
+                .zip(own(fb, ub, place[1]))
+                .map(|(a, b)| [a, b]));
         }
         p = if da > db { pa } else { pb };
     }
     Ok(None)
 }
 
-/// The plane, cylinder or torus `face`, a NURBS face, is within [`Resolution::approx`] over its uv
-/// box; `None` where none is proved.
+/// `uv`, the foot on `face`'s surface of a point `p` within `reach` of it, on the copy of the
+/// surface's uv the face lies on (row `PF8354`). A closed net's foot is given on the net's own
+/// knots, so a corner on the cut may be written at either end of them, and one past the cut a
+/// whole period from the face: a polygon with corners on both copies has its middle on the part
+/// of the net that runs round behind the face. The copy is the one nearest the face's own trims
+/// ([`Face::uv_cover`], which runs on past the cut where the face does), so the corners of a
+/// region that crosses the cut run on across it.
+///
+/// A net that closes without a recorded period has no copies, only two ends on one line: a foot
+/// nearer the trims round the cut is taken to the end on their side.
+///
+/// `None` where the uv so written is not a place of `p`'s: a period added may round away more
+/// of a short knot span than `reach` is long, and a foot short of the cut is not at its end.
+fn in_cover(face: Face<'_>, uv: Point2, p: Point3, reach: f64) -> Option<Point2> {
+    match (face.surface(), face.uv_cover()) {
+        (s @ Surface::Nurbs(net), Some(cover)) => copy_near(s, net, cover, uv, p, reach),
+        _ => Some(uv),
+    }
+}
+
+/// [`in_cover`] over the trims' box `cover`, on the surface `s`, which is `net`.
+fn copy_near(
+    s: &Surface,
+    net: &NurbsSurface<3>,
+    cover: Extent2d,
+    uv: Point2,
+    p: Point3,
+    reach: f64,
+) -> Option<Point2> {
+    let dom = s.domain();
+    // The copy of `x` nearest `e`; `x` itself, to the bit, where that is no turn away.
+    let nearest = |x: f64, e: Extent1d, period: f64| {
+        if e.min() <= x && x <= e.max() {
+            return x;
+        }
+        let turns = ((e.min() - x) / period).ceil();
+        let on = |k: f64| if k == 0.0 { x } else { x + k * period };
+        let (above, below) = (on(turns), on(turns - 1.0));
+        if e.min() - below < above - e.max() {
+            below
+        } else {
+            above
+        }
+    };
+    let along = |axis: ParamAxis, d: ParamDomain, x: f64, e: Extent1d| {
+        if let Some(period) = d.period() {
+            return nearest(x, e, period);
+        }
+        // perf: a net's closure is asked only for a foot off the face's trims.
+        if (e.min() <= x && x <= e.max()) || !net.closes(axis) {
+            return x;
+        }
+        let (a, b) = net.knot_vector(axis).ends();
+        nearest(x, e, b - a).clamp(a, b)
+    };
+    let at = Point2::new(
+        along(ParamAxis::U, dom.u, uv.x, cover.x_interval()),
+        along(ParamAxis::V, dom.v, uv.y, cover.y_interval()),
+    );
+    if at == uv {
+        return Some(uv);
+    }
+    // Both parameters as they are written, against the point the foot was accepted for: the
+    // foot's own distance and the two moves share the one reach.
+    (at.x.is_finite() && at.y.is_finite() && s.point(at).distance(p) <= reach).then_some(at)
+}
+
+/// The plane, cylinder, torus or ball `face`, a NURBS face, is within [`Resolution::approx`] over
+/// its uv box.
 fn read(
     ops: Operands<'_>,
     side: Side,
     face: Face<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Reading>, BooleanError> {
+) -> Result<Read, BooleanError> {
     let body = ops.of(side);
     let res: Resolution = ops.a.resolution();
     let (Some(acc), Ok(view)) = (Accuracy::new(res.approx()), face_surface(body, face.id())) else {
-        return Ok(None);
+        return Ok(Read::Neither);
     };
     // A plane, a cylinder or a torus is read ([`placed`]); a cone is not, so the recognizer
     // never pays a cone's certificate (SD13: a whole NURBS torus cut by a plane is the closed
@@ -1009,25 +1213,32 @@ fn read(
     };
     let found = match view.recognized_kinds(acc, RecognizeKinds::AllButCone, budget, stop) {
         // the surface takes the net's side ([`Reading`]): one whose side is
-        // missing on the face is not read
-        Ok(Some(r)) if r.deviation <= acc.length() && r.side_holds(own, || face.uv_enclosure()) => {
+        // missing on the face is not read. A ball's side is not taken (PF8328): two faces are one
+        // ball by their distance alone, proved up to the poles, and the senses are their own
+        // normals', so a pole row spread by its rounding hides no ball.
+        Ok(Some(r))
+            if r.deviation <= acc.length()
+                && (matches!(r.surface, Surface::Sphere(_))
+                    || r.side_holds(own, || face.uv_enclosure())) =>
+        {
             r
         }
         Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),
         Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
-        Ok(_) | Err(_) => return Ok(None),
+        Ok(_) | Err(_) => return Ok(Read::Neither),
     };
     let gap = found.deviation.mm();
-    Ok(
-        placed(face.surface(), view.domain(), &found.surface).map(|(surface, over, open)| {
-            Reading {
-                surface,
-                over,
-                open,
-                gap,
-            }
-        }),
-    )
+    if let Surface::Sphere(ball) = found.surface {
+        return Ok(Read::Ball(ball, gap));
+    }
+    Ok(placed(face.surface(), view.domain(), &found.surface)
+        .map(|(surface, over, open)| Reading {
+            surface,
+            over,
+            open,
+            gap,
+        })
+        .map_or(Read::Neither, Read::As))
 }
 
 /// The plane or cylinder `on`, a box in its uv holding the image of the net `s` over `uv`,
@@ -1075,7 +1286,7 @@ fn placed(s: &Surface, uv: Extent2d, on: &Surface) -> Option<(Surface, Extent2d,
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::float_cmp)]
 mod tests {
     use scx_brep::UvSide;
     use scx_num::frame::Sense;
@@ -1083,6 +1294,215 @@ mod tests {
     use scx_surface::Cylinder;
 
     use super::*;
+
+    /// A square tube round z, 2 across and 1 high, closed along `axis`, its corners at the knots
+    /// `base + corners`.
+    fn tube(axis: ParamAxis, base: f64, corners: [f64; 5], periodic: bool) -> NurbsSurface<3> {
+        let ring = [
+            [1.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 1.0],
+        ];
+        let [a, .., b] = corners;
+        let mut round = vec![base + a];
+        round.extend(corners.map(|k| base + k));
+        round.push(base + b);
+        let round = scx_nurbs::KnotVector::new(1, round).unwrap();
+        let up = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let at = |[x, y]: [f64; 2], z: f64| [x, y, z];
+        let net = |n, m, p| scx_nurbs_surface::Net::new(n, m, p).unwrap();
+        let net = match axis {
+            ParamAxis::U => {
+                let p = ring.iter().flat_map(|&q| [at(q, 0.0), at(q, 1.0)]);
+                NurbsSurface::new(round, up, net(5, 2, p.collect()), None)
+            }
+            ParamAxis::V => {
+                let p = [0.0, 1.0].iter().flat_map(|&z| ring.map(|q| at(q, z)));
+                NurbsSurface::new(up, round, net(2, 5, p.collect()), None)
+            }
+        }
+        .unwrap();
+        if periodic {
+            net.with_period(axis).unwrap()
+        } else {
+            net
+        }
+    }
+
+    const QUARTERS: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+    /// The place on `net`, closed along `axis`, of the foot at `x` along it and halfway up, for
+    /// trims over `[lo, hi]` and a point `off` from the foot: the parameter along `axis`.
+    fn placed_along(
+        net: &NurbsSurface<3>,
+        axis: ParamAxis,
+        [lo, hi]: [f64; 2],
+        x: f64,
+        off: Vec3,
+        reach: f64,
+    ) -> Option<f64> {
+        let put = |x: f64, y: f64| match axis {
+            ParamAxis::U => Point2::new(x, y),
+            ParamAxis::V => Point2::new(y, x),
+        };
+        let cover = Extent2d::spanning(put(lo, 0.0), put(hi, 1.0)).unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(net.clone()));
+        let foot = put(x, 0.5);
+        let got = copy_near(&s, net, cover, foot, s.point(foot) + off, reach)?;
+        let (got, across) = match axis {
+            ParamAxis::U => (got.x, got.y),
+            ParamAxis::V => (got.y, got.x),
+        };
+        assert_eq!(across, 0.5);
+        Some(got)
+    }
+
+    /// Row `PF8354`: a foot on a closed net is taken on the copy the face's trims lie on: at the
+    /// cut on the trims' side of it, past the cut where the trims run past it, and where it is, to
+    /// the bit, if no copy is nearer. A net that closes without a recorded period has its two
+    /// ends only: a foot that is neither has no place on the trims' side of the cut.
+    #[test]
+    fn a_foot_on_a_closed_net_is_written_on_the_trims_side() {
+        let far = fmath::powi(2.0, 34);
+        let none = Vec3::new(0.0, 0.0, 0.0);
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for base in [0.0, far, -far] {
+                let read = |periodic, trims: [f64; 2], x: f64| {
+                    let net = tube(axis, base, QUARTERS, periodic);
+                    let trims = trims.map(|t| base + t);
+                    placed_along(&net, axis, trims, base + x, none, 1e-6).map(|x| x - base)
+                };
+                let what = format!("{axis:?} from {base}");
+                for (trims, x, want) in [
+                    ([0.75, 1.0], 0.0, 1.0),
+                    ([0.75, 1.0], 1.0, 1.0),
+                    ([0.75, 1.0], 0.75, 0.75),
+                    ([0.75, 1.0], 0.625, 0.625),
+                    ([0.0, 0.25], 1.0, 0.0),
+                    ([0.75, 1.25], 0.0, 1.0),
+                    ([0.75, 1.25], 0.125, 1.125),
+                    ([0.75, 1.25], 0.875, 0.875),
+                    ([-0.25, 0.25], 0.75, -0.25),
+                    ([2.75, 3.0], 0.0, 3.0),
+                    ([0.0, 1.0], 1.0, 1.0),
+                ] {
+                    let got = read(true, trims, x);
+                    assert_eq!(got, Some(want), "{what}: {x} by {trims:?}");
+                }
+                for (trims, x, want) in [
+                    ([0.75, 1.0], 0.0, Some(1.0)),
+                    ([0.0, 0.25], 1.0, Some(0.0)),
+                    ([0.75, 1.0], 0.625, Some(0.625)),
+                    ([0.25, 0.5], 0.0, Some(0.0)),
+                    ([0.75, 1.0], 0.125, None),
+                ] {
+                    let got = read(false, trims, x);
+                    assert_eq!(got, want, "{what}, no period: {x} by {trims:?}");
+                }
+            }
+            // 0.6 is not given again by a turn on and back
+            for periodic in [true, false] {
+                let net = tube(axis, 0.0, QUARTERS, periodic);
+                for x in [0.6, 0.75 - 2.0 * f64::EPSILON] {
+                    let got = placed_along(&net, axis, [0.75, 1.0], x, none, 1e-6);
+                    assert_eq!(got, Some(x), "{axis:?} {periodic}");
+                }
+            }
+        }
+    }
+
+    /// Row `PF8354` (t2 1268V): the uv written is held to the point the foot was accepted for. The
+    /// tube's first side, 2 long, over a knot span of `2^-40`: `2^-41 + 2^-54` is half way along
+    /// it, and a period on it rounds to `1 + 2^-41`, `2 * 2^-54 / 2^-40 = 1.2e-4` beside. The foot
+    /// at `2^-41` goes over exactly.
+    #[test]
+    fn a_copy_that_rounds_off_the_point_is_no_place_of_it() {
+        let two = |k: i32| fmath::powi(2.0, k);
+        let corners = [0.0, two(-40), 0.5, 0.75, 1.0];
+        let trims = [1.0, 1.0 + two(-40)];
+        let none = Vec3::new(0.0, 0.0, 0.0);
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let net = tube(axis, 0.0, corners, true);
+            let half = two(-41);
+            let read = |x, reach| placed_along(&net, axis, trims, x, none, reach);
+            assert_eq!(read(half + two(-54), 1e-5), None, "{axis:?}");
+            assert_eq!(read(half + two(-54), 1.3e-4), Some(1.0 + half), "{axis:?}");
+            assert_eq!(read(half, 1e-9), Some(1.0 + half), "{axis:?}");
+            // no finite copy: a foot that is no number
+            let s = Surface::Nurbs(std::sync::Arc::new(net.clone()));
+            let cover = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            let bad = Point2::new(f64::NAN, f64::NAN);
+            assert_eq!(copy_near(&s, &net, cover, bad, Point3::ORIGIN, 1e-5), None);
+        }
+    }
+
+    /// Row `PF8354` (t2 1268V): the reach is spent once. A foot `2^-20` past the cut of a net with
+    /// no recorded period, 7.6e-6 along the side: the end on the trims' side is a place of the
+    /// foot's own point within 1e-5, and not of a point 5e-6 further on, which the foot is.
+    #[test]
+    fn the_foots_distance_and_its_move_share_one_reach() {
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let net = tube(axis, 0.0, QUARTERS, false);
+            let x = fmath::powi(2.0, -20);
+            // the first side runs down x
+            let read = |on: f64| {
+                let off = Vec3::new(-on, 0.0, 0.0);
+                placed_along(&net, axis, [0.75, 1.0], x, off, 1e-5)
+            };
+            assert_eq!(read(0.0), Some(1.0), "{axis:?}");
+            assert_eq!(read(5e-6), None, "{axis:?}");
+        }
+    }
+
+    /// Row `PF8354` (t2 1268V): the two parameters are held together. On a square ring closed both
+    /// ways, its first spans `2^-40` long and square to each other, a period on moves the point
+    /// 1.22e-4 along either: within 1.5e-4 each, 1.73e-4 the two.
+    #[test]
+    fn two_parameters_a_period_on_are_held_together() {
+        let two = |k: i32| fmath::powi(2.0, k);
+        let round = [
+            [1.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 1.0],
+        ];
+        // radius and height: the first side runs up at radius 1
+        let section = [
+            [1.0, -1.0],
+            [1.0, 1.0],
+            [3.0, 1.0],
+            [3.0, -1.0],
+            [1.0, -1.0],
+        ];
+        let points = round
+            .iter()
+            .flat_map(|&[x, y]| section.map(|[r, z]| [r * x, r * y, z]))
+            .collect();
+        let knots = || {
+            let k = vec![0.0, 0.0, two(-40), 0.5, 0.75, 1.0, 1.0];
+            scx_nurbs::KnotVector::new(1, k).unwrap()
+        };
+        let points = scx_nurbs_surface::Net::new(5, 5, points).unwrap();
+        let net = NurbsSurface::new(knots(), knots(), points, None)
+            .and_then(|n| n.with_period(ParamAxis::U))
+            .and_then(|n| n.with_period(ParamAxis::V))
+            .unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(net.clone()));
+        let end = 1.0 + two(-40);
+        let cover = Extent2d::from_bounds(1.0, 1.0, end, end).unwrap();
+        let (exact, off) = (two(-41), two(-41) + two(-54));
+        let on = 1.0 + exact;
+        let read = |u, v| {
+            let uv = Point2::new(u, v);
+            copy_near(&s, &net, cover, uv, s.point(uv), 1.5e-4)
+        };
+        assert_eq!(read(off, exact), Some(Point2::new(on, on)));
+        assert_eq!(read(exact, off), Some(Point2::new(on, on)));
+        assert_eq!(read(off, off), None);
+    }
 
     /// The box of a cylinder read holds the net on it, whichever way its axis runs and
     /// however the net stands along it.

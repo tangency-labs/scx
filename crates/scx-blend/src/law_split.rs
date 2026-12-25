@@ -36,13 +36,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, LawUnmapped};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, SplitError, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, SplitError, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::Surface;
 use scx_surface::blend::{
     ArcLengthMap, BlendError, LAW_RUN_ON, LawRound, Measure, Section, Unmapped, linear,
 };
@@ -55,7 +56,7 @@ use crate::pole_fault::unfinished;
 use crate::runout::{leaving, outward};
 use crate::size::Lengthwise;
 use crate::tight::faces_of;
-use crate::{BlendAsk, InsertError, Size, SizeError};
+use crate::{BlendAsk, Chamfer, InsertError, Size, SizeError};
 
 /// The body with the asked law edges cut at their laws' breaks.
 pub(crate) struct Cut {
@@ -373,6 +374,149 @@ pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertErro
     Ok(())
 }
 
+/// An asked edge's end on touching walls: the edge, the vertex and, per wall, the way its foot leaves.
+type Closing = (EdgeId, VertexId, [(FaceId, Vec3); 2]);
+
+/// A wall, the way a foot leaves the vertex on it, and whether the wall is a bore's ([`closing_feet`]).
+type Foot = (FaceId, Vec3, bool);
+
+/// Two equal chamfers of held distances that end at one vertex `v` where the walls of their
+/// edges turn tangent, and run into each other along a wall they share (row `PF7293`): refused
+/// by name before any trace, as the corner they would need, the two meeting in an edge from `v`,
+/// is not built.
+///
+/// **Why they meet.** The walls are cylinders of one radius that bend away from the wedge and
+/// touch at `v`, so their axes cross and one plane, the common tangent plane at `v`, touches
+/// each along its own ruling through `v`. The edge lies in a plane the two walls mirror each
+/// other in, so the chord between two feet at equal distances is square to that plane. At `v`
+/// the section leaves along the tangent plane, so near `v` a chord of the whole distance would
+/// pass through the walls: the distance narrows to the chord that touches both. That chord lies
+/// in the tangent plane, so its feet are on the two rulings, exactly, at every station until the
+/// whole distance fits. Two chamfers whose feet leave `v` the same way along one ruling thus
+/// share it up to the nearer of their whole sections.
+///
+/// **What is proved.** The point where each axis is nearest `v`'s, one radius inside its wall:
+/// where these stand within the body's resolution of each other the walls touch and are of one
+/// radius within it, so either foot is on the ruling within the resolution. Walls of another
+/// kind, unequal distances, a wall that bends towards the wedge, and any reading that does not
+/// decide are left to the trace.
+///
+/// # Errors
+///
+/// [`InsertError::ViaSetback`] of [`SetbackWhy::ChamfersMeetAlong`]; [`InsertError::Exhausted`]
+/// and [`InsertError::Stopped`].
+pub(crate) fn chamfers_meet(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    // each asked edge's end on touching walls: the vertex and, per wall, the way its foot leaves
+    let mut ends: Vec<Closing> = Vec::new();
+    for a in asks {
+        let d = match a.size {
+            Size::Chamfer(Chamfer::Equal(d)) => d,
+            Size::Chamfer(Chamfer::Distances { first, second, .. }) if first == second => first,
+            _ => continue,
+        };
+        for &e in &a.edges {
+            let Some(edge) = body.edge(e) else { continue };
+            let [from, to] = edge.ends();
+            if from == to {
+                continue;
+            }
+            for v in [from, to] {
+                let Some(feet) = closing_feet(body, e, v, budget, stop)? else {
+                    continue;
+                };
+                let hollow = match crate::plan::character(body, e, d.mm(), budget, stop) {
+                    Ok(crate::plan::Character::Sharp(bend)) => bend == crate::plan::Bend::Convex,
+                    Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                    Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+                    Ok(crate::plan::Character::Smooth) | Err(_) => continue,
+                };
+                // the wedge a chamfer fills lies off a boss's wall, the one it takes off lies
+                // off a bore's: the wall bends away from it in both
+                if feet.iter().any(|f| f.2 != hollow) {
+                    continue;
+                }
+                let own = feet.map(|(f, way, _)| (f, way));
+                for (g, w, others) in &ends {
+                    if *w != v || *g == e {
+                        continue;
+                    }
+                    for (f, way) in own {
+                        if others.iter().any(|(o, x)| *o == f && x.dot(way) > 0.0) {
+                            return Err(InsertError::ViaSetback {
+                                vertex: v,
+                                event: CornerEvent::End(EndKind::Vanishes),
+                                why: SetbackWhy::ChamfersMeetAlong { face: f },
+                            });
+                        }
+                    }
+                }
+                ends.push((e, v, own));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The two walls of edge `e` where they are cylinders of one radius that touch at its end `v`
+/// ([`chamfers_meet`]): each with the way along its ruling through `v` that leaves the edge
+/// into it, and whether it is a bore's (its material outside the cylinder). `None` where they
+/// are not, or a way does not read (the edge runs along the ruling).
+fn closing_feet(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Foot; 2]>, InsertError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let walls = edge.fins().all(|f| {
+        body.face(f.face)
+            .is_some_and(|x| matches!(x.surface(), Surface::Cylinder(_)))
+    });
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return Ok(None);
+    };
+    if !walls {
+        return Ok(None);
+    }
+    let t = if edge.start().id() == v {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    let at = match crate::chain::read(body, e, t, budget, stop) {
+        Ok(at) => at,
+        Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(TraceError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let wall = |k: usize| {
+        let (&f, &n, &into) = (at.faces.get(k)?, at.n.get(k)?, at.into.get(k)?);
+        let Surface::Cylinder(c) = body.face(f)?.surface() else {
+            return None;
+        };
+        let (o, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
+        let axis = o + z * (at.p - o).dot(z);
+        let hollow = crate::chain::outward(body, f, n)?.dot(at.p - axis) < 0.0;
+        let way = into.dot(z);
+        // clear of the rounding of the reading's unit vectors, some 1e-15
+        let read = way.abs() > 1e-8;
+        read.then(|| ((f, if way > 0.0 { z } else { -z }, hollow), axis))
+    };
+    let (Some((a, p)), Some((b, q))) = (wall(0), wall(1)) else {
+        return Ok(None);
+    };
+    let near = body.resolution().approx().mm();
+    Ok(((p - q).length() <= near).then_some([a, b]))
+}
+
 /// Where rounds run to zero at one vertex ([`zero_ends`]), two that share a face must keep
 /// their rails apart on it: proved to meet nowhere but within the resolution of a vertex
 /// where both vanish ([`rails_apart`]). Rails that cross would need a corner between the two
@@ -555,15 +699,41 @@ fn cones_apart([a0, a1]: [f64; 2], [b0, b1]: [f64; 2], between: f64) -> bool {
 
 /// One span of a rail as [`spans_apart`] reads it: its parameters, its certified box, and its
 /// derivative's enclosure.
+#[derive(Clone, Copy)]
 struct Span {
     t: [f64; 2],
     point: Point3<Ivl>,
     d: Vec3<Ivl>,
 }
 
+impl Span {
+    fn over(curve: &Curve, t: [f64; 2]) -> Self {
+        Self {
+            t,
+            point: curve.enclose_over(t[0], t[1]),
+            d: curve.enclose_jet_over(t[0], t[1]).d[0],
+        }
+    }
+
+    /// Whether the two spans' boxes are apart.
+    fn off(&self, other: &Self) -> bool {
+        let off = |p: Ivl, q: Ivl| p.hi < q.lo || q.hi < p.lo;
+        let (p, q) = (self.point, other.point);
+        off(p.x, q.x) || off(p.y, q.y) || off(p.z, q.z)
+    }
+
+    /// The span's halves on `curve`; `None` where no parameter lies between its ends.
+    fn halves(&self, curve: &Curve) -> Option<[Self; 2]> {
+        let [lo, hi] = self.t;
+        let mid = 0.5 * (lo + hi);
+        (lo < mid && mid < hi).then(|| [[lo, mid], [mid, hi]].map(|t| Self::over(curve, t)))
+    }
+}
+
 /// Whether the rails `[r, s]` on one face meet nowhere but within `least` of an apex where
-/// both vanish: every pair of their spans ([`each_span`]) has certified boxes apart, or is held
-/// on the two sides of a plane through an apex ([`sides`]). A pair that is neither is not
+/// both vanish: every pair of their spans ([`each_span`]), halved where need be
+/// ([`APART_HALVINGS`]), has certified boxes apart, or is held on the two sides of a plane
+/// through an apex ([`sides`]). A pair that is neither is not
 /// read apart, so rails that cross anywhere else are never passed. Each span's box and
 /// derivative are enclosed once.
 ///
@@ -591,16 +761,11 @@ fn spans_apart(
     let mut read = |x: Rail<'_>| -> Result<Vec<Span>, InsertError> {
         let mut out = Vec::new();
         each_span(x.curve, x.over, &mut || pay(1), &mut |t| {
-            out.push(Span {
-                t,
-                point: x.curve.enclose_over(t[0], t[1]),
-                d: x.curve.enclose_jet_over(t[0], t[1]).d[0],
-            });
+            out.push(Span::over(x.curve, t));
         })?;
         Ok(out)
     };
     let (rs, ss) = (read(r)?, read(s)?);
-    let off = |p: Ivl, q: Ivl| p.hi < q.lo || q.hi < p.lo;
     let mut boxes = 0;
     for x in &rs {
         for y in &ss {
@@ -608,25 +773,48 @@ fn spans_apart(
                 pay(1)?;
             }
             boxes = (boxes + 1) % BOX_BLOCK;
-            let (p, q) = (x.point, y.point);
-            if off(p.x, q.x) || off(p.y, q.y) || off(p.z, q.z) {
+            if x.off(y) {
                 continue;
             }
-            let mut held = false;
-            for ap in apexes {
-                pay(1)?;
-                if sides(ap, [r, s], [x, y], least) {
-                    held = true;
-                    break;
+            // the pairs left to hold apart, each with the halvings it took
+            let mut left = vec![(*x, *y, 0_u32)];
+            while let Some((x, y, depth)) = left.pop() {
+                if x.off(&y) {
+                    continue;
                 }
-            }
-            if !held {
-                return Ok(false);
+                let mut held = false;
+                for ap in apexes {
+                    pay(1)?;
+                    if sides(ap, [r, s], [&x, &y], least) {
+                        held = true;
+                        break;
+                    }
+                }
+                if held {
+                    continue;
+                }
+                if depth == APART_HALVINGS {
+                    return Ok(false);
+                }
+                // both enclosures narrow with the span: the pair is read again in quarters
+                pay(4)?;
+                let (Some(xs), Some(ys)) = (x.halves(r.curve), y.halves(s.curve)) else {
+                    return Ok(false);
+                };
+                for p in xs {
+                    left.extend(ys.map(|q| (p, q, depth + 1)));
+                }
             }
         }
     }
     Ok(true)
 }
+
+/// How many times [`spans_apart`] halves a pair of spans neither boxed apart nor held by a
+/// plane (row PF7170): several rounds closing on one vertex leave it a narrow angle apart, and
+/// a rail that runs from there round its face in one span turns through more than that angle.
+/// Halved ten times it turns through a thousandth of it.
+const APART_HALVINGS: u32 = 10;
 
 /// Box comparisons of [`spans_apart`]'s pair walk charged as one unit of work: each is six
 /// float comparisons, far under a unit's evaluation.

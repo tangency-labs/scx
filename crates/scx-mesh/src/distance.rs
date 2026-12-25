@@ -217,6 +217,12 @@ pub enum Short {
     /// agreement of its volume with the mesh's ([`crate::crossed`]), as its body has edges
     /// the proof has no closed form for (the curves where bores meet).
     Certified,
+    /// The body was made from parts of the mesh by Booleans ([`crate::Form::Joined`], and
+    /// [`crate::faceted`] where a cavity touches another shell). Each part is proven against its
+    /// own triangles. That bounds nothing of the whole: the mesh runs on where the parts have
+    /// something in common and the body does not, and where two surfaces cross at a small angle
+    /// their crossing moves by more than either surface does.
+    Joined,
 }
 
 /// A stated fit: how far a body may lie from a mesh, both ways. A request, at least the

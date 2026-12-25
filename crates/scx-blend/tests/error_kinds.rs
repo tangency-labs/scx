@@ -121,6 +121,7 @@ fn causes() -> Vec<(TraceError, ErrorKind)> {
                 edge: e,
                 face: Some(f),
                 t: 0.5,
+                fits: None,
             },
             ErrorKind::Refused,
         ),
@@ -207,6 +208,17 @@ fn causes() -> Vec<(TraceError, ErrorKind)> {
         ),
         (
             TraceError::Folds { edge: e, t: 0.5 },
+            ErrorKind::Unsupported,
+        ),
+        (
+            TraceError::Rim {
+                edge: e,
+                cause: scx_surface::blend::RimError::Strays { by: 0.5 },
+            },
+            ErrorKind::Unsupported,
+        ),
+        (
+            TraceError::EndBall { edge: e, t: 0.5 },
             ErrorKind::Unsupported,
         ),
         (

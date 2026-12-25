@@ -12,10 +12,10 @@ use scx_num::{
     vector2d::Point2,
     vector3d::{Point3, Vec3},
 };
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Surface,
-    patch::{Jet1, Patch},
+    patch::{Jet1, Patch, pieces_met},
 };
 
 // The scan and the general intersector spend one pair share. A miss
@@ -64,6 +64,12 @@ fn cells(
         let (u, v) = (Ivl::new(u.min(), u.max()), Ivl::new(v.min(), v.max()));
         return read(Patch::new(s, uv)?.jet1_tight(u, v)?);
     };
+    if [ParamAxis::U, ParamAxis::V]
+        .iter()
+        .any(|&k| net.period(k).is_some())
+    {
+        return cells_on_copies(s, net, uv, step, read);
+    }
     let ends = |axis, lo, hi| {
         net.knot_vector(axis)
             .breakpoints_from(lo)
@@ -78,6 +84,35 @@ fn cells(
         for y in ends(ParamAxis::V, v, uv.y_max()) {
             step()?;
             read(Patch::at(s, Point2::new(u, v))?.jet1_tight(Ivl::new(u, x), Ivl::new(v, y))?)?;
+            v = y;
+        }
+        u = x;
+    }
+    Some(())
+}
+
+/// [`cells`] of a net with a period: cut at the lines of every copy `uv` meets, not at the net's own
+/// knots alone, which past the cut are none of its lines (row `PF8464`). A copy's lines are rounded
+/// as written, so a cell there is read through every span it may meet, each paid for.
+fn cells_on_copies(
+    s: &Surface,
+    net: &NurbsSurface<3>,
+    uv: &Extent2d,
+    step: &mut impl FnMut() -> Option<()>,
+    mut read: impl FnMut(Jet1) -> Option<()>,
+) -> Option<()> {
+    let mut u = uv.x_min();
+    let across = net.knot_lines(ParamAxis::U, u, uv.x_max())?.map(|k| k.at);
+    for x in across.chain([uv.x_max()]) {
+        let mut v = uv.y_min();
+        let along = net.knot_lines(ParamAxis::V, v, uv.y_max())?.map(|k| k.at);
+        for y in along.chain([uv.y_max()]) {
+            let (iu, iv) = (Ivl::new(u, x), Ivl::new(v, y));
+            for _ in 0..pieces_met(s, iu, iv)? {
+                step()?;
+            }
+            let jet = Patch::jet1_tight_over_pieces(s, iu, iv, &mut Budget::unlimited());
+            read(jet.ok()??)?;
             v = y;
         }
         u = x;
@@ -373,7 +408,8 @@ pub(super) fn near_trim(
     // net's greatest height. Reverse both signs for the upper bound.
     // As in hulls_in_domain, a continued or wrapped net cannot
     // be bounded by the patches in its original domain alone.
-    let uv = patch.uv_box()?;
+    // (with what of the face passes a closed net's cut by less than the uv box tells)
+    let uv = patch.uv_cover()?;
     let d = net.domain();
     if !(d.min().x <= uv.min().x
         && uv.max().x <= d.max().x
@@ -506,6 +542,55 @@ mod exits;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The four walls of a unit square tube along `y`, one whole period of `u` in `[0, 4]`, a side to a
+    /// unit from the floor's `(0, 0)`.
+    fn tube() -> Surface {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)];
+        let points = corners
+            .iter()
+            .flat_map(|&(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+            .collect();
+        let ku = vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+        let n = NurbsSurface::new(
+            KnotVector::new(1, ku).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        Surface::Nurbs(std::sync::Arc::new(n.with_period(ParamAxis::U).unwrap()))
+    }
+
+    /// Row `PF8464`: the cells of a box round a corner of the tube hold its points up to 0.3 over the
+    /// floor, past the cut as on the net's own copy, and pay a step for each.
+    #[test]
+    fn the_cells_past_a_cut_are_cut_at_the_lines_there() {
+        let s = tube();
+        for at in [0.0, 4.0, -4.0, 40.0] {
+            let uv = Extent2d::from_bounds(at + 0.4, 0.2, at + 1.3, 0.6).unwrap();
+            // the box's end as `f64` has it, over the corner: exact
+            let top = uv.x_max() - (at + 1.0);
+            let (mut steps, mut z) = (0, Ivl::from(0.0));
+            let mut step = || {
+                steps += 1;
+                Some(())
+            };
+            cells(&s, &uv, &mut step, |j| {
+                z = z.hull(j.p.z);
+                Some(())
+            })
+            .unwrap();
+            assert!(
+                z.lo > -1e-9 && z.hi >= top && z.hi < top + 1e-9,
+                "{at}: {z:?}"
+            );
+            assert_eq!(steps, 2, "{at}");
+        }
+    }
+
     #[test]
     fn a_late_miss_leaves_only_the_balance_for_intersection() {
         let mut budget = Budget::new(11);

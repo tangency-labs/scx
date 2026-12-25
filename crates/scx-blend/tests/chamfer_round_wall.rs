@@ -230,7 +230,7 @@ impl RoundWall {
 /// from the edge. Short of the top the line on the wall's curve runs through the
 /// wall: the pin's solver fails there, scx builds the closed form with the wall's sliver past
 /// the line taken off (row `PF4599`, beyond the pin). From the top up the straight section's
-/// foot lands on the wall: refused naming it, as the pin refuses.
+/// foot lands on the wall: refused naming it, as the pin refuses, and the top as the size that fits.
 #[test]
 fn a_chamfer_wider_than_the_round_wall_beside_its_edge_is_refused_at_every_size() {
     let ring = |major, tube, height| RoundWall {
@@ -238,19 +238,22 @@ fn a_chamfer_wider_than_the_round_wall_beside_its_edge_is_refused_at_every_size(
         tube,
         height,
     };
-    for (wall, fit, too_large) in [
+    for (wall, top, fit, too_large) in [
         (
             ring(17.0, 3.0, 0.0),
+            1.5 * PI,
             &[1.0, 2.0, 3.19, 3.2, 4.2, 4.3, 4.7][..],
             &[4.75, 5.0, 6.0, 7.0][..],
         ),
         (
             ring(20.0, 3.0, -1.5),
+            PI,
             &[1.0, 2.0, 2.109, 2.11, 2.9, 3.0, 3.1][..],
             &[3.15, 4.0, 5.0, 7.0][..],
         ),
         (
             ring(0.0, 10.0, -5.0),
+            10.0 * PI / 3.0,
             &[1.0, 3.0, 7.03, 7.04, 9.9, 10.0, 10.4][..],
             &[10.5, 12.0, 15.0, 21.0][..],
         ),
@@ -268,11 +271,17 @@ fn a_chamfer_wider_than_the_round_wall_beside_its_edge_is_refused_at_every_size(
             let err = run(&b, &chamfer(edge.clone(), Chamfer::Equal(mm(d))))
                 .err()
                 .unwrap_or_else(|| panic!("{wall:?}, {d}: built"));
-            assert!(
-                matches!(size_cause(&err), Some(SizeError::ChamferThroughFace { .. })),
-                "{wall:?}, {d}: {err:?}"
-            );
+            let fits = through_fits(&err).unwrap_or_else(|| panic!("{wall:?}, {d}: {err:?}"));
+            assert!((fits - top).abs() < 1e-6, "{wall:?}, {d}: {fits} vs {top}");
         }
+    }
+}
+
+/// The largest size a refusal names for a chamfer whose line runs through a face.
+fn through_fits(e: &InsertError) -> Option<f64> {
+    match size_cause(e) {
+        Some(SizeError::ChamferThroughFace { fits, .. }) => fits.map(Length::mm),
+        _ => None,
     }
 }
 
@@ -338,10 +347,8 @@ fn a_chamfer_by_sides_or_along_a_lying_cylinder_wider_than_the_wall_is_refused()
         let err = run(&lying, &chamfer(edge.clone(), Chamfer::Equal(mm(d))))
             .err()
             .unwrap_or_else(|| panic!("cylinder, {d}: built"));
-        assert!(
-            matches!(size_cause(&err), Some(SizeError::ChamferThroughFace { .. })),
-            "cylinder, {d}: {err:?}"
-        );
+        let fits = through_fits(&err).unwrap_or_else(|| panic!("cylinder, {d}: {err:?}"));
+        assert!((fits - 1.5 * PI).abs() < 1e-6, "cylinder, {d}: {fits}");
     }
 }
 
@@ -373,10 +380,10 @@ fn a_chamfer_wider_than_a_cut_ring_beside_its_edge_is_refused() {
         } else {
             let err = made.err().unwrap_or_else(|| panic!("{d}: built"));
             if [5.0].contains(&d) {
-                assert!(
-                    matches!(size_cause(&err), Some(SizeError::ChamferThroughFace { .. })),
-                    "{d}: {err:?}"
-                );
+                // the tube's face ends at the cut
+                let fits = through_fits(&err).unwrap_or_else(|| panic!("{d}: {err:?}"));
+                let end = 3.0 * fmath::asin(2.0 / 3.0);
+                assert!((fits - end).abs() < 1e-4, "{d}: {fits} vs {end}");
             }
         }
     }

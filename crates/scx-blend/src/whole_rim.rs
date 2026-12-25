@@ -23,9 +23,14 @@
 //! whole enclosure lies below `F` by more than that tolerance. A straddling enclosure, the exact
 //! tangency among them, keeps the corners' own path.
 //!
-//! **The ball** is a round's radius, and for an equal chamfer the one the given body's plan rolls
-//! along the picked arc ([`planned_ball`]). A chamfer's size is read at a station of the arc; read
-//! again on the whole ellipse it gives another ball.
+//! **A chamfer** rolls no ball: its feet stand the asked distance `d` from the edge along each
+//! face, in the plane square to it. The edge stands `B / (1 - t k u)` from the axis, `B = R - k h`,
+//! and at `u = -1` and `u = 1` that plane holds the axis, so the sections are the wall's own
+//! ruling and `S`'s line of fall. The wall's foot at `u = -1` is at `h + t B / (1 + t k) - d / a`,
+//! the foot on `S` at `u = 1` comes in by `d / q`. The first is what decides: were a foot between
+//! higher, the ring's cut by `F` would leave a piece of `F`'s rim, and the body is the same one.
+//! On `S` the edge is an ellipse whose sharpest bend is `B / q`, at `u = 1` and `u = -1`: from that
+//! distance on its sections cross each other, and the ring is not taken.
 //!
 //! **Built** ([`ring`]): the wall and `S` run on over `F` until they close (a cap joined on, its
 //! seam where the wall's is), the crease's old ends taken off the rim ([`one_rim`]: beside the
@@ -35,7 +40,7 @@
 //!
 //! **The largest size.** The band's foot on `S` is the centre's ellipse moved along `S`'s
 //! normal. `S` is used up where that ellipse no longer reaches past the crease (past the
-//! crease's own foot on `S` where it is picked), or where it closes to a point (`A = 0`),
+//! crease's own foot on `S` where it is picked), or where it closes to a point (a round's `A = 0`),
 //! whichever comes first ([`WholeRim::largest`]). A larger size is refused, naming that one less
 //! the fit margin, or no size where the blend does not build it. A trace or a Boolean that refuses
 //! below it keeps its own cause, but a trace that reads the ball as too large there is refused as
@@ -63,7 +68,6 @@ use scx_brep::{
 };
 use scx_curve::Curve;
 use scx_make::{Span, extrude};
-use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -75,8 +79,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_surface::blend::{Section, Size as DefSize};
+use scx_surface::blend::Section;
 
+use crate::Size;
 use crate::flat::line_of;
 use crate::insert::{FitSite, blend_step, reported};
 use crate::keep_features::{KeepError, carry_made, operand_origins};
@@ -85,13 +90,9 @@ use crate::{
     BlendAsk, BlendOptions, Blended, Chamfer, CornerChoice, InsertError, MadeBlend, MadeFace,
     PlanError, TraceError, TurnChoice,
 };
-use crate::{Planned, Size, Trace};
 
 /// How far the prism reaches past what it takes, as a share of that part's own extent.
 const PAST: f64 = 0.5;
-
-/// The largest size a chamfer's ball is read at, as a share of the wall's radius at `F`.
-const READ: f64 = 0.05;
 
 /// A plane face's point and outward normal.
 #[derive(Debug, Clone, Copy)]
@@ -119,8 +120,34 @@ pub(crate) struct WholeRim {
     axes: [Vec3; 2],
     wall: Wall,
     form: Form,
-    /// The ball along the rim.
-    ball: Ivl,
+    /// How the band's feet stand.
+    band: Band,
+}
+
+/// What stands the band's feet along the rim, in mm (module docs).
+#[derive(Debug, Clone, Copy)]
+enum Band {
+    /// A ball of this radius.
+    Ball(f64),
+    /// Both feet at this distance from the edge, each along its own face.
+    Held(f64),
+}
+
+impl Band {
+    fn of(size: &Size) -> Self {
+        match size {
+            Size::Radius(r) => Self::Ball(r.mm()),
+            s => Self::Held(s.scale().mm()),
+        }
+    }
+
+    /// The band of `share` times the size.
+    fn scaled(self, share: f64) -> Self {
+        match self {
+            Self::Ball(b) => Self::Ball(b * share),
+            Self::Held(d) => Self::Held(d * share),
+        }
+    }
 }
 
 /// The cylinder or cone the wall faces lie on, about `F`'s normal.
@@ -173,24 +200,47 @@ impl Form {
         )
     }
 
-    /// `A`, the centre's distance from the axis at `u = 0`.
+    /// `A`, the ball's centre's distance from the axis at `u = 0`; `B`, the edge's, for `b = 0`.
     fn centre(&self, b: Ivl) -> Ivl {
         let (a, q) = self.roots();
         self.radius - b * a - self.k * (self.h - b * q)
     }
 
-    /// The highest the wall's foot stands over `F`: at `u = -1`.
-    fn wall_foot(&self, b: Ivl) -> Ivl {
+    /// Positive while the band's sections do not cross each other on `S`: `A` for a ball, and what
+    /// the ellipse's sharpest bend leaves of the distance, `B - d q`, for held feet.
+    fn open(&self, band: Band) -> Ivl {
+        match band {
+            Band::Ball(b) => self.centre(Ivl::from(b)),
+            Band::Held(d) => self.centre(Ivl::from(0.0)) - Ivl::from(d) * self.roots().1,
+        }
+    }
+
+    /// The wall's foot's height over `F` at `u = -1`, a ball's highest.
+    fn wall_foot(&self, band: Band) -> Ivl {
         let (a, q) = self.roots();
-        let one = Ivl::from(1.0);
-        self.h - b * q + self.t * self.centre(b) / (one + self.t * self.k) + b * self.k / a
+        let back = Ivl::from(1.0) + self.t * self.k;
+        match band {
+            Band::Ball(b) => {
+                let b = Ivl::from(b);
+                self.h - b * q + self.t * self.centre(b) / back + b * self.k / a
+            }
+            Band::Held(d) => {
+                self.h + self.t * self.centre(Ivl::from(0.0)) / back - Ivl::from(d) / a
+            }
+        }
     }
 
     /// How far the foot on `S` reaches past the crease along `y`, at `u = 1`.
-    fn slant_foot(&self, b: Ivl) -> Ivl {
+    fn slant_foot(&self, band: Band) -> Ivl {
         let (_, q) = self.roots();
-        let one = Ivl::from(1.0);
-        self.axis + self.centre(b) / (one - self.t * self.k) + b * self.t / q
+        let front = Ivl::from(1.0) - self.t * self.k;
+        match band {
+            Band::Ball(b) => {
+                let b = Ivl::from(b);
+                self.axis + self.centre(b) / front + b * self.t / q
+            }
+            Band::Held(d) => self.axis + self.centre(Ivl::from(0.0)) / front - Ivl::from(d) / q,
+        }
     }
 }
 
@@ -271,14 +321,13 @@ pub(crate) fn ahead(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<WholeRim>, InsertError> {
-    // perf: PF7156: topology and the faces' kinds only on any other blend; where the shape is
-    // this one, a chamfer's picked edges planned once more (their trace), for the ball
+    // perf: PF7156: topology and the faces' kinds only on any other blend
     let Some(size) = size_of(asks).filter(|_| plain(opts)) else {
         return Ok(None);
     };
     let tolerance = cx.doc.resolution().approx();
     let tol = tolerance.mm();
-    let Some(mut found) = shape(body, asks, tol) else {
+    let Some(mut found) = shape(body, asks, size, tol) else {
         return Ok(None);
     };
     let mut budget = cx.budget();
@@ -290,15 +339,7 @@ pub(crate) fn ahead(
             _ => return Ok(None),
         }
     }
-    let ball = match size {
-        Size::Radius(r) => Some(Ivl::from(r.mm())),
-        _ => planned_ball(body, asks, size, &found, &mut budget, cx)?,
-    };
     cx.scratch.note_charged(budget.used());
-    let Some(ball) = ball.filter(|b| b.hi - b.lo <= tol) else {
-        return Ok(None);
-    };
-    found.ball = ball;
     // how far the axis wanders from F's normal over all the route builds
     let off = found.wall.tilt * found.reach(size).span();
     if !(off <= tol) {
@@ -309,11 +350,9 @@ pub(crate) fn ahead(
     if !((Ivl::from(1.0) - (form.t * form.k).square()).lo > 0.0) {
         return Ok(None);
     }
-    let centre = form.centre(ball);
-    let left = form.slant_foot(ball) - found.crease_foot(size);
     // the scope before any verdict, the refusal by size among them
-    let used_up = centre.hi <= 0.0 || (centre.lo > 0.0 && left.hi <= 0.0);
-    let gone = centre.lo > 0.0 && form.wall_foot(ball).hi < -tol;
+    let used_up = found.takes_all(size);
+    let gone = form.open(found.band).lo > 0.0 && form.wall_foot(found.band).hi < -tol;
     if !(used_up || gone) || !found.alone(body, size) {
         return Ok(None);
     }
@@ -332,8 +371,8 @@ fn plain(opts: &BlendOptions) -> bool {
         && opts.corner == CornerChoice::default()
 }
 
-/// The shape, its ball not read yet: the topology, then the surfaces.
-fn shape(body: &Brep, asks: &[BlendAsk], tol: f64) -> Option<WholeRim> {
+/// The shape: the topology, then the surfaces.
+fn shape(body: &Brep, asks: &[BlendAsk], size: &Size, tol: f64) -> Option<WholeRim> {
     let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
     // S: a plane face of one loop, all of it picked but at most its one edge onto a plane
@@ -407,7 +446,7 @@ fn shape(body: &Brep, asks: &[BlendAsk], tol: f64) -> Option<WholeRim> {
             h: about(-t * axis, tol * (1.0 + t)),
             axis: about(axis, tol),
         },
-        ball: Ivl::from(0.0),
+        band: Band::of(size),
     })
 }
 
@@ -508,6 +547,11 @@ impl Reach {
     }
 }
 
+/// The share of the way at which a length going from `from` to `to` is zero.
+fn zero_at(from: f64, to: f64) -> Option<f64> {
+    (from > 0.0 && to < from).then(|| from / (from - to))
+}
+
 impl WholeRim {
     /// The refusal of a size that uses `S` up, naming the largest that does not.
     fn used_up(&self, size: &Size, tol: f64) -> Option<InsertError> {
@@ -540,18 +584,43 @@ impl WholeRim {
         Ivl::from(self.setback(size)) / self.form.roots().1
     }
 
+    /// Whether the bands take the whole of `S`, by more than the enclosures' own widths.
+    fn takes_all(&self, size: &Size) -> bool {
+        let f = &self.form;
+        let open = f.open(self.band);
+        let left = f.slant_foot(self.band) - self.crease_foot(size);
+        match self.band {
+            Band::Ball(_) => open.hi <= 0.0 || (open.lo > 0.0 && left.hi <= 0.0),
+            // held feet that meet before their sections cross: no larger distance leaves more
+            Band::Held(_) => {
+                left.hi <= 0.0
+                    && self
+                        .meets(size)
+                        .is_some_and(|s| f.open(self.band.scaled(s)).lo > 0.0)
+            }
+        }
+    }
+
+    /// The share of this size at which the foot on `S` meets the crease, or the crease's own foot.
+    fn meets(&self, size: &Size) -> Option<f64> {
+        let f = &self.form;
+        let left = f.slant_foot(self.band) - self.crease_foot(size);
+        zero_at(f.slant_foot(self.band.scaled(0.0)).mid(), left.mid())
+    }
+
     /// The largest size that leaves some of `S`, and the point it closes to: each foot's place
-    /// is linear in the size (the ball is in proportion to it).
+    /// is linear in the size.
     fn largest(&self, size: &Size) -> Option<(f64, Point3)> {
         let f = &self.form;
-        let (b, zero) = (Ivl::from(self.ball.mid()), Ivl::from(0.0));
-        // the share of this size at which a length going from `from` to `to` is zero
-        let share = |from: f64, to: f64| (from > 0.0 && to < from).then(|| from / (from - to));
-        let closes = share(f.centre(zero).mid(), f.centre(b).mid());
-        let left = f.slant_foot(b) - self.crease_foot(size);
-        let meets = share(f.slant_foot(zero).mid(), left.mid());
-        let share = closes.into_iter().chain(meets).reduce(f64::min)?;
-        let y = f.slant_foot(Ivl::from(self.ball.mid() * share)).mid();
+        let closes = match self.band {
+            Band::Ball(_) => zero_at(f.open(self.band.scaled(0.0)).mid(), f.open(self.band).mid()),
+            Band::Held(_) => None,
+        };
+        let share = closes
+            .into_iter()
+            .chain(self.meets(size))
+            .reduce(f64::min)?;
+        let y = f.slant_foot(self.band.scaled(share)).mid();
         let [along, out] = self.axes;
         let at = self.at + along * y - out * (f.t.mid() * y);
         Some((size.scale().mm() * share, at))
@@ -622,6 +691,7 @@ impl WholeRim {
     /// The size is below [`Self::largest`], so `A > 0`: the wall's radius of curvature at the
     /// foot at `u`, `b + a A / (1 - t k u)`, is wider than the ball all the way round, and `S` is
     /// plane. No face is too tight for it. What fails is the trace's planes, square to the edge.
+    /// Held feet are only asked for under the edge's sharpest bend on `S` ([`Form::open`]).
     fn off_planes(&self, e: InsertError) -> InsertError {
         match e {
             InsertError::Plan(PlanError::Trace {
@@ -744,58 +814,6 @@ impl WholeRim {
     }
 }
 
-/// The ball an equal chamfer of `size` rolls along the picked arc, from the arc's own plan. It is
-/// in proportion to its size (the distance over the tangent of half the angle at the station), so
-/// it is read at a size small against the wall ([`READ`]) and scaled: read near the largest, the
-/// plan's trace refuses, and nothing would say why. `None` where that plan does not read or the
-/// arc's runs do not roll one ball.
-fn planned_ball(
-    body: &Brep,
-    asks: &[BlendAsk],
-    size: &Size,
-    found: &WholeRim,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Option<Ivl>, InsertError> {
-    let asked = size.scale().mm();
-    let read = asked.min(READ * found.form.radius.mid());
-    let small: Vec<BlendAsk> = asks
-        .iter()
-        .map(|a| BlendAsk {
-            edges: a.edges.clone(),
-            size: match size {
-                Size::Radius(_) => Size::Radius(Length::from_mm(read)),
-                _ => Size::Chamfer(Chamfer::Equal(Length::from_mm(read))),
-            },
-            section: a.section,
-        })
-        .collect();
-    let (tolerance, proofs) = (cx.doc.resolution().approx(), cx.settings.proofs);
-    let plan = match crate::plan::plan_under(body, &small, tolerance, budget, cx.stop, proofs) {
-        Ok(p) => p,
-        Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-        Err(PlanError::Stopped) => return Err(InsertError::Stopped),
-        // a plan that does not read: the blend answers, as before
-        Err(_) => return Ok(None),
-    };
-    let mut ball: Option<Ivl> = None;
-    for run in plan
-        .chains()
-        .iter()
-        .filter_map(Planned::trace)
-        .flat_map(Trace::runs)
-        .filter(|r| found.rim.contains(&r.lead()))
-    {
-        let b = match run.blend().size() {
-            DefSize::Constant(r) => Ivl::from(r.mm()),
-            DefSize::Offsets([r, s]) => Ivl::from(r.mm()).hull(Ivl::from(s.mm())),
-            _ => return Ok(None),
-        };
-        ball = Some(ball.map_or(b, |x| x.hull(b)));
-    }
-    Ok(ball.map(|b| b * Ivl::from(asked) / Ivl::from(read)))
-}
-
 /// The blend of `body` with the whole rim's band (module docs).
 ///
 /// # Errors
@@ -835,18 +853,9 @@ pub(crate) fn ring(
     let (whole_body, joined) =
         one_rim(&open.body, &parted, allowed, cx).ok_or(InsertError::Full)?;
     let opened = opened.then(joined, &whole_body, |o| o);
-    // the arc's own ball, not the size read again on the whole ellipse
-    let size = match ask.size {
-        Size::Radius(r) => Size::Radius(r),
-        _ => Size::Chamfer(Chamfer::Offsets {
-            first: Length::from_mm(found.ball.mid()),
-            second: Length::from_mm(found.ball.mid()),
-            along: slant,
-        }),
-    };
     let whole = BlendAsk {
         edges: loop_edges(&whole_body, slant).ok_or(InsertError::Full)?,
-        size,
+        size: ask.size.clone(),
         section: ask.section,
     };
     let Blended {
@@ -932,7 +941,7 @@ fn one_rim(body: &Brep, parted: &[VertexId], allowed: f64, cx: &Cx<'_>) -> Optio
     let none = BTreeSet::new();
     for &v in parted {
         let pair: Vec<EdgeId> = body.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
-        if pair.len() != 2 || draft.join_edges_at(v, &none).is_ok() {
+        if pair.len() != 2 || draft.join_edges_at(v, &none, cx.doc).is_ok() {
             continue;
         }
         if let Some(joined) = conics_joined(&draft, v, allowed, cx) {
@@ -1126,7 +1135,7 @@ mod tests {
                 h: Ivl::from(0.9),
                 axis: Ivl::from(wall.at.y - 3.0),
             };
-            let left = form.slant_foot(Ivl::from(r)) - Ivl::from(r * t / ((1.0 + q) * q));
+            let left = form.slant_foot(Band::Ball(r)) - Ivl::from(r * t / ((1.0 + q) * q));
             // the closed form's wall stands square: within the lean over its height
             assert!((left.mid() - 0.174_152_3).abs() < 1e-5, "{way}: {left:?}");
         }

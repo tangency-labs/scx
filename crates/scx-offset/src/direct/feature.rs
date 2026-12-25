@@ -212,8 +212,8 @@ pub(super) fn translate(
             cx,
             &mut budget,
             |cx| {
-                scx_local::move_faces(body, &picked, scx_local::Motion::Translate(v), cx)
-                    .map_err(OffsetError::Local)
+                scx_local::move_faces_unread(body, &picked, scx_local::Motion::Translate(v), cx)
+                    .map_err(OffsetError::of_move)
             },
             |d| Some(&d.report),
         )?;
@@ -489,7 +489,7 @@ fn finish(
     if made.body.lumps().next().is_none() {
         return Err(OffsetError::NoSolid);
     }
-    crate::join::gate(&made.body, cx)?;
+    crate::join::gate_moved(&made.body, cx)?;
     // Replace tool-local origins by the original moving faces. A wall
     // that left the stock has no descendant.
     let bounds = made.body.bounding_box().ok_or(OffsetError::NoSolid)?;
@@ -541,6 +541,6 @@ fn heal(
         |cx| scx_local::delete_faces(body, picked, cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
-    cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
+    cx.metered(&mut budget, |cx| crate::join::gate_moved(&healed.body, cx))?;
     Ok(Some(healed.kind()))
 }

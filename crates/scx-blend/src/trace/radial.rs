@@ -252,7 +252,7 @@ fn is_cylinder(body: &Brep, f: FaceId) -> bool {
 /// A round link's supports at its middle reading: its faces' own surfaces on their sides
 /// and the ball's offsets off them. `None` for what this does not cover: a law, a cusp, a
 /// chamfer measured on curves, a side rolled over onto a face beyond.
-fn supports_of(
+pub(super) fn supports_of(
     body: &Brep,
     e: EdgeId,
     m: &Measured,

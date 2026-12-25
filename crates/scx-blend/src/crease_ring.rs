@@ -46,37 +46,46 @@
 //!   with a [`Dip`], the rib only to the dip's meeting on it, the dip's second piece, rail 1
 //!   between the dip's ends, its first piece and the rib back.
 //!
-//! **Certified** under [`Proofs::Prove`] and [`Proofs::Defer`]: the net's bound, the rails on it, the creases by
+//! **Certified** under [`Proofs::Prove`](scx_num::cert::Proofs::Prove) and
+//! [`Proofs::Defer`](scx_num::cert::Proofs::Defer): the net's bound, the rails on it, the creases by
 //! their certificates (each edge records its distance from the crossing of the net with the
 //! face, not from the exact round's crossing; each pcurve its residual, the round's widened by
 //! the net's gap from the round). No sampled section. Defer proves too: the crossings of the
 //! net choose the loops (which faces are cut, one arc, a seam pair, a [`Dip`], a [`Far`] cut or
 //! a refusal), and a net refined later cannot repair a loop already chosen.
 //!
-//! **Decided** under [`Proofs::Sample`] (row PF3782): the net is the pin's sampled fit
-//! (`sampled_span_error`) on the same certified trace, through the
+//! **Decided** under [`Proofs::Sample`](scx_num::cert::Proofs::Sample): the round is traced whole round the edge by the pin's
+//! samples (row PF7140, the [`DecisionSite::SampledTrace`](scx_num::cert::DecisionSite::SampledTrace)
+//! fork every plan's trace takes) and its net is the pin's sampled fit (`sampled_span_error`)
+//! on it, and those choices rest on both. The mark is the trace's ([`Owed::SampledTrace`]).
+//! Where that fork keeps the certified trace, the net alone is sampled, through the
 //! [`DecisionSite::TurnNet`](scx_num::cert::DecisionSite::TurnNet) fork
-//! ([`crate::geom::NetPlan`]), and those choices rest on it. The rails' uses, the creases'
-//! edges and their uses on the round take the face's basis
+//! ([`crate::geom::NetPlan`], row PF3782), and the mark is [`Owed::TurnNet`]. The rails' uses,
+//! the ribs, the creases' edges and their uses on the round, and every vertex of the round's
+//! loop take the face's basis
 //! ([`Basis::Decided`], [`BlendFace::sampled`]), each with its own number as above: the
 //! branch's distance on the edge, the residual and the net's (sampled) gap on the round's use.
 //! The use on the cut face keeps its certified residual, which reads the crease and that face
 //! alone. The operation is noted decided ([`Cx::rest_pending`]). An exact net (revolved or
-//! walled) is the same in every mode and unmarked.
+//! walled) on a certified trace is the same in every mode and unmarked; on a sampled trace it
+//! carries the trace's mark.
 //!
 //! **Exact where the creases end**: in every mode the net is the round's exact section at each
 //! place a rail crosses an edge of its face ([`rail_crossings`]), where a crease runs nearly along
-//! the edge and the net's distance from the round would move its end far along it.
+//! the edge and the net's distance from the round would move its end far along it. A sampled
+//! trace only starts the search for such a place: it is solved on the ball's own stations
+//! ([`on_the_edge`]).
 //!
 //! **Checked, not assumed**: the draft's finish checks the faces it touched; the result must
 //! have the body's count of solids.
 //!
 //! **Taken** (decided from the plan before anything is built): one concave chain of one link,
-//! a closed edge, a run traced again certified (no sampled trace), a circular round of
+//! a closed edge, a run traced again (certified, or by the caller's samples), a circular round of
 //! one radius, one support a cylinder and the other not a plane square to its axis (or both
 //! cylinders, the boss the one whose rail stays: a leaning boss on a rod, row PF6104), and
 //! every overflow a rail leaving its face ([`Overflow::Leaves`]). Anything else is left to [`crate::crease`].
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
@@ -86,7 +95,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Proofs, Reads, Recorded};
+use scx_num::cert::{Basis, Owed, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
@@ -159,7 +168,7 @@ fn taken(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Taken> {
         return None;
     };
     // a run the plan traced sampled because the caller samples (row PF3742,
-    // `Owed::SampledTrace`) is taken: the route traces the round again, certified
+    // `Owed::SampledTrace`) is taken: the route traces the round again
     if run.sampled().is_some_and(|o| o.site().is_none()) || !link.pieces().same(run.pieces()) {
         return None;
     }
@@ -462,23 +471,25 @@ pub(crate) fn ring(
         },
     };
     // the round traced whole round the edge, both supports continued past their faces
-    // from the start, as the pin's trace runs on them (`plan_continuing`)
+    // from the start, as the pin's trace runs on them (`plan_whole_round`)
     // perf: the chain is planned a second time, on the continued supports
-    let past = crate::plan::plan_continuing(
+    let past = crate::plan::plan_whole_round(
         body,
         asks,
         t.faces,
-        [None, None],
         doc.resolution().approx(),
         budget,
         cx.stop,
-        // the round is traced certified under any proofs; its net is forked below
-        Proofs::Prove,
+        // the trace picks the loops with the net: every fork a plan's trace takes is a decision
+        // site, opened under Sample alone, so Defer keeps the certified trace
+        cx.settings.proofs,
+        cx.promotes(),
     )
     .map_err(InsertError::Plan)?;
     let run = match past.chains() {
         [one] => match one.trace().map(crate::trace::Trace::runs) {
-            Some([run]) if run.sampled().is_none() => run,
+            // certified, or traced by the pin's samples because the caller samples
+            Some([run]) if matches!(run.sampled(), None | Some(Owed::SampledTrace)) => run,
             _ => return Err(unrolled(RollWhy::Chain)),
         },
         _ => return Err(unrolled(RollWhy::Chain)),
@@ -488,7 +499,8 @@ pub(crate) fn ring(
     // net, the rails with their pcurves on both supports, and the section at the edge's
     // vertex where it closes. The creases decide on the net itself, so it goes through the
     // `TurnNet` fork (`Ctx::closing_net`): certified under Prove and Defer, the pin's sampled
-    // fit under Sample (row PF3782)
+    // fit under Sample (row PF3782); on a trace the caller samples the net is that fit
+    // already, owing the trace (`Ctx::sampled_net`)
     // perf: under Prove and Defer the certified net is most of the op: #17016's round costs 212.6e9
     // instructions:u (about 10 s) against main's refusal at 19.7e9 and the pin's 1.13 s; the
     // net alone about 6 s (blend-roll14, SD row asked)
@@ -506,6 +518,7 @@ pub(crate) fn ring(
         stations: &crossings,
         turned: &[run.lead()],
         proofs: cx.settings.proofs,
+        balls: &[],
     };
     let (faces, _) = crate::geom::chain_faces(
         body,
@@ -530,7 +543,7 @@ pub(crate) fn ring(
     let decided = match face.sampled {
         None => None,
         Some(basis) => match basis.decided() {
-            Some(owed) if owed == Owed::TurnNet => Some(cx.rest_pending(owed)),
+            Some(owed @ (Owed::TurnNet | Owed::SampledTrace)) => Some(cx.rest_pending(owed)),
             // a net whose own proof did not close is not this route's
             _ => return Err(unrolled(RollWhy::NotExact)),
         },
@@ -615,6 +628,10 @@ pub(crate) fn ring(
             cut_turn(&mut draft, id, doc.resolution(), budget, cx.stop)?;
         }
     }
+    if let Some(basis) = face.sampled {
+        let rails = face.rails.iter().filter_map(|r| r.bound);
+        mark_ends(&mut draft, round, rails.fold(0.0, f64::max), basis);
+    }
     let Ok((done, changes)) = draft.finish(&doc) else {
         return Err(unrolled(RollWhy::NotExact));
     };
@@ -632,6 +649,43 @@ pub(crate) fn ring(
         blend: crate::MadeBlend::Rolled(blend.clone()),
     }];
     Ok(Some((done, changes, made, Vec::new())))
+}
+
+/// Records on every vertex of the round's loop that its place rests on the samples `basis`
+/// names: each is where a rail, a rib or a crease of the sampled round ends or crosses an
+/// edge. The figure is at least `rails`, the larger of the two rails' sampled distances, and the
+/// largest a crease there carries on the round: a smaller one already recorded is how closely
+/// two of the curves meet (rail 1 with its support's seam), not how well their place is known.
+/// (The vertex a far cut puts on the seam of rail 1's support is not on the loop: it is
+/// the seam's crossing with the plane, which reads neither the trace nor the net.)
+fn mark_ends(draft: &mut Draft, round: FaceId, rails: f64, basis: Basis) {
+    let mut ends: BTreeMap<VertexId, f64> = BTreeMap::new();
+    for u in draft
+        .face(round)
+        .into_iter()
+        .flat_map(|f| &f.record().loops)
+        .flat_map(|l| &l.uses)
+    {
+        let gap = u.bound.as_ref().map_or(0.0, |r| r.acc.length().mm());
+        for v in draft
+            .edge(u.edge)
+            .into_iter()
+            .flat_map(scx_brep::Edge::ends)
+        {
+            let most = ends.entry(v).or_insert(rails);
+            *most = most.max(gap);
+        }
+    }
+    for (v, gap) in ends {
+        crate::insert::mark_vertex(draft, v, gap, basis);
+        let least = scx_num::units::Accuracy::new(scx_num::units::Length::from_mm(gap));
+        if let (Some(acc), Some(rec)) = (least, draft.vertex_mut(v))
+            && let Some(r) = rec.accuracy.as_deref().copied()
+            && r.acc.length().mm() < gap
+        {
+            rec.accuracy = Some(Arc::new(Recorded { acc, ..r }));
+        }
+    }
 }
 
 /// The halvings [`cut_turn`] tries, past which a piece's end is the turn's own to rounding (the
@@ -2352,6 +2406,11 @@ fn creases(
             cx.stop,
         )
         .map_err(|e| trace_miss(e, not_exact))?;
+        // what the tracing owes, a node's arm that was read among it: which branches there are, which
+        // the edge's own certificate does not say (row PF8202)
+        for owed in traced.debts() {
+            cx.scratch.rest_on(owed);
+        }
         if traced.branches.is_empty() {
             continue;
         }
@@ -2379,13 +2438,9 @@ fn creases(
                 Some(scx_ssi::general::OnSurface::Within(w)) => w.mm(),
                 _ => 0.0,
             };
-            let residual = |w: f64| {
-                if w <= tol {
-                    Ok(None)
-                } else {
-                    crate::insert::certified(w * (1.0 + f64::EPSILON)).map(Some)
-                }
-            };
+            // inside the tolerance too: the volume and the areas close only an edge with a record
+            // (row PF7143)
+            let residual = |w: f64| crate::insert::use_bound(Some(w * (1.0 + f64::EPSILON)));
             let round = within(0) + gap;
             let on_round = match face.sampled {
                 Some(basis) => {
@@ -2782,6 +2837,7 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::Proofs;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_surface::blend::Section;
@@ -2834,6 +2890,7 @@ mod tests {
             &mut budget,
             &stop,
             Proofs::Prove,
+            false,
         )
         .unwrap();
         let [run] = past.chains()[0].trace().unwrap().runs() else {
@@ -2950,6 +3007,7 @@ mod tests {
             &mut unlimited,
             &fresh,
             Proofs::Prove,
+            false,
         )
         .unwrap();
         let faces = crate::geom::faces(&body, &past, 0, tol, NetFit::Exact, &mut unlimited, &fresh)

@@ -383,6 +383,18 @@
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
 //! the edge's ends (their rounding).
 //!
+//! **Windows longer than a period** (row `PF7435`). A face of a closed surface whose two ends
+//! lean, one past the other, has a uv box longer than a period (a torus cut by a slit turned off
+//! its symmetry: 1.02 turns), and it is asked over one period of it (`super::inner`). What a band
+//! takes past that window's end is the same strip of surface at the window's other end, a period
+//! over, so the band is taken out there too, and its part asked with the rest of it
+//! ([`Strip::laps`]). Before, that end was asked with the joint still in it, along which the
+//! intersector refuses the pair. The proof is of the band's points, which are those of its copy:
+//! only the boxes the proof kept are moved, by one period each way and no more (a multiple of the
+//! period rounds before it is added), and a side whose move rounds is rounded into the box
+//! ([`turned_inside`]). A window longer than two periods, or more than [`MOST_TURNED`] boxes, gets
+//! no copies: its asks run as they did, with the joint in them.
+//!
 //! **Narrow bands on a closed edge** (row `PF2986`). A band's reach (`APART` allowances over
 //! `sin theta`) does not shrink with the count: every piece of either side is that wide in
 //! space, so the pairs whose boxes meet span the same arc of the edge at every count, and
@@ -397,6 +409,20 @@
 //! narrow tubes' are (the proof holds at any width). Where the full reach proves it is
 //! taken, so no band proved before changes; where neither does the pair is asked whole as
 //! before.
+//!
+//! **Long edges** (row `PF8294`). While a piece is longer than the bands reach from the edge, a
+//! finer cut has it meet less of the edge; once it is shorter, the pairs whose boxes meet span
+//! the same arc at every count ("Narrow bands on a closed edge"). On an edge long enough
+//! [`MAX_PIECES`] is reached first: a bevel's rail 65 mm round a torus's turned slit (one edge since
+//! the torus keeps its own seams, row `PF7095`) has pieces of 0.128 mm there against a reach of
+//! 0.085, and is proved at 1024. So where a face is procedural, an open edge that no search above
+//! proves and whose pieces are still longer than the reach is cut finer, until they are not or up
+//! to [`MAX_FINER`] ([`finest_long`]), at the full width and through the edge or the link the first
+//! search read. Those counts are charged to the edge's share of the pair's budget, as a crease's
+//! are ("Runs the corner covers"); where they prove none the pair is left as before. Decided from
+//! the edge before anything is asked. A short edge stays at [`MAX_PIECES`]: cut finer whatever its
+//! length, a crease 0.36 mm long got a band of thousands of boxes, and the asks around them ran
+//! to the pair's cap where the pair asked whole is decided.
 //!
 //! **Procedural nets** (row `PF1620`). A procedural face other than a blend's is read as its
 //! net, within the net's bound (its pad) of the face's points at the same parameters (the
@@ -510,6 +536,7 @@ use scx_brep::{Brep, CellSides, Edge, EdgeId, EdgeShape, Face, FaceId, UseGeom, 
 use scx_curve::plane_of::{PlaneOf, plane_of};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::eft;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -521,7 +548,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::Bound;
-use crate::gaps::{Lifts, trim_bound_by};
+use crate::gaps::{KeptLifts, Lifts, trim_bound_by};
 
 pub(super) mod both;
 pub(super) mod crease;
@@ -538,12 +565,14 @@ const APART: f64 = 4096.0;
 /// The first count of pieces along the edge.
 const FIRST_PIECES: usize = 8;
 
-/// The most pieces along the edge: past it the band is not taken.
+/// The most pieces along the edge a search tries first: past it only a long edge is cut finer, up
+/// to [`MAX_FINER`] (module doc, "Long edges").
 const MAX_PIECES: usize = 512;
 
 /// The most pieces along the edge where a band proved at [`MAX_PIECES`] or fewer is cut
 /// finer, for a tube's dropped end run to come within the other face's narrow end (row
-/// `PF1811`, `band_of`), and the finest a graded cut's end pieces are (row `PF1983`, [`Cut`]).
+/// `PF1811`, `band_of`), the finest a graded cut's end pieces are (row `PF1983`, [`Cut`]), and
+/// the finest a long edge is cut (row `PF8294`).
 /// A choice of method like [`MAX_PIECES`]: the band first proved is taken where no finer
 /// cut does it.
 const MAX_FINER: usize = 4 * MAX_PIECES;
@@ -687,16 +716,17 @@ const WIDEST: f64 = 0.25;
 /// sixteenth both prove (at 128 and 64 pieces), the full reach at no count.
 const RING_NARROW: f64 = 0.25;
 
-/// `bx` less one face's bands `strips`: the side bands' strips, then the tubes' boxes in one
-/// sweep, so that two edges' tubes cut at one place but for a rounding leave no box that wide
-/// between them (`corner::less_all`, row `PF7012`).
+/// `bx` less one face's bands `strips`, each with its copies a period over ([`Strip::laps`]): the
+/// side bands' strips, then the tubes' boxes and the copies in one sweep, so that two edges' tubes
+/// cut at one place but for a rounding leave no box that wide between them (`corner::less_all`, row `PF7012`).
 pub(super) fn beyond_all<'s>(
-    strips: impl Iterator<Item = &'s Strip>,
+    strips: impl Iterator<Item = (&'s Strip, &'s [Extent2d])>,
     bx: Extent2d,
 ) -> Vec<Extent2d> {
     let mut tubes = Vec::new();
     let mut rest = vec![bx];
-    for strip in strips {
+    for (strip, laps) in strips {
+        tubes.extend_from_slice(laps);
         match strip {
             Strip::Side(b, _) => rest = rest.into_iter().flat_map(|x| b.beyond(x)).collect(),
             Strip::Tube(t, _, _) => tubes.extend_from_slice(t),
@@ -1009,14 +1039,6 @@ impl Strip {
         out
     }
 
-    /// `bx` less the band.
-    pub(super) fn beyond(&self, bx: Extent2d) -> Vec<Extent2d> {
-        match self {
-            Self::Side(b, _) => b.beyond(bx),
-            Self::Tube(t, _, _) => super::corner::less_all(bx, t),
-        }
-    }
-
     /// The band's parts of `bx`, disjoint.
     pub(super) fn within(&self, bx: Extent2d) -> Vec<Extent2d> {
         match self {
@@ -1028,6 +1050,157 @@ impl Strip {
                 .collect(),
         }
     }
+}
+
+impl Strip {
+    /// The band's copies a period over that lie in `asked`, the part asked of a face whose uv
+    /// box is `window` (module doc, "Windows longer than a period"), less the band itself. Empty
+    /// where the window is no longer than a period on either axis, or too long ([`laps`]).
+    pub(super) fn laps(
+        &self,
+        window: Extent2d,
+        asked: Extent2d,
+        periods: [Option<f64>; 2],
+    ) -> Vec<Extent2d> {
+        let count = match self {
+            Self::Side(..) => 1,
+            Self::Tube(t, _, _) => t.len(),
+        };
+        if turned_axes(count, window, periods) == [None; 2] {
+            return Vec::new();
+        }
+        let own = self.within(window);
+        laps(&own, window, asked, periods)
+            .into_iter()
+            .flat_map(|x| super::corner::less_all(x, &own))
+            .collect()
+    }
+}
+
+/// The most boxes [`laps`] copies: [`joints`] compares each with each. A tube has a box a piece,
+/// [`MAX_PIECES`] of them, and more where they are cut to be disjoint.
+const MOST_TURNED: usize = 4 * MAX_PIECES;
+
+/// The periods of the axes along which [`laps`] copies `count` boxes of a face whose uv box is
+/// `window`: those on which the window is longer than one period and no longer than two, which one
+/// turn each way covers. None for more than [`MOST_TURNED`] boxes.
+fn turned_axes(count: usize, window: Extent2d, periods: [Option<f64>; 2]) -> [Option<f64>; 2] {
+    if count > MOST_TURNED {
+        return [None; 2];
+    }
+    let [u, v] = periods;
+    // The box of a face of one whole turn is longer by its rounding alone.
+    let long = |p: &f64, span: f64| span > p * (1.0 + 1e-9) && span <= 2.0 * p;
+    [
+        u.filter(|p| long(p, window.x_length())),
+        v.filter(|p| long(p, window.y_length())),
+    ]
+}
+
+/// The copies of `boxes`, uv boxes of a face's surface, one period over each way (`periods`, `u`
+/// then `v`) along each axis on which the face's box `window` is longer than a period, cut to
+/// `asked`. The surface repeats over the period, so a copy's points are its box's, and a copy holds
+/// no other ([`turned_inside`]). A copy left out only leaves its place to the ordinary asks: none
+/// is made on an axis longer than two periods, nor of too many boxes ([`turned_axes`], settled
+/// before anything is copied).
+pub(super) fn laps(
+    boxes: &[Extent2d],
+    window: Extent2d,
+    asked: Extent2d,
+    periods: [Option<f64>; 2],
+) -> Vec<Extent2d> {
+    let axes = turned_axes(boxes.len(), window, periods);
+    if axes == [None; 2] {
+        return Vec::new();
+    }
+    let mut all = boxes.to_vec();
+    for (axis, period) in axes.into_iter().enumerate() {
+        let Some(period) = period else { continue };
+        let from = all.clone();
+        for turn in [Turn::Back, Turn::On] {
+            all.extend(
+                from.iter()
+                    .filter_map(|b| turned_inside(*b, axis, period, turn)),
+            );
+            all.extend(joints(&from, axis, period, turn));
+        }
+    }
+    all.iter()
+        .skip(boxes.len())
+        .filter_map(|x| x.intersect(asked))
+        .filter(|x| x.x_min() < x.x_max() && x.y_min() < x.y_max())
+        .collect()
+}
+
+/// Which way [`turned_inside`] moves a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// By the period added.
+    On,
+    /// By the period taken away.
+    Back,
+}
+
+/// `b` moved by one `period` along `axis` (0 for `u`), a side whose move rounds taken to the next
+/// number inside, so that every point of the answer is a point of `b` moved by exactly the period:
+/// what is proved of `b` on a surface of that period holds of it. `None` where nothing is left.
+///
+/// One period and no multiple of it: `n * period` rounds before it is added, which the sum's
+/// remainder does not see.
+pub(super) fn turned_inside(b: Extent2d, axis: usize, period: f64, turn: Turn) -> Option<Extent2d> {
+    let by = match turn {
+        Turn::On => period,
+        Turn::Back => -period,
+    };
+    let low = |x: f64| {
+        let (s, e) = eft::two_sum(x, by);
+        if e > 0.0 { s.next_up() } else { s }
+    };
+    let high = |x: f64| {
+        let (s, e) = eft::two_sum(x, by);
+        if e < 0.0 { s.next_down() } else { s }
+    };
+    let (x0, y0, x1, y1) = (b.x_min(), b.y_min(), b.x_max(), b.y_max());
+    if axis == 0 {
+        Extent2d::from_bounds(low(x0), y0, high(x1), y1)
+    } else {
+        Extent2d::from_bounds(x0, low(y0), x1, high(y1))
+    }
+}
+
+/// What [`turned_inside`] leaves open between two of `boxes` that share a side across axis `k`:
+/// where that side's move rounds, the two copies stop a rounding short of each other, and the
+/// strip between them, as long as the boxes run beside each other, is in their two bands. Left
+/// out, it is an ask a rounding wide across the edge.
+fn joints(boxes: &[Extent2d], k: usize, period: f64, turn: Turn) -> Vec<Extent2d> {
+    // (from, to) along `k`, then across it
+    let sides = |b: &Extent2d| {
+        let (x, y) = ((b.x_min(), b.x_max()), (b.y_min(), b.y_max()));
+        if k == 0 { (x, y) } else { (y, x) }
+    };
+    let mut out = Vec::new();
+    for l in boxes {
+        for r in boxes {
+            let ((_, end), across_l) = sides(l);
+            let ((start, _), across_r) = sides(r);
+            if end != start {
+                continue;
+            }
+            let [Some(a), Some(b)] = [l, r].map(|x| turned_inside(*x, k, period, turn)) else {
+                continue;
+            };
+            let ((_, from), (to, _)) = (sides(&a).0, sides(&b).0);
+            let (c0, c1) = (across_l.0.max(across_r.0), across_l.1.min(across_r.1));
+            if from < to && c0 < c1 {
+                out.extend(if k == 0 {
+                    Extent2d::from_bounds(from, c0, to, c1)
+                } else {
+                    Extent2d::from_bounds(c0, from, c1, to)
+                });
+            }
+        }
+    }
+    out
 }
 
 /// How one face's band is laid.
@@ -1130,7 +1303,7 @@ impl KeptSpeeds {
 
 /// Upper bounds of `|S_u|` and `|S_v|` over `uv`: certified, from [`Surface::along`] on the
 /// three axes; `None` where one is not finite.
-pub(super) fn speeds(s: &Surface, uv: Extent2d) -> Option<[f64; 2]> {
+pub(crate) fn speeds(s: &Surface, uv: Extent2d) -> Option<[f64; 2]> {
     speeds_of(&axis_speeds(s, uv)?)
 }
 
@@ -1201,11 +1374,27 @@ pub(super) fn banded(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Banded {
+    let mut out = Banded {
+        trims: Trims::of(body, shared),
+        ..Banded::default()
+    };
     let laid: Vec<(EdgeId, Laid<'_>)> = shared
         .iter()
         .filter_map(|&e| {
             laid_along(
-                body, faces, surfaces, boxes, ends, e, speeds, pads, allowed, 1.0, lifts, budget,
+                body,
+                faces,
+                surfaces,
+                boxes,
+                ends,
+                e,
+                speeds,
+                pads,
+                allowed,
+                1.0,
+                lifts,
+                &out.trims.lifts,
+                budget,
             )
             .map(|l| (e, Laid { defined, ..l }))
         })
@@ -1220,10 +1409,9 @@ pub(super) fn banded(
                 Kind::Tube(_) => None,
             });
         if past.is_some_and(|rest: Vec<Extent2d>| !rest.is_empty()) {
-            return Banded::default();
+            return out;
         }
     }
-    let mut out = Banded::default();
     // Each edge's image link, kept for its narrowed search (below), whose sides read the same
     // images at the same accuracies (row PF4979).
     let mut links = KeptLinks::default();
@@ -1238,7 +1426,7 @@ pub(super) fn banded(
         // pcurve's image's distance from the edge over its whole span whatever the band's
         // proof reads (module doc, "Measured edges"), and a corner ball at the edge's end
         // reads it (`corner` module doc, "A shared edge decides its own band"; row PF2541).
-        out.trims.push((e, [l.sides[0].acc, l.sides[1].acc]));
+        out.trims.lay(e, [l.sides[0].acc, l.sides[1].acc]);
         let closed = l.edge.ends()[0] == l.edge.ends()[1];
         let mut finer = Finer::of(share);
         let band = band_of(
@@ -1268,6 +1456,7 @@ pub(super) fn banded(
                 allowed,
                 RING_NARROW,
                 lifts,
+                &out.trims.lifts,
                 budget,
             )
         {
@@ -1342,7 +1531,40 @@ impl Finer {
 }
 
 /// Each laid edge's two trims' distances from it, the faces' in order ([`Banded::trims`]).
-pub(super) type Trims = Vec<(EdgeId, [f64; 2])>;
+#[derive(Default)]
+pub(super) struct Trims {
+    laid: Vec<(EdgeId, [f64; 2])>,
+    /// The lifts searched for the pair, laid edges' and others'.
+    lifts: KeptLifts,
+}
+
+impl Trims {
+    /// None laid, with room for the lifts of the pair's `shared` edges.
+    pub(super) fn of(body: &Brep, shared: &[EdgeId]) -> Self {
+        Self {
+            laid: Vec::new(),
+            lifts: KeptLifts::of(body, shared),
+        }
+    }
+
+    /// Adds the edge `e`, its two trims within `sides` of it, in the pair's order of faces.
+    pub(super) fn lay(&mut self, e: EdgeId, sides: [f64; 2]) {
+        self.laid.push((e, sides));
+    }
+
+    /// The two trims' distances from the edge `e`, where it was laid.
+    pub(super) fn laid(&self, e: EdgeId) -> Option<[f64; 2]> {
+        self.laid.iter().find(|(x, _)| *x == e).map(|&(_, t)| t)
+    }
+
+    /// How far use `u`'s trim lies from its edge, for one that was not laid
+    /// ([`trim_bound`](crate::gaps::trim_bound) with the edge's own record), its lift searched
+    /// once a pair ([`KeptLifts`]).
+    pub(super) fn bound(&self, u: scx_brep::Use<'_>, zone: f64) -> Option<f64> {
+        let records = [u.edge().accuracy()];
+        trim_bound_by(u, records, zone, Lifts::SEARCHED, &self.lifts)
+    }
+}
 
 /// The two faces' sides along a shared edge, laid before anything is proved: each a side of
 /// its face's box or a tube along its pcurve, with the edge's curve, parameters and parting.
@@ -1351,6 +1573,8 @@ struct Laid<'a> {
     curve: &'a Curve,
     span: (f64, f64),
     theta: f64,
+    /// The bands' reach from the edge (mm).
+    reach: f64,
     refused_unbanded: bool,
     /// Both sides were floored side bands, tubed instead (row `PF1541`, module doc,
     /// "Floored sides").
@@ -1381,6 +1605,7 @@ fn laid_along<'a>(
     allowed: f64,
     share: f64,
     lifts: Lifts,
+    kept: &KeptLifts,
     budget: &mut Budget,
 ) -> Option<Laid<'a>> {
     let edge = body.edge(e)?;
@@ -1431,7 +1656,7 @@ fn laid_along<'a>(
         // vertex, by its corner ([`super::corners_in`]).
         // Under the sampled arm of the gate's decision site `GateLiftSampled` (row PF4905) a
         // costly use's lift is read at the pin's trim samples (`gaps::trim_bound_by`).
-        let acc = trim_bound_by(found, [edge.accuracy(), found.bound()], zone, lifts)?;
+        let acc = trim_bound_by(found, [edge.accuracy(), found.bound()], zone, lifts, kept)?;
         let UseGeom::Pcurve {
             curve: pcurve,
             interval: on,
@@ -1656,6 +1881,7 @@ fn laid_along<'a>(
         curve,
         span: (t0, t1),
         theta,
+        reach,
         refused_unbanded,
         floored,
         defined: false,
@@ -1683,6 +1909,7 @@ fn band_of(
         curve,
         span: (t0, t1),
         theta,
+        reach,
         refused_unbanded,
         floored,
         defined,
@@ -1794,6 +2021,7 @@ fn band_of(
         |sides: &[Side<'_>; 2],
          plane: Option<&PlaneOf>,
          via: Option<&Images<'_>>,
+         counts: Counts,
          budget: &mut Budget|
          -> Option<[Strip; 2]> {
             let mut first = None;
@@ -1840,8 +2068,11 @@ fn band_of(
             // (`beyond`, below): the finer counts go no further than [`MAX_PIECES`] and are
             // charged to the edge's share, and the finest proved is kept once it runs out.
             let mut for_ball = false;
-            let mut n = FIRST_PIECES;
-            while n <= MAX_PIECES || (first.is_some() && !for_ball && n <= MAX_FINER) {
+            let (mut n, most) = match counts {
+                Counts::First => (FIRST_PIECES, MAX_PIECES),
+                Counts::Finer(most) => (2 * MAX_PIECES, most),
+            };
+            while n <= most || (first.is_some() && !for_ball && n <= MAX_FINER) {
                 let mut prove = |budget: &mut Budget| {
                     proved(
                         curve,
@@ -1857,7 +2088,7 @@ fn band_of(
                         budget,
                     )
                 };
-                let v = if for_ball {
+                let v = if for_ball || matches!(counts, Counts::Finer(_)) {
                     match finer.prove(budget, prove) {
                         Some(v) => v,
                         None => break,
@@ -2112,7 +2343,8 @@ fn band_of(
                 if widest.is_none_or(|w| want <= w.r) {
                     return true;
                 }
-                let trims = [(edge.id(), [sides[0].acc, sides[1].acc])];
+                let mut trims = Trims::default();
+                trims.lay(edge.id(), [sides[0].acc, sides[1].acc]);
                 let ball = super::corner::local(
                     body, faces, surfaces, bounds, v, 0.0, allowed, 0.0, want, &trims, budget, stop,
                 );
@@ -2144,11 +2376,11 @@ fn band_of(
             .as_ref()
     };
     let mut sides = sides;
-    if let Some(found) = search(&sides, None, via.as_ref(), budget) {
+    if let Some(found) = search(&sides, None, via.as_ref(), Counts::First, budget) {
         return Some(found);
     }
     if let Some(pl) = plane()
-        && let Some(found) = search(&sides, Some(pl), via.as_ref(), budget)
+        && let Some(found) = search(&sides, Some(pl), via.as_ref(), Counts::First, budget)
     {
         return Some(found);
     }
@@ -2160,6 +2392,10 @@ fn band_of(
     // perf: row PF2563: a pair refused unbanded whose tube proves at no count is searched
     // over every count again, narrowed: the fillets pin tests' progress run 16.294e12 ->
     // 16.447e12 instructions (+0.94%), the fillets corpus 5.132e12 -> 5.153e12 (+0.41%).
+    if !refused_unbanded {
+        return None;
+    }
+    let full = sides.clone();
     let mut narrowed = false;
     for s in &mut sides {
         if let Kind::Tube(t) = &mut s.kind {
@@ -2167,36 +2403,73 @@ fn band_of(
             narrowed = true;
         }
     }
-    if !refused_unbanded {
-        return None;
-    }
-    if narrowed
-        && let Some(found) = search(&sides, None, via.as_ref(), budget)
-            .or_else(|| search(&sides, Some(plane()?), via.as_ref(), budget))
-    {
-        return Some(found);
+    if narrowed {
+        if let Some(found) = search(&sides, None, via.as_ref(), Counts::First, budget) {
+            return Some(found);
+        }
+        if let Some(pl) = plane()
+            && let Some(found) = search(&sides, Some(pl), via.as_ref(), Counts::First, budget)
+        {
+            return Some(found);
+        }
     }
     // Still none, on a pair refused unbanded: the images are linked where they were not, and
     // the counts searched once more with the sides as the last search left them (module doc,
     // "Linked where nothing else proves", row PF3809). Every band proved before is proved as
-    // it was; the pair was refused before anything was asked.
+    // it was; such a pair is asked nothing here without a band (a crease may still be decided whole).
     // perf: row PF3809 (SD row asked): one image link and one more search over every count,
     // only on a procedural pair whose band no other search proves, then the banded pair's
     // asks (F21's rib round against the mitre net, decided; F21's whole cost at PF3808's site
     // above). The fillets, booleans and their pin tests' census: 2 bodies decided, none worse.
-    if via.is_some() {
+    if via.is_none()
+        && let Some(linked) = Images::kept(
+            &sides[0],
+            &sides[1],
+            (edge.id(), (t0, t1)),
+            closed,
+            allowed,
+            links,
+            budget,
+        )
+        && let Some(found) = search(&sides, None, Some(&linked), Counts::First, budget)
+    {
+        return Some(found);
+    }
+    // None at any count up to [`MAX_PIECES`]: an open edge whose pieces are still longer than the
+    // bands reach is cut finer, at the tubes' full width, on the edge's share (module doc, "Long
+    // edges", row PF8294).
+    // perf: row PF8294: one or two more proofs of the band for such an edge.
+    if closed {
         return None;
     }
-    let linked = Images::kept(
-        &sides[0],
-        &sides[1],
-        (edge.id(), (t0, t1)),
-        closed,
-        allowed,
-        links,
-        budget,
-    )?;
-    search(&sides, None, Some(&linked), budget)
+    let most = finest_long(curve, (t0, t1), reach);
+    if most == MAX_PIECES {
+        return None;
+    }
+    search(&full, None, via.as_ref(), Counts::Finer(most), budget)
+}
+
+/// The finest count a long edge is cut to (module doc, "Long edges"): [`MAX_PIECES`], doubled to
+/// [`MAX_FINER`] while its pieces are longer than the bands' `reach` (mm). The length is that of
+/// 128 chords, which sizes the cut and proves nothing.
+fn finest_long(curve: &Curve, (t0, t1): (f64, f64), reach: f64) -> usize {
+    let at = |k: usize| curve.point(even_at((t0, t1), 128, k));
+    let long: f64 = (0..128).map(|k| at(k).distance(at(k + 1))).sum();
+    let mut n = MAX_PIECES;
+    while n < MAX_FINER && long > reach * n as f64 {
+        n *= 2;
+    }
+    n
+}
+
+/// The counts of pieces one search of [`band_of`] tries, each twice the last.
+#[derive(Clone, Copy)]
+enum Counts {
+    /// From [`FIRST_PIECES`] to [`MAX_PIECES`], on the pair's budget.
+    First,
+    /// Past [`MAX_PIECES`] to this many, on the edge's share ([`Finer`]; module doc, "Long
+    /// edges").
+    Finer(usize),
 }
 
 /// How much finer (`2^m`) a graded block ([`Cut`]) of `k` of `n` equal pieces is cut at its
@@ -4296,6 +4569,7 @@ mod tests {
                 curve,
                 span: (0.0, 1.0),
                 theta: core::f64::consts::PI,
+                reach,
                 refused_unbanded: true,
                 floored: false,
                 defined: false,
@@ -4505,6 +4779,30 @@ mod tests {
         );
         assert_eq!(first[first.len() - 59..], even[6..]);
         assert!(first.contains(&0.25), "{first:?}");
+    }
+
+    /// Row PF8294: an edge is cut past the first ceiling only while its pieces are longer than the
+    /// bands reach: 65.33 mm against 0.0846 (the slit's rail, 772 reaches long) to 1024, 4.71 mm
+    /// against 0.041 (115 reaches) not at all, and no edge past the last ceiling.
+    #[test]
+    fn only_an_edge_long_against_its_bands_is_cut_finer() {
+        for (long, reach, want) in [
+            (65.33, 0.0846, 1024),
+            (4.71, 0.041, MAX_PIECES),
+            (0.36, 0.107, MAX_PIECES),
+            (512.0, 1.0, MAX_PIECES),
+            (513.0, 1.0, 1024),
+            (1025.0, 1.0, MAX_FINER),
+            (1e6, 1.0, MAX_FINER),
+        ] {
+            let line = scx_curve::Line::new(scx_num::vector3d::Point3::ORIGIN, Vec3::X);
+            let line = Curve::Line(line.unwrap_or_else(|_| unreachable!()));
+            assert_eq!(
+                finest_long(&line, (0.0, long), reach),
+                want,
+                "{long} {reach}"
+            );
+        }
     }
 
     /// The search for a cut whose runs are held (row `PF6275`), each cut's band its levels at
@@ -5044,7 +5342,10 @@ mod tests {
             done.into_iter().chain(fresh).collect()
         });
         let tube = Strip::Tube(disjoint, [0.0; 2], [None; 2]);
-        let (inside, rest) = (tube.within(bx), tube.beyond(bx));
+        let (inside, rest) = (
+            tube.within(bx),
+            beyond_all(core::iter::once((&tube, [].as_slice())), bx),
+        );
         let total: f64 = inside.iter().chain(&rest).map(area).sum();
         assert!((total - area(&bx)).abs() < 1e-12, "{total}");
         let all: Vec<_> = inside.iter().chain(&rest).collect();
@@ -5056,6 +5357,122 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Row PF7435: on a window of 1.25 turns asked over its first turn, a band past that turn's end
+    /// comes back a turn over, and one within it does not; nor does any on a window of one turn.
+    /// A side whose move rounds is taken inside. On a window from -0.51 turns about half of the
+    /// sides do.
+    #[test]
+    fn a_band_past_the_turn_asked_is_taken_a_turn_over() {
+        let b = |x0, y0, x1, y1| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let tube = |x| Strip::Tube(vec![x], [0.0; 2], [None; 2]);
+        let (window, asked) = (b(0.5, 0.0, 1.75, 1.0), b(0.5, 0.0, 1.5, 1.0));
+        let turn = [Some(1.0), Some(1.0)];
+        let past = tube(b(1.375, 0.25, 1.625, 0.5));
+        assert_eq!(past.laps(window, asked, turn), [b(0.5, 0.25, 0.625, 0.5)]);
+        assert!(past.laps(window, asked, [None, Some(1.0)]).is_empty());
+        assert!(past.laps(asked, asked, turn).is_empty());
+        let within = tube(b(0.875, 0.25, 1.125, 0.5));
+        assert!(within.laps(window, asked, turn).is_empty());
+        // no copy holds a point its box does not, though many of these sides round
+        let (window, asked) = (b(-0.51, 0.0, 0.51, 1.0), b(-0.51, 0.0, 0.49, 1.0));
+        let mut rounded = 0;
+        for i in 0..64 {
+            let x = 0.4901 + 1e-4 * f64::from(i);
+            let own = b(x, 0.25, x + 1e-3, 0.5);
+            let got = tube(own).laps(window, asked, turn);
+            let [copy] = got.as_slice() else {
+                panic!("{got:?}")
+            };
+            let (low, off_low) = eft::two_sum(own.x_min(), -1.0);
+            let (high, off_high) = eft::two_sum(own.x_max(), -1.0);
+            rounded += usize::from(off_low != 0.0) + usize::from(off_high != 0.0);
+            // (each side against the exact sum: its double and what that leaves out)
+            assert!(copy.x_min() - low >= off_low && copy.x_max() - high <= off_high);
+            assert!(copy.x_min() - low <= 2.0 * f64::EPSILON);
+            assert!(high - copy.x_max() <= 2.0 * f64::EPSILON);
+            assert_eq!((copy.y_min(), copy.y_max()), (0.25, 0.5));
+
+            // two pieces of one tube that share a side: no strip is left open between their
+            // copies, and what is left of the window is two boxes, one beside each
+            let next = b(x + 1e-3, 0.3, x + 2e-3, 0.6);
+            let pieces = Strip::Tube(vec![own, next], [0.0; 2], [None; 2]);
+            let copies = pieces.laps(window, asked, turn);
+            let across = b(-0.510_37, 0.35, -0.499_97, 0.45);
+            let open = super::super::corner::less_all(across, &copies);
+            assert!(
+                open.iter().all(|o| o.x_length() > 1e-6),
+                "{open:?} beside {copies:?}"
+            );
+        }
+        assert!(rounded > 32, "{rounded}");
+    }
+
+    /// Row PF7435: one period is moved exactly or inward, and no multiple of it is moved at all.
+    /// For `p = 1 + e`, `e = 2^-52`, three periods are `3 + 3e`, which rounds to `3 + 4e`: a side
+    /// there lies at `e` three turns back, and the rounded product would put it at 0, a place the
+    /// box does not reach, with nothing left over in the sum to show it.
+    #[test]
+    fn a_band_is_taken_over_by_one_exact_period_only() {
+        let b = |x0, y0, x1, y1| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let e = f64::EPSILON;
+        let p = 1.0 + e;
+        let turn = [Some(p), None];
+        let side = 3.0 * p;
+        assert_eq!(
+            (side - 3.0, eft::two_sum(side, -side)),
+            (4.0 * e, (0.0, 0.0))
+        );
+        let far = b(side, 0.25, 3.25, 0.5);
+        let asked = b(0.0, 0.0, p, 1.0);
+        assert!(laps(&[far], b(0.0, 0.0, 3.5, 1.0), asked, turn).is_empty());
+        // one turn: 1 + e + 2^-54 is no double, so a lower side there goes up and an upper side down
+        let quarter = 0.25 * e;
+        assert_eq!(
+            turned_inside(b(quarter, 0.0, 0.5, 1.0), 0, p, Turn::On),
+            Some(b(1.0 + 2.0 * e, 0.0, 1.5 + e, 1.0))
+        );
+        assert_eq!(
+            turned_inside(b(-0.5, 0.0, quarter, 1.0), 0, p, Turn::On),
+            Some(b(0.5 + e, 0.0, p, 1.0))
+        );
+        assert_eq!(
+            turned_inside(b(0.0, side, 1.0, 3.25), 1, p, Turn::Back),
+            Some(b(0.0, 2.0 + 4.0 * e, 1.0, 2.25 - 2.0 * e))
+        );
+        // a side with nothing inside it
+        assert_eq!(
+            turned_inside(b(quarter, 0.0, quarter, 1.0), 0, p, Turn::On),
+            None
+        );
+    }
+
+    /// Row PF7435: a window longer than two periods gets no copies, however long it is, and too
+    /// many boxes get none; two periods and [`MOST_TURNED`] boxes still do.
+    #[test]
+    fn an_oversized_window_gets_no_copies() {
+        let b = |x0, y0, x1, y1| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let asked = b(0.0, 0.0, 1.0, 1.0);
+        let own = b(1.25, 0.25, 1.5, 0.5);
+        let turn = [Some(1.0), None];
+        let copies = |n: usize, length: f64| {
+            laps(&vec![own; n], b(0.0, 0.0, length, 1.0), asked, turn).len()
+        };
+        assert_eq!(copies(1, 2.0), 1);
+        for length in [2.0_f64.next_up(), 1e6, 1e16, 1e300] {
+            assert_eq!(copies(1, length), 0, "{length}");
+            let tube = Strip::Tube(vec![own], [0.0; 2], [None; 2]);
+            assert!(tube.laps(b(0.0, 0.0, length, 1.0), asked, turn).is_empty());
+        }
+        assert_eq!(copies(MOST_TURNED, 2.0), MOST_TURNED);
+        assert_eq!(copies(MOST_TURNED + 1, 2.0), 0);
     }
 
     /// A band cut to the edge's stretch (row PF1503): the band, the rest past its far side and

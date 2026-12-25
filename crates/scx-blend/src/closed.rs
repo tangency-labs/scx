@@ -99,8 +99,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, StationCache, Support};
 use scx_surface::{
-    Aim, Contact, CurveSurfaceHit, GapError, Short, Sphere, StandIn, Surface, SurfaceError,
-    curve_curve_gap, intersect_curve, pcurve_edge_gap, pcurve_of, pcurve_through,
+    Aim, Closest, Contact, CurveSurfaceHit, GapError, Short, Sphere, StandIn, Surface,
+    SurfaceError, curve_curve_gap, intersect_curve, pcurve_edge_gap, pcurve_of, pcurve_through,
 };
 
 use crate::leave::{self, Candidate};
@@ -210,6 +210,10 @@ pub(crate) struct Rims<'a> {
     /// The caller's proofs, for the plan's traces (row PF3742, the decision site
     /// `SampledTrace`'s fork in `trace::run`); [`Proofs::Prove`] for rims made outside a plan.
     proofs: Proofs,
+    /// Whether a trace past its faces takes the `SampledTrace` fork too ([`Rims::whole_round`]).
+    whole_round: bool,
+    /// Whether the plan's operation promotes geometry ([`Rims::promoting`]).
+    promotes: bool,
     /// Each asked edge's chain as the plan built it, with that chain's own ask, where the
     /// plan has given them ([`Rims::asked_chains`]), and the edge's link in it.
     chains: BTreeMap<EdgeId, (Arc<AskedChain>, usize)>,
@@ -277,6 +281,8 @@ impl<'a> Rims<'a> {
             analytic: BTreeMap::new(),
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
             proofs: Proofs::Prove,
+            whole_round: false,
+            promotes: false,
             chains: BTreeMap::new(),
         }
     }
@@ -303,6 +309,33 @@ impl<'a> Rims<'a> {
     pub(crate) const fn under(mut self, proofs: Proofs) -> Self {
         self.proofs = proofs;
         self
+    }
+
+    /// These rims for a plan of closed edges' rounds, each traced whole on its supports past
+    /// their faces for a caller that decides on the trace as it is made (row PF7140,
+    /// [`crate::crease_ring`]): its trace takes the `SampledTrace` fork, which one run past an
+    /// open end does not (`trace::ChainSamples`).
+    pub(crate) const fn whole_round(mut self, whole: bool) -> Self {
+        self.whole_round = whole;
+        self
+    }
+
+    /// Whether these are such a plan's ([`Rims::whole_round`]).
+    pub(crate) const fn is_whole_round(&self) -> bool {
+        self.whole_round
+    }
+
+    /// These rims for a plan whose operation promotes geometry or not
+    /// ([`scx_brep::op::Cx::promotes`]): only a plan that does reads a wall revolved from an arc
+    /// as the spindle torus it is (row `PF7124`).
+    pub(crate) const fn promoting(mut self, promotes: bool) -> Self {
+        self.promotes = promotes;
+        self
+    }
+
+    /// Whether the plan's operation promotes geometry ([`Rims::promoting`]).
+    pub(crate) const fn promotes(&self) -> bool {
+        self.promotes
     }
 
     /// The proofs the plan's traces run under ([`Rims::under`]).
@@ -345,10 +378,16 @@ impl<'a> Rims<'a> {
 
     /// The face edge `e`'s side on `face` rolls over onto, where it does (row `PF80`).
     pub(crate) fn onto(&self, e: EdgeId, face: FaceId) -> Option<FaceId> {
-        self.rolled
-            .iter()
-            .find(|r| r.edge == e && r.off == face)
-            .map(|r| r.onto)
+        self.rolled_off(e, face).map(|r| r.onto)
+    }
+
+    /// Edge `e`'s side on `face` that rolls over its whole length, where it does (row `PF80`).
+    pub(crate) fn rolled_off(
+        &self,
+        e: EdgeId,
+        face: FaceId,
+    ) -> Option<&crate::tangent_roll::RolledOver> {
+        self.rolled.iter().find(|r| r.edge == e && r.off == face)
     }
 
     /// These rims with the ends of asked edges the plan settles by its roll-on to an End.
@@ -1019,7 +1058,8 @@ pub(crate) fn run(
         return Ok(None);
     };
     let out = Blend::new(pair, spine.clone(), blend.size().clone(), blend.section())
-        .map_err(|cause| TraceError::Blend { cause })?;
+        .map_err(|cause| TraceError::Blend { cause })?
+        .narrowing_as(blend);
     // a run with no analytic round is closed form only on a mitre seam's exact rails, or a
     // conic section turning about its circle spine's axis (row `SD32`): its face is the net
     // over them (row `PF1862`), the revolution net for the conic
@@ -1986,6 +2026,34 @@ fn centre_of(
     }
 }
 
+/// Where the ball of the circular round `round`, at the station of `foot`, touches `on`: the
+/// closed form's own contact beside a marched foot. `None` where the round is not one ball's
+/// path, `on` has no closed-form nearest point, or the nearest is not one point.
+pub(crate) fn contact(
+    blend: &Blend,
+    round: ExactRound,
+    on: &Surface,
+    foot: Point3,
+) -> Option<Point3> {
+    if blend.section() != Section::Circle {
+        return None;
+    }
+    let (centre, _) = centre_of(blend.spine().single()?, Some(round), None)?;
+    let c = centre.at(foot)?;
+    let near = match on {
+        Surface::Plane(s) => s.closest(c),
+        Surface::Cylinder(s) => s.closest(c),
+        Surface::Cone(s) => s.closest(c),
+        Surface::Sphere(s) => s.closest(c),
+        Surface::Torus(s) => s.closest(c),
+        _ => return None,
+    };
+    match near {
+        Closest::One(f) => Some(f.point),
+        _ => None,
+    }
+}
+
 /// The centre circle of a round about `f`'s axis (centres `major` from it, ball `minor`) where
 /// the spine circle `s` is coaxial with it, and the ball's radius.
 fn ring(s: &Circle, f: &Frame, major: f64, minor: f64) -> Option<(Centre, f64)> {
@@ -2046,6 +2114,31 @@ pub(crate) fn rigid(spine: &Curve, foot: Point3, t0: f64) -> Option<Curve> {
         }
         _ => return None,
     })
+}
+
+/// The circle about the axis `(o, z)` through `foot` at `t0`, its parameter the angle, run the
+/// way `ahead` points at `foot`. `None` for a foot on the axis or no way ahead.
+pub(crate) fn arc_about(
+    (o, z): (Point3, Vec3),
+    foot: Point3,
+    t0: f64,
+    ahead: Vec3,
+) -> Option<Curve> {
+    let h = (foot - o).dot(z);
+    let w = foot - o - z * h;
+    let along = z.cross(w).dot(ahead);
+    if along == 0.0 || !along.is_finite() {
+        return None;
+    }
+    let sense = if along > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let frame = Frame::new(o + z * h, z, w)?;
+    let about = Circle::new(frame, Length::from_mm(w.length()), sense).ok()?;
+    // turned so that `foot` is at `t0`
+    rigid(&Curve::Circle(about), foot, t0)
 }
 
 /// The mirror image of a circle spine in the plane that takes its point at `t0` to `foot`,

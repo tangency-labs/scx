@@ -1826,10 +1826,15 @@ fn use_check(
 /// it ends at ([`pole_check`]'s `DogLeg`), with `tol` the use's bound plus its edge's reach:
 /// the same samples and the same rule, for a writer to take another pcurve where the one in
 /// hand would be refused (PF3997: a weld's circle cut beside a pole, whose chart form turns
-/// its `u` there). A pass through a pole is not asked about: only a pole an end of the use
+/// its `u` there). `zone` is the resolution. A pass through a pole is not asked about: only a pole an end of the use
 /// lifts within `tol` of is checked.
 // perf: two lifts per pole; at a pole an end is at, the check's samples and probes.
-pub(crate) fn dog_legs(surface: &Surface, curve: &Curve2, interval: Extent1d, tol: f64) -> bool {
+pub(crate) fn dog_legs(
+    surface: &Surface,
+    curve: &Curve2,
+    interval: Extent1d,
+    (tol, zone): (f64, f64),
+) -> bool {
     let ts = params(interval);
     let uvs = ts.map(|s| curve.point(s));
     let ends = [uvs[0], uvs[SEGMENTS]];
@@ -1844,7 +1849,7 @@ pub(crate) fn dog_legs(surface: &Surface, curve: &Curve2, interval: Extent1d, to
             surface,
             p,
             tol,
-            0.0,
+            zone,
             curve,
             &ts,
             &uvs,
@@ -1863,7 +1868,10 @@ pub(crate) fn dog_legs(surface: &Surface, curve: &Curve2, interval: Extent1d, to
 /// the pole passes the pole inside itself where its lift comes within `zone` of it,
 /// anywhere along it, not only at the regular samples ([`pole_pass`]); one that comes only
 /// within `tol` stays off the pole, its `u` defined all along it (PF2707: census lines
-/// passing a sphere's pole 9 um off, their budget 15 um).
+/// passing a sphere's pole 9 um off, their budget 15 um). So does one at a fixed `v` more than
+/// `zone` from the pole, ends and all: it is a parallel round the pole, no nearer to it at its ends
+/// than between them, and its `u` turns with it (PF7797: the rim an arc's end 1.1e-5 off the axis
+/// turns).
 #[allow(clippy::too_many_arguments)]
 fn pole_check(
     surface: &Surface,
@@ -1879,7 +1887,14 @@ fn pole_check(
     let at_pole = |uv: Point2| dist(surface.point(uv), p.point) <= tol;
     let ends = [(0, ts[0], uvs[0]), (SEGMENTS, ts[SEGMENTS], uvs[SEGMENTS])];
     let on: [bool; 2] = ends.map(|(_, _, uv)| at_pole(uv));
-    if on == [false, false] {
+    let parallel =
+        uvs.iter().all(|uv| uv.y == uvs[0].y) && dist(surface.point(uvs[0]), p.point) > zone;
+    // a line's height is one all along where it is at the samples; another curve is asked as a
+    // pass is, everywhere on it
+    if parallel && matches!(curve, Curve2::Line(_) | Curve2::AngleLine(_)) {
+        return Ok(());
+    }
+    if parallel || on == [false, false] {
         return match pole_pass(surface, p.point, zone, curve, ts[0], ts[SEGMENTS], whole) {
             Some(s) => {
                 let (face, edge, sense, at) = cause(s);
@@ -2402,6 +2417,22 @@ mod tests {
             Err(GeometryCause::DogLeg { at, .. }) if at == 0.125
         ));
         assert_eq!(oracle(&leg), (true, false));
+    }
+
+    /// `PF7797`: a parallel round a pole just past the resolution from it, within the budget the
+    /// pole rules read an end at the pole by.
+    #[test]
+    fn a_parallel_round_a_pole_past_the_resolution_is_no_dog_leg() {
+        let s = sphere();
+        let pole = s.point(Point2::new(0.0, 1.0));
+        let per = dist(s.point(Point2::new(0.25, 1.0 - 1e-6)), pole) / 1e-6;
+        for (off, passes) in [(1.1e-5, true), (1.9e-5, true), (0.9e-5, false)] {
+            let ring = uv_line((0.0, 1.0 - off / per), (0.5, 0.0));
+            assert_eq!(poles_of(&ring).is_ok(), passes, "{off}");
+        }
+        // a line that leans toward the pole as it turns arrives there
+        let leaning = uv_line((0.0, 1.0 - 1.9e-5 / per), (0.5, 0.8e-5 / per));
+        assert!(poles_of(&leaning).is_err());
     }
 
     #[test]

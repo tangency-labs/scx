@@ -177,6 +177,64 @@ fn a_tapered_ellipse_prism_has_steiners_volume() {
     }
 }
 
+/// PF8349: an outline cut anywhere, as where it crosses another of its sketch, is the same
+/// solid. Each wall's generator is the ellipse itself and not a rational image of the arc,
+/// whose certified fit costs many times as much. The cuts stand off the axes by much, by a
+/// little and by next to nothing (a first span of a billionth of a turn).
+#[test]
+fn an_ellipse_cut_off_its_axes_has_steiners_volume() {
+    let (a, b, t, h) = (4.0, 2.0, 0.3, 1.8);
+    let want = offset_volume(PI * a * b, ellipse_perimeter(a, b), PI, t, h);
+    let at = |phi: f64| p(a * fmath::cos(phi), b * fmath::sin(phi));
+    for cuts in [
+        vec![0.3, 2.0, 4.1],
+        vec![0.3, 3.5],
+        vec![1e-4, PI - 1e-6, 4.0],
+        vec![6e-9, 0.5 * PI + 3e-7, PI - 6e-9],
+    ] {
+        let n = cuts.len();
+        let mut segs = Vec::new();
+        for k in 0..n {
+            let (from, to) = (at(cuts[k]), at(cuts[(k + 1) % n]));
+            let m = Vec2::new(a, 0.0);
+            segs.push(Segment::ellipse(
+                Point2::ORIGIN,
+                m,
+                b / a,
+                [from, to],
+                Sense::Forward,
+            ));
+        }
+        let r = region(segs, vec![]);
+        for span in [[0.0, h], [h, 0.0]] {
+            let (body, f) = built(&r, &plain(), span, t);
+            assert_eq!(f.walls[0].len(), n, "{cuts:?}");
+            close(volume(&body, Point3::new(0.0, 0.0, h / 2.0)), want, REL);
+            let mut walls = 0;
+            for face in body.faces() {
+                let scx_surface::Surface::Procedural(s) = face.surface() else {
+                    continue;
+                };
+                let scx_surface::Definition::DraftWall(w) = s.definition() else {
+                    continue;
+                };
+                walls += 1;
+                assert!(
+                    matches!(w.generator(), scx_surface::Generator::Conic { .. }),
+                    "{cuts:?}: {:?}",
+                    w.generator()
+                );
+                assert!(
+                    matches!(s.proof(), scx_surface::NetProof::Certified { .. }),
+                    "{cuts:?}: {:?}",
+                    s.proof()
+                );
+            }
+            assert_eq!(walls, n, "{cuts:?}");
+        }
+    }
+}
+
 /// PF2460: each drafted wall's net is certified within a tenth of the zone, solidcore's
 /// bound for a drafted extrusion's wall (`wall_target`, `offset/draft/definition.rs`).
 /// Fitted at half the zone, as before, a wall's net stood half the full check's allowance

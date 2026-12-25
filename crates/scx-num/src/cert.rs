@@ -16,8 +16,10 @@
 
 use crate::units::{Accuracy, Length};
 
+mod debts;
 mod fork;
 
+pub use debts::{Debts, SeveralDebts};
 pub use fork::{Decision, Estimate, Licence, Mark, MarkSampled, NoteId, Site, Stamp, Unproved};
 
 /// What a certificate bounds.
@@ -176,6 +178,11 @@ pub enum Basis {
         /// The site's kind.
         owed: Owed,
     },
+    /// Owes more than one proof (row PF7569): made by [`Basis::join`] of records that owe
+    /// different ones, and by nothing else. A reader of one owed proof ([`Basis::owes`],
+    /// [`Basis::decided`], [`Basis::owed`], [`Basis::deferred`]) is told of the leading one
+    /// ([`Debts::lead`]); whoever states what a body owes reads them all ([`Basis::debts`]).
+    Several(SeveralDebts),
 }
 
 /// Whether an operation proves the refinement-only bounds it records, or defers them
@@ -241,8 +248,8 @@ impl Basis {
     /// [`Basis::Deferred`] record gives `None` here: see [`Basis::deferred`] and
     /// [`Basis::owes`].
     #[must_use]
-    pub const fn owed(&self) -> Option<Owed> {
-        match *self {
+    pub fn owed(&self) -> Option<Owed> {
+        match self.lead() {
             Self::Sampled { owed } => Some(owed),
             _ => None,
         }
@@ -250,8 +257,8 @@ impl Basis {
 
     /// The proof skipped, where the basis is [`Basis::Deferred`].
     #[must_use]
-    pub const fn deferred(&self) -> Option<Owed> {
-        match *self {
+    pub fn deferred(&self) -> Option<Owed> {
+        match self.lead() {
             Self::Deferred { owed } => Some(owed),
             _ => None,
         }
@@ -259,8 +266,8 @@ impl Basis {
 
     /// The decision site's kind, where the basis is [`Basis::Decided`].
     #[must_use]
-    pub const fn decided(&self) -> Option<Owed> {
-        match *self {
+    pub fn decided(&self) -> Option<Owed> {
+        match self.lead() {
             Self::Decided { owed } => Some(owed),
             _ => None,
         }
@@ -270,10 +277,14 @@ impl Basis {
     /// a [`Basis::Deferred`] record's skipped proof or a [`Basis::Decided`] record's site
     /// (research 105 §5.1, R6: so transforms and placement keep a decision's mark).
     #[must_use]
-    pub const fn owes(&self) -> Option<Owed> {
-        match *self {
+    pub fn owes(&self) -> Option<Owed> {
+        match self.lead() {
             Self::Sampled { owed } | Self::Deferred { owed } | Self::Decided { owed } => Some(owed),
-            Self::Measured | Self::Certified(_) | Self::Unproven(_) | Self::Stated => None,
+            Self::Measured
+            | Self::Certified(_)
+            | Self::Unproven(_)
+            | Self::Stated
+            | Self::Several(_) => None,
         }
     }
 
@@ -287,28 +298,30 @@ impl Basis {
         }
     }
 
+    /// The basis itself, the leading debt of one that owes several ([`Debts::lead`]).
+    #[must_use]
+    pub fn lead(self) -> Self {
+        match self {
+            Self::Several(several) => several.debts().lead().unwrap_or(self),
+            _ => self,
+        }
+    }
+
+    /// Every proof the basis owes, none where it owes nothing.
+    #[must_use]
+    pub fn debts(self) -> Debts {
+        Debts::of(self)
+    }
+
     /// The basis of a value computed from two recorded ones, where `self` is the one the
-    /// caller keeps: Decided dominates, then Sampled, then Deferred, so a value read from a
-    /// Decided entity is Decided, one read from a Sampled entity (and none Decided) is Sampled
-    /// and one read from a Deferred entity (and neither of those) is Deferred, each the lesser
-    /// [`Owed`] of two of its kind, for determinism; otherwise `self`.
+    /// caller keeps: every proof either owes, whatever kind it is (row PF7569), so a value
+    /// read from an entity that owes one owes it too; `self` where `other` owes nothing.
     #[must_use]
     pub fn join(self, other: Self) -> Self {
-        match (self.decided(), other.decided()) {
-            (Some(a), Some(b)) => return Self::Decided { owed: a.min(b) },
-            (None, Some(owed)) => return Self::Decided { owed },
-            (Some(_), None) => return self,
-            (None, None) => {}
-        }
-        match (self.owed(), other.owed()) {
-            (Some(a), Some(b)) => Self::Sampled { owed: a.min(b) },
-            (None, Some(owed)) => Self::Sampled { owed },
-            (Some(_), None) => self,
-            (None, None) => match (self.deferred(), other.deferred()) {
-                (Some(a), Some(b)) => Self::Deferred { owed: a.min(b) },
-                (None, Some(owed)) => Self::Deferred { owed },
-                _ => self,
-            },
+        match (self.owes().is_some(), other.owes().is_some()) {
+            (_, false) => self,
+            (false, true) => other,
+            (true, true) => self.debts().with(other.debts()).basis().unwrap_or(self),
         }
     }
 }
@@ -677,6 +690,35 @@ impl Recorded {
     pub fn stated(&self) -> Option<Accuracy> {
         (self.acc > Accuracy::ZERO || self.basis.owes().is_none()).then_some(self.acc)
     }
+
+    /// Whether the larger of the lengths of two records holds for what both are of. It does not
+    /// where one states a length under `zone` and the other none ([`Self::stated`], or no
+    /// record): the second lies within `zone`, the body's resolution, and no nearer that it says.
+    #[must_use]
+    pub fn larger_covers(a: Option<&Self>, b: Option<&Self>, zone: Length) -> bool {
+        match (a.and_then(Self::stated), b.and_then(Self::stated)) {
+            (Some(one), None) | (None, Some(one)) => one.length() >= zone,
+            (Some(_), Some(_)) | (None, None) => true,
+        }
+    }
+
+    /// Whether an edge's or a vertex's record says more than none there does, `zone` being the
+    /// body's resolution: a length past it, or a proof owed. None says "within the resolution"
+    /// (01 §2.1), so a fact inside it is no reason to take another route. It is still the
+    /// figure the mass integrals close the faces by, so it is kept (row PF8011).
+    #[must_use]
+    pub fn beyond(&self, zone: Length) -> bool {
+        self.acc.length() > zone || self.basis.owes().is_some()
+    }
+
+    /// Whether the record tells a reader how the edge it is on was made: any but a length inside
+    /// the resolution whose proof no longer holds ([`Basis::Unproven`]), as a turn leaves of a
+    /// certificate it does not follow. That is the figure the mass integrals need, and to any
+    /// other reader what none says (row PF8011).
+    #[must_use]
+    pub fn tells(&self, zone: Length) -> bool {
+        self.beyond(zone) || !matches!(self.basis, Basis::Unproven(_))
+    }
 }
 
 #[cfg(test)]
@@ -693,6 +735,33 @@ mod tests {
         assert_eq!(Reads::new(&[]), Some(Reads::NONE));
         assert!(Reads::NONE.keys().is_empty());
         assert_ne!(Reads::new(&[1, 2]), Reads::new(&[2, 1]));
+    }
+
+    /// Row PF8011: which records say more than none does, and which say how an edge was made.
+    #[test]
+    fn a_length_inside_the_resolution_says_what_none_does() {
+        let zone = Length::from_mm(1.0e-5);
+        let cert = |bound| Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        };
+        let owed = Owed::PointClass;
+        for (mm, beyond) in [(1.0e-6, false), (1.0e-5, false), (1.1e-5, true)] {
+            let bound = Length::from_mm(mm);
+            for (basis, owes, tells) in [
+                (Basis::Certified(cert(bound)), false, true),
+                (Basis::Unproven(cert(bound)), false, false),
+                (Basis::Measured, false, true),
+                (Basis::Sampled { owed }, true, true),
+            ] {
+                let acc = Accuracy::new(bound).unwrap_or(Accuracy::ZERO);
+                let rec = Recorded { acc, basis };
+                assert_eq!(rec.beyond(zone), beyond || owes, "{rec:?}");
+                assert_eq!(rec.tells(zone), beyond || tells, "{rec:?}");
+            }
+        }
     }
 
     #[test]
@@ -733,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn sampled_dominates_a_join_and_names_its_proof() {
+    fn sampled_leads_a_join_and_names_its_proof() {
         let cert = Cert {
             claim: Claim::PcurveOnSurface,
             bound: Length::from_mm(1.0e-7),
@@ -758,8 +827,9 @@ mod tests {
             assert_eq!(kept.join(Basis::Measured), kept);
             assert_eq!(kept.owed(), None);
         }
-        assert_eq!(seam.join(rib), rib);
-        assert_eq!(rib.join(seam), rib);
+        assert_eq!(seam.join(rib), rib.join(seam));
+        assert_eq!(seam.join(rib).owed(), Some(Owed::RibTrace));
+        assert!(seam.join(rib).debts().iter().eq([rib, seam]));
         assert_eq!(rib.owed(), Some(Owed::RibTrace));
         for o in Owed::ALL {
             assert_eq!(Owed::from_name(o.name()), Some(o));
@@ -768,7 +838,8 @@ mod tests {
         assert_eq!(Owed::from_name("ribtrace"), None);
     }
 
-    /// Research 99 §5: Sampled over Deferred over the rest, each the lesser kind of two.
+    /// Research 99 §5: Sampled leads Deferred, which leads the rest, each the lesser kind of two;
+    /// one proof owed both ways is a debt.
     #[test]
     fn deferred_joins_below_sampled_and_above_the_rest() {
         let cert = Cert {
@@ -799,8 +870,9 @@ mod tests {
         }
         assert_eq!(a.join(rib), rib);
         assert_eq!(rib.join(a), rib);
-        assert_eq!(hi.join(lo), lo);
-        assert_eq!(lo.join(hi), lo);
+        assert_eq!(hi.join(lo), lo.join(hi));
+        assert_eq!(lo.join(hi).lead(), lo);
+        assert!(hi.join(lo).debts().iter().eq([lo, hi]));
         assert_eq!(a.owed(), None);
         assert_eq!(a.deferred(), Some(Owed::RibTrace));
         assert_eq!(a.owes(), Some(Owed::RibTrace));
@@ -809,8 +881,8 @@ mod tests {
         assert_eq!(Proofs::default(), Proofs::Prove);
     }
 
-    /// Research 105 §5.1: Decided over Sampled over Deferred over the rest, each the lesser
-    /// kind of two; `owes()` counts Decided (R6), `owed()` and `deferred()` do not.
+    /// Research 105 §5.1: Decided leads Sampled, Deferred and the rest, each the lesser kind of
+    /// two, the others kept beside it (row PF7569); `owes()` counts Decided (R6), `owed()` and `deferred()` do not.
     #[test]
     fn decided_joins_above_sampled() {
         let cert = Cert {
@@ -836,15 +908,19 @@ mod tests {
             Basis::Stated,
             Basis::Certified(cert),
             Basis::Unproven(cert),
-            sampled,
-            deferred,
         ] {
             assert_eq!(kept.join(a), a);
             assert_eq!(a.join(kept), a);
             assert_eq!(kept.decided(), None);
         }
-        assert_eq!(hi.join(lo), lo);
-        assert_eq!(lo.join(hi), lo);
+        for kept in [sampled, deferred, hi] {
+            assert_eq!(kept.join(lo), lo.join(kept));
+            assert_eq!(kept.join(lo).lead(), lo);
+            assert!(kept.join(lo).debts().iter().eq([lo, kept]));
+            let both = kept.join(lo);
+            let one = (both.decided(), both.owed(), both.deferred(), both.owes());
+            assert_eq!(one, (lo.decided(), None, None, lo.decided()));
+        }
         assert_eq!(a.decided(), Some(Owed::FitWithin));
         assert_eq!(a.owes(), Some(Owed::FitWithin));
         assert_eq!((a.owed(), a.deferred(), a.proof()), (None, None, None));

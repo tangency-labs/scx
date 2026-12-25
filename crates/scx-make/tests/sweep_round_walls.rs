@@ -272,8 +272,8 @@ fn scaled_sector_on_the_line_has_cone_arcs() {
 
 /// PF1758(a): on a sweep along the path (scaled a little, so not a screw: PF1756), an arc
 /// whose band would wrap past a whole turn about the line over the length (its angle and the
-/// twist together a turn or more) stays procedural, as does an arc next to another arc on the
-/// line (no wall of another kind beside it to carry its vertex's path). Unscaled, the same
+/// twist together a turn or more) stays procedural. Two arcs of one circle on the line are one
+/// arc (PF7381), so one cone, which each of them names. Unscaled, the same
 /// sector is a screw about the line, whose arcs sweep exact cylinders at any twist.
 #[test]
 fn bands_are_decided_up_front() {
@@ -316,10 +316,12 @@ fn bands_are_decided_up_front() {
         0.5,
         0.9,
     );
-    assert_eq!(kinds(&made), ["procedural", "procedural", "procedural"]);
+    assert_eq!(kinds(&made), ["cone", "cone", "procedural"]);
+    assert_eq!(made.body.faces().count(), 4, "two walls and two caps");
     let want = swept_volume(PI * 9.0 / 2.0, 0.9);
     let got = volume(&made.body, 1e-9);
     assert!((got - want).abs() <= 1e-6 * want, "{got} vs {want}");
+    checked(&made.body);
 }
 
 /// The notched r 30 circle of PF1739: notch k on the ray at 90 + 30 k degrees, its flanks the

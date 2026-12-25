@@ -54,11 +54,11 @@ use super::loops::{Seed, Side, Site, Survey};
 use super::march::{Along, Rule, march};
 use super::net::{Net, up};
 use super::pieces::PiecePair;
-use super::region::{Region, may_share};
+use super::region::{Region, SidesSay, sides_say};
 use super::rim_point::{Class, classify};
 use super::rims::{
     ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, in_contact,
-    is_within, normal, on_stretch, ordered, rims, rims_on, sides_touch,
+    in_one_contact, is_an_end, is_within, normal, on_stretch, ordered, rims, rims_on, sides_touch,
 };
 use super::shared::{line_on, slope};
 use super::touch_end::height_hessian;
@@ -69,23 +69,137 @@ use super::traced::{
 use super::{Known, key, settled};
 use crate::error::SsiError;
 
-/// What the sides leave where they give no answer: every point found on them where a curve
-/// of the intersection starts ([`Class::Start`]) and which is no part of a stretch's contact
-/// ([`in_contact`]), in the order found (row PF7324). The patches meet at each, so no later
-/// search of the pair may answer without it.
-pub(super) type Left = Vec<Point3>;
+/// A point the sides' search found where a curve of the intersection starts ([`Class::Start`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Start {
+    pub(super) point: Point3,
+    /// Whether the patches are compatible with a meeting there to rounding, a numerical check
+    /// ([`RimPoint::meets`]). Otherwise the search
+    /// stopped within the tolerance of the patch, where two nearly tangent patches are for a long
+    /// way beside a curve's end, and nothing says that a curve of its own is there.
+    pub(super) shown: bool,
+    /// Its parameters on the two patches, in the pair's own order.
+    pub(super) uv: [Point2; 2],
+}
 
-/// Whether the answer `t` has lost one of the starts `left`: it holds no curve and no region,
-/// and no touch within `tol` of that start. A touch answers for the start it is at alone.
-pub(super) fn loses(t: &Traced, left: &[Point3], tol: f64) -> bool {
-    t.branches.is_empty()
-        && t.coincident.is_empty()
-        && left
+/// What the sides leave where they give no answer: every start found on them which is no part of
+/// a stretch's contact ([`in_contact`]), in the order found (row PF7324).
+pub(super) type Left = Vec<Start>;
+
+/// The answer `t` held to the starts `left`: `None` where it has lost one (rows PF7324, PF7637).
+/// A touch within `tol` of a start answers for it, and so does a curve through it ([`on_branch`]);
+/// each answers for the starts it is at alone. A curve's end is no nearer a start for being within
+/// the march's reach for a seed: a second crossing may start three tolerances on.
+///
+/// - An answer with no curve has lost every start none of its touches is at.
+/// - An answer with a curve has lost a start the patches meet at ([`Start::shown`]) that is
+///   decided to be on none of its curves, unless `joined` says that the start is in one contact
+///   with the end of one ([`joined`]). Any other start it does not account for is neither shown to
+///   be a meeting it lacks nor shown to be none: the answer stands and owes that
+///   ([`Traced::start_unheld`]), beside whatever it owes already.
+/// - A start in one contact with a curve's end owes the same. Tangent sides stay within the
+///   tolerance for a way past a cusp and may go through the patch there more than once (the pin
+///   reads one touch); that no second curve leaves the contact into the patches is not shown.
+/// - An answer with a region is not asked: a start at the region's edge has no curve.
+pub(super) fn held(
+    mut t: Traced,
+    left: &[Start],
+    tol: f64,
+    joined: impl Fn(&Start, &[Branch], &mut Budget) -> Result<bool, Cut>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, SsiError> {
+    if !t.coincident.is_empty() {
+        return Ok(Some(t));
+    }
+    for at in left {
+        if t.touches
             .iter()
-            .any(|&at| !t.touches.iter().any(|x| (x.point - at).length() <= tol))
+            .any(|x| (x.point - at.point).length() <= tol)
+        {
+            continue;
+        }
+        if t.branches.is_empty() {
+            return Ok(None);
+        }
+        match on_branch(at.point, &t.branches, tol, budget, stop) {
+            Ok(true) => {}
+            Ok(false) if at.shown => match joined(at, &t.branches, budget) {
+                Ok(true) => t.start_unheld = true,
+                Ok(false) | Err(Cut::Undecided) => return Ok(None),
+                Err(Cut::End(e)) => return Err(e),
+            },
+            Ok(false) | Err(Cut::Undecided) => t.start_unheld = true,
+            Err(Cut::End(e)) => return Err(e),
+        }
+    }
+    Ok(Some(t))
+}
+
+/// Whether `start` is in one contact with an end of one of `branches`, an answer of the pair: a
+/// side that passes both is within `tol` of the other patch all the way between the two
+/// ([`in_one_contact`]).
+// perf: the closed forms' images again, and a pcurve for each end within `tol` of the side, for a
+// start the patches meet at that is on no curve of an answer.
+pub(super) fn joined(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    (res, tol): (Resolution, f64),
+    start: &Start,
+    branches: &[Branch],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Cut> {
+    let Sides { images, .. } = Sides::imaged([a, b], [ae, be]);
+    let acc = [Accuracy::ZERO; 2];
+    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
+    let ends: Vec<(Point3, [Point2; 2])> = branches
+        .iter()
+        .flat_map(|b| {
+            let (lo, hi) = b.curve.knot_vector().ends();
+            let c = Curve::Nurbs(Arc::clone(&b.curve));
+            let [pa, pb] = &b.pcurves;
+            [lo, hi].map(|t| (c.point(t), pair.turned([pa.point(t), pb.point(t)])))
+        })
+        .collect();
+    let tol = Length::from_mm(tol);
+    in_one_contact(
+        (pair.s, pair.e),
+        (start.point, start.uv),
+        &ends,
+        res,
+        tol,
+        budget,
+        stop,
+    )
+}
+
+/// What the sides of the pair leave ([`Left`]) for an answer had without them, `kept` as in
+/// [`trace`].
+// perf: the sides' search and a classification of each point found, for an answer of a fitted
+// form that holds a curve.
+pub(super) fn starts(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    acc: [Accuracy; 2],
+    res: Resolution,
+    kept: Option<Sides>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Left, SsiError> {
+    let tol = coincident(res, acc[0], acc[1]).mm();
+    let Sides { images, found } = kept.unwrap_or_else(|| Sides::imaged([a, b], [ae, be]));
+    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
+    let found = match found {
+        Found::Apart(f) | Found::Unsettled(f) => Some(f),
+        Found::Read(f) => f,
+        Found::Unread => pair.rims(budget, stop)?,
+    };
+    found.map_or_else(|| Ok(Left::new()), |f| pair.left(&f, budget, stop))
 }
 
 /// Where `s[0]` over `e[0]` meets `s[1]` over `e[1]`, from their sides first (module docs).
+/// `gaps` is how far each stands from the surface it was fitted to, where it stands for one.
 /// `Err` where this gives no answer, with what the sides leave ([`Left`]), unless the patches
 /// are known to share a region: then they are refused at a point of it. Either order of the
 /// operands gives the same bits.
@@ -101,6 +215,7 @@ pub(super) fn trace(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],
     acc: [Accuracy; 2],
+    gaps: Option<[f64; 2]>,
     res: Resolution,
     kept: Option<Sides>,
     budget: &mut Budget,
@@ -108,7 +223,7 @@ pub(super) fn trace(
 ) -> Result<Result<(Traced, Owed), Left>, SsiError> {
     let tol = coincident(res, acc[0], acc[1]).mm();
     let Sides { images, found } = kept.unwrap_or_else(|| Sides::imaged([a, b], [ae, be]));
-    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
+    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED).fitted(gaps);
     let (found, apart) = match found {
         Found::Apart(found) => (Some(found), true),
         Found::Unsettled(found) => return pair.left(&found, budget, stop).map(Err),
@@ -181,6 +296,31 @@ pub(super) fn rim_stretches(
     Ok(found.map_or_else(Vec::new, |f| {
         f.stretches.into_iter().map(|s| (s.curve, s.over)).collect()
     }))
+}
+
+/// Whether [`Pair::touches_within`] holds the first touch along a side of the two nets to be
+/// whole within `band`, or within the pair's coincidence where none is given, and whether
+/// [`Pair::touches_alone`] holds it to be alone, the nets standing for no other surfaces; `None`
+/// where the sides hold no touch.
+#[cfg(test)]
+pub(super) fn first_touch_is_whole(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    acc: [Accuracy; 2],
+    res: Resolution,
+    band: Option<f64>,
+) -> Option<[bool; 2]> {
+    let tol = coincident(res, acc[0], acc[1]).mm();
+    let images = Sides::imaged([a, b], [ae, be]).images;
+    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let near = Length::from_mm(tol);
+    let found = rims(pair.s, pair.e, res, near, pair.proofs(), &mut budget, &stop).ok()??;
+    let touch = found.stretches.iter().find(|s| s.kind == Kind::Tangent)?;
+    Some([
+        pair.touches_within(touch, band.unwrap_or(tol)),
+        pair.touches_alone(std::slice::from_ref(touch)),
+    ])
 }
 
 /// The along reading's answer (`Ok`), or the touch's point where it gives none (`Err`).
@@ -262,6 +402,7 @@ pub(super) fn rim_stretch(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],
     acc: [Accuracy; 2],
+    gaps: Option<[f64; 2]>,
     res: Resolution,
     rule: Rule,
     budget: &mut Budget,
@@ -272,13 +413,13 @@ pub(super) fn rim_stretch(
     // added to what is found on it ([`widened`]).
     let tol = coincident(res, acc[0], acc[1]).mm();
     let mut sides = Sides::imaged([a, b], [ae, be]);
-    let pair = Pair::of([a, b], &sides.images, [ae, be], acc, res, tol, rule);
+    let pair = Pair::of([a, b], &sides.images, [ae, be], acc, res, tol, rule).fitted(gaps);
     // Two patches that are one place over a region are asked for it before any search, as the
     // pin asks its `CoincidenceCheck` first (row PF6628): over the region the critical points
     // of the pair fill curves and areas, which the survey halves without end (a notch's top 1e-8
     // off a sheet's wall, cut by the wall's seam: over 60 s, or a refusal once it reached one it
     // could not decide). Chosen up front, by a side's point inside the other patch
-    // ([`may_share`]), for patches that are NURBS as given, whose region is proved
+    // ([`sides_say`]), for patches that are NURBS as given, whose region is proved
     // ([`Region::of`]); a closed form's image keeps the search first, which answers pairs of
     // spheres that the sides' answer leaves unresolved.
     //
@@ -289,7 +430,18 @@ pub(super) fn rim_stretch(
     // perf: such a pair's sides are read here rather than after the survey, and are not read
     // again; one with no region (a side touching along the other to second order) pays them
     // before a survey that might have answered without.
-    if pair.own && may_share(pair.s, pair.e, tol) {
+    //
+    // So are, under the sampled rule, two patches that touch along a side of both (row PF8168):
+    // every point of it is a critical point of the pair, and the survey halves along all of it
+    // only to refuse the pair, which the sides then answer. Not where a second line runs beside
+    // the touch: that pair is the survey's.
+    let first = pair.own
+        && match sides_say(pair.s, pair.e, tol) {
+            SidesSay::MayShare => true,
+            SidesSay::Tangent => rule.samples(),
+            SidesSay::Nothing => false,
+        };
+    if first {
         let found = match pair.rims(budget, stop)? {
             Some(found) if found.undecided.is_empty() => found,
             found => {
@@ -314,6 +466,25 @@ pub(super) fn rim_stretch(
             .as_ref()
             .map_or_else(|| pair.touching(&found), Region::witness);
         let Some(at) = at else {
+            // A side read tangent answers the pair here, before the survey, as the pin traces
+            // its boundary start points before it searches the interior (`do_trace`; two pairs
+            // of oval walls that meet along the line their seams share spent 1.3M units in the
+            // survey). Only where nothing else meets beside the touch ([`Pair::touches_alone`],
+            // row PF8455): the sides read a second line so near as a part of the touch, and it
+            // would be lost without a word. Any other pair, and one with no answer, goes to the
+            // survey as before.
+            // perf: a pair the sides do not answer builds from them twice; the condition reads a
+            // curvature enclosure at each station of the touch.
+            if rule.samples() && pair.touches_alone(&found.stretches) {
+                match pair.answer_beside(found.clone(), None, budget, stop) {
+                    Ok((t, owed)) => {
+                        let off = sides.images.map(|i| i.map(|(_, d)| d));
+                        return Ok(Ok(Ok((widened(t, off), owed))));
+                    }
+                    Err(Cut::Undecided) => {}
+                    Err(Cut::End(e)) => return Err(e),
+                }
+            }
             sides.found = Found::Apart(found);
             return Ok(Err(sides));
         };
@@ -430,6 +601,15 @@ pub(super) fn edge_crossings_last(starts: &mut [RimPoint]) {
 /// its fixed fractions).
 const TOUCH_AT: u16 = 64;
 
+/// The steps between two knot crossings found on either wall in which a touch is read ([`Pair::touches_within`]):
+/// the walls' gap across the side is one rational piece there, of a degree well below this.
+const TOUCH_STEPS: u16 = 16;
+
+/// The most times [`Pair::reach`] halves the way from a start to a stretch's end: each halving
+/// quarters the walls' gap at a touch of order two, so 16 take the coincidence below any fit's
+/// stated error worth telling from none.
+const HALVINGS: usize = 16;
+
 /// `found`, where every side could be decided on.
 fn decided(found: Option<&Rims>) -> Option<&Rims> {
     found.filter(|r| r.undecided.is_empty())
@@ -450,9 +630,18 @@ struct Pair<'s> {
     /// they share is asked by the certified proof ([`Region::of`], row PF4990). Read from the
     /// kinds given, so the same in either order.
     own: bool,
+    /// How far, together, the two nets may stand from the surfaces they were fitted to, as the
+    /// caller states each (`gaps`, row PF2656); 0 for two surfaces read as themselves.
+    fit: f64,
 }
 
 impl<'s> Pair<'s> {
+    /// The pair of nets that stand within `gaps` of the surfaces they were fitted to.
+    fn fitted(mut self, gaps: Option<[f64; 2]>) -> Self {
+        self.fit = gaps.map_or(0.0, |[a, b]| up(a + b));
+        self
+    }
+
     /// `s[0]` over `e[0]` and `s[1]` over `e[1]`, each as its image where it has one, in the
     /// order they are worked in.
     fn of(
@@ -478,6 +667,7 @@ impl<'s> Pair<'s> {
             swap,
             rule,
             own,
+            fit: 0.0,
         }
     }
 }
@@ -528,7 +718,13 @@ impl Pair<'_> {
     /// be decided is left.
     // perf: each point of a pair the sides could not answer is classified again.
     fn left(&self, found: &Rims, budget: &mut Budget, stop: &Stop) -> Result<Left, SsiError> {
-        let ends: Vec<StretchEnd> = found.stretches.iter().flat_map(|s| s.ends).collect();
+        let near = Length::from_mm(self.tol);
+        let ends: Vec<_> = found
+            .stretches
+            .iter()
+            .flat_map(|s| s.ends)
+            .map(|e| (e, near))
+            .collect();
         let mut left = Left::new();
         for p in &found.points {
             match classify(self.s, self.e, p, self.tol, budget, stop) {
@@ -536,7 +732,11 @@ impl Pair<'_> {
                     let (at, tol) = ((self.s, self.e), Length::from_mm(self.tol));
                     match in_contact(at, p, &ends, self.res, tol, budget, stop) {
                         Ok(true) => {}
-                        Ok(false) | Err(Cut::Undecided) => left.push(p.point),
+                        Ok(false) | Err(Cut::Undecided) => left.push(Start {
+                            point: p.point,
+                            shown: p.meets,
+                            uv: p.uv,
+                        }),
                         Err(Cut::End(e)) => return Err(e),
                     }
                 }
@@ -545,6 +745,190 @@ impl Pair<'_> {
             }
         }
         Ok(left)
+    }
+
+    /// Whether the start `p` is part of the contact along one of `stretches`, on a side the
+    /// stretch ends at, and starts no curve of its own (row PF7882): [`in_contact`], each end
+    /// with its own reach ([`Pair::reach`]). With it, whether a reach past the coincidence was
+    /// read from the fits. The pin takes two such points for samples of one contact by three
+    /// points between them (`SurfaceIntersector::is_same_tangent_cluster`).
+    fn in_contact(
+        &self,
+        p: &RimPoint,
+        stretches: &[Stretch],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<bool>, Cut> {
+        let tol = Length::from_mm(self.tol);
+        let mut held = |ends: &[(StretchEnd, Length)]| {
+            in_contact((self.s, self.e), p, ends, self.res, tol, budget, stop)
+        };
+        let ends = || stretches.iter().flat_map(|s| s.ends.map(|e| (s, e)));
+        // The proof is of the side beside the end alone. A second line may start within the
+        // coincidence of the touch's end and leave it further along: where the samples along the
+        // touch show one, the start is kept, whatever the side does.
+        let near: Vec<_> = ends()
+            .filter(|(s, _)| s.kind != Kind::Tangent || self.touches_within(s, self.tol))
+            .map(|(_, e)| (e, tol))
+            .collect();
+        if !near.is_empty() && held(&near)? {
+            return Ok(Some(false));
+        }
+        // Only what the coincidence does not prove is asked with the fits, so that the answer
+        // owes for them only where they decide.
+        let far: Vec<_> = ends()
+            .map(|(s, e)| (e, self.reach(p, s, &e)))
+            .filter(|(_, reach)| *reach > tol)
+            .collect();
+        Ok((!far.is_empty() && held(&far)?).then_some(true))
+    }
+
+    /// How far from the end `e` of the stretch `s` towards the start `p` a meeting of the walls
+    /// is the stretch's own: the coincidence, and beside a stretch along which two fitted nets
+    /// touch, as far as their fits' own errors explain it ([`Pair::is_of_the_fits`]). Two nets
+    /// fitted to surfaces tangent along the stretch may cross there, where the fits' slopes
+    /// differ; two nets that stand for nothing else are held to the coincidence.
+    ///
+    /// Read at points halving the way from `p`: sampled (`Owed::RimStripWidth`).
+    fn reach(&self, p: &RimPoint, s: &Stretch, e: &StretchEnd) -> Length {
+        let mut far = (p.point - e.point).length();
+        let mut uv = p.uv;
+        for _ in 0..HALVINGS {
+            if self.fit <= 0.0 || far <= self.tol {
+                break;
+            }
+            if self.is_of_the_fits(uv, s) {
+                return Length::from_mm(far);
+            }
+            let ([ea, eb], [ua, ub]) = (e.uv, uv);
+            uv = [ea + (ua - ea) * 0.5, eb + (ub - eb) * 0.5];
+            let [own, _] = ordered(p.on.0, uv);
+            let [wall, _] = ordered(p.on.0, self.s);
+            far = (wall.point(own) - e.point).length();
+        }
+        Length::from_mm(self.tol)
+    }
+
+    /// Whether a meeting of two fitted nets at `uv` is explained by the fits' errors beside the
+    /// touch `s`: the nets stand no further apart than those errors together all the way from
+    /// the stretch to there ([`stands_in`]), and so they do beside the whole stretch
+    /// ([`Pair::touches_within`]), so nothing tells the surfaces from ones that touch along
+    /// the stretch alone. One end of a crossing says nothing of the rest of it: it may leave the
+    /// touch further along.
+    fn is_of_the_fits(&self, uv: [Point2; 2], s: &Stretch) -> bool {
+        s.kind == Kind::Tangent
+            && self.fit > 0.0
+            && stands_in(self.s, self.fit, uv, s)
+            && self.touches_within(s, self.fit)
+    }
+
+    /// Whether the walls stand no further apart than `band` between the stretch `s` and wherever
+    /// they meet again beside it: sampled between the knot crossings found on both walls
+    /// ([`Pair::knots_along`]), [`TOUCH_STEPS`] steps between every two. No proof that no line
+    /// leaves the stretch: an estimate, at points, closing at `rate` and bending apart by `bend` they
+    /// meet again `2 rate / bend` across, `rate^2 / (2 bend)` apart at the most between, beside
+    /// the gap at the foot; `bend` is read over the coincidence about the foot, not all the way.
+    // perf: a curvature enclosure at each station, for a start beside a touch. The first station
+    // that parts the walls ends it.
+    fn touches_within(&self, s: &Stretch, band: f64) -> bool {
+        self.holds_along(s, |f, bend| f.gap + f.rate * f.rate / (2.0 * bend) <= band)
+    }
+
+    /// Whether `stretches` are touches, one at least, and no other line of the pair runs beside
+    /// one of them (row PF8455): all along each, the walls meet again within the coincidence of
+    /// it across, where the two lines are one, or so near that the fits' own errors explain it
+    /// ([`Pair::touches_within`]). The depth between the lines tells nothing here: two nets that
+    /// cross 2e-5 apart stand 1e-11 apart between.
+    ///
+    /// With the walls `gap` apart at the foot, closing at `rate` and bending apart by `bend` or
+    /// more, they meet no further across than `(rate + sqrt(rate^2 + 2 bend gap)) / bend`. Read
+    /// at the stations of [`Pair::touches_within`], so sampled as it is. It says nothing of
+    /// the pair away from the touch, which is searched ([`Pair::rest`]).
+    fn touches_alone(&self, stretches: &[Stretch]) -> bool {
+        let across = |f: &SideFoot<'_>, bend: f64| {
+            (f.rate + (f.rate * f.rate + 2.0 * bend * f.gap).sqrt()) / bend
+        };
+        !stretches.is_empty()
+            && stretches.iter().all(|s| {
+                s.kind == Kind::Tangent
+                    && (self.holds_along(s, |f, bend| across(f, bend) <= self.tol)
+                        || (self.fit > 0.0 && self.touches_within(s, self.fit)))
+            })
+    }
+
+    /// Whether `holds` of the walls at every station of `s` ([`Pair::touches_within`]), given the
+    /// foot there and the least the walls bend apart about it; not where they may not bend apart.
+    fn holds_along(&self, s: &Stretch, holds: impl Fn(&SideFoot<'_>, f64) -> bool) -> bool {
+        let (own, side) = s.on;
+        let at = |t: f64| {
+            let f = side_foot(self.s, own, side, &s.pcurves, t)?;
+            let bend = f.bend(self.tol)?;
+            let least = if bend.lo > 0.0 { bend.lo } else { -bend.hi };
+            Some(least > 0.0 && holds(&f, least))
+        };
+        self.knots_along(s).windows(2).all(|w| {
+            let &[lo, hi] = w else { return false };
+            (0..=TOUCH_STEPS).all(|i| {
+                let t = lo + (hi - lo) * f64::from(i) / f64::from(TOUCH_STEPS);
+                at(t) == Some(true)
+            })
+        })
+    }
+
+    /// The parameters of `s` at its ends and wherever it passes a knot line of either wall, in
+    /// order: each pcurve is followed from one of its own knots to the next, and a knot value it
+    /// passes between is found by halving. One it passes and comes back over between two marks is
+    /// not found.
+    fn knots_along(&self, s: &Stretch) -> Vec<f64> {
+        let (lo, hi) = (s.over.min(), s.over.max());
+        let sorted = |mut at: Vec<f64>| {
+            at.retain(|t| (lo..=hi).contains(t));
+            at.sort_by(f64::total_cmp);
+            at.dedup();
+            at
+        };
+        let mut marks = vec![lo, hi];
+        for c in &s.pcurves {
+            if let Curve2::Nurbs(c) = c {
+                marks.extend(c.knot_vector().breakpoints().map(|(k, _)| k));
+            }
+        }
+        let marks = sorted(marks);
+        let mut at = marks.clone();
+        for (wall, c) in self.s.into_iter().zip(&s.pcurves) {
+            let Surface::Nurbs(n) = wall else { continue };
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                let along = |t: f64| match axis {
+                    ParamAxis::U => c.point(t).x,
+                    ParamAxis::V => c.point(t).y,
+                };
+                let values: Vec<f64> = marks.iter().map(|&t| along(t)).collect();
+                let mut knots = n.knots(axis).to_vec();
+                knots.dedup();
+                for (w, v) in marks.windows(2).zip(values.windows(2)) {
+                    let (&[mut a, mut b], &[va, vb]) = (w, v) else {
+                        continue;
+                    };
+                    let (from, to) = (a, b);
+                    for &k in knots.iter().filter(|&&k| k > va.min(vb) && k < va.max(vb)) {
+                        (a, b) = (from, to);
+                        loop {
+                            let mid = 0.5 * (a + b);
+                            if mid <= a || mid >= b {
+                                break;
+                            }
+                            if (along(mid) < k) == (va < k) {
+                                a = mid;
+                            } else {
+                                b = mid;
+                            }
+                        }
+                        at.push(b);
+                    }
+                }
+            }
+        }
+        sorted(at)
     }
 
     /// `pair`, given in this order, in the caller's, or the other way about.
@@ -623,6 +1007,8 @@ impl Pair<'_> {
         }
         let films = region.as_ref().map_or(&[][..], Region::films);
         let (mut touches, mut starts) = (Vec::new(), Vec::new());
+        // Whether a start was left out for the fits' errors ([`Pair::is_of_the_fits`]).
+        let mut by_fits = false;
         for p in &found.points {
             match classify(self.s, self.e, p, tol, budget, stop)? {
                 // A touch on a film is one place with it, on the film's own sheet.
@@ -635,14 +1021,29 @@ impl Pair<'_> {
                         touches.push(self.touch(p));
                     }
                 }
+                // A side that leaves a stretch along which the two touch stays within the
+                // tolerance for a way, and the search of it stops at the far end of that way
+                // where both sides lie on one another's (two drafted walls on one plane, row
+                // PF7882). Its side proved the stretch's contact there, and no line seen to leave
+                // the stretch along it, it starts no curve.
+                // perf: a pcurve and some tens to hundreds of enclosures for each start next to
+                // a stretch, as [`in_contact`] says; none where no stretch ends on its side.
                 Class::Start if !self.in_strip(p.uv, &found.stretches) => {
+                    if let Some(read) = self.in_contact(p, &beside, budget, stop)? {
+                        by_fits |= read;
+                        continue;
+                    }
+                    if found.stretches.iter().any(|s| self.is_of_the_fits(p.uv, s)) {
+                        by_fits = true;
+                        continue;
+                    }
                     // A side closing the shared region may pass through the other patch's
                     // reading of it: no curve leaves there ([`Region::reaches`]).
                     let shared = match &region {
                         Some(r) => r.reaches(p.uv, budget, stop)?,
                         None => false,
                     };
-                    if !shared {
+                    if !shared && !self.ends_one(p, &found.stretches, budget, stop)? {
                         starts.push(*p);
                     }
                 }
@@ -675,6 +1076,7 @@ impl Pair<'_> {
                 stop,
             )?;
         }
+        out.by_fits = by_fits;
         for b in &out.branches {
             let mid = b.curve_at_middle();
             if on_stretch(mid, &beside, tol, budget, stop)?
@@ -1066,6 +1468,7 @@ impl Pair<'_> {
                 definitions: None,
                 walls: None,
                 read: None,
+                displaced: false,
             },
         })
     }
@@ -1191,14 +1594,27 @@ impl Pair<'_> {
     /// (`Owed::RimStripWidth`). Not the crossing's own width `d / rate`: the start is on the
     /// crossing, so that test would be a knife edge there.
     fn in_strip(&self, uv: [Point2; 2], stretches: &[Stretch]) -> bool {
-        stretches.iter().any(|s| {
-            let (own, side) = s.on;
-            s.kind == Kind::Crossing
-                && uv.get(own).is_some_and(|&at| {
-                    strip_foot(self.s, self.tol, own, side, &s.over, &s.pcurves, at)
-                        .is_some_and(|(_, off)| stands_for(self.s, self.tol, uv, off))
-                })
-        })
+        stretches
+            .iter()
+            .any(|s| s.kind == Kind::Crossing && stands_in(self.s, self.tol, uv, s))
+    }
+
+    /// Whether the start `p` is where one of the crossing `stretches` leaves the other patch
+    /// ([`is_an_end`], row PF7775).
+    fn ends_one(
+        &self,
+        p: &RimPoint,
+        stretches: &[Stretch],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Cut> {
+        let (at, tol) = ((self.s, self.e), Length::from_mm(self.tol));
+        for s in stretches {
+            if is_an_end(at, p, s, (self.res, tol), budget, stop)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whose extent a stretch's end leaves, in the caller's order: that of the patch whose
@@ -1426,43 +1842,92 @@ fn relative_bend(
 /// held at `at`) is inside the stretch, and `at` stands across the side from it by `off` with
 /// `d + rate off + bend off^2 / 2 <= tol`, `d` the walls' gap at the foot, `rate` the rate
 /// they close at going across the side and `bend` the most their slopes part per unit across
-/// ([`across_bend`], enclosed over balls about the feet): the walls stand within the
+/// ([`SideFoot::bend`], enclosed over balls about the feet): the walls stand within the
 /// coincidence all the way from the side to `at`. `None` otherwise.
 ///
 /// Read at the foot only (`d` and `rate` not enclosed): sampled, as the strip's width
 /// (`Owed::RimStripWidth`). With the foot's parameter, `off`.
 pub(super) fn strip_foot(
-    [sa, sb]: [&Surface; 2],
+    walls: [&Surface; 2],
     tol: f64,
     own: usize,
     side: Side,
     over: &Extent1d,
-    [pa, pb]: &[Curve2; 2],
+    pcurves: &[Curve2; 2],
     at: Point2,
 ) -> Option<(f64, f64)> {
+    let t = match side {
+        Side::ULow | Side::UHigh => at.y,
+        Side::VLow | Side::VHigh => at.x,
+    };
+    if !over.contains_value(t, 0.0) {
+        return None;
+    }
+    let f = side_foot(walls, own, side, pcurves, t)?;
+    let off = (f.s[0].point(at) - f.point).length();
+    let bend = f.bend(off.max(f.gap))?;
+    let bend = bend.lo.abs().max(bend.hi.abs());
+    (f.gap + f.rate * off + bend * off * off / 2.0 <= tol).then_some((t, off))
+}
+
+/// The two walls at a point of a side of one, looking across the side ([`side_foot`]).
+struct SideFoot<'a> {
+    /// The side's own wall, and the other.
+    s: [&'a Surface; 2],
+    /// The point's parameters on each.
+    at: [Point2; 2],
+    point: Point3,
+    /// The own wall's derivative across the side, and the other's normal.
+    into: Vec3,
+    n: Vec3,
+    /// How far apart the walls stand there, and how fast that changes going across.
+    gap: f64,
+    rate: f64,
+}
+
+impl SideFoot<'_> {
+    /// How fast the walls' slopes part going across the side ([`relative_bend`]), enclosed over
+    /// balls of `reach` about the feet; `None` where that is not finite.
+    fn bend(&self, reach: f64) -> Option<Ivl> {
+        let frame = across_frame(self.into, self.n)?;
+        let rel = relative_bend(self.s, self.at, frame, [reach; 2])?;
+        (rel.lo.is_finite() && rel.hi.is_finite()).then_some(rel)
+    }
+}
+
+/// The walls at the parameter `t` of `own`'s `side`, which runs along the other wall by
+/// `pcurves` (caller's order). Read at the point: sampled.
+fn side_foot<'a>(
+    [sa, sb]: [&'a Surface; 2],
+    own: usize,
+    side: Side,
+    [pa, pb]: &[Curve2; 2],
+    t: f64,
+) -> Option<SideFoot<'a>> {
     let (so, sx, po, px) = if own == 0 {
         (sa, sb, pa, pb)
     } else {
         (sb, sa, pb, pa)
     };
-    let (t, across) = match side {
-        Side::ULow | Side::UHigh => (at.y, (1, 0)),
-        Side::VLow | Side::VHigh => (at.x, (0, 1)),
+    let across = match side {
+        Side::ULow | Side::UHigh => (1, 0),
+        Side::VLow | Side::VHigh => (0, 1),
     };
-    if !over.contains_value(t, 0.0) {
-        return None;
-    }
     let (foot, ux) = (po.point(t), px.point(t));
     let n = normal(sx, ux)?;
-    let dir = so
+    let into = so
         .jet::<1>(foot, [Approach::Above; 2])
         .get(across.0, across.1)?;
-    let q = so.point(foot);
-    let d = (q - sx.point(ux)).dot(n).abs();
-    let off = (so.point(at) - q).length();
-    let rate = dir.dot(n).abs() / dir.length();
-    let bend = across_bend([so, sx], [foot, ux], dir, n, off.max(d))?;
-    (d + rate * off + bend * off * off / 2.0 <= tol).then_some((t, off))
+    let point = so.point(foot);
+    Some(SideFoot {
+        s: [so, sx],
+        at: [foot, ux],
+        point,
+        into,
+        n,
+        gap: (point - sx.point(ux)).dot(n).abs(),
+        rate: into.dot(n).abs() / into.length(),
+    })
 }
 
 /// Whether a point of the walls' crossing at `uv` (caller's order), in a crossing stretch's
@@ -1478,6 +1943,17 @@ pub(super) fn stands_for(s: [&Surface; 2], tol: f64, uv: [Point2; 2], off: f64) 
     band(s, tol, uv).is_some_and(|band| off <= band)
 }
 
+/// Whether the stretch `s` stands in for a crossing of the walls at `uv` (caller's order): the
+/// walls are within `tol` all the way across the side to it ([`strip_foot`]), and it
+/// cannot be told from the stretch's point there ([`stands_for`]).
+fn stands_in(walls: [&Surface; 2], tol: f64, uv: [Point2; 2], s: &Stretch) -> bool {
+    let (own, side) = s.on;
+    uv.get(own).is_some_and(|&at| {
+        strip_foot(walls, tol, own, side, &s.over, &s.pcurves, at)
+            .is_some_and(|(_, off)| stands_for(walls, tol, uv, off))
+    })
+}
+
 /// The crossing's own band at the point at `uv` (caller's order): `tol` over the sine of the
 /// walls' angle there, the distance a point of the crossing can stand from another and not be
 /// told from it ([`stands_for`]); infinite where the walls are parallel, `None` where a
@@ -1486,20 +1962,6 @@ pub(super) fn band([sa, sb]: [&Surface; 2], tol: f64, [ua, ub]: [Point2; 2]) -> 
     let (na, nb) = (normal(sa, ua)?, normal(sb, ub)?);
     let sine = na.cross(nb).length() / (na.length() * nb.length());
     Some(tol / sine)
-}
-
-/// How fast the walls' slopes part going `into` the own patch across a side, `|h_o - h_x|`
-/// along it at its widest ([`relative_bend`]), read at the feet `uo`, `ux` (balls of `reach`).
-fn across_bend(
-    s: [&Surface; 2],
-    feet: [Point2; 2],
-    into: Vec3,
-    n: Vec3,
-    reach: f64,
-) -> Option<f64> {
-    let rel = relative_bend(s, feet, across_frame(into, n)?, [reach; 2])?;
-    let m = rel.lo.abs().max(rel.hi.abs());
-    m.is_finite().then_some(m)
 }
 
 /// Stretch `s` cut at `cuts` (node, parameter; in order): each piece with the nodes it ends
@@ -1779,7 +2241,10 @@ mod once_tests {
             let (s, e) = ([&a.0, &b.0], [&a.1, &b.1]);
             let images = Sides::imaged(s, e).images;
             let pair = Pair::of(s, &images, e, acc, res, tol, Rule::CERTIFIED);
-            assert!(pair.own && may_share(pair.s, pair.e, tol), "{case}");
+            assert!(
+                pair.own && sides_say(pair.s, pair.e, tol) == SidesSay::MayShare,
+                "{case}"
+            );
 
             let mut once = Budget::unlimited();
             let found = pair.rims(&mut once, &stop).unwrap().unwrap();
@@ -1792,7 +2257,7 @@ mod once_tests {
             assert_eq!(built.is_ok(), !dips, "{case}");
 
             let mut used = Budget::unlimited();
-            let got = rim_stretch(s, e, acc, res, Rule::CERTIFIED, &mut used, &stop).unwrap();
+            let got = rim_stretch(s, e, acc, None, res, Rule::CERTIFIED, &mut used, &stop).unwrap();
             let Ok(got) = got else {
                 panic!("sent to the survey: {case}");
             };

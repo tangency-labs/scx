@@ -33,7 +33,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Surface};
-use scx_testkit::bodies::made::block;
+use scx_testkit::bodies::made::{block, cylinder, sphere, torus};
 
 fn frame(o: [f64; 3], z: [f64; 3]) -> Frame {
     let x = if z[2].abs() > 0.5 {
@@ -1995,4 +1995,372 @@ fn a_target_run_up_to_a_tool_stops_at_a_touch() {
     close(area(&got.body), 40.0 * PI, "the half");
     let whole = run(|cx| scx_boolean::trim_by(&tube, tool, &pick, cx));
     assert_eq!(refusal(whole), TrimRefusal::OnlyTouches);
+}
+
+/// `solid` with every region void: a surface that closes on itself, as a full-turn surface
+/// revolve makes one.
+fn emptied(solid: &Brep) -> Brep {
+    let mut d = solid.edit();
+    let ids: Vec<RegionId> = solid.regions().map(scx_brep::Region::id).collect();
+    for r in ids {
+        d.region_mut(r).unwrap().solid = false;
+    }
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// The closed can of radius `r` about the z axis from `z0`, `h` high, with nothing inside.
+fn can(r: f64, z0: f64, h: f64) -> Brep {
+    let f = frame([0.0, 0.0, z0], [0.0, 0.0, 1.0]);
+    let (r, h) = (Length::from_mm(r), Length::from_mm(h));
+    emptied(&cylinder(&f, r, h, &Document::default()).unwrap().body)
+}
+
+/// The closed ball of radius 10 about the origin, with nothing inside.
+fn ball10() -> Brep {
+    let f = frame([0.0; 3], [0.0, 0.0, 1.0]);
+    emptied(
+        &sphere(&f, Length::from_mm(10.0), &Document::default())
+            .unwrap()
+            .body,
+    )
+}
+
+/// A sheet of two faces across the z axis: z = 5 for x < 0, rising as 5 + 0.2 x for x > 0.
+fn bent_knife() -> Brep {
+    polygons(&[
+        (
+            &[
+                [-15.0, -15.0, 5.0],
+                [0.0, -15.0, 5.0],
+                [0.0, 15.0, 5.0],
+                [-15.0, 15.0, 5.0],
+            ],
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            &[
+                [0.0, -15.0, 5.0],
+                [15.0, -15.0, 8.0],
+                [15.0, 15.0, 8.0],
+                [0.0, 15.0, 5.0],
+            ],
+            [-0.2, 0.0, 1.0],
+        ),
+    ])
+}
+
+/// SolidCraft's `whole_sheet_trim_cuts_a_surface_that_closes_on_itself` (#35984, #37086): a can of
+/// radius 10 and height 20 is 100 pi top and bottom and 20 pi a millimetre round. Cut flat at
+/// z = 8 it leaves 260 pi below and 340 pi above; the bent sheet's cut leaves 100 pi + 40 of the
+/// wall below it. The ball of radius 10 cut at z = 5 leaves a cap of 100 pi, and the ring of
+/// radii 20 and 5 cut at z = 0 half of its 4 pi² 20 5.
+#[test]
+fn a_sheet_trims_a_surface_that_closes_on_itself() {
+    let tank = can(10.0, 0.0, 20.0);
+    let ring = emptied(
+        &torus(
+            &frame([0.0; 3], [0.0, 0.0, 1.0]),
+            Length::from_mm(20.0),
+            Length::from_mm(5.0),
+            &Document::default(),
+        )
+        .unwrap()
+        .body,
+    );
+    let (low, high) = ([5.0, 0.0, 0.0], [5.0, 0.0, 20.0]);
+    let (flat, bent, wide) = (
+        square(-15.0, 15.0, 8.0),
+        bent_knife(),
+        square(-40.0, 40.0, 0.0),
+    );
+    let mut failed = Vec::new();
+    for (name, x, cutter, keep, want, faces) in [
+        ("can, below", &tank, &flat, low, 260.0 * PI, 2),
+        ("can, above", &tank, &flat, high, 340.0 * PI, 2),
+        (
+            "can, below the bent sheet",
+            &tank,
+            &bent,
+            low,
+            200.0 * PI + 40.0,
+            2,
+        ),
+        (
+            "can, above the bent sheet",
+            &tank,
+            &bent,
+            high,
+            400.0 * PI - 40.0,
+            2,
+        ),
+        (
+            "ball",
+            &ball10(),
+            &square(-15.0, 15.0, 5.0),
+            [0.0, 0.0, 10.0],
+            100.0 * PI,
+            1,
+        ),
+        ("ring", &ring, &wide, [20.0, 0.0, 5.0], 200.0 * PI * PI, 1),
+    ] {
+        match trimmed(x, cutter, &[keep]) {
+            Ok(d)
+                if (area(&d.body) - want).abs() < 1e-9 * want && d.body.faces().len() == faces => {}
+            Ok(d) => failed.push(format!(
+                "{name}: {} for {want}, {} faces",
+                area(&d.body),
+                d.body.faces().len()
+            )),
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    let (both, faces) = kept(&tank, &flat, &[low, high]);
+    close(both, 600.0 * PI, "both sides");
+    assert_eq!(faces, 4);
+    assert_eq!(
+        refusal(trimmed(&tank, &square(-15.0, 15.0, 25.0), &[low])),
+        TrimRefusal::DoesNotCut
+    );
+}
+
+/// SolidCraft's `mutual_trim_cuts_a_surface_that_closes_on_itself` (#35984, #37086): the closed
+/// surface as the tool, and two closed ones. The can keeps the disc 100 pi of the flat square
+/// inside it or the 900 - 100 pi round it; the bent sheet inside it is half the disc flat and half
+/// tilted, 50 pi (1 + sqrt 1.04); the ball at z = 5 keeps the disc of 75 pi. A can of radius 5 from
+/// z = 10 to 30 goes through the first one's top: 125 pi of it outside, 575 pi of the first.
+#[test]
+fn a_surface_that_closes_on_itself_trims_a_sheet_and_another() {
+    let (tank, thin) = (can(10.0, 0.0, 20.0), can(5.0, 10.0, 20.0));
+    let flat = square(-15.0, 15.0, 8.0);
+    let mut failed = Vec::new();
+    for (name, x, cutter, keep, want) in [
+        ("inside", &flat, &tank, [1.0, 1.0, 8.0], 100.0 * PI),
+        (
+            "outside",
+            &flat,
+            &tank,
+            [14.0, 14.0, 8.0],
+            900.0 - 100.0 * PI,
+        ),
+        (
+            "bent",
+            &bent_knife(),
+            &tank,
+            [-1.0, 1.0, 5.0],
+            50.0 * PI * (1.0 + 1.04_f64.sqrt()),
+        ),
+        (
+            "ball",
+            &square(-15.0, 15.0, 5.0),
+            &ball10(),
+            [1.0, 1.0, 5.0],
+            75.0 * PI,
+        ),
+        ("thin can", &thin, &tank, [1.0, 0.0, 30.0], 125.0 * PI),
+        ("wide can", &tank, &thin, [5.0, 0.0, 0.0], 575.0 * PI),
+    ] {
+        match trimmed(x, cutter, &[keep]) {
+            Ok(d) if (area(&d.body) - want).abs() < 1e-9 * want => {}
+            Ok(d) => failed.push(format!("{name}: {} for {want}", area(&d.body))),
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The pin's `an_open_and_a_closed_sheet_in_one_body_trim_and_are_trimmed` (#37086): two boxes that
+/// hold nothing, one body of 1200; a square across the first at z = 4 takes its lower 260 away.
+/// That body, open on one side and closed on the other, is trimmed again on either piece, and cuts
+/// a wide sheet with both. With material in the closed box it is refused.
+#[test]
+fn an_open_and_a_closed_sheet_in_one_body_trim_and_are_trimmed() {
+    let far = {
+        let size = [10.0; 3].map(Length::from_mm);
+        block(
+            &frame([20.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            size,
+            &Document::default(),
+        )
+        .unwrap()
+        .body
+    };
+    let both = {
+        let (a, b) = (emptied(&box10()), emptied(&far));
+        run(|cx| scx_stitch::gather(&[&a, &b], cx)).unwrap().body
+    };
+    let across = |x0: f64, x1: f64, z: f64| {
+        polygons(&[(
+            &[[x0, -5.0, z], [x1, -5.0, z], [x1, 15.0, z], [x0, 15.0, z]],
+            [0.0, 0.0, 1.0],
+        )])
+    };
+    let (top, other) = ([5.0, 5.0, 10.0], [25.0, 5.0, 10.0]);
+    let mixed = trimmed(&both, &across(-5.0, 15.0, 4.0), &[top, other])
+        .unwrap()
+        .body;
+    close(area(&mixed), 940.0, "one opened");
+    assert_eq!(mixed.faces().len(), 11);
+    for (cutter, want) in [
+        (across(-5.0, 15.0, 6.0), 100.0 + 160.0 + 600.0),
+        (across(15.0, 35.0, 6.0), 340.0 + 100.0 + 160.0),
+        (across(-5.0, 35.0, 6.0), 2.0 * (100.0 + 160.0)),
+    ] {
+        let again = trimmed(&mixed, &cutter, &[top, other]).unwrap().body;
+        close(area(&again), want, "trimmed again");
+    }
+    let wide = across(-5.0, 35.0, 6.0);
+    let (inside, _) = kept(&wide, &mixed, &[[5.0, 5.0, 6.0], [25.0, 5.0, 6.0]]);
+    close(inside, 200.0, "cut by both");
+    // With material in the closed box the body is no sheet.
+    let filled = {
+        let mut d = mixed.edit();
+        let empty = mixed.regions().find(|r| r.id() != RegionId::OUTSIDE);
+        d.region_mut(empty.unwrap().id()).unwrap().solid = true;
+        d.finish(&Document::default()).unwrap().0
+    };
+    assert_eq!(
+        refusal(trimmed(&filled, &across(-5.0, 15.0, 6.0), &[top, other])),
+        TrimRefusal::NotSheet(Operand::from_raw(0))
+    );
+}
+
+/// A tube of radius 3 and height 8 cut by the plane through its axis, which meets its wall along
+/// the seam and the line across from it, or a quarter turn from both: a half of 24 pi either way.
+#[test]
+fn a_tube_is_halved_wherever_its_seam_lies() {
+    let t = tube(3.0, 0.0, 8.0);
+    for (name, n, keep) in [
+        ("through the seam", [0.0, 1.0, 0.0], [0.0, 3.0, 4.0]),
+        ("across it", [1.0, 0.0, 0.0], [3.0, 0.0, 4.0]),
+    ] {
+        let by = plane([0.0; 3], n);
+        let keep = [pt(keep)];
+        let d =
+            run(|cx| scx_boolean::trim_by(&t, scx_boolean::Tool::Surface(&by), &keep, cx)).unwrap();
+        close(area(&d.body), 24.0 * PI, name);
+    }
+}
+
+/// Two strips of a roof meet at a ridge in the plane z = 0. Folded down on both sides the roof
+/// only touches the plane, a surface or a sheet; with one strip going on up, the plane parts the
+/// two at the edge they share, and no edge is made.
+#[test]
+fn a_join_in_the_tools_plane_is_a_cut_where_the_sheet_goes_through() {
+    let strips = |z1: f64| {
+        let left = [
+            [-4.0, 0.0, -3.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [-4.0, 10.0, -3.0],
+        ];
+        let right = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, z1],
+            [4.0, 10.0, z1],
+            [0.0, 10.0, 0.0],
+        ];
+        polygons(&[(&left, [-0.75, 0.0, 1.0]), (&right, [-z1 / 4.0, 0.0, 1.0])])
+    };
+    let keep = [[4.0, 5.0, 3.0]];
+    let picks = keep.map(pt);
+    let floor = plane([0.0; 3], [0.0, 0.0, 1.0]);
+    let wide = square(-20.0, 20.0, 0.0);
+    let bent = strips(8.0);
+    let want = 10.0 * 80.0_f64.sqrt();
+    let d = trimmed(&bent, &wide, &keep).unwrap();
+    close(area(&d.body), want, "past the ridge");
+    assert_eq!((d.body.faces().len(), d.body.edges().len()), (1, 4));
+    let d = run(|cx| scx_boolean::trim_by(&bent, scx_boolean::Tool::Surface(&floor), &picks, cx))
+        .unwrap();
+    close(area(&d.body), want, "past the ridge, plane");
+    assert_eq!(pieces(&bent, &wide).len(), 2);
+    let roof = strips(-3.0);
+    assert_eq!(
+        refusal(trimmed(&roof, &wide, &keep)),
+        TrimRefusal::OnlyTouches
+    );
+    let touch =
+        run(|cx| scx_boolean::trim_by(&roof, scx_boolean::Tool::Surface(&floor), &picks, cx));
+    assert_eq!(refusal(touch), TrimRefusal::OnlyTouches);
+    // Stopped at the plane, the roof ends at its ridge all the same.
+    let one = [pt([4.0, 5.0, -3.0])];
+    for (name, body, picks, want) in [("roof", &roof, one, 50.0), ("bent", &bent, picks, want)] {
+        let d =
+            run(|cx| scx_boolean::trim_to(body, scx_boolean::Tool::Surface(&floor), &picks, cx));
+        close(area(&d.unwrap().body), want, name);
+    }
+}
+
+/// Two strips that meet on the y axis, the left one down to z = 0.75 x, the right up to
+/// z = 0.5 x, and a tool of two squares through that axis: z = 0 for y < 5, which the sheet goes
+/// through, and z = m x for y > 5. At m = 0.6 both strips are under the second, so the tool only
+/// touches there: the strips stay joined past y = 5 and nothing is parted, as nothing is with
+/// the first square alone, which is a slit. At m = -0.2 the sheet goes through both. Stopped at
+/// the tool, it ends at a touch as at a crossing, but not where no tool is.
+#[test]
+fn a_join_is_a_cut_only_where_the_sheet_goes_through_all_along_it() {
+    let left = [
+        [-4.0, 0.0, -3.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [-4.0, 10.0, -3.0],
+    ];
+    let right = [
+        [0.0, 0.0, 0.0],
+        [4.0, 0.0, 2.0],
+        [4.0, 10.0, 2.0],
+        [0.0, 10.0, 0.0],
+    ];
+    let sheet = polygons(&[(&left, [-0.75, 0.0, 1.0]), (&right, [-0.5, 0.0, 1.0])]);
+    // The two share the corner (0, 5, 0).
+    let near = [
+        [-20.0, -20.0, 0.0],
+        [20.0, -20.0, 0.0],
+        [20.0, 5.0, 0.0],
+        [0.0, 5.0, 0.0],
+        [-20.0, 5.0, 0.0],
+    ];
+    let tool = |m: f64| {
+        let far = [
+            [0.0, 5.0, 0.0],
+            [20.0, 5.0, 20.0 * m],
+            [20.0, 30.0, 20.0 * m],
+            [-20.0, 30.0, -20.0 * m],
+            [-20.0, 5.0, -20.0 * m],
+        ];
+        polygons(&[(&near, [0.0, 0.0, 1.0]), (&far, [-m, 0.0, 1.0])])
+    };
+    let slit = polygons(&[(&near, [0.0, 0.0, 1.0])]);
+    let keep = [[4.0, 2.0, 2.0]];
+    let picks = keep.map(pt);
+    let want = 10.0 * 20.0_f64.sqrt();
+    let to = |t: &Brep| {
+        let facing = t.faces().next().unwrap().id();
+        let by = scx_boolean::Tool::Sheet { sheet: t, facing };
+        run(|cx| scx_boolean::trim_to(&sheet, by, &picks, cx))
+    };
+    let unsplit = |t: &Brep| match split(&sheet, t) {
+        Err(BooleanError::Refused(BooleanRefusal::Trim(why))) => why,
+        other => panic!("{other:?}"),
+    };
+    for (m, parts) in [(0.6, false), (-0.2, true)] {
+        let t = tool(m);
+        let got = trimmed(&sheet, &t, &keep);
+        if parts {
+            close(area(&got.unwrap().body), want, "through both");
+            let halves = pieces(&sheet, &t);
+            assert_eq!(halves.len(), 2);
+            close(halves[0].0, want, "the right half");
+            close(halves[1].0, 50.0, "the left half");
+        } else {
+            assert_eq!(refusal(got), TrimRefusal::DoesNotCut, "m = {m}");
+            assert_eq!(unsplit(&t), TrimRefusal::DoesNotCut, "split, m = {m}");
+        }
+        close(area(&to(&t).unwrap().body), want, "stopped");
+    }
+    for got in [trimmed(&sheet, &slit, &keep), to(&slit)] {
+        assert_eq!(refusal(got), TrimRefusal::DoesNotCut, "a slit");
+    }
+    assert_eq!(unsplit(&slit), TrimRefusal::DoesNotCut, "split by a slit");
 }

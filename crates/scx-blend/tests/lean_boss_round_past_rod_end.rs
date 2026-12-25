@@ -26,9 +26,10 @@
 //! to 6e-11). Under Prove and Defer the round is built on its certified net (the crease
 //! ring route, `crease_ring`, whose loops the net's crossings choose), and lands 3.6e-12 from the truth; the bound, 1e-9, is the
 //! truth's own (1e-12 relative mass accuracy, the quadrature to 1e-14) with room for the net's
-//! certified gap. Under Sample (row `PF3782`) the net is the pin's sampled fit, a decision
-//! (`Owed::TurnNet`): the volume is held to an estimate ([`SAMPLED`]), and the records that
-//! rest on the net say so ([`marks`]). The pin refuses both (`TooLarge`, docs/12 `round-past-rod-end-refused`).
+//! certified gap. Under Sample the round is traced by the pin's samples
+//! (row `PF7140`) and its net is the pin's sampled fit on that trace (row `PF3782`), a decision
+//! (`Owed::SampledTrace`): the volume is held to an estimate ([`SAMPLED`]), and the records that
+//! rest on it say so ([`marks`]). The pin refuses both (`TooLarge`, docs/12 `round-past-rod-end-refused`).
 //!
 //! The joint's vertex, where the round's net starts and ends, lies on the top of `b`'s
 //! foot, nearest the disc: the crease on the disc's plane crosses the round's seam there, and
@@ -146,17 +147,32 @@ fn joint(body: &Brep, lean: f64) -> Vec<EdgeId> {
 /// The three modes. Defer takes Prove's arm here, as the net decides the round's loops.
 const MODES: [Proofs; 3] = [Proofs::Prove, Proofs::Defer, Proofs::Sample];
 
-/// The basis of what rests on the sampled net.
+/// The basis of what rests on the round's sampled trace (its net is fitted on it).
 const DECIDED: Basis = Basis::Decided {
-    owed: Owed::TurnNet,
+    owed: Owed::SampledTrace,
 };
+
+/// Whether `basis` is the sampled round's own mark: a decision that owes the sampled trace,
+/// and besides it at most the rails' exits read by samples ([`Owed::ExitSamples`], row
+/// PF4301), nothing merely sampled or deferred.
+fn decided_by_the_trace(basis: Basis) -> bool {
+    let debts = basis.debts();
+    debts.decided().any(|o| o == Owed::SampledTrace)
+        && debts
+            .decided()
+            .all(|o| matches!(o, Owed::SampledTrace | Owed::ExitSamples))
+        && debts.sampled().next().is_none()
+        && debts.deferred().next().is_none()
+}
 
 /// What is wrong with the marks of `got`, the round built under `proofs`; empty where they are
 /// right. In every mode nothing is deferred, and each crease (an edge with a use on the round
 /// and one on a plane) has a record on its edge, and none on its use on the plane but a
 /// certified one. Under Prove and Defer nothing is decided: no edge, body note or warning.
-/// Under Sample the creases' edges and their uses on the round are [`DECIDED`], the use's
-/// figure positive, and the body's notes and the report say so. Steps after the round (the
+/// Under Sample the creases' edges and their uses on the round are
+/// [`decided_by_the_trace`], the use's
+/// figure positive, as is every vertex of the round's loop, its figure above rounding, and the
+/// body's notes and the report say so. Steps after the round (the
 /// band's checks) note decisions of their own on the body, which are theirs to test.
 fn marks(got: &Brep, warnings: &[Warning], proofs: Proofs) -> Vec<String> {
     let sampled = proofs == Proofs::Sample;
@@ -172,9 +188,9 @@ fn marks(got: &Brep, warnings: &[Warning], proofs: Proofs) -> Vec<String> {
         })
     };
     let said = if sampled {
-        on.iter().any(|(_, o)| *o == Owed::TurnNet)
+        on.iter().any(|(_, o)| *o == Owed::SampledTrace)
             && got.noted().contains(&DECIDED)
-            && warned(Some(Owed::TurnNet))
+            && warned(Some(Owed::SampledTrace))
     } else {
         on.is_empty() && !got.noted().contains(&DECIDED) && !warned(None)
     };
@@ -200,12 +216,12 @@ fn marks(got: &Brep, warnings: &[Warning], proofs: Proofs) -> Vec<String> {
         let edge = e.accuracy().map(|r| r.basis);
         let (round, cut) = (round.bound(), cut.bound());
         let edge_right = match edge {
-            Some(b) if sampled => b == DECIDED,
+            Some(b) if sampled => decided_by_the_trace(b),
             Some(b) => matches!(b, Basis::Certified(_)),
             None => false,
         };
         let round_right = match round {
-            Some(r) if sampled => r.basis == DECIDED && r.acc.length().mm() > 0.0,
+            Some(r) if sampled => decided_by_the_trace(r.basis) && r.acc.length().mm() > 0.0,
             Some(r) => matches!(r.basis, Basis::Certified(_)),
             None => !sampled,
         };
@@ -219,6 +235,25 @@ fn marks(got: &Brep, warnings: &[Warning], proofs: Proofs) -> Vec<String> {
     }
     if creases == 0 {
         wrong.push("no crease".to_owned());
+    }
+    let round = got
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)));
+    for v in round
+        .flat_map(|f| {
+            f.loops()
+                .flat_map(|l| l.uses().collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        })
+        .flat_map(|u| u.edge().ends())
+    {
+        let rec = got.vertex(v).and_then(|v| v.accuracy().copied());
+        let basis = rec.as_ref().map(|r| r.basis);
+        // a figure of rounding's size would say the place is exact
+        let figure = rec.is_some_and(|r| r.acc.length().mm() > 1e-12);
+        if basis.is_some_and(decided_by_the_trace) != sampled || (sampled && !figure) {
+            wrong.push(format!("vertex {v:?}: {basis:?}, a figure {figure}"));
+        }
     }
     wrong
 }
@@ -360,6 +395,68 @@ fn just_below_the_dip_s_lower_transition_builds() {
         (29.869_446_32, 20.405_083_821_036, 0.016_432_625_072, 1),
     ]);
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The foot on `b` of a ball of radius `r` that rolls on both walls, at the angle `f` round
+/// `b`'s axis from its upper side: in closed form, as both walls are cylinders about axes
+/// through the origin.
+fn foot_on_b(lean: f64, r: f64, f: f64) -> Point3 {
+    let (sl, cl) = fmath::sin_cos(lean.to_radians());
+    let (sf, cf) = fmath::sin_cos(f);
+    let y = (RB + r) * sf;
+    let z = ((RA + r) * (RA + r) - y * y).sqrt();
+    let t = (z - (RB + r) * cf * cl) / sl;
+    Point3::new(t * cl - RB * cf * sl, RB * sf, t * sl + RB * cf * cl)
+}
+
+/// Row `PF7140`: where the round's rail on `b` grazes the disc's plane, at the dip, its crossing
+/// is the ball's own to the rail's accuracy across the rail. The angle between them magnifies
+/// that along the plane, so the place itself is held to no fixed distance: proved the rail is
+/// within 1e-9 (a rounding allowance), sampled within the fit's 5e-6.
+#[test]
+fn a_rail_grazing_the_disc_s_plane_crosses_it_where_the_ball_does() {
+    let (lean, r) = (30.3, 0.1);
+    let past = |f: f64| foot_on_b(lean, r, f).x - LA / 2.0;
+    // the crossing nearest the round's seam, at `pi`: the rail is past the plane beyond it
+    let steps = 4000;
+    let at = |i: i32| core::f64::consts::PI * (1.0 - f64::from(i) / f64::from(steps));
+    let i = (0..steps)
+        .find(|&i| past(at(i)) * past(at(i + 1)) < 0.0)
+        .expect("the rail crosses the plane");
+    let (mut a, mut b) = (at(i), at(i + 1));
+    for _ in 0..80 {
+        let m = 0.5 * (a + b);
+        if past(a) * past(m) <= 0.0 {
+            b = m;
+        } else {
+            a = m;
+        }
+    }
+    let truth = foot_on_b(lean, r, a);
+    let along = foot_on_b(lean, r, a + 1e-6) - foot_on_b(lean, r, a - 1e-6);
+    let sine = along.x.abs() / along.length();
+    let body = joined(lean);
+    for proofs in MODES {
+        let ask = BlendAsk {
+            edges: joint(&body, lean),
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let got = within(proofs, |cx| blend(&body, &[ask], cx))
+            .unwrap()
+            .done
+            .body;
+        let off = got
+            .vertices()
+            .map(|v| {
+                let q = v.point();
+                (Point3::new(q.x, q.y.abs(), q.z) - truth).length()
+            })
+            .fold(f64::INFINITY, f64::min);
+        let room = if proofs == Proofs::Sample { 5e-6 } else { 1e-9 };
+        println!("{proofs:?}: {off:e} along the plane, sine {sine:e}");
+        assert!(off * sine <= room, "{proofs:?}: {off:e} at sine {sine:e}");
+    }
 }
 
 /// Row `PF6104` topology iii near its upper transition, lean 30.312363 (rb 0.49), where the

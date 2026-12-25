@@ -955,6 +955,12 @@ impl Out<'_, '_, '_> {
                             .map(|face| face_area(face, m.accuracy, m.scratch, m.budget, m.stop));
                         if let Some(sum) = area.as_mut() {
                             match got {
+                                // an estimate no bound stands behind, as the part's own
+                                Some(Ok(e)) if e.area_owed.is_some() || !e.gaps_proved => {
+                                    self.done.owed = self.done.owed.or(e.owed);
+                                    failed = failed.or(Some(None));
+                                    area = None;
+                                }
                                 Some(Ok(e)) => {
                                     sum.0 += e.value;
                                     sum.1 += e.error;

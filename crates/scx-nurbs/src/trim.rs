@@ -87,16 +87,16 @@ impl<const D: usize> NurbsCurve<D> {
     /// The same curve on end knots of multiplicity `p + 1`, so it starts and ends at its
     /// first and last control points; the curve, cloned, when it is clamped already.
     ///
-    /// An end that is not clamped is continued past the domain by its end piece
-    /// ([`NurbsCurve::extended`], by the end span's length), which makes the old end a knot
-    /// of multiplicity `p`, and cut there ([`NurbsCurve::split`], which then inserts
-    /// nothing). The continued points are the end piece's blossoms, so the curve on its
-    /// domain is the same polynomial, up to their rounding.
+    /// An end that is not clamped gets the control points it has once its end is a knot of
+    /// multiplicity `p`: the end piece's blossoms at knots inside the domain, so the curve on its
+    /// domain is the same polynomial, up to their rounding. Points whose knots are not moved are
+    /// kept bit for bit, and nothing is formed past the domain, where a rational curve's weight may
+    /// not be positive.
     ///
     /// # Errors
     ///
-    /// Those of [`NurbsCurve::extended`] (a rational end whose continued weight is not
-    /// positive) and of the split.
+    /// Those of [`NurbsCurve::new`] and [`NurbsCurve::from_homogeneous`] for a point that is not
+    /// finite, or a weight that is not positive by its rounding.
     pub fn clamped(&self) -> Result<Self> {
         let p = self.degree();
         let knots = self.knots();
@@ -105,16 +105,10 @@ impl<const D: usize> NurbsCurve<D> {
         let low_clamped = knots.iter().take(p + 1).all(|&k| k == a);
         let mut curve = self.clone();
         if !high_clamped {
-            let below = knots.iter().rev().find(|&&k| k < b).copied().unwrap_or(a);
-            let past = b + (b - below);
-            let wider = Extent1d::new(a, past).ok_or(MISSING_POINT)?;
-            curve = curve.extended(wider)?.split(b)?.0;
+            curve = curve.clamped_high()?;
         }
         if !low_clamped {
-            let above = knots.iter().find(|&&k| k > a).copied().unwrap_or(b);
-            let past = a - (above - a);
-            let wider = Extent1d::new(past, b).ok_or(MISSING_POINT)?;
-            curve = curve.extended(wider)?.split(a)?.1;
+            curve = curve.reversed().clamped_high()?.reversed();
         }
         Ok(curve)
     }

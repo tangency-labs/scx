@@ -4,20 +4,24 @@
 
 use std::sync::Arc;
 
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2};
 use scx_num::cert::{Cert, Claim, Method, Owed, Reads};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 
 use super::net::up;
+use super::touch_end::AtRim;
 use crate::analytic::{Contact, Overlap};
 
 /// Where two surfaces meet within their extents, traced by the general method: curves,
 /// the points where their ends meet, and isolated points, each in a fixed order (module
 /// docs). All four empty is a proof that the surfaces do not meet within the extents
-/// (pairs are dropped only by proof), final as the closed forms' `Empty` is.
+/// (pairs are dropped only by proof), final as the closed forms' `Empty` is, but for a
+/// meeting that stays within a few tolerances of an extent's side, its curves within half the
+/// tolerance of each other: the field path drops one there (`zeros`' node groups on the rim).
 ///
 /// Non-exhaustive: later rows may add fields.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -46,15 +50,36 @@ pub struct Traced {
     /// plane test kept the rims' meetings as the pin's search finds them, unproved (`plane`);
     /// [`Owed::BandNode`] where a node square was read on a field made again about it that
     /// lies within its exact band, unless a proved crossing tangency covers it and no tangent
-    /// floor joins the answer (row PF2450).
+    /// floor joins the answer (row PF2450); [`Owed::BesideTangent`] where [`Traced::beside`] is all it owes.
+    /// One kind: all of them are [`Traced::debts`].
     /// A caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
+    ///
+    /// Where the answer owes several, the least kind; the rest are in `also`. A caller that records
+    /// what it is told records them all ([`Traced::debts`], row PF7569).
     pub owed: Option<Owed>,
+    /// What the answer owes beside `owed`, each kind once, in order; empty where `owed` is `None`.
+    pub also: Vec<Owed>,
+    /// Whether the branches are tangent curves alone and the wall may meet the plane beside them
+    /// ([`Owed::BesideTangent`], row PF7402), whatever else the tracing owes.
+    pub beside: bool,
+    /// Whether the answer owes [`Owed::StartUnheld`] too, beside [`Self::owed`] (row PF7637): a
+    /// start the sides' search found is not shown to be on a branch, and is no meeting shown to be
+    /// lost. Either the patches are not shown to meet there, or its distance from the branches
+    /// decides nothing, or they meet there and a side stays within the tolerance of the other patch
+    /// all the way from a branch's end to it: one contact, which may hold a second curve's start.
+    /// Only a sampled answer has it. [`Self::debts`] lists both.
+    pub start_unheld: bool,
     /// The strips thinner than the resolution that a branch along a patch's side stands in
     /// for (row PF3006): where a side lies along the other patch within the coincidence and
     /// the surfaces cross beside it, not on it, the side is the curve and the sliver between
     /// it and their crossing is left out. A caller that builds from the answer records each
     /// as removed.
     pub strips: Vec<Strip>,
+    /// Whether a meeting of two fitted nets beside a line they touch along was left out as their
+    /// fits' own errors, read at points (row PF7882): a result built from this answer owes
+    /// [`Owed::RimStripWidth`] for it. Apart from `owed`, which holds one debt and may be taken.
+    /// Only a caller that tells the nets' gaps ([`super::intersect_crossing_under`]) gets it.
+    pub by_fits: bool,
 }
 
 /// A sliver between a patch's side, taken as the curve, and the surfaces' crossing beside it
@@ -100,6 +125,44 @@ impl SharedRegion {
 }
 
 impl Traced {
+    /// Adds `kind` to what the answer owes.
+    pub(super) fn owe(&mut self, kind: Owed) {
+        let own = self.owed.into_iter().chain(self.also.iter().copied());
+        let mut all: Vec<Owed> = own.chain([kind]).collect();
+        all.sort_unstable();
+        all.dedup();
+        let mut all = all.into_iter();
+        self.owed = all.next();
+        self.also = all.collect();
+    }
+
+    /// Every proof a result built from this answer owes for the tracing, each kind once:
+    /// [`Self::owed`], what is in [`Self::also`], [`Owed::StartUnheld`] where
+    /// [`Self::start_unheld`], [`Owed::RimStripWidth`] where a sliver was left out (`strips`) or a
+    /// meeting was (`by_fits`), whatever `owed` holds, [`Owed::BesideTangent`] where the surfaces may
+    /// meet beside its tangent curves ([`Self::beside`]), and what its nodes owe ([`Node::owed`]: an
+    /// arm that was read says which branches there are, whatever the certificates of the branches
+    /// say of their own fit).
+    pub fn debts(&self) -> impl Iterator<Item = Owed> + '_ {
+        let own = self.owed.into_iter().chain(self.also.iter().copied());
+        let read = !self.strips.is_empty() || self.by_fits;
+        let beside = [
+            (self.start_unheld, Owed::StartUnheld),
+            (read, Owed::RimStripWidth),
+            (self.beside, Owed::BesideTangent),
+        ];
+        let named = |kind: Owed| self.owed == Some(kind) || self.also.contains(&kind);
+        let beside = beside.into_iter().filter(move |&(on, k)| on && !named(k));
+        let arm = (self.nodes.iter().find_map(|n| n.owed)).filter(|&kind| !named(kind));
+        own.chain(beside.map(|(_, kind)| kind)).chain(arm)
+    }
+
+    /// Notes that the surfaces may meet beside the tangent curves; what is owed already stays.
+    pub(super) fn may_meet_beside(&mut self) {
+        self.beside = true;
+        self.owed = self.owed.or(Some(Owed::BesideTangent));
+    }
+
     /// Whether the surfaces do not meet within the extents (proved).
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -146,6 +209,10 @@ impl Traced {
                 .map(SharedRegion::turned)
                 .collect(),
             owed: self.owed,
+            also: self.also,
+            beside: self.beside,
+            start_unheld: self.start_unheld,
+            by_fits: self.by_fits,
             strips: self
                 .strips
                 .into_iter()
@@ -192,6 +259,211 @@ pub struct Branch {
     pub certificate: Certificate,
 }
 
+impl Branch {
+    /// Where the curve crosses the sphere of radius `r` about `at`, every time it does: each piece
+    /// between two knots is halved until its control points prove it wholly inside, wholly outside, or
+    /// only nearing `at` or only leaving it.
+    ///
+    /// Which side of the sphere a point is on is read off its enclosure. Where that does not tell, the
+    /// pieces that near or leave `at` are read on as one until it does: one crossing where the two ends
+    /// told lie on either side, none where they do not. `None` for a rational curve, for one that starts,
+    /// ends or turns where its side is not told, and where a part a millionth of `r` long is none of
+    /// these (one that touches the sphere).
+    // perf: only the pieces that come within their own length of the sphere are halved.
+    pub(super) fn crosses(&self, at: Point3, r: f64) -> Option<Vec<AtRim>> {
+        let sphere = Sphere::new(at, r);
+        let c = Curve::Nurbs(self.curve.clone());
+        let out = |t: f64| c.point(t) - at;
+        let mut ts = self.curve.knot_vector().knots().to_vec();
+        ts.dedup();
+        let mut left: Vec<(f64, f64)> =
+            ts.iter().copied().zip(ts.iter().copied().skip(1)).collect();
+        left.reverse();
+        let mut found = Vec::new();
+        // the side of the point the pieces read so far end at, where it is told
+        let mut last: Option<bool> = None;
+        let mut run: Option<Run> = None;
+        while let Some((lo, hi)) = left.pop() {
+            let ps = self.about(at, lo, hi)?;
+            let m = 0.5 * (lo + hi);
+            // wholly on one side, or its way and the sides of its ends
+            let (starts, way, ends) = if let Some(side) = sphere.holds(&ps, out(m)) {
+                (Some(side), None, Some(side))
+            } else if let Some(leaves) = one_way(&ps) {
+                let side = |p: Option<&Iv3>| p.and_then(|p| sphere.outside(p));
+                (side(ps.first()), Some(leaves), side(ps.last()))
+            } else {
+                if (out(hi) - out(lo)).length() <= 1e-6 * r || m <= lo || m >= hi {
+                    return None;
+                }
+                left.extend([(m, hi), (lo, m)]);
+                continue;
+            };
+            // told at its start, the pieces before it end there
+            if let (Some(now), Some(Run { from, pieces, .. })) =
+                (starts, run.take_if(|_| starts.is_some()))
+                && now != from
+            {
+                found.push(self.one_crossing(&sphere, from, pieces)?);
+            }
+            last = starts.or(last);
+            let Some(leaves) = way else {
+                last = ends;
+                continue;
+            };
+            let mut on = match run.take() {
+                Some(r) if r.leaves != leaves => return None,
+                Some(r) => r,
+                None => Run {
+                    leaves,
+                    from: last?,
+                    pieces: Vec::new(),
+                },
+            };
+            on.pieces.push((lo, hi));
+            match ends {
+                Some(now) if now != on.from => {
+                    found.push(self.one_crossing(&sphere, on.from, on.pieces)?);
+                }
+                Some(_) => {}
+                None => run = Some(on),
+            }
+            last = ends;
+        }
+        run.is_none().then_some(found)
+    }
+
+    /// The control points from `at` over `lo..hi`, a piece between two knots.
+    fn about(&self, at: Point3, lo: f64, hi: f64) -> Option<Vec<Iv3>> {
+        let centre = [at.x, at.y, at.z].map(Ivl::from);
+        let ps = self.curve.bezier_points(lo, hi)?;
+        Some(ps.into_iter().map(|p| less(p, centre)).collect())
+    }
+
+    /// The one crossing of `sphere` over `pieces`, each on from the one before, which start on its side
+    /// `from`, end on the other and near or leave its centre all along. They are cut down at points whose
+    /// side is told, until they are a thousandth of its radius long; one that is not told parts a piece,
+    /// and both stay. The crossing is held by the control points of what is left, however long that is.
+    fn one_crossing(
+        &self,
+        sphere: &Sphere,
+        from: bool,
+        mut pieces: Vec<(f64, f64)>,
+    ) -> Option<AtRim> {
+        /// Halvings: enough for a piece of any length, with some whose middle is not told.
+        const HALVED: u32 = 128;
+        let c = Curve::Nurbs(self.curve.clone());
+        for _ in 0..HALVED {
+            let long = |&(lo, hi): &(f64, f64)| (c.point(hi) - c.point(lo)).length();
+            let all: f64 = pieces.iter().map(long).sum();
+            let (i, _) =
+                (pieces.iter().map(long).enumerate()).max_by(|(_, x), (_, y)| x.total_cmp(y))?;
+            let &(lo, hi) = pieces.get(i)?;
+            let m = 0.5 * (lo + hi);
+            if all <= 1e-3 * sphere.r || m <= lo || m >= hi {
+                break;
+            }
+            match sphere.outside(self.about(sphere.at, lo, m)?.last()?) {
+                Some(side) if side == from => {
+                    pieces.splice(..=i, [(m, hi)]);
+                }
+                Some(_) => {
+                    pieces.splice(i.., [(lo, m)]);
+                }
+                None => {
+                    pieces.splice(i..=i, [(lo, m), (m, hi)]);
+                }
+            }
+        }
+        let mut points = Vec::new();
+        for (lo, hi) in pieces {
+            points.extend(self.about(sphere.at, lo, hi)?);
+        }
+        AtRim::within(&points)
+    }
+}
+
+/// Pieces of a curve, each on from the one before, that end where the side of a sphere is not told
+/// ([`Branch::crosses`]).
+struct Run {
+    /// Whether they leave its centre all along, or near it.
+    leaves: bool,
+    /// Whether they start outside it.
+    from: bool,
+    /// Their parameters.
+    pieces: Vec<(f64, f64)>,
+}
+
+/// A point, or a step, from a sphere's centre, enclosed.
+type Iv3 = [Ivl; 3];
+
+fn dot([a, b, c]: Iv3, [x, y, z]: Iv3) -> Ivl {
+    a * x + b * y + c * z
+}
+
+fn less([a, b, c]: Iv3, [x, y, z]: Iv3) -> Iv3 {
+    [a - x, b - y, c - z]
+}
+
+/// The sphere a curve is read against ([`Branch::crosses`]).
+struct Sphere {
+    at: Point3,
+    r: f64,
+    /// Its radius squared, enclosed.
+    square: Ivl,
+}
+
+impl Sphere {
+    fn new(at: Point3, r: f64) -> Self {
+        Self {
+            at,
+            r,
+            square: Ivl::from(r).square(),
+        }
+    }
+
+    /// Whether the point `p` from the centre is outside; `None` where its enclosure does not tell.
+    fn outside(&self, p: &Iv3) -> Option<bool> {
+        let [x, y, z] = p.map(Ivl::square);
+        let far = x + y + z;
+        if far.lo > self.square.hi {
+            Some(true)
+        } else {
+            (far.hi < self.square.lo).then_some(false)
+        }
+    }
+
+    /// Whether the piece of control points `ps` is wholly outside, past the plane that touches the
+    /// sphere on the way to `mid`, a point by it; `Some(false)` where it is wholly inside, and `None`
+    /// where neither is proved.
+    fn holds(&self, ps: &[Iv3], mid: Vec3) -> Option<bool> {
+        if ps.iter().all(|p| self.outside(p) == Some(false)) {
+            return Some(false);
+        }
+        let way = Vec3::from(mid.normalized()?);
+        let way = [way.x, way.y, way.z].map(Ivl::from);
+        let r = Ivl::from(self.r) * dot(way, way).sqrt();
+        (ps.iter().all(|&p| dot(p, way).lo > r.hi)).then_some(true)
+    }
+}
+
+/// Whether the piece of control points `ps` leaves the origin all along (`Some(true)`) or nears it all
+/// along: half the rate of its distance's square is a mean of the points' products with the steps
+/// between them, with weights above 0, at every parameter. `None` where they have no one sign.
+fn one_way(ps: &[Iv3]) -> Option<bool> {
+    let steps: Vec<Iv3> = (ps.iter().zip(ps.iter().skip(1)))
+        .map(|(&a, &b)| less(b, a))
+        .collect();
+    let each = |told: fn(Ivl) -> bool| {
+        !steps.is_empty() && ps.iter().all(|&p| steps.iter().all(|&s| told(dot(p, s))))
+    };
+    if each(|x| x.lo > 0.0) {
+        Some(true)
+    } else {
+        each(|x| x.hi < 0.0).then_some(false)
+    }
+}
+
 /// Where a branch starts and ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ends {
@@ -235,6 +507,9 @@ pub struct Node {
     pub uv: [Point2; 2],
     /// Why the branches split there.
     pub kind: NodeKind,
+    /// What the branches owe for how they leave it: [`Owed::NodeArmRead`] where the first step of
+    /// one was read, not proved ([`Traced::owed`] names one debt of the answer, not its place).
+    pub owed: Option<Owed>,
 }
 
 /// Why branches meet at a node.
@@ -307,6 +582,18 @@ impl Branch {
             ends,
             certificate: self.certificate.turned(),
         })
+    }
+
+    /// Why it states no distance from the crossing it runs along: `None` where it states one, or
+    /// where the surfaces touch.
+    #[must_use]
+    pub const fn withheld(&self) -> Option<Withheld> {
+        let c = &self.certificate;
+        match (c.curve, &c.walls) {
+            (CurveBound::ToIntersection(_), _) | (_, None) => None,
+            _ if c.displaced => Some(Withheld::Displaced),
+            _ => Some(Withheld::Strip),
+        }
     }
 
     /// How the surfaces meet along it: what its certificate claims. A branch through a
@@ -420,7 +707,10 @@ pub struct Certificate {
     /// strip", option (A)), with the span's proved bound in mm (its residuals on both
     /// surfaces, rounding included). Points, not parameters, so they hold through a reversal.
     /// `None` where the branch has no such span; empty where a step that remade its curve
-    /// dropped them (the branch still runs through the strip: [`Branch::contact`]).
+    /// dropped them (the branch still runs through the strip: [`Branch::contact`]). A tube read at
+    /// its nodes marks so the pieces its selected crossing goes on through (`tube.rs`, "Crossings
+    /// of a pair so read"). In either case the mark says which curve goes on, not that the
+    /// surfaces are proved to cross there.
     pub walls: Option<WallSpans>,
     /// Where the march's sampled arm took the branch's spans by the pin's span test (the
     /// decision site `MarchCert` under `Proofs::Sample`, rows PF3784, PF3824): what that test
@@ -431,6 +721,21 @@ pub struct Certificate {
     /// where every span was proved, or the branch was built by another method: the bounds are
     /// what is judged.
     pub read: Option<Reading>,
+    /// The surfaces traced stood off the stored ones, and where the stored ones cross along this
+    /// branch is not proved ([`Withheld::Displaced`]).
+    pub displaced: bool,
+}
+
+/// Why a branch the surfaces cross along claims its distance from both alone
+/// ([`Branch::withheld`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Withheld {
+    /// It runs through a crossing strip, a place within the coincidence of both surfaces whose
+    /// spans are proved against the walls ([`Certificate::walls`], row PF3776).
+    Strip,
+    /// The surfaces were moved to be traced and stand off their stored places there, and beside a
+    /// near tangency the crossing of the stored ones may lie any way off (row PF7605).
+    Displaced,
 }
 
 /// What the pin's span test read of a branch whose spans the march's sampled arm took
@@ -693,6 +998,7 @@ mod tests {
             definitions: None,
             walls: None,
             read,
+            displaced: false,
         };
         let read = Reading {
             curve: mm(4e-7),
@@ -722,5 +1028,56 @@ mod tests {
             turned.read.map(|r| r.on_surface),
             Some([mm(2e-7), mm(1e-7)])
         );
+    }
+
+    /// A node's arm that was read is named beside the one debt the answer names, and once.
+    #[test]
+    fn a_read_arm_is_owed_beside_another_debt() {
+        let node = |owed| Node {
+            point: Point3::new(0.0, 0.0, 0.0),
+            uv: [Point2::new(0.0, 0.0); 2],
+            kind: NodeKind::Crossing,
+            owed,
+        };
+        let read = Owed::NodeArmRead;
+        for (owed, want) in [
+            (None, vec![read]),
+            (Some(read), vec![read]),
+            (Some(Owed::ScxRetry), vec![Owed::ScxRetry, read]),
+        ] {
+            let t = Traced {
+                nodes: vec![node(None), node(Some(read)), node(Some(read))],
+                owed,
+                ..Traced::default()
+            };
+            assert_eq!(t.debts().collect::<Vec<_>>(), want);
+        }
+    }
+
+    /// Row PF7402: the doubt beside the tangent curves and what the tracing owes itself are both
+    /// told, whichever kind comes first, and stay so with the operands turned.
+    #[test]
+    fn a_doubt_beside_the_curves_is_told_whatever_the_tracing_owes() {
+        for own in [Owed::BoundaryCurve, Owed::InteriorStart, Owed::SampledNode] {
+            let mut t = Traced {
+                owed: Some(own),
+                ..Traced::default()
+            };
+            assert!(t.debts().eq([own]));
+            t.may_meet_beside();
+            assert!(t.debts().eq([own, Owed::BesideTangent]), "{t:?}");
+            assert_eq!(t.owed, Some(own));
+            t.start_unheld = true;
+            assert!(t.debts().eq([own, Owed::StartUnheld, Owed::BesideTangent]));
+            t.by_fits = true;
+            let (start, strip) = (Owed::StartUnheld, Owed::RimStripWidth);
+            assert!(t.debts().eq([own, start, strip, Owed::BesideTangent]));
+            assert!(t.turned().is_some_and(|t| t.beside));
+        }
+        let mut t = Traced::default();
+        assert_eq!(t.debts().count(), 0);
+        t.may_meet_beside();
+        assert!(t.debts().eq([Owed::BesideTangent]));
+        assert_eq!(t.owed, Some(Owed::BesideTangent));
     }
 }

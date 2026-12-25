@@ -19,12 +19,13 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
     CellPlace, Cylinder, GapError, Plane, Procedural, Region, Revolution, SheetGap, Short, Surface,
     Torus, WholeCell, sheet_surface_gap,
@@ -420,4 +421,308 @@ fn a_leg_across_an_open_channel_is_found_off_far_from_the_origin() {
             1e-5,
         );
     }
+}
+
+/// The cylinder of radius `r` about z, 10 high, as arcs between the angles `at` in turn: a
+/// degree-two rational net with a double knot at each angle, so smooth as a surface but only C0
+/// as its knots tell.
+fn arcs(r: f64, at: &[f64]) -> Surface {
+    let on = |a: f64, r: f64| [r * fmath::cos(a), r * fmath::sin(a)];
+    let mut knots = vec![at[0]; 3];
+    let (mut ring, mut w) = (vec![on(at[0], r)], vec![1.0]);
+    for k in at.windows(2) {
+        let half = 0.5 * (k[1] - k[0]);
+        ring.push(on(0.5 * (k[0] + k[1]), r / fmath::cos(half)));
+        ring.push(on(k[1], r));
+        w.extend([fmath::cos(half), 1.0]);
+        knots.extend([k[1]; 2]);
+    }
+    knots.push(at[at.len() - 1]);
+    let points = ring
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 10.0]])
+        .collect();
+    let weights = w.iter().flat_map(|&w| [w, w]).collect();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap();
+    let n = ring.len();
+    Surface::from(
+        NurbsSurface::new(
+            KnotVector::new(2, knots).unwrap(),
+            kv,
+            Net::new(n, 2, points).unwrap(),
+            Some(Net::new(n, 2, weights).unwrap()),
+        )
+        .unwrap(),
+    )
+}
+
+/// [`gap`] of the whole of `from`, and what it charged.
+fn charged(from: &Surface, to: &Surface, allowance: f64) -> (Result<SheetGap, GapError>, u64) {
+    let mut budget = Budget::new(1 << 16);
+    let r = sheet_surface_gap(
+        from,
+        whole(from),
+        &mut WholeCell,
+        to,
+        allowance,
+        &mut budget,
+        &Stop::new(),
+    );
+    (r, budget.used())
+}
+
+/// Row `PF7584`: two nets of one cylinder whose arcs end at different angles. A cell of the one
+/// lies across a double knot of the other, where the gap is read from each of its arcs; the
+/// second partials the knots deny there no longer leave that cell to its direct enclosure.
+#[test]
+fn nets_of_one_cylinder_cut_at_other_angles_lie_on_each_other() {
+    let (a, b) = (
+        arcs(8.0, &[0.0, 0.5, 1.1, 1.5]),
+        arcs(8.0, &[0.0, 0.7, 1.5]),
+    );
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        let (r, units) = charged(from, to, 1e-5);
+        within(r, 0.0, 1e-5);
+        assert!(units < 4000, "{units}");
+    }
+    // One of radius 8.001 is 0.001 off, and not within less.
+    let c = arcs(8.001, &[0.0, 0.7, 1.5]);
+    within(charged(&a, &c, 1.01e-3).0, 1e-3, 1.01e-3);
+    exceeds(charged(&a, &c, 0.99e-3).0, 1e-3, 0.99e-3);
+}
+
+/// Row `PF7584`: a net of more arcs than the first cells are cut at still has each cell cut at
+/// its double knots before anything else, so it is bounded there too.
+#[test]
+fn a_net_of_many_arcs_lies_on_its_cylinder() {
+    let at: Vec<f64> = (0..=150).map(|k| f64::from(k) / 100.0).collect();
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let cylinder = Cylinder::new(f, mm(8.0), Sense::Forward).unwrap().into();
+    let (r, units) = charged(&arcs(8.0, &at), &cylinder, 1e-9);
+    within(r, 0.0, 1e-9);
+    assert!(units < 30_000, "{units}");
+}
+
+/// Strictly inside a box: nothing on its sides is proved in, as at a face's edges.
+struct Within(Extent2d);
+
+impl Region for Within {
+    fn cell(&mut self, c: Extent2d) -> CellPlace {
+        let (a, b) = (self.point(c.min()), self.point(c.max()));
+        if a == CellPlace::Inside && b == CellPlace::Inside {
+            CellPlace::Inside
+        } else {
+            CellPlace::Across
+        }
+    }
+    fn point(&mut self, p: Point2) -> CellPlace {
+        let (lo, hi) = (self.0.min(), self.0.max());
+        if lo.x < p.x && p.x < hi.x && lo.y < p.y && p.y < hi.y {
+            CellPlace::Inside
+        } else {
+            CellPlace::Across
+        }
+    }
+}
+
+/// Row `PF7584`: a net that runs on past another's end by `1.5e-5` or `3e-5` mm, a millionth of
+/// its length. Only its end is more than `1e-5` off, and the end is the region's boundary, where
+/// no point is proved in it: the strip is found from there, not by cutting down to it.
+#[test]
+fn a_net_a_little_longer_than_the_other_is_found_off_at_its_end() {
+    let to = arcs(8.0, &[0.0, 0.7, 1.5]);
+    for past in [1.5e-5, 3e-5] {
+        for at in [
+            [0.0, 0.5, 1.1, 1.5 + past / 8.0],
+            [-past / 8.0, 0.5, 1.1, 1.5],
+        ] {
+            let from = arcs(8.0, &at);
+            let mut budget = Budget::new(1 << 16);
+            let r = sheet_surface_gap(
+                &from,
+                whole(&from),
+                &mut Within(whole(&from)),
+                &to,
+                1e-5,
+                &mut budget,
+                &Stop::new(),
+            );
+            exceeds(r, past, 1e-5);
+            assert!(budget.used() < 1000, "{past}: {}", budget.used());
+        }
+    }
+    // Longer by less than the allowance, the bound still covers what is past the end.
+    let from = arcs(8.0, &[0.0, 0.5, 1.1, 1.5 + 0.8e-5 / 8.0]);
+    let (r, units) = charged(&from, &to, 1e-5);
+    within(r, 0.8e-5 * (1.0 - 1e-9), 1e-5);
+    assert!(units < 4000, "{units}");
+}
+
+/// Row `PF7584`: two nets of one whole cylinder, each closed though its domain is bounded, their
+/// seams a radian apart: cells of the one run across the seam of the other. A cylinder `2e-5`
+/// wider is found that far off, across the seam too.
+#[test]
+fn nets_of_a_whole_cylinder_with_their_seams_apart_lie_on_each_other() {
+    let turn = 2.0 * std::f64::consts::PI;
+    let ring = |r: f64, a: f64| arcs(r, &[0.0, 0.9, 2.0, 3.1, 4.0, 5.2, turn].map(|x| a + x));
+    let (a, b, wide) = (ring(8.0, 0.0), ring(8.0, 1.0), ring(8.000_02, 1.0));
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        let (r, units) = charged(from, to, 1e-5);
+        within(r, 0.0, 1e-5);
+        assert!(units < 8000, "{units}");
+    }
+    for (from, to) in [(&a, &wide), (&wide, &a)] {
+        exceeds(charged(from, to, 1e-5).0, 2e-5, 1e-5);
+        within(charged(from, to, 2.1e-5).0, 2e-5, 2.1e-5);
+    }
+    // The same over a cell that is half a radian each side of the seam.
+    let over = |from: &Surface, to: &Surface, allowance: f64| {
+        let c = cell(turn - 0.5, 2.0, turn + 0.4, 7.0);
+        let mut budget = Budget::new(1 << 16);
+        let stop = Stop::new();
+        let r = sheet_surface_gap(from, c, &mut WholeCell, to, allowance, &mut budget, &stop);
+        assert!(budget.used() < 2000, "{}", budget.used());
+        r
+    };
+    within(over(&b, &a, 1e-5), 0.0, 1e-5);
+    exceeds(over(&wide, &a, 1e-5), 2e-5, 1e-5);
+}
+
+/// Row `PF7584`: a net flat but for a middle span one ulp wide, which rises to `0.5`. No
+/// parameter stands inside that span, so no point can be proved off; the bound must not read
+/// the flat span after it in its place and answer that the net is on the plane.
+#[test]
+fn a_bump_over_a_span_an_ulp_wide_is_not_missed() {
+    let a = 0.5_f64.next_up();
+    let b = a.next_up();
+    let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let sheet = |u: KnotVector, xz: &[[f64; 2]]| {
+        let points = xz.iter().flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]]);
+        let net = Net::new(xz.len(), 2, points.collect()).unwrap();
+        Surface::from(NurbsSurface::new(u, line(), net, None).unwrap())
+    };
+    let from = sheet(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, a, a, b, b, 1.0, 1.0, 1.0]).unwrap(),
+        &[
+            [0.0, 0.0],
+            [0.5 * a, 0.0],
+            [a, 0.0],
+            [a, 1.0],
+            [b, 0.0],
+            [0.5 * (b + 1.0), 0.0],
+            [1.0, 0.0],
+        ],
+    );
+    let to = sheet(line(), &[[0.0, 0.0], [1.0, 0.0]]);
+    let r = charged(&from, &to, 1e-5).0;
+    assert!(matches!(r, Err(GapError::Undecided { .. })), "{r:?}");
+}
+
+/// Row `PF7584`: a polygon run along y whose last row ends `g` short of its first, its period
+/// stated. A flat strip across that opening is `g / 2` off it in the middle, which feet slid
+/// round through the stated period would hide.
+#[test]
+fn a_strip_over_the_opening_of_a_stated_period_is_off() {
+    let g = 1e-8;
+    let xz: [[f64; 2]; 6] = [
+        [g, 0.0],
+        [1.0 + g, 0.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, 0.0],
+    ];
+    let line = |a: f64, b: f64| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    let sheet = |u: KnotVector, v: KnotVector, xz: &[[f64; 2]], [y0, y1]: [f64; 2]| {
+        let points = xz.iter().flat_map(|&[x, z]| [[x, y0, z], [x, y1, z]]);
+        let net = Net::new(xz.len(), 2, points.collect()).unwrap();
+        NurbsSurface::new(u, v, net, None).unwrap()
+    };
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+    let to = sheet(u, line(0.0, 1.0), &xz, [0.0, 1.0]);
+    let to = Surface::from(to.with_stated_period(ParamAxis::U).unwrap());
+    let ends = [[-0.1, 0.0], [0.1 + g, 0.0]];
+    let strip = sheet(line(0.0, 1.0), line(0.25, 0.75), &ends, [0.25, 0.75]);
+    let strip = Surface::from(strip);
+    exceeds(charged(&strip, &to, 1e-9).0, 0.5 * g, 1e-9);
+    within(
+        charged(&strip, &to, 0.6 * g).0,
+        0.5 * g * (1.0 - 1e-6),
+        0.6 * g,
+    );
+}
+
+/// Row `PF7584`: a cell that ends at the high end of a stated period from inside. The net's points
+/// there are its first row's, `g` past the end of the net measured against, though all of the
+/// cell's inside is on it. Off with the row in the region; undecided, and never within, where no
+/// point of the row is proved in it.
+#[test]
+fn the_row_at_the_end_of_a_stated_period_is_the_first() {
+    let g = 1e-8;
+    let xz = [
+        [g, 0.0],
+        [1.0 + g, 0.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, 0.0],
+    ];
+    let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let sheet = |u: KnotVector, xz: &[[f64; 2]]| {
+        let points = xz.iter().flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]]);
+        let net = Net::new(xz.len(), 2, points.collect()).unwrap();
+        NurbsSurface::new(u, line(), net, None).unwrap()
+    };
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+    let from = Surface::from(sheet(u, &xz).with_stated_period(ParamAxis::U).unwrap());
+    let to = Surface::from(sheet(line(), &[[-1.0, 0.0], [0.0, 0.0]]));
+    row_at_the_end(&from, &to, cell(4.9, 0.25, 5.0, 0.75), g);
+}
+
+/// The same, measured against a plane, and with the two rows apart only between the cell's corners:
+/// the first row bows `g / 2` off the plane the last lies in.
+#[test]
+fn a_first_row_bowed_off_a_plane_is_found_at_the_end_of_its_stated_period() {
+    let g = 1e-8;
+    let xz = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, 0.0],
+    ];
+    let points = xz.iter().enumerate().flat_map(|(i, &[x, z])| {
+        let bow = if i == 0 { g } else { 0.0 };
+        [[x, 0.0, z], [x, 0.5, z + bow], [x, 1.0, z]]
+    });
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(6, 3, points.collect()).unwrap();
+    let from = NurbsSurface::new(u, v, net, None).unwrap();
+    let from = Surface::from(from.with_stated_period(ParamAxis::U).unwrap());
+    row_at_the_end(&from, &plane_z(0.0), cell(4.9, 0.0, 5.0, 1.0), 0.5 * g);
+}
+
+/// `from` over `c`, whose high side in `u` is the end of a stated period, `far` off `to` in the
+/// middle of that side and on it everywhere inside.
+fn row_at_the_end(from: &Surface, to: &Surface, c: Extent2d, far: f64) {
+    let r = gap(from, c, to, 1e-9);
+    let Ok(SheetGap::Exceeds { uv, point, .. }) = r else {
+        panic!("not exceeding: {r:?}");
+    };
+    exceeds(r, far, 1e-9);
+    assert_eq!(uv.x, c.max().x);
+    assert!((point - from.point(uv)).length() <= 1e-14, "{point:?}");
+    within(gap(from, c, to, 5.0 * far), far, 5.0 * far);
+    let r = sheet_surface_gap(
+        from,
+        c,
+        &mut Within(c),
+        to,
+        1e-9,
+        &mut Budget::new(1 << 10),
+        &Stop::new(),
+    );
+    assert!(matches!(r, Err(GapError::Undecided { .. })), "{r:?}");
 }

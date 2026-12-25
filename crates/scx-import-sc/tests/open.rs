@@ -374,14 +374,11 @@ fn a_trim_past_its_edges_reach_is_refused_exactly_and_raised_once_by_a_heal() {
         vec![(raise.entity, WarningKind::AccuracyRaised)]
     );
     assert!(o.changes.is_empty() && o.stitched.is_none());
-    // The arch's area, `(sqrt 2 + asinh 1) / 2`, less the sliver between the parabola and the
-    // bowed trim the face is read on: no more than the raised bound along the side.
+    // The arch's area, `(sqrt 2 + asinh 1) / 2`: the face is measured up to its stored edges, not
+    // to the bowed trim beside one of them (row PF7143).
     let arch = 0.5 * (core::f64::consts::SQRT_2 + ASINH_1);
     let area = measures(&o.body).1;
-    assert!(
-        area < arch && arch - area <= after * 1.2,
-        "{area} against {arch}"
-    );
+    assert!((area - arch).abs() <= 1e-9, "{area} against {arch}");
 }
 
 /// [`bowed_trim`] with every tolerance of the record (the body's, each edge's and vertex's) `t`

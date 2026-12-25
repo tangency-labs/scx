@@ -115,6 +115,14 @@ pub enum SsiError {
         /// The contact.
         at: Point3,
     },
+    /// The curve's crossings of the extents' sides beside a stated node, inside the disc where the
+    /// surfaces are proved within the resolution of each other, are not one to each arm that
+    /// their touch sends into the extents there: which curve ends at the node is not decided. Or the pair
+    /// was refused for another cause while a stated node was still owed its arms.
+    NodeArms {
+        /// The node.
+        at: Point3,
+    },
     /// The survey of the pair reached its own limit of work ([`SURVEY_WORK`]) with this region
     /// undecided: two surfaces a hair apart and nearly parallel over a wide stretch are halved
     /// down to their gap there, and no proof is in reach. The limit is the method's own: a
@@ -152,6 +160,7 @@ impl SsiError {
             | Self::Uncertified { .. }
             | Self::Refuted { .. }
             | Self::Untraced { .. }
+            | Self::NodeArms { .. }
             | Self::Ceiling { .. }
             | Self::Procedural { .. } => ErrorKind::Unsupported,
             Self::Budget(_) => ErrorKind::Exhausted,
@@ -169,6 +178,7 @@ impl SsiError {
             Self::Uncertified { .. } => "ssi_uncertified",
             Self::Refuted { .. } => "ssi_refuted",
             Self::Untraced { .. } => "ssi_untraced",
+            Self::NodeArms { .. } => "ssi_node_arms",
             Self::Ceiling { .. } => "ssi_ceiling",
             Self::Procedural { .. } => "ssi_procedural",
             Self::Budget(e) => e.name(),
@@ -187,6 +197,7 @@ impl SsiError {
             | Self::Uncertified { at }
             | Self::Refuted { at, .. }
             | Self::Untraced { at }
+            | Self::NodeArms { at }
             | Self::Ceiling { at, .. } => Some(at),
             Self::Procedural { .. } | Self::Budget(_) | Self::Stopped => None,
         }
@@ -286,6 +297,11 @@ impl fmt::Display for SsiError {
             Self::Untraced { at } => {
                 write!(f, "a tangential contact at {} is not traced", At(at))
             }
+            Self::NodeArms { at } => write!(
+                f,
+                "the curves that end at the touch at {} are not one to each of its arms",
+                At(at)
+            ),
             Self::Ceiling { at, size } => write!(
                 f,
                 "the search reached its limit of work with a region of size {} at {} undecided",

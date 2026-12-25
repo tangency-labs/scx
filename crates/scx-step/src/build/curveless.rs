@@ -235,11 +235,8 @@ impl Reading<'_> {
                 .collect(),
             Answer::Closed(_) => Vec::new(),
             Answer::Traced(t) => {
-                if let Some(owed) = t.owed {
-                    // The intersector's own fallback (its doc's `Owed`), carried to the build's
-                    // operation as its answer asks.
-                    self.owed.push(owed);
-                }
+                // What the intersector's answer owes, carried to the build's operation as it asks.
+                self.owed.extend(t.debts());
                 t.branches
                     .into_iter()
                     .map(|br| Piece {

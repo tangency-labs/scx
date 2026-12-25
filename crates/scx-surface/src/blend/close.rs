@@ -28,11 +28,12 @@
 //! a round within `gap / 2`, whichever branch the exact system would take through the gap.
 
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
 
-use super::Blend;
 use super::rail::{RailError, RailKnot};
 use super::station::{self, Miss};
+use super::{Blend, Size, Support};
 
 /// How many times a piece of the chord is cut in half before its bound stands: at most
 /// `2^CUTS` cells.
@@ -198,6 +199,9 @@ impl Blend {
         if !(t_end.is_finite() && b.iter().chain(&m).all(|x| x.is_finite()) && t_end != t0) {
             return Err(RailError::Order { t: span });
         }
+        if self.held_along() {
+            return self.held_close(t0, t_end, [a, m, b], tol);
+        }
         // the parabola `a + s c1 + s^2 c2` per unknown, its enclosures over `s` cut to the
         // hull of its controls: the exact point lies in it, so a run ending on a knot line (a
         // vertex on its support's seam, #31207) reads on its home piece up to the line, not a
@@ -252,6 +256,180 @@ impl Blend {
             }
         }
         let point = |[u1, v1, u2, v2]: [f64; 4]| [Point2::new(u1, v1), Point2::new(u2, v2)];
+        let ([a0, a1], [m0, m1], [b0, b1]) = (point(a), point(m), point(b));
+        Ok(TangentClose {
+            t: [t0, t_end],
+            rails: [[a0, m0, b0], [a1, m1, b1]],
+            gap: worst,
+            tol,
+        })
+    }
+}
+
+impl Blend {
+    /// The feet's parameters near an end where the faces turn tangent, at the spine parameter
+    /// `t`, of a chamfer held from the edge that narrows into that end (row `PF1992`, ruling
+    /// D75), by the narrowing's limit there: `end` are the end point's parameters on the
+    /// supports. The seed of the first station away from the end.
+    ///
+    /// The station's equations hold at zero width too, at every parameter, so Newton started
+    /// from the chord toward a far station's feet, held at their full size and so much narrower
+    /// than the limit is wide, falls to that root. In the limit the two faces are their second
+    /// fundamental forms `h_1`, `h_2` over the one tangent plane, alike along the edge. At `X`
+    /// along the edge from the end and `e` across it the feet stand `d_1 w e` and `-d_2 w e`
+    /// from the edge, and the chord touching face 1 at its foot gives
+    ///
+    /// `w (h_1 d_1^2 / 2 + h_1 d_1 d_2 + h_2 d_2^2 / 2) = -d_2 (b_1 - b_2)`
+    ///
+    /// with `h_k` the forms at `(e, e)` and `b_k` at `(X, e)`; touching face 2 the same with the
+    /// two exchanged. The narrower of the two is the chamfer's, never more than its asked size.
+    /// `None` for any other size, where a face has no curvature or normal at the end, or where
+    /// the faces do not bend away from the chord: nothing narrows it there.
+    #[must_use]
+    pub fn narrowing_seed(&self, t_end: f64, end: [Point2; 2], t: f64) -> Option<[Point2; 2]> {
+        let Size::Chords([d1, d2]) = self.size() else {
+            return None;
+        };
+        let asked = [d1.mm(), d2.mm()];
+        let [s1, s2] = self.supports();
+        let [p1, p2] = end;
+        let faces = [EndFace::at(s1, p1)?, EndFace::at(s2, p2)?];
+        let point = |t: f64| self.spine().jet::<0>(t, scx_nurbs::Approach::Above).point;
+        let along = point(t) - point(t_end);
+        let [f1, f2] = &faces;
+        let n = f1.normal;
+        let along = along - n * along.dot(n);
+        let across = n.cross(along).normalized()?.as_vec();
+        // the way across on which face 1 stands on the chord's side of face 2
+        let turn = f1.bend(along, across)? - f2.bend(along, across)?;
+        let (across, turn) = if turn < 0.0 {
+            (-across, -turn)
+        } else {
+            (across, turn)
+        };
+        let (h1, h2) = (f1.bend(across, across)?, f2.bend(across, across)?);
+        let width = |[a, b]: [f64; 2], [ha, hb]: [f64; 2]| {
+            let q = 0.5 * ha * a * a + ha * a * b + 0.5 * hb * b * b;
+            let w = -b * turn / q;
+            (w > 0.0 && w.is_finite()).then_some(w)
+        };
+        let [a, b] = asked;
+        let w = match (width([a, b], [h1, h2]), width([b, a], [h2, h1])) {
+            (Some(x), Some(y)) => x.min(y),
+            (x, y) => x.or(y)?,
+        };
+        let w = w.min(1.0);
+        Some([
+            p1 + f1.toward(along + across * (a * w))?,
+            p2 + f2.toward(along - across * (b * w))?,
+        ])
+    }
+}
+
+/// A support at an end where the two faces of the edge turn tangent
+/// ([`Blend::narrowing_seed`]): its first two orders there, the normal toward the chamfer.
+struct EndFace {
+    su: Vec3,
+    sv: Vec3,
+    /// The second fundamental form on `su`, `sv`: at `(u, u)`, `(u, v)`, `(v, v)`.
+    form: [f64; 3],
+    normal: Vec3,
+}
+
+impl EndFace {
+    fn at(support: &Support, uv: Point2) -> Option<Self> {
+        let j = support
+            .surface()
+            .jet::<2>(uv, [scx_nurbs::Approach::Above; 2]);
+        let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+        let normal = su.cross(sv).normalized()?.as_vec() * support.side().sign();
+        let form = [j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?].map(|d| d.dot(normal));
+        Some(Self {
+            su,
+            sv,
+            form,
+            normal,
+        })
+    }
+
+    /// The step in the face's parameters whose image is `w`, a vector of its tangent plane.
+    fn toward(&self, w: Vec3) -> Option<Vec2> {
+        let (a, b, c) = (
+            self.su.dot(self.su),
+            self.su.dot(self.sv),
+            self.sv.dot(self.sv),
+        );
+        let (x, y) = (w.dot(self.su), w.dot(self.sv));
+        let det = a * c - b * b;
+        let step = Vec2::new((x * c - y * b) / det, (y * a - x * b) / det);
+        (step.x.is_finite() && step.y.is_finite()).then_some(step)
+    }
+
+    /// The second fundamental form at `(v, w)`.
+    fn bend(&self, v: Vec3, w: Vec3) -> Option<f64> {
+        let (p, q) = (self.toward(v)?, self.toward(w)?);
+        let [uu, uv, vv] = self.form;
+        Some(uu * p.x * q.x + uv * (p.x * q.y + p.y * q.x) + vv * p.y * q.y)
+    }
+}
+
+/// How many parts [`Blend::held_close`] reads a closing piece in.
+const HELD_NODES: u32 = 16;
+
+impl Blend {
+    /// [`Blend::tangent_close`] for a chamfer held from the edge on a bending face (row
+    /// `PF5703`): such a run is traced sampled in every mode (`Owed::ChamferAlong`, its held
+    /// lengths read in `f64`), and its station names no offset points whose distance the
+    /// certified piece bounds (a chord reads only its feet, both offset points the spine's).
+    /// So the piece is read as its stations are solved: at each of the [`HELD_NODES`] - 1
+    /// inner nodes of the parabola (`a`, `m`, `b`: the knot's feet, the tangents' meeting
+    /// point, the end's feet) the station there by Newton from the parabola's feet, and the
+    /// piece's `gap` is the farthest either foot stands from its station's. The held chamfer
+    /// limited by the wedge (Brett's ruling D75) closes to its tangent end linearly in the
+    /// spine, so the parabola's own error falls as the cube of the run (3.6e-7 a run of
+    /// 0.0114 of the inner elbow half's angle at 0.5, 1.8e-9 at 0.00195).
+    /// `// perf:` `HELD_NODES - 1` station solves per piece tried.
+    ///
+    /// # Errors
+    ///
+    /// [`RailError::Open`] where a station is not solved (gap infinite) or the gap is above
+    /// `tol`.
+    fn held_close(
+        &self,
+        t0: f64,
+        t_end: f64,
+        [a, m, b]: [[f64; 4]; 3],
+        tol: f64,
+    ) -> Result<TangentClose, RailError> {
+        let span = [t0.min(t_end), t0.max(t_end)];
+        let point = |[u1, v1, u2, v2]: [f64; 4]| [Point2::new(u1, v1), Point2::new(u2, v2)];
+        let mut worst = 0.0_f64;
+        for k in 1..HELD_NODES {
+            let s = f64::from(k) / f64::from(HELD_NODES);
+            let x: [f64; 4] = core::array::from_fn(|i| {
+                (1.0 - s) * (1.0 - s) * at(a, i) + 2.0 * s * (1.0 - s) * at(m, i) + s * s * at(b, i)
+            });
+            let t = t0 + s * (t_end - t0);
+            let open = RailError::Open {
+                t: span,
+                gap: f64::INFINITY,
+            };
+            let near = station::feet_from(self, t, x).map_err(|_| open)?;
+            for ((support, uv), foot) in self.supports().iter().zip(point(x)).zip(near.feet) {
+                let on = support
+                    .surface()
+                    .jet::<0>(uv, [scx_nurbs::Approach::Above; 2])
+                    .get(0, 0)
+                    .ok_or(open)?;
+                worst = worst.max((foot - (Point3::ORIGIN + on)).length());
+            }
+        }
+        if worst > tol {
+            return Err(RailError::Open {
+                t: span,
+                gap: worst,
+            });
+        }
         let ([a0, a1], [m0, m1], [b0, b1]) = (point(a), point(m), point(b));
         Ok(TangentClose {
             t: [t0, t_end],

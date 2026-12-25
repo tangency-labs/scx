@@ -370,9 +370,12 @@ fn the_convex_crossings_holes_on_the_nurbs_twin_are_the_planes() {
     assert_eq!(halves, 80, "40 springs, two halves each");
 }
 
-/// The corner patches of the outside rounds at `r = 1` the check proves to fold (row `PF7557`), on
-/// planes and on the twin.
-const OUTSIDE_FOLDED: [u32; 8] = [113, 137, 155, 167, 182, 197, 215, 227];
+/// The join with its outside edges rounded 1, by a program outside the kernel (docs/12
+/// `rotated-cubes-outside-rounds-refused`): the cubes rounded apart, and at each crossing the
+/// volume between its planes, its sections and the fill built from its sides, by the divergence
+/// theorem about the crossing point. A check of the corner law the fill is made by, no truth the
+/// rounds alone fix.
+const OUTSIDE_VOLUME: f64 = 9_915.260_847_172;
 
 /// Rows `PF6266`, `PF6111`: the inside or the outside edges of the join's NURBS twin rounded,
 /// promotion on and off, are the join's own rounded: a solid as sound, of as many faces and the
@@ -401,26 +404,31 @@ fn twin_as_analytic(off: f64, r: f64, convex: bool, proofs: Proofs, promote: boo
         report.list,
         report.undecided.len()
     );
-    // The outside rounds are not sound, on planes as on the twin (row PF7557): the patches of their
-    // corners, 0.7 by 1.4 across, turn back over themselves on 12 to 21 per cent of their
-    // parameters, and the check proves a fold in these eight of the sixteen. Nothing else is found.
-    let folded: &[u32] = if convex { &OUTSIDE_FOLDED } else { &[] };
-    let folds = |r: &scx_check::Findings| -> Vec<u32> {
-        let fold = |f: &scx_check::Finding| match f {
-            scx_check::Finding::FaceFolds { face, .. } => face.raw(),
-            f => panic!("{label}: {f:?}"),
-        };
-        r.list.iter().map(fold).collect()
-    };
-    assert_eq!(folds(&report), folded, "{label}, twin");
+    assert!(report.list.is_empty(), "{label}, twin: {:?}", report.list);
     if convex {
+        // Row PF7557: no fold in the outside corners' narrow patches, found or left open, on planes
+        // as on the twin. Neither report is fully decided: face pairs whose intersection was
+        // refused stay open, and nothing else may.
         let planes = crate::sc::with_cx(|cx| scx_check::check(&want, cx, Scope::Full).unwrap());
-        assert_eq!(folds(&planes), folded, "{label}, planes");
+        assert!(planes.list.is_empty(), "{label}, planes: {:?}", planes.list);
+        println!("{label}: {} undecided on planes", planes.undecided.len());
+        for (on, report) in [("planes", &planes), ("twin", &report)] {
+            for u in &report.undecided {
+                assert!(
+                    matches!(u, Undecided::SsiRefused { .. }),
+                    "{label}, {on}: {u:?}"
+                );
+            }
+        }
     }
     assert!(report.class == scx_check::Class::Solid, "{label}");
     assert_eq!(got.faces().count(), want.faces().count(), "{label}: faces");
     let within = area(&want) * Document::default().resolution().approx().mm();
     assert!((vol(&got) - vol(&want)).abs() <= within, "{label}");
+    if convex && off == 0.0 && r == 1.0 {
+        let v = vol(&want);
+        assert!((v - OUTSIDE_VOLUME).abs() <= 1e-6, "{label}: {v}");
+    }
 }
 
 #[test]

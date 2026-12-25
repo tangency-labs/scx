@@ -4,12 +4,17 @@
 //! entity's accuracy and the body's resolution, so it holds every point of the exact entity
 //! and every place within the resolution of one.
 
+use scx_curve::{Curve2, CurveError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
+use scx_num::domain::ParamDomain;
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use crate::boundary::{Boundary, Enclosed, UvSide};
@@ -91,31 +96,131 @@ impl FaceRecord {
     /// holds the region's own points. `None` where the extent is.
     #[must_use]
     pub fn uv_enclosure(&self) -> Option<Extent2d> {
+        self.enclose_extent(self.uv_extent()?)
+    }
+
+    fn enclose_extent(&self, extent: Extent2d) -> Option<Extent2d> {
         let loose = Boundary::of(self).uv_box()?;
-        self.uv_extent()?
-            .expanded(extent_tol(loose))?
-            .intersect(loose)
+        extent.expanded(extent_tol(loose))?.intersect(loose)
+    }
+
+    /// A cache hit must fail at the same unit as a cold search, even
+    /// when the remaining grant covers only part of the recorded work.
+    fn extent_within(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Extent2d>, CurveError> {
+        stop.check()?;
+        let slot = UvExtent::slot(&self.cells);
+        if let Some(value) = slot.get() {
+            // Even charge(0) fails on an already overdrawn budget.
+            // A closed-form cold read never charges it at all.
+            if value.1 != 0 {
+                budget.charge(value.1.min(budget.remaining().saturating_add(1)))?;
+            }
+            return Ok(value.0);
+        }
+        let before = budget.used();
+        let extent = self.find_uv_extent(budget, stop)?;
+        // A saturated counter cannot tell us the cost to replay.
+        if budget.used() == u64::MAX {
+            return Ok(extent);
+        }
+        // A concurrent reader can only have stored the same completed search.
+        Ok(slot
+            .get_or_init(|| Box::new(UvExtent(extent, budget.used() - before)))
+            .0)
     }
 
     /// [`FaceRecord::uv_extent`]'s value, found from the record's boundary.
-    pub(crate) fn find_uv_extent(&self) -> Option<Extent2d> {
+    pub(crate) fn find_uv_extent(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Extent2d>, CurveError> {
         let b = Boundary::of(self);
-        let loose = b.uv_box()?;
+        let Some(loose) = b.uv_box() else {
+            return Ok(None);
+        };
         if !(b.is_decided() && b.is_bounded_region()) {
-            return Some(loose);
+            return Ok(Some(loose));
         }
         let tol = extent_tol(loose);
         let mut out: Option<Extent2d> = None;
         for u in self.loops.iter().flat_map(|l| &l.uses) {
-            let e = match &u.geom {
+            let Some(e) = (match &u.geom {
                 UseGeom::Pcurve { curve, interval } => {
-                    curve.extent_over(interval.min(), interval.max(), tol)?
+                    curve.extent_over_within(interval.min(), interval.max(), tol, budget, stop)?
                 }
-                UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y)?,
+                UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y),
+            }) else {
+                return Ok(None);
             };
             out = Some(out.map_or(e, |o| o.union(e)));
         }
-        out.and_then(|o| o.intersect(loose))
+        Ok(out.and_then(|o| o.intersect(loose)))
+    }
+}
+
+impl UseGeom {
+    /// Whether the whole of the use's image in uv is proved at `knot` or on one side of it along
+    /// `axis`: `above` it or below. A line is read at its two ends and a NURBS curve by its
+    /// control points (it lies in their hull), on the stored numbers with no rounding
+    /// ([`Expansion`]); any other kind by its enclosure.
+    ///
+    /// A rational curve is `sum N_i q_i / sum N_i w_i` of its stored homogeneous points `q_i`, so
+    /// with positive weights it stays where every `q_i - knot w_i` does. Its points `P_i` do not
+    /// tell: `q_i = P_i w_i` and `P_i = q_i / w_i` are rounded, and a curve whose points are all
+    /// on the knot can cross it.
+    #[must_use]
+    pub fn stays(&self, axis: ParamAxis, knot: f64, above: bool) -> bool {
+        let along = |x: f64, y: f64| match axis {
+            ParamAxis::U => x,
+            ParamAxis::V => y,
+        };
+        let side = |s: i32| if above { s >= 0 } else { s <= 0 };
+        let near = |x: &Expansion| side(x.sub(&Expansion::of(knot)).sign());
+        let (curve, over) = match self {
+            Self::Point(p) => return near(&Expansion::of(along(p.x, p.y))),
+            Self::Pcurve { curve, interval } => (curve, *interval),
+        };
+        match curve {
+            Curve2::Line(l) => {
+                let (o, d) = (l.origin(), l.direction());
+                let (o, d) = (
+                    Expansion::of(along(o.x, o.y)),
+                    Expansion::of(along(d.x, d.y)),
+                );
+                [over.min(), over.max()]
+                    .iter()
+                    .all(|t| near(&o.add(&d.mul(&Expansion::of(*t)))))
+            }
+            Curve2::Nurbs(c)
+                if c.domain().min() <= over.min()
+                    && over.max() <= c.domain().max()
+                    && c.weights().is_none_or(|w| w.iter().all(|w| *w > 0.0)) =>
+            {
+                match c.weighted_points().zip(c.weights()) {
+                    None => c
+                        .points()
+                        .iter()
+                        .all(|p| near(&Expansion::of(along(p[0], p[1])))),
+                    Some((q, w)) => q.iter().zip(w).all(|(q, w)| {
+                        let on = Expansion::of(knot).mul(&Expansion::of(*w));
+                        side(Expansion::of(along(q[0], q[1])).sub(&on).sign())
+                    }),
+                }
+            }
+            _ => {
+                let p = curve.enclose_over(over.min(), over.max());
+                let x = match axis {
+                    ParamAxis::U => p.x,
+                    ParamAxis::V => p.y,
+                };
+                if above { x.lo >= knot } else { x.hi <= knot }
+            }
+        }
     }
 }
 
@@ -138,6 +243,38 @@ impl<S: Stage> Face<'_, S> {
         Boundary::of(self.rec).uv_box()
     }
 
+    /// [`Face::uv_box`] for a caller that proves something of the whole face from it: nothing
+    /// of the face is left out at the cut of a closed net. The uv box takes off what passes the
+    /// cut by a rounding's bar, and that bar grows with the parameters: on a net of period 1
+    /// whose knots start at `2^34` it is 0.017, and a face that really runs that far past the
+    /// cut lost its end there (row `PF7782`). Here a side is put on the cut only where every use
+    /// is proved on the near side of it ([`UseGeom::stays`]; the joins between uses are then
+    /// too), and is the loops' own enclosure otherwise.
+    ///
+    /// perf: the loops' stored numbers read once for a side the uv box took back, nothing for
+    /// any other face.
+    #[must_use]
+    pub fn uv_cover(self) -> Option<Extent2d> {
+        let b = Boundary::of(self.rec);
+        let (cut, whole) = (b.uv_box()?, b.uncut_box(self.rec)?);
+        let domain = self.rec.surface.domain();
+        let side = |axis, d: ParamDomain, (cut, whole): (f64, f64), above| {
+            let took = matches!(d, ParamDomain::Periodic { .. }) && cut != whole;
+            if took && !self.uses().all(|u| u.geom().stays(axis, cut, above)) {
+                whole
+            } else {
+                cut
+            }
+        };
+        let (u, v) = (ParamAxis::U, ParamAxis::V);
+        Extent2d::from_bounds(
+            side(u, domain.u, (cut.x_min(), whole.x_min()), true),
+            side(v, domain.v, (cut.y_min(), whole.y_min()), true),
+            side(u, domain.u, (cut.x_max(), whole.x_max()), false),
+            side(v, domain.v, (cut.y_max(), whole.y_max()), false),
+        )
+    }
+
     /// The extent the face's region actually reaches in uv: [`FaceRecord::uv_extent`].
     #[must_use]
     pub fn uv_extent(self) -> Option<Extent2d> {
@@ -148,6 +285,23 @@ impl<S: Stage> Face<'_, S> {
     #[must_use]
     pub fn uv_enclosure(self) -> Option<Extent2d> {
         self.rec.uv_enclosure()
+    }
+
+    /// [`Face::uv_enclosure`] charging one unit per extent search cell,
+    /// including on cache hits. An interrupted search is never cached.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] if interrupted.
+    pub fn uv_enclosure_within(
+        self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Extent2d>, CurveError> {
+        Ok(self
+            .rec
+            .extent_within(budget, stop)?
+            .and_then(|e| self.rec.enclose_extent(e)))
     }
 
     /// Whether the face's region is proved: its loops' signed area (enclosed, refined

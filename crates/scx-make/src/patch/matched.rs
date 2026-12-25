@@ -105,7 +105,7 @@ const FAIRNESS: f64 = 1e3 * SMOOTHNESS;
 /// along the plane's normal (the pin's `MIN_NORMAL_COS`).
 const MIN_NORMAL_COS: f64 = 0.05;
 /// Most loop stations (the pin's `MAX_LOOP_POINTS`).
-const MAX_LOOP_POINTS: usize = 8192;
+pub(super) const MAX_LOOP_POINTS: usize = 8192;
 /// A loop step shorter than this share of its length in space, seen along the normal, runs
 /// along the normal (the pin's `MIN_STEP_SLOPE`).
 const MIN_STEP_SLOPE: f64 = 0.05;
@@ -443,12 +443,12 @@ enum Round {
 
 /// The plane a loop's height field stands on (module docs).
 #[derive(Clone, Copy, Debug)]
-struct LoopFrame {
-    o: Point3,
-    x: Vec3,
-    y: Vec3,
-    n: Vec3,
-    counter_clockwise: bool,
+pub(super) struct LoopFrame {
+    pub o: Point3,
+    pub x: Vec3,
+    pub y: Vec3,
+    pub n: Vec3,
+    pub counter_clockwise: bool,
 }
 
 fn unsupported_shape() -> PatchError {
@@ -456,7 +456,7 @@ fn unsupported_shape() -> PatchError {
 }
 
 /// The pin's `loop_frame` of the loop of points `fit`.
-fn loop_frame(fit: &[Point3]) -> Result<LoopFrame, PatchError> {
+pub(super) fn loop_frame(fit: &[Point3]) -> Result<LoopFrame, PatchError> {
     let m = fit.len();
     if m < 3 {
         return Err(unsupported_shape());
@@ -590,7 +590,7 @@ fn turned_frame(f: LoopFrame, all: &[Point3]) -> LoopFrame {
 }
 
 /// The pin's `check_projectable`: refuse a loop that bounds no height field over its plane.
-fn check_projectable(points: &[Point3], uv: &[[f64; 2]]) -> Result<(), PatchError> {
+pub(super) fn check_projectable(points: &[Point3], uv: &[[f64; 2]]) -> Result<(), PatchError> {
     let m = uv.len();
     let q = |k: usize| uv.get(k % m).copied().unwrap_or([0.0; 2]);
     let p = |k: usize| {
@@ -668,7 +668,7 @@ fn segments_meet(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
 
 /// Whether `q` is inside the closed polygon `poly` (even-odd crossings of the ray towards
 /// increasing `u`).
-fn inside(poly: &[[f64; 2]], q: [f64; 2]) -> bool {
+pub(super) fn inside(poly: &[[f64; 2]], q: [f64; 2]) -> bool {
     let m = poly.len();
     let mut odd = false;
     for k in 0..m {

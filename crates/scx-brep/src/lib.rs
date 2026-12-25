@@ -33,6 +33,7 @@ mod cross_proof;
 mod document;
 mod draft;
 pub mod error;
+mod fill_shells;
 pub mod finish;
 pub mod id;
 mod inner;
@@ -40,6 +41,7 @@ pub mod iso_face;
 mod line_piece;
 pub mod locus;
 mod made;
+mod meeting;
 pub mod need;
 pub mod op;
 mod part;
@@ -68,14 +70,16 @@ pub use check::{edge_too_short, least_pole_reach};
 pub use cross_proof::{CrossProof, CrossWhy, OperandFace};
 pub use document::Document;
 pub use draft::{
-    Coincident, Draft, EdgeJoin, FaceMerge, FinOrderError, Healed, Left, RadialOrder, Refusal,
-    ReverseError, SplitError, TransformError, Why,
+    Coincident, Draft, EdgeJoin, FaceMerge, FinOrderError, Healed, JoinedRegions, Left, OpenError,
+    RadialOrder, Refusal, ReverseError, SplitError, TransformError, Voids, Why,
 };
 pub use error::{Absent, TableFull};
+pub use fill_shells::FillShellsError;
 pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
 pub use line_piece::LinePiece;
 pub use locus::{Located, Locus};
+pub use meeting::{EdgeMeeting, MeetingOff};
 pub use part::{Contact, PartError, RegionContact, compound};
 pub use pcurve::{
     Between, ExactLoop, FitCause, FittedUse, Given, KeptUses, PROJECTED_GAP_WIDTH,

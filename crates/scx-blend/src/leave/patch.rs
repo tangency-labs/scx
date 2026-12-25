@@ -347,10 +347,7 @@ pub(super) fn sweep(
         return Ok(None);
     };
     budget.charge(2)?;
-    Ok(lv
-        .blend()
-        .rail_sweep(&ka, &kb, [t.lo, t.hi])
-        .and_then(|s| s.get(lv.j).copied()))
+    Ok(lv.swept(&ka, &kb, [t.lo, t.hi]))
 }
 
 /// A station or knot that fails is no answer at that point (`None`); the budget's and the

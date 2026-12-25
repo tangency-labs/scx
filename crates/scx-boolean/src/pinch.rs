@@ -59,7 +59,7 @@ use crate::geom::recorded;
 mod extreme;
 
 /// Two faces leaving an edge closer than this, in radians, leave it in one direction.
-const TIED: f64 = 1e-9;
+pub(crate) const TIED: f64 = 1e-9;
 
 const fn defect() -> BooleanError {
     BooleanError::Defect(BooleanDefect::Build)

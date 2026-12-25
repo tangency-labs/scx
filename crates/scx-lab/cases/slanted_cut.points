@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point round_across_base
   note Both edges rounded 0.5: the arc on the wall and the straight edge on the base.
@@ -14,7 +14,7 @@ point round_across_base
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":2136.970021358102,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3505.833813660885}
+  pin {"area":2136.9700213581027,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3505.8338136608845}
   expect match
 
 point round_across_base_nurbs
@@ -44,7 +44,7 @@ point clear_of_base
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":3451.4392286466045,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11824.221805804184}
+  pin {"area":3451.4392286466054,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11824.221805804184}
   expect match
 
 point clear_of_base_nurbs
@@ -59,7 +59,7 @@ point clear_of_base_nurbs
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":3451.439323342417,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11824.2218058042}
+  pin {"area":3451.439323342417,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11824.221805804198}
   expect match
 
 point cylinder_clear_of_base
@@ -89,7 +89,7 @@ point cylinder_clear_of_base_nurbs
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":1380.8439688513865,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":3766.1629462812084}
+  pin {"area":1380.843968851387,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":3766.1629462812084}
   expect match
 
 point body_across_base
@@ -104,7 +104,7 @@ point body_across_base
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":2342.8501255724054,"edges":7,"faces":4,"outcome":"valid","rank":4,"vertices":5,"volume":3557.2634367219575}
+  pin {"area":2342.850125572406,"edges":7,"faces":4,"outcome":"valid","rank":4,"vertices":5,"volume":3557.263436721957}
   expect match
 
 point body_across_base_nurbs
@@ -119,7 +119,7 @@ point body_across_base_nurbs
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":2342.8500775962725,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":3557.263436721952}
+  pin {"area":2342.850077596273,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":3557.263436721953}
   expect match
   twin scx PF6548 faces:3/4 right=undecided
   equivalence required the same cut of the same cone, so the NURBS twin is the same solid with the same faces to pick; equal merged patch counts, different raw face counts, the twin one more, as the pin has in both forms (PF6548; cause not checked)
@@ -137,7 +137,7 @@ point round_1_across_base
   param r 1.0
   param seam 0.0
   param t 0.3
-  pin {"area":1916.3420474406382,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3345.594859996215}
+  pin {"area":1916.3420474406385,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3345.594859996215}
   expect match
 
 point round_1_across_base_nurbs
@@ -167,7 +167,7 @@ point wall_round_alone
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":2332.5355686060543,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":3554.758437239153}
+  pin {"area":2332.5355686060557,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":3554.7584372391516}
   expect match
 
 point wall_round_alone_nurbs
@@ -197,7 +197,7 @@ point straight_chamfer_alone
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":2312.9762511996396,"edges":10,"faces":5,"outcome":"valid","rank":4,"vertices":7,"volume":3556.007406701043}
+  pin {"area":2312.97625119964,"edges":10,"faces":5,"outcome":"valid","rank":4,"vertices":7,"volume":3556.007406701043}
   expect match
 
 point straight_chamfer_alone_nurbs
@@ -212,11 +212,11 @@ point straight_chamfer_alone_nurbs
   param r 0.5
   param seam 0.0
   param t 0.3
-  pin {"area":2312.975731270022,"edges":10,"faces":5,"outcome":"valid","rank":4,"vertices":7,"volume":3556.0074067010464}
+  pin {"area":2312.975731270022,"edges":10,"faces":5,"outcome":"valid","rank":4,"vertices":7,"volume":3556.007406701047}
   expect match
 
 point chamfer_4
-  note Both edges chamfered 4: 3071.5484 by one ball read at the arc's middle. The pin refuses.
+  note Both edges chamfered 4, the size held at every station: 2973.5101, two integrals outside both kernels (sections swept along the arc, 2973.5090; the part left as a height over the base, 2973.5101). One ball read at the arc's middle was 3071.5484 (PF7434). The pin refuses.
   mode sample
   param angle 20.0
   param blend chamfer
@@ -228,11 +228,10 @@ point chamfer_4
   param seam 0.0
   param t 0.3
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
-  undecided scx
+  expect truth 2973.5101 tol 0.003 bug slanted-cone-cut-pair-refused
 
 point chamfer_4_nurbs
-  note NURBS twin of chamfer_4: Both edges chamfered 4: 3071.5484 by one ball read at the arc's middle. The pin refuses.
+  note NURBS twin of chamfer_4: Both edges chamfered 4, the size held at every station: 2973.5101, two integrals outside both kernels (sections swept along the arc, 2973.5090; the part left as a height over the base, 2973.5101). One ball read at the arc's middle was 3071.5484 (PF7434). The pin refuses.
   mode sample
   param angle 20.0
   param blend chamfer
@@ -244,12 +243,10 @@ point chamfer_4_nurbs
   param seam 0.0
   param t 0.3
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
-  undecided scx
+  expect truth 2973.5101 tol 0.003 bug slanted-cone-cut-pair-refused
 
 point chamfer_pair
-  note Both edges chamfered 0.5. One ball read at the middle of the arc: 3549.1271, scx. The size held at every station: 3546.7691. The pin reads the size on each piece of the arc, so its body turns with the seam of the cone (docs/12 equal-chamfer-distance-held-at-one-station).
-  row PF1992
+  note Both edges chamfered 0.5. One ball read at the middle of the arc: 3549.1271. The size held at every station: 3546.7691, an integral. The pin reads the size on each piece of the arc, so its body turns with the seam of the cone (docs/12 equal-chamfer-distance-held-at-one-station).
   mode sample
   param angle 20.0
   param blend chamfer
@@ -261,14 +258,10 @@ point chamfer_pair
   param seam 0.0
   param t 0.3
   pin {"area":2296.4744070191527,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3547.8991764464076}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 3546.7691
-  expect known
-  scx {"area":2297.8354958319196,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.127089367393}
-  wrong scx
+  expect truth 3546.7691 tol 0.001 bug equal-chamfer-distance-held-at-one-station
 
 point chamfer_pair_nurbs
-  note NURBS twin of chamfer_pair: Both edges chamfered 0.5. One ball read at the middle of the arc: 3549.1271, scx. The size held at every station: 3546.7691. The pin reads the size on each piece of the arc, so its body turns with the seam of the cone (docs/12 equal-chamfer-distance-held-at-one-station).
-  row PF1992
+  note NURBS twin of chamfer_pair: Both edges chamfered 0.5. One ball read at the middle of the arc: 3549.1271. The size held at every station: 3546.7691, an integral. The pin reads the size on each piece of the arc, so its body turns with the seam of the cone (docs/12 equal-chamfer-distance-held-at-one-station).
   mode sample
   param angle 20.0
   param blend chamfer
@@ -280,14 +273,10 @@ point chamfer_pair_nurbs
   param seam 0.0
   param t 0.3
   pin {"area":2296.4737703158976,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3547.89917644641}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 3546.7691
-  expect known
-  scx {"area":2297.8355003611064,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.1270899047454}
-  wrong scx
+  expect truth 3546.7691 tol 0.001 bug equal-chamfer-distance-held-at-one-station
 
 point chamfer_pair_seam_y
   note chamfer_pair with the seam of the cone turned to +y: the same solid, and the same body in scx; the pin builds another.
-  row PF1992
   mode sample
   param angle 20.0
   param blend chamfer
@@ -299,14 +288,10 @@ point chamfer_pair_seam_y
   param seam 90.0
   param t 0.3
   pin {"area":2295.193301816772,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":3546.662024670356}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 3546.7691
-  expect known
-  scx {"area":2297.835495831919,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.1270893673914}
-  wrong scx
+  expect truth 3546.7691 tol 0.001 bug equal-chamfer-distance-held-at-one-station
 
 point chamfer_pair_seam_y_nurbs
   note NURBS twin of chamfer_pair_seam_y: chamfer_pair with the seam of the cone turned to +y: the same solid, and the same body in scx; the pin builds another.
-  row PF1992
   mode sample
   param angle 20.0
   param blend chamfer
@@ -318,10 +303,7 @@ point chamfer_pair_seam_y_nurbs
   param seam 90.0
   param t 0.3
   pin {"area":2295.1874692870997,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":3546.6620246703583}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 3546.7691
-  expect known
-  scx {"area":2297.8355003611873,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.127089904744}
-  wrong scx
+  expect truth 3546.7691 tol 0.001 bug equal-chamfer-distance-held-at-one-station
 
 point flat_left_chamfer_1_6
   note Part of the flat top left, just under the size (1.668) at which the flat's own rim is gone: the corners build it. The pin refuses it.
@@ -596,7 +578,7 @@ point flat_left_rim_round_4_5_nurbs
   equivalence required the two hold the same faces, so the blend is one solid
 
 point flat_left_low_round_1
-  note The rim's and the crease's bands cross where both touch the slanted face, on the border of both. Volume by an integral apart from either kernel: 17956.928139. Under Prove it is still refused (PF7255).
+  note The rim's and the crease's bands cross where both touch the slanted face, on the border of both. Volume by an integral apart from either kernel: 17956.928138, the same to 1e-7 on twice the stations; the body is 7.66e-5 less, its edges' two images up to 3.4e-6 apart, within what they record. Under Prove it is still refused (PF7255).
   mode sample
   param angle 20.0
   param blend round

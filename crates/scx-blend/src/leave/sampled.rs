@@ -172,7 +172,7 @@ impl Leaver<'_, '_> {
                 } else {
                     (uv.y, uv.x)
                 };
-                held - b.held_at(other)?
+                b.side_at(held, other)?
             }
         };
         g.is_finite().then_some(g)

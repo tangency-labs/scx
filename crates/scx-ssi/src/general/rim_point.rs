@@ -26,6 +26,7 @@
 //! curve it runs beside is marched from its own starts or found by the search.
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_RAD, EFF_ZERO_SQRT};
@@ -37,6 +38,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::closure::{Tol, closes};
 use scx_surface::Surface;
 
+use super::loops;
 use super::rims::{Cut, RimPoint, normal};
 
 /// The most samples the gap walk takes on one side (the pin's `MAX_GAP_SAMPLES`).
@@ -198,6 +200,21 @@ pub(super) fn classify(
     if !crosses {
         return Ok(Class::Start);
     }
+    // A side that goes through the other surface at the point, at any angle past the rounding,
+    // is on a curve of the intersection there: the normals differ, so the curve runs along
+    // `dir`, and a way along it leads into both patches. The walk below reads a side within
+    // the pin's limit of tangent by how the gap opens, and takes a crossing under that angle for
+    // a touch (row PF7324: two patches crossing along a millimetre at 1e-4).
+    // Not where the point is also on a side, of either patch, that runs along the curve: whether the
+    // curve stays on that patch is told by how the two bend apart, which the walk reads.
+    if goes_through(&a, &b, p)
+        && [&a, &b].iter().all(|h| {
+            h.walls()
+                .is_some_and(|w| w.iter().all(|&(_, along)| runs_across(along, dir)))
+        })
+    {
+        return Ok(Class::Start);
+    }
     let mut beside = false;
     for (on, d, other, od) in [(&a, da, &b, db), (&b, db, &a, da)] {
         let Some(&(inward, along, seam)) = on.tangent_sides(other.n, tol).first() else {
@@ -234,6 +251,27 @@ pub(super) fn classify(
         }
     }
     Ok(if beside { Class::Beside } else { Class::Start })
+}
+
+/// Whether two surfaces whose unit normals' cross product is `across` cut across a side with the
+/// tangent `along`: they do not run along it within the pin's limit ([`SQUARE`]). The product must
+/// outweigh its own rounding for that, and no more: the direction of a crossing far under
+/// `EFF_ZERO_RAD`, where the normals are taken for parallel, is still read.
+pub(super) fn runs_across(along: Vec3, across: Vec3) -> bool {
+    along.cross(across).length() > along.length() * (SQUARE * across.length() + gamma(64))
+}
+
+/// Whether the side `p` is on meets the other surface at `p`, to the rounding of their
+/// distance, and goes through it there: its tangent off the other surface's plane by more than
+/// the angle at which the normals are read as parallel (`EFF_ZERO_RAD`).
+fn goes_through(a: &Here, b: &Here, p: &RimPoint) -> bool {
+    let (own, side) = p.on;
+    let (on, other) = if own == 0 { (a, b) } else { (b, a) };
+    let along = match side {
+        loops::Side::ULow | loops::Side::UHigh => on.dv,
+        loops::Side::VLow | loops::Side::VHigh => on.du,
+    };
+    p.meets && along.dot(other.n).abs() > EFF_ZERO_RAD * along.length()
 }
 
 /// What the gap walk found one way from the point.

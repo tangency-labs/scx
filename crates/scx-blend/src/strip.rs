@@ -4,10 +4,9 @@
 //!
 //! A strip given to a round ([`crate::insert`]'s `take_strip`) lets the round's section with the
 //! face past the strip carry on the strip's own edge with that face as one smooth boundary. That
-//! holds for three reasons and only with all of them: the round is tangent to the strip's plane
-//! along the rail (a ball of one radius between two planes, [`crate::far_edge::Wedge`]); the
-//! edge carried on is the plane's section with the face across, which crosses the plane there;
-//! and the curve that carries it on is the same round's section with the same face. A
+//! holds for three reasons and only with all of them: the round is tangent to the strip's face
+//! along the rail (a ball of one radius touches it there, [`beside`]); the edge carried on is
+//! that face's section with the face across, which crosses it there; and the curve that carries it on is the same round's section with the same face. A
 //! cap's or a corner's edge, a rib, or a section of another blend gives none of them, so each
 //! identity is kept from where it is made ([`StripRail`]) and an edge without one is left as it is.
 //!
@@ -23,23 +22,25 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::blend::{Blend, Size, Support};
 use scx_surface::{
     Aim, Bracket, GapError, NEAR, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short,
     Surface, curve_curve_gap, pcurve_edge_gap, pcurve_of, pcurve_of_projection, spline_pcurve,
 };
 
+use crate::far_edge::{Wedge, is_round};
 use crate::insert::InsertError;
 
-/// A rail proved a line on its support's plane, with the blend's own end sections.
+/// A rail its blend may take a strip beside ([`beside`]), with the blend's own end sections.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StripRail {
     pub(crate) rail: EdgeId,
-    /// The face the rail lies on, a plane.
+    /// The face the rail lies on.
     pub(crate) support: FaceId,
-    /// The support plane's unit normal.
-    pub(crate) normal: Vec3,
+    /// The support's unit normal at the rail's start and its end.
+    pub(crate) normals: [Vec3; 2],
     /// The blend's face.
     pub(crate) blend: FaceId,
     /// At the rail's start and its end, the blend's section that starts there and the end face
@@ -255,12 +256,20 @@ pub(crate) fn lift_gap(
     Ok(proved(gap)?.map(|b| b.upper()))
 }
 
+/// How far an edge may stand off a blend whose rail the ask puts the zone itself from it: the zone,
+/// the rail's own fit ([`NEAR`] of the zone) and the width a gap is read to (the same share). The
+/// ask, not this, decides whether the two are within the zone.
+pub(crate) fn zone_as_built(zone: f64) -> f64 {
+    zone * (1.0 + 2.0 * NEAR)
+}
+
 /// The pcurve a blend's face `surface` stores for the edge `curve` over `over` of a strip it
 /// takes, and the proved bound of its lift from the edge; `None` where no lift is proved within
-/// the zone, and the strip is not taken. A round is tangent to the strip and has the edge's own
+/// `allowed` (the zone, or [`zone_as_built`] where the ask decided the strip), and the strip is not
+/// taken. A round is tangent to the strip and has the edge's own
 /// pcurve; a chamfer has its projection. Where neither has a closed form the pcurve is fitted,
 /// `off` (the edge's distance from the surface) past the approximation tolerance and never past
-/// the zone.
+/// `allowed`.
 ///
 /// The bound is of the lift stored and not of the distance to the surface: a circle's closed form
 /// on a leaning plane keeps its radius, and lifts to `r (1 - cos)` from the edge beside a plane
@@ -269,7 +278,7 @@ pub(crate) fn lift_on(
     (curve, over): (&Curve, Extent1d),
     surface: &Surface,
     smooth: bool,
-    res: Resolution,
+    (res, allowed): (Resolution, f64),
     off: impl FnOnce(&mut Budget) -> Result<f64, InsertError>,
     budget: &mut Budget,
     stop: &Stop,
@@ -278,11 +287,10 @@ pub(crate) fn lift_on(
     if tests::refused(stop) {
         return Ok(None);
     }
-    let zone = res.zone();
     let form = if smooth {
         pcurve_of(curve, surface, over, res)
     } else {
-        pcurve_of_projection(curve, surface, over, res, zone)
+        pcurve_of_projection(curve, surface, over, res, res.zone())
     };
     let (pc, lift) = match form {
         Ok(pc) => {
@@ -292,7 +300,7 @@ pub(crate) fn lift_on(
         // no closed form, or one it is not near enough: a side slanting off a cylinder's ruling
         // by less than its form is told apart by
         Err(PcurveError::NoClosedForm { .. } | PcurveError::Inexact { .. }) => {
-            let aim = PcurveAim::within((res.approx().mm() + off(budget)?).min(zone.mm()));
+            let aim = PcurveAim::within((res.approx().mm() + off(budget)?).min(allowed));
             match spline_pcurve(curve, surface, over, aim, res, budget, stop) {
                 Ok(fit) => {
                     let bound = fit.bound;
@@ -305,11 +313,146 @@ pub(crate) fn lift_on(
         }
         Err(_) => return Ok(None),
     };
-    Ok(lift.filter(|l| *l <= zone.mm()).map(|l| (pc, l)))
+    Ok(lift.filter(|l| *l <= allowed).map(|l| (pc, l)))
+}
+
+/// The unit normals of `blend`'s support `j` at the start and the end of `over`, the run its rail
+/// is laid on, where the blend may take a strip beside that rail; `None` where it may not.
+///
+/// Between two planes: a line on its plane ([`Wedge::at`]), of a round or a chamfer. Where a support
+/// is a net: a ball of one radius along a line. What the net is, is not asked (row `PF6877`): a
+/// ball that touches a surface is tangent to it whatever the surface is, so it is enough that at
+/// both ends one ball of the radius touches both supports at their feet, on the face's side of the
+/// rail ([`one_side`]). How wide the strip is and
+/// how far its edges stand off the blend are proved apart from this ([`unresolved`], [`lift_on`]).
+pub(crate) fn beside(blend: &Blend, j: usize, over: Extent1d) -> Option<[Vec3; 2]> {
+    let supports = blend.supports();
+    if let Surface::Plane(p) = supports.get(j)?.surface()
+        && let Some(_) = Wedge::at(blend, j, over.mid())
+    {
+        return Some([p.frame().z().into(); 2]);
+    }
+    let stored = |s: &Support| {
+        matches!(s.surface(), Surface::Plane(_) | Surface::Nurbs(_)) && s.lead().is_none()
+    };
+    let net = |s: &Support| matches!(s.surface(), Surface::Nurbs(_));
+    let (Size::Constant(r), Some(Curve::Line(_))) = (blend.size(), blend.spine().single()) else {
+        return None;
+    };
+    if !is_round(blend) || !supports.iter().all(stored) || !supports.iter().any(net) {
+        return None;
+    }
+    let [first, second] = supports;
+    let mut normals = [Vec3::Z; 2];
+    for (slot, last) in normals.iter_mut().zip([false, true]) {
+        let t = if last { over.max() } else { over.min() };
+        let foot = |s: &Support| s.surface().point(s.rail().point(t));
+        let feet = [foot(first), foot(second)];
+        let edge = blend.spine().point(t);
+        let way = blend.spine().jet::<1>(t, Approach::Above).d[0];
+        let touch = |s: &Support, [p, q]: [Point3; 2]| {
+            // off the blend is from the edge to the foot, and the ball is across from it on the
+            // other foot's side: which side of the rail the face is on in uv follows from the two and
+            // the side of the surface the ball is on, no partial of the surface read
+            let turn = way.dot((p - edge).cross(q - p)) * s.side().sign();
+            one_side(s, (t, last), turn, r.mm())
+        };
+        let [p, q] = feet;
+        let (own, across) = (touch(first, [p, q])?, touch(second, [q, p])?);
+        // as near as [`Wedge::at`] asks the setback: the feet are read off fitted rails
+        let (_, c) = *own.first()?;
+        let one_ball = own
+            .iter()
+            .chain(&across)
+            .all(|(_, x)| (*x - c).length() <= 1e-6 * r.mm());
+        if !one_ball {
+            return None;
+        }
+        *slot = if j == 0 {
+            own.first()?.0
+        } else {
+            across.first()?.0
+        };
+    }
+    Some(normals)
+}
+
+/// The unit normal of `s` at its rail's end `t` (the `last` or the first), and the centre of the
+/// ball of radius `r` that touches it there, on every piece of the surface between the rail and the way
+/// square to it on the face's side: the limits at the end from beside the rail. The rest of the face's
+/// corner is not read here, a side that leaves the end at more than a right angle to the rail having the face
+/// on pieces this does not name. The face is on the left of the rail in uv for `turn` above zero, else on its right.
+/// Where the surface is not smooth across a knot line through the point, only the pieces the face is on
+/// count: those between the way the rail runs in from its end and the way square to it on the
+/// face's side. Which way either parameter counts is not asked. `None` where one of them has no normal, or
+/// the side is not told.
+fn one_side(s: &Support, (t, last): (f64, bool), turn: f64, r: f64) -> Option<Vec<(Vec3, Point3)>> {
+    use Approach::{Above, Below};
+    let uv = s.rail().point(t);
+    let at = s.surface().point(uv);
+    let sides = [
+        [Above, Above],
+        [Above, Below],
+        [Below, Above],
+        [Below, Below],
+    ];
+    // both parameters as lengths, so neither one's scale counts
+    let long = sides.into_iter().find_map(|side| {
+        let j = s.surface().jet::<1>(uv, side);
+        let long = [j.get(1, 0)?.length(), j.get(0, 1)?.length()];
+        long.iter()
+            .all(|l| l.is_finite() && *l > 0.0)
+            .then_some(long)
+    })?;
+    let [d] = s.rail().jet::<1>(t, if last { Below } else { Above }).d;
+    let d = [d.x * long[0], d.y * long[1]];
+    let left = match turn.partial_cmp(&0.0)? {
+        core::cmp::Ordering::Greater => 1.0,
+        core::cmp::Ordering::Less => -1.0,
+        core::cmp::Ordering::Equal => return None,
+    };
+    let into = if last { d.map(|x| -x) } else { d };
+    let off = [-left * d[1], left * d[0]];
+    let mut out = Vec::new();
+    for side in sides {
+        let [u, v] = side.map(|a| if a == Above { 1.0 } else { -1.0 });
+        if share_inside([into, off], [[u, 0.0], [0.0, v]])? {
+            let n: Vec3 = s.surface().normal(uv, side)?.into();
+            out.push((n, at + n * (s.side().sign() * r)));
+        }
+    }
+    Some(out)
+}
+
+/// Whether the angle between the directions `a` and the angle between `b`, each less than two right
+/// angles, share more than a side. `None` where a pair spans none.
+fn share_inside(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> Option<bool> {
+    // sines nearer than this are a rounding of a rail that runs along a knot line
+    const ALONG: f64 = 1e-9;
+    let cross = |[x, y]: [f64; 2], [z, w]: [f64; 2]| x * w - y * z;
+    let unit = |[x, y]: [f64; 2]| {
+        let l = (x * x + y * y).sqrt();
+        (l > 0.0 && l.is_finite()).then(|| [x / l, y / l])
+    };
+    let units = |[p, q]: [[f64; 2]; 2]| Some([unit(p)?, unit(q)?]);
+    let (a, b) = (units(a)?, units(b)?);
+    let turn = |[p, q]: [[f64; 2]; 2]| {
+        let c = cross(p, q);
+        (c.abs() > ALONG).then(|| c.signum())
+    };
+    let (ta, tb) = (turn(a)?, turn(b)?);
+    let holds = |[p, q]: [[f64; 2]; 2], turn: f64, x: [f64; 2]| {
+        cross(p, x) * turn > ALONG && cross(x, q) * turn > ALONG
+    };
+    let mid = |[[x, y], [z, w]]: [[f64; 2]; 2]| unit([x + z, y + w]);
+    let any = |of: [[f64; 2]; 2], turn: f64, by: [[f64; 2]; 2]| {
+        Some(by.into_iter().chain([mid(by)?]).any(|x| holds(of, turn, x)))
+    };
+    Some(any(a, ta, b)? || any(b, tb, a)?)
 }
 
 /// Whether the edge leaving the rail's end along the unit `along` is, there, the section of the
-/// strip's plane (unit normal `strip`) with the face across (unit normal `across`): the two cross,
+/// strip's face (unit normal `strip` there) with the face across (unit normal `across`): the two cross,
 /// and it runs along both. The round's section with that face then has its direction.
 pub(crate) fn carried_on(strip: Vec3, across: Vec3, along: Vec3) -> bool {
     // planes nearer parallel than this bound no wedge either ([`crate::far_edge`]); the edge's
@@ -328,7 +471,6 @@ mod tests {
     use scx_curve::{Circle, Line};
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
-    use scx_num::vector3d::Point3;
     use scx_surface::{Plane, curve_surface_gap};
     use scx_testkit::bodies::made;
 
@@ -346,7 +488,7 @@ mod tests {
         let rail = |rail, support| StripRail {
             rail,
             support,
-            normal: Vec3::new(1.0, 0.0, 0.0),
+            normals: [Vec3::new(1.0, 0.0, 0.0); 2],
             blend: faces[5],
             sections: [None, Some((e[4], faces[3]))],
             smooth: true,
@@ -372,6 +514,87 @@ mod tests {
         let by = |rails: &[StripRail]| rail_of(rails, faces[0], &[e[0], e[2]]).map(|r| r.rail);
         assert_eq!(by(&[bevel]), Some(e[2]));
         assert_eq!(by(&[bevel, rail(e[0], faces[0])]), Some(e[0]));
+    }
+
+    /// A ball of 1 between a floor `z` = 0 written as a net and the wall `y` = 0, along `x` 0 to 10:
+    /// its rail on the floor is `y` = 1. The net has knot lines through both of the rail's ends and
+    /// along it, and turns down past each where `bent` says: before `x` = 0, past `x` = 10, and on
+    /// the ball's side of the rail or on the face's. Only the last is the face's own, whichever way
+    /// each parameter counts.
+    #[test]
+    fn an_end_s_normal_is_read_on_the_face_s_side_of_the_rail_whichever_way_uv_counts() {
+        use scx_curve::Line2;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::blend::{Section, Side};
+
+        let r = Length::from_mm(1.0);
+        let over = Extent1d::new(0.0, 10.0).unwrap();
+        let blend = |[fu, fv]: [f64; 2], bent: [f64; 4]| {
+            // x and y of the net's rows and columns, each knot at its place, counted by the signs
+            let mut xs = [-5.0, 0.0, 10.0, 15.0].map(|x| (x * fu, x));
+            let mut ys = [0.0, 1.0, 6.0].map(|y| (y * fv, y));
+            xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            ys.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let knots = |at: &[f64]| {
+                let mut k = vec![at[0]];
+                k.extend(at);
+                k.push(at[at.len() - 1]);
+                KnotVector::new(1, k).unwrap()
+            };
+            let (ku, kv) = (knots(&xs.map(|x| x.0)), knots(&ys.map(|y| y.0)));
+            let z = |x: f64, y: f64| {
+                let past = [x < 0.0, x > 10.0, y < 1.0, y > 1.0];
+                let down = past.iter().zip(bent).filter(|(p, _)| **p);
+                -down.map(|(_, b)| b).sum::<f64>()
+            };
+            let points = xs
+                .iter()
+                .flat_map(|&(_, x)| ys.map(|(_, y)| [x, y, z(x, y)]))
+                .collect();
+            let net = NurbsSurface::new(ku, kv, Net::new(4, 3, points).unwrap(), None).unwrap();
+            let floor = Surface::Nurbs(std::sync::Arc::new(net));
+            let wall = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+            let wall = Surface::Plane(Plane::new(wall));
+            let on_wall = |x: f64| {
+                let p = Point3::new(x, 0.0, 1.0);
+                let Surface::Plane(w) = &wall else {
+                    unreachable!("a plane")
+                };
+                let d = p - w.frame().origin();
+                Point2::new(d.dot(w.frame().x().into()), d.dot(w.frame().y().into()))
+            };
+            let rails = [
+                Line2::new(Point2::new(0.0, fv), Vec2::new(fu, 0.0)).unwrap(),
+                Line2::new(on_wall(0.0), on_wall(1.0) - on_wall(0.0)).unwrap(),
+            ];
+            // the ball above the floor, whose normal turns over with either parameter
+            let up = if fu * fv > 0.0 {
+                Side::Front
+            } else {
+                Side::Back
+            };
+            let [a, b] = rails.map(Curve2::Line);
+            let supports = [
+                Support::new(std::sync::Arc::new(floor), up, a),
+                Support::new(std::sync::Arc::new(wall.clone()), Side::Front, b),
+            ];
+            let spine = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap();
+            let spine = Curve::Line(spine);
+            Blend::new(supports, spine, Size::Constant(r), Section::Circle).unwrap()
+        };
+        for ways in [[1.0, 1.0], [-1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]] {
+            for bent in [[0.0; 4], [1.0, 1.0, 1.0, 0.0]] {
+                let normals = beside(&blend(ways, bent), 0, over);
+                let normals = normals.unwrap_or_else(|| panic!("{ways:?} {bent:?}"));
+                for n in normals {
+                    assert!((n.z.abs() - 1.0).abs() < 1e-12, "{ways:?} {bent:?}: {n:?}");
+                }
+            }
+            let own = beside(&blend(ways, [0.0, 0.0, 0.0, 1.0]), 0, over);
+            assert!(own.is_none(), "{ways:?}: {own:?}");
+        }
     }
 
     /// The far edge of a strip beside a bevel that leans by `lean` from the plane z = 0 about the
@@ -400,7 +623,15 @@ mod tests {
         let near = near.unwrap().upper();
         assert!((near - 2.7e-8).abs() < 1.1e-9, "{near:e}");
         let none = |_: &mut Budget| -> Result<f64, InsertError> { unreachable!("a closed form") };
-        let made = lift_on((&arc, over), &bevel, false, res, none, &mut budget, &stop);
+        let made = lift_on(
+            (&arc, over),
+            &bevel,
+            false,
+            (res, res.zone().mm()),
+            none,
+            &mut budget,
+            &stop,
+        );
         let (pc, lift) = made.unwrap().unwrap();
         assert!(matches!(pc, Curve2::Circle(_)));
         let along = 1.0 - fmath::cos(lean);
@@ -440,7 +671,15 @@ mod tests {
                 assert_eq!(told.unwrap(), gone, "{w:e} over {piece:?}");
             }
             let none = |_: &mut Budget| -> Result<f64, InsertError> { unreachable!("a line") };
-            let made = lift_on((&far, over), &bevel, false, res, none, &mut budget, &stop);
+            let made = lift_on(
+                (&far, over),
+                &bevel,
+                false,
+                (res, res.zone().mm()),
+                none,
+                &mut budget,
+                &stop,
+            );
             let (_, lift) = made.unwrap().unwrap();
             assert!((lift - w * s).abs() <= NEAR * res.approx().mm(), "{lift:e}");
         }

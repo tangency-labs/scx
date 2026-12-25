@@ -52,6 +52,52 @@
 //! meridian (a pcurve's hull) lets short stretches of the loop in beside the nodes, and this
 //! form answers that.
 //!
+//! # Numbers that are rounded
+//!
+//! A pair made to touch, or to stand a hair off it, holds its equalities only to the rounding
+//! of its numbers: turned 0.7 rad, a pipe's line stood 1.5e-13 off its bend's plane and 1.3e-15
+//! out of square, and a bend 1000 mm along `x` 2e-13 off the line after it (PF7390). Such a gap
+//! parts the true curves at a node by its root, `sqrt(r g / a)` where they cross there at the
+//! angle `a`: 3e-4 mm, past any bar, though the two surfaces are within `g` of each other all
+//! over that stretch. Where the numbers stand within their own rounding (`stored`, and the
+//! forward errors here) of a form's equalities, they do not tell the pair from the form's, and
+//! the form's curves are the answer. The claims below are proved whatever the rounding's bound
+//! is; the bound says only which pairs are read so, and a pair further off is the general
+//! method's, as before.
+//!
+//! **Crossings of a pair so read.** Away from its nodes such a pair crosses as any other does. A
+//! point of the form's curve stands within the charge `d` of both surfaces, so where the normals'
+//! sine is at least `m` about it their crossing is within `2 d / m` of it, and the chord within that
+//! and its bound of the form's curve. The walk leaves `2 d / m` a quarter of the bar
+//! (`closed_walk::Walk::ok`). The spans that prove it within the bar are a crossing
+//! (`CurveBound::ToIntersection`); those beside a node, where the sine falls to nothing, are
+//! claimed of the surfaces alone (`CurveBound::ToSurfaces`: within the gap and the chords of both),
+//! as spans the crossing's curve goes on through (`Certificate::walls`), and the two are split at a
+//! seam node, one curve in space (`closed_walk::branches`). `walls` there says which curve goes on,
+//! the crossing the form selected, and proves no crossing of its own: where no span of a clipped
+//! run proves one, or a closed run proves only some, the whole run is so marked. So a window
+//! without the nodes holds a plain crossing only as far as its spans prove it.
+//!
+//! **Read at the nodes.** What tells a crossing from a miss is how far the two spines (the
+//! cylinder's axis, the torus's centre circle) pass each other **where they cross**: two tubes of
+//! one radius touch just where their spines meet. Elsewhere the tubes cross at an angle, and a
+//! tilt only moves the curve they cross in. A direction's rounding is that of its places over the
+//! length it was drawn over, which the pair does not know: the last bend of PF7390's path, 0.8 mm
+//! of rise on a radius of 1046, stood 2e-13 out of square 11000 mm out, which is 2e-10 over its
+//! reach and 1e-14 where the line meets it. So the tilt over the curves' travel along the cylinder
+//! is not asked of the rounding. It is asked to keep within a quarter of the bar, and every point is
+//! charged it.
+//!
+//! The spines cross at two places, `X` of either sign, and each is asked for itself: a rod that meets
+//! a ring's centre circle at one side with a tilt of 1e-9 passes it 2e-8 off at the other, where its
+//! numbers tell the tubes miss. The form is that pair's about the first place only, so the extents
+//! are asked too: where they may hold some of the curves about a place that is told
+//! (`Pair::misses_within`), the pair is the general method's: by the cylinder's length, and by the
+//! torus's turn unless the curves come within the bar of the plane between the two places. A bend is a short arc and its line
+//! ends beside it, so their extents hold one place. Near a touch both places are on one loop, and
+//! both must be open. With parallel axes each node is asked for itself already, and a tilt that may
+//! take the other extreme across its level leaves the pair to the general method.
+//!
 //! # Secant
 //!
 //! With `R - 2 r < |c| < R` and `r_k = r` exactly (the axis a secant of the centre circle, a
@@ -167,7 +213,7 @@
 //!
 //! # The branches
 //!
-//! Each branch is a C1 cubic through points of the closed form (`closed_walk::branch`, each
+//! Each branch is a C1 cubic through points of the closed form (`closed_walk::branches`, each
 //! span within its bulge of the chord), with pcurves through their uv on both surfaces, on
 //! one chord-length parameter. Its certificate is proved span by span, each bound below
 //! grown by the bulge: each pcurve's chord on its surface leaves the 3D chord by at most an eighth of the
@@ -239,6 +285,18 @@ struct Pair<'s> {
     /// What the ideal curve through each touched node misses of the section
     /// ([`Pair::overrun`]).
     missed: [Missed; 2],
+    /// Parallel axes: a node read within the numbers' own rounding though the section may
+    /// stand past the bar from it (module docs, "Numbers that are rounded").
+    rounded: bool,
+    /// Parallel axes: how far the tilt between them takes one off the other's direction over the
+    /// pair's reach (at most a quarter of the bar), where it is more than the forward errors
+    /// hold; else zero. The pair is then
+    /// this module's only at a node, and `rounded`.
+    lean: f64,
+    /// Square axes: whether the numbers leave open that the spines meet where they cross at
+    /// `X > 0`, and at `X < 0` (module docs, "Read at the nodes"); true for a pair whose
+    /// numbers tell it.
+    meets: [bool; 2],
 }
 
 /// Beside a node whose extreme overruns its level: the angle from the node within which the
@@ -357,6 +415,10 @@ enum Form {
         ku: [f64; 2],
         kz: [f64; 2],
         curv: f64,
+        /// How far the numbers stand from the square pair these curves are of, where they tell
+        /// it only to their own rounding (module docs, "Numbers that are rounded"; `h` zero
+        /// then, and the curves claimed of the surfaces alone); else zero.
+        charge: f64,
     },
     /// The axes square, the radii equal exactly, the axis on the torus's plane and square to
     /// its axis exactly, and the cylinder's axis tangent to the torus's centre circle
@@ -374,6 +436,13 @@ enum Form {
         delta: f64,
         cu_err: f64,
         ideal: f64,
+        /// What each point's error is grown by for `ideal`: how far the true curves may stand
+        /// ([`touch_reach`]) within that gap, and within the numbers' rounding only, where the
+        /// curves are claimed of the surfaces alone, how far those may.
+        charge: f64,
+        /// Whether the pair is this one only to its numbers' own rounding (module docs, "Numbers
+        /// that are rounded").
+        read: bool,
     },
 }
 
@@ -467,6 +536,12 @@ fn height_apart((gap, err): (f64, f64), g: f64, least: f64) -> f64 {
     height.min(up(e / ((least + low) * under)))
 }
 
+/// The rounding of the offset `o . u` of a cylinder's axis from a torus's centre along the unit
+/// square to both axes: `o`'s parts, `u`'s and the dot product's. `radii` is the sum of the pair's.
+fn cu_rounding(o: Vec3, radii: f64) -> f64 {
+    up(8.0 * f64::EPSILON * (o.x.abs() + o.y.abs() + o.z.abs() + radii))
+}
+
 /// [`Pair::jet_beside`]'s enclosures over a span.
 #[derive(Clone, Copy, Debug)]
 struct Beside {
@@ -479,8 +554,10 @@ struct Beside {
 impl<'s> Pair<'s> {
     /// The pair as one of this module's forms; `gap` is how far from the exact equalities of
     /// a touching pair its numbers may stand and still be read as one (module docs,
-    /// "Touching"): zero for the exact form alone.
-    fn of(a: &'s Surface, b: &'s Surface, gap: f64) -> Option<Self> {
+    /// "Touching"), and `stored` how far the numbers the two were given in may be rounded
+    /// ([`stored`]), with the bar the curves are to meet (module docs, "Numbers that are
+    /// rounded"): zero and `None` for the exact form alone.
+    fn of(a: &'s Surface, b: &'s Surface, gap: f64, stored: Option<[f64; 2]>) -> Option<Self> {
         let (torus, cyl, ti) = match (a, b) {
             (Surface::Torus(t), Surface::Cylinder(k)) => (t, k, 0),
             (Surface::Cylinder(k), Surface::Torus(t)) => (t, k, 1),
@@ -501,29 +578,36 @@ impl<'s> Pair<'s> {
         let rk = cyl.radius().mm();
         let kappa = (1.0 / small).max(1.0 / (big - small)) + 1.0 / rk;
         // Parallel or square to rounding: a tilt would move the curve off the closed form.
+        // A direction drawn between rounded places leans by their rounding over the length between
+        // them, which the pair does not know: such a tilt may take the axis over the pair's reach
+        // as far as the curves can be charged, and the pair is then read at its nodes alone
+        // (module docs, "Numbers that are rounded").
         let tilt = 8.0 * f64::EPSILON;
-        let form = if zt.cross(zk).length() <= tilt {
+        let reach = [o.x, o.y, o.z, big + small, rk]
+            .iter()
+            .fold(1.0_f64, |m, x| m.max(x.abs()));
+        // how far along the cylinder's axis from its origin the curves go, which a tilt acts over
+        let travel = reach.max(up(o.dot(zk).abs() + big + small));
+        let cu_err = cu_rounding(o, big + small + rk);
+        // what the numbers may stand from the pair they were made to be
+        let (rounding, most) = stored.map_or((0.0, 0.0), |[s, bar]| (up(cu_err + s), 0.25 * bar));
+        let square = |sine: f64| sine <= tilt || up(sine * travel) <= most;
+        let leans = zt.cross(zk).length();
+        let mut sides = [true; 2];
+        let form = if square(leans) {
             Form::Parallel
-        } else if zt.dot(zk).abs() <= tilt {
-            let h = o.dot(zt);
-            let reach = [o.x, o.y, o.z, big + small, rk]
-                .iter()
-                .fold(1.0_f64, |m, x| m.max(x.abs()));
-            if h.abs() > tilt * reach {
-                return None;
-            }
+        } else if square(zt.dot(zk).abs()) {
+            let (h, lean) = (o.dot(zt), zk.dot(zt));
             let u = zt.cross(zk).normalized()?.as_vec();
             let cu = o.dot(u);
-            // `cu`'s rounding: `o`'s parts, the unit `u`'s, and the dot product's
-            let cu_err =
-                up(8.0 * f64::EPSILON * (o.x.abs() + o.y.abs() + o.z.abs() + big + small + rk));
             // The cylinder's axis on a tangent of the centre circle, the radii equal: the
             // tubes touch along a meridian (module docs, "Touching"). Exact only: the curves
             // are the ideal pair's, and a gap would part the circle. The rounded `h` and tilt
             // reading zero proves nothing (PF2817: a pair turned 0.7 rad reads both zero
             // with a true height of -1.4e-16), so [`Proved`] decides in exact arithmetic.
             // Only where the radii alone keep within the gap: no other pair is either.
-            let proved = ((small - rk).abs() <= gap).then(|| Proved::of(ot, ok, zt, zk, big));
+            let proved =
+                ((small - rk).abs() <= gap.max(rounding)).then(|| Proved::of(ot, ok, zt, zk, big));
             let exact = small == rk && proved.is_some_and(|p| p.on_plane);
             // The axis a secant of the centre circle (module docs, "Secant"), off both ends
             // of its range by more than `cu`'s rounding: `R - |c|` above zero and under
@@ -532,13 +616,24 @@ impl<'s> Pair<'s> {
             let secant =
                 dd > cu_err && dd < 2.0 * rk - cu_err && big + cu.abs() > 2.0 * rk + cu_err;
             // How far the numbers stand from those equalities: the radii's difference, the
-            // axis's height off the torus's plane, its tilt out of it over the reach, and
+            // axis's height off the torus's plane, its tilt out of it over the travel, and
             // `R - |c|` (PF2676: a pair made turned, each a rounding off).
             // Each read from its exact value (PF2817): a pair not proved touching stands
             // off by at least the roundings that read zero, so it is never the exact pair.
-            let ideal = proved.map_or(f64::INFINITY, |p| {
-                up((small - rk).abs() + p.h + p.tilt * reach + p.dd)
+            let off = proved.map_or(f64::INFINITY, |p| {
+                up((small - rk).abs() + p.h + p.tilt * travel)
             });
+            let ideal = proved.map_or(f64::INFINITY, |p| up(off + p.dd));
+            // How near the spines pass where they cross, `X = +- sqrt(R^2 - c^2)` along the
+            // cylinder's axis from the torus's centre: what the numbers must leave open for the
+            // pair to be read as the form's (module docs, "Read at the nodes").
+            let along = (dd * (big + cu.abs())).max(0.0).sqrt();
+            let open = [along, -along].map(|x| {
+                let pass = (h + (x - o.dot(zk)) * lean).abs();
+                off <= most && up((small - rk).abs() + pass) <= rounding
+            });
+            // A pair near touching has its two crossings on one loop: both are asked.
+            let meets = open == [true; 2];
             if exact && proved.is_some_and(|p| p.tangent) && cu.abs() == big {
                 Form::Touching {
                     cu,
@@ -547,6 +642,8 @@ impl<'s> Pair<'s> {
                     delta: 0.0,
                     cu_err: 0.0,
                     ideal: 0.0,
+                    charge: 0.0,
+                    read: false,
                 }
             } else if exact && secant {
                 Form::Touching {
@@ -556,6 +653,8 @@ impl<'s> Pair<'s> {
                     delta: dd / (2.0 * rk),
                     cu_err,
                     ideal: 0.0,
+                    charge: 0.0,
+                    read: false,
                 }
             } else if ideal <= gap {
                 // Within the gap of a touch: the touching pair's curves, each point's error
@@ -568,20 +667,60 @@ impl<'s> Pair<'s> {
                     delta: 0.0,
                     cu_err: 0.0,
                     ideal,
+                    charge: touch_reach(small, ideal),
+                    read: false,
                 }
-            } else if cu.is_nan() || big - cu.abs() <= 2.0 * rk.max(small) + cu_err {
+            } else if meets && dd.abs() <= rounding {
+                // A touch as far as the numbers tell (module docs, "Numbers that are rounded").
+                let ideal = up(off + dd.abs() + cu_err);
+                Form::Touching {
+                    cu,
+                    g0: -o.dot(zk),
+                    ku: [xk.dot(u), yk.dot(u)],
+                    delta: 0.0,
+                    cu_err: 0.0,
+                    ideal,
+                    charge: ideal,
+                    read: true,
+                }
+            } else if meets && secant {
+                // A secant pair as far as the numbers tell: PF7390, a bend and the line
+                // before it 1.3e-8 inside its tangent, turned.
+                Form::Touching {
+                    cu,
+                    g0: -o.dot(zk),
+                    ku: [xk.dot(u), yk.dot(u)],
+                    delta: dd / (2.0 * rk),
+                    cu_err,
+                    ideal: off,
+                    charge: off,
+                    read: true,
+                }
+            } else {
+                // Off square by more than the forward errors hold, the pair is this form's only
+                // where its radii are one, so it has nodes, and only where the numbers do not tell
+                // that it misses them: read as square, each point is charged what they stand off.
+                let square = h.abs() <= tilt * reach && lean.abs() <= tilt;
+                let rounded = !square && small == rk && open.contains(&true);
+                if rounded {
+                    sides = open;
+                }
                 // `X` keeps its sign along each piece, and the nodes are real (module docs).
                 // Within the rounding of `cu` of the equality `R - |c| = 2 r_k` the pair is
                 // that equality's, where `X` falls to zero on a piece: its curvature bound
                 // there is unbounded and the steps fall to rounding (row PF2363: 20516's
                 // cylinder with a flat, `R - |c| - 2 r_k` a rounding of `3e-15`, crawled at
                 // steps of `2e-15`)
-                return None;
-            } else {
+                if !(square || rounded)
+                    || cu.is_nan()
+                    || big - cu.abs() <= 2.0 * rk.max(small) + cu_err
+                {
+                    return None;
+                }
                 Form::Square {
                     cu,
                     g0: -o.dot(zk),
-                    h,
+                    h: if rounded { 0.0 } else { h },
                     ku: [xk.dot(u), yk.dot(u)],
                     kz: [xk.dot(zt), yk.dot(zt)],
                     curv: if small == rk {
@@ -589,6 +728,7 @@ impl<'s> Pair<'s> {
                     } else {
                         f64::INFINITY
                     },
+                    charge: if rounded { off } else { 0.0 },
                 }
             }
         } else {
@@ -623,6 +763,9 @@ impl<'s> Pair<'s> {
                 touched: [false; 2],
                 gaps: Gaps::default(),
                 missed: [Missed::default(); 2],
+                rounded: false,
+                lean: 0.0,
+                meets: sides,
             });
         }
         let c = [o.dot(xt), o.dot(yt)];
@@ -659,42 +802,156 @@ impl<'s> Pair<'s> {
             touched: [false; 2],
             gaps,
             missed: [Missed::default(); 2],
+            rounded: false,
+            lean: if leans <= tilt {
+                0.0
+            } else {
+                up(leans * travel)
+            },
+            meets: sides,
         })
     }
 
     /// [`Pair::of`] with the gap `gap` gives for the torus's tube radius.
-    fn of_within(a: &'s Surface, b: &'s Surface, gap: impl Fn(f64) -> f64) -> Option<Self> {
+    fn of_within(
+        a: &'s Surface,
+        b: &'s Surface,
+        gap: impl Fn(f64) -> f64,
+        stored: [f64; 2],
+    ) -> Option<Self> {
         let small = match (a, b) {
             (Surface::Torus(t), _) | (_, Surface::Torus(t)) => t.minor().mm(),
             _ => return None,
         };
-        Self::of(a, b, gap(small))
+        Self::of(a, b, gap(small), Some(stored))
     }
 
     fn d(&self) -> f64 {
         fmath::hypot(self.c[0], self.c[1])
     }
 
+    /// Whether the pair is its form's only to its numbers' own rounding (module docs, "Numbers
+    /// that are rounded").
+    fn is_read(&self) -> bool {
+        match self.form {
+            Form::Parallel => self.rounded,
+            Form::Square { charge, .. } => charge > 0.0,
+            Form::Touching { read, .. } => read,
+        }
+    }
+
+    /// How far the form's curve between two points of a pair so read stands from either surface
+    /// at most.
+    fn stands_off(&self, a: &Pt, b: &Pt) -> f64 {
+        match self.form {
+            // it is monotone with `rho`: its most is at an end
+            Form::Parallel => self.off_torus_at(a).max(self.off_torus_at(b)),
+            Form::Square { charge, .. } | Form::Touching { charge, .. } => charge,
+        }
+    }
+
+    /// Whether the extents (the torus's, the cylinder's) may hold some of the curves about a
+    /// crossing of the spines that the numbers tell the tubes miss each other at (module docs,
+    /// "Read at the nodes"): the form is not the pair's there. Those curves keep to `X` of that
+    /// crossing's sign, from `sqrt((R - |c|)(R - |c| - 2 r))` to `R + r`, and to `Y` within `r` of
+    /// `c`; the box of that, `pad` wider, is asked of the cylinder's length and of the torus's turn.
+    ///
+    /// Where the box reaches `X = 0` (`R - |c|` a hair over `2 r`) the curves about it may turn to
+    /// either side of the torus, so its turn keeps nothing out and the length alone is asked.
+    fn misses_within(&self, ext: [&Extent2d; 2], pad: f64) -> bool {
+        let Form::Square { cu, g0, .. } = self.form else {
+            return false;
+        };
+        // the least the numbers leave `R - |c|`
+        let least = self.big - cu.abs() - self.cu_rounding();
+        let near = (least * (least - 2.0 * self.rk)).max(0.0).sqrt() - pad;
+        let far = self.big + self.small + pad;
+        let wide = self.rk + pad;
+        let Some(u) = self.zt.cross(self.zk).normalized() else {
+            return true;
+        };
+        let u = u.as_vec();
+        let [turn, long] = ext;
+        [1.0, -1.0]
+            .into_iter()
+            .zip(self.meets)
+            .filter(|&(_, open)| !open)
+            .any(|(sign, _)| {
+                let v = [near, far].map(|x| self.cyl.from_step(Point2::new(0.0, sign * x + g0)).y);
+                if v[0].min(v[1]) > long.y_max() || v[0].max(v[1]) < long.y_min() {
+                    return false;
+                }
+                if near.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+                    return true;
+                }
+                // The torus's `u` of a direction from its centre: no centre is added, whose
+                // rounding a small `X` would magnify.
+                let turn_of = |l: Vec3| {
+                    let t = fmath::atan2(l.dot(self.yt), l.dot(self.xt));
+                    self.torus.from_step(Point2::new(t, 0.0)).x
+                };
+                // The angle about the torus's axis is monotone in `Y`, and in `X` on each side of
+                // `Y = 0`, so the box's ends of it are at its corners. Each is within a quarter
+                // turn of the spine's own direction, and is unwrapped about that.
+                let mid = turn_of(self.zk * sign);
+                let ends = [(cu - wide, true), (cu + wide, false)].map(|(y, low)| {
+                    let x = if (y < 0.0) == low { near } else { far };
+                    mid + wrap(turn_of(u * y + self.zk * (sign * x)) - mid, 1.0)
+                });
+                // a few units of each angle, each axis's products and the extent's own turns
+                let room = 32.0 * f64::EPSILON * (1.0 + turn.x_min().abs().max(turn.x_max().abs()));
+                let lo = ends[0].min(ends[1]) - room;
+                let hi = ends[0].max(ends[1]) + room;
+                let turns = (turn.x_max() - lo).floor();
+                hi + turns >= turn.x_min()
+            })
+    }
+
+    /// The rounding of `cu`, the cylinder's axis's offset ([`cu_rounding`]).
+    fn cu_rounding(&self) -> f64 {
+        cu_rounding(self.ok - self.ot, self.big + self.small + self.rk)
+    }
+
+    /// Parallel axes: whether the numbers tell on which side of its level each extreme stands
+    /// that is no node (`touched`): a tilt may take it across one no further off than that.
+    fn sides_told(&self, touched: [bool; 2]) -> bool {
+        self.gaps
+            .over
+            .into_iter()
+            .zip(touched)
+            .all(|(past, touched)| touched || self.lean == 0.0 || past.abs() > self.lean)
+    }
+
     /// The closed form at the cylinder's angle `t`, on the curve `way`.
     fn at(&self, t: f64, way: Way) -> Pt {
         if let Form::Square {
-            cu, g0, h, ku, kz, ..
+            cu,
+            g0,
+            h,
+            ku,
+            kz,
+            charge,
+            ..
         } = self.form
         {
-            return self.at_square(t, way, [cu, g0, h], ku, kz);
+            let mut q = self.at_square(t, way, [cu, g0, h], ku, kz, charge > 0.0);
+            if charge > 0.0 {
+                q.fe = up(q.fe + charge);
+            }
+            return q;
         }
         if let Form::Touching {
             cu,
             g0,
             delta,
             cu_err,
-            ideal,
+            charge,
             ..
         } = self.form
         {
             let mut q = self.at_touching(t, way, cu, g0, [delta, cu_err]);
-            if ideal > 0.0 {
-                q.fe = up(q.fe + touch_reach(self.small, ideal));
+            if charge > 0.0 {
+                q.fe = up(q.fe + charge);
             }
             return q;
         }
@@ -794,6 +1051,32 @@ impl<'s> Pair<'s> {
         let [outer, inner] = self.gaps.over;
         let past = if top { outer } else { inner };
         past.abs() <= tol && up(self.node_height(top) + self.node_reach(top)) <= 0.75 * bar
+    }
+
+    /// Whether the extreme `top` stands from its level by no more than the numbers' own
+    /// rounding, `stored` that of the numbers the pair was given in: a node as far as they
+    /// tell (module docs, "Numbers that are rounded").
+    fn is_rounded_node(&self, top: bool, stored: f64) -> bool {
+        let [outer, inner] = self.gaps.over;
+        let past = if top { outer } else { inner };
+        let far = self.d() + self.big + self.small + self.rk;
+        past.abs() <= up(8.0 * f64::EPSILON * far + stored)
+    }
+
+    /// How far the ideal curve beside the touched node `top` stands from the torus at most
+    /// where it is `j` (it lies on the cylinder): `(rho - R)^2 + w^2` is `r^2` but for the
+    /// gap's `|g| G`, so the distance is within `|g| G / r`.
+    fn off_torus(&self, j: &Beside, top: bool) -> f64 {
+        let (gap, err) = self.gap(top);
+        up((gap.abs() + err) * j.g / self.small * (1.0 + 4.0 * f64::EPSILON) + self.lean)
+    }
+
+    /// [`Pair::off_torus`] at the vertex `a`: its tilt alone where it is not beside a node.
+    fn off_torus_at(&self, a: &Pt) -> f64 {
+        self.beside(a.t).map_or(self.lean, |top| {
+            self.jet_beside(Ivl::from(wrap(a.t - self.beta, TAU)), top)
+                .map_or(f64::INFINITY, |j| self.off_torus(&j, top))
+        })
     }
 
     /// The most the ideal curve over the span from `a` to `b` misses of the section past a
@@ -967,8 +1250,19 @@ impl<'s> Pair<'s> {
     }
 
     /// [`Pair::at`] with the axes square (module docs): `o` is `[cu, g0, h]` of
-    /// [`Form::Square`].
-    fn at_square(&self, t: f64, way: Way, o: [f64; 3], ku: [f64; 2], kz: [f64; 2]) -> Pt {
+    /// [`Form::Square`]. `read`: the pair is read as the square one of equal radii, so `rho - R` is
+    /// `+- r cos tau` itself, which keeps its digits at a node. (Of the pair's own numbers it is
+    /// the root of `r^2 - Z^2`, which loses half of them there: `X` is bounded to 5.7e-6 for a
+    /// tube of 31 on a bend of 1046, past the bar, PF7390.)
+    fn at_square(
+        &self,
+        t: f64,
+        way: Way,
+        o: [f64; 3],
+        ku: [f64; 2],
+        kz: [f64; 2],
+        read: bool,
+    ) -> Pt {
         let [cu, g0, h] = o;
         let (big, small, rk) = (self.big, self.small, self.rk);
         let (st, ct) = fmath::sin_cos(t);
@@ -977,7 +1271,11 @@ impl<'s> Pair<'s> {
         let y = cu + rk * eu;
         let z = h + rk * ez;
         // `rho - R`: the root on its piece's sign, nothing at a node
-        let rr = ((small - z) * (small + z)).max(0.0).sqrt();
+        let rr = if read {
+            rk * eu.abs()
+        } else {
+            ((small - z) * (small + z)).max(0.0).sqrt()
+        };
         let off = way.s * rr;
         let rho = big + off;
         let ff = (rho - y) * (rho + y);
@@ -994,7 +1292,9 @@ impl<'s> Pair<'s> {
         let e_y = 4.0 * eps * (cu.abs() + rk);
         let e_z = 4.0 * eps * (h.abs() + rk);
         let dq = up(2.0 * (small + z.abs()) * e_z + e_z * e_z + 2.0 * eps * small * small);
-        let e_rr = if rr == 0.0 {
+        let e_rr = if read {
+            4.0 * eps * rk
+        } else if rr == 0.0 {
             dq.sqrt()
         } else {
             dq.sqrt().min(dq / rr)
@@ -1410,12 +1710,25 @@ impl Walk for Ctx<'_> {
     // on every curve: its true curves are two loops that avoid the nodes, which the circle
     // and the crossing loop only stand within the reach of, so no point of either is a
     // crossing (wt-review-1: points beside the nodes with no intersection within their
-    // bound); each is within its bound of both surfaces.
+    // bound); each is within its bound of both surfaces. A pair read so to its numbers' own
+    // rounding is a crossing wherever its spans prove one ([`Walk::told`]).
     fn contact(&self, vs: &[RunPt]) -> bool {
         match self.p.form {
-            Form::Touching { ideal, .. } if ideal > 0.0 => true,
+            Form::Touching { ideal, read, .. } if ideal > 0.0 && !read => true,
             Form::Touching { delta, .. } => delta == 0.0 && vs.iter().all(|v| v.pt.way.s == 0.0),
-            _ => false,
+            Form::Parallel | Form::Square { .. } => false,
+        }
+    }
+
+    fn told(&self) -> bool {
+        !self.p.is_read()
+    }
+
+    fn read_across(&self) -> f64 {
+        match self.p.form {
+            Form::Parallel => self.p.lean,
+            Form::Square { charge, .. } => charge,
+            Form::Touching { ideal, .. } => ideal,
         }
     }
 
@@ -1454,6 +1767,7 @@ impl Walk for Ctx<'_> {
                 to = up(on[1] + eps / m);
             }
         }
+        let mut cross = to;
         for (n, reach) in self.nodes.iter().zip(&self.node_reach) {
             let r = (a.p - n.p).length().max((b.p - n.p).length());
             to = to.min(up(2.0 * on[1] + r + n.fe + reach));
@@ -1480,7 +1794,11 @@ impl Walk for Ctx<'_> {
         {
             let dt = wrap(b.t - a.t, TAU).abs();
             let chord = 0.125 * (self.p.rk + j.w2) * dt * dt;
-            let truth = self.p.parted(&j, top).max(self.p.missed_over(a.t, b.t));
+            let truth = if self.p.rounded {
+                self.p.off_torus(&j, top)
+            } else {
+                self.p.parted(&j, top).max(self.p.missed_over(a.t, b.t))
+            };
             to = to.min(up(on[1] + chord + a.fe.max(b.fe) + truth));
         }
         // On one stretch `rho` is monotone, so where it stays on one side of `R` the height
@@ -1492,10 +1810,31 @@ impl Walk for Ctx<'_> {
             let missed = self.p.missed_over(a.t, b.t);
             let least = up(on[1] + (b.w - a.w).abs() + a.fe + b.fe + missed);
             if least < to {
-                to = to.min(up(least + self.p.parted_at(a) + self.p.parted_at(b)));
+                let apart = if self.p.rounded {
+                    // `G` is monotone with `rho`: its most is at an end
+                    self.p.off_torus_at(a).max(self.p.off_torus_at(b))
+                } else {
+                    self.p.parted_at(a) + self.p.parted_at(b)
+                };
+                to = to.min(up(least + apart));
             }
         }
-        Bounds { on, to }
+        // Of a pair read as its form's to rounding, the bounds above but the sine's are to the
+        // form's curve, whose points stand within `d` of both surfaces: a crossing of the two is
+        // within `2 d / m` of each, `m` the least sine about it (module docs, "Crossings of a pair
+        // so read").
+        if self.p.is_read() {
+            let d = self.p.stands_off(a, b);
+            if s0 > 0.0 {
+                let m = s0 - self.p.kappa * (len + to + 4.0 * d / s0);
+                if m >= 0.5 * s0 {
+                    cross = cross.min(up(to + 2.0 * d / m));
+                }
+            }
+        } else {
+            cross = to;
+        }
+        Bounds { on, to, cross }
     }
 }
 
@@ -1517,31 +1856,35 @@ impl Ctx<'_> {
 
 /// Where a ring torus and a cylinder on parallel or square axes meet within the extents (module
 /// docs); `None` for any other pair, or where the closed form cannot meet `bar` (the
-/// general method answers then).
+/// general method answers then). `stored` is the rounding of the numbers the pair was given
+/// in ([`stored`]), before any move into a frame of its own.
 pub(super) fn closed(
     a: &Surface,
     ae: &Extent2d,
     b: &Surface,
     be: &Extent2d,
-    tol: f64,
+    (tol, stored): (f64, f64),
     bar: f64,
 ) -> Result<Option<Traced>, SsiError> {
     // A touch within this gap of its level (a node of parallel axes: [`Pair::is_node`]) puts
     // the curve within a quarter of the bar of the node (`sqrt((2 r + gap) gap)`); a wider one
     // is two curves the steps resolve.
     let gap = |small: f64| tol.min(bar * bar / (32.0 * small));
-    let Some(mut p) = Pair::of_within(a, b, gap) else {
+    let Some(mut p) = Pair::of_within(a, b, gap, [stored, bar]) else {
         return Ok(None);
     };
     if p.form == Form::Parallel && p.d() <= tol {
         return Ok(None);
     }
     let ext = if p.ti == 0 { [ae, be] } else { [be, ae] };
+    if p.misses_within(ext, bar) {
+        return Ok(None);
+    }
     let gap = gap(p.small);
     let (cuts, node_specs, touch_gaps) = match p.form {
         Form::Parallel => {
-            let Ok((loops, node_gaps, touch_gaps)) = walks(&p, gap, |top| p.is_node(top, tol, bar))
-            else {
+            let node = |top| p.is_node(top, tol, bar) || p.is_rounded_node(top, stored);
+            let Ok((loops, node_gaps, touch_gaps)) = walks(&p, gap, node) else {
                 return Ok(None);
             };
             let node_ds: Vec<f64> = node_gaps.iter().map(|n| n.0).collect();
@@ -1565,8 +1908,14 @@ pub(super) fn closed(
     if p.form == Form::Parallel {
         p.touched = [0.0, PI].map(|e| node_specs.iter().any(|n| n.0 == p.beta + e));
         let [top, bottom] = p.touched;
+        if (p.lean > 0.0 && !(top || bottom)) || !p.sides_told(p.touched) {
+            return Ok(None);
+        }
+        p.rounded = p.lean > 0.0
+            || (top && !p.is_node(true, tol, bar))
+            || (bottom && !p.is_node(false, tol, bar));
         let missed = |touched: bool, top: bool| {
-            if touched {
+            if touched && !p.rounded {
                 p.overrun(top)
             } else {
                 Some(Missed::default())
@@ -1585,8 +1934,12 @@ pub(super) fn closed(
         .iter()
         .map(|&(t, way, g)| {
             let mut q = p.at(t, way);
-            let reach = p.beside(t).map_or(0.0, |top| p.node_reach(top));
-            q.fe = up(q.fe + touch_reach(p.small, g).max(reach));
+            q.fe = if p.rounded {
+                up(q.fe + g + p.lean)
+            } else {
+                let reach = p.beside(t).map_or(0.0, |top| p.node_reach(top));
+                up(q.fe + touch_reach(p.small, g).max(reach))
+            };
             q
         })
         .collect();
@@ -1595,8 +1948,8 @@ pub(super) fn closed(
     let node_reach: Vec<f64> = node_specs
         .iter()
         .map(|&(t, _, _)| match p.beside(t) {
-            Some(top) => p.node_reach(top),
-            None => 0.0,
+            Some(top) if !p.rounded => p.node_reach(top),
+            _ => 0.0,
         })
         .collect();
     let cx = Ctx {
@@ -1611,6 +1964,20 @@ pub(super) fn closed(
         .map(|&(dl, _)| p.at(p.beta + dl, Way::side(0.0)))
         .collect();
     traced(&cx, cuts, &node_pts, &touches, ext, [a, b])
+}
+
+/// How far the places of `a` and `b` may be rounded in the numbers they are given in: a place
+/// drawn, turned and moved is a few sums of numbers its own size, each a half unit in the last
+/// place of it (four units taken for the two places together). Asked of the surfaces as given:
+/// a move into a frame of the pair's own is exact, and leaves the rounding in while the
+/// numbers that show it go.
+pub(super) fn stored(a: &Surface, b: &Surface) -> f64 {
+    let size = |s: &Surface| match s {
+        Surface::Torus(t) => t.frame().origin().to_vec().length(),
+        Surface::Cylinder(c) => c.frame().origin().to_vec().length(),
+        _ => 0.0,
+    };
+    up(4.0 * f64::EPSILON * (size(a) + size(b)))
 }
 
 /// How far a curve within `g` of a touch of tubes of radius `r` stands from the node or the
@@ -1750,7 +2117,7 @@ pub struct TouchingLoop {
 /// "Touching": the equalities exact); `None` for any other pair.
 #[must_use]
 pub fn touching_loop(a: &Surface, b: &Surface) -> Option<TouchingLoop> {
-    let p = Pair::of(a, b, 0.0)?;
+    let p = Pair::of(a, b, 0.0, None)?;
     let Form::Touching { cu, delta, .. } = p.form else {
         return None;
     };
@@ -1773,10 +2140,27 @@ pub fn touching_loop(a: &Surface, b: &Surface) -> Option<TouchingLoop> {
 /// answers first there and the closed form only where it refuses (80 BL15s-perf as built).
 ///
 /// Parallel axes whose circle comes within `tol`, how far a fitted curve may stand from the
-/// true one, of a level without touching
-/// it are the closed form's too ([`near_level`], row PF7795).
-pub(super) fn tangent(a: &Surface, b: &Surface, tol: f64, bar: f64) -> Option<bool> {
-    let p = Pair::of_within(a, b, |small| tol.min(bar * bar / (32.0 * small)))?;
+/// true one, of a level without touching it are the closed form's too ([`near_level`], row PF7795).
+///
+/// The extents are asked only of a pair read as the form's at one of its crossings and not at the
+/// other ([`Pair::misses_within`]): the form answers what lies about the first.
+pub(super) fn tangent(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    (tol, stored): (f64, f64),
+    bar: f64,
+) -> Option<bool> {
+    let p = Pair::of_within(
+        a,
+        b,
+        |small| tol.min(bar * bar / (32.0 * small)),
+        [stored, bar],
+    )?;
+    if p.misses_within(if p.ti == 0 { [ae, be] } else { [be, ae] }, bar) {
+        return None;
+    }
     let gap = tol.min(bar * bar / (32.0 * p.small));
     match p.form {
         // square axes: the closed form only where the radii meet in nodes
@@ -1788,7 +2172,14 @@ pub(super) fn tangent(a: &Surface, b: &Surface, tol: f64, bar: f64) -> Option<bo
     if p.d() <= tol {
         return None;
     }
-    let (_, nodes, touches) = walks(&p, gap, |top| p.is_node(top, tol, bar)).ok()?;
+    let (_, nodes, touches) = {
+        let node = |top| p.is_node(top, tol, bar) || p.is_rounded_node(top, stored);
+        walks(&p, gap, node).ok()?
+    };
+    let touched = [0.0, PI].map(|e| nodes.iter().any(|n| n.0 == e));
+    if (p.lean > 0.0 && nodes.is_empty()) || !p.sides_told(touched) {
+        return None;
+    }
     Some(!nodes.is_empty() || !touches.is_empty() || near_level(&p, tol))
 }
 
@@ -1848,7 +2239,7 @@ mod tests {
             .unwrap();
             let post = Cylinder::new(frame, Length::from_mm(rk), Sense::Forward).unwrap();
             let (a, b) = (Surface::Torus(torus), Surface::Cylinder(post));
-            let pair = Pair::of(&a, &b, 0.0).unwrap();
+            let pair = Pair::of(&a, &b, 0.0, None).unwrap();
             // the exact gap, `(R + r)^2 - (d + rk)^2` with the sum's excess `2^-46`
             let excess = past * fmath::powi(2.0, -46);
             let gap = -excess * (22.0 + excess);

@@ -328,3 +328,19 @@ fn the_tilted_noses_are_their_profiles() {
         assert!((b - drafted_want).abs() < 1e-5, "drafted {r2}: {b}");
     }
 }
+
+/// The tilted nose as a net is never closed on the nose carried on past the wall (rows PF7530 and
+/// PF6136): the side edge between nose and wall is straight, so the nose has one tangent plane along
+/// it and the end belongs there. Refused until that end is built, and then the intended body.
+#[test]
+fn the_tilted_nose_as_a_net_does_not_end_on_the_nose_carried_on() {
+    for (r2, _, want) in INTENDED_TILTED.into_iter().take(2) {
+        let m = sample(&[
+            ("nose", text("drafted")),
+            ("nurbs", text("on")),
+            ("fillet2_r", Value::Num(r2)),
+        ]);
+        let ends = m.volume.is_none_or(|(v, _)| (v - want).abs() < 1e-4);
+        assert!(ends, "{r2}: {m:?}");
+    }
+}

@@ -287,15 +287,29 @@ fn weight_kinks(column: &[&NurbsCurve<3>]) -> Vec<Vec<usize>> {
             })
         })
     };
-    kinks
-        .iter()
-        .map(|own| {
-            own.iter()
-                .filter(|&&(_, u, jump)| !shared(u, jump))
-                .map(|&(j, ..)| j)
-                .collect()
-        })
-        .collect()
+    // perf: every section is read once a kink that is not the one before's to the bit: a sweep's
+    // sections are one curve moved, whose kinks are all the first one's, and asking at each of
+    // them was sections squared (PF6801).
+    let mut asked: Vec<(f64, f64, bool)> = Vec::new();
+    let mut out = Vec::with_capacity(kinks.len());
+    for own in &kinks {
+        let mut alone = Vec::new();
+        for (i, &(j, u, jump)) in own.iter().enumerate() {
+            let by_all = match asked.get(i) {
+                Some(&(v, k, by_all)) if v == u && k == jump => by_all,
+                _ => shared(u, jump),
+            };
+            match asked.get_mut(i) {
+                Some(last) => *last = (u, jump, by_all),
+                None => asked.push((u, jump, by_all)),
+            }
+            if !by_all {
+                alone.push(j);
+            }
+        }
+        out.push(alone);
+    }
+    out
 }
 
 /// The run that could not be treated.

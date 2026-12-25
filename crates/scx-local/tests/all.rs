@@ -3,9 +3,12 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod blend;
+mod charted_wall_cap;
+mod chord_moved;
 mod common;
 mod defeature;
 mod delete;
+mod delete_across_seam;
 mod delete_cross_bore;
 mod delete_crossed_spoke;
 mod delete_gaps;
@@ -14,6 +17,7 @@ mod delete_hole_by_rim;
 mod delete_off_a_cube;
 mod delete_reach;
 mod delete_rim;
+mod delete_tip_beside;
 mod dome;
 mod draft;
 mod draft_roof;
@@ -30,6 +34,7 @@ mod local_events;
 mod mate;
 mod move_drilled_twin;
 mod move_faces;
+mod moved_beside;
 mod net_check;
 mod net_edit;
 mod net_edit_plane;

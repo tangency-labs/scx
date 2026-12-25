@@ -276,6 +276,7 @@ pub(super) fn across(
         v_at: 0.0,
         off: 0.0,
         swapped: false,
+        net: None,
     };
     meet(&sweep, plane, pe, tol, order)
 }
@@ -299,6 +300,50 @@ pub(super) fn ruled(
     tol: f64,
     order: Order,
 ) -> Option<Intersection> {
+    ruled_by(n, se, |sweep| meet(sweep, plane, pe, tol, order))
+}
+
+/// Where the net `n`, read as the extrusion it is ([`ruled`]), comes to a plane along its sweep
+/// within `tol` on rulings the extents may keep: those rulings, whatever is there not decided.
+pub(super) fn may_meet(
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    plane: &Plane,
+    pe: &Extent2d,
+    tol: f64,
+) -> Vec<[Point3; 2]> {
+    ruled_within(n, se, tol, |sweep| {
+        parallel::along(sweep, plane).then(|| parallel::may_meet(sweep, plane, pe, tol))
+    })
+    .unwrap_or_default()
+}
+
+/// Whether the net `n` is an extrusion ([`ruled`]) along the plane: what [`ruled`] leaves open there it
+/// does not prove, and no other closed form of the same rulings is asked (PF7402).
+pub(super) fn is_along(n: &NurbsSurface<3>, se: &Extent2d, plane: &Plane, tol: f64) -> bool {
+    ruled_within(n, se, tol, |sweep| Some(parallel::along(sweep, plane))).unwrap_or(false)
+}
+
+/// [`ruled_by`] where the net is within `tol` of the extrusion, as [`ruled`]'s sections need it to be:
+/// farther off, what the extrusion's rulings do says nothing of the net (a sheet whose far row is
+/// lifted 1 mm more than its near one has its own reading 1 mm off).
+fn ruled_within<T>(
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    tol: f64,
+    f: impl FnOnce(&Sweep<'_>) -> Option<T>,
+) -> Option<T> {
+    ruled_by(n, se, |sweep| {
+        (sweep.off <= tol).then(|| f(sweep)).flatten()
+    })
+}
+
+/// `f` of the extrusion the net `n` is over `se` ([`ruled`]), `None` where it is not one.
+fn ruled_by<T>(
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    f: impl FnOnce(&Sweep<'_>) -> Option<T>,
+) -> Option<T> {
     let (gen_axis, sweep_axis, swapped) = if n.degree(ParamAxis::V) == 1 {
         (ParamAxis::U, ParamAxis::V, false)
     } else if n.degree(ParamAxis::U) == 1 {
@@ -327,7 +372,13 @@ pub(super) fn ruled(
             Some(w) => Some(*w.get(r, c)?),
             None => None,
         };
-        Some((*n.points().get(r, c)?, w))
+        // where the net is evaluated: its stored numerators over the weight, which its control point
+        // need not be to the last bit (PF6749)
+        let p = match (n.weighted_points(), w) {
+            (Some(net), Some(w)) => net.get(r, c)?.map(|x| x / w),
+            _ => *n.points().get(r, c)?,
+        };
+        Some((p, w))
     };
     let (first, _) = at(0, 0)?;
     let (last, _) = at(0, cols - 1)?;
@@ -371,7 +422,22 @@ pub(super) fn ruled(
     let ([l0, l1, l2], [h0, h1, h2]) = (lows, highs);
     let diam = Vec3::new(h0 - l0, h1 - l1, h2 - l2).length() + off;
     off += 2.0 * drift / (1.0 - drift) * diam;
-    let c = NurbsCurve::new(n.knot_vector(gen_axis).clone(), bottom, weights).ok()?;
+    // The first row from the same numerators, which `w P` taken again need not give.
+    let knots = n.knot_vector(gen_axis).clone();
+    let c = match (weights, n.weighted_points()) {
+        (Some(weights), Some(net)) => {
+            let row = |i: usize| {
+                if swapped {
+                    net.get(0, i)
+                } else {
+                    net.get(i, 0)
+                }
+            };
+            let row = (0..count).map(|i| row(i).copied()).collect::<Option<_>>()?;
+            NurbsCurve::from_homogeneous(knots, row, weights).ok()?
+        }
+        _ => NurbsCurve::new(knots, bottom, None).ok()?,
+    };
     let (us, vs) = ([se.min().x, se.max().x], [se.min().y, se.max().y]);
     let (u, v) = if swapped { (vs, us) } else { (us, vs) };
     let sweep = Sweep {
@@ -382,8 +448,9 @@ pub(super) fn ruled(
         v_at: lo,
         off,
         swapped,
+        net: Some(n),
     };
-    meet(&sweep, plane, pe, tol, order)
+    f(&sweep)
 }
 
 /// A NURBS generator swept along a vector: `S = G(u) + v along` over `u` and `v`, within
@@ -398,6 +465,8 @@ struct Sweep<'a> {
     v_at: f64,
     off: f64,
     swapped: bool,
+    /// The net the sweep was read from.
+    net: Option<&'a NurbsSurface<3>>,
 }
 
 /// The section of `sweep` by `plane` over `pe`: [`parallel::parallel`] where the sweep runs
@@ -728,7 +797,8 @@ fn dedup(mut poly: Vec<Point2>) -> Vec<Point2> {
     poly
 }
 
-mod parallel;
+pub(super) mod near;
+pub(super) mod parallel;
 
 #[cfg(test)]
 mod tests;

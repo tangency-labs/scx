@@ -1,0 +1,2 @@
+fillets/t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall unsupported #1 blend_dropping geom_joint_past_rail rig=fail
+fillets/t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1 blend_dropping unsupported geom_joint_past_rail pin=built

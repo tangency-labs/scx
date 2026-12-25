@@ -20,7 +20,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{RelAccuracy, volume, volume_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Basis;
 use scx_num::fmath;
@@ -768,5 +768,34 @@ fn the_still_ball_clears_a_smaller_round_at_the_other_end() {
         let report =
             scx_check::check(b, &mut scx_brep::op::PlainCx::new().cx(&doc), Scope::Full).unwrap();
         assert!(report.is_clean(), "{report:?}");
+    }
+}
+
+/// Row `PF8010`: the hollow wall's corner with its front edge rounded 2 first, then the end curve
+/// and the upright at a size just under it, the arc left sharp. The ball turns on 2 less its
+/// radius about the first round's axis: the band's net is proved, so the solid's volume has a
+/// sign, and it is the corner's. The volumes are a column integral made with no kernel: the part
+/// less what the ball leaves outside it, run on along the arc to the end curve's end, good to 1e-3.
+#[test]
+fn a_ball_just_under_the_first_round_leaves_a_proved_solid() {
+    let (wall, first) = (Wall::Hollow, First::Front);
+    let one = round(&wall.part(), &[wall.edge(first)], 2.0).unwrap();
+    let [_, m, b] = chain(wall, first, 2.0);
+    for (r, want) in [(1.85, 1592.4975), (1.9, 1592.1976)] {
+        let got = round(&one, &[m, b], r).unwrap_or_else(|e| panic!("{r}: {e}"));
+        crate::sc::b3::full_clean(&got, &format!("{r}"));
+        assert_eq!(got.faces().count(), 11, "{r}");
+        for shell in got.shells() {
+            volume_sign(
+                &got,
+                shell.id(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        }
+        let v = mass(&got);
+        assert!((v - want).abs() < 2e-3, "{r}: {v} against {want}");
     }
 }

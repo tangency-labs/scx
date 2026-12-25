@@ -1247,7 +1247,7 @@ fn face_need(surface: &Surface, spec: &TessSpec) -> Result<f64, SurfaceKind> {
     };
     let rho = 1.0 / kappa;
     let chord = chord_side(rho, spec);
-    // The angle where the face's tightest radius sags above its floor (the pin's rule).
+    // The turning bound at the face's tightest radius.
     Ok(spec.angle_at(rho).map_or(chord, |a| chord.min(a / kappa)))
 }
 
@@ -1279,7 +1279,7 @@ struct Need {
     edges: Proofs,
     chord: f64,
     angle: Option<f64>,
-    /// The sag below which `angle` does not bind a conic ([`TessSpec::angle_floor`]); `0.0`
+    /// The sag no segment is divided under for `angle` ([`TessSpec::angle_floor`]); `0.0`
     /// for none. A NURBS edge keeps `angle` everywhere.
     floor: f64,
     edge_length: Option<f64>,
@@ -1378,8 +1378,8 @@ fn conic(a: f64, ratio: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, Curv
     if need.chord < 2.0 * a {
         step = step.min(4.0 * asin(sqrt(need.chord / (2.0 * a))));
     }
-    // The bluntest radius, `a² / b`, sags the most over a turn: the angle binds where it
-    // sags above the floor.
+    // The bluntest radius, `a² / b`, sags the most over a turn: the floor widens the bound the
+    // least there.
     if let Some(angle) = crate::spec::turn_at(need.angle, need.floor, a / ratio) {
         step = step.min(angle * ratio);
     }
@@ -1502,7 +1502,7 @@ fn open_cuts(open: Open, lo: f64, hi: f64) -> Vec<f64> {
 
 /// A parabola or hyperbola over `[lo, hi]`, in closed form: cut by [`open_cuts`], each piece
 /// stepped evenly so that no segment turns more than a quarter or than the spec's angle
-/// where it sags above the floor, none is longer than the length bounds, and a chord over a
+/// ([`TessSpec::angle_floor`] widening it), none is longer than the length bounds, and a chord over a
 /// step `s` stays within `M2 s² / 8` of the arc each way ([`open_bounds`]): the remainder of
 /// linear interpolation across the chord, `C''` weighted by a kernel of mass `s² / 8` at
 /// most. Turning less than a quarter, the arc is a graph over its chord, so that distance

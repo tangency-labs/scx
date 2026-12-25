@@ -158,8 +158,8 @@ pub struct SweepFaces {
     /// profile's outer loop and loop `1 + k` hole `k`, each segment at its index as given to
     /// [`Region::new`], whichever way the region turned the loop. A sweep with a twist or
     /// an end scale, rails or a helix piece has one entry for the whole path: each wall runs
-    /// its length (a circle a rail stretches is cut in halves, its wall [`Wall::Split`] with
-    /// `before` the half from its seam). A segment
+    /// its length, and pieces that surely run on as one curve all name their one wall (PF7381).
+    /// A segment
     /// lying on an arc piece's axis sweeps no face there: [`Wall::OnAxis`]. An arc or circle
     /// of the outer loop touching an arc piece's axis inside itself is split at the touch
     /// along every piece: [`Wall::Split`] (a circle's `before` part from the touch, a third

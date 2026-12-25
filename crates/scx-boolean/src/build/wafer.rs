@@ -35,7 +35,7 @@ use scx_brep::{
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Reads, Recorded};
+use scx_num::cert::{Basis, Debts, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
@@ -488,9 +488,14 @@ fn close_one(
         return Ok(None);
     };
     let mut geom = EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends);
+    // What the tracing owes, a node's arm that was read among it, the edge owes: its certificate
+    // says how near the crossing it is, not that it is the branch there (row PF8202).
+    let owes = traced.debts().fold(Debts::default(), |all, owed| {
+        all.with(Debts::of(Basis::Sampled { owed }))
+    });
     geom.accuracy = Some(Arc::new(Recorded {
         acc,
-        basis: Basis::Certified(cb.cert(Reads::NONE)),
+        basis: (owes.basis()).unwrap_or_else(|| Basis::Certified(cb.cert(Reads::NONE))),
     }));
     let c = m.draft.add_edge(geom).map_err(|_| defect())?;
     // Its origins, as a section's: the operand faces of `F1` and `D`, `a`'s as a face of

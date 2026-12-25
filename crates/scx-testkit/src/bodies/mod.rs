@@ -30,9 +30,11 @@ mod curved;
 mod loose;
 pub mod made;
 mod mesh;
+mod past_trims;
 mod planar;
 mod pole_patch;
 mod shell;
+mod spline_block;
 mod wreck;
 
 use core::fmt;
@@ -49,8 +51,10 @@ use scx_surface::{PcurveError, SurfaceError};
 
 pub use check::Invariant;
 pub use loose::loose;
+pub use past_trims::{past_trims, past_trims_over};
 pub use pole_patch::{POLE_PATCH_L, pole_patch};
 pub use shell::quarter_shell;
+pub use spline_block::{SplineBlock, spline_block};
 pub use wreck::broken;
 
 /// The resolution the generators build pcurves to: its approximation tolerance is

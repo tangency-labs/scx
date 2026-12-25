@@ -32,8 +32,9 @@
 //! ends lie apart along it by more than 1% of its run the pin's plane section instead
 //! (`create_uv_curve`'s not-an-iso-curve test; the section arc's control points carried along
 //! the axis, the pin's ellipse on the stair: [`rib_on_patch`]). These meet at `fv1` and
-//! `fv2` at an angle. A round on any other surface keeps its section by the pin's plane
-//! for a cross-section rib (`create_uv_curve`'s plane branch, `rib_plane`): through the
+//! `fv2` at an angle. On any other surface but a cone the extended round's rib is the
+//! straight line in the round's parameters too ([`line_image`], row `PF7352`), and the cross
+//! round's its section by the pin's plane for a cross-section rib (`create_uv_curve`'s plane branch, `rib_plane`): through the
 //! rib's two ends, square to the round's own section plane at the side end as near as the
 //! chord between the ends lets it (row `PF1683`), closed form where the analytic section
 //! has one, else marched between its two end feet ([`Owed::ThreeTwoRib`]); its pieces are
@@ -77,7 +78,8 @@
 //! against the round halfway down that rib and the patch folded; on the pin's plane it
 //! does not (pt-72731fcb, pt-7985d500, the pin's own bodies checked the same way). Where the
 //! patch still folds (the normal turns against a side's support along it,
-//! [`ThreeTwoStep::Folded`]) the corner is refused by name.
+//! [`ThreeTwoStep::Folded`]) the corner is refused by name, and by another where neither one
+//! sense nor a turn is shown ([`ThreeTwoStep::SenseUndecided`]).
 //!
 //! **A free-form `Eu` (`PF2004`).** A NURBS `Eu` (a traced meeting, such as a Bezier wall's
 //! with a floor) ends at `V`, so it is not its own continuation. As the pin's
@@ -88,7 +90,7 @@
 //! along it, the side `fv2`-`fv0` is its piece and the side's pcurve on the side face its own
 //! (within the trace's certificate). Where no one branch passes through `V`, or the trace owes
 //! a retry, the corner is refused `mixed_3x2_unblended_not_line`; the pin's surface extension
-//! past a bounded domain (`extended_sides`) is not reached by any case here. Any other shape
+//! past a bounded domain (`extended_sides`) is [`side_extended`]'s (row `PF7352`). Any other shape
 //! (rails that are not lines or circles on a plane `T`, a section with no exact Bezier form)
 //! is refused by name.
 
@@ -98,6 +100,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -106,13 +109,14 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::fit::{Ended, FitAim, FitError, fit_within};
+use scx_nurbs_surface::ParamAxis;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{
     Closed, CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, pcurve_of,
 };
 
 use super::algebra::{self, Crv, MixedStep};
-use super::concave_nxn::{FIELD_PIECES, FieldFit, FillBlend, pin_fill};
+use super::concave_nxn::{FieldFit, FillBlend, pin_fill};
 use super::round::{patch_of, round_patch, to_curve, u_of, u_on};
 use super::tangent_sides::tangent_to_sides;
 use super::{
@@ -185,6 +189,20 @@ pub enum ThreeTwoStep {
         /// The patch side.
         side: usize,
     },
+    /// The patch's normal along a side comes so near to lying in the support that neither one
+    /// sense nor a turn is shown (`side` as in [`Self::Folded`], row `PF7352`).
+    SenseUndecided {
+        /// The patch side.
+        side: usize,
+    },
+    /// Two sides of the patch meet within half a degree of one line, so it has no normal at
+    /// their corner: the surface health check's flat corner
+    /// ([`flat_corners`](scx_surface::flat_corners)), which a finished body fails (row
+    /// `PF7352`).
+    FlatCorner {
+        /// The corner.
+        at: Point3,
+    },
     /// The corner's two rounds fall in different passes of the mixed blend (row `BL11`):
     /// another corner of the body sends it through the concave rounds' pass and then the
     /// convex ones', so the concave round would be built alone first, cut by the convex
@@ -231,6 +249,8 @@ impl ThreeTwoStep {
             Self::Section { .. } => "mixed_3x2_section",
             Self::Fill { .. } => "mixed_3x2_fill",
             Self::Folded { .. } => "mixed_3x2_folded",
+            Self::SenseUndecided { .. } => "mixed_3x2_sense_undecided",
+            Self::FlatCorner { .. } => "mixed_3x2_flat_corner",
             Self::SplitAcrossPasses { .. } => "mixed_3x2_split_across_passes",
             Self::PastSideExtension { .. } => "mixed_3x2_past_side_extension",
         }
@@ -291,7 +311,7 @@ fn within_side_extension(
     Ok(())
 }
 
-const fn refuse(step: ThreeTwoStep) -> CornerError {
+pub(super) const fn refuse(step: ThreeTwoStep) -> CornerError {
     CornerError::Mixed(MixedError::ThreeTwo { step })
 }
 
@@ -343,6 +363,7 @@ pub(crate) fn corner(
     edges: [EdgeId; 2],
     tolerance: Length,
     res: Resolution,
+    owed: &mut Vec<Owed>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Solved, CornerError> {
@@ -453,12 +474,22 @@ pub(crate) fn corner(
         }
     } else {
         {
+            // each side face as the pin extends it for the other round's rail to cross
+            let grown = [
+                side_extended(body, plan, asks, s1, &rounds[0], owed)?,
+                side_extended(body, plan, asks, s0, &rounds[1], owed)?,
+            ];
             let mut ps = [vp; 2];
-            for (slot, (r, other)) in ps.iter_mut().zip(rounds.iter().zip([s1, s0])) {
-                *slot = across_side(body, r, other, vp, res, budget, stop)?.ok_or_else(missed)?;
+            let crossed = [(&rounds[0], s1), (&rounds[1], s0)];
+            for ((slot, (r, other)), side) in ps.iter_mut().zip(crossed).zip(&grown) {
+                *slot =
+                    across_side(body, r, other, side, vp, res, budget, stop)?.ok_or_else(missed)?;
             }
             if un.free {
-                un = un.continued(body, eu, vp, ps, tol, res, budget, stop)?;
+                let on = un
+                    .faces
+                    .map(|f| if f == s1 { &grown[0] } else { &grown[1] });
+                un = un.continued(eu, on, vp, ps, tol, res, budget, stop)?;
             }
             let mut out = [(vp, 0.0, false); 2];
             for (slot, p) in out.iter_mut().zip(ps) {
@@ -543,8 +574,10 @@ pub(crate) fn corner(
     // the ribs, each from fv1: the cross round's to fv0, the extended one's to fv2; the pin's
     // on a cylinder or torus round, else the round's section by the pin's plane through the
     // rib's ends (module docs)
-    let (side_c, rec_c, on_c) = rib_from(plan, &rc, fv0, fv1, tol, res, budget, stop)?;
-    let (side_e, rec_e, on_e) = rib_from(plan, &re, fv2, fv1, tol, res, budget, stop)?;
+    let (side_c, rec_c, on_c) =
+        rib_from(plan, RibOf::Cross, &rc, fv0, fv1, tol, res, budget, stop)?;
+    let (side_e, rec_e, on_e) =
+        rib_from(plan, RibOf::Extended, &re, fv2, fv1, tol, res, budget, stop)?;
 
     // the face: the pin's three-sided patch with its point side at fv0 (module docs), its
     // sides rib e fv1 to fv2 (v = 0), the point fv0 (v = 1), rib c fv1 to fv0 (u = 0) and
@@ -614,10 +647,10 @@ pub(crate) fn corner(
     // refined and its side rows projected into the sides' tangent planes, as the pin's
     // WR-547 (`PF1119`)
     let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(fill)?));
-    // perf: the new route over a curved Eu or T reads the patch's normal against each side's
-    // support at 7 points a side, where a straight Eu on a plane T keeps its old work
+    // perf: the new route over a curved Eu or T bounds the patch's normal against each side's
+    // support on each of its pieces, where a straight Eu on a plane T keeps its old work
     if frame.is_none() || un.line().is_none() {
-        folded(&face, &on)?;
+        folded(&face, &on, budget, stop)?;
     }
     // tangent to the rounds only to the fields' fit: the ribs are Sampled
     // ([`Owed::MixedCorner`]); a marched rib keeps its own record ([`Owed::ThreeTwoRib`])
@@ -711,38 +744,22 @@ pub(crate) fn corner(
     })
 }
 
-/// [`ThreeTwoStep::Folded`] where the patch's normal does not keep one sense against a
-/// real side's support along that side, read at the field pieces' ends and middles inside
-/// the side ([`FIELD_PIECES`] even pieces); a point without a normal (near the point side)
-/// is skipped. Sampled, as the patch's tangency is ([`Owed::MixedCorner`]): a fold between
-/// the points goes unseen here, and the body's side check after the pass still holds.
-fn folded(face: &Surface, on: &super::tangent_sides::On) -> Result<(), CornerError> {
-    let n = 2 * FIELD_PIECES;
-    for (side, uv) in [
-        (0, (|t| (t, 0.0)) as fn(f64) -> (f64, f64)),
-        (2, |t| (0.0, t)),
-        (3, |t| (1.0, t)),
-    ] {
-        let Some((support, pc)) = on.get(side).and_then(Option::as_ref) else {
-            continue;
-        };
-        let mut sense = None;
-        for i in 1..n {
-            let t = i as f64 / n as f64;
-            let (u, v) = uv(t);
-            let (Some(a), Some(b)) = (
-                face.normal(Point2::new(u, v), [Approach::Above; 2]),
-                support.normal(pc.point(t), [Approach::Above; 2]),
-            ) else {
-                continue;
-            };
-            let here = Vec3::from(a).dot(Vec3::from(b)) >= 0.0;
-            if *sense.get_or_insert(here) != here {
-                return Err(refuse(ThreeTwoStep::Folded { side }));
-            }
-        }
+/// The patch keeps one sense against its sides' supports ([`super::side_sense`]) and has a
+/// normal at each corner that is not the point side's ([`ThreeTwoStep::FlatCorner`]).
+fn folded(
+    face: &Surface,
+    on: &super::tangent_sides::On,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), CornerError> {
+    let Surface::Nurbs(net) = face else {
+        return Err(CornerError::Patch);
+    };
+    super::side_sense::one_sense(net, on, budget, stop)?;
+    match scx_surface::flat_corners(face).first() {
+        Some(&at) => Err(refuse(ThreeTwoStep::FlatCorner { at })),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The arc of `c` over `over` as exact rational Bezier pieces on `[0, 1]`, end weights 1: a
@@ -827,7 +844,7 @@ fn conic_piece(c: &Curve, t0: f64, t1: f64) -> Option<Vec<algebra::V4>> {
 }
 
 /// A NURBS curve over `over` as its Bezier pieces on `[0, 1]`, end weights 1 ([`exact_crv`]).
-fn nurbs_pieces(c: &scx_nurbs::NurbsCurve<3>, over: Extent1d) -> Option<Crv> {
+pub(super) fn nurbs_pieces(c: &scx_nurbs::NurbsCurve<3>, over: Extent1d) -> Option<Crv> {
     let (a, b) = (over.min(), over.max());
     let dom = c.domain();
     let mut part = c.clone();
@@ -924,7 +941,7 @@ impl Unblended {
     /// Row `PF2004`: a free-form `Eu` continued past `V`, the pin's
     /// `calc_edge_on_extended_edge` (the intersection of its faces' surfaces, recomputed by the
     /// SSI): the branch of [`scx_ssi::general::intersect`] of the two faces' surfaces through
-    /// `V`, over each surface's uv box of the ball about `V` of twice the farther side rail's
+    /// `V`, `on` them as extended ([`side_extended`]), over each surface's uv box of the ball about `V` of twice the farther side rail's
     /// crossing `ps` ([`scx_ssi::general::ball_box`]), held to a
     /// bounded surface's own domain. The branch is the curve from then on; `at_v` is `V` on
     /// it, and `far` its end on `Eu`'s side (the way `Eu`'s own tangent at `V` points into the
@@ -935,8 +952,8 @@ impl Unblended {
     #[allow(clippy::too_many_arguments)]
     fn continued(
         self,
-        body: &Brep,
         eu: EdgeId,
+        [sa, sb]: [&Surface; 2],
         vp: Point3,
         ps: [Point3; 2],
         tol: f64,
@@ -950,11 +967,6 @@ impl Unblended {
             SurfaceError::Stopped => CornerError::Stopped,
             _ => bad(),
         };
-        let [fa, fb] = self.faces;
-        let (sa, sb) = (
-            surface(body, fa).ok_or(CornerError::Faces)?,
-            surface(body, fb).ok_or(CornerError::Faces)?,
-        );
         // the ball about V holding both crossings, widened by its own size
         let reach = 2.0 * ps.iter().map(|p| (*p - vp).length()).fold(0.0, f64::max);
         let window = |s: &Surface, budget: &mut Budget| -> Result<Extent2d, CornerError> {
@@ -965,9 +977,8 @@ impl Unblended {
                 .at;
             let ball = scx_ssi::general::ball_box(s, uv, reach).ok_or_else(bad)?;
             let (mut lo, mut hi) = (ball.min(), ball.max());
-            // held to a bounded surface's own domain: the pin extends the surface past it
-            // (`extended_sides`), which nothing here does yet, so a branch cut short there
-            // misses a crossing and is refused by it
+            // held to a bounded surface's own domain, as extended ([`side_extended`]): a branch
+            // cut short there misses a crossing and is refused by it
             let d = s.domain();
             for (k, dir) in [d.u, d.v].into_iter().enumerate() {
                 if let scx_num::domain::ParamDomain::Bounded(e) = dir {
@@ -999,7 +1010,7 @@ impl Unblended {
             scx_ssi::SsiError::Stopped => CornerError::Stopped,
             _ => bad(),
         })?;
-        if traced.owed.is_some() {
+        if traced.debts().next().is_some() {
             return Err(bad());
         }
         // the one branch through V
@@ -1189,7 +1200,38 @@ fn unblended(body: &Brep, eu: EdgeId, vp: Point3, tol: f64) -> Result<Unblended,
     })
 }
 
-/// Where round `r`'s side rail crosses face `other`'s surface, nearest `vp`: on the edge `Eu`
+/// The surface of side face `side` for the side rail of the round `across` to cross (row
+/// `PF7352`): a NURBS face's extended past every side by [`SIDE_EXTENSION_RADII`] times that
+/// round's radius, tangent (the pin's `extended_sides(BoxSide::ALL, Continuity::Tangent, ..)`
+/// at the end of `make_3x2_mixed_corner_topology`), its parameters and its net kept inside.
+/// The pin extends the one the extended round crosses; the cross round's crossing lies on the
+/// face, where the two are one. Any other surface is its own continuation, a round of no one
+/// radius takes none. What the extension owes goes to `owed`.
+fn side_extended(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[crate::BlendAsk],
+    side: FaceId,
+    across: &Round,
+    owed: &mut Vec<Owed>,
+) -> Result<Surface, CornerError> {
+    let own = surface(body, side).ok_or(CornerError::Faces)?;
+    let (Surface::Nurbs(_), Some(r)) = (own, crate::corner::size_of(plan, asks, across.edge))
+    else {
+        return Ok(own.clone());
+    };
+    let reach = SIDE_EXTENSION_RADII * r.mm();
+    let grown = scx_surface::extend_sides(own, scx_surface::ContinueAs::Tangent, reach)
+        .map_err(|_| refuse(ThreeTwoStep::Sides))?;
+    for o in grown.owed {
+        if !owed.contains(&o) {
+            owed.push(o);
+        }
+    }
+    Ok(grown.surface)
+}
+
+/// Where round `r`'s side rail crosses face `other`'s surface `s` ([`side_extended`]), nearest `vp`: on the edge `Eu`
 /// for the cross round (the pin's `calc_rail_int_edgeuse`), past `V` on `other`'s surface
 /// continued for the extended one (`calc_rail_int_extended_edgeuse`, whose extended side
 /// surface is an analytic face's own surface). The search window on `other` is the hull of
@@ -1199,12 +1241,12 @@ fn across_side(
     body: &Brep,
     r: &Round,
     other: FaceId,
+    s: &Surface,
     vp: Point3,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Point3>, CornerError> {
-    let s = surface(body, other).ok_or(CornerError::Faces)?;
     let (c, over) = (&r.rails[0].0, r.rails[0].1);
     let surf = |e: SurfaceError| match e {
         SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
@@ -1705,6 +1747,194 @@ fn coarse(
     (curve.clone(), pc.clone(), 0.0)
 }
 
+/// The parameters on the round `r` of a rib's `ends` (on its side rail, then on `T`), each by
+/// its rail's pcurve at the rail's foot of it.
+fn rib_feet(
+    r: &Round,
+    ends: [Point3; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Point2; 2], CornerError> {
+    let bad = refuse(ThreeTwoStep::Section { edge: r.edge });
+    // each end on the round, by its rail's pcurve at the rail's parameter there
+    let mut uv = [Point2::new(0.0, 0.0); 2];
+    for ((slot, (curve, over, pc)), p) in uv.iter_mut().zip(&r.rails).zip(ends) {
+        // a traced rail is searched over its run; a line or a conic's foot is closed form
+        let foot = if let Curve::Nurbs(_) = curve {
+            match curve.invert_within(p, Some(over), budget, stop) {
+                Ok(i) => curve.foot_within(over, p, i),
+                Err(scx_curve::CurveError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+                Err(scx_curve::CurveError::Stopped) => return Err(CornerError::Stopped),
+                Err(_) => return Err(bad),
+            }
+        } else {
+            *curve.invert(p, None).map_err(|_| bad)?.foot()
+        };
+        if foot.distance.is_nan() || foot.distance > tol {
+            return Err(bad);
+        }
+        let mut t = foot.at;
+        if let Some(period) = curve.domain().period() {
+            let mid = 0.5 * (over.min() + over.max());
+            t += period * ((mid - t) / period).round();
+        }
+        *slot = pc.point(t);
+    }
+    Ok(uv)
+}
+
+/// The piecewise cubic with the points `at` and the rates `rate` at the parameters `ts`, each
+/// inner one a double knot: every span is its own cubic, so a jump of the curvature at a
+/// parameter stays there.
+fn hermite(
+    ts: &[f64],
+    at: impl Fn(f64) -> Point3,
+    rate: impl Fn(f64) -> Option<Vec3>,
+) -> Option<scx_nurbs::NurbsCurve<3>> {
+    let (&first, &last) = ts.first().zip(ts.last())?;
+    let row = |p: Point3| [p.x, p.y, p.z];
+    let mut knots = vec![first; 4];
+    let mut points = vec![row(at(first))];
+    for w in ts.windows(2) {
+        let &[a, b] = w else { continue };
+        let third = (b - a) / 3.0;
+        points.push(row(at(a) + rate(a)? * third));
+        points.push(row(at(b) - rate(b)? * third));
+        if b < last {
+            knots.extend([b; 2]);
+        }
+    }
+    points.push(row(at(last)));
+    knots.extend([last; 4]);
+    let knots = scx_nurbs::KnotVector::new(3, knots).ok()?;
+    scx_nurbs::NurbsCurve::new(knots, points, None).ok()
+}
+
+/// The image on `round` of the straight line between the parameters `uv` of the rib's `ends`
+/// (the pin's `create_uv_curve` where it makes no plane section, lifted by
+/// `calc_cross_section`), on `[0, 1]`. The ends stand off the round by their rails' accuracy,
+/// so each end's offset is carried along the line, falling to nothing at the other end. The
+/// curve is the cubic with the points so moved and their rates at even parameters of each
+/// stretch between the round's knot lines the line crosses (the round's curvature may jump
+/// there: at `V`, where its spine runs on past its edge), for the fewest spans of
+/// [`RIB_SPANS`] that stay within a tenth of `tol` of them at each span's quarter points (the
+/// pin lifts within a tenth of its tolerance), and is recorded with that distance and the
+/// larger offset. The pcurve is the line itself. `None` where an end stands off by more than
+/// `tol`, no count holds the fit, or the knot lines crossed cannot be told.
+///
+/// Every knot line crossed cuts the line, however near the next: a short piece can hold a
+/// whole bump of the round.
+fn line_image(round: &Surface, uv: [Point2; 2], ends: [Point3; 2], tol: f64) -> Option<Made> {
+    let line = Line2::new(uv[0], uv[1] - uv[0]).ok()?;
+    let along = line.direction();
+    let on = |t: f64| round.point(line.point(t));
+    let off = [ends[0] - on(0.0), ends[1] - on(1.0)];
+    let gap = off[0].length().max(off[1].length());
+    if gap.is_nan() || gap > tol {
+        return None;
+    }
+    let at = |t: f64| on(t) + off[0] * (1.0 - t) + off[1] * t;
+    // the line's rate, read from inside it at its ends (the round's edges)
+    let rate = |t: f64| -> Option<Vec3> {
+        let from = [along.x, along.y].map(|d| {
+            if (d >= 0.0) == (t < 1.0) {
+                Approach::Above
+            } else {
+                Approach::Below
+            }
+        });
+        let j = round.jet::<1>(line.point(t), from);
+        Some(j.get(1, 0)? * along.x + j.get(0, 1)? * along.y + (off[1] - off[0]))
+    };
+    let net = match round {
+        Surface::Nurbs(n) => Some(&**n),
+        Surface::Procedural(p) => Some(p.net()),
+        _ => None,
+    };
+    // each crossing's parameter, and what rounding can put it off by
+    let mut cuts = vec![(0.0, 0.0), (1.0, 0.0)];
+    for (axis, a, d) in [
+        (ParamAxis::U, uv[0].x, along.x),
+        (ParamAxis::V, uv[0].y, along.y),
+    ] {
+        let Some(net) = net.filter(|_| d != 0.0) else {
+            continue;
+        };
+        let (lo, hi) = (a.min(a + d), a.max(a + d));
+        cuts.extend(net.knot_lines(axis, lo, hi)?.map(|k| {
+            let slip = gamma(4) * (k.at.abs() + a.abs()) / d.abs();
+            ((k.at - a) / d, slip)
+        }));
+    }
+    cuts.retain(|(t, _)| (0.0..=1.0).contains(t));
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // the most the round moves along the line from a to b
+    let moved = |a: f64, b: f64| -> f64 {
+        net.zip(Extent2d::spanning(line.point(a), line.point(b)))
+            .and_then(|(n, r)| scx_surface::no_width::partial_bounds(n, &r))
+            .map_or(f64::INFINITY, |([su, sv], _)| {
+                let ends = off[0].length() + off[1].length();
+                (b - a) * (su * along.x.abs() + sv * along.y.abs() + ends)
+            })
+    };
+    // Two crossings are one only where rounding cannot tell their parameters apart (a corner
+    // of two knot lines, crossed in both) and the round moves next to nothing between them:
+    // what it moves is added to the fit's distance. Any other piece, however short, is kept.
+    let mut left_out = 0.0_f64;
+    cuts.dedup_by(|b, a| {
+        if b.0 - a.0 > a.1 + b.1 {
+            return false;
+        }
+        let far = if b.0 > a.0 { moved(a.0, b.0) } else { 0.0 };
+        let same = far <= 0.01 * tol;
+        if same {
+            left_out = left_out.max(far);
+        }
+        same
+    });
+    let mut cuts: Vec<f64> = cuts.into_iter().map(|(t, _)| t).collect();
+    if let Some(last) = cuts.last_mut() {
+        *last = 1.0;
+    }
+    let over = Extent1d::new(0.0, 1.0)?;
+    for n in RIB_SPANS {
+        let mut ts = vec![0.0];
+        for w in cuts.windows(2) {
+            let &[a, b] = w else { continue };
+            let m = ((b - a) * n as f64).ceil().max(1.0) as usize;
+            ts.extend((1..m).map(|k| a + (b - a) * k as f64 / m as f64));
+            ts.push(b);
+        }
+        let fit = hermite(&ts, at, rate)?;
+        let curve = Curve::Nurbs(Arc::new(fit));
+        let mut worst = 0.0_f64;
+        for w in ts.windows(2) {
+            let &[a, b] = w else { continue };
+            for f in [0.25, 0.5, 0.75] {
+                let t = a + f * (b - a);
+                worst = worst.max(curve.point(t).distance(at(t)));
+            }
+        }
+        worst += left_out;
+        if worst <= 0.1 * tol {
+            let acc = Accuracy::new(Length::from_mm((gap + worst).max(f64::EPSILON)))?;
+            return Some(Made {
+                curve,
+                over,
+                on_round: Some(Curve2::Line(line)),
+                sampled: Some(Arc::new(Recorded {
+                    acc,
+                    basis: Basis::Sampled {
+                        owed: Owed::ThreeTwoRib,
+                    },
+                })),
+            });
+        }
+    }
+    None
+}
+
 /// Sample the cost of returning to the section plane at both rail
 /// ends. Moving a unit in plane height along a surface coordinate
 /// takes |d| / |d.n| in space. Use the better transverse coordinate
@@ -1744,30 +1974,7 @@ fn rib(
     stop: &Stop,
 ) -> Result<Made, CornerError> {
     let bad = refuse(ThreeTwoStep::Section { edge: r.edge });
-    // each end on the round, by its rail's pcurve at the rail's parameter there
-    let mut uv_b = [Point2::new(0.0, 0.0); 2];
-    for ((slot, (curve, over, pc)), p) in uv_b.iter_mut().zip(&r.rails).zip(ends) {
-        // a traced rail is searched over its run; a line or a conic's foot is closed form
-        let foot = if let Curve::Nurbs(_) = curve {
-            match curve.invert_within(p, Some(over), budget, stop) {
-                Ok(i) => curve.foot_within(over, p, i),
-                Err(scx_curve::CurveError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
-                Err(scx_curve::CurveError::Stopped) => return Err(CornerError::Stopped),
-                Err(_) => return Err(bad),
-            }
-        } else {
-            *curve.invert(p, None).map_err(|_| bad)?.foot()
-        };
-        if foot.distance.is_nan() || foot.distance > tol {
-            return Err(bad);
-        }
-        let mut t = foot.at;
-        if let Some(period) = curve.domain().period() {
-            let mid = 0.5 * (over.min() + over.max());
-            t += period * ((mid - t) / period).round();
-        }
-        *slot = pc.point(t);
-    }
+    let uv_b = rib_feet(r, ends, tol, budget, stop)?;
     let plane = &rib_plane(&r.surface, ends, uv_b[0], tol).ok_or(bad)?;
     let ps = &Surface::Plane(*plane);
     let mut uv_p = [Point2::new(0.0, 0.0); 2];
@@ -1997,11 +2204,13 @@ pub(crate) fn splits_buildable(
 pub(crate) fn after(
     body: &Brep,
     plan: &Plan,
+    asks: &[crate::BlendAsk],
     all: &mut [Vec<crate::BlendFace>],
     w: VertexId,
     round: FaceId,
     tolerance: Length,
     res: Resolution,
+    owed: &mut Vec<Owed>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Solved, CornerError> {
@@ -2201,9 +2410,13 @@ pub(crate) fn after(
             .min_by(|a, b| (*a - fv0).length().total_cmp(&(*b - fv0).length()))
             .ok_or_else(no_fv2)?
     } else {
-        let p = across_side(body, &re, floor, fv0, res, budget, stop)?.ok_or_else(no_fv2)?;
+        let grown = side_extended(body, plan, asks, floor, &re, owed)?;
+        let p =
+            across_side(body, &re, floor, &grown, fv0, res, budget, stop)?.ok_or_else(no_fv2)?;
         if un.free {
-            un = un.continued(body, eu, fv0, [fv0, p], tol, res, budget, stop)?;
+            let own = surface(body, side).ok_or(CornerError::Faces)?;
+            let on = un.faces.map(|f| if f == floor { &grown } else { own });
+            un = un.continued(eu, on, fv0, [fv0, p], tol, res, budget, stop)?;
         }
         match un.along(p, fv0, tol, budget, stop) {
             Some((p, s, _)) if s < -tol => p,
@@ -2217,7 +2430,8 @@ pub(crate) fn after(
     // the ribs from fv1: on the convex round to fv2 (the pin's on a cylinder or torus, else
     // its section by the pin's plane), on the finished round to fv0
     let section = |e: EdgeId| refuse(ThreeTwoStep::Section { edge: e });
-    let (side_e, rec_e, on_e) = rib_from(plan, &re, fv2, fv1, tol, res, budget, stop)?;
+    let (side_e, rec_e, on_e) =
+        rib_from(plan, RibOf::Extended, &re, fv2, fv1, tol, res, budget, stop)?;
     let side_c = oriented(
         Some(pin_rib_on(&round_surface, edge, [fv0, fv1], &round_rim)?),
         fv1,
@@ -2281,11 +2495,11 @@ pub(crate) fn after(
     .map_err(fill)?;
     // refined and its side rows projected into the sides' tangent planes (WR-547, PF1119)
     let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(fill)?));
-    // perf: as [`corner`]'s, a curved Eu or a traced convex round reads the patch's normal
-    // against each side's support at 7 points a side; the plane wall keeps its old work
+    // perf: as [`corner`]'s, a curved Eu or a traced convex round bounds the patch's normal
+    // against each side's support on each of its pieces; the plane wall keeps its old work
     let straight = un.line().is_some() && !matches!(re.rails[1].0, Curve::Nurbs(_));
     if !straight {
-        folded(&face, &on)?;
+        folded(&face, &on, budget, stop)?;
     }
     // tangent to the rounds only to the fields' fit: Sampled, as [`corner`]'s; a marched rib
     // keeps its own record ([`Owed::ThreeTwoRib`])
@@ -2378,12 +2592,26 @@ pub(crate) fn after(
 /// on the round where it was marched.
 type RibFrom = (Crv, Option<Arc<Recorded>>, Option<Curve2>);
 
-/// Round `r`'s rib from `fv1` to `end`: the pin's on a cylinder or torus round, else the
-/// round's section by the pin's plane through the rib's ends ([`rib`]), with a marched
-/// section's record and its pcurve on the round moved onto the rib's `[0, 1]` from `fv1`.
+/// Which of the corner's two ribs ([`rib_from`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RibOf {
+    /// The cross round's, ending at `fv0`.
+    Cross,
+    /// The extended round's, ending at `fv2`.
+    Extended,
+}
+
+/// Round `r`'s rib from `fv1` to `end`: the pin's on a cylinder or torus round. On any other
+/// the cross round's is its section by the pin's plane through the rib's ends ([`rib`]), and
+/// so is a cone's; the extended round's is the straight line in the round's parameters
+/// ([`line_image`], row `PF7352`): the pin's plane there needs the spine's tangent stored at
+/// the rail's end, and `calc_rail_int_extended_edgeuse` stores the point alone. A sampled
+/// rib comes with its record and its pcurve on the round moved onto the rib's `[0, 1]` from
+/// `fv1`.
 #[allow(clippy::too_many_arguments)]
 fn rib_from(
     plan: &Plan,
+    of: RibOf,
     r: &Round,
     end: Point3,
     fv1: Point3,
@@ -2396,7 +2624,13 @@ fn rib_from(
     let (c, rec, on) = if let Some(c) = pin_rib(plan, r, [end, fv1])? {
         (Some(c), None, None)
     } else {
-        let m = rib(r, [end, fv1], tol, res, budget, stop)?;
+        let ends = [end, fv1];
+        let m = if of == RibOf::Cross || matches!(r.surface, Surface::Cone(_)) {
+            rib(r, ends, tol, res, budget, stop)?
+        } else {
+            let uv = rib_feet(r, ends, tol, budget, stop)?;
+            line_image(&r.surface, uv, ends, tol).ok_or_else(section)?
+        };
         let on = match m.on_round {
             Some(pc) => Some(unit_from(&pc, &m.curve, m.over, fv1).ok_or_else(section)?),
             None => None,
@@ -2461,7 +2695,9 @@ impl scx_brep::Located for ThreeTwoStep {
             | Self::Roles
             | Self::NoRoom
             | Self::Fill { .. }
-            | Self::Folded { .. } => Vec::new(),
+            | Self::Folded { .. }
+            | Self::SenseUndecided { .. }
+            | Self::FlatCorner { .. } => Vec::new(),
         }
     }
 }
@@ -2495,6 +2731,42 @@ mod tests {
         }
         let (c, _, fit) = coarse(&curve, &pc, over, &plane, -1.0);
         assert!(matches!(c, Curve::Line(_)) && fit == 0.0);
+    }
+
+    /// A flat graph with one cubic coefficient raised 0.001 on the knots `h` to `5 h`, `h` of
+    /// 2^-30: the line across it keeps its bump, though every even sample of the line misses it.
+    #[test]
+    fn a_line_s_image_keeps_a_piece_however_short() {
+        let h = 1.0 / f64::from(1 << 30);
+        let mut ku = vec![0.0; 4];
+        ku.extend((1..=5).map(|k| f64::from(k) * h));
+        ku.extend([1.0; 4]);
+        let mut points = Vec::new();
+        for i in 0..9 {
+            let x = ku[i + 1..i + 4].iter().sum::<f64>() / 3.0;
+            let z = if i == 4 { 0.001 } else { 0.0 };
+            points.extend([[x, 0.0, z], [x, 1.0, z]]);
+        }
+        let net = scx_nurbs_surface::NurbsSurface::new(
+            scx_nurbs::KnotVector::new(3, ku).unwrap(),
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(9, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let round = Surface::Nurbs(Arc::new(net));
+        let uv = [Point2::new(0.0, 0.5), Point2::new(1.0, 0.5)];
+        let tol = 1e-5;
+        let made = line_image(&round, uv, uv.map(|p| round.point(p)), tol).unwrap();
+        assert!(round.point(Point2::new(3.0 * h, 0.5)).z > 6e-4);
+        for k in 0..=48 {
+            let t = f64::from(k) * h / 8.0;
+            let gap = made
+                .curve
+                .point(t)
+                .distance(round.point(Point2::new(t, 0.5)));
+            assert!(gap <= 0.1 * tol, "{k}: {gap}");
+        }
     }
 
     use super::*;

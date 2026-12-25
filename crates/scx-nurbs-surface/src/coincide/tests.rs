@@ -926,7 +926,9 @@ fn two_pieces_of_a_wall_ask_for_exact_work_only_where_they_overlap() {
 
 /// The pin's `fp_map_has_point_mismatch` and `fp_cell_clearly_apart`, their witnesses
 /// enclosed: a wall and its copy `1e-3` off are apart at the probes and at a cell's midpoint;
-/// the twin is not, nor is a copy within the pin's tolerance (the exact check decides).
+/// the twin is not. A copy within the pin's tolerance is apart at the probes, whose enclosures
+/// have a gap, and not at the cell, which keeps that tolerance; one within rounding is apart at
+/// neither (the exact check decides).
 #[test]
 fn the_probes_and_the_cell_witness_disprove_only_surfaces_apart() {
     let wall = |y: f64| {
@@ -948,9 +950,10 @@ fn the_probes_and_the_cell_witness_disprove_only_surfaces_apart() {
     let (a, near, close) = (wall(0.0), wall(1e-3), wall(1e-7));
     let id = ExactAffineMap::identity(false);
     let tol = 1e-6 * 4.5;
-    assert!(raw_map_probes_apart(&a, &near, &id, tol));
-    assert!(!raw_map_probes_apart(&a, &a.clone(), &id, tol));
-    assert!(!raw_map_probes_apart(&a, &close, &id, tol));
+    assert!(raw_map_probes_apart(&a, &near, &id));
+    assert!(!raw_map_probes_apart(&a, &a.clone(), &id));
+    assert!(raw_map_probes_apart(&a, &close, &id));
+    assert!(!raw_map_probes_apart(&a, &wall(f64::MIN_POSITIVE), &id));
     let m = (enclose_map(&id).expect("map"), false);
     let (zero, half, one) = (rat(0.0), rat(0.5), rat(1.0));
     let cell = [&zero, &half, &zero, &one];

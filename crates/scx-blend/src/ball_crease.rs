@@ -1258,6 +1258,13 @@ fn held(surface: &Surface) -> Option<&BlendSurface> {
     Some(held)
 }
 
+/// The ball the net of `face` was written from, over the whole of its strip: where several runs'
+/// rounds are one face, the ball on their joined spine (row `PF7073`).
+pub(crate) fn rolled_by(draft: &Draft, face: FaceId) -> Option<Blend> {
+    let surface = &draft.face(face)?.record().surface;
+    Some(held(surface)?.base().blend().clone())
+}
+
 /// Of the pieces `faces` a folded round is written in, each with its own ball, the one that
 /// folds, with the spans of the others: each of them folds at no marched station, and faces as
 /// its ball does over its whole strip, from its net's own bounds.
@@ -1267,7 +1274,7 @@ fn held(surface: &Surface) -> Option<&BlendSurface> {
 /// Where two fold, or none, or another is not shown to face one way.
 pub(crate) fn folding<'a>(
     draft: &Draft,
-    faces: &[(FaceId, &'a Blend)],
+    faces: &'a [(FaceId, Blend)],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(FaceId, Vec<Piece<'a>>), NoCrease> {
@@ -1275,7 +1282,8 @@ pub(crate) fn folding<'a>(
         return Ok((*one, Vec::new()));
     }
     let (mut found, mut rest) = (None, Vec::new());
-    for &(face, blend) in faces {
+    for (face, blend) in faces {
+        let face = *face;
         let Size::Constant(radius) = blend.size() else {
             return Err(NoCrease::Face);
         };

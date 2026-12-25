@@ -24,6 +24,14 @@ fn plain(c: &[f64], t: f64) -> f64 {
     w.first().copied().unwrap_or(0.0)
 }
 
+/// The cell of an arc no chord is joined to: [`link`] does not read it.
+fn nowhere() -> Extent2d {
+    let Some(e) = Extent2d::from_bounds(0.0, 0.0, 0.0, 0.0) else {
+        panic!("a point's box");
+    };
+    e
+}
+
 const SCALES: [f64; 7] = [1e-3, 1e-2, 0.1, 1.0, 10.0, 100.0, 1e3];
 
 /// Coefficients of mixed signs and magnitudes, the same on every run.
@@ -202,6 +210,7 @@ fn a_curve_links_through_a_piece_narrower_than_its_slack() {
                 sag: 0.0,
                 net: 0.0,
                 d2: 0.0,
+                cell: nowhere(),
             });
         }
         let Some(ne) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
@@ -268,6 +277,7 @@ fn a_curve_touching_a_knot_line_at_a_corner_links_across_the_edges() {
             sag: 0.0,
             net: 0.0,
             d2: 0.0,
+            cell: nowhere(),
         });
     }
     let Some(ne) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
@@ -348,6 +358,7 @@ fn a_grazed_cell_with_one_neighbour_links_the_same_in_any_order() {
                 sag: 0.0,
                 net: 0.0,
                 d2: 0.0,
+                cell: nowhere(),
             });
         }
         let chains = link(&ne, &arcs, &ports, &[]);
@@ -363,6 +374,183 @@ fn a_grazed_cell_with_one_neighbour_links_the_same_in_any_order() {
                 assert_eq!((first, last), (Some(corner), Some(left)));
             }
             other => panic!("{number} {turned}: {other:?}"),
+        }
+    }
+}
+
+/// The node at the middle of the unit square as a proof finds it, its four branches one a
+/// quadrant.
+struct Middle(Point2);
+
+impl NodeProof for Middle {
+    type Error = Infallible;
+
+    fn node(&mut self, uvs: &[Point2]) -> Result<Option<ProvedNode>, Self::Error> {
+        let uv = self.0;
+        let far = uvs.iter().map(|p| (*p - uv).length()).fold(0.0, f64::max);
+        Ok((far < 1e-6).then_some(ProvedNode { uv, far, id: 0 }))
+    }
+
+    fn placed(&self, node: &ProvedNode, uv: Point2) -> Option<ProvedNode> {
+        ((uv - node.uv).length() <= 1e-14).then_some(ProvedNode { uv, ..*node })
+    }
+
+    fn one_each(
+        &mut self,
+        node: &ProvedNode,
+        arms: &[Vec<(Point2, f64)>],
+    ) -> Result<bool, Self::Error> {
+        let mut held: Vec<[bool; 2]> = arms
+            .iter()
+            .filter_map(|a| a.last())
+            .map(|v| [v.0.x > node.uv.x, v.0.y > node.uv.y])
+            .collect();
+        held.sort_unstable();
+        Ok(held == [[false; 2], [false, true], [true, false], [true; 2]])
+    }
+}
+
+/// The chains of straight arcs from `outs`, each a cell's (its index the cell: 0 lower left,
+/// 1 upper left, 2 lower right, 3 upper right), to the middle corner of the four, where they
+/// end on the cell's horizontal edge there, the node proved at `node`; `None` where they are
+/// refused.
+fn at_the_middle(outs: &[(usize, Point2)], node: Point2) -> Option<Vec<Chain>> {
+    let top = 1_u64 << MAX_LEVEL;
+    let (mut arcs, mut ports) = (Vec::new(), BTreeMap::new());
+    for (index, &(cell, out)) in outs.iter().enumerate() {
+        let key = |horizontal, line| PortKey {
+            cell,
+            horizontal,
+            line,
+            a: 0,
+            b: top,
+            index,
+        };
+        let side = |far: bool| if far { [0.5, 1.0] } else { [0.0, 0.5] };
+        let inner = if cell % 2 == 0 { top } else { 0 };
+        let (from, to) = (key(false, if cell < 2 { 0 } else { top }), key(true, inner));
+        let middle = Point2::new(0.5, 0.5);
+        ports.insert(from, (out, 1e-9, side(cell % 2 == 1)));
+        ports.insert(to, (middle, 1e-9, side(cell >= 2)));
+        let [u0, u1] = side(cell >= 2);
+        let [v0, v1] = side(cell % 2 == 1);
+        arcs.push(ArcOut {
+            verts: vec![(out, 0.0), (middle, 1e-9)],
+            ports: [from, to],
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+            cell: Extent2d::from_bounds(u0, v0, u1, v1)?,
+        });
+    }
+    // The lower left piece's arc ends at a node square of its own beside the corner, joined to
+    // it by a chord, farther from it than either's slack.
+    if let Some(a) = arcs.first_mut() {
+        let a_cell = a.cell;
+        let own = PortKey {
+            cell: 0,
+            horizontal: false,
+            line: NODE_LINE,
+            a: 0,
+            b: 0,
+            index: 0,
+        };
+        let (beside, corner) = (Point2::new(0.5 - 2e-7, 0.5 - 2e-7), a.ports[1]);
+        ports.insert(own, (beside, 1e-7, [0.0; 2]));
+        a.ports[1] = own;
+        a.verts[1] = (beside, 1e-7);
+        arcs.push(ArcOut {
+            verts: vec![(Point2::new(0.5, 0.5), 1e-7), (beside, 1e-7)],
+            ports: [corner, own],
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+            cell: a_cell,
+        });
+    }
+    let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0)?;
+    assert!(
+        link(&ne, &arcs, &ports, &[]).is_err(),
+        "paired with no node"
+    );
+    link_at_nodes(&ne, &mut arcs, &mut ports, &[], &mut Middle(node)).ok()
+}
+
+/// Two branches crossing at a corner of four pieces (row PF7503: Viviani's double point on a
+/// net's knot lines): no arc is paired across an edge, and each ends at the one node proved
+/// there. A missing branch, a fifth end, or a second end in one sector in place of the
+/// missing one stays refused.
+#[test]
+fn four_branches_at_a_corner_of_four_pieces_end_at_the_proved_node() {
+    let [ll, ul, lr, ur] = [
+        (0, Point2::new(0.0, 0.1)),
+        (1, Point2::new(0.0, 0.9)),
+        (2, Point2::new(1.0, 0.1)),
+        (3, Point2::new(1.0, 0.9)),
+    ];
+    let middle = Point2::new(0.5, 0.5);
+    let Some(chains) = at_the_middle(&[ll, ul, lr, ur], middle) else {
+        panic!("refused");
+    };
+    assert_eq!(chains.len(), 4);
+    let mut names = Vec::new();
+    for c in &chains {
+        let Some([Open::Rim, Open::Node(n)] | [Open::Node(n), Open::Rim]) = c.ends else {
+            panic!("ends {:?}", c.ends);
+        };
+        names.push(n);
+        // The chord to the node carries the port's own bound.
+        assert!(c.verts.iter().any(|v| v.1 >= 1e-9), "{:?}", c.verts);
+    }
+    assert!(names.windows(2).all(|w| w[0] == w[1]), "{names:?}");
+    let again = (0, Point2::new(0.0, 0.3));
+    assert!(
+        at_the_middle(&[ll, ul, lr], middle).is_none(),
+        "a branch missing"
+    );
+    assert!(
+        at_the_middle(&[ll, ul, lr, ur, again], middle).is_none(),
+        "a fifth"
+    );
+    assert!(
+        at_the_middle(&[ll, ul, lr, again], middle).is_none(),
+        "two in one sector"
+    );
+}
+
+/// The same four pieces on a surface that runs along `u` at 3/8 the speed below the knot
+/// `u = 1/2`: `x = u - 1/2` above it, `3 (u - 1/2) / 8` below, flat in each piece, so that no
+/// piece has a second partial. A chord from `h` below the knot to `h` above it is `5 h / 16`
+/// off the surface at its middle, which the pieces' second partials bound by nothing: a node
+/// past the knot line is no end for the slow side's arcs, and the crowd is refused. One past
+/// it by rounding is taken at the corner the four pieces share, and every chord then lies in
+/// one piece, on the surface as its bound says.
+#[test]
+fn a_node_past_a_knot_line_is_no_end_for_the_arcs_before_it() {
+    let outs = [
+        (0, Point2::new(0.0, 0.1)),
+        (1, Point2::new(0.0, 0.9)),
+        (2, Point2::new(1.0, 0.1)),
+        (3, Point2::new(1.0, 0.9)),
+    ];
+    let place = |u: f64| if u < 0.5 { 0.375 } else { 1.0 } * (u - 0.5);
+    let off = |a: f64, b: f64| (place(0.5 * (a + b)) - 0.5 * (place(a) + place(b))).abs();
+    let h = 1e-7;
+    let across = off(0.5 - h, 0.5 + h);
+    assert!((across - 5.0 * h / 16.0).abs() < 1e-15, "{across}");
+    for (du, dv) in [(h, 0.0), (-h, 0.0), (0.0, h), (h, -h)] {
+        let node = Point2::new(0.5 + du, 0.5 + dv);
+        assert!(at_the_middle(&outs, node).is_none(), "{du} {dv}");
+    }
+    let Some(chains) = at_the_middle(&outs, Point2::new(0.5 + 2e-15, 0.5 - 1e-15)) else {
+        panic!("refused");
+    };
+    assert_eq!(chains.len(), 4);
+    for c in &chains {
+        assert!(c.verts.iter().any(|v| v.0 == Point2::new(0.5, 0.5)));
+        for w in c.verts.windows(2) {
+            let sag = off(w[0].0.x, w[1].0.x);
+            assert!(sag <= c.net + 1e-16, "{sag} past {}", c.net);
         }
     }
 }
@@ -1008,4 +1196,769 @@ fn a_wide_groups_ring_is_read_unsplit() {
     assert_eq!(ring(false, &[]), "split [0]");
     assert_eq!(ring(true, &[]), "read [0, 1]");
     assert_eq!(ring(true, &[1]), "refused");
+}
+
+/// Row PF7021: `(2s - 1)^2 - (1 - n) + 0.36 t`, `n = 4e-4`, a graph over `s` that crosses `t = 0` a distance
+/// 1e-4 from either corner, inside the window a crossing there may be taken at the corner in, and
+/// `t = 1` near `s = 0.1` and `0.9`; between those it is past the square. Its zeros in the square are
+/// two arcs, one at each side. They were lost, and the two crossings of `t = 1` joined along it, where
+/// the field is `-0.64` in the middle. The square turned over and its axes changed, either sign.
+#[test]
+fn a_graph_that_crosses_a_side_beside_both_its_corners_is_two_arcs() {
+    let s = flat_square();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let tol = Length::from_mm(1e-3);
+    let n = 4e-4;
+    let value = |x: f64, y: f64| (2.0 * x - 1.0) * (2.0 * x - 1.0) - (1.0 - n) + 0.36 * y;
+    let mut wrong = Vec::new();
+    for case in 0..8 {
+        let (flip, swap, sign) = (
+            case & 1 != 0,
+            case & 2 != 0,
+            if case & 4 == 0 { 1.0 } else { -1.0 },
+        );
+        // (2s - 1)^2 in Bernstein form is [1, -1, 1].
+        let rows = [1.0, -1.0, 1.0].map(|q: f64| {
+            let row = [q - (1.0 - n), q - (1.0 - n) + 0.36].map(|c| sign * c);
+            if flip { [row[1], row[0]] } else { row }
+        });
+        let g = field(rows, 1e-15);
+        let g = if swap { transpose(&g).unwrap() } else { g };
+        let got = trace_zeros(
+            &s,
+            &over,
+            [(over, g)],
+            tol,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap();
+        let back = |uv: Point2| {
+            let (x, y) = if swap { (uv.y, uv.x) } else { (uv.x, uv.y) };
+            (x, if flip { 1.0 - y } else { y })
+        };
+        // The slope of the field along `t` is 0.36, across it at most 4: a point within the
+        // tolerance of the zeros has no larger a value.
+        let near = got
+            .iter()
+            .flat_map(|c| &c.verts)
+            .map(|v| back(v.0))
+            .all(|(x, y)| value(x, y).abs() <= 5.0 * tol.mm());
+        let mut spans: Vec<[f64; 2]> = got
+            .iter()
+            .map(|c| {
+                let [p, q] = [c.verts.first(), c.verts.last()].map(|v| back(v.unwrap().0));
+                assert!(!c.closed);
+                assert!((p.1 - q.1).abs() > 1.0 - 2e-3, "{case}: {p:?} {q:?}");
+                [p.0.min(q.0), p.0.max(q.0)]
+            })
+            .collect();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let half = 0.5 * (0.64_f64 - n).sqrt();
+        let want = [[1e-4, 0.5 - half], [0.5 + half, 1.0 - 1e-4]];
+        let right = spans.len() == 2
+            && spans
+                .iter()
+                .flatten()
+                .zip(want.iter().flatten())
+                .all(|(a, b)| (a - b).abs() <= tol.mm());
+        if !(near && right) {
+            wrong.push((case, near, spans));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// A field in each of its eight readings: turned over in value, its second parameter run
+/// backwards, its parameters exchanged. The row `c[i]` runs along the second parameter.
+fn readings(c: &[Vec<f64>], err: f64) -> Vec<(String, [bool; 2], Bounded)> {
+    let mut out = Vec::new();
+    for (negated, back, swapped) in (0..8_u8).map(|k| (k & 1 > 0, k & 2 > 0, k & 4 > 0)) {
+        let mut rows = c.to_vec();
+        for r in &mut rows {
+            if negated {
+                for x in r.iter_mut() {
+                    *x = -*x;
+                }
+            }
+            if back {
+                r.reverse();
+            }
+        }
+        if swapped {
+            rows = (0..rows[0].len())
+                .map(|j| rows.iter().map(|r| r[j]).collect())
+                .collect();
+        }
+        let f = Bernstein2::new(rows.len() - 1, rows[0].len() - 1, rows.concat()).unwrap();
+        out.push((
+            format!("negated {negated} back {back} swapped {swapped}"),
+            [back, swapped],
+            Bounded { f, err },
+        ));
+    }
+    out
+}
+
+/// What [`trace_zeros`] makes of `f` over the unit square of the plane at 1e-5: each chain's
+/// points, read as (along, off the side) of [`readings`]' first reading.
+fn unit_chains(f: Bounded, [back, swapped]: [bool; 2]) -> Result<Vec<Vec<[f64; 2]>>, Stall> {
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let got = trace_zeros(
+        &flat_square(),
+        &over,
+        [(over, f)],
+        Length::from_mm(1e-5),
+        &mut Budget::new(200_000),
+        &Stop::new(),
+    )
+    .unwrap()?;
+    let read = |p: Point2| {
+        let (a, b) = if swapped { (p.y, p.x) } else { (p.x, p.y) };
+        [a, if back { 1.0 - b } else { b }]
+    };
+    Ok(got
+        .iter()
+        .map(|c| c.verts.iter().map(|v| read(v.0)).collect())
+        .collect())
+}
+
+/// Holds that `chain` ([`unit_chains`]) is the section `v = k u (1 - u)`, from corner to corner.
+fn on_the_section(chain: &[[f64; 2]], k: f64, within: f64) {
+    let ends = [chain[0], chain[chain.len() - 1]].map(|p| p[0]);
+    assert_eq!([ends[0].min(ends[1]), ends[0].max(ends[1])], [0.0, 1.0]);
+    for &[u, v] in chain {
+        assert!((v - k * u * (1.0 - u)).abs() <= within, "{u} {v}");
+    }
+    assert!(chain.iter().any(|p| (p[0] - 0.5).abs() < 0.26), "{chain:?}");
+}
+
+/// A section from one corner of the square to the next, 40 tolerances deep, whose side is far
+/// smaller than the field across the square (row PF7363, review 1228O):
+/// `2^-30 v + C v^8 - 2^-39 u (1 - u)`, exact, rising in `v`, so `v = 2^-9 u (1 - u)` to 1e-20.
+/// The side's `2^-41` is under the rounding of the whole field from `C = 16` on, and was read
+/// as crossed nowhere. Each reading gives the one chain, whole, or from `C = 256` on is refused
+/// where it lies.
+#[test]
+fn a_shallow_side_of_a_steep_field_keeps_its_section() {
+    // 2^-30 and 2^-40
+    let small = 1.0 / f64::from(1_u32 << 30);
+    let dip = small / 1024.0;
+    for power in 0..=10 {
+        let c = f64::from(1_u32 << power);
+        let rows: Vec<Vec<f64>> = [0.0, -dip, 0.0]
+            .iter()
+            .map(|x| {
+                (0..=8_u8)
+                    .map(|k| x + small * f64::from(k) / 8.0 + if k == 8 { c } else { 0.0 })
+                    .collect()
+            })
+            .collect();
+        for (name, how, f) in readings(&rows, 0.0) {
+            match unit_chains(f, how) {
+                Ok(chains) => {
+                    assert_eq!(chains.len(), 1, "C {c} {name}: {chains:?}");
+                    on_the_section(&chains[0], 2.0 * dip / small, 1e-14);
+                }
+                // From here on the rounding at the far side leaves the side unread.
+                Err(at) => assert!(c > 128.0, "C {c} {name}: {at:?}"),
+            }
+        }
+    }
+}
+
+/// The same with an error stated on the field (review 1228O's second control), a third, a
+/// fifth and a twelfth of the coefficient that dips: `m v - 4 k e u (1 - u)`, `e` the error.
+/// The section's place is known to `e / m`, from 1e-4: ten tolerances and more. Whatever is
+/// answered, it is not that there is no section: refused where it lies at a third, the chain
+/// at the others.
+#[test]
+fn a_side_under_the_fields_error_is_not_read_as_empty() {
+    for (rise, err) in [(1.0, 1e-4), (1e-8, 1e-12), (1e-9, 1e-13)] {
+        for times in [3.0, 5.0, 12.0] {
+            let dip = 2.0 * times * err;
+            let rows = [0.0, -dip, 0.0].map(|x| vec![x, x + rise]);
+            for (name, how, f) in readings(&rows, err) {
+                match unit_chains(f, how) {
+                    Ok(chains) => {
+                        assert_eq!(chains.len(), 1, "{rise:e} {times} {name}: {chains:?}");
+                        on_the_section(&chains[0], 2.0 * dip / rise, 1e-14);
+                    }
+                    Err(at) => assert!(times < 5.0, "{rise:e} {times} {name}: {at:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// A section that leaves the edge it shares with a node square and comes back to it, under
+/// the field's error between (row PF7363). The square beside the node square reads the edge
+/// only once its own box is within the tolerance, and is split until then; no edge is read so
+/// that no node square has. Turned over in value the ends count positive and the field
+/// falls into the square, so the sides hold the section and it is read.
+#[test]
+fn an_unproved_node_edge_is_read_only_within_the_tolerance() {
+    use scx_num::vector3d::Point3;
+
+    let surface = flat_square();
+    let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let (net, j, d2) = cell_bounds(&surface, &uv).unwrap();
+    let plain = Plain::<false> {
+        floor: 1e-5 / 64.0,
+        surface: &surface,
+    };
+    let err = 1e-4;
+    let rows = [0.0, -6.0 * err, 0.0].map(|x| vec![x, x + 1.0]);
+    for (name, _, g) in readings(&rows, err) {
+        let cell = Cell {
+            id: 0,
+            uv,
+            tol: 1e-5,
+            bar: 1e-5,
+            g,
+            j,
+            d2,
+            net: net.clone(),
+            rim: [false; 4],
+            rules: &plain,
+        };
+        let square = Trace::new(&cell, None).todo.swap_remove(0);
+        let over_s = !name.ends_with("swapped true");
+        let cuts = Cell::<Plain<'_, false>>::cuts([&square].into_iter());
+        let read = |nodes: &[(Square, Extent3d)], small| {
+            let mut memo = Memo::default();
+            memo.set_nodes(nodes);
+            cell.square_arcs(&square, over_s, small, &mut memo, &cuts)
+                .map(|arcs| arcs.len())
+        };
+        let b =
+            Extent3d::from_corners(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)).unwrap();
+        let nodes = [(square.clone(), b)];
+        assert_eq!(read(&[], true), None, "{name}");
+        assert_eq!(read(&nodes, false), None, "{name}");
+        let by_the_sides = usize::from(name.starts_with("negated true"));
+        assert_eq!(read(&nodes, true), Some(by_the_sides), "{name}");
+    }
+}
+
+/// What proves that an edge with both its end roots dropped hides no curve (row PF7363). A
+/// field monotone along the edge is zero on it once at most, whatever its rate off the edge.
+/// One that dips between its ends is not, and holds a curve as far off the edge as its error
+/// over its rate off it: proved where that is within the coincidence, and not where it is past.
+#[test]
+fn an_edge_hides_no_curve_where_monotone_or_within_the_coincidence() {
+    let err = 1e-12;
+    let read = |along: [f64; 3], off: f64| {
+        let rows = along.map(|x| [x, x + off]);
+        let g = Bounded {
+            f: Bernstein2::new(2, 1, rows.concat()).unwrap(),
+            err,
+        };
+        let edge = EdgeLine {
+            g: &g,
+            horizontal: true,
+            at: 0.0,
+            along: [0.0, 1.0],
+            e: &along,
+            reach: 1e-5,
+            w: 0.125,
+        };
+        (edge.crossed_once(), edge.keeps_sign(true, [0.125, 0.875]))
+    };
+    // Rising along the edge by twenty errors, and level across it.
+    assert!(read([0.0, 10.0 * err, 20.0 * err], 0.0).0);
+    // Rising by less than its rate's error.
+    assert_eq!(read([0.0, err, 2.0 * err], 0.0), (false, false));
+    // Dipping by half an error: back at zero within 1.25e-6 of the edge, or 1.25e-4.
+    let dip = [0.0, -0.5 * err, 0.0];
+    assert_eq!(read(dip, 1e-6), (false, true));
+    assert_eq!(read(dip, 1e-8), (false, false));
+}
+
+/// Two roots within one end's window of an edge, a curve between them 13 to 1500 tolerances
+/// deep (row PF7363, review 1237B): `v = C (u - a) (b - u)`, `b` 2^-19, a fifth of the
+/// tolerance, and `a` the corner or a quarter of it. The two were dropped as one place, and no
+/// section answered. `a` a little before the corner leaves one root in the window (a control), the curve
+/// coming in by the side beside the corner. In each reading, and at either end of the edge, the
+/// one chain is answered, from root to root and to the top between them.
+#[test]
+fn two_roots_in_one_ends_window_keep_the_curve_between_them() {
+    let b = 1.0 / f64::from(1_u32 << 19);
+    for a in [0.0, 0.25 * b, -b / 4096.0] {
+        for steep in [1.0, 64.0] {
+            let c = steep * f64::from(1_u32 << 28);
+            let along = [
+                c * a * b,
+                c * (a * b - 0.5 * (a + b)),
+                c * (1.0 - a) * (1.0 - b),
+            ];
+            let top = 0.25 * c * (b - a) * (b - a);
+            for far in [false, true] {
+                let mut rows: Vec<Vec<f64>> = along.iter().map(|&x| vec![x, x + 1.0]).collect();
+                if far {
+                    rows.reverse();
+                }
+                for (name, how, f) in readings(&rows, 0.0) {
+                    let name = format!("{a:e} C {c:e} far {far} {name}");
+                    let chains = unit_chains(f, how).unwrap_or_else(|at| panic!("{name}: {at:?}"));
+                    assert_eq!(chains.len(), 1, "{name}: {chains:?}");
+                    let chain: Vec<[f64; 2]> = chains[0]
+                        .iter()
+                        .map(|&[u, v]| [if far { 1.0 - u } else { u }, v])
+                        .collect();
+                    let ends = [chain[0], chain[chain.len() - 1]];
+                    for (end, x) in [
+                        (ends[0][0].min(ends[1][0]), a.max(0.0)),
+                        (ends[0][0].max(ends[1][0]), b),
+                    ] {
+                        assert!((end - x).abs() < 1e-9, "{name}: {ends:?}");
+                    }
+                    for &[u, v] in &chain {
+                        // The curve's place along the edge at that height, on either side.
+                        let half = 0.5 * (b - a) * (1.0 - (v / top).min(1.0)).max(0.0).sqrt();
+                        let off = ((u - 0.5 * (a + b)).abs() - half).abs();
+                        assert!(off < 1e-9 || (v - top).abs() < 1e-6, "{name}: {u} {v}");
+                    }
+                    let high = chain.iter().map(|p| p[1]).fold(0.0, f64::max);
+                    assert!(top - high <= 1e-5, "{name}: {high} of {top}");
+                }
+            }
+        }
+    }
+}
+
+/// A square of level `level` at grid column and row `i` and `j` (in squares of that level),
+/// its field `g`.
+fn square_of(level: u32, i: u64, j: u64, g: Bounded) -> Square {
+    let side = 1_u64 << (MAX_LEVEL - level);
+    Square {
+        i: i * side,
+        j: j * side,
+        level,
+        g,
+        wk: None,
+        hess: None,
+        in_loop: false,
+        local: false,
+    }
+}
+
+/// What [`Cell::node_arcs`] makes of the node squares `nodes` beside the graph squares
+/// `graph` in a cell of field `g` over `uv`, its sides on the rim where `rim`: each
+/// chord vertex and the bound it states, or `None` where the group is refused. No group is
+/// left to a floor join.
+fn node_verts(
+    g: Bounded,
+    uv: Extent2d,
+    rim: bool,
+    nodes: &[Square],
+    graph: &[Square],
+) -> Option<Verts> {
+    let (verts, joins) = node_answer(g, uv, rim, nodes, graph)?;
+    assert!(joins.is_empty());
+    Some(verts)
+}
+
+/// Chord vertices, each with the bound it states.
+type Verts = Vec<(Point2, f64)>;
+
+/// [`node_verts`], with the groups left to a floor join.
+fn node_answer(
+    g: Bounded,
+    uv: Extent2d,
+    rim: bool,
+    nodes: &[Square],
+    graph: &[Square],
+) -> Option<(Verts, Vec<Join>)> {
+    let surface = flat_square();
+    let (net, j, d2) = cell_bounds(&surface, &uv).unwrap();
+    let plain = Plain::<false> {
+        floor: 1e-9,
+        surface: &surface,
+    };
+    let cell = Cell {
+        id: 0,
+        uv,
+        tol: 1e-5,
+        bar: 1e-5,
+        g,
+        j,
+        d2,
+        net,
+        rim: [rim; 4],
+        rules: &plain,
+    };
+    let boxed = |q: &Square| surface.box_over(cell.square_uv(q).unwrap()).unwrap();
+    let nodes: Vec<(Square, Extent3d)> = nodes.iter().map(|q| (q.clone(), boxed(q))).collect();
+    let squares: Vec<(Square, bool)> = graph.iter().map(|q| (q.clone(), true)).collect();
+    let boxes: Vec<Option<Extent3d>> = graph.iter().map(|q| Some(boxed(q))).collect();
+    let cuts = Cell::<Plain<'_, false>>::cuts(nodes.iter().map(|n| &n.0).chain(graph));
+    let mut memo = Memo::default();
+    memo.set_nodes(&nodes);
+    // The graph squares take the group's edges and read no arc of their own.
+    for q in graph {
+        let arcs = cell.square_arcs(q, true, true, &mut memo, &cuts).unwrap();
+        assert!(arcs.is_empty());
+    }
+    let spans = vec![0..0; graph.len()];
+    let read = GraphRead {
+        squares: &squares,
+        boxes: &boxes,
+        arcs: &spans,
+    };
+    let (mut arcs, mut ports) = (Vec::new(), BTreeMap::new());
+    let got = cell
+        .node_arcs(
+            &nodes,
+            &read,
+            &mut memo,
+            &cuts,
+            &mut arcs,
+            &mut ports,
+            &mut Budget::new(1000),
+            &Stop::new(),
+        )
+        .unwrap();
+    match got {
+        Ok(found) => {
+            assert!(found.split.is_empty() && found.failed.is_empty());
+            let verts = arcs.iter().flat_map(|a| a.verts.clone()).collect();
+            Some((verts, found.joins))
+        }
+        Err(_) => None,
+    }
+}
+
+/// A piece lost at a node square's edge (row PF7363, review 1237B): the section
+/// `v = 1/2 + 1.96 u' (1 - u')`, `u' = 2 u`, leaves the node square under it by their shared
+/// edge and comes back, the edge not read. It lies in the square above, up to a tolerance past
+/// the node's box: every vertex the node answers states a bound that holds it whole, which the
+/// node box's diagonal is not.
+#[test]
+fn a_piece_lost_beside_a_node_is_within_the_bound_of_its_chords() {
+    let at = |u: f64, v: f64| v - 0.5 - 1.96 * u * (1.0 - u);
+    // Quadratic along `u`, linear along `v`, over `[0, 1] x [v0, v1]` with `u` run to `wide`.
+    let over = |wide: f64, v0: f64, v1: f64| {
+        let row = |v: f64| {
+            let (a, m, b) = (at(0.0, v), at(0.5 * wide, v), at(wide, v));
+            [a, 2.0 * m - 0.5 * (a + b), b]
+        };
+        let (lo, hi) = (row(v0), row(v1));
+        let f = Bernstein2::new(2, 1, (0..3).flat_map(|k| [lo[k], hi[k]]).collect()).unwrap();
+        Bounded { f, err: 0.15 }
+    };
+    // Squares of 1e-6 by 8e-6.
+    let uv = Extent2d::from_bounds(0.0, 0.0, 2e-6, 1.6e-5).unwrap();
+    let node = square_of(1, 0, 0, over(1.0, 0.0, 0.5));
+    let above = square_of(1, 0, 1, over(1.0, 0.5, 1.0));
+    let verts = node_verts(over(2.0, 0.0, 1.0), uv, false, &[node], &[above]).unwrap();
+    assert!(!verts.is_empty());
+    let node_box = (1e-12_f64 + 64e-12).sqrt();
+    let mut past = false;
+    for k in 0..=64 {
+        let u = f64::from(k) / 64.0;
+        let lost = [1e-6 * u, 1.6e-5 * (0.5 + 1.96 * u * (1.0 - u))];
+        for (p, err) in &verts {
+            let off = p.distance(Point2::new(lost[0], lost[1]));
+            assert!(
+                off <= *err,
+                "{lost:?} is {off} from {p:?}, which states {err}"
+            );
+            past |= off > node_box;
+        }
+    }
+    assert!(past);
+}
+
+/// A section in and out by the rim of the extent, the rim edge not read (row PF7363, review
+/// 1237B): dropped only where the group's box is within the tolerance, not within it and two
+/// rounding floors. The field is a saddle whose floor is a fifth of its box.
+#[test]
+fn a_group_reading_no_crossing_on_the_rim_is_dropped_only_within_the_tolerance() {
+    let rows = [0.0, -0.1, 0.0].map(|x| [x, x + 0.5, x + 0.5]);
+    let g = Bounded {
+        f: Bernstein2::new(2, 2, rows.concat()).unwrap(),
+        err: 0.02,
+    };
+    for (size, dropped) in [(0.9e-5, true), (1.2e-5, false)] {
+        let side = size / 2.0_f64.sqrt();
+        let uv = Extent2d::from_bounds(0.0, 0.0, side, side).unwrap();
+        let node = square_of(0, 0, 0, g.clone());
+        let floor = node
+            .floor_span(&flat_square().box_over(uv).unwrap(), [side, side])
+            .unwrap();
+        assert!(1.2e-5 < 1e-5 + 2.0 * floor, "{floor}");
+        let got = node_verts(g.clone(), uv, true, &[node], &[]);
+        assert_eq!(got.map(|v| v.len()), dropped.then_some(0), "{size}");
+    }
+}
+
+/// Two roots in the window of each end of one edge (row PF7363, review 1237B):
+/// `v = -C u (u - d) (1 - u) (1 - u - d)`, `d` 2^-19, a section at each corner and none
+/// between. Both are answered, to their tops.
+#[test]
+fn two_roots_at_each_end_of_an_edge_keep_both_curves() {
+    let d = 1.0 / f64::from(1_u32 << 19);
+    for steep in [1.0, 64.0] {
+        let c = steep * f64::from(1_u32 << 28);
+        let (p, q) = ([0.0, -0.5 * d, 1.0 - d], [1.0 - d, -0.5 * d, 0.0]);
+        let along = [
+            c * p[0] * q[0],
+            c * 0.5 * (p[0] * q[1] + p[1] * q[0]),
+            c * (p[0] * q[2] + 4.0 * p[1] * q[1] + p[2] * q[0]) / 6.0,
+            c * 0.5 * (p[1] * q[2] + p[2] * q[1]),
+            c * p[2] * q[2],
+        ];
+        let top = 0.25 * c * d * d;
+        let rows: Vec<Vec<f64>> = along.iter().map(|&x| vec![x, x + 1.0]).collect();
+        for (name, how, f) in readings(&rows, 0.0) {
+            let chains = unit_chains(f, how).unwrap_or_else(|at| panic!("C {c:e} {name}: {at:?}"));
+            assert_eq!(chains.len(), 2, "C {c:e} {name}: {chains:?}");
+            let mut low = 0;
+            for chain in &chains {
+                low += usize::from(chain[0][0] < 0.5);
+                let high = chain.iter().map(|p| p[1]).fold(0.0, f64::max);
+                assert!(
+                    (top - high).abs() <= 2e-5,
+                    "C {c:e} {name}: {high} of {top}"
+                );
+                assert!(chain.iter().all(|p| p[0].min(1.0 - p[0]) <= d + 1e-9));
+            }
+            assert_eq!(low, 1, "C {c:e} {name}");
+        }
+    }
+}
+
+/// A blind group on a cell's inner edge, left to a floor's join (row PF7363, review 1241P): the
+/// ellipse through both ends of the edge a node square and the graph square above it share, its
+/// lower half in the one, its upper in the other, neither reading a crossing; the group is that
+/// node square and the one under it. The join carries all of the ellipse, and is taken only at a
+/// vertex within the tolerance of all of it: not where the graph square reaches past that, though
+/// the group's own box does not, nor where no chain ends at a node there. The square the join is
+/// made in is a thousand tolerances wide.
+#[test]
+fn a_blind_group_is_joined_only_where_all_it_may_hide_is_within_the_tolerance() {
+    // `(4 u (u - 1) + 5/4 v^2) / 2` in the squares' own unit, `v = 0` their shared edge: exact at
+    // the corners, and under four of its errors along the edge, whose sign is so not told.
+    let over = |u: [f64; 3], v: [f64; 3]| {
+        let c = u.map(|x| v.map(|y| 0.5 * (x + 1.25 * y)));
+        let f = Bernstein2::new(2, 2, c.concat()).unwrap();
+        Bounded { f, err: 0.15 }
+    };
+    let one = [0.0, -2.0, 0.0];
+    let tol = 1e-5;
+    let abouts = [Extent2d::from_bounds(-5e-3, -5e-3, 5e-3, 5e-3).unwrap()];
+    for (high, taken) in [(3e-6, true), (4.5e-6, false)] {
+        let wide = 1e-6;
+        let uv = Extent2d::from_bounds(0.0, 0.0, 4.0 * wide, 4.0 * high).unwrap();
+        let nodes = [
+            square_of(2, 0, 0, over(one, [4.0, 2.0, 1.0])),
+            square_of(2, 0, 1, over(one, [1.0, 0.0, 0.0])),
+        ];
+        let above = square_of(2, 0, 2, over(one, [0.0, 0.0, 1.0]));
+        let whole = over([0.0, -8.0, 48.0], [4.0, -4.0, 4.0]);
+        let (verts, joins) = node_answer(whole, uv, false, &nodes, &[above]).unwrap();
+        assert!(verts.is_empty());
+        let [join] = joins.as_slice() else {
+            panic!("{joins:?}");
+        };
+        // The knot's vertex, in the lower node square.
+        let vertex = Point2::new(0.5 * wide, 0.1 * high);
+        let point = |p: Point2| flat_square().point(p);
+        let reach = join.reach(point(vertex));
+        let mut far = 0.0_f64;
+        for i in 0..64 {
+            let (s, c) = scx_num::fmath::sin_cos(f64::from(i) * core::f64::consts::TAU / 64.0);
+            let lost = Point2::new(wide * (0.5 + 0.5 * c), high * (2.0 + s * 0.8_f64.sqrt()));
+            far = far.max(lost.distance(vertex));
+        }
+        assert!(far <= reach, "{far} past {reach}");
+        // The group's own box is within the tolerance either way.
+        assert!(scx_num::fmath::hypot(wide, 2.0 * high) < tol);
+        assert_eq!(far <= tol, taken);
+        let chain = |end| Chain {
+            verts: vec![(Point2::new(1.0, 0.0), 0.0), (vertex, 0.0)],
+            ends: Some([Open::Rim, end]),
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+        };
+        let joined =
+            |end| crate::general::field::joined_at(join, &[chain(end)], (&abouts, 7), tol, point);
+        assert_eq!(joined(Open::Node(7)), taken, "{high}");
+        assert!(!joined(Open::Rim) && !joined(Open::Loose) && !joined(Open::Node(3)));
+    }
+}
+
+/// The crossings [`Cell::crossings`] reads on the segment `[a, b]` (in the cell's unit) of the
+/// line `t = 0` of a field `along` it, good to `err` and rising by `off` across it; the cell is
+/// the unit square at `tol`, so a root is taken at the segment's end within a quarter of it.
+fn read_line(
+    along: &[f64],
+    (off, err, tol): (f64, f64, f64),
+    [a, b]: [f64; 2],
+    ends: [bool; 2],
+) -> Option<(Vec<f64>, bool)> {
+    let surface = flat_square();
+    let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let (net, j, d2) = cell_bounds(&surface, &uv).unwrap();
+    let plain = Plain::<false> {
+        floor: 1e-9,
+        surface: &surface,
+    };
+    let c: Vec<f64> = along.iter().flat_map(|&x| [x, x + off]).collect();
+    let g = Bounded {
+        f: Bernstein2::new(along.len() - 1, 1, c).unwrap(),
+        err,
+    };
+    let cell = Cell {
+        id: 0,
+        uv,
+        tol,
+        bar: tol,
+        g: g.clone(),
+        j,
+        d2,
+        net,
+        rim: [false; 4],
+        rules: &plain,
+    };
+    let grid = [a, b].map(|x| (x * SCALE) as u64);
+    cell.crossings(
+        &g,
+        true,
+        [0.0, a, b],
+        [0, grid[0], grid[1]],
+        ends,
+        [false; 2],
+    )
+}
+
+/// Roots left undecided across the end of the window a root is taken at the segment's end in
+/// (row PF7363, review 1241P) are one place, all of it the end's: `((N + 1) u - 1)^2` along the
+/// edge, which touches it at `1 / (N + 1)`, and the cube, which crosses it there once, the
+/// window's end inside the piece left undecided. That no curve is lost is proved where the field
+/// rises across the edge, never where it is level. The cube's one crossing is the end's: read as
+/// two single roots, one in the window and one past it, it was the second of them, nothing asked.
+#[test]
+fn an_undecided_piece_across_a_windows_end_is_one_place() {
+    // The window is a quarter of the tolerance over the cell's bound of the surface's speed: the
+    // piece is 2^-48 long, so the tolerance is made from that bound, not from the speed 1.
+    let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let (_, [speed, _], _) = cell_bounds(&flat_square(), &uv).unwrap();
+    let (n, m) = (399_000.0, 399.0);
+    for (mut along, crossed) in [
+        (vec![1.0, -n, n * n], false),
+        (vec![-1.0, m, -m * m, m * m * m], true),
+    ] {
+        for far in [false, true] {
+            let what = format!("crossed {crossed} far {far}");
+            let roots = bernstein_roots(&along, 0.0, 1.0, RootLimits::DEFAULT);
+            let [[p, q]] = roots.undecided[..] else {
+                panic!("{what}: {roots:?}");
+            };
+            assert_eq!(roots.places, [p, q], "{what}");
+            let middle = 0.5 * (p + q);
+            let tol = 4.0 * speed * if far { 1.0 - middle } else { middle };
+            let w = 0.25 * tol / speed;
+            let end = if far { 1.0 - w } else { w };
+            assert!(p < end && end < q, "{what}: {p} {end} {q}");
+            let signs = [along[0] > 0.0, along[along.len() - 1] > 0.0];
+            let at = if far { 1.0 } else { 0.0 };
+            let want = if crossed { vec![at] } else { Vec::new() };
+            let steep = along.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+            for (off, proved) in [(steep, true), (0.0, false)] {
+                let got = read_line(&along, (off, 0.0, tol), [0.0, 1.0], signs);
+                assert_eq!(got, Some((want.clone(), proved)), "{what} off {off}");
+            }
+            along.reverse();
+        }
+    }
+}
+
+/// A crossing beside a corner two segments of a line share inside the cell (row PF7363, review
+/// 1241P): one crossing on the two segments together, within a quarter of the tolerance of the
+/// root, for either sign of the corner where the field's own is not sure there, else for its own.
+#[test]
+fn a_crossing_beside_a_shared_corner_is_read_once_for_either_sign_of_it() {
+    let w = 2.5e-6;
+    for by in [-1.5, -0.9, -0.5, 0.0, 0.5, 0.9, 1.5_f64] {
+        let root = 0.5 + by * w;
+        for negated in [false, true] {
+            let along = [-root, 1.0 - root].map(|x| if negated { -x } else { x });
+            for corner in [false, true] {
+                // Within the window the corner's value is under the field's error.
+                if by.abs() > 1.0 && corner != ((by < 0.0) != negated) {
+                    continue;
+                }
+                let what = format!("by {by} negated {negated} corner {corner}");
+                let how = (1.0, w, 4.0 * w);
+                let mut all = Vec::new();
+                for (over, ends) in [
+                    ([0.0, 0.5], [negated, corner]),
+                    ([0.5, 1.0], [corner, !negated]),
+                ] {
+                    let part = read_line(&along, how, over, ends);
+                    all.extend(part.unwrap_or_else(|| panic!("{what}: unread")).0);
+                }
+                let [x] = all.as_slice() else {
+                    panic!("{what}: {all:?}");
+                };
+                assert!((x - root).abs() <= 1.01 * w, "{what}: {x}");
+            }
+        }
+    }
+}
+
+/// A zero leaving the rim where it meets the edge between two cells (row PF7363, review 1241P):
+/// `v (s - 1 + v / 2)`, `s = 2 u`, the rim `v = 0` and a line from the corner the cells share into the first.
+/// The second cell's node square there reads no crossing, and what it may hide is left to a
+/// floor's join, which this trace has none of: it stalls at the corner.
+#[test]
+fn a_blind_group_where_the_rim_meets_a_cells_edge_stalls_the_rim_trace() {
+    let part = |k: f64| Extent2d::from_bounds(0.5 * k, 0.0, 0.5 * k + 0.5, 1.0).unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let of = |u: f64| {
+        let row = |u: f64| vec![0.0, 0.5 * u, u + 0.5];
+        let f = Bernstein2::new(1, 2, [row(u), row(u + 1.0)].concat()).unwrap();
+        Bounded { f, err: 0.0 }
+    };
+    let got = trace_zeros_on_rim(
+        &flat_square(),
+        &over,
+        [(part(0.0), of(-1.0)), (part(1.0), of(0.0))],
+        Length::from_mm(1e-5),
+        &mut Budget::new(1_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    match got {
+        Err(at) => {
+            assert_eq!(at.why, StallWhy::Unresolved, "{at:?}");
+            assert!(at.at.distance(Point2::new(0.5, 0.0)) <= 1e-5, "{at:?}");
+        }
+        Ok(t) => panic!("{:?} {:?}", t.chains, t.rims),
+    }
+}
+
+/// Two squares side by side on a rim, one wider: the same small value where they meet is within
+/// the rounding of one's quotient and past the other's, which signs it (row PF8326). The first
+/// makes it zero and says so; the second does not read it as zero, and the caller compares them.
+#[test]
+fn a_rims_corner_may_be_zero_to_one_square_and_signed_to_the_next() {
+    // `s (t + c)` and `s (t - 1 + c)` over the unit square, the edge `s = 0`, of degree 2 in `s`.
+    let square = |a: f64, b: f64, err: f64| field([[0.0, 0.0], [0.5 * a, 0.5 * b], [a, b]], err);
+    let small = -1e-12;
+    let coarse = square(small, 1.0, 1e-12);
+    let fine = square(-1.0, small, 1e-14);
+    let (_, zero) = off_rim(&coarse, 0).unwrap();
+    assert_eq!(zero, [true, false]);
+    assert!(zero_off_rim(&coarse, 0, false));
+    assert!(!zero_off_rim(&fine, 0, true));
+    assert!(off_rim(&fine, 0).is_none());
+    // Where the finer square's own rounding holds it too, both read the corner as zero.
+    let fine = square(-1.0, small, 1e-12);
+    assert_eq!(off_rim(&fine, 0).unwrap().1, [false, true]);
+    assert!(zero_off_rim(&fine, 0, true));
 }

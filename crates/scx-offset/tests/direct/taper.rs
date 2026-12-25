@@ -1,0 +1,542 @@
+// Written for solidcorex. Apache-2.0.
+//! The first and last intersection of a beveled end with the stock wall.
+use super::*;
+
+fn stock(cx: &mut Cx<'_>) -> Brep {
+    turned([[10., 0.], [10., 16.25], [9.25, 17.]], cx)
+}
+
+/// The solid turned about Z from the axis out to the end, the wall and the
+/// bevel between these points, given as radius and height, and back.
+fn turned([foot, edge, rim]: [[f64; 2]; 3], cx: &mut Cx<'_>) -> Brep {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let q = Point2::new;
+    let pts = [
+        q(0., foot[1]),
+        q(foot[0], foot[1]),
+        q(edge[0], edge[1]),
+        q(rim[0], rim[1]),
+        q(0., rim[1]),
+    ];
+    let edges = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let region = Region::new(edges, vec![], cx.doc.resolution()).unwrap();
+    let fr = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    scx_make::revolve(&region, &fr, scx_make::Turn::Full, cx)
+        .unwrap()
+        .body
+}
+
+fn rim(b: &Brep) -> (FaceId, FaceId, EdgeId) {
+    let cone = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cone(_)))
+        .unwrap()
+        .id();
+    // Both ends can lie high, but only the cap meets the bevel.
+    let (cap, edge) = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .find_map(|f| {
+            let mut uses = f.uses();
+            let met = uses.find(|u| u.edge().fins().any(|f| f.face == cone))?;
+            Some((f.id(), met.edge().id()))
+        })
+        .unwrap();
+    (cap, cone, edge)
+}
+
+#[test]
+fn a_conical_bevel_can_break_through_and_close_again() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let b = stock(cx);
+    let (cap, cone, edge) = rim(&b);
+    let v = valid(&b, cx);
+    let shifted = direct::move_faces(&b, &[cone, cap], Motion::Translate(Vec3::X), cx).unwrap();
+    no_tool(&shifted.changes);
+    let (lid, cut, arc) = rim(&shifted.body);
+    assert_eq!(shifted.changes.edges.kept(edge), [arc]);
+    assert_eq!(shifted.changes.faces.kept(cap), [lid]);
+    assert_eq!(shifted.changes.faces.kept(cone), [cut]);
+    // The wall seam may divide the new arc. Only the bevel arc continues the pick.
+    let cylinder = wall(&shifted.body);
+    let ends = shifted.body.face(lid).unwrap();
+    assert!(
+        ends.uses()
+            .any(|u| u.edge().fins().any(|f| f.face == cylinder))
+    );
+    assert!(
+        ends.uses()
+            .all(|u| u.edge().id() == arc || u.edge().fins().any(|f| f.face == cylinder))
+    );
+    // In polar coordinates about the displaced axis integrate the height
+    // min(17,26.25-r) out to the cylinder r = sqrt(100-sin² t)-cos t.
+    assert!((valid(&shifted.body, cx) - 5308.00754167549).abs() < 1e-6);
+    let back = direct::replace_faces(
+        &shifted.body,
+        &[
+            (lid, b.face(cap).unwrap().surface().clone()),
+            (cut, b.face(cone).unwrap().surface().clone()),
+        ],
+        cx,
+    )
+    .unwrap();
+    no_tool(&back.changes);
+    let (lid2, cut2, circle) = rim(&back.body);
+    assert_eq!(back.changes.edges.kept(arc), [circle]);
+    assert_eq!(back.changes.faces.kept(lid), [lid2]);
+    assert_eq!(back.changes.faces.kept(cut), [cut2]);
+    assert_eq!(back.body.face(lid2).unwrap().uses().count(), 1);
+    assert!((valid(&back.body, cx) - v).abs() < 1e-6);
+}
+
+/// The faces and rim edge of a bevel on stock along Z, the seam of its wall
+/// and of the bevel at the given angles, its cap square to `n` through
+/// (0, 0, 17) with a rim of 9.25 and a 45 degree bevel.
+fn leaning(n: Vec3, seams: [f64; 2], cx: &mut Cx<'_>) -> Brep {
+    let dir = |deg: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+        Vec3::new(c, s, 0.)
+    };
+    let bar = Frame::new(Point3::ORIGIN, Vec3::Z, dir(seams[0])).unwrap();
+    let bar = scx_make::cylinder(&bar, mm(10.), mm(40.), cx).unwrap().body;
+    let foot = Point3::new(0., 0., 17.) - n * 60.;
+    let x = dir(seams[1]) - n * n.dot(dir(seams[1]));
+    let cone = Frame::new(foot, n, x).unwrap();
+    let cone = scx_make::cone(&cone, [mm(69.25), mm(9.25)], mm(60.), cx)
+        .unwrap()
+        .body;
+    scx_boolean::boolean(&bar, &cone, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body
+}
+
+const LEAN: Vec3 = Vec3::new(0.28, 0., 0.96);
+
+/// The volumes are integrals over the depth below the cap of what the bevel
+/// leaves of the wall's section, worked out apart from the kernel.
+#[test]
+fn a_bevel_on_leaning_stock_opens_and_closes_wherever_the_seams_lie() {
+    use scx_brep::op::{NoTrace, Proofs, Settings};
+    const HOME: f64 = 5_309.955_706_409_6;
+    // Both sideways moves pass the wall by 0.15 and 1.25 on one side only.
+    // At 0.9 up the lean the rim is still 0.22 inside.
+    let up = Vec3::new(0.96, 0., -0.28);
+    let opening = [
+        (Vec3::Y * 0.9, 5_296.580_208_646_4),
+        (Vec3::Y * 2., 5_251.719_385_380_4),
+        (up * 2., 5_269.402_512_592_1),
+    ];
+    let inside = (up * 0.9, 5_305.731_937_142_5);
+    // Every move with the seams off the lean; the first with them on it, across
+    // it, and sampled.
+    let runs = [
+        (Proofs::Prove, [37., 200.], 3),
+        (Proofs::Prove, [0., 0.], 1),
+        (Proofs::Prove, [90., 90.], 1),
+        (Proofs::Sample, [37., 200.], 1),
+    ];
+    for (proofs, seams, count) in runs {
+        let settings = Settings::new().with_proofs(proofs);
+        let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let b = leaning(LEAN, seams, cx);
+        let (cap, cone, edge) = rim(&b);
+        assert!((valid(&b, cx) - HOME).abs() < 1e-6);
+        let at = |b: &Brep, id: FaceId, v: Vec3| {
+            let s = b.face(id).unwrap().surface();
+            (id, s.transformed(&Affine::translation(v)).unwrap().0)
+        };
+        for (v, want) in opening.into_iter().take(count) {
+            let out = direct::move_faces(&b, &[cap, cone], Motion::Translate(v), cx)
+                .unwrap_or_else(|e| panic!("{seams:?} {v:?}: {e:?}"));
+            no_tool(&out.changes);
+            let (lid, cut, arc) = rim(&out.body);
+            let got = valid(&out.body, cx);
+            assert!((got - want).abs() < 1e-6, "{seams:?} {v:?} {got}");
+            assert_eq!(out.changes.edges.kept(edge), [arc]);
+            assert_eq!(out.changes.faces.kept(cap), [lid]);
+            assert_eq!(out.changes.faces.kept(cone), [cut]);
+            // Back home, and to where the rim clears the wall by less
+            // than its projection narrows.
+            for (to, want) in [(Vec3::ZERO, HOME), inside] {
+                let with = [at(&out.body, lid, to - v), at(&out.body, cut, to - v)];
+                let back = direct::replace_faces(&out.body, &with, cx)
+                    .unwrap_or_else(|e| panic!("{seams:?} {v:?} to {to:?}: {e:?}"));
+                no_tool(&back.changes);
+                let (lid2, cut2, circle) = rim(&back.body);
+                let got = valid(&back.body, cx);
+                assert!((got - want).abs() < 1e-6, "{seams:?} {v:?} to {to:?} {got}");
+                assert_eq!(back.changes.edges.kept(arc), [circle]);
+                assert_eq!(back.changes.faces.kept(lid), [lid2]);
+                assert_eq!(back.changes.faces.kept(cut), [cut2]);
+                assert_eq!(back.body.face(lid2).unwrap().uses().count(), 1);
+            }
+        }
+    }
+}
+
+/// A hole, a void and a bevel at the other end are no part of the restored
+/// stock, so the edit must not take this way and lose them.
+#[test]
+fn nothing_else_on_the_stock_is_lost() {
+    use scx_boolean::BooleanOp::{Intersect, Subtract};
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let b = stock(cx);
+    let hole = scx_make::cylinder(&frame(0., 0., -1.), mm(2.), mm(6.), cx)
+        .unwrap()
+        .body;
+    let void = scx_make::sphere(&frame(0., 0., 6.), mm(2.), cx)
+        .unwrap()
+        .body;
+    let foot = scx_make::cone(&frame(0., 0., 0.), [mm(9.), mm(39.)], mm(30.), cx)
+        .unwrap()
+        .body;
+    for (tool, op) in [(&hole, Subtract), (&void, Subtract), (&foot, Intersect)] {
+        let b = scx_boolean::boolean(&b, tool, op, cx).unwrap().body;
+        let whole = valid(&b, cx);
+        let cap = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z > 10.))
+            .unwrap();
+        let cone = cap.uses().next().unwrap().edge();
+        let cone = cone.fins().find(|f| f.face != cap.id()).unwrap().face;
+        // The move takes as much off the bevel as off the plain stock.
+        let taken = 5_323.477_838_893_1 - 5_308.007_541_675_5;
+        if let Ok(out) = direct::move_faces(&b, &[cap.id(), cone], Motion::Translate(Vec3::X), cx) {
+            assert!((valid(&out.body, cx) - (whole - taken)).abs() < 1e-6);
+        }
+    }
+}
+
+/// The same body in nets has no cylinder or cone to read.
+#[test]
+fn a_nurbs_twin_of_the_bevel_is_refused_or_right() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let b = stock(cx);
+    let (cap, cone, _) = rim(&b);
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    if let Ok(out) = direct::move_faces(&twin, &[cap, cone], Motion::Translate(Vec3::X), cx) {
+        assert!((valid(&out.body, cx) - 5_308.007_541_675_5).abs() < 1e-5);
+    }
+}
+
+/// A wall 0.01 in radius under a rim of 0.009 and a bevel of slope 5, which
+/// moves by 0.002 and then meets the wall 0.0006 down. An end at 0.000605 is
+/// half a resolution from it there, one at 0.00062 nearly two.
+#[test]
+fn a_steep_bevel_keeps_a_resolution_off_the_opposite_end() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    for (depth, want, clear) in [
+        (0.000_605, 1.724_707_156e-7, false),
+        (0.000_62, 1.771_831_046e-7, true),
+    ] {
+        let b = turned([[0.01, 17. - depth], [0.01, 16.9998], [0.009, 17.]], cx);
+        let (cap, cone, _) = rim(&b);
+        let out = direct::move_faces(&b, &[cap, cone], Motion::Translate(Vec3::X * 0.002), cx);
+        assert!(out.is_ok() || !clear, "{:?}", out.err());
+        if let Ok(out) = out {
+            let got = valid(&out.body, cx);
+            assert!((got - want).abs() < 1e-14, "{depth} {got:e}");
+        }
+    }
+}
+
+#[test]
+fn the_conical_bevel_can_return_from_a_point_contact() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let b = stock(cx);
+    let (cap, cone, edge) = rim(&b);
+    let v = valid(&b, cx);
+    for by in [Vec3::X * 0.75, Vec3::Y * 0.75] {
+        let touch = direct::move_faces(&b, &[cone], Motion::Translate(by), cx).unwrap();
+        no_tool(&touch.changes);
+        let (lid, cut, circle) = rim(&touch.body);
+        assert_eq!(touch.changes.faces.kept(cap), [lid]);
+        assert_eq!(touch.changes.edges.kept(edge), [circle]);
+        assert!((valid(&touch.body, cx) - 5314.645217323997).abs() < 1e-6);
+        let e = touch.body.edge(circle).unwrap();
+        assert_eq!(e.start().id(), e.end().id());
+        let cylinder = wall(&touch.body);
+        assert!(
+            e.start()
+                .edges()
+                .any(|e| e.fins().any(|f| f.face == cylinder))
+        );
+        let back = direct::move_faces(&touch.body, &[cut], Motion::Translate(-by), cx).unwrap();
+        no_tool(&back.changes);
+        assert!((valid(&back.body, cx) - v).abs() < 1e-6);
+        assert_eq!(back.changes.edges.kept(circle), [rim(&back.body).2]);
+    }
+}
+
+/// The projected circle has semiaxes 9.999 and 9.0001. A shift
+/// almost along the minor axis gives four crossings of the wall.
+#[test]
+fn an_oblique_rim_can_separate_and_rejoin() {
+    use scx_num::{fmath, frame::Sense, vector2d::Point2};
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let q = Point2::new;
+    let pts = [q(0., 0.), q(10., 0.), q(10., 20.), q(0., 20.)];
+    let edges = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let region = Region::new(edges, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let b = scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx)
+        .unwrap()
+        .body;
+    let z: f64 = 9.0001 / 9.999;
+    let y = (1. - z * z).sqrt();
+    let targets = b
+        .faces()
+        .filter_map(|f| {
+            let Surface::Plane(plane) = f.surface() else {
+                return None;
+            };
+            let m = Affine::rotation(plane.frame().origin(), Vec3::X, -fmath::acos(z)).unwrap();
+            Some((f.id(), f.surface().transformed(&m).unwrap().0))
+        })
+        .collect::<Vec<_>>();
+    let stock = direct::replace_faces(&b, &targets, cx).unwrap().body;
+    let frame = Frame::new(Point3::new(0., 0., 20.), Vec3::new(0., y, z), Vec3::X).unwrap();
+    let cutter = Surface::Cone(
+        scx_surface::Cone::new(
+            frame,
+            Length::from_mm(9.999),
+            -core::f64::consts::FRAC_PI_4,
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let cut = scx_boolean::split(&stock, &scx_boolean::Tool::Surface(&cutter), cx).unwrap();
+    let b = cut.done.body.part(&cut.back, &doc).unwrap().0;
+    let (cap, cone, edge) = rim(&b);
+    let by = Vec3::new(0.017_452_406_4, 0.999_847_695_2, -0.999_847_695_2 * y / z);
+    let forward = direct::move_faces(&b, &[cap, cone], Motion::Translate(by), cx).unwrap();
+    no_tool(&forward.changes);
+    // Integrate the height removed under the cone out to the
+    // cylinder in polar coordinates about the shifted centre.
+    assert!((valid(&forward.body, cx) - 6_259.400_853_350_276).abs() < 1e-6);
+    let pieces = forward.changes.faces.kept(cone);
+    let arcs = forward.changes.edges.kept(edge);
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(arcs.len(), 2);
+    let back = direct::move_faces(&forward.body, &pieces, Motion::Translate(-by), cx).unwrap();
+    no_tool(&back.changes);
+    let (_, band, circle) = rim(&back.body);
+    for piece in pieces {
+        assert_eq!(back.changes.faces.kept(piece), [band]);
+    }
+    for arc in arcs {
+        assert_eq!(back.changes.edges.kept(arc), [circle]);
+    }
+    assert!((valid(&back.body, cx) - valid(&b, cx)).abs() < 1e-6);
+}
+
+/// The volume of the stock with its bevel moved sideways by `d`: in polar
+/// coordinates about the moved axis the height is `min(17, 26.25 - s)` out
+/// to the wall, the wall as far as the bevel leaves it.
+fn moved_volume(d: f64) -> f64 {
+    use core::f64::consts::PI;
+    let n = 4000_u32;
+    let mut sum = 0.;
+    for i in 0..n {
+        let t = 2. * PI * f64::from(i) / f64::from(n);
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        let y = d * s;
+        let out = (100. - y * y).sqrt() - d * c;
+        let flat = out.min(9.25);
+        // 17 s up to the rim, then (26.25 - s) s to the wall.
+        let slant = |x: f64| 13.125 * x * x - x * x * x / 3.;
+        sum += 8.5 * flat * flat + slant(out) - slant(flat);
+    }
+    sum * 2. * PI / f64::from(n)
+}
+
+/// Beside the contact an edit gives the right solid or none. The split of a
+/// solid is wrong for an overlap between about 1e-8 and 3e-7 mm (row PF8129).
+#[test]
+fn a_bevel_beside_its_contact_is_right_or_refused() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let b = stock(cx);
+    let (cap, cone, _) = rim(&b);
+    for along in [Vec3::X, -Vec3::X, Vec3::Y] {
+        for off in [
+            -5e-6, -1e-6, -1e-7, 0., 1e-10, 1e-9, 3e-9, 1e-8, 3e-8, 1e-7, 3e-7, 1e-6, 1e-5,
+        ] {
+            let d = 0.75 + off;
+            let by = Motion::Translate(along * d);
+            for ids in [&[cone][..], &[cap, cone]] {
+                match direct::move_faces(&b, ids, by, cx) {
+                    Ok(out) => {
+                        let v = valid(&out.body, cx);
+                        assert!((v - moved_volume(d)).abs() < 1e-6, "{along:?} {off}: {v}");
+                    }
+                    Err(scx_offset::OffsetError::Unsupported(
+                        scx_offset::OffsetUnsupported::TopologyChanges { .. },
+                    )) => assert!(off > 0., "{along:?} {off} is refused"),
+                    Err(e) => panic!("{along:?} {off}: {e:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// Short of the wall the bevel stays a face of its own while its narrowest
+/// width is above one zone, 1e-5 mm: at 45 degrees from a gap of 7.1e-6 mm on.
+/// The two seams stand 1.7e-5 mm either side of the point nearest the wall.
+#[test]
+fn a_bevel_a_hair_from_the_wall_is_moved_as_before() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let turned = |z: f64, a: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(a);
+        Frame::new(Point3::new(0., 0., z), Vec3::Z, Vec3::new(c, s, 0.)).unwrap()
+    };
+    let bar = scx_make::cylinder(&turned(0., 1.7e-6), mm(10.), mm(60.), cx)
+        .unwrap()
+        .body;
+    let cone = scx_make::cone(&turned(-53., -1.7e-6), [mm(79.25), mm(9.25)], mm(70.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&bar, &cone, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let (cap, cone, _) = rim(&b);
+    for gap in [8e-6, 1e-5, 1.1e-5] {
+        for ids in [&[cone][..], &[cap, cone]] {
+            let by = Motion::Translate(Vec3::X * (0.75 - gap));
+            let out = direct::move_faces(&b, ids, by, cx).unwrap();
+            assert!(out.report.warnings.is_empty(), "{gap}");
+            assert_eq!(out.body.faces().count(), 4);
+            let v = valid(&out.body, cx);
+            assert!((v - moved_volume(0.75 - gap)).abs() < 1e-6, "{gap}: {v}");
+        }
+    }
+}
+
+/// The volume of a bar of radius `r` and height `top` with a bevel of rim
+/// `rim`, which grows by `k` per unit down, moved sideways by `d`.
+fn bar_volume(r: f64, top: f64, rim: f64, k: f64, d: f64) -> f64 {
+    use core::f64::consts::PI;
+    let n = 4000_u32;
+    let mut sum = 0.;
+    for i in 0..n {
+        let t = 2. * PI * f64::from(i) / f64::from(n);
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        let y = d * s;
+        let out = (r * r - y * y).sqrt() - d * c;
+        let flat = out.min(rim);
+        // The bevel stands (x - rim) / k below the cap.
+        let cut = |x: f64| (x * x * x / 3. - rim * x * x / 2.) / k;
+        sum += 0.5 * top * out * out - (cut(out) - cut(flat));
+    }
+    sum * 2. * PI / f64::from(n)
+}
+
+/// A flat bevel on a bar so short that it all but reaches the far end: on the
+/// far side its rim on the wall stands 5e-6 mm above the end, less than one
+/// zone. Onto the contact and across it, the edit is right or refused. On a
+/// bar 1.5e-5 mm longer the same moves are built.
+#[test]
+fn a_bevel_that_all_but_reaches_the_far_end_is_right_or_refused() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let (r, rim_r, k) = (0.01, 0.009, 5.);
+    for d in [0.001, 0.002] {
+        // Where the moved bevel meets the wall on the side it leaves.
+        let deep = (r + d - rim_r) / k;
+        for (left, must) in [(5e-6, false), (2e-5, true), (0.002, true)] {
+            let top = deep + left;
+            let bar = scx_make::cylinder(&frame(0., 0., 0.), mm(r), mm(top), cx)
+                .unwrap()
+                .body;
+            let cone = scx_make::cone(
+                &frame(0., 0., top - 0.02),
+                [mm(rim_r + k * 0.02), mm(rim_r)],
+                mm(0.02),
+                cx,
+            )
+            .unwrap()
+            .body;
+            let b = scx_boolean::boolean(&bar, &cone, scx_boolean::BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+            let face = |up: bool| {
+                b.faces()
+                    .find(|f| match f.surface() {
+                        Surface::Plane(p) => up && p.frame().origin().z > 0.5 * top,
+                        Surface::Cone(_) => !up,
+                        _ => false,
+                    })
+                    .unwrap()
+                    .id()
+            };
+            let by = Motion::Translate(Vec3::X * d);
+            match direct::move_faces(&b, &[face(false), face(true)], by, cx) {
+                Ok(out) => {
+                    let want = bar_volume(r, top, rim_r, k, d);
+                    let v = valid(&out.body, cx);
+                    assert!((v - want).abs() < 1e-6 * want, "{d} {top}: {v} {want}");
+                }
+                Err(e) => assert!(!must, "{d} {top}: {e:?}"),
+            }
+        }
+    }
+}
+
+/// Where the plane given for the cap has its origin says nothing of an overlap:
+/// a real one is refused by name or built right, and the exact contact is built.
+#[test]
+fn a_far_origin_of_the_cap_hides_no_overlap() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let b = stock(cx);
+    let (cap, cone, _) = rim(&b);
+    let away = Frame::new(Point3::new(1_048_576., 0., 17.), Vec3::Z, Vec3::X).unwrap();
+    let plane = Surface::Plane(scx_surface::Plane::new(away));
+    for along in [Vec3::X, -Vec3::X, Vec3::Y] {
+        for off in [0., 3e-8, 1e-7, 3e-7] {
+            let by = Affine::translation(along * (0.75 + off));
+            let bevel = b.face(cone).unwrap().surface().transformed(&by).unwrap().0;
+            match direct::replace_faces(&b, &[(cap, plane.clone()), (cone, bevel)], cx) {
+                Ok(out) => {
+                    let v = valid(&out.body, cx);
+                    assert!(
+                        (v - moved_volume(0.75 + off)).abs() < 1e-6,
+                        "{along:?} {off}: {v}"
+                    );
+                }
+                Err(scx_offset::OffsetError::Unsupported(
+                    scx_offset::OffsetUnsupported::TopologyChanges { .. },
+                )) => assert!(off > 0., "{along:?} {off} is refused"),
+                Err(e) => panic!("{along:?} {off}: {e:?}"),
+            }
+        }
+    }
+}

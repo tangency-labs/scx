@@ -17,7 +17,7 @@ use scx_blend::{
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -236,6 +236,15 @@ fn leaning(lean: f64) -> Brep {
 
 /// Chamfers of 1 along the front's edge at the top, at the round and at the wall, those of the
 /// three that `which` names.
+///
+/// What they take off is derived apart from both kernels where a test holds it: each foot
+/// stands 1 along the body's faces from the edge at every station (rulings D59, D70 = B), in
+/// the plane square to the edge, over the round's smooth edges where the section crosses them;
+/// the section is cut by the chord. A moving plane sweeps `|P'| A - M . N'` a unit of the
+/// station (`A`, `M` the section's area and first moment about the edge's point `P`, `N` its
+/// normal), integrated adaptively along the line `z = 10`, the ellipse in which the round
+/// meets the front and the line `x = 20`; the sections at the edges' ends are the caps. 40 and
+/// 80 steps to a walk agree to 1e-10.
 fn front(body: &Brep, which: &[usize]) -> BlendAsk {
     let s = 3.0 * (1.0 - core::f64::consts::FRAC_1_SQRT_2);
     let at = [
@@ -310,27 +319,76 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
+/// The foot of the top's chamfer of 1 at the join with the round, on [`leaning`]'s round: 1 along
+/// the section square to the top's edge there, an ellipse of half axes 3 and `3 m / l` run from
+/// its top (`l` the lean a unit, `m = |(1, l)|`), its arc length summed in 1000 chords.
+fn foot_at_the_join(lean: f64) -> Point3 {
+    use scx_num::fmath;
+    let l = 0.1 * lean;
+    let m = fmath::hypot(1.0, l);
+    let on = |a: f64| [3.0 * m / l * fmath::sin(a), 7.0 + 3.0 * fmath::cos(a)];
+    let length = |a: f64| -> f64 {
+        (0..1000)
+            .map(|i| {
+                let [p, q] = [i, i + 1].map(|i| on(a * f64::from(i) / 1000.0));
+                fmath::hypot(q[0] - p[0], q[1] - p[1])
+            })
+            .sum()
+    };
+    let (mut lo, mut hi) = (0.0, l / m);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if length(mid) < 1.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let [y, z] = on(lo);
+    Point3::new(20.0 - 3.0 * m, y, z)
+}
+
 /// Two of the three edges alone end at a smooth vertex, the third edge running on from them.
 /// The cap square to the edge there is built where each of its new edges is on its support
 /// (row `PF939`): with the top's edge and the round's, the cap cuts the round's cylinder along
-/// its ruling. The top's rail crosses onto the round before the join, and the links meet at
-/// that crossing's section (row `PF1017`): the faces, edges and vertices are the pin's
-/// (10/22/14).
+/// its ruling. The top's rail crosses onto the round before the join. From there to the join
+/// the chamfer still stands square to the top's edge, its foot at its length along the round
+/// (row `PF1992`), so that stretch is a face of its own between the top's and the round's,
+/// 11 faces, 25 edges and 16 vertices. It is another surface than either: the top's chamfer is a
+/// plane, and the stretch's foot sinks off it with the round (0.016 at the join at lean 4, 1.2e-5
+/// at 0.1); the round's has its sections turn with its edge, the stretch's stand all alike.
+/// The pin meets the links at the crossing (10/22/14, row `PF1017`), its chamfer off its length
+/// there.
 #[test]
 fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
-    for (lean, off) in [(4.0, 11.729_084_213), (0.1, 10.617_862_869)] {
+    for (lean, off) in [(4.0, 10.437_696_035), (0.1, 10.592_664_381)] {
         for which in [[0, 1], [1, 0]] {
             let body = leaning(lean);
             let out = inserted(&body, &front(&body, &which)).unwrap();
             let got = vol(&body) - vol(&out);
-            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
-            assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+            // held stations are sampled: the volume within the zone over the blend's faces
+            let bound = out.resolution().zone().mm() * new_area(&body, &out);
+            assert!(
+                (got - off).abs() <= bound,
+                "{lean} {which:?}: {got} {bound}"
+            );
+            only_the_law_is_sampled(&out, &format!("{lean} {which:?}"));
             let counts = (
                 out.faces().count(),
                 out.edges().count(),
                 out.vertices().count(),
             );
-            assert_eq!(counts, (10, 22, 14), "{lean} {which:?}");
+            assert_eq!(counts, (11, 25, 16), "{lean} {which:?}");
+            let foot = foot_at_the_join(lean);
+            let sunk = (foot.y - foot.z + 9.0) * core::f64::consts::FRAC_1_SQRT_2;
+            assert!(sunk > out.resolution().zone().mm(), "{lean}: {sunk}");
+            let near = (out.vertices())
+                .map(|v| (v.point() - foot).length())
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                near <= 2e-5,
+                "{lean} {which:?}: no corner at {foot:?}: {near}"
+            );
         }
     }
 }
@@ -342,7 +400,7 @@ fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
 /// vertices are the pin's (10/22/14), the top's chamfer and its run past the join one face.
 #[test]
 fn a_join_meets_at_its_crossing_where_the_run_ends_on_a_cap() {
-    for (lean, off) in [(-4.0, 9.862_417_547), (-0.1, 10.571_196_203)] {
+    for (lean, off) in [(-4.0, 10.566_010_660), (-0.1, 10.595_997_649)] {
         for which in [[0, 1], [1, 0]] {
             let body = leaning(lean);
             let ask = front(&body, &which);
@@ -355,8 +413,13 @@ fn a_join_meets_at_its_crossing_where_the_run_ends_on_a_cap() {
             assert_eq!(read, 0, "{lean} {which:?}");
             let out = inserted(&body, &ask).unwrap();
             let got = vol(&body) - vol(&out);
-            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
-            assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+            // held stations are sampled: the volume within the zone over the blend's faces
+            let bound = out.resolution().zone().mm() * new_area(&body, &out);
+            assert!(
+                (got - off).abs() <= bound,
+                "{lean} {which:?}: {got} {bound}"
+            );
+            only_the_law_is_sampled(&out, &format!("{lean} {which:?}"));
             let counts = (
                 out.faces().count(),
                 out.edges().count(),
@@ -386,6 +449,17 @@ pub(crate) fn new_area(body: &Brep, out: &Brep) -> f64 {
         .sum()
 }
 
+/// Every sampled record of `out` owes the held law alone, its feet's lengths read at stations.
+fn only_the_law_is_sampled(out: &Brep, what: &str) {
+    use scx_brep::op::WarningKind::Sampled;
+    let law = Sampled {
+        owed: Owed::ChamferAlong,
+    };
+    for w in scx_brep::op::sampled_warnings(out) {
+        assert_eq!(w.kind, law, "{what}: {:?}", w.entity);
+    }
+}
+
 /// `body` moved by `place`, rigidly: turned, or mirrored.
 fn placed(body: &Brep, place: &Affine) -> Brep {
     let doc = Document::default();
@@ -397,8 +471,9 @@ fn placed(body: &Brep, place: &Affine) -> Brep {
 /// With the round's edge and the wall's at a lean, the cap square to the round's edge at the
 /// top cuts the cylinder at a slant (row `PF973`): each rail stops where it crosses that plane
 /// (as row `PF922`'s end plane), the round cut by it is the rib, and the spoke on the cylinder
-/// is the ellipse the plane cuts. The pin takes off the same in the same faces (10/22/14),
-/// in either order, the block turned or mirrored.
+/// is the ellipse the plane cuts. The pin takes off its fixed offsets' volume
+/// (4.865190498 and 5.578444050) in the same faces (10/22/14), in either order, the block turned
+/// or mirrored.
 #[test]
 fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
     let places = [
@@ -406,7 +481,7 @@ fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
         Affine::rotation(Point3::new(3.0, -2.0, 1.5), Vec3::new(1.0, 2.0, -0.7), 0.7).unwrap(),
         Affine::reflection(Point3::new(5.0, 0.0, 0.0), Vec3::new(1.0, 0.2, 0.0)).unwrap(),
     ];
-    for (lean, off) in [(4.0, 4.865_190_498), (0.1, 5.578_444_050)] {
+    for (lean, off) in [(4.0, 5.302_163_339), (0.1, 5.592_564_392)] {
         for place in &places {
             for which in [[1, 2], [2, 1]] {
                 let flat = leaning(lean);
@@ -433,7 +508,7 @@ fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
                 let ask = BlendAsk { edges, ..ask };
                 let out = inserted(&body, &ask).unwrap();
                 let got = vol(&body) - vol(&out);
-                // The pin's volume, within what the faces claim: every face of the result is
+                // The held distances' volume ([`front`]), within what the faces claim: every face of the result is
                 // within the body's resolution of its surface, so the volume taken off is
                 // within the resolution times the area of the faces the blend made. The
                 // marched curves' longer proved spans (row `PF968`) spread the placements by
@@ -444,7 +519,7 @@ fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
                     (got - off).abs() <= bound,
                     "{lean} {which:?}: {got} {bound}"
                 );
-                assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+                only_the_law_is_sampled(&out, &format!("{lean} {which:?}"));
                 let counts = (
                     out.faces().count(),
                     out.edges().count(),
@@ -458,12 +533,12 @@ fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
 /// With the round's edge and the wall's at a lean outward, the round's rail on its cylinder
 /// crosses the smooth edge onto the top before the cap's plane, square to the edge at the
 /// vertex: the ball rolls on over it, and the chamfer runs on over the top to that plane (row
-/// `PF1002`, the pin's rollover before an End at a smooth vertex). The pin takes off the same,
-/// in the same faces (11/25/16): the run on the round to the crossing and its piece on the top
+/// `PF1002`, the pin's rollover before an End at a smooth vertex). The pin takes off its fixed
+/// offsets' volume in the same faces (11/25/16): the run on the round to the crossing and its piece on the top
 /// past it.
 #[test]
 fn a_cap_past_the_rails_smooth_crossing_rolls_on_over_the_top() {
-    for (lean, off) in [(-4.0, 6.437_879_876), (-0.1, 5.610_321_814)] {
+    for (lean, off) in [(-4.0, 5.431_228_520), (-0.1, 5.595_897_661)] {
         for which in [[1, 2], [2, 1]] {
             let body = leaning(lean);
             let ask = front(&body, &which);
@@ -473,8 +548,13 @@ fn a_cap_past_the_rails_smooth_crossing_rolls_on_over_the_top() {
             );
             let out = inserted(&body, &ask).unwrap();
             let got = vol(&body) - vol(&out);
-            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
-            assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+            // held stations are sampled: the volume within the zone over the blend's faces
+            let bound = out.resolution().zone().mm() * new_area(&body, &out);
+            assert!(
+                (got - off).abs() <= bound,
+                "{lean} {which:?}: {got} {bound}"
+            );
+            only_the_law_is_sampled(&out, &format!("{lean} {which:?}"));
             let counts = (
                 out.faces().count(),
                 out.edges().count(),
@@ -693,6 +773,35 @@ fn a_held_chamfer_rolled_off_the_round_between_planes_claims_no_bound() {
         let body = leaning(lean);
         let ask = front(&body, &[0, 1, 2]);
         let out = inserted_under(&body, &ask, Proofs::Prove).unwrap();
+        // row PF6732: a vertex the front cuts on a smooth seam of the round, where a foot rolls
+        // over it by its sampled rate, says so to a caller, not only the nets
+        let round = (body.faces())
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let on_seam = |p: Point3| {
+            (round.loops().flat_map(scx_brep::Loop::uses))
+                .filter_map(|u| body.edge(u.record().edge))
+                .any(|e| {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return false;
+                    };
+                    let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
+                    let s = (p - a).dot(b - a) / (b - a).dot(b - a);
+                    matches!(curve, scx_curve::Curve::Line(_))
+                        && s > 0.0
+                        && s < 1.0
+                        && (a + (b - a) * s - p).length() <= 1e-7
+                })
+        };
+        assert!(
+            out.vertices().any(|v| on_seam(v.point())
+                && v.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::ChamferAlong)),
+            "{lean}: {:?}",
+            out.vertices()
+                .filter(|v| on_seam(v.point()))
+                .map(|v| (v.point(), v.accuracy()))
+                .collect::<Vec<_>>()
+        );
         let nets = crate::toilet_rim_chamfer::held_nets(&out);
         assert_eq!(nets.len(), 2, "{lean}");
         for net in nets {
@@ -709,6 +818,134 @@ fn a_held_chamfer_rolled_off_the_round_between_planes_claims_no_bound() {
     }
 }
 
+/// The length of the round `c`'s section from the edge to its point `p`, in the plane square to
+/// `edge` that holds `p` (Newton on the edge's parameter from `t`): the section is the round's
+/// point at each angle about its axis, slid along the axis into the plane, its speed
+/// integrated by Simpson's rule.
+fn along_the_round(
+    c: &scx_surface::Cylinder,
+    edge: &scx_surface::blend::Spine,
+    t: f64,
+    p: Point3,
+) -> f64 {
+    use scx_num::fmath;
+    let mut t = t;
+    for _ in 0..20 {
+        let j = edge.jet::<2>(t, scx_nurbs::Approach::Above);
+        let w = p - j.point;
+        t -= w.dot(j.d[0]) / (w.dot(j.d[1]) - j.d[0].dot(j.d[0]));
+    }
+    let j = edge.jet::<1>(t, scx_nurbs::Approach::Above);
+    let (o, d) = (j.point, j.d[0]);
+    let f = c.frame();
+    let (ex, ey, ez): (Vec3, Vec3, Vec3) = (f.x().into(), f.y().into(), f.z().into());
+    let r = c.radius().mm();
+    let angle = |q: Point3| fmath::atan2((q - f.origin()).dot(ey), (q - f.origin()).dot(ex));
+    // the section's velocity in the angle: round the circle, and along the axis to stay in
+    // the plane
+    let speed = |a: f64| {
+        let v = (ey * fmath::cos(a) - ex * fmath::sin(a)) * r;
+        (v - ez * (v.dot(d) / ez.dot(d))).length()
+    };
+    let (from, to) = (angle(o), angle(p));
+    let turn = core::f64::consts::TAU;
+    let sweep = (to - from) - turn * ((to - from) / turn).round();
+    let n = 64;
+    let h = sweep / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|k| {
+            let w = if k == 0 || k == n {
+                1.0
+            } else if k % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            w * speed(from + h * f64::from(k))
+        })
+        .sum();
+    (sum * h / 3.0).abs()
+}
+
+/// Row `PF6732`: the rails of a chamfer held along its faces' sections stand within the bound
+/// they record of the feet, between the trace's knots as at them. Each link of the leaning
+/// wall's chamfer whose section bends is planned under both modes, and its rails are read
+/// at 15 points of each span, two ways: against the station solved at the same place, and,
+/// where the foot stands on the round alone, against the asked length itself, by the round's
+/// section in the plane square to the edge through the rail's point, integrated here
+/// ([`along_the_round`]), which reads nothing of the blend. Under Prove the rails were certified by the station's series,
+/// which holds the lengths still along the edge: right at each knot, off their slope there, and
+/// so past their bound between. No such rail is certified now: its run owes the lengths'
+/// enclosure by name.
+#[test]
+fn a_held_chamfers_rails_stand_within_their_bound_between_the_knots() {
+    use scx_num::cert::Owed;
+    let mut failed = Vec::new();
+    for (lean, tol) in [(-3.0, 1e-4), (-3.0, 1e-6), (3.0, 1e-4), (3.0, 1e-6)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let body = leaning(lean);
+            let plan = scx_blend::plan_under(
+                &body,
+                &[front(&body, &[0, 1, 2])],
+                mm(tol),
+                &mut Budget::new(100_000_000),
+                &Stop::new(),
+                proofs,
+            )
+            .unwrap();
+            let held: Vec<_> = (plan.chains().iter())
+                .filter_map(|c| c.trace())
+                .flat_map(scx_blend::Trace::runs)
+                .filter(|r| r.blend().held_along())
+                .collect();
+            assert!(!held.is_empty(), "{lean} {proofs:?}");
+            for run in held {
+                let want = match proofs {
+                    Proofs::Prove => Owed::ChamferAlong,
+                    _ => Owed::SampledTrace,
+                };
+                let (mut worst, mut over, mut length) = (0.0_f64, 0.0_f64, 0.0_f64);
+                for span in run.spans() {
+                    let [a, b] = span.t();
+                    for k in 1..16 {
+                        let t = a + (b - a) * f64::from(k) / 16.0;
+                        let rails = [0, 1].map(|j| run.blend().supports()[j].rail().point(t));
+                        let feet = run.blend().feet_from(t, rails).unwrap().feet;
+                        for j in [0, 1] {
+                            let [lo, hi] = run.rails()[j];
+                            if t < lo || t > hi {
+                                continue;
+                            }
+                            let p = run.blend().supports()[j].surface().point(rails[j]);
+                            let off = (p - feet[j]).length();
+                            worst = worst.max(off);
+                            over = over.max(off - span.bound()[j]);
+                            let s = &run.blend().supports()[j];
+                            if let (Surface::Cylinder(c), None) = (s.surface(), s.lead_at(t)) {
+                                let len = along_the_round(c, run.blend().spine(), t, p);
+                                length = length.max((len - 1.0).abs());
+                            }
+                        }
+                    }
+                }
+                let line = format!(
+                    "{lean} to {tol:e} {proofs:?} {:?}: {} spans, off {worst:e}, past the bound \
+                     by {over:e}, length off {length:e} (recorded {:e}), owes {:?}",
+                    run.lead(),
+                    run.spans().len(),
+                    run.bound(),
+                    run.sampled()
+                );
+                if over > 1e-12 || worst > tol || length > 2.0 * tol || run.sampled() != Some(want)
+                {
+                    failed.push(line);
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// Row `PF5550` (review 1218zz4): the leaning wall's bodies of the test above, written and
 /// read back as records. A support's lead (the round its top link's foot rolls off) was
 /// dropped on write, so the top link read back as a straight chamfer between two planes:
@@ -718,7 +955,7 @@ fn a_held_chamfer_rolled_off_the_round_between_planes_claims_no_bound() {
 /// from the feet as before, and a net built again from it is the sampled fit.
 #[test]
 fn a_held_chamfer_rolled_off_the_round_reads_back_with_its_lead() {
-    use crate::toilet_rim_chamfer::{held_nets, rows_off_feet};
+    use crate::toilet_rim_chamfer::{feet_hold_reopened, held_nets, rows_off_feet};
     use scx_surface::blend::SpanProof;
     let uncertified = |n: &scx_surface::blend::BlendNet| {
         n.spans()
@@ -742,6 +979,7 @@ fn a_held_chamfer_rolled_off_the_round_reads_back_with_its_lead() {
         for (net, read) in nets.iter().zip(&read) {
             assert_eq!(net.blend().supports(), read.blend().supports(), "{lean}");
             assert!(read.blend().held_along() && uncertified(read), "{lean}");
+            assert!(feet_hold_reopened(net, read, &format!("{lean}")) > 0);
             let (off, now) = (rows_off_feet(net), rows_off_feet(read));
             assert!(
                 now == off && now <= read.tolerance(),
@@ -831,7 +1069,7 @@ fn a_held_chamfers_foot_rolled_off_onto_the_top_stands_its_length_along_in_both_
             let led = (blend.supports().iter())
                 .position(|sp| sp.lead().is_some())
                 .unwrap();
-            let Some((joint, false)) = blend.supports()[led].lead().and_then(|l| l.past) else {
+            let Some([None, Some(joint)]) = blend.supports()[led].lead().map(|l| l.on) else {
                 panic!("{lean} {proofs:?}: no lead past the link's end");
             };
             let net = nets

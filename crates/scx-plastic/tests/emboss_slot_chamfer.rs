@@ -6,16 +6,19 @@
 //! z in 6..8, and half circles of radius 0.5 about (0, 6) and (0, 8). It is sunk 0.2 with
 //! radial walls, and its four floor edges get an equal chamfer of 0.2 with a chord section.
 //!
-//! Truth: the chamfer's spine lies 0.2 off the wall and 0.2 off the floor, so on a radial
-//! wall it is at radius 22. Its foot on a straight wall is then `22 - (22^2 - 0.2^2)^(1/2)`
-//! (9.091e-4) under the rim, and it reaches the rim only at each half circle's apex. The
-//! pocket's volume, 0.421860006046, comes from an independent quadrature of that model. The
-//! straight part is exact in each cross-section. The round ends integrate the radius at
-//! which each radial line meets the chord surface between the spine's feet, over the half
-//! disc. Two Gauss-Legendre orders agree to 1e-12. On main the insert merged the strip's
-//! ends with the rim's corners within its whole reach (9.83e-4, widened by one loose span at
-//! an apex), and the rim then had no pcurve on the round end's chamfer: `Loop { face 10 }`.
-//! Row PF3143 then splits each round wall where the rail touches the rim, at its apex.
+//! Truth: a chamfer of distances stands its distance along each face, measured square to the
+//! floor's edge at every station of it (`docs/04`, D59). The slot's walls are radial, so 0.2 up
+//! a wall from the floor is the rim at every station, and the chamfer uses the walls up whole:
+//! its one end lies on the rim, its other 0.2 along the floor's cylinder. The pocket left is
+//! 0.420445810 mm^3. Two separate integrals give it: one over the chamfer's own surface, and one
+//! over the floor's edge of each section's area and first moment (Pappus' rule for a section
+//! carried along a curve); they agree to 1e-9.
+//!
+//! The body an earlier law built had a pocket of 0.421860006. It set the straight walls' feet by
+//! a ball 0.2 off both faces, whose foot on a straight wall is `22 - (22^2 - 0.2^2)^(1/2)` =
+//! 9.091e-4 under the rim: the chamfer stood 0.19909 up the wall where 0.2 was asked. That body
+//! is wrong by 1.41e-3 mm^3, so a refusal that names the cause takes its place until the walls
+//! can be used up whole. Shorter chamfers leave a strip of each wall and build.
 
 #![allow(
     missing_docs,
@@ -27,13 +30,13 @@
     clippy::panic
 )]
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, SQRT_2};
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
-use scx_check::{Scope, Undecided, check};
-use scx_mass::{MassSpec, RelAccuracy, face_area, mass};
+use scx_check::{Scope, check};
+use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -41,14 +44,13 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_plastic::emboss::{CylinderEmboss, emboss_cylinder};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::cylinder;
 
 const R: f64 = 22.0;
 const DEPTH: f64 = 0.2;
-/// The chamfered pocket's volume (module doc).
-const POCKET: f64 = 0.421_860_006_046;
+/// The pocket under a chamfer of 0.15, by the same two integrals (module doc).
+const POCKET_015: f64 = 0.477_928_573_781;
 
 fn doc() -> Document {
     Document::default()
@@ -134,80 +136,49 @@ fn floor_edges(b: &Brep) -> Vec<scx_brep::EdgeId> {
         .collect()
 }
 
-/// PF4220: the chamfer as deep as the slot builds, removing the pocket's exact volume and
-/// leaving each straight wall a strip `22 - (22^2 - 0.2^2)^(1/2)` high under the rim.
-#[test]
-fn a_wrapped_slot_takes_a_chamfer_as_deep_as_the_slot() {
+fn chamfered(d: f64) -> Result<Brep, InsertError> {
     let pocket = pocket();
     let edges = floor_edges(&pocket);
     assert_eq!(edges.len(), 4);
     let ask = BlendAsk {
         edges,
-        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(DEPTH))),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
         section: Section::Chord,
     };
-    let body = with_cx(|cx| blend(&pocket, &[ask], cx))
-        .expect("PF4220: the chamfer as deep as the slot builds")
-        .done
-        .body
-        .clone();
-    // row PF3143 splits each round wall where the rail touches the rim, at its apex
-    assert_eq!(
-        (
-            body.faces().len(),
-            body.edges().len(),
-            body.vertices().len()
-        ),
-        (14, 27, 16)
-    );
-    let whole = PI * R * R * 20.0;
-    let removed = whole - volume(&body);
-    // the mass's own accuracy, 1e-12 of the whole cylinder, is 1e-9 of the pocket
+    with_cx(|cx| blend(&pocket, &[ask], cx)).map(|b| b.done.body.clone())
+}
+
+/// PF4220, PF1992: the chamfer as deep as the slot would end on the rim all the way round. It is
+/// refused, and the refusal names the rail that rolls over a wall's boundary onto the next face
+/// (true pocket 0.420445810 mm^3, module doc).
+#[test]
+fn a_chamfer_as_deep_as_the_wrapped_slot_is_refused_where_it_reaches_the_rim() {
+    let got = chamfered(DEPTH).map(|b| PI * R * R * 20.0 - volume(&b));
     assert!(
-        (removed - POCKET).abs() <= 1e-12 * whole,
-        "pocket {removed}, want {POCKET}"
+        matches!(
+            got,
+            Err(InsertError::Plan(PlanError::Trace {
+                cause: TraceError::RollOn { .. },
+                ..
+            }))
+        ),
+        "{got:?}"
     );
-    // each straight wall keeps a strip the slot's length (2) long under its rim
-    let strip = R - (R * R - DEPTH * DEPTH).sqrt();
-    let acc = RelAccuracy::new(1e-12).unwrap();
-    let mut strips = 0;
-    for f in body.faces() {
-        if !matches!(f.surface(), Surface::Plane(_)) {
-            continue;
-        }
-        let a = face_area(
-            f,
-            acc,
-            &mut Scratch::new(),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap()
-        .value;
-        if a < 0.01 {
-            assert!(
-                (a - 2.0 * strip).abs() <= 1e-12,
-                "strip area {a}, want {}",
-                2.0 * strip
-            );
-            strips += 1;
-        }
-    }
-    assert_eq!(strips, 2);
-    // Full check: no finding, and nothing undecided past the wrap's own (on the pocket before
-    // the chamfer: SsiRefused, RadialOrder). Row PF4228: the round ends' rails reach the rim's
-    // v = 0.2 at the apex, a few roundings past the wrapped wall's net box; their gap is read
-    // from the wall's definition there, so neither the rail's gap (PcurveOffEdge) nor the
-    // edge's face gap (Procedural) is left open.
+}
+
+/// PF1992: a chamfer of 0.15 leaves 0.05 of each wall, and the pocket has its true volume.
+#[test]
+fn a_shallower_chamfer_of_the_wrapped_slot_has_its_true_volume() {
+    let body = chamfered(0.15).expect("0.15 leaves a strip of every wall");
+    let removed = PI * R * R * 20.0 - volume(&body);
+    // the round ends' chamfers are traced to the model's fitting accuracy: over the chamfer's
+    // width and the slot's outline that is the most the volume may be off by
+    let area = 0.15 * SQRT_2 * (4.0 + PI);
+    let traced = Document::default().resolution().approx().mm() * area;
+    assert!(
+        (removed - POCKET_015).abs() <= traced,
+        "pocket {removed}, want {POCKET_015} to {traced:.1e}"
+    );
     let found = with_cx(|cx| check(&body, cx, Scope::Full)).unwrap();
     assert!(found.list.is_empty(), "{:?}", found.list);
-    for u in &found.undecided {
-        assert!(
-            matches!(
-                u,
-                Undecided::SsiRefused { .. } | Undecided::RadialOrder { .. }
-            ),
-            "undecided past the wrap's own: {u:?}"
-        );
-    }
 }

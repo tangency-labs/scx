@@ -423,7 +423,7 @@ impl Work<'_, '_> {
 
     /// Whether the given curve `c` lies on surface `s` over the run [`Work::hits`] asks about
     /// ([`Work::run_about`]): [`carried_on`] at the zone (row `PF2752`).
-    fn carries(
+    pub(crate) fn carries(
         &mut self,
         c: &Curve,
         s: &Surface,

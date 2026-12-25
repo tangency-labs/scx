@@ -445,12 +445,24 @@ impl Path {
     /// (radians): an arc's angle, a helix's `angle a / sqrt(a^2 + b^2)`, a line's 0.
     #[must_use]
     pub fn tangent_turn(&self) -> f64 {
+        self.tangent_turn_to(1.0)
+    }
+
+    /// The angle the unit tangent turns through over the first `f` of the length, as
+    /// [`Path::tangent_turn`]: it turns evenly along each piece.
+    #[must_use]
+    pub fn tangent_turn_to(&self, f: f64) -> f64 {
         self.pieces
             .iter()
-            .filter_map(|m| m.piece.screw())
-            .map(|s| {
+            .filter_map(|m| Some((m, m.piece.screw()?)))
+            .map(|(m, s)| {
                 let a = s.radial.length();
-                s.angle * a / fmath::hypot(a, s.rise)
+                let share = if f < 1.0 {
+                    ((f * self.total - m.start) / m.piece.length()).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                share * (s.angle * a / fmath::hypot(a, s.rise))
             })
             .sum()
     }

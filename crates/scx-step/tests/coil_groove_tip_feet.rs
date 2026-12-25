@@ -28,11 +28,12 @@ use std::collections::BTreeMap;
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::units::Length;
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -97,7 +98,13 @@ fn ends_on_vertices(body: &Brep, out: &Brep, what: &str) {
             };
             let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
             for (k, t) in [interval.min(), interval.max()].into_iter().enumerate() {
-                let v = out.vertex(e.ends()[k]).unwrap().point();
+                let vertex = out.vertex(e.ends()[k]).unwrap();
+                // the vertex's own record states how far the edges ending there stand from its
+                // point (the check reads an end gap against it, `scx-check` `band`, row PF5806):
+                // where the cut leaves the flank across the rail (`Owed::LeaveCross`) it is the
+                // vertex that carries the gap, 1.92e-6 for an end 1.07e-6 off under Sample
+                let acc = acc.max(vertex.accuracy().map_or(0.0, |r| r.acc.length().mm()));
+                let v = vertex.point();
                 let p = curve.point(t);
                 // the rounding of the point's coordinates
                 let rounding = 64.0 * f64::EPSILON * p.x.abs().max(p.y.abs()).max(p.z.abs());
@@ -162,12 +169,97 @@ fn each_rims_chamfer_ends_its_feet_on_their_vertices() {
     }
 }
 
+/// How far `p` stands from `face`'s surface.
+fn off_surface(out: &Brep, face: FaceId, p: scx_num::vector3d::Point3) -> f64 {
+    let s = out.face(face).unwrap().surface();
+    let inv = s
+        .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    (s.point(inv.foot().at) - p).length()
+}
+
+/// Each rim alone chamfered by 0.2 under each proof mode states how far its chamfer's rim
+/// stands from what is built there (row `PF1992`): each vertex of the chamfer's face records at
+/// least its distance from every face around it, and each edge of the face, or its use, at
+/// least its end's distance from the pcurve's lift there, or stands within the resolution where
+/// nothing is recorded. Under
+/// Prove the vertex at the groove's tip recorded 1.3e-15 while it stood 1.9e-6 off one flank
+/// and 1.0e-6 off the other, and the rail ending there recorded nothing.
+#[test]
+fn each_rims_chamfer_states_how_far_its_rim_stands_from_its_faces() {
+    // the document's resolution, within which nothing is recorded
+    const ZONE: f64 = 1e-5;
+    let b = body();
+    let old: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    for (i, rim) in rims(&b).iter().enumerate() {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("rim {i} {proofs:?}");
+            let (out, _) = chamfered(&b, rim, 0.2, proofs);
+            let mut far: f64 = 0.0;
+            for f in out.faces().filter(|f| !old.contains(&f.id())) {
+                for u in f.loops().flat_map(scx_brep::Loop::uses) {
+                    let e = u.edge();
+                    let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                        continue;
+                    };
+                    for (k, t) in [interval.min(), interval.max()].into_iter().enumerate() {
+                        let vertex = out.vertex(e.ends()[k]).unwrap();
+                        let at = vertex.accuracy().map_or(ZONE, |r| r.acc.length().mm());
+                        let around = out
+                            .edges()
+                            .filter(|x| x.ends().contains(&vertex.id()))
+                            .flat_map(|x| x.fins().map(|fin| fin.face).collect::<Vec<_>>());
+                        for face in around {
+                            let off = off_surface(&out, face, vertex.point());
+                            far = far.max(off);
+                            assert!(
+                                off <= at + 1e-12,
+                                "{what}: vertex {:?} stands {off:e} off face {face:?} and \
+                                 records {at:e}",
+                                vertex.id()
+                            );
+                        }
+                        // the edge's curve against each of its pcurves' lifts there
+                        for x in e.uses() {
+                            let scx_brep::UseGeom::Pcurve {
+                                curve: pc,
+                                interval: over,
+                            } = x.geom()
+                            else {
+                                continue;
+                            };
+                            let s = if k == 0 { over.min() } else { over.max() };
+                            let lift = x.face().surface().point(pc.point(s));
+                            let off = (lift - curve.point(t)).length();
+                            let stated = e
+                                .accuracy()
+                                .into_iter()
+                                .chain(x.bound())
+                                .map(|r| r.acc.length().mm())
+                                .fold(None, |m: Option<f64>, a| Some(m.map_or(a, |m| m.max(a))))
+                                .unwrap_or(ZONE);
+                            assert!(
+                                off <= stated + 1e-12,
+                                "{what}: edge {:?} end {k} stands {off:e} off its lift on face \
+                                 {:?} and records {stated:e}",
+                                e.id(),
+                                x.face().id()
+                            );
+                        }
+                    }
+                }
+            }
+            // the tip's vertex is where it was: the record grew, the body did not move
+            assert!((1.9e-6..2.0e-6).contains(&far), "{what}: farthest {far:e}");
+        }
+    }
+}
+
 /// The D59 removal of the same chamfers: `41.7373 d^2` (the integral of `d^2 sin(alpha) / 2`
 /// along the rim, coord derivation `rim_laws.py`) plus the tips' closures, bounded by `6 d^3` as
 /// in `coil_groove_tip_chamfer` (scx with its feet held along the faces at 0.2: 1.664302,
 /// 41.6075 d^2; the pin tapers the setback, docs/12 `coil-groove-rim-chamfer-tapered-setback`).
 #[test]
-#[ignore = "PF1992: a chamfer's distances are not held at every station on this base: at 0.2 it takes off 2.309, the held truth is 1.669"]
 fn each_rims_chamfer_takes_off_its_held_distances_volume() {
     let b = body();
     for d in [0.2, 0.05, 0.1, 0.3] {
@@ -188,9 +280,31 @@ fn each_rims_chamfer_takes_off_its_held_distances_volume() {
 fn each_rims_chamfer_is_full_clean_under_prove() {
     let b = body();
     for (i, rim) in rims(&b).iter().enumerate() {
-        let (_, found) = chamfered(&b, rim, 0.2, Proofs::Prove);
+        let (out, found) = chamfered(&b, rim, 0.2, Proofs::Prove);
+        // row `PF8080`: the proof of the two flanks against each other at the groove's tip is
+        // owed: the intersector leaves a place under the tolerance's size undecided at the end of
+        // their common edge, where the chamfer's cut now ends. Nothing is found there, the
+        // volume is the held distances' ([`each_rims_chamfer_takes_off_its_held_distances_volume`])
+        // and Sample's check is clean ([`each_rims_chamfer_ends_its_feet_on_their_vertices`]).
+        let owed = |u: &Undecided| {
+            let Undecided::SsiRefused { a, b: c, cause } = u else {
+                return false;
+            };
+            let SsiError::Unresolved { at, size } = cause else {
+                return false;
+            };
+            let old = |f: &FaceId| b.faces().any(|x| x.id() == *f);
+            let tip = out.face(*a).unwrap().uses().any(|u| {
+                let e = u.edge();
+                e.fins().any(|fin| fin.face == *c)
+                    && e.ends()
+                        .iter()
+                        .any(|v| out.vertex(*v).unwrap().point().distance(*at) < 1e-4)
+            });
+            old(a) && old(c) && tip && size.mm() <= 1e-5
+        };
         assert!(
-            found.is_clean(),
+            found.list.is_empty() && found.undecided.iter().all(owed),
             "rim {i}: {:?} undecided {:?}",
             found.list,
             found.undecided

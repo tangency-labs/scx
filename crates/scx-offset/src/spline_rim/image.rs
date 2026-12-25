@@ -139,6 +139,45 @@ pub(crate) fn image(
     })
 }
 
+/// The record of an image `curve` fitted within `aim` to one pcurve ([`image`]'s `held`) made to
+/// hold for `pcurve` too, another use's of the same edge on `surface`: the larger of `held`'s
+/// bound (none where the image is exact) and the proved gap between the surface at `pcurve` and
+/// the curve over `over`. `None` where that gap is not proved within `aim`: the two uses do not
+/// run together.
+pub(crate) fn also_holds(
+    held: Option<&Arc<Recorded>>,
+    (surface, pcurve, curve): (&Surface, &Curve2, &Curve),
+    over: Extent1d,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Arc<Recorded>> {
+    let ask = Aim::Decide {
+        allowance: aim,
+        width: aim / 8.0,
+    };
+    let gap = pcurve_edge_gap(surface, pcurve, curve, &over, ask, budget, stop)
+        .ok()?
+        .upper();
+    if gap.is_nan() || gap > aim {
+        return None;
+    }
+    if let Some(held) = held.filter(|h| gap <= h.acc.length().mm()) {
+        return Some(Arc::clone(held));
+    }
+    let bound = Length::from_mm(gap);
+    let cert = Cert {
+        claim: Claim::PcurveOnSurface,
+        bound,
+        method: Method::Interval,
+        reads: Reads::NONE,
+    };
+    Some(Arc::new(Recorded {
+        acc: Accuracy::new(bound)?,
+        basis: Basis::Certified(cert),
+    }))
+}
+
 /// Whether the line `pcurve` over `over` takes the exact route: `net` polynomial, its degrees
 /// together within [`MAX_DEGREE`], and the line across few enough knots for
 /// [`parameter_line::extract`] (the knots strictly inside its range each way, every one a

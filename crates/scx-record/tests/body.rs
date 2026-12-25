@@ -24,8 +24,10 @@ use scx_testkit::bodies::Kind;
 
 mod common;
 
-use common::{body, dec, dec_text, doc, gapped, recorded, round_trip};
-use scx_num::cert::{Basis, Owed};
+use common::{
+    as_version, as_version_text, body, dec, dec_text, doc, gapped, recorded, round_trip, slots,
+};
+use scx_num::cert::{Basis, Debts, Owed, SeveralDebts};
 
 #[test]
 fn every_kind_round_trips_to_the_bit() {
@@ -105,6 +107,95 @@ fn sampled_records_round_trip_with_their_owed_proof() {
     let bad = text.replacen(" sampled rib_trace", " sampled rib", 1);
     let e = dec_text(&bad).unwrap_err();
     assert_eq!(e.cause, ReadCause::BadToken { expected: "owed" });
+}
+
+/// Row PF7569: a record that owes several proofs round-trips with all of them; a list that is not
+/// as the writer spells it (one proof, a proof twice, another order) is refused; and a record
+/// whose entities owe one proof each is version 28's to the byte but for its number, and a
+/// version 28 record reads the same.
+#[test]
+fn a_record_that_owes_several_proofs_keeps_them() {
+    let sampled = |owed| Basis::Sampled { owed };
+    let owing = |basis: Basis| {
+        let mut d = body(Kind::Cylinder, 0, 3).edit();
+        let e = d.edges().next().unwrap().id();
+        let v = d.vertices().next().unwrap().id();
+        d.edge_mut(e).unwrap().accuracy = recorded(1e-6, basis);
+        d.vertex_mut(v).unwrap().accuracy = recorded(2e-6, basis);
+        let done = d.finish(&doc());
+        done.unwrap_or_else(|u| panic!("{:?}", u.cause)).0
+    };
+    let net = Basis::Deferred {
+        owed: Owed::BlendNet,
+    };
+    let march = Basis::Decided {
+        owed: Owed::MarchCert,
+    };
+    let two = sampled(Owed::TraceAtSeam).join(sampled(Owed::RibTrace));
+    for basis in [two, two.join(net).join(march)] {
+        let b = owing(basis);
+        round_trip(&b, "several");
+        let back = dec_text(&write_text(&b).unwrap()).unwrap();
+        let v = back.vertices().next().unwrap();
+        assert_eq!(v.accuracy().unwrap().basis, basis);
+        // version 33 wrote the list first, and its records still open with every proof on it
+        let (bytes, text) = (encode(&b).unwrap(), write_text(&b).unwrap());
+        for old in [
+            dec(&as_version(&bytes, 33)).unwrap(),
+            dec_text(&as_version_text(&text, 33)).unwrap(),
+        ] {
+            assert_eq!(slots(&old), slots(&b));
+            assert_eq!(encode(&old).unwrap(), bytes);
+        }
+    }
+    // a set of one debt, or of none, set on a draft is that debt's own basis, or none: no record
+    // the reader refuses can be written
+    let rail = sampled(Owed::RailEnd);
+    assert_eq!(Debts::of(rail).basis(), Some(rail));
+    assert_eq!(SeveralDebts::new(Debts::of(rail)), None);
+    assert_eq!(SeveralDebts::new(Debts::default()), None);
+    for basis in [Debts::of(rail).basis(), Debts::default().basis()] {
+        let b = owing(basis.unwrap_or(Basis::Measured));
+        round_trip(&b, "one or none");
+        assert!(!write_text(&b).unwrap().contains("several"));
+    }
+    // the list in bytes: the basis tag 7, the count, then for each proof the tag 0 (Sampled) and
+    // its kind; one entry and none are refused
+    let bytes = encode(&owing(two)).unwrap();
+    let count = |n: u32| [&[7][..], &n.to_le_bytes()].concat();
+    let [rib, seam] = [Owed::RibTrace, Owed::TraceAtSeam].map(|o| [0, o.record_code()]);
+    let good = [&count(2)[..], &rib, &seam].concat();
+    let at = (bytes.windows(good.len()).position(|w| w == good)).unwrap();
+    for bad in [count(0), [&count(1)[..], &rib].concat()] {
+        let bytes = [&bytes[..at], &bad, &bytes[at + good.len()..]].concat();
+        assert_eq!(
+            dec(&bytes).unwrap_err().cause,
+            ReadCause::NonCanonical { record: "debts" },
+            "{bad:?}"
+        );
+    }
+    let text = write_text(&owing(two)).unwrap();
+    let list = "several 2 sampled rib_trace sampled trace_at_seam";
+    assert!(text.contains(list), "{text}");
+    for bad in [
+        "several 0",
+        "several 1 sampled rib_trace",
+        "several 2 sampled rib_trace sampled rib_trace",
+        "several 2 sampled trace_at_seam sampled rib_trace",
+    ] {
+        let e = dec_text(&text.replacen(list, bad, 1)).unwrap_err();
+        assert_eq!(
+            e.cause,
+            ReadCause::NonCanonical { record: "debts" },
+            "{bad}"
+        );
+    }
+    let one = write_text(&owing(march)).unwrap();
+    assert!(!one.contains("several"));
+    let now = format!("SCXB {} ", scx_record::FORMAT_VERSION);
+    let old = one.replacen(&now, "SCXB 28 ", 1);
+    assert_ne!(old, one);
+    assert_eq!(write_text(&dec_text(&old).unwrap()).unwrap(), one);
 }
 
 /// Research 99 §5 (fast mode): a Deferred record round-trips with its skipped proof
@@ -439,11 +530,11 @@ fn a_record_of_version_18_reads_unchanged() {
     for kind in Kind::ALL {
         let b = body(kind, 1, 1);
         let bytes = encode(&b).unwrap();
-        let old = common::as_version(&bytes, 18);
+        let old = as_version(&bytes, 18);
         let back = dec(&old).unwrap();
         assert_eq!(encode(&back).unwrap(), bytes, "{}", kind.name());
         let text = write_text(&b).unwrap();
-        let back = dec_text(&common::as_version_text(&text, 18)).unwrap();
+        let back = dec_text(&as_version_text(&text, 18)).unwrap();
         assert_eq!(write_text(&back).unwrap(), text, "{} text", kind.name());
     }
 }
@@ -457,11 +548,11 @@ fn a_record_before_the_removed_list_reads_with_none() {
     let bytes = encode(&b).unwrap();
     assert!(bytes.ends_with(&[0, 0, 0, 0, 1, 0, 0, 0, 0]));
     for v in [1, 14] {
-        let back = dec(&common::as_version(&bytes, v)).unwrap();
+        let back = dec(&as_version(&bytes, v)).unwrap();
         assert!(back.removed().is_empty());
         assert_eq!(encode(&back).unwrap(), bytes, "version {v}");
         let text = write_text(&b).unwrap();
-        let back = dec_text(&common::as_version_text(&text, v)).unwrap();
+        let back = dec_text(&as_version_text(&text, v)).unwrap();
         assert_eq!(write_text(&back).unwrap(), text, "version {v} text");
     }
     // Version 15's list is not optional, and an older record does not take one.
@@ -700,7 +791,7 @@ fn notes_round_trip_in_order() {
     }
     let b = body(Kind::Holed, 1, 1);
     let bytes = encode(&b).unwrap();
-    let back = dec(&common::as_version(&bytes, 17)).unwrap();
+    let back = dec(&as_version(&bytes, 17)).unwrap();
     assert!(back.noted().is_empty());
     assert_eq!(encode(&back).unwrap(), bytes);
     // version 18's list is not optional, and version 17 takes none
@@ -847,10 +938,10 @@ fn a_claim_that_the_sides_hold_is_proved_on_read() {
     assert!(!dec(&old).unwrap().sides_hold());
     old[at] = 1;
     assert!(is_orientation(&invalid(dec(&old))));
-    let old_text = common::as_version_text(&claims_text, 25);
+    let old_text = as_version_text(&claims_text, 25);
     assert!(is_orientation(&invalid(dec_text(&old_text))));
     // The held body as version 25 wrote it reads, checked, holding its sides.
-    let back = dec(&common::as_version(&encode(&held).unwrap(), 25)).unwrap();
+    let back = dec(&as_version(&encode(&held).unwrap(), 25)).unwrap();
     assert!(back.sides_hold());
     let mut bad = bytes.clone();
     bad[at] = 2;
@@ -935,8 +1026,8 @@ fn the_writer_decides_nothing_of_a_bodys_sides() {
     let at = flag(&claims);
     claims[at] = 1;
     let claims_text = with_flag(&write_text(&twin).unwrap(), "true");
-    let old = common::as_version(&claims, 25);
-    let old_text = common::as_version_text(&claims_text, 25);
+    let old = as_version(&claims, 25);
+    let old_text = as_version_text(&claims_text, 25);
     for (bytes, text) in [(claims, claims_text), (old, old_text)] {
         for back in read(&bytes, &text).into_iter().flatten() {
             assert!(is_orientation(&invalid(back)));

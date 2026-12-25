@@ -322,6 +322,23 @@ impl Pair<'_> {
             && uv.y <= d.y_max() + sv
     }
 
+    /// Whether the move `by` from `st` leaves surface `k`'s bounded domain through a side `st`
+    /// is on, by more than the slack of [`Pair::inside`].
+    fn leaves_by_side(&self, k: usize, st: &State, by: Vec3) -> bool {
+        let (Some(Some(d)), Some(uv), Some(r)) = (
+            self.dom.get(k),
+            st.uv.get(k),
+            st.at.get(k).and_then(|e| e.rates(by)),
+        ) else {
+            return false;
+        };
+        let out = |x: f64, dx: f64, lo: f64, hi: f64| {
+            let slack = 1e-6 * (hi - lo);
+            (x >= hi - slack && dx > slack) || (x <= lo + slack && dx < -slack)
+        };
+        out(uv.x, r.x, d.x_min(), d.x_max()) || out(uv.y, r.y, d.y_min(), d.y_max())
+    }
+
     /// Whether `p`, at `uv` on surface `k` outside its bounded domain, lies within the
     /// tolerance of the surface at `uv` held to the domain: just past its side.
     fn by_side(&self, k: usize, uv: Point2, p: Point3) -> bool {
@@ -414,6 +431,35 @@ impl Pair<'_> {
             }
         }
         None
+    }
+
+    /// One step of a march: about `h` on from `cur` along its unit tangent `t` (its rate
+    /// `lead`), to the next state, its tangent as `tangent` reads it, its rate and the span's
+    /// gap. `None` where it does not hold: no such state, a turn over [`CLOSE_TURN`], a step far
+    /// from `h`, or a span off the cut by more than [`FIT`] of the tolerance.
+    fn stepped(
+        &self,
+        cur: &State,
+        lead: &Rate,
+        t: Vec3,
+        h: f64,
+        tangent: impl Fn(&State) -> Option<Vec3>,
+    ) -> Option<(State, Vec3, Rate, f64)> {
+        let ra = cur.at[0].rates(t)?;
+        let rb = cur.at[1].rates(t)?;
+        let guess = [
+            Point2::new(cur.uv[0].x + ra.x * h, cur.uv[0].y + ra.y * h),
+            Point2::new(cur.uv[1].x + rb.x * h, cur.uv[1].y + rb.y * h),
+        ];
+        let st = self.correct(guess, cur.p + t * h, t)?;
+        let tn = tangent(&st)?;
+        let step = (st.p - cur.p).length();
+        if !(t.dot(tn) > fmath::cos(CLOSE_TURN) && step <= 2.0 * h && step > 0.25 * h) {
+            return None;
+        }
+        let to = Rate::along(&st, tn)?;
+        let gap = self.span(cur, lead, &st, &to)?;
+        (gap <= FIT * self.tol).then_some((st, tn, to, gap))
     }
 
     /// The parameters on surface `k` of `q`, and the surface there, found by Gauss-Newton from
@@ -3132,6 +3178,92 @@ fn close_in(
     Some(out)
 }
 
+/// How the curve two surfaces meet in goes on from a point of it ([`onward`]).
+pub(crate) enum Onward {
+    /// The surfaces touch at the point: no one curve leaves it.
+    Touch,
+    /// The point is on a side of a bounded surface's domain and the curve leaves through it.
+    Side,
+    /// It goes on along this curve, whose parameter is its chords' length: for the length asked,
+    /// or to where the surfaces stop crossing or a domain ends.
+    Runs(Box<Marched>),
+    /// The surfaces cross at the point and the march takes no step from it.
+    Stalled,
+}
+
+/// The curve `a` and `b` meet in, run on from `from` (its point and its parameters on each) on the
+/// side of `along`, for `len`: cubic spans, each kept as [`march`]'s are, so sampled and with no
+/// bound (the caller's run owes one). [`Onward::Touch`] and [`Onward::Side`] are read from the
+/// surfaces at `from`, before any step.
+///
+/// # Errors
+///
+/// [`Miss::Exhausted`] and [`Miss::Stopped`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn onward(
+    a: &Surface,
+    b: &Surface,
+    dom: [Option<Extent2d>; 2],
+    from: (Point3, [Point2; 2]),
+    along: Vec3,
+    len: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Onward, Miss> {
+    let pair = Pair {
+        s: [a, b],
+        dom,
+        tol,
+    };
+    let mut h = len / 32.0;
+    let Some(at) = pair.state(from.1) else {
+        return Ok(Onward::Stalled);
+    };
+    let Some(t) = at.tangent(along) else {
+        return Ok(Onward::Touch);
+    };
+    if (0..2).any(|k| pair.leaves_by_side(k, &at, t * h)) {
+        return Ok(Onward::Side);
+    }
+    let Some((first, mut t)) = pair
+        .correct(from.1, from.0, t)
+        .filter(|st| (st.p - from.0).length() <= tol)
+        .and_then(|st| Some((st, st.tangent(along)?)))
+    else {
+        return Ok(Onward::Stalled);
+    };
+    let mut cur = first;
+    let mut run = 0.0;
+    let mut rib = Rib {
+        states: vec![cur],
+        leads: Vec::new(),
+        gap: 0.0,
+        retried: false,
+    };
+    while run < len && h > tol && (rib.states.len() as u64) < STEPS {
+        budget.charge(1)?;
+        stop.check()?;
+        let next = Rate::along(&cur, t).and_then(|lead| {
+            let (st, tn, to, gap) = pair.stepped(&cur, &lead, t, h, |st| st.tangent(t))?;
+            Some((st, tn, [lead, to], gap))
+        });
+        if let Some((st, tn, leads, gap)) = next {
+            run += (st.p - cur.p).length();
+            rib.push(st, leads, gap);
+            cur = st;
+            t = tn;
+            h = (h * 1.5).min(len / 8.0);
+        } else {
+            h *= 0.5;
+        }
+    }
+    Ok((rib.states.len() > 1)
+        .then(|| cubic_rib(&rib, false))
+        .flatten()
+        .map_or(Onward::Stalled, |m| Onward::Runs(Box::new(m))))
+}
+
 /// How a march ends on its far point, chosen up front from the geometry there ([`between`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Land {
@@ -3221,33 +3353,19 @@ fn march(
             }
             _ => {}
         }
-        let next = (|| {
-            let ra = cur.at[0].rates(t)?;
-            let rb = cur.at[1].rates(t)?;
-            let guess = [
-                Point2::new(cur.uv[0].x + ra.x * h, cur.uv[0].y + ra.y * h),
-                Point2::new(cur.uv[1].x + rb.x * h, cur.uv[1].y + rb.y * h),
-            ];
-            let st = pair.correct(guess, cur.p + t * h, t)?;
-            // The normals may come within the tangent angle before the
-            // closing chord has turned toward the cut. Where that chord
-            // still turns too far, keep stepping along the corrected cut.
-            let tn = if land == Land::Close
-                && to_end.dot(t) > 0.0
-                && to_end.dot(t) <= to_end.length() * fmath::cos(CLOSE_TURN)
-            {
-                st.direction(t, EFF_ZERO_SQRT)?
+        // The normals may come within the tangent angle before the
+        // closing chord has turned toward the cut. Where that chord
+        // still turns too far, keep stepping along the corrected cut.
+        let turned_off = land == Land::Close
+            && to_end.dot(t) > 0.0
+            && to_end.dot(t) <= to_end.length() * fmath::cos(CLOSE_TURN);
+        let next = pair.stepped(&cur, &lead, t, h, |st| {
+            if turned_off {
+                st.direction(t, EFF_ZERO_SQRT)
             } else {
-                st.tangent(t)?
-            };
-            let step = (st.p - cur.p).length();
-            if !(t.dot(tn) > fmath::cos(CLOSE_TURN) && step <= 2.0 * h && step > 0.25 * h) {
-                return None;
+                st.tangent(t)
             }
-            let to = Rate::along(&st, tn)?;
-            let gap = pair.span(&cur, &lead, &st, &to)?;
-            (gap <= fit).then_some((st, tn, to, gap))
-        })();
+        });
         if let Some((st, tn, to, gap)) = next {
             run += (st.p - cur.p).length();
             rib.push(st, [lead, to], gap);

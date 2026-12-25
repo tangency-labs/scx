@@ -1,0 +1,41 @@
+# The form twins every run judges (row PF8248), as `pass key outcome`; one that is not `held` names its
+# row, and its cure makes the line `held`.
+# `pt-e38c67c35421a03d#0`: right to its closed form (row PF8584); a ball's net against the three round faces
+# tangent to it stays undecided.
+booleans booleans/20780-clipped-sphere-bore-opens-at-the-rim#0 held
+booleans booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8 held
+booleans booleans/3011-revolved-dome-1e-8-off-joined-to-its-mirror#11 held
+booleans pt/pin_tests/pt-0ca973c55888185d#0 invalid 1 undecided PF8250
+booleans pt/pin_tests/pt-0df8b680195a5867#0 held
+booleans pt/pin_tests/pt-11bf502eaf8280d7#0 held
+booleans pt/pin_tests/pt-1a88f30e9c8edac8#0 held
+booleans pt/pin_tests/pt-1cbdd2b3e5d3c8fb#0 held
+booleans pt/pin_tests/pt-25ea1ba01160c2af#0 held
+booleans pt/pin_tests/pt-2b8856c319a6a5fd#0 held
+booleans pt/pin_tests/pt-30169344dfd3297f#0 held
+booleans pt/pin_tests/pt-32889f9dcf336751#0 held
+booleans pt/pin_tests/pt-3da4a830399fdd43#0 held
+booleans pt/pin_tests/pt-3f087bf7b4fbd584#0 held
+booleans pt/pin_tests/pt-45eb68ae12a71f11#0 held
+booleans pt/pin_tests/pt-4d65591b37ed8a81#0 held
+booleans pt/pin_tests/pt-5c47f82412f417a2#0 held
+booleans pt/pin_tests/pt-6cdc9d8d5430fd33#0 held
+booleans pt/pin_tests/pt-6e993c014f5d2c21#0 held
+booleans pt/pin_tests/pt-71433297bf86e54e#0 held
+booleans pt/pin_tests/pt-749b00962aee34b7#0 held
+booleans pt/pin_tests/pt-89190b6fe286deba#0 held
+booleans pt/pin_tests/pt-8f5ee7dc6ccd8742#0 held
+booleans pt/pin_tests/pt-b227bee6fba76ba7#0 held
+booleans pt/pin_tests/pt-c15a601f3a61c162#0 held
+booleans pt/pin_tests/pt-c5e99fc3e4b870fa#0 held
+booleans pt/pin_tests/pt-cc9ab831271d6d3f#0 held
+booleans pt/pin_tests/pt-ccb5ddb89d37f4d6#0 held
+booleans pt/pin_tests/pt-d354658137419d3f#0 held
+booleans pt/pin_tests/pt-d83b53f03635a623#0 held
+booleans pt/pin_tests/pt-e3856ff3499a3a4c#0 held
+booleans pt/pin_tests/pt-f397771e8976df6d#0 held
+booleans pt/pin_tests/pt-fb37e264ba5f936f#0 held
+booleans pt/pin_tests/pt-fdf92bdf304d0209#0 held
+fillets pt/pt-088ce3ee5229fc10#0 held
+fillets pt/pt-1eb2438bd17c225e#0 held
+fillets pt/pt-e38c67c35421a03d#0 invalid 3 undecided, first SsiRefused PF8610

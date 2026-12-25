@@ -71,6 +71,7 @@ mod eval_over;
 mod extend;
 pub mod extend_by;
 pub mod fit;
+mod homogeneous;
 mod knots;
 mod lead;
 pub mod length;
@@ -101,6 +102,7 @@ pub use conic::{CircularArc, ConicDegree, ConicError, EllipseAngle, EllipticalAr
 pub use curve::{NurbsCurve, less_point, weights_near_one};
 pub use curves::{CompatibleCurves, Homogeneous};
 pub use error::NurbsError;
+pub use homogeneous::homogeneous_near_one;
 pub use knots::{Approach, KnotVector};
 pub use reduce::DegreeReduction;
 pub use reduce_points::PointReduction;

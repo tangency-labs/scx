@@ -137,6 +137,18 @@ pub struct Spine {
     after: Vec<Piece>,
 }
 
+/// The least length [`Spine::unit`] runs, in mm: the smallest share stepped by, `2^-20`, is then
+/// 1e-8 mm, in which the rounding of coordinates of 100 mm turns a difference by 1e-6 rad.
+const LEAST_UNIT: f64 = 0.01;
+
+/// The lengths of the legs of `n`'s control polygon.
+fn legs(n: &scx_nurbs::NurbsCurve<3>) -> impl Iterator<Item = f64> + '_ {
+    n.points().windows(2).map(|leg| match *leg {
+        [a, b] => Point3::from_array(a).distance(Point3::from_array(b)),
+        _ => 0.0,
+    })
+}
+
 impl From<Curve> for Spine {
     fn from(own: Curve) -> Self {
         Self {
@@ -175,17 +187,79 @@ impl Spine {
         &self.own
     }
 
+    /// The unit of the spine's parameter (row `PF7499`), what a step along it is a share of: 1,
+    /// but on a NURBS curve, whose knots may be of any length for the same curve, no less than the
+    /// parameter that runs [`LEAST_UNIT`] mm of it and, before that, no more than its whole knot
+    /// length.
+    ///
+    /// An average over the whole curve, by the length of its control polygon: it bounds nothing
+    /// about the travel near one parameter. On uneven knots a small share of it can run most of
+    /// the curve, so it says how far to step for a difference, never that two parameters are
+    /// near each other on the curve.
+    #[must_use]
+    pub fn unit(&self) -> f64 {
+        let Curve::Nurbs(n) = &self.own else {
+            return 1.0;
+        };
+        let whole = n.domain().length();
+        let unit = whole.min(1.0);
+        // perf: a polygon this long is above the floor, so an ordinary curve stops at its first leg
+        let enough = LEAST_UNIT * whole / unit;
+        let mut length = 0.0;
+        for leg in legs(n) {
+            length += leg;
+            if length >= enough {
+                return unit;
+            }
+        }
+        if length > 0.0 {
+            (LEAST_UNIT * whole / length).min(whole)
+        } else {
+            unit
+        }
+    }
+
+    /// How far a NURBS spine would run over its whole knot length at the speed of its ends, were
+    /// its knots and the legs of its control polygon even: `p` times the polygon's length at
+    /// degree `p`, less for few spans. `None` for a curve whose parameter is not on knots.
+    pub(super) fn even_end_run(&self) -> Option<f64> {
+        match &self.own {
+            #[allow(clippy::cast_precision_loss)]
+            Curve::Nurbs(n) => Some(n.knot_vector().degree() as f64 * legs(n).sum::<f64>()),
+            _ => None,
+        }
+    }
+
     /// Whether the spine is its own curve alone.
     #[must_use]
     pub fn is_single(&self) -> bool {
         self.before.is_empty() && self.after.is_empty()
     }
 
-    /// The own curve where the spine is it alone: for the readers of a curve's own form (a
-    /// line's, a circle's, a NURBS curve's points), which a joined spine has not.
+    /// The own curve where the spine is it alone, broken or not ([`Spine::broken_at`]): for the
+    /// readers of a curve's own form (a line's, a circle's, a NURBS curve's points), which a spine
+    /// joined to another curve has not.
     #[must_use]
     pub fn single(&self) -> Option<&Curve> {
-        self.is_single().then_some(&self.own)
+        let own = |p: &Piece| p.curve == self.own && p.scale == 1.0 && p.at == p.joint;
+        (self.before.iter().chain(&self.after).all(own)).then_some(&self.own)
+    }
+
+    /// The spine with a joint at `t`, inside its own curve, on the side `after` of which (else
+    /// before which) it runs on along that same curve: a break where what is held about the
+    /// spine turns and the spine does not (row `PF1992`, a chamfer that starts to narrow). As it
+    /// was where a piece is joined on that side, or the curve has no speed at `t`.
+    #[must_use]
+    pub fn broken_at(self, t: f64, after: bool) -> Self {
+        let taken = if after { &self.after } else { &self.before };
+        if !taken.is_empty() {
+            return self;
+        }
+        let own = self.own.clone();
+        match self.clone().joined(after, t, own, t, after, 0.0) {
+            Ok(broken) if broken.single().is_some() || self.single().is_none() => broken,
+            _ => self,
+        }
     }
 
     /// The pieces before the own curve, nearest first.
@@ -1053,6 +1127,24 @@ mod tests {
         );
     }
 
+    /// Row PF1992: a spine broken inside its own curve is that curve, point for point, with a
+    /// joint at the break and nowhere else; the other side can be broken too, a side once.
+    #[test]
+    fn a_spine_broken_inside_its_curve_is_that_curve_with_a_joint() {
+        let ellipse = ellipse_then_line().0.own().clone();
+        let s = Spine::from(ellipse.clone());
+        let b = s.clone().broken_at(1.25, true).broken_at(0.5, false);
+        assert_eq!(b.joints(), vec![0.5, 1.25]);
+        assert_eq!(b.single(), Some(&ellipse));
+        assert!(!b.is_single() && s.smooth_at(1.25) && !b.smooth_at(1.25) && b.smooth_at(1.0));
+        for t in [-0.5, 0.5, 0.75, 1.25, 2.0] {
+            for side in [Approach::Below, Approach::Above] {
+                assert_eq!(b.jet::<2>(t, side), s.jet::<2>(t, side), "{t} {side:?}");
+            }
+        }
+        assert_eq!(b.clone().broken_at(1.5, true), b);
+    }
+
     #[test]
     fn an_enclosure_across_a_joint_holds_both_pieces_and_a_single_spine_reads_as_its_curve() {
         let (s, joint) = ellipse_then_line();
@@ -1664,5 +1756,36 @@ mod tests {
         let (s, _) = ellipse_then_line();
         assert_eq!(s.clone().tangent_at_last_joint(true), (s.clone(), 0.0));
         assert_eq!(s.clone().tangent_at_last_joint(false), (s, 0.0));
+    }
+
+    /// Row `PF7499`: the unit of a line 20 long is 1 at ordinary speeds, the whole line where its
+    /// knots are shorter than 1, and a hundredth of a millimetre of it where they are very long;
+    /// 1 for a curve that is not a NURBS curve.
+    #[test]
+    fn the_unit_is_neither_longer_than_the_curve_nor_lost_in_rounding() {
+        for (to, unit) in [
+            (1e-9, 1e-9),
+            (1e-4, 1e-4),
+            (1.0, 1.0),
+            (20.0, 1.0),
+            (2000.0, 1.0),
+            (2e4, 10.0),
+            (2e9, 1e6),
+        ] {
+            let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, to, to]).unwrap();
+            let ends = vec![[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]];
+            let n = scx_nurbs::NurbsCurve::new(knots, ends, None).unwrap();
+            let got = Spine::from(Curve::Nurbs(Arc::new(n))).unit();
+            assert!((got - unit).abs() <= 1e-12 * unit, "{to:e}: {got}");
+        }
+        // a line shorter than the least length: its whole knots, never more
+        for to in [1e-3, 1.0, 100.0] {
+            let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, to, to]).unwrap();
+            let ends = vec![[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]];
+            let n = scx_nurbs::NurbsCurve::new(knots, ends, None).unwrap();
+            assert_eq!(Spine::from(Curve::Nurbs(Arc::new(n))).unit(), to);
+        }
+        let line = Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        assert_eq!(Spine::from(Curve::Line(line)).unit(), 1.0);
     }
 }

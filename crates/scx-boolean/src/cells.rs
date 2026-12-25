@@ -26,12 +26,13 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
-    Brep, Document, EdgeGeom, EdgeShape, EdgeUse, Entity, FaceId, Fin, LoopRecord, Origin,
+    Brep, Document, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, Fin, LoopRecord, Origin,
     RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
+use scx_num::vector3d::Point3;
 
 use crate::boolean::BooleanOp;
 use crate::build::unused;
@@ -641,10 +642,13 @@ fn signs(
 ///
 /// # Errors
 ///
-/// [`BooleanUnsupported::NonManifold`] at a face holding the touch whose region test
-/// cannot place it inside one piece (on a piece's boundary, so no lone point). A touch
-/// that no kept piece of one of its faces reaches is not in the result and is skipped.
+/// [`BooleanUnsupported::TouchUnshared`] where a face holding the touch has it proved inside
+/// none of its pieces (on a piece's boundary, so no lone point), or where the touch is not
+/// proved one point ([`Touch::alone`]): the result would meet itself there unjoined. A touch
+/// that no kept piece of one of its faces reaches is not in the result and is skipped, and so is
+/// one not placed in a piece but on an edge the two faces share ([`meet_along`]).
 pub(crate) fn touches(
+    ops: Operands<'_>,
     m: &mut Imprint,
     touches: &[Touch],
     kept: &[(FaceId, Side, FaceId)],
@@ -671,7 +675,7 @@ pub(crate) fn touches(
             None => None,
         };
         let mut lone: Vec<(FaceId, scx_num::vector2d::Point2)> = Vec::new();
-        let mut unsure = None;
+        let mut unplaced = false;
         let mut absent = false;
         for (side, of) in sides.into_iter().zip(t.faces) {
             let on_boundary =
@@ -700,7 +704,7 @@ pub(crate) fn touches(
             }
             match (inside, near) {
                 (Some(at), _) => lone.push(at),
-                (None, true) => unsure = Some(of),
+                (None, true) => unplaced = true,
                 // No kept piece of this face reaches the touch: the result is the other
                 // face alone there, smooth, and holds no touch.
                 (None, false) => absent = true,
@@ -709,13 +713,27 @@ pub(crate) fn touches(
         if absent {
             continue;
         }
-        if let Some(of) = unsure {
-            return Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
-                at: Entity::Face(of),
-            }));
+        if unplaced {
+            let [a, b] = [0, 1].map(|i| {
+                let side = if i == 0 { Side::A } else { Side::B };
+                t.faces
+                    .get(i)
+                    .map(|&of| pieces(side, of).collect::<Vec<_>>())
+            });
+            if let (Some(a), Some(b)) = (a, b)
+                && meet_along(m, [&a, &b], t.at, ops.coincidence(None, None))
+            {
+                continue;
+            }
         }
-        if lone.is_empty() {
+        // Both faces' boundaries pass through the one vertex: shared already.
+        if lone.is_empty() && !unplaced {
             continue;
+        }
+        if unplaced || !t.alone {
+            return Err(BooleanError::Unsupported(
+                BooleanUnsupported::TouchUnshared { on: t.on, at: t.at },
+            ));
         }
         let v = if let Some(v) = merged {
             v
@@ -748,6 +766,30 @@ pub(crate) fn touches(
         }
     }
     Ok(())
+}
+
+/// Whether an edge that a piece of each list uses passes within `reach` of `p`: the two faces meet
+/// along it there, so a touch at `p` is already in the result (PF7804: a block's side cutting a cap
+/// thinner than the resolution off a ball at the block's own edge; the closed form reads the pair
+/// as a touch, and the edge, which bounds both the side and the ball, runs through it).
+// perf: one foot per shared edge, only for a touch no piece's inside or outside holds for sure.
+fn meet_along(m: &Imprint, [a, b]: [&[FaceId]; 2], p: Point3, reach: f64) -> bool {
+    let edges = |fs: &[FaceId]| -> BTreeSet<EdgeId> {
+        fs.iter()
+            .filter_map(|&f| m.draft.face(f))
+            .flat_map(|f| f.uses().map(|u| u.record().edge).collect::<Vec<_>>())
+            .collect()
+    };
+    edges(a).intersection(&edges(b)).any(|&e| {
+        let view = m.draft.edge(e);
+        let Some(EdgeShape::Curve { curve, interval }) = view.as_ref().and_then(|e| e.shape())
+        else {
+            return false;
+        };
+        curve
+            .invert(p, Some(interval))
+            .is_ok_and(|x| x.is_inside() && x.foot().distance <= reach)
+    })
 }
 
 /// Whether a loop of draft face `f` passes through vertex `v`.

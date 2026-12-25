@@ -76,10 +76,14 @@ fn read(b: &Brep, ask: &BlendAsk) -> Option<(Vec<EdgeId>, Vec<Rim>)> {
             .flat_map(|v| at.get(&v).into_iter().flatten().copied()))?;
         let supports = across(b, line)?;
         let mut found = None;
+        let mut hollow = false;
         for g in across(b, arc)? {
             let Surface::Cylinder(c) = b.face(g)?.surface() else {
                 continue;
             };
+            // the material is outside the round
+            let front = b.face(g)?.shell(scx_brep::FaceSide::Front).region();
+            hollow |= front.is_solid() == (c.sense() == scx_num::frame::Sense::Forward);
             let r = c.radius();
             let planes = sides(b, g)?;
             let f = one(planes.into_iter().filter(|p| {
@@ -96,12 +100,16 @@ fn read(b: &Brep, ask: &BlendAsk) -> Option<(Vec<EdgeId>, Vec<Rim>)> {
         // outer corner only reorder when R - r is positive. Between
         // unequal rim radii keep the larger end in the ordinary blend
         // together with the upright, then restore the smaller end.
-        if small.mm() >= big.mm()
-            && !matches!(
+        // An inside corner is one the rim's rounds bend the other way
+        // from. A concave wall edge and the hollow rounds of its pocket's
+        // floor bend alike, as an outer corner and its rim do; beside
+        // convex rounds it is an inside corner as before (row PF8003).
+        let inside = !hollow
+            && matches!(
                 scx_bodyq::convex_mid(b, line, 1e-6),
                 Ok(scx_bodyq::Convexity::Concave)
-            )
-        {
+            );
+        if small.mm() >= big.mm() && !inside {
             retained.insert(cap);
             direct.push(arc);
             continue;

@@ -1,0 +1,20 @@
+points 1
+pin d917cbe37f
+
+point ball
+  note The acid test's stages 1, 2, 5 and 6 in one body: a ball r 500, a pin r 0.06, a needle a metre long. Derived volume 523599190.550.
+  mode sample
+  param body ball
+  param nurbs off
+  param wall 0.06
+  pin {"area":3143889.710494368,"edges":12,"faces":8,"outcome":"valid","rank":4,"vertices":8,"volume":523599190.5497228}
+  expect match
+
+point ring
+  note Stages 3 and 4: half a ring r 500 of half a millimetre, shelled closed 0.06. Derived volume 443.683.
+  mode sample
+  param body ring
+  param nurbs off
+  param wall 0.06
+  pin {"area":14779.628404862124,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":443.6834139149506}
+  expect match

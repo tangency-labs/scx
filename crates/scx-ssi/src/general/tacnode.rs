@@ -319,6 +319,11 @@ impl Tacnode {
             point: self.star,
             uv,
             err: self.reach,
+            by: self.reach,
+            held: 0.0,
+            chart: None,
+            crossed: 0,
+            owes: false,
         }))
     }
 }

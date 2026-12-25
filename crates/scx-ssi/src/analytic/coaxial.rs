@@ -16,7 +16,9 @@
 //! its extent by more than the tolerance: that move's bound `delta` (the axis's offset and
 //! tilt over the extent's reach) is the snap's slack. Projecting onto the meridian plane
 //! moves no two points apart, so meridians more than `tol + delta` apart are surfaces more
-//! than `tol` apart: that is the only `Empty` here, besides the extents' heights apart.
+//! than `tol` apart: that is the only `Empty` here, besides the extents' heights apart and two
+//! lines of one slope, which part by the radii gap that says whether they are one (`lines`):
+//! more than `tol` of it is no crossing, though the walls may stand within `tol` square to them.
 //! Between `tol` and `tol + delta` the answer is [`Closed::General`].
 //!
 //! A ball against a cylinder or a cone (a line and the ball's circle) is read as the pin
@@ -277,8 +279,16 @@ fn lines(
         return Some(Meet::Coincident);
     }
     let Some(x) = x else {
-        // Parallel and apart: by the distance across them.
-        return (cross(p2 - p1, u1).abs() > slack).then(|| Meet::Points(Vec::new()));
+        // Parallel and apart, by the radii gap that says whether they are one: read square to
+        // them, a pair past the tolerance in radii and within it square to the walls was
+        // neither one nor apart, and the general intersector searched two cones that never
+        // meet for their crossing (PF8381: minutes a union).
+        // `slack` past the tolerance is how far the snap onto one axis moved the second surface
+        // in space. Moved that far, a point's radius less the cone's at its height changes by
+        // up to that over the cosine of the half angle (`|u.y|`), so by so much the gap must
+        // clear the tolerance: a cone turned a hair crosses one its snapped copy stands off.
+        let apart = gap(lo.min(hi)).min(gap(lo.max(hi)));
+        return (apart > tol + (slack - tol) / u1.y.abs()).then(|| Meet::Points(Vec::new()));
     };
     if x.x >= -tol {
         return Some(Meet::Points(vec![(x, Transversal)]));
@@ -1098,6 +1108,10 @@ fn axis_through(o: Point3, z: Vec3) -> Option<Axes> {
 struct OnAxis {
     axis: Axes,
     meridians: [Meridian; 2],
+    /// How far the snap moves `b`'s surface off itself, at most: `delta`, or less for a cylinder,
+    /// whose wall slides on itself along its axis.
+    wall: f64,
+    /// How far the snap moves a point of `b`, at most.
     delta: f64,
 }
 
@@ -1137,6 +1151,26 @@ fn ball_meridian(ball: &Revolution, rev: &Revolution, h: f64, off: f64, tol: f64
     }
 }
 
+/// The farthest the axes of the cylinders `a` and `b` stand apart over the heights of either
+/// extent: the distance is convex along them, so it is greatest at an end. Not over the heights
+/// they share alone: a long line of a pipe beside a short piece at a kink is one with it there and
+/// leaves it further on, where its edges would be read on the other's wall.
+///
+/// The snap turns `b` about a point of its axis, so it moves a wall point square to the axes by the
+/// axes' distance at its height, and by the tilt times the radius along them, where the wall
+/// slides on itself. The offset at `b`'s origin and the tilt over all of `b` added up would count
+/// the two ends of a rod leaning about its middle together: rods 20 long that lean
+/// 9.2e-7 to each other stand 9.2e-6 apart at the ends, read as 3e-5 (PF7794).
+fn axes_apart(a: &Revolution, b: &Revolution) -> f64 {
+    let apart = |on: &Revolution, of: &Revolution| {
+        let [p, q] = of
+            .heights
+            .map(|v| on_axis(&on.axes, of.axes.o + of.axes.z * v).1);
+        p.max(q)
+    };
+    apart(a, b).max(apart(b, a))
+}
+
 /// Puts `a` and `b` on one axis (module docs).
 fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
     let sphere = |s: &Revolution| matches!(s.form, Form::Sphere { .. });
@@ -1173,13 +1207,36 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
             let dir = along.signum();
             let (h, off) = on_axis(&a.axes, b.axes.o);
             let tilt = (b.axes.z - a.axes.z * dir).length();
+            let on = |wall: f64, delta: f64| OnAxis {
+                axis: a.axes,
+                meridians: [a.meridian(0.0, 1.0), b.meridian(h, dir)],
+                wall,
+                delta,
+            };
+            // One wall, its radii's difference in it; any other pair is read as before. The snap
+            // slides `b`'s wall along the axis too: by the tilt times the radius at the rims, and
+            // by what the lean shortens each height, counted from `b`'s origin (`1 - |cos|`, half the
+            // square of the tilt). Both together are within the tolerance, or the heights read off
+            // the shared axis are not the wall's: a short piece far from its origin was read as
+            // apart from the wall it crosses.
+            if let (Form::Cylinder { r: q }, Form::Cylinder { r }) = (a.form, b.form)
+                && tilt > 0.0
+            {
+                let wall = axes_apart(a, b) + tilt * tilt * r;
+                let far = b.heights[0].abs().max(b.heights[1].abs());
+                let slide = tilt * r + 0.5 * tilt * tilt * far;
+                if wall + (r - q).abs() <= tol && slide <= tol {
+                    return Some(on(wall, fmath::hypot(wall, slide)));
+                }
+            }
             let delta = off + tilt * b.reach;
-            (a.axes, a.meridian(0.0, 1.0), b.meridian(h, dir), delta)
+            return (delta <= tol).then(|| on(delta, delta));
         }
     };
     (delta <= tol).then_some(OnAxis {
         axis,
         meridians: [ma, mb],
+        wall: delta,
         delta,
     })
 }
@@ -1261,15 +1318,15 @@ pub(super) fn coaxial_lens(
     };
     let points = match found {
         // The meridians are one within `tol`, but the snap moved `b` by up to `delta`: the
-        // surfaces are one within `tol` only where the meridians are one within
-        // `tol - delta`. Past that the pair is read off the shared axis, as a pair the snap
+        // surfaces are one within `tol` only where the meridians are one within `tol` less how far
+        // the snap moved the wall off itself. Past that the pair is read off the shared axis, as a pair the snap
         // does not take (PF2749: a counterbore's bore 6e-6 off its hole's axis and 6e-6
         // wider, 1.2e-5 apart on the far side under a 1e-5 tolerance, was one surface all
         // round). Decided from the meridians before anything is built, not a retry.
         // perf: a cone pair in this band goes to the general trace, which can run long before
         // it answers (PF3843: an inner cone turned 2e-7, walls 1.05e-5 across, 4.7e12
         // instructions to `Unsupported(SsiPair)`; at 1e-5 across the same on main).
-        Meet::Coincident if on.delta > 0.0 && !one_within(&ma, &mb, tol - on.delta) => {
+        Meet::Coincident if on.delta > 0.0 && !one_within(&ma, &mb, tol - on.wall) => {
             return super::quadric::pair(
                 (a, ae),
                 b,

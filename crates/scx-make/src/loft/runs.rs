@@ -26,7 +26,8 @@
 //! - **One curve a run.** Each piece is given the length of parameter that keeps the speed through
 //!   its joint with the one before. For the spans of a fitted spline that is chord length, and for
 //!   those of a drawn B-spline its own knots. A joint's knot is then removed as often as that is
-//!   proved to move the curve by rounding only ([`REMOVAL`]).
+//!   proved to leave the curve within roundings of its own size of what was drawn, all the
+//!   removals together ([`allowance`]).
 //! - **Tangent joints.** Where two runs meet without a corner in two sections or more, they are
 //!   given one speed ratio there ([`tangent`](super::tangent)), so that the skin is not creased
 //!   between the sections.
@@ -52,10 +53,13 @@ use super::free::GAUSS_8;
 use super::tangent::smooth_joints;
 use super::two_rails::unit;
 
-/// How far, in roundings of the curve's largest coordinate, removing a joint's knot may move the
-/// curve. The pin takes 128 by an estimate; here it is a proved bound, whose own count of its
-/// roundings reaches 30,000 for a rational curve of degree 6.
-const REMOVAL: f64 = 131_072.0;
+/// How far, in roundings of the curve's own size, removing its joints' knots may move it, all of
+/// them together ([`allowance`]). The pin takes 128 by an estimate; here it is a proved bound,
+/// whose own count of its roundings reaches 30,000 for a rational curve of degree 6.
+pub(super) const REMOVAL: f64 = 131_072.0;
+/// How far besides, in roundings of the curve's largest coordinate: far from the origin a point is
+/// only written to such a rounding, and a knot put in and taken out again leaves a few.
+const PLACE: f64 = 64.0;
 /// How far two breaks on `[0, 1]` may differ by rounding alone ([`REMOVAL`] roundings of 1): the
 /// breaks of two sections of one shape, placed apart, are one knot, though each is held.
 const ROUNDING: f64 = REMOVAL * f64::EPSILON;
@@ -70,7 +74,8 @@ const SHARE_PASSES: usize = 16;
 /// A loft section as its pieces, end to end, and which of them come from one drawn curve.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunSection {
-    /// The pieces in the order the loft takes them.
+    /// The pieces in the order the loft takes them. One that is not clamped is clamped first, so two
+    /// of them meet where the curves do, whatever their control points past the ends.
     pub pieces: Vec<NurbsCurve<3>>,
     /// `joins[i]`: piece `i` goes on the curve of piece `i - 1`. A missing entry is `false`, and
     /// the first is not read: every section starts with a run of its own.
@@ -85,7 +90,7 @@ pub struct SectionRun {
     pub curve: NurbsCurve<3>,
     /// The section's pieces it covers, in order.
     pub pieces: Vec<usize>,
-    /// The piece it is, unchanged but for its parameter.
+    /// The piece it is, clamped, and otherwise unchanged but for its parameter.
     pub given: Option<usize>,
 }
 
@@ -118,12 +123,26 @@ pub fn section_runs(
     closed: bool,
     gap: f64,
 ) -> Result<Vec<Vec<SectionRun>>, LoftError> {
-    strip_runs(sections, &[], closed, gap)
+    let sections = sections
+        .iter()
+        .map(|s| {
+            Ok(RunSection {
+                pieces: s
+                    .pieces
+                    .iter()
+                    .map(NurbsCurve::clamped)
+                    .collect::<Result<_, _>>()?,
+                joins: s.joins.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, LoftError>>()?;
+    strip_runs(&sections, &[], closed, gap)
 }
 
 /// [`section_runs`] where the open sections are held together at `strips`: for each section the
 /// pieces that start a run there, in order, as many as the others have. Between two of them the
-/// sections are brought to one count of runs as they are between their ends.
+/// sections are brought to one count of runs as they are between their ends. Every piece is clamped:
+/// its ends are read at its first and last control points.
 pub(super) fn strip_runs(
     sections: &[RunSection],
     strips: &[Vec<usize>],
@@ -172,14 +191,14 @@ pub(super) fn strip_runs(
         let column: Vec<&Run> = all.iter().filter_map(|s| s.get(k)).collect();
         let shared = column.iter().any(|r| r.joined);
         let curves: Vec<NurbsCurve<3>> = if shared {
-            unify(column.iter().map(|r| r.curve.clone()).collect())?
+            unify(column.iter().map(|r| r.curve.clone()).collect())?.curves
         } else {
             column
                 .iter()
                 .zip(sections)
                 .map(|(r, s)| match r.given.and_then(|i| s.pieces.get(i)) {
                     Some(piece) => unit(piece),
-                    None => simplified(r.curve.clone()),
+                    None => Ok(simplified(&r.curve)?.0),
                 })
                 .collect::<Result<_, _>>()?
         };
@@ -230,28 +249,45 @@ pub fn joined_pieces(pieces: &[NurbsCurve<3>], gap: f64) -> Result<NurbsCurve<3>
 }
 
 /// The columns of curves, `columns[k][s]` section `s`'s curve in column `k`, each on one degree and
-/// one knot vector over `[0, 1]`, with knots that nearly agree shared. No curve changes but for its
-/// parameter. The curves of a column that already share their degree and knots come back as they
-/// are.
+/// one knot vector over `[0, 1]`, with knots that nearly agree shared. A curve changes its
+/// parameter. Taking knots out changes its shape by no more than roundings of its own size and
+/// place, at most 1e-6 mm ([`allowance`]); the few roundings of raising a degree, clamping and
+/// putting knots in are not counted in that. The curves of a column that already share their degree
+/// and knots come back as they are.
 ///
 /// # Errors
 ///
 /// A [`LoftError::Defect`] for a curve too high in degree to be raised to its neighbours'.
 pub fn unify_columns(columns: &[Vec<NurbsCurve<3>>]) -> Result<Vec<Vec<NurbsCurve<3>>>, LoftError> {
+    columns
+        .iter()
+        .map(|column| Ok(unify_column(column)?.curves))
+        .collect()
+}
+
+/// Curves on one knot vector, and how far that moved them.
+pub(super) struct Unified {
+    pub curves: Vec<NurbsCurve<3>>,
+    /// A bound (mm) of how far taking knots out moved any of them, at the parameter its breaks'
+    /// move takes a point to: 0 for curves that came back as they were. The few roundings of
+    /// raising a degree, clamping and putting knots in are not counted.
+    pub moved: f64,
+}
+
+/// One column of [`unify_columns`].
+pub(super) fn unify_column(column: &[NurbsCurve<3>]) -> Result<Unified, LoftError> {
     let one = |c: &[NurbsCurve<3>]| {
         c.windows(2)
             .all(|w| matches!(w, [a, b] if a.knot_vector() == b.knot_vector()))
     };
-    columns
-        .iter()
-        .map(|column| {
-            let given: Vec<_> = column.iter().map(unit).collect::<Result<_, _>>()?;
-            if one(&given) {
-                return Ok(given);
-            }
-            unify(given.iter().map(spans_apart).collect::<Result<_, _>>()?)
-        })
-        .collect()
+    let given: Vec<_> = column.iter().map(unit).collect::<Result<_, _>>()?;
+    if one(&given) {
+        return Ok(Unified {
+            curves: given,
+            moved: 0.0,
+        });
+    }
+    unify(given.iter().map(spans_apart).collect::<Result<_, _>>()?)
 }
 
 /// The runs of section `k`.
@@ -338,7 +374,7 @@ pub(super) fn halves(c: &NurbsCurve<3>) -> Result<[NurbsCurve<3>; 2], LoftError>
 
 /// The curves of a column, each over `[0, 1]` with knots of full multiplicity between its spans, on
 /// one degree and one knot vector, those that nearly agree shared ([module](self)).
-fn unify(curves: Vec<NurbsCurve<3>>) -> Result<Vec<NurbsCurve<3>>, LoftError> {
+fn unify(curves: Vec<NurbsCurve<3>>) -> Result<Unified, LoftError> {
     let degree = curves.iter().map(NurbsCurve::degree).max().unwrap_or(1);
     let curves = curves
         .into_iter()
@@ -362,7 +398,7 @@ fn unify(curves: Vec<NurbsCurve<3>>) -> Result<Vec<NurbsCurve<3>>, LoftError> {
         .iter()
         .zip(&given)
         .map(|(c, b)| {
-            let own = simplified(c.clone())?;
+            let (own, _) = simplified(c)?;
             let (p, knots) = (own.degree(), own.knot_vector());
             Ok(b.iter()
                 .map(|&u| match knots.multiplicity(u) {
@@ -382,15 +418,21 @@ fn unify(curves: Vec<NurbsCurve<3>>) -> Result<Vec<NurbsCurve<3>>, LoftError> {
     for ((m, b), n) in breaks.iter_mut().zip(&given).zip(&needed) {
         carry_unneeded(m, b, n);
     }
+    let mut moved = 0.0_f64;
     let curves = curves
         .iter()
         .zip(&breaks)
-        .map(|(c, b)| simplified(with_breaks(c, b)?))
+        .map(|(c, b)| {
+            let (c, by) = simplified(&with_breaks(c, b)?)?;
+            moved = moved.max(by);
+            Ok(c)
+        })
         .collect::<Result<Vec<_>, LoftError>>()?;
     let one = CompatibleCurves::from_curves(&curves)?;
-    (0..curves.len())
+    let curves = (0..curves.len())
         .map(|k| one.curve(k).ok_or(LoftError::Defect(LoftDefect::Matching)))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(Unified { curves, moved })
 }
 
 /// What a break of a column's curve is to its own curve.
@@ -551,24 +593,43 @@ fn with_breaks(c: &NurbsCurve<3>, breaks: &[f64]) -> Result<NurbsCurve<3>, LoftE
     on_knots(c, knots)
 }
 
-/// `c` with each inner knot removed as often as [`REMOVAL`] allows.
-fn simplified(mut c: NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
-    let size = c
-        .points()
-        .iter()
-        .flatten()
-        .fold(1.0_f64, |m, x| m.max(x.abs()));
-    let tolerance = REMOVAL * f64::EPSILON * size;
-    for u in inner(&c) {
+/// `drawn` with each inner knot removed as often as its [`allowance`] lets it be, and a bound (mm)
+/// of how far it is from `drawn` at any parameter. Each removal is held to `drawn` itself, not to
+/// the curve the one before left, so together they stay within the one allowance.
+fn simplified(drawn: &NurbsCurve<3>) -> Result<(NurbsCurve<3>, f64), LoftError> {
+    let tolerance = allowance(drawn);
+    let mut c = drawn.clone();
+    let mut moved = 0.0_f64;
+    // perf: where neighbouring knots all go, each is compared over the whole length merged so
+    // far: quadratic in a run of breaks its curve does not need.
+    for u in inner(drawn) {
         let times = c.knot_vector().multiplicity(u);
-        c = c.remove_knot(u, times, tolerance)?.curve;
+        let less = c.remove_knot_against(drawn, u, times, tolerance)?;
+        moved = moved.max(less.bound);
+        c = less.curve;
     }
-    Ok(c)
+    Ok((c, moved))
+}
+
+/// How far (mm) taking knots out of `c` may move it: [`REMOVAL`] roundings of its own size (its
+/// reach from its first point, at least 1 mm) and [`PLACE`] of its largest coordinate, so that a
+/// bend it needs stays however far out the curve lies; never more than [`MIN_CONTROL_GAP`].
+fn allowance(c: &NurbsCurve<3>) -> f64 {
+    let first = c.points().first().copied().unwrap_or_default();
+    let (mut size, mut place) = (1.0_f64, 1.0_f64);
+    for p in c.points() {
+        for (x, o) in p.iter().zip(first) {
+            size = size.max((x - o).abs());
+            place = place.max(x.abs());
+        }
+    }
+    ((REMOVAL * size + PLACE * place) * f64::EPSILON).min(MIN_CONTROL_GAP)
 }
 
 /// `c`, clamped, with every inner knot of full multiplicity, and polynomial where its weights are
-/// all 1.
-fn spans_apart(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
+/// all 1. The knots go in with both factors formed from the knots, so where two stand a few roundings
+/// apart a point of little weight keeps its share of a heavy one.
+pub(super) fn spans_apart(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
     let mut c = c.clamped()?;
     if c.weights().is_some_and(|w| w.iter().all(|&w| w == 1.0)) {
         c = NurbsCurve::new(c.knot_vector().clone(), c.points().to_vec(), None)?;
@@ -577,7 +638,7 @@ fn spans_apart(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
     for u in inner(&c) {
         let have = c.knot_vector().multiplicity(u);
         if have < p {
-            c = c.insert_knot(u, p - have)?;
+            c = c.insert_knot_direct(u, p - have)?;
         }
     }
     Ok(c)
@@ -599,7 +660,9 @@ fn stretched(c: &NurbsCurve<3>, scale: f64) -> Result<NurbsCurve<3>, LoftError> 
     on_knots(c, c.knots().iter().map(|&u| (u - a) * scale).collect())
 }
 
-fn on_knots(c: &NurbsCurve<3>, knots: Vec<f64>) -> Result<NurbsCurve<3>, LoftError> {
+/// `c` on other knots, its homogeneous points as it holds them: made again from the points and the
+/// weights they round.
+pub(super) fn on_knots(c: &NurbsCurve<3>, knots: Vec<f64>) -> Result<NurbsCurve<3>, LoftError> {
     let knots = KnotVector::new(c.degree(), knots)?;
     Ok(match (c.weighted_points(), c.weights()) {
         (Some(h), Some(w)) => NurbsCurve::from_homogeneous(knots, h.to_vec(), w.to_vec())?,
@@ -704,6 +767,7 @@ fn length(c: &NurbsCurve<3>) -> Result<f64, LoftError> {
 mod tests {
     use core::f64::consts::{FRAC_1_SQRT_2, TAU};
 
+    use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
     use scx_num::vector2d::Point2;
     use scx_planar::spline::{Closure, fit_beziers};
@@ -944,6 +1008,68 @@ mod tests {
             .unwrap();
         for c in &column {
             assert_eq!(c.knots(), &[0.0, 0.0, 0.5 * (ja + jb), 1.0, 1.0]);
+        }
+    }
+
+    /// A straight run bent by 2^-14 mm at its middle, against one drawn with its ends alone: the
+    /// bend stays, at the origin and 2^23 mm out, in either order. Taken by roundings of the
+    /// largest coordinate, the allowance out there was 2^-12 mm, and the bend went.
+    #[test]
+    fn a_bend_far_from_the_origin_is_not_taken_out() {
+        let h = 1.0 / 16384.0;
+        for z in [0.0, 8_388_608.0] {
+            let bent = curve(
+                &[0.0, 0.0, 0.5, 1.0, 1.0],
+                &[[0.0, 0.0, z], [1.0, h, z], [2.0, 0.0, z]],
+                None,
+            );
+            let straight = curve(
+                &[0.0, 0.0, 1.0, 1.0],
+                &[[0.0, 0.0, z + 1.0], [2.0, 0.0, z + 1.0]],
+                None,
+            );
+            for (place, column) in [
+                (0, [bent.clone(), straight.clone()]),
+                (1, [straight.clone(), bent.clone()]),
+            ] {
+                let made = unify_column(&column).unwrap();
+                assert_eq!(at(&made.curves[place], 0.5), Point3::new(1.0, h, z), "{z}");
+                assert!(made.moved <= MIN_CONTROL_GAP, "{z}: {}", made.moved);
+            }
+        }
+    }
+
+    /// A chain whose every joint turns by less than the allowance, but which bows by 25 times it.
+    /// With a fresh allowance for each joint, ten went one after another and left the chain drawn
+    /// by almost three allowances. What is left is within the one allowance, and the bound given.
+    #[test]
+    fn removals_one_after_another_share_one_allowance() {
+        let n = 32_u32;
+        let knots: Vec<f64> = core::iter::once(0.0)
+            .chain((0..=n).map(|i| f64::from(i) / f64::from(n)))
+            .chain([1.0])
+            .collect();
+        let bow = |each: f64| {
+            let points: Vec<[f64; 3]> = (0..=n)
+                .map(|i| {
+                    [
+                        f64::from(i) / f64::from(n),
+                        each * f64::from(i * (n - i)),
+                        0.0,
+                    ]
+                })
+                .collect();
+            curve(&knots, &points, None)
+        };
+        let each = 0.1 * allowance(&bow(0.0));
+        let drawn = bow(each);
+        let (less, moved) = simplified(&drawn).unwrap();
+        assert!(moved <= allowance(&drawn), "{moved}");
+        assert!(inner(&less).len() < inner(&drawn).len(), "none went");
+        for i in 0..=1024 {
+            let u = f64::from(i) / 1024.0;
+            let d = at(&less, u).distance(at(&drawn, u));
+            assert!(d <= moved, "{d} at {u}, {moved} said");
         }
     }
 
@@ -1343,6 +1469,191 @@ mod tests {
             line(p(-a, b - r), p(-a, -b + r)),
             arc(p(-a + r, -b + r), p(-a, -b + r), p(-a + r, -b)),
         ])
+    }
+
+    /// A rational line far out whose homogeneous points are not its points times its weights to the
+    /// bit: `3 C / 2 + d` over `3 / 2`, where the quotient rounds, `C = 2^40`, `d = 2^-12`. On `[0, 1]`, from
+    /// there or from another range, it holds the same ones: made again they stand `2 d / 3` off.
+    #[test]
+    fn a_rational_curve_on_the_unit_range_keeps_its_homogeneous_points() {
+        let (far, d) = (fmath::powi(2.0, 40), fmath::powi(2.0, -12));
+        let x = 1.5 * far + d;
+        assert_ne!((x / 1.5) * 1.5, x);
+        let weighted = vec![[x, 0.0, 0.0], [x, 15.0, 0.0]];
+        for (from, to) in [(0.0, 1.0), (-3.0, 5.0)] {
+            let c = NurbsCurve::from_homogeneous(
+                KnotVector::new(1, vec![from, from, to, to]).unwrap(),
+                weighted.clone(),
+                vec![1.5, 1.5],
+            )
+            .unwrap();
+            let on = unit(&c).unwrap();
+            assert_eq!(on.knots(), [0.0, 0.0, 1.0, 1.0]);
+            assert_eq!(on.weighted_points(), Some(&weighted[..]));
+            assert_eq!(on.weights(), c.weights());
+        }
+    }
+
+    /// The review of the change to `unit`: a piece that is not clamped, its last span ending halfway
+    /// between its last two control points because of a knot outside the domain, which comes to the
+    /// domain's end on `[0, 1]`. Its run is the piece itself, still ending halfway; so too turned
+    /// round, and where the last span is half a rounding of its end.
+    #[test]
+    fn a_piece_shaped_by_a_knot_outside_its_domain_keeps_its_ends() {
+        let points = [
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ];
+        let ulp = f64::EPSILON;
+        for (from, last, next) in [(-1.0, ulp, ulp), (0.0, 0.5 * ulp, ulp)] {
+            let h = 1.0 - last;
+            let knots = [from, from, from, h, h, 1.0, 1.0 + next, 2.0];
+            // The end by the basis: the last two points in the ratio of the span to the two spans.
+            let share = last / (last + next);
+            let end_at = Point3::new(3.0 + share, 0.0, 0.0);
+            let there = curve(&knots, &points, None);
+            for piece in [there.clone(), there.reversed()] {
+                let turned = piece.points()[0] != points[0];
+                let section = RunSection {
+                    pieces: vec![piece.clone()],
+                    joins: vec![false],
+                };
+                let runs = section_runs(&[section], false, GAP).unwrap();
+                let run = &runs[0][0];
+                assert_eq!(run.given, Some(0));
+                assert_eq!(run.curve.domain(), Extent1d::new(0.0, 1.0).unwrap());
+                // Where a curve ends, not its last points: it may still not be clamped.
+                let ends = |c: &NurbsCurve<3>| {
+                    let d = c.domain();
+                    [(d.min(), Approach::Above), (d.max(), Approach::Below)]
+                        .map(|(u, side)| Point3::from_array(c.point(u, side).unwrap()))
+                };
+                let got = ends(&run.curve);
+                let mut want = [Point3::ORIGIN, end_at];
+                if turned {
+                    want.reverse();
+                }
+                for ((got, was), want) in got.iter().zip(ends(&piece)).zip(want) {
+                    let off = got.distance(want).max(was.distance(want));
+                    assert!(off < 1e-14, "{from}, turned {turned}: an end is {off} off");
+                }
+            }
+        }
+    }
+
+    /// Rational sections whose weight falls to nothing past their domain, though it is at least 1/2
+    /// on it: a Bezier span whose unused last knot is a rounding off its end, and a curve whose end
+    /// a knot a rounding outside shapes, half way between its last two homogeneous points,
+    /// `(3, 0, 0; 1)` and `(2, 0, 0; 1/2)`. Two of each share their knots on `[0, 1]`; so do they
+    /// turned round.
+    #[test]
+    fn a_rational_section_is_taken_whatever_its_weight_outside_its_domain() {
+        let ulp = f64::EPSILON;
+        let own = [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]];
+        let bezier_span = curve(
+            &[-1.0, -1.0, -1.0, 1.0, 1.0, 1.0 + ulp],
+            &own,
+            Some(&[1.0, 1.0, 0.5]),
+        );
+        let h = 1.0 - ulp;
+        let shaped = curve(
+            &[-1.0, -1.0, -1.0, h, h, 1.0, 1.0 + ulp, 2.0],
+            &[own[0], own[1], own[2], [3.0, 0.0, 0.0], [4.0, 0.0, 0.0]],
+            Some(&[1.0, 1.0, 1.0, 1.0, 0.5]),
+        );
+        for (c, far, weight) in [(bezier_span, 2.0, 0.5), (shaped, 10.0 / 3.0, 0.75)] {
+            for turned in [false, true] {
+                let c = if turned { c.reversed() } else { c.clone() };
+                let column = unify_columns(&[vec![c.clone(), c.clone()]]).unwrap();
+                let [one, two] = &column[0][..] else {
+                    panic!("two curves were given");
+                };
+                assert_eq!(one, two);
+                assert_eq!(one.domain(), Extent1d::new(0.0, 1.0).unwrap());
+                // The knot after the end rounds onto it on `[0, 1]`, so the curve comes clamped.
+                // Turned round it stands before 0, where it does not round: the curve stays as
+                // given, and its end is read once it is clamped.
+                assert_eq!(one.knot_vector().is_clamped(), !turned);
+                let one = &one.clamped().unwrap();
+                if c.points().len() == 3 {
+                    assert_eq!((one.points(), one.weights()), (c.points(), c.weights()));
+                }
+                let (near_end, far_end) = if turned {
+                    (End::End, End::Start)
+                } else {
+                    (End::Start, End::End)
+                };
+                assert_eq!(end(one, near_end), Point3::ORIGIN);
+                let off = end(one, far_end).distance(Point3::new(far, 0.0, 0.0));
+                assert!(off < 1e-14, "turned {turned}: {off} off");
+                let w = one.weights().unwrap();
+                let w = if turned { w[0] } else { w[w.len() - 1] };
+                assert!((w - weight).abs() < 1e-15);
+            }
+        }
+    }
+
+    /// An end of weight `2^-40` that a knot a rounding outside the domain gives `e / (2 + e)`,
+    /// `e = 2^-52`, of the point of weight 1 before it: it stands at `y = 1 / 8193`. As given and on
+    /// `[0, 1]`, both ways round.
+    #[test]
+    fn a_light_point_keeps_its_heavy_neighbour_s_share_on_the_unit_range() {
+        let light = fmath::powi(2.0, -40);
+        let points = [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]];
+        let c = curve(
+            &[-1.0, -1.0, -1.0, 1.0, 1.0 + f64::EPSILON, 2.0],
+            &points,
+            Some(&[1.0, 1.0, light]),
+        );
+        let want = Point3::new(16385.0 / 8193.0, 1.0 / 8193.0, 0.0);
+        for (c, u, side) in [
+            (c.clone(), 1.0, Approach::Below),
+            (c.reversed(), -1.0, Approach::Above),
+        ] {
+            let on = unit(&c).unwrap();
+            let v = if u > 0.0 { 1.0 } else { 0.0 };
+            for (c, u) in [(&c, u), (&on, v)] {
+                let got = Point3::from_array(c.point(u, side).unwrap());
+                let off = got.distance(want);
+                assert!(off < 1e-14, "at {u}: {off} off");
+            }
+        }
+    }
+
+    /// The same share at an inner knot, one rounding before the end of `[1, 4]`: there the curve stands
+    /// at `b = 2^-51 / 3` of the point of weight 1 and the rest of the one of `2^-40`. That span's
+    /// length rounds on `[0, 1]`, so its spans are taken apart and the point is a control point.
+    #[test]
+    fn a_light_point_keeps_its_heavy_neighbour_s_share_where_spans_are_taken_apart() {
+        let (step, light) = (fmath::powi(2.0, -51), fmath::powi(2.0, -40));
+        let mid = 4.0 - step;
+        let points = [
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ];
+        let c = curve(
+            &[1.0, 1.0, 1.0, mid, 4.0, 4.0, 4.0],
+            &points,
+            Some(&[1.0, 1.0, light, light]),
+        );
+        let b = step / 3.0;
+        let (heavy, rest) = (b, (1.0 - b) * light);
+        let w = heavy + rest;
+        let want = Point3::new((heavy + 2.0 * rest) / w, heavy / w, 0.0);
+        let on = unit(&c).unwrap();
+        let [inner] = inner(&on)[..] else {
+            panic!("one inner knot");
+        };
+        assert_eq!(on.knot_vector().multiplicity(inner), 2);
+        for (c, u) in [(&c, mid), (&on, inner)] {
+            let off = at(c, u).distance(want);
+            assert!(off < 1e-14, "at {u}: {off} off");
+        }
     }
 
     /// Every joint of a line and an arc is tangent in each section, with a ratio of speeds of its

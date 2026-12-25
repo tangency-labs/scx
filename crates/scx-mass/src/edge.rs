@@ -35,6 +35,9 @@ pub fn edge_length(
         return Ok(Estimate {
             value: 0.0,
             error: 0.0,
+            edges: 0.0,
+            gaps_proved: true,
+            area_owed: None,
             owed: None,
         });
     };
@@ -111,5 +114,12 @@ pub fn edge_length(
             }
         }
     };
-    Ok(Estimate { value, error, owed })
+    Ok(Estimate {
+        value,
+        error,
+        edges: 0.0,
+        gaps_proved: true,
+        area_owed: None,
+        owed,
+    })
 }

@@ -381,8 +381,8 @@ impl Fitter {
     /// where a cell has no single Bézier net or the patch is a point.
     pub(crate) fn new(s: &Surface, e: &Extent2d) -> Option<Self> {
         let n = s.to_nurbs(e).ok()?;
-        let us = breaks(&n, ParamAxis::U, e.x_min(), e.x_max());
-        let vs = breaks(&n, ParamAxis::V, e.y_min(), e.y_max());
+        let us = breaks(&n, ParamAxis::U, e.x_min(), e.x_max())?;
+        let vs = breaks(&n, ParamAxis::V, e.y_min(), e.y_max())?;
         let mut nets = Vec::new();
         for u in us.windows(2) {
             for v in vs.windows(2) {

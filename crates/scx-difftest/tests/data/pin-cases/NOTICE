@@ -2,7 +2,7 @@ Test inputs copied from solidcore
 
 These files are inputs the difftest and the recorder (scx-pin-record) read, copied unchanged
 from the pinned solidcore, https://github.com/tangency-labs/solidcraft, directory solidcore/,
-at commit c72e97cac71f68bc803810ef8b4b2cf04eebd583 (the pin, "c72e97cac7"). They are solidcore's
+at commit d917cbe37fe31a56665c1226ee670f3d3eab26a5 (the pin, "d917cbe37f"). They are solidcore's
 kernel test data: Copyright (c) 2026 The solidcore contributors, licensed under the Apache
 License, Version 2.0 (solidcore/LICENSE; the repository root offers MIT OR Apache-2.0). They
 are not material of the SolidCraft brand and interface licence (LICENSE-BRAND names only the

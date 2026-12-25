@@ -36,6 +36,7 @@ use crate::draft::Draft;
 use crate::id::{EdgeId, FaceId};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::tables::Tables;
+use crate::view::{Edge, Stage};
 
 /// Whether face `f` uses edge `e` twice, in opposite senses, with pcurves at one place of
 /// its surface at the edge's middle: under half the surface's wrap apart along both
@@ -351,6 +352,19 @@ fn out_and_back(rec: &FaceRecord, run: &[EdgeUse]) -> bool {
     by_edge
         .values()
         .all(|l| matches!(l.as_slice(), [a, b] if a.sense != b.sense && one_place(rec, a, b)))
+}
+
+impl<S: Stage> Edge<'_, S> {
+    /// Whether one face alone uses this edge, twice, as a slit (module docs): the edges
+    /// [`Draft::take_out_slits`] takes out where the face's loops allow it.
+    #[must_use]
+    pub fn is_bare_slit(self) -> bool {
+        let mut fins = self.fins();
+        let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
+            return false;
+        };
+        a.face == b.face && slit_in(self.at.t, a.face, self.id())
+    }
 }
 
 impl Draft {

@@ -2168,6 +2168,82 @@ fn an_allowance_is_decided_or_undecided() {
     ));
 }
 
+/// Row PF7383: an allowance under what a point's distance rounds to, with no budget limit. A
+/// circle on a ball to rounding ends undecided after little work; one standing off the ball by
+/// more than rounding at one side alone is still found past it.
+#[test]
+fn an_allowance_under_rounding_ends_undecided_and_a_real_gap_is_found_past_it() {
+    let f = tilted();
+    let s = sphere(f, 20.0);
+    let run = |off: f64| {
+        let mut budget = Budget::unlimited();
+        let b = curve_surface_gap(
+            &circle(&f, (off, 0.0, 0.0), 20.0),
+            &over(0.0, TAU),
+            &s,
+            Aim::Against(1e-17),
+            &mut budget,
+            &Stop::new(),
+        );
+        assert!(budget.used() < 1 << 14, "{off}: {} units", budget.used());
+        b
+    };
+    assert!(
+        matches!(
+            run(0.0),
+            Err(GapError::Undecided { reached, why: Short::Precision }) if reached.upper() < 1e-11
+        ),
+        "{:?}",
+        run(0.0)
+    );
+    assert_eq!(run(1e-10).unwrap().exceeds(1e-17), Some(true));
+}
+
+/// Row PF8341: a line inside a net cylinder's wall by the allowance, asked to a width finer than
+/// the net's points are read to, with no budget limit: `Decide` ends after little work with the
+/// bracket it has, the true gap in it. A line that leans past the allowance at one end, or stays
+/// under it, is decided.
+#[test]
+fn a_line_the_allowance_off_a_net_ends_at_the_nets_own_resolution() {
+    let f = tilted();
+    let wall = cylinder(f, 5.0);
+    let Surface::Cylinder(k) = &wall else {
+        unreachable!()
+    };
+    let s = nurbs_of(&wall, (0.0, 0.0, k.arcs().length(), 60.0));
+    let a = 5e-6;
+    let run = |gap: f64, lean: f64| {
+        let mut budget = Budget::unlimited();
+        let from = at(&f, gap - 5.0, 0.0, 0.0);
+        let to = at(&f, gap + lean - 5.0, 0.0, 60.0);
+        let b = curve_surface_gap(
+            &line(from, to - from),
+            &over(0.0, 1.0),
+            &s,
+            Aim::Decide {
+                allowance: a,
+                width: 1e-6 * a,
+            },
+            &mut budget,
+            &Stop::new(),
+        );
+        assert!(budget.used() < 1 << 15, "{gap:e}: {} units", budget.used());
+        b
+    };
+    match run(a, 0.0) {
+        Err(GapError::Undecided {
+            reached,
+            why: Short::Precision,
+        }) => {
+            assert_eq!(reached.exceeds(a), None, "{reached:?}");
+            holds_within(reached, a, 1e-9);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(run(a, 1e-3 * a).unwrap().exceeds(a), Some(true));
+    assert_eq!(run(0.999 * a, 0.0).unwrap().exceeds(a), Some(false));
+}
+
 /// A gap equal to its allowance, with no budget limit: `Decide` ends once the bracket is
 /// within its width, still straddling, so the caller reads it as undecided; off the
 /// allowance it decides as `Against` does.
@@ -3082,6 +3158,54 @@ mod self_chart {
         };
         assert!(on_degree(11).is_none());
         assert!(on_degree(10).is_some());
+    }
+
+    /// Row PF7877 (review 1243G): at one parameter there is no piece, and at a knot no span
+    /// either: the gap is the point's own, not nothing.
+    #[test]
+    fn one_parameter_of_the_curve_is_bracketed_at_its_point() {
+        let f = tilted();
+        let r = 2.0;
+        let s = cylinder(f, r);
+        let whole = over(0.0, 2.0);
+        let ang = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0_f64];
+        // a tenth of a millimetre outside the cylinder throughout
+        let c = cubic(
+            &f,
+            &ang.map(|a| {
+                (
+                    (r + 0.1) * fmath::cos(a),
+                    (r + 0.1) * fmath::sin(a),
+                    0.1 * a,
+                )
+            }),
+        );
+        let ends = [Point2::new(0.0, 0.0), Point2::new(1.0, 0.1)];
+        let on = OnChart::new(c.clone(), s.chart().unwrap(), whole, ends).unwrap();
+        let p = Curve2::OnChart(Arc::new(on));
+        let Curve::Nurbs(n) = &c else { unreachable!() };
+        let mut ts = n.knots().to_vec();
+        ts.push(0.35);
+        for t in ts {
+            let here = over(t, t);
+            let truth = sampled(&f, &c, r, here);
+            assert!(truth > 0.05, "{t}: {truth}");
+            let mut budget = Budget::new(1_000);
+            let got = pcurve_edge_gap(
+                &s,
+                &p,
+                &c,
+                &here,
+                Aim::Width(1e-9),
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(
+                got.lower() <= truth + 1e-12 && truth <= got.upper() + 1e-12,
+                "{t}: {truth} {got:?}"
+            );
+        }
     }
 
     /// Over part of the curve, the pieces are clipped to it: the values at their ends are
@@ -4003,7 +4127,11 @@ fn both_ways(p: Point3, c: &Curve, o: (f64, f64), w: f64) -> [(Bracket, u64); 2]
     let q = [Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z)];
     let stop = Stop::new();
     let (mut all, mut few) = (Budget::unlimited(), Budget::unlimited());
-    let field = Nearest { p: q, curve: c };
+    let field = Nearest {
+        p: q,
+        curve: c,
+        fine_point: false,
+    };
     let cuts = cuts_of(o.0, o.1, &knots3(c));
     let a = nearest_from(
         &field,
@@ -4485,6 +4613,7 @@ fn a_pieces_bound_from_its_points_marks_is_its_bound_from_fresh_values() {
         }
         let p = at(&f, 0.5, -0.2, 1.0);
         let field = Nearest {
+            fine_point: false,
             p: [Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z)],
             curve: c,
         };
@@ -5588,4 +5717,158 @@ fn a_held_search_whose_pieces_stay_unbounded_when_too_narrow_to_cut_ends_undecid
     // the two ends and 52 halvings of [1, 2] to a piece too narrow to cut (54 units, where
     // the search used to end), then cuts until the work has doubled
     assert_eq!(budget.used(), 108, "{} units", budget.used());
+}
+
+/// Row `PF7584`: a part takes the span that runs up from its low end. A middle span one ulp wide
+/// has no middle: `a + (b - a) / 2` rounds to `b`, whose span above is the one after. Past the
+/// domain the end spans are continued.
+#[test]
+fn a_part_an_ulp_wide_takes_its_own_span() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    let a = 0.5_f64.next_up();
+    let b = a.next_up();
+    assert_eq!(a + (b - a) / 2.0, b);
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, a, a, b, b, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = (0..14).map(|k| [f64::from(k / 2), f64::from(k % 2), 0.0]);
+    let net = Net::new(7, 2, points.collect()).unwrap();
+    let n = NurbsSurface::new(u, v, net, None).unwrap();
+    let spans = |lo: f64, hi: f64| {
+        let (parts, _) = nurbs::homed(&n, ParamAxis::U, Ivl::new(lo, hi)).unwrap();
+        let of = |(_, t, s): nurbs::Part| (t.lo, t.hi, s);
+        parts.into_iter().map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(spans(a, b), [(a, b, 4)]);
+    assert_eq!(spans(0.0, 1.0), [(0.0, a, 2), (a, b, 4), (b, 1.0, 6)]);
+    assert_eq!(spans(-0.5, a), [(-0.5, a, 2)]);
+    assert_eq!(spans(b, 1.5), [(b, 1.5, 6)]);
+    assert_eq!(spans(-0.5, -0.25), [(-0.5, -0.25, 2)]);
+    assert_eq!(spans(1.25, 1.5), [(1.25, 1.5, 6)]);
+}
+
+/// Row PF7877 (review 1243G): a net repeating every 1 from `2^30`, and a pcurve along its cut a
+/// little below zero. Its copy in the net ends just below the net's end, though every rounded
+/// product puts it at the start: the first and the last stretch both hold it. A pcurve clear of
+/// the cut is read where it runs alone, one a turn wide everywhere, and a direction that does not
+/// repeat is cut to the net.
+#[test]
+fn a_pcurve_on_a_nets_cut_is_read_on_both_sides_of_it() {
+    use scx_curve::Line2;
+    use scx_num::vector2d::Vec2;
+    let a = f64::from(1_u32 << 30);
+    let b = a + 1.0;
+    let pad = nurbs::NetPad {
+        bound: 0.0,
+        box_: Extent2d::from_bounds(a, 0.0, b, 1.0).unwrap(),
+        periods: [Some(1.0), None],
+    };
+    let up = |u: f64| Curve2::Line(Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0)).unwrap());
+    // which of the net's four stretches the boxes meet
+    let met =
+        |pc: &Curve2, over: (f64, f64)| {
+            let boxes = pad.read_by(pc, over);
+            assert!(boxes.iter().all(|q| {
+                a <= q.x_min() && q.x_max() <= b && 0.0 <= q.y_min() && q.y_max() <= 1.0
+            }));
+            [0.0, 0.25, 0.5, 0.75].map(|k| {
+                boxes
+                    .iter()
+                    .any(|q| a + k <= q.x_max() && q.x_min() <= a + k + 0.25)
+            })
+        };
+    let (first, last, second) = (
+        [true, false, false, true],
+        [false, false, false, true],
+        [false, true, false, false],
+    );
+    let below = -1.0 / f64::from(1_u32 << 24);
+    for over in [(0.0, 1.0), (0.4, 0.4)] {
+        for turns in [0.0, -1.0, -5.0, 1.0] {
+            assert_eq!(met(&up(turns), over), first, "{turns}");
+        }
+        assert_eq!(met(&up(below), over), first);
+        assert_eq!(met(&up(b), over), first);
+        assert_eq!(met(&up(-0.125), over), last);
+        assert_eq!(met(&up(a + 7.375), over), second);
+        // no double tells one turn from the next out there
+        assert_eq!(met(&up(1e300), over), [true; 4]);
+    }
+    let round = Curve2::Line(Line2::new(Point2::new(0.0, -3.0), Vec2::new(1.0, 1.0)).unwrap());
+    assert_eq!(met(&round, (0.0, 4.0)), [true; 4]);
+    assert_eq!(met(&round, (0.3, 0.3)), second);
+}
+
+/// A half circle of two rational quarters trimmed a rounding or a few past the knot between them,
+/// at either end, asked for its distance from points 1 mm off it: decided, where the span the
+/// trim leaves beside the knot has no float to cut it at (row PF8409: a rod whose foot stands
+/// 2.7e-14 mm past a thread's end was refused).
+#[test]
+fn a_curve_trimmed_a_rounding_from_a_knot_has_a_decided_distance() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let c = 0.4 * PI;
+    let w = 0.5_f64.sqrt();
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, c, c, 2.0 * c, 2.0 * c, 2.0 * c]).unwrap();
+    let points = vec![
+        [3.0, 0.0, 0.0],
+        [3.0, 3.0, 0.0],
+        [0.0, 3.0, 0.0],
+        [-3.0, 3.0, 0.0],
+        [-3.0, 0.0, 0.0],
+    ];
+    let arc = NurbsCurve::new(knots, points, Some(vec![1.0, w, 1.0, w, 1.0])).unwrap();
+    let mut wrong = Vec::new();
+    for steps in 1..=4 {
+        let (mut up, mut down) = (c, c);
+        for _ in 0..steps {
+            (up, down) = (up.next_up(), down.next_down());
+        }
+        for (lo, hi) in [(0.0, up), (down, 2.0 * c)] {
+            let o = over(lo, hi);
+            let curve = Curve::Nurbs(Arc::new(arc.trimmed(o).unwrap()));
+            let x = if lo == 0.0 { 1.0 } else { -1.0 };
+            for r in [2.0, 4.0] {
+                let p = Point3::new(x * r * 0.6, r * 0.8, 0.0);
+                let aim = Aim::Decide {
+                    allowance: 1e-5,
+                    width: 1e-8,
+                };
+                let mut budget = Budget::new(1 << 20);
+                let b = point_curve_gap(p, &curve, &o, aim, &mut budget, &Stop::new());
+                if b.as_ref().ok().and_then(|b| b.exceeds(1e-5)) != Some(true) {
+                    wrong.push((steps, lo, r, b));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of 16: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+}
+
+/// The bound of a span no float lies inside holds the curve as stored, whatever its weights: at the
+/// smallest weight there is both stored `x` are zero, the curve passes through the point, and
+/// the divided control points alone say 0.25. At a plain weight they are 0.25 off (row PF8409).
+#[test]
+fn a_spans_hull_holds_a_curve_whose_numerators_underflow() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let (a, b) = (1.0, 1.0_f64.next_up());
+    let below = |w: f64| {
+        let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let points = vec![[0.25, 0.0, 0.0], [0.25, 1.0, 0.0]];
+        let curve = NurbsCurve::new(knots, points, Some(vec![w; 2])).unwrap();
+        let curve = Curve::Nurbs(Arc::new(curve));
+        let field = Nearest {
+            fine_point: false,
+            p: [0.0, 0.5, 0.0].map(Ivl::from),
+            curve: &curve,
+        };
+        field.span_below(a, b)
+    };
+    assert_eq!(below(f64::from_bits(1)), 0.0);
+    let plain = below(0.7);
+    assert!(plain > 0.249_999 && plain <= 0.25, "{plain}");
 }

@@ -1,0 +1,179 @@
+points 1
+pin d917cbe37f
+
+point one
+  note Control: one bore. Derived volume 103844.003.
+  mode sample
+  param bosses no
+  param half whole
+  param holes one
+  param nurbs off
+  param wall 2.0
+  pin {"area":103868.5520682058,"edges":16,"faces":10,"outcome":"valid","rank":4,"vertices":10,"volume":103844.00298793922}
+  expect match
+
+point one_nurbs
+  note NURBS twin of one. With nurbs on: Both kernels build it. Of the body with nurbs off: Control: one bore. Derived volume 103844.003.
+  mode sample
+  param bosses no
+  param half whole
+  param holes one
+  param nurbs on
+  param wall 2.0
+  pin {"area":103868.55206820577,"edges":16,"faces":10,"outcome":"valid","rank":4,"vertices":10,"volume":103844.00298793918}
+  expect match
+
+point two
+  note Control: two neighbouring bores. Derived volume 104795.600.
+  mode sample
+  param bosses no
+  param half whole
+  param holes two
+  param nurbs off
+  param wall 2.0
+  pin {"area":104758.8358712272,"edges":26,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":104795.59955034149}
+  expect match
+
+point two_nurbs
+  note NURBS twin of two. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: two neighbouring bores. Derived volume 104795.600.
+  row PF7739
+  mode sample
+  param bosses no
+  param half whole
+  param holes two
+  param nurbs on
+  param wall 2.0
+  pin {"area":104758.83587122716,"edges":26,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":104795.59955034145}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":5,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  twin scx PF7739 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point three
+  note Control: three neighbouring bores. Derived volume 105747.196.
+  mode sample
+  param bosses no
+  param half whole
+  param holes three
+  param nurbs off
+  param wall 2.0
+  pin {"area":105649.11967425898,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":22,"volume":105747.19611274381}
+  expect match
+
+point three_nurbs
+  note NURBS twin of three. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: three neighbouring bores. Derived volume 105747.196.
+  row PF7739
+  mode sample
+  param bosses no
+  param half whole
+  param holes three
+  param nurbs on
+  param wall 2.0
+  pin {"area":105649.11967425895,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":22,"volume":105747.19611274377}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":7,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  twin scx PF7739 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point every_second
+  note Control: twelve bores, 30 degrees apart. Derived volume 114853.088.
+  mode sample
+  param bosses no
+  param half whole
+  param holes every_second
+  param nurbs off
+  param wall 2.0
+  pin {"area":114871.2164900394,"edges":82,"faces":54,"outcome":"valid","rank":4,"vertices":54,"volume":114853.08766820509}
+  expect match
+
+point ring
+  note A whole ring of bores, each running into the next once grown: one void all round. Derived volume 125681.495.
+  mode sample
+  param bosses no
+  param half whole
+  param holes ring
+  param nurbs off
+  param wall 2.0
+  pin {"area":124235.1211137434,"edges":250,"faces":102,"outcome":"valid","rank":4,"vertices":150,"volume":125681.49460556806}
+  expect match
+
+point ring_nurbs
+  note NURBS twin of ring. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: A whole ring of bores, each running into the next once grown: one void all round. Derived volume 125681.495.
+  row PF7835
+  mode sample
+  param bosses no
+  param half whole
+  param holes ring
+  param nurbs on
+  param wall 2.0
+  pin {"area":124235.12111374343,"edges":250,"faces":102,"outcome":"valid","rank":4,"vertices":150,"volume":125681.4946055682}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":49,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  twin scx PF7835 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point five_rings_bosses
+  note The acid test's stage 5: five rings of bores and seven bosses. scx refused it before PF7690 as if no wall of 2 fitted. Derived volume 217298.662, allowance 0.05.
+  mode sample
+  runs full
+  param bosses yes
+  param half whole
+  param holes five_rings
+  param nurbs off
+  param wall 2.0
+  pin {"area":209966.25995504044,"edges":1247,"faces":500,"outcome":"valid","rank":4,"vertices":748,"volume":217298.6583790841}
+  expect match
+
+point five_rings_bosses_nurbs
+  note NURBS twin of five_rings_bosses. With nurbs on: Both kernels refuse the shell. Of the body with nurbs off: The acid test's stage 5: five rings of bores and seven bosses. Derived volume 217298.662, allowance 0.05.
+  row PF7836
+  mode sample
+  runs full
+  param bosses yes
+  param half whole
+  param holes five_rings
+  param nurbs on
+  param wall 2.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":255,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"offset_wall_too_thin","node":255,"outcome":"offset_wall_too_thin","rank":0,"volume":null}
+  twin scx PF7836 verdict right=analytic
+  twin pin PF7836 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point bosses
+  note Control: the seven bosses and no bore; the bosses stay solid. Derived volume 103107.071.
+  mode sample
+  param bosses yes
+  param half whole
+  param holes none
+  param nurbs off
+  param wall 2.0
+  pin {"area":103132.2036320457,"edges":27,"faces":20,"outcome":"valid","rank":4,"vertices":18,"volume":103107.07089081664}
+  expect match
+
+point bosses_nurbs
+  note NURBS twin of bosses. With nurbs on: Both kernels refuse the shell. Of the body with nurbs off: Control: the seven bosses and no bore; the bosses stay solid. Derived volume 103107.071.
+  row PF7742
+  mode sample
+  param bosses yes
+  param half whole
+  param holes none
+  param nurbs on
+  param wall 2.0
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":15,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect match
+  twin scx PF7742 verdict right=analytic
+  twin pin PF7742 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point hollow_lower
+  note The lower half of a closed hollow drum cut at z 61, its void open at the cut; scx refused it before PF8275. The smallest body of the acid test's stage 6. Derived volume 52037.341.
+  mode sample
+  param bosses no
+  param half lower
+  param holes none
+  param nurbs off
+  param wall 2.0
+  pin {"area":52665.659244779294,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":52037.340714061334}
+  expect match

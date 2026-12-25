@@ -469,8 +469,8 @@ fn a_blend_past_the_arc_it_ends_on_is_refused_as_too_large() {
 
 /// The plate a metre long, and short ones whose far side `x = to` cuts the arc's cylinder (its far
 /// side at x = 3.33): where the blend still meets the cylinder inside the plate it is as before
-/// (the pin's volumes, 5 to 3.5 and 2 to 2.5), where it does not it is refused naming the size
-/// that fits (3 to 2.5 and to 1, where scx built 40.07 and 33.32).
+/// (the pin's volumes, 5 to 3.5 and 2 to 2.5), where it does not it is refused naming a size
+/// that builds (3 to 2.5 and to 1, where scx built 40.07 and 33.32).
 #[test]
 fn the_plate_s_length_changes_nothing_until_the_arc_s_cylinder_runs_out_of_it() {
     for (to, d, chamfer, round) in [
@@ -491,7 +491,12 @@ fn the_plate_s_length_changes_nothing_until_the_arc_s_cylinder_runs_out_of_it() 
             let e = blended(&b, &[[0.5 * to, 0.0, 0.0]], ch, 3.0, Proofs::Prove)
                 .map(|o| vol(&b) - vol(&o))
                 .expect_err(&what);
-            assert!(e.to_string().contains("fits"), "{what}: {e}");
+            let text = e.to_string();
+            let fits: f64 = (text.split_whitespace().rev())
+                .find_map(|w| w.parse().ok())
+                .unwrap_or_else(|| panic!("{what}: {e}"));
+            let at = blended(&b, &[[0.5 * to, 0.0, 0.0]], ch, fits, Proofs::Prove);
+            assert!(fits < 3.0 && at.is_ok(), "{what}: at {fits}: {at:?}");
         }
     }
 }

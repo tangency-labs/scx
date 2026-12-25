@@ -642,6 +642,7 @@ mod tests {
             walls: [None; 2],
             taper: None,
             off: [false; 2],
+            floors: [None; 2],
             note: None,
             arcs: Vec::new(),
             across: Vec::new(),

@@ -137,7 +137,7 @@ fn a_query_on_16384_patches_reaches_a_handful_and_no_patch_is_nearer() {
             let mut r = |lo: f64, hi: f64| lo + (hi - lo) * rng.next_f64();
             let p = Point3::new(r(-0.2, 1.2), r(-0.2, 1.2), r(-0.3, 0.3));
             let mut budget = Budget::unlimited();
-            let (uv, _) = nearest(&n, p, None, 0.0, &mut budget, &Stop::new()).unwrap();
+            let Nearest { uv, .. } = nearest(&n, p, None, 0.0, &mut budget, &Stop::new()).unwrap();
             let [x, y, z] = n.point(uv.to_array(), ABOVE).unwrap();
             let d = (Point3::new(x, y, z) - p).length();
             // A few hundred units: a handful of patches, not 16384.
@@ -193,11 +193,13 @@ fn a_query_asked_to_a_wider_gap_is_certified_to_it_in_no_more_units() {
                 (Point3::new(x, y, z) - p).length()
             };
             let mut budget = Budget::unlimited();
-            let (uv0, _) = nearest(&n, p, None, 0.0, &mut budget, &Stop::new()).unwrap();
+            let Nearest { uv: uv0, .. } =
+                nearest(&n, p, None, 0.0, &mut budget, &Stop::new()).unwrap();
             exact_units += budget.used();
             let wide = 1e-4;
             let mut budget = Budget::unlimited();
-            let (uv, gap) = nearest(&n, p, None, wide, &mut budget, &Stop::new()).unwrap();
+            let Nearest { uv, gap, .. } =
+                nearest(&n, p, None, wide, &mut budget, &Stop::new()).unwrap();
             wide_units += budget.used();
             assert!(gap >= wide, "{rational} {p:?}: {gap}");
             let (d0, d) = (dist(uv0), dist(uv));
@@ -255,7 +257,8 @@ fn a_query_just_off_a_net_far_from_the_origin_closes_its_pieces_at_their_roundin
             let p = Point3::new(s0.x + k * c.x, s0.y + k * c.y, s0.z + k * c.z);
             let mut budget = Budget::new(1 << 20);
             let found = nearest(&n, p, None, 0.0, &mut budget, &Stop::new());
-            let (found, gap) = found.unwrap_or_else(|e| panic!("{m} {uv:?}: {e:?}"));
+            let Nearest { uv: found, gap, .. } =
+                found.unwrap_or_else(|e| panic!("{m} {uv:?}: {e:?}"));
             assert!(gap < 1e-10, "{m} {uv:?}: {gap}");
             let [x, y, z] = n.point(found.to_array(), ABOVE).unwrap();
             let d = (Point3::new(x, y, z) - p).length();
@@ -311,7 +314,7 @@ fn split_whole(
     (lower, upper)
 }
 
-/// Row SD157: the nets halved, and split at a fraction, in place are the levels made whole,
+/// Row SD157: the nets halved, and split at a parameter, in place are the levels made whole,
 /// bit for bit, along either parameter, on every knot and weight kind.
 #[test]
 fn a_net_split_in_place_is_de_casteljaus_levels_made_whole() {
@@ -322,9 +325,13 @@ fn a_net_split_in_place_is_de_casteljaus_levels_made_whole() {
                 let (a, b) = halved(net, degrees, along_u);
                 let (x, y) = split_whole(net, degrees, along_u, mid);
                 assert_eq!((bits(&a), bits(&b)), (bits(&x), bits(&y)), "{n:?}");
-                let s = 0.3125;
-                let (a, b) = split_at(net, degrees, along_u, s);
-                let (x, y) = split_whole(net, degrees, along_u, |p, q| lerp(p, q, s, 0.0, 1.0));
+                let off = -0.03125;
+                let (a, b) = halved_at(net, degrees, along_u, off);
+                let (x, y) = split_whole(net, degrees, along_u, |p, q| near_mid(p, q, off));
+                assert_eq!((bits(&a), bits(&b)), (bits(&x), bits(&y)), "{n:?}");
+                let (t, lo, hi) = (0.9, 0.1, 3.0);
+                let (a, b) = split_at(net, degrees, along_u, t, (lo, hi));
+                let (x, y) = split_whole(net, degrees, along_u, |p, q| lerp(p, q, t, lo, hi));
                 assert_eq!((bits(&a), bits(&b)), (bits(&x), bits(&y)), "{n:?}");
             }
         }
@@ -697,15 +704,15 @@ fn a_foot_newton_stopped_short_of_is_not_proved() {
     }
 }
 
-/// Three flat strips, `y` along `v`, through `(-2, 1/16)`, `(2, 1/16)`, `(1, 1/32)` and
-/// `(-2, -1/16)` in `(x, z)`, over the `u` spans `[0, 1, 2, 2 + last]`; with `back`, over their
+/// Three flat strips, `y` along `v`, through `(-2, 1/16)`, `(second, 1/16)`, `(1, 1/32)`
+/// and `(-2, -1/16)` in `(x, z)`, over the `u` spans `[0, 1, 2, 2 + last]`; with `back`, over their
 /// negatives, the strips in the other order.
-fn strips(last: f64, back: bool) -> NurbsSurface<3> {
+fn strips(second: f64, last: f64, back: bool) -> NurbsSurface<3> {
     let end = 2.0 + last;
     let mut knots = vec![0.0, 0.0, 1.0, 2.0, end, end];
     let mut rows = [
         [-2.0, 0.0625],
-        [2.0, 0.0625],
+        [second, 0.0625],
         [1.0, 0.03125],
         [-2.0, -0.0625],
     ];
@@ -735,7 +742,7 @@ fn a_foot_between_the_last_two_parameters_of_a_piece_is_not_missed() {
     for (last, at) in [(3.0 * h, h), (1.0, 1.0 / 3.0)] {
         for back in [false, true] {
             let what = format!("{last:e} long, back {back}");
-            let n = strips(last, back);
+            let n = strips(2.0, last, back);
             let put = |t: f64| Point2::new(if back { -t } else { t }, 0.5);
             let (local, truth) = (put(0.5), put(2.0 + at));
             let budget = &mut Budget::unlimited();
@@ -757,41 +764,226 @@ fn a_foot_between_the_last_two_parameters_of_a_piece_is_not_missed() {
     }
 }
 
-/// The ends kept for a piece hold where its net ends, however its `lo` and `hi` were rounded:
-/// `[2, 2 + 3 h]`, `h` the spacing there, is halved at `2 + 3/2 h` and its lower half at
-/// `2 + 3/4 h`, which round to `2 + 2 h` and `2 + h`. Exact halvings keep them points.
+/// Over a knot span three floating point values long after two of 1, the corner nearest
+/// `(0, 1/2, 0)` leads Newton to a foot 1/16 off, and the point itself is on the last strip: the
+/// search finds it, from no start given, and proves nothing farther than it is.
 #[test]
-fn a_pieces_ends_hold_where_its_net_ends() {
+fn a_search_misses_no_foot_between_the_values_of_a_short_span() {
+    let stop = Stop::new();
+    let p = Point3::new(0.0, 0.5, 0.0);
     let h = 2.0 * f64::EPSILON;
-    let lower = |b: &Piece, ends: Ends| {
-        let parts = b.split().unwrap();
-        let part = parts.iter().find(|q| q.lo == b.lo && q.hi.x < b.hi.x);
-        let part = part.unwrap().clone();
-        (ends.of_part(b, &part), part)
-    };
-    let last = |n: &NurbsSurface<3>| {
-        let patch = n.kept_patch(2).unwrap();
-        let piece = Piece::of_patch(&patch, Point3::new(0.0, 0.5, 0.0)).unwrap();
-        assert_eq!(piece.lo.x, 2.0);
-        (Ends::of_patch(&piece), piece)
-    };
-    let (ends, whole) = last(&strips(3.0 * h, false));
-    let (e1, half) = lower(&whole, ends);
-    assert_eq!(half.hi.x, 2.0 + 2.0 * h);
-    assert_eq!(e1.lo[0], Ivl::new(2.0, 2.0));
-    assert_eq!(e1.hi[0], Ivl::new(2.0 + h, 2.0 + 2.0 * h));
-    // Its lower half ends between 2 + h / 2 and 2 + h, the sums' own rounding outward.
-    let (e2, quarter) = lower(&half, e1);
-    assert_eq!(quarter.hi.x, 2.0 + h);
-    assert!(e2.hi[0].lo <= 2.0 && e2.hi[0].hi >= 2.0 + h, "{e2:?}");
-    assert!(quarter.collapses());
-    // The box to the label alone does not hold the half; one to the enclosure's end does.
-    let to = |t: f64| [Ivl::new(2.0, t), Ivl::new(0.0, 1.0)];
-    assert!(!e1.within(to(2.0 + h)));
-    assert!(e1.within(to(2.0 + 2.0 * h)));
+    for (last, at) in [(3.0 * h, h), (1.0, 1.0 / 3.0)] {
+        for back in [false, true] {
+            let what = format!("{last:e} long, back {back}");
+            let n = strips(0.5, last, back);
+            let x = if back { -2.0 - at } else { 2.0 + at };
+            let budget = &mut Budget::unlimited();
+            let (inv, gap) = invert_gapped(&n, p, None, None, 0.0, budget, &stop).unwrap();
+            let foot = inv.foot();
+            assert!(foot.distance < 1e-12, "{what}: {foot:?}");
+            assert!((foot.at.x - x).abs() < 1e-9, "{what}: {foot:?}");
+            assert!(gap < 1e-10, "{what}: {gap}");
+            let far = all_farther_than(&n, p, 0.03, budget, &stop).unwrap();
+            assert!(!far, "{what}");
+            let far = farther_than(&patches(&n), p, 0.03, budget, &stop).unwrap();
+            assert_ne!(far, Some(true), "{what}");
+        }
+    }
+}
 
-    let (ends, whole) = last(&strips(1.0, false));
-    let (e1, _) = lower(&whole, ends);
-    assert_eq!(e1.hi[0], Ivl::new(2.5, 2.5));
-    assert!(!whole.collapses());
+/// Over a span one floating point value long the surface between its two edges is at no `uv`:
+/// the foot is another strip's, the gap certified reaches the nearer points between, and
+/// nothing is proved farther than they are.
+#[test]
+fn a_gap_holds_what_lies_between_two_neighbouring_parameters() {
+    let stop = Stop::new();
+    let p = Point3::new(0.0, 0.5, 0.0);
+    for back in [false, true] {
+        let n = strips(0.5, 2.0 * f64::EPSILON, back);
+        let budget = &mut Budget::unlimited();
+        let (inv, gap) = invert_gapped(&n, p, None, None, 0.0, budget, &stop).unwrap();
+        let d = inv.foot().distance;
+        assert!((d - 0.0625).abs() < 1e-12, "{d}");
+        assert!(gap >= d && gap < d + 1e-12, "{gap}");
+        assert!(!all_farther_than(&n, p, 0.03, budget, &stop).unwrap());
+        let far = farther_than(&patches(&n), p, 0.03, budget, &stop).unwrap();
+        assert_eq!(far, None);
+    }
+}
+
+/// Row PF7831 (review 1240X): the gap of a search that met a span one floating point value long
+/// is as wide as what that span may hold, and moves no foot into a domain. Over `u` in `[0, 25/32]`
+/// the nearest point is 5/64 off, and the foot, 1/16 off at `u = 0.8`, is outside; `invert_gapped`
+/// says that a nearer point is not excluded.
+#[test]
+fn a_wide_gap_moves_no_foot_into_a_domain() {
+    let stop = Stop::new();
+    let p = Point3::new(0.0, 0.5, 0.0);
+    for back in [false, true] {
+        let s = crate::Surface::from(strips(0.5, 2.0 * f64::EPSILON, back));
+        let put = |t: f64| if back { -t } else { t };
+        let end = put(25.0 / 32.0);
+        let domain = Extent2d::from_bounds(end.min(0.0), 0.0, end.max(0.0), 1.0).unwrap();
+        // The domain's nearest point: x = -2 + 2.5 u = -3/64 there, at z = 1/16.
+        let held = (s.point(Point2::new(end, 0.5)) - p).length();
+        assert!((held - 5.0 / 64.0).abs() < 1e-15, "{held}");
+        let budget = &mut Budget::unlimited();
+        let inv = s.invert(p, None, Some(&domain), budget, &stop).unwrap();
+        let (same, gap) = s
+            .invert_gapped(p, None, Some(&domain), budget, &stop)
+            .unwrap()
+            .unwrap();
+        for inv in [inv, same] {
+            assert!(!inv.is_inside(), "back {back}: {inv:?}");
+            let foot = inv.into_foot();
+            assert!((foot.distance - 0.0625).abs() < 1e-12, "{foot:?}");
+            assert!((foot.at.x - put(0.8)).abs() < 1e-9, "{foot:?}");
+        }
+        assert!((0.0625..0.0625 + 1e-12).contains(&gap), "{gap}");
+    }
+}
+
+/// Row PF7831 (review 1242Y): a foot at the corner of a unit square, 2^-16 from the domain, is
+/// outside it wherever the square lies. Every number is dyadic and every evaluation exact, but a
+/// bound of the evaluations' rounding at a coordinate of 2^30 is more than 2^-16.
+#[test]
+fn a_net_far_out_moves_no_foot_into_a_domain() {
+    let stop = Stop::new();
+    let far = f64::from(1_u32 << 30);
+    let off = 1.0 / 65536.0;
+    for [x, y, z] in [[0.0; 3], [0.0, 0.0, far], [far; 3]] {
+        for back in [false, true] {
+            let what = format!("at {x} {y} {z}, back {back}");
+            let mut rows = [0.0, 1.0].map(|u| [[x + u, y, z], [x + u, y + 1.0, z]]);
+            let mut ends = [0.0, 1.0];
+            let mut kept = [off, 1.0];
+            if back {
+                rows.reverse();
+                ends = [-1.0, 0.0];
+                kept = [-1.0, -off];
+            }
+            let along = KnotVector::new(1, vec![ends[0], ends[0], ends[1], ends[1]]).unwrap();
+            let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(2, 2, rows.as_flattened().to_vec()).unwrap();
+            let s = crate::Surface::from(NurbsSurface::new(along, across, net, None).unwrap());
+            let domain = Extent2d::from_bounds(kept[0], 0.0, kept[1], 1.0).unwrap();
+            let p = Point3::new(x, y, z);
+            let start = if back { -off } else { off };
+            let held = (s.point(Point2::new(start, 0.0)) - p).length();
+            assert_eq!(held.to_bits(), off.to_bits(), "{what}: {held}");
+            let budget = &mut Budget::unlimited();
+            let inv = s.invert(p, None, Some(&domain), budget, &stop).unwrap();
+            let (same, _) = s
+                .invert_gapped(p, None, Some(&domain), budget, &stop)
+                .unwrap()
+                .unwrap();
+            for inv in [inv, same] {
+                assert!(!inv.is_inside(), "{what}: {inv:?}");
+                let foot = inv.into_foot();
+                assert!(foot.distance < 1e-12, "{what}: {foot:?}");
+                assert!(foot.at.x.abs() < 1e-12, "{what}: {foot:?}");
+            }
+        }
+    }
+}
+
+/// A side that is one point, 1/16 from the query, is a tie for every parameter along it: a foot
+/// found there past a domain that holds part of the side is inside, at the same distance, near
+/// the origin and where the coordinates' rounding is past the search's relative gap. A span one
+/// floating point value long passes through the query, so the gap is wide; the tie does not
+/// rest on it.
+#[test]
+fn a_foot_on_a_collapsed_side_is_held_in_a_domain_beside_a_short_span() {
+    let stop = Stop::new();
+    let end = 2.0 + 2.0 * f64::EPSILON;
+    for shift in [0.0, 1e5 + 0.3] {
+        for back in [false, true] {
+            let what = format!("shift {shift}, back {back}");
+            let mut knots = vec![0.0, 0.0, 1.0, 2.0, end, end];
+            let mut rows = [
+                [[0.0625, 0.5, 0.0]; 2],
+                [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+                [[1.0, 0.0, 1.0], [1.0, 1.0, 1.0]],
+                [[-1.0, 0.0, -1.0], [-1.0, 1.0, -1.0]],
+            ];
+            if back {
+                knots = knots.iter().rev().map(|t| -t).collect();
+                rows.reverse();
+            }
+            let along = KnotVector::new(1, knots).unwrap();
+            let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = rows.as_flattened().iter().map(|q| q.map(|x| x + shift));
+            let net = Net::new(4, 2, points.collect()).unwrap();
+            let n = NurbsSurface::new(along, across, net, None).unwrap();
+            let p = Point3::new(shift, 0.5 + shift, shift);
+            let near = 1e-15 + 8.0 * f64::EPSILON * shift;
+            let budget = &mut Budget::unlimited();
+            let (free, gap) = invert_gapped(&n, p, None, None, 0.0, budget, &stop).unwrap();
+            let free = free.into_foot();
+            assert!(free.at.x.abs() < 1e-9, "{what}: {free:?}");
+            assert!((free.distance - 0.0625).abs() <= near, "{what}: {free:?}");
+            assert!(gap >= 0.0625 - near, "{what}: {gap}");
+            // The part of the side the foot is not on.
+            let (lo, hi) = if free.at.y < 0.7 {
+                (0.7, 1.0)
+            } else {
+                (0.0, 0.3)
+            };
+            let (from, to) = if back { (-1.0, 0.0) } else { (0.0, 1.0) };
+            let domain = Extent2d::from_bounds(from, lo, to, hi).unwrap();
+            assert!(!domain.contains_point(free.at, 0.0), "{what}: {free:?}");
+            let inv = invert(&n, p, None, Some(&domain), budget, &stop).unwrap();
+            assert!(inv.is_inside(), "{what}: {inv:?}");
+            let foot = inv.into_foot();
+            assert!(domain.contains_point(foot.at, 0.0), "{what}: {foot:?}");
+            assert!((foot.distance - 0.0625).abs() <= near, "{what}: {foot:?}");
+        }
+    }
+}
+
+/// Each part of a split holds the surface at its own ends, to its coefficients' errors, on a
+/// span three floating point values long, whose midpoints are a sixth of it off its middles.
+#[test]
+fn a_parts_net_ends_at_its_own_parameters() {
+    let h = 2.0 * f64::EPSILON;
+    let n = strips(2.0, 3.0 * h, false);
+    let patch = n.kept_patch(2).unwrap();
+    let mut work = vec![Piece::of_patch(&patch, Point3::new(0.0, 0.0, 0.0)).unwrap()];
+    let mut ends = Vec::new();
+    while let Some(b) = work.pop() {
+        if !b.collapses() {
+            work.extend(b.split().unwrap());
+            continue;
+        }
+        for (t, k) in [(b.lo.x, b.index(0, 0)), (b.hi.x, b.index(1, 0))] {
+            // x runs from 1 to -2 over the three steps of the span.
+            let (step, c) = ((t - 2.0) / h, b.net[k]);
+            assert!((c.0[0] - (1.0 - step)).abs() <= c.1[0], "{step}: {c:?}");
+            assert!(c.1[0] < 1e-14, "{c:?}");
+            ends.push(step);
+        }
+    }
+    for step in [0.0, 1.0, 2.0, 3.0] {
+        assert!(ends.contains(&step), "{step}: {ends:?}");
+    }
+}
+
+/// The midpoint's offset from the middle, where the sum is rounded, where its half is (three of
+/// the least subnormals long), and where neither is.
+#[test]
+fn a_midpoint_is_told_from_the_middle() {
+    let h = 2.0 * f64::EPSILON;
+    let sixth = 1.0 / 6.0;
+    assert!((off_half(2.0, 2.0 + 3.0 * h) - sixth).abs() < 1e-15);
+    assert!((off_half(-2.0 - 3.0 * h, -2.0) + sixth).abs() < 1e-15);
+    let least = f64::from_bits(1);
+    assert!((off_half(0.0, 3.0 * least) - sixth).abs() < 1e-15);
+    assert_eq!(off_half(2.0, 2.0 + 2.0 * h), 0.0);
+    assert_eq!(off_half(0.0, 1.0), 0.0);
+    // Ends further apart than the largest number: the sum loses 2^970, a 2^-54 of the range,
+    // and the middle half of that. A share of the range too small for a number is not none.
+    let two_to = |n: i64| f64::from_bits(u64::try_from(1023 + n).unwrap() << 52);
+    let far = off_half(-(two_to(970) + two_to(918)), f64::MAX);
+    assert!((far / two_to(-55) + 1.0).abs() < 1e-9, "{far:e}");
+    assert_eq!(off_half(least, two_to(1000)), -f64::MIN_POSITIVE);
 }

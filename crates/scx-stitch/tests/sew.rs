@@ -32,8 +32,8 @@ use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{
-    StitchError, StitchRefusal, StitchUnsupported, Want, gather, merge_faces, open_edges, sew,
-    stitch,
+    SolidFault, StitchError, StitchRefusal, StitchUnsupported, Want, gather, merge_faces,
+    open_edges, sew, stitch,
 };
 use scx_surface::Plane;
 use scx_surface::Surface;
@@ -615,13 +615,68 @@ fn a_body_with_a_partition_sews_with_loose_sheets_and_keeps_it() {
     assert_eq!(counts(b)[3], p.vertices().count() + 8);
     assert_eq!(b.edges().filter(|e| e.fins().len() == 3).count(), 4);
     assert_eq!(b.regions().filter(|r| r.is_solid()).count(), 2);
-    // A solid is asked of a sheet to orient: the partitioned body is not one.
-    assert!(matches!(
-        with_cx(|cx| sew(&g, Want::Solid, cx)),
-        Err(StitchError::Unsupported(
-            StitchUnsupported::SolidOperand { .. }
-        ))
-    ));
+    // For a solid, the sheets' cube is the fault, joined to no solid: a face of it is named, not
+    // the partitioned body.
+    let got = with_cx(|cx| sew(&g, Want::Solid, cx));
+    let Err(StitchError::Refused(StitchRefusal::NotSolid {
+        at: Entity::Face(f),
+        why: SolidFault::Sheet,
+        ..
+    })) = got
+    else {
+        panic!("{got:?}");
+    };
+    let [front, back] = g.face(f).unwrap().record().sides;
+    assert_eq!(front, back, "a sheet's face");
+}
+
+/// The pin's `edges_of_three_faces_the_body_came_with_do_not_refuse_the_stitch` (row PF6547): a
+/// cap over the first of the two boxes with a wall between them. The box's top goes, the wall
+/// stays, and the wall's top edge, of three faces before, has three: 11 + 5 - 1 faces.
+#[test]
+fn a_cap_beside_a_partition_leaves_it() {
+    let doc = Document::default();
+    let p = partitioned();
+    let mut cap = cube(0.0, 1.0).edit();
+    let up = scx_num::math::Affine::translation(Vec3::new(0.0, 0.0, 1.0));
+    cap.transform(&up, &doc).unwrap();
+    let cap = finish(cap);
+    let low = cap
+        .faces()
+        .position(|f| f.bounding_box().unwrap().max().z < 1.0 + 1e-3)
+        .unwrap();
+    let mut sheets = explode(&cap, |_| false);
+    sheets.remove(low);
+    let mut bodies: Vec<&Brep> = vec![&p];
+    bodies.extend(sheets.iter());
+    let g = with_cx(|cx| gather(&bodies, cx)).unwrap().body;
+    for want in [Want::Solid, Want::Closed] {
+        let s = with_cx(|cx| sew(&g, want, cx)).unwrap();
+        let b = &s.done.body;
+        assert_eq!(b.faces().count(), 15);
+        assert_eq!(b.edges().filter(|e| e.fins().len() == 3).count(), 4);
+        assert_eq!(b.regions().filter(|r| r.is_solid()).count(), 2);
+        // the face taken out is named in the gathered body's ids
+        assert_eq!(s.report.inside.len(), 1);
+        let (_, f) = s.report.inside[0];
+        let top = g.face(f).unwrap().bounding_box().unwrap();
+        assert!(top.min().z > 1.0 - 1e-3 && top.max().x < 1.0 + 1e-3);
+        assert!((vol(b) - 3.0).abs() < 1e-9, "{}", vol(b));
+        // the wall has material on both sides, which the check names for each of its two shells,
+        // before the stitch and after it; nothing else is found
+        for b in [&p, b] {
+            let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
+            assert!(found.undecided.is_empty(), "{found:?}");
+            assert_eq!(found.list.len(), 2, "{found:?}");
+            assert!(
+                found
+                    .list
+                    .iter()
+                    .all(|f| matches!(f, scx_check::Finding::NotSolid { .. })),
+                "{found:?}"
+            );
+        }
+    }
 }
 
 /// The pin's `two_boxes_side_by_side_merge_into_one_box`: ten faces, two on each of the

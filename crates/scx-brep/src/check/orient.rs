@@ -96,34 +96,52 @@ struct Level {
     groups: usize,
     /// The pieces a smooth curve (a trim or an edge) is cut into.
     curve_parts: usize,
+    /// The most of a net's knots along one direction of one integral that cut the pieces the other
+    /// numbers give once more.
+    knots: usize,
 }
 
 /// The tries in turn, each only where the one before could not decide a sign. The first is
 /// the cheap one a body of simple faces and a clear volume passes on.
-const LEVELS: [Level; 4] = [
+const LEVELS: [Level; 5] = [
     Level {
         rules: [GAUSS2, GAUSS4],
         split: 1,
         groups: 2,
         curve_parts: 2,
+        knots: 0,
     },
     Level {
         rules: [GAUSS4, GAUSS6],
         split: 1,
         groups: 6,
         curve_parts: 8,
+        knots: 0,
     },
     Level {
         rules: [GAUSS6, GAUSS10],
         split: 4,
         groups: 6,
         curve_parts: 32,
+        knots: 0,
     },
     Level {
         rules: [GAUSS6, GAUSS10],
         split: 16,
         groups: 6,
         curve_parts: 128,
+        knots: 0,
+    },
+    // Even pieces miss what a net does within a few of its hundreds of uneven spans (a thin tube
+    // round a hairpin). Another estimate, not a proof: the pieces of the level before, each cut at
+    // the knots inside it too, so no face is read more coarsely than there. perf: only a shell that
+    // every level above leaves undecided and with a net that has such knots gets here ([`volume_of`]).
+    Level {
+        rules: [GAUSS6, GAUSS10],
+        split: 16,
+        groups: 6,
+        curve_parts: 128,
+        knots: 1024,
     },
 ];
 
@@ -305,10 +323,17 @@ fn reported(t: &Tables, faces: &ShellFaces, (shell, m): &(ShellId, Measured)) ->
         .map_or(f64::NAN, |m| m.volume)
 }
 
-/// The shell's volume by the quadrature, tried at each level in turn until one decides.
+/// The shell's volume by the quadrature, tried at each level in turn until one decides. A level that
+/// adds knots is for a shell with a net that has some to add: any other would be read as before.
 fn volume_of(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<Measured> {
     let mut result = None;
     for &level in &LEVELS {
+        if level.knots > 0 {
+            let more = |face| Some(Net::new(&t.faces.get(face)?.surface).has_more_knots());
+            if !parts.iter().any(|&(face, _)| more(face) == Some(true)) {
+                break;
+            }
+        }
         let m = measure(t, parts, level)?;
         let decided = !matches!(m.verdict, Verdict::Unknown);
         result = Some(m);
@@ -541,7 +566,7 @@ fn face_range(rec: &FaceRecord, n: Vec3) -> Option<(f64, f64)> {
 
 /// [`face_range`] without the cached box: a net's by its control points (the surface lies
 /// in their hull while the weights are positive, and the whole net bounds every trim of
-/// it), a procedural surface's widened by its bound, a plane's affine range over the
+/// it), a procedural surface's widened by its bound where that is one, a plane's affine range over the
 /// region's uv box, any other kind's by interval arithmetic over that box.
 fn face_bound(rec: &FaceRecord, n: Vec3) -> Option<(f64, f64)> {
     let hull = |net: &scx_nurbs_surface::NurbsSurface<3>, slack: f64| {
@@ -562,7 +587,8 @@ fn face_bound(rec: &FaceRecord, n: Vec3) -> Option<(f64, f64)> {
     };
     match &rec.surface {
         Surface::Nurbs(net) => hull(net, 0.0),
-        Surface::Procedural(p) => hull(p.net(), p.bound()),
+        // a net that states an estimate holds nothing between its samples (row PF7877)
+        Surface::Procedural(p) if !p.pad_is_estimate() => hull(p.net(), p.bound()),
         // A plane is affine in uv: its range over a box is at the box's corners.
         Surface::Plane(plane) => {
             let e = enclosing(rec)?;
@@ -915,16 +941,25 @@ impl<'a> Net<'a> {
             (Surface::Sphere(_), _) => Some(Arcs::half()),
             (Surface::Torus(_), _) => domain.v.period().map(Arcs::turn),
             (Surface::Nurbs(_) | Surface::Procedural(_), _) => {
-                let all = self.corners.get(dir).map_or(&[][..], Vec::as_slice);
-                let from = all.partition_point(|&k| k <= lo);
-                let to = all.partition_point(|&k| k < hi);
-                let inside = all.get(from..to).unwrap_or(&[]);
-                let step = inside.len().div_ceil(MAX_CORNERS).max(1);
-                return inside.iter().copied().step_by(step).collect();
+                let corners = self.corners.get(dir).map_or(&[][..], Vec::as_slice);
+                return spread(corners, lo, hi, MAX_CORNERS);
             }
             _ => None,
         };
         arcs.and_then(|a| a.breaks(lo, hi)).unwrap_or_default()
+    }
+
+    /// Whether the net may have knots that are not among its [`breaks`](Self::breaks).
+    fn has_more_knots(&self) -> bool {
+        self.knots
+            .iter()
+            .zip(&self.corners)
+            .any(|(k, c)| k.len() > c.len() || c.len() > MAX_CORNERS)
+    }
+
+    /// At most `most` of the net's knots across `dir` strictly inside `(lo, hi)`, in order.
+    fn inner_knots(&self, dir: usize, lo: f64, hi: f64, most: usize) -> Vec<f64> {
+        spread(self.knots.get(dir).map_or(&[], Vec::as_slice), lo, hi, most)
     }
 
     /// The pieces a stretch `[lo, hi]` across `dir` is cut into, one of `stretches`: one for
@@ -939,6 +974,39 @@ impl<'a> Net<'a> {
         let spans = 1 + to.saturating_sub(from);
         spans.div_ceil(stretches.max(1)).clamp(1, groups)
     }
+}
+
+/// Those of `all` (sorted) strictly inside `(lo, hi)`: a spread of them where they are more than
+/// `most`, none for 0.
+fn spread(all: &[f64], lo: f64, hi: f64, most: usize) -> Vec<f64> {
+    if most == 0 {
+        return Vec::new();
+    }
+    let from = all.partition_point(|&k| k <= lo);
+    let to = all.partition_point(|&k| k < hi);
+    let inside = all.get(from..to).unwrap_or(&[]);
+    let step = inside.len().div_ceil(most).max(1);
+    inside.iter().copied().step_by(step).collect()
+}
+
+/// `pieces` (in order, end to end) each cut at those of `at` (sorted) strictly inside it.
+fn cut_again(pieces: Vec<(f64, f64)>, at: &[f64]) -> Vec<(f64, f64)> {
+    if at.is_empty() {
+        return pieces;
+    }
+    let mut out = Vec::with_capacity(pieces.len() + at.len());
+    let mut at = at.iter().copied().peekable();
+    for (lo, hi) in pieces {
+        let mut from = lo;
+        while let Some(k) = at.next_if(|&k| k < hi) {
+            if k > from {
+                out.push((from, k));
+                from = k;
+            }
+        }
+        out.push((from, hi));
+    }
+    out
 }
 
 /// `[lo, hi]` cut at `cuts` (sorted, strictly inside), each stretch in `parts`.
@@ -988,18 +1056,19 @@ fn panels(
             (Curve2::Line(_), Some(s)) => {
                 let (p, q) = (curve.point(x), curve.point(y));
                 let dv = q.y - p.y;
-                let mut at: Vec<f64> = if dv == 0.0 {
-                    Vec::new()
-                } else {
-                    s.breaks(1, p.y.min(q.y), p.y.max(q.y))
+                let (low, high) = (p.y.min(q.y), p.y.max(q.y));
+                let on_line = |heights: Vec<f64>| {
+                    let mut at: Vec<f64> = heights
                         .into_iter()
                         .map(|k| x + (y - x) * (k - p.y) / dv)
-                        .collect()
+                        .collect();
+                    at.sort_by(f64::total_cmp);
+                    at
                 };
-                at.sort_by(f64::total_cmp);
-                let parts = level.split
-                    * s.parts(1, p.y.min(q.y), p.y.max(q.y), at.len() + 1, level.groups);
-                out.extend(cut(x, y, &at, parts));
+                let at = on_line(s.breaks(1, low, high));
+                let knots = on_line(s.inner_knots(1, low, high, level.knots));
+                let parts = level.split * s.parts(1, low, high, at.len() + 1, level.groups);
+                out.extend(cut_again(cut(x, y, &at, parts), &knots));
             }
             (Curve2::Line(_), None) => out.push((x, y)),
             _ => {
@@ -1152,7 +1221,8 @@ fn curved_flux(face: &FaceRecord, c: Vec3, rule: Rule, level: Level) -> Option<f
                     let cuts = net.breaks(0, lo, hi);
                     let mut inner = 0.0;
                     let parts = level.split * net.parts(0, lo, hi, cuts.len() + 1, level.groups);
-                    for (s0, s1) in cut(lo, hi, &cuts, parts) {
+                    let knots = net.inner_knots(0, lo, hi, level.knots);
+                    for (s0, s1) in cut_again(cut(lo, hi, &cuts, parts), &knots) {
                         inner += gauss(rule, s0, s1, |s| {
                             let j = jets.jet(Point2::new(s, p.y), [Approach::Above; 2]);
                             let n = j.get(1, 0)?.cross(j.get(0, 1)?);
@@ -1191,5 +1261,226 @@ mod tests {
             error: 0.5,
         };
         assert_eq!(cause.name(), "orientation_undecided");
+    }
+
+    /// Row PF7877: a sheet 100 square with a bump 1 high that the samples of its offset's fit
+    /// missed, moved 1 up. Its net is flat at 1 and states a rounding, and the face reaches 1.37:
+    /// its range along `z` holds that by the face's own box and, asked without one, by the
+    /// fallback, which was the net's hull and the estimate.
+    #[test]
+    fn a_sampled_offsets_range_holds_what_its_samples_missed() {
+        use crate::id::EdgeId;
+        use crate::record::{EdgeUse, LoopRecord};
+        use scx_curve::Line2;
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::cert::Proofs;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::extent2d::Extent2d;
+        use scx_num::units::Length;
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::{Offset, Procedural, WholeBox};
+        // one span but for six knots about 0.275, between the fit's samples: control point 5
+        // acts there alone
+        let mut knots = vec![0.0; 5];
+        knots.extend([0.23, 0.25, 0.265, 0.285, 0.30, 0.32]);
+        knots.extend([1.0; 5]);
+        let k = || KnotVector::new(4, knots.clone()).unwrap();
+        let n = k().point_count();
+        let at = |i: usize| 25.0 * knots[i + 1..i + 5].iter().sum::<f64>();
+        let points = (0..n)
+            .flat_map(|i| (0..n).map(move |j| (i, j)))
+            .map(|(i, j)| [at(i), at(j), if (i, j) == (5, 5) { 1.0 } else { 0.0 }])
+            .collect();
+        let base = NurbsSurface::new(k(), k(), Net::new(n, n, points).unwrap(), None).unwrap();
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let moved = Offset::regular_on(
+            Surface::Nurbs(std::sync::Arc::new(base)),
+            Length::from_mm(1.0),
+            whole,
+            (whole, &WholeBox),
+            (1e-5, Proofs::Sample),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let p = Procedural::new(moved).unwrap();
+        assert!(p.pad_is_estimate() && p.bound() < 1e-5, "{}", p.bound());
+        let surface = Surface::Procedural(std::sync::Arc::new(p));
+        let high = surface.point(Point2::new(0.275, 0.275)).z;
+        assert!(high > 1.3, "{high}");
+        // the face over the middle 0.8 of the sheet each way
+        let (a, b) = (0.1, 0.9);
+        let uses = [
+            ((a, a), (1.0, 0.0)),
+            ((b, a), (0.0, 1.0)),
+            ((b, b), (-1.0, 0.0)),
+            ((a, b), (0.0, -1.0)),
+        ]
+        .into_iter()
+        .zip(0..)
+        .map(|(((u, v), (du, dv)), i)| {
+            let line = Line2::new(Point2::new(u, v), Vec2::new(du, dv)).unwrap();
+            let geom = UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                interval: Extent1d::new(0.0, b - a).unwrap(),
+            };
+            EdgeUse::new(EdgeId::from_raw(i), Sense::Forward, geom)
+        })
+        .collect();
+        let shell = ShellId::from_raw(0);
+        let rec = FaceRecord::new(surface, [shell, shell], vec![LoopRecord::new(uses)]);
+        for (what, range) in [
+            ("alone", face_bound(&rec, Vec3::Z)),
+            ("by the box", face_range(&rec, Vec3::Z)),
+        ] {
+            let (lo, hi) = range.unwrap();
+            assert!(lo <= 1.0 && high <= hi, "{what}: {lo} {hi}");
+            assert!(lo > -2.0 && hi < 4.0, "{what}: {lo} {hi}");
+        }
+    }
+
+    /// A wall 1 wide over a profile of 40 even spans and, about a hairpin a hundredth of a unit wide
+    /// at 0.37, forty more shrinking to 2^-20. The last level's two rules agree on its flux and hold
+    /// the integral taken span by span here (each span's integrand is a polynomial of degree 5 there);
+    /// the level before it, of 96 even pieces, misses by more than the hairpin's own share.
+    #[test]
+    fn the_last_level_reads_a_net_of_uneven_spans() {
+        use crate::id::EdgeId;
+        use crate::record::{EdgeUse, LoopRecord};
+        use scx_curve::Line2;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net as Points, NurbsSurface};
+        let turn = 0.37;
+        let mut inner: Vec<f64> = (1..40).map(|i| f64::from(i) / 40.0).collect();
+        let mut off = 1.0 / 64.0;
+        for _ in 6..=20 {
+            inner.extend([turn - off, turn + off]);
+            off /= 2.0;
+        }
+        inner.push(turn);
+        inner.sort_by(f64::total_cmp);
+        let spans: Vec<f64> = [&[0.0][..], &inner, &[1.0]].concat();
+        let knots = [&[0.0; 4][..], &inner, &[1.0; 4]].concat();
+        let along = KnotVector::new(3, knots.clone()).unwrap();
+        let n = along.point_count();
+        let points = (0..2)
+            .flat_map(|x| (0..n).map(move |j| (x, j)))
+            .map(|(x, j)| {
+                let at = knots[j + 1..j + 4].iter().sum::<f64>() / 3.0;
+                let up = if at < turn { 0.0 } else { 0.01 };
+                [f64::from(x), 100.0 * (turn - (at - turn).abs()), up]
+            })
+            .collect();
+        let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Points::new(2, n, points).unwrap();
+        let surface = Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(across, along, net, None).unwrap(),
+        ));
+        let c = Vec3::new(0.5, 20.0, 3.0);
+        let mut want = 0.0;
+        for w in spans.windows(2) {
+            want += gauss(Rule(GAUSS4), w[0], w[1], |v| {
+                let jet = surface.jet::<1>(Point2::new(0.5, v), [Approach::Above; 2]);
+                let normal = jet.get(1, 0)?.cross(jet.get(0, 1)?);
+                Some((jet.point() - c).dot(normal))
+            })
+            .unwrap();
+        }
+        let corners = [
+            ((0.0, 0.0), (1.0, 0.0)),
+            ((1.0, 0.0), (0.0, 1.0)),
+            ((1.0, 1.0), (-1.0, 0.0)),
+            ((0.0, 1.0), (0.0, -1.0)),
+        ];
+        let uses = corners.into_iter().zip(0..).map(|(((u, v), (du, dv)), i)| {
+            let line = Line2::new(Point2::new(u, v), Vec2::new(du, dv)).unwrap();
+            let geom = UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            EdgeUse::new(EdgeId::from_raw(i), Sense::Forward, geom)
+        });
+        let shell = ShellId::from_raw(0);
+        let rec = FaceRecord::new(
+            surface,
+            [shell, shell],
+            vec![LoopRecord::new(uses.collect())],
+        );
+        let read = |level: Level| {
+            level
+                .rules
+                .map(|r| curved_flux(&rec, c, Rule(r), level).unwrap())
+        };
+        let [coarse, fine] = read(LEVELS[4]);
+        assert!((coarse - fine).abs() < 1e-10, "{coarse} {fine}");
+        assert!((fine - want).abs() < 1e-10, "{fine}, want {want}");
+        let [_, even] = read(LEVELS[3]);
+        assert!((even - want).abs() > 1e-6, "{even}, want {want}");
+        // Every end of a piece of the level before is one of the last's.
+        let net = Net::new(&rec.surface);
+        assert!(net.has_more_knots());
+        let UseGeom::Pcurve { curve, interval } = &rec.loops[0].uses[1].geom else {
+            panic!("a pcurve");
+        };
+        let ends = |level| {
+            let pieces = panels(curve, interval.min(), interval.max(), Some(&net), level);
+            assert!(pieces.windows(2).all(|w| w[0].1 == w[1].0));
+            assert!(pieces.iter().all(|p| p.0 < p.1));
+            pieces.iter().map(|p| p.1).collect::<Vec<_>>()
+        };
+        let (before, last) = (ends(LEVELS[3]), ends(LEVELS[4]));
+        assert!(before.iter().all(|e| last.contains(e)));
+        assert!(last.len() > before.len());
+    }
+
+    /// A face with no knots to add is read at the last level to the bit as at the level before: a
+    /// patch of a torus, and a net of one span. A shell of such faces alone does not reach it.
+    #[test]
+    fn a_face_with_no_knots_to_add_is_read_as_before() {
+        use scx_curve::Line2;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net as Points, NurbsSurface};
+        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = (0..9)
+            .map(|k| [f64::from(k / 3), f64::from(k % 3), f64::from(k % 2)])
+            .collect();
+        let net = NurbsSurface::new(knots(), knots(), Points::new(3, 3, points).unwrap(), None);
+        let torus = scx_surface::Torus::new(
+            Frame::WORLD,
+            Length::from_mm(3.0),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        );
+        for surface in [
+            Surface::Nurbs(std::sync::Arc::new(net.unwrap())),
+            Surface::Torus(torus.unwrap()),
+        ] {
+            assert!(!Net::new(&surface).has_more_knots());
+            let sides = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+            let along = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+            let uses = sides.into_iter().zip(along).zip(0..);
+            let uses = uses.map(|(((u, v), (du, dv)), i)| {
+                let geom = UseGeom::Pcurve {
+                    curve: Curve2::Line(Line2::new(Point2::new(u, v), Vec2::new(du, dv)).unwrap()),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                crate::record::EdgeUse::new(crate::id::EdgeId::from_raw(i), Sense::Forward, geom)
+            });
+            let lp = crate::record::LoopRecord::new(uses.collect());
+            let rec = FaceRecord::new(surface, [ShellId::from_raw(0); 2], vec![lp]);
+            let c = Vec3::new(0.5, 2.0, 3.0);
+            for r in LEVELS[4].rules {
+                let read = |level| curved_flux(&rec, c, Rule(r), level).unwrap();
+                assert_eq!(read(LEVELS[3]).to_bits(), read(LEVELS[4]).to_bits());
+            }
+        }
     }
 }

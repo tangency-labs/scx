@@ -5,14 +5,16 @@
 //!
 //! A script writes `loft(frame_a, profile_a, frame_b, profile_b)` (a free loft) or
 //! `loft(frame_a, profile_a, frame_b, profile_b, #{ leave: [a0, a1], strength: [s0, s1],
-//! limit_swell: true })`:
+//! limit_swell: true, hold: "points" })`:
 //! `a0` / `a1` the angle (degrees) the loft leaves the first section and arrives at the last,
 //! turned from the free loft's way towards the section's outward normal (positive) or in over
 //! it, `()` for no condition at that end (angle 0); `s0` / `s1` each end's strength (default
 //! 1); `limit_swell` whether the walls are kept near the free loft (PF6128: scx's
 //! [`scx_make::loft::Swell::Limited`], for a section with a very narrow corner) or swell as far
-//! as those angles carry them (`false`, the default). The pin has no such option and builds the
-//! same loft either way. Each kernel refuses an angle past 85 degrees or a strength not above 0
+//! as those angles carry them (`false`, the default); `hold` where the angles are held, all along
+//! each end (`"all"`, the default) or at the control points only, as before PF8131 (`"points"`,
+//! [`scx_make::loft::LeaveRule::ControlPoints`]). The pin has neither option: it holds the angles at the
+//! control points and swells as far as they carry it. Each kernel refuses an angle past 85 degrees or a strength not above 0
 //! and below 3. The profiles are the tapered extrusion's ([`crate::taper::Profile`]: `disc`, `polygon`, `arcs`,
 //! ...), the same pieces on both kernels.
 //!
@@ -24,7 +26,7 @@
 //!
 //! | lab | scx | pin |
 //! |---|---|---|
-//! | `loft(...)` | `scx_make::loft::loft` of one [`scx_make::loft::Section`] per profile in its frame, [`scx_make::loft::LoftEnd::Leave`] at both ends unless both are free, [`scx_make::loft::Loft::with_limited_swell`] where asked | `solidcore_ops::sweep::loft_leaving` of the profiles' curves placed by their frames, degree 1 (two sections), capped, unless both ends are free: `solidcore_ops::sweep::loft` |
+//! | `loft(...)` | `scx_make::loft::loft` of one [`scx_make::loft::Section`] per profile in its frame, [`scx_make::loft::LoftEnd::Leave`] at both ends unless both are free, [`scx_make::loft::Loft::with_limited_swell`] and [`scx_make::loft::Loft::with_leave_rule`] where asked | `solidcore_ops::sweep::loft_leaving` of the profiles' curves placed by their frames, degree 1 (two sections), capped, unless both ends are free: `solidcore_ops::sweep::loft` |
 //!
 //! Both kernels match the two sections themselves (the pin in its skin, scx in its pairing);
 //! SolidCraft's own matching in the app (its pin route re-splits the sections before the
@@ -32,7 +34,7 @@
 
 use scx_brep::Brep;
 use scx_brep::op::Cx;
-use scx_make::loft::{Leave, Loft as How, LoftEnd, Section};
+use scx_make::loft::{Leave, LeaveRule, Loft as How, LoftEnd, Section};
 use scx_num::vector3d::Point3;
 
 use crate::case::Place;
@@ -64,6 +66,9 @@ pub struct Loft {
     pub strength: [f64; 2],
     /// Whether scx keeps the walls near the free loft ([module](self)).
     pub limited: bool,
+    /// Whether scx holds the angles at the sections' control points only, as lofts were made before
+    /// `PF8131` ([module](self)).
+    pub at_points: bool,
 }
 
 impl Loft {
@@ -160,6 +165,9 @@ pub fn build(l: &Loft, node: usize, cx: &mut Cx<'_>) -> Result<Brep, NotMade> {
     }
     if l.limited {
         how = how.with_limited_swell();
+    }
+    if l.at_points {
+        how = how.with_leave_rule(LeaveRule::ControlPoints);
     }
     scx_make::loft::loft(&sections, &how, cx)
         .map(|m| m.body)

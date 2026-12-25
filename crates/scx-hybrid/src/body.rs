@@ -206,10 +206,21 @@ impl Solid {
                     let (a, b, op) = operands(other).ok_or(Error::Unsupported)?;
                     let left = bodies.get(&a).ok_or(Error::Defect)?;
                     let right = bodies.get(&b).ok_or(Error::Defect)?;
+                    // Successful reports include the merge. Failed selections
+                    // carry that same work in the operation's fresh scratch.
+                    let mut unreported = 0;
                     let done = PlainCx::metered(budget, doc, stop, |cx| {
-                        scx_boolean::boolean(left, right, op, cx)
+                        let made = scx_boolean::boolean(left, right, op, cx);
+                        unreported = cx.scratch.unreported();
+                        made
                     })
-                    .map_err(|e| BodyError::Boolean(key, Box::new(e)))?;
+                    .map_err(|e| {
+                        // An exhausted step already marked this budget as overrun.
+                        if budget.used() <= budget.limit() {
+                            budget.record(unreported);
+                        }
+                        BodyError::Boolean(key, Box::new(e))
+                    })?;
                     charge(budget, stop, done.report.work)?;
                     operations.push((key, done.report));
                     for child in [a, b] {

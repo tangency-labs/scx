@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point unblended
   note The groove, no blend.
@@ -40,8 +40,7 @@ point unblended_nurbs
   expect match
 
 point rims_chamfer
-  note The design: both rims chamfered 1. truth=5566.97985 tol=2e-4 (D59 held at every station, the arcs mitred; derived, PF5934). scx takes one station at each flat arc's geometric middle (2.64 over), the pin at its edge's parametric middle with the chord on the cylinder (3.47 over): docs/12 equal-chamfer-distance-held-at-one-station.
-  row PF1992
+  note The design: both rims chamfered 1. truth=5566.97985 tol=2e-4 (D59 held at every station, the arcs mitred; derived, PF5934). The pin takes one station, at each flat arc's edge's parametric middle with the chord on the cylinder (3.47 over): docs/12 equal-chamfer-distance-held-at-one-station.
   mode sample
   param blend chamfer
   param jblend none
@@ -56,15 +55,11 @@ point rims_chamfer
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2040.8001447741733,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5570.447046077724}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 5566.97985
-  expect known
-  scx {"area":2040.4452819090377,"edges":103,"faces":37,"outcome":"warned","rank":3,"vertices":68,"volume":5569.615788716592}
-  wrong scx
+  pin {"area":2040.8001447741728,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5570.447046077724}
+  expect truth 5566.97985 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
 
 point rims_chamfer_nurbs
-  note NURBS twin of rims_chamfer: The design: both rims chamfered 1. truth=5566.97985 tol=2e-4 (D59 held at every station, the arcs mitred; derived, PF5934). scx takes one station at each flat arc's geometric middle (2.64 over), the pin at its edge's parametric middle with the chord on the cylinder (3.47 over): docs/12 equal-chamfer-distance-held-at-one-station.
-  row PF1992
+  note NURBS twin of rims_chamfer: The design: both rims chamfered 1. truth=5566.97985 tol=2e-4 (D59 held at every station, the arcs mitred; derived, PF5934). The pin takes one station, at each flat arc's edge's parametric middle with the chord on the cylinder (3.47 over): docs/12 equal-chamfer-distance-held-at-one-station.
   mode sample
   param blend chamfer
   param jblend none
@@ -79,11 +74,8 @@ point rims_chamfer_nurbs
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2043.743511333734,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5576.149247113646}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 5566.97985
-  expect known
-  scx {"area":2040.4452813621674,"edges":103,"faces":37,"outcome":"warned","rank":3,"vertices":68,"volume":5569.615786881767}
-  wrong scx
+  pin {"area":2043.7435113337342,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5576.149247113646}
+  expect truth 5566.97985 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
   equivalence required the shape exists on either input: scx's two bodies agree to 1.9e-6 mm3; the pin's move 5.70 mm3 apart, both over the derived 5566.97985
 
@@ -123,12 +115,11 @@ point rims_round_nurbs
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2065.2763412008067,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5614.330337321243}
+  pin {"area":2065.276341200806,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5614.330337321243}
   expect match
 
 point flat_faces_chamfer
-  note Only the arcs on the flat faces chamfered 1. truth=5589.15429 tol=3e-5 (D59 held at every station; derived, PF5934). scx one station at the geometric middle (0.036 over), the pin at its edge's parametric middle (1.20 over): docs/12 equal-chamfer-distance-held-at-one-station.
-  row PF1992
+  note Only the arcs on the flat faces chamfered 1. truth=5589.15429 tol=3e-5 (D59 held at every station; derived, PF5934). The pin takes one station, at each edge's parametric middle (1.20 over): docs/12 equal-chamfer-distance-held-at-one-station.
   mode sample
   param blend chamfer
   param jblend none
@@ -144,14 +135,10 @@ point flat_faces_chamfer
   param s 1.0
   param seam 0.0
   pin {"area":2058.036571051946,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5590.353775571998}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 5589.15429
-  expect known
-  scx {"area":2057.4016331493,"edges":79,"faces":29,"outcome":"warned","rank":3,"vertices":52,"volume":5589.190155829506}
-  wrong scx
+  expect truth 5589.15429 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
 
 point flat_faces_chamfer_nurbs
-  note NURBS twin of flat_faces_chamfer: Only the arcs on the flat faces chamfered 1. truth=5589.15429 tol=3e-5 (D59 held at every station; derived, PF5934). scx one station at the geometric middle (0.036 over), the pin at its edge's parametric middle (1.20 over): docs/12 equal-chamfer-distance-held-at-one-station.
-  row PF1992
+  note NURBS twin of flat_faces_chamfer: Only the arcs on the flat faces chamfered 1. truth=5589.15429 tol=3e-5 (D59 held at every station; derived, PF5934). The pin takes one station, at each edge's parametric middle (1.20 over): docs/12 equal-chamfer-distance-held-at-one-station.
   mode sample
   param blend chamfer
   param jblend none
@@ -167,10 +154,7 @@ point flat_faces_chamfer_nurbs
   param s 1.0
   param seam 0.0
   pin {"area":2058.0363970188287,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5590.353775572022}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 5589.15429
-  expect known
-  scx {"area":2057.4016381906063,"edges":79,"faces":29,"outcome":"warned","rank":3,"vertices":52,"volume":5589.190155830654}
-  wrong scx
+  expect truth 5589.15429 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
 
 point flat_faces_round
   note Only the arcs on the flat faces rounded 1. The NURBS twin refused (report a1c50011) until PF6348: a rail runs out 3.2e-10 past the cylinder's rim, where the round's cut is tangent to it. Volume derived without either kernel: 5619.93488047.
@@ -188,7 +172,7 @@ point flat_faces_round
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2077.212956234674,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5619.934880472669}
+  pin {"area":2077.2129562346736,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5619.934880472669}
   expect match
 
 point flat_faces_round_nurbs
@@ -830,7 +814,7 @@ point after_rim_round_1
   expect ahead
 
 point with_rim_round_0_6687
-  note The upper rim and the junction in one round 0.6687, just inside the size 0.6687369 where their contacts meet (5.7e-5 mm of band left at the cube-face middles). The pin builds 0.668 and refuses here: docs/12 round-refused-just-before-two-rounds-meet.
+  note The upper rim and the junction in one round 0.6687, just inside the size 0.6687369 where their contacts meet (5.7e-5 mm of band left at the cube-face middles). The pin builds it since c72e97cac7 (34 faces to 31, the volumes 1.2e-6 mm3 apart); it refused before.
   row PF6361
   mode sample
   param blend round
@@ -846,8 +830,8 @@ point with_rim_round_0_6687
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":7,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect ahead
+  pin {"area":2120.0919034403737,"edges":88,"faces":34,"outcome":"valid","rank":4,"vertices":56,"volume":6546.722416955524}
+  expect match
 
 point with_rim_round_0_669
   note The upper rim and the junction in one round 0.669, just past the size 0.6687369 where their contacts meet: the junction goes first and the rim's ball rolls on its round.
@@ -890,8 +874,8 @@ point with_rim_round_1
   expect ahead
 
 point after_rim_chamfer_0_1
-  note The lower rim chamfered 1, then the lower junction rounded 0.1. The volumes are 0.4156 apart, all of it the rim chamfer's (half of rims_chamfer's gap, PF1992), and neither is the D59 truth. The point's allowance does not see the gap; tests/groove_sphere.rs holds scx's volume within 0.001 until PF1992.
-  row PF1992
+  note The lower rim chamfered 1, then the lower junction rounded 0.1. The held chamfer leaves the groove's wall 0.0054 wide at the cube faces' middles, so the round starts off it, on the chamfer: scx refuses it by name. A failure: it can be built, no volume derived. The pin builds it on its one-station chamfer, itself 1.734 over.
+  row PF8170
   mode sample
   param blend chamfer
   param jblend round
@@ -908,12 +892,12 @@ point after_rim_chamfer_0_1
   param seam 0.0
   pin {"area":2113.3107785621196,"edges":83,"faces":31,"outcome":"valid","rank":4,"vertices":54,"volume":6517.838538834906}
   expect known
-  scx {"area":2113.133349129431,"edges":83,"faces":31,"outcome":"warned","rank":3,"vertices":54,"volume":6517.422910154345}
-  wrong scx pin
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+  wrong pin
 
 point after_rim_chamfer_0_25
-  note The lower rim chamfered 1, then the lower junction rounded 0.25: the two meet, both refuse. scx names a smaller size it has built. Owed: the round running on over the chamfer's edge, which waits for the rim chamfer's own truth (PF1992).
-  row PF1992
+  note The lower rim chamfered 1, then the lower junction rounded 0.25. The held chamfer leaves the groove's wall 0.0054 wide at the cube faces' middles, so the round starts off it, on the chamfer: scx refuses it by name. A failure: it can be built, no volume derived. The pin refuses (TooLarge).
+  row PF8170
   mode sample
   param blend chamfer
   param jblend round
@@ -930,7 +914,7 @@ point after_rim_chamfer_0_25
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
 
 point junction_chamfer_1
   note The upper junction circle chamfered 1, each foot 1 along its face's arc (D59). truth=6575.787464 tol=1e-4: the base 6545.677824 + 30.109640 (Green's theorem in the (rho, z) half plane; the groove's 5626.283253 by shells). The pin's chord law adds 30.178212.
@@ -1155,8 +1139,7 @@ point junction_chamfer_2_1_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input, so the same chamfer must give the same body on both
 
 point lower_rim_chamfer
-  note The lower rim chamfered 1 with the sphere in the groove (PF6575). truth=6516.026124 tol=2e-4 (D59 held at every station, the arcs mitred; derived twice). One station per flat arc: scx 1.318 over, the pin 1.734 over: docs/12 equal-chamfer-distance-held-at-one-station.
-  row PF1992
+  note The lower rim chamfered 1 with the sphere in the groove (PF6575). truth=6516.026124 tol=2e-4 (D59 held at every station, the arcs mitred; derived twice). The pin takes one station per flat arc: 1.734 over: docs/12 equal-chamfer-distance-held-at-one-station.
   mode sample
   param blend chamfer
   param jblend none
@@ -1172,14 +1155,10 @@ point lower_rim_chamfer
   param s 1.0
   param seam 0.0
   pin {"area":2114.8727024033474,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6517.7597205752545}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 6516.026124
-  expect known
-  scx {"area":2114.6952729706577,"edges":81,"faces":30,"outcome":"warned","rank":3,"vertices":53,"volume":6517.3440918946935}
-  wrong scx
+  expect truth 6516.026124 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
 
 point lower_rim_chamfer_nurbs
-  note NURBS twin of lower_rim_chamfer: The lower rim chamfered 1 with the sphere in the groove (PF6575). truth=6516.026124 tol=2e-4 (D59 held at every station, the arcs mitred; derived twice). One station per flat arc: scx 1.318 over, the pin 4.585 over: docs/12 equal-chamfer-distance-held-at-one-station.
-  row PF1992
+  note NURBS twin of lower_rim_chamfer: The lower rim chamfered 1 with the sphere in the groove (PF6575). truth=6516.026124 tol=2e-4 (D59 held at every station, the arcs mitred; derived twice). The pin takes one station per flat arc: 4.585 over: docs/12 equal-chamfer-distance-held-at-one-station.
   mode sample
   param blend chamfer
   param jblend none
@@ -1195,10 +1174,7 @@ point lower_rim_chamfer_nurbs
   param s 1.0
   param seam 0.0
   pin {"area":2116.344298666489,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6520.610821093214}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 6516.026124
-  expect known
-  scx {"area":2114.695272865682,"edges":81,"faces":30,"outcome":"warned","rank":3,"vertices":53,"volume":6517.344090977281}
-  wrong scx
+  expect truth 6516.026124 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
   equivalence required the same bounded rim and setbacks through the conversion; both pin answers miss the derived 6516.026124 (+1.733597 analytic, +4.584697 as NURBS)
 

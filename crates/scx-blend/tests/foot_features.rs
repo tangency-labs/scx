@@ -156,9 +156,10 @@ fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
     h / 3.0 * (f(a) + inner + f(b))
 }
 
-/// The height of a circular round's fill of radius `r` at `t` from the wall.
+/// The height of a circular round's fill of radius `r` at `t` from the wall, none past `r`.
 fn circle_height(r: f64, t: f64) -> f64 {
-    r - (r * r - (r - t) * (r - t)).sqrt()
+    let u = (r - t).max(0.0);
+    r - (r * r - u * u).sqrt()
 }
 
 /// The conic's point at `u` between its feet, `(from the wall, over the top)`: the rational
@@ -174,6 +175,9 @@ fn conic_at(u: f64) -> [f64; 2] {
 /// The height of the conic fill at `t` from the wall: `t` falls as `u` grows, so bisection
 /// finds the point.
 fn conic_height(t: f64) -> f64 {
+    if t >= 2.5 {
+        return 0.0;
+    }
     let (mut lo, mut hi) = (0.0, 1.0);
     for _ in 0..60 {
         let u = 0.5 * (lo + hi);
@@ -227,7 +231,7 @@ fn added(kind: &str, off: Option<f64>) -> Option<f64> {
     let spandrel = 1.0 - PI / 4.0;
     Some(match kind {
         "radius" | "chord width" => 20.0 * spandrel * 6.25 - less(&|t, _| circle_height(2.5, t)),
-        "chamfer" => 20.0 * 3.125 - less(&|t, _| 2.5 - t),
+        "chamfer" => 20.0 * 3.125 - less(&|t, _| (2.5 - t).max(0.0)),
         "conic" => 20.0 * conic_area() - less(&|t, _| conic_height(t)),
         // the mean of the radius's square from 2.3 to 2.7 is 2.5^2 + 0.4^2 / 12
         "law radius" | "law chord" => {
@@ -293,4 +297,199 @@ fn a_pin_in_the_fill_stands_through_every_kind_of_blend() {
             assert_eq!(faces, 11, "{kind}, {off} from the wall");
         }
     }
+}
+
+/// A hole in the fill's strip stays open up through the fill of every kind of blend (row
+/// `PF7469`), 4 deep or through the block: the blend adds its fill less the part over the
+/// hole's circle, the same for either hole. The two curvature-continuous kinds, with no closed
+/// form, are held to each other alone.
+#[test]
+fn a_hole_under_the_fill_stays_open_through_every_kind_of_blend() {
+    let bare = walled();
+    for off in [0.8, 1.0, 2.0, 2.3] {
+        let drilled = |z: f64, h: f64| {
+            op(
+                &bare,
+                &cylinder([10.0, -10.0 - off, z], 0.5, h),
+                BooleanOp::Subtract,
+            )
+        };
+        let (blind, through) = (drilled(8.0, 5.0), drilled(-1.0, 14.0));
+        for ((kind, ask), (_, other)) in asks(&blind).into_iter().zip(asks(&through)) {
+            let (a, blind_faces) = blended(kind, &blind, ask);
+            let (b, through_faces) = blended(kind, &through, other);
+            let want = added(kind, Some(off)).unwrap_or(b);
+            for v in [a, b] {
+                assert!(
+                    (v - want).abs() < NEAR,
+                    "{kind}, {off}: adds {v}, not {want}"
+                );
+            }
+            assert_eq!([blind_faces, through_faces], [11, 10], "{kind}, {off}");
+        }
+    }
+}
+
+/// The block of [`walled`] with its foot's line run the other way: built about a frame turned
+/// half round.
+fn walled_turned() -> Brep {
+    let turned = |o: [f64; 3], size: [f64; 3]| {
+        let frame = Frame::new(
+            Point3::new(o[0], o[1], o[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        made::block(&frame, size.map(mm), &Document::default())
+            .unwrap()
+            .body
+    };
+    op(
+        &turned([20.0, 0.0, 0.0], [20.0, 30.0, 12.0]),
+        &turned([20.0, 0.0, 12.0], [20.0, 10.0, 9.0]),
+        BooleanOp::Union,
+    )
+}
+
+/// A slot along the foot, across the line the fill ends on, that leaves a strip of the edge
+/// clear at one end only, where one station of 32 is (0.625, or 19.375): open up through the
+/// fill, at its closed form, at either end and with the edge run either way (row `PF7469`: the
+/// round's contact is read clear of the slot, at the last station looked at).
+#[test]
+fn a_slot_that_leaves_one_end_of_the_foot_clear_stays_open() {
+    let along = |b: &Brep| {
+        let EdgeShape::Curve { curve, interval } = b.edge(foot(b)).unwrap().shape() else {
+            panic!("a foot without a curve")
+        };
+        curve.point(interval.max()).x - curve.point(interval.min()).x
+    };
+    let bodies = [walled(), walled_turned()];
+    assert!(
+        along(&bodies[0]) * along(&bodies[1]) < 0.0,
+        "both feet run one way"
+    );
+    // 1.6 to 2.6 from the wall, 19.1 long
+    let over = 19.1 * simpson(|t| circle_height(2.5, t), 1.6, 2.5, 2000);
+    let want = 20.0 * (1.0 - PI / 4.0) * 6.25 - over;
+    for (i, bare) in bodies.iter().enumerate() {
+        for from in [0.7, 0.2] {
+            let slot = block([from, -12.6, 8.0], [19.1, 1.0, 5.0]);
+            let b = op(bare, &slot, BooleanOp::Subtract);
+            let (_, ask) = asks(&b).swap_remove(0);
+            let (v, _) = blended("radius", &b, ask);
+            assert!(
+                (v - want).abs() < NEAR,
+                "{i}, from {from}: adds {v}, not {want}"
+            );
+        }
+    }
+}
+
+/// A square hole 11 deep whose sides lean 5e-6, square to the face within the resolution over
+/// its mouth but 5.5e-5 off at its floor, keeps its own void: the blend adds the fill less its
+/// part over the mouth, and nothing in the hole (row `PF7469`: a prism straight down from the
+/// mouth would fill 3e-4 of it).
+#[test]
+fn a_hole_that_leans_within_the_resolution_at_its_mouth_keeps_its_void() {
+    let lean = 5e-6;
+    let bare = walled();
+    // the fill over the mouth, 0.5 to 1.5 from the wall and 1 long
+    let over = simpson(|t| circle_height(2.5, t), 0.5, 1.5, 2000);
+    let want = 20.0 * (1.0 - PI / 4.0) * 6.25 - over;
+    for lean in [lean, -lean] {
+        let frame = Frame::new(
+            Point3::new(9.5 - 11.0 * lean, -11.5, 1.0),
+            Vec3::new(lean, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, -lean),
+        )
+        .unwrap();
+        let tool = made::block(&frame, [1.0, 1.0, 12.0].map(mm), &Document::default())
+            .unwrap()
+            .body;
+        let b = op(&bare, &tool, BooleanOp::Subtract);
+        let (_, ask) = asks(&b).swap_remove(0);
+        let (v, _) = blended("radius", &b, ask);
+        assert!((v - want).abs() < NEAR, "{lean}: adds {v}, not {want}");
+    }
+}
+
+/// A hole or a pin past the fill, or touching the line it ends on from outside (3.0), leaves the
+/// blend as it is without it.
+#[test]
+fn a_hole_or_a_pin_past_the_fill_leaves_the_blend_alone() {
+    let bare = walled();
+    let alone: Vec<_> = asks(&bare)
+        .into_iter()
+        .map(|(kind, ask)| blended(kind, &bare, ask).0)
+        .collect();
+    for off in [3.0, 3.2] {
+        let tool = |z: f64, h: f64| cylinder([10.0, -10.0 - off, z], 0.5, h);
+        for (what, body) in [
+            ("pin", op(&bare, &tool(10.0, 8.0), BooleanOp::Union)),
+            ("hole", op(&bare, &tool(8.0, 5.0), BooleanOp::Subtract)),
+        ] {
+            for ((kind, ask), want) in asks(&body).into_iter().zip(&alone) {
+                // the laws' fill, 2.5 wide beside the middle, is a little wider past it
+                if off < 3.1 && kind.starts_with("law") {
+                    continue;
+                }
+                let (v, _) = blended(kind, &body, ask);
+                assert!(
+                    (v - want).abs() < NEAR,
+                    "{what}, {kind}, {off}: adds {v}, not {want}"
+                );
+            }
+        }
+    }
+}
+
+/// A round that takes the whole wall a peg hangs on carries the peg's sides on to the round
+/// (row `PF7482`): one solid, nothing loose. A step 0.2 high on a block 20 x 10 x 20, a peg
+/// 2 x 0.4 x 0.1 on its side at x = 10, 0.05 clear of the floor, and the step's edge rounded 1:
+/// the round reaches the floor at x = 9.6. Beside the round without the peg the part gains the
+/// peg's 0.08 and what lies between its foot and the round, about (9, 19.2):
+/// `0.4 int (1 - sqrt(1 - (z - 19.2)^2)) dz` over z from 20.05 to 20.15. Solidcore leaves the
+/// peg loose, two solids, by its own test of #36291 (not run here).
+#[test]
+fn a_peg_on_a_wall_a_round_takes_is_carried_on_to_the_round() {
+    let step = op(
+        &block([0.0; 3], [20.0, 10.0, 20.0]),
+        &block([0.0, 0.0, 20.0], [10.0, 10.0, 0.2]),
+        BooleanOp::Union,
+    );
+    let pegged = op(
+        &step,
+        &block([10.0, 5.0, 20.05], [2.0, 0.4, 0.1]),
+        BooleanOp::Union,
+    );
+    let rounded = |body: &Brep| {
+        let edge = body
+            .edges()
+            .find(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                let p = curve.point(interval.mid());
+                (p.x - 10.0).abs() < 1e-9 && (p.z - 20.2).abs() < 1e-9
+            })
+            .unwrap()
+            .id();
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        let (added, faces) = blended("round 1", body, ask);
+        (volume_of(body) + added, faces)
+    };
+    let gap = simpson(
+        |z| 0.4 * (1.0 - (1.0 - (z - 19.2) * (z - 19.2)).sqrt()),
+        20.05,
+        20.15,
+        200,
+    );
+    let ((with, faces), (without, bare)) = (rounded(&pegged), rounded(&step));
+    let got = with - without;
+    assert!((got - 0.08 - gap).abs() < 1e-8, "{got}, not {}", 0.08 + gap);
+    assert_eq!([faces, bare], [13, 8]);
 }

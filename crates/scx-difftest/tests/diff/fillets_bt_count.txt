@@ -2,7 +2,7 @@
 10843-fillet-plate-thinner-than-round-top-loop-r1-3#3 built MISSED pin=built owed=PinRetry
 10971-fillet-arc-ending-at-0-05-sliver-r1#9 unsupported - pin=refused BL16: blend_unrolled Cap
 11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1#3 built - pin=built -
-11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1#6 built - pin=built -
+11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1#6 built truth pin=built -
 12254-fillet-two-collinear-edges-meeting-at-a-six-edge-corner-r1#9 built truth pin=refused -
 12254-fillet-two-collinear-edges-one-after-another-r1#9 built - pin=built -
 12254-fillet-two-collinear-edges-one-after-another-r1#12 built truth pin=built -
@@ -12,7 +12,7 @@
 12906-chamfer-window-top-edge-wider-than-the-wall-d8#5 refused truth pin=refused blend_too_large
 13383-fillet-g2-round-of-a-boss-top-rim-r2#5 built truth pin=built -
 13383-fillet-g2-round-of-a-boss-top-rim-r3#5 built truth pin=built -
-13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0 built - pin=built - differs=1e-4
+13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0 built sampled pin=built owed=ChamferAlong differs=1e-6
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-5#3 built - pin=built -
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-5#6 built truth pin=built -
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-55#3 built - pin=built -
@@ -36,7 +36,7 @@
 13730-fillet-g2-round-of-a-cylinder-rim-just-short-of-the-full-width-r9-99#3 built sampled pin=refused owed=TraceContraction
 13819-chamfer-rounded-plate-top-loop-just-under-corner-radius-d2-49#3 built truth pin=built -
 14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#3 built - pin=built -
-14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6 built - pin=built -
+14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6 built sampled pin=built owed=ChamferAlong differs=1e-3
 14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#9 setback - pin=built NotPlanar
 14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-1-inward-4-5#3 built - pin=built -
 14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-1-inward-4-5#6 built - pin=built -
@@ -61,8 +61,8 @@
 16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5#10 unsupported - pin=refused BL7n: geom_rib_needs_general
 17130-shell-slot-wall-chamfer-consumed-by-a-2-mm-inward-shell#3 built - pin=built -
 17130-shell-slot-wall-chamfer-consumed-with-the-side-open#3 built - pin=built -
-17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r2#5 built - pin=built -
-17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6#5 built - pin=built -
+17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r2#5 built sampled pin=built owed=EndBallGrown
+17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6#5 built sampled pin=built owed=EndBallGrown
 17991-fillet-head-bottom-round-then-neck-underside-round-r8#5 built - pin=built -
 17991-fillet-head-bottom-round-then-neck-underside-round-r8#8 built truth pin=built -
 17991-fillet-neck-underside-round-then-head-bottom-round-r8#5 built - pin=built -
@@ -97,7 +97,7 @@
 20515-chamfer-bore-edge-under-a-square-pocket-d2#31 built truth pin=built -
 20515-chamfer-cube-top-edge-d2-then-two-edges-at-its-corner-d4#3 built - pin=built -
 20515-chamfer-cube-top-edge-d2-then-two-edges-at-its-corner-d4#6 built truth pin=built -
-20515-chamfer-plate-end-four-edges-at-half-thickness-d5#3 failed - pin=built blend_corner_solve
+20515-chamfer-plate-end-four-edges-at-half-thickness-d5#3 built truth pin=built -
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5#6 built - pin=built -
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5#9 built - pin=built -
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5#12 built - pin=built -
@@ -128,7 +128,7 @@
 20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#9 built - pin=built -
 20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#12 refused - pin=refused trace_too_tight (the face curves tighter than the offset 2.0009999999999994 off it at the edge: an offset below 2 fits)
 20515-fillet-bore-edge-under-a-square-pocket-r2#7 built sampled pin=built owed=PinRetry
-20515-fillet-plate-end-four-edges-at-half-thickness-r5#3 failed - pin=built blend_corner_solve
+20515-fillet-plate-end-four-edges-at-half-thickness-r5#3 built - pin=built -
 20515-fillet-step-riser-concave-and-convex-edges-r1#5 refused - pin=refused blend_too_large
 20515-fillet-wall-back-round-r4-5-then-front-round-r6#3 built - pin=built -
 20515-fillet-wall-back-round-r4-5-then-front-round-r6#6 refused - pin=refused blend_too_large
@@ -171,7 +171,7 @@
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2#6 built - pin=built -
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2#9 setback - pin=refused NotPlanar
 24512-fillet-ear-nose-chain-runs-into-a-ring-rim-past-a-sloped-cone-r2#7 setback - pin=refused NotPlanar
-24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9 built - pin=built -
+24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9 built sampled pin=built owed=EndBallGrown
 24642-shell-of-a-stadium-base-with-only-the-rim-round-r2#9 built - pin=built -
 3245-fillet-box-edge-at-eight-body-tolerances-r0-00007999992#3 built truth pin=built -
 3245-fillet-box-edge-at-the-apps-smallest-round-r0-000056569#3 built truth pin=built -
@@ -180,7 +180,7 @@
 3295-fillet-three-concave-edges-of-a-tripod-corner-r2#9 built truth pin=refused -
 3295-fillet-three-convex-edges-of-a-tripod-corner-r2#9 built truth pin=refused -
 3295-fillet-two-convex-edges-of-a-tripod-corner-r2#9 built truth pin=refused -
-3366-shell-of-a-tapered-vase-with-a-3-mm-chamfered-rim-wall-2#3 built - pin=built -
+3366-shell-of-a-tapered-vase-with-a-3-mm-chamfered-rim-wall-2#3 built sampled pin=built owed=ChamferAlong
 3374-fillet-second-bore-intersection-edge-after-the-first-r2#3 built - pin=built -
 3374-fillet-second-bore-intersection-edge-after-the-first-r2#12 built - pin=built -
 3374-fillet-second-bore-intersection-edge-after-the-first-r2#15 built - pin=built -

@@ -1,0 +1,36 @@
+points 1
+pin d917cbe37f
+
+point shell
+  note The acid test's stage 6 without stages 4 and 5: the rounded box a metre out, shelled 0.4. Derived volume 591.735.
+  mode sample
+  param chamfer 0.0
+  param nurbs off
+  param tiny 0.0
+  param wall 0.4
+  pin {"area":2997.616048758067,"edges":80,"faces":35,"outcome":"valid","rank":4,"vertices":48,"volume":591.735268801172}
+  expect match
+
+point chamfer_2e_5
+  note Measured failure: stage 4, a chamfer of 2e-5 on one edge, under eight of the body's zones.
+  row PF7695
+  mode sample
+  param chamfer 2e-5
+  param nurbs off
+  param tiny 0.0
+  param wall 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_size","node":3,"outcome":"trace_size","rank":0,"volume":null}
+
+point round_2_5e_5
+  note Measured failure: stage 5, a round of 2.5e-5 on one edge, called too small to change the part.
+  row PF7696
+  mode sample
+  param chamfer 0.0
+  param nurbs off
+  param tiny 2.5e-5
+  param wall 0.0
+  pin {"area":null,"kind":"pin","name":"RoundTooSmall","node":3,"outcome":"RoundTooSmall","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_small","node":3,"outcome":"blend_too_small","rank":0,"volume":null}

@@ -27,6 +27,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_p21::error::{Counted, Limit};
 use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, P21Error};
@@ -48,9 +49,11 @@ use crate::{
 };
 
 mod curveless;
+mod ellipsoid;
 mod slivers;
 mod voids;
 
+use ellipsoid::{Ellipsoid, Ruled};
 use voids::Voids;
 
 type Result<T> = core::result::Result<T, BuildError>;
@@ -404,6 +407,7 @@ fn as_surfaces(
             | BuildError::NotOrientable { .. }
             | BuildError::Flat { .. }
             | BuildError::EitherHalf { .. }
+            | BuildError::Folded { .. }
             | BuildError::Mass { .. }
             | BuildError::Stitch(_)
     );
@@ -905,15 +909,23 @@ fn run_under(
                     }
                     Read::Either(either) => {
                         let (part, _) = &*either;
-                        seen.push(Seen::of(part.id, &part.loops, None, part.natural));
+                        seen.push(Seen {
+                            lies: Lies::Halves(part.surface),
+                            ..Seen::of(part.id, &part.loops, None, part.natural)
+                        });
                         waiting.push(either);
                     }
                 }
             }
-            let mids = waiting
-                .iter()
-                .map(|w| b.half(&seen, &w.0, &w.1, shell))
-                .collect::<Result<Vec<_>>>()?;
+            let mut mids = Vec::with_capacity(waiting.len());
+            for w in &waiting {
+                let mut rec = geom::Recognize {
+                    accuracy,
+                    budget: &mut *work,
+                    stop: cx.stop,
+                };
+                mids.push(b.half(&seen, &w.0, &w.1, shell, &mut rec)?);
+            }
             for (either, mid) in waiting.into_iter().zip(mids) {
                 let mut rec = geom::Recognize {
                     accuracy,
@@ -926,6 +938,9 @@ fn run_under(
         }
         for owed in b.owed.drain(..) {
             cx.scratch.owe(owed, None);
+        }
+        for (&entity, &count) in b.reader.unused_points() {
+            b.asm.note(Note::UnusedControlPoints { entity, count });
         }
         spline = b.asm.has_spline_face();
         let finished = b.asm.finish_on(cx, work);
@@ -1925,6 +1940,7 @@ impl Reading<'_> {
         // The common rim's height over the axis's point, where its arcs agree.
         let level = one.then_some(height);
         Either {
+            conic: g.curve.clone(),
             mids: halves.map(|half| half.mid()),
             heads,
             off,
@@ -2029,8 +2045,9 @@ impl Reading<'_> {
     /// against that normal along the axis. Exactly one half doing so is the face's, where the
     /// other says the opposite or is off the rim's circle past the allowance; both, or
     /// neither, or a half that says nothing, and no seam, is refused
-    /// ([`BuildError::EitherHalf`]): the file does not say which. Each face is decided by
-    /// its own disk, each shell (a void too) on its own, so no choice waits on another's
+    /// ([`BuildError::EitherHalf`]): the file does not say which. A face no such
+    /// disk decides is decided by its rims together, or by a shell all inside the conic's surface
+    /// ([`Reading::ellipsoid_half`]). Each face is decided by its own disk, each shell (a void too) on its own, so no choice waits on another's
     /// (t2 1218zzHF, row PF5745).
     fn half(
         &self,
@@ -2038,6 +2055,7 @@ impl Reading<'_> {
         part: &Part,
         e: &Either,
         shell: &ShellPlan,
+        rec: &mut geom::Recognize<'_>,
     ) -> Result<Option<f64>> {
         let region_up = self
             .disk(faces, part.id, e)
@@ -2060,11 +2078,143 @@ impl Reading<'_> {
             ([Some(_), None], &[m]) if e.off[1] => Ok(Some(m)),
             ([None, Some(_)], &[m]) if e.off[0] => Ok(Some(m)),
             _ if e.seam => Ok(None),
-            _ => Err(BuildError::EitherHalf {
-                shell: shell.entity,
-                face: part.id,
-            }),
+            _ => {
+                let proved = if sheet {
+                    None
+                } else {
+                    self.ellipsoid_half(faces, part, e, shell, rec)?
+                };
+                proved.map(Some).ok_or(BuildError::EitherHalf {
+                    shell: shell.entity,
+                    face: part.id,
+                })
+            }
         }
+    }
+
+    /// The half of the face `part` on a revolved conic that is an ellipsoid, where the file
+    /// proves whether the face's normal points out of it (rows PF7477, PF7600, PF7601: a
+    /// squashed ball with a hole in its side, or cut by a plane however it lies). It is the
+    /// half whose normal, with the face's sense, does so. Two statements prove it:
+    ///
+    /// - **Its rims, two or more**, none going round the axis and all running the same way
+    ///   round: the face, which reaches them all, is outside each, for inside each it would be
+    ///   as many pieces. So they run clockwise about its normal ([`Assembler::rims_run`]).
+    /// - **Its shell**: the other faces are each on a plane, a cylinder or a cone, so inside the
+    ///   hull of their edges (and the cone's tip), or on this same surface. Where every edge is
+    ///   inside the ellipsoid, which is convex, so is the shell and the region it bounds. The
+    ///   region is then on the ellipsoid's inner side of this face, whose outward normal is so
+    ///   the ellipsoid's own.
+    ///
+    /// Both take the file at its word that each edge is on the faces it bounds, so that is shown
+    /// first, to the allowance, all roundings enclosed: a rim off the ellipsoid, or off the plane
+    /// of its cut, proves nothing.
+    ///
+    /// `None` where neither holds (a block with one dimple: its rim bounds a dimple or a knob,
+    /// and the file does not say which), or where the halves' normals do not tell them apart.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError`] where the budget runs out or the caller stops.
+    fn ellipsoid_half(
+        &self,
+        faces: &[Seen],
+        part: &Part,
+        e: &Either,
+        shell: &ShellPlan,
+        rec: &mut geom::Recognize<'_>,
+    ) -> Result<Option<f64>> {
+        let Some(ball) = Ellipsoid::of(&e.conic, e.axis, self.asm.allowance()) else {
+            return Ok(None);
+        };
+        // Both statements are about rims on the ellipsoid.
+        let mine = part.loops.iter().flat_map(|l| &l.uses);
+        if !mine.clone().all(|&(x, _)| ball.has_on_it(&self.asm, x)) {
+            return Ok(None);
+        }
+        let rims = || {
+            let [first, _, ..] = part.loops.as_slice() else {
+                return None;
+            };
+            let way = self.asm.rims_run(ball.centre, ball.axis, &first.uses)?;
+            let same = |l: &BoundSpec| self.asm.rims_run(ball.centre, ball.axis, &l.uses);
+            part.loops
+                .iter()
+                .all(|l| same(l) == Some(way))
+                .then_some(!way)
+        };
+        // The face's normal as the file has it leaves the region, but for a shell the file
+        // reverses, and again for a void, whose region is the cavity.
+        let region = || {
+            self.shell_inside(&ball, faces, part)
+                .then_some(shell.reversed == (shell.role == ShellRole::Void))
+        };
+        let Some(leaves) = rims().or_else(region) else {
+            return Ok(None);
+        };
+        let Some(at) = mine.clone().find_map(|&(x, _)| {
+            let (curve, over) = self.asm.edge_run(x)?;
+            Some(curve.point(over.min() + 0.5 * over.length()))
+        }) else {
+            return Ok(None);
+        };
+        let (read, _) = geom::untrimmed(&part.trimmed);
+        let mut fits = Vec::new();
+        for mid in e.mids {
+            let made = geom::cornered_on(read, rec, &part.corners, part.reach.as_ref(), mid);
+            let Some(Ok((surface, _))) = made else {
+                return Ok(None);
+            };
+            let foot = surface
+                .invert(at, None, None, rec.budget, rec.stop)
+                .map_err(|e| BuildError::Geometry {
+                    entity: part.surface,
+                    cause: GeomCause::Surface(e),
+                })?
+                .into_foot();
+            let Some(n) = surface.normal(foot.at, [Approach::Above; 2]) else {
+                return Ok(None);
+            };
+            let out = n.as_vec().dot(at - ball.centre);
+            if out == 0.0 || out.is_nan() {
+                return Ok(None);
+            }
+            if ((out > 0.0) == part.natural) == leaves {
+                fits.push(mid);
+            }
+        }
+        Ok(match fits[..] {
+            [mid] => Some(mid),
+            _ => None,
+        })
+    }
+
+    /// Whether every face of the shell `faces` but `part` is inside the ellipsoid `ball` of
+    /// `part`'s surface or on it ([`Reading::ellipsoid_half`]).
+    fn shell_inside(&self, ball: &Ellipsoid, faces: &[Seen], part: &Part) -> bool {
+        let own: BTreeSet<EdgeId> = part
+            .loops
+            .iter()
+            .flat_map(|l| l.uses.iter().map(|&(x, _)| x))
+            .collect();
+        faces.iter().filter(|f| f.entity != part.id).all(|f| {
+            let mut edges = f.loops.iter().flatten().map(|&(x, _)| x);
+            match f.lies {
+                // `part`'s own edges are on the ellipsoid already.
+                Lies::Ruled(on) => {
+                    ball.holds_tip(&on)
+                        && edges.all(|x| {
+                            on.has_on_it(&self.asm, x)
+                                && (own.contains(&x) || ball.holds_edge(&self.asm, x))
+                        })
+                }
+                // On the same surface, written once.
+                Lies::Halves(surface) => {
+                    surface == part.surface && edges.all(|x| ball.has_on_it(&self.asm, x))
+                }
+                Lies::Other => false,
+            }
+        })
     }
 
     /// The rim's disk of the face `id` ([`Reading::half`]): whether its outward normal, as
@@ -2143,10 +2293,22 @@ fn circle_off_plane(curve: &Curve, o: Point3, n: Vec3) -> f64 {
 /// plane (a point and the unit normal) where it is on one, and whether its normal is the
 /// surface's.
 struct Seen {
+    lies: Lies,
     entity: u64,
     loops: Vec<Vec<(EdgeId, Sense)>>,
     plane: Option<(Point3, Vec3)>,
     natural: bool,
+}
+
+/// Where a face lies, for its reach ([`Reading::shell_inside`]).
+#[derive(Clone, Copy)]
+enum Lies {
+    /// On a surface of straight lines, inside the hull of its edges (and a cone's tip).
+    Ruled(Ruled),
+    /// On either half of the revolved conic of this surface entity.
+    Halves(u64),
+    /// On another surface.
+    Other,
 }
 
 impl Seen {
@@ -2160,6 +2322,10 @@ impl Seen {
                 _ => None,
             },
             natural,
+            lies: match surface {
+                Some(s) => Ruled::of(s).map_or(Lies::Other, Lies::Ruled),
+                None => Lies::Other,
+            },
         }
     }
 }
@@ -2189,6 +2355,8 @@ struct Part {
 /// What decides the half of a face on either half of a whole revolved conic
 /// ([`Reading::either`]).
 struct Either {
+    /// The conic turned.
+    conic: Curve,
     /// Each half's middle, for the generator's written piece.
     mids: [f64; 2],
     /// For each half, whether the face runs from its rim the axis's way; `None` where that

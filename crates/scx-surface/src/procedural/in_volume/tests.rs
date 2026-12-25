@@ -419,8 +419,8 @@ fn deep_enclosures_hold_the_partials() {
             def,
             over: *over,
             breaks: [
-                breaks(base, ParamAxis::U, over.x_interval()),
-                breaks(base, ParamAxis::V, over.y_interval()),
+                breaks(base, ParamAxis::U, over.x_interval()).unwrap(),
+                breaks(base, ParamAxis::V, over.y_interval()).unwrap(),
             ],
         };
         let t = source.partials_over_deep(u, v).unwrap();

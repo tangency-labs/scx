@@ -3,7 +3,7 @@
 //! bodies it skipped, and (from SP2) the accuracy raises it made to enclosed gaps.
 
 use scx_p21::protocol::{Declared, Doubt};
-use scx_p21::units::Units;
+use scx_p21::units::{UnitKind, Units};
 
 use crate::units::MissingUnits;
 
@@ -114,6 +114,43 @@ pub enum ImportWarning {
         /// The millimetres per file unit lengths are read as.
         mm: f64,
     },
+    /// A context names a length or plane angle unit whose size cannot be read, so the caller's
+    /// assumed unit stands in ([`ImportReport::assumed`]): the bodies may have the wrong size
+    /// (the pin's `units::length_unit_note` says so of a length unit).
+    UnreadableUnit {
+        /// The representation (entity id) whose context it is; `None` for the file's unlisted
+        /// topology.
+        representation: Option<u64>,
+        /// The unit (entity id).
+        unit: u64,
+        /// What it measures: a length or a plane angle.
+        kind: UnitKind,
+        /// The millimetres or radians per file unit that are assumed.
+        size: f64,
+    },
+    /// A context names a length or plane angle unit whose size cannot be read beside one of the
+    /// kind that reads: the one that reads is used, and this one is left out.
+    IgnoredUnit {
+        /// The representation (entity id) whose context it is; `None` for the file's unlisted
+        /// topology.
+        representation: Option<u64>,
+        /// The unit left out (entity id).
+        unit: u64,
+        /// What it measures: a length or a plane angle.
+        kind: UnitKind,
+        /// The millimetres or radians per file unit of the one used.
+        size: f64,
+    },
+    /// A context states an uncertainty in a unit whose size cannot be read, so the uncertainty is
+    /// not used: gaps in the bodies are held to the context's others, or to the document's
+    /// resolution.
+    IgnoredUncertainty {
+        /// The representation (entity id) whose context it is; `None` for the file's unlisted
+        /// topology.
+        representation: Option<u64>,
+        /// The `UNCERTAINTY_MEASURE_WITH_UNIT` (entity id).
+        measure: u64,
+    },
     /// A record of the product structure (or a styled item) names an entity the file does not
     /// have, or one of the wrong kind, and is left out; the rest is read. A product definition
     /// without its product is kept, unnamed
@@ -162,6 +199,14 @@ pub enum MappedFault {
     NotFinite,
 }
 
+/// A unit's kind in words, and what its size is given in.
+const fn named(kind: UnitKind) -> (&'static str, &'static str) {
+    match kind {
+        UnitKind::Angle => ("plane angle", "rad"),
+        _ => ("length", "mm"),
+    }
+}
+
 impl core::fmt::Display for ImportWarning {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -193,6 +238,48 @@ impl core::fmt::Display for ImportWarning {
                 write!(
                     f,
                     "length unit #{unit} has the SI prefix {shown}, which STEP does not define, so it is read as no prefix ({mm} mm per unit)"
+                )
+            }
+            Self::UnreadableUnit {
+                representation,
+                unit,
+                kind,
+                size,
+            } => {
+                if let Some(r) = representation {
+                    write!(f, "representation #{r}: ")?;
+                }
+                let (what, of) = named(*kind);
+                write!(
+                    f,
+                    "{what} unit #{unit} states no size that can be read, so {size} {of} per unit is assumed"
+                )
+            }
+            Self::IgnoredUnit {
+                representation,
+                unit,
+                kind,
+                size,
+            } => {
+                if let Some(r) = representation {
+                    write!(f, "representation #{r}: ")?;
+                }
+                let (what, of) = named(*kind);
+                write!(
+                    f,
+                    "{what} unit #{unit} states no size that can be read and is ignored; another one the file names is used ({size} {of} per unit)"
+                )
+            }
+            Self::IgnoredUncertainty {
+                representation,
+                measure,
+            } => {
+                if let Some(r) = representation {
+                    write!(f, "representation #{r}: ")?;
+                }
+                write!(
+                    f,
+                    "uncertainty #{measure} is in a unit whose size cannot be read, so it is not used"
                 )
             }
             Self::RecordLeftOut(e) => write!(f, "left out: {}", e.one_line()),

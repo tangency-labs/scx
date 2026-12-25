@@ -63,13 +63,14 @@ use scx_blend::{BlendAsk, BlendOptions, Breaker, InsertError, Size, TurnChoice};
 use scx_bodyq::{BodyqError, ConvexAlong, TubeRegularity, convex_along, tube_regularity};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide};
+use scx_local::Offsetting;
 use scx_num::fmath::tan;
 use scx_num::units::Length;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::error::{JoinWhy, OffsetError, OffsetUnsupported};
-use crate::join::{Offset, extend, gate};
+use crate::join::{Offset, extend, gate_as};
 
 /// The angle (radians) below which two faces across an edge are tangent and their offsets
 /// do not part. A gap left unrounded below it is at most `d (1 / cos(a / 2) - 1)`, about
@@ -81,6 +82,7 @@ pub(crate) const SMOOTH: f64 = 1e-4;
 pub(crate) fn round(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     if let Some(face) = apex(body, asks) {
@@ -99,7 +101,7 @@ pub(crate) fn round(
     tubes_regular(body, &tubes, cx)?;
     let tubes: Vec<(EdgeId, f64)> = tubes.iter().map(|&(e, r, _)| (e, r)).collect();
     if tubes.is_empty() {
-        gate(&ext.body, cx)?;
+        gate_as(&ext.body, offsetting, cx)?;
         return Ok(ext);
     }
     // The extended join keeps the faces' topology (a change of it is refused above), but it
@@ -171,7 +173,7 @@ pub(crate) fn round(
             e => OffsetError::Round(e),
         })?;
     let done = blended.done;
-    gate(&done.body, cx)?;
+    gate_as(&done.body, offsetting, cx)?;
     Ok(ext.then(done.kind()))
 }
 

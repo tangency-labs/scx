@@ -27,6 +27,8 @@
 //! `seam-split-blend-face`): one blend face. The pin refuses larger sizes, naming its fit
 //! (`TooLarge`). scx builds them up to a ball of the shaft's radius (row `PF7432`, docs/12
 //! `shaft-flat-round-refused-past-its-end-s-fit`).
+//! A chamfer held from the edge (Brett's D70) is refused past the flat's least radius of
+//! curvature, where the flat's rail folds (t2 1221zzOP, below).
 
 #![allow(
     clippy::unwrap_used,
@@ -43,6 +45,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -202,8 +205,8 @@ fn ask(e: EdgeId, size: Size) -> BlendAsk {
 }
 
 /// `size` on the side edge of the shaft whose seam was made at `seam` degrees, within
-/// [`FIT_BUDGET`], to the pin's volume, the blend one face.
-fn built(size: &Size, pin: f64, seam: f64) {
+/// [`FIT_BUDGET`], to the volume `want`, the blend one face.
+fn built(size: &Size, want: f64, seam: f64) {
     let body = shaft_seam(seam);
     let asked = ask(side_edge(&body), size.clone());
     let before = vol(&body);
@@ -220,8 +223,8 @@ fn built(size: &Size, pin: f64, seam: f64) {
     sound(&out);
     let v = vol(&out);
     assert!(
-        (v - pin).abs() <= 1e-8 * pin,
-        "{size:?} seam {seam}: {v} (pin {pin})"
+        (v - want).abs() <= 1e-8 * want,
+        "{size:?} seam {seam}: {v} (want {want})"
     );
     assert_eq!(counts(&out), [5, 9, 6], "{size:?} seam {seam}");
 }
@@ -243,14 +246,17 @@ const ROUND_FIT_VOLUME: f64 = 2_248.518_916_113;
 
 /// The seam-free chamfer fit (module doc): the round's fit times tan 4 degrees, as measured
 /// by the side edge's sampled search (`past_side::most_over`, the pin's), not a proved
-/// maximum of the ball over the edge. The pin names
-/// 0.9774 at the seam, read at the pieces' middles (row `PF2971`). Both distances roll the
-/// same ball, the round's fit, the one at the peak's wedge and the other at the middles', so
-/// this chamfer is the pin's body at its own fit: its volume is the pin's. (Within a budget
-/// four times [`FIT_BUDGET`] the run on past the net's open end goes further and gives
-/// 2079.478140, alike with the seam at the peak or turned off it.)
+/// maximum of the ball over the edge.
 const CHAMFER_FIT: f64 = 0.277_640_278_613_715_1;
-const CHAMFER_FIT_VOLUME: f64 = 2_079.133_556_136;
+
+/// The shaft with that distance held along the flat and the cylinder at every station
+/// (rulings D59, D70 = B): the edge is `(5 cos t, 5 sin t, (5 cos t - 3) / tan 8)`, and the
+/// section square to it the corner between the flat's line and the cylinder's arc, each the
+/// distance long, cut by the chord; integrated along the edge and clipped by the bottom cap
+/// `z = 0` (Chebyshev in `t`, Gauss-Legendre in the section; 120 and 220 stations agree to
+/// 1e-9). It takes 0.6893 off 2291.305695872. The pin's fixed offsets, read at the peak where
+/// the faces part by 8 degrees, take 212 (2079.133556136): 0.2776 there, several mm lower down.
+const CHAMFER_FIT_VOLUME: f64 = 2_290.616_366_247;
 
 #[test]
 fn the_seam_free_chamfer_fit_builds() {
@@ -281,9 +287,11 @@ fn the_fits_build_wherever_the_seam_was_made() {
 /// round: the cap's own rim is gone, and the band of the whole ellipse, cut by the cap's plane,
 /// is one ring (row `PF7432`; the pin refuses these sizes). Volumes by an integral over the
 /// ball's centre ellipse, no kernel: it gives the pin's own 2281.19932 and 2248.51892 at the
-/// rounds of 3 and 3.9704, and 2079.13356 at the chamfer of 0.27764. The round of 4 goes on from
-/// the one of 3.9704, 3.2 mm3 less. At 4.5 the ball in the ellipse's low end clears the cap's
-/// plane, so the cap is gone too.
+/// rounds of 3 and 3.9704. The round of 4 goes on from the one of 3.9704, 3.2 mm3 less. At 4.5 the
+/// ball in the ellipse's low end clears the cap's plane, so the cap is gone too. A chamfer held from
+/// the edge (row `PF1992`) rolls no ball: its foot on the shaft stays its distance from the edge, and
+/// it folds on the flat first
+/// ([`a_chamfer_past_the_flat_s_least_radius_of_curvature_folds`]).
 #[test]
 fn sizes_past_the_end_face_s_rim_are_one_ring() {
     for seam in [0.0, 40.0, 90.0, 180.0] {
@@ -292,7 +300,6 @@ fn sizes_past_the_end_face_s_rim_are_one_ring() {
         for (size, truth, faces) in [
             (Size::Radius(mm(4.0)), 2_245.356_02, 5),
             (Size::Radius(mm(4.5)), 1_944.385_4, 4),
-            (Size::Chamfer(Chamfer::Equal(mm(0.3))), 1_822.227_16, 4),
         ] {
             let out = with_cx(|cx| blend(&body, &[ask(e, size.clone())], cx))
                 .unwrap_or_else(|err| panic!("{size:?} seam {seam}: {err:?}"))
@@ -309,33 +316,62 @@ fn sizes_past_the_end_face_s_rim_are_one_ring() {
     }
 }
 
-/// The chamfer of 2, an equal chamfer, rolls one ball whose radius, its offsets at the wedge
-/// it is measured at, is wider than the shaft (row `PF1682`), and the round of 5.05 is wider
-/// than it too. The balls' centres run about the axis at 5 less the radius, so every ball under 5
-/// has a body (row `PF7432`), and the size named is the largest near it that builds: a ball of
-/// over 4.9, for the chamfer the distance that rolls it at the run's wedge, the peak's (row
-/// `PF2971`: its normals part by 8 degrees, so the distance is the radius times tan 4 degrees).
-/// The pin names 3.9704, the largest that ends on the bottom cap's own rim (its
-/// `max_ball_over_side_edge`), and 0.9774 for the chamfer.
+/// The round of 5.05 is wider than the shaft (row `PF1682`; the chamfer of 2 rolled such a ball
+/// too, its offsets at the wedge, until a chamfer was held from the edge: its rail's fold refuses it
+/// now, [`a_chamfer_past_the_flat_s_least_radius_of_curvature_folds`]). The balls' centres run
+/// about the axis at 5 less the radius, so every ball under 5 has a body (row `PF7432`), and the
+/// size named is the largest near it that builds: a ball of over 4.9. The pin names 3.9704, the
+/// largest that ends on the bottom cap's own rim (its `max_ball_over_side_edge`).
 #[test]
 fn balls_wider_than_the_shaft_name_a_size_near_its_radius() {
     let body = shaft();
     let e = side_edge(&body);
-    let turn = fmath::tan(4_f64.to_radians());
-    for (size, per) in [
-        (Size::Chamfer(Chamfer::Equal(mm(2.0))), turn),
-        (Size::Radius(mm(5.05)), 1.0),
-    ] {
-        match with_cx(|cx| blend(&body, &[ask(e, size.clone())], cx)) {
-            Err(InsertError::TooLarge { fits, .. }) => {
-                let ball = fits / per;
+    let size = Size::Radius(mm(5.05));
+    match with_cx(|cx| blend(&body, &[ask(e, size.clone())], cx)) {
+        Err(InsertError::TooLarge { fits, .. }) => {
+            assert!(fits > 4.9 && fits < 5.0, "{size:?}: {fits}");
+        }
+        Err(e) => panic!("{size:?}: {e:?}"),
+        Ok(_) => panic!("{size:?}: built"),
+    }
+}
+
+/// t2 1221zzOP: a chamfer held from the edge (Brett's D70) stands its foot on the flat `d` from
+/// the edge along the flat's section, square to the edge in the flat. With `s = sin 8`, `c =
+/// cos 8` and `h = (sin^2 θ + s^2 cos^2 θ)^(1/2)` that rail is `C(θ) - (d / h)(s^2 cos θ, sin θ,
+/// s c cos θ)`, the edge `C(θ) = (5 cos θ, 5 sin θ, (5 cos θ - 3) c / s)` an ellipse in the flat
+/// whose least radius of curvature, at the peak, is `5 s = 0.695865505`. Past it the rail runs
+/// back and folds over itself (for 2 its stations at +-22.25276076 degrees meet at (4.53797838,
+/// 0, 10.94328482)): the foot is not progressive there, `|C'|^2 - (F - C) . C'' <= 0`, the
+/// stations' fold test (row `BL44`) read at the chamfer's feet. A hundredth short of it the
+/// chamfer builds and checks clean; a hundredth past it, and at 1 and 2, it is refused as too
+/// large, wherever the shaft's seam was made and in both modes.
+#[test]
+fn a_chamfer_past_the_flat_s_least_radius_of_curvature_folds() {
+    let fold = 5.0 * fmath::sin(8_f64.to_radians());
+    for seam in [0.0, 90.0, 180.0] {
+        let body = shaft_seam(seam);
+        let e = side_edge(&body);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let run = |d: f64| {
+                within(Settings::new().with_proofs(proofs), |cx| {
+                    blend(&body, &[ask(e, Size::Chamfer(Chamfer::Equal(mm(d))))], cx)
+                })
+            };
+            let out = run(0.99 * fold)
+                .unwrap_or_else(|err| panic!("seam {seam} {proofs:?}: {err:?}"))
+                .done
+                .body;
+            sound(&out);
+            assert_eq!(counts(&out), [5, 9, 6], "seam {seam} {proofs:?}");
+            for d in [1.01 * fold, 1.0, 2.0] {
+                let err = run(d).map(|_| ()).unwrap_err();
+                // too large, and no size named: the fold's own bound is not read
                 assert!(
-                    ball > 4.9 && ball < 5.0,
-                    "{size:?}: {fits}, a ball of {ball}"
+                    matches!(err, InsertError::TooLarge { edge, fits, .. } if edge == e && fits == 0.0),
+                    "{d} seam {seam} {proofs:?}: {err:?}"
                 );
             }
-            Err(e) => panic!("{size:?}: {e:?}"),
-            Ok(_) => panic!("{size:?}: built"),
         }
     }
 }

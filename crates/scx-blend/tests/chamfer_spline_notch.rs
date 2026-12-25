@@ -94,10 +94,16 @@ const OUTLINE: [[f64; 2]; 25] = [
 ];
 
 /// The 1 mm extrusion of the outline as one wall (the eight spans are one run of one spline),
-/// less the notch.
-fn notched() -> Brep {
+/// less the notch; `mirrored`, the same body mirrored in `x` (the outline read back so it stays
+/// counter-clockwise, the notch's circle and its seam mirrored).
+fn notched(mirrored: bool) -> Brep {
     let doc = Document::default();
-    let spans = OUTLINE.windows(4).step_by(3).map(|c| Segment::Cubic {
+    let sx = if mirrored { -1.0 } else { 1.0 };
+    let mut outline = OUTLINE.map(|[x, y]| [sx * x, y]);
+    if mirrored {
+        outline.reverse();
+    }
+    let spans = outline.windows(4).step_by(3).map(|c| Segment::Cubic {
         start: pt(c[0][0], c[0][1]),
         c1: pt(c[1][0], c[1][1]),
         c2: pt(c[2][0], c[2][1]),
@@ -114,9 +120,12 @@ fn notched() -> Brep {
     .unwrap();
     assert_eq!(wall.faces.walls[0].len(), 8);
     // The notch's circle starts at angle 0.6131 from +x, as the pin's arc does.
-    let (centre, r) = (pt(499.974_437_182_250_14, 0.238_732_922_790_607_6), 0.24);
+    let (centre, r) = (
+        pt(sx * 499.974_437_182_250_14, 0.238_732_922_790_607_6),
+        0.24,
+    );
     let seam = pt(
-        centre.x + r * fmath::cos(0.6131),
+        centre.x + sx * r * fmath::cos(0.6131),
         centre.y + r * fmath::sin(0.6131),
     );
     let circle = Region::new(
@@ -161,12 +170,45 @@ fn top_rim(b: &Brep) -> (FaceId, Vec<EdgeId>) {
 /// 0.4 along the top and 0.2 down the wall comes out at the case's quadrature volume.
 #[test]
 fn an_unequal_chamfer_of_a_spline_extrusion_s_notched_top_loop_builds_to_the_case_volume() {
-    let body = notched();
+    let body = notched(false);
     assert_eq!(
         with_cx(|cx| scx_check::check(&body, cx, Scope::Import).unwrap().class),
         Class::Solid
     );
-    let (top, rim) = top_rim(&body);
+    let got = chamfered(&body);
+    // The case file: V = 160478.0419587 within 0.002 (the outline less the notch,
+    // 160562.1986601, less the chamfers' 84.1567014).
+    let want = 160_478.041_958_7;
+    assert!(
+        (got - want).abs() <= 0.002,
+        "{got} against the case's {want}"
+    );
+}
+
+/// Row PF5703 (the coordinator's 12-19 ruling: a held chamfer's station is seeded on its faces'
+/// side of the edge): the case mirrored in `x` takes the same chamfer, to the case's volume and
+/// to the unmirrored body's. Its march runs the other way round the rim, so its steps and their
+/// seeds differ; seeded by the rails' first-order prediction, a long step on the bending spline
+/// put a foot past the edge, where the held distances' Newton settles at the mirror root across
+/// it (a foot out across the edge), which the wedge's law refuses.
+#[test]
+fn the_case_mirrored_takes_the_mirrored_chamfer() {
+    let [got, mirrored] = [false, true].map(|m| chamfered(&notched(m)));
+    let want = 160_478.041_958_7;
+    assert!(
+        (mirrored - want).abs() <= 0.002,
+        "{mirrored} against the case's {want}"
+    );
+    assert!(
+        (mirrored - got).abs() <= 1e-6 * want,
+        "{mirrored} mirrored against {got}"
+    );
+}
+
+/// The body's volume after the case's chamfer (0.4 across the top, 0.2 down the wall) of its
+/// top rim, checked to the contract.
+fn chamfered(body: &Brep) -> f64 {
+    let (top, rim) = top_rim(body);
     assert_eq!(
         rim.len(),
         3,
@@ -181,15 +223,8 @@ fn an_unequal_chamfer_of_a_spline_extrusion_s_notched_top_loop_builds_to_the_cas
         }),
         section: Section::Chord,
     }];
-    let done = with_cx(|cx| blend(&body, &asks, cx)).expect("the chamfer builds");
+    let done = with_cx(|cx| blend(body, &asks, cx)).expect("the chamfer builds");
     let out = &done.done.body;
     with_cx(|cx| scx_check::contract(out, cx, Contacts::Refused)).expect("contract");
-    // The case file: V = 160478.0419587 within 0.002 (the outline less the notch,
-    // 160562.1986601, less the chamfers' 84.1567014).
-    let want = 160_478.041_958_7;
-    let got = vol(out);
-    assert!(
-        (got - want).abs() <= 0.002,
-        "{got} against the case's {want}"
-    );
+    vol(out)
 }

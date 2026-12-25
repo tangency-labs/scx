@@ -6,6 +6,7 @@ use core::fmt;
 
 use scx_blend::InsertError;
 use scx_boolean::BooleanError;
+use scx_brep::op::Done;
 use scx_brep::{
     EdgeId, FaceId, FinishCause, LineageError, PcurveWriteError, TableFull, TransformError,
     VertexId,
@@ -270,6 +271,14 @@ pub enum TopologyCause {
         /// The face.
         face: FaceId,
     },
+    /// Possible interference: a moved face may pass another whole on its way, which the edit
+    /// would leave where it was. Read by heights, so the other may as well stand clear.
+    MayPass {
+        /// The moved face.
+        face: FaceId,
+        /// The one it may pass.
+        passed: FaceId,
+    },
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).
@@ -390,6 +399,13 @@ pub enum BlendWhy {
     /// it does not come off the body, move with a moved support, or go back on the drafted
     /// or moved one, whole.
     Standing,
+    /// The face is a round to the body's resolution, but its rail `edge` is not tangent
+    /// closely enough to read it as one, so it can be neither made again nor moved as an
+    /// ordinary face (that would slide it off its supports, row `PF7932`).
+    NotTangent {
+        /// The rail.
+        edge: EdgeId,
+    },
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
@@ -452,6 +468,13 @@ pub enum ShellWhy {
     /// be taken off that offset on their own.
     LandedCut {
         /// The floor that lands.
+        face: FaceId,
+    },
+    /// Open faces beside each other are one ball in pieces, each held as a net or a sphere of its own,
+    /// and this one could not be put on the sphere of the others (row `PF7670`): opened apart, the
+    /// cavity would end on each alone, a sound solid with a wrong volume.
+    SplitBall {
+        /// The piece.
         face: FaceId,
     },
 }
@@ -566,6 +589,9 @@ impl fmt::Display for OffsetUnsupported {
             Self::Net { .. } => "a NURBS face's offset has no certified net",
             Self::TopologyChanges { .. } => "the offsets change the body's topology",
             Self::Apex { .. } => "a cone's apex under a round join is not built",
+            Self::Shell(ShellWhy::SplitBall { .. }) => {
+                "the open pieces of a ball could not be put on one ball"
+            }
             Self::Shell(_) => "this shell is not built yet",
             Self::Sheet(_) => "this sheet is not built yet",
             Self::Blend { .. } => "a blend cannot be carried through the offset",
@@ -972,6 +998,27 @@ impl OffsetError {
     }
 }
 
+impl OffsetError {
+    /// A move's error as the offset's: a move that leaves nothing is [`Self::NoSolid`].
+    pub(crate) fn of_move(e: LocalError) -> Self {
+        match e {
+            LocalError::Refused(scx_local::LocalRefusal::Move(
+                scx_local::MoveRefusal::NoSolid { .. },
+            )) => Self::NoSolid,
+            e => Self::Local(e),
+        }
+    }
+}
+
+/// `made`, or [`OffsetError::NoSolid`] where it has no face left: what an operation of this crate
+/// hands out is never a body of nothing.
+pub(crate) fn something_left<K>(made: Done<K>) -> Result<Done<K>, OffsetError> {
+    if made.body.faces().next().is_none() {
+        return Err(OffsetError::NoSolid);
+    }
+    Ok(made)
+}
+
 impl fmt::Display for OffsetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1117,7 +1164,7 @@ impl std::error::Error for OffsetError {
 impl scx_brep::Located for BlendWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::RunsOn { edge } => edge.loci(),
+            Self::RunsOn { edge } | Self::NotTangent { edge } => edge.loci(),
             Self::Distance
             | Self::NotExact
             | Self::Chain
@@ -1228,9 +1275,10 @@ impl scx_brep::Located for SheetWhy {
 impl scx_brep::Located for ShellWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::RimSplits { face } | Self::OpeningLost { face } | Self::LandedCut { face } => {
-                face.loci()
-            }
+            Self::RimSplits { face }
+            | Self::OpeningLost { face }
+            | Self::LandedCut { face }
+            | Self::SplitBall { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),
         }

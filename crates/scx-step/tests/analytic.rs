@@ -36,9 +36,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsError;
 use scx_nurbs_surface::ParamAxis;
 use scx_p21::{Exchange, parse};
+use scx_step::assemble::allowance;
 use scx_step::{
-    BuildError, Built, GapKind, GeomCause, Note, ReadOptions, SolidOrSheet, Waits, build,
-    build_closing_gaps, import, read,
+    BuildError, Built, GapKind, GeomCause, ImportWarning, Note, ReadOptions, SolidOrSheet,
+    Uncertainty, Waits, build, build_closing_gaps, import, read,
 };
 use scx_surface::{Cylinder, Sphere, Surface, same_revolution};
 
@@ -776,6 +777,79 @@ fn a_vertex_off_its_edges_is_raised_to_its_gap() {
         "{:?}",
         s.findings
     );
+}
+
+/// PF8526: an uncertainty in a unit of its own whose size cannot be read allows no gap. The cube
+/// has a corner 1e-3 mm off its lines. Stating 0.001 in metres, 1 mm, the file allows the gap and
+/// nothing is raised. Stating 1 in a unit of no stated size it allows nothing, so the gap is held to
+/// the document's zone and raised, and the import says which uncertainty it left out.
+#[test]
+fn an_uncertainty_in_a_unit_of_no_stated_size_allows_no_gap() {
+    let text = scx_p21::write(&cube(BoxStyle {
+        off_vertex: Some(1e-3),
+        ..Default::default()
+    }))
+    .unwrap();
+    let start = text.find("=UNCERTAINTY_MEASURE_WITH_UNIT(").unwrap();
+    let end = start + text[start..].find(';').unwrap() + 1;
+    let measure: u64 = text[..start].rsplit_once('#').unwrap().1.parse().unwrap();
+    let stating = |value: &str, unit: &str| {
+        let with = format!(
+            "=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({value}),#9001,'distance_accuracy_value','');\n\
+             #9001={unit};"
+        );
+        parse(&format!("{}{with}{}", &text[..start], &text[end..]))
+            .unwrap()
+            .exchange
+    };
+    let zone = Document::default().resolution().zone().mm();
+    for (value, unit, allowed) in [
+        (
+            "0.001",
+            "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.))",
+            Some(1.0),
+        ),
+        // In the context's millimetres the 1. would be 1 mm as well.
+        (
+            "1.",
+            "(CONTEXT_DEPENDENT_UNIT('u')LENGTH_UNIT()NAMED_UNIT(*))",
+            None,
+        ),
+        ("1.", "(LENGTH_UNIT()NAMED_UNIT(*))", None),
+    ] {
+        let ex = stating(value, unit);
+        let r = read(&ex, &ReadOptions::default()).unwrap();
+        let stated = r.bodies[0].context.uncertainty;
+        assert_eq!(
+            allowance(Document::default(), stated),
+            allowed.unwrap_or(zone),
+            "{unit}"
+        );
+        let ignored = ImportWarning::IgnoredUncertainty {
+            representation: r.bodies[0].representation,
+            measure,
+        };
+        let raised: Vec<_> = try_built(&ex).unwrap().raised;
+        if let Some(mm) = allowed {
+            assert_eq!(stated, Uncertainty::Stated(mm));
+            assert_eq!(r.report.warnings, [], "{unit}");
+            assert!(raised.is_empty(), "{raised:?}");
+        } else {
+            assert_eq!(stated, Uncertainty::Absent, "{unit}");
+            assert!(
+                ignored.to_string().ends_with(&format!(
+                    "uncertainty #{measure} is in a unit whose size cannot be read, so it is not used"
+                )),
+                "{ignored}"
+            );
+            assert_eq!(r.report.warnings, [ignored], "{unit}");
+            let [one] = raised.as_slice() else {
+                panic!("{raised:?}");
+            };
+            assert_eq!((one.gap, one.before), (GapKind::VertexToEdge, zone));
+            assert!(one.after >= 1e-3 && one.after <= 1e-3 + zone, "{one:?}");
+        }
+    }
 }
 
 /// A gap past `MAX_ACCURACY_RATIO` zones is still raised (R3), with a note.
@@ -3583,6 +3657,81 @@ fn a_closed_spline_ellipsoid_slit_on_another_meridian_is_whole_and_off_every_mer
         ),
         "{e:?}"
     );
+}
+
+/// The ellipsoid of [`a_closed_spline_ellipsoid_bounded_by_a_slit_along_its_column_is_whole`]
+/// cut flat at x = -3.5, its seam from pole to pole written as a bound of its own, out and back,
+/// beside the rim (a circle of radius 4 that goes round no pole). Whichever of the spline's
+/// parameters goes round, whichever bound is marked outer, and with the seam on the spline's
+/// first column or a quarter turn from it, the solid is the ellipsoid less the cap (row PF8147):
+/// `a b c pi (4 / 3 - (1 - h)^2 (2 + h) / 3)` with `h = 0.6`. The pin reads the cap cut off
+/// instead where `v` goes round (docs/12 `spline-seam-loop-round-v-read-as-slit`).
+#[test]
+fn a_cut_spline_ellipsoid_with_its_seam_as_a_bound_of_its_own_is_the_large_side() {
+    let (a, r, h) = (7.5, 5.0, 0.6);
+    let f = Frame::new(
+        Point3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ball = Surface::Sphere(Sphere::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+    let n = ball
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
+        .unwrap();
+    let want = a * r * r * PI * (4.0 / 3.0 - (1.0 - h) * (1.0 - h) * (2.0 + h) / 3.0);
+    // The exchanged net's normal is turned.
+    for (round, net, same_sense) in [("u", n.clone(), true), ("v", n.swapped(), false)] {
+        for on_column in [true, false] {
+            for seam_outer in [false, true] {
+                let what = format!("round {round}, column {on_column}, seam outer {seam_outer}");
+                let mut w = W::default();
+                let ellipsoid = stretched_rational(&mut w, &net, a / r);
+                let ends = [-r, r].map(|z| w.vertex([1.0, 2.0, z]));
+                let k = if on_column {
+                    // In the plane y = 2, on the side of +x.
+                    let ax = w.axis([1.0, 2.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+                    w.add(format!("ELLIPSE('',#{ax},{},{})", real(a), real(r)))
+                } else {
+                    // In the plane x = 1, on the side of +y.
+                    w.circle([1.0, 2.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], r)
+                };
+                let seam = w.add(format!("EDGE_CURVE('',#{},#{},#{k},.T.)", ends[0], ends[1]));
+                let cut = [1.0 - a * h, 2.0, 0.0];
+                let k = w.circle(cut, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.8 * r);
+                let v = w.vertex([cut[0], 2.0 + 0.8 * r, 0.0]);
+                let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
+                let (o, out, back) = (w.oe(rim, true), w.oe(seam, true), w.oe(seam, false));
+                let mut bounds = [
+                    w.bound(&[o], !seam_outer, true),
+                    w.bound(&[out, back], seam_outer, true),
+                ];
+                if seam_outer {
+                    bounds.reverse();
+                }
+                let side = w.face(&bounds, ellipsoid, same_sense);
+                let o = w.oe(rim, false);
+                let bound = w.bound(&[o], true, true);
+                let plane = w.plane(cut, [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+                let flat = w.face(&[bound], plane, true);
+                let shell = closed_shell(&mut w, &[side, flat]);
+                let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+                let s = try_built(&w.file(&[solid]))
+                    .unwrap_or_else(|e| panic!("{what}: {e} ({})", e.name()));
+                assert!(s.findings.list.is_empty(), "{what}: {:?}", s.findings.list);
+                assert_eq!(s.faces.len(), 2, "{what}");
+                assert!(
+                    !s.notes
+                        .iter()
+                        .any(|n| matches!(n, Note::SlitDropped { .. })),
+                    "{what}: {:?}",
+                    s.notes
+                );
+                let v = vol(&s);
+                assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} vs {want}");
+            }
+        }
+    }
 }
 
 /// A patch of the elliptic tube of [`stretched_rational`] (semi-axes 7.5 along x and 5 along

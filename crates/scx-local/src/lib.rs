@@ -48,12 +48,14 @@ mod beyond;
 pub mod blend;
 mod crevice;
 mod crossing;
+mod cut_open;
 mod cvs;
 mod defeature;
 mod delete;
 pub mod dome;
 mod draft;
 mod edge_edit;
+mod engulfed;
 mod error;
 mod events;
 mod extend;
@@ -81,10 +83,12 @@ mod untrim;
 mod wedge;
 
 pub use beyond::{BEYOND_PIECES, beyond_surface, outward_normal};
+pub use crevice::split_lobes;
 pub use crossing::{
     Cavity, Resolved, cut_past_opening, resolve_crossing_loops,
     resolve_plane_loops_crossing_themselves,
 };
+pub use cut_open::without_cut_open;
 pub use cvs::{
     EDIT_MAX_SAMPLES, EdgeEdited, EdgeKind, EditLimits, EditReport, Edited, FaceEdited, FaceNet,
     FacePoint, FaceRebuild, NetMoved, NetRefusal, NetShape, NetUnsupported, REBUILD_MAX_SAMPLES,
@@ -105,6 +109,7 @@ pub use draft::{
 pub use edge_edit::{
     EdgeEditRefusal, EdgeInFace, EdgeInFaceError, EdgeSplit, SplitAt, make_edge_in_face, split_edge,
 };
+pub use engulfed::without_engulfed;
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use events::{Decision, EventKind, LocalEvent, LocalEvents, Unclassified, local_events};
 pub use extend::{
@@ -117,6 +122,7 @@ pub use junction::{remove_crossing_pair, remove_round_junction};
 pub use loops::nurbs_spans;
 pub use motion::{
     Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
+    move_faces_alone, move_faces_through, move_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use project_trim::{
@@ -129,7 +135,8 @@ pub use replace::{
     Fit, GapCause, Offsetting, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
     replace_faces_crossing, replace_faces_given, replace_faces_opened, touching_loops_hold,
 };
-pub use seams::poles::{cap_run_on, poles_off_rims};
+pub use seams::ball::{ball_in_one, ball_run_on};
+pub use seams::poles::{poles_off_rims, restore_sphere_cap};
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
 pub use swept::moved_through;
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};

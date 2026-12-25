@@ -1,0 +1,420 @@
+// Written for solidcorex. Apache-2.0.
+//! A round on a cap meets one along the straight side of a flat.
+use super::*;
+
+fn rounded(x: f64, z: f64, sign: f64, cx: &mut Cx<'_>) -> Brep {
+    let stock = scx_make::block(&frame(-10. + x, -12., -13.), [mm(26.); 3], cx)
+        .unwrap()
+        .body;
+    let bar = scx_make::cylinder(&frame(-1., 1., -8.1), mm(11.), mm(17. + z), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&stock, &bar, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let arc = b
+        .edges()
+        .find(|e| {
+            let (p, q) = (e.start().point(), e.end().point());
+            (p.z - 8.9 - z).abs() < 1e-8
+                && (q.z - p.z).abs() < 1e-8
+                && matches!(
+                    e.shape(),
+                    scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Circle(_),
+                        ..
+                    }
+                )
+        })
+        .unwrap()
+        .id();
+    let side = b
+        .edges()
+        .find(|e| {
+            let (p, q) = (e.start().point(), e.end().point());
+            (p.x + 10. - x).abs() < 1e-8 && (p.y - 1.) * sign > 1. && (q.z - p.z).abs() > 10.
+        })
+        .unwrap()
+        .id();
+    scx_blend::blend(
+        &b,
+        &[BlendAsk {
+            edges: vec![arc, side],
+            size: Size::Radius(mm(0.3)),
+            section: Section::Circle,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body
+}
+
+#[test]
+fn moving_the_flat_and_cap_carries_both_meeting_rounds() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for sign in [1., -1.] {
+        let b = rounded(0., 0., sign, cx);
+        let at = |x: bool| {
+            b.faces()
+                .find(|f| {
+                    let Surface::Plane(p) = f.surface() else {
+                        return false;
+                    };
+                    if x {
+                        p.frame().z().as_vec().x.abs() > 0.99
+                    } else {
+                        (p.frame().origin().z - 8.9).abs() < 1e-8
+                            && p.frame().z().as_vec().z.abs() > 0.99
+                    }
+                })
+                .unwrap()
+                .id()
+        };
+        let (side, top) = (at(true), at(false));
+        let shift = |id, v| {
+            (
+                id,
+                b.face(id)
+                    .unwrap()
+                    .surface()
+                    .transformed(&Affine::translation(v))
+                    .unwrap()
+                    .0,
+            )
+        };
+        let (x, z) = (sign * 0.2, -sign * 0.2);
+        let reference = rounded(x, z, sign, cx);
+        let want = valid(&reference, cx);
+        let mut pair = [shift(side, Vec3::X * x), shift(top, Vec3::Z * z)];
+        for _ in 0..2 {
+            let result = direct::replace_faces(&b, &pair, cx).unwrap();
+            assert!((valid(&result.body, cx) - want).abs() < 1e-6);
+            assert_eq!(result.body.faces().len(), reference.faces().len());
+            assert_eq!(result.body.edges().len(), reference.edges().len());
+            for id in [side, top] {
+                assert_eq!(result.changes.faces.kept(id).len(), 1);
+            }
+            no_tool(&result.changes);
+            pair.reverse();
+        }
+    }
+}
+
+/// A round post of radius `r` about the z axis from `z = 0` to `h`, cut flat at `x = -d`. Its
+/// wall's seam is at `turn` radians from +x.
+fn post([r, h, d]: [f64; 3], turn: f64, cx: &mut Cx<'_>) -> Brep {
+    let x = Vec3::new(scx_num::fmath::cos(turn), scx_num::fmath::sin(turn), 0.);
+    let round = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+    let bar = scx_make::cylinder(&round, mm(r), mm(h), cx).unwrap().body;
+    let size = [mm(4. * r), mm(4. * r), mm(h + 2.)];
+    let half = scx_make::block(&frame(-d, -2. * r, -1.), size, cx)
+        .unwrap()
+        .body;
+    scx_boolean::boolean(&bar, &half, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body
+}
+
+/// The rim at `z = h` and the edge of the flat at `y > 0`.
+fn rim_and_side(b: &Brep, [r, h, d]: [f64; 3]) -> Vec<EdgeId> {
+    let y = (r * r - d * d).sqrt();
+    let corner = |p: Point3| (p.x + d).abs() < 1e-7 && (p.y - y).abs() < 1e-7;
+    let rim =
+        |p: Point3| (p.z - h).abs() < 1e-7 && (scx_num::fmath::hypot(p.x, p.y) - r).abs() < 1e-7;
+    b.edges()
+        .filter(|e| {
+            let (p, q) = (e.start().point(), e.end().point());
+            let arc = matches!(
+                e.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(_),
+                    ..
+                }
+            );
+            (arc && rim(p) && rim(q)) || (corner(p) && corner(q))
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+fn round(b: &Brep, edges: Vec<EdgeId>, radius: f64, cx: &mut Cx<'_>) -> Brep {
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(radius)),
+        section: Section::Circle,
+    };
+    let options = scx_blend::BlendOptions {
+        turn: scx_blend::TurnChoice::Mitre,
+        ..scx_blend::BlendOptions::default()
+    };
+    scx_blend::blend_with(b, &[ask], &options, cx)
+        .unwrap()
+        .done
+        .body
+}
+
+/// The plane at `at` along `axis`.
+fn flat(b: &Brep, axis: Vec3, at: f64) -> FaceId {
+    let mut on = b.faces().filter(|f| {
+        let Surface::Plane(p) = f.surface() else {
+            return false;
+        };
+        let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+        n.dot(axis).abs() > 0.999_999 && ((o - Point3::ORIGIN).dot(axis) - at).abs() < 1e-7
+    });
+    let found = on.next().unwrap().id();
+    assert!(on.next().is_none());
+    found
+}
+
+fn shifted(b: &Brep, id: FaceId, by: Vec3) -> (FaceId, Surface) {
+    let s = b.face(id).unwrap().surface();
+    (id, s.transformed(&Affine::translation(by)).unwrap().0)
+}
+
+/// `f` under both proof modes.
+fn modes(f: impl Fn(&mut Cx<'_>)) {
+    for proofs in [scx_num::cert::Proofs::Prove, scx_num::cert::Proofs::Sample] {
+        let doc = Document::default();
+        let settings = scx_brep::op::Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        f(&mut Cx::new(
+            &doc,
+            &settings,
+            &mut scratch,
+            &stop,
+            &scx_brep::op::NoTrace,
+        ));
+    }
+}
+
+/// The post of radius 11, 17 high, its flat 9 off the axis. The volumes are integrals of the
+/// plan and of the rim round's drop over it, worked out without the kernel.
+#[test]
+fn both_rounds_follow_to_the_volume_worked_out_wherever_the_seam_is() {
+    let at = [11., 17., 9.];
+    // (radius, flat out, cap up, volume)
+    let cases = [
+        (0.3, 0.2, 0., 6_210.805_995_367),
+        (0.3, 0., -0.2, 6_096.213_961_492),
+        (0.3, 0.2, -0.2, 6_137.724_918_215),
+        (0.3, -0.2, 0.2, 6_196.927_411_363),
+        (1., 0.2, -0.2, 6_126.673_542_647),
+        (1., -1., 0.7, 6_165.806_146_131),
+    ];
+    let corner = scx_num::fmath::atan2((121_f64 - 81.).sqrt(), -9.);
+    modes(|cx| {
+        // across from the rounds, at the corner they took off, and under the upright round
+        for turn in [0., corner, corner - 0.01] {
+            let sharp = post(at, turn, cx);
+            // every move with the seam away, the two that move both faces most with it at the rounds
+            let from = if turn == 0. { 0 } else { 4 };
+            for &(radius, out, up, volume) in &cases[from..] {
+                let b = round(&sharp, rim_and_side(&sharp, at), radius, cx);
+                let (side, cap) = (flat(&b, Vec3::X, -9.), flat(&b, Vec3::Z, 17.));
+                let mut with = Vec::new();
+                if out != 0. {
+                    with.push(shifted(&b, side, Vec3::X * -out));
+                }
+                if up != 0. {
+                    with.push(shifted(&b, cap, Vec3::Z * up));
+                }
+                let done = direct::replace_faces(&b, &with, cx).unwrap();
+                let v = valid(&done.body, cx);
+                assert!((v - volume).abs() < 1e-6, "{turn} {radius}: {v} {volume}");
+                // each face goes to one face, and no two to the same
+                let mut to: Vec<_> = b
+                    .faces()
+                    .flat_map(|f| {
+                        let kept = done.changes.faces.kept(f.id());
+                        assert_eq!(kept.len(), 1);
+                        kept
+                    })
+                    .collect();
+                to.sort_unstable();
+                to.dedup();
+                assert_eq!(to.len(), done.body.faces().len());
+                no_tool(&done.changes);
+            }
+        }
+    });
+}
+
+/// The post's cap tilted about a line in it through the axis, over a flat near the axis: the
+/// two rounds then meet all but tangent where their rails cross on the wall, and their mitre
+/// ends there without a hook (it had one of radius 1e-5, which the check faults). The volumes
+/// are the plan's integral under the tilted plane, less the drop to the highest ball touching
+/// the wall and the cap, worked out without the kernel to about 2e-7.
+#[test]
+fn a_tilted_cap_over_a_flat_near_the_axis_takes_both_rounds_with_it() {
+    // (flat, axis, angle, volume): the first two had the hook, the last meets well off tangent
+    let cases = [
+        (0.9, Vec3::X, 0.02, 3_556.279_833_2),
+        (1.1, Vec3::Y, 0.1, 3_544.126_621_4),
+        (3., Vec3::X, 0.1, 4_328.202_265_9),
+    ];
+    // Under Sample the rim round's net is only held to the fit's resolution, 5e-6, and the
+    // round is under 60 square mm (a quarter turn of radius 1 along less than 38 mm of rim).
+    let fitted = 60. * 5e-6;
+    modes(|cx| {
+        for (d, axis, angle, volume) in cases {
+            let at = [11., 17., d];
+            let sharp = post(at, 0., cx);
+            let b = round(&sharp, rim_and_side(&sharp, at), 1., cx);
+            let cap = flat(&b, Vec3::Z, 17.);
+            let turn = Affine::rotation(Point3::new(0., 0., 17.), axis, angle).unwrap();
+            let to = b.face(cap).unwrap().surface().transformed(&turn).unwrap().0;
+            let done = direct::replace_faces(&b, &[(cap, to)], cx).unwrap();
+            let v = valid(&done.body, cx);
+            let off = if cx.settings.proofs == scx_num::cert::Proofs::Prove {
+                1e-6
+            } else {
+                fitted
+            };
+            assert!((v - volume).abs() < off, "{d} {axis:?} {angle}: {v}");
+            no_tool(&done.changes);
+        }
+    });
+}
+
+/// A stock with a corner between a convex and a concave round, and on its underside a post of
+/// radius 4, 6 high, whose rim round meets the round of its flat. Each pair follows its own
+/// supports, and an edit of one leaves the other for the next. The stock's volumes are
+/// solidcore's (`mixed.rs`), the post's are worked out as above.
+#[test]
+fn a_mixed_corner_and_a_meeting_rim_follow_on_one_body() {
+    let at = [4., 6., 3.];
+    let text = include_str!("../../../scx-blend/tests/data/mixed_landing.txt");
+    let (stock_moved, post_moved) = (11_825.566_205_268_4, 303.877_383_792);
+    modes(|cx| {
+        let stock = scx_record::read_text(text, cx.doc, scx_record::Limits::default()).unwrap();
+        let landing = round(&stock, [25, 12].map(EdgeId::from_raw).to_vec(), 0.25, cx);
+        // the post hangs from the stock's underside, z = -9.5
+        let mut sharp = post(at, 0., cx).edit();
+        let over = Affine::rotation(Point3::ORIGIN, Vec3::X, core::f64::consts::PI).unwrap();
+        sharp.transform(&over, cx.doc).unwrap();
+        sharp
+            .transform(&Affine::translation(Vec3::Z * -9.5), cx.doc)
+            .unwrap();
+        let sharp = sharp.finish(cx.doc).unwrap().0;
+        let both = scx_boolean::boolean(&landing, &sharp, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let y = -(7_f64.sqrt());
+        let edges: Vec<EdgeId> = both
+            .edges()
+            .filter(|e| {
+                let (p, q) = (e.start().point(), e.end().point());
+                let low = |p: Point3| {
+                    (p.z + 15.5).abs() < 1e-7 && (scx_num::fmath::hypot(p.x, p.y) - 4.).abs() < 1e-7
+                };
+                let up = |p: Point3| (p.x + 3.).abs() < 1e-7 && (p.y - y).abs() < 1e-7;
+                let arc = matches!(
+                    e.shape(),
+                    scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Circle(_),
+                        ..
+                    }
+                );
+                (arc && low(p) && low(q)) || (up(p) && up(q))
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let b = round(&both, edges, 0.5, cx);
+
+        let stock_face = flat(&b, Vec3::Z, 9.5);
+        let on_post = |b: &Brep| {
+            [
+                shifted(b, flat(b, Vec3::X, -3.), Vec3::X * -0.2),
+                shifted(b, flat(b, Vec3::Z, -15.5), Vec3::Z * -0.4),
+            ]
+        };
+        let by = Motion::Offset(mm(0.7));
+        let want = stock_moved + post_moved;
+
+        let first = direct::replace_faces(&b, &on_post(&b), cx).unwrap();
+        let [face] = first.changes.faces.kept(stock_face)[..] else {
+            panic!("the stock's face")
+        };
+        let last = direct::move_faces(&first.body, &[face], by, cx).unwrap();
+        let v = valid(&last.body, cx);
+        assert!((v - want).abs() < 1e-6, "post first: {v} {want}");
+
+        let first = direct::move_faces(&b, &[stock_face], by, cx).unwrap().body;
+        let last = direct::replace_faces(&first, &on_post(&first), cx).unwrap();
+        let v = valid(&last.body, cx);
+        assert!((v - want).abs() < 1e-6, "stock first: {v} {want}");
+    });
+}
+
+/// A flat through the axis, or past it, meets the wall at a sharp angle: the upright round then
+/// runs up to the cap and the rim round ends on it, the other way about from a flat further out.
+/// Both follow the cap, to the volumes worked out as above. The flat's own move, alone or with
+/// the cap, is refused by name: neither round is moved as an ordinary face. A flat that starts
+/// further out may move to the axis.
+#[test]
+fn a_flat_through_the_axis_lets_the_cap_take_both_rounds_and_is_not_moved_itself() {
+    // (flat, radius, cap up, volume)
+    let cases = [
+        (0., 1., -0.2, 3_181.762_942_893),
+        (0., 1., 0.7, 3_352.597_923_952),
+        (0., 0.3, 0.14, 3_256.730_967_185),
+        (-3., 0.3, -0.14, 2_104.530_026_223),
+        (-3., 1., 0.2, 2_134.056_990_728),
+    ];
+    // (flat, radius, flat out, cap up)
+    let refused = [
+        (0., 1., 0.2, 0.),
+        (0., 1., -0.2, 0.2),
+        (-3., 0.3, 0.2, -0.2),
+        (0., 0.3, 3., 0.),
+    ];
+    let rounded = |d: f64, radius: f64, cx: &mut Cx<'_>| {
+        let at = [11., 17., d];
+        let sharp = post(at, 1., cx);
+        round(&sharp, rim_and_side(&sharp, at), radius, cx)
+    };
+    modes(|cx| {
+        for (d, radius, up, volume) in cases {
+            let b = rounded(d, radius, cx);
+            let cap = flat(&b, Vec3::Z, 17.);
+            let to = shifted(&b, cap, Vec3::Z * up);
+            let done = direct::replace_faces(&b, &[to], cx).unwrap();
+            let v = valid(&done.body, cx);
+            assert!((v - volume).abs() < 1e-6, "{d} {radius} {up}: {v} {volume}");
+            for f in b.faces() {
+                assert_eq!(done.changes.faces.kept(f.id()).len(), 1);
+            }
+            no_tool(&done.changes);
+        }
+        for (d, radius, out, up) in refused {
+            let b = rounded(d, radius, cx);
+            let mut with = vec![shifted(&b, flat(&b, Vec3::X, -d), Vec3::X * -out)];
+            if up != 0. {
+                with.push(shifted(&b, flat(&b, Vec3::Z, 17.), Vec3::Z * up));
+            }
+            let e = direct::replace_faces(&b, &with, cx).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    scx_offset::OffsetError::Unsupported(scx_offset::OffsetUnsupported::Blend {
+                        why: scx_offset::BlendWhy::Chain,
+                        ..
+                    })
+                ),
+                "{d} {radius} {out} {up}: {e:?}"
+            );
+        }
+        let b = rounded(3., 1., cx);
+        let with = [
+            shifted(&b, flat(&b, Vec3::X, -3.), Vec3::X * 3.),
+            shifted(&b, flat(&b, Vec3::Z, 17.), Vec3::Z * 0.2),
+        ];
+        let done = direct::replace_faces(&b, &with, cx).unwrap();
+        let v = valid(&done.body, cx);
+        assert!((v - 3_257.689_601_141).abs() < 1e-6, "onto the axis: {v}");
+    });
+}

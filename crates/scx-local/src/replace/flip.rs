@@ -110,10 +110,12 @@ pub(super) fn plane(s: &Surface) -> Option<(Point3, Vec3)> {
 }
 
 impl Work<'_, '_> {
-    /// The squeezes and flips of the changed edges, `vertices` their ends' new places
+    /// The squeezes and flips of the touched edges, or of the changed ones alone
+    /// ([`Work::passing`]), `vertices` their ends' new places
     /// (module docs). A flip's ends are moved to `p` and `q` in `vertices`.
     pub(super) fn reshape(
         &self,
+        touched: &BTreeSet<EdgeId>,
         changed: &BTreeSet<EdgeId>,
         vertices: &mut BTreeMap<VertexId, Point3>,
         fixed: &BTreeSet<VertexId>,
@@ -121,7 +123,7 @@ impl Work<'_, '_> {
         let body = self.body;
         let mut out = Reshape::default();
         let mut flips: Vec<Flip> = Vec::new();
-        for &e in changed {
+        for &e in if self.passing { touched } else { changed } {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             let [v0, v1] = edge.geometry().ends;
             // An end another change places (a split or a step) is decided there.
@@ -131,13 +133,57 @@ impl Work<'_, '_> {
             let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                 continue;
             };
-            let (Some(&p0), Some(&p1)) = (vertices.get(&v0), vertices.get(&v1)) else {
+            // On a fixed line one end can pass the other even
+            // when only one transverse plane moves. The far end
+            // then has no entry in the vertex plan.
+            let (p0, p1, far) = match (vertices.get(&v0), vertices.get(&v1)) {
+                (Some(&p), Some(&q)) => (p, q, None),
+                (Some(&p), None) if matches!(curve, Curve::Line(_)) => {
+                    (p, edge.end().point(), Some(edge.end()))
+                }
+                (None, Some(&q)) if matches!(curve, Curve::Line(_)) => {
+                    (edge.start().point(), q, Some(edge.start()))
+                }
+                _ => continue,
+            };
+            // Only collisions need the incidence and support checks.
+            let run = curve.point(interval.max()) - curve.point(interval.min());
+            let length = run.length();
+            if length <= self.tol {
+                continue;
+            }
+            let closed = p0.distance(p1) <= self.tol;
+            let crossed = (p1 - p0).dot(run) / length < -self.tol;
+            if !closed && !crossed {
+                continue;
+            }
+            // The additional corner lies outside the original
+            // trimming set. Admit only an ordinary planar corner
+            // whose two other straight runs can be retrimmed.
+            if let Some(v) = far
+                && (changed.contains(&e)
+                    || v.edges().count() != 3
+                    || !v.edges().all(|rail| {
+                        matches!(
+                            rail.shape(),
+                            EdgeShape::Curve {
+                                curve: Curve::Line(_),
+                                ..
+                            }
+                        ) && rail.fins().len() == 2
+                            && rail.fins().all(|fin| {
+                                body.face(fin.face)
+                                    .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+                            })
+                    }))
+            {
+                continue;
+            }
+            let mut fins = edge.fins();
+            let (Some(first), Some(second), None) = (fins.next(), fins.next(), fins.next()) else {
                 continue;
             };
-            let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-            let [w, a] = fins[..] else {
-                continue;
-            };
+            let [w, a] = [first.face, second.face];
             if w == a {
                 continue;
             }
@@ -145,50 +191,77 @@ impl Work<'_, '_> {
             else {
                 continue;
             };
-            // Each face of the edge must keep three edges or more: a face that closes to
-            // nothing with it is the pin's `remove_closed_faces`, not built here.
-            if fins.iter().any(|&f| {
-                body.face(f)
-                    .is_none_or(|x| x.loops().count() != 1 || x.uses().count() < 4)
-            }) {
+            // A stationary section may wrap through a seam. Only
+            // a straight run is ordered by its chord.
+            if !changed.contains(&e) && !matches!(curve, Curve::Line(_)) {
                 continue;
             }
-            let run = curve.point(interval.max()) - curve.point(interval.min());
-            // An edge already within tolerance of a point was not closed by the change.
-            if run.length() <= self.tol {
-                continue;
-            }
-            let along = (p1 - p0).dot(run) / run.length();
-            if p0.distance(p1) <= self.tol {
+            if closed {
                 out.squeezed.push((e, v0, v1));
-            } else if along < -self.tol
-                && let Some(flip) = self.flip(body, e, [v0, v1], [w, a], [pw, pa], [p0, p1])?
-            {
+            } else if let Some(flip) = self.flip(body, e, [v0, v1], [w, a], [pw, pa], [p0, p1])? {
                 flips.push(flip);
             }
         }
-        // A face left with fewer than three edges by its squeezes closes to nothing: that is
-        // the pin's `remove_closed_faces`, not built here, so its edges stay as they are.
-        let mut lost: BTreeMap<FaceId, usize> = BTreeMap::new();
-        for &(e, _, _) in &out.squeezed {
-            for f in body.edge(e).into_iter().flat_map(scx_brep::Edge::fins) {
-                *lost.entry(f.face).or_default() += 1;
+        // An unchanged edge is judged above by where its ends would go of themselves. Where a
+        // changed edge flips at one of them, the flip places that end instead (`p` or `q`), so
+        // the edge has not met or passed its far end there: the flip alone is the event.
+        let placed: BTreeSet<VertexId> = flips
+            .iter()
+            .filter(|f| changed.contains(&f.edge))
+            .flat_map(|f| f.ends)
+            .collect();
+        let own = |e: &EdgeId, ends: [VertexId; 2]| {
+            changed.contains(e) || !ends.iter().any(|v| placed.contains(v))
+        };
+        flips.retain(|f| own(&f.edge, f.ends));
+        out.squeezed.retain(|s| own(&s.0, [s.1, s.2]));
+        // A short loop cannot borrow edges from another loop of
+        // the same face. Charge all disappearing edges to the
+        // actual contour before accepting any of its changes.
+        let mut lost = BTreeMap::<FaceId, BTreeSet<EdgeId>>::new();
+        for e in out
+            .squeezed
+            .iter()
+            .map(|s| s.0)
+            .chain(flips.iter().map(|f| f.edge))
+        {
+            for fin in body.edge(e).into_iter().flat_map(scx_brep::Edge::fins) {
+                lost.entry(fin.face).or_default().insert(e);
             }
         }
-        out.squeezed.retain(|&(e, _, _)| {
-            body.edge(e).is_some_and(|x| {
-                x.fins().all(|f| {
-                    body.face(f.face).is_some_and(|face| {
-                        face.uses().count() >= 3 + lost.get(&f.face).copied().unwrap_or(0)
-                    })
-                })
-            })
-        });
+        let mut blocked = BTreeSet::new();
+        for (f, removed) in lost {
+            let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+            for lp in face.loops() {
+                if lp.len() >= 3 + removed.len() {
+                    continue;
+                }
+                let losses = || {
+                    lp.uses()
+                        .map(|u| u.edge().id())
+                        .filter(|id| removed.contains(id))
+                };
+                if lp.len() < 3 + losses().count() {
+                    blocked.extend(losses());
+                }
+            }
+        }
+        out.squeezed.retain(|s| !blocked.contains(&s.0));
+        flips.retain(|f| !blocked.contains(&f.edge));
         // Only a retained squeeze can fold its rails. Opposite short
         // sides of a narrow wall can both be candidates and both stay:
         // the section test then decides each span at the body zone.
+        let mut stationary = BTreeSet::new();
         for &(e, v0, v1) in &out.squeezed {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+            // Add a stationary endpoint only once the squeeze is
+            // retained. Its other incident edges are retrimmed too.
+            for v in [v0, v1] {
+                if let std::collections::btree_map::Entry::Vacant(slot) = vertices.entry(v) {
+                    stationary.insert(v);
+                    slot.insert(body.vertex(v).ok_or_else(|| absent(v.into()))?.point());
+                }
+            }
             let p0 = *vertices.get(&v0).ok_or_else(|| absent(v0.into()))?;
             let p1 = *vertices.get(&v1).ok_or_else(|| absent(v1.into()))?;
             // Two parallel rails running in the same direction from
@@ -245,17 +318,22 @@ impl Work<'_, '_> {
             }
             v
         };
-        // The vertex the edges close onto stays where it is: of two ends, the one more
-        // squeezes share (a corner two short edges run into keeps its place, each far end
-        // merging into it), else the first as for a lone squeeze.
+        // Keep a stationary corner exactly on its original supports,
+        // even if the moving end is within tolerance. Otherwise prefer
+        // the corner shared by more squeezes, then the first end.
         let mut shared: BTreeMap<VertexId, usize> = BTreeMap::new();
         for v in out.squeezed.iter().flat_map(|s| [s.1, s.2]) {
             *shared.entry(v).or_default() += 1;
         }
-        let count = |v: VertexId| shared.get(&v).copied().unwrap_or(0);
+        let priority = |v: VertexId| {
+            (
+                stationary.contains(&v),
+                shared.get(&v).copied().unwrap_or(0),
+            )
+        };
         for s in &mut out.squeezed {
             let (mut keep, mut gone) = (root(&into, s.1), root(&into, s.2));
-            if count(gone) > count(keep) {
+            if priority(gone) > priority(keep) {
                 (keep, gone) = (gone, keep);
             }
             if keep != gone {

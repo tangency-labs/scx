@@ -250,3 +250,65 @@ fn a_whole_circle_touching_the_axis_sweeps_one_torus_whatever_its_seam() {
         );
     }
 }
+
+/// Truth row (PF7171): a spindle, the arc from (0, -10) through (3, 0) to (0, 10) turned about
+/// the line between its ends, is meshed whole under the display angle, its edges with it. Its
+/// wall is a revolution held with a fitted net, so its two tips are the wall's own poles; they
+/// were not read there, no box beside a tip had a bound on the normal's turn, and the wall was
+/// refused ("no curvature bound for a procedural surface face"). Volume: two of the arc's
+/// halves, `2 pi (r^2 h - h^3 / 3 - d (h sqrt(r^2 - h^2) + r^2 asin(h / r)) + d^2 h)`.
+#[test]
+fn a_wall_that_closes_on_its_axis_at_both_ends_is_meshed_under_the_angle() {
+    let p = Point2::new;
+    // the circle through the three points: its centre on the far side of the axis
+    let (d, h) = (91.0 / 6.0, 10.0);
+    let r = d + 3.0;
+    let segs = vec![
+        Segment::arc(p(-d, 0.0), p(0.0, -h), p(0.0, h), Sense::Forward),
+        Segment::line(p(0.0, h), p(0.0, -h)),
+    ];
+    let region = Region::new(segs, vec![], Document::default().resolution()).unwrap();
+    let doc = Document::default();
+    let body = revolve(&region, &frame(), Turn::Full, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let root = (r * r - h * h).sqrt();
+    let half = r * r * h - h * h * h / 3.0 - d * (h * root + r * r * (h / r).asin()) + d * d * h;
+    let truth = TAU * half;
+    assert!((volume(&body) - truth).abs() <= 1e-8 * truth);
+    let size = scx_tess::extent(&body);
+    let angle = scx_tess::MeshTolerance::display_of(size).angle.unwrap();
+    // the display's spec, and each edge alone under a chord and the angle with no floor under it
+    // (how an application lists a body's edges)
+    let mut bad = Vec::new();
+    for chord in [size * 1e-3, 1e-3, 1e-4] {
+        let spec = scx_tess::TessSpec::new(Length::from_mm(chord), body.resolution())
+            .unwrap()
+            .with_angle(angle)
+            .unwrap();
+        for e in body.edges() {
+            let got = scx_tess::sample_edge(e, &spec, &mut Budget::unlimited(), &Stop::new());
+            if let Err(x) = got {
+                bad.push(format!("edge {chord} {x}"));
+            }
+        }
+        match scx_tess::plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()) {
+            Ok((_, st)) if st.unmeshed.is_empty() => {}
+            Ok((_, st)) => bad.push(format!("mesh {chord} {:?}", st.unmeshed)),
+            Err(x) => bad.push(format!("mesh {chord} {x}")),
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+    let spec = scx_tess::MeshTolerance::display_of(size)
+        .spec(size, body.resolution())
+        .unwrap();
+    let (mesh, stats) =
+        scx_tess::plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
+    let mesh = scx_testkit::mesh::Mesh {
+        vertices: mesh.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
+        triangles: mesh.triangles,
+    };
+    let bad = scx_testkit::mesh::violations(&mesh, scx_testkit::mesh::Limits::default());
+    assert!(bad.is_empty(), "{bad:?}");
+}

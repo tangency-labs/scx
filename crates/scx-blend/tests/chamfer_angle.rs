@@ -478,14 +478,13 @@ fn a_chamfer_of_a_rim_through_a_sphere_s_poles_is_measured_along_the_sphere() {
     }
 }
 
-/// The pin's `a_chamfer_whose_faces_turn_tangent_at_its_ends_builds`: two pipes of radius 10
-/// crossing square (about z and about x, 40 long, joined) meet in the ellipses in the planes
-/// `z = x` and `z = -x`, which cross at `(0, ±10, 0)`, where the wedge closes to nothing. The
-/// pipes share no turn or slide, so the chamfer of the concave edges in `z = x`, `x > 0`, is
-/// measured on the straight section; it builds, and what it adds goes as the square of the
-/// size: `(2 / 3) r rho²` for each half ellipse, `rho` in proportion to the size.
-#[test]
-fn a_chamfer_whose_faces_turn_tangent_at_its_ends_builds() {
+/// The held chamfer's added volume against its quadrature, relative: its run is sampled
+/// (`Owed::ChamferAlong`) and its nets fitted, as `held_every_station`'s rims (1.9e-5 over on
+/// the slanted rim); 1.1e-5 under here at 0.5 (3.3132742).
+const TAPER_REL: f64 = 2e-5;
+
+/// Two pipes of radius 10 crossing square, about z and about x, 40 long, joined.
+fn crossing_pipes() -> Brep {
     let r = 10.0;
     let doc = Document::default();
     let z_pipe = cylinder(
@@ -505,22 +504,59 @@ fn a_chamfer_whose_faces_turn_tangent_at_its_ends_builds() {
     let x_pipe = cylinder(&along_x, mm(r), mm(40.0), &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
-    let body = op(&z_pipe, &x_pipe, BooleanOp::Union);
+    op(&z_pipe, &x_pipe, BooleanOp::Union)
+}
+
+/// The pin's `a_chamfer_whose_faces_turn_tangent_at_its_ends_builds`: two pipes of radius 10
+/// crossing square (about z and about x, 40 long, joined) meet in the ellipses in the planes
+/// `z = x` and `z = -x`, which cross at `(0, ±10, 0)`, where the wedge closes to nothing. The
+/// chamfer of the concave edges in `z = x`, `x > 0` (row PF5703, Brett's ruling D75) holds its
+/// distance along each pipe's section square to the edge (D59/D70), limited by the wedge where
+/// the pipes turn tangent, closing at `(0, ±10, 0)`. Locally the elbow's inner half
+/// (`elbow_halves`, mirrored in `z`): what it adds is that half's, by quadrature independent of
+/// the kernel (`elbow_halves::TAPERED_HALF` for the method; 400 and 800 steps a
+/// section agree to 1.2e-7 at 0.5). The pin keeps the offsets read at the middle, whose added
+/// volume goes as the square of the size; the taper starts nearer the middle the larger the
+/// size (at `phi` 1.5354, 1.5001, 1.4298 of the edge's angle from its middle for 0.5, 1, 2).
+#[test]
+fn a_chamfer_whose_faces_turn_tangent_at_its_ends_builds() {
+    let body = crossing_pipes();
     let before = vol(&body);
     let edges = edges(&body, |q| (q.x - q.z).abs() < 1e-9 && q.x > -1e-9);
     assert!(!edges.is_empty());
-    let added: Vec<(f64, f64)> = [0.5, 1.0, 2.0]
-        .into_iter()
-        .map(|d| (d, vol(&built(&body, &equal(edges.clone(), d))) - before))
-        .collect();
-    let (d0, v0) = added[0];
-    assert!(v0 > 0.0, "{added:?}");
-    // each added volume is the difference of two volumes integrated to 1e-12 of the body's,
-    // so it is good to 2e-12 of the body's on top of the pin's 1e-9 of itself
-    for &(d, v) in &added[1..] {
-        let want = v0 * (d / d0) * (d / d0);
-        let slack = 1e-9 * want + 2e-12 * before * (1.0 + (d / d0) * (d / d0));
-        assert!((v - want).abs() <= slack, "{d}: {v} against {want}");
+    for (d, want) in [(0.5, 3.313_311_6), (1.0, 13.175_069_1), (2.0, 52.098_135_0)] {
+        let v = vol(&built(&body, &equal(edges.clone(), d))) - before;
+        assert!(
+            (v - want).abs() <= TAPER_REL * want,
+            "{d}: {v} against {want}"
+        );
+    }
+}
+
+/// The same chamfer asked of the edge's half on one side of the pipe's seam (row `PF1992`): it
+/// runs on over the seam into the other half, whose far end is tangent too, so it is cut where it
+/// starts to narrow there as well and neither half keeps the crease inside a face. It is the
+/// chamfer of both halves, by the same quadrature.
+#[test]
+fn a_chamfer_that_runs_on_into_a_tangent_end_keeps_no_crease_in_a_face() {
+    let body = crossing_pipes();
+    let before = vol(&body);
+    let half = edges(&body, |q| {
+        (q.x - q.z).abs() < 1e-9 && q.x > -1e-9 && q.y > -1e-9
+    });
+    assert_eq!(half.len(), 1, "the seam at y = 0 cuts the edge in two");
+    for (d, want) in [(0.5, 3.313_311_6), (2.0, 52.098_135_0)] {
+        let made = built(&body, &equal(half.clone(), d));
+        let v = vol(&made) - before;
+        assert!(
+            (v - want).abs() <= TAPER_REL * want,
+            "{d}: {v} against {want}"
+        );
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{d}: {:?}", found.list);
     }
 }
 

@@ -3,21 +3,23 @@
 //! way over most of its length, or later. The sections of the second kind are those of eight
 //! lofts in solidcore's conformance suite, which solidcore builds too (PF964).
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use core::f64::consts::PI;
+use core::f64::consts::{PI, TAU};
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Finding, Scope, Undecided, check};
-use scx_make::MakeError;
+use scx_curve::{Circle, Curve};
 use scx_make::loft::{
-    Guides, Leave, Loft, LoftEnd, LoftError, LoftRefusal, RailNode, Section, Wire, loft,
-    loft_guided,
+    Crossed, Guides, Leave, Loft, LoftEnd, LoftError, LoftRefusal, RailNode, Section, Wire, loft,
+    loft_capped, loft_guided,
 };
+use scx_make::{MakeError, PatchSide};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
@@ -438,6 +440,23 @@ impl Drawn {
         loft(&self.sections(), &Loft::new(), &mut plain.cx(&doc)).unwrap_err()
     }
 
+    /// `loft_capped` through the same circles.
+    fn capped(&self) -> Result<Brep, MakeError> {
+        let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+        let at = Point3::from_array(self.origin);
+        let frame = Frame::new(at, v(self.z), v(self.x)).unwrap();
+        let one = |&[h, x, y, r]: &[f64; 4]| {
+            let at = frame.to_world(Point3::new(x, y, h));
+            let frame = Frame::new(at, v(self.z), v(self.x)).unwrap();
+            let c = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            let round = Extent1d::new(0.0, TAU).unwrap();
+            vec![PatchSide::new(Curve::Circle(c), round)]
+        };
+        let sections: Vec<Vec<PatchSide>> = self.circles.iter().map(one).collect();
+        let (mut plain, doc) = (PlainCx::new(), Document::default());
+        loft_capped(&sections, 3, &mut plain.cx(&doc)).map(|m| m.body)
+    }
+
     fn sections(&self) -> Vec<Section> {
         let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
         let one = |&[h, x, y, r]: &[f64; 4]| {
@@ -608,13 +627,26 @@ fn a_loft_that_goes_back_inside_itself_is_sound() {
     assert!(found(&b).is_empty());
 }
 
-/// Built with solidcore's volume, and no good solid: between the last two circles, of radius 1.54
-/// and 2.89, the wall's radius runs down through 0 to -1.52 and back up. So it is drawn to a point
-/// at v = 0.6274 and at 0.9197, and is inside out between them. The full check does not call it clean
-/// (row `PF7027`); that the wall passes through itself is not found yet (row `PF7188`).
+/// No good solid: between the last two circles, of radius 1.54 and 2.89, the wall's radius runs down
+/// through 0 to -1.52 and back up. So it is drawn to a point at v = 0.6274 and at 0.9197, with a
+/// lobe between that no section asks for: refused by name, at the first of the two (row `PF7644`).
+///
+/// `loft_capped` through the same circles refuses it by the same name (row `PF7906`). Asked for with
+/// folds it is built, with solidcore's volume, and the full check does not call that body clean
+/// (row `PF7027`).
 #[test]
 fn a_loft_whose_wall_is_drawn_to_a_point_twice_is_not_called_clean() {
-    let b = HOLLOW_B.body();
+    for refused in [HOLLOW_B.refused(), HOLLOW_B.capped().unwrap_err()] {
+        match refused {
+            MakeError::Loft(LoftError::Refused(LoftRefusal::WallsCross {
+                at: [_, v],
+                how: Crossed::Centre,
+            })) => assert!((v - 0.6274).abs() < 1e-4, "{v}"),
+            e => panic!("{e:?}"),
+        }
+    }
+    let folds = (1..=5).map(|k| k..5).collect();
+    let b = made(&HOLLOW_B.sections(), &Loft::new().with_folds(folds));
     near(vol(&b), 174.43143140125875);
     let mut walls = b
         .faces()

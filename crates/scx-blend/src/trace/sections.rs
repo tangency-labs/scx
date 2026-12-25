@@ -31,13 +31,14 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, FeetNear, Station, Support};
+use scx_surface::blend::{Blend, FeetNear, Size as DefSize, Station, Support};
 
-use super::neighbour::{side_across, smooth_neighbours, smooth_seams};
-use super::{Run, Tracer, placeholder};
+use super::neighbour::{led_across, side_across, smooth_neighbours, smooth_seams};
+use super::{Run, TraceEnd, Tracer, placeholder};
 use crate::TraceError;
 use crate::chain::{accuracy, curve_of};
 
@@ -89,6 +90,61 @@ const SEAM_STEPS: usize = 40;
 pub(crate) fn span(run: &Run) -> [f64; 2] {
     let rails = run.rails();
     [rails[0][0].min(rails[1][0]), rails[0][1].max(rails[1][1])]
+}
+
+/// [`span`], run on to the link's end where the run stops short of its join. Row `PF1992`: a
+/// run led over a seam from its edge's own face ends for both rails where its foot comes back
+/// over that seam, since the led support has no section past it; the link goes on there on the
+/// face the lead came from ([`Rolling::back_over`]), to the end vertex the run's other rail is
+/// joined at; at an open end, on past the vertex as any run's sheet goes (the chain beside a
+/// window: the slope link's foot stands on the round for 1.21 of its 2.05 and on the slope for
+/// the rest, and the sheet ended where it rolls back).
+///
+/// # Errors
+///
+/// Those of reading the link's edge.
+pub(crate) fn reach(body: &Brep, run: &Run) -> Result<[f64; 2], TraceError> {
+    let mut out = span(run);
+    if run.blend().supports().iter().all(|s| s.leads().is_empty()) {
+        return Ok(out);
+    }
+    let (_, over) = curve_of(body, run.sole())?;
+    let Some(ends) = body.edge(run.sole()).map(scx_brep::Edge::ends) else {
+        return Ok(out);
+    };
+    for (i, (end, slot)) in ends.into_iter().zip(out.iter_mut()).enumerate() {
+        let at = run.ends().map(|e| pick(e, i == 0));
+        let joined = at
+            .iter()
+            .any(|e| matches!(e, TraceEnd::Join { vertex } if *vertex == end));
+        let left = at.iter().any(|e| matches!(e, TraceEnd::Boundary { .. }));
+        let t = pick(over, i == 0);
+        if joined && left {
+            *slot = if i == 0 { slot.min(t) } else { slot.max(t) };
+        } else if left_neighbour(body, run, i) {
+            // an open end: past it as far as the run may go, by at most half its edge
+            let [a, b] = over;
+            let half = 0.5 * (b - a);
+            let [lo, hi] = run.reach();
+            *slot = if i == 0 {
+                slot.min(lo.max(t - half).min(t))
+            } else {
+                slot.max(hi.min(t + half).max(t))
+            };
+        }
+    }
+    Ok(out)
+}
+
+/// Whether at `end` of `run` a rail leaves a face that is not its edge's own: the smooth
+/// neighbour the run lay on there, from which it rolls back.
+fn left_neighbour(body: &Brep, run: &Run, end: usize) -> bool {
+    body.edge(run.sole()).is_some_and(|edge| {
+        run.faces().iter().zip(run.ends()).any(|(f, ends)| {
+            matches!(pick(ends, end == 0), TraceEnd::Boundary { .. })
+                && edge.fins().all(|fin| fin.face != *f)
+        })
+    })
 }
 
 /// The sections of `run` at the parameters `ts` (ascending, within [`span`]), each solved
@@ -180,7 +236,7 @@ pub(crate) fn pieces(
     if swaps.len() != swapped {
         return Ok(None);
     }
-    let [lo, hi] = span(run);
+    let [lo, hi] = reach(body, run)?;
     let (mut up, mut down): (Vec<Swapped>, Vec<Swapped>) = swaps.into_iter().partition(|s| s.up);
     up.sort_by(|a, b| a.at.0.total_cmp(&b.at.0));
     down.sort_by(|a, b| b.at.0.total_cmp(&a.at.0));
@@ -262,6 +318,8 @@ fn marched(
         };
         let mut seed = first.uv();
         let mut last = start;
+        // the last section that solved, for a led foot's way back
+        let mut was = first;
         let order: Vec<f64> = if into_out {
             part.to_vec()
         } else {
@@ -282,9 +340,22 @@ fn marched(
                     feet: n.feet,
                 }
             } else {
-                let s = r.blend.station_from(t, seed).map_err(station_err)?;
+                let before = r.faces;
                 let (faces, blend) = (r.faces, seams.is_some().then(|| r.blend.clone()));
-                let s = r.on_faces(t, s, tol, budget, stop)?;
+                let (s, back) = match r.blend.station_from(t, seed) {
+                    Ok(s) => (r.on_faces(t, s, tol, budget, stop)?, false),
+                    Err(cause) => match r.back_over(t, &was, tol, budget, stop)? {
+                        Some(s) => (s, true),
+                        None => return Err(station_err(cause)),
+                    },
+                };
+                // the seam's section is solved on the support that has sections on both sides
+                // of it: the one left, or, for a led foot's way back, the one come back to
+                let (faces, blend) = if back {
+                    (r.faces, blend.map(|_| r.blend.clone()))
+                } else {
+                    (faces, blend)
+                };
                 let crossed = r.seams.take();
                 if crossed.is_some() {
                     *swapped += 1;
@@ -293,7 +364,7 @@ fn marched(
                     (seams.as_deref_mut(), blend, crossed)
                     && let Some(first) = [true, false]
                         .into_iter()
-                        .find(|&f| pick(faces, f) != pick(r.faces, f))
+                        .find(|&f| pick(before, f) != pick(r.faces, f))
                     && let Some(found) = crossing(
                         body,
                         &blend,
@@ -302,7 +373,7 @@ fn marched(
                             first,
                             face: pick(faces, first),
                             between: [last, t],
-                            seed,
+                            seed: if back { s.uv() } else { seed },
                         },
                         tol,
                         budget,
@@ -317,6 +388,7 @@ fn marched(
                     });
                 }
                 seed = s.uv();
+                was = s;
                 Chord {
                     centre: s.centre(),
                     feet: s.feet(),
@@ -396,6 +468,31 @@ impl Rolling<'_> {
         Ok(s)
     }
 
+    /// The station at `t` on the face a led foot comes back to: past the station where a foot
+    /// led over a seam comes back over it, its own support has no section, and the face the
+    /// lead came from has. `s` is the last section that solved. `None` where neither support
+    /// is led, or no neighbour of a led one has the foot.
+    fn back_over(
+        &mut self,
+        t: f64,
+        s: &Station,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Station>, TraceError> {
+        for first in [true, false] {
+            let [a, b] = self.blend.supports();
+            let led = !(if first { a } else { b }).leads().is_empty();
+            if led
+                && !pick(self.run.past(), first)
+                && let Some(found) = self.swap(first, t, s, tol, budget, stop)?
+            {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+
     /// The station at `t` with the first slot's support (the second's where `first` is
     /// false) swapped for a smooth neighbour of its face whose foot lies on it; the swap is
     /// kept.
@@ -424,6 +521,8 @@ impl Rolling<'_> {
             vanish: [None, None],
             zeros: [None, None],
             runs_out: [false; 2],
+            extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
+            proved: [None, None],
             settles: false,
             past: self.run.past(),
             unrolled: [None, None],
@@ -433,7 +532,16 @@ impl Rolling<'_> {
             sampled: None,
             exits: None,
             exit_past_end: None,
+            to_crossing: [0.0; 2],
+            fold: None,
+            rim: self.run.rim(),
+            on_meeting: self.run.on_meeting,
             proofs: self.run.proofs(),
+            grown: None,
+            flat_past: [[None; 2]; 2],
+            planned: None,
+            far_edge: [None; 2],
+            free_end: false,
             creased: None,
         };
         let face = pick(self.faces, first);
@@ -456,20 +564,36 @@ impl Rolling<'_> {
             let at = inv.foot().at;
             let [u0, u1] = s.uv();
             let seeds = if first { [at, u1] } else { [u0, at] };
-            let kept = if first { b } else { a };
+            let (left, kept) = if first { (a, b) } else { (b, a) };
             let moved = Support::new(Arc::new(f.surface().clone()), side, placeholder(at)?);
-            let held = Support::new(
-                kept.shared().clone(),
-                kept.side(),
-                placeholder(pick(seeds, !first))?,
+            // row PF1992: a chamfer held from the edge measures over the face it leaves, and
+            // the side kept over the faces it was led over, as the runs' own pieces do
+            // (also where the run kept constant offsets between straight sections, which end
+            // at the seam: [`super::neighbour::Start::held`])
+            let size = self.run.held_at().map_or_else(
+                || self.blend.size().clone(),
+                |h| DefSize::Chords(h.distances.map(Length::from_mm)),
             );
+            let moved = if matches!(size, DefSize::Chords(_)) {
+                led_across(
+                    self.body,
+                    edge,
+                    left,
+                    (face, seam, onto),
+                    pick(s.uv(), first),
+                    moved,
+                )?
+            } else {
+                moved
+            };
+            let held = kept.with_rail(placeholder(pick(seeds, !first))?);
             let pair = if first { [moved, held] } else { [held, moved] };
             let own = &self.blend;
-            let Ok(blend) =
-                Blend::new(pair, own.spine().clone(), own.size().clone(), own.section())
+            let Ok(blend) = Blend::new(pair, own.spine().clone(), size.clone(), own.section())
             else {
                 continue;
             };
+            let blend = blend.narrowing_as(own);
             budget.charge(1)?;
             let Ok(next) = blend.station_from(t, seeds) else {
                 continue;
@@ -621,12 +745,20 @@ fn seam_section(
         return Ok(None);
     }
     let (mut lo, mut hi) = ((ta, ga), (tb, gb));
-    let mut seed = sa.uv();
+    // the parameter each end was solved at, and its feet: a step is solved from the nearer end,
+    // as a section far along the edge is no start for one beside the other end (row PF1992)
+    let mut from = [(ta, sa.uv()), (tb, sb.uv())];
     for _ in 0..SEAM_STEPS {
         let t = lo.0 + (hi.0 - lo.0) * lo.1 / (lo.1 - hi.1);
         if !t.is_finite() {
             return Ok(None);
         }
+        let [a, b] = from;
+        let (_, seed) = if (t - a.0).abs() <= (t - b.0).abs() {
+            a
+        } else {
+            b
+        };
         let Some((g, on, s)) = across(t, seed, budget)? else {
             return Ok(None);
         };
@@ -636,13 +768,14 @@ fn seam_section(
         if g.abs() <= SETTLED * tol {
             return Ok(None); // across the seam's line, past its end
         }
-        seed = s.uv();
         // the end kept twice is halved (Illinois), or one end could stay for good
         if g * lo.1 > 0.0 {
             lo = (t, g);
+            from = [(t, s.uv()), b];
             hi.1 *= 0.5;
         } else {
             hi = (t, g);
+            from = [a, (t, s.uv())];
             lo.1 *= 0.5;
         }
     }

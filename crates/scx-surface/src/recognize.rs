@@ -107,6 +107,7 @@ mod agree;
 mod shape;
 
 pub use agree::NormalSide;
+pub use agree::repaired::{RepairedPole, RepairedSide};
 
 pub use shape::{RevolvedShape, RuledShape, Rulings, SurfaceShape, surface_shape};
 
@@ -1642,6 +1643,49 @@ pub fn normals_oppose(
             short: side.short,
         }),
     )
+}
+
+/// The side `net` takes against the sphere `exact` once its ends over `over` that are points by rounding
+/// alone are made points ([`RepairedSide`], row `PF7505`): for a caller that replaces the net by the sphere and
+/// says it repaired it. It is no claim of `net` itself, whose [`Owed::RoundedPole`] stands. `None` where `exact`
+/// is no sphere, `net` no NURBS surface or has no such end, the stored numbers of one are not one
+/// point's products rounded, or the repaired surface is not proved to take one side over the whole of
+/// `over`. Along a periodic direction `over` is read on the net's own copy, in two boxes where it runs
+/// across the cut; past the end of a bounded one there is no repair. Leaf query: one unit of `budget` per
+/// piece, `stop` polled.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop`
+/// is set.
+pub fn repaired_side(
+    exact: &Surface,
+    net: &Surface,
+    over: &Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RepairedSide>, SurfaceError> {
+    let (Surface::Sphere(_), Surface::Nurbs(n), Some(f)) =
+        (exact, net, agree::Forward::natural(exact))
+    else {
+        return Ok(None);
+    };
+    let mut all: Option<RepairedSide> = None;
+    for w in on_own_copy(n, over) {
+        let Some(part) = agree::repaired::side(net, &w, f, budget, stop)? else {
+            return Ok(None);
+        };
+        all = match all {
+            None => Some(part),
+            // one side, and the same ends, on both sides of the cut
+            Some(a) if a.opposed == part.opposed && a.poles == part.poles => Some(RepairedSide {
+                by: Length::from_mm(a.by.mm().max(part.by.mm())),
+                ..a
+            }),
+            Some(_) => return Ok(None),
+        };
+    }
+    Ok(all)
 }
 
 /// The boxes of `n`'s own copy that hold its points over `over`: along a periodic direction a box

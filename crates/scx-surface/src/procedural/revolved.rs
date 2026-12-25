@@ -92,7 +92,7 @@
 //! on the generatrix's side. A further crossing beyond the walk stays a
 //! [`RevolvedError::CrossesAxis`] (the pin, with several stretches on that side, cuts nothing).
 //!
-//! Undecided after [`MAX_PIECES`] pieces is [`RevolvedError::Undecided`]. As for every local
+//! Undecided after that many halvings ([`MAX_PIECES`]) is [`RevolvedError::Undecided`]. As for every local
 //! offset check, two far parts of the offset meeting are not decided here.
 //!
 //! **A collapse everywhere** ([`collapses_everywhere`], the pin's `SurfOfRevolution`
@@ -101,7 +101,7 @@
 //! the mirror of the regularity check: `λ < 0` enclosed on every piece, with `d` widened by
 //! the tolerance (`|d| + tol` past every radius of curvature on the offset's side, the pin's
 //! `rho - along < tol`). Any piece proved `λ > 0`, a point of it at `λ >= 0`, or a piece
-//! undecided within [`MAX_PIECES`], is no such collapse. It replaces the pin's Bernstein
+//! undecided within them ([`MAX_PIECES`]), is no such collapse. It replaces the pin's Bernstein
 //! certificate (`nurbs::certificate::meridian_collapse` and its pieces), which proves the
 //! same sign on the generator's control polygon for one circular arc only: the enclosure
 //! holds for any generator.
@@ -150,9 +150,17 @@ use super::dual::D1;
 use super::{Definition, FRAC_1_SQRT_2, Procedural, ProceduralError, Profile, Revolution};
 use crate::{SideMargins, Surface, Torus, extend_by_side_margins};
 
-/// The pieces the regularity checks bisect the generator's range into before the offset is
-/// [`RevolvedError::Undecided`].
+/// The halvings the regularity checks may make, past one for each piece between the generator's
+/// own breaks, before the offset is [`RevolvedError::Undecided`] ([`most_halvings`]).
 pub const MAX_PIECES: usize = 1 << 12;
+
+/// The halvings a check that starts from `first` pieces may make in all: a pool of `first` and
+/// [`MAX_PIECES`] more, which any piece may draw on more than once. A wall's piece takes one, its
+/// radius over the whole of it enclosed only to between 0 and twice itself, so a wall of any
+/// number of spans is decided.
+const fn most_halvings(first: usize) -> usize {
+    first.saturating_add(MAX_PIECES)
+}
 
 /// How far, as a fraction of the generator's size, a control point may stand off the
 /// half-plane, and an end off the axis to be a pole.
@@ -247,7 +255,7 @@ pub enum RevolvedError {
         /// The middle of the piece where it was found.
         at: f64,
     },
-    /// The checks were not decided within [`MAX_PIECES`] pieces. `Exhausted`.
+    /// The checks were not decided within their halvings ([`MAX_PIECES`]). `Exhausted`.
     Undecided {
         /// The middle of the first piece left undecided.
         at: f64,
@@ -963,7 +971,7 @@ impl<'a> Meridian<'a> {
         if !high {
             stack.reverse();
         }
-        let mut pieces = stack.len();
+        let (most, mut pieces) = (most_halvings(stack.len()), 0);
         // `ρ~` rises leaving the apex over every piece the walk passes.
         let (near, far) = loop {
             let Some((near, far)) = stack.pop() else {
@@ -978,7 +986,7 @@ impl<'a> Meridian<'a> {
                 }
                 continue;
             }
-            if pieces >= MAX_PIECES || !(a < mid && mid < b) {
+            if pieces >= most || !(a < mid && mid < b) {
                 return Err(RevolvedError::Undecided { at: mid });
             }
             pieces += 1;
@@ -1185,7 +1193,7 @@ impl<'a> Meridian<'a> {
     /// widened by `tol`, passes every centre of curvature.
     fn regular(&self, tol: f64, budget: &mut Budget, stop: &Stop) -> Result<(), RevolvedError> {
         let mut queue = self.pieces();
-        let mut pieces = queue.len();
+        let (most, mut pieces) = (most_halvings(queue.len()), 0);
         while let Some((a, b)) = queue.pop_front() {
             stop.check().map_err(|_| RevolvedError::Stopped)?;
             budget.charge(1).map_err(|_| RevolvedError::Exhausted)?;
@@ -1205,7 +1213,7 @@ impl<'a> Meridian<'a> {
                 }
                 other => other?,
             }
-            if pieces >= MAX_PIECES || !(a < mid && mid < b) {
+            if pieces >= most || !(a < mid && mid < b) {
                 return Err(RevolvedError::Undecided { at: mid });
             }
             pieces += 1;
@@ -1250,7 +1258,7 @@ impl<'a> Meridian<'a> {
     /// `λ > 0`, a piece's middle has `λ >= 0`, or a piece is left undecided.
     fn everywhere(&self, budget: &mut Budget, stop: &Stop) -> Result<Option<f64>, RevolvedError> {
         let mut queue = self.pieces();
-        let mut pieces = queue.len();
+        let (most, mut pieces) = (most_halvings(queue.len()), 0);
         let mut radius = 0.0_f64;
         while let Some((a, b)) = queue.pop_front() {
             stop.check().map_err(|_| RevolvedError::Stopped)?;
@@ -1263,8 +1271,7 @@ impl<'a> Meridian<'a> {
             let mid = 0.5 * (a + b);
             let (at_mid, _, _) = self.factors(mid, (a, b));
             #[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN is no proof either
-            if lam.is_positive() || !(at_mid < 0.0) || pieces >= MAX_PIECES || !(a < mid && mid < b)
-            {
+            if lam.is_positive() || !(at_mid < 0.0) || pieces >= most || !(a < mid && mid < b) {
                 return Ok(None);
             }
             pieces += 1;
@@ -1727,6 +1734,9 @@ fn arc_centre(p0: Point3, p1: Point3, p2: Point3) -> Option<(Point3, Vec3)> {
 }
 
 mod normals;
+mod turning;
+
+pub use turning::{Turning, turning};
 
 #[cfg(test)]
 mod tests;

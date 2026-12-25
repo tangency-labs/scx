@@ -1073,3 +1073,111 @@ fn a_balls_net_crosses_a_plane_past_the_arc_they_share() {
         crossing_of(&ball_sheet(Some((open, out))), open);
     }
 }
+
+/// A patch of the cylinder of radius 5 about `z`, `turn` round it from the `x` axis and `high` up
+/// it from `z = 0`, and one of the ball of radius 1 about `(5, 0, 0)`, from 1 to 2.2 radians round
+/// its own `z` axis and from its equator to its pole: no edge shared, the ball a net, the wall one
+/// where `net` says so. A flat face in `z = 0` between their lower arcs makes them one shell.
+fn wall_and_ball(turn: [f64; 2], high: f64, net: bool) -> Brep {
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let level = |c: Point3, r: f64| {
+        let frame = Frame::new(c, Vec3::Z, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+    };
+    let ([a0, a1], [z0, z1], [t0, t1]) = (turn, [0.0, high], [1.0, 2.2]);
+
+    let on = |a: f64, z: f64| Point3::new(5.0 * fmath::cos(a), 5.0 * fmath::sin(a), z);
+    let q = [(a0, z0), (a1, z0), (a1, z1), (a0, z1)].map(|(a, z)| s.v(on(a, z)));
+    let up = |z: f64| level(Point3::new(0.0, 0.0, z), 5.0);
+    let wall = vec![
+        s.edge(up(z0), a0, a1, [q[0], q[1]]),
+        s.line(q[1], q[2]),
+        (s.edge(up(z1), a0, a1, [q[3], q[2]]).0, Sense::Reversed),
+        s.line(q[3], q[0]),
+    ];
+    let foot = wall[0].0;
+    let cylinder = Cylinder::new(
+        Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        Length::from_mm(5.0),
+        Sense::Forward,
+    );
+
+    let centre = Point3::new(5.0, 0.0, 0.0);
+    let out = |t: f64| Vec3::new(fmath::cos(t), fmath::sin(t), 0.0);
+    let (p0, p1) = (s.v(centre + out(t0)), s.v(centre + out(t1)));
+    let pole = s.v(centre + Vec3::Z);
+    let meridian = |s: &mut Sheet, t: f64, from: VertexId| {
+        let frame = Frame::new(centre, out(t).cross(Vec3::Z), out(t)).unwrap();
+        let c = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        s.edge(Curve::Circle(c), 0.0, PI / 2.0, [from, pole])
+    };
+    let mut cap = vec![s.edge(level(centre, 1.0), t0, t1, [p0, p1])];
+    cap.push(meridian(&mut s, t1, p1));
+    let tip = s.d.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [pole; 2]));
+    cap.push((tip.unwrap(), Sense::Forward));
+    cap.push((meridian(&mut s, t0, p0).0, Sense::Reversed));
+    let ball = scx_surface::Sphere::new(
+        Frame::new(centre, Vec3::Z, Vec3::X).unwrap(),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    );
+
+    let flat = vec![
+        (foot, Sense::Reversed),
+        s.line(q[0], p1),
+        (cap[0].0, Sense::Reversed),
+        s.line(p0, q[1]),
+    ];
+    let plane = Plane::new(Frame::new(Point3::new(0.0, 0.0, 0.0), -Vec3::Z, Vec3::X).unwrap());
+
+    for (surface, uses) in [
+        (Surface::Plane(plane), flat),
+        (Surface::Cylinder(cylinder.unwrap()), wall),
+        (Surface::Sphere(ball.unwrap()), cap),
+    ] {
+        let loops = s.d.exact_loops(&surface, &[uses], &doc).unwrap();
+        s.d.add_face(FaceRecord::new(surface, [shell, shell], loops))
+            .unwrap();
+    }
+    let pick =
+        |s: &Surface| matches!(s, Surface::Sphere(_)) || net && matches!(s, Surface::Cylinder(_));
+    twin(&s.d.finish(&doc).map_err(|u| u.cause).unwrap().0, pick)
+}
+
+/// Row `PF7719`: a ball's net asked as its sphere against a wall. The two surfaces meet at the
+/// height `z^2 = 1 - 50 (1 - cos a)`, `a` round the wall, a little more than a quarter turn round
+/// the ball from the `x` axis: a crossing where both patches run over it, up to the pole too, and
+/// none where either stops short of it.
+#[test]
+fn a_balls_net_crosses_a_wall_where_both_run_over_their_curve() {
+    for net in [false, true] {
+        for (turn, high) in [
+            ([0.04, 0.12], 2.0),
+            ([-0.04, 0.04], 2.0),
+            ([0.1, 0.103], 0.9),
+        ] {
+            let b = wall_and_ball(turn, high, net);
+            sound(&b);
+            let f = found(&b);
+            let [Finding::FacesCross { witness: w, .. }] = &f.list[..] else {
+                panic!("{net} {turn:?}: {:?} {:?}", f.list, f.undecided);
+            };
+            let a = fmath::atan2(w.y, w.x);
+            assert!((fmath::hypot(w.x, w.y) - 5.0).abs() < 1e-5, "{w:?}");
+            assert!(((*w - Point3::new(5.0, 0.0, 0.0)).length() - 1.0).abs() < 1e-5);
+            assert!(turn[0] < a && a < turn[1], "{w:?}");
+        }
+        for (turn, high) in [([0.04, 0.12], 0.55), ([-0.12, -0.04], 2.0)] {
+            let b = wall_and_ball(turn, high, net);
+            let f = found(&b);
+            assert!(
+                f.is_clean() && f.undecided.is_empty(),
+                "{net} {turn:?} {high:?}: {:?} {:?}",
+                f.list,
+                f.undecided
+            );
+        }
+    }
+}

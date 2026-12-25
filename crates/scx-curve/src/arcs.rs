@@ -340,6 +340,44 @@ impl Arcs {
         (cm * c - sm * s, sm * c + cm * s)
     }
 
+    /// The Taylor coefficients of `(cos phi, sin phi)` in the parameter to order `W - 1` with
+    /// the formula of `piece`, each enclosed over the range `t`: at every point of `t` the
+    /// `n`-th holds the `n`-th derivative there over `n!`.
+    ///
+    /// With `q = 1 / (1 - i tau)`, `cos psi + i sin psi = 2 q - 1` and its `n`-th coefficient
+    /// is `2 (i a)^n q^(n + 1)`, `a` the rate of `tau` ([`Self::trig`]'s recurrence without the
+    /// factorials). `q`'s parts `1 / (1 + tau^2)` and `tau / (1 + tau^2)` are read tight: the
+    /// first in `tau^2` alone, the second at the range's two ends where it is monotone
+    /// (`|tau| <= 1`; on an arc it is at most `tan(pi/8)`).
+    ///
+    /// perf: a product of two complex numbers for each order, where [`Self::cos_sin`] over a
+    /// jet's scalar divides one series by another (PF8349: that was most of what a drafted
+    /// ellipse wall's certified fit read of its generator).
+    pub fn cos_sin_taylor<const W: usize>(self, t: Ivl, piece: Piece) -> [(Ivl, Ivl); W] {
+        let one = Ivl::from(1.0);
+        let tau = self.tau(t, piece);
+        let over = |tau: Ivl| tau / (one + tau.sqr());
+        let im = if tau.lo >= -1.0 && tau.hi <= 1.0 {
+            over(Ivl::from(tau.lo)).hull(over(Ivl::from(tau.hi)))
+        } else {
+            over(tau)
+        };
+        let q = (one / (one + tau.sqr()), im);
+        let a = Ivl::from(self.rate());
+        let (cm, sm) = self.mid(piece.q);
+        let (cm, sm) = (Ivl::from(cm), Ivl::from(sm));
+        let two = Ivl::from(2.0);
+        let mut c = (two * q.0, two * q.1);
+        core::array::from_fn(|n| {
+            if n == 0 {
+                return self.cos_sin(t, piece);
+            }
+            let ic = (-(c.1 * a), c.0 * a);
+            c = (ic.0 * q.0 - ic.1 * q.1, ic.0 * q.1 + ic.1 * q.0);
+            (cm * c.0 - sm * c.1, sm * c.0 + cm * c.1)
+        })
+    }
+
     /// `(cos phi, sin phi)` and `D` derivatives at `t`, on the arc `side` picks at a break.
     pub fn trig<const D: usize>(self, t: f64, side: Approach) -> ArcTrig<D> {
         let piece = self.piece(t, side);
@@ -728,6 +766,26 @@ impl Arcs {
     /// coordinates are as large as `scale` ([`Arcs::fits_near`]).
     pub fn bezier_near(self, lo: f64, hi: f64, scale: f64) -> (Vec<f64>, Vec<(f64, f64, f64)>) {
         let (knots, ctrl, _) = self.bezier_run_on(lo, hi, self.near_slack(scale), 0.0);
+        (knots, ctrl)
+    }
+
+    /// [`Arcs::bezier_near`], and an end that passes a break by more than those roundings opens no
+    /// span of its own either where the arc before, run on to it, stays within the angle `apart`
+    /// of `cos_sin` ([`Arcs::bezier_past`], each end by itself). A face's uv box encloses its
+    /// pcurves, so it can end past the arc by more than the parameter's and the points' own ulps:
+    /// a round r 3 ending on a corner's rib had a box `3.1e-13` past its quarter, against a slack
+    /// of `2.7e-13`, and its net a span that long whose normal was a rounding (the check's
+    /// `SurfaceFlaw` `Crease`; PF8396).
+    pub fn bezier_same(
+        self,
+        lo: f64,
+        hi: f64,
+        scale: f64,
+        apart: f64,
+    ) -> (Vec<f64>, Vec<(f64, f64, f64)>) {
+        let whole = hi - lo >= self.length() - self.slack(lo, hi);
+        let apart = if whole { 0.0 } else { apart };
+        let (knots, ctrl, _) = self.bezier_run_on(lo, hi, self.near_slack(scale), apart);
         (knots, ctrl)
     }
 
@@ -1138,6 +1196,49 @@ impl Arcs {
 mod tests {
     use super::*;
 
+    /// PF8349: over a range each Taylor coefficient holds the derivative over `n!` at points
+    /// of it, on every quarter arc, and is no wider than the derivative's own change over the
+    /// range allows (a few times the range's length).
+    #[test]
+    fn the_taylor_coefficients_hold_the_derivatives() {
+        let turn = Arcs::turn(1.0);
+        for k in -3..5 {
+            for (from, len) in [(0.0, 0.25), (0.07, 0.01), (0.1, 0.0)] {
+                let lo = 0.25 * f64::from(k) + from;
+                let hi = lo + len;
+                let piece = turn.piece(0.5 * (lo + hi), Approach::Above);
+                let c = turn.cos_sin_taylor::<5>(Ivl::new(lo, hi), piece);
+                for i in 0..=8 {
+                    let t = lo + len * f64::from(i) / 8.0;
+                    let side = if i == 8 && len > 0.0 {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    };
+                    let at = turn.trig::<4>(t, side);
+                    let mut fact = 1.0;
+                    for (n, &(x, y)) in c.iter().enumerate() {
+                        if n > 0 {
+                            fact *= n as f64;
+                        }
+                        let (dx, dy) = at.nth(n);
+                        for (range, d) in [(x, dx / fact), (y, dy / fact)] {
+                            let slack = 1e-12 * d.abs().max(1.0);
+                            assert!(
+                                range.lo - slack <= d && d <= range.hi + slack,
+                                "{t} order {n}: {d} not in {range:?}"
+                            );
+                            // the rate is under 4, so a derivative over n! under 2 * 4^n and
+                            // its slope under 8 (n + 1) 4^n
+                            let most = 32.0 * (n as f64 + 1.0) * f64::from(1_u32 << (2 * n)) * len;
+                            assert!(range.hi - range.lo <= most + 1e-9, "{t} order {n}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// PF1723: the rates bound the cosine and sine's first two derivatives on every arc and
     /// across its breaks, and are reached at the arcs' middles.
     /// An end runs on only where the angles both ends are off by together stay a rounding, and a
@@ -1212,6 +1313,39 @@ mod tests {
         assert_eq!(ctrl.len(), 9, "{knots:?}");
         // Past it by more than rounding, it does not fit.
         assert!(!a.fits(lo, hi + 1e-9));
+    }
+
+    /// Row PF8396: the boxes of quarter rounds r 3 that end on a corner's ribs, past their arcs by a little
+    /// more than the ulps of the parameter, are one span each, on the circle at the same
+    /// parameter to a rounding; an end past by a real part of the arc keeps its span.
+    #[test]
+    fn a_quarter_run_past_by_its_box_s_rounding_is_one_span() {
+        let a = Arcs::turn(2.0 * core::f64::consts::PI * 3.0);
+        let apart = 2.0 * f64::EPSILON;
+        for (lo, hi) in [
+            (14.137166941153934, 18.849555921539075),
+            (9.424777960768981, 14.137166941154256),
+        ] {
+            assert_eq!(a.bezier_near(lo, hi, 0.0).1.len(), 5);
+            let (knots, ctrl) = a.bezier_same(lo, hi, 0.0, apart);
+            assert_eq!((knots.len(), ctrl.len()), (6, 3));
+            for i in 0..=64 {
+                let x = f64::from(i) / 64.0;
+                let b = [(1.0 - x) * (1.0 - x), 2.0 * x * (1.0 - x), x * x];
+                let sum = |f: fn(&(f64, f64, f64)) -> f64| -> f64 {
+                    ctrl.iter().zip(b).map(|(p, b)| f(p) * b).sum()
+                };
+                let w = sum(|p| p.2);
+                let (c, s) = (sum(|p| p.0 * p.2) / w, sum(|p| p.1 * p.2) / w);
+                let t = lo + (hi - lo) * x;
+                let (c0, s0) = a.cos_sin(t, a.piece(t, Approach::Above));
+                let off = fmath::hypot(c - c0, s - s0);
+                assert!(off <= 16.0 * f64::EPSILON, "{t}: {off}");
+            }
+            assert_eq!(a.bezier_same(lo - 1e-6, hi, 0.0, apart).1.len(), 5);
+        }
+        // a whole turn closes on spans of its own
+        assert_eq!(a.bezier_same(0.0, a.length(), 0.0, apart).1.len(), 9);
     }
 
     /// The point a home arc's formula has past its end is the direction's own at the

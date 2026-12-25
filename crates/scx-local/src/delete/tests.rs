@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document, Face, Finished};
-use scx_curve::{Circle, Curve, CurveError, Ellipse};
+use scx_brep::{Brep, Document, Face, Finished, UseGeom};
+use scx_curve::{Circle, Curve, Curve2, CurveError, Ellipse};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -1592,11 +1592,15 @@ fn cap_separation_is_strict_through_contact_and_respects_the_band() {
         let other = Frame::new(Point3::new(0., 0., height), -Vec3::Z, Vec3::X).unwrap();
         super::cap_misses_plane(&Frame::WORLD, 10., &cap, false, &other, tol).is_some()
     };
-    // The test direction is 2Z and its support is 20.
+    // The cap is the ball's part from 8 up to 10: a plane in it or on its base meets it, one
+    // below it or past the ball does not, by twice the band.
     assert!(!apart(9., 0.));
-    assert!(!apart(12., 0.));
-    assert!(!apart(12.000001, 1e-6));
-    assert!(apart(12.001, 1e-6));
+    assert!(!apart(8., 0.));
+    assert!(apart(7.999, 1e-6));
+    assert!(!apart(7.999_999, 1e-6));
+    assert!(apart(12., 0.));
+    assert!(apart(10.001, 1e-6));
+    assert!(!apart(10.000_001, 1e-6));
     let contact = Frame::new(Point3::new(6., 0., 0.), Vec3::X, Vec3::Y).unwrap();
     assert!(super::cap_misses_plane(&Frame::WORLD, 10., &cap, false, &contact, 0.).is_none());
     // Intersecting perpendicular cuts cannot separate on the diagonal.
@@ -1732,4 +1736,99 @@ fn a_cap_starts_as_low_as_its_rim_states() {
     let stated = d.finish(&doc).unwrap().0;
     assert!(super::apart_on_ball(&stated, &[top], side, 1e-5).is_none());
     assert!(super::apart_on_ball(&stated, &[side], top, 1e-5).is_none());
+}
+
+/// A net of degree one both ways that peaks at its middle point, a pyramid 2 x 2 x 1: no
+/// segment of it runs straight from rim to rim, and its rim's box, flat, does not hold it. The
+/// box of a face on it does.
+#[test]
+fn a_degree_one_net_that_bends_inside_is_not_bounded_by_its_rim() {
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let points = (0..9)
+        .map(|k| {
+            [
+                f64::from(k / 3),
+                f64::from(k % 3),
+                f64::from(u8::from(k == 4)),
+            ]
+        })
+        .collect();
+    let points = scx_nurbs_surface::Net::new(3, 3, points).unwrap();
+    let net = scx_nurbs_surface::NurbsSurface::new(kv.clone(), kv, points, None).unwrap();
+    assert!(!super::ruled(&Surface::Nurbs(Arc::new(net.clone()))));
+    let sheet = scx_make::nurbs_sheet(net, None, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body;
+    let face = sheet.faces().next().unwrap().id();
+    let b = super::gap_box(&sheet, Held::WORLD, face).unwrap();
+    assert!(b.z_max() >= 1.0, "{b:?}");
+    for z in [Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.3, -0.2, 1.0)] {
+        let z = *z.normalized().unwrap();
+        let x = *z.cross(Vec3::X).normalized().unwrap();
+        let held = Held::along([x, z.cross(x), z]);
+        let b = super::gap_box(&sheet, held, face).unwrap();
+        let peak = Point3::new(1.0, 1.0, 1.0);
+        assert!(held.contains(&b, peak, 0.0), "{z:?}: {b:?}");
+    }
+}
+
+/// A pcurve that runs on past its net's last knot is held where it goes, on the continuation: the
+/// box over its loop is not cut off at the knot.
+#[test]
+fn a_loop_past_its_nets_last_knot_is_covered_to_where_it_runs() {
+    let (s, over) = ring_net(0);
+    let end = over.y_max();
+    let on = 0.02 * over.y_length();
+    // out over the end and back, its middle control twice as far as the curve goes
+    let mid = over.x_min() + 0.3 * over.x_length();
+    let bow = |to: f64| [[mid, end - on], [mid + 0.05, to], [mid + 0.1, end - on]];
+    let boxed = |points: &[[f64; 2]]| {
+        let c = bezier2(points);
+        let ivl = Extent1d::new(0.0, 1.0).unwrap();
+        super::pcurve_box(&c, ivl, &s).unwrap()
+    };
+    let past = boxed(&bow(end + 3.0 * on));
+    assert!(past.y_max() >= end + on && past.y_max() <= end + 2.0 * on + 1e-9);
+    // a curve that turns just short of the end, its control past it, is not taken over it
+    let short = boxed(&bow(end + 0.9 * on));
+    assert!(short.y_max() >= end - 0.05 * on - 1e-12);
+    assert!(short.y_max() <= end + super::ROOT_EPSILON * over.y_length());
+
+    let body = turned_block(0.0);
+    let mut lp = body.faces().next().unwrap().record().loops[0].clone();
+    lp.uses.truncate(1);
+    lp.uses[0].geom = UseGeom::Pcurve {
+        curve: bezier2(&bow(end + 3.0 * on)),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    };
+    let cover = super::loop_cover(&body, Held::WORLD, &s, &lp).unwrap();
+    let out = s.point(Point2::new(mid + 0.05, end + on));
+    let last = s.point(Point2::new(mid + 0.05, end));
+    assert!(out.distance(last) > 1e-3);
+    assert!(cover.contains_point(out, 0.0), "{out:?} {cover:?}");
+}
+
+/// A rim that comes near a ball's pole, its control polygon far past it: the box keeps to the
+/// ball's range within the root of the rounding, and the ball over it has one.
+#[test]
+fn a_loose_rim_near_a_pole_is_covered_within_the_balls_range() {
+    let ball = Surface::Sphere(Sphere::new(upright(), mm(10.0), Sense::Forward).unwrap());
+    let ivl = Extent1d::new(0.0, 1.0).unwrap();
+    let c = bezier2(&[[0.1, 0.1], [0.3, 1.85], [0.5, 0.1]]);
+    let top = c.point(0.5).y;
+    // the latitude runs from 0 to 1
+    assert!(top < 1.0 && top > 0.97 && c.enclose_over(0.0, 1.0).y.hi > 1.8);
+    let uv = super::pcurve_box(&c, ivl, &ball).unwrap();
+    assert!(uv.y_max() >= top && uv.y_max() <= 1.0 + super::ROOT_EPSILON);
+    assert!(ball.box_over(uv).is_some());
+}
+
+/// The polynomial curve over 0 to 1 with these control points in uv.
+fn bezier2(points: &[[f64; 2]]) -> Curve2 {
+    let p = points.len() - 1;
+    let knots = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+    let knots = KnotVector::new(p, knots).unwrap();
+    Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+    ))
 }

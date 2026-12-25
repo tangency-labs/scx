@@ -73,7 +73,8 @@ pub struct Knee {
 /// may pass over: a certified crossing, a decided one, or a traced span's. A constructor that
 /// would cut such a knee off as its own edge (row PF4052) leaves it to the check.
 pub fn reads_knees(basis: &Basis) -> bool {
-    match basis {
+    // of several debts the leading one speaks
+    match basis.lead() {
         Basis::Certified(cert) => cert.claim == Claim::CurveToIntersection,
         Basis::Decided { .. }
         | Basis::Sampled {
@@ -83,7 +84,8 @@ pub fn reads_knees(basis: &Basis) -> bool {
         | Basis::Unproven(_)
         | Basis::Stated
         | Basis::Sampled { .. }
-        | Basis::Deferred { .. } => false,
+        | Basis::Deferred { .. }
+        | Basis::Several(_) => false,
     }
 }
 
@@ -230,7 +232,7 @@ pub(crate) fn sampled_knees(body: &Brep, knees: &[Knee]) -> Vec<(Entity, Owed)> 
         .filter_map(|k| {
             let rec = body.edge(k.edge)?.accuracy()?;
             matches!(
-                rec.basis,
+                rec.basis.lead(),
                 Basis::Sampled {
                     owed: Owed::TracedSpan
                 }

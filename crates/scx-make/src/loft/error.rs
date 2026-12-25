@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use scx_curve::CurveError;
+use scx_curve::{CurveError, PropertyError};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_nurbs::NurbsError;
@@ -82,6 +82,9 @@ pub enum Crossed {
     /// One flat wall that turns round, its own two rails changing places: what is beside it was
     /// not looked at.
     Width,
+    /// The whole wall, which runs through its own centre between two sections and back through
+    /// it: a lobe between that no section asks for (PF7644).
+    Centre,
 }
 
 /// Why the input of a loft is refused: the caller can change it.
@@ -336,6 +339,15 @@ pub enum LoftRefusal {
         /// Which section.
         section: usize,
     },
+    /// The nearest point of a section has no fraction of its curve that reads back as it, in space:
+    /// the curve runs farther between one double and the next than the search answers to, as on a
+    /// knot span far shorter than its curve's interval.
+    PointNotHeld {
+        /// Which section (0 for a curve drawn by itself).
+        section: usize,
+        /// Which of its curves.
+        segment: usize,
+    },
     /// The loft has no derivative along or across an end section at a point of it.
     EndNoDerivative {
         /// Which end.
@@ -463,7 +475,9 @@ pub enum LoftRefusal {
     BackThroughEnd,
     /// A solid loft thins to nothing between its ends: a whole slice across it is within the zone
     /// of a line, along which its wall would meet itself; or, of a loft to a point that only its
-    /// sections' heights can place, within the zone of a point (PF6872).
+    /// sections' heights can place, within the zone of a point (PF6872); or its wall goes through
+    /// one point, which is built as two lobes that share a vertex (PF7206), but not with a wall
+    /// left out, nor where the sections share a corner.
     Pinched {
         /// Where across the sections, in the skin's parameter.
         at: f64,
@@ -476,7 +490,8 @@ pub enum LoftRefusal {
     },
     /// Walls of a loft would cross between the sections: neighbours that change places along the
     /// rail they share (PF6872), the walls either side of a straight one that turns round, its
-    /// width passing through 0, or in walls alone such a flat wall itself (PF7471).
+    /// width passing through 0, or in walls alone such a flat wall itself (PF7471); or the whole
+    /// wall runs through its own centre and back (PF7644).
     WallsCross {
         /// About where on the skin: along the sections, and across them.
         at: [f64; 2],
@@ -517,6 +532,9 @@ pub enum LoftRefusal {
     },
     /// A two-rail sweep's profile ends where it starts.
     ProfileClosed,
+    /// A curve's spans are so short beside its whole parameter range that two of its knots are
+    /// one number on `[0, 1]`, the range a loft's sections share.
+    SpansTooShort,
     /// A section of a loft through curves ends where it starts: it takes open curves.
     SectionClosed {
         /// Which section.
@@ -657,6 +675,30 @@ pub enum LoftRefusal {
         /// The fraction of the centerline's length at the corner.
         fraction: f64,
     },
+    /// A spline of a loft's centerline with a point where it stops, so has no tangent, or no
+    /// length.
+    CenterlineStops {
+        /// The piece, as given.
+        piece: usize,
+    },
+    /// A spline of a loft's centerline whose length or frame was not found to the accuracy asked.
+    CenterlineFrame {
+        /// The piece, as given.
+        piece: usize,
+    },
+    /// A loft along a centerline with a bend between two sections so short that no station is found
+    /// inside it.
+    CenterlineBend {
+        /// The span: the bend is between sections `span` and `span + 1`.
+        span: usize,
+    },
+    /// Two sections of a loft so near each other along its centerline, or a bend so near a joint
+    /// between them, that the stations between cannot be spaced: the fractions of the length run out
+    /// of numbers.
+    CenterlineSpacing {
+        /// The span: between sections `span` and `span + 1`.
+        span: usize,
+    },
     /// A loft along a centerline that does not reach section `section`'s plane.
     CenterlineMissesPlane {
         /// The section.
@@ -734,6 +776,8 @@ pub enum LoftDefect {
     Matching,
     /// A rail point could not be inverted onto a section in space.
     Inversion(CurveError),
+    /// A search along one of the loft's curves could not be asked.
+    Search(PropertyError),
 }
 
 /// Why no loft was made.
@@ -830,6 +874,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Corner { .. }) => "loft_corner",
             Self::Refused(LoftRefusal::JoinsOnPiecewise { .. }) => "loft_joins_on_piecewise",
             Self::Refused(LoftRefusal::PointOffSection { .. }) => "loft_point_off_section",
+            Self::Refused(LoftRefusal::PointNotHeld { .. }) => "loft_point_not_held",
             Self::Refused(LoftRefusal::EndNoDerivative { .. }) => "loft_end_no_derivative",
             Self::Refused(LoftRefusal::RailsMeet { .. }) => "loft_rails_meet",
             Self::Refused(LoftRefusal::Shrinks { .. }) => "loft_station_shrinks",
@@ -858,6 +903,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
             Self::Refused(LoftRefusal::SpiralFit { .. }) => "loft_spiral_fit",
             Self::Refused(LoftRefusal::ProfileClosed) => "birail_profile_closed",
+            Self::Refused(LoftRefusal::SpansTooShort) => "loft_spans_too_short",
             Self::Refused(LoftRefusal::SectionClosed { .. }) => "loft_section_closed",
             Self::Refused(LoftRefusal::SectionsTogether { .. }) => "loft_sections_together",
             Self::Refused(LoftRefusal::Degree { .. }) => "loft_sheet_degree",
@@ -881,6 +927,10 @@ impl LoftError {
             Self::Refused(LoftRefusal::ChordShrinks { .. }) => "birail_chord_shrinks",
             Self::Refused(LoftRefusal::NoTravel { .. }) => "birail_no_travel",
             Self::Refused(LoftRefusal::CenterlineCorner { .. }) => "loft_centerline_corner",
+            Self::Refused(LoftRefusal::CenterlineStops { .. }) => "loft_centerline_stops",
+            Self::Refused(LoftRefusal::CenterlineFrame { .. }) => "loft_centerline_frame",
+            Self::Refused(LoftRefusal::CenterlineBend { .. }) => "loft_centerline_bend",
+            Self::Refused(LoftRefusal::CenterlineSpacing { .. }) => "loft_centerline_spacing",
             Self::Refused(LoftRefusal::CenterlineMissesPlane { .. }) => {
                 "loft_centerline_misses_plane"
             }
@@ -905,6 +955,7 @@ impl LoftError {
             Self::Defect(LoftDefect::Certificate(_)) => "loft_certificate",
             Self::Defect(LoftDefect::Matching) => "loft_matching",
             Self::Defect(LoftDefect::Inversion(_)) => "loft_inversion",
+            Self::Defect(LoftDefect::Search(_)) => "loft_search",
         }
     }
 }
@@ -1087,6 +1138,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::PointOffSection { section }) => {
                 write!(f, "the point given is not on section {section}")
             }
+            Self::Refused(LoftRefusal::PointNotHeld { section, segment }) => write!(
+                f,
+                "the nearest point is on curve {segment} of section {section}, on a part of it too short for a fraction of the curve to name"
+            ),
             Self::Refused(LoftRefusal::EndNoDerivative { end }) => write!(
                 f,
                 "the loft has no derivative at the point given on the {} section",
@@ -1177,11 +1232,15 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::WallsCross { at: [u, v], how }) => match how {
                 Crossed::Walls => write!(
                     f,
-                    "the loft walls cross between sections, near u = {u}, v = {v}"
+                    "the loft walls cross between sections, near u = {u}, v = {v}: where an end asks an angle or a strength, a smaller one may keep them apart"
                 ),
                 Crossed::Width => write!(
                     f,
                     "a flat wall of the loft turns round between sections: its width goes through 0, near u = {u}, v = {v}"
+                ),
+                Crossed::Centre => write!(
+                    f,
+                    "the loft wall runs through its own centre and back between sections, near v = {v}"
                 ),
             },
             Self::Refused(LoftRefusal::InsideOut) => write!(
@@ -1297,6 +1356,11 @@ impl fmt::Display for LoftError {
                 f,
                 "section {section} cannot be capped: the sections are open, or it names no plane"
             ),
+            Self::Refused(LoftRefusal::SpansTooShort) => write!(
+                f,
+                "a curve has spans too short beside its whole parameter range to be told apart \
+                 on [0, 1]"
+            ),
             Self::Refused(LoftRefusal::ProfileClosed) => {
                 write!(
                     f,
@@ -1320,7 +1384,25 @@ impl fmt::Display for LoftError {
             ),
             Self::Refused(LoftRefusal::CenterlineCorner { fraction }) => write!(
                 f,
-                "a centerline with a corner at {fraction} of its length: its lines and arcs have to meet tangent"
+                "a centerline with a corner at {fraction} of its length: its pieces have to meet tangent"
+            ),
+            Self::Refused(LoftRefusal::CenterlineStops { piece }) => write!(
+                f,
+                "piece {piece} of the centerline stops at a point, where it has no direction to follow"
+            ),
+            Self::Refused(LoftRefusal::CenterlineFrame { piece }) => write!(
+                f,
+                "the length of piece {piece} of the centerline, or the turn of the section along it, could not be found accurately enough"
+            ),
+            Self::Refused(LoftRefusal::CenterlineBend { span }) => write!(
+                f,
+                "the centerline bends too sharply between sections {span} and {} for a section to turn round",
+                span + 1
+            ),
+            Self::Refused(LoftRefusal::CenterlineSpacing { span }) => write!(
+                f,
+                "sections {span} and {} leave no room along the centerline to space the sections between them",
+                span + 1
             ),
             Self::Refused(LoftRefusal::CenterlineMissesPlane { section }) => write!(
                 f,
@@ -1389,6 +1471,9 @@ impl fmt::Display for LoftError {
             Self::Defect(LoftDefect::Inversion(e)) => {
                 write!(f, "a rail point's nearest point on a section: {e}")
             }
+            Self::Defect(LoftDefect::Search(e)) => {
+                write!(f, "a search along one of the loft's curves: {e}")
+            }
             Self::Defect(LoftDefect::Matching) => {
                 write!(f, "the matched sections have different segment counts")
             }
@@ -1408,6 +1493,7 @@ impl core::error::Error for LoftError {
             Self::Defect(LoftDefect::Fit(e)) => Some(e),
             Self::Defect(LoftDefect::Certificate(e)) => Some(e),
             Self::Defect(LoftDefect::Inversion(e)) => Some(e),
+            Self::Defect(LoftDefect::Search(e)) => Some(e),
             Self::Refused(_)
             | Self::Unbounded { .. }
             | Self::Segment { .. }
@@ -1425,6 +1511,16 @@ impl From<LoftDefect> for LoftError {
 impl From<LoftRefusal> for LoftError {
     fn from(r: LoftRefusal) -> Self {
         Self::Refused(r)
+    }
+}
+
+impl From<PropertyError> for LoftError {
+    fn from(e: PropertyError) -> Self {
+        match e {
+            PropertyError::Exhausted(e) => Self::Exhausted(e),
+            PropertyError::Stopped => Self::Stopped(Stopped),
+            e => Self::Defect(LoftDefect::Search(e)),
+        }
     }
 }
 

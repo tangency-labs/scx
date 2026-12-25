@@ -16,13 +16,16 @@
 //!
 //! **The pockets.** A pocket is the faces reached across one loop of a face `F`, flooding
 //! without crossing `F`. It counts only when every edge it shares with the rest of the body
-//! lies on that loop, every such edge is convex along its whole length (the pocket opens
+//! lies on that loop, the loop is not proved `F`'s outer one (deleting what lies across that leaves
+//! `F` no boundary: read as a pocket, a block's sides took the bores in them along, row `PF7865`), every such
+//! edge is convex along its whole length (the pocket opens
 //! through `F`; a boss's rim is concave), something of the body stays beside `F`, and the
 //! pocket's deletion closes: it drops that loop from `F` (`scx_local`'s loop drop). A piece
-//! whose deletion refuses (the rest of a body beyond its rim) is not a pocket. `B` is the union of each pocket's material: the body with that pocket alone
-//! deleted, less the body, by the Boolean. Each is grown alone and taken off the cavity in
-//! turn, so grown pockets that run into each other (six holes on a ring) need no union of
-//! their own.
+//! whose deletion refuses (the rest of a body beyond its rim) is not a pocket. `B` is `A \ body`, by one Boolean whatever the number of pockets (row
+//! `PF7690`). Its lumps are each grown alone and taken off the cavity in turn, so grown pockets
+//! that run into each other (six holes on a ring) need no union of their own. A lump is a
+//! piece of space, not a pocket: pockets whose materials share a face are one lump, and the
+//! identity asks only that the lumps together are `B`, so none is matched to a pocket.
 //!
 //! **Through features** (row `PF1485`). The flood stops at a far rim: a hole loop of another
 //! face, which keeps its outer loop, with a convex edge (a hole drilled from one face out
@@ -51,6 +54,11 @@
 //! passes it, the split is chosen up front for that feature alone ([`cavity_less`],
 //! `crate::landing`); the rest of the body keeps the ordinary offset and its gate.
 //!
+//! **Bores that meet** (row `PF7690`). Where two grown bores are proved to overlap inside `A`'s
+//! inset ([`bores_meet`]), the split is the shell's only route, chosen before any offset. The
+//! overlap is the reason: two pieces taken off the cavity share space, which the offset face by
+//! face does not settle and the subtractions do. It is not a proof that their walls cross.
+//!
 //! **Where.** Otherwise it is tried only where the shell's offset refuses with `TopologyChanges` and
 //! the shell's other routes declined. An open shell takes it too (row `PF1485`): its cavity
 //! opens through the open faces, so `A`'s cavity is `A`'s offset with the same faces open
@@ -65,21 +73,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{ConvexAlong, convex_along};
-use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, Face, FaceId, FaceSide};
+use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
+use scx_boolean::{BooleanOp, NoItems};
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, PartError, RegionId};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use crate::error::{OffsetError, OffsetUnsupported, ShellWhy};
+use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, ShellWhy};
 use crate::join::{Join, Offset, offset_body_by, offset_faces_opened};
 use crate::landing::Landed;
 use crate::shell::{Shelled, solid_boolean};
+use crate::thin::outward_plane;
 
 /// Whether `lp` is a hole of its face that leaves the face its outer loop when dropped: it
 /// runs as a hole does (`is_outer` is `Some(false)`) and another loop of the face runs as the
@@ -152,6 +163,10 @@ pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Option<Vec<Feature>> {
         }
         let loops = f.loops().count();
         for lp in f.loops() {
+            // A proved outer loop cannot start this pocket flood: the face stays, and needs it.
+            if lp.record().is_outer(f.surface()) == Some(true) {
+                continue;
+            }
             let rim: BTreeSet<_> = lp.uses().map(|u| u.edge().id()).collect();
             let mut seeds: Vec<FaceId> = Vec::new();
             for u in lp.uses() {
@@ -395,7 +410,7 @@ fn kept<T>(e: OffsetError) -> Result<Option<T>, OffsetError> {
 /// docs), as one result on `body` (the pockets' deletion, `A`'s offset and the subtractions,
 /// every step's report kept). `None` where the body has no feature, or a step refuses. A stop,
 /// an exhausted budget or a defect is returned.
-fn cavity(
+pub(crate) fn cavity(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     thickness: Length,
@@ -486,13 +501,17 @@ fn split(
     let delete = |faces: &[FaceId], cx: &mut Cx<'_>| {
         scx_local::delete_faces(body, faces, cx).map_err(OffsetError::Local)
     };
-    // Each pocket's deletion alone, kept for its material; a piece whose deletion refuses is
+    // Each pocket's deletion alone, for whether it closes; a piece whose deletion refuses is
     // not a pocket, but for a landed one, which was chosen. A through feature whose deletion refuses would stay in `A`, whose offset
     // then meets the same change of topology: the split declines at once.
-    let mut alone = Vec::new();
+    let mut alone: Vec<Vec<FaceId>> = Vec::new();
+    let mut deleted = Report::<NoItems>::empty(0);
     for piece in pieces {
         match delete(&piece.faces, cx) {
-            Ok(one) => alone.push((piece.faces, one)),
+            Ok(one) => {
+                alone.push(piece.faces);
+                deleted.extend(one.report.kind());
+            }
             Err(e) if piece.through || !landed.is_empty() => return Err(e.into()),
             Err(e) => {
                 kept::<()>(e)?;
@@ -502,16 +521,17 @@ fn split(
     if alone.is_empty() {
         return Err(Unsplit::NoFeature);
     }
-    let all_faces: Vec<FaceId> = alone.iter().flat_map(|(p, _)| p.iter().copied()).collect();
+    let all_faces: Vec<FaceId> = alone.into_iter().flatten().collect();
     let filled = delete(&all_faces, cx)?;
     // The open faces are kept by the deletions (a feature's rim face loses only that loop).
     if let Some(&face) = opened.iter().find(|&&o| filled.body.face(o).is_none()) {
         return Err(refused(ShellWhy::OpeningLost { face }));
     }
     let filled: Done<Offset> = filled.kind();
-    // perf: per pocket a deletion, a Boolean, an offset and a Boolean, and one offset of `A`
-    // (and for a shell a Boolean), against the one offset (and Boolean) of the own route;
-    // taken only where that route refused (`TopologyChanges`) or is known to (`crate::landing`).
+    // perf: per pocket a deletion, an offset and a Boolean, one Boolean for the pockets'
+    // material and one offset of `A` (and for a shell a Boolean), against the one offset (and
+    // Boolean) of the own route; taken only where that route refused (`TopologyChanges`) or is
+    // known to (`crate::landing`, [`bores_meet`]).
     let a = &filled.body;
     let a_asks: Vec<(FaceId, Length)> = a
         .faces()
@@ -550,6 +570,7 @@ fn split(
         }
         Err(e) => return Err(e.into()),
     };
+    let material = solid_boolean(a, body, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;
     let mut made = filled.then(inner);
     if let Some(l) = landed
         .iter()
@@ -558,16 +579,16 @@ fn split(
         return Err(refused(ShellWhy::LandedCut { face: l.floor }));
     }
     let out = Length::from_mm(-thickness.mm());
-    // Each pocket grown alone: grown pockets may run into each other, which their union
-    // (taken here as one subtraction after another) settles.
-    for (_, one) in alone {
-        made.report.extend(one.report.kind());
-        let b = solid_boolean(&one.body, body, BooleanOp::Subtract, cx)
-            .map_err(OffsetError::Boolean)?;
-        made.report.extend(b.report.kind());
-        let b_asks: Vec<(FaceId, Length)> = b.body.faces().map(|f| (f.id(), out)).collect();
-        let grown = offset_body_by(&b.body, &b_asks, join, cx)?;
-        let grown = crate::apex::capped(&b.body, &b_asks, join, grown, cx)?;
+    // The pockets' material, and each lump of it grown alone: grown lumps may run into each
+    // other, which their union (taken here as one subtraction after another) settles.
+    made.report.extend(deleted.kind());
+    made.report.extend(material.report.kind());
+    let lumps: Vec<RegionId> = material.body.lumps().collect();
+    for &lump in &lumps {
+        let (b, _) = material.body.part(&[lump], cx.doc).map_err(parted)?;
+        let b_asks: Vec<(FaceId, Length)> = b.faces().map(|f| (f.id(), out)).collect();
+        let grown = offset_body_by(&b, &b_asks, join, cx)?;
+        let grown = crate::apex::capped(&b, &b_asks, join, grown, cx)?;
         made.report.extend(grown.report);
         let less = solid_boolean(&made.body, &grown.body, BooleanOp::Subtract, cx)
             .map_err(OffsetError::Boolean)?;
@@ -580,6 +601,348 @@ fn split(
         return Err(Unsplit::Empty);
     }
     Ok(made)
+}
+
+/// A lump that could not be taken out of the pockets' material: a defect, as the lump is the
+/// material's own.
+fn parted(e: PartError) -> OffsetError {
+    OffsetError::Defect(match e {
+        PartError::Unfinished(u) => OffsetDefect::Finish(u.cause),
+        PartError::TableFull(e) => OffsetDefect::Table(e),
+        _ => OffsetDefect::Geometry,
+    })
+}
+
+/// A cylinder face with its material outside, as far as it runs along its axis.
+struct Bore {
+    /// The face.
+    face: FaceId,
+    /// A point of the axis, and its direction.
+    axis: (Point3, Vec3),
+    /// The radius, millimetres.
+    radius: f64,
+    /// The face's reach along the axis from the point, low then high.
+    span: (f64, f64),
+}
+
+impl Bore {
+    /// `face` as a bore; `None` where it is no hollow round or has no box.
+    fn of(face: Face<'_>) -> Option<Self> {
+        let Surface::Cylinder(c) = face.surface() else {
+            return None;
+        };
+        if !hollow_round(face) {
+            return None;
+        }
+        // A cylinder's second parameter is the height along its axis, millimetres.
+        let over = face.uv_box()?;
+        Some(Self {
+            face: face.id(),
+            axis: (c.frame().origin(), c.frame().z().as_vec()),
+            radius: c.radius().mm(),
+            span: (over.min().y, over.max().y),
+        })
+    }
+
+    /// The limits of the bore grown by `wall`, inside the inset of the body without its
+    /// features: within the grown radius, and, for a bore ended by a single flat floor square
+    /// to it, on the open side of the floor moved on by the wall. A bore that is a whole
+    /// feature run through has no floor. `None` where the feature that holds the face is
+    /// neither, or is not the only one that does.
+    fn grown(&self, body: &Brep, found: &[Feature], wall: f64) -> Option<Vec<Limit>> {
+        // In two features (one a flood that took this one in), neither is read as the bore: the
+        // larger one's other faces are sides of the body without it.
+        let mut holds = found.iter().filter(|f| f.faces.contains(&self.face));
+        let (Some(f), None) = (holds.next(), holds.next()) else {
+            return None;
+        };
+        let (at, along) = self.axis;
+        let mut limits = vec![Limit::Round {
+            at,
+            along,
+            radius: self.radius,
+            out: wall,
+        }];
+        let mut rest = f.faces.iter().filter(|&&g| g != self.face);
+        let Some(&floor) = rest.next() else {
+            return f.through.then_some(limits);
+        };
+        // The floor's normal leaves the material, so it points out along the bore.
+        let (at, n) = outward_plane(body.face(floor)?)?;
+        if f.through || rest.next().is_some() || n.cross(along).length() > EFF_ZERO_RAD {
+            return None;
+        }
+        limits.push(Limit::Flat {
+            at,
+            normal: -n,
+            out: wall,
+        });
+        Some(limits)
+    }
+}
+
+/// One side of a convex piece of space: a half space or a filled round, moved out by `out`
+/// (in where it is negative), millimetres.
+#[derive(Clone, Copy)]
+enum Limit {
+    /// The points behind the plane through `at` whose normal `normal` points out of the piece.
+    Flat { at: Point3, normal: Vec3, out: f64 },
+    /// The points within `radius` of the axis through `at` along `along`.
+    Round {
+        at: Point3,
+        along: Vec3,
+        radius: f64,
+        out: f64,
+    },
+}
+
+impl Limit {
+    /// The body's side of `face`'s surface moved in by `wall`, for a plane and for a cylinder
+    /// with its material inside; `None` for any other face.
+    fn inset(face: Face<'_>, wall: f64) -> Option<Self> {
+        match face.surface() {
+            Surface::Plane(_) => {
+                let (at, normal) = outward_plane(face)?;
+                Some(Self::Flat {
+                    at,
+                    normal,
+                    out: -wall,
+                })
+            }
+            Surface::Cylinder(c) if !hollow_round(face) => Some(Self::Round {
+                at: c.frame().origin(),
+                along: c.frame().z().as_vec(),
+                radius: c.radius().mm(),
+                out: -wall,
+            }),
+            _ => None,
+        }
+    }
+
+    /// A lower bound on how far inside the limit `p` lies, negative outside. Every step is
+    /// rounded outward, so a body placed far out, where the rounding of its coordinates is no
+    /// longer small beside a margin, loses the margin here and not in the answer.
+    fn slack(&self, p: Point3) -> f64 {
+        let from = |at: Point3| p.map(Ivl::from) - at.map(Ivl::from);
+        let size = |v: Vec3<Ivl>| (v.x.square() + v.y.square() + v.z.square()).sqrt();
+        let left = match *self {
+            Self::Flat { at, normal, out } => {
+                let n = normal.map(Ivl::from);
+                Ivl::from(out) - from(at).dot(n) / size(n)
+            }
+            Self::Round {
+                at,
+                along,
+                radius,
+                out,
+            } => {
+                let u = along.map(Ivl::from);
+                Ivl::from(radius) + Ivl::from(out) - size(from(at).cross(u)) / size(u)
+            }
+        };
+        left.lo
+    }
+
+    /// `p` moved by `by` square to the limit, inward; `None` on a round's axis, where no
+    /// way leads further in.
+    fn inward(&self, p: Point3, by: f64) -> Option<Point3> {
+        match *self {
+            Self::Flat { normal, .. } => Some(p - normal * by),
+            Self::Round { at, along, .. } => {
+                let d = p - at;
+                let d = d - along * d.dot(along);
+                let far = d.length();
+                (far > by).then(|| p - d * (by / far))
+            }
+        }
+    }
+}
+
+/// How many moves [`witness`] makes before it gives up: a bound on the search alone, as a
+/// point not found leaves the overlap unproved.
+const WITNESS_MOVES: u32 = 64;
+
+/// A point more than `margin` inside each of `limits`, sought from `p`: the limit it is least
+/// inside moves it in until it is two margins inside that one. The limits are convex, so such
+/// moves near a point inside them all where there is one. The point returned is proved
+/// ([`Limit::slack`]); `None` proves nothing.
+fn witness(limits: &[Limit], mut p: Point3, margin: f64) -> Option<Point3> {
+    for _ in 0..WITNESS_MOVES {
+        let (least, slack) = limits
+            .iter()
+            .map(|l| (l, l.slack(p)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        if slack > margin {
+            return Some(p);
+        }
+        p = least.inward(p, 2.0 * margin - slack)?;
+    }
+    None
+}
+
+/// Whether two plain bores of `body`, no face of them open, are proved to overlap once grown
+/// by the inward wall `t < 0`, inside the inset of the body without its bores (module docs,
+/// **Bores that meet**). `false` where it is not proved.
+///
+/// The body without its plain bores is `A`. It is one ordinary closed filled solid, every other
+/// face of the body is a plane or a cylinder with its material inside, and every edge between
+/// two of them is convex ([`convex_without`]), so `A` is the intersection of their sides. A
+/// bore's material is `A` cut by its cylinder, down to its floor, and grown by the wall it is,
+/// inside `A`'s inset, all within the grown radius on the open side of the moved floor
+/// ([`Bore::grown`]). The proof is one point inside the inset, both grown radii and both moved
+/// floors, each by its own margin of a zone ([`witness`]). The nearest points of the two axes
+/// only say where the search for it starts.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from the convexity reads.
+pub(crate) fn bores_meet(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    t: f64,
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
+    // The pairs near enough, from the faces alone, before any edge's convexity is read: most
+    // bodies stop here.
+    if t >= 0.0 {
+        return Ok(false);
+    }
+    let wall = -t;
+    let zone = body.resolution().zone().mm();
+    let bores: Vec<Bore> = body
+        .faces()
+        .filter(|f| !opened.contains(&f.id()))
+        .filter_map(Bore::of)
+        .collect();
+    let mut near = bores
+        .iter()
+        .enumerate()
+        .flat_map(|(i, a)| bores.iter().skip(i + 1).map(move |b| (a, b)))
+        .filter_map(|(a, b)| {
+            let (p, q) = nearest(a, b, wall)?;
+            let (ra, rb) = (a.radius + wall, b.radius + wall);
+            // The point that shares the gap out as the grown radii do.
+            ((q - p).length() < ra + rb).then(|| (a, b, p + (q - p) * (ra / (ra + rb))))
+        })
+        .peekable();
+    if near.peek().is_none() {
+        return Ok(false);
+    }
+    let Some(found) = pockets(body, cx) else {
+        return Ok(false);
+    };
+    if cx.stop.is_set() {
+        return Err(OffsetError::Stopped);
+    }
+    // Each plain bore's limits, and the faces of them all: any other feature's faces are read
+    // as sides of `A`, so a boss or a pocket of another kind leaves it unproved.
+    let plain: BTreeMap<FaceId, Vec<Limit>> = bores
+        .iter()
+        .filter_map(|b| Some((b.face, b.grown(body, &found, wall)?)))
+        .collect();
+    let of_bores: BTreeSet<FaceId> = found
+        .iter()
+        .filter(|f| f.faces.iter().any(|g| plain.contains_key(g)))
+        .flat_map(|f| f.faces.iter().copied())
+        .collect();
+    if of_bores.iter().any(|f| opened.contains(f)) {
+        return Ok(false);
+    }
+    let Some(inset) = body
+        .faces()
+        .filter(|f| !of_bores.contains(&f.id()))
+        .map(|f| Limit::inset(f, wall))
+        .collect::<Option<Vec<Limit>>>()
+    else {
+        return Ok(false);
+    };
+    let overlap = near.any(|(a, b, start)| {
+        let (Some(of_a), Some(of_b)) = (plain.get(&a.face), plain.get(&b.face)) else {
+            return false;
+        };
+        let limits = [inset.as_slice(), of_a, of_b].concat();
+        witness(&limits, start, zone).is_some()
+    });
+    if !overlap {
+        return Ok(false);
+    }
+    convex_without(body, &of_bores, cx)
+}
+
+/// Whether `body` without the pockets of faces `gone` is proved to be the intersection of its
+/// other faces' sides, each of which is convex.
+///
+/// A closed connected surface that is convex about each of its points bounds a convex solid.
+/// So the body is one filled solid with nothing else in it, two uses on every edge; every edge
+/// between two faces left is convex; and those edges join all the faces left, which is that the
+/// boundary left is one piece (a bore that runs on into a hollow would leave two).
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from the convexity reads.
+fn convex_without(body: &Brep, gone: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Result<bool, OffsetError> {
+    // The outside and the solid, a shell each.
+    let ordinary = body.regions().len() == 2
+        && body.lumps().count() == 1
+        && body.shells().len() == 2
+        && body
+            .shells()
+            .all(|s| s.wires().len() == 0 && s.lone_vertices().len() == 0);
+    if !ordinary {
+        return Ok(false);
+    }
+    let mut beside: BTreeMap<FaceId, Vec<FaceId>> = body
+        .faces()
+        .map(|f| (f.id(), Vec::new()))
+        .filter(|(f, _)| !gone.contains(f))
+        .collect();
+    let mut budget = cx.budget();
+    for edge in body.edges() {
+        if matches!(edge.shape(), EdgeShape::Collapsed) {
+            continue;
+        }
+        let on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let &[f, g] = on.as_slice() else {
+            return Ok(false);
+        };
+        if f == g || gone.contains(&f) || gone.contains(&g) {
+            continue;
+        }
+        match convex_along(body, edge.id(), EFF_ZERO_RAD, &mut budget, cx.stop) {
+            Ok(ConvexAlong::Convex) => {}
+            Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+            Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+            Ok(_) | Err(_) => return Ok(false),
+        }
+        beside.entry(f).or_default().push(g);
+        beside.entry(g).or_default().push(f);
+    }
+    let mut reached = BTreeSet::new();
+    let mut next: Vec<FaceId> = beside.keys().take(1).copied().collect();
+    while let Some(f) = next.pop() {
+        if reached.insert(f) {
+            next.extend(beside.get(&f).into_iter().flatten());
+        }
+    }
+    Ok(!reached.is_empty() && reached.len() == beside.len())
+}
+
+/// The points of `a`'s and `b`'s axes nearest each other, each axis cut to its face's reach
+/// and the wall `more` past it, where a moved floor stands; `None` for parallel axes (a
+/// prism's bores, which its section takes: `crate::regions`).
+fn nearest(a: &Bore, b: &Bore, more: f64) -> Option<(Point3, Point3)> {
+    let ((o, u), (c, v)) = (a.axis, b.axis);
+    let (w, k) = (c - o, u.dot(v));
+    let det = u.cross(v).length_squared();
+    if det <= EFF_ZERO_RAD * EFF_ZERO_RAD {
+        return None;
+    }
+    let cut = |x: f64, (lo, hi): (f64, f64)| x.max(lo - more).min(hi + more);
+    // The free pair, then each axis cut to its reach and the other read again from it.
+    let s = cut((w.dot(u) - k * w.dot(v)) / det, a.span);
+    let r = cut(s * k - w.dot(v), b.span);
+    let s = cut(r * k + w.dot(u), a.span);
+    Some((o + u * s, c + v * r))
 }
 
 /// The shell's refusal `why`, as a step's.
@@ -690,5 +1053,155 @@ mod tests {
             inset_by_features(&body, mm(-2.0), Join::Round, cx),
             Err(OffsetError::Stopped)
         ));
+    }
+
+    /// The block [0, 40]^3 less a bore for each of `bores`, in their order: from a point along
+    /// a direction, its radius and depth.
+    fn drilled(bores: &[([f64; 3], Vec3, f64, f64)], cx: &mut Cx<'_>) -> Brep {
+        let blk = scx_make::block(&Frame::WORLD, [40.0; 3].map(mm), cx)
+            .unwrap()
+            .body;
+        bores.iter().fold(blk, |body, &(from, along, r, deep)| {
+            // Square to the direction, which is along an axis.
+            let x = Vec3::new(along.y.abs(), along.z.abs(), along.x.abs());
+            let at = Frame::new(from.into(), along, x).unwrap();
+            let tool = scx_make::cylinder(&at, mm(r), mm(deep), cx).unwrap().body;
+            boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body
+        })
+    }
+
+    /// A bore of radius 2 along x to a flat floor at the block's middle, x = 20, and one of
+    /// radius 2 through it along z, `off` past that floor.
+    fn floored_beside_through(off: f64, cx: &mut Cx<'_>) -> Brep {
+        drilled(
+            &[
+                ([0.0, 20.0, 20.0], Vec3::X, 2.0, 20.0),
+                ([20.0 + off, 20.0, 0.0], Vec3::Z, 2.0, 40.0),
+            ],
+            cx,
+        )
+    }
+
+    /// Row PF7690: under a wall of 2 the floored bore grows 2 past its floor and the other begins
+    /// `off - 4` past it. At 7 a millimetre lies between them, though their axes end 7 apart and the
+    /// grown radii add to 8; at 5 they share the millimetre from 1 to 2. At 6 they touch, and
+    /// a tenth to either side of that they overlap or do not.
+    #[test]
+    fn grown_bores_overlap_only_past_the_moved_floor() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        for (off, want) in [
+            (7.0, false),
+            (6.1, false),
+            (6.0, false),
+            (5.9, true),
+            (5.0, true),
+        ] {
+            let body = floored_beside_through(off, cx);
+            let got = bores_meet(&body, &BTreeSet::new(), -2.0, cx).unwrap();
+            assert_eq!(got, want, "second axis {off} past the floor");
+        }
+    }
+
+    /// Row PF7690: a depth is a lower bound that pays for the rounding of its place. The point
+    /// is 1e-3 inside the plane at both scales; at 1e13 a coordinate is held to 2e-3, so no
+    /// depth is proved there.
+    #[test]
+    fn a_depth_far_out_pays_for_its_rounding() {
+        let side = Limit::Flat {
+            at: Point3::new(0.0, 0.0, 0.0),
+            normal: Vec3::new(0.6, 0.8, 0.0),
+            out: 1.0e-3,
+        };
+        let depth = |far: f64| side.slack(Point3::new(0.8 * far, -0.6 * far, 0.0));
+        assert!(0.999e-3 < depth(1.0) && depth(1.0) <= 1.0e-3);
+        assert!(depth(1.0e13) < 0.0);
+    }
+
+    /// Row PF7690: with a step out of a corner, a hollow shut inside, or a hollow the through
+    /// bore runs into, the body without its bores is not the intersection of its sides.
+    #[test]
+    fn a_body_that_is_not_convex_without_its_bores_is_not_proved() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let none = BTreeSet::new();
+        let body = floored_beside_through(5.0, cx);
+        for (corner, size) in [
+            ([30.0, 30.0, 30.0], 20.0),
+            ([30.0, 30.0, 30.0], 5.0),
+            ([22.0, 17.0, 28.0], 6.0),
+        ] {
+            let at = Frame::new(corner.into(), Vec3::Z, Vec3::X).unwrap();
+            let tool = scx_make::block(&at, [mm(size); 3], cx).unwrap().body;
+            let cut = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
+            assert!(!bores_meet(&cut, &none, -2.0, cx).unwrap(), "{corner:?}");
+        }
+    }
+
+    /// Rows PF7690, PF7865: two bores of radius 3 and 18 deep, the second's axis 6 past the
+    /// first's floor and its own floor 2 above the first's axis, share a point once grown by 2.
+    /// Half way between the two floors is none: it is past the first's moved floor. Both are
+    /// pockets whichever of the two drilled faces is read first, and whichever bore is cut
+    /// first.
+    #[test]
+    fn both_bores_are_pockets_whichever_drilled_face_is_read_first() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let none = BTreeSet::new();
+        // The pair, and its images with x and z changed over and drilled from the far sides.
+        let pairs = [
+            [
+                ([0.0, 20.0, 20.0], Vec3::X, 3.0, 18.0),
+                ([24.0, 20.0, 40.0], -Vec3::Z, 3.0, 18.0),
+            ],
+            [
+                ([20.0, 20.0, 0.0], Vec3::Z, 3.0, 18.0),
+                ([40.0, 20.0, 24.0], -Vec3::X, 3.0, 18.0),
+            ],
+            [
+                ([40.0, 20.0, 20.0], -Vec3::X, 3.0, 18.0),
+                ([16.0, 20.0, 0.0], Vec3::Z, 3.0, 18.0),
+            ],
+        ];
+        for [a, b] in pairs {
+            for bores in [[a, b], [b, a]] {
+                let body = drilled(&bores, cx);
+                let found = pockets(&body, cx).unwrap();
+                let sizes: Vec<_> = found.iter().map(|f| (f.faces.len(), f.through)).collect();
+                assert_eq!(sizes, [(2, false); 2], "{bores:?}");
+                assert!(bores_meet(&body, &none, -2.0, cx).unwrap(), "{bores:?}");
+            }
+        }
+    }
+
+    /// Row PF7865: a bore run through leaves by a hole of the far side, and is one pocket of
+    /// its wall alone beside a floored one, whichever of them is cut first and whichever side
+    /// it is drilled from.
+    #[test]
+    fn a_bore_run_through_is_a_pocket_beside_a_floored_one() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let floored = ([0.0, 20.0, 20.0], Vec3::X, 2.0, 20.0);
+        for through in [
+            ([25.0, 20.0, 0.0], Vec3::Z, 2.0, 40.0),
+            ([25.0, 20.0, 40.0], -Vec3::Z, 2.0, 40.0),
+            ([25.0, 0.0, 20.0], Vec3::Y, 2.0, 40.0),
+        ] {
+            for bores in [[floored, through], [through, floored]] {
+                let body = drilled(&bores, cx);
+                let found = pockets(&body, cx).unwrap();
+                let mut sizes: Vec<_> = found.iter().map(|f| (f.faces.len(), f.through)).collect();
+                sizes.sort_unstable();
+                assert_eq!(sizes, [(1, true), (2, false)], "{bores:?}");
+                assert!(
+                    bores_meet(&body, &BTreeSet::new(), -2.0, cx).unwrap(),
+                    "{bores:?}"
+                );
+            }
+        }
     }
 }

@@ -12,6 +12,8 @@
 //!   the knots of both;
 //! - a parabola touching a wall's bottom edge line in the plane of that edge touches it once;
 //!   a cubic crossing the edge line there at an inflection is not read as a touch (PF2048);
+//! - a cubic flat on an analytic plane over one span is one overlap there, knot to knot;
+//! - a cubic that dips past the plane after its flat span and crosses back keeps the crossing;
 //! - the budget and the stop end the search with their errors.
 
 #![allow(
@@ -989,4 +991,105 @@ fn weights_at_the_ends_of_the_range_are_read_or_refused() {
             "{x}, {v}, {w}: {refused:?}"
         );
     }
+}
+
+/// A cubic flat on the plane `z = 0` over one span, `[-0.05, 0.05]`, and leaving it with equal
+/// curvature on both sides (heights 1, 0, 0, 0, 0 and `end`), its zero heights off the plane by
+/// the rounding a turned copy leaves, to either side: one overlap, from knot to knot, whether
+/// the curve goes through the plane there or turns back (PF7486). The rounding makes roots of
+/// the height inside the flat span and up to 1e-3 past its ends; none is a crossing.
+#[test]
+fn a_cubic_flat_on_a_plane_over_one_span_overlaps_it_from_knot_to_knot() {
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let se = Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap();
+    let knots = vec![
+        -10.0, -10.0, -10.0, -10.0, -0.05, 0.05, 10.0, 10.0, 10.0, 10.0,
+    ];
+    for end in [1.0, -1.0] {
+        for noise in [
+            [0.0; 4],
+            [2e-15, -2e-15, 2e-15, -2e-15],
+            [-2e-15, -2e-15, 2e-15, 2e-15],
+            [2e-15, 2e-15, -2e-15, -2e-15],
+        ] {
+            let mut heights = vec![1.0];
+            heights.extend(noise);
+            heights.push(end);
+            let points = heights
+                .iter()
+                .zip(knots[1..].windows(3))
+                .map(|(&z, k)| [(k[0] + k[1] + k[2]) / 3.0, 1.0, z])
+                .collect();
+            let c = nurbs(3, knots.clone(), points, None);
+            let got = hits(&c, &plane, &se).unwrap();
+            let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+                panic!("end {end}, {noise:?}: {got:?}");
+            };
+            assert_eq!((t.min(), t.max()), (-0.05, 0.05), "end {end}, {noise:?}");
+        }
+    }
+}
+
+/// A span in the plane `z = 0` and a cubic past its knot with the heights `[0, 0, -d, 3 d]`,
+/// `3 d s^2 (2 s - 1)`: it dips to `-d / 9` at `s = 1/3` and crosses the plane halfway along
+/// its span, `width` long. The plane's origin 1e9 along it puts a millionth of a millionth of
+/// the coordinates at 1e-3, over the whole dip; it says nothing of the heights, which a slide
+/// along the plane leaves as they are. The flat span is an overlap up to its knot, and the
+/// crossing is there, drawn either way along, over a short span too (PF7486).
+#[test]
+fn a_cubic_that_dips_past_its_flat_span_keeps_its_crossing() {
+    let at = |x: f64| Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let se = Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap();
+    let mut faults = Vec::new();
+    for x in [0.0, 1e9] {
+        let plane = Surface::Plane(Plane::new(at(x)));
+        for width in [1.0, 1.0 / 64.0] {
+            for sign in [1.0, -1.0] {
+                for back in [false, true] {
+                    let end = 1.0 + width;
+                    let mut ts = vec![0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
+                    ts.extend([1.0 + width / 3.0, 1.0 + width * 2.0 / 3.0, end]);
+                    let d = sign * 0.0008;
+                    let mut points: Vec<[f64; 3]> = ts
+                        .iter()
+                        .zip([0.0, 0.0, 0.0, 0.0, 0.0, -d, 3.0 * d])
+                        .map(|(&t, z)| [x + t, 1.0, z])
+                        .collect();
+                    let mut knot = 1.0;
+                    if back {
+                        points.reverse();
+                        knot = width;
+                    }
+                    let knots = vec![0.0, 0.0, 0.0, 0.0, knot, knot, knot, end, end, end, end];
+                    let c = nurbs(3, knots, points, None);
+                    let case = format!("origin {x:e}, width {width}, sign {sign}, back {back}");
+                    let got = hits(&c, &plane, &se).unwrap();
+                    let from_start = |t: f64| if back { end - t } else { t };
+                    let mut overlap = None;
+                    let mut crossings = Vec::new();
+                    for h in &got {
+                        match h {
+                            CurveSurfaceHit::Overlap { t } => {
+                                overlap = Some((from_start(t.min()), from_start(t.max())));
+                            }
+                            CurveSurfaceHit::Point { t, contact, .. } => {
+                                crossings.push((from_start(*t), *contact));
+                            }
+                        }
+                    }
+                    let want = if back { (1.0, 0.0) } else { (0.0, 1.0) };
+                    let lies = overlap.is_some_and(|(a, b): (f64, f64)| {
+                        (a - want.0).abs() <= 1e-12 && (b - want.1).abs() <= 1e-12
+                    });
+                    let half = 1.0 + 0.5 * width;
+                    let crosses = matches!(crossings.as_slice(), [(t, Contact::Crossing)]
+                        if (t - half).abs() <= 1e-6);
+                    if !(lies && crosses) {
+                        faults.push(format!("{case}: {got:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "\n{}", faults.join("\n"));
 }

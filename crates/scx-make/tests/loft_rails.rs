@@ -1391,9 +1391,10 @@ fn chorded(points: &[[f64; 3]]) -> NurbsCurve<3> {
 /// the rail between stations; such a piece was halved twelve deep, a projection a halving,
 /// before it kept its bound (58 506 pieces bounded, 28 368 projections; 4.4 times the pin's
 /// even-station loft). A piece with an end off its rail point now keeps its bound at once
-/// (the pin's `bound_reaching`, solidcore#25084): the same 26 wires and walls, certified
-/// within the tolerance, the rails on the walls when sampled, the volume the pin's within
-/// the tolerance over the walls' area, and the work a small fraction of what it was.
+/// (the pin's `bound_reaching`, solidcore#25084): certified within the tolerance on
+/// a third of the pin's 26 wires (PF7529: a wire is at its way along the rails), the rails on
+/// the walls when sampled, the volume the pin's within the tolerance over the walls' area, and
+/// the work a small fraction of what it was.
 #[test]
 fn a_loft_along_dense_polyline_rails_keeps_a_cut_off_its_rail_unhalved() {
     let sections = [
@@ -1423,7 +1424,12 @@ fn a_loft_along_dense_polyline_rails_keeps_a_cut_off_its_rail_unhalved() {
     .unwrap();
     assert_valid(&m.body);
     assert_certified(&m, 2, tolerance);
-    assert_eq!(m.faces.certificate.wires, 26);
+    // 9 wires, where the stations at even parameters took 26 (as the pin's).
+    assert!(
+        m.faces.certificate.wires <= 12,
+        "{} wires",
+        m.faces.certificate.wires
+    );
     for r in &rails {
         let off = sampled_off(&m, r, 400);
         assert!(off <= tolerance, "{off}");

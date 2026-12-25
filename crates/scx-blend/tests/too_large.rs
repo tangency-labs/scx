@@ -35,7 +35,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -461,4 +461,134 @@ fn a_round_running_into_a_boss_is_cut_off_by_its_wall() {
     let want = before - 40.0 * (1.0 - PI / 4.0) * r * r + kept;
     let got = vol(&built);
     assert!((got - want).abs() <= 1e-7 * want, "{got} {want}");
+}
+
+/// Asks of several sizes hold their ratios at the size named (row `PF7080`). The wall's two top
+/// edges chamfered 1.5 and 1.2 meet where the smaller is `2 * 1.2 / 2.7`, 0.889, which is named
+/// less the fit's margin, and every ask in that ratio builds. With the two bottom edges
+/// chamfered 5 and 4.9 as well, that ratio leaves them 3.7 and 3.6 on a face 2 wide: refused at
+/// it, so no size is named.
+#[test]
+fn a_size_named_for_asks_of_several_sizes_builds_in_their_ratio() {
+    let (b, es) = wall();
+    let run = |asks: &[BlendAsk]| run(&b, asks, &BlendOptions::default());
+    let two = |k: f64| [chamfer(&es[..1], 1.5 * k), chamfer(&es[1..], 1.2 * k)];
+    let (edge, fits) = too_large(&run(&two(1.0)).unwrap_err());
+    assert_eq!(edge, es[1]);
+    assert!(fits < 2.0 * 1.2 / 2.7 && fits > 0.88, "{fits}");
+    run(&two(fits / 1.2)).unwrap();
+    let foot = [edge_at(&b, [15.0, 0.0, 0.0]), edge_at(&b, [15.0, 2.0, 0.0])];
+    let mut four = two(1.0).to_vec();
+    four.extend([chamfer(&foot[..1], 5.0), chamfer(&foot[1..], 4.9)]);
+    let (_, fits) = too_large(&run(&four).unwrap_err());
+    assert_eq!(fits.to_bits(), 0.0_f64.to_bits(), "{fits}");
+}
+
+/// A plate 3 wide along its edge `b`, whose edges `a` and `b` would meet square but for a corner
+/// cut 2 off each; `c` runs along `b` on the strip's other side. Rounded 1.5, `a` and `b` cross
+/// past both edges' ends, 1.5 from where they would meet; `b`'s 1.5 and `c`'s 1.9 on the strip 3
+/// wide cross all along it, which no order of turns builds. In every order of the asks (row
+/// PF7080, t2 1230J: the crossing of `a` and `b` is passed over in the search, not its end).
+#[test]
+fn a_crossing_past_ends_does_not_hide_one_in_the_middle() {
+    let doc = Document::default();
+    let ends = [
+        (0.0, 2.0),
+        (2.0, 0.0),
+        (40.0, 0.0),
+        (40.0, 3.0),
+        (12.0, 3.0),
+        (12.0, 20.0),
+        (0.0, 20.0),
+    ]
+    .map(|(x, y)| Point2::new(x, y));
+    let next = |i: usize| ends[(i + 1) % ends.len()];
+    let segs = (0..ends.len())
+        .map(|i| Segment::line(ends[i], next(i)))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(10.0));
+    let b = made::extrude(&region, &Frame::WORLD, span, &doc)
+        .unwrap()
+        .body;
+    let edge = |i: usize| {
+        let (p, q) = (ends[i], next(i));
+        edge_at(&b, [0.5 * (p.x + q.x), 0.5 * (p.y + q.y), 10.0])
+    };
+    let [a, long, c] = [edge(6), edge(1), edge(3)];
+    let asks = [round(&[a], 1.5), round(&[long], 1.5), round(&[c], 1.9)];
+    let opts = BlendOptions::default();
+    // alone, the two that cross past their ends are built in turns
+    full_clean(&run(&b, &asks[..2], &opts).unwrap());
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let got = run(&b, &order.map(|i| asks[i].clone()), &opts).unwrap_err();
+        let InsertError::BandsCross {
+            edges,
+            past_ends,
+            near_ends,
+            ..
+        } = &got
+        else {
+            panic!("{order:?}: {got:?}");
+        };
+        assert!(edges.contains(&long) && edges.contains(&c), "{got:?}");
+        assert!(past_ends.is_empty() && near_ends.is_empty(), "{got:?}");
+    }
+}
+
+/// Two rounds that cross past both their edges' ends and again along them, and a third across
+/// the middle of one, which build in every order (row PF7080, t2 1230J): on top of a plate 3
+/// thick, `b` is an arc of radius 100 over the straight edge `a`. Rounded 1.5, their rails cross
+/// at `x = -24`, past the left ends of both, and at `24`, short of the right ones by 4.5, where
+/// the arc comes down to 1.82 over `a`; `c`, the edge under `a`, rounded 1.7 crosses `a`'s on the
+/// side 3 high. Each round takes what its own ball leaves, and the body is what none takes:
+/// 670.476418 by quadrature of the plate's height over its outline, outside the kernel.
+#[test]
+fn a_pair_that_crosses_past_its_ends_and_inside_builds_beside_a_third() {
+    let doc = Document::default();
+    // the rails, of radius 98.5 and at 1.5, meet at 24 either side
+    let centre = Point2::new(0.0, 1.5 - (98.5_f64 * 98.5 - 576.0).sqrt());
+    let on = |x: f64| Point2::new(x, (10_000.0 - x * x).sqrt() + centre.y);
+    let (left, right) = (on(-24.3), on(28.5));
+    let (from, to) = (Point2::new(-23.9, 0.0), Point2::new(28.5, 0.0));
+    let segs = vec![
+        Segment::line(left, from),
+        Segment::line(from, to),
+        Segment::line(to, right),
+        Segment::arc(centre, right, left, Sense::Forward),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(3.0));
+    let body = made::extrude(&region, &Frame::WORLD, span, &doc)
+        .unwrap()
+        .body;
+    let a = edge_at(&body, [2.3, 0.0, 3.0]);
+    // the arc's middle is square to its chord
+    let (dx, dy) = (right.x - left.x, right.y - left.y);
+    let by = 100.0 / fmath::hypot(dx, dy);
+    let b = edge_at(&body, [-dy * by, dx * by + centre.y, 3.0]);
+    let c = edge_at(&body, [2.3, 0.0, 0.0]);
+    let asks = [round(&[a], 1.5), round(&[b], 1.5), round(&[c], 1.7)];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let these = order.map(|i| asks[i].clone());
+        let got = run(&body, &these, &BlendOptions::default())
+            .unwrap_or_else(|e| panic!("{order:?}: {e:?}"));
+        full_clean(&got);
+        let v = vol(&got);
+        assert!((v - 670.476_418_2).abs() < 1e-5, "{order:?}: {v}");
+    }
 }

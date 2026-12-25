@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point slit_only
   note The block and its through slit (e 2, w 3, d 4), no blend: 60*20*10 - 60*3*4 = 11280.
@@ -236,7 +236,7 @@ point blind_chamfer_1_nurbs
   param nurbs on
   param s 1.0
   param w 3.0
-  pin {"area":4390.877200360026,"edges":32,"faces":15,"outcome":"valid","rank":4,"vertices":20,"volume":11293.666666666668}
+  pin {"area":4390.877200360026,"edges":32,"faces":15,"outcome":"valid","rank":4,"vertices":20,"volume":11293.666666666666}
   expect match
 
 point blind_run_on

@@ -324,8 +324,13 @@ pub fn nearest_on(c: &Curve, t0: f64, t1: f64, q: Point3) -> (f64, Point3) {
             best = (d, t);
         }
     }
-    // A whole turn wraps: search across its ends.
-    let turn = t1 - t0 >= TAU - 1e-9;
+    // A conic's whole turn wraps: search across its ends. A closed spline's parameter does not:
+    // the nearest point beside its joint may lie in the cell at the other end.
+    let turn = matches!(c, Curve::Circle(_) | Curve::Ellipse(_)) && t1 - t0 >= TAU - 1e-9;
+    let shut = matches!(c, Curve::Nurbs(_)) && f(t0) == f(t1);
+    if shut && best.0 == f(t0) && f(t1 - 0.01 * h) < f(t0 + 0.01 * h) {
+        best.1 = t1;
+    }
     let (mut a, mut b) = if turn {
         (best.1 - h, best.1 + h)
     } else {

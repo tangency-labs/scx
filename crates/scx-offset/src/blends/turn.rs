@@ -5,6 +5,7 @@ use super::{
     Picks, Section, Surface, found, rebuild, unsupported,
 };
 use scx_curve::Curve;
+use scx_local::Offsetting;
 
 pub(super) mod mixed;
 mod stop;
@@ -67,12 +68,30 @@ pub(crate) fn prepare_turn(
     let (outer, _) = stop::layers(body, &carried);
     let mut gone = swept_ends(body, outer);
     stop::include(body, outer, faces, &mut gone)?;
-    let mut sharp = crate::direct::stage(
-        cx,
-        &mut budget,
-        |cx| scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local),
-        |d| Some(&d.report),
-    )?;
+    let mut remove = |b: &Brep, ids: &[FaceId]| {
+        crate::direct::stage(
+            cx,
+            &mut budget,
+            |cx| scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local),
+            |d| Some(&d.report),
+        )
+    };
+    let mut sharp = if let Some((rim, side, flat, over)) = meeting_rounds(body, outer, &gone) {
+        // The upright round runs up to the cap and the rim round ends on it: the flat's own
+        // move would swap which of them passes the other, and is not built (row PF7933).
+        if !over && faces.contains(&flat) {
+            return Err(unsupported(side, BlendWhy::Chain));
+        }
+        let first = remove(body, &[rim])?;
+        let kept = first.changes.faces.kept(side);
+        let [next] = kept.as_slice() else {
+            return Err(unsupported(side, BlendWhy::Supports));
+        };
+        let second = remove(&first.body, &[*next])?;
+        first.then(second)
+    } else {
+        remove(body, &gone)?
+    };
     if gone.len() > 1 {
         cx.metered(&mut budget, |cx| {
             stop::uncover(body, &sharp.body, &mut carried, &asks, cx)
@@ -84,6 +103,97 @@ pub(crate) fn prepare_turn(
         sharp,
         corner: None,
     }))
+}
+
+// A rim round running into a round along the flat of a cylinder.
+// Taken together their boundary has five runs (the flat occurs twice).
+// Taking off the rim first leaves the upright round alone between its
+// supports and the cap. Each removal can then extend the original supports.
+// Gives the rim round, the upright round, the flat, and whether the rim runs on over the
+// upright round's end rather than end on it.
+fn meeting_rounds(
+    body: &Brep,
+    outer: &[Carried],
+    gone: &[FaceId],
+) -> Option<(FaceId, FaceId, FaceId, bool)> {
+    let [a, b] = outer else { return None };
+    if gone.len() != 2
+        || !a.linked
+        || !b.linked
+        || !gone.contains(&a.face)
+        || !gone.contains(&b.face)
+    {
+        return None;
+    }
+    let (AskSize::Radius(r), AskSize::Radius(s)) = (&a.size, &b.size) else {
+        return None;
+    };
+    if r != s {
+        return None;
+    }
+    let (rim, side) = if matches!(body.face(a.face)?.surface(), Surface::Torus(_)) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let Surface::Torus(t) = body.face(rim.face)?.surface() else {
+        return None;
+    };
+    if t.major() <= t.minor() || !matches!(body.face(side.face)?.surface(), Surface::Cylinder(_)) {
+        return None;
+    }
+    let supports = |c: &Carried| {
+        let [x, y] = c.supports;
+        match (body.face(x)?.surface(), body.face(y)?.surface()) {
+            (Surface::Cylinder(_), Surface::Plane(_)) => Some((x, y)),
+            (Surface::Plane(_), Surface::Cylinder(_)) => Some((y, x)),
+            _ => None,
+        }
+    };
+    let (wall, cap) = supports(rim)?;
+    let (shared, flat) = supports(side)?;
+    if wall != shared || cap == flat {
+        return None;
+    }
+    // Match the openings by incidence, independently of sense and loop start.
+    let neighbours = |id| {
+        let f = body.face(id)?;
+        if f.loops().len() != 1 {
+            return None;
+        }
+        f.uses()
+            .map(|u| {
+                let e = u.edge();
+                if e.fins().len() != 2 {
+                    return None;
+                }
+                Some(e.fins().find(|k| k.face != id)?.face)
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    let stop = neighbours(side.face)?
+        .into_iter()
+        .find(|id| ![wall, cap, flat, rim.face].contains(id))?;
+    if !matches!(body.face(stop)?.surface(), Surface::Plane(_)) {
+        return None;
+    }
+    let bounded = |id, mut by: Vec<FaceId>| {
+        let mut around = neighbours(id)?;
+        around.sort_unstable();
+        by.sort_unstable();
+        Some(around == by)
+    };
+    // Where the wall meets the flat at a blunt angle the rim runs on over the upright's end to
+    // the flat. Where the flat passes the axis, or nearly, the angle is sharp: the upright runs
+    // up to the cap and the rim ends on it.
+    let over = bounded(rim.face, vec![wall, cap, flat, flat, side.face])?
+        && bounded(side.face, vec![wall, flat, rim.face, stop])?;
+    let under = bounded(rim.face, vec![wall, cap, flat, side.face])?
+        && bounded(side.face, vec![wall, flat, rim.face, stop, cap])?;
+    if !over && !under {
+        return None;
+    }
+    Some((rim.face, side.face, flat, over))
 }
 
 // A swept corner can end both neighbouring cylinders at a single point.
@@ -222,12 +332,19 @@ fn apply_turn<K>(
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
     let (outer, inner) = stop::layers(body, carried);
-    let mut out = rebuild(body, outer, sharp, bridges, cx, |stock, cx| {
-        if inner.is_empty() {
-            return step(stock, cx);
-        }
-        super::follow(stock, inner, cx, step).map(Some)
-    })?;
+    let mut out = rebuild(
+        body,
+        outer,
+        sharp,
+        (bridges, Offsetting::Faces),
+        cx,
+        |stock, cx| {
+            if inner.is_empty() {
+                return step(stock, cx);
+            }
+            super::follow(stock, inner, Offsetting::Faces, cx, step).map(Some)
+        },
+    )?;
     for c in carried {
         stop::restore(body, c, &mut out)?;
         let mut found = false;

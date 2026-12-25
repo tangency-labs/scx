@@ -71,6 +71,8 @@ fn dot([a, b, c]: V3, [x, y, z]: V3) -> Ivl {
 pub(super) struct Sides {
     /// A point of the cylinder's axis, the axis's direction and the radius.
     pub(super) cylinder: (Point3, Vec3, f64),
+    /// How far off that cylinder the end face may be: a net's, read as the cylinder it stands for.
+    pub(super) off: f64,
     /// A point of the plane and its normal.
     pub(super) plane: (Point3, Vec3),
     /// The edge's direction.
@@ -90,8 +92,8 @@ impl Sides {
         Some((dot(sub(o, x), n) / rise, slope))
     }
 
-    /// The cylinder's height over `x`, where the line along the edge enters it, and its slope
-    /// there. `None` where the line may miss or only touch it.
+    /// The cylinder's height over `x`, where the line along the edge crosses it nearest `x`, and
+    /// its slope there. `None` where the line may miss or only touch it.
     fn on_cylinder(&self, x: V3) -> Option<(Ivl, V3)> {
         let (o, a, radius) = self.cylinder;
         let (a, d) = (vector(a), vector(self.edge));
@@ -103,10 +105,15 @@ impl Sides {
         let (along, back) = (of(d), Ivl::from(0.0) - dot(w, d));
         let c = of(w) - radius.square();
         let under = back.square() - along * c;
-        if !(under.is_positive() && back.is_positive()) {
+        if !under.is_positive() || back.mig() <= 0.0 {
             return None;
         }
-        let height = c / (back + under.sqrt());
+        // into the cylinder along the edge, or out of it: the root nearer `x` either way
+        let height = if back.is_positive() {
+            c / (back + under.sqrt())
+        } else {
+            c / (back - under.sqrt())
+        };
         let from_axis = add(w, times(d, height));
         let into = dot(from_axis, d);
         if into.mig() <= 0.0 {
@@ -131,9 +138,12 @@ impl Sides {
             let mid = add(origin, times(run, of(f64::from(k) + 0.5)));
             let apart = self.on_cylinder(mid)?.0 - self.on_plane(mid)?.0;
             let piece = add(add(origin, times(run, lo.hull(hi))), times(thick, either));
-            let slope = sub(self.on_cylinder(piece)?.1, self.on_plane(piece)?.1);
+            let bent = self.on_cylinder(piece)?.1;
+            let slope = sub(bent, self.on_plane(piece)?.1);
+            // a net off its cylinder is that much further along the edge the steeper it lies
+            let off = Ivl::from(self.off) * (Ivl::from(1.0) + dot(bent, bent)).sqrt();
             let half = of(0.5) * Ivl::from(dot(slope, run).mag());
-            let bound = Ivl::from(apart.mag()) + half + Ivl::from(dot(slope, thick).mag());
+            let bound = Ivl::from(apart.mag()) + half + Ivl::from(dot(slope, thick).mag()) + off;
             if !bound.is_finite() {
                 return None;
             }
@@ -310,10 +320,10 @@ pub(super) fn noted(
         if let (Some(acc), Some(v)) = (Accuracy::new(bound), draft.vertex_mut(id)) {
             let wider = v.accuracy.as_deref().is_some_and(|r| r.acc >= acc);
             if !wider {
-                v.accuracy = Some(Arc::new(Recorded {
-                    acc,
-                    basis: Basis::Measured,
-                }));
+                // the proofs the vertex owes stay (row PF7569)
+                let had = v.accuracy.as_deref().map(|r| r.basis);
+                let basis = had.map_or(Basis::Measured, |b| Basis::Measured.join(b));
+                v.accuracy = Some(Arc::new(Recorded { acc, basis }));
             }
         }
         cx.scratch.note_warning(Warning {
@@ -353,6 +363,7 @@ mod tests {
     fn sides(run: f64, rise: f64) -> Sides {
         Sides {
             cylinder: (Point3::new(0.0, 0.0, BIG), Vec3::new(0.0, 1.0, 0.0), BIG),
+            off: 0.0,
             plane: (Point3::new(OUT, 0.0, arc(OUT)), Vec3::new(-run, 0.0, rise)),
             edge: Z,
         }

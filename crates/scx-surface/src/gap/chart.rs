@@ -111,7 +111,8 @@ fn bound_spans(
         upper = upper.max(on.ctx.piece(&bez, target, DEPTH)?);
     }
     let upper = round_up(upper + AXES * on.pad(scale));
-    upper.is_finite().then_some(SelfGap { upper, spans })
+    // a range that meets no span in more than an end (a parameter at a knot) is not bounded here
+    (spans > 0 && upper.is_finite()).then_some(SelfGap { upper, spans })
 }
 
 /// A chart pcurve read through its curve's spans ([`self_gap`]'s shapes): the curve, its
@@ -267,7 +268,8 @@ pub(super) fn self_gap_search(
     stop: &Stop,
 ) -> Option<Result<Bracket, (Bracket, Short)>> {
     let on = OnOwnChart::of(surface, pcurve, curve, (lo, hi))?;
-    Some(on.search((lo, hi), aim, budget, stop))
+    // one parameter has no Bézier piece to search
+    (lo < hi).then(|| on.search((lo, hi), aim, budget, stop))
 }
 
 /// A Bézier piece of [`self_gap_search`] over `[a, b]`, by its bound.

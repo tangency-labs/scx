@@ -96,7 +96,7 @@ column says; "—" means the crate takes no kernel code. The figures move as cra
 | 5 | `scx-mass` | mass properties: area, volume, centroid, moments, the signed volume, the volume of a faceted body, face and loop measures, the area of a section sheet | brep | 4,792 |
 | 5 | `scx-bodyq` | reads on finished bodies: point, curve and ray classification, ray firing, the sides at a meeting (`sides_along`, `side_at_touch`; the pin's `ShellRayWorld` and `VertexSector` as reads), the tangent-contact witness, the tight face and body boxes (certified, not kept), distance by certified critical points with a stated tie-break and a `unique` flag, contact, ray hits naming the most specific entity, Betti numbers, the sliver and thin-place finder, pick, continuity, tangent chains, face measures, recognition of planar profiles | brep, planar, ssi | 73,693 |
 | 6 | `scx-check` | the full validity check: integrity, the body validation, the geometric validity checks that intersect surfaces (with no two faces crossing away from their shared edges), the clearance reports (with two vertices within coincidence), and the outward test (the check, then a signed volume); the result contract (2.3) | bodyq, ssi, mass | 8,653 |
-| 6 | `scx-stitch` | sewing sheets along coincident edges and vertices, gap closing, orientation, shell nesting, and `rebase` to a new resolution | bodyq | 12,766 |
+| 6 | `scx-stitch` | sewing sheets along coincident edges and vertices, gap closing, orientation, shell nesting, and `rebase` to a new resolution | bodyq, mass, check | 12,766 |
 | 6 | `scx-hlr` | hidden lines, silhouettes, projected outlines and view projection | bodyq, ssi | 10,948 |
 | 7 | `scx-boolean` | the cellular merge, union, subtract, intersect (n-ary union and cut over the merge's regions), sections and cuts, imprint in a stated dimension order (with its vertex-sector choice), split by surface or sheet (both sides, either may be empty), trims of sheets by sheets, body-body and face-face intersection, the planar Boolean of two sheets, caller-stated incidences verified, tangent contact settled by stated facts, then closed form, then tracing, the same-body shortcut, interference (apart, touching or overlapping, with the common's volume); face and edge merge are `scx-brep` Draft methods it calls | bodyq, ssi, mass | 47,303 |
 | 7 | `scx-step` | the mapping between STEP and bodies: geometry, solids and sheets; product structure into placed instances; export writes the resolution as the context uncertainty, with per-entity accuracies | p21, stitch, check | — (`solidcore-step`, `step-export`) |
@@ -117,6 +117,12 @@ found by integrating faces, and a reconstructed mesh reads the body's exact volu
 A fifth edge, `scx-boolean` → `scx-mass`, was added on 11-27 (research 60 §6, Q3): interference
 reports the volume of the common. It makes no cycle and moves no layer, since `scx-mass` is layer 5
 and `scx-boolean` layer 7.
+
+A sixth, `scx-stitch` → `scx-check`, was added on 12-24 (row PF6547): a sheet stitched onto a solid
+fills the space it closes only where the faces it brings together, those the fill removes among
+them, are proved not to cross, by the crossing test the full check runs, so the two cannot
+disagree. `scx-check` depends on nothing at or above
+`scx-stitch`, so it makes no cycle; `layers.txt` lists it below already.
 
 Step 8's edges were added on 11-29 (research 78 §6.2, coordinator ruling E; each is a capability
 that needs it). `scx-local` adds boolean (the merge and select of the heal), bodyq (continuity and
@@ -351,7 +357,7 @@ wrong: it becomes the place where everything depends on everything.
   - The alternative, moving the point classifier into `scx-brep`, also gives no cycle, but brings
     the ray preparation that trims on read (11.1) into the data model (research 56 C.3).
 - Mass leaves `scx-bodyq` as `scx-mass` on `scx-brep`, so the mass of saved bodies takes no
-  classification. The full check leaves it as `scx-check`, which `scx-stitch` does not need.
+  classification. The full check leaves it as `scx-check`, of which `scx-stitch` takes the faces-crossing test alone.
 - Change if:
   - more than a handful of `scx-bodyq` items need private access to `scx-brep`; or
   - the slice shows `scx-surface`'s projection must be finished before `scx-brep` can be tested.
@@ -383,6 +389,50 @@ and for the crate split of 11-27.
   one crate would rebuild solidcore's 38 cross-references.
 - Change if: a new coupling appears in a port. The shared piece then moves down a layer. Two
   families are never merged.
+
+### 1.6 Outside crates
+
+Added 12-24 (PF8565, asked for by Brett with decision D140). What the libraries ship uses the
+standard library alone today. A crate from outside the workspace comes in only by review, for the
+libraries that need it, and `cargo xtask layers` (part of `cargo xtask lint`) holds every use to
+what was reviewed:
+
+- **`[external]` in `layers.txt`** has one line for each reviewed use: the crate, its version
+  requirement (`1.2` or `=1.2.3`), the dependency kind (normal, dev or build), its features, and the libraries that may
+  use it. Another library, kind, version, feature or source than crates.io is refused, also when it
+  is renamed, inherited from the workspace or for one platform only.
+- **`[external-locked]`** names every outside crate, at its version in `Cargo.lock`, that the
+  libraries' normal and build dependencies pull in, direct or indirect. An update of one is an edit
+  of this list, so it is reviewed too. The check refuses a lock
+  file whose dependency graph it cannot read unambiguously.
+- **A library that names no outside crate reaches none.** It may not depend on a library that
+  brings one. So `scx-step` stays free of what a format crate beside it uses.
+- **Nothing is listed ahead of its first use.** A line that nothing uses is an error. `[base]` crates
+  never use an outside crate, whatever the list says.
+
+The review covers this workspace: the features its libraries ask for, and the versions its own lock
+file resolves to. An application that links the libraries has its own lock file, and can turn on
+more features of the same crates; nothing here binds it.
+
+The benchmark, difftest, tool and lab crates keep their own lists by role. They ship with nothing,
+so what those crates pull in is not listed.
+
+The change that adds a line answers these in its description, for the crate and for each crate it
+pulls in:
+
+1. **Need.** Which library needs it, for what, and what writing it ourselves would take.
+2. **Licence.** MIT, Apache-2.0 or compatible, nothing copyleft (06), and which notices we then owe.
+3. **Unsafe code.** Whether it has any, where, and what checks it (Miri, fuzzing, wide use). Our own
+   crates stay free of it.
+4. **Build script and macros.** Whether it runs code at build time, and what that code does. A C
+   compiler or a system library is a reason to refuse.
+5. **Network and files.** That it opens no connection, and reads no file or environment variable we
+   did not hand it.
+6. **wasm.** That it builds and gives the same results for wasm32.
+7. **Indirect crates.** What it pulls in with the features we choose, and the fewest features that do.
+8. **Advisories.** Open entries in the RustSec database, and the first version without them.
+9. **Maintenance.** Who maintains it, its last release, and what we do if that stops.
+10. **Hostile input.** For a reader: which limits on size, depth and expansion it has, and which we set.
 
 ---
 
@@ -456,15 +506,18 @@ writer that needs one returns `Unsupported`.
     **An edge is closed on all its uses or on none:** once one use has a bound, the integral closes
     every use onto the edge, at the largest bound on it. An exact use's strip is zero to rounding.
     Closing one side only would leak more than closing neither.
-    **Not yet true of every writer** (PF818): `scx-mesh`'s `certified` drops a bound inside
-    the resolution, `scx-brep`'s `between_bound` one inside a thousandth of it, and callers of `EdgeUse::new` that pass no bound may leave a
-    form up to the resolution off (the walls of `scx-make`'s thread do). So a reader must not take
+    A face's area is closed onto its edges the same way (PF7143).
+    **Not yet true of every writer** (PF818): callers of `EdgeUse::new` that pass no bound may leave
+    a form up to the resolution off (the walls of `scx-make`'s thread do). So a reader must not take
     `None` as proof that a form is exact: one that needs the gap reads `None` as "within the
-    resolution", as the checkers do. Two readers do take it as exact: the volume integral, for an
+    resolution", as the checkers do. Two readers do take it as exact: the volume and area integrals, for an
     edge with no bound on any use, so bodies from those writers keep their leak there, and
     `scx-bodyq`'s distance between coaxial profiles (`face_reach`), which can be off by the
     resolution. Both hold once PF818 lands.
   - On an edge or a vertex, `None` means "within the resolution stamped on the body".
+    A record inside the resolution on an edge says no more than that to a reader choosing a route
+    (`Recorded::beyond`), but it is the length the volume integral closes the edge's faces by, so an
+    edit that carries the edge keeps it at any size (PF8011).
   - A record inside the resolution never tightens a check: a reach is the larger of the two.
 - Mate uses are found by scanning the other face's loops. These hold 4 to 20 uses on typical faces
   and about 130 on the largest measured (review K4).
@@ -532,7 +585,7 @@ pub enum FinishCause { Structure(StructureCause), Geometry(GeometryCause) }
 - It is applied where a result leaves the kernel: each feature crate returns `Proved`, and an
   app that calls an operation crate directly calls the contract on what it keeps.
 - Operations do not call it. Internal calls are then not proved twice, and `scx-boolean` and
-  `scx-stitch`, which sit beside or below `scx-check`, need no new edge.
+  `scx-stitch` need no edge for it (`scx-stitch` has one for the crossing test, 1.1).
 - Tests prove every operation result (9.2).
 
 **C5. Whole-table copy-on-write.** This is kept as ruled on 11-26, from research 51.
@@ -1183,7 +1236,7 @@ points (JUDGED):
 - **no_std is not a goal.** Once `fmath` replaces libm, `scx-num` and `scx-algo` could become `no_std
   + alloc` at small cost.
   - Change if: an embedded or GPU-host user appears.
-- **Dependencies.** The core uses std only. `scx-record` has its own format, and a `serde` feature
+- **Dependencies.** The core uses std only; an outside crate comes in only as 1.6 says. `scx-record` has its own format, and a `serde` feature
   may come later as an optional dependency.
 - **Features** are few and additive, and none changes a result.
 - **Semver.**

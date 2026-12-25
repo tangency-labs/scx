@@ -579,7 +579,7 @@ fn grow_sheet(
         // its surface one to one or apart, and a crossing searched for where parts come near.
         own_face::runs_back(sheet, &made, &grew, proofs, cx)?;
     }
-    for o in core::mem::take(&mut x.owed) {
+    for o in x.take_owed() {
         cx.scratch.owe(o.owed, o.at);
     }
     // a retry taken (a face grown by a shorter ask, RD4) is recorded and warned of
@@ -656,7 +656,7 @@ pub fn mate_sheet_edge(
         x.plan(BTreeSet::from([edge]))?
     };
     let calls = x.work.calls;
-    let owed = core::mem::take(&mut x.owed);
+    let owed = x.take_owed();
     let (mut made, changes, raised) = build(sheet, &plan, cx)?;
     check_loops(&made, &plan.faces)?;
     for o in owed {
@@ -1001,12 +1001,14 @@ impl<'a, 'b> Grow<'a, 'b> {
                 budget,
                 stop,
                 calls: 0,
+                balls: BTreeMap::new(),
                 carry: None,
                 given: BTreeMap::new(),
                 images: BTreeMap::new(),
                 wide: BTreeMap::new(),
                 no_wide: false,
                 owed: Vec::new(),
+                traced: Vec::new(),
                 feet: crate::feet::Feet::default(),
                 sampled: None,
                 fits: BTreeMap::new(),
@@ -1015,11 +1017,13 @@ impl<'a, 'b> Grow<'a, 'b> {
                 proposed: None,
                 grown: None,
                 riding: BTreeMap::new(),
+                rounds: BTreeMap::new(),
                 noded: Vec::new(),
                 node_runs: Vec::new(),
                 held: crate::delete::Held::WORLD,
                 open: BTreeSet::new(),
                 inverts: false,
+                passing: false,
                 cut: BTreeSet::new(),
                 distances: crate::delete::Distances::Automatic,
             },
@@ -1038,6 +1042,19 @@ impl<'a, 'b> Grow<'a, 'b> {
 }
 
 impl Grow<'_, '_> {
+    /// What the growth owes so far: its retries, and its traces' debts, the whole body's
+    /// ([`Work::traced`]).
+    fn take_owed(&mut self) -> Vec<Owing> {
+        let traced = core::mem::take(&mut self.work.traced).into_iter();
+        let mut owed = core::mem::take(&mut self.owed);
+        owed.extend(traced.map(|owed| Owing {
+            owed,
+            at: None,
+            basis: Basis::Sampled { owed },
+        }));
+        owed
+    }
+
     /// The work box's corners: the body's box grown by its diagonal, twice the distance and
     /// one millimetre.
     fn corners(&self) -> Result<[Point3; 8], LocalError> {
@@ -3288,7 +3305,7 @@ impl Grow<'_, '_> {
             g.corners = c;
             g.by_kind(&BTreeSet::from([e]), proofs, how)
         });
-        let (calls, owed) = (g.work.calls, core::mem::take(&mut g.owed));
+        let (calls, owed) = (g.work.calls, g.take_owed());
         self.work.calls += calls;
         Ok((plan?, owed))
     }

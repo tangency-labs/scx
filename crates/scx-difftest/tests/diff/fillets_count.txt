@@ -26,8 +26,8 @@
 12060-round-circular-shoulder-between-tangent-walls#0 built truth pin=built -
 12060-round-closed-shoulder-at-tangent-seam#0 built truth pin=built -
 1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 refused truth pin=refused trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
-1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 built - pin=built -
-1207-fillet-bar-top-edge-after-boss-arc-round#3 built - pin=built -
+1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 built sampled pin=built owed=EndBallGrown
+1207-fillet-bar-top-edge-after-boss-arc-round#3 built sampled pin=built owed=EndBallGrown
 1207-fillet-bar-top-edge-and-boss-arc-together#3 built sampled pin=built owed=MixedCorner differs=1e-6
 1207-fillet-box-end-edge-into-unblended-round-partial-chain#3 built truth pin=built -
 1207-fillet-box-end-edge-into-unblended-round#3 built truth pin=built -
@@ -39,16 +39,16 @@
 12342-round-wall-edge-r5-past-the-wall-refused#0 built truth pin=built -
 1262-fillet-boss-bottom-arc#3 built truth pin=built -
 1390-chamfer-hole-rim-touching-bottom#3 refused truth pin=refused blend_face_closes_to_point
-14283-chamfer-tangent-bore-edges#3 built truth pin=built - differs=1e-3
+14283-chamfer-tangent-bore-edges#3 unsupported - pin=built geom_run_out
 14755-round-between-cone-and-plane-chamfers#0 built sampled pin=built owed=TraceContraction
 1488-fillet-slab-end-after-nudged-loft-join#3 built - pin=built -
 15437-fillet-round-ends-at-crease-beside-drafted-side#13 built truth pin=built -
-15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built - pin=built -
-15505-chamfer-end-cap-on-one-cylinder-face#3 built - pin=built -
+15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=ChamferAlong differs=1e-4
+15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=ChamferAlong differs=1e-4
 1557-fillet-vertical-corners-after-bottom-rounds#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 built truth pin=built -
-15858-chamfer-spline-loft-larger-end-rim#4 built sampled pin=built owed=TraceAtSeam differs=1e-6
+15858-chamfer-spline-loft-larger-end-rim#4 built sampled pin=built owed=TraceAtSeam
 15858-round-circle-loft-larger-end-rim#4 built - pin=built -
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 built sampled pin=built owed=TraceAtSeam
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 built sampled pin=built owed=TraceAtSeam
@@ -71,21 +71,21 @@
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3#12 built sampled pin=built owed=RibTangentEnd
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner#3 built - pin=built -
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner#12 built sampled pin=built owed=RibTangentEnd
-18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 built sampled pin=built owed=RailBand
-18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 built sampled pin=built owed=RailBand
-18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 built sampled pin=built owed=RailBand
-18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 built sampled pin=built owed=RailBand
-18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused#3 refused truth pin=refused blend_bands_cross
-18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 built sampled pin=built owed=RailBand
-18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 built sampled pin=built owed=RailBand
-18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 built sampled pin=built owed=RailBand
-18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused#3 refused truth pin=refused blend_bands_cross
-18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 built sampled pin=built owed=RailBand
-18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 built sampled pin=built owed=RailBand
-18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 built sampled pin=built owed=RailBand
+18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
+18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
+18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
+18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
+18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused#3 built sampled pin=refused owed=RailBand
+18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
+18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
+18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
+18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused#3 built sampled pin=refused owed=RailBand
+18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
+18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
+18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
 18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused#3 refused truth pin=refused blend_bands_cross
 18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused#3 refused truth pin=refused blend_bands_cross
-18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built truth pin=built -
+18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built sampled pin=built owed=ChamferAlong differs=1e-4
 190-fillet-disc-rim-past-its-2mm-wall#3 built truth pin=built -
 190-fillet-rim-as-tall-as-wall#3 built truth pin=built -
 193-paste-copies-the-fillets#3 built - pin=built -
@@ -110,7 +110,7 @@
 2341-pattern-of-chamfered-bosses#3 built truth pin=built -
 237-fillet-concave-edge-between-two-cylinders#3 built truth pin=built -
 23831-chamfer-chain-folds-onto-a-step-over-a-cove#6 built - pin=built -
-23831-chamfer-chain-folds-onto-a-step-over-a-cove#9 built sampled pin=built owed=RibTrace
+23831-chamfer-chain-folds-onto-a-step-over-a-cove#9 built sampled pin=built owed=RibTrace differs=1e-5
 23831-round-boss-meets-1-deg-drafted-pocket-wall#7 built truth pin=built -
 23831-round-boss-meets-vertical-pocket-wall#7 built truth pin=built -
 23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#5 built - pin=built -
@@ -139,7 +139,7 @@
 2852-fillet-outer-round-concentric-with-inner#3 built truth pin=built -
 2893-chamfer-distance-and-angle-past-the-wall-refused#3 refused truth pin=refused trace_size (at the edge: the chamfer's angle 1.580797063408824 at the edge is not below 1.5707963267948963, pi less the wedge)
 2893-chamfer-two-distances-across-the-whole-top-is-a-cone#3 built truth pin=built -
-2893-chamfer-two-distances-elliptical-rim#3 built - pin=built - differs=1e-2
+2893-chamfer-two-distances-elliptical-rim#3 built sampled pin=built owed=ChamferAlong differs=1e-3
 2893-chamfer-two-distances-past-the-bottom#3 built truth pin=built -
 2893-chamfer-two-distances-past-the-top-refused#3 refused truth pin=refused trace_too_tight (the face curves tighter than the offset 12 off it at the edge: an offset below 10 fits)
 2903-edited-rim-chamfer#0 built truth pin=built -
@@ -189,7 +189,7 @@
 3662-round-mirror-set-r0-5#2 built sampled pin=built owed=RailBand
 3750-fillet-top-face-slot-rims-into-rounded-wall-foot-r0-5#1 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.5 folds over itself along the edge (its touch circles move back), and scx does not build a round past that; no size shown to build is named)
 3753-circular-pattern-of-hole-and-its-rim-chamfer#3 built truth pin=built -
-3779-chamfer-all-spline-spans#3 built - pin=built -
+3779-chamfer-all-spline-spans#3 built sampled pin=built owed=ChamferAlong
 3779-fillet-all-spline-spans#3 built - pin=built -
 3868-chamfer-concave-edge-adds-material#3 built truth pin=built -
 4055-chamfer-bar-edge-over-joined-pin#3 built truth pin=built - differs=1e-4
@@ -198,7 +198,7 @@
 4143-fillet-notch-rim-on-bspline-ramp#3 built sampled pin=built owed=FoldUnproved
 4174-fillet-cylinder-base-arc-ending-at-block-edge#3 built truth pin=built -
 4265-chamfers-meeting-on-a-face-as-tall-as-both#3 built truth pin=built -
-4332-two-distance-chamfer-of-spline-rim#3 built - pin=built -
+4332-two-distance-chamfer-of-spline-rim#3 built sampled pin=built owed=ChamferAlong
 4365-fillet-top-outline-chain-ending-at-boss#3 built sampled pin=built owed=RibTrace
 4369-fillet-boss-base-arc-running-out-at-outer-wall#3 built sampled pin=built owed=RibTrace
 4702-chamfer-slot-wall-edge-on-outer-cylinder#3 built truth pin=built -
@@ -248,9 +248,9 @@
 926-chamfer-top-edge-ending-on-boss-wall-above-it#3 built truth pin=built -
 926-fillet-top-edge-ending-on-boss-wall-above-it#3 built truth pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#13 built - pin=built -
-chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 built truth pin=built -
+chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 built sampled pin=built owed=ChamferAlong differs=1e-6
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#13 built - pin=built -
-chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 built sampled pin=built owed=ScxRetry
+chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 built sampled pin=built owed=ChamferAlong differs=1e-5
 cov-chamfer-concave-edge-through-up-down-joined-squares#3 built truth pin=built -
 cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3 built truth pin=built -
 cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3 built - pin=built -
@@ -309,7 +309,7 @@ every-block-cylinder-crease-block-top-edge-r2-curvature#3 built truth pin=built 
 every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 built truth pin=built -
 every-block-cylinder-crease-concave-arc-r2#3 built truth pin=built -
 every-block-cylinder-crease-cylinder-top-rim-r2#3 built truth pin=built -
-every-block-cylinder-crease-top-edge-after-arc-round-r1#3 built - pin=built -
+every-block-cylinder-crease-top-edge-after-arc-round-r1#3 built sampled pin=built owed=EndBallGrown
 every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3 built truth pin=built -
 every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3 built truth pin=built -
 every-block-cylinder-tangent-concave-arc-r2-partial-chain#3 built truth pin=built -
@@ -355,28 +355,28 @@ report-chamfer-slanted-side-front-upright-corner#17 built truth pin=built -
 report-chamfer-slanted-side-into-upright-corner#5 built - pin=built -
 report-chamfer-slanted-side-into-upright-corner#17 built truth pin=built -
 report-chamfer-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
-report-drafted-peg-front-and-concave-rounds-together-r2#5 built - pin=built -
+report-drafted-peg-front-and-concave-rounds-together-r2#5 built sampled pin=built owed=EndBallGrown
 report-drafted-peg-front-round-r2#3 built - pin=built -
 report-fillet-bar-top-edge-running-tangent-into-cylinder#3 built truth pin=built -
-report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 built truth pin=built -
-report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 built truth pin=built - differs=1e-6
-report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5 built truth pin=built -
+report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 built sampled pin=built owed=EndBallGrown
+report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 built sampled pin=built owed=EndBallGrown differs=1e-6
+report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5 built sampled pin=built owed=EndBallGrown
 report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 built truth pin=built -
 report-fillet-concave-arc-bar-top-into-cylinder#3 built truth pin=built -
 report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 built truth pin=built -
 report-fillet-corner-after-round-running-into-cylinder#3 built truth pin=built -
-report-fillet-edge-tangent-at-one-end-into-cylinder#3 built truth pin=built -
+report-fillet-edge-tangent-at-one-end-into-cylinder#3 built sampled pin=built owed=EndBallGrown
 report-peg-concave-chamfer-d2#3 built truth pin=built -
 report-peg-concave-round-r3-then-front-round-r1-5#3 built sampled pin=built owed=VanishingNet
 report-peg-concave-round-then-front-round-r2#3 built sampled pin=built owed=VanishingNet
 report-peg-front-and-concave-chamfers-together-d2#3 built - pin=built -
 report-peg-front-and-concave-rounds-together-r2#5 built - pin=built -
-report-peg-front-and-concave-rounds-together-r5#5 built - pin=built -
+report-peg-front-and-concave-rounds-together-r5#5 built sampled pin=built owed=EndBallGrown
 report-peg-front-chamfer-d1-then-concave-chamfer-d2#3 built sampled pin=built owed=RibTrace
 report-peg-front-chamfer-d2#3 built truth pin=built -
 report-peg-front-curvature-round-r2#3 built truth pin=built -
-report-peg-front-round-r1-5-then-concave-round-r3#3 built - pin=built -
-report-peg-front-round-then-concave-round-r2#3 built - pin=built -
+report-peg-front-round-r1-5-then-concave-round-r3#3 built sampled pin=built owed=EndBallGrown
+report-peg-front-round-then-concave-round-r2#3 built sampled pin=built owed=EndBallGrown
 report-peg-step-front-and-concave-rounds-together-r2#5 built - pin=built -
 report-peg-step-front-round-r2#3 built truth pin=built -
 report-round-branch-tube-under-flange-ledge#20 built truth pin=built -
@@ -389,4 +389,4 @@ rim-round-cone-end-runs-out-into-chamfer-r1#0 built truth pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#13 built - pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#25 built sampled pin=built owed=ScxRetry
 s3267-round-notched-top-loop-auto-turn#2 built sampled pin=built owed=RailBand
-t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1 built MISSED pin=built owed=RibTrace
+t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1 unsupported - pin=built geom_run_out

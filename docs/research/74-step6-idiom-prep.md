@@ -2184,7 +2184,8 @@ base it does not know (`SI_UNIT(.MILLI.,.FURLONG.)`) as factor 1. It now returns
 does for an unreadable conversion. `context` already treats `None` as "not usable", so such a unit
 is left out and the kind reads `Unit::Missing` (then `UnitsFault::Missing`, or the caller's
 assumption); scx-step, `Context::units` and `uncertainty` needed no change and gained no default.
-A measure whose unit is `None` is read in the context's length unit, as before for unreadable units.
+A measure whose unit is `None` is read in the context's length unit, as before for unreadable units
+(until §23.7: left out).
 Units of kind `Other` (steradian, mass) keep factor 1: nothing reads their factor, and refusing
 them would make every real file's solid angle unit "unreadable". A typed cause was not added: the
 module has no per-unit cause today, and `Missing` is what the context already says.
@@ -2199,6 +2200,49 @@ unit) as equal and counts it as a new defect class, `unknown_base`, appended to 
 `corpus_pin_units` line. The context level needed no mapping (it already counts a `Missing` unit
 as the pin's default, which is 1 for both mm and rad). The pin corpus has no such unit, so the
 count is 0 as the others are.
+
+### 23.7 Units with no size record (scx#292, 12-24)
+
+The rest of the same guess: a length or plane angle unit with neither an `SI_UNIT` nor a
+`CONVERSION_BASED_UNIT` record that reads (a record name scx does not know, a
+`CONTEXT_DEPENDENT_UNIT`, no record at all), and a conversion of such a unit, still took factor 1.
+A 20 x 30 x 10 block in metres whose `SI_UNIT` was spelled another way came in as 6000 mm³ with an
+empty report. `unit_factor` now returns `None` for these too, so the context says `Missing` and the
+import is refused with `NoUnits` or read in the units the caller assumes, which the report names.
+Refused rather than read with a warning, as §23.6 has it for an unknown base: the size is not known,
+and no guess of it is better than another. Kind `Other` keeps its factor, also through a conversion.
+
+An uncertainty whose unit is a plane angle (or any other kind) that does not read is left out, as
+one that reads is; it was taken for a length once its unit had no factor.
+
+difftest: `unknown_base` excused a unit the pin reads as 1, which a conversion of one is not (25.4 for
+an inch of it), nor what is read in it. The comparison now gives such a unit the pin's 1 mm or 1 rad
+and compares all that follows from it: unit, context, geometry and product. Of two different units
+the geometry takes the last, as the pin does. An uncertainty whose unit still does not read is given
+the context's, as the pin has it. `p21_units_of_no_stated_size` has the cases.
+
+A caller that always assumes a unit, as SolidCraft's import does (millimetres and radians), is never
+refused, so it would have read the metre block as 6000 mm³ still, with the assumption in
+`ImportReport::assumed` alone. Where an assumed unit stands in for one the file names, the read now
+raises `ImportWarning::UnreadableUnit` too: the unit's id, its kind and the size assumed (this covers
+the unknown base of §23.6 as well, which had no factor before either). The pin has the same note for a length unit
+(`units::length_unit_note`) and none for an angle. It also notes a context that names no length unit,
+and a `LENGTH_UNIT` whose `SI_UNIT` names the radian; scx warns of neither yet, the first is in
+`assumed` alone.
+
+An uncertainty in a length unit of its own that does not read was taken for one that names no unit and
+read in the context's: 0.001 in a unit of no stated size, in a file in metres, became a stated 1 mm, and
+`assemble::allowance` let gaps up to 1 mm pass without a raise. (Before, the guess of 1 made it 0.001 mm.
+Neither is in the file.) `Context` keeps the two apart: such a measure is in `unreadable_distances`, not
+in `distances`, and the read names it (`ImportWarning::IgnoredUncertainty`). With no other, the context
+states no uncertainty. One in the context's own length unit, where only the caller's assumption sizes
+that unit, is in the assumed size, as the geometry is.
+
+An unreadable unit listed beside one of its kind that reads is ignored and named
+(`ImportWarning::IgnoredUnit`); two different ones that read still conflict.
+
+Not covered: tessellated items have a unit lookup of their own (`tessellated::length`) and report no
+assumed unit, named or not.
 
 ## 20. SU7 as built (11-27)
 

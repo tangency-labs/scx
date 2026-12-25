@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point curves
   note The curved edges rounded 0.5: measures match, 15 faces versus 16 (scx refused blend_mitre before row PF5935: a mitre rib ending 2.3e-15 short of the shared row on one of the mirror-image corners).
@@ -38,6 +38,7 @@ point fold_15_75_r_1_5
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 7747.7762 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is -0.0001 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 7752.1967..
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 15.75
   param nurbs off
@@ -50,6 +51,7 @@ point fold_16_r_1_25
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 7509.2779 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is -0.0001 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 7513.2560..
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 16.0
   param nurbs off
@@ -62,6 +64,7 @@ point fold_16_25_r_1
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 7257.9383 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is 0.0000 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 7260.0024..
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 16.25
   param nurbs off
@@ -87,6 +90,7 @@ point fold_16_5_r_0_75
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6993.9837 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is 0.0000 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 6995.2082 (check failed).
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 16.5
   param nurbs off
@@ -99,6 +103,7 @@ point fold_16_75_r_0_5
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6717.4751 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is 0.0000 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 6717.7442..
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 16.75
   param nurbs off
@@ -123,6 +128,7 @@ point fold_17_r_0_5
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6412.2247 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is +0.0152 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 6412.7786..
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 17.0
   param nurbs off
@@ -135,6 +141,7 @@ point fold_17_25_r_0_25
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6121.0632 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is +0.0016 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 6121.1378..
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 17.25
   param nurbs off
@@ -173,3 +180,108 @@ point uprights
   param r 1.0
   pin {"area":3869.085476737683,"edges":29,"faces":10,"outcome":"valid","rank":4,"vertices":19,"volume":7596.117233064729}
   expect match
+
+point one_curve_1
+  note One upright and one cut curve rounded 1 in one blend. Failure: scx refuses the corner. The pin's patch is turned over against its rounds too, so its body is wrong (docs/12 pin-torus-box-one-curve-folded-patch). No true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs off
+  param r 1.0
+  pin {"area":3869.1870185532584,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7584.672035522437}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  wrong pin
+
+point one_curve_1_nurbs
+  note NURBS twin of one_curve_1: one upright and one cut curve rounded 1 in one blend. Failure: scx refuses the corner. The pin's patch is turned over against its rounds too, so its body is wrong (docs/12 pin-torus-box-one-curve-folded-patch). No true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs on
+  param r 1.0
+  pin {"area":3869.1870183142296,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7584.672035517695}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  wrong pin
+
+point one_curve_0_75
+  note One upright and one cut curve rounded 0.75 in one blend. Failure: scx refuses the corner. The pin's patch is turned over against its rounds too, so its body is wrong (docs/12 pin-torus-box-one-curve-folded-patch). No true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs off
+  param r 0.75
+  pin {"area":3872.1100510802726,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7586.572208161641}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  wrong pin
+
+point one_curve_0_75_nurbs
+  note NURBS twin of one_curve_0_75: one upright and one cut curve rounded 0.75 in one blend. Open question: scx builds a valid body, its patch one way out along every side; the patch is a fill and no true volume is derived. The pin's patch is turned over against its rounds, so its body is wrong (docs/12 pin-torus-box-one-curve-folded-patch), though the volumes are 8.1e-5 mm3 apart.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs on
+  param r 0.75
+  pin {"area":3872.110051323387,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7586.572208160351}
+  expect known
+  scx {"area":3872.110084260548,"edges":24,"faces":8,"outcome":"warned","rank":3,"vertices":15,"volume":7586.572127580539}
+  wrong pin
+  undecided scx
+  twin scx PF7352 verdict right=nurbs
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same rounds must build on both; the analytic body's patch is folded from r 0.745, the twin's from 0.775
+
+point one_curve_half
+  note One upright and one cut curve rounded 0.5 in one blend. Both build it, scx 8 faces, the pin 9, 5.1e-5 mm3 apart. No true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs off
+  param r 0.5
+  pin {"area":3875.152374484574,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7587.729961439996}
+  expect match
+
+point one_curve_half_nurbs
+  note NURBS twin of one_curve_half: one upright and one cut curve rounded 0.5 in one blend. Both build it, scx 8 faces, the pin 9, 3.9e-5 mm3 apart; the check leaves one crossing undecided where the cut curve's round ends at y = -16, as with that curve rounded alone. No true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs on
+  param r 0.5
+  pin {"area":3875.152374626812,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7587.729961439971}
+  expect known
+  scx {"area":3875.152204933381,"edges":24,"faces":8,"outcome":"invalid","rank":1,"vertices":15,"volume":7587.729921814188}
+  twin scx PF7352 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same rounds must build on both
+
+point one_curve_quarter
+  note One upright and one cut curve rounded 0.25 in one blend. Both build it, scx 8 faces, the pin 9, 8e-6 mm3 apart. The check's fold search on the corner patch ran out of work beside its point side until PF7199. No true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs off
+  param r 0.25
+  pin {"area":3878.245703370688,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7588.332200178275}
+  expect match
+
+point one_curve_quarter_nurbs
+  note NURBS twin of one_curve_quarter: one upright and one cut curve rounded 0.25 in one blend. Both build it, scx 8 faces, the pin 9, 7e-6 mm3 apart; the check leaves one crossing undecided where the cut curve's round ends at y = -16, as with that curve rounded alone. No true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs on
+  param r 0.25
+  pin {"area":3878.245702835159,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7588.332200178505}
+  expect known
+  scx {"area":3878.245569708974,"edges":24,"faces":8,"outcome":"invalid","rank":1,"vertices":15,"volume":7588.332192730789}
+  twin scx PF7352 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same rounds must build on both

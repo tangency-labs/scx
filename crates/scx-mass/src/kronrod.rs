@@ -219,6 +219,19 @@ impl<'a> Meter<'a> {
         self.budget.used()
     }
 
+    /// The stop flag, for a search with a budget of its own.
+    pub(crate) const fn stop(&self) -> &'a Stop {
+        self.stop
+    }
+
+    /// Charges `work` to the budget alone: no part of what an attempt's step control took.
+    pub(crate) fn charge_aside(&mut self, work: u64) -> Result<(), Fail> {
+        self.stop.check().map_err(|_| Fail::Cancelled)?;
+        self.budget
+            .charge(work)
+            .map_err(|e| Fail::Exhausted(e.limit))
+    }
+
     /// Charges `work` after checking the stop flag.
     pub(crate) fn charge(&mut self, work: u64) -> Result<(), Fail> {
         self.stop.check().map_err(|_| Fail::Cancelled)?;

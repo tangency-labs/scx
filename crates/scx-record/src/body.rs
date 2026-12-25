@@ -49,7 +49,9 @@ use scx_brep::{
     VertexRecord,
 };
 use scx_curve::{Curve, Curve2};
-use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, MAX_READS, Method, Owed, Reads, Recorded};
+use scx_num::cert::{
+    Basis, Cert, Claim, Debts, EdgeEnd, MAX_READS, Method, Owed, Reads, Recorded, SeveralDebts,
+};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -252,6 +254,16 @@ tags! {
         Sampled = 4, "sampled";
         Deferred = 5, "deferred";
         Decided = 6, "decided";
+        Several = 7, "several";
+    }
+}
+
+tags! {
+    /// One proof of a [`Basis::Several`] on the wire: how it is owed, before its [`Owed`].
+    enum DebtKind: "debt" {
+        Sampled = 0, "sampled";
+        Decided = 1, "decided";
+        Deferred = 2, "deferred";
     }
 }
 
@@ -388,7 +400,8 @@ fn put_note<S: Sink>(w: &mut S, n: Basis) -> Result<(), WriteError> {
         | Basis::Certified(_)
         | Basis::Unproven(_)
         | Basis::Stated
-        | Basis::Deferred { .. } => {
+        | Basis::Deferred { .. }
+        | Basis::Several(_) => {
             return Err(WriteError::new(
                 w.at(),
                 WriteCause::NoRecord { record: "note" },
@@ -520,7 +533,35 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
             w.tag(BasisKind::Decided);
             w.tag(owed);
         }
+        Basis::Several(several) => {
+            w.tag(BasisKind::Several);
+            let debts: Vec<Basis> = several.debts().iter().collect();
+            w.list(&debts, |w, b| put_debt(w, *b))?;
+        }
     }
+    Ok(())
+}
+
+/// One proof of a [`Basis::Several`].
+fn put_debt<S: Sink>(w: &mut S, debt: Basis) -> Result<(), WriteError> {
+    let (kind, owed) = match debt {
+        Basis::Sampled { owed } => (DebtKind::Sampled, owed),
+        Basis::Decided { owed } => (DebtKind::Decided, owed),
+        Basis::Deferred { owed } => (DebtKind::Deferred, owed),
+        // `Debts::iter` gives no other basis.
+        Basis::Measured
+        | Basis::Certified(_)
+        | Basis::Unproven(_)
+        | Basis::Stated
+        | Basis::Several(_) => {
+            return Err(WriteError::new(
+                w.at(),
+                WriteCause::NoRecord { record: "debt" },
+            ));
+        }
+    };
+    w.tag(kind);
+    w.tag(owed);
     Ok(())
 }
 
@@ -868,8 +909,27 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
         BasisKind::Sampled => Basis::Sampled { owed: r.tag()? },
         BasisKind::Deferred => Basis::Deferred { owed: r.tag()? },
         BasisKind::Decided => Basis::Decided { owed: r.tag()? },
+        BasisKind::Several => take_several(r)?,
     };
     Ok(Some(Arc::new(Recorded { acc, basis })))
+}
+
+/// The proofs of a [`Basis::Several`]: two or more, each once, in the order they are written
+/// ([`Debts::iter`]), so a basis has one spelling.
+fn take_several<R: Source>(r: &mut R) -> Result<Basis, ReadError> {
+    let at = r.at();
+    let read = r.list(|r| {
+        Ok(match r.tag()? {
+            DebtKind::Sampled => Basis::Sampled { owed: r.tag()? },
+            DebtKind::Decided => Basis::Decided { owed: r.tag()? },
+            DebtKind::Deferred => Basis::Deferred { owed: r.tag()? },
+        })
+    })?;
+    let debts = (read.iter()).fold(Debts::default(), |all, b| all.with(b.debts()));
+    SeveralDebts::new(debts)
+        .filter(|_| debts.iter().eq(read))
+        .map(Basis::Several)
+        .ok_or_else(|| ReadError::new(at, ReadCause::NonCanonical { record: "debts" }))
 }
 
 fn take_cert<R: Source>(r: &mut R) -> Result<Cert, ReadError> {

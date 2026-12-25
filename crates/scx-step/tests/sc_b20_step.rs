@@ -4710,13 +4710,13 @@ fn an_upright_cut_ellipsoid_whose_rim_arcs_are_near_one_circle_is_its_upper_half
 /// `(5, 0, -7e-6)`, `#72` at `(-5, 0, 7e-6)`); the cap's plane `#20` on the same directions
 /// through `(0, 0, g)`. The arcs lie within `7e-6` of the horizontal common rim. With
 /// `g = 0` the cap holds the whole common circle (`5 x 1.4e-6`), and both starting arcs and
-/// both references are the upper half-ellipsoid. With `g = +-5e-6` the common circle reaches
-/// `1.2e-5` from the plane, past the allowance, and both orders are refused (`EitherHalf`);
-/// r10 asked the plane only at the first arc's point on the common rim and refused one
-/// order or the other (t2's table).
+/// both references are the upper half-ellipsoid. With `g = +-5e-6` the common circle, which
+/// no edge is on, reaches `1.2e-5` from the plane, so the disk does not decide; but each arc is
+/// `5e-6` from the plane and on the ellipsoid within `7e-6`, so the whole solid is inside the
+/// ellipsoid, and that does (row PF7601): the same upper half, less `25 pi g`. Before, both
+/// orders were refused here, and r10 refused one order or the other (t2's table).
 #[test]
 fn a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_from_either_arc() {
-    use scx_step::{build, read};
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     for x in ["1.", "-1."] {
         for g in ["0.", "5.E-06", "-5.E-06"] {
@@ -4766,18 +4766,24 @@ fn a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_from_either_arc() {
                     assert!((cz - 1.125).abs() < 1e-5, "{what}: centroid z {cz}");
                     continue;
                 }
-                let ex = exchange(&file);
-                let r = read(&ex, &opts).unwrap();
-                let doc = Document::default();
-                let settings = Settings::new();
-                let stop = Stop::new();
-                let mut scratch = Scratch::default();
-                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                match build(&ex, &r.bodies[0], &mut cx) {
-                    Err(BuildError::EitherHalf { face, .. }) => assert_eq!(face, 33, "{what}"),
-                    Err(e) => panic!("{what}: {e}"),
-                    Ok(b) => panic!("{what}: built, volume {}", measure(&b.body).0),
-                }
+                let imp = import_with(&file, &opts);
+                let b = the_solid(&imp, &what);
+                assert!(
+                    !b.notes
+                        .iter()
+                        .any(|n| matches!(n, Note::TurnedShell { .. })),
+                    "{what}: {:?}",
+                    b.notes
+                );
+                let r = run(|cx| scx_check::check(&b.body, cx, Scope::Full)).unwrap();
+                assert!(
+                    r.class == Class::Solid && r.list.is_empty() && r.unchecked.is_empty(),
+                    "{what}: {r:?}"
+                );
+                let (v, _, c) = measure(&b.body);
+                let want = PI * (50.0 - 25.0 * g.parse::<f64>().unwrap());
+                assert!((v - want).abs() < 1e-3, "{what}: volume {v} of {want}");
+                assert!((c[2] - 1.125).abs() < 1e-5, "{what}: centroid z {}", c[2]);
             }
         }
     }
@@ -5519,8 +5525,10 @@ fn a_cut_ellipsoid_is_decided_alike_wherever_its_axis_is_written() {
 /// senses as written. On [`upright_whole`] with its cap at `z = h` (`#4` at `#91`) and its rim
 /// the circle of radius `R` there from `(X, 0, h)`: the flat `5 x 0.002` spheroid cut at
 /// `h = 0.001`, `R = X = 5 sqrt 3 / 2`, and the `5 x 3` one at `h = 1.500000012` with a rim
-/// `9.995e-6` inside the conic are the same upper solid at each placement; the rim `1.0005e-5`
-/// outside is refused at each. r17 formed the rim's height from the axis's point and took the
+/// `9.995e-6` inside the conic are the same upper solid at each placement. So is a rim
+/// `1.0005e-5` outside along its radius, which is `7.2e-6` from the leaning conic (row PF7601;
+/// refused before, the gap read along the radius), and the rim `2e-5` outside, `1.44e-5` from
+/// it, is refused at each. r17 formed the rim's height from the axis's point and took the
 /// conic's centre's height off it, so at `z = 2e8` the flat cut's height came back as
 /// `0.0009999871` (a `1.86e-5` miss) and the `5 x 3` rims swapped. On the same ellipsoid turned
 /// onto the axis `(1, 0, 3)` (`#2`, with `#3` and `#61` `(3, 0, -1)`), its point slid along it
@@ -5641,7 +5649,7 @@ fn a_cut_ellipsoid_is_decided_alike_however_far_along_its_axis_its_point_is_writ
             Some((25.0 * PI * (1.5 - (27.0 - 3.375) / 27.0), 2.025, 1e-3)),
         ),
         (
-            "5 x 3 cut at h = 1.500000012, rim 1.0005e-5 outside",
+            "5 x 3 cut at h = 1.500000012, rim 1.0005e-5 outside along the radius",
             level(
                 "3.",
                 "1.500000012",
@@ -5650,6 +5658,20 @@ fn a_cut_ellipsoid_is_decided_alike_however_far_along_its_axis_its_point_is_writ
             ),
             [0.0, 0.0, 1.0],
             &along_z,
+            // 7.2e-6 from the ellipsoid, which leans there.
+            Some((25.0 * PI * (1.5 - (27.0 - 3.375) / 27.0), 2.025, 1e-3)),
+        ),
+        (
+            "5 x 3 cut at h = 1.500000012, rim 2e-5 outside along the radius",
+            level(
+                "3.",
+                "1.500000012",
+                "4.330147007375188",
+                "4.330137007375187",
+            ),
+            [0.0, 0.0, 1.0],
+            &along_z,
+            // 1.44e-5 from the ellipsoid.
             None,
         ),
         (

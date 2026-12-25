@@ -962,3 +962,45 @@ fn a_spline_lying_on_a_plane_face_cuts_it_in_two() {
     assert_eq!(counts(&r.done.body), (10, 15, 7));
     assert!((volume(&r.done.body) - 1.0).abs() <= 1e-9);
 }
+
+/// PF8341: a line along a net wall, inside it by the zone itself. A net's points are read more
+/// coarsely than the pcurve's fit asks, so whether the line is on the face is undecided, and the
+/// imprint says that, not that the line is off the face. A thousandth past the zone it is off the
+/// face; at half the zone it is on it, and splits it there and at its seam into
+/// two halves.
+#[test]
+fn a_line_the_zone_off_a_net_wall_is_undecided_not_off_the_face() {
+    let doc = Document::default();
+    let (r, h) = (5.0, 60.0);
+    let made = cylinder(
+        &frame([0.0; 3]),
+        Length::from_mm(r),
+        Length::from_mm(h),
+        &doc,
+    )
+    .unwrap();
+    let body = scx_bodyq::nurbs_twin(&made.body, &[]).unwrap().body;
+    let side = made.faces.wall;
+    assert!(matches!(
+        body.face(side).unwrap().surface(),
+        scx_surface::Surface::Nurbs(_)
+    ));
+    let zone = doc.resolution().zone().mm();
+    let cut = |off: f64| {
+        let l =
+            Line::through(Point3::new(off - r, 0.0, 0.0), Point3::new(off - r, 0.0, h)).unwrap();
+        let c = Cut::over(Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap());
+        run(&body, side, &[c])
+    };
+    assert_eq!(
+        cut(zone).err().unwrap(),
+        BooleanError::Unsupported(BooleanUnsupported::Cut(CutUnsupported::Undecided(0)))
+    );
+    assert_eq!(
+        cut(1.001 * zone).err().unwrap(),
+        BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::OffFace(0)))
+    );
+    let on = cut(0.5 * zone).unwrap();
+    // opposite the seam: half the wall either side
+    assert_areas(&on, &[PI * r * h, PI * r * h]);
+}

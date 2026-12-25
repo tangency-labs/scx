@@ -27,13 +27,19 @@ type Line = (f64, i32);
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Smoothness {
     lines: [Vec<Line>; 2],
+    /// Whether the lines could not all be told (a box too many periods out): any box may then
+    /// hold one, of no known order.
+    unread: bool,
 }
 
 impl Smoothness {
     /// The least order of continuity across a line strictly inside the box `u x v`; `None`
-    /// where the box holds no line.
+    /// where the box holds no line. Where the lines could not be told, below every order.
     #[must_use]
     pub fn inside(&self, u: Ivl, v: Ivl) -> Option<i32> {
+        if self.unread {
+            return Some(i32::MIN);
+        }
         let [us, vs] = &self.lines;
         let least = |lines: &[Line], x: Ivl| {
             let from = lines.partition_point(|l| l.0 <= x.lo);
@@ -50,10 +56,10 @@ impl Smoothness {
     /// Whether no line is held.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.lines.iter().all(Vec::is_empty)
+        !self.unread && self.lines.iter().all(Vec::is_empty)
     }
 
-    /// The lines across `axis`, increasing, with their orders.
+    /// The lines across `axis` that could be told, increasing, with their orders.
     #[must_use]
     pub fn lines(&self, axis: ParamAxis) -> &[(f64, i32)] {
         let [u, v] = &self.lines;
@@ -79,19 +85,22 @@ impl Procedural {
     /// twice continuously differentiable, and how often it is.
     #[must_use]
     pub fn smoothness(&self, over: Extent2d) -> Smoothness {
-        let of = |axis, over| {
-            let mut out = lines(self, axis, over);
+        let mut unread = false;
+        let mut of = |axis, over| {
+            let mut out = lines(self, axis, over).unwrap_or_else(|| {
+                unread = true;
+                Vec::new()
+            });
             out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             out.dedup_by_key(|l| l.0);
             out.retain(|l| l.1 < 2);
             out
         };
-        Smoothness {
-            lines: [
-                of(ParamAxis::U, over.x_interval()),
-                of(ParamAxis::V, over.y_interval()),
-            ],
-        }
+        let lines = [
+            of(ParamAxis::U, over.x_interval()),
+            of(ParamAxis::V, over.y_interval()),
+        ];
+        Smoothness { lines, unread }
     }
 }
 
@@ -101,31 +110,32 @@ fn order(degree: usize, times: usize) -> i32 {
     small(degree).saturating_sub(small(times))
 }
 
-fn of_net(n: &NurbsSurface<3>, axis: ParamAxis, over: Extent1d) -> Vec<Line> {
+/// The knot lines of `n`; `None` where they cannot be told.
+fn of_net(n: &NurbsSurface<3>, axis: ParamAxis, over: Extent1d) -> Option<Vec<Line>> {
     let p = n.knot_vector(axis).degree();
-    n.knot_lines(axis, over.min(), over.max())
-        .map(|k| (k.at, order(p, k.times)))
-        .collect()
+    let lines = n.knot_lines(axis, over.min(), over.max())?;
+    Some(lines.map(|k| (k.at, order(p, k.times))).collect())
 }
 
 /// Of a base: an analytic one is smooth, its arcs' formulas being one surface's.
-fn of_base(base: &Surface, axis: ParamAxis, over: Extent1d) -> Vec<Line> {
+fn of_base(base: &Surface, axis: ParamAxis, over: Extent1d) -> Option<Vec<Line>> {
     match base {
         Surface::Nurbs(n) => of_net(n, axis, over),
         Surface::Procedural(p) => lines(p, axis, over),
-        _ => Vec::new(),
+        _ => Some(Vec::new()),
     }
 }
 
-/// Every line of `p` across `axis` inside `over` with a finite order, unsorted.
-fn lines(p: &Procedural, axis: ParamAxis, over: Extent1d) -> Vec<Line> {
+/// Every line of `p` across `axis` inside `over` with a finite order, unsorted; `None` where they
+/// cannot be told.
+fn lines(p: &Procedural, axis: ParamAxis, over: Extent1d) -> Option<Vec<Line>> {
     let flipped = |base: &Surface, [fu, fv]: [bool; 2]| {
         if if axis == ParamAxis::U { fu } else { fv } {
-            let mut out = of_base(base, axis, over.negated());
+            let mut out = of_base(base, axis, over.negated())?;
             for l in &mut out {
                 l.0 = -l.0;
             }
-            out
+            Some(out)
         } else {
             of_base(base, axis, over)
         }
@@ -147,16 +157,16 @@ fn lines(p: &Procedural, axis: ParamAxis, over: Extent1d) -> Vec<Line> {
             .map(|k| (k, orders(k)))
             .collect()
     };
-    match p.definition() {
+    Some(match p.definition() {
         // the normal takes one derivative
-        Definition::Offset(o) => flipped(o.base(), o.flip())
+        Definition::Offset(o) => flipped(o.base(), o.flip())?
             .into_iter()
             .map(|(t, c)| (t, c.saturating_sub(1)))
             .collect(),
         // the volume's maps are analytic
-        Definition::InVolume(iv) => flipped(iv.base(), iv.flip()),
+        Definition::InVolume(iv) => flipped(iv.base(), iv.flip())?,
         // the definition is read as its net
-        Definition::Blend(_) => of_net(p.net(), axis, over),
+        Definition::Blend(_) => of_net(p.net(), axis, over)?,
         Definition::Revolution(r) if axis == ParamAxis::V => generator(&r.profile),
         Definition::Extrusion(e) if axis == ParamAxis::U => generator(&e.profile),
         // the wall leans by its line's direction, one derivative of the generator
@@ -178,7 +188,7 @@ fn lines(p: &Procedural, axis: ParamAxis, over: Extent1d) -> Vec<Line> {
         Definition::Revolution(_) | Definition::Extrusion(_) | Definition::DraftWall(_) => {
             Vec::new()
         }
-    }
+    })
 }
 
 #[cfg(test)]

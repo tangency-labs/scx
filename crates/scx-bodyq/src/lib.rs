@@ -140,6 +140,7 @@ mod face_gap;
 mod face_pair;
 mod face_surface;
 mod flush;
+mod form;
 mod geom;
 mod hidden_join;
 mod iso_line;
@@ -274,7 +275,7 @@ pub use one_surface::{
 };
 pub use outline_cuts::outline_cuts;
 pub use pencil::{Clearance, PENCIL_PARALLEL, faces_clear_of_cylinder};
-pub use pick::{RayPicked, pick};
+pub use pick::{RayPicked, pick, pick_first};
 pub use pick_at::{Picked, pick_at};
 pub use pick_points::{PickRule, PointPicks, Tie, apart as pick_apart, pick_by_points};
 pub use planes_flush::{faces_flush_with, planes_flush};

@@ -127,6 +127,15 @@ pub(crate) fn unfold(
     let Size::Chamfer(chamfer) = asked else {
         return Ok(Retried::clean(measured));
     };
+    // row PF1992 (D70 = B): a chamfer of distances on the chord profile is held at every
+    // station on every link ([`Size::held_law`]): no wedge of the chain's (its run's middle,
+    // planar anchor, closed chain's narrowest station or unfolding) decides its section
+    if asked.held_law(section) {
+        for m in &mut measured {
+            m.holds = true;
+        }
+        return Ok(Retried::clean(measured));
+    }
     let mut retried = None;
     // each link's first face on the chain's side (#24995)
     let sizes = chain.link_sizes(body, asked);
@@ -758,6 +767,11 @@ impl<'a> Sides<'a> {
         })
     }
 
+    /// `of` the two faces, each with the edge's pcurve on it.
+    pub(crate) fn meeting<T>(&self, of: impl FnOnce([(&Surface, &Curve2); 2]) -> T) -> T {
+        of(self.faces)
+    }
+
     /// The wedge's cosine enclosed over the edge's parameters `[a, z]` (at `a` alone where
     /// `z <= a`), from the faces' normals over the box their pcurves reach there; `[-1, 1]`
     /// where a normal is not enclosed clear of zero length. One budget unit, two where the
@@ -863,7 +877,8 @@ const LEAST_PIECE: f64 = 1.0 / 67_108_864.0;
 /// Halved where a piece does not settle the sign, until [`MAX_PIECES`] are read or a piece is
 /// [`LEAST_PIECE`] of the edge. At an end where the crease closes the product falls to zero, and
 /// no enclosure settles its sign there: such a piece is settled by its slope
-/// ([`Sides::closing`]), never by how short it is.
+/// ([`Sides::closing`]), never by how short it is. Whether an end was: where none is, the faces
+/// are proved to cross at every point of the edge.
 ///
 /// # Errors
 ///
@@ -875,7 +890,7 @@ pub(crate) fn keeps_side(
     e: EdgeId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), TraceError> {
+) -> Result<bool, TraceError> {
     let sides = Sides::of(body, e)?;
     let (curve, _) = curve_of(body, e)?;
     let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
@@ -895,8 +910,9 @@ impl Sides<'_> {
         ([v0, v1], zone): ([Point3; 2], f64),
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(), TraceError> {
+    ) -> Result<bool, TraceError> {
         let [t0, t1] = self.t;
+        let mut closes = false;
         let least = LEAST_PIECE * (t1 - t0);
         let leaves = |t, turns| TraceError::LeavesWedge { edge: e, t, turns };
         let mut side: Option<bool> = None;
@@ -916,6 +932,7 @@ impl Sides<'_> {
                 budget.charge(3)?;
                 let (ends, vertex) = if a == t0 { ([a, z], v0) } else { ([z, a], v1) };
                 sign = self.closing(curve, ends, vertex, zone);
+                closes |= sign.is_some();
             }
             match (sign, side) {
                 (Some(s), Some(first)) if s != first => return Err(leaves([a, z], true)),
@@ -932,7 +949,7 @@ impl Sides<'_> {
             }
         }
         // read last: a turn proved elsewhere on the edge refuses the input
-        unsettled.map_or(Ok(()), |t| Err(leaves(t, false)))
+        unsettled.map_or(Ok(closes), |t| Err(leaves(t, false)))
     }
 
     /// The side the wedge keeps over the piece from the edge's end `end` to `inner`, where the
@@ -1745,7 +1762,7 @@ fn on_poles(p: &Curve2, uv: Point2<Ivl>) -> Point2<Ivl> {
 
 /// The length of `n`, enclosed: each component's square never below zero (`x * x` takes its
 /// factors as independent, so where `x` holds zero its lower end would be negative).
-fn length(n: Vec3<Ivl>) -> Ivl {
+pub(crate) fn length(n: Vec3<Ivl>) -> Ivl {
     let sq = |x: Ivl| {
         let (least, most) = (x.mig(), x.mag());
         Ivl::checked(least * least, most * most)
@@ -1954,7 +1971,9 @@ mod tests {
         let e = EdgeId::from_raw(0);
         let budget = &mut Budget::unlimited();
         tilted(length, root, |sides, curve| {
-            sides.keep_side(e, curve, (ends, zone), budget, &Stop::new())
+            sides
+                .keep_side(e, curve, (ends, zone), budget, &Stop::new())
+                .map(drop)
         })
     }
 
@@ -2603,17 +2622,18 @@ mod tests {
         assert!((f - truth).abs() < 1e-12, "{f} {truth}");
     }
 
-    /// The two-distance gate (the pin's `equal_chamfer`, #34313, row PF5512), read before
-    /// any corner is solved, on the closed tangent rim of `closed_tangent_rim::holed(1.0,
-    /// 1.66)`: five links tangent at each joint, along the bore, whose own wedges take a
-    /// chamfer's offsets apart. Distances 0.2 / 0.16 and 0.2 / 0.19 hold (both offsets
-    /// positive at every link's wedge): every link varies and keeps its own wedge. 0.2 / 0.02
-    /// puts an offset at or below zero at the sharpest link (`acos(0.02 / 0.2)` is 84.3
-    /// degrees), so the chain does not hold and all five keep one common unfolded wedge. A
-    /// distance and angle never holds (its second setback follows the wedge), nor do
-    /// explicit offsets: they keep the common wedge too (review 1218zz51).
+    /// Distances on the chord profile are held at every station on every link (row PF1992,
+    /// D70 = B), read before any corner is solved, on the closed tangent rim of
+    /// `closed_tangent_rim::holed(1.0, 1.66)`: five links tangent at each joint, along the
+    /// bore, whose own wedges take a chamfer's offsets apart. Distances 0.2 / 0.16, 0.2 / 0.19
+    /// and 0.2 / 0.02 all hold, no wedge deciding their sections: there is no two-distance gate (the
+    /// pin's `equal_chamfer`, #34313, row PF5512, holds 0.2 / 0.02 to one common wedge, where
+    /// an offset at the sharpest link's 84.3 degrees falls to zero; a held foot is measured
+    /// along its face's section, so both distances stay positive). A distance and angle never
+    /// holds (its second setback follows the wedge), nor do explicit offsets: they keep one
+    /// common wedge (review 1218zz51).
     #[test]
-    fn the_two_distance_gate_holds_a_tangent_rim_where_both_offsets_stay_positive() {
+    fn distances_hold_every_link_of_a_tangent_rim_and_other_sizes_keep_one_wedge() {
         use scx_boolean::{BooleanOp, boolean};
         use scx_brep::op::PlainCx;
         use scx_brep::{Document, EdgeId, FaceId};
@@ -2776,15 +2796,11 @@ mod tests {
             let hi = w.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             hi - lo
         };
-        for second in [0.16, 0.19] {
+        for second in [0.16, 0.19, 0.02] {
             let m = read(distances(0.2, second));
             assert_eq!(m.len(), 5);
-            assert!(
-                m.iter().all(|m| m.holds && m.varies),
-                "0.2 / {second}: every link held"
-            );
-            // each link keeps its own wedge: the links' wedges differ
-            assert!(spread(&m) > 1e-3, "0.2 / {second}: {}", spread(&m));
+            assert!(m.iter().all(|m| m.holds), "0.2 / {second}: every link held");
+            // no wedge of the chain's decides a held section
         }
         let common = |m: &[super::Measured], what: &str| {
             assert_eq!(m.len(), 5);
@@ -2794,7 +2810,6 @@ mod tests {
             );
             assert_eq!(spread(m), 0.0, "{what}: one common wedge");
         };
-        common(&read(distances(0.2, 0.02)), "0.2 / 0.02");
         common(
             &read(Size::Chamfer(Chamfer::DistanceAngle {
                 distance: mm(0.2),

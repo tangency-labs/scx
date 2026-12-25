@@ -2,8 +2,11 @@
 //! Repository checks, run as `cargo xtask <command>`:
 //!
 //! - `layers`: every workspace crate is listed in `layers.txt`, and a library depends
-//!   (normal, build or dev) only on libraries listed above it and on the external crates
-//!   `layers.txt` `[external]` names (none today). The differential-test crates may
+//!   (normal, build or dev) only on libraries listed above it and on the outside crates
+//!   `layers.txt` `[external]` approves for it by name, in the approved kind, version and
+//!   features and from crates.io only; every outside crate the libraries' normal and build
+//!   dependencies pull in is on `[external-locked]` at its locked version, and a library that
+//!   names no outside crate reaches none (`external.rs`). The differential-test crates may
 //!   depend on any library, alone on the pinned solidcore (`solidcore`, `solidcore-record`,
 //!   `solidcore-convert`, `solidcore-step`, `solidcore-ops`, `cad-values`, `solidcore-tess`) and on the `[difftest-external]` crates as
 //!   dev-dependencies only; tool crates depend on no
@@ -88,6 +91,7 @@ mod api;
 mod bugs;
 mod corpus;
 mod display_lint;
+mod external;
 mod json;
 mod ledger;
 mod located_lint;
@@ -210,12 +214,15 @@ struct Manifest {
     publish: Option<String>,
 }
 
-/// `layers.txt`: the crates in order and the external crates libraries may use.
+/// `layers.txt`: the crates in order and the outside crates each may use.
 struct Layers {
     roles: Vec<(String, Role)>,
-    /// `[external]`: crates outside the workspace a library or tool may depend on
-    /// (empty today).
-    external: Vec<String>,
+    /// `[external]`: each crate outside the workspace a library or test kit may use, with the
+    /// crates approved to use it and the approved form of the use.
+    external: Vec<external::Approved>,
+    /// `[external-locked]`: every outside crate, name and locked version, that the libraries'
+    /// normal and build dependencies pull in.
+    locked: Vec<(String, String)>,
     /// `[bench-external]`: crates outside the workspace a bench crate alone may use, as a
     /// dev-dependency only (the timing harness).
     bench_external: Vec<String>,
@@ -281,6 +288,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
     let mut section = String::new();
     let mut out: Vec<(String, Role)> = Vec::new();
     let mut external = Vec::new();
+    let mut locked = Vec::new();
     let mut bench_external = Vec::new();
     let mut difftest_external = Vec::new();
     let mut tool_external = Vec::new();
@@ -308,16 +316,27 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
             "lab" => Role::Lab,
             "lab-pin" => Role::LabPin,
             "tool" => Role::Tool,
+            "external-locked" => {
+                locked.push(external::parse_locked(line)?);
+                continue;
+            }
             "external" | "bench-external" | "difftest-external" | "tool-external"
             | "lab-external" => {
-                if PINNED.contains(&line) {
+                let approved = (section == "external")
+                    .then(|| external::Approved::parse(line))
+                    .transpose()?;
+                let named = approved.as_ref().map_or(line, |a| &a.name);
+                if PINNED.contains(&named) {
                     return Err(format!(
-                        "layers.txt: [{section}] may not name {line} \
+                        "layers.txt: [{section}] may not name {named} \
                          (only the difftest, bench and lab-pin crates use it)"
                     ));
                 }
+                if let Some(a) = approved {
+                    external.push(a);
+                    continue;
+                }
                 match section.as_str() {
-                    "external" => external.push(line.to_string()),
                     "bench-external" => bench_external.push(line.to_string()),
                     "tool-external" => tool_external.push(line.to_string()),
                     "lab-external" => lab_external.push(line.to_string()),
@@ -349,6 +368,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
     Ok(Layers {
         roles: out,
         external,
+        locked,
         bench_external,
         difftest_external,
         tool_external,
@@ -531,31 +551,44 @@ fn manifest_deps(manifest: &str) -> Manifest {
 
 fn layers(root: &Path) -> Result<String, String> {
     let layers = layer_roles(root)?;
-    let mut crates = Vec::new();
     let mut errors = String::new();
     let members = workspace_members(root)?;
-    for member in members.iter().chain(&own_workspaces(root)?) {
-        let text = read(&root.join(member).join("Cargo.toml"))?;
-        let manifest = manifest_deps(&text);
-        let Some(name) = manifest.name.as_deref() else {
-            return Err(format!("{member}/Cargo.toml has no package name"));
-        };
+    // The members as cargo reads them: an inherited or renamed dependency under its own name.
+    let packages = external::packages(root)?;
+    let mut crates: Vec<Manifest> = packages.iter().map(external::Package::manifest).collect();
+    for manifest in &crates {
         // A workspace member never links the pin (80 QK14): only the crates outside the
         // workspace do, so no build of the workspace needs the pin checkout.
-        if members.contains(member) {
-            for (dep, _) in &manifest.deps {
-                if PINNED.contains(&dep.as_str()) {
-                    let _ = writeln!(
-                        errors,
-                        "{name} may not depend on {dep} (a workspace member builds without \
-                         the pin; the crates that link it are their own workspaces, `exclude`)"
-                    );
-                }
+        for (dep, _) in &manifest.deps {
+            if PINNED.contains(&dep.as_str()) {
+                let _ = writeln!(
+                    errors,
+                    "{} may not depend on {dep} (a workspace member builds without \
+                     the pin; the crates that link it are their own workspaces, `exclude`)",
+                    manifest.name.as_deref().unwrap_or_default()
+                );
             }
+        }
+    }
+    // Read by hand: cargo does not load a manifest that links the pin where it is not checked out.
+    for own in own_workspaces(root)? {
+        let manifest = manifest_deps(&read(&root.join(&own).join("Cargo.toml"))?);
+        let Some(name) = manifest.name.as_deref() else {
+            return Err(format!("{own}/Cargo.toml has no package name"));
+        };
+        let role = layers.roles.iter().find(|(n, _)| n == name).map(|r| r.1);
+        if matches!(role, Some(Role::Library(_) | Role::Testkit)) {
+            let _ = writeln!(
+                errors,
+                "{name} is a library or test kit: it is a workspace member, where its outside \
+                 crates are checked, not a workspace of its own"
+            );
         }
         crates.push(manifest);
     }
     errors.push_str(&check_layers(&layers, &crates));
+    errors.push_str(&external::check(root, &layers, &packages)?);
+    errors.push_str(&unused_tools(&layers, &crates));
     let mut magics: Vec<(String, String)> = Vec::new();
     for member in &members {
         let src = root.join(member).join("src");
@@ -583,12 +616,12 @@ fn layers(root: &Path) -> Result<String, String> {
 }
 
 /// Every breach of the order, one per line (empty when there is none). A library depends
-/// only on libraries above it in `layers.txt` and on crates `[external]` names; the
+/// only on libraries above it in `layers.txt` and on crates `[external]` approves for it; the
 /// difftest crates also on the libraries, the pinned solidcore and (as dev-dependencies)
 /// `[difftest-external]` crates; a bench crate on the
 /// libraries, the pinned solidcore and (as dev-dependencies) `[bench-external]` crates; a
-/// test kit on the libraries; a tool on no workspace crate and only on `[external]` and
-/// (as normal dependencies) `[tool-external]` crates.
+/// test kit on the libraries and on crates `[external]` approves for it; a tool on no workspace
+/// crate and only on `[tool-external]` crates, as normal dependencies.
 /// A test kit is a dev-dependency only (of a library, difftest or bench crate); nothing
 /// depends on a bench crate. Neither is ever published. A `[family]` crate is a library and
 /// depends (in any table) on no other `[family]` crate: a user takes one feature family
@@ -663,7 +696,7 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
             } else if PINNED.contains(&dep.as_str()) {
                 matches!(role, Role::Difftest | Role::Bench | Role::LabPin)
                     && !PIN_FREE.contains(&name)
-            } else if layers.external.iter().any(|e| e == dep) {
+            } else if external::approves(&layers.external, dep, name) {
                 true
             } else if role == Role::Tool {
                 *kind == Kind::Normal && layers.tool_external.iter().any(|e| e == dep)
@@ -685,6 +718,8 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                     " (it builds without the pin: only scx-pin-record links the pinned solidcore)"
                 } else if PINNED.contains(&dep.as_str()) {
                     " (only the difftest, bench and lab-pin crates may use the pinned solidcore)"
+                } else if layers.external.iter().any(|a| a.name == *dep) {
+                    " (layers.txt [external] approves it for other crates only)"
                 } else if layers.bench_external.iter().any(|e| e == dep) {
                     " (a [bench-external] crate is a dev-dependency of a bench crate only)"
                 } else if layers.difftest_external.iter().any(|e| e == dep) {
@@ -713,6 +748,28 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
     for b in &layers.base {
         if !matches!(role_of(b), Some(Role::Library(_))) {
             let _ = writeln!(errors, "layers.txt [base] lists {b}, not a library");
+        }
+    }
+    errors
+}
+
+/// Each outside crate a role section names that no crate uses, one per line: like
+/// `[external]`, those lists hold what is used, never what may be wanted later.
+fn unused_tools(layers: &Layers, crates: &[Manifest]) -> String {
+    let mut errors = String::new();
+    for (section, names) in [
+        ("bench-external", &layers.bench_external),
+        ("difftest-external", &layers.difftest_external),
+        ("tool-external", &layers.tool_external),
+        ("lab-external", &layers.lab_external),
+    ] {
+        for name in names {
+            if !crates.iter().any(|m| m.deps.iter().any(|(d, _)| d == name)) {
+                let _ = writeln!(
+                    errors,
+                    "layers.txt [{section}] lists {name}, which no crate uses"
+                );
+            }
         }
     }
     errors
@@ -2284,7 +2341,7 @@ mod tests {
     fn a_library_may_not_depend_outside_the_workspace() {
         let l = parse_layers(LAYERS).unwrap();
         // The breaking case: a library on the pinned solidcore, or on any crate the
-        // (empty) allow-list does not name; a library below on one above.
+        // allow-list does not name; a library below on one above.
         let bad = crates(&[
             ("a", &["solidcore", "b", "solidcore-record"]),
             ("b", &["rand"]),
@@ -2308,7 +2365,8 @@ mod tests {
             "{e}"
         );
         assert!(e.contains("t may not depend on a\n"), "{e}");
-        let allowed = parse_layers(&format!("{LAYERS}rand\n")).unwrap();
+        let rand = "version 1; normal; default features; no features; used by";
+        let allowed = parse_layers(&format!("{LAYERS}rand: {rand} b\n")).unwrap();
         let e = check_layers(
             &allowed,
             &crates(&[
@@ -2321,8 +2379,25 @@ mod tests {
             ]),
         );
         assert_eq!(e, "");
-        assert!(parse_layers(&format!("{LAYERS}solidcore\n")).is_err());
-        assert!(parse_layers(&format!("{LAYERS}solidcore-record\n")).is_err());
+        // Approved for another library is not approved for this one.
+        let other = parse_layers(&format!("{LAYERS}rand: {rand} a\n")).unwrap();
+        let e = check_layers(&other, &bad);
+        assert!(
+            e.contains("b may not depend on rand (layers.txt [external] approves it for other"),
+            "{e}"
+        );
+        for pinned in ["solidcore", "solidcore-record"] {
+            let e = parse_layers(&format!("{LAYERS}{pinned}: {rand} b\n")).err();
+            assert!(e.is_some_and(|e| e.contains("may not name")), "{pinned}");
+        }
+    }
+
+    #[test]
+    fn a_role_s_outside_crate_is_one_in_use() {
+        let l = parse_layers(LAYERS).unwrap();
+        assert_eq!(unused_tools(&l, &crates(&[("m", &["dev:criterion"])])), "");
+        let e = unused_tools(&l, &crates(&[("m", &[])]));
+        assert!(e.contains("[bench-external] lists criterion"), "{e}");
     }
 
     #[test]
@@ -2380,7 +2455,8 @@ mod tests {
         let e = check_layers(&l2, &with(&[]));
         assert!(e.contains("c may not depend on a (a [base] crate"), "{e}");
         // Not on a crate outside the workspace, even one [external] allows libraries.
-        let l3 = parse_layers(&format!("{with_c}proptest\n[base]\na\nb\n")).unwrap();
+        let proptest = "proptest: version 1; dev; no default features; no features; used by b";
+        let l3 = parse_layers(&format!("{with_c}{proptest}\n[base]\na\nb\n")).unwrap();
         let outside: [&'static [&'static str]; 2] = [&["proptest"], &["dev:proptest"]];
         for deps in outside {
             let e = check_layers(&l3, &with(deps));

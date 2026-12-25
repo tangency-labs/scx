@@ -35,28 +35,45 @@
 //!
 //! **Not a lens.** A NURBS or procedural neighbour: `None`, for the extended-surface rebuild.
 //!
-//! **Not built.** More than one vertex inside the runs, spokes on two curves or on a curve
-//! with no period: [`DeleteUnsupported::NeighbourCount`] with a count of two, as before. The
-//! pin then mates the neighbours by their section across the lens; that is owed.
+//! **Mated across** (row PF7686). Spokes on two curves, or on a curve with no period (a bore
+//! breaking out of a torus: their section is traced, each spoke on its own piece of it), where
+//! the lens is concave to the one neighbour and convex to the other ([`half_hollow`]): the one
+//! grows over the gap and the other shrinks, which the extended rebuild cannot do, its rings
+//! holding only what lies outside a face. Any other such lens is that rebuild's. The neighbours
+//! are mated by their own section from the one junction to the other
+//! ([`mated`], the pin's `OffsetExecutive::eliminate_empty_lenses`). Spoke, new edge and spoke
+//! are then one smooth section, and are joined into one edge at the junctions
+//! ([`Plan::smooth`]): nothing but the edge itself says where a vertex inside it stands, so an
+//! offset of the body after it could put one past the section's own ends.
+//!
+//! **Not built.** More than one vertex inside the runs: [`DeleteUnsupported::NeighbourCount`]
+//! with a count of two, as before.
 
+use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_brep::{EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::{Curve, Line};
+use scx_curve::{Curve, CurveError, Line};
+use scx_num::budget::Exhausted;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
+use scx_num::invert::Inversion;
+use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_ssi::analytic::Contact;
 use scx_surface::{Cone, Surface};
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::ball_gap::{self, Closed};
 use super::{
-    DeleteUnsupported, Ins, Plan, Run, bound_use, collapse_reach, extend, face_curves, grown_reach,
-    growth, nth, on_axis, placed, shared_ok, spoke_growth,
+    Cut, DeleteUnsupported, Ins, NewEdge, Plan, Run, arc_near, bound_use, collapse_reach,
+    edge_middle, extend, face_curves, gap_edge, grown_reach, growth, nth, on_axis, piece_through,
+    placed, shared_ok, spoke_growth,
 };
 use crate::error::{LocalDefect, LocalError};
-use crate::replace::{Work, absent, is_analytic};
+use crate::replace::{NewCurve, Work, absent, is_analytic};
 
 /// Plans the closure of a two-run cycle (module docs); `None` where it is not a lens whose
 /// two spokes lie on one closed curve.
@@ -72,6 +89,12 @@ pub(super) fn close(
     let [r0, r1] = runs else { return Ok(None) };
     if r0.face == r1.face {
         return Err(DeleteUnsupported::RepeatedNeighbour { face: r0.face }.into());
+    }
+    // A ball's gap beside another flat, its seam or a pole in it.
+    match ball_gap::close(work, faces, runs, given.0, plan)? {
+        Closed::Patch(patch) => return Ok(Some(patch)),
+        Closed::Tie => return Ok(None),
+        Closed::Other => {}
     }
     for r in runs {
         let s = body
@@ -137,7 +160,21 @@ pub(super) fn close(
     let Some((curve, old, start, end)) = shape(sa)? else {
         return Ok(None);
     };
-    let Some(per) = curve.domain().period() else {
+    let period = curve.domain().period();
+    if inner.is_empty() {
+        let one = match shape(sb)? {
+            Some((other, ..)) => other == curve,
+            None => return Ok(None),
+        };
+        if period.is_none() || !one {
+            // Neighbours that both grow over the gap are the extended rebuild's, as before.
+            if !half_hollow(work, runs)? {
+                return Ok(None);
+            }
+            return mated(work, faces, runs, [sa, sb], given.0, plan);
+        }
+    }
+    let Some(per) = period else {
         return Ok(None);
     };
     if let [(face, v)] = inner[..] {
@@ -163,12 +200,6 @@ pub(super) fn close(
         );
     }
     // The first runs on along the curve to the second's junction, and merges into it.
-    let Some((other, ..)) = shape(sb)? else {
-        return Ok(None);
-    };
-    if other != curve {
-        return Ok(None);
-    }
     // The far junction's foot taken within a period of the near end, beyond it.
     let p = body.vertex(jb).ok_or_else(|| absent(jb.into()))?.point();
     let t = work.foot_on(curve, p)?.foot().at;
@@ -340,6 +371,118 @@ fn whole_turn(
             ]);
     }
     Ok(Some(patch))
+}
+
+/// Whether one of the two runs is proved concave and the other convex, each edge along its whole
+/// length: the neighbour of the one grows over the gap and the other's shrinks.
+fn half_hollow(work: &mut Work<'_, '_>, runs: &[Run]) -> Result<bool, LocalError> {
+    let body = work.body;
+    let mut found = Vec::with_capacity(2);
+    for r in runs {
+        let mut along = None;
+        for b in &r.bounds {
+            let e = bound_use(body, b)?.edge;
+            let turn = match convex_along(body, e, EFF_ZERO_RAD, work.budget, work.stop) {
+                Ok(turn @ (ConvexAlong::Convex | ConvexAlong::Concave)) => turn,
+                Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+                Err(BodyqError::Exhausted { limit }) => {
+                    return Err(CurveError::Exhausted(Exhausted { limit }).into());
+                }
+                // Another turn, or one not shown.
+                _ => return Ok(false),
+            };
+            if along.replace(turn).is_some_and(|was| was != turn) {
+                return Ok(false);
+            }
+        }
+        found.push(along);
+    }
+    Ok(matches!(
+        found[..],
+        [Some(ConvexAlong::Convex), Some(ConvexAlong::Concave)]
+            | [Some(ConvexAlong::Concave), Some(ConvexAlong::Convex)]
+    ))
+}
+
+/// Plans a lens whose spokes `spokes` lie on no one periodic curve: the neighbours mated by
+/// their section from junction to junction across the lens (module docs, **Mated across**);
+/// `None` where they touch rather than cross, or no piece of the section joins the junctions
+/// off the spokes.
+fn mated(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    runs: &[Run],
+    spokes: [EdgeId; 2],
+    reach: &BTreeMap<FaceId, Length>,
+    plan: &mut Plan,
+) -> Result<Option<Extent3d>, LocalError> {
+    let body = work.body;
+    let tol = work.tol;
+    let [r0, r1] = runs else { return Ok(None) };
+    // One edge takes each run's place, so each run lies on one loop.
+    if runs.iter().any(|r| {
+        r.bounds
+            .iter()
+            .any(|b| Some(b.lp) != r.bounds.first().map(|x| x.lp))
+    }) {
+        return Ok(None);
+    }
+    let point = |v: VertexId| -> Result<Point3, LocalError> {
+        Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
+    };
+    // The first run goes from the second's junction to its own.
+    let ends = [r1.junction, r0.junction];
+    let (from, to) = (point(ends[0])?, point(ends[1])?);
+    let corners = work.work_box(&BTreeSet::new())?;
+    let NewCurve::Pieces(pieces, _) =
+        work.section(gap_edge(body, r0)?, r0.face, r1.face, &corners)?
+    else {
+        return Ok(None);
+    };
+    let Some(pc) = piece_through(work, &pieces, &[(from, tol), (to, tol)]) else {
+        return Ok(None);
+    };
+    if pc.contact == Contact::Tangent {
+        return Ok(None);
+    }
+    let near = [
+        edge_middle(body, gap_edge(body, r0)?)?,
+        edge_middle(body, gap_edge(body, r1)?)?,
+    ];
+    let Some((curve, ivl)) = arc_near(work, &pc.curve, from, to, &near)? else {
+        return Ok(None);
+    };
+    // Across the lens, not back over a spoke.
+    let mid = curve.point(ivl.mid());
+    for s in spokes {
+        let edge = body.edge(s).ok_or_else(|| absent(s.into()))?;
+        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            return Ok(None);
+        };
+        let foot = work.foot_within(curve, mid, Some(interval))?;
+        if matches!(foot, Inversion::Inside(_)) && foot.foot().distance <= tol {
+            return Ok(None);
+        }
+    }
+    let edge = NewEdge {
+        curve,
+        cuts: vec![Cut {
+            ivl,
+            ends,
+            at: [0, 0],
+        }],
+        runs: [0, 1],
+    };
+    let edges = [edge];
+    collapse_reach(work, faces, runs, &[], &edges, reach)?;
+    // One spoke at both junctions closes on itself, and a closed edge keeps one vertex.
+    plan.smooth.insert(r0.junction);
+    if spokes[0] != spokes[1] {
+        plan.smooth.insert(r1.junction);
+    }
+    take_runs(runs, plan);
+    let [edge] = edges;
+    Ok(Some(edge.write(work.held, runs, plan)?))
 }
 
 /// Takes the runs' bounds out of their faces' loops.

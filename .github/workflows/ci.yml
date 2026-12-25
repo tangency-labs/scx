@@ -50,6 +50,7 @@ jobs:
       lab: ${{ steps.lane.outputs.lab }}
       view: ${{ steps.lane.outputs.view }}
       pin: ${{ steps.lane.outputs.pin }}
+      points: ${{ steps.lane.outputs.points }}
     steps:
       - id: look
         continue-on-error: true
@@ -104,7 +105,7 @@ jobs:
         run: |
           # no paths: ci_lane.py's answer for main, for a gate, and for doubt (every lab job)
           full() {
-            python3 .github/scripts/ci_lane.py --ref "$REF" < /dev/null > lane.txt || printf 'lane=full\nlight=false\nlab=true\nview=true\npin=true\n' > lane.txt
+            python3 .github/scripts/ci_lane.py --ref "$REF" < /dev/null > lane.txt || printf 'lane=full\nlight=false\nlab=true\nview=true\npin=true\npoints=all\n' > lane.txt
             cat lane.txt >> "$GITHUB_OUTPUT"; echo "CI lane: full ($1)"; exit 0
           }
           case $REF in refs/heads/main|refs/heads/ci/gate-*) full "main or a merge gate";; esac
@@ -149,7 +150,7 @@ jobs:
     needs: [gate, lint]
     if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
-    timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 120 || 60 }}
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
@@ -375,7 +376,10 @@ jobs:
   # the kernel leaves it to the gate, unless its name holds `lab`. It runs beside the tests, off
   # their critical path. In the light lane `lab` it is the run, with `lint-static` and, when the
   # viewer may be touched, `lab-view`.
+  # Its name says which test points it builds: `lab` is every one, `lab (regular)` a branch's run
+  # without those marked `runs full` (ci_lane.py). The records of the runs keep the two apart.
   lab:
+    name: ${{ startsWith(needs.gate.outputs.points, 'regular') && 'lab (regular)' || 'lab' }}
     needs: [gate, lint]
     if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.lab != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
@@ -407,7 +411,12 @@ jobs:
         run: cargo xtask warm-target prepare --target crates/scx-lab/target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
       - run: cargo metadata --locked --format-version 1 --manifest-path crates/scx-lab/Cargo.toml > /dev/null # its own Cargo.lock, as lint checks the root's (PF7075)
       - run: cargo clippy --manifest-path crates/scx-lab/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path crates/scx-lab/Cargo.toml
+      # which test points: all on main and the gates, without those marked `runs full` on a branch, but
+      # for the cases it changed (ci_lane.py; PF8070). Not set, or not read, is all
+      # every test program, also after a red one: `points` runs before most of the cases' own tests
+      - run: cargo test --manifest-path crates/scx-lab/Cargo.toml --no-fail-fast
+        env:
+          SCX_LAB_POINTS: ${{ needs.gate.outputs.points }}
       # the library builds for the browser (the viewer's worker), the kernel crates under it too
       - run: rustup target add wasm32-unknown-unknown && cargo build --manifest-path crates/scx-lab/Cargo.toml --lib --target wasm32-unknown-unknown
       - name: Seal the build directory
@@ -432,7 +441,7 @@ jobs:
           save-if: ${{ startsWith(github.ref, 'refs/heads/ci/gate-') }}
       - run: cargo metadata --locked --format-version 1 --manifest-path crates/scx-lab-pin/Cargo.toml > /dev/null # its own Cargo.lock, as lint checks the root's (PF7075)
       - run: cargo clippy --manifest-path crates/scx-lab-pin/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path crates/scx-lab-pin/Cargo.toml
+      - run: cargo test --manifest-path crates/scx-lab-pin/Cargo.toml --no-fail-fast
 
   # The case lab's viewer (PF5719, crates/scx-lab-view, its own workspace): clippy natively, for
   # the browser and for Windows, its tests (a case built and meshed for drawing), and the browser
@@ -476,7 +485,7 @@ jobs:
         run: cargo xtask warm-target prepare --target crates/scx-lab-view/target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
       - run: cargo metadata --locked --format-version 1 --manifest-path crates/scx-lab-view/Cargo.toml > /dev/null # its own Cargo.lock, as lint checks the root's (PF7075)
       - run: cargo clippy --manifest-path crates/scx-lab-view/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path crates/scx-lab-view/Cargo.toml
+      - run: cargo test --manifest-path crates/scx-lab-view/Cargo.toml --no-fail-fast
       # without the pin: the server route, and no pin crate compiled (the build's own list says so)
       - run: cargo clippy --manifest-path crates/scx-lab-view/Cargo.toml --all-targets --no-default-features -- -D warnings
       - run: "! cargo tree --manifest-path crates/scx-lab-view/Cargo.toml --no-default-features -e normal --prefix none | grep -E '^(scx-lab-pin|solidcore)'"
@@ -631,7 +640,7 @@ jobs:
       - if: steps.has.outputs.yes == 'true'
         run: cargo clippy --manifest-path crates/scx-pin-record/Cargo.toml --all-targets -- -D warnings
       - if: steps.has.outputs.yes == 'true'
-        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-c72e97cac7 --check # the copied test inputs still match the pin
+        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-d917cbe37f --check # the copied test inputs still match the pin
       - name: Seal the build directory
         if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
         run: cargo xtask warm-target seal --target target

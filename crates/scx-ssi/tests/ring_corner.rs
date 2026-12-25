@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Row PF6719: two equal ring tori about crossing axes, the rounds a ball of radius `s` leaves
+//! Rows PF6719 and PF6453: two equal ring tori about crossing axes, the rounds a ball of radius `s` leaves
 //! on two of a cube's faces cut round by a larger ball. Their tubes touch where their centre
 //! circles meet, and two branches of the intersection cross there. Windows that end at that
 //! node leave short branches that run from one side of the windows to another.
@@ -28,7 +28,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_ssi::SsiError;
-use scx_ssi::general::{self, Traced};
+use scx_ssi::general::{self, End, Ends, NodeKind, Traced};
 
 const TOL: f64 = 1e-5;
 
@@ -54,6 +54,13 @@ impl Pair {
         atan2(self.h, self.m)
     }
 
+    /// The two nodes.
+    fn nodes(&self) -> [Point3; 2] {
+        let x = ((self.m - self.h) * (self.m + self.h)).sqrt();
+        let out = 1.0 + self.s / hypot(self.h, self.m);
+        [1.0, -1.0].map(|i| p(i * x * out, self.h * out, self.h * out))
+    }
+
     /// The tori about `z` and `y`, each from its angle in `from` to the tube's top.
     fn sides(&self, from: [f64; 2]) -> [Side; 2] {
         let tube = |f, from| {
@@ -75,12 +82,14 @@ impl Pair {
         (atan2(up, out), (hypot(out, up) - self.s).abs())
     }
 
-    /// The closed form's points inside the windows, `skin` (in angle) off their ends.
+    /// The closed form's points inside the windows, `skin` (in angle) off their ends: closer
+    /// together towards the first window's start, where the shortest branches are.
     fn truth(&self, from: [f64; 2], skin: f64) -> Vec<Point3> {
         let (h, m, s) = (self.h, self.m, self.s);
         let mut out = Vec::new();
         for i in 0..=300 {
-            let a = from[0] + (0.25 * TAU - from[0]) * f64::from(i) / 300.0;
+            let part = f64::from(i) / 300.0;
+            let a = from[0] + (0.25 * TAU - from[0]) * (part * part * part);
             let (r, z) = (m + s * cos(a), h + s * sin(a));
             let k = h * h + m * m - s * s;
             let sphere = h * (r * r + z * z + k) / (h * h + m * m) - z;
@@ -173,12 +182,18 @@ fn dist(c: &NurbsCurve<3>, pts: &[(f64, Point3)], q: Point3) -> f64 {
 /// claims where a sampled start beside a node, the tori near tangent there, states more: at
 /// most four resolutions, the side of the pin's box about a crossing.
 fn check(name: &str, pair: &Pair, from: [f64; 2], t: &Traced) {
+    check_to(name, pair, from, t, 4.0 * TOL);
+}
+
+/// As [`check`], the branches' claims at most `most`. Whatever they claim, no point of the
+/// closed form is farther from every branch than four resolutions.
+fn check_to(name: &str, pair: &Pair, from: [f64; 2], t: &Traced, most: f64) {
     let mut curves = Vec::new();
     let mut within = TOL;
     for br in &t.branches {
         let claim = br.certificate.curve.to_surfaces().mm();
-        assert!(claim <= 4.0 * TOL, "{name}: claim {claim}");
-        within = within.max(claim);
+        assert!(claim <= most, "{name}: claim {claim}");
+        within = within.max(claim.min(4.0 * TOL));
         let pts = samples(&br.curve);
         for (_, q) in &pts {
             for about_y in [false, true] {
@@ -205,11 +220,9 @@ const SMALL: [f64; 2] = [0.05, 0.1];
 
 /// Both windows start at the nodes, to under the resolution: the certified trace refuses, no
 /// middle of a pair of pieces solves onto a curve, and the curves are found from the windows'
-/// own sides, whichever torus comes first: two at 0.05, as the pin finds. At 0.1 the march
-/// stalls at its start beside the node, `7e-5` off the curve where the tori are near tangent,
-/// and the pair is refused; never an answer without curves. (The pin has two there as well.)
+/// own sides, whichever torus comes first: two, as the pin finds.
 #[test]
-fn short_curves_between_the_windows_sides_are_found_or_refused() {
+fn short_curves_between_the_windows_sides_are_found() {
     for s in SMALL {
         let pair = Pair::new(14.2, s);
         for gap in [-3.1e-6, 0.0, 3.1e-6] {
@@ -220,14 +233,9 @@ fn short_curves_between_the_windows_sides_are_found_or_refused() {
                     sides.reverse();
                 }
                 let name = format!("s {s} gap {gap} {order}");
-                match asked(&sides, Proofs::Sample) {
-                    Ok((t, _)) => {
-                        assert_eq!(t.branches.len(), 2, "{name}");
-                        check(&name, &pair, from, &t);
-                    }
-                    Err(SsiError::Unresolved { .. }) if s > 0.05 => {}
-                    Err(e) => panic!("{name}: {e:?}"),
-                }
+                let (t, _) = trace(&name, &sides, Proofs::Sample);
+                assert_eq!(t.branches.len(), 2, "{name}");
+                check(&name, &pair, from, &t);
             }
         }
     }
@@ -275,6 +283,104 @@ fn rounds_that_do_not_meet_answer_nothing_and_owe_nothing() {
                 "{name}"
             );
             assert_eq!((owed, t.owed), (None, None), "{name}");
+        }
+    }
+}
+
+/// The balls and sizes of the ring cuts of `scx-blend`'s `ring_regions`.
+const SIZES: [(f64, f64); 9] = [
+    (14.2, 0.05),
+    (14.2, 0.2),
+    (14.2, 0.3),
+    (14.2, 0.5),
+    (14.2, 0.75),
+    (14.2, 1.5),
+    (14.0, 0.35),
+    (14.0, 0.6),
+    (14.0, 1.0),
+];
+
+/// The second window starts `gap` past the nodes: at each node two branches reach its rim side by
+/// side. No node, and an open branch each side of the nodes: two in the middle at 0.05, where the
+/// two tubes clear each other between the nodes. Under Prove the pair is this or refused.
+#[test]
+fn a_window_that_ends_just_past_the_nodes_keeps_its_branches_apart() {
+    for (r, s) in SIZES {
+        let pair = Pair::new(r, s);
+        for gap in [1e-3, 2e-4, 8.7e-5, 4e-5] {
+            let node = pair.node_angle();
+            let from = [node - 0.1, node + gap / s];
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let name = format!("R {r} s {s} gap {gap} {proofs:?}");
+                let t = match asked(&pair.sides(from), proofs) {
+                    Ok((t, _)) => t,
+                    Err(SsiError::Unresolved { .. }) if proofs == Proofs::Prove => continue,
+                    Err(e) => panic!("{name}: {e:?}"),
+                };
+                check(&name, &pair, from, &t);
+                let want = if s < 0.1 { 4 } else { 3 };
+                assert_eq!((t.branches.len(), t.nodes.len()), (want, 0), "{name}");
+                assert!(t.touches.is_empty(), "{name}");
+            }
+        }
+    }
+}
+
+/// Both nodes well inside both windows: at each, at the truth, four branch ends meet, and the
+/// branches hold every point of the closed form. At 14 / 0.6 the march is refused and the tangent
+/// pass answers: owed, with a bound of 2.19e-3, true and loose, on curves within 1e-6 of both tori.
+#[test]
+fn both_nodes_inside_the_windows_are_crossings() {
+    for (r, s) in SIZES {
+        let pair = Pair::new(r, s);
+        let from = [pair.node_angle() - 0.1; 2];
+        let name = format!("R {r} s {s} inside");
+        let (t, owed) = trace(&name, &pair.sides(from), Proofs::Sample);
+        let loose = (r, s) == (14.0, 0.6);
+        assert_eq!(owed, loose.then_some(Owed::TangentTrace), "{name}");
+        check_to(
+            &name,
+            &pair,
+            from,
+            &t,
+            if loose { 2.2e-3 } else { 4.0 * TOL },
+        );
+        assert_eq!(t.nodes.len(), 2, "{name}: {:?}", t.nodes);
+        for (k, n) in t.nodes.iter().enumerate() {
+            assert_eq!(n.kind, NodeKind::Crossing, "{name}");
+            let near = pair.nodes().iter().any(|q| (n.point - *q).length() <= TOL);
+            assert!(near, "{name}: {n:?}");
+            let ends = t
+                .branches
+                .iter()
+                .flat_map(|b| match b.ends {
+                    Ends::Open { start, end } => vec![start, end],
+                    Ends::Closed => vec![],
+                })
+                .filter(|e| *e == End::Node(k))
+                .count();
+            assert_eq!(ends, 4, "{name}: node {k}");
+        }
+    }
+}
+
+/// Both windows start at the nodes, 3.1e-6 inside them, on them or past them: the branches run
+/// from there, and no point of them is lost.
+#[test]
+fn windows_that_end_at_the_nodes_are_traced() {
+    for (r, s) in SIZES {
+        let pair = Pair::new(r, s);
+        for gap in [-3.1e-6, 0.0, 3.1e-6] {
+            // Still refused.
+            if s == 1.5 && gap > 0.0 {
+                continue;
+            }
+            let from = [pair.node_angle() + gap / s; 2];
+            let name = format!("R {r} s {s} rail {gap}");
+            let (t, _) = trace(&name, &pair.sides(from), Proofs::Sample);
+            let want = if s < 0.1 { 2 } else { 1 };
+            assert!(t.branches.len() >= want, "{name}");
+            check(&name, &pair, from, &t);
         }
     }
 }

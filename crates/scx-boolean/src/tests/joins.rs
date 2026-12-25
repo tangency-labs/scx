@@ -5,10 +5,15 @@
 //! of travel through the vertex, so a vertex in the middle of a line goes however its two
 //! edges run, and one where the path turns back stays.
 
+use std::sync::Arc;
+
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape};
 use scx_curve::{Curve, Line};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector3d::Vec3;
 
 use super::face_face::{Z, cyl};
 use super::whole::{INTERSECT, SUBTRACT, UNION, checked, near, volume};
@@ -203,4 +208,98 @@ fn a_run_on_along_a_nurbs_curve_ends_within_its_knot_range() {
         "{}",
         run.max()
     );
+}
+
+/// The edge of a block along x at `y = z = 0`.
+fn front_edge(body: &Brep) -> Edge<'_> {
+    let on = |p: scx_num::vector3d::Point3| p.y.abs() + p.z.abs() < 1e-4;
+    body.edges()
+        .find(|e| on(e.start().point()) && on(e.end().point()))
+        .unwrap()
+}
+
+/// The block with its [`front_edge`] moved `off` along y, off the front face, and recorded `r`.
+fn recorded_front(body: &Brep, off: f64, r: Option<Recorded>, doc: Document) -> Brep {
+    let e = front_edge(body).id();
+    let mut d = body.edit();
+    let g = d.edge_mut(e).unwrap();
+    let EdgeShape::Curve {
+        curve: Curve::Line(l),
+        interval,
+    } = &g.shape
+    else {
+        panic!("a block's edge is a line");
+    };
+    let moved = Line::new(l.origin() + Vec3::Y * off, l.direction()).unwrap();
+    g.shape = EdgeShape::Curve {
+        curve: Curve::Line(moved),
+        interval: *interval,
+    };
+    g.accuracy = r.map(Arc::new);
+    d.finish(&doc).unwrap().0
+}
+
+#[test]
+fn a_joined_edge_states_no_less_than_either_piece_stands_off() {
+    // Two blocks flush at x = 10. The front edge of one is exact and says so, within 1e-9; the
+    // other's stands 4e-6 off the front face, which it may, as it states nothing, or only a
+    // debt. The union has one edge of the two, on the line of either, and it says no less than
+    // that line's distance from the faces (row PF8402: it said 1e-9 on the line 4e-6 off).
+    let doc = Document::default();
+    let off = 4e-6;
+    let fine = Recorded {
+        acc: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+        basis: Basis::Stated,
+    };
+    let debt = Recorded {
+        acc: Accuracy::ZERO,
+        basis: Basis::Decided {
+            owed: Owed::TangentTrace,
+        },
+    };
+    let lo = cuboid([0.0; 3], [10.0; 3], doc);
+    let hi = cuboid([10.0, 0.0, 0.0], [15.0, 10.0, 10.0], doc);
+    let mut far = 0;
+    for says in [None, Some(debt)] {
+        for silent in [0, 1] {
+            let made = |i: usize, b: &Brep| {
+                let b = if i == silent {
+                    recorded_front(b, off, says, doc)
+                } else {
+                    recorded_front(b, 0.0, Some(fine), doc)
+                };
+                let back = turned(&b, doc);
+                [b, back]
+            };
+            let (left, right) = (made(0, &lo), made(1, &hi));
+            for (i, a) in left.iter().enumerate() {
+                for (j, b) in right.iter().enumerate() {
+                    for (order, [a, b]) in [[a, b], [b, a]].into_iter().enumerate() {
+                        let what = format!("{says:?}, {silent} silent, {i} {j} order {order}");
+                        let d = checked(a, b, UNION, doc);
+                        assert_eq!((d.body.edges().count(), d.body.vertices().count()), (12, 8));
+                        let e = front_edge(&d.body);
+                        let EdgeShape::Curve { curve, interval } = e.shape() else {
+                            panic!("{what}: no curve");
+                        };
+                        // Both faces are planes and the edge a line: farthest at an end.
+                        let stands = [interval.min(), interval.max()]
+                            .map(|t| curve.point(t))
+                            .map(|p| p.y.abs().max(p.z.abs()));
+                        let stands = stands[0].max(stands[1]);
+                        far += usize::from(stands > 0.9 * off);
+                        let r = e.accuracy().unwrap();
+                        let told = r.stated().unwrap().length().mm();
+                        assert!(told >= stands, "{what}: {told} for {stands}");
+                        assert!(told <= 2.1 * off, "{what}: {told}");
+                        if says.is_some() {
+                            let owed = debt.basis;
+                            assert!(r.basis.debts().iter().any(|b| b == owed), "{what}: {r:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(far > 0, "no joined edge kept the line that stands off");
 }

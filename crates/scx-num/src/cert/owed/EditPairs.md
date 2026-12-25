@@ -12,5 +12,8 @@ owes the pair as a whole, on no edge's record. A crossing found refuses in every
 here: a pair it cuts short ends the edit as exhausted, and more work asks it again. The pin's
 `refuse_unsound` passes such a body on its sampled reading of the same pairs; Prove is pending and
 returns the same body with the same warning.
+A groove's chamfer (row PF7435, `scx_blend`'s `groove_tip::host`, in every mode) owes it for a torus
+slit whose walls' bisector does not mirror the torus: its two chamfered parts are united and no pair of
+the result is asked. The search leaves the torus against a bevel open on many such slits.
 Owed: the crossing search of `scx_check::faces_cross` settled on every pair of the edited body with a
 face the edit touched, after which the edit is proved to have added no crossing.

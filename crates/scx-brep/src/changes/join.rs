@@ -1,10 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! [`Changes::join`]: two operands' histories joined through the Boolean of them,
-//! [`Changes::join_all`], any number through a merge, and [`Changes::of_operand`], a
-//! history's source (research 90 N6).
+//! [`Changes::join_all`], any number through a merge, [`Changes::of_operand`], a
+//! history's source (research 90 N6), and [`Changes::reunite`], two edits of one body.
 
 use super::then::{First, fate};
-use super::{Changes, Coincidence, EntityChanges, Operand, Origin, Origins, Tracked};
+use super::{Changes, Coincidence, EntityChanges, Merge, Operand, Origin, Origins, Tracked};
 use crate::brep::Brep;
 use crate::id::Entity;
 
@@ -90,6 +90,69 @@ impl Changes {
         fold(&mut out.edges, edges);
         fold(&mut out.vertices, vertices);
         out
+    }
+
+    /// Two edits of one body, this one and `other`, joined through `boolean`, the Boolean of
+    /// their results (this one's its operand 0, edited; `other`'s its operand 1), whose result
+    /// is `body`: one edit of the body both started from (row `PF7095`).
+    ///
+    /// [`Changes::join`] reads the tool's start as another body, an operand. Here it is the
+    /// same body, so an entity of `other`'s result stands for the start's own: one `other`
+    /// kept for itself and all it took in, one it made for its origins. An entity that
+    /// reaches the result by both ways is itself, not a second one: found lying on this
+    /// edit's copy of it, it says nothing new. One found lying on another entity is a piece of
+    /// that one's lineage: an origin where that one is new, taken in ([`Merge::taken`]) where
+    /// it is the start's.
+    ///
+    /// An entity this edit removed and `other` kept comes back with a new id: it is in
+    /// `removed`, and an origin of what it came back as ([`EntityChanges::kept`] gives it).
+    #[must_use]
+    pub fn reunite(self, other: &Self, mut boolean: Self, body: &Brep) -> Self {
+        const OTHER: Operand = Operand::from_raw(1);
+        /// `k`'s coincidences from the other edit's result, as origins of what they lie on.
+        fn onto_lineage<I: Tracked>(k: &mut EntityChanges<I>) {
+            let to = fate(k);
+            let (theirs, rest): (Vec<_>, Vec<_>) = core::mem::take(&mut k.coincident)
+                .into_iter()
+                .partition(|c| c.operand == OTHER);
+            k.coincident = rest;
+            for c in theirs {
+                let Some(onto) = to.get(&c.onto).copied().unwrap_or(Some(c.onto)) else {
+                    continue;
+                };
+                let origin = Origin::Operand(OTHER, c.entity.into());
+                if let Ok(at) = k.created.binary_search_by(|(y, _)| y.cmp(&onto)) {
+                    if let Some((_, o)) = k.created.get_mut(at) {
+                        *o = Origins::normal(o.iter().copied().chain([origin]).collect());
+                    }
+                    continue;
+                }
+                match k.merged.binary_search_by(|m| m.survivor.cmp(&onto)) {
+                    Ok(at) => {
+                        if let Some(m) = k.merged.get_mut(at) {
+                            m.taken.push(origin);
+                        }
+                    }
+                    Err(at) => k.merged.insert(
+                        at,
+                        Merge {
+                            survivor: onto,
+                            absorbed: Vec::new(),
+                            taken: vec![origin],
+                        },
+                    ),
+                }
+            }
+        }
+        onto_lineage(&mut boolean.faces);
+        onto_lineage(&mut boolean.edges);
+        onto_lineage(&mut boolean.vertices);
+        let (one, two) = (First::of(&self), First::of(other));
+        let resolve = |o: Origin| match o {
+            Origin::Operand(OTHER, e) => two.own(e),
+            o => one.resolve(o, &|k| k),
+        };
+        self.composed(boolean, body, &resolve, &|k| k)
     }
 }
 

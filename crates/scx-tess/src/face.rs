@@ -30,7 +30,7 @@ use crate::chart::Chart;
 pub(crate) use crate::curved::Written;
 use crate::curved::{
     Capping, CornerPole, Corners, Held, Lines, Points, Rules, SLACK, Split, TriCorners,
-    curved_face, folds, gather, refine, side_folds, side_key,
+    curved_face, folds, gather, is_strip, refine, side_folds, side_key,
 };
 use crate::edge::{place_of, station_slack};
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
@@ -2426,17 +2426,6 @@ fn grid_face(
         grid.pole_steps(a, b)
     })?;
     let first = s.uv.len();
-    grid.lattice(surface, s, budget)
-        .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
-    // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor
-    // form needs the surface C1 along a triangle, the angle its normal continuous. After the
-    // lattice, so the lattice's points on a crease become its stops.
-    if grid.constrain(surface, s).is_err() {
-        return Err(TessError::Unsupported(TessUnsupported::FaceKind {
-            face: face_index(id),
-            kind: SurfaceKind::of(surface),
-        }));
-    }
     let on = grid.on_face(surface);
     let plain = |c: &Corners| on.bound(c);
     let sized = |c: &Corners| {
@@ -2448,6 +2437,22 @@ fn grid_face(
     };
     let bound: &dyn Fn(&Corners) -> Option<Held> =
         if grid.ask().is_set() { &sized } else { &plain };
+    // perf: a wall swept along a line is its two rims joined, with no point inside (the pin's
+    // `grid::strip`), where the lattice is refined all over a narrow bump (PF7808).
+    let bare = guides.is_none() && grid.creases.is_empty();
+    if !(bare && is_strip(s, surface, &grid.chart(), bound)) {
+        grid.lattice(surface, s, budget)
+            .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
+    }
+    // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor
+    // form needs the surface C1 along a triangle, the angle its normal continuous. After the
+    // lattice, so the lattice's points on a crease become its stops.
+    if grid.constrain(surface, s).is_err() {
+        return Err(TessError::Unsupported(TessUnsupported::FaceKind {
+            face: face_index(id),
+            kind: SurfaceKind::of(surface),
+        }));
+    }
     // Display guides: placed as constraints after the crease lines, so a crossing of one
     // splits both, then read back off the triangles.
     if let Some(g) = guides {

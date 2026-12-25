@@ -39,14 +39,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_bodyq::{BodyqError, PointClass};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide};
 use scx_curve::CurveError;
 use scx_mass::{MassError, MassUnsupported, Sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::{EPS_REL, PARALLEL_ANGLE_RAD};
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::general::SharedRegion;
@@ -56,7 +57,7 @@ use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, NurbsSite};
 use crate::faceface::{Coincidence, FaceFace, Lying};
-use crate::film::NetFilms;
+use crate::film::{NetFilms, NetRead};
 use crate::geom::{Operands, Side, nurbs_at, surface_foot};
 use scx_ssi::analytic::Contact;
 
@@ -438,9 +439,9 @@ pub(crate) fn thin_at_contacts(
                 if walled && !whole {
                     continue;
                 }
-                let depth = if let Some(depth) = net.filter(|_| whole) {
+                let depth = if let Some(net) = net.filter(|_| whole) {
                     // These pieces' alone: nothing is held for the pair ([`Thin::depths`]).
-                    depth
+                    net.bound
                 } else if whole {
                     let depth = pair_depth(ops, faces, side);
                     if side.is_some() {
@@ -1439,7 +1440,10 @@ fn thinner(faces: [FaceId; 2]) -> BooleanError {
 ///
 /// An edge beside a face that is the face's coincident partner, on the face within
 /// rounding, not convex, with a face beside it falling away from the face (its material
-/// reaching deeper than the edge), or with a face that is not a plane is not asked here.
+/// reaching deeper than the edge), or with a face that is not a plane is not asked here. Nor
+/// is one along the face's boundary edge where the material of both operands is proved to go
+/// on from the edge past that boundary edge and over the face's plane ([`runs_on_past`],
+/// PF7494): it is no lump.
 ///
 /// Its work is nothing where the selection keeps the lump's cell or one beside it either
 /// way the face could stand; else a foot on the face, and where the edge dips past rounding,
@@ -1559,9 +1563,12 @@ fn dipped_corner(
         let w = tangent.cross(o);
         if w.dot(other) > 0.0 { -w } else { w }
     };
-    if [away(o0, o1), away(o1, o0)]
-        .iter()
-        .any(|w| w.dot(up) < -NORMAL_ROUNDING)
+    let aways = [away(o0, o1), away(o1, o0)];
+    if aways.iter().any(|w| w.dot(up) < -NORMAL_ROUNDING) {
+        return Ok(None);
+    }
+    if let Some(e) = l.along
+        && runs_on_past(ops, l, e, at, (up, depth), aways, budget, stop)?
     {
         return Ok(None);
     }
@@ -1591,6 +1598,212 @@ fn dipped_corner(
         _ => f64::INFINITY,
     };
     Ok(Some((pair(f0), deepest)))
+}
+
+/// Whether the lump under the plane of the other side's face `l.face` that the lying edge's
+/// corner makes at `at`, `depth` under the plane against `up`, its two faces leaving the corner
+/// along `aways`, is part of a body of the common material that goes on past the face's
+/// straight boundary edge `e` and over the plane (PF7494). A box whose corner is put 0.0045
+/// under a notch's floor at the floor's end, where the notch's side rises: the floor stops at
+/// the corner and the box and the part go on under the side.
+///
+/// Proved by a straight run from `at` to a point over the plane that lies inside both operands
+/// and that no face of either cuts ([`clear_of`]): all of it is then in both materials, so the
+/// lump and that point are one piece. The run is taken in the section square to `e`, midway
+/// between the directions that bound it: the wedge's two sides, the plane, the way to `e` (it
+/// must pass `e` on the side the face does not lie on) and the face beyond `e`, which has to
+/// rise from `e` past rounding (one level with the plane, a face split along `e`, leaves
+/// nothing over it). It ends over the plane by twice what the operands' records of the two
+/// edges leave open and the resolution, so the point stands clear of what they cannot tell
+/// apart, and it crosses the plane farther than the resolution past `e`.
+///
+/// `false` wherever that is not proved: `e` not straight or not between two planar faces, no
+/// such direction, a face cut or not decided, an end not proved inside. The lump is then
+/// judged as any other.
+// perf: only for a corner that dips through a face along the face's edge with a lump the
+// selection would lose: a sign or a box for each face of both operands, and where none cuts
+// the run, one point classified against each.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the lump as its caller has read it"
+)]
+fn runs_on_past(
+    ops: Operands<'_>,
+    l: &Lying,
+    e: EdgeId,
+    at: Point3,
+    (up, depth): (Vec3, f64),
+    aways: [Vec3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (own, body) = (ops.of(l.side), ops.of(l.side.other()));
+    let (Some(edge), Some(lying)) = (body.edge(e), own.edge(l.edge)) else {
+        return Ok(false);
+    };
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return Ok(false);
+    };
+    let line = curve.as_line();
+    let Some((o, d)) = line.and_then(|l| Some((l.origin(), l.direction().normalized()?.as_vec())))
+    else {
+        return Ok(false);
+    };
+    // The way each face beside the edge leaves it, square to it ([`Beside`]).
+    let (mut within, mut beyond) = (None, None);
+    for fin in edge.fins() {
+        let Some(Surface::Plane(p)) = body.face(fin.face).map(scx_brep::Face::surface) else {
+            return Ok(false);
+        };
+        let leaves = p.frame().z().as_vec().cross(d) * fin.sense.sign();
+        let way = if fin.face == l.face {
+            &mut within
+        } else {
+            &mut beyond
+        };
+        if way.replace(leaves).is_some() {
+            return Ok(false);
+        }
+    }
+    let (Some(within), Some(beyond)) = (within, beyond) else {
+        return Ok(false);
+    };
+    if beyond.dot(up) <= NORMAL_ROUNDING {
+        return Ok(false);
+    }
+    // The section square to `e`: away from the face, then up.
+    let out = -within;
+    let flat = |v: Vec3| Vec2::new(v.dot(out), v.dot(up));
+    let to_edge = flat(o + d * (at - o).dot(d) - at);
+    // Every direction here is level or rises, so they are in order by their cross products.
+    let [w0, w1] = aways.map(flat);
+    let (first, last) = if w0.cross(w1) > 0.0 {
+        (w0, w1)
+    } else {
+        (w1, w0)
+    };
+    let level = Vec2::new(1.0, 0.0);
+    let low = if level.cross(first) > 0.0 {
+        first
+    } else {
+        level
+    };
+    let high = [last, flat(beyond)]
+        .into_iter()
+        .fold(to_edge, |h, w| if h.cross(w) < 0.0 { w } else { h });
+    let (Some(low), Some(high)) = (low.normalized(), high.normalized()) else {
+        return Ok(false);
+    };
+    let (low, high) = (low.as_vec(), high.as_vec());
+    if low.cross(high) <= NORMAL_ROUNDING {
+        return Ok(false);
+    }
+    let run = low + high;
+    // `low` is level or rises and `high` rises, so the run does.
+    let zone = ops.a.resolution().zone().mm();
+    if run.x / run.y * depth - to_edge.x <= zone {
+        return Ok(false);
+    }
+    let mm = |a: Option<scx_num::Accuracy>| a.map_or(0.0, |a| a.length().mm());
+    let held = |b: &Brep, e: scx_brep::Edge<'_>| {
+        e.ends()
+            .into_iter()
+            .filter_map(|v| b.vertex(v))
+            .map(|v| mm(crate::geom::recorded(v.accuracy())))
+            .fold(mm(crate::geom::recorded(e.accuracy())), f64::max)
+    };
+    let over = 2.0 * (held(body, edge) + held(own, lying) + zone);
+    let end = at + (out * run.x + up * run.y) * ((depth + over) / run.y);
+    let beside: Vec<FaceId> = lying.fins().map(|f| f.face).collect();
+    // The two faces beside the corner bound the wedge the run starts into.
+    for (b, but) in [(body, &[][..]), (own, &beside[..])] {
+        for f in b.faces().filter(|f| !but.contains(&f.id())) {
+            stop.check()?;
+            if !clear_of(f, at, end) {
+                return Ok(false);
+            }
+        }
+    }
+    for b in [body, own] {
+        match scx_bodyq::classify_point(b, end, budget, stop) {
+            Ok(PointClass::In(r)) if b.region(r).is_some_and(scx_brep::Region::is_solid) => {}
+            Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),
+            Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
+            // on the boundary, outside, or not decided: not proved inside
+            Ok(_) | Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the straight run from `a` to `b` is proved not to meet the face `f`: both ends on
+/// one side of a planar face's plane past rounding, or on its two sides past rounding with
+/// everywhere the crossing can be outside the face's loops ([`crossing_box`],
+/// [`scx_brep::Face::side_of_cell`]); else, and for any other face, where the boxes stand apart.
+fn clear_of(f: scx_brep::Face<'_>, a: Point3, b: Point3) -> bool {
+    if let Surface::Plane(p) = f.surface() {
+        let [ha, hb] = [a, b].map(|q| {
+            let h = height_over(p.frame(), q);
+            let room = feet_rounding([f, f], q);
+            (h.lo > room, h.hi < -room, h)
+        });
+        match (ha, hb) {
+            ((true, _, _), (true, _, _)) | ((_, true, _), (_, true, _)) => return true,
+            ((true, _, ha), (_, true, hb)) | ((_, true, ha), (true, _, hb))
+                if crossing_box(p.frame(), [a, b], [ha, hb])
+                    .is_some_and(|cell| f.side_of_cell(cell) == Some(UvSide::Outside)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    let run = scx_num::extent3d::Extent3d::spanning(a, b);
+    run.zip(f.bounding_box())
+        .is_some_and(|(r, f)| r.are_disjoint(&f, 0.0))
+}
+
+/// The axes of the plane `f` spans, as it evaluates them, and `q` from its origin, enclosed.
+fn from_origin(f: &scx_num::frame::Frame, q: Point3) -> [Vec3<Ivl>; 3] {
+    let o = f.origin();
+    let d = Vec3::new(
+        Ivl::from(q.x) - Ivl::from(o.x),
+        Ivl::from(q.y) - Ivl::from(o.y),
+        Ivl::from(q.z) - Ivl::from(o.z),
+    );
+    [
+        f.x().as_vec().map(Ivl::from),
+        f.y().as_vec().map(Ivl::from),
+        d,
+    ]
+}
+
+/// The height of `q` over the plane `f` spans, enclosed, along the product of its two axes (the
+/// stored normal is square to them only to rounding, which a far origin makes a distance).
+fn height_over(f: &scx_num::frame::Frame, q: Point3) -> Ivl {
+    let [x, y, d] = from_origin(f, q);
+    d.dot(x.cross(y))
+}
+
+/// A uv box holding the point where the run from `a` to `b`, `heights` over the plane `f` spans
+/// and on its two sides, crosses it: the heights, the fraction of the run and the plane's
+/// parameters there (its axes square and of unit length only to rounding) all enclosed, so a run
+/// nearly along the plane, or a plane with a far origin, has a wide box and not a wrong point.
+/// `None` where the box is not finite.
+fn crossing_box(
+    f: &scx_num::frame::Frame,
+    [a, b]: [Point3; 2],
+    [ha, hb]: [Ivl; 2],
+) -> Option<scx_num::extent2d::Extent2d> {
+    let [x, y, from] = from_origin(f, a);
+    let [_, _, to] = from_origin(f, b);
+    let along = ha / (ha - hb);
+    let d = from + (to - from) * along;
+    let (xx, xy, yy) = (x.dot(x), x.dot(y), y.dot(y));
+    let (dx, dy) = (d.dot(x), d.dot(y));
+    let det = xx * yy - xy * xy;
+    let (u, v) = ((dx * yy - dy * xy) / det, (dy * xx - dx * xy) / det);
+    scx_num::extent2d::Extent2d::from_corners(Point2::new(u.lo, v.lo), Point2::new(u.hi, v.hi))
 }
 
 /// How far the planar face `f` stands from the plane `of` at most, with rounding, where that
@@ -2104,6 +2317,26 @@ pub(crate) fn may_lose(
         }))
 }
 
+/// Whether a film between a coincident pair, its normals agreeing or not (`same`), would be a
+/// solid between two voids of the selection on either side: what the build leaves out where it
+/// makes the pair one place. By the cells alone: a kept face elsewhere of the film's kind settles
+/// whether that is refused ([`lost_sliver`]'s `kept`), never whether something is left out.
+pub(crate) fn leaves_out(
+    ops: Operands<'_>,
+    [fa, fb]: [FaceId; 2],
+    same: bool,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+) -> Result<bool, BooleanError> {
+    let front_back = labels.face_cells(ops.a, fa)?;
+    let b_back = material_back(ops.b, fb)?;
+    Ok([1.0, -1.0].into_iter().any(|s| {
+        let [below, between, above] =
+            slab(labels, front_back, b_back, s, same).map(|m| (rule.solid)(m));
+        between && !below && !above
+    }))
+}
+
 /// Where a coincident pair is asked, in `a`'s parameters: at its first polygon ([`across`],
 /// the two faces the `same` surface or not), or at the points known beside a region with no
 /// outline of its own.
@@ -2296,7 +2529,7 @@ fn lost_sliver(
     at: Point3,
     asked: Asked,
     pair: bool,
-    (film, net): (f64, Option<f64>),
+    (film, net): (f64, Option<NetRead>),
     leans: bool,
     rule: &Rule<'_>,
     labels: Labels<'_>,
@@ -2418,12 +2651,17 @@ fn lost_sliver(
         let owner = walls.into_iter().flatten().next();
         let single = owner
             .filter(|m| m.bits().is_power_of_two() && walls.into_iter().flatten().all(|w| w == *m));
+        // A net's bound is only from above, so it says how thick the film may be, not that there
+        // is one: there is where the nets stand apart past the feet's rounding, here or inside
+        // their pieces ([`crate::film`]); else they are in contact, read as `Within` below.
         let read = face_b
             .bounding_box()
             .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x, None))
             .or_else(|| {
-                net.map(|bound| FilmBound {
-                    bound,
+                let off = film + feet_rounding([face_a, face_b], at);
+                let n = net.filter(|n| n.apart || s.abs() > off)?;
+                Some(FilmBound {
+                    bound: n.bound,
                     rounding: 0.0,
                 })
             });
@@ -2624,6 +2862,10 @@ pub(crate) struct Dropped {
     /// For each face of `across` (the other side's) the piece is proved to lie under the zone
     /// of, that offset ([`piece_within_plane`], thin-review-2; [`flat_within_wall`], PF7222).
     pub(crate) off: BTreeMap<FaceId, f64>,
+    /// The film proved between the piece, a net's, and the piece of the other side it is one
+    /// place with ([`NetFilms::own`]): it holds whichever of `across` a pair names, which the
+    /// piece may only share an edge with (PF8353).
+    pub(crate) film: Option<f64>,
     /// For each planar face of `across`, the piece's heights over its plane and its normal
     /// ([`piece_heights`]): read on the side its film lies ([`Self::depth`]).
     pub(crate) heights: BTreeMap<FaceId, (Heights, Vec3)>,
@@ -2837,6 +3079,7 @@ pub(crate) fn sheets(
                     .find(|f| f.faces == p && !(net(Side::A, p[0]) && net(Side::B, p[1])))
                     .map(|f| f.bound)
                     .or_else(|| d.off.get(&other).copied())
+                    .or(d.film)
                     .or_else(|| d.depth(other, thin.toward.get(&(p, !d.solid)).copied()))
                     .or_else(|| thin.depths.get(&p).copied())
                     .or_else(|| facing_bound(ops, d))
@@ -3562,5 +3805,68 @@ mod tests {
             Curve::Line(Line::new(Point3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
         let t = Extent1d::new(0.0, 2.0).unwrap();
         assert!(super::line_bend(&across, t, across.point(t.mid()), &[&cyl]).is_infinite());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod clear_of_tests {
+    use scx_brep::{
+        Brep, Document, Draft, EdgeGeom, EdgeShape, FaceRecord, RegionId, ShellRecord, VertexRecord,
+    };
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Plane, Surface};
+
+    use super::clear_of;
+
+    /// The patch of the plane x + y = 0 with z from `z[0]` to `z[1]`, 1 to either side of the
+    /// z axis, its plane's origin at `o`.
+    fn patch(o: Point3, z: [f64; 2]) -> Brep {
+        let doc = Document::default();
+        let mut d = Draft::new();
+        let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let corners = [(z[0], -1.0), (z[1], -1.0), (z[1], 1.0), (z[0], 1.0)]
+            .map(|(z, w)| Point3::new(w, -w, z));
+        let at = corners.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+        let ends = [[0, 1], [1, 2], [2, 3], [3, 0]];
+        let uses: Vec<_> = ends
+            .iter()
+            .map(|&[a, b]| {
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Line(Line::new(corners[a], corners[b] - corners[a]).unwrap()),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                let e = d.add_edge(EdgeGeom::new(shape, [at[a], at[b]])).unwrap();
+                (e, Sense::Forward)
+            })
+            .collect();
+        let frame = Frame::new(o, Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let surface = Surface::Plane(Plane::new(frame));
+        let loops = d.exact_loops(&surface, &[uses], &doc).unwrap();
+        d.add_face(FaceRecord::new(surface, [outside, outside], loops))
+            .unwrap();
+        d.finish(&doc).unwrap().0
+    }
+
+    /// A run nearly along the plane crosses it at 513/1025 of its length, z = 0.0250244. From an
+    /// origin 2^30 away the subtraction loses the 2^-24 that makes it so: the heights read equal
+    /// and opposite, past rounding, and one rounded crossing is at z = 0.025, under a patch the
+    /// run goes through.
+    #[test]
+    fn a_run_nearly_along_a_face_is_clear_of_it_only_where_all_its_crossing_is() {
+        let far = f64::from(1 << 30);
+        let a = Point3::new(-1.0 / 32_768.0 - 1.0 / 16_777_216.0, 0.0, 0.0);
+        let b = Point3::new(1.0 / 32_768.0, 0.0, 0.05);
+        for o in [Point3::ORIGIN, Point3::new(far, -far, 0.0)] {
+            for (z, clear) in [([0.02502, 0.04], false), ([0.035, 0.04], true)] {
+                let body = patch(o, z);
+                let f = body.faces().next().unwrap();
+                assert_eq!(clear_of(f, a, b), clear, "{o:?} {z:?}");
+                assert_eq!(clear_of(f, b, a), clear, "{o:?} {z:?} reversed");
+            }
+        }
     }
 }

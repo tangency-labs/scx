@@ -64,13 +64,25 @@
 //! and twist. The angle between each outer side's normals and the neighbour's closed-form
 //! normal is bounded from Bernstein coefficients ([`OuterJoin`]), every piece a whole span.
 //!
-//! The face is bounded by `face` (MK15b): the Coons patch's face is `face` over the surface's
-//! whole domain, and the n-sided sheet writes the same iso-curve edges and line pcurves.
+//! **At a cusp** (row `PF7557`), where two sides on two planes run into a corner along one line
+//! (a sharp edge that fades out into a blend's corner), the patch between them is narrow, and
+//! projected square to the planes its two inner curves can be drawn over that line, and the patch
+//! can fold. The corner is made otherwise where a square lead puts its curve's second control point
+//! past the sharp edge's bisector plane, and every curve led anew is proved to go forward to the
+//! centre; both are read from the sides before anything is built. At such a corner a middle's lead
+//! and twist are projected along the planes' bisector where square would lead them in to the edge,
+//! the twist into the narrow patch is the bilinear one of its corners, and that patch takes three
+//! quarters of its own cubic across both inner sides, not half. A side with a cusp at each end keeps
+//! the square projection and the half share, and gets the bilinear twists. Every other corner is
+//! made as one without a cusp. This is no proof that a patch does not fold: it cured the folds of
+//! the corners looked at (research 88, `PF7557`), and the Full check is what finds one. The shape
+//! jumps where a corner passes from one law to the other.
 
 mod across;
 mod bicubic;
 mod coons;
 mod curvature;
+mod dome;
 mod folds;
 mod gordon;
 mod hermite;
@@ -80,6 +92,7 @@ mod matched;
 mod monotone;
 mod n_sided;
 mod on_curved;
+mod ring;
 mod rolling;
 mod weighted;
 
@@ -476,6 +489,8 @@ pub enum PatchRefusal {
     Interval(usize),
     /// A side's two ends are within the zone of each other.
     Closed(usize),
+    /// A ring round a tube ([`tube`]) whose ends are further apart than the zone.
+    Open(usize),
     /// An n-sided patch of fewer than [`MIN_SIDES`] or more than [`MAX_SIDES`] sides.
     Count {
         /// The number given.
@@ -878,6 +893,7 @@ impl PatchError {
             Self::Refused(PatchRefusal::Gap { .. }) => "patch_gap",
             Self::Refused(PatchRefusal::Interval(_)) => "patch_interval",
             Self::Refused(PatchRefusal::Closed(_)) => "patch_closed_side",
+            Self::Refused(PatchRefusal::Open(_)) => "patch_open_ring",
             Self::Refused(PatchRefusal::Count { .. }) => "patch_side_count",
             Self::Refused(PatchRefusal::Curves { .. }) => "patch_curve_count",
             Self::Refused(PatchRefusal::Crossings { .. }) => "patch_crossings",
@@ -996,6 +1012,8 @@ pub use bicubic::{
     cross_derivative, fit_cross_ends,
 };
 pub use coons::{coons, coons_chamfer};
+pub use dome::{LoopDome, LoopPointFn, MAX_CONTACT, dome_loop};
+pub use gordon::rings::{Seamed, is_ring, seamed, tube};
 pub use gordon::{
     GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,
     gordon_across, loft_curves,
@@ -1009,6 +1027,7 @@ pub use matched::{
     stands_as_height_field,
 };
 pub use n_sided::{n_sided, n_sided_curvature, n_sided_tangent};
+pub use ring::{RingBreak, RingEdge, ring_breaks};
 
 /// A homogeneous point `(w x, w y, w z, w)`.
 type H = [f64; 4];
@@ -1190,18 +1209,12 @@ fn looped(
     Ok(out)
 }
 
-/// Side `k`'s exact NURBS form over its interval, refused where its ends meet.
-fn form_of(
-    k: usize,
-    s: &PatchSide,
-    zone: f64,
-    point_ok: bool,
-    arcs: ArcForm<'_>,
-) -> Result<NurbsCurve<3>, PatchError> {
+/// Side `k`'s exact NURBS form over its interval, open or closed.
+fn raw_form(k: usize, s: &PatchSide, arcs: ArcForm<'_>) -> Result<NurbsCurve<3>, PatchError> {
     if !(s.interval.min().is_finite() && s.interval.max().is_finite()) {
         return Err(PatchError::Refused(PatchRefusal::Interval(k)));
     }
-    let f = match &s.curve {
+    match &s.curve {
         // The pin's held form of an ellipse's edge: its arc as made (row PF1849).
         Curve::Ellipse(e) => ellipse_form(e, s.interval),
         c @ Curve::Circle(circle) => match arcs {
@@ -1217,7 +1230,18 @@ fn form_of(
     .map_err(|f| match f {
         FormFault::Nurbs(e) => PatchError::Compatible(e),
         FormFault::Interval => PatchError::Refused(PatchRefusal::Interval(k)),
-    })?;
+    })
+}
+
+/// [`raw_form`], refused where the side's ends meet.
+fn form_of(
+    k: usize,
+    s: &PatchSide,
+    zone: f64,
+    point_ok: bool,
+    arcs: ArcForm<'_>,
+) -> Result<NurbsCurve<3>, PatchError> {
+    let f = raw_form(k, s, arcs)?;
     let [a, b] = ends(&f)?;
     // A side that is one point (every control point within the zone of the first) is the apex
     // of a three-sided patch, where `point_ok`.

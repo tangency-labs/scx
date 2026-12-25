@@ -263,7 +263,8 @@ pub(crate) fn parts_on(
             let why = search.first.unwrap_or(NotParts::NoShoulder);
             return Ok(Recognised::NotRecognised { why });
         };
-        let (body, warnings) = union(&pieces, cx, budget)?;
+        let bodies: Vec<&Brep> = pieces.iter().map(|e| &e.made.body).collect();
+        let (body, warnings) = combined(&bodies, BooleanOp::Union, cx, budget)?;
         let proof = prove_fit(mesh, &body, fit, cx.doc, budget, cx.stop)?;
         if let Proof::Exceeds { at_least } = proof {
             exceeds = Some(at_least);
@@ -892,24 +893,24 @@ fn join(parent: &mut [u32], a: u32, b: u32) {
     }
 }
 
-/// The pieces' prisms joined by the n-ary union, its work charged to `budget`, with what
-/// the union said (its warnings, row `PF4223`).
-fn union(
-    pieces: &[Piece],
+/// The bodies combined by the n-ary Boolean `op`, its work charged to `budget`, with what it said
+/// (its warnings, row `PF4223`).
+pub(crate) fn combined(
+    bodies: &[&Brep],
+    op: BooleanOp,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<(Brep, Vec<Warning>), MeshError> {
-    let Some((first, rest)) = pieces.split_first() else {
+    let Some((first, rest)) = bodies.split_first() else {
         return Err(MeshError::Defect(MeshDefect::SectionOffPlane));
     };
     if rest.is_empty() {
-        return Ok((first.made.body.clone(), Vec::new()));
+        return Ok(((*first).clone(), Vec::new()));
     }
-    let rest: Vec<&Brep> = rest.iter().map(|e| &e.made.body).collect();
     let settings = cx.settings.with_budget(budget.remaining());
     let done = {
         let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
-        boolean_all(&first.made.body, &rest, BooleanOp::Union, &mut step)
+        boolean_all(first, rest, op, &mut step)
     };
     match done {
         Ok(d) => {
@@ -961,7 +962,9 @@ mod tests {
             let mut plain = PlainCx::new();
             let mut cx = plain.cx(&doc);
             let mut budget = cx.budget();
-            let (body, warnings) = union(&pieces, &mut cx, &mut budget).unwrap();
+            let bodies: Vec<&Brep> = pieces.iter().map(|e| &e.made.body).collect();
+            let (body, warnings) =
+                combined(&bodies, BooleanOp::Union, &mut cx, &mut budget).unwrap();
             assert!(
                 warnings.iter().any(|w| matches!(
                     w.kind,

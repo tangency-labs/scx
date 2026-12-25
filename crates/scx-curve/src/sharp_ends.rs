@@ -171,6 +171,34 @@ fn least_inside(c: &NurbsCurve<3>) -> f64 {
     least
 }
 
+/// Whether `c` reads, somewhere over `within`, a radius of curvature below the sharp-end
+/// threshold ([`split_sharp_ends`]'s): [`SCAN_PER_SPAN`] readings per knot span there and one
+/// at its end, in floating point. A screen for a caller choosing what curve to build, not a
+/// certificate.
+#[must_use]
+pub fn turns_sharp(c: &NurbsCurve<3>, within: &Extent1d) -> bool {
+    let tol = radius_tol(c);
+    let (lo, hi) = (within.min(), within.max());
+    let mut breaks: Vec<f64> = c
+        .knots()
+        .iter()
+        .copied()
+        .filter(|&k| k > lo && k < hi)
+        .chain([lo, hi])
+        .collect();
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup();
+    let sharp = |u: f64, side| radius_at(c, u, side).is_some_and(|r| r < tol);
+    tol.is_finite()
+        && (sharp(hi, Approach::Below)
+            || breaks.array_windows().any(|&[a, b]| {
+                (0..SCAN_PER_SPAN).any(|i| {
+                    let u = a + (b - a) * f64::from(i) / f64::from(SCAN_PER_SPAN);
+                    sharp(u, Approach::Above)
+                })
+            }))
+}
+
 /// The sharp-end threshold for `c`: a ten-thousandth of its control box over its parameter
 /// length (the pin's `split_sharp_ends` reads `bounded_scale`, not test 14's
 /// `bounded_radius_tol`, row PF4510).

@@ -18,10 +18,12 @@ use std::f64::consts::PI;
 
 use scx_bodyq::{PointClass, classify_point};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Entity, RegionId};
+use scx_brep::{Brep, Document, EdgeId, Entity, FaceId, RegionId};
 use scx_check::{Breach, Contacts, ContractError};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -31,8 +33,12 @@ use scx_testkit::bodies::made::torus;
 
 use super::face_face::{X, Z, ball, cyl};
 use super::whole::{INTERSECT, SUBTRACT, UNION, checked, near, op, volume};
-use super::{cuboid, pt};
-use crate::BooleanOp;
+use super::{cuboid, pt, run};
+use crate::contact::{On, Span};
+use crate::faceface::{CornerOn, FaceFace, corner_on, edge_touches};
+use crate::geom::{Operands, Side};
+use crate::imprint::{Dangling, imprint};
+use crate::{BooleanError, BooleanOp, BooleanUnsupported};
 
 fn sphere_v(r: f64) -> f64 {
     4.0 / 3.0 * PI * r * r * r
@@ -559,4 +565,308 @@ fn one_sided_edge_contacts_build_each_operand() {
     let (a, b) = edge_pair(doc);
     near(volume(&result(&a, &b, SUBTRACT, doc)), 1.0, 1e-9);
     assert_eq!(result(&a, &b, INTERSECT, doc).faces().count(), 0);
+}
+
+/// How a corner on a face is read (row PF7363, [`corner_on`]): a cylinder's seam vertex on a
+/// block's top, or a cavity's on its top from within. Leaning away, the seam leaves by its
+/// direction and the rim by its bend: one point. Standing on its rim's side, the rim crosses the
+/// top: no lone point. Lying along the top, its seam leaves to neither side: a line where stage 2
+/// found the whole seam on the top, and not proved, so refused, where it found none or a part.
+/// The same seam level with the top and two tolerances off it does not meet the top.
+#[test]
+fn a_corner_on_a_face_is_a_point_only_where_every_edge_leaves_to_one_side() {
+    use scx_brep::EdgeShape;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_testkit::bodies::made::cylinder;
+    let doc = Document::default();
+    let slab = cuboid([0.0; 3], [20.0, 20.0, 10.0], doc);
+    let at = Point3::new(5.0, 10.0, 10.0);
+    let top = slab
+        .faces()
+        .find(|f| f.uses().all(|u| u.edge().start().point().z == 10.0))
+        .unwrap();
+    let uv: Point2 = top
+        .surface()
+        .invert(at, None, None, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .foot()
+        .at;
+    // A cylinder of radius 2 along `axis`, its seam from `at` on, `out` from its axis to it.
+    let rod_from = |at: Point3, axis: Vec3, out: Vec3| {
+        let out = out / out.length();
+        let frame = Frame::new(at - out * 2.0, axis, out).unwrap();
+        cylinder(&frame, Length::from_mm(2.0), Length::from_mm(6.0), &doc)
+            .unwrap()
+            .body
+    };
+    let rod = |axis: Vec3, out: Vec3| rod_from(at, axis, out);
+    let read = |b: &Brep, spans: &[Span]| {
+        let v = b
+            .vertices()
+            .find(|v| v.point().distance(at) < 1e-3)
+            .unwrap()
+            .id();
+        let ops = Operands { a: &slab, b };
+        corner_on(ops, Side::B, v, (top.id(), uv), spans)
+    };
+    let (x, up) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    for side in [1.0, -1.0] {
+        let leaning = rod(x + up * (0.5 * side), x * 0.5 - up * side);
+        assert_eq!(read(&leaning, &[]), CornerOn::Point, "{side}");
+        let lying = rod(x, up * -side);
+        assert_eq!(read(&lying, &[]), CornerOn::Unproved, "{side}");
+        let seam = lying
+            .edges()
+            .find(|e| e.start().id() != e.end().id())
+            .unwrap();
+        let EdgeShape::Curve { interval, .. } = seam.shape() else {
+            panic!("a seam line");
+        };
+        for (hi, want) in [
+            (interval.max(), CornerOn::Through),
+            (interval.mid(), CornerOn::Unproved),
+        ] {
+            let span = Span {
+                side: Side::B,
+                edge: seam.id(),
+                face: top.id(),
+                t: Extent1d::new(interval.min(), hi).unwrap(),
+                ranged: false,
+                read: 1e-5,
+                stub: 1e-5,
+                bridged: None,
+            };
+            assert_eq!(read(&lying, &[span]), want, "{side} {hi}");
+        }
+        let approx = slab.resolution().approx().mm();
+        for (times, want) in [(0.5, CornerOn::Unproved), (2.0, CornerOn::Apart)] {
+            for way in [1.0, -1.0] {
+                let level = rod_from(at + up * (way * times * approx), x, up * -side);
+                assert_eq!(read(&level, &[]), want, "{side} {times} {way}");
+            }
+        }
+    }
+    let standing = rod(up + Vec3::new(0.0, 1e-3, 0.0), x);
+    assert_eq!(read(&standing, &[]), CornerOn::Through);
+}
+
+/// A rim that lies on a wall is a line contact only where the spans stage 2 found cover it (row
+/// PF7363, review 1256G). `b`'s rim starts at its seam vertex, on `a`'s wall of radius 2:
+/// - of radius 2 about the same axis, it lies on the wall all round;
+/// - of radius 4 in a plane at 45 degrees to the axis, it has the wall's tangent and its curvature,
+///   `cos^2 45 / 2`, at the vertex, and leaves the wall by its fourth order alone.
+fn rim_on_wall(level: bool, doc: Document) -> (Brep, Brep, scx_brep::VertexId, EdgeId, FaceId) {
+    let wall = cyl([0.0; 3], Z, [-1.0, 0.0, 0.0], 2.0, 20.0, doc);
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let (from, axis, r) = if level {
+        ([0.0, 0.0, 10.0], Z, 2.0)
+    } else {
+        ([-2.0, 0.0, 10.0], [0.0, -half, half], 4.0)
+    };
+    let disc = cyl(from, axis, X, r, 1.0, doc);
+    let v = disc
+        .vertices()
+        .find(|v| v.point().distance(pt([2.0, 0.0, 10.0])) < 1e-9)
+        .unwrap();
+    let rim = v.edges().find(|e| e.start().id() == e.end().id()).unwrap();
+    let side = wall
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let (v, rim) = (v.id(), rim.id());
+    (wall, disc, v, rim, side)
+}
+
+fn lying_on(edge: EdgeId, face: FaceId, [lo, hi]: [f64; 2]) -> Span {
+    Span {
+        side: Side::B,
+        edge,
+        face,
+        t: Extent1d::new(lo, hi).unwrap(),
+        ranged: false,
+        read: 1e-5,
+        stub: 1e-5,
+        bridged: None,
+    }
+}
+
+#[test]
+fn a_rim_lies_on_a_wall_only_where_its_spans_cover_it() {
+    let doc = Document::default();
+    // The stretches are short of the capture distance: 2e-3 to 4e-3 of an edge 12.6 or 25.1 long.
+    let (d, turn) = (5e-4, 2.0 * PI);
+    let short: [&[[f64; 2]]; 6] = [
+        &[],
+        &[[turn - d, turn + d]],
+        &[[-d, d]],
+        &[[0.0, d]],
+        &[[turn - d, turn]],
+        &[[0.0, d], [turn - d, turn]],
+    ];
+    let whole: [&[[f64; 2]]; 5] = [
+        &[[0.0, turn]],
+        &[[PI, 3.0 * PI]],
+        &[[turn, 2.0 * turn]],
+        &[[0.0, 4.0], [3.0, turn]],
+        &[[1e-7, turn - 1e-7]],
+    ];
+    // Nearly all of it, but more left out than the tolerance, at the vertex or away from it.
+    let nearly: [&[[f64; 2]]; 3] = [
+        &[[d, turn - d]],
+        &[[d, turn]],
+        &[[0.0, 3.0], [3.0 + d, turn]],
+    ];
+    for level in [true, false] {
+        let (a, b, v, rim, wall) = rim_on_wall(level, doc);
+        let ops = Operands { a: &a, b: &b };
+        let at = b.vertex(v).unwrap().point();
+        let uv = a.face(wall).unwrap().surface();
+        let uv = uv
+            .invert(at, None, None, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .foot()
+            .at;
+        let read = |on: &[[f64; 2]]| {
+            let spans: Vec<Span> = on.iter().map(|&t| lying_on(rim, wall, t)).collect();
+            corner_on(ops, Side::B, v, (wall, uv), &spans)
+        };
+        for on in short.iter().chain(&nearly) {
+            assert_eq!(read(on), CornerOn::Unproved, "level {level} {on:?}");
+        }
+        for on in whole {
+            assert_eq!(read(on), CornerOn::Through, "level {level} {on:?}");
+        }
+        // A whole lap of another face, or of another edge, says nothing of this one.
+        let other = a.faces().find(|f| f.id() != wall).unwrap().id();
+        let lap = lying_on(rim, other, [0.0, turn]);
+        let got = corner_on(ops, Side::B, v, (wall, uv), &[lap]);
+        assert_eq!(got, CornerOn::Unproved, "level {level}");
+    }
+}
+
+/// The contact of [`rim_on_wall`]'s leaning rim, its span a short one across the rim's vertex, goes
+/// through the build's own steps, the point and that span alone stage 2's: where both bodies keep
+/// their faces it is refused by name with its features and its point, and where one keeps none it is
+/// not in the result.
+#[test]
+fn a_contact_not_proved_one_point_is_refused_where_both_sides_are_kept() {
+    let doc = Document::default();
+    let (a, b, v, rim, wall) = rim_on_wall(false, doc);
+    let ops = Operands { a: &a, b: &b };
+    let at = b.vertex(v).unwrap().point();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let uv = a.face(wall).unwrap().surface();
+    let uv = uv
+        .invert(at, None, None, &mut budget, &stop)
+        .unwrap()
+        .foot()
+        .at;
+    let mut found = run(&a, &b).unwrap();
+    found.points = vec![crate::points::Point {
+        at,
+        anchor: Some((Side::B, v)),
+        gap: 0.0,
+        on: [vec![On::Face { face: wall, uv }], vec![On::Vertex(v)]],
+        tangent: false,
+        banded: false,
+        crossed: 0.0,
+    }];
+    let turn = 2.0 * PI;
+    found.spans = vec![lying_on(rim, wall, [turn - 5e-4, turn + 5e-4])];
+    let none = FaceFace::default();
+    let ff = FaceFace {
+        edge_touches: edge_touches(ops, &found.points, &found.spans, &none),
+        ..none
+    };
+    assert!(!ff.edge_touches.is_empty());
+    assert!(ff.edge_touches.iter().all(|t| !t.alone), "{ff:?}");
+    let m = imprint(
+        ops,
+        &found,
+        &ff,
+        doc,
+        Proofs::Prove,
+        Dangling::Dropped,
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
+    let kept = |sides: &[Side]| -> Vec<(FaceId, Side, FaceId)> {
+        m.pieces
+            .iter()
+            .filter(|((s, _), _)| sides.contains(s))
+            .flat_map(|(&(s, of), fs)| fs.iter().map(move |&f| (f, s, of)))
+            .collect()
+    };
+    let mut touch = |sides: &[Side]| {
+        let mut m = m.clone();
+        let live = kept(sides);
+        crate::cells::touches(ops, &mut m, &ff.edge_touches, &live, &mut budget, &stop)
+    };
+    match touch(&Side::BOTH) {
+        Err(BooleanError::Unsupported(BooleanUnsupported::TouchUnshared { on, at: p })) => {
+            assert_eq!(on, [Entity::Face(wall), Entity::Vertex(v)]);
+            assert!(p.distance(at) < 1e-9, "{p:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    for side in Side::BOTH {
+        assert!(touch(&[side]).is_ok(), "{side:?}");
+    }
+}
+
+/// PF8382 (review 1268M): the gap recorded for a straight run along a plane bounds how far the
+/// stored line stands from the stored plane, however far along it its origin lies. Here the
+/// origin is 2^30 back and the slope 2^-27 past the plane's: both ends, as evaluated, round onto
+/// one height, 1e-5 off the plane, and the far one stands 4.7e-8 farther. The line's own run,
+/// written from its near end, is recorded within a rounding of its gap.
+#[test]
+fn a_runs_recorded_gap_bounds_the_stored_line_however_far_off_its_origin() {
+    use crate::contact::plane_run_gap;
+    use scx_curve::Line;
+    use scx_surface::{Plane, Surface};
+
+    let reach = 1e-5;
+    let across = Vec3::new(-1.0, 0.0, 1.0);
+    // the plane `z - x = -2^(1/2) reach`
+    let frame = Frame::new(
+        pt([0.0, 0.0, -reach * 2.0_f64.sqrt()]),
+        across,
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let plane = Surface::Plane(Plane::new(frame));
+    let gap = |from: [f64; 3], along: Vec3, t: [f64; 2], miss: f64| {
+        let line = Line::new(pt(from), along).unwrap();
+        plane_run_gap(
+            &line,
+            &Extent1d::new(t[0], t[1]).unwrap(),
+            &plane,
+            miss,
+            reach,
+        )
+    };
+    let far = f64::from(1_u32 << 30);
+    let lean = 1.0 / f64::from(1_u32 << 27);
+    let truth = reach + 9.0 * lean / 2.0_f64.sqrt();
+    let got = gap(
+        [-far, 0.0, -far - 8.0],
+        Vec3::new(1.0, 0.0, 1.0 + lean),
+        [far + 1.0, far + 9.0],
+        reach,
+    );
+    assert!(got.is_none_or(|g| g >= truth), "{got:?} under {truth:e}");
+    // a level run beside its own origin
+    let near = gap(
+        [1.0, 0.0, 1.0],
+        Vec3::new(1.0, 0.0, 1.0),
+        [0.0, 8.0],
+        0.9 * reach,
+    );
+    assert_eq!(near, None, "a miss read apart from the ends is no such run");
+    let near = gap([1.0, 0.0, 1.0], Vec3::new(1.0, 0.0, 1.0), [0.0, 8.0], reach).unwrap();
+    let rounding = scx_num::tol::rounding_of_copies(9.0).mm();
+    assert!((near - reach).abs() <= rounding, "{near:e}");
 }

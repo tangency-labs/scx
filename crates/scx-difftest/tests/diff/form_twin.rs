@@ -410,6 +410,100 @@ fn gate_ref_allows(git_ref: &str, keys: bool, bless: bool) -> Result<(), String>
     Ok(())
 }
 
+/// The twins every run of `difftest` judges (row PF8248): bodies that merges lost unseen, the pass
+/// being opt-in.
+const KEPT: &str = include_str!("form_twin_kept.txt");
+
+/// The inputs of `keyed` that [`KEPT`] lists for the pass `name`.
+///
+/// # Panics
+///
+/// Where a listed key is no input's.
+pub fn kept_share<T>(name: &str, keyed: Vec<(String, T)>) -> Share<T> {
+    let only: BTreeSet<&str> = kept_lines(KEPT, name).unwrap().into_keys().collect();
+    Share::of(keyed, (0, 1), Some(&only)).unwrap()
+}
+
+/// The lines `pass key outcome` of `text` for the pass `name`, by key.
+///
+/// # Errors
+///
+/// A line of another shape, a key listed twice, or one that is not `held` and names no row.
+fn kept_lines<'a>(text: &'a str, name: &str) -> Result<BTreeMap<&'a str, &'a str>, String> {
+    let mut out = BTreeMap::new();
+    for l in text
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let mut words = l.splitn(3, ' ');
+        let (Some(pass), Some(key), Some(outcome)) = (words.next(), words.next(), words.next())
+        else {
+            return Err(format!("not `pass key outcome`: {l}"));
+        };
+        if !["booleans", "fillets"].contains(&pass) {
+            return Err(format!("no such pass: {l}"));
+        }
+        let row = outcome.rsplit_once(' ').map(|(_, row)| row);
+        if outcome != "held" && !row.is_some_and(|r| r.starts_with("PF")) {
+            return Err(format!("neither held nor under a row: {l}"));
+        }
+        if pass == name && out.insert(key, outcome).is_some() {
+            return Err(format!("listed twice: {l}"));
+        }
+    }
+    Ok(out)
+}
+
+/// Judges the twins [`KEPT`] lists for the pass `name`: each lands as its line says. One whose line
+/// names a row fails when it is held too, so that its cure flips the line.
+///
+/// # Panics
+///
+/// Where one lands otherwise.
+pub fn kept(name: &str, rows: &Rows) {
+    let wrong = kept_wrong(&kept_lines(KEPT, name).unwrap(), rows);
+    assert!(
+        wrong.is_empty(),
+        "form_twin_kept.txt:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// The calls of `rows` that do not land as `lines` say.
+fn kept_wrong(lines: &BTreeMap<&str, &str>, rows: &Rows) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (key, want) in lines {
+        let lost = want.rsplit_once(' ').map(|(outcome, _)| outcome);
+        match rows.get(*key) {
+            Some(Ok(l)) if l.text.starts_with(lost.unwrap_or("held")) => {}
+            Some(Ok(l)) if lost.is_some() && l.rank == 4 => {
+                wrong.push(format!("{key}: held now, make its line `held` ({want})"));
+            }
+            Some(Ok(l)) => wrong.push(format!("{key}: {want} -> {}", l.text)),
+            Some(Err(why)) => wrong.push(format!("{key}: no line, {why}")),
+            None => wrong.push(format!("{key}: not run")),
+        }
+    }
+    wrong
+}
+
+#[test]
+fn a_kept_twin_lands_as_its_line_says() {
+    let text = "# note\nbooleans a held\nbooleans b refuses nurbs PF1\nfillets c held\n";
+    let lines = kept_lines(text, "booleans").unwrap();
+    assert_eq!(lines.len(), 2);
+    let wrong = |rows: &[(&str, &str)]| kept_wrong(&lines, &rows_of(rows)).len();
+    assert_eq!(
+        wrong(&[("a", "held faces 1->2"), ("b", "refuses nurbs")]),
+        0
+    );
+    assert_eq!(wrong(&[("a", "refuses nurbs"), ("b", "held")]), 2);
+    assert_eq!(wrong(&[("a", "held"), ("b", "refuses exhausted")]), 1);
+    assert_eq!(wrong(&[("b", "refuses nurbs")]), 1);
+    assert!(kept_lines("booleans b refuses nurbs", "booleans").is_err());
+    assert!(kept_lines("booleans a held\nbooleans a held", "booleans").is_err());
+}
+
 /// A run's calls by key: each one's line, or why it has none.
 pub type Rows = BTreeMap<String, Result<Line, String>>;
 

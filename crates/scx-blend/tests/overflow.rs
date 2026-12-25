@@ -415,7 +415,9 @@ fn written_as_nurbs(body: &Brep, q: Point3) -> Brep {
 fn a_round_wider_than_a_wall_written_as_nurbs_is_trimmed_at_the_crease() {
     // the L wall above with the edge's two faces NURBS surfaces that are planes (row BL16n,
     // the corpus's 1080 lofted basins): each is proved its plane and put on it, and the
-    // round takes the same `2 - 2 pi/3 + sqrt(3)/2` per length
+    // round rolled past takes the same `2 - 2 pi/3 + sqrt(3)/2` per length; kept, the default,
+    // it takes what `a_round_wider_than_its_wall_keeps_the_wall_top_s_inner_edge` takes on
+    // stored planes (row PF7782)
     let body = written_as_nurbs(
         &prism(
             &[
@@ -436,7 +438,13 @@ fn a_round_wider_than_a_wall_written_as_nurbs_is_trimmed_at_the_crease() {
         .count();
     assert_eq!(nurbs, 2);
     let e = edge_at(&body, p(0.0, 5.0, 5.0));
-    let got = run(&body, e, 2.0).unwrap();
+    let kept = run(&body, e, 2.0).unwrap().done.body;
+    sound(&kept);
+    close(
+        vol(&kept),
+        110.0 - 10.0 * (1.5 * 3.0_f64.sqrt() - 2.0 * PI / 3.0),
+    );
+    let got = run_rolling_past(&body, e, 2.0).unwrap();
     let out = &got.done.body;
     sound(out);
     let lost = 10.0 * (2.0 - 2.0 * PI / 3.0 + 3.0_f64.sqrt() / 2.0);

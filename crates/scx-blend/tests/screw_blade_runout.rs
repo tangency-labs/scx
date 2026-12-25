@@ -12,7 +12,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, PlanError, Size, TraceError, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, Overflow, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -39,7 +39,16 @@ fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// The ellipse about the origin, major semi-axis 10 along y, minor 5, in two halves meeting
 /// at the major tips.
 fn profile() -> Region {
-    let doc = Document::default();
+    Region::new(
+        halves().into(),
+        Vec::new(),
+        Document::default().resolution(),
+    )
+    .unwrap()
+}
+
+/// [`profile`]'s halves, from the +y tip.
+fn halves() -> [Segment; 2] {
     let (top, bottom) = (Point2::new(0.0, 10.0), Point2::new(0.0, -10.0));
     let half = |from: Point2, to: Point2| {
         Segment::ellipse(
@@ -50,17 +59,17 @@ fn profile() -> Region {
             Sense::Forward,
         )
     };
-    Region::new(
-        vec![half(top, bottom), half(bottom, top)],
-        Vec::new(),
-        doc.resolution(),
-    )
-    .unwrap()
+    [half(top, bottom), half(bottom, top)]
 }
 
 /// The two blades: the ellipse swept 10 up Z turning 270 degrees, less the r 6 bore, its seam
 /// at `seam` degrees from +x.
 fn blades(seam: f64) -> Brep {
+    blades_of(&profile(), seam)
+}
+
+/// [`blades`] of another drawing of the profile.
+fn blades_of(profile: &Region, seam: f64) -> Brep {
     let doc = Document::default();
     let path = Path::new(
         &[Piece::Line {
@@ -75,15 +84,9 @@ fn blades(seam: f64) -> Brep {
         twist: 270.0_f64.to_radians(),
         ..Shape::PLAIN
     });
-    let swept = sweep(
-        &profile(),
-        &plane,
-        &path,
-        &frame,
-        &mut PlainCx::new().cx(&doc),
-    )
-    .unwrap()
-    .body;
+    let swept = sweep(profile, &plane, &path, &frame, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
     let (sin, cos) = scx_num::fmath::sin_cos(seam.to_radians());
     let x = Vec3::new(cos, sin, 0.0);
     let at = Frame::new(Point3::new(0.0, 0.0, -5.0), Vec3::Z, x).unwrap();
@@ -211,13 +214,17 @@ fn tolerance(r: f64) -> f64 {
 /// Each helical edge `at` (its tangent chain, as SolidCraft picks it) of the blades with the
 /// bore's seam at `seam` degrees, rounded `r`: a solid blade at the closed form.
 fn rounds_at_truth(seam: f64, at: Point3, r: f64) -> Brep {
-    let b = blades(seam);
-    let whole = vol(&b);
-    let edges = chain(&b, edges_at(&b, at));
-    let done = round(&b, edges, r).unwrap();
+    rounds_within(&blades(seam), at, r, tolerance(r))
+}
+
+/// [`rounds_at_truth`] of the blades `b`, within `by` of the closed form.
+fn rounds_within(b: &Brep, at: Point3, r: f64, by: f64) -> Brep {
+    let whole = vol(b);
+    let edges = chain(b, edges_at(b, at));
+    let done = round(b, edges, r).unwrap();
     let v = vol(&done) - whole + BLADE;
     assert!(
-        (v - truth(r)).abs() <= tolerance(r),
+        (v - truth(r)).abs() <= by,
         "r {r}: {v} against {}",
         truth(r)
     );
@@ -257,15 +264,100 @@ fn a_helical_edge_rounds_through_its_oblique_caps_on_its_flank_carried_past_its_
     rounds_at_truth(0.0, a, 2.0);
 }
 
+/// Edge A where the profile is drawn from its other tip (row PF7381): the swept wall is one
+/// closed surface whose seam then lies on the other blade, so the flank of edge A runs unbroken
+/// round this blade's tip and holds both its sides. Past some radius the nearest point of
+/// that wall to where the ball starts lies on the far side, and the ball was rolled there: a
+/// round of r 1 whose rail lay on the wrong side of the tip, and at r 2.4 a refusal naming
+/// 1.469 as the most that builds. The wall drawn from this blade's tip holds both sides as
+/// well, so the tests above are of the same.
+#[test]
+fn a_helical_edge_rounds_on_its_own_side_of_a_flank_that_turns_round_the_tip() {
+    let [first, second] = halves();
+    let turned = Region::new(
+        vec![second, first],
+        Vec::new(),
+        Document::default().resolution(),
+    )
+    .unwrap();
+    let b = blades_of(&turned, 0.0);
+    let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
+    for r in [0.5, 1.0, 1.5, 2.0, 2.4] {
+        rounds_within(&b, a, r, tolerance(r));
+    }
+}
+
+/// The same on a profile of cubics (row PF7381): the wall is a spline, not a conic. Each
+/// quarter is the cubic with handles `4/3 (sqrt 2 - 1)` of the semi-axes, which lies outside
+/// the ellipse by at most 2.8e-4 of its axes, 2.8e-3 mm. The round takes from the wall a band
+/// no more than `2.2 r` wide ([`tolerance`]) and 30 mm long, moved by that much.
+#[test]
+fn a_helical_edge_of_a_spline_blade_rounds_on_its_own_side_of_the_tip() {
+    let k = 4.0 / 3.0 * (2.0_f64.sqrt() - 1.0);
+    let p = |x: f64, y: f64| Point2::new(5.0 * x, 10.0 * y);
+    // each quarter from `(a, b)` a quarter turn on
+    let quarter = |a: f64, b: f64| {
+        let (c, d) = (-b, a);
+        Segment::cubic(
+            p(a, b),
+            p(a + k * c, b + k * d),
+            p(c + k * a, d + k * b),
+            p(c, d),
+        )
+    };
+    let turns = [(0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)];
+    let oval = Region::new(
+        turns.map(|(a, b)| quarter(a, b)).into(),
+        Vec::new(),
+        Document::default().resolution(),
+    )
+    .unwrap();
+    let b = blades_of(&oval, 0.0);
+    let bore = 6.0;
+    for r in [1.0, 2.0] {
+        // the edge where the drawn cubics cross the bore, half way up
+        let at = b
+            .edges()
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => Some((e.id(), curve, interval)),
+                EdgeShape::Collapsed => None,
+            })
+            .map(|(e, c, i)| (e, c.point(0.5 * (i.min() + i.max()))))
+            .filter(|(_, p)| (scx_num::fmath::hypot(p.x, p.y) - bore).abs() < 1e-3)
+            .min_by(|(_, p), (_, q)| {
+                let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
+                (*p - a).length().total_cmp(&(*q - a).length())
+            })
+            .unwrap()
+            .1;
+        rounds_within(&b, at, r, 2.2 * r * 30.0 * 2.8e-3);
+    }
+}
+
 /// Where the bore rail reaches edge B: 2.443232 by row PF5521's re-derivation, 2.44323008 by
 /// review 1218zz38's independent solve for the centre; approximate in its last digits.
 const CONTACT: f64 = 2.443_230_08;
 
+/// `e` says that a rail of the round lies off the bore's face all along the edge, and names no
+/// size (before row PF7381 the march lost the ball there and refused a station).
+fn off_the_bore(e: &InsertError) {
+    let InsertError::Unrolled { overflow, .. } = e else {
+        panic!("{e:?}");
+    };
+    let Overflow::Off { face, .. } = **overflow else {
+        panic!("{e:?}");
+    };
+    let b = blades(0.0);
+    let on = b.face(face).unwrap().surface();
+    assert!(matches!(on, scx_surface::Surface::Cylinder(_)), "{e:?}");
+    assert!(!format!("{e}").contains("fits"), "{e}");
+}
+
 /// Edge A at r 2.4 and 2.42 (row PF5521): the bore rail lies 1.72 and 0.93 degrees short of
 /// edge B, so the bore face keeps a strip and the round builds at the closed form; past
 /// [`CONTACT`] the rail lies past B and the ball touches no part of the bore face: r 2.5 is
-/// refused. Today the trace refuses it at a station (`trace_station`), naming no size (row
-/// PF5557 owes the size); a size it names (`blend_too_large`) must be one that builds, at
+/// refused. It is refused as a round whose rail lies off the bore face from end to end
+/// ([`off_the_bore`]), naming no size (row PF5557 owes the size); a size it names (`blend_too_large`) must be one that builds, at
 /// least 2.42 and no more than the contact, read within the document's approximation (the
 /// contact is known to that, not to its last digit); the ball through the flank's major tip,
 /// r 1.99, is not the blend's and must not be named.
@@ -283,7 +375,7 @@ fn a_helical_edge_rounds_up_to_where_its_bore_rail_reaches_the_far_edge() {
             fits == 0.0 || (2.42..=CONTACT + slack).contains(&fits),
             "a false bound: {fits}"
         ),
-        other => assert_eq!(other.name(), "trace_station", "{other}"),
+        other => off_the_bore(&other),
     }
 }
 
@@ -296,8 +388,7 @@ fn a_helical_edge_rounds_up_to_where_its_bore_rail_reaches_the_far_edge() {
 /// answers with the nearest point and its seam copies only, row PF5599), so the ball found there is not shown to
 /// touch (its search ends at 2.32 to 2.42, under 2.443232), and no bound below it is known
 /// past the radius read before its drops followed the flank's sheet (t2's review 1218zz69):
-/// it could be the bound, so no size is named, as an estimate or as built, and the station's
-/// refusal stands. Never the tip's ball, 1.99, nor the jump's, 2.288.
+/// it could be the bound, so no size is named, as an estimate or as built. Never the tip's ball, 1.99, nor the jump's, 2.288.
 #[test]
 fn past_edge_a_no_size_is_named_while_the_bound_is_unresolved() {
     let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
@@ -317,21 +408,11 @@ fn past_edge_a_no_size_is_named_while_the_bound_is_unresolved() {
         named_fit: scx_blend::NamedFit::Estimated,
         ..BlendOptions::default()
     };
-    // the station's own refusal, typed, in both modes: as an estimate and as built (the
-    // default), never a size not shown to build nor another refusal
+    // the same refusal in both modes, as an estimate and as built (the default), never a size
+    // not shown to build
     for opts in [opts, BlendOptions::default()] {
         let refused = blend_with(&b, &asks, &opts, &mut cx).unwrap_err();
-        assert!(
-            matches!(
-                &refused,
-                InsertError::Plan(PlanError::Trace {
-                    cause: TraceError::Station { .. },
-                    ..
-                })
-            ),
-            "{:?}: {refused:?}",
-            opts.named_fit
-        );
+        off_the_bore(&refused);
         let shown = format!("{refused}");
         assert!(!shown.contains("builds up to"), "{shown}");
     }

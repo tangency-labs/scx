@@ -235,13 +235,26 @@ fn project_rows(patch: &NurbsSurface<3>, on: &On) -> Option<NurbsSurface<3>> {
                 // Compare the inward components in the support plane,
                 // ignoring shear along the rib. Use the second row's
                 // secant at the first row's Greville distance only when
-                // the two rows disagree. Keep joint constraints intact.
+                // the first row has turned against its own sense at the
+                // open end and the second has not: near the point the
+                // second row can be the one that crosses the side, and
+                // the first is right (`PF7352`). Keep joint constraints
+                // intact.
                 if single && on.get(1)?.is_none() && side >= 2 {
                     let along = at(ai, j + 1)? - at(ai, j - 1)?;
                     let across = along.cross(n);
                     let next = 2 * i - ai;
                     let secant = at(next, j)? - edge;
-                    if (p - edge).dot(across) * secant.dot(across) < 0. {
+                    let open = {
+                        let along = at(ai, 2)? - at(ai, 0)?;
+                        let n = support_normal(on, side, greville(kv, pv, 1)?);
+                        n.map_or(0.0, |n| {
+                            at(i, 1)
+                                .zip(at(ai, 1))
+                                .map_or(0.0, |(p, e)| (p - e).dot(along.cross(n)))
+                        })
+                    };
+                    if (p - edge).dot(across) * open < 0. && secant.dot(across) * open > 0. {
                         let start = greville(ku, pu, ai)?;
                         let first = greville(ku, pu, i)? - start;
                         let second = greville(ku, pu, next)? - start;

@@ -9,11 +9,13 @@
 //! wider than their rounding, cutting a piece under the zone (a `FeatureRemoved` warning
 //! with nothing removed), and a piece read on the seam where the tread and top project one
 //! over the other was counted on neither side (`TopologyChanges`). Every frame now builds
-//! the world frame's body: eight faces, no warning, no record, the volume to rounding.
+//! the world frame's body: eight faces, no record, the volume to rounding, and the riser said
+//! to be used up where the top comes down past the tread.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::panic)]
 
-use scx_brep::{Brep, Document};
+use scx_brep::op::WarningKind;
+use scx_brep::{Brep, Document, Entity};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, offset_faces};
@@ -80,6 +82,7 @@ fn a_tread_offset_past_its_top_builds_the_same_step_in_every_frame() {
         let b = mapped(&bar, &a);
         let tread = face_at(&b, at(&a, [15.0, 10.0, 5.0]));
         let topf = face_at(&b, at(&a, [5.0, top, 5.0]));
+        let riser = Entity::Face(face_at(&b, at(&a, [10.0, 10.0 + 1.5 * zone, 5.0])));
         // past by k zones: the tread up by 3 + k, or the top down as far
         for k in [1.5, 2.0, 3.0, 5.0, 8.0] {
             let d = (3.0 + k) * zone;
@@ -100,11 +103,19 @@ fn a_tread_offset_past_its_top_builds_the_same_step_in_every_frame() {
                 let case = format!("{name}: {what} past by {k} zones");
                 let done = with_cx(|cx| offset_faces(&b, &[(face, mm(dist))], Join::Extend, cx))
                     .unwrap_or_else(|e| panic!("{case}: {e:?}"));
-                assert!(
-                    done.report.warnings.is_empty(),
-                    "{case}: {:?}",
-                    done.report.warnings
-                );
+                // The top goes down on its own footprint: the riser is used up at the tread, and
+                // the wall below it is the cut's (row PF7500). The tread going up turns the
+                // riser over, which stays.
+                let used = done.report.warnings.iter().map(|w| match w.kind {
+                    WarningKind::FaceUsedUp {
+                        after: Some(after),
+                        others: 0,
+                        ..
+                    } if (after.mm() - 3.0 * zone).abs() < 1e-9 => w.entity,
+                    _ => panic!("{case}: {w:?}"),
+                });
+                let want: &[Entity] = if dist < 0.0 { &[riser] } else { &[] };
+                assert_eq!(used.collect::<Vec<_>>(), want, "{case}");
                 assert!(
                     done.body.removed().is_empty(),
                     "{case}: {:?}",
