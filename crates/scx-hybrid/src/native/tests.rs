@@ -516,3 +516,57 @@ fn clipped_spherical_wall_cannot_supply_its_missing_pole() -> Result<(), Error> 
     }
     Ok(())
 }
+
+#[test]
+fn a_far_conical_wall_cannot_hide_a_sphere_seam() -> Result<(), Error> {
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(10_000_000);
+    let mut cx = plain.cx(&doc);
+    let cone = scx_make::cone(
+        &Frame::WORLD,
+        [Length::from_mm(3.), Length::from_mm(2.)],
+        Length::from_mm(7.),
+        &mut cx,
+    )
+    .map_err(|_| Error::Invalid)?;
+    let frame =
+        Frame::from_axes(Point3::new(0., 0., 10.), Axis::X, Axis::Z).map_err(|_| Error::Invalid)?;
+    let ball =
+        scx_make::sphere(&frame, Length::from_mm(2.), &mut cx).map_err(|_| Error::Invalid)?;
+    let both = scx_boolean::boolean(
+        &cone.body,
+        &ball.body,
+        scx_boolean::BooleanOp::Union,
+        &mut cx,
+    )
+    .map_err(|_| Error::Defect)?;
+    let mut solid = BrepSolid::metered_only(both.body)?;
+    let stop = Stop::new();
+    for z in [8., 8.5] {
+        let mut budget = Budget::unlimited();
+        let p = [1., 0., z];
+        let target = hypot(1., 10. - z) - 2.;
+        let d = solid.query(p, &mut budget, &stop)?;
+        assert!((d - target).abs() < 1e-12);
+        let run = |limit| solid.query(p, &mut Budget::new(limit), &stop);
+        assert_eq!(run(budget.used()), Ok(d));
+        assert_eq!(run(budget.used() - 1), Err(Error::Limit));
+        let hit = solid.nearest(Point3::from(p), &mut budget, &stop)?;
+        assert!(solid.boundary_minima_checked(Point3::from(p), &hit, &mut budget, &stop)?);
+        let cancelled = Stop::new();
+        cancelled.set();
+        assert_eq!(
+            solid.boundary_minima_checked(Point3::from(p), &hit, &mut budget, &cancelled),
+            Err(Error::Cancelled)
+        );
+    }
+    // With no enclosure, retain the conservative result. Neither the
+    // existence of a box tree nor the order of traversal is needed here.
+    assert!(solid.index.is_none());
+    solid.boxes = None;
+    assert_eq!(
+        solid.query([1., 0., 8.], &mut Budget::unlimited(), &stop),
+        Err(Error::Unknown)
+    );
+    Ok(())
+}

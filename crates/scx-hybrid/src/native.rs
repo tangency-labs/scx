@@ -15,6 +15,7 @@ use scx_brep::{Brep, Document, Entity, Face, FaceId, FaceSide, UvSide};
 use scx_field::{Aabb, Error, Interval, Vec3};
 use scx_field_eval::Answer;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath::hypot;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
@@ -40,6 +41,9 @@ pub struct Witness {
 pub struct BrepSolid {
     body: Brep,
     faces: Vec<FaceId>,
+    // Same immutable iteration order as faces. Missing enclosures disable
+    // both forms of pruning for this snapshot.
+    boxes: Option<Vec<Extent3d>>,
     index: Option<index::FaceIndex>,
     legacy_limit: Option<u64>,
     bounds: Aabb,
@@ -90,8 +94,13 @@ impl BrepSolid {
         let bx = body.bounding_box().ok_or(Error::Unsupported)?;
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
+        let boxes = body
+            .faces()
+            .map(Face::bounding_box)
+            .collect::<Option<Vec<_>>>();
         Ok(Self {
-            index: index::FaceIndex::new(&body),
+            index: boxes.as_deref().and_then(index::FaceIndex::new),
+            boxes,
             primitive: Primitive::recognize(&body),
             body,
             faces,
@@ -164,15 +173,24 @@ impl BrepSolid {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Error> {
-        for face in self.body.faces() {
+        let zone = self.body.resolution().zone().mm();
+        for (i, face) in self.body.faces().enumerate() {
             scx_field::charge(budget, stop, 1)?;
             let id = face.id();
+            // The box includes the trimmed surface, its rim and their
+            // recorded accuracies. An unrelated ambiguous inverse on a
+            // strictly farther face cannot disqualify this witness.
+            if hit.member != Entity::Face(id)
+                && let Some(b) = self.boxes.as_ref().and_then(|boxes| boxes.get(i))
+                && support::farther(Ivl::from(b.separation_lower(p)), p, hit, zone, 0.)
+            {
+                continue;
+            }
             let foot = face_uv(&self.body, id, p, budget, stop).map_err(query_error)?;
             if foot.side == Some(UvSide::Inside) {
                 continue;
             }
             let exterior = foot.side == Some(UvSide::Outside) && face.uses().next().is_some();
-            let zone = self.body.resolution().zone().mm();
             if let scx_surface::Surface::Sphere(s) = face.surface() {
                 let gap = support::sphere(s, p);
                 // The trim edges have already been searched. If even

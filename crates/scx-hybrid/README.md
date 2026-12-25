@@ -6,11 +6,18 @@ Bind a graph's external ID and revision to a closed solid. The registry owns an 
 
 Pass the validated finished body from the modeller or STEP reader to `native::BrepSolid::metered_only`. Use `closest_with`, `signed_distance_with` and `inside_keepout_with` for shared work. The standalone query names below apply to compatibility snapshots created with `BrepSolid::new`.
 
-Above 16 faces the snapshot indexes conservative face boxes when all are
-available. The caller pays for visited nodes, tested boxes, candidate faces
-and kernel work, including a full retry if the shortlist gives insufficient
-evidence. The sign query and uncertain-witness checks still use the whole
-solid. Small snapshots keep the previous scan and work counts.
+The snapshot retains conservative face boxes in face order when all are
+available. Above 16 faces it also builds a tree for the initial search.
+The caller pays for visited nodes, tested boxes, candidate faces and kernel
+work, including a full retry if the shortlist gives insufficient evidence.
+The sign query still uses the whole solid.
+
+At any size, the second pass over uncertain witnesses can skip a face
+inversion when the box's lower distance strictly exceeds the witness
+upper bound plus the coincidence zone. Each box already includes the
+trimmed face and its accuracy-expanded rim. This cannot dismiss the
+witness's own face. Ties and missing boxes take the existing checks.
+The second pass charges a unit per face even when it avoids inversion.
 
 The STEP reader belongs higher in the workspace layers. Resolve assembly placement and units before querying. The adapter rechecks orientation when the source skipped it and rejects sheets, wires, unbounded bodies and faces that do not separate solid from void. The caller must establish geometric validity including absence of self-intersections.
 

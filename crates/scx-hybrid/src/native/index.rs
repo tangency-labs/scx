@@ -1,9 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Immutable face broad phase. A box covers the trimmed face and its
 //! accuracy-expanded rim. No classification or inversion happens here.
-use super::{
-    Brep, BrepSolid, Budget, Error, Face, FaceId, Point3, Stop, closest_to_point, query_error,
-};
+use super::{BrepSolid, Budget, Error, FaceId, Point3, Stop, closest_to_point, query_error};
 use core::ops::ControlFlow::{Break, Continue};
 use scx_algo::box_tree::BoxTree;
 use scx_bodyq::Nearest;
@@ -12,17 +10,11 @@ use scx_num::extent3d::Extent3d;
 pub(super) struct FaceIndex(BoxTree<Extent3d>);
 
 impl FaceIndex {
-    pub(super) fn new(body: &Brep) -> Option<Self> {
-        if body.faces().len() <= 16 {
+    pub(super) fn new(boxes: &[Extent3d]) -> Option<Self> {
+        if boxes.len() <= 16 {
             return None;
         }
-        // Same immutable iteration order as BrepSolid::faces. An unbounded
-        // member disables pruning for the whole snapshot.
-        let boxes = body
-            .faces()
-            .map(Face::bounding_box)
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self(BoxTree::new(&boxes)))
+        Some(Self(BoxTree::new(boxes)))
     }
 
     fn candidates(
