@@ -160,6 +160,47 @@ positive tetrahedron Jacobians and maximum absolute graph residual below
 An asymmetric affine test separately checks the assignment of transverse
 coordinates, triangle winding, bracket containment and wall positions.
 
+## A solid between two field graphs
+
+`Quilt::height_gap` uses a pair of opposing sheets with the same height
+axis. The transverse control positions must agree exactly. Equal control
+counts fix the knot vectors because this constructor only makes clamped,
+unit-weight biquadratics with simple internal knots at consecutive integers.
+Thus corresponding spans project to identical rectangles, even if the
+spacing across the footprint varies.
+
+Keep the combined source and fitted height interval from each span's
+error calculation. Subtract the downward sheet's interval from the upward
+sheet's interval with outward rounding on each common span. Their hull
+encloses the axial gap for both the source and fitted caps everywhere.
+Even overlapping global height ranges can yield a strictly positive lower
+bound this way. This does not measure shortest distance between the caps.
+
+`panels_between` requires that positive lower bound. As in the plane
+case, interpolation along each height fibre gives a homeomorphism with
+the rectangular box. The change in height between source and fitted
+regions at a fixed interpolation fraction is at most the larger of the
+two graph bounds. Opposite orientations and the clamped outer rows give
+the wall splines with matching boundary curves. The four walls deliberately
+crop the material at the footprint. The construction describes the region
+between the graphs and makes no assertion about either field beyond its box.
+
+**Measured.** The example uses z = xy and z = xy − 0.75 on the unit
+footprint, then repeats with each axis and reflection. The local enclosure
+was inside [0.27328, 1.22666] mm in all six cases. In the STEP files,
+corresponding height coefficients differ by 0.75 mm to within 0.000366 mm.
+The same error bound holds everywhere for the fitted gap by partition of
+unity. Rational integration gave 0.750026193757852 and 0.74998969419135 mm³
+for the two orientations, rounded. Gmsh 5.0.0 found one volume with
+positive tetrahedral Jacobians per file. Across 122,412 graph samples
+the largest absolute height residual was below 0.000222 mm.
+
+The example checks signed probes on both sides of both caps after import.
+It separately checks the side wall witness. A competing trimmed spline
+can leave the latter's signed query undecided on the base distance path.
+No sign is assigned to an uncertain minimum. Changing sample grids,
+touching or crossing graphs and insufficient separation are refusal cases.
+
 ## Limits
 
 General closed level sets still require chart selection, trim and seam

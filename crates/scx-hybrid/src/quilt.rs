@@ -8,6 +8,7 @@ use scx_field::{Error, charge};
 use scx_field_mesh::sheet::Sheet;
 use scx_num::{
     budget::{Budget, Stop},
+    interval::Ivl,
     vector3d::Axis,
 };
 use scx_nurbs::KnotVector;
@@ -22,6 +23,8 @@ pub struct Quilt {
     upward: bool,
     // Includes the source brackets and all active control heights.
     heights: [f64; 2],
+    // Same enclosure per knot rectangle in row-major order.
+    span_heights: Vec<Ivl>,
 }
 
 impl Quilt {
@@ -62,7 +65,6 @@ impl Quilt {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<f64, Error> {
-        use scx_num::interval::Ivl;
         if !coefficients.into_iter().all(f64::is_finite) {
             return Err(Error::Invalid);
         }
@@ -148,6 +150,7 @@ pub fn quilt(
     }
     let mut bound = 0_f64;
     let mut heights = [f64::INFINITY, f64::NEG_INFINITY];
+    let mut span_heights = Vec::new();
     // The two XY control sequences strictly increase and are independent.
     // The active control indices on span i/2 are i-1, i+1, i+3 in
     // the original grid, clamped at the endpoints. Their XY rectangle
@@ -167,6 +170,7 @@ pub fn quilt(
                     hi = hi.max(z).max(root.hi);
                 }
             }
+            span_heights.push(Ivl::new(lo, hi));
             heights = [heights[0].min(lo), heights[1].max(hi)];
             bound = bound.max((hi - lo).next_up());
             if bound > allowance {
@@ -197,5 +201,6 @@ pub fn quilt(
         bound,
         upward: sheet.upward(),
         heights,
+        span_heights,
     })
 }

@@ -329,3 +329,101 @@ fn principal_graphs_keep_model_coordinates_winding_and_work() -> Result<(), Erro
     }
     Ok(())
 }
+
+#[test]
+fn curved_caps_overlap_in_global_height_but_separate_locally() -> Result<(), Error> {
+    use scx_field_mesh::sheet::height_sheet_along;
+    use scx_num::vector3d::Axis;
+    for axis in Axis::ALL {
+        let [x, y, z] = axis.cyclic_to_last([X, Y, Z]);
+        let high = graph(vec![x, y, z, Mul(0, 1), Sub(2, 3)])?;
+        let low = graph(vec![
+            x,
+            y,
+            z,
+            Mul(0, 1),
+            Constant(0.75),
+            Sub(3, 4),
+            Sub(5, 2),
+        ])?;
+        let domain = Aabb {
+            min: axis.cyclic_from_last(DOMAIN.min),
+            max: axis.cyclic_from_last(DOMAIN.max),
+        };
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let mut make = |f: &Evaluator<'_>| {
+            let s = height_sheet_along(f, domain, axis, 0.16, 16384, &mut budget, &stop)?;
+            quilt(&s, 0.8, &mut budget, &stop)
+        };
+        let top = make(&high)?;
+        let base = make(&low)?;
+        let gap = top.height_gap(&base, &mut budget, &stop)?;
+        assert!(gap.lo > 0.27 && gap.lo <= 0.75 && gap.hi >= 0.75 && gap.hi < 1.23);
+        assert_eq!(base.height_gap(&top, &mut budget, &stop)?, gap);
+        for (a, b) in [(&top, &base), (&base, &top)] {
+            let panels = a.panels_between(b, &mut budget, &stop)?;
+            check_seams(&panels);
+            for (panel, q) in panels.iter().take(2).zip([a, b]) {
+                let expected = if q.upward() {
+                    q.surface().clone()
+                } else {
+                    q.surface().swapped()
+                };
+                assert_eq!(panel.points().points(), expected.points().points());
+            }
+        }
+        let mut used = Budget::unlimited();
+        top.panels_between(&base, &mut used, &stop)?;
+        let run = |limit| top.panels_between(&base, &mut Budget::new(limit), &stop);
+        assert!(run(used.used()).is_ok());
+        assert!(matches!(run(used.used() - 1), Err(Error::Limit)));
+        stop.set();
+        assert!(matches!(run(u64::MAX), Err(Error::Cancelled)));
+    }
+    Ok(())
+}
+
+#[test]
+fn reject_contact_crossing_ambiguous_or_incompatible_quilts() -> Result<(), Error> {
+    use scx_field_mesh::sheet::height_sheet_along;
+    use scx_num::vector3d::Axis;
+    let stop = Stop::new();
+    let make = |nodes, domain, axis, tol| {
+        let f = graph(nodes)?;
+        let mut work = Budget::unlimited();
+        let s = height_sheet_along(&f, domain, axis, tol, 16384, &mut work, &stop)?;
+        quilt(&s, 5., &mut work, &stop)
+    };
+    let mut work = Budget::unlimited();
+    let top = make(vec![Z, X, Sub(0, 1)], DOMAIN, Axis::Z, 0.3)?;
+    assert_eq!(top.height_gap(&top, &mut work, &stop), Err(Error::Invalid));
+    let y = make(vec![Constant(1.5), Y, Sub(0, 1)], DOMAIN, Axis::Y, 0.3)?;
+    assert_eq!(top.height_gap(&y, &mut work, &stop), Err(Error::Invalid));
+    // Same resolution, but one edge has moved by a single floating-point step.
+    let shifted = Aabb {
+        min: [1_f64.next_up(), 1., 0.],
+        ..DOMAIN
+    };
+    for (domain, tol) in [(shifted, 0.3), (DOMAIN, 0.14)] {
+        let other = make(vec![X, Z, Sub(0, 1)], domain, Axis::Z, tol)?;
+        assert_eq!(
+            top.height_gap(&other, &mut work, &stop),
+            Err(Error::Unsupported)
+        );
+    }
+    for nodes in [
+        vec![X, Z, Sub(0, 1)],
+        vec![X, Z, Constant(0.01), Sub(0, 2), Sub(3, 1)],
+        vec![X, Z, Constant(0.5), Add(0, 2), Sub(3, 1)],
+        vec![X, Z, Constant(3.), Sub(2, 0), Sub(3, 1)],
+    ] {
+        let b = make(nodes, DOMAIN, Axis::Z, 0.3)?;
+        assert!(top.height_gap(&b, &mut work, &stop)?.lo <= 0.);
+        assert!(matches!(
+            top.panels_between(&b, &mut work, &stop),
+            Err(Error::Unknown)
+        ));
+    }
+    Ok(())
+}

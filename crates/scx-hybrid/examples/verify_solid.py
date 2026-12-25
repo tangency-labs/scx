@@ -45,7 +45,7 @@ def local(point, direction):
     return u, v, 5-h if direction.startswith("-") else h
 
 
-def verify(path, direction="z"):
+def verify(path, direction="z", layer=False):
     text = path.read_text(encoding="ascii")
     require("SI_UNIT(.MILLI.,.METRE.)" in text, "Expected mm")
     require(text.count("=MANIFOLD_SOLID_BREP(") == 1, "Expected one solid")
@@ -80,25 +80,36 @@ def verify(path, direction="z"):
         require(axis[0] == 1 and axis[-1] == 2 and all(x < y for x, y in zip(axis, axis[1:])),
                 "Bad XY domain")
     wx, wy = weights(xs), weights(ys)
-    err = volume = F(0)
+    err = lower_err = volume = gap_err = F(0)
     for i, row in enumerate(top):
         for j, (x, y, z) in enumerate(row):
             require((x, y) == (xs[i], ys[j]) and z > 0, "Not a positive graph")
-            require(base[j][i] == (x, y, 0), "Bad projected base")
+            a, b, floor = base[j][i]
+            require((a, b) == (x, y) and floor < z, "Bad footprint or cap ordering")
+            if layer:
+                lower_err = max(lower_err, abs(floor-x*y+F(3, 4)))
+                gap_err = max(gap_err, abs(z-floor-F(3, 4)))
+            else:
+                require(floor == 0, "Bad projected base")
             err = max(err, abs(z-x*y))
-            volume += wx[i]*wy[j]*z
+            volume += wx[i]*wy[j]*(z-floor)
     for k in range(18):
         require([xm[0][k], xm[1][k]] == [base[k][0], top[0][k]], "-X seam")
         require(xp[k] == [base[k][-1], top[-1][k]], "+X seam")
         require(ym[k] == [base[0][k], top[k][0]], "-Y seam")
         require([yp[0][k], yp[1][k]] == [base[-1][k], top[k][-1]], "+Y seam")
-    require(abs(volume - F(9, 4)) <= err < F(266, 1_000_000), "Outside tolerance")
-    print(f"6 patches, 12 seams, 324 graph coefficients. Whole graph bound {err} mm")
-    print(f"Exact graph volume {volume} mm^3 ({float(volume):.15g}), target 2.25")
-    return err, volume
+    target = F(3, 4) if layer else F(9, 4)
+    require(err < F(266, 1_000_000) and lower_err < F(3, 10000), "Outside tolerance")
+    require(abs(volume - target) <= err + lower_err, "Unexpected graph volume")
+    if layer:
+        require(abs(volume-target) <= gap_err <= err+lower_err, "Inconsistent gap")
+        print(f"Fitted height gap within {gap_err} mm of 0.75 mm")
+    print(f"6 patches, 12 seams. Whole cap bounds {err}, {lower_err} mm")
+    print(f"Exact graph volume {volume} mm^3 ({float(volume):.15g}), target {float(target)}")
+    return max(err, lower_err), volume
 
 
-def external(path, bound, volume, direction="z"):
+def external(path, bound, volume, direction="z", layer=False):
     import gmsh
     gmsh.initialize()
     try:
@@ -114,19 +125,24 @@ def external(path, bound, volume, direction="z"):
         for edge in model.getEntities(1):
             require(len(set(model.getAdjacencies(*edge)[0])) == 2, "Bad edge incidence")
         k = "xyz".index(direction[-1])
-        def is_graph(face):
+        caps = []
+        for face in model.getEntities(2):
             box = model.getBoundingBox(*face)
-            return box[k+3] < 4.9 if direction.startswith("-") else box[k] > 0.1
-
-        caps = [e for e in model.getEntities(2) if is_graph(e)]
-        require(len(caps) == 1, "Expected one graph face")
-        lo, hi = model.getParametrizationBounds(*caps[0])
-        uv = [q for i in range(101) for j in range(101)
-              for q in (lo[0]+(hi[0]-lo[0])*i/100, lo[1]+(hi[1]-lo[1])*j/100)]
-        xyz = model.getValue(*caps[0], uv)
-        require(len(xyz) == 30603, "Missing samples")
-        samples = zip(xyz[0::3], xyz[1::3], xyz[2::3])
-        err = max(abs(z-x*y) for x, y, z in (local(p, direction) for p in samples))
+            # Both graph faces extend over the footprint and span 3 mm in height.
+            if all(box[i+3]-box[i] > (2.5 if i == k else 0.9) for i in range(3)):
+                low = 5-box[k+3] if direction.startswith("-") else box[k]
+                caps.append((low, face))
+        require(len(caps) == (2 if layer else 1), "Unexpected saddle count")
+        err = 0
+        for i, (_, face) in enumerate(sorted(caps, reverse=True)):
+            lo, hi = model.getParametrizationBounds(*face)
+            uv = [q for a in range(101) for b in range(101)
+                  for q in (lo[0]+(hi[0]-lo[0])*a/100, lo[1]+(hi[1]-lo[1])*b/100)]
+            xyz = model.getValue(*face, uv)
+            require(len(xyz) == 30603, "Missing samples")
+            samples = zip(xyz[0::3], xyz[1::3], xyz[2::3])
+            residual = max(abs(z-x*y+i*0.75) for x, y, z in (local(p, direction) for p in samples))
+            err = max(err, residual)
         require(err <= float(bound), "Import residual exceeded bound")
         gmsh.option.setNumber("Mesh.MeshSizeMax", 0.14)
         model.mesh.generate(3)
@@ -134,7 +150,7 @@ def external(path, bound, volume, direction="z"):
         require(list(types) == [4] and len(tags[0]) > 0, "Expected tetrahedra")
         q = min(model.mesh.getElementQualities(tags[0], "minDetJac"))
         require(q > 0, "Nonpositive tetrahedron")
-        print(f"10,201 samples, max residual {err:.12g} mm, {len(tags[0])} tets, min determinant {q:.9g}")
+        print(f"{len(caps)*10201:,} samples, max residual {err:.12g} mm, {len(tags[0])} tets, min determinant {q:.9g}")
     finally:
         gmsh.finalize()
 
@@ -144,7 +160,8 @@ if __name__ == "__main__":
     parser.add_argument("path", nargs="?", type=Path, default=Path(__file__).with_name("SCX-saddle-solid.step"))
     parser.add_argument("--gmsh", action="store_true", help="Also import the solid and mesh its volume")
     parser.add_argument("--direction", choices=("x", "y", "z", "-x", "-y", "-z"), default="z")
+    parser.add_argument("--layer", action="store_true", help="Expect two saddle caps")
     args = parser.parse_args()
-    bound, volume = verify(args.path, args.direction)
+    bound, volume = verify(args.path, args.direction, args.layer)
     if args.gmsh:
-        external(args.path, bound, volume, args.direction)
+        external(args.path, bound, volume, args.direction, args.layer)

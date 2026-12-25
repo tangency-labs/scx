@@ -143,3 +143,11 @@ The example accepts `x`, `y`, `z` or their negatives after the file path.
 A negative direction reflects the field and closure plane about height 2.5.
 For example, use `quilt_solid -- reflected.step -y` with Cargo and
 `verify_solid.py reflected.step --direction=-y --gmsh` with Python.
+
+For two opposing graphs on matching transverse grids, `height_gap`
+encloses their separation along the height axis. `panels_between` requires
+a strictly positive lower bound and builds the four walls from the two
+sets of boundary curves. Try a layer between two curved faces with
+`cargo run -p scx-hybrid --example quilt_solid -- layer.step z --layer`.
+Check both caps, their height gap and the volume with
+`python crates/scx-hybrid/examples/verify_solid.py layer.step --layer --gmsh`.
