@@ -434,7 +434,7 @@ fn finite(p: Vec3) -> bool {
 
 impl Field for Evaluator<'_> {
     fn axis_regular_with(&self, b: Aabb, budget: &mut Budget, stop: &Stop) -> Result<bool, Error> {
-        self.axis_regular(b, budget, stop)
+        completed(self.axis_regular(b, budget, stop), stop)
     }
     fn sample(&self, p: Vec3) -> Result<f64, Error> {
         self.evaluate(p, false, &mut Scratch::default(), &|| false, None)

@@ -51,6 +51,15 @@ pub fn isolate_axis_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EdgeRoots, Error> {
+    super::completed(isolate(field, edge, budget, stop), stop)
+}
+
+fn isolate(
+    field: &dyn Field,
+    edge: Aabb,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<EdgeRoots, Error> {
     edge.validate()?;
     let mut axes = edge
         .min
@@ -115,7 +124,6 @@ pub fn isolate_axis_edge(
         pending.push(Aabb { min: p, max: b.max });
         pending.push(Aabb { min: b.min, max: p });
     }
-    stop.check().map_err(|_| Error::Cancelled)?;
     Ok(if pending.is_empty() {
         EdgeRoots::Isolated(roots)
     } else {
@@ -131,6 +139,36 @@ mod tests {
         min: [-1., 0., 0.],
         max: [1., 0., 0.],
     };
+    #[test]
+    fn cancellation_wins_over_an_uncertain_endpoint_only() {
+        struct Last(Error);
+        impl Field for Last {
+            fn sample(&self, _: Vec3) -> Result<f64, Error> {
+                Err(Error::Unsupported)
+            }
+            fn bounds_with(
+                &self,
+                b: Aabb,
+                _: &mut Budget,
+                stop: &Stop,
+            ) -> Result<scx_field::Interval, Error> {
+                if b.min == b.max {
+                    stop.set();
+                    return Err(self.0);
+                }
+                Ok(scx_field::Interval { lo: -1., hi: 1. })
+            }
+        }
+        for (error, expected) in [
+            (Error::Unknown, Error::Cancelled),
+            (Error::Defect, Error::Defect),
+        ] {
+            assert_eq!(
+                isolate_axis_edge(&Last(error), EDGE, &mut Budget::unlimited(), &Stop::new()),
+                Err(expected)
+            );
+        }
+    }
     fn run(nodes: Vec<crate::Node>) -> Result<EdgeRoots, Error> {
         let root = nodes.len() as u32 - 1;
         let e = Evaluator::new(&Graph { nodes, root }, None)?;
