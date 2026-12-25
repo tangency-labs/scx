@@ -1142,7 +1142,7 @@ fn write(
         (None, None) => return Err(InsertError::Loop { face: top }),
     }
     let surface = &face.surface;
-    if !crate::insert::fit_loop(&mut uses, 0, &surface.domain()) {
+    if !crate::insert::fit_loop(&mut uses, 0, surface) {
         return Err(InsertError::Loop { face: top });
     }
     crate::insert::turn_outer(&mut uses, surface, top)?;
@@ -1279,7 +1279,7 @@ fn split_top(
         }
         // on a periodic support (a rod's wall, row PF6104) the rail's pieces are moved by
         // the period to follow the face's own uses, from the loop's first
-        if !crate::insert::fit_loop(&mut lp, 0, &rec.surface.domain()) {
+        if !crate::insert::fit_loop(&mut lp, 0, &rec.surface) {
             return Err(lost);
         }
         loops.push(lp);
@@ -1472,7 +1472,7 @@ fn ring_wall(
                 n += 1;
             }
             if let Some(k) = l.uses.iter().position(|u| !ids.contains(&u.edge)) {
-                fitted &= crate::insert::fit_loop(&mut l.uses, k, &surface.domain());
+                fitted &= crate::insert::fit_loop(&mut l.uses, k, &surface);
             }
         }
         n
@@ -1558,7 +1558,7 @@ fn far_wall(
                 n += 1;
             }
             if let Some(k) = l.uses.iter().position(|u| !mine.contains(&u.edge)) {
-                fitted &= crate::insert::fit_loop(&mut l.uses, k, &surface.domain());
+                fitted &= crate::insert::fit_loop(&mut l.uses, k, &surface);
             }
         }
         n

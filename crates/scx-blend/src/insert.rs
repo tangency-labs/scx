@@ -20807,11 +20807,12 @@ fn joined_on(mut pieces: Vec<FreePiece>) -> Vec<FreePiece> {
     pieces
 }
 
-/// Row `PF5212`: a loop's `uses` moved by whole periods of `domain`, each to start in uv where
+/// Row `PF5212`: a loop's `uses` moved by whole periods of `surface`, each to start in uv where
 /// the one before it ends: uses chained from different sources (a face's own and a rail's
 /// pcurves, each charted alone) may lie on different turns of a periodic surface. `None` where
 /// a pcurve has no exact move ([`scx_brep::pcurve::shifted`]).
-fn in_one_window(mut uses: Vec<EdgeUse>, domain: &UvDomain) -> Option<Vec<EdgeUse>> {
+fn in_one_window(mut uses: Vec<EdgeUse>, surface: &Surface) -> Option<Vec<EdgeUse>> {
+    let domain = surface.domain();
     let periods = [domain.u.period(), domain.v.period()];
     if periods == [None, None] {
         return Some(uses);
@@ -20833,12 +20834,10 @@ fn in_one_window(mut uses: Vec<EdgeUse>, domain: &UvDomain) -> Option<Vec<EdgeUs
         let w = |g: f64, p: Option<f64>| p.map_or(0.0, |p| (g / p).round());
         let m = [w(gap.x, periods[0]), w(gap.y, periods[1])];
         if m != [0.0, 0.0] {
-            match &mut u.geom {
-                UseGeom::Pcurve { curve, .. } => {
-                    *curve = scx_brep::pcurve::shifted(curve, m, periods)?;
-                }
-                UseGeom::Point(_) => return None,
+            if matches!(u.geom, UseGeom::Point(_)) {
+                return None;
             }
+            scx_brep::pcurve::move_use(surface, u, m)?;
         }
         last = end(u, false)?;
     }
@@ -25612,7 +25611,7 @@ impl Insert<'_> {
                 lp.extend(uses);
             }
             loops.push(LoopRecord::new(
-                in_one_window(lp, &rec.surface.domain()).ok_or_else(|| bad.clone())?,
+                in_one_window(lp, &rec.surface).ok_or_else(|| bad.clone())?,
             ));
         }
         if !free.is_empty() {
@@ -25698,8 +25697,8 @@ impl Insert<'_> {
             return Ok(news);
         }
         for u in &mut news {
-            if let UseGeom::Pcurve { curve, .. } = &mut u.geom {
-                *curve = scx_brep::pcurve::shifted(curve, m, periods).ok_or_else(bad)?;
+            if matches!(u.geom, UseGeom::Pcurve { .. }) {
+                scx_brep::pcurve::move_use(face.surface(), u, m).ok_or_else(bad)?;
             }
         }
         Ok(news)
@@ -26748,7 +26747,7 @@ impl Insert<'_> {
             .and_then(|f| f.get(lr))
             .copied()
             .ok_or_else(|| bad.clone())?;
-        if !fit_loop(&mut uses, 0, &surface.domain()) {
+        if !fit_loop(&mut uses, 0, surface) {
             return Err(face_bad(like_id));
         }
         if cf.pole {
@@ -26928,7 +26927,6 @@ impl Insert<'_> {
         let Some((li, k)) = at else {
             return Ok(());
         };
-        let domain = rec.surface.domain();
         let gone = rec
             .loops
             .get(li)
@@ -26940,7 +26938,7 @@ impl Insert<'_> {
             .edit_face(face, |r| {
                 r.loops
                     .get_mut(li)
-                    .and_then(|l| pole_mend(&mut l.uses, k, &domain))
+                    .and_then(|l| pole_mend(&mut l.uses, k, &r.surface))
             })
             .flatten()
             .ok_or_else(|| bad.clone())?;
@@ -28069,7 +28067,7 @@ impl Insert<'_> {
                 },
             ),
         ];
-        if !fit_loop(&mut uses, 0, &surface.domain()) {
+        if !fit_loop(&mut uses, 0, &surface) {
             return Err(InsertError::Loop { face: l.face });
         }
         turn_outer(&mut uses, &surface, l.face)?;
@@ -32682,9 +32680,9 @@ impl Insert<'_> {
             // the use after it is fitted round, then the pole's segment closes it
             Some(k) => {
                 let at = if k == 0 { 0 } else { uses.len() - 1 - n_start };
-                pole_loop(&mut uses, at, &surface.domain())
+                pole_loop(&mut uses, at, surface)
             }
-            None => fit_loop(&mut uses, 0, &surface.domain()),
+            None => fit_loop(&mut uses, 0, surface),
         };
         if !fitted {
             return Err(InsertError::Loop { face: rail0.face() });
@@ -35528,7 +35526,7 @@ impl Insert<'_> {
                 .filter_map(|k| l.uses.get((anchor + k) % n).cloned())
                 .collect();
             let was = order.clone();
-            if !fit_loop_on(&mut order, &domain, |u| new.contains(&u.edge)) {
+            if !fit_loop_on(&mut order, &rec.surface, |u| new.contains(&u.edge)) {
                 return Err(bad);
             }
             for (u, was) in order.iter_mut().zip(&was) {
@@ -36574,13 +36572,13 @@ fn uv_ends(u: &EdgeUse) -> Option<[Point2; 2]> {
 /// Fits the loop round from the use after `at` (a pole's, row `BL31b`), then makes the
 /// pole's use the segment along the pole line from where the loop arrives to where it
 /// leaves, over `[0, 1]`; `false` where the two meet (no width) or a use cannot be moved.
-pub(crate) fn pole_loop(uses: &mut [EdgeUse], at: usize, domain: &UvDomain) -> bool {
+pub(crate) fn pole_loop(uses: &mut [EdgeUse], at: usize, surface: &Surface) -> bool {
     let n = uses.len();
     if at >= n {
         return false;
     }
     uses.rotate_left(at + 1);
-    let mut ok = fit_loop_on(uses, domain, |_| true);
+    let mut ok = fit_loop_on(uses, surface, |_| true);
     let arrive = n
         .checked_sub(2)
         .and_then(|k| uses.get(k))
@@ -36622,13 +36620,13 @@ enum PoleMend {
 /// `PF974`): the loop fitted round from the use after it, then the use made the segment from
 /// where the loop arrives to where it leaves, or taken out where the two meet. `None` where
 /// a use cannot be moved.
-fn pole_mend(uses: &mut Vec<EdgeUse>, at: usize, domain: &UvDomain) -> Option<PoleMend> {
+fn pole_mend(uses: &mut Vec<EdgeUse>, at: usize, surface: &Surface) -> Option<PoleMend> {
     let n = uses.len();
     if at >= n || n < 3 {
         return None;
     }
     uses.rotate_left(at + 1);
-    let fitted = fit_loop_on(uses, domain, |_| true);
+    let fitted = fit_loop_on(uses, surface, |_| true);
     let arrive = uses.get(n - 2).and_then(uv_ends).map(|[_, b]| b);
     let leave = uses.first().and_then(uv_ends).map(|[a, _]| a);
     let out = match (fitted, arrive, leave) {
@@ -36804,9 +36802,9 @@ fn whole_loop(
 }
 
 /// Fits every use after `anchor` (a loop's first) to the end of the one before it.
-pub(crate) fn fit_loop(uses: &mut [EdgeUse], anchor: usize, domain: &UvDomain) -> bool {
+pub(crate) fn fit_loop(uses: &mut [EdgeUse], anchor: usize, surface: &Surface) -> bool {
     uses.rotate_left(anchor);
-    let ok = fit_loop_on(uses, domain, |_| true);
+    let ok = fit_loop_on(uses, surface, |_| true);
     uses.rotate_right(anchor);
     ok
 }
@@ -36815,9 +36813,11 @@ pub(crate) fn fit_loop(uses: &mut [EdgeUse], anchor: usize, domain: &UvDomain) -
 /// nearest the end of the use before it.
 fn fit_loop_on(
     uses: &mut [EdgeUse],
-    domain: &UvDomain,
+    surface: &Surface,
     movable: impl Fn(&EdgeUse) -> bool,
 ) -> bool {
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
     for k in 1..uses.len() {
         let Some(want) = uses.get(k - 1).and_then(uv_ends).map(|[_, b]| b) else {
             continue;
@@ -36829,7 +36829,6 @@ fn fit_loop_on(
         let Some([start, _]) = uv_ends(u) else {
             continue;
         };
-        let periods = [domain.u.period(), domain.v.period()];
         let turns = |period: Option<f64>, d: f64| period.map_or(0.0, |p| (d / p).round());
         let m = [
             turns(periods[0], want.x - start.x),
@@ -36838,13 +36837,11 @@ fn fit_loop_on(
         if m == [0.0, 0.0] {
             continue;
         }
-        let UseGeom::Pcurve { curve, .. } = &mut u.geom else {
-            continue;
-        };
-        let Some(moved) = scx_brep::pcurve::shifted(curve, m, periods) else {
+        if matches!(u.geom, UseGeom::Pcurve { .. })
+            && scx_brep::pcurve::move_use(surface, u, m).is_none()
+        {
             return false;
-        };
-        *curve = moved;
+        }
     }
     true
 }

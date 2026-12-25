@@ -2396,18 +2396,7 @@ fn end_moved(pc: &Curve2, over: Extent1d, sense: Sense, last: bool, to: Point2) 
 /// the image moves by at most `|S_u| |d_u| + |S_v| |d_v|` with the partials enclosed over
 /// that box. `None` where the surface's partials have no enclosure there.
 fn lifted(surface: &Surface, pc: &Curve2, pc2: &Curve2, over: Extent1d, d: Vec2) -> Option<f64> {
-    let pts: Vec<Point2> = match (pc, pc2) {
-        (Curve2::Nurbs(a), Curve2::Nurbs(b)) => a
-            .points()
-            .iter()
-            .chain(b.points())
-            .map(|&[x, y]| Point2::new(x, y))
-            .collect(),
-        _ => [over.min(), over.max()]
-            .into_iter()
-            .flat_map(|t| [pc.point(t), pc2.point(t)])
-            .collect(),
-    };
+    let pts = corners(pc, over).into_iter().chain(corners(pc2, over));
     let jet = surface.jet1_over(Extent2d::hull(pts)?)?;
     let size = |v: scx_num::vector3d::Vec3<Ivl>| {
         let sq = |c: Ivl| Ivl::from(c.mag()).mul_ulp(Ivl::from(c.mag()));
@@ -2417,6 +2406,17 @@ fn lifted(surface: &Surface, pc: &Curve2, pc2: &Curve2, over: Extent1d, d: Vec2)
         .mul_ulp(Ivl::from(d.x.abs()))
         .add_ulp(size(jet.sv).mul_ulp(Ivl::from(d.y.abs())));
     by.hi.is_finite().then_some(by.hi)
+}
+
+/// Points whose hull `pc` over `over` lies in: a NURBS curve's control points, and the ends of a
+/// line.
+fn corners(pc: &Curve2, over: Extent1d) -> Vec<Point2> {
+    match pc {
+        Curve2::Nurbs(n) => (n.points().iter())
+            .map(|&[x, y]| Point2::new(x, y))
+            .collect(),
+        _ => vec![pc.point(over.min()), pc.point(over.max())],
+    }
 }
 
 /// `bound` grown by `by` (mm), on its own basis: an exact pcurve's (no bound) becomes a
@@ -4780,6 +4780,52 @@ fn nearest_first(loops: &mut [ExactLoop], domain: &UvDomain) -> Result<(), Pcurv
 pub fn moved_by_periods(surface: &Surface, geom: &UseGeom, m: [f64; 2]) -> Option<UseGeom> {
     let domain = surface.domain();
     moved(geom, m, [domain.u.period(), domain.v.period()])
+}
+
+/// Moves `u`, a use on `surface`, by `m` whole periods along u and v ([`moved_by_periods`]), and
+/// grows the bound it records by what the move rounds: a gap read at the pcurve where it was is
+/// not the gap read at it a period on, to the last bit. A use that records none stays exact up to
+/// rounding. A record stays as it is on a pcurve that is neither a line nor a spline, and where
+/// the partials of `surface` have no enclosure. `None`, with `u`
+/// as it was, for a pcurve whose kind has no exact move by a period.
+pub fn move_use(surface: &Surface, u: &mut EdgeUse, m: [f64; 2]) -> Option<()> {
+    let to = moved_by_periods(surface, &u.geom, m)?;
+    if let Some(bound) = u.bound.as_deref()
+        && let UseGeom::Pcurve { curve: was, .. } = &u.geom
+        && let UseGeom::Pcurve {
+            curve: now,
+            interval,
+        } = &to
+        && matches!(now, Curve2::Line(_) | Curve2::Nurbs(_))
+        && let Some(grown) = [was, now]
+            .into_iter()
+            .find_map(|c| lifted(surface, c, c, *interval, rounded_by(was, now, *interval, m)))
+            .and_then(|by| widened(Some(bound), by))
+    {
+        u.bound = Some(grown);
+    }
+    u.geom = to;
+    Some(())
+}
+
+/// What a move of `was` to `now` by whole periods along each direction `m` is not 0 in rounds a
+/// point's coordinate by, at most: the sum, the curve's own evaluation from the moved points and
+/// the surface's turn back into its domain, a few roundings each at the larger of the two places.
+fn rounded_by(was: &Curve2, now: &Curve2, over: Extent1d, m: [f64; 2]) -> Vec2 {
+    let mut far = [0.0_f64; 2];
+    for c in [was, now] {
+        for p in corners(c, over) {
+            far = [far[0].max(p.x.abs()), far[1].max(p.y.abs())];
+        }
+    }
+    let by = |m: f64, far: f64| {
+        if m == 0.0 {
+            0.0
+        } else {
+            16.0 * f64::EPSILON * far
+        }
+    };
+    Vec2::new(by(m[0], far[0]), by(m[1], far[1]))
 }
 
 /// `geom` moved by `m` whole `periods` along u and v.

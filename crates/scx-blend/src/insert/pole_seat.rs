@@ -301,9 +301,11 @@ impl Insert<'_> {
         if open_joints(rec).is_none_or(|open| open.len() < 2) {
             return;
         }
-        let domain = rec.surface.domain();
         let mut loops = rec.loops.clone();
-        if loops.iter_mut().all(|l| fit_loop(&mut l.uses, 0, &domain)) {
+        if loops
+            .iter_mut()
+            .all(|l| fit_loop(&mut l.uses, 0, &rec.surface))
+        {
             self.draft.edit_face(face, |r| r.loops = loops);
         }
     }
@@ -396,7 +398,7 @@ impl Insert<'_> {
             curve: image,
             interval,
         };
-        if !fit_loop(&mut uses, 0, &rec.surface.domain()) {
+        if !fit_loop(&mut uses, 0, &rec.surface) {
             return Err(bad);
         }
         let ends = [uses.last(), uses.first()].map(|u| u.and_then(uv_ends));
@@ -531,17 +533,15 @@ impl Insert<'_> {
             .ok_or_else(|| bad.clone())?;
         let n = uses.len();
         uses.rotate_left((after + 1) % n);
-        let domain = rec.surface.domain();
         // the loop from the seam's foot round to it, on the turn from its longitude on
         let start = along + if up > 0.0 { 0.0 } else { 1.0 };
         let first = uses.first_mut().ok_or_else(|| bad.clone())?;
         let [a, _] = uv_ends(first).ok_or_else(|| bad.clone())?;
-        if let UseGeom::Pcurve { curve, .. } = &mut first.geom {
+        if matches!(first.geom, UseGeom::Pcurve { .. }) {
             let by = [(start - a.x).round(), 0.0];
-            let periods = [domain.u.period(), domain.v.period()];
-            *curve = scx_brep::pcurve::shifted(curve, by, periods).ok_or_else(|| bad.clone())?;
+            scx_brep::pcurve::move_use(&rec.surface, first, by).ok_or_else(|| bad.clone())?;
         }
-        if !fit_loop(&mut uses, 0, &domain) {
+        if !fit_loop(&mut uses, 0, &rec.surface) {
             return Err(bad);
         }
         let seam = self

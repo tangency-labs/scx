@@ -1978,7 +1978,7 @@ impl Insert<'_> {
                 .edge(near)
                 .and_then(|e| e.fins().next().map(|f| f.face))
                 .ok_or_else(|| bad.clone())?;
-            if !fit_loop(&mut uses, 0, &sphere.domain()) {
+            if !fit_loop(&mut uses, 0, &sphere) {
                 return Err(InsertError::Loop { face: near_face });
             }
             turn_outer(&mut uses, &sphere, near_face)?;
@@ -2147,7 +2147,7 @@ impl Insert<'_> {
                 pieces.push((id, ends, geom, bound));
             }
             let mut uses = walk(pieces, from).ok_or_else(|| bad.clone())?;
-            if !fit_loop(&mut uses, 0, &on.domain()) {
+            if !fit_loop(&mut uses, 0, &on) {
                 return Err(InsertError::Loop { face: kept_face });
             }
             turn_outer(&mut uses, &on, kept_face)?;
