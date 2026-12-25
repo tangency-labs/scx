@@ -178,7 +178,9 @@ impl BrepSolid {
                 // The trim edges have already been searched. If even
                 // the complete sphere has no closer point, no omitted
                 // interior extremum can improve the numerical witness.
-                if gap.is_finite() && gap.mig() >= hit.distance.mm() {
+                if (gap.is_finite() && gap.mig() >= hit.distance.mm())
+                    || support::radial_edge(face, s, p, budget, stop)?
+                {
                     continue;
                 }
                 return Ok(false);

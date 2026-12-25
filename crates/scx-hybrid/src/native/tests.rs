@@ -492,6 +492,21 @@ fn clipped_spherical_wall_cannot_supply_its_missing_pole() -> Result<(), Error> 
         let got = solid.query([4., 4., z], &mut work, &stop)?;
         assert!((got - d).abs() <= 4. * f64::EPSILON * d.abs());
     }
+    // The projection on the retained meridian is a genuine minimum.
+    // It lies on the periodic seam, not strictly inside the UV loop.
+    for z in [4., 5., 6.] {
+        let p = [5., 4., z];
+        let got = solid.query(p, &mut work, &stop)?;
+        assert!((got - (2. - hypot(1., 7. - z))).abs() < 1e-12);
+    }
+    // The same great circle extends beyond the pocket. A foot in that
+    // missing arc cannot prove a zero or be substituted for the rim.
+    let p = [5.2, 4., 8.6];
+    match solid.query(p, &mut work, &stop) {
+        Ok(d) => assert!((d - hypot(3_f64.sqrt() - 1.2, 0.6)).abs() < 1e-10),
+        Err(Error::Unknown) => (),
+        Err(e) => return Err(e),
+    }
     // The rim circle has radius sqrt(3) at z=8. The missing pole
     // at z=9 is 2 mm from it. Accept an undecided inversion.
     match solid.query([4., 4., 9.], &mut work, &stop) {

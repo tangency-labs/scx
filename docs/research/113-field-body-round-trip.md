@@ -114,6 +114,44 @@ resolved 20 signed distances. These are deterministic work counts for these
 fixtures. The threshold is a heuristic. Overlapping boxes can cost more
 than a scan and the work remains linear in the worst case.
 
+## Spherical meridians
+
+**Read.** A numerical inverse on a sphere can land at the periodic seam.
+The face classifies that foot as near the rim. The boundary search visits
+the seam, but an upper estimate alone cannot rule out a closer point in
+the face interior.
+
+Let c and r be the centre and radius of the supporting sphere. At p
+different from c its unique nearest point lies on the ray from c to p.
+When a circular edge shares that centre and radius, p lies exactly in its
+plane and the ray crosses the open arc, the edge attains that same
+minimum. No interior point can beat it. This argument applies separately
+to each unresolved spherical face. Region classification still determines
+the sign and other surfaces can still prevent an answer.
+
+`Circle::covers_radial_foot` checks signed coordinate axes, encloses the
+coordinate differences and bounds the angle with interval atan2. It
+accepts an angle only when the full enclosure lies strictly between the
+trim ends and includes the numerical inversion on the same turn. It tries
+the principal interval and the two adjacent turns. An uncertain endpoint,
+a tilt, the centre and a box crossing the angle cut decline this evidence.
+The hybrid adapter charges for every edge use tested and skips edges with
+a recorded accuracy. The witness remains numerical. No whole-sphere
+distance is substituted for a point on a removed cap.
+
+**Measured.** The two STEP edits in #504 gave 47 signed distances on 54
+local probes before this change. The seven other probes at x = 19, y = 2
+lay on the seam of the spherical cutter. All 54 now returned distances,
+within 2 × 10⁻¹⁵ mm of the local radial reference. The cavity and recess
+respectively used 30 and 24 probes. These points lie nearest the retained
+wall. The radial reference is invalid beyond a trimmed cap.
+
+Run `cargo test -p scx-hybrid --test meridian` for the same offsets on
+a block with an enclosed void and an open recess after STEP readback.
+The library test `clipped_spherical_wall_cannot_supply_its_missing_pole`
+also checks the discarded cap. The curve regression checks a subnormal
+plane offset, reversed sense and an uncertain trim endpoint.
+
 ## Remaining limits
 
 **Inferred.** A freeform field may require fitted patches with a common trim network, independent checks for missing components and an error budget for each patch and seam. This prototype delegates fitting to the existing recognizers and exposes their faceted fallback. Only one embedded outward triangle shell is admitted. The kernel manifold contract checks structure, orientation and nesting. It is not a general intersection audit of every fitted surface pair.
