@@ -46,6 +46,26 @@ pub(super) fn cylinder(c: CylinderFace, p: Point3) -> Ivl {
     radial.sub_ulp(Ivl::from(c.radius.mm()))
 }
 
+// The entire supporting sphere is a superset of any trim. Preserve
+// exact coordinate-axis distances, including the centre and both poles.
+pub(super) fn sphere(s: &scx_surface::Sphere, p: Point3) -> Ivl {
+    let c = s.frame().origin();
+    let r = s.radius().mm();
+    let mut nonzero = p
+        .to_array()
+        .into_iter()
+        .zip(c.to_array())
+        .filter(|(a, b)| a != b);
+    let (x, y) = nonzero.next().unwrap_or((0., 0.));
+    if nonzero.next().is_none() {
+        let d = Ivl::difference(x.max(y), x.min(y));
+        if d.lo == d.hi {
+            return Ivl::difference(d.lo, r);
+        }
+    }
+    norm(offset(p, c)).sub_ulp(Ivl::from(r))
+}
+
 // Account for the rim's recorded deviation and the coincidence zone.
 // Recompute an upper endpoint for distance to the *other* witness from
 // its coordinates, also retaining the kernel's distance if larger.

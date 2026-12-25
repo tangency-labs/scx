@@ -173,6 +173,16 @@ impl BrepSolid {
             }
             let exterior = foot.side == Some(UvSide::Outside) && face.uses().next().is_some();
             let zone = self.body.resolution().zone().mm();
+            if let scx_surface::Surface::Sphere(s) = face.surface() {
+                let gap = support::sphere(s, p);
+                // The trim edges have already been searched. If even
+                // the complete sphere has no closer point, no omitted
+                // interior extremum can improve the numerical witness.
+                if gap.is_finite() && gap.mig() >= hit.distance.mm() {
+                    continue;
+                }
+                return Ok(false);
+            }
             let gap = match outward_plane(&self.body, id) {
                 Ok(_) if exterior => continue,
                 Ok(plane) => support::plane(plane, p),

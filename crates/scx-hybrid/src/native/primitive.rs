@@ -3,11 +3,12 @@
 //! No fitting, angular thresholds or inference from tessellation.
 use super::{Aabb, Brep, Error, Interval, NativeSolid, Vec3, cylinder_face, outward_plane};
 use crate::Cylinder;
-use scx_field::{BoxField, Field};
+use scx_field::{BoxField, Field, Sphere};
 use scx_num::{eft::two_sum, fmath::hypot};
 
 pub(super) enum Primitive {
     Block(BoxField),
+    Ball(Sphere),
     Round(Cylinder, usize),
 }
 
@@ -38,6 +39,35 @@ fn dimensions(low: f64, high: f64) -> Option<(f64, f64)> {
 
 impl Primitive {
     pub(super) fn recognize(body: &Brep) -> Option<Self> {
+        // A closed embedded boundary made of one exact spherical face
+        // covers the whole sphere. A proper patch would have a boundary.
+        // Require the maker's seam and two collapsed pole layout, with
+        // no accuracy record on either the face or its rim.
+        if body.faces().len() == 1 {
+            let face = body.faces().next()?;
+            let scx_surface::Surface::Sphere(s) = face.surface() else {
+                return None;
+            };
+            if body.regions().len() != 2
+                || body.shells().len() != 2
+                || body.edges().len() != 3
+                || body.vertices().len() != 2
+                || face.loops().count() != 1
+                || face.uses().count() != 4
+                || face.rim_accuracy().is_some()
+                || body
+                    .edges()
+                    .filter(|e| matches!(e.geometry().shape, scx_brep::EdgeShape::Collapsed))
+                    .count()
+                    != 2
+            {
+                return None;
+            }
+            return Some(Self::Ball(Sphere {
+                center: s.frame().origin().to_array(),
+                radius: s.radius().mm(),
+            }));
+        }
         // In a bounded, valid solid with only these outward-facing supports,
         // crossing any support outward can only leave material. The six
         // planes (or two planes and the outer wall) thus bound the whole
@@ -151,6 +181,7 @@ impl Primitive {
     pub(super) fn sample(&self, p: Vec3) -> Result<f64, Error> {
         match self {
             Self::Block(b) => b.sample(p),
+            Self::Ball(s) => s.sample(p),
             Self::Round(c, i) => c.signed_distance(swap(p, *i)),
         }
     }
@@ -172,6 +203,7 @@ impl Primitive {
     pub(super) fn gradient(&self, p: Vec3) -> Result<Vec3, Error> {
         match self {
             Self::Block(b) => b.gradient(p),
+            Self::Ball(s) => s.gradient(p),
             Self::Round(c, i) => Ok(swap(c.normal(swap(p, *i))?, *i)),
         }
     }
@@ -179,6 +211,7 @@ impl Primitive {
     pub(super) fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
         match self {
             Self::Block(source) => source.bounds(b),
+            Self::Ball(s) => s.bounds(b),
             Self::Round(c, i) => c.distance_range(Aabb {
                 min: swap(b.min, *i),
                 max: swap(b.max, *i),

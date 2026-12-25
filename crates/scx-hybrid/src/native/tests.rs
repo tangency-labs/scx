@@ -397,3 +397,107 @@ fn indexed_cylinders_preserve_witnesses_and_classification() -> Result<(), Error
     assert!(resolved > 0);
     Ok(())
 }
+
+#[test]
+fn whole_sphere_preserves_medial_ambiguity_but_bounds_the_cell() -> Result<(), Error> {
+    let frame =
+        Frame::from_axes(Point3::new(8., 2., 1.), Axis::Y, Axis::X).map_err(|_| Error::Invalid)?;
+    let sphere = scx_make::sphere(
+        &frame,
+        Length::from_mm(2.),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let solid = BrepSolid::metered_only(sphere.body)?;
+    assert!(solid.primitive.is_some());
+    let stop = Stop::new();
+    let mut work = Budget::new(20);
+    let p = [8., 2., 1.];
+    assert_eq!(solid.query(p, &mut work, &stop)?, -2.);
+    assert_eq!(solid.normal_with(p, &mut work, &stop), Err(Error::Unknown));
+    assert_eq!(
+        solid.normal_with([11., 2., 1.], &mut work, &stop)?,
+        [1., 0., 0.]
+    );
+    let inside = solid.distance_range_with(
+        Aabb {
+            min: [7.9, 1.9, 0.9],
+            max: [8.1, 2.1, 1.1],
+        },
+        &mut work,
+        &stop,
+    )?;
+    assert!(inside.lo <= -2. && inside.hi < -1.8);
+    assert_eq!(
+        solid.query(p, &mut Budget::new(0), &stop),
+        Err(Error::Limit)
+    );
+    stop.set();
+    assert_eq!(solid.query(p, &mut work, &stop), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn concentric_cavity_is_not_a_solid_ball() -> Result<(), Error> {
+    let mut plain = PlainCx::with_budget(50_000_000);
+    let doc = Document::default();
+    let mut cx = plain.cx(&doc);
+    let mut make = |r| {
+        scx_make::sphere(&Frame::WORLD, Length::from_mm(r), &mut cx)
+            .map(|m| m.body)
+            .map_err(|_| Error::Invalid)
+    };
+    let outer = make(4.)?;
+    let inner = make(1.)?;
+    let made = scx_boolean::boolean(&outer, &inner, scx_boolean::BooleanOp::Subtract, &mut cx)
+        .map_err(|_| Error::Defect)?;
+    let solid = BrepSolid::metered_only(made.body)?;
+    assert!(solid.primitive.is_none());
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    for (p, want) in [
+        ([0.; 3], 1.),
+        ([0., 0., 0.5], 0.5),
+        ([0., 0., 2.], -1.),
+        ([5., 0., 0.], 1.),
+    ] {
+        let got = solid.query(p, &mut work, &stop);
+        assert_eq!(got, Ok(want), "{p:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn clipped_spherical_wall_cannot_supply_its_missing_pole() -> Result<(), Error> {
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(50_000_000);
+    let mut cx = plain.cx(&doc);
+    let block = scx_make::block(&Frame::WORLD, [Length::from_mm(8.); 3], &mut cx)
+        .map_err(|_| Error::Invalid)?;
+    let at =
+        Frame::from_axes(Point3::new(4., 4., 7.), Axis::X, Axis::Z).map_err(|_| Error::Invalid)?;
+    let sphere = scx_make::sphere(&at, Length::from_mm(2.), &mut cx).map_err(|_| Error::Invalid)?;
+    let cut = scx_boolean::boolean(
+        &block.body,
+        &sphere.body,
+        scx_boolean::BooleanOp::Subtract,
+        &mut cx,
+    )
+    .map_err(|_| Error::Defect)?;
+    let solid = BrepSolid::metered_only(cut.body)?;
+    assert!(solid.primitive.is_none());
+    let mut work = Budget::unlimited();
+    let stop = Stop::new();
+    for (z, d) in [(4., -1.), (6., 1.), (7., 2.)] {
+        let got = solid.query([4., 4., z], &mut work, &stop)?;
+        assert!((got - d).abs() <= 4. * f64::EPSILON * d.abs());
+    }
+    // The rim circle has radius sqrt(3) at z=8. The missing pole
+    // at z=9 is 2 mm from it. Accept an undecided inversion.
+    match solid.query([4., 4., 9.], &mut work, &stop) {
+        Ok(d) => assert!((d - 2.).abs() < 1e-10),
+        Err(Error::Unknown) => (),
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
