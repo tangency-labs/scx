@@ -553,7 +553,8 @@ pub(super) fn rim_stretch(
 /// A closed-form surface over `e` as its exact NURBS image in the same uv
 /// ([`Surface::to_nurbs`]), with a bound of the distance between the image's point and the
 /// surface's at every uv of `e` (the largest `delta` of [`Net::of`] over the image's spans);
-/// `None` for a NURBS or procedural surface, and where either cannot be had.
+/// `None` for a procedural surface, for a net over a part of its own domain, which needs none, and
+/// where either cannot be had.
 ///
 /// A net with a period over an `e` past its own domain, the box of a face that runs on past the
 /// net's seam, has an image too: the net itself has no line at a side there, nor one along a side
