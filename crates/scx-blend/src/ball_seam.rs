@@ -26,16 +26,22 @@
 //! lie inside, or goes.
 //!
 //! A ball held as a net is read in the second place only, where the pole and the seam go and nothing
-//! is laid again on the net; the net is proved a ball first ([`ball_of`], row `PF5973`).
+//! is laid again on the net; the net is proved a ball first, and the band is asked by the net's own
+//! normals beside the pole ([`touch_of`], row `PF5973`).
 //!
 //! **Not these.** The vertex of a closed edge or of a closed chain is no corner: the seam there is
 //! read by [`crate::short_seam`]. A seam cut short of its pole by another edge of the body, and
 //! the seams of other surfaces, stay the corner's edges.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_algo::bernstein::Bounded3;
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length};
-use scx_surface::{RecognizeKinds, Sphere, Surface, recognize_kinds};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::{Boundary, NurbsSurface};
+use scx_surface::{RecognizeKinds, Surface, recognize_kinds};
 
 use crate::plan::Reach;
 
@@ -199,59 +205,165 @@ fn in_band(
         return false;
     }
     let zone = body.resolution().zone().mm();
-    let Some(ball) = ball_of(body, s.face, zone) else {
+    let Some(touch) = body
+        .face(s.face)
+        .and_then(|f| touch_of(f, pole, size, zone))
+    else {
         return false;
-    };
-    let Some(out) = (pole - ball.frame().origin()).normalized() else {
-        return false;
-    };
-    let reaches = |g: &Surface| {
-        [*out, -*out].into_iter().all(|m| {
-            crate::short_seam::ball_off(g, pole, m, size, zone).is_some_and(|d| d < size - zone)
-        })
     };
     [a, b].iter().any(|e| {
         beside(e)
-            && e.fins()
-                .filter(|f| f.face != s.face)
-                .any(|f| body.face(f.face).is_some_and(|g| reaches(g.surface())))
+            && e.fins().filter(|f| f.face != s.face).any(|f| {
+                body.face(f.face)
+                    .is_some_and(|g| touch.reaches(g.surface(), pole, size, zone))
+            })
     })
 }
 
-/// The ball `face` lies on: its own, or the one its net is proved to be within `zone` over the whole
-/// face, promotion on or off (the net stays the face's surface; it is asked only where its pole
-/// goes). The side the net's normals take beside its pole, a line drawn to a point, may be left
-/// unproved: [`in_band`] reads the ball's place and asks both sides. `None` for any other surface,
-/// and where [`PIECES`] do not prove it.
-// perf: one certificate, for a net's pole beside a smooth joint of one round's edges
-fn ball_of(body: &Brep, face: FaceId, zone: f64) -> Option<Sphere> {
-    let f = body.face(face)?;
-    if let Surface::Sphere(ball) = f.surface() {
-        return Some(*ball);
+/// Where a round's ball touching a ball's face at its pole has its centre: from the pole along `out`,
+/// either way, by the ball's radius, to within `off` (mm).
+#[derive(Debug, Clone, Copy)]
+struct Touch {
+    out: Vec3,
+    off: f64,
+}
+
+impl Touch {
+    /// Whether the round's ball of radius `size` at `pole` reaches past `g` on both sides of the face,
+    /// by more than the zone, wherever within `off` its centre is: a point's distance from `g`
+    /// changes by no more than the point moves.
+    fn reaches(&self, g: &Surface, pole: Point3, size: f64, zone: f64) -> bool {
+        [self.out, -self.out].into_iter().all(|m| {
+            crate::short_seam::ball_off(g, pole, m, size, zone)
+                .is_some_and(|d| d + self.off < size - zone)
+        })
     }
-    let (over, acc) = (
-        crate::flat::cover(f)?,
-        Accuracy::new(Length::from_mm(zone))?,
-    );
-    let mut budget = Budget::new(PIECES);
-    match recognize_kinds(
-        f.surface(),
-        &over,
-        acc,
-        RecognizeKinds::UpToCylinder,
-        &mut budget,
-        &Stop::new(),
-    ) {
-        Ok(Some(r)) if r.deviation <= acc.length() => match r.surface {
-            Surface::Sphere(ball) => Some(ball),
-            _ => None,
-        },
+}
+
+/// How a round's ball of radius `size` touches `f` at its `pole`: a ball's own face along its radius,
+/// a net proved to be a ball's along the net's own normals ([`touch_beside`]), promotion on or off
+/// (the net stays the face's surface; it is asked only where its pole goes). `None` for any other
+/// surface, where [`PIECES`] do not prove the net a ball's within the zone over the whole face, and
+/// where its normals are not bounded: the seam then stays an edge.
+// perf: one certificate and one strip of the net, for a net's pole beside a smooth joint of one
+// round's edges
+fn touch_of(f: Face<'_>, pole: Point3, size: f64, zone: f64) -> Option<Touch> {
+    match f.surface() {
+        Surface::Sphere(ball) => {
+            let out = *(pole - ball.frame().origin()).normalized()?;
+            Some(Touch { out, off: 0.0 })
+        }
+        s @ Surface::Nurbs(net) => {
+            let over = crate::flat::whole_cover(f)?;
+            is_ball(s, &over, zone)
+                .then(|| touch_beside(net, pole, size, zone))
+                .flatten()
+        }
         _ => None,
     }
 }
 
-/// The most pieces of a net [`ball_of`] reads: a ball's own net is proved on its first few.
+/// Whether `s` is proved within `zone` of a ball over `over`. That bounds where its points lie and
+/// not which way they face: a net may lean beside its pole by far more than the zone over the
+/// ball's radius, and [`touch_beside`] reads that. The side the net's normals take there may be left
+/// unproved: [`Touch::reaches`] asks both.
+fn is_ball(s: &Surface, over: &Extent2d, zone: f64) -> bool {
+    let Some(acc) = Accuracy::new(Length::from_mm(zone)) else {
+        return false;
+    };
+    let mut budget = Budget::new(PIECES);
+    let kinds = RecognizeKinds::UpToCylinder;
+    matches!(
+        recognize_kinds(s, over, acc, kinds, &mut budget, &Stop::new()),
+        Ok(Some(r)) if r.deviation <= acc.length() && matches!(r.surface, Surface::Sphere(_))
+    )
+}
+
+/// The most pieces of a net [`is_ball`] reads: a ball's own net is proved on its first few.
 const PIECES: u64 = 1 << 10;
+
+/// How a round's ball of radius `size` touches `net` round `pole`, by the net's own normals.
+///
+/// A row that is one point to rounding has no normal to speak of on it, so they are read on an
+/// iso-line a little way in, every span of it ([`scx_nurbs_surface::NurbsSurface::beside_pole`]).
+/// `out` is the middle of them, and `off` holds how far the line's points lie from the pole and how
+/// far the normals turn from `out`, over the radius. So where [`Touch::reaches`] holds, the round's
+/// ball reaches past the other face from every point of a line that goes round the pole: the rail,
+/// where that ball just touches, does not cross the line, and passes beyond the pole.
+///
+/// `None` where not just one side of the net is at `pole` within `zone`, and where the normals are
+/// not bounded within a quarter turn.
+fn touch_beside(net: &NurbsSurface<3>, pole: Point3, size: f64, zone: f64) -> Option<Touch> {
+    let (lo, hi) = (net.domain().min(), net.domain().max());
+    let mut sides = [
+        (Boundary::UMin, [[lo.x, lo.y], [lo.x, hi.y]]),
+        (Boundary::UMax, [[hi.x, lo.y], [hi.x, hi.y]]),
+        (Boundary::VMin, [[lo.x, lo.y], [hi.x, lo.y]]),
+        (Boundary::VMax, [[lo.x, hi.y], [hi.x, hi.y]]),
+    ]
+    .into_iter()
+    .filter(|(_, ends)| {
+        ends.iter().all(|&uv| {
+            let from = [(uv[0], lo.x), (uv[1], lo.y)].map(|(x, low)| {
+                if x > low {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                }
+            });
+            net.point(uv, from)
+                .is_ok_and(|p| Point3::from(p).distance(pole) <= zone)
+        })
+    })
+    .map(|(side, _)| side);
+    let (Some(side), None) = (sides.next(), sides.next()) else {
+        return None;
+    };
+    let pieces: Vec<_> = net
+        .beside_pole(side, pole.to_array(), 0.0)
+        .ok()?
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let vectors = |b: &Bounded3| -> Vec<Vec3> {
+        let [x, y, z] = [&b.x, &b.y, &b.z].map(|c| c.f.coefficients());
+        let xy = x.iter().zip(y).zip(z);
+        xy.map(|((&x, &y), &z)| Vec3::new(x, y, z)).collect()
+    };
+    let error = |b: &Bounded3| Vec3::new(b.x.err, b.y.err, b.z.err).length();
+    let middle = pieces.iter().flat_map(|p| vectors(&p.normals));
+    let out = *middle.fold(Vec3::ZERO, |sum, n| sum + n).normalized()?;
+    // a few roundings of each figure below
+    let pad = 1.0 + 64.0 * f64::EPSILON;
+    let (mut away, mut turn) = (0.0_f64, 0.0_f64);
+    for p in &pieces {
+        let least = p.weight.f.min_coefficient() - p.weight.err;
+        let err = error(&p.points);
+        for x in vectors(&p.points) {
+            let d = (x.length() + err) * pad / least;
+            // a weight not positive, and no number, bound nothing
+            if !(least > 0.0 && d.is_finite()) {
+                return None;
+            }
+            away = away.max(d);
+        }
+        // a mean of vectors within a cone about `out` is in it
+        let err = error(&p.normals);
+        for n in vectors(&p.normals) {
+            let (along, size) = (n.dot(out), n.length());
+            let along = along - err - 64.0 * f64::EPSILON * size;
+            let across = n.cross(out).length() + err + 64.0 * f64::EPSILON * size;
+            if !(along > 0.0 && across.is_finite()) {
+                return None;
+            }
+            turn = turn.max(across / along * pad);
+        }
+    }
+    // a unit vector turned by an angle moves by less than the angle's tangent
+    Some(Touch {
+        out,
+        off: (away + size * turn) * pad,
+    })
+}
 
 /// `seam` at `v` as a ball's own seam that is no edge there for the rounds `asked` there, each edge
 /// with its own (module docs).
@@ -335,4 +447,86 @@ pub(crate) fn run(
         }
     }
     run
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::{Plane, Sphere};
+
+    const ZONE: f64 = 1e-5;
+
+    /// A ball of radius 2 as a net all round, its pole at `(x, 0, 2)`, with the row of points beside
+    /// the pole moved by `lean`, which is given each one from the pole. The row is of a span
+    /// 0.1 mm long, whose other end stays on the ball.
+    fn ball(x: f64, lean: impl Fn(Vec3) -> Vec3) -> (NurbsSurface<3>, Point3, Extent2d) {
+        let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let ball = Sphere::new(at, Length::from_mm(2.0), Sense::Forward).unwrap();
+        let s = Surface::Sphere(ball);
+        let turn = s.domain().u.period().unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, turn, 1.0).unwrap();
+        let pole = ball.poles()[1].point;
+        let cut = 1.0 - 0.1 / (2.0 * core::f64::consts::PI);
+        let net = ball.to_nurbs(&over).unwrap();
+        let net = net.insert_knot(ParamAxis::V, cut, 2).unwrap();
+        let n = net.points().rows().next().unwrap().len();
+        let mut k = 0;
+        let points = net.points().map(|p| {
+            k += 1;
+            let p = Point3::from(*p);
+            let beside = k % n == n - 1;
+            (if beside { p + lean(p - pole) } else { p }).to_array()
+        });
+        let (u, v) = (net.knot_vector(ParamAxis::U), net.knot_vector(ParamAxis::V));
+        let net = NurbsSurface::new(u.clone(), v.clone(), points, net.weights().cloned()).unwrap();
+        (net, pole, over)
+    }
+
+    /// Whether the net is proved a ball's, and whether a round of radius 1 beside the wall `x = 0`
+    /// takes its pole.
+    fn asked(net: &NurbsSurface<3>, pole: Point3, over: &Extent2d) -> (bool, bool) {
+        let wall = Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap(),
+        ));
+        let touch = touch_beside(net, pole, 1.0, ZONE);
+        let s = Surface::Nurbs(net.clone().into());
+        (
+            is_ball(&s, over, ZONE),
+            touch.is_some_and(|t| t.reaches(&wall, pole, 1.0, ZONE)),
+        )
+    }
+
+    /// t2's 1294V: the pole 0.99998 from a wall, a round of radius 1, the zone 1e-5. Along the ball's
+    /// radius the round's centre stands 0.99998 from the wall, inside the band by the zone. A net
+    /// turned by 3e-5 beside its pole is as much a ball within the zone, and its round's centre
+    /// stands at 1.00001 on one side: the band does not take the pole. So with normals 3e-5 off
+    /// all round, whose middle is the radius. An upright net's pole is taken 1e-5 farther in, by
+    /// what its own normals turn over the line they are read on.
+    #[test]
+    fn a_net_leaning_beside_its_pole_is_asked_by_its_own_normals() {
+        let (net, pole, over) = ball(0.99997, |_| Vec3::ZERO);
+        assert_eq!(asked(&net, pole, &over), (true, true), "upright");
+        let straight = touch_beside(&net, pole, 1.0, ZONE).unwrap();
+        assert!(straight.off < 2e-5, "{straight:?}");
+        let x = 0.99998;
+        for tilt in [3e-5, -3e-5] {
+            let (net, pole, over) = ball(x, |d| Vec3::Y.cross(d) * tilt);
+            assert_eq!(asked(&net, pole, &over), (true, false), "leaning {tilt}");
+            let t = touch_beside(&net, pole, 1.0, ZONE).unwrap();
+            assert!((t.out.x / t.out.z - tilt).abs() < 1e-6, "{t:?}");
+        }
+        for rise in [3e-5, -3e-5] {
+            let (net, pole, over) = ball(x, |d| Vec3::Z * (d.length() * rise));
+            assert_eq!(asked(&net, pole, &over), (true, false), "a cone of {rise}");
+            assert!(touch_beside(&net, pole, 1.0, ZONE).unwrap().off >= 2.9e-5);
+        }
+        // well inside the band the lean is paid for
+        let (net, pole, over) = ball(0.99, |d| Vec3::Y.cross(d) * 3e-5);
+        assert_eq!(asked(&net, pole, &over), (true, true), "leaning, inside");
+        // and a pole elsewhere is not the net's
+        assert!(touch_beside(&net, pole + Vec3::X, 1.0, ZONE).is_none());
+    }
 }
