@@ -435,6 +435,8 @@ scx spindles valleys_opposite
 scx spindles valleys_opposite_nurbs
 scx spline_plate arch_curvature_nurbs
 scx spline_plate s_curvature_nurbs
+scx step_edge_pocket one_span
+scx step_edge_pocket one_span_nurbs
 scx tapered_stadium fillet1_raised_1e_3_nurbs
 scx tapered_stadium pieces
 scx three_cylinders one_linear_02_01

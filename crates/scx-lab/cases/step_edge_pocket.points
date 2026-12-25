@@ -1,0 +1,37 @@
+points 1
+pin d917cbe37f
+
+point one_span
+  note One span rounded 1.0 past the pocket's 0.3: it ends on the wall and, beside the pocket, in a flat through its axis (D161). Truth: the body's 3308.951751 and the case script's integral, 2.050826, by the midpoint rule on 400000 steps in sqrt(u). The pin ends square at the pick's end, 1.967757.
+  row PF7443
+  mode sample
+  param a 1.3
+  param blend round
+  param d 1.0
+  param feature pocket
+  param high 1.0
+  param lean 90.0
+  param nurbs off
+  param off 1.25
+  param r 1.0
+  param spans one
+  pin {"area":1673.3938560881086,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":3310.9195079917404}
+  expect truth 3311.002577 tol 0.0001 bug blend-of-one-piece-beside-an-opening-ends-square
+
+point one_span_nurbs
+  note NURBS twin of one_span: One span rounded 1.0 past the pocket's 0.3: it ends on the wall and, beside the pocket, in a flat through its axis (D161). Truth: the body's 3308.951751 and the case script's integral, 2.050826, by the midpoint rule on 400000 steps in sqrt(u). The pin ends square at the pick's end, 1.967757.
+  mode sample
+  param a 1.3
+  param blend round
+  param d 1.0
+  param feature pocket
+  param high 1.0
+  param lean 90.0
+  param nurbs on
+  param off 1.25
+  param r 1.0
+  param spans one
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+  twin pin blend-of-one-piece-beside-an-opening-ends-square verdict right=undecided
+  equivalence required The same solid in either form.
