@@ -127,3 +127,12 @@ budget and stop token. The result is an open, C1 biquadratic surface.
 Read [the proof and limits](../../docs/research/114-graph-quilt.md).
 Run `cargo run -p scx-hybrid --example quilt_step -- saddle.step` to
 write a checked STEP example to a new file.
+
+For a closed part, `Quilt::panels_to` takes an explicit plane on the
+material side and returns six outward-oriented patches. Stitch and check
+them at document resolution. Run
+`cargo run -p scx-hybrid --example quilt_solid -- saddle-solid.step`
+to build the saddle over z = 0, reopen the STEP solid and query it as a
+signed-distance field. Check the exported coefficients and volume with
+`python crates/scx-hybrid/examples/verify_solid.py saddle-solid.step`.
+Add `--gmsh` to check the imported topology and mesh independently.

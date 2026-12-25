@@ -70,10 +70,71 @@ controls and all 324 coefficient differences. Their maximum magnitude was
 0.000265121459961 mm. This covers the underlying spline in the file.
 It does not bound error introduced by a reader or a mesher.
 
+## Closing a graph to a plane
+
+`Quilt::panels_to` adds an explicit boundary condition. Choose a horizontal
+plane strictly below all source brackets and control heights for an upward
+graph, strictly above them for a downward graph. The bracket extrema cover
+the source by the cell proof above. The convex hull property covers every
+spline span. This test is sufficient and can conservatively refuse.
+
+Parametrize the enclosed region by (x, y, t) on the footprint times [0, 1].
+The height at each point is the linear interpolation from plane to graph.
+Strict separation gives a continuous inverse by dividing the height above
+the plane by the signed gap. Thus the region is a closed ball. At equal
+parameters the height difference between source and fitted regions is at
+most the graph bound, including the walls and base. This comparison uses
+the same deliberate closure for each graph. It says nothing about the
+original field outside its sampled box.
+
+Clamping makes the four outer rows the exact graph boundary curves.
+Project the full control net to the plane and use linear interpolation
+between each projected row and its original for the walls. Swap UV axes
+where needed to orient the shell outward. Every seam then has identical
+degree, knots and control positions in the two patches and opposite
+traversal. Tests check all twelve pairs, both material directions and a
+nonuniform cubic example. The cap is C1 internally. Its perimeter can be
+sharp.
+
+### Reproduce the solid and the return to an implicit
+
+```sh
+cargo run -p scx-hybrid --example quilt_solid -- saddle-solid.step
+python crates/scx-hybrid/examples/verify_solid.py saddle-solid.step --gmsh
+```
+
+Use a new output path. Omit `--gmsh` for standard-library Python only.
+The example builds six sheets, requires twelve stitch joins without splits
+or unresolved edges, checks a manifold solid and repeats the checks after
+STEP import. The reopened body becomes a revisioned signed-distance field.
+Five probes check both sides, including the curved face. For (1.5,1.5,z)
+the nearest interior saddle point has equal x and y here. Subtracting the
+stationarity equations gives (x−y)(1+z−xy)=0. The other branch has a
+vertical gap of 1 mm, worse than the 0.2 mm vertical candidate. The common
+coordinate solves t³+(1−z)t=1.5. The probes compare Euclidean distances
+with that solution. They do not equate field residual and distance.
+
+**Measured on the exported saddle.** The unit footprint and the 0.000266 mm
+graph bound limit the volume change from the analytic 2.25 mm³ to
+0.000266 mm³. The native contract's mass intervals are much wider and
+only check consistency. A separate calculation on the STEP decimal
+coefficients gives 2.25003316170639 mm³ rounded. Integrate each tensor
+basis against dx and dy separately. On each span a quadratic basis times
+the linear coordinate derivative is cubic, so Simpson's rule with rational
+arithmetic is exact. The checker verifies all six underlying control nets
+and knot vectors for this example. That calculation assumes the full
+patches, independent of how a reader interprets trim loops.
+
+Gmsh 5.0.0 independently imported one volume, six faces, twelve edges and
+eight vertices, with two faces per edge. It reported 2.2500325994148 mm³.
+The maximum vertical residual over 10,201 graph samples was 0.000193735 mm
+rounded up. A volume mesh had 4,946 tetrahedra with positive Jacobians.
+Sampling and meshing are exchange checks only. Counts can vary with mesher.
+
 ## Limits
 
-This is an open sheet. A closed solid would require chart selection, trim
-and seam correspondence, and a separate global topology check. The method
+General closed level sets still require chart selection, trim and seam
+correspondence, and a separate global topology check. The method
 can refuse a valid graph if monotonicity, strict cap signs, representable
 brackets or the requested tolerance cannot be established. A three-layer
 field with opposite cap signs is a regression case. Other tests exercise

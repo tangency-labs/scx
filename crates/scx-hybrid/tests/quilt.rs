@@ -155,6 +155,7 @@ fn unequal_spacing_on_a_cubic_graph() -> Result<(), Error> {
         .collect::<Vec<_>>();
     assert!(xs.windows(3).any(|p| p[1] - p[0] != p[2] - p[1]));
     let fit = quilt(&sheet, 2., &mut budget, &stop)?;
+    check_seams(&fit.panels_to(0., &mut budget, &stop)?);
     for i in 0..=8 * (nx - 1) {
         let uv = [i as f64 / 16., (ny - 1) as f64 / 4.];
         let [x, _, z] = fit
@@ -162,6 +163,65 @@ fn unequal_spacing_on_a_cubic_graph() -> Result<(), Error> {
             .point(uv, [Above; 2])
             .map_err(|_| Error::Unknown)?;
         assert!((z - x * x * x).abs() <= fit.bound());
+    }
+    Ok(())
+}
+
+fn check_seams(panels: &[scx_nurbs_surface::NurbsSurface<3>; 6]) {
+    use scx_nurbs_surface::ParamAxis::{U, V};
+    let mut borders = Vec::new();
+    for panel in panels {
+        let net = panel.points();
+        let (nu, nv) = (net.nrows(), net.ncols());
+        let u = |v| (0..nu).filter_map(|i| net.get(i, v)).collect::<Vec<_>>();
+        let v = |u| (0..nv).filter_map(|j| net.get(u, j)).collect::<Vec<_>>();
+        // Keep each curve in increasing parameter order, record traversal separately.
+        borders.extend([
+            (panel.knots(U), u(0), true),
+            (panel.knots(V), v(nu - 1), true),
+            (panel.knots(U), u(nv - 1), false),
+            (panel.knots(V), v(0), false),
+        ]);
+    }
+    for (knots, row, forward) in &borders {
+        let mates = borders
+            .iter()
+            .filter(|(k, r, f)| k == knots && r == row && f != forward);
+        assert_eq!(mates.count(), 1);
+    }
+}
+
+#[test]
+fn close_both_material_directions_only_with_separation() -> Result<(), Error> {
+    for (op, floor, wrong) in [(Sub(2, 3), 0., 5.), (Sub(3, 2), 5., 0.)] {
+        let f = graph(vec![X, Y, Z, Mul(0, 1), op])?;
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        let sheet = height_sheet(&f, DOMAIN, 0.16, 16384, &mut budget, &stop)?;
+        let fit = quilt(&sheet, 0.8, &mut budget, &stop)?;
+        let mut spent = Budget::unlimited();
+        let panels = fit.panels_to(floor, &mut spent, &stop)?;
+        check_seams(&panels);
+        assert_eq!(
+            panels[0].points().get(0, 1).map(|p| p[0] == 1.),
+            Some(fit.upward())
+        );
+        assert!(panels[1].points().points().iter().all(|p| p[2] == floor));
+        for rejected in [wrong, 2.5, if fit.upward() { 1. } else { 4. }] {
+            assert!(matches!(
+                fit.panels_to(rejected, &mut budget, &stop),
+                Err(Error::Unknown)
+            ));
+        }
+        assert!(matches!(
+            fit.panels_to(f64::NAN, &mut budget, &stop),
+            Err(Error::Invalid)
+        ));
+        let run = |limit| fit.panels_to(floor, &mut Budget::new(limit), &stop);
+        assert!(run(spent.used()).is_ok());
+        assert!(matches!(run(spent.used() - 1), Err(Error::Limit)));
+        stop.set();
+        assert!(matches!(run(u64::MAX), Err(Error::Cancelled)));
     }
     Ok(())
 }

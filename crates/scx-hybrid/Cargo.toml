@@ -18,6 +18,8 @@ scx-bodyq = { path = "../scx-bodyq" }
 scx-brep = { path = "../scx-brep" }
 
 [dev-dependencies]
+scx-stitch = { path = "../scx-stitch" }
+scx-check = { path = "../scx-check" }
 scx-step = { path = "../scx-step" }
 scx-p21 = { path = "../scx-p21" }
 scx-make = { path = "../scx-make" }

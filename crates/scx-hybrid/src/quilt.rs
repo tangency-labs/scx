@@ -2,6 +2,8 @@
 //! Turn an immutable certified height mesh into one tensor-product surface.
 //! Simple interior knots give a shared tangent across biquadratic spans.
 //! The quilt is C1 in both directions. No solid is inferred.
+mod panels;
+
 use scx_field::{Error, charge};
 use scx_field_mesh::sheet::Sheet;
 use scx_num::budget::{Budget, Stop};
@@ -14,6 +16,8 @@ pub struct Quilt {
     surface: NurbsSurface<3>,
     bound: f64,
     upward: bool,
+    // Includes the source brackets and all active control heights.
+    heights: [f64; 2],
 }
 
 impl Quilt {
@@ -125,6 +129,7 @@ pub fn quilt(
         }
     }
     let mut bound = 0_f64;
+    let mut heights = [f64::INFINITY, f64::NEG_INFINITY];
     // The two XY control sequences strictly increase and are independent.
     // The active control indices on span i/2 are i-1, i+1, i+3 in
     // the original grid, clamped at the endpoints. Their XY rectangle
@@ -144,6 +149,7 @@ pub fn quilt(
                     hi = hi.max(z).max(root.hi);
                 }
             }
+            heights = [heights[0].min(lo), heights[1].max(hi)];
             bound = bound.max((hi - lo).next_up());
             if bound > allowance {
                 return Err(Error::Unknown);
@@ -171,5 +177,6 @@ pub fn quilt(
         surface,
         bound,
         upward: sheet.upward(),
+        heights,
     })
 }
