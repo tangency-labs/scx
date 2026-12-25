@@ -727,6 +727,51 @@ fn patches_of_one_periodic_net_share_the_rectangle_a_turn_over() {
     );
 }
 
+/// Row `PF5973`: a face that runs round past its net's seam has a box wider than a turn, and two
+/// such patches of one net are still one surface: each turn they share is a piece, the same point
+/// on both at every corner, and together the pieces cover both boxes.
+#[test]
+fn patches_of_one_net_wider_than_its_turn_share_every_turn() {
+    let (c, _) = cylinder();
+    let whole = Extent2d::from_bounds(0.0, -2.0, TAU, 2.0).unwrap();
+    let net = c.to_nurbs(&whole).unwrap();
+    let net = net.with_period(scx_nurbs_surface::ParamAxis::U).unwrap();
+    let s = Surface::Nurbs(Arc::new(net));
+    let ae = Extent2d::from_bounds(-0.5, -1.0, TAU + 0.5, 1.0).unwrap();
+    // as wide, alike and a turn over, and a patch of a part of the turn
+    for (b0, b1) in [
+        (-0.5, TAU + 0.5),
+        (TAU - 0.5, 2.0 * TAU + 0.5),
+        (-0.25, 0.25),
+    ] {
+        let be = Extent2d::from_bounds(b0, -1.0, b1, 1.0).unwrap();
+        for (x, y) in [(&ae, &be), (&be, &ae)] {
+            let found = intersect(&s, x, &s, y, acc(), res());
+            let Closed::Solved(Intersection::Coincident(pieces)) = found else {
+                panic!("not coincident over {x:?} and {y:?}");
+            };
+            let mut reached = [f64::INFINITY, f64::NEG_INFINITY];
+            for p in &pieces {
+                assert!(p.on_a.iter().all(|&q| x.contains_point(q, 1e-12)));
+                assert!(p.on_b.iter().all(|&q| y.contains_point(q, 1e-12)));
+                for (&q, &r) in p.on_a.iter().zip(&p.on_b) {
+                    assert!((s.point(q) - s.point(r)).length() < 1e-12, "{q:?} {r:?}");
+                    reached = [reached[0].min(q.x), reached[1].max(q.x)];
+                }
+            }
+            // `x` is covered but for what lies on no turn of `y`
+            let part = y.size().x < TAU && x.size().x > TAU;
+            let want = if part {
+                [-0.25, TAU + 0.25]
+            } else {
+                [x.min().x, x.max().x]
+            };
+            assert!((reached[0] - want[0]).abs() < 1e-12, "{reached:?} {want:?}");
+            assert!((reached[1] - want[1]).abs() < 1e-12, "{reached:?} {want:?}");
+        }
+    }
+}
+
 /// A shared piece has width only where its centroid stands off every side's chord by more
 /// than half the reach (PF1516): a point, and a sliver within the reach of a line, are
 /// touches; a square much wider than the reach is a region.
