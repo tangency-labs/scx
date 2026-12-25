@@ -25,7 +25,7 @@
 
 use std::collections::BTreeSet;
 
-use scx_blend::{BlendAsk, CornerEvent, InsertError, SetbackWhy, Size, TurnKind, blend};
+use scx_blend::{BlendAsk, InsertError, PlanError, Size, TraceError, blend};
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, decided, sampled_warnings};
@@ -38,7 +38,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{RailError, Section};
 use scx_testkit::bodies::made;
 
 /// How near the pin's volume, in mm^3: a regression tolerance, about ten times the difference
@@ -155,13 +155,16 @@ fn the_twin_of_tangent_walls_rounds_from_its_tangent_points() {
     );
 }
 
-/// Row `PF6405`'s reproducer: the same twin, ask and settings under Prove, which has no traced
-/// start at a tangent end, so a corner is read as a turn and refused where Sample builds. The
-/// refusal is at a tangent point, between the two walls `a` and `b`, the only two faces of
-/// every link asked. That one refusal is accepted until the row lands, and a clean solid at
-/// the pin's volume, for when it does.
+/// The same twin, ask and settings under Prove, which builds no body. Both walls have a knot line
+/// at the top of each half ellipse, `(+-1, 0, 1)`: a proved rail crosses one line at a station by a
+/// joint, so the run is refused there by name (row `PF6964`). A clean solid at the pin's volume is
+/// accepted for when two lines are crossed at one station.
+///
+/// Row `PF6405` is what comes next and stays owed: Prove has no traced start at a tangent end,
+/// so a corner at a tangent point is read as a turn and refused (`ViaSetback`), where Sample
+/// builds. The rail stops before that corner is reached.
 #[test]
-fn the_twin_under_prove_is_refused_only_at_a_tangent_point() {
+fn the_twin_under_prove_is_refused_where_both_walls_have_a_knot_line() {
     let twin = nurbs_twin(&joined(), &[]).unwrap().body;
     let edges = joint(&twin);
     let walls =
@@ -175,14 +178,24 @@ fn the_twin_under_prove_is_refused_only_at_a_tangent_point() {
         section: Section::Circle,
     };
     match within(Proofs::Prove, |cx| blend(&twin, &[ask], cx)) {
-        Err(InsertError::ViaSetback {
-            vertex,
-            event: CornerEvent::Turn(TurnKind::Mitre),
-            why: SetbackWhy::NotPlanar,
-        }) => {
-            let at = twin.vertex(vertex).unwrap().point();
-            let off = [1.0, -1.0].map(|y| at.distance(Point3::new(0.0, y, 0.0)));
-            assert!(off.iter().any(|&d| d <= 1e-12), "{at:?}");
+        Err(InsertError::Plan(PlanError::Trace {
+            cause:
+                TraceError::Rail {
+                    edge,
+                    cause: RailError::KnotLine { t },
+                },
+            ..
+        })) => {
+            // the half ellipses' middle: a quarter of a net's turn from the tangent points
+            let shape = twin.edge(edge).unwrap().shape().clone();
+            let EdgeShape::Curve { curve, .. } = &shape else {
+                panic!("{shape:?}");
+            };
+            for t in t {
+                let at = curve.point(t);
+                let off = [1.0, -1.0].map(|x| at.distance(Point3::new(x, 0.0, 1.0)));
+                assert!(off.iter().any(|&d| d <= 1e-9), "{at:?}");
+            }
         }
         Err(e) => panic!("{e:?}"),
         Ok(built) => {

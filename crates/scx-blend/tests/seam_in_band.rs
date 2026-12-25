@@ -164,34 +164,39 @@ fn blended_in(proofs: Proofs, b: &Brep, asks: &[BlendAsk], what: &str) -> (f64, 
             .unwrap_or_else(|e| panic!("{what}: {e:?}"))
             .done
             .body;
-        let report = scx_check::check(&out, cx, Scope::Full).unwrap();
-        assert!(report.list.is_empty(), "{what}: {:?}", report.list);
-        assert!(
-            report.undecided.is_empty(),
-            "{what}: {:?}",
-            report.undecided
-        );
-        let acc = RelAccuracy::new(1e-10).unwrap();
-        let v = volume(
-            &out,
-            acc,
-            &mut Scratch::new(),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap()
-        .value;
-        let a = area(
-            &out,
-            acc,
-            &mut Scratch::new(),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap()
-        .value;
-        (v, a)
+        measured(&out, cx, what)
     })
+}
+
+/// The volume and area of `out`, checked Full clean.
+fn measured(out: &Brep, cx: &mut Cx<'_>, what: &str) -> (f64, f64) {
+    let report = scx_check::check(out, cx, Scope::Full).unwrap();
+    assert!(report.list.is_empty(), "{what}: {:?}", report.list);
+    assert!(
+        report.undecided.is_empty(),
+        "{what}: {:?}",
+        report.undecided
+    );
+    let acc = RelAccuracy::new(1e-10).unwrap();
+    let v = volume(
+        out,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let a = area(
+        out,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    (v, a)
 }
 
 fn round(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
@@ -253,6 +258,37 @@ fn a_seam_in_the_band_is_no_feature() {
             "seam {seam}: volume {v} against {v0}"
         );
         assert!((a - a0).abs() < 1e-5, "seam {seam}: area {a} against {a0}");
+    }
+}
+
+/// The post on its NURBS image, its geometry not promoted: the wall is a closed net, whose
+/// seam the round does not turn (row PF6147). With the seam in the band (100 and 260 degrees)
+/// the rail crosses it, and the seam is cut across the hole the band leaves
+/// (`scx_brep::seam::cut_across_holes`): the body is the analytic post's, as with the seam at
+/// 180 degrees, where nothing crosses it.
+#[test]
+fn a_closed_net_s_seam_in_the_band_is_no_feature() {
+    let run = |proofs: Proofs, seam: f64| {
+        let b = scx_bodyq::nurbs_twin(&cut_post(seam), &[]).unwrap().body;
+        let edges = cut_edges(&b);
+        assert_eq!(edges.len(), 2, "seam {seam}: the cut's edges");
+        let doc = Document::default();
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_with(&b, &[round(edges, 2.0)], &BlendOptions::default(), &mut cx)
+    };
+    let (v0, a0) = rounded(180.0);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for seam in [180.0_f64, 100.0, 260.0] {
+            let what = format!("{proofs:?} seam {seam}");
+            let done = run(proofs, seam).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let (v, a) = in_mode(proofs, |cx| measured(&done.done.body, cx, &what));
+            assert!((v - v0).abs() < 1e-5, "{what}: volume {v} against {v0}");
+            assert!((a - a0).abs() < 1e-4, "{what}: area {a} against {a0}");
+        }
     }
 }
 
