@@ -61,6 +61,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::Boundary;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Aim, Closed, GapError, Short, Surface, curve_surface_gap};
 
@@ -3163,6 +3164,25 @@ fn period_seams(s: &Surface, p: Point2) -> [bool; 2] {
     [on(&d.u, p.x), on(&d.v, p.y)]
 }
 
+/// Whether `s` is closed as a ball is, its seam running from one pole to the other: a sphere, or
+/// a net that records its period along one parameter and is one point at both ends of the other.
+/// A net that records no period keeps its seam by [`on_seam`].
+fn pole_to_pole(s: &Surface) -> bool {
+    let d = s.domain();
+    match s {
+        Surface::Sphere(_) => true,
+        Surface::Nurbs(_) => [
+            (d.u, [Boundary::VMin, Boundary::VMax]),
+            (d.v, [Boundary::UMin, Boundary::UMax]),
+        ]
+        .into_iter()
+        .any(|(round, ends)| {
+            round.period().is_some() && ends.into_iter().all(|side| s.collapsed_side(side))
+        }),
+        _ => false,
+    }
+}
+
 /// A use, by (face, loop, position).
 type At = (FaceId, usize, usize);
 
@@ -3536,11 +3556,12 @@ fn spliced(
     let net = seams == Seams::KeptOnNet;
     let seams = seams != Seams::Joined;
     let mut seam_kept = false;
-    // On a sphere only: a cylinder's or cone's seam runs on along its ruling ([`run_on`]),
-    // and elsewhere the pieces between group faces go as before.
-    let through = match (cut, &surface) {
-        (None, Surface::Sphere(_)) => seam_through(m, &by_edge, &members, slits, &record),
-        _ => BTreeSet::new(),
+    // On a ball only ([`pole_to_pole`]): a cylinder's or cone's seam runs on along its ruling
+    // ([`run_on`]), and elsewhere the pieces between group faces go as before.
+    let through = if cut.is_none() && pole_to_pole(&surface) {
+        seam_through(m, &by_edge, &members, slits, &record)
+    } else {
+        BTreeSet::new()
     };
     // The edges inside: both uses in the group, on two faces, at one place.
     let mut twin: BTreeMap<At, At> = BTreeMap::new();
@@ -3928,7 +3949,7 @@ fn outer_to_front<T>(loops: &[T], outer: impl Fn(&T) -> Option<bool>) -> Option<
 /// at both places, so the merged face's seam runs whole from its boundary or pole to its
 /// boundary, as the pin completes a merged face's seam (`complete_merged_face_seam`).
 /// A piece continues a seam of its own period only (its uses apart along the same
-/// parameter). Asked for a sphere's group only: on cylinders and tori it kept pieces the
+/// parameter). Asked for a ball's group only ([`pole_to_pole`]): on cylinders and tori it kept pieces the
 /// pin's merged faces do not have (coaxial sweeps refused non-manifold, the peg's blends).
 /// Decided from the group's uses before its walk; a pole ends a seam and joins none.
 fn seam_through(
@@ -4026,7 +4047,7 @@ fn seam_through(
         }
     }
     let mut through = BTreeSet::new();
-    let mut read: BTreeMap<EdgeId, (Option<bool>, bool)> = BTreeMap::new();
+    let mut read: BTreeMap<EdgeId, Option<bool>> = BTreeMap::new();
     loop {
         let before = through.len();
         for &(e, vs, p, q) in &across {
@@ -4039,12 +4060,10 @@ fn seam_through(
             }
             // Where the two faces place the piece at one side of the seam, a period of one face's
             // chart from the other's (PF8328), its uses are not apart: it lies on the surface's own
-            // seam line all the same. Such a piece is kept only where the seam would end inside the
-            // merged face without it; run on from the boundary it would be a slit there.
-            let (along, beside) = *read.entry(e).or_insert_with(|| {
-                let along = apart(p, q);
-                (along.or_else(|| on_line(p)), along.is_none())
-            });
+            // seam line all the same.
+            let along = *read
+                .entry(e)
+                .or_insert_with(|| apart(p, q).or_else(|| on_line(p)));
             let Some(along) = along else {
                 continue;
             };
@@ -4054,9 +4073,15 @@ fn seam_through(
             if !iso(p, along) {
                 continue;
             }
+            // Kept only where the seam would end inside the merged face without it: run on from
+            // the boundary to the boundary it would be a slit there, however the two faces' charts
+            // place it.
+            let beside = apart(p, q).is_none();
+            let slit =
+                |v| bounded.contains(&v) && (beside || vs.iter().all(|w| bounded.contains(w)));
             if vs
                 .iter()
-                .any(|&v| seam_at.contains(&(v, along)) && !(beside && bounded.contains(&v)))
+                .any(|&v| seam_at.contains(&(v, along)) && !slit(v))
             {
                 through.insert(e);
                 seam_at.extend(

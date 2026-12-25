@@ -91,7 +91,11 @@ fn vol(b: &Brep) -> f64 {
 fn joins(i: usize, proofs: Proofs) -> Vec<(String, Brep, Brep)> {
     let (turns, [p, q], _) = TURNS[i];
     let (a, b) = (cut_ball(turns, p, proofs), cut_ball([0.0; 3], q, proofs));
-    let twin = |x: &Brep| scx_bodyq::nurbs_twin(x, &[]).unwrap().body;
+    let twin = |x: &Brep| {
+        let twin = scx_bodyq::nurbs_twin(x, &[]).unwrap();
+        assert!(twin.kept.is_empty(), "turn {i}: {:?}", twin.kept);
+        twin.body
+    };
     let (na, nb) = (twin(&a), twin(&b));
     let sides = [("a", &a), ("net a", &na)];
     let others = [("b", &b), ("net b", &nb)];
