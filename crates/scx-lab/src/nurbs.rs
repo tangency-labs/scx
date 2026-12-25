@@ -6,7 +6,8 @@
 //!
 //! Each kernel converts with its own existing conversion; the lab adds none:
 //! - scx: [`scx_bodyq::nurbs_twin`], each analytic or procedural face's surface rewritten as
-//!   its exact NURBS image over the face's uv box, ids kept. It rewrites surfaces only: the
+//!   its exact NURBS image over the face's uv box, a face a turn or more long over one whole
+//!   turn with its period recorded, ids kept. It rewrites surfaces only: the
 //!   edge curves stay in their own form (lines, circles), counted in
 //!   [`Converted::curves_left`]. A face it keeps (a sweep with no exact net, no bounded uv
 //!   box) is listed in [`Converted::inexact`] with why.
