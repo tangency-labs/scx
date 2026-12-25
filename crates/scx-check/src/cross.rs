@@ -816,6 +816,7 @@ mod corner;
 mod crease_end;
 mod cusp;
 mod fan;
+mod fitted;
 mod narrow;
 mod necked;
 mod opposite;
@@ -6075,7 +6076,8 @@ impl Follow<'_> {
     }
 
     /// The piece from `(ta, sa)` to `(tb, sb)`, `s` linear over it: cut at `on`'s knots,
-    /// bounded, and halved while its bound is above `tol`; what stays above it is a run.
+    /// bounded (also trying a quadratic correspondence), and halved while its bound is above
+    /// `tol`; what stays above it is a run.
     ///
     /// The pieces wait on a stack, each with its halving depth, the left one on top, so the
     /// runs are met (and [`join`]ed) in order of `t`. Neither the knot cuts (one per knot of
@@ -6133,8 +6135,13 @@ impl Follow<'_> {
                     continue;
                 }
             }
-            let bound =
-                self.gap(ta, sa).max(self.gap(tb, sb)) + self.bend((ta, sa), (tb, sb), sigma);
+            let ends = self.gap(ta, sa).max(self.gap(tb, sb));
+            if ends <= self.tol
+                && fitted::bound(self.c, self.on, (ta, sa), (tb, sb)).is_some_and(|u| u <= self.tol)
+            {
+                continue;
+            }
+            let bound = ends + self.bend((ta, sa), (tb, sb), sigma);
             if matches!(
                 bound.partial_cmp(&self.tol),
                 Some(Ordering::Less | Ordering::Equal)
