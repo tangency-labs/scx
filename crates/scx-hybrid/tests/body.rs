@@ -432,3 +432,24 @@ fn drill_a_fitted_scalar_field_with_an_analytic_tool() -> Result<(), BodyError> 
     );
     Ok(())
 }
+
+#[test]
+fn distant_box_corner_rounding_must_fit_the_document() -> Result<(), BodyError> {
+    let doc = Document::default();
+    let x = 1e12;
+    assert!(x * f64::EPSILON > 4. * doc.resolution().zone().mm());
+    let shape = leaf(Node::Box {
+        center: [x, 0., 0.],
+        half: [0.3, 1., 1.],
+    })?;
+    assert!(matches!(
+        shape.native_body(
+            &Registry::new(),
+            &doc,
+            &mut Budget::unlimited(),
+            &Stop::new()
+        ),
+        Err(BodyError::Field(Error::Invalid))
+    ));
+    Ok(())
+}

@@ -226,28 +226,43 @@ fn marked_with(
     } else {
         None
     };
-    let done = match rejoined {
+    let mut done = match rejoined {
         // a step's operands are the body built so far and a part of `a` or `b`, as numbered
         // by the step: not the caller's (t2 1218zzHC)
         Some(done) => done.map_err(|e| failed(e, Named::Steps))?,
         None => combine_with(a, b, &Rule::of(op), across, cx).map_err(operands)?,
     };
-    if done.body.faces().next().is_none() {
-        cx.own_budget(|budget, cx| {
-            refute_empty(
-                a,
-                b,
-                op,
-                opened_whole(&done),
-                cx.settings.proofs,
-                budget,
-                cx.stop,
-            )
-        })
-        .inspect_err(|_| cx.scratch.note_unreported(done.report.work))
-        .map_err(operands)?;
-    }
+    check_empty(a, b, op, &mut done, cx).map_err(operands)?;
     Ok(done)
+}
+
+// The witness check is a separate step. On failure the scratch carries
+// both spends. On success the caller charges only the final report.
+fn check_empty(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    done: &mut Done<NoItems>,
+    cx: &mut Cx<'_>,
+) -> Result<(), BooleanError> {
+    if done.body.faces().next().is_none() {
+        let spent = cx
+            .own_budget(|budget, cx| {
+                refute_empty(
+                    a,
+                    b,
+                    op,
+                    opened_whole(done),
+                    cx.settings.proofs,
+                    budget,
+                    cx.stop,
+                )?;
+                Ok::<_, BooleanError>(budget.used())
+            })
+            .inspect_err(|_| cx.scratch.note_unreported(done.report.work))?;
+        done.report.work = done.report.work.saturating_add(spent);
+    }
+    Ok(())
 }
 
 /// [`boolean`] with the result's crossing proof (research 101): the face pairs of the result
@@ -293,19 +308,9 @@ pub(crate) fn proved_with(
         return Ok((done, proof));
     }
     let rule = Rule::of(op);
-    let (done, proof) = crate::merge::merge_for(&[a, b], crate::mouth::Pinch::of(&rule), cx)?
+    let (mut done, proof) = crate::merge::merge_for(&[a, b], crate::mouth::Pinch::of(&rule), cx)?
         .into_select_proved(&rule, MergeFaces::KeepOperandEdges, inherit, cx)?;
-    if done.body.faces().next().is_none() {
-        refute_empty(
-            a,
-            b,
-            op,
-            opened_whole(&done),
-            cx.settings.proofs,
-            &mut cx.budget(),
-            cx.stop,
-        )?;
-    }
+    check_empty(a, b, op, &mut done, cx)?;
     Ok((done, proof))
 }
 
