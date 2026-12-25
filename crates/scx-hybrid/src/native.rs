@@ -209,6 +209,19 @@ impl BrepSolid {
                 for _ in face.uses() {
                     scx_field::charge(budget, stop, 1)?;
                 }
+                // All rim edges have already been compared. The polynomial
+                // control hull can exclude a closer interior point even
+                // when inversion lands inside the trim coincidence band.
+                // Rational data may store separately rounded wP and P.
+                if let scx_surface::Surface::Nurbs(n) = face.surface()
+                    && n.weights().is_none()
+                    && face
+                        .uv_cover()
+                        .is_some_and(|uv| uv.is_contained_by(&n.domain(), 0.))
+                    && support::control_hull(n.points().points(), p, hit.point, budget, stop)?
+                {
+                    continue;
+                }
                 let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
                 if exterior
                     && let Some(upper) = support::upper(p, hit, zone, rim)

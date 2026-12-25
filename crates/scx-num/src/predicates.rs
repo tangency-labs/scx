@@ -425,6 +425,26 @@ pub fn dot_sign(a: Point3, b: Point3, v: Vec3) -> Ordering {
     )
 }
 
+/// Exact sign of `(a - origin) · (b - origin)` for finite points. A right
+/// angle or a zero arm gives `Equal`, an acute angle gives `Greater`.
+/// Forming a rounded direction before calling [`dot_sign`] can lose the
+/// sign even when the dot product with that rounded vector is exact.
+#[must_use]
+pub fn angle_dot_sign(origin: Point3, a: Point3, b: Point3) -> Ordering {
+    let (x, dx) = two_sum(b.x, -origin.x);
+    let (y, dy) = two_sum(b.y, -origin.y);
+    let (z, dz) = two_sum(b.z, -origin.z);
+    if dx == 0. && dy == 0. && dz == 0. {
+        return dot_sign(origin, a, Vec3::new(x, y, z));
+    }
+    let term = |o, p, q| X::difference(p, o).mul(&X::difference(q, o));
+    sign(
+        &term(origin.x, a.x, b.x)
+            .add(&term(origin.y, a.y, b.y))
+            .add(&term(origin.z, a.z, b.z)),
+    )
+}
+
 /// Whether `(b - a) × v` is exactly zero: `b - a` parallel to `v` (or either zero). Exact:
 /// a component whose float value clears its rounding bound proves `false` at once; the
 /// rest are decided in the crate's expansions.
@@ -1004,6 +1024,33 @@ mod tests {
             d[0] * w[1] - d[1] * w[0],
         ];
         (dot.cmp(&0), cross == [0; 3])
+    }
+
+    #[test]
+    fn both_arms_of_an_angle_keep_their_subtraction_residuals() {
+        let mut rng = Rng::new(0xa461e);
+        for _ in 0..10_000 {
+            let (o, a, b) = (lattice(&mut rng), lattice(&mut rng), lattice(&mut rng));
+            let v = [0, 1, 2].map(|i| b[i] - o[i]);
+            assert_eq!(
+                angle_dot_sign(at(o), at(a), at(b)),
+                dot_cross_truth(o, a, v).0
+            );
+        }
+        let (o, a) = (q3(1., 0., 0.), q3(2., 1., 0.));
+        let tiny = f64::from_bits(1);
+        for t in [-tiny, 0., tiny] {
+            let b = q3(t, 1., 0.);
+            assert_eq!(dot_sign(o, a, b - o), Ordering::Equal);
+            assert_eq!(angle_dot_sign(o, a, b), sgn(t));
+            assert_eq!(angle_dot_sign(o, b, a), sgn(t));
+        }
+        let far = q3(-f64::MAX, 0., 0.);
+        assert_eq!(angle_dot_sign(o, o, far), Ordering::Equal);
+        assert_eq!(
+            angle_dot_sign(far, o, q3(f64::MAX, 0., 0.)),
+            Ordering::Greater
+        );
     }
 
     #[test]

@@ -564,3 +564,37 @@ fn a_far_conical_wall_cannot_hide_a_sphere_seam() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[test]
+fn a_wall_witness_excludes_an_adjacent_polynomial_cap() -> Result<(), Error> {
+    // At the wall of the saddle layer the inverted cap foot was classified
+    // Near. Its control hull is entirely beyond the plane x = 1.
+    let p = Point3::new(0.75, 1.5, 1.25);
+    let w = Point3::new(1., 1.5, 1.25);
+    let mut net = [[1., 1., 1.], [1., 2., 2.], [2., 1., 2.], [2., 2., 4.]];
+    let stop = Stop::new();
+    let run = |controls: &[[f64; 3]], limit| {
+        support::control_hull(controls, p, w, &mut Budget::new(limit), &stop)
+    };
+    assert!(run(&net, 4)?);
+    assert_eq!(run(&net, 3), Err(Error::Limit));
+    // A single control nearer by one representable step invalidates the proof.
+    net[3][0] = 1_f64.next_down();
+    assert!(!run(&net, 4)?);
+    assert!(!run(&[], 0)?);
+    stop.set();
+    assert_eq!(run(&net, 4), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn a_tilted_support_rejects_a_rounded_false_tie() -> Result<(), Error> {
+    let w = Point3::new(1., 0., 0.);
+    let stop = Stop::new();
+    let net = [[2., 1., 1.], [2., 1., 2.], [3., 1., 1.], [3., 1., 2.]];
+    let test = |p| support::control_hull(&net, p, w, &mut Budget::unlimited(), &stop);
+    assert!(test(Point3::new(0., 1., 0.))?);
+    assert!(!test(Point3::new(f64::from_bits(1), 1., 0.))?);
+    assert!(!test(w)?);
+    Ok(())
+}

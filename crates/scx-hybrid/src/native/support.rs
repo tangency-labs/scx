@@ -1,7 +1,30 @@
 // Written for solidcorex. Apache-2.0.
-//! Lower bound against a whole analytic support, independent of trims.
+//! Lower bounds against whole supporting surfaces, independent of trims.
 use scx_bodyq::{CylinderFace, Nearest, OutwardPlane};
 use scx_num::{interval::Ivl, vector3d::Point3};
+
+// Let w be the boundary witness already found and p the query. If every
+// control c satisfies (c - w) · (p - w) <= 0, so does every point of the
+// polynomial surface by convexity. The entire surface is then at least
+// |p - w| away. This comparison includes equality and needs no tolerance.
+pub(super) fn control_hull(
+    points: &[[f64; 3]],
+    p: Point3,
+    w: Point3,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, scx_field::Error> {
+    if points.is_empty() || p == w {
+        return Ok(false);
+    }
+    for &c in points {
+        scx_field::charge(budget, stop, 1)?;
+        if scx_num::predicates::angle_dot_sign(w, c.into(), p).is_gt() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
 fn offset(p: Point3, origin: Point3) -> [Ivl; 3] {
     let delta = |x, y| Ivl::from(x).sub_ulp(Ivl::from(y));

@@ -109,3 +109,52 @@ opening also returned 256 signed distances. Gmsh 5.0.0 gave the same signs
 and distances within 1e-15 mm for these 331 probes on the same STEP
 geometry. This observed agreement on one machine is not a tolerance
 guarantee for other models, readers or builds.
+
+## A witness on the supporting plane of a control hull
+
+The stationary test requires an exterior foot. A different, sufficient
+condition also works when inversion puts the foot near a trim. Suppose
+the numerical search found the boundary witness w for query p and has
+compared the rim candidates. For a polynomial spline, test every control
+point c against the plane through w normal to p − w. Require
+(c − w) · (p − w) ≤ 0. On the natural parameter domain the basis functions
+are nonnegative and sum to one. The inequality therefore holds for every
+point s on the surface, including any retained interior minimum. Expanding
+|s − p|² gives |w − p|² + |s − w|² − 2(s − w) · (p − w) ≥ |w − p|².
+This does not prove uniqueness or improve the accuracy of the witness.
+
+`scx_num::predicates::angle_dot_sign` tests this sign on the stored
+coordinates. If p − w forms exactly, the existing vector predicate
+suffices. Otherwise both differences enter expansion arithmetic.
+For w = (1, 0, 0), c = (2, 1, 0), p = (t, 1, 0) the exact dot product
+is t. Taking t as the least positive subnormal and subtracting first
+in floating point gives a false tie. The regression checks both signs.
+
+The test requires a UV cover inside the domain and charges work for each
+control visited. It skips rational nets because the stored Cartesian
+points and weighted coordinates may be rounded separately. Failure of
+this test leaves the previous distance checks in place.
+
+## Through-opening experiment
+
+**Measured across drafts.** The two caps from #513 are z = xy and
+z = xy − 0.75 mm on [1, 2]². Reopen the STEP layer and use the #504
+`step_field` example to subtract a sphere of radius 0.24 mm centred at
+(1.5, 1.5, 1.875) mm. Both curved faces are trimmed by the cut. The
+reopened solid has seven faces and the centre changes from material to
+void. A separate Gmsh 5.0.0 import gave 0.750029883 and 0.700699078 mm³
+before and after, rounded. The two boundary triangulations were each
+connected, had opposite directed incidences, one cycle per vertex link
+and Euler characteristics 2 and 0 respectively. All 21,152 and 20,753
+tetrahedra respectively had positive minimum Jacobian determinant.
+These are exchange and mesh observations, not a general Boolean proof.
+
+The wall query (0.75, 1.5, 1.25) has the numerical witness
+(1, 1.5, 1.25). One supporting spline foot is near the trim. Both files
+previously returned an undecided signed distance there. The control hull
+test resolves both to +0.25 mm. For each solid, probe this wall, the cut
+centre and 256 Halton points (bases 2, 3, 5 from index 1) in
+[1.2, 1.8]² × [1.575, 2.175] mm. All 516 signed distances agreed with
+independent OCC membership and minimum distance over the exchanged
+faces to within 1e-15 mm in this run. The previous 331 signed values
+were unchanged. The other drafts supply these experimental inputs only.
