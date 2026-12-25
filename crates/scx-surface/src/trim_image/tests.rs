@@ -573,7 +573,8 @@ fn a_trim_past_the_turn_of_a_net_that_repeats_clears_as_on_it() {
     let open = Surface::Nurbs(Arc::new(open));
     for turns in [-2.0, -1.0, 0.0, 1.0, 3.0] {
         // within a turn, and over the seam at its end
-        for (from, to) in [(3.0, 50.0), (50.0, turn + 9.0)] {
+        // (the last: over it by more than the knots' rounding, less than a parameter's step can part)
+        for (from, to) in [(3.0, 50.0), (50.0, turn + 9.0), (50.0, turn + 1e-11)] {
             let at = |u: f64| [u + turns * turn, 7.0];
             let trim = bezier(&[at(from), at(to)]);
             let what = format!("{turns} turns, {from} to {to}");

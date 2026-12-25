@@ -54,7 +54,7 @@
 //! On a net that repeats along an axis ([`NurbsSurface::with_period`]) a piece past the domain
 //! is moved back by whole periods, in rounded intervals: the surface there is the same one, and
 //! a trim that runs on over the seam is the trim of one turn after another. A piece that holds
-//! the seam is halved until its range passes the knots by rounding only.
+//! the seam is to clear on the last surface piece of the one turn and the first of the next.
 //!
 //! **Rounding.** Every coefficient is computed in rounded interval arithmetic ([`Ivl`]): the
 //! net and a polynomial trim's control points enter exactly, the basis derivatives are
@@ -658,30 +658,23 @@ fn piece_clears(
     let Some((ur, vr)) = piece_range(trim, span_t, (range(&cu), range(&cv))) else {
         return Some(false);
     };
-    // On its own turn of a net that repeats: the same points, moved in `u` or `v` alone.
-    let [du, dv] = [(ParamAxis::U, ur), (ParamAxis::V, vr)].map(|(a, x)| turns_off(net, a, x));
-    let (ur, vr) = (ur - du, vr - dv);
-    for (c, by) in [(&mut cu, du), (&mut cv, dv)] {
-        if let Some(c0) = c.first_mut() {
-            *c0 = *c0 - by;
-        }
-    }
-    let us = spans_met(
-        net.knots(ParamAxis::U),
-        net.knot_vector(ParamAxis::U).degree(),
-        ur,
-    )?;
-    let vs = spans_met(
-        net.knots(ParamAxis::V),
-        net.knot_vector(ParamAxis::V).degree(),
-        vr,
-    )?;
+    let us = pieces_met(net, ParamAxis::U, ur)?;
+    let vs = pieces_met(net, ParamAxis::V, vr)?;
     if us.len() * vs.len() > MAX_PATCHES {
         return Some(false);
     }
-    for &ku in &us {
-        for &kv in &vs {
-            if !patch_clears(net, [ku, kv], [&cu, &cv], [ur, vr], bound, h) {
+    // the trim moved by whole periods alone: the same points
+    let moved = |c: &Poly, by: Ivl| {
+        let mut c = c.clone();
+        if let Some(c0) = c.first_mut() {
+            *c0 = *c0 - by;
+        }
+        c
+    };
+    for &(ku, du) in &us {
+        for &(kv, dv) in &vs {
+            let (cu, cv) = (moved(&cu, du), moved(&cv, dv));
+            if !patch_clears(net, [ku, kv], [&cu, &cv], [ur - du, vr - dv], bound, h) {
                 return Some(false);
             }
         }
@@ -710,6 +703,39 @@ fn piece_range(trim: &NurbsCurve<2>, k: usize, taylor: (Ivl, Ivl)) -> Option<(Iv
         (lo <= hi).then_some(Ivl::new(lo, hi))
     };
     Some((shared(taylor.0, hu)?, shared(taylor.1, hv)?))
+}
+
+/// The polynomial pieces of `net` along `axis` that `x` meets, each with the whole periods from the
+/// net's own turn to the one it is met on ([`spans_met`], 0 where the net does not repeat): a range
+/// that holds the seam meets the last piece of one turn and the first of the next. `None` as
+/// [`spans_met`], and where `x` meets more than two turns.
+fn pieces_met(net: &NurbsSurface<3>, axis: ParamAxis, x: Ivl) -> Option<Vec<(usize, Ivl)>> {
+    let vector = net.knot_vector(axis);
+    let met = |x: Ivl| spans_met(net.knots(axis), vector.degree(), x);
+    let Some(p) = net.period(axis) else {
+        return Some(met(x)?.into_iter().map(|k| (k, Ivl::from(0.0))).collect());
+    };
+    let (first, last) = (vector.domain().min(), vector.domain().max());
+    let turn = |t: f64| ((t - first) / p).floor();
+    let (from, to) = (turn(x.lo), turn(x.hi));
+    // (written to accept: a NaN fails)
+    let few = to - from <= 1.0;
+    if !few {
+        return None;
+    }
+    let mut out = Vec::new();
+    for j in if from == to {
+        vec![from]
+    } else {
+        vec![from, to]
+    } {
+        let by = Ivl::from(j) * Ivl::from(p);
+        let y = x - by;
+        // the part of the range on this turn: what is past it is met on the other
+        let on = Ivl::new(y.lo.clamp(first, last), y.hi.clamp(first, last));
+        out.extend(met(on)?.into_iter().map(|k| (k, by)));
+    }
+    Some(out)
 }
 
 /// The whole periods from the net's own turn along `axis` to the one `x`'s middle lies on, in
