@@ -21512,7 +21512,7 @@ mod tests {
             on(Surface::Nurbs(Arc::new(wall)), Side::Back),
             on(Surface::Plane(Plane::new(Frame::WORLD)), Side::Front),
         ];
-        let doc = Document::default();
+        let doc = scx_brep::Document::default();
         let mut plain = PlainCx::new();
         let ten = Length::from_mm(10.0);
         let body = scx_make::block(&Frame::WORLD, [ten; 3], &mut plain.cx(&doc))
