@@ -10,6 +10,7 @@ point groove_only
   param host sphere
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -25,6 +26,7 @@ point groove_only_nurbs
   param host sphere
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -40,6 +42,7 @@ point chamfer_both
   param host sphere
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -55,6 +58,7 @@ point chamfer_both_nurbs
   param host sphere
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -72,6 +76,7 @@ point narrow_chamfer
   param host sphere
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -87,6 +92,7 @@ point narrow_chamfer_nurbs
   param host sphere
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -104,6 +110,7 @@ point round_both
   param host sphere
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -119,6 +126,7 @@ point round_both_nurbs
   param host sphere
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -134,6 +142,7 @@ point chamfer_one
   param host sphere
   param nurbs off
   param rims one
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -149,6 +158,7 @@ point chamfer_one_nurbs
   param host sphere
   param nurbs on
   param rims one
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -166,6 +176,7 @@ point shallow_chamfer
   param host sphere
   param nurbs off
   param rims both
+  param ring whole
   param s 1.0
   param tilt 0.0
   param zA 7.0
@@ -181,6 +192,7 @@ point shallow_chamfer_nurbs
   param host sphere
   param nurbs on
   param rims both
+  param ring whole
   param s 1.0
   param tilt 0.0
   param zA 7.0
@@ -198,6 +210,7 @@ point deep_round
   param host sphere
   param nurbs off
   param rims both
+  param ring whole
   param s 0.1
   param tilt 0.0
   param zA 9.0
@@ -213,6 +226,7 @@ point deep_round_nurbs
   param host sphere
   param nurbs on
   param rims both
+  param ring whole
   param s 0.1
   param tilt 0.0
   param zA 9.0
@@ -229,6 +243,7 @@ point chamfer_runs_round
   param host sphere
   param nurbs off
   param rims both
+  param ring whole
   param s 1.5
   param tilt 0.0
   param zA 6.15
@@ -245,6 +260,7 @@ point chamfer_runs_round_nurbs
   param host sphere
   param nurbs on
   param rims both
+  param ring whole
   param s 1.5
   param tilt 0.0
   param zA 6.15
@@ -265,6 +281,7 @@ point cyl_groove_only
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -280,6 +297,7 @@ point cyl_groove_only_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -295,6 +313,7 @@ point cyl_round
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -310,6 +329,7 @@ point cyl_round_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -325,6 +345,7 @@ point torus_groove_only
   param host torus
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -340,6 +361,7 @@ point torus_groove_only_nurbs
   param host torus
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -356,6 +378,7 @@ point torus_tilt_chamfer
   param host torus
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 15.0
   param zA 8.0
@@ -371,6 +394,7 @@ point torus_tilt_chamfer_nurbs
   param host torus
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 15.0
   param zA 8.0
@@ -387,6 +411,7 @@ point cyl_tip_1_2
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 1.2
   param tilt 0.0
   param zA 6.15
@@ -403,6 +428,7 @@ point cyl_tip_1_2_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 1.2
   param tilt 0.0
   param zA 6.15
@@ -420,6 +446,7 @@ point cyl_below_sstar
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 1.41
   param tilt 0.0
   param zA 6.15
@@ -436,6 +463,7 @@ point cyl_below_sstar_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 1.41
   param tilt 0.0
   param zA 6.15
@@ -454,6 +482,7 @@ point cyl_above_sstar
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 1.42
   param tilt 0.0
   param zA 6.15
@@ -470,6 +499,7 @@ point cyl_above_sstar_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 1.42
   param tilt 0.0
   param zA 6.15
@@ -486,6 +516,7 @@ point cyl_wrap
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 1.5
   param tilt 0.0
   param zA 6.15
@@ -502,6 +533,7 @@ point cyl_wrap_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 1.5
   param tilt 0.0
   param zA 6.15
@@ -518,6 +550,7 @@ point cyl_wrap_prove
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 1.5
   param tilt 0.0
   param zA 6.15
@@ -534,6 +567,7 @@ point cyl_wrap_prove_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 1.5
   param tilt 0.0
   param zA 6.15
@@ -550,6 +584,7 @@ point torus_tip_1_2
   param host torus
   param nurbs off
   param rims both
+  param ring whole
   param s 1.2
   param tilt 0.0
   param zA 6.15
@@ -566,6 +601,7 @@ point torus_tip_1_2_nurbs
   param host torus
   param nurbs on
   param rims both
+  param ring whole
   param s 1.2
   param tilt 0.0
   param zA 6.15
@@ -582,6 +618,7 @@ point torus_wrap
   param host torus
   param nurbs off
   param rims both
+  param ring whole
   param s 1.5
   param tilt 0.0
   param zA 6.15
@@ -598,6 +635,7 @@ point torus_wrap_nurbs
   param host torus
   param nurbs on
   param rims both
+  param ring whole
   param s 1.5
   param tilt 0.0
   param zA 6.15
@@ -614,6 +652,7 @@ point torus_tilt_wrap
   param host torus
   param nurbs off
   param rims both
+  param ring whole
   param s 1.5
   param tilt 15.0
   param zA 6.15
@@ -630,10 +669,45 @@ point torus_tilt_wrap_nurbs
   param host torus
   param nurbs on
   param rims both
+  param ring whole
   param s 1.5
   param tilt 15.0
   param zA 6.15
   pin {"area":13878.78117348794,"edges":38,"faces":10,"outcome":"valid","rank":4,"vertices":29,"volume":69049.51952691848}
+  expect truth 69010.53002 tol 0.001902 bug pin-groove-rim-chamfer-short-of-option-f
+
+point torus_tilt_wrap_two
+  note torus_tilt_wrap with the ring's face cut in two by the plane y = -35, clear of the slit: the cut is an edge between two faces of one torus, so its truth is the uncut ring's. The pin builds the uncut ring's 69049.519527 here too.
+  row PF9081
+  mode sample
+  param blend chamfer
+  param cut groove
+  param half 5.0
+  param host torus
+  param nurbs off
+  param rims both
+  param ring two
+  param s 1.5
+  param tilt 15.0
+  param zA 6.15
+  pin {"area":13878.781151082343,"edges":25,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":69049.51952691852}
+  expect truth 69010.53002 tol 0.001902 bug pin-groove-rim-chamfer-short-of-option-f
+
+point torus_tilt_wrap_two_nurbs
+  note NURBS twin of torus_tilt_wrap_two: a net a piece, none closing along the ring. One solid with it, so its truth. Before PF9081 the blend's own chamfer was built on such a ring, valid and 0.504 too much left at s 1.42.
+  row PF9081
+  mode sample
+  param blend chamfer
+  param cut groove
+  param half 5.0
+  param host torus
+  param nurbs on
+  param rims both
+  param ring two
+  param s 1.5
+  param tilt 15.0
+  param zA 6.15
+  pin {"area":13878.781151958177,"edges":40,"faces":11,"outcome":"valid","rank":4,"vertices":30,"volume":69049.51952691854}
   expect truth 69010.53002 tol 0.001902 bug pin-groove-rim-chamfer-short-of-option-f
 
 point torus_tilt_between
@@ -646,6 +720,7 @@ point torus_tilt_between
   param host torus
   param nurbs off
   param rims both
+  param ring whole
   param s 1.412966
   param tilt 15.0
   param zA 6.15
@@ -662,6 +737,7 @@ point torus_tilt_between_nurbs
   param host torus
   param nurbs on
   param rims both
+  param ring whole
   param s 1.412966
   param tilt 15.0
   param zA 6.15
@@ -677,6 +753,7 @@ point cyl_chamfer
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -692,6 +769,7 @@ point cyl_chamfer_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -707,6 +785,7 @@ point cyl_chamfer_prove
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -722,6 +801,7 @@ point cyl_chamfer_prove_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -738,6 +818,7 @@ point torus_narrow_chamfer
   param host torus
   param nurbs off
   param rims both
+  param ring whole
   param s 0.1
   param tilt 0.0
   param zA 7.0
@@ -753,6 +834,7 @@ point torus_narrow_chamfer_nurbs
   param host torus
   param nurbs on
   param rims both
+  param ring whole
   param s 0.1
   param tilt 0.0
   param zA 7.0
@@ -769,6 +851,7 @@ point torus_chamfer
   param host torus
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -785,6 +868,7 @@ point torus_narrow_chamfer_8
   param host torus
   param nurbs off
   param rims both
+  param ring whole
   param s 0.1
   param tilt 0.0
   param zA 8.0
@@ -800,6 +884,7 @@ point torus_narrow_chamfer_8_nurbs
   param host torus
   param nurbs on
   param rims both
+  param ring whole
   param s 0.1
   param tilt 0.0
   param zA 8.0
@@ -816,6 +901,7 @@ point torus_narrow_chamfer_9
   param host torus
   param nurbs off
   param rims both
+  param ring whole
   param s 0.1
   param tilt 0.0
   param zA 9.0
@@ -831,6 +917,7 @@ point torus_narrow_chamfer_9_nurbs
   param host torus
   param nurbs on
   param rims both
+  param ring whole
   param s 0.1
   param tilt 0.0
   param zA 9.0
@@ -846,6 +933,7 @@ point torus_chamfer_nurbs
   param host torus
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -861,6 +949,7 @@ point rod_plane
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -876,6 +965,7 @@ point rod_plane_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -891,6 +981,7 @@ point rod_plane_prove
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -906,6 +997,7 @@ point rod_plane_prove_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -921,6 +1013,7 @@ point rod_plane_5
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -936,6 +1029,7 @@ point rod_plane_5_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 0.0
   param zA 8.0
@@ -952,6 +1046,7 @@ point cyl_tilt_groove
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 0.3
   param tilt 20.0
   param zA 6.0
@@ -967,6 +1062,7 @@ point cyl_tilt_groove_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 0.3
   param tilt 20.0
   param zA 6.0
@@ -983,6 +1079,7 @@ point cyl_wrap_za6
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 1.5
   param tilt 0.0
   param zA 6.0
@@ -999,6 +1096,7 @@ point cyl_wrap_za6_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 1.5
   param tilt 0.0
   param zA 6.0
@@ -1015,6 +1113,7 @@ point cyl_tilt_chamfer
   param host cylinder
   param nurbs off
   param rims both
+  param ring whole
   param s 1.5
   param tilt 20.0
   param zA 6.0
@@ -1031,6 +1130,7 @@ point cyl_tilt_chamfer_nurbs
   param host cylinder
   param nurbs on
   param rims both
+  param ring whole
   param s 1.5
   param tilt 20.0
   param zA 6.0
@@ -1049,6 +1149,7 @@ point torus_tilt20_chamfer
   param host torus
   param nurbs off
   param rims both
+  param ring whole
   param s 1.5
   param tilt 20.0
   param zA 7.2
@@ -1064,6 +1165,7 @@ point torus_tilt20_chamfer_nurbs
   param host torus
   param nurbs on
   param rims both
+  param ring whole
   param s 1.5
   param tilt 20.0
   param zA 7.2

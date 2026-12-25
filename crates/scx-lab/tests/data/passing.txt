@@ -257,6 +257,8 @@ scx groove_tip_in_sphere torus_tilt_chamfer
 scx groove_tip_in_sphere torus_tilt_chamfer_nurbs
 scx groove_tip_in_sphere torus_tilt_wrap
 scx groove_tip_in_sphere torus_tilt_wrap_nurbs
+scx groove_tip_in_sphere torus_tilt_wrap_two
+scx groove_tip_in_sphere torus_tilt_wrap_two_nurbs
 scx groove_tip_in_sphere torus_tip_1_2
 scx groove_tip_in_sphere torus_tip_1_2_nurbs
 scx groove_tip_in_sphere torus_wrap

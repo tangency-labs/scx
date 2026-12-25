@@ -856,7 +856,7 @@ impl NurbsSurface<3> {
             (Vec3::from_array(*a) - Vec3::from_array(*b)).length() <= scale
         };
         let weight = |s: &Self, k: usize| {
-            let w = s.weights().map(|w| w.points());
+            let w = s.weights().map(Net::points);
             w.map_or(Some(1.0), |w| w.get(k).copied())
         };
         let ratio = |k: usize| Some(weight(self, k)? / weight(o, k)?);

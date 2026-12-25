@@ -698,6 +698,7 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
                 "narrow_chamfer_nurbs",
                 "shallow_chamfer_nurbs",
                 "torus_tilt_wrap_nurbs",
+                "torus_tilt_wrap_two_nurbs",
                 "torus_tilt_between_nurbs",
                 "cyl_tilt_chamfer_nurbs",
             ],

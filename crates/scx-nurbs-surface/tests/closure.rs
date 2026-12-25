@@ -23,7 +23,7 @@
 use scx_num::cert::{Basis, Owed};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::closure::join_lines;
 use scx_nurbs_surface::closure::{
     BASIS, End, JOIN_ANGLE_DEG, Join, Order, Tol, closed_exactly, closed_exactly_axis, closes,
@@ -234,7 +234,7 @@ fn equal_points_with_other_weights_are_not_one_curve() {
         &rows,
         Some(&w),
     );
-    let at = |u: f64| s.point([u, 0.5], [scx_nurbs::Approach::Above; 2]).unwrap();
+    let at = |u: f64| s.point([u, 0.5], [Approach::Above; 2]).unwrap();
     let (a, b) = (at(0.0), at(1.0));
     assert!(
         (a[0] - 0.5).abs() < 1e-12 && (b[0] - 0.75).abs() < 1e-12,
@@ -533,7 +533,7 @@ fn a_smooth_cut_gives_the_period_and_a_creased_one_does_not() {
 /// every parameter, in either direction; an open direction has none.
 #[test]
 fn the_copies_of_a_periodic_net_are_the_surface_past_its_cut() {
-    let side = [scx_nurbs::Approach::Above; 2];
+    let side = [Approach::Above; 2];
     let round = cylinder(2.0).with_period(ParamAxis::U).unwrap();
     for (s, axis, other) in [
         (round.clone(), ParamAxis::U, ParamAxis::V),
@@ -627,11 +627,7 @@ fn the_copies_bounds_hold_where_the_ends_are_apart() {
             for whole in -1..=1 {
                 let long = s.copies_about(axis, -1..=1, whole).unwrap();
                 for k in 0..=50 {
-                    let side = if k == 50 {
-                        scx_nurbs::Approach::Below
-                    } else {
-                        Above
-                    };
+                    let side = if k == 50 { Approach::Below } else { Above };
                     let t = 4.0 * (f64::from(whole) + f64::from(k) / 50.0);
                     for c in [0.0, 0.3, 0.6, 1.0] {
                         let (uv, sides) = match axis {
@@ -808,7 +804,7 @@ fn a_corner_that_straddles_a_moved_knot_is_bounded_side_by_side() {
     for (s, axis) in [(s.clone(), ParamAxis::U), (s.swapped(), ParamAxis::V)] {
         let r = s.repeated(axis, 0..=1).unwrap();
         // the point, the partials along and across, and the mixed one
-        let read = |s: &NurbsSurface<3>, t: f64, side: scx_nurbs::Approach| {
+        let read = |s: &NurbsSurface<3>, t: f64, side: Approach| {
             let (uv, sides) = match axis {
                 ParamAxis::U => ([t, 0.25], [side, Above]),
                 ParamAxis::V => ([0.25, t], [Above, side]),
@@ -1101,9 +1097,8 @@ fn the_gap_at_a_cut_bounds_how_far_its_ends_are_apart() {
     let most = (0..=100)
         .map(|i| {
             let v = f64::from(i) / 100.0;
-            let [p, q] = [0.0, 1.0].map(|u| {
-                Vec3::from_array(c.point([u, v], [scx_nurbs::Approach::Above; 2]).unwrap())
-            });
+            let [p, q] = [0.0, 1.0]
+                .map(|u| Vec3::from_array(c.point([u, v], [Approach::Above; 2]).unwrap()));
             (p - q).length()
         })
         .fold(0.0_f64, f64::max);
@@ -1505,4 +1500,64 @@ fn a_mirror_image_s_bound_holds_where_the_knots_only_round_to_a_mirror() {
     assert!(gap.is_none_or(|g| g >= apart), "{gap:?} under {apart}");
     let even = sheet(0.0).image_gap(&mirror).unwrap();
     assert!(even < 1e-12, "{even}");
+}
+
+/// `s` over its domain moved by `by` along u: the same net, its u knots moved.
+fn moved_u(s: &NurbsSurface<3>, by: f64) -> NurbsSurface<3> {
+    let u: Vec<f64> = s.knots(ParamAxis::U).iter().map(|k| k + by).collect();
+    let v = s.knot_vector(ParamAxis::V).clone();
+    let u = KnotVector::new(s.degree(ParamAxis::U), u).unwrap();
+    NurbsSurface::new(u, v, s.points().clone(), s.weights().cloned()).unwrap()
+}
+
+/// A cylinder cut at two places, each piece's knots a rounding off the cut, is one closed net
+/// again (row `PF9081`): each piece is the net over its own part, and the net closes.
+#[test]
+fn pieces_of_a_cylinder_run_on_into_the_cylinder() {
+    let (u, whole) = (ParamAxis::U, cylinder(3.0));
+    let (lo, hi) = whole.knot_vector(u).ends();
+    let at = |t: f64| lo + t * (hi - lo);
+    let (a, rest) = whole.split(u, at(0.2)).unwrap();
+    let (b, c) = rest.split(u, at(0.7)).unwrap();
+    let hair = 4.0 * f64::EPSILON;
+    let (b, c) = (moved_u(&b, -hair), moved_u(&c, hair));
+    let joined = a.run_on(&b, u).unwrap().run_on(&c, u).unwrap();
+    assert!(joined.closes(u));
+    for i in 0..=40 {
+        for v in [0.0, 0.3, 1.0] {
+            let t = at(f64::from(i) / 40.0);
+            let at = |s: &NurbsSurface<3>| {
+                Point3::from_array(s.point([t, v], [Approach::Above; 2]).unwrap())
+            };
+            let gap = at(&joined).distance(at(&whole));
+            assert!(gap < 1e-13, "{t} {v}: {gap}");
+        }
+    }
+    // a piece cut a little before the last one's end is the same net over what they share
+    let (_, early) = whole.split(u, at(0.19)).unwrap();
+    let over = a.run_on(&early, u).unwrap();
+    assert_eq!(over.knot_vector(u).ends(), (lo, hi));
+    assert!(over.closes(u));
+    // and one of another net there is not
+    let off = cylinder(3.0 + 1e-6).split(u, at(0.19)).unwrap().1;
+    assert!(a.run_on(&off, u).is_none());
+    // not round the other way, and not over a piece left out
+    assert!(b.run_on(&a, u).is_none());
+    assert!(a.run_on(&c, u).is_none());
+}
+
+/// Two nets that share a line and make a crease along it, or stand a hair more than the closure's
+/// scale apart, are not pieces of one.
+#[test]
+fn a_crease_or_a_step_is_not_run_over() {
+    let knots = [0.0, 0.0, 1.0, 1.0];
+    let u = ParamAxis::U;
+    let flat = strip(&[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)], &knots);
+    let next = |z0: f64, z1: f64| {
+        let s = strip(&[(1.0, 0.0, z0), (2.0, 0.0, z1)], &knots);
+        moved_u(&s, 1.0)
+    };
+    assert!(flat.run_on(&next(0.0, 0.0), u).is_some());
+    assert!(flat.run_on(&next(0.0, 0.01), u).is_none());
+    assert!(flat.run_on(&next(1e-8, 1e-8), u).is_none());
 }
