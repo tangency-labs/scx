@@ -561,13 +561,13 @@ fn replace_chain(
         })?
         .ok_or_else(|| invalid(first))?;
     let targets = || with.iter().filter(|(id, _)| constrained.contains(id));
-    for (id, s) in targets() {
-        if !corner.contains(id)
-            && let Surface::Cylinder(c) = s
-        {
-            turn.set_radius(*id, c.radius())?;
-        }
-    }
+    let radii = targets()
+        .filter_map(|(id, s)| match s {
+            Surface::Cylinder(c) if !corner.contains(id) => Some((*id, c.radius())),
+            _ => None,
+        })
+        .collect();
+    turn.set_radii(body, radii, &mut budget, cx.stop)?;
     let mut out = cx.metered(&mut budget, |cx| {
         turn.once(body, cx, |b, cx| {
             bare(b, &ids, Request::Supports(&remaining), cx)

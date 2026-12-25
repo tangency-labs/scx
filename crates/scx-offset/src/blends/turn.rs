@@ -410,16 +410,65 @@ fn swept_ends(body: &Brep, carried: &[Carried]) -> Vec<FaceId> {
 }
 
 impl Turn {
-    pub(crate) fn set_radius(&mut self, face: FaceId, radius: Length) -> Result<(), OffsetError> {
-        let c = self
-            .carried
-            .iter_mut()
-            .find(|c| c.face == face && matches!(c.size, AskSize::Radius(_)))
-            .ok_or_else(|| unsupported(face, BlendWhy::Chain))?;
-        // A changed radius may join a neighbouring equal-size group.
-        // Keep the mitre when that happens, including on a later edit.
-        c.linked = true;
-        c.size = AskSize::Radius(radius);
+    // A seam between two rounds on a plane can be a mitre or
+    // the continuation of a single rolling radius. At a continuation
+    // the other two supports meet tangentially at the foot of the
+    // seam. Test those supports: after the first tilt the turn itself
+    // can be a procedural blend rather than a torus.
+    pub(crate) fn set_radii(
+        &mut self,
+        body: &Brep,
+        mut radii: std::collections::BTreeMap<FaceId, Length>,
+        budget: &mut scx_num::budget::Budget,
+        stop: &scx_num::budget::Stop,
+    ) -> Result<(), OffsetError> {
+        if radii.is_empty() {
+            return Ok(());
+        }
+        let by_face: std::collections::BTreeMap<_, _> =
+            self.carried.iter().map(|c| (c.face, c)).collect();
+        let mut pending: Vec<_> = radii.iter().map(|(&id, &r)| (id, r)).collect();
+        while let Some((id, radius)) = pending.pop() {
+            let bad = || unsupported(id, BlendWhy::Chain);
+            let c = by_face.get(&id).ok_or_else(bad)?;
+            let AskSize::Radius(old) = c.size else {
+                return Err(bad());
+            };
+            if old == radius || !c.linked || c.section != Section::Circle {
+                continue;
+            }
+            for u in body.face(id).ok_or_else(bad)?.uses() {
+                for fin in u.edge().fins() {
+                    let Some(next) = by_face.get(&fin.face) else {
+                        continue;
+                    };
+                    if id == fin.face
+                        || !next.linked
+                        || next.section != c.section
+                        || next.size != c.size
+                    {
+                        continue;
+                    }
+                    if radii.get(&fin.face) == Some(&radius) {
+                        continue;
+                    }
+                    if !continues(body, c, next, u.edge().ends(), budget, stop)? {
+                        continue;
+                    }
+                    if radii.insert(fin.face, radius).is_some() {
+                        return Err(bad());
+                    }
+                    pending.push((fin.face, radius));
+                }
+            }
+        }
+        for c in &mut self.carried {
+            if let Some(&radius) = radii.get(&c.face) {
+                // Keep the mitre even if the new size joins another group.
+                c.linked = true;
+                c.size = AskSize::Radius(radius);
+            }
+        }
         Ok(())
     }
 
@@ -447,6 +496,49 @@ impl Turn {
     ) -> Result<Done<scx_local::Moved>, OffsetError> {
         move_turn(body, &self.carried, self.sharp, self.corner, cx, step)
     }
+}
+
+fn continues(
+    body: &Brep,
+    a: &Carried,
+    b: &Carried,
+    ends: [scx_brep::VertexId; 2],
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, OffsetError> {
+    use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
+    let Some(&common) = a.supports.iter().find(|p| b.supports.contains(p)) else {
+        return Ok(false);
+    };
+    if !matches!(
+        body.face(common).map(scx_brep::Face::surface),
+        Some(Surface::Plane(_))
+    ) {
+        return Ok(false);
+    }
+    let other = |c: &Carried| c.supports.into_iter().find(|p| *p != common);
+    let (Some(x), Some(y)) = (other(a), other(b)) else {
+        return Ok(false);
+    };
+    if x == y {
+        return Ok(false);
+    }
+    let Some(side) = body.face(x) else {
+        return Ok(false);
+    };
+    for u in side.uses() {
+        let edge = u.edge();
+        if !edge.ends().iter().any(|v| ends.contains(v)) || !edge.fins().any(|f| f.face == y) {
+            continue;
+        }
+        match tangent_all_along(body, edge.id(), scx_local::TANGENT_ANGLE, budget, stop) {
+            Ok(Tangency::Tangent { .. }) => return Ok(true),
+            Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+            Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 fn move_turn(

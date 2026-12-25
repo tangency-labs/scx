@@ -52,6 +52,111 @@ fn one<T: Copy>(ids: Vec<T>) -> T {
     id
 }
 
+#[test]
+fn one_lid_contact_follows_the_smooth_corner_but_not_the_other_mitres() {
+    let doc = Document::default();
+    let stop = Stop::new();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx_stopping(&doc, &stop);
+    let frame = Frame::new(P::new(-10., -10., -10.), V::Z, V::X).unwrap();
+    let cube = scx_make::block(&frame, [Length::from_mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let ask = |edges, r| BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    let upright = cube
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let p = v.point();
+                p.x == -10. && p.y == -10.
+            })
+        })
+        .unwrap();
+    let stock = scx_blend::blend(&cube, &[ask(vec![upright.id()], 5.)], cx)
+        .unwrap()
+        .done
+        .body;
+    let lid = stock
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z == 10.))
+        .unwrap();
+    let edges = lid.uses().map(|u| u.edge().id()).collect();
+    let b = scx_blend::blend(&stock, &[ask(edges, 2.)], cx)
+        .unwrap()
+        .done
+        .body
+        .compact()
+        .0;
+    let rail = b
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let p = v.point();
+                (p.y + 8.).abs() < 1e-6 && (p.z - 10.).abs() < 1e-6
+            })
+        })
+        .unwrap();
+    let plane = rail
+        .fins()
+        .filter_map(|f| b.face(f.face))
+        .find(|f| matches!(f.surface(), Surface::Plane(_)))
+        .unwrap();
+    let cyl = rail
+        .fins()
+        .filter_map(|f| b.face(f.face))
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let mut ids = (plane.id(), cyl.id(), rail.id());
+    let mut body = b.clone();
+    for dz in [1., 1.35, 0.] {
+        let a = Affine::rotation(P::new(0., 8., 10.), V::X, -fmath::atan(dz / 16.)).unwrap();
+        let h = fmath::hypot(16., dz);
+        let r = 2. / (1. + dz / h);
+        let k = r / 2.;
+        let m = Affine::from_axes(
+            V::X * k,
+            V::Y * k,
+            V::Z * k,
+            P::new(0., -10. + r + 8. * k, 10. + dz - r * 16. / h - 8. * k),
+        );
+        let targets = [
+            (ids.0, plane.surface().transformed(&a).unwrap().0),
+            (ids.1, cyl.surface().transformed(&m).unwrap().0),
+        ];
+        let out = scx_offset::direct::replace_faces(&body, &targets, cx).unwrap();
+        let checked = scx_check::check(&out.body, cx, scx_check::Scope::Full).unwrap();
+        assert!(checked.is_clean() && checked.class == scx_check::Class::Solid);
+        let mut sizes = out
+            .body
+            .faces()
+            .filter_map(|f| match f.surface() {
+                Surface::Cylinder(c) => Some(c.radius().mm()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        sizes.sort_by(f64::total_cmp);
+        assert_eq!(sizes.len(), 5);
+        for (actual, want) in sizes.iter().zip([r, r, 2., 2., 5.]) {
+            assert!((actual - want).abs() < 1e-7, "{sizes:?}");
+        }
+        ids = (
+            one(out.changes.faces.kept(ids.0)),
+            one(out.changes.faces.kept(ids.1)),
+            one(out.changes.edges.kept(ids.2)),
+        );
+        let e = out.body.edge(ids.2).unwrap();
+        for v in [e.start(), e.end()] {
+            let p = v.point();
+            assert!((p.y + 8.).abs() < 1e-6 && (p.z - 10. - dz).abs() < 1e-6);
+        }
+        body = out.body;
+    }
+}
+
 fn radii(b: &Brep, selected: FaceId, r: f64) {
     for f in b.faces() {
         if let Surface::Cylinder(c) = f.surface() {
