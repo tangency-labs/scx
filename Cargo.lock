@@ -583,13 +583,18 @@ name = "scx-hybrid"
 version = "0.1.0"
 dependencies = [
  "scx-bodyq",
+ "scx-boolean",
  "scx-brep",
+ "scx-check",
  "scx-field",
  "scx-field-eval",
  "scx-field-mesh",
  "scx-make",
+ "scx-mesh",
  "scx-num",
+ "scx-p21",
  "scx-planar",
+ "scx-step",
 ]
 
 [[package]]

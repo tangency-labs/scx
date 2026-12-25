@@ -6472,3 +6472,10 @@ Accepted. | For: the pin's operation order (difftest t_spline_fit agrees with `f
 | 12-23 | Ruled 12-23 (coordinator), t2 1222yE OK | Repin c28: the pin is solidcraft 0711cd35e3 (solidcore tree 6b39ae94f2). Accepted. | For: 100 pin PRs in; no recorded answer flips between built and refused; seven new cases. Against: 20 chamfer volumes move by up to 1.3e-3 and scx keeps the old ones; on the one with a derived truth neither kernel is right (PF1992). One of the new cases (32311) has no route in scx. The PRs that change results are not ported yet (PF7212 to PF7229). | 80 repin-c28 as built |
 | 12-23 | Ruled 12-23 (coordinator), t2 1222zG OK | Repin c28: the lab's points files are recorded at the pin 0711cd35e3. | For: one pin for all 1009 points; the pin's new wrong answers have their docs/12 entries. Against: 15 NURBS twins of law rounds that matched now only run ahead of the pin, which refuses them; two leaning chamfers become known differences (PF1992). | 80 repin-c28 as built |
 | 12-24 | Ruled 12-24 (coordinator) | PF7021 comes out again until its three bodies pass the full check on this main. | For: on the merged main the full check cannot tell whether two faces of three thin lenses cross within the coincidence distance, so its own test is red. Against: the thin lenses past a chamfer's rim are refused again until it is back. | 88 PF7262 |
+
+## 2026-12-24 · Field and body conversion prototype
+
+Proposed for review by Codex. Keep native material replay, triangle-only fit and
+bounded field fit as explicit choices. Research [113](research/113-field-body-round-trip.md)
+shows a closed coarse sphere preview that fits a cube within 2 × 10⁻¹³ mm while
+misclassifying a point relative to the source sphere. No client adoption decision.

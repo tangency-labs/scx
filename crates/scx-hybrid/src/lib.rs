@@ -342,9 +342,11 @@ impl NativeSolid for Cylinder {
     }
 }
 
+pub mod body;
 mod solid;
 pub use solid::Solid;
 pub mod native;
 pub mod ray;
 #[cfg(test)]
 mod tests;
+pub mod triangle;

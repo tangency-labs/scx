@@ -117,3 +117,53 @@ using its distance as a numerical minimum. An upper estimate alone cannot
 establish clearance. For a signed result use `distance_at`, which can return
 `Answer::Undecided`. Box callers can use `Aabb::from_points` and `corners`.
 The prototype field arrays remain available for packed evaluation.
+
+## From a field back to a body
+
+Use `solid.native_body(&registry, &doc, &mut budget, &stop)` to replay material
+operations. The supported leaves are boxes, spheres, raw B-reps at the same
+resolution and the exact expression patterns produced by the builder for a
+Z cylinder or ring torus at the origin. A cylinder uses `radial(x,y)` minus a
+positive constant, then `extrude(section,z,half_length)`. Union, intersection
+and difference use the native Boolean. Inspect the returned step reports and
+the checked body's volume interval. The resulting topology is regularized
+at document resolution. Placements, arbitrary offsets and unrecognized
+expressions are refused. No conversion silently substitutes a display mesh.
+
+To continue modeling on the result, use a new ID or a fresh revision.
+
+```rust
+let result = solid.native_body(&registry, &doc, &mut budget, &stop)?;
+let snapshot = BrepSolid::metered_only(result.checked.into_body())?;
+let next = registry.insert_brep(78, 1, snapshot)?;
+```
+
+For an explicit approximation, choose the evidence required.
+
+- `body::fit_preview` requires a closed, outward, contact-free single shell
+  with no unresolved cells and a proven two-sided mesh fit. Inspect `form`,
+  `faces`, `warnings` and `deviation`. A form can be faceted. The fit refers
+  only to the triangles.
+- `body::fit_bounded` takes an immutable `BoundedMesh` from a signed-distance
+  source and a total allowance. It returns both directed bounds, with reverse
+  coverage restricted to the extraction domain. A general CSG evaluator
+  cannot claim exact signed-distance semantics.
+- To query triangles directly, use `triangle::TriangleSolid::metered_only`
+  and `registry.insert_triangles`. Supply an audit pair limit and a maximum
+  interval width in mm for scalar answers. The source is a single embedded
+  outward shell with exact vertex coordinates, at most 65,536 triangles.
+  Queries are linear in triangle count. Ties and uncertain gradients may be
+  undecided. The adapter does not infer the original curved surface.
+
+See the [round-trip measurements](../../docs/research/113-field-body-round-trip.md)
+and [executable examples](tests/body.rs). These APIs are prototypes outside
+the client results epoch. Preserve the original SCXF and source revisions.
+
+### Try the STEP round trip
+
+Run `cargo run -p scx-hybrid --example field_flange -- flange.step` with
+a new output path. Omit the path for a check without writing. The example
+builds a 56 mm flange with a 30 mm hub, 16 mm bore and four 5 mm bolt holes
+on a 30 mm square. It reopens the field definition, builds the native body,
+exports AP242, imports the text into a new body and binds that body in the
+field registry. It checks membership at 13 points before creating the file.

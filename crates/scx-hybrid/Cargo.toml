@@ -15,8 +15,15 @@ scx-num = { path = "../scx-num" }
 scx-bodyq = { path = "../scx-bodyq" }
 scx-brep = { path = "../scx-brep" }
 
-[dev-dependencies]
+scx-mesh = { path = "../scx-mesh" }
 scx-make = { path = "../scx-make" }
+scx-boolean = { path = "../scx-boolean" }
+scx-check = { path = "../scx-check" }
+
+[dev-dependencies]
+# Write and reimport the flange example.
+scx-step = { path = "../scx-step" }
+scx-p21 = { path = "../scx-p21" }
 scx-planar = { path = "../scx-planar" }
 
 [lints]

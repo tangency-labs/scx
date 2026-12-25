@@ -130,3 +130,4 @@ names one by its slug, `bug:slug`.
 - [110-analytic-jet-products.md](110-analytic-jet-products.md) records the lifted-coefficient shortcut and paired reciprocal in the analytic surface jets (`patch::Jet2`), their endpoint-bit comparisons and the operation timings for the peg rounds.
 - [111-traced-columns.md](111-traced-columns.md) measures column formation and paired polynomial evaluation in field tracing, with bitwise comparisons and whole silhouette timings.
 - [112-geometry-promotion.md](112-geometry-promotion.md) classifies every mid-operation recognition of NURBS geometry as analytic (promotion, stored kind, construction, import) and records which sites the `disable_geometry_promotion` flag gates (PF6194).
+- [113-field-body-round-trip.md](113-field-body-round-trip.md) measures native field replay, triangle oracles and two-sided fit bounds, including a closed sphere preview that reconstructs as a cube.
