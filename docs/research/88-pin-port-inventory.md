@@ -167029,3 +167029,18 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+
+### PF9321 as built (12-25, PR #556 by voki6)
+
+**An interval blend at exactly a knot takes the control as it stands.** `scx-nurbs` `piece_bounds::blossom` and `scx-surface` `gap/compose.rs` `blossom` run de Boor's step in intervals.
+At the left or right knot of the step the blend is one of its two controls; it was made by `0 a + 1 b` with both factors rounded outward.
+
+- Taken only where the knot interval has a length and the argument is the knot to the bit (`-0` for `0` too). In compose the argument has to be one number; an interval that only touches the knot is blended as before.
+- The callers were read. A parameter that is rounded comes as an interval that holds it (a halving's middle, a net moved by a period), so none leaned on the width the arithmetic added. The rounding of a conic's
+  form is counted apart (`ellipsoid.rs` `rounding`), and `P w` against the stored product is a hull made before the blossom.
+- **Ours:** `enclosed_piece` answers `None` for a control that is not a number. The arithmetic used to widen it to the whole line; a copy would hand it on. Curves and nets hold finite numbers only, so no caller meets it today.
+- **Cost,** instructions of whole test groups (op, volume and Full check), one core, copies off and on: `loft_runs` 17.95 G to 17.35 G, `sc_loft_rounds` 38.18 to 37.30, `loft_sheet`, `sweep_solid`, `sc_b13` and `net_runoff` within 0.25 % (each lower).
+- slow-downs: `sweep_open` 190.0 G to 195.3 G. Two bodies carry it, tilted chains filled at a corner beside an arc: 34.18 to 37.85 G and 20.89 to 22.61 G. In the second the composed gaps themselves take less, 1196 units for 1575 over the same
+  345 calls, and give smaller errors; what grows is the test's Full check, whose crossing bands are read to the errors the body records. Not taken further.
+- Tests: the author's two; `a_control_point_that_is_no_number_gives_no_piece`, `only_the_knot_itself_takes_a_control_as_it_stands`.
+- sampled: none. retries: none. pin: not asked, both are our own enclosures.
