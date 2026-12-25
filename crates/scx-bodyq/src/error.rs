@@ -226,6 +226,23 @@ pub enum BodyqRefusal {
     /// A direction across a round wall that runs along its axis within coincidence, so no
     /// direction round the axis follows ([`wall_steps`](crate::wall_steps), #21904).
     AlongAxis,
+    /// The boundaries of the two bodies cross here by more than coincidence, so their gap is 0 all
+    /// along the crossing and there is no nearest place ([`nearest_places`](crate::nearest_places)).
+    Crossing {
+        /// The face, edge or vertex of the first body.
+        a: Entity,
+        /// The face, edge or vertex of the second body.
+        b: Entity,
+    },
+    /// The boundaries of the two bodies touch here and have no common normal: on an edge or a vertex
+    /// of both, or on faces with no outward side. No rate of the gap follows
+    /// ([`NearestPlaces::rate`](crate::NearestPlaces::rate)).
+    NoCommonNormal {
+        /// The face, edge or vertex of the first body.
+        a: Entity,
+        /// The face, edge or vertex of the second body.
+        b: Entity,
+    },
 }
 
 /// What this method does not answer yet.
@@ -436,6 +453,8 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::NoSheet { .. }) => "no_sheet",
             Self::Refused(BodyqRefusal::OddCrossings { .. }) => "odd_crossings",
             Self::Refused(BodyqRefusal::AlongAxis) => "along_axis",
+            Self::Refused(BodyqRefusal::Crossing { .. }) => "crossing",
+            Self::Refused(BodyqRefusal::NoCommonNormal { .. }) => "no_common_normal",
             Self::Unsupported(BodyqUnsupported::ExtentUndecided { .. }) => "extent_undecided",
             Self::Defect(BodyqDefect::Gap { .. }) => "gap",
             Self::Unsupported(BodyqUnsupported::Nurbs { .. }) => "nurbs",
@@ -659,6 +678,14 @@ impl fmt::Display for BodyqError {
             Self::Refused(BodyqRefusal::AlongAxis) => {
                 f.write_str("the direction across the wall runs along its axis")
             }
+            Self::Refused(BodyqRefusal::Crossing { a, b }) => write!(
+                f,
+                "the boundaries cross at {a} of the first body and {b} of the second"
+            ),
+            Self::Refused(BodyqRefusal::NoCommonNormal { a, b }) => write!(
+                f,
+                "{a} of the first body and {b} of the second touch with no common normal"
+            ),
             Self::Unsupported(BodyqUnsupported::ExtentUndecided { face }) => {
                 write!(
                     f,
@@ -756,6 +783,9 @@ impl scx_brep::Located for BodyqRefusal {
             | Self::NotOnFace { edge, face }
             | Self::Seam { edge, face } => [edge.loci(), face.loci()].concat(),
             Self::NotAnEnd { edge, vertex } => [edge.loci(), vertex.loci()].concat(),
+            Self::Crossing { a, b } | Self::NoCommonNormal { a, b } => {
+                [a.loci(), b.loci()].concat()
+            }
             Self::WrongSurface { face }
             | Self::NoMaterialSide { face }
             | Self::Singular { face }

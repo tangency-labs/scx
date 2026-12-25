@@ -91,7 +91,9 @@
 //! [`faces_contact`] brackets it over chosen faces, and [`curve_contact`] the gap from a
 //! curve to chosen faces and edges (the pin's curve probe of `closest_to_members`). One
 //! best-first search over pairs of face tree nodes, uv cells and edge or curve pieces,
-//! under a budget.
+//! under a budget. [`nearest_places`] lists every place where chosen faces of two bodies are nearest,
+//! proved complete within a reach, and [`NearestPlaces::rate`] how fast the gap changes when one of the
+//! bodies moves a little.
 //!
 //! **First contact.** [`first_contact`] finds where a body that is shifted, turned or driven as a
 //! screw first comes within a clearance of another one, or proves the whole way clear: over spans of
@@ -220,8 +222,9 @@ pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb}
 #[doc(hidden)]
 pub use contact::faces_nearest_by_rounds;
 pub use contact::{
-    BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, NearSeed, Reached,
-    Seeds, Witness, contact, curve_contact, faces_contact, faces_nearest,
+    BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, GapRate, Interiors, NearSeed,
+    NearestPlaces, Place, RateBracket, Reached, Run, RunSide, Seeds, SmallMotion, SomePlaces,
+    Spread, Witness, contact, curve_contact, faces_contact, faces_nearest, nearest_places,
 };
 // (a search of its own, over a whole motion)
 pub use contact::{FirstContact, Passing, Travel, first_contact};
