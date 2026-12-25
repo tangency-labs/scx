@@ -529,8 +529,7 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
         // a cone that is a net is not put on its cone
         if hole != Hole::Cone {
             let all = scx_bodyq::nurbs_twin(&plain, &[]).unwrap();
-            let leans = matches!(hole, Hole::Ball([x, ..]) if x != 0.0);
-            assert_eq!(!all.kept.is_empty(), leans, "{hole:?}: {:?}", all.kept);
+            assert!(all.kept.is_empty(), "{hole:?}: {:?}", all.kept);
             forms.push(("all", all.body));
         }
         if hole == Hole::Bore {

@@ -868,8 +868,9 @@ fn turned_lobe_round_at_9_99_follows_its_tip_radius() {
 /// tips), its bottom edge rounded a hundredth under that (row PF5247). On the floor the
 /// round's rail is the ellipse's inner parallel curve at 9.99, of true radius
 /// `10 - 9.99 = 0.01` at each tip: far above the check's radius tolerance here (about
-/// `5e-4`), so a rail that follows it passes tests 13 and 14, and this one does (the run is on
-/// the edge's own spine). The volume is the closed form: the section at height `z` is the
+/// `5e-4`), so a rail that follows it passes tests 13 and 14, and this one does. The run is on the
+/// centre curve, which turns within that hundredth at each tip (row PF5973: its lap began at the
+/// wrong tip, was refused, and the edge's own march ran in its place). The volume is the closed form: the section at height `z` is the
 /// inner parallel region at `d(z)`, of area `pi a b - P d + pi d²` (Steiner, while `d` is
 /// under the least radius 10), so the round removes `P r² (1 - pi/4) - pi r³ (5/3 - pi/2)`
 /// from the prism, `P` the ellipse's perimeter. The turned lobe's and the crossed ellipses'

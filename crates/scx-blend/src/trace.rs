@@ -11449,10 +11449,12 @@ const CENTRE_HALVINGS: u32 = 8;
 /// method (the corrector starts from the last tangent), not a tolerance.
 const CENTRE_TURN: f64 = 0.5;
 
-/// The cosine from which a closed lap's halved step is doubled again ([`centre_spine`]), about 14
-/// degrees: a choice of method. Twice the step then turns by about twice as much, still well within
-/// [`CENTRE_TURN`].
-const CENTRE_STRAIGHT: f64 = 0.97;
+/// The cosine of the turn a closed lap's step is halved over while it may be ([`centre_spine`]),
+/// about 14 degrees, and the one under which a halved step grows again, about 7: a choice of
+/// method. A step across a tight bend from one straight reach to the next turns by less than the
+/// bend's own turn, so [`CENTRE_TURN`] alone passes it: round an ellipse's tip, 50 degrees from
+/// 0.3 before it to 0.3 past it, 0.02 off the bend between.
+const CENTRE_STRAIGHT: [f64; 2] = [0.97, 0.9925];
 
 /// A foot of [`centre_on`]: its parameters, its point and its normal toward the ball.
 type Foot = (Point2, Point3, Vec3);
@@ -11976,7 +11978,14 @@ fn centre_spine(
             supports, &mut uv, offsets, pred, pred, tan, scale, aim, budget, stop,
         )
         .map(|(y, t1)| (y, t1 * sense))
-        .filter(|(_, t1)| t1.dot(tan) >= CENTRE_TURN);
+        .filter(|(_, t1)| {
+            let least = if halved < CENTRE_HALVINGS {
+                CENTRE_STRAIGHT[0]
+            } else {
+                CENTRE_TURN
+            };
+            t1.dot(tan) >= least
+        });
         let Some((y, t1)) = next else {
             if halved == CENTRE_HALVINGS {
                 return Err(refuse(ta));
@@ -11986,7 +11995,7 @@ fn centre_spine(
             uv = from;
             continue;
         };
-        let straight = t1.dot(tan) >= CENTRE_STRAIGHT;
+        let straight = t1.dot(tan) >= CENTRE_STRAIGHT[1];
         s += (y - x).length();
         x = y;
         tan = t1;
