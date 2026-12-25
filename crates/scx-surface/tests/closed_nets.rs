@@ -277,15 +277,56 @@ fn a_closed_net_restricts_to_a_window_a_turn_past_its_domain_or_across_its_seam(
             }
         }
     }
-    // Across two copies' ends: refused.
-    let twice = Extent2d::from_bounds(-1.0, 2.0, p + 1.0, 7.0).unwrap();
-    assert!(s.to_nurbs(&twice).is_err());
+    // Over more turns than a face's box has: refused.
+    let many = Extent2d::from_bounds(-1.0, 2.0, 20.0 * p, 7.0).unwrap();
+    assert!(s.to_nurbs(&many).is_err());
     // A net with no period is refused past its domain as before.
     let open = scx_surface::Surface::Nurbs(Arc::new(c.to_nurbs(&whole(p, 0.0, 10.0)).unwrap()));
     assert!(
         open.to_nurbs(&Extent2d::from_bounds(-3.0, 2.0, -1.0, 7.0).unwrap())
             .is_err()
     );
+}
+
+/// Row PF5973: the face of a ring that runs round past its net's seams has a box across the ends of
+/// both directions, or across two ends of one, or past an end by a rounding alone. The net over
+/// each is the ring at every uv: the box of a slit ring's face, from the case that found it, among
+/// them.
+#[test]
+fn a_ring_s_net_restricts_to_a_window_across_both_its_seams() {
+    use scx_nurbs_surface::ParamAxis;
+    use std::sync::Arc;
+    let ring = scx_surface::Torus::new(world(), mm(35.0), mm(10.0), Sense::Forward).unwrap();
+    let whole = scx_surface::Surface::Torus(ring);
+    let d = whole.domain();
+    let (pu, pv) = (d.u.period().unwrap(), d.v.period().unwrap());
+    let net = whole
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, pu, pv).unwrap())
+        .unwrap();
+    let net = net.with_period(ParamAxis::U).unwrap();
+    let s = scx_surface::Surface::Nurbs(Arc::new(net.with_period(ParamAxis::V).unwrap()));
+    let above = [Approach::Above, Approach::Above];
+    for [u0, v0, u1, v1] in [
+        [-0.02, 0.1, 0.52, 1.146],
+        [-0.02, -3.5e-16, 0.52, 1.146],
+        [-0.1, -0.1, 1.1, 1.1],
+        [0.2, -0.3, 0.4, 2.2],
+        [0.2, 1.0 - 1e-16, 0.4, 1.5],
+    ] {
+        let w = Extent2d::from_bounds(u0 * pu, v0 * pv, u1 * pu, v1 * pv).unwrap();
+        let piece = s.to_nurbs(&w).unwrap();
+        assert_eq!(piece.domain(), w);
+        for i in 0..=24 {
+            for j in 0..=24 {
+                let at = |lo: f64, hi: f64, k: i32| (lo + (hi - lo) * f64::from(k) / 24.0).min(hi);
+                let (u, v) = (at(w.x_min(), w.x_max(), i), at(w.y_min(), w.y_max(), j));
+                let p = piece.point([u, v], above).unwrap();
+                let q = s.point(scx_num::vector2d::Point2::new(u, v));
+                let off = (Point3::new(p[0], p[1], p[2]) - q).length();
+                assert!(off < 1e-9, "{off} at {u}, {v} of {w:?}");
+            }
+        }
+    }
 }
 
 /// Review chart-review-4 F3: over a range past a periodic net's period, the first-order

@@ -500,38 +500,46 @@ pub(crate) fn restrict(
     Ok(s.into_owned())
 }
 
-/// The restriction of a net with a period to `over` where `over` reaches across one copy's
-/// end in a periodic direction (row PF1267): a face whose pcurves run on across the seam has
-/// its box about it. The two restrictions each side of that end (each within one copy:
-/// [`turned`] or the plain one) are joined along the direction (`NurbsSurface::joined`, no
-/// knot removed), the end a knot of multiplicity the degree, the two boundary lines there
-/// averaged into one. Taken only where that average moves each piece by no more than the
-/// pin's G0 closure gap, `EFF_ZERO (1 + |P|max)` (`closure::join`: the gap within which a
-/// net's two ends are one line, so that it is periodic at all): the piece is then the net at
-/// every uv within that gap, certified by the join's bound. `None` where `over` reaches across
-/// no copy's end, or across more than one, or in both directions, or where the lines lie
-/// further apart (the other restrictions then answer or refuse as before).
+/// The most turns of a net [`across`] joins a piece over: a face's box runs little past one, and
+/// the net laid out grows with each.
+const TURNS: f64 = 16.0;
+
+/// How far off a copy's end counts as on it, along a direction of period `p` with the domain
+/// `[a, b]`: a few roundings of the shift that takes a parameter there.
+fn shift_slack(a: f64, b: f64, p: f64) -> f64 {
+    4.0 * f64::EPSILON * (a.abs() + b.abs() + p)
+}
+
+/// The restriction of a net with a period to `over` where `over` reaches across a copy's end
+/// (row PF1267): a face whose pcurves run on across the seam has its box about it. The two
+/// restrictions each side of the first such end, `u`'s before `v`'s, are joined along the
+/// direction (`NurbsSurface::joined`, no knot removed), the end a knot of multiplicity the
+/// degree, the two boundary lines there averaged into one. The side past the end may cross
+/// further ends, and either side ends of the other direction, each joined alike: a ring's face
+/// that runs round past both its seams has its box across both (row PF5973).
+///
+/// Each join is taken only where its average moves each piece by no more than the pin's G0
+/// closure gap, `EFF_ZERO (1 + |P|max)` (`closure::join`: the gap within which a net's two ends
+/// are one line, so that it is periodic at all): the piece is then the net at every uv within that
+/// gap for each end crossed, certified by the joins' bounds. An end `over` passes by a rounding
+/// alone is not crossed ([`back`]). `None` where `over` reaches across no copy's end, over more
+/// than [`TURNS`] turns, or where the lines lie further apart (the other restrictions then answer
+/// or refuse as before).
 fn across(n: &NurbsSurface<3>, over: &Extent2d) -> Option<NurbsSurface<3>> {
     let have = n.domain();
-    let ends = |axis: ParamAxis, want: Extent1d, have: Extent1d| -> Option<f64> {
+    let end = |axis: ParamAxis, want: Extent1d, have: Extent1d| -> Option<f64> {
         let p = n.period(axis).filter(|p| *p > 0.0)?;
-        let a = have.min();
-        // The copy ends `a + k p` strictly inside the window: one only.
-        let k = ((want.min() - a) / p).floor() + 1.0;
-        let e = a + k * p;
-        (want.min() < e && e < want.max() && want.max() <= e + p && want.min() >= e - p)
-            .then_some(e)
+        let (a, slack) = (have.min(), shift_slack(have.min(), have.max(), p));
+        // The first copy end `a + k p` inside the window.
+        let e = a + (((want.min() + slack - a) / p).floor() + 1.0) * p;
+        (e < want.max() - slack && want.length() <= TURNS * p).then_some(e)
     };
     let (wu, wv) = (over.x_interval(), over.y_interval());
-    let cut = match (
-        ends(ParamAxis::U, wu, have.x_interval()),
-        ends(ParamAxis::V, wv, have.y_interval()),
-    ) {
-        (Some(e), None) => (ParamAxis::U, e),
-        (None, Some(e)) => (ParamAxis::V, e),
-        _ => return None,
+    let (axis, e) = if let Some(e) = end(ParamAxis::U, wu, have.x_interval()) {
+        (ParamAxis::U, e)
+    } else {
+        (ParamAxis::V, end(ParamAxis::V, wv, have.y_interval())?)
     };
-    let (axis, e) = cut;
     let side = |lo: f64, hi: f64| -> Option<Extent2d> {
         let i = Extent1d::new(lo, hi)?;
         Some(match axis {
@@ -586,7 +594,9 @@ fn back(
             max: want.max(),
         });
     };
-    let m = ((want.min() - a) / p).floor();
+    // An end the shift rounds a few ulps past the domain is the domain's end.
+    let slack = shift_slack(a, b, p);
+    let m = ((want.min() - a + slack) / p).floor();
     // A copy's knot line is `own + m p`: such an end goes back to `own` itself.
     let own = |x: f64| {
         n.knot_vector(axis)
@@ -595,8 +605,6 @@ fn back(
             .find(|&own| own + m * p == x)
             .unwrap_or(x - m * p)
     };
-    // An end the shift rounds a few ulps past the domain is the domain's end.
-    let slack = 4.0 * f64::EPSILON * (a.abs() + b.abs() + p);
     let lo = match own(want.min()) {
         lo if lo < a && a - lo <= slack => a,
         lo => lo,
