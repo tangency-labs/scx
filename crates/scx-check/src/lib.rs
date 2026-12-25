@@ -273,10 +273,25 @@ fn solid_volume(body: &Brep, shells: &BTreeMap<ShellId, SignedVolume>) -> Ivl {
 /// undecided at its cap, the budget, the stop flag).
 pub fn contract(body: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Proved, ContractError> {
     let mut budget = cx.budget();
-    structure(body, &Reach::ALL, contacts, &mut budget)?;
+    contract_with_budget(body, cx, contacts, &mut budget)
+}
+
+/// As [`contract`], spending the caller's remaining work across this check
+/// and any earlier steps of the same operation.
+///
+/// # Errors
+///
+/// The same as [`contract`].
+pub fn contract_with_budget(
+    body: &Brep,
+    cx: &mut Cx<'_>,
+    contacts: Contacts,
+    budget: &mut Budget,
+) -> Result<Proved, ContractError> {
+    structure(body, &Reach::ALL, contacts, budget)?;
     bounded(body, None)?;
-    let known = outward(body, None, cx.scratch, &mut budget, cx.stop).map_err(contract_mass)?;
-    nest::nested(body, &known, None, &mut budget, cx.stop)?;
+    let known = outward(body, None, cx.scratch, budget, cx.stop).map_err(contract_mass)?;
+    nest::nested(body, &known, None, budget, cx.stop)?;
     keep(body, contacts, &known);
     Ok(Proved {
         body: body.clone(),

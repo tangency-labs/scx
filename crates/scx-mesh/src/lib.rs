@@ -97,7 +97,7 @@ pub use qualify::{
     CapTolerance, FlatCap, NoCap, NotABox, box_front, rectangle_clears_box, stable_winding,
     triangles_apart, view_stays_down,
 };
-pub use reconstruct::{Form, Reconstructed, reconstruct};
+pub use reconstruct::{Form, Reconstructed, reconstruct, reconstruct_with_budget};
 pub use reduce::{Reduced, Report, Target, reduce};
 pub use repeats::{Unrepeated, weld_without_repeats};
 pub use revolution::{MAX_RINGS, NotRevolution, Revolved, revolution};
