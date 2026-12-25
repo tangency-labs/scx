@@ -778,3 +778,29 @@ fn measured(
     };
     far.max(off(&close, &truth)).max(off(&truth, &close))
 }
+
+/// The cylinders share an internal tangent, but the two radii are
+/// close enough that cancelling the large cosine terms lost the
+/// weight of each end control during conversion to Bernstein form.
+#[test]
+fn close_cylinder_radii_keep_the_two_lobes() {
+    let d = 1. / 32768.;
+    let small = cylinder([0.; 3], [0., 0., 1.], [1., 0., 0.], 4., [-10., 10.]);
+    let big = cylinder([0., d, 0.], [1., 0., 0.], [0., 1., 0.], 4. + d, [-10., 10.]);
+    for result in [solve(&small, &big), solve(&big, &small)] {
+        let (curves, points) = pieces(&result);
+        assert_eq!(curves.len(), 2);
+        assert_eq!(points.len(), 1);
+        for c in curves {
+            assert!(matches!(c.curve, Curve::Nurbs(_)));
+            assert_eq!(c.near, Length::ZERO);
+            for i in 0..=4096 {
+                let t = c.span.min() + (c.span.max() - c.span.min()) * f64::from(i) / 4096.;
+                let p = c.curve.point(t);
+                assert!((p.x * p.x + p.y * p.y - 16.).abs() < 1e-10);
+                let y = p.y - d;
+                assert!((y * y + p.z * p.z - (4. + d) * (4. + d)).abs() < 1e-10);
+            }
+        }
+    }
+}

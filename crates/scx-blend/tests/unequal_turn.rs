@@ -274,6 +274,19 @@ fn the_mitre_is_the_same_asked_either_way_mirrored_and_placed_anyhow() {
     }
 }
 
+// The axis separation is below the corner reach but too large
+// for the equal-radius ellipse to stand on both cylinders.
+#[test]
+fn close_radii_on_one_plane_still_need_the_cylinder_intersection() {
+    let at = &placements()[0];
+    for d in [-1.25e-5, 1.25e-5] {
+        for swap in [false, true] {
+            let out = mitred(at, 0, [4.0, 4.0 + d], swap, 1e-9);
+            sound(&out, Scope::Full);
+        }
+    }
+}
+
 #[test]
 fn the_volume_is_continuous_through_equal_radii() {
     let at = &placements()[0];

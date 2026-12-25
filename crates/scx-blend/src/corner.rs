@@ -8578,7 +8578,13 @@ pub(crate) fn mitre(
     )
     .ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
     let (m, gap) = (two.point, two.gap);
-    if !(gap <= reach) {
+    // The reach identifies a shared corner. The ellipse also has to
+    // fit both cylinders to the pcurve tolerance. Its axes meet at m,
+    // halfway between the closest points, and it uses the first radius.
+    // On the second cylinder the radial error can therefore be as
+    // large as half the axis separation plus the radius difference.
+    let ellipse_error = 0.5 * gap + (r - cb.radius().mm()).abs();
+    if !(gap <= reach) || (ellipse_error > res.approx().mm() && plane_shared(body, all, [a, b])?) {
         // two rounds of unequal radii on one plane support (row `PF933`): their axes pass
         // apart and they meet in a quartic, not an ellipse; the pin's mitre, the two
         // surfaces' intersection
