@@ -1175,7 +1175,6 @@ point chamfer_2_76_ring_seam_69_nurbs
   param wall ring
   pin {"area":1806.166723055925,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4048.576416521281}
   expect truth 4054.805118 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
-  twin scx PF9123 patches right=both
   twin pin pin-chamfer-volume-changes-over-nurbs volume,undecided-shape right=undecided
   equivalence required the post and the cut are one point set in both forms, so the chamfered mouth is one solid, 4054.805118; the pin's two bodies are both off it, scx's two agree, 19 faces each: their patch counts differ only because the chamfer's two pieces either side of the seam share one net on the analytic post and not on this twin (PF9123), not because either body lost a face
 

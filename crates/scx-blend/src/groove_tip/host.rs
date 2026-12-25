@@ -1377,8 +1377,7 @@ struct Straight {
 }
 
 impl Straight {
-    /// `s` as one: it closes exactly one way round and not the other, records no period (row
-    /// `PF6703`), and its rows of control points across are the first moved along one line, each
+    /// `s` as one: it closes one way round and not the other ([`closes`]), and its rows of control points across are the first moved along one line, each
     /// point to within the `zone` and with the weight it has there, all weights positive. The surface is then within the
     /// zone of its end curve moved along that line. `None` for anything else.
     fn read(s: &Surface, zone: f64) -> Option<Self> {
@@ -1386,12 +1385,9 @@ impl Straight {
             return None;
         };
         let axes = [ParamAxis::U, ParamAxis::V];
-        if axes.iter().any(|&a| net.period(a).is_some()) {
-            return None;
-        }
         let poles = net.points();
         // the index of the `i`th point round the `j`th row across
-        let (round, rows, round_u) = match axes.map(|a| closed_exactly(net, a).is_some()) {
+        let (round, rows, round_u) = match axes.map(|a| closes(net, a)) {
             [true, false] => (poles.nrows(), poles.ncols(), true),
             [false, true] => (poles.ncols(), poles.nrows(), false),
             _ => return None,
@@ -1530,16 +1526,20 @@ fn most_crossings(sides: &[Option<bool>]) -> Option<usize> {
     most.get(first).copied().flatten()
 }
 
+/// Whether `n` closes along `axis`: exactly, or by the period it records, which was proved when it
+/// was recorded. The solid is the same whether or not its net says that it repeats (row `PF5973`).
+fn closes(n: &scx_nurbs_surface::NurbsSurface<3>, axis: ParamAxis) -> bool {
+    n.period(axis).is_some() || closed_exactly(n, axis).is_some()
+}
+
 /// Whether a groove's host on `s` is a ring that option F takes: an analytic torus, or a net that
-/// closes both ways, as a torus's image does and a rod's or a ball's does not: exactly, or by the
-/// period it records, which was proved when it was recorded. The ring is the same solid whether or
-/// not its net says that it repeats (row `PF5973`).
+/// closes both ways ([`closes`]), as a torus's image does and a rod's or a ball's does not.
 pub(super) fn rings(s: &Surface) -> bool {
     match s {
         Surface::Torus(_) => true,
         Surface::Nurbs(n) => [ParamAxis::U, ParamAxis::V]
             .into_iter()
-            .all(|axis| n.period(axis).is_some() || closed_exactly(n, axis).is_some()),
+            .all(|axis| closes(n, axis)),
         _ => false,
     }
 }
@@ -2677,6 +2677,10 @@ mod tests {
         let net = rod.to_nurbs(&over(Extent1d::new(0.0, round).unwrap()));
         let net = net.unwrap();
         let read = Straight::read(&on(net.clone()), 1e-5).unwrap();
+        // the same where the net says that it repeats
+        let repeats = net.clone().with_period(ParamAxis::U).unwrap();
+        let same = Straight::read(&on(repeats), 1e-5).unwrap();
+        assert_eq!((same.at, same.z, same.r), (read.at, read.z, read.r));
         assert!(read.z.cross(axis).length() < 1e-12, "{:?}", read.z);
         assert!((read.at - at).cross(axis).length() < 1e-9, "{:?}", read.at);
         // its control points are the square's about the circle
