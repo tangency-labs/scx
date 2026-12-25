@@ -1952,7 +1952,12 @@ pub(crate) fn dog_legs(
 /// passing a sphere's pole 9 um off, their budget 15 um). So does one at a fixed `v` more than
 /// `zone` from the pole, ends and all: it is a parallel round the pole, no nearer to it at its ends
 /// than between them, and its `u` turns with it (PF7797: the rim an arc's end 1.1e-5 off the axis
-/// turns).
+/// turns). And so does a use that goes a whole turn round the pole, its two ends one place, and is
+/// proved to stay more than `zone` from it: its `u` turns by the period, and its ends are where a
+/// seam meets it, not at the pole (PF9224: an ellipse round a cone's apex, 1.0e-5 off at its seam).
+/// A piece of such a curve is not told from one that ends at a vertex on the pole, and is held to
+/// the rule.
+// perf: a whole turn with its ends between `zone` and `tol` of a pole is asked as a pass is.
 #[allow(clippy::too_many_arguments)]
 fn pole_check(
     surface: &Surface,
@@ -1968,8 +1973,10 @@ fn pole_check(
     let at_pole = |uv: Point2| dist(surface.point(uv), p.point) <= tol;
     let ends = [(0, ts[0], uvs[0]), (SEGMENTS, ts[SEGMENTS], uvs[SEGMENTS])];
     let on: [bool; 2] = ends.map(|(_, _, uv)| at_pole(uv));
-    let parallel =
-        uvs.iter().all(|uv| uv.y == uvs[0].y) && dist(surface.point(uvs[0]), p.point) > zone;
+    let apart = ends
+        .iter()
+        .all(|&(_, _, uv)| dist(surface.point(uv), p.point) > zone);
+    let parallel = apart && uvs.iter().all(|uv| uv.y == uvs[0].y);
     // a line's height is one all along where it is at the samples; another curve is asked as a
     // pass is, everywhere on it
     if parallel && matches!(curve, Curve2::Line(_) | Curve2::AngleLine(_)) {
@@ -1988,6 +1995,18 @@ fn pole_check(
             }
             None => Ok(()),
         };
+    }
+    let whole_turn = || {
+        let [a, b] = [uvs[0], uvs[SEGMENTS]];
+        let turned = surface.domain().u.period();
+        turned.is_some_and(|p| (b.x - a.x).abs() > 0.5 * p)
+            && dist(surface.point(a), surface.point(b)) <= crate::pcurve::POLE_ROUNDING * zone
+    };
+    if apart
+        && whole_turn()
+        && pole_pass(surface, p.point, zone, curve, ts[0], ts[SEGMENTS], whole).is_none()
+    {
+        return Ok(());
     }
     let span = ts[SEGMENTS] - ts[0];
     for (side, &(k_end, t_end, uv_end)) in ends.iter().enumerate() {
@@ -2288,6 +2307,61 @@ mod tests {
                 pole_pass(&cone, apex, zone, &near, -1.0, 1.0, &OnceCell::new()).is_some(),
                 "{turn}"
             );
+        }
+    }
+
+    /// The pole rules for the ellipse a plane `d` from a cone's apex cuts, the cone of slope 3/4
+    /// leaning by half a radian, taken as a whole turn from the ellipse's parameter `from`.
+    fn about_an_apex(d: f64, from: f64) -> Result<(), GeometryCause> {
+        use scx_curve::{Curve, Ellipse};
+        use scx_num::fmath;
+        let (k, mm) = (0.75, Length::from_mm);
+        let cone = Surface::Cone(
+            scx_surface::Cone::new(Frame::WORLD, mm(0.05), fmath::atan(k), Sense::Forward).unwrap(),
+        );
+        let (sin, cos) = fmath::sin_cos(0.5);
+        let end = |way: f64| {
+            let h = d / (cos + way * k * sin);
+            Point3::new(way * k * h, 0.0, h - 0.05 / k)
+        };
+        let (near, far) = (end(1.0), end(-1.0));
+        let frame = Frame::new(
+            near + (far - near) * 0.5,
+            Vec3::new(sin, 0.0, cos),
+            near - far,
+        )
+        .unwrap();
+        let across = d * k / (cos * cos - k * k * sin * sin).sqrt();
+        let e = Ellipse::new(
+            frame,
+            mm(0.5 * near.distance(far)),
+            mm(across),
+            Sense::Forward,
+        );
+        let over = Extent1d::new(from, from + core::f64::consts::TAU).unwrap();
+        let e = Curve::Ellipse(e.unwrap());
+        let curve = scx_surface::pcurve_of(&e, &cone, over, Resolution::default()).unwrap();
+        let ts = params(over);
+        let uvs = ts.map(|t| curve.point(t));
+        let cause = |at| (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward, at);
+        for p in poles(&cone).into_iter().flatten() {
+            let whole = OnceCell::new();
+            pole_check(&cone, p, 2e-5, 1e-5, &curve, &ts, &uvs, &whole, cause)?;
+        }
+        Ok(())
+    }
+
+    /// PF9224: an ellipse round a cone's apex, all of it farther from the apex than the
+    /// resolution, turns its `u` by the whole period: its ends 1.04e-5 to 1.6e-5 off the apex,
+    /// within the use's budget of it, are no ends at the pole. One 9.8e-6 off it at its nearest
+    /// is refused still, its ends there or on the far side.
+    #[test]
+    fn an_ellipse_round_an_apex_past_the_resolution_is_no_dog_leg() {
+        for from in [0.0, 0.5, 1.5, -0.7] {
+            assert_eq!(about_an_apex(1.03e-5, from), Ok(()), "{from}");
+        }
+        for from in [0.0, core::f64::consts::PI] {
+            assert!(about_an_apex(0.97e-5, from).is_err(), "{from}");
         }
     }
 
