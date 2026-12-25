@@ -85,6 +85,35 @@ The indexed and direct results also agreed on all 150 probes of a concave
 224-triangle shell translated by 2⁴⁰ mm on each axis. The work limit regression
 checks success at the measured cost and exhaustion one unit below it.
 
+## Indexed native witnesses
+
+**Read.** A finished, immutable `BrepSolid` with more than 16 faces builds
+the same SCX box tree when every trimmed face has a conservative box.
+These boxes include the face, edge and vertex accuracy records and model
+resolution. A node contains at least one boundary point. Its outward radius
+about the query therefore bounds the nearest distance from above. Update
+the upper bound on every retained box. Skip a box only when a downward
+rounded separating-axis gap strictly exceeds this bound. The gap test is
+shared with mesh queries in `scx_num::extent3d::Extent3d::separation_lower`.
+
+Pass retained face IDs through the kernel's canonical order. Accept a
+shortlist only when the returned distance and an outward radius to its
+witness both clear all the omitted boxes. Retry a missing or insufficient
+witness on the complete list with the remaining budget. Propagate kernel
+errors. The exactness checks on uncertain witnesses and the solid membership
+classifier can still visit the entire body. The tree does not turn a
+numerical inversion into a distance certificate.
+
+**Measured.** Run `cargo test -p scx-hybrid --lib indexed_ -- --nocapture`.
+On 16 separated blocks (96 faces), all 180 numerical witnesses, including
+their entity IDs and exactness flags, matched the full scan. Work fell from
+91,776 to 9,362 units including box visits. The test checks cancellation and
+each smaller budget on one point. On eight cylinders, 28 probes gave the
+same witnesses or errors and the same signed results or refusals. Both paths
+resolved 20 signed distances. These are deterministic work counts for these
+fixtures. The threshold is a heuristic. Overlapping boxes can cost more
+than a scan and the work remains linear in the worst case.
+
 ## Remaining limits
 
 **Inferred.** A freeform field may require fitted patches with a common trim network, independent checks for missing components and an error budget for each patch and seam. This prototype delegates fitting to the existing recognizers and exposes their faceted fallback. Only one embedded outward triangle shell is admitted. The kernel manifold contract checks structure, orientation and nesting. It is not a general intersection audit of every fitted surface pair.

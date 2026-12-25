@@ -126,10 +126,7 @@ impl Scan {
         if p.x <= c.x && a.y <= p.y && p.y <= c.y && a.z <= p.z && p.z <= c.z {
             return true;
         }
-        // A single separating axis suffices. Round the gap down before
-        // comparing it with the best upper bound. Never prune equality.
-        let near = |x: f64, lo: f64, hi: f64| (lo - x).max(x - hi).next_down() <= self.best.hi;
-        near(p.x, a.x, c.x) && near(p.y, a.y, c.y) && near(p.z, a.z, c.z)
+        b.separation_lower(p) <= self.best.hi
     }
 }
 

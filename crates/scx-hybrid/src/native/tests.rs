@@ -281,3 +281,119 @@ fn tilted_wall_is_never_snapped_to_an_axis() -> Result<(), Error> {
 
 mod seat;
 mod work;
+
+#[test]
+fn indexed_faces_match_every_full_scan() -> Result<(), Error> {
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(50_000_000);
+    let mut cx = plain.cx(&doc);
+    let mut body = None;
+    for i in 0..16 {
+        let at = Point3::new(8. * f64::from(i), 0., 0.);
+        let frame = Frame::from_axes(at, Axis::X, Axis::Z).map_err(|_| Error::Invalid)?;
+        let block = scx_make::block(&frame, [Length::from_mm(2.); 3], &mut cx)
+            .map_err(|_| Error::Invalid)?
+            .body;
+        body = Some(match body {
+            None => block,
+            Some(b) => {
+                scx_boolean::boolean(&b, &block, scx_boolean::BooleanOp::Union, &mut cx)
+                    .map_err(|_| Error::Defect)?
+                    .body
+            }
+        });
+    }
+    let mut source = BrepSolid::metered_only(body.ok_or(Error::Defect)?)?;
+    assert_eq!(source.faces.len(), 96);
+    assert!(source.index.is_some());
+    let stop = Stop::new();
+    let mut indexed = Budget::unlimited();
+    let mut linear = Budget::unlimited();
+    for i in -1..=16 {
+        for dx in [0., 1., 2., 5., 7.99] {
+            // Face hits, equal-distance faces, equal-distance components,
+            // exterior points, and projections onto corners.
+            for y in [1., 3.] {
+                let p = Point3::new(f64::from(i) * 8. + dx, y, 1.);
+                let found = source.closest_with(p, &mut indexed, &stop)?;
+                let tree = source.index.take();
+                let expected = source.closest_with(p, &mut linear, &stop)?;
+                source.index = tree;
+                assert_eq!(found, expected, "{p:?}");
+            }
+        }
+    }
+    eprintln!(
+        "180 native probes on 96 faces, indexed {}, full {}",
+        indexed.used(),
+        linear.used()
+    );
+    assert!(indexed.used() < linear.used());
+    let p = Point3::new(1., 1., 1.);
+    let mut work = Budget::unlimited();
+    let hit = source.closest_with(p, &mut work, &stop)?;
+    assert_eq!(
+        source.closest_with(p, &mut Budget::new(work.used()), &stop)?,
+        hit
+    );
+    for limit in 0..work.used() {
+        assert_eq!(
+            source.closest_with(p, &mut Budget::new(limit), &stop),
+            Err(Error::Limit)
+        );
+    }
+    stop.set();
+    assert_eq!(
+        source.closest_with(p, &mut work, &stop),
+        Err(Error::Cancelled)
+    );
+    Ok(())
+}
+
+#[test]
+fn indexed_cylinders_preserve_witnesses_and_classification() -> Result<(), Error> {
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(50_000_000);
+    let mut cx = plain.cx(&doc);
+    let mut body = motor_body(&Frame::WORLD, 1.)?;
+    for i in 1..8 {
+        let at = Point3::new(12. * f64::from(i), 0., 0.);
+        let frame = Frame::from_axes(at, Axis::X, Axis::Z).map_err(|_| Error::Invalid)?;
+        let next = motor_body(&frame, 1.)?;
+        body = scx_boolean::boolean(&body, &next, scx_boolean::BooleanOp::Union, &mut cx)
+            .map_err(|_| Error::Defect)?
+            .body;
+    }
+    let mut solid = BrepSolid::metered_only(body)?;
+    assert!(solid.index.is_some());
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let mut resolved = 0;
+    for x in [0., 6., 36., 84.] {
+        for [y, z] in [
+            [0., 3.],
+            [0.5, 3.],
+            [1., 3.],
+            [1.5, 3.],
+            [1., 7.],
+            [2., 8.],
+            [0., -1.],
+        ] {
+            let p = Point3::new(x, y, z);
+            let query = |s: &BrepSolid, w: &mut Budget| {
+                (s.closest_with(p, w, &stop), s.query(p.to_array(), w, &stop))
+            };
+            let fast = query(&solid, &mut work);
+            let tree = solid.index.take();
+            let all = query(&solid, &mut work);
+            solid.index = tree;
+            assert_eq!(fast, all, "{p:?}");
+            if all.1.is_ok() {
+                resolved += 1;
+            }
+        }
+    }
+    eprintln!("28 cylindrical probes, {resolved} signed results");
+    assert!(resolved > 0);
+    Ok(())
+}

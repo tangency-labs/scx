@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Queries on finished SCX geometry. Point samples use the kernel's floating
 //! point inversions. Cell bounds use only conservative geometric enclosures.
+mod index;
 mod primitive;
 mod support;
 use crate::kernel_error;
@@ -39,6 +40,7 @@ pub struct Witness {
 pub struct BrepSolid {
     body: Brep,
     faces: Vec<FaceId>,
+    index: Option<index::FaceIndex>,
     legacy_limit: Option<u64>,
     bounds: Aabb,
     primitive: Option<Primitive>,
@@ -89,6 +91,7 @@ impl BrepSolid {
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
         Ok(Self {
+            index: index::FaceIndex::new(&body),
             primitive: Primitive::recognize(&body),
             body,
             faces,
@@ -132,14 +135,7 @@ impl BrepSolid {
         stop: &Stop,
     ) -> Result<Witness, Error> {
         point(p.to_array())?;
-        // The kernel canonicalizes the face list before inversion. Account
-        // for each candidate even when analytic inversion needs no iterations.
-        for _ in &self.faces {
-            scx_field::charge(budget, stop, 1)?;
-        }
-        let hit = closest_to_point(&self.body, &self.faces, &[], p, budget, stop)
-            .map_err(query_error)?
-            .ok_or(Error::Unknown)?;
+        let hit = self.nearest(p, budget, stop)?;
         let distance = finite(hit.distance.mm())?;
         if !hit.point.is_finite() || distance < 0.0 {
             return Err(Error::Unknown);
