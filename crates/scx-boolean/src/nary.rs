@@ -301,6 +301,7 @@ pub(crate) fn composed(
             limit.saturating_sub(report.work),
             cx,
         )
+        .inspect_err(|_| cx.scratch.note_unreported(report.work))
         .map_err(|e| relimit(e, limit))?;
         report.extend(done.report);
         unions.push(done.body);
@@ -313,9 +314,10 @@ pub(crate) fn composed(
     } else {
         report = report.plus_work(copied(&parts));
         if report.work > limit {
+            cx.scratch.note_unreported(report.work);
             return Err(BooleanError::Exhausted { limit });
         }
-        built = compose(&parts, cx)?;
+        built = compose(&parts, cx).inspect_err(|_| cx.scratch.note_unreported(report.work))?;
         &built
     };
     let settings = cx.settings.with_budget(limit.saturating_sub(report.work));
@@ -329,7 +331,9 @@ pub(crate) fn composed(
             boolean(first, tools, op, &mut step).map(|done| (done, None))
         }
     };
-    let (done, proof) = done.map_err(|e| relimit(e, limit))?;
+    let (done, proof) = done
+        .inspect_err(|_| cx.scratch.note_unreported(report.work))
+        .map_err(|e| relimit(e, limit))?;
     Ok((
         Done::new(done.body, done.changes, report.then(done.report)),
         proof,
@@ -452,7 +456,11 @@ fn fold<'a>(
     }
     let (l, r) = operands.split_at(operands.len().div_ceil(2));
     let left = fold(l, op, limit, cx)?;
-    let right = fold(r, op, limit, cx)?;
+    // Failed children account for their own work. Carry the completed sibling
+    // too, since no report will leave this fold on that path.
+    let right = fold(r, op, limit.saturating_sub(left.report.work), cx)
+        .inspect_err(|_| cx.scratch.note_unreported(left.report.work))
+        .map_err(|e| relimit(e, limit))?;
     join(left, right, op, limit, cx)
 }
 
@@ -471,10 +479,9 @@ fn join<'a>(
         let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
         boolean(left.body.body(), right.body.body(), op, &mut step)
     };
-    let done = done.map_err(|e| match e {
-        BooleanError::Exhausted { .. } => BooleanError::Exhausted { limit },
-        other => other,
-    })?;
+    let done = done
+        .inspect_err(|_| cx.scratch.note_unreported(before))
+        .map_err(|e| relimit(e, limit))?;
     let report = left.report.then(right.report).then(done.report);
     Ok(Folded {
         report,
