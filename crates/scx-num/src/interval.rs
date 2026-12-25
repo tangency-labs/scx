@@ -494,6 +494,22 @@ impl Mul for Ivl {
     type Output = Self;
     #[inline]
     fn mul(self, b: Self) -> Self {
+        // In this range every endpoint product is normal and its
+        // relative widening is normal as well. Evaluate all four
+        // products without branching on signs, preserving ties as in
+        // four_products. There are no NaNs or infinities to handle.
+        let ordinary =
+            |x: f64| (pow2(-480).to_bits()..pow2(480).to_bits()).contains(&x.abs().to_bits());
+        if ordinary(self.lo) & ordinary(self.hi) & ordinary(b.lo) & ordinary(b.hi) {
+            let (p, q) = (self.lo * b.lo, self.lo * b.hi);
+            let (r, s) = (self.hi * b.lo, self.hi * b.hi);
+            let lo = cmin(cmin(p, q), cmin(r, s));
+            let hi = cmax(cmax(p, q), cmax(r, s));
+            return Self::new(
+                lo - (lo.abs() * WIDEN_REL + WIDEN_ABS),
+                hi + (hi.abs() * WIDEN_REL + WIDEN_ABS),
+            );
+        }
         // A point factor (an exact net coordinate, a weight): the four products are two,
         // each twice. The min and max, the NaN test and the signed zeros come out as the four
         // give them, bit for bit (`point_times` the order argument).
@@ -646,6 +662,40 @@ mod tests {
         assert!(norm3_upper([min, 0.0, 0.0]) >= min);
         assert_eq!(norm3_upper([0.0; 3]), 0.0);
         assert_eq!(norm3_upper([f64::NAN, 1.0, 1.0]), f64::INFINITY);
+    }
+
+    // Include both signs and both neighbours of each cutoff. Exercise
+    // points, reversed ends and products spanning zero as well.
+    #[test]
+    fn interval_products_match_four_products_across_the_normal_shortcut() {
+        let mut ends = vec![
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for p in [pow2(-480), pow2(480)] {
+            for x in [p.next_down(), p, p.next_up()] {
+                ends.extend([x, -x]);
+            }
+        }
+        for &lo in &ends {
+            for &hi in &ends {
+                let a = Ivl::new(lo, hi);
+                for &l in &ends {
+                    for &h in &ends {
+                        let b = Ivl::new(l, h);
+                        let actual = a * b;
+                        let expected = a.four_products(b);
+                        assert_eq!(actual.lo.to_bits(), expected.lo.to_bits(), "{a:?} * {b:?}");
+                        assert_eq!(actual.hi.to_bits(), expected.hi.to_bits(), "{a:?} * {b:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// The product by the factors' signs is the four-product one bit for bit, on random and
