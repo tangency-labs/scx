@@ -171107,3 +171107,8 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+### PF9120 (12-26): a leg's wedge, cured by PF8764
+
+- A box whose back edge runs 2e-6 to 9.9e-6 inside the foot of a twisted leg, and past both ends of it, crosses the block's slanting edge within 1e-4 of the corner that edge parts from the foot at. The subtraction was refused (`Defect(Piece)`).
+- The merge of PF8764 (aa03359d7e: a crossing beside a corner two bodies share is that corner) cures it: the test is refused on the merge before it (5607a1240e), and builds the right volume on it. No code was added for this row.
+- Tests: scx-make `boolean_a_hair_apart::a_box_a_hair_inside_a_twisted_legs_foot_takes_the_wedge`, both modes, against the integral of the leg's section over its height; scx-boolean `pf983::the_wall_and_ledge_pairs_are_cut_alike_with_their_arcs_as_nets`.

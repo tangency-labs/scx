@@ -38,14 +38,19 @@
 //! refuses a moved copy of it is a finding ([`Outcome::Broken`]), as is a result the
 //! checker refuses.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Draft, EdgeId, RegionId, ShellRecord, UseGeom, VertexId};
+use scx_brep::{
+    Brep, Document, Draft, EdgeId, EdgeShape, FaceId, RegionId, ShellRecord, UseGeom, VertexId,
+};
 use scx_check::{Contacts, Scope};
+use scx_curve::Curve;
 use scx_mass::{MassSpec, RelAccuracy};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent3d::Extent3d;
 use scx_num::math::Affine;
 use scx_num::units::Resolution;
@@ -519,6 +524,57 @@ pub fn moved(body: &Brep, map: &Map) -> Result<Brep, String> {
     d.finish(&doc)
         .map(|(b, _)| b)
         .map_err(|u| format!("finish after transform: {:?}", u.cause))
+}
+
+/// `body` with every edge on an arc stored as its exact rational net, over the same interval, and
+/// the trims beside it written again.
+///
+/// # Errors
+///
+/// The net's, a trim's fit's or the finish's refusal.
+pub fn arcs_as_nets(body: &Brep) -> Result<Brep, String> {
+    let doc = doc_of(body);
+    let mut d = body.edit();
+    let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+    for e in body.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        if !matches!(curve, Curve::Circle(_)) {
+            continue;
+        }
+        let net = curve
+            .nurbs_over(*interval)
+            .map_err(|x| format!("net: {x:?}"))?;
+        let geom = d.edge_mut(e.id()).ok_or("edge")?;
+        geom.shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(net)),
+            interval: *interval,
+        };
+        faces.extend(e.uses().map(|u| u.face().id()));
+    }
+    for id in faces {
+        let face = body.face(id).ok_or("face")?;
+        let loops: Vec<Vec<_>> = face
+            .loops()
+            .map(|l| l.uses().map(|u| (u.edge().id(), u.sense())).collect())
+            .collect();
+        let (written, _) = d
+            .fitted_loops(
+                face.surface(),
+                &loops,
+                &[],
+                &doc,
+                Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .map_err(|x| format!("trims: {x:?}"))?;
+        d.face_mut(id).ok_or("face")?.loops = written;
+    }
+    d.finish(&doc)
+        .map(|(b, _)| b)
+        .map_err(|u| format!("finish as nets: {:?}", u.cause))
 }
 
 /// The scaling relation of `map` on `body` alone: the moved body is valid and measures

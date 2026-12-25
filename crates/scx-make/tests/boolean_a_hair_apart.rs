@@ -305,6 +305,19 @@ fn a_box_a_hair_inside_a_twisted_legs_foot_takes_the_wedge() {
     let whole = volume(&body);
     let b = box_on(&frame([10.0, 20.0 - 5e-6, 10.0], Z, X), [20.0, 8.0, 25.0]);
     holds("leg", &body, &b, Subtract, (whole - 44.990_792, 1e-4), 1);
+    // Past the back edge's ends, where the block slants off the leg's foot by 1 in 10, the box's
+    // edge crosses that slant within 1e-4 of the corner while it still lies along the foot.
+    for (back, wedge) in [(2e-6, 64.467_972), (5e-6, 64.468_692), (9.9e-6, 64.469_868)] {
+        let b = box_on(&frame([8.0, 20.0 - back, 10.0], Z, X), [24.0, 8.0, 25.0]);
+        holds(
+            &format!("{back:e}"),
+            &body,
+            &b,
+            Subtract,
+            (whole - wedge, 1e-4),
+            1,
+        );
+    }
 }
 
 /// A ring touching the ball round it from inside all along its outer equator, but for the
