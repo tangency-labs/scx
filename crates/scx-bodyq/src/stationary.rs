@@ -127,30 +127,13 @@ pub fn excludes_interior_minimum(
 // pole in latitude. Only use a signed coordinate frame and exact equality
 // in the other two coordinates. No rounding of a near-axis query.
 fn missing_pole(s: &scx_surface::Sphere, p: Point3, cover: Extent2d) -> bool {
-    let frame = s.frame();
-    let coordinate = |v: Vec3| {
-        matches!(
-            v.to_array(),
-            [1. | -1., 0., 0.] | [0., 1. | -1., 0.] | [0., 0., 1. | -1.]
-        )
-    };
-    let z = frame.z().as_vec() * s.sense().sign();
-    if !coordinate(z) || !coordinate(frame.x().as_vec()) {
-        return false;
-    }
-    let mut off = p
-        .to_array()
-        .into_iter()
-        .zip(frame.origin().to_array())
-        .zip(z.to_array())
-        .filter(|((a, b), _)| a != b);
-    let Some(((a, b), sign)) = off.next() else {
+    let Some(v) = s.frame().signed_axis_offsets(p) else {
         return false;
     };
-    if sign == 0. || off.next().is_some() {
+    if v.x != Ivl::from(0.) || v.y != Ivl::from(0.) || v.z.mig() == 0. {
         return false;
     }
-    if (a > b) == (sign > 0.) {
+    if (v.z.lo > 0.) == (s.sense().sign() > 0.) {
         cover.max().y < 1.
     } else {
         cover.min().y > 0.

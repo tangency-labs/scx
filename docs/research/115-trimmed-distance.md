@@ -81,3 +81,31 @@ positive diagonal satisfies 2(t − 1.5)² + (t² − 2.2)² = 0.2². The larges
 height is about 2.389258727 mm, giving 0.091160947 mm at z = 2.325.
 Agreement with the exchanged surface and agreement with the ideal graph
 are separate checks.
+
+## Retained endpoint at the south pole
+
+The two remaining axial queries on the opening, z = 2.025 and 2.125 mm,
+exercise a different case. The meridian in the reopened STEP body runs
+from parameter zero at the south pole to its intersection with the spline.
+A supporting-sphere lower bound computed from the stored 2.2 mm centre
+and 0.2 mm radius can round below the numerical distance to the stored
+2.0 mm pole. The open-arc test deliberately excludes endpoints.
+
+A separate zero-endpoint check requires a signed coordinate frame, the
+query on the positive local x ray, an actual endpoint at zero and a
+numerical inversion to that same parameter and point. The adapter requires
+the stored vertex to equal the circle point and neither the edge nor
+vertex to have an extra accuracy record. The rim search already compared
+that vertex. A slightly tilted ray, a missing arc or a trim starting even
+one representable step beyond zero does not qualify.
+
+The two signed distances were +0.025 and +0.125 mm rounded. In a combined
+test of the graph, enclosed cavity and open pocket, all 75 centreline
+queries returned signed distances (z = 0.025 + 0.1i mm, i = 0 through 24).
+The largest discrepancy from the corresponding ideal construction was
+0.000089871 mm rounded up. A separate 256-point Halton sequence (bases
+2, 3, 5 starting at index 1) in [1.2, 1.8]² × [1.9, 2.5] mm around the
+opening also returned 256 signed distances. Gmsh 5.0.0 gave the same signs
+and distances within 1e-15 mm for these 331 probes on the same STEP
+geometry. This observed agreement on one machine is not a tolerance
+guarantee for other models, readers or builds.

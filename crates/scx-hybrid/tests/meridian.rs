@@ -12,12 +12,16 @@ use scx_num::{
 };
 use scx_step::write::{Body, WriteOptions, write_bodies};
 
-fn round_trip(z: f64, radius: f64) -> Result<BrepSolid, Error> {
+fn round_trip(z: f64, radius: f64, height: f64) -> Result<BrepSolid, Error> {
     let doc = Document::default();
     let mut plain = PlainCx::with_budget(20_000_000);
     let mut cx = plain.cx(&doc);
-    let block = scx_make::block(&Frame::WORLD, [12., 12., 8.].map(Length::from_mm), &mut cx)
-        .map_err(|_| Error::Defect)?;
+    let block = scx_make::block(
+        &Frame::WORLD,
+        [12., 12., height].map(Length::from_mm),
+        &mut cx,
+    )
+    .map_err(|_| Error::Defect)?;
     let at =
         Frame::from_axes(Point3::new(6., 6., z), Vec3::X, Vec3::Z).map_err(|_| Error::Invalid)?;
     let cutter =
@@ -49,13 +53,37 @@ fn round_trip(z: f64, radius: f64) -> Result<BrepSolid, Error> {
 }
 
 #[test]
+fn a_decimal_pocket_retains_the_zero_endpoint_of_the_meridian() -> Result<(), Error> {
+    // The stored pole is at 2.0. Computing the gap via the centre and
+    // radius instead can give a slightly smaller lower endpoint.
+    let solid = round_trip(2.2, 0.2, 2.25)?;
+    let stop = Stop::new();
+    for z in [2.025, 2.125] {
+        let p = [6., 6., z];
+        let mut work = Budget::unlimited();
+        let hit = solid.closest_with(Point3::from(p), &mut work, &stop)?;
+        assert!(hit.exact);
+        assert_eq!(hit.point, Point3::new(6., 6., 2.));
+        let mut spent = Budget::unlimited();
+        let d = solid.query(p, &mut spent, &stop)?;
+        assert!((d - (z - 2.)).abs() < 1e-14);
+        assert_eq!(solid.query(p, &mut Budget::new(spent.used()), &stop)?, d);
+        assert_eq!(
+            solid.query(p, &mut Budget::new(spent.used() - 1), &stop),
+            Err(Error::Limit)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn imported_spherical_walls_resolve_the_retained_meridian() -> Result<(), Error> {
     let mut work = Budget::new(1_000_000);
     let stop = Stop::new();
     // At these positions the nearest spherical foot is present and no
     // planar wall can beat it. At the centre all radial directions tie.
     for (center, radius, heights) in [(4., 1.5, -2..=2), (7., 2.5, -3..=0)] {
-        let solid = round_trip(center, radius)?;
+        let solid = round_trip(center, radius, 8.)?;
         for z in heights {
             let z = f64::from(z);
             for (x, y) in [

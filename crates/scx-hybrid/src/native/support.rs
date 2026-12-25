@@ -86,9 +86,22 @@ pub(super) fn radial_edge(
             && edge.geometry().accuracy.is_none()
             && circle.frame().origin() == s.frame().origin()
             && circle.radius() == s.radius()
-            && circle.covers_radial_foot(p, interval)
         {
-            return Ok(true);
+            if circle.covers_radial_foot(p, interval) {
+                return Ok(true);
+            }
+            // STEP can put the retained pole exactly at the start of
+            // the meridian. The edge search compares the stored vertex.
+            if circle.radial_endpoint_at_zero(p, interval) {
+                let vertex = if interval.min() == 0. {
+                    edge.start()
+                } else {
+                    edge.end()
+                };
+                if vertex.accuracy().is_none() && vertex.point() == circle.point(0.) {
+                    return Ok(true);
+                }
+            }
         }
     }
     Ok(false)
