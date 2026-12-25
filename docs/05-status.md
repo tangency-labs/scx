@@ -1492,3 +1492,7 @@ expressions and measured preview reconstruction are exercised in
 Mesh fitting and the oracle use the same triangle distances in `scx-algo`
 and rounded enclosures in `scx-num`. [Research 113](research/113-field-body-round-trip.md)
 records limits and measurements. No client body path has been enabled.
+
+The follow-up uses `scx_mesh::ShellIndex` for repeated shell samples. Its
+box tree preserves possible ray crossings independently of nearest distance.
+The direct scan remains available for comparison.

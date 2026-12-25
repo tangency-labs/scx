@@ -62,6 +62,29 @@ the mesh API directly. The field registration still accepts one shell.
 
 The mesh oracle treats each input triangle as source geometry. Its tests include a concave shell, a through-hole, a shared-edge ray, an oblique face translated by 2⁴⁰, stale revisions and finite work limits. Each query visits at most one pass over the faces. No speed claim is made for that scan.
 
+## Indexed shell queries
+
+**Read.** `ShellIndex` owns an immutable mesh and builds the existing SCX
+box tree above 32 faces. `BoxTree::visit_pruned` orders siblings by a hint and
+checks each child when entered. Only the order uses rounded point distances.
+A box remains eligible if the positive X ray could meet it, including equality
+at each projected edge. A second reason to keep a box is a possible nearest
+point. A single axis gap rounded down must strictly exceed the best distance
+upper bound before a box can be excluded on distance. Equality retains ties.
+Both exclusions are required to prune. In particular, a point just inside
+the left wall of a cube still needs the far right wall for its sign.
+
+**Measured.** Run `cargo test -p scx-hybrid --test triangle -- --nocapture`.
+The 896-triangle unit cube used 247,812 scan units and 28,729 index units
+across 343 queries. All signed intervals and optional normals agreed with the
+scan, and every interval enclosed the analytic distance. The scan charges
+each visited triangle and can finish early on the boundary. The index charges
+each node and item box tested, including a rejected box. These are work counts
+for queries only. They exclude construction and do not measure elapsed time.
+The indexed and direct results also agreed on all 150 probes of a concave
+224-triangle shell translated by 2⁴⁰ mm on each axis. The work limit regression
+checks success at the measured cost and exhaustion one unit below it.
+
 ## Remaining limits
 
 **Inferred.** A freeform field may require fitted patches with a common trim network, independent checks for missing components and an error budget for each patch and seam. This prototype delegates fitting to the existing recognizers and exposes their faceted fallback. Only one embedded outward triangle shell is admitted. The kernel manifold contract checks structure, orientation and nesting. It is not a general intersection audit of every fitted surface pair.

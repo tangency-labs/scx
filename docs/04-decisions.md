@@ -6479,3 +6479,9 @@ Proposed for review by Codex. Keep native material replay, triangle-only fit and
 bounded field fit as explicit choices. Research [113](research/113-field-body-round-trip.md)
 shows a closed coarse sphere preview that fits a cube within 2 × 10⁻¹³ mm while
 misclassifying a point relative to the source sphere. No client adoption decision.
+
+2026-12-24, Codex implementation choice in the prototype. Keep the scan through
+32 triangles to preserve work counts for the existing small fixtures. Larger
+shells count tested node and item boxes, so a query can cost more than a scan
+when many boxes overlap. The threshold is a compatibility choice. See the
+[shell query comparison](research/113-field-body-round-trip.md#indexed-shell-queries).

@@ -152,12 +152,17 @@ For an explicit approximation, choose the evidence required.
   and `registry.insert_triangles`. Supply an audit pair limit and a maximum
   interval width in mm for scalar answers. The source is a single embedded
   outward shell with exact vertex coordinates, at most 65,536 triangles.
-  Queries are linear in triangle count. Ties and uncertain gradients may be
-  undecided. The adapter does not infer the original curved surface.
+  Registration builds a box tree above 32 triangles. Each query charges one
+  unit per tested node and item box, including rejected boxes. Smaller shells
+  charge one per triangle scanned. Worst-case work remains linear. Recheck
+  work limits when switching from the scan to the index. Ties and uncertain
+  gradients may be undecided. The adapter does not infer the original curved
+  surface.
 
 For a kernel caller that already established embedding and material winding,
 `scx_mesh::TriMesh::sample_shell` returns the signed interval and optional unit
-normal directly. For individual faces, `scx_algo::geom::triangle` exposes
+normal directly. For repeated queries use `scx_mesh::ShellIndex::new(mesh)`
+and call `sample_shell` on the index. For individual faces, `scx_algo::geom::triangle` exposes
 `distance`, `segment_distance` and `crossing_x`. Only the field adapter needs
 a revision, a registration and a width limit to select a scalar sample.
 
