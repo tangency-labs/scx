@@ -4336,6 +4336,36 @@ fn a_chart_curve_round_the_axis_moves_a_period_with_its_proof() {
     }
 }
 
+/// t2's 1298T: the same rim at a parameter moved, and moved and stretched. A turn keeps that
+/// parameter: the rim moved 0.99 mm where it was lost, under a record of 1e-9.
+#[test]
+fn a_chart_curve_at_a_moved_parameter_moves_a_period_with_its_proof() {
+    let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap());
+    let at = Frame::new(Point3::new(0.0, 0.0, 0.5), Vec3::Z, Vec3::X).unwrap();
+    let rim = Curve::Circle(Circle::new(at, mm(2.0), Sense::Forward).unwrap());
+    let over = span(0.0, 1.5 * core::f64::consts::PI);
+    let ends = [over.min(), over.max()].map(|t| Point2::new(2.0 * t, 0.5));
+    let c = OnChart::new(rim, s.chart().unwrap(), over, ends).unwrap();
+    for (by, stretch) in [(0.5, 1.0), (0.5, 2.5)] {
+        let by = scx_curve::ParamShift::try_affine(by, stretch).unwrap();
+        let c = Curve2::OnChart(Arc::new(c.reparametrized(by).unwrap()));
+        let over = by.extent(over).unwrap();
+        for m in [[1.0, 0.0], [-2.0, 0.0], [0.0, 0.0]] {
+            let (r, [far, _]) = moved_on(&s, &c, over, m, None).unwrap();
+            assert_eq!(r, None, "{by:?} {m:?}");
+            assert!(far < 1e-12, "{by:?} {m:?}: {far:e}");
+            let (r, [far, _]) = moved_on(&s, &c, over, m, Some(proved(1e-9))).unwrap();
+            let r = r.unwrap();
+            let grown = r.acc.length().mm() - 1e-9;
+            assert!(
+                (far..1e-12).contains(&grown),
+                "{by:?} {m:?}: {grown:e}, {far:e}"
+            );
+            assert!(matches!(r.basis, Basis::Certified(_)), "{m:?}: {r:?}");
+        }
+    }
+}
+
 /// t2's 1297W: a rational line across `v = 0` whose stored numerators are `1.5 * 2^45` either way, moved
 /// a turn along `u`. Its `v` is not moved, and is the same numbers after: a product made again from
 /// the divided point is a rounding larger, 0.0046 mm where the two cancel.
