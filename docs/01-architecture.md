@@ -154,6 +154,7 @@ These are not core. The feature families among them (07 §10, research 89) depen
 | `scx-fabrication` | fabrication features: dogbone corner relief and finger joints (planned FC1: tab and slot, plate contact, machinability) | boolean, make, bodyq, mass, check |
 | `scx-cadir` | the CADIR neutral model read into bodies | brep, stitch |
 | `scx-import-sc` | opens designs saved by solidcore: decodes their records and heals on load, as the pin's reader does. `scx-record` reads only its own exact form | stitch, record |
+| `scx-qif` | QIF 3.0 (ISO 23952) documents: a part's model and its PMI as features, datums and characteristics, with the caller's persistent identifiers, written and read, and measured results read with the requirement each answers, on scx-step's geometry mapping and division into solids | brep, step; `quick-xml` (§1.6) |
 | `scx-testkit` | fixtures built in code, property generators, oracles, determinism harnesses, `assert_kept`; a dev-dependency only | brep, bodyq, check, record |
 | `scx-difftest` | differential tests against the pinned solidcore, and a converter between pin records and `Brep`. The only crate that links the pin; never published | everything ported |
 
@@ -393,7 +394,7 @@ and for the crate split of 11-27.
 ### 1.6 Outside crates
 
 Added 12-24 (PF8565, asked for by Brett with decision D140). What the libraries ship uses the
-standard library alone today. A crate from outside the workspace comes in only by review, for the
+standard library alone, but for `scx-qif`, which reads and writes XML with `quick-xml`. A crate from outside the workspace comes in only by review, for the
 libraries that need it, and `cargo xtask layers` (part of `cargo xtask lint`) holds every use to
 what was reviewed:
 
