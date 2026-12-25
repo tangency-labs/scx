@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Regression for scx-offset. The four upper fillets form a single closed chain.
+//! Move one contact of a mitred chain, with or without a sharp side.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use scx_blend::{BlendAsk, Size};
 use scx_brep::{
@@ -16,7 +16,7 @@ use scx_num::{
 };
 use scx_surface::{Surface, blend::Section};
 
-fn smooth(body: &Brep) -> bool {
+fn smooth(body: &Brep, count: usize) -> bool {
     let rails = body
         .faces()
         .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
@@ -37,12 +37,12 @@ fn smooth(body: &Brep) -> bool {
                 .count()
         })
         .collect::<Vec<_>>();
-    rails == [2, 2, 2, 2]
+    rails.len() == count && rails.iter().all(|&n| n == 2)
 }
-fn check(b: &Brep, cx: &mut Cx<'_>) {
+fn check(b: &Brep, count: usize, cx: &mut Cx<'_>) {
     let c = scx_check::check(b, cx, scx_check::Scope::Full).unwrap();
     assert!(c.is_clean() && c.class == scx_check::Class::Solid, "{c:?}");
-    assert!(smooth(b));
+    assert!(smooth(b, count));
 }
 
 fn one<T: Copy>(ids: Vec<T>) -> T {
@@ -63,6 +63,18 @@ fn radii(b: &Brep, selected: FaceId, r: f64) {
 
 #[test]
 fn edit_one_contact_of_a_closed_fillet_chain() {
+    edit(None);
+}
+
+#[test]
+fn edit_an_end_or_the_middle_of_an_open_fillet_chain() {
+    // Omit the side beside the moving rail, then the one across from it.
+    edit(Some(V::X));
+    edit(Some(V::Y));
+}
+
+fn edit(omit: Option<V>) {
+    let count = if omit.is_some() { 3 } else { 4 };
     let doc = Document::default();
     let stop = Stop::new();
     let mut scratch = PlainCx::new();
@@ -78,9 +90,16 @@ fn edit_one_contact_of_a_closed_fillet_chain() {
                 .iter()
                 .all(|v| v.point().to_array()[2] == 10.)
         })
+        .filter(|e| {
+            !omit.is_some_and(|axis| {
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| (v.point() - P::ORIGIN).dot(axis) == 10.)
+            })
+        })
         .map(scx_brep::Edge::id)
         .collect::<Vec<_>>();
-    assert_eq!(edges.len(), 4);
+    assert_eq!(edges.len(), count);
     let ask = BlendAsk {
         edges,
         size: Size::Radius(Length::from_mm(4.)),
@@ -92,7 +111,7 @@ fn edit_one_contact_of_a_closed_fillet_chain() {
         .body
         .compact()
         .0;
-    assert!(smooth(&b));
+    assert!(smooth(&b, count));
     let plane = b
         .faces()
         .find(|f| {
@@ -103,6 +122,12 @@ fn edit_one_contact_of_a_closed_fillet_chain() {
         })
         .unwrap();
     for sign in [1., -1.] {
+        let opposite_sharp = omit == Some(V::Y);
+        if opposite_sharp && sign < 0. {
+            continue;
+        }
+        let across = if opposite_sharp { 10. } else { 6. };
+        let width = 6. + across;
         let y = -6. * sign;
         let rail = b
             .edges()
@@ -122,8 +147,10 @@ fn edit_one_contact_of_a_closed_fillet_chain() {
             .filter(|f| f.id() != cyl.id() && matches!(f.surface(), Surface::Cylinder(_)))
             .map(scx_brep::Face::id)
             .collect();
-        assert_eq!(other.len(), 3);
-        assert!(scx_local::delete_faces(&b, &other, cx).is_err());
+        assert_eq!(other.len(), count - 1);
+        if omit.is_none() {
+            assert!(scx_local::delete_faces(&b, &other, cx).is_err());
+        }
         let replace = |a: &Affine, m: &Affine| {
             [
                 (plane.id(), plane.surface().transformed(a).unwrap().0),
@@ -131,12 +158,16 @@ fn edit_one_contact_of_a_closed_fillet_chain() {
             ]
         };
         for dz in [0.1, 1., -1., 3., -3.] {
-            // The opposite rail of this top face is 12 mm from the moving rail.
-            let a =
-                Affine::rotation(P::new(0., -y, 10.), V::X, -sign * fmath::atan(dz / 12.)).unwrap();
-            let h = fmath::hypot(12., dz);
+            // Hinge about the opposite edge, including when it is sharp.
+            let a = Affine::rotation(
+                P::new(0., sign * across, 10.),
+                V::X,
+                -sign * fmath::atan(dz / width),
+            )
+            .unwrap();
+            let h = fmath::hypot(width, dz);
             let r = 4. / (1. + dz / h);
-            let z = 10. + dz - r * 12. / h;
+            let z = 10. + dz - r * width / h;
             let k = r / 4.;
             let m = Affine::from_axes(
                 V::X * k,
@@ -146,7 +177,7 @@ fn edit_one_contact_of_a_closed_fillet_chain() {
             );
             let with = replace(&a, &m);
             let done = scx_offset::direct::replace_faces(&b, &with, cx).unwrap();
-            check(&done.body, cx);
+            check(&done.body, count, cx);
             let kept = one(done.changes.edges.kept(rail.id()));
             let target = done.body.edge(kept).unwrap();
             for v in [target.start(), target.end()] {
@@ -156,7 +187,7 @@ fn edit_one_contact_of_a_closed_fillet_chain() {
             let wall = one(done.changes.faces.kept(cyl.id()));
             radii(&done.body, wall, r);
             if dz == 1. {
-                // A different radius breaks equal-size recognition at both mitres.
+                // A different radius breaks equal-size recognition at the mitres.
                 let lid = one(done.changes.faces.kept(plane.id()));
                 let (next, map) = done.body.compact();
                 let back = [
@@ -164,7 +195,7 @@ fn edit_one_contact_of_a_closed_fillet_chain() {
                     (map.face(lid).unwrap(), plane.surface().clone()),
                 ];
                 let restored = scx_offset::direct::replace_faces(&next, &back, cx).unwrap();
-                check(&restored.body, cx);
+                check(&restored.body, count, cx);
                 radii(
                     &restored.body,
                     one(restored.changes.faces.kept(map.face(wall).unwrap())),
@@ -177,10 +208,12 @@ fn edit_one_contact_of_a_closed_fillet_chain() {
                 for v in [contact.start(), contact.end()] {
                     assert!((v.point().y - y).abs() < 1e-6 && (v.point().z - 10.).abs() < 1e-6);
                 }
-                // A cylinder of the right radius translated off the side is incompatible.
-                let off =
-                    Affine::from_axes(V::X * k, V::Y * k, V::Z * k, m.apply(P::ORIGIN) + V::Y);
-                assert!(scx_offset::direct::replace_faces(&b, &replace(&a, &off), cx).is_err());
+                if omit.is_none() {
+                    // A cylinder of the right radius translated off the side is incompatible.
+                    let off =
+                        Affine::from_axes(V::X * k, V::Y * k, V::Z * k, m.apply(P::ORIGIN) + V::Y);
+                    assert!(scx_offset::direct::replace_faces(&b, &replace(&a, &off), cx).is_err());
+                }
             }
         }
         // A rigid turn about the rail midpoint leaves the side plane invariant.
@@ -188,7 +221,7 @@ fn edit_one_contact_of_a_closed_fillet_chain() {
             let pivot = P::new(0., y, 10.);
             let a = Affine::rotation(pivot, V::Y, degrees.to_radians()).unwrap();
             let done = scx_offset::direct::replace_faces(&b, &replace(&a, &a), cx).unwrap();
-            check(&done.body, cx);
+            check(&done.body, count, cx);
             radii(&done.body, one(done.changes.faces.kept(cyl.id())), 4.);
             let target = done
                 .body

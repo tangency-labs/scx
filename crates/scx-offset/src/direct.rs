@@ -50,7 +50,7 @@
 //! edit. The list can be empty or contain several pieces. Brand new
 //! intersections need not correspond to any original edge.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
     Brep, Entity, FaceId, Origin, Origins,
@@ -125,8 +125,9 @@ pub fn delete_faces(
 /// the fixed hinge and the moved edge. Its old finite boundary is not a
 /// limit on the extension of the adjacent faces. A cylinder supplied
 /// with its plane in a closed chain of rounds sets the new radius.
-/// The rebuilt round must lie on that cylinder. A round on an open
-/// chain goes where its cylinder is put, as any other face: it is cut
+/// This also holds at an open mitre if both plane contacts are preserved.
+/// The rebuilt round must lie on that cylinder. Otherwise an open
+/// round goes where its cylinder is put, as any other face: it is cut
 /// at a wall it no longer touches, or a step closes the gap between
 /// them. If a mixed corner is selected with a support, its full
 /// replacement surface must agree with the corner rebuilt on the
@@ -268,11 +269,11 @@ fn edit(
     })
 }
 
-/// A loop of rails stays closed even after a change of radius splits
-/// it into several equal-radius chains. Use the loop to find candidates.
-/// Recognition below distinguishes a round from an ordinary wall.
-fn closed_rails(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeSet<FaceId> {
-    let mut rounds = BTreeSet::new();
+/// Consecutive rails can still meet at a mitre after a radius edit
+/// has split an equal-radius chain. Do not group separated rails just
+/// because they occur on the same planar loop.
+fn rail_candidates(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeMap<FaceId, bool> {
+    let mut rounds = BTreeMap::new();
     if !with.iter().any(|(_, s)| matches!(s, Surface::Cylinder(_))) {
         return rounds;
     }
@@ -285,22 +286,52 @@ fn closed_rails(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeSet<FaceId> {
             continue;
         }
         for ring in face.loops() {
-            let peers = ring
+            let peers: Vec<_> = ring
                 .uses()
                 .map(|u| {
                     let edge = u.edge();
                     let other = edge.fins().find(|f| f.face != *id)?.face;
                     crate::blends::rules(body.face(other)?.surface(), edge.shape()).then_some(other)
                 })
-                .collect::<Option<BTreeSet<_>>>();
-            if let Some(peers) = peers
-                && peers.len() > 1
-            {
-                rounds.extend(peers);
+                .collect();
+            let closed = peers.iter().all(Option::is_some);
+            for (a, b) in peers.iter().zip(peers.iter().cycle().skip(1)) {
+                if let (&Some(a), &Some(b)) = (a, b)
+                    && a != b
+                {
+                    *rounds.entry(a).or_default() |= closed;
+                    *rounds.entry(b).or_default() |= closed;
+                }
             }
         }
     }
     rounds
+}
+
+// A cylinder that is explicitly placed off a support is a different
+// edit. Leave that open-chain trim to ordinary face replacement.
+fn keeps_rails(
+    body: &Brep,
+    cylinder: &scx_surface::Cylinder,
+    supports: &BTreeSet<FaceId>,
+    targets: &[(FaceId, Surface)],
+) -> bool {
+    supports.len() == 2
+        && supports.iter().all(|id| {
+            let surface = targets
+                .iter()
+                .find(|(i, _)| i == id)
+                .map(|(_, s)| s)
+                .or_else(|| body.face(*id).map(scx_brep::Face::surface));
+            let Some(Surface::Plane(p)) = surface else {
+                return false;
+            };
+            let axis = cylinder.frame();
+            let n = p.frame().z().as_vec();
+            let d = (axis.origin() - p.frame().origin()).dot(n).abs();
+            axis.z().as_vec().dot(n).abs() <= scx_local::TANGENT_ANGLE
+                && (d - cylinder.radius().mm()).abs() <= body.resolution().zone().mm()
+        })
 }
 
 fn invalid_corner(patch: FaceId) -> OffsetError {
@@ -397,7 +428,7 @@ fn corner_target(body: &Brep, patch: FaceId, by: Motion) -> Result<Surface, Offs
 }
 
 /// Named rounds and poles constrain the rebuilt corner. A named
-/// cylinder on a closed chain cannot stay behind when its
+/// cylinder at a mitre cannot stay behind when its
 /// neighbours come off. Rebuild the chain on the new supports, then
 /// check the whole cylinder: a radius alone does not fix its axis.
 fn replace_chain(
@@ -406,24 +437,36 @@ fn replace_chain(
     corner: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let rails = closed_rails(body, with);
+    let rails = rail_candidates(body, with);
     if rails.is_empty() && corner.is_empty() {
         return Ok(None);
     }
     let mut budget = cx.budget();
     let mut constrained = BTreeSet::new();
     for (id, new) in with {
-        if !corner.contains(id)
-            && rails.contains(id)
-            && matches!(new, Surface::Cylinder(_))
-            && body
-                .face(*id)
-                .is_some_and(|f| matches!(f.surface(), Surface::Cylinder(_)))
-            && matches!(
-                cx.metered(&mut budget, |cx| scx_local::blend::identify(body, *id, cx))
-                    .map_err(OffsetError::Local)?,
-                scx_local::blend::Recognised::Found(_)
+        let (Some(&closed), Surface::Cylinder(c)) = (rails.get(id), new) else {
+            continue;
+        };
+        if corner.contains(id)
+            || !matches!(
+                body.face(*id).map(scx_brep::Face::surface),
+                Some(Surface::Cylinder(_))
             )
+        {
+            continue;
+        }
+        let scx_local::blend::Recognised::Found(chain) = cx
+            .metered(&mut budget, |cx| scx_local::blend::identify(body, *id, cx))
+            .map_err(OffsetError::Local)?
+        else {
+            continue;
+        };
+        if closed
+            || chain
+                .faces()
+                .iter()
+                .zip(chain.supports())
+                .any(|(round, supports)| round == id && keeps_rails(body, c, supports, with))
         {
             constrained.insert(*id);
         }
