@@ -301,6 +301,77 @@ fn a_way_of_more_than_a_turn() {
     }
 }
 
+/// A rod turned about a point of its own axis, and a small ball beside it that is 10 from that point.
+/// Seen from the ball the axis stands still where the ball's foot on it is half way, and comes nearer
+/// only as the foot runs on along it: with the foot at `phi` from the ball's own direction the axis is
+/// `10 cos(phi)` away. Either body may be the one that moves.
+#[test]
+fn a_rod_that_turns_about_its_middle_meets_a_ball_beside_it() {
+    let (rod, r, out) = (8.0, 0.05, 10.0);
+    for f in frames() {
+        let along = Frame::new(
+            at(&f, -20.0, 0.0, 0.0),
+            way(&f, 1.0, 0.0, 0.0),
+            way(&f, 0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let bar = cylinder(&along, mm(rod), mm(40.0), &Document::default())
+            .unwrap()
+            .body;
+        let (o, z) = (at(&f, 0.0, 0.0, 0.0), way(&f, 0.0, 0.0, 1.0));
+        for clearance in [0.0, 0.03] {
+            let phi = fmath::acos((rod + r + clearance) / out).to_degrees();
+            for (from, long) in [(34.0, 72.0), (30.0, 70.0), (10.0, 400.0)] {
+                let (sin, cos) = fmath::sin_cos((90.0_f64 + from).to_radians());
+                let small = ball(&f, out * cos, out * sin, 0.0, r);
+                // (it starts `from` short of square to the ball's direction and turns past it)
+                let want = from + phi;
+                let turn = |by: f64| Travel::turn(o, z, f64::to_radians(by)).unwrap();
+                let path = 10.0_f64.to_radians();
+                meets_at(&small, &bar, &turn(long), clearance, long, path, want);
+                meets_at(&bar, &small, &turn(-long), clearance, long, path, want);
+            }
+        }
+    }
+}
+
+/// A small ball inside a countersunk hole, shifted across it at several heights and out of its middle
+/// and off it. The wall is a cone whose face has the material outside, so its `v` runs against the
+/// frame's axis. At the height `h` the wall is `r(h)` from the axis and leans by `a`: the ball of
+/// radius `r` meets it where its middle is `r(h) - (r + clearance) / cos(a)` out.
+#[test]
+fn a_ball_meets_the_wall_of_a_countersink() {
+    let (low, top, high, r) = (1.0, 2.5, 3.0, 0.1);
+    for f in frames() {
+        let hole = countersink(
+            &f,
+            [mm(low), mm(top)],
+            mm(high),
+            mm(3.5),
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        let lean: f64 = (top - low) / high;
+        let slant = fmath::hypot(1.0, lean);
+        for h in [0.4, 1.0, 1.7, 2.6] {
+            for clearance in [0.0, 0.05] {
+                let out = low + lean * h - (r + clearance) * slant;
+                for (cos, sin) in [(1.0, 0.0), (-0.6, 0.8), (0.28, -0.96)] {
+                    // from 0.5 beside the axis, along a chord
+                    let from = [-0.5 * sin, 0.5 * cos];
+                    let want = (out * out - 0.25).sqrt();
+                    let small = ball(&f, from[0], from[1], h, r);
+                    let shift = Travel::shift(way(&f, cos, sin, 0.0), mm(4.0)).unwrap();
+                    let back = Travel::shift(way(&f, -cos, -sin, 0.0), mm(4.0)).unwrap();
+                    meets_at(&hole, &small, &shift, clearance, 4.0, 1.0, want);
+                    meets_at(&small, &hole, &back, clearance, 4.0, 1.0, want);
+                }
+            }
+        }
+    }
+}
+
 /// Rows 7 to 9: a ball of radius 1 along a wall.
 #[test]
 fn a_ball_along_a_wall() {

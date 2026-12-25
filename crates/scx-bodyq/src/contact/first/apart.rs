@@ -12,7 +12,7 @@ use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::hypot;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -348,6 +348,12 @@ fn reach(part: &Part<'_>, n: Vec3) -> Option<Ivl> {
     best.is_finite().then_some(best)
 }
 
+/// The way `v` runs along the axis of a cylinder or a cone: against the frame's own `z` on a face of
+/// reversed sense, as a bore's or a countersink's wall often is.
+fn axis(frame: &Frame, sense: Sense) -> Vec3 {
+    frame.z().as_vec() * sense.sign()
+}
+
 /// The range of `n . p` over the whole round that a part is of: its sphere, its torus, its circle,
 /// or the stretch of its cylinder or cone between the ends of the cell. It is exact there, so a
 /// cell that holds the furthest point along `n` needs no cutting, where its own range is wider by
@@ -364,15 +370,18 @@ fn round_about(part: &Part<'_>, n: Vec3) -> Option<Ivl> {
     match part {
         Part::Cell(c) => {
             let (v0, v1) = (c.uv.min().y, c.uv.max().y);
-            let stretch = |frame: &Frame, r: &dyn Fn(f64) -> f64| {
-                let z = frame.z().as_vec();
+            let stretch = |frame: &Frame, sense: Sense, r: &dyn Fn(f64) -> f64| {
+                let z = axis(frame, sense);
                 let ring = |v: f64| about(frame.origin() + z * v, r(v).abs() * wide(z));
                 hull(ring(v0), ring(v1))
             };
             match c.face.surface() {
                 Surface::Sphere(s) => Some(about(s.frame().origin(), s.radius().mm() * n.length())),
-                Surface::Cylinder(s) => Some(stretch(s.frame(), &|_| s.radius().mm())),
-                Surface::Cone(s) => Some(stretch(s.frame(), &|v| s.radius().mm() + s.slope() * v)),
+                Surface::Cylinder(s) => Some(stretch(s.frame(), s.sense(), &|_| s.radius().mm())),
+                Surface::Cone(s) => {
+                    let r = |v: f64| s.radius().mm() + s.slope() * v;
+                    Some(stretch(s.frame(), s.sense(), &r))
+                }
                 Surface::Torus(s) => {
                     let by =
                         s.major().mm() * wide(s.frame().z().as_vec()) + s.minor().mm() * n.length();
@@ -435,12 +444,16 @@ fn across(r: &Part<'_>, x: &Part<'_>, r_moves: &Pose) -> Option<Apart> {
         let (s0, s1) = part_reach(x, &xb, o, d)?;
         m0 = m0.max(s0);
         m1 = m1.min(s1);
-        // the feet of the points of `x` on the axis, at any place of the span
+        // The stretch of the axis that holds the foot of every point of `x` at any place of the
+        // span: a foot runs along the axis as its own point does, seen from the body of `r`, and
+        // not as the axis does there. A rod that turns about its own middle passes a point beside
+        // it with a foot that runs on where the axis itself stands still.
         let [z0, z1] = xb.span_along(o, d);
-        let far = r_moves.far(o + d * z0).max(r_moves.far(o + d * z1));
+        let runs = xb.corners().map(|p| r_moves.runs(p, d));
+        let runs = runs.into_iter().fold(0.0, f64::max);
         r_moves
-            .slips(o + d * (z0 - far), d, far)
-            .max(r_moves.slips(o + d * (z1 + far), d, far))
+            .slips(o + d * (z0 - runs), d)
+            .max(r_moves.slips(o + d * (z1 + runs), d))
     } else {
         r_moves.far(o)
     };
@@ -506,10 +519,10 @@ fn square_to(n: Vec3) -> Option<Vec3> {
 fn spokes(x: &Part<'_>, d: Option<Vec3>) -> Option<(Point3, [f64; 2])> {
     // (a ring of radius `r` square to `axis`, seen along `d`)
     let ring = |axis: Vec3, r: f64| [r * d.map_or(1.0, |d| axis.dot(d).abs()), r];
-    let pipe = |frame: &Frame, uv: Extent2d, r: &dyn Fn(f64) -> f64| {
+    let pipe = |frame: &Frame, sense: Sense, uv: Extent2d, r: &dyn Fn(f64) -> f64| {
         let (v0, v1) = (uv.min().y, uv.max().y);
         let (m, half) = (0.5 * (v0 + v1), 0.5 * (v1 - v0));
-        let axis = frame.z().as_vec();
+        let axis = axis(frame, sense);
         let (r0, r1) = (r(v0).abs(), r(v1).abs());
         let [lo, hi] = ring(axis, 1.0).map(|k| k * r0.max(r1));
         let lo = lo - (r1 - r0).abs();
@@ -528,9 +541,10 @@ fn spokes(x: &Part<'_>, d: Option<Vec3>) -> Option<(Point3, [f64; 2])> {
                 let r = s.radius().mm();
                 Some((s.frame().origin(), [if d.is_some() { 0.0 } else { r }, r]))
             }
-            Surface::Cylinder(s) => pipe(s.frame(), c.uv, &|_| s.radius().mm()),
+            Surface::Cylinder(s) => pipe(s.frame(), s.sense(), c.uv, &|_| s.radius().mm()),
             Surface::Cone(s) if s.radius().mm() + s.slope() * c.uv.mid().y > 0.0 => {
-                pipe(s.frame(), c.uv, &|v| s.radius().mm() + s.slope() * v)
+                let r = |v: f64| s.radius().mm() + s.slope() * v;
+                pipe(s.frame(), s.sense(), c.uv, &r)
             }
             _ => None,
         },
@@ -574,5 +588,63 @@ fn squared(p: &Part<'_>) -> Option<Square> {
             Some(Square::Tangent(t.normalized()?.as_vec()))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::super::super::tops;
+    use super::*;
+    use scx_brep::{Brep, Document};
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made::{cylinder, sphere};
+
+    /// A rod that turns by 36 degrees either way about a point of its axis, and a ball 10 beside
+    /// that point: the axis stands still where the ball's foot on it is at the middle of the span,
+    /// and is `10 cos(36)` from the ball at its ends. No bound over the span says more than that,
+    /// whichever of the two moves.
+    #[test]
+    fn a_bound_across_an_axis_holds_while_the_axis_turns() {
+        let mm = Length::from_mm;
+        let doc = Document::default();
+        let half: f64 = 0.2 * core::f64::consts::PI;
+        let along = Frame::new(Point3::new(-20.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+        let rod = cylinder(&along, mm(8.0), mm(40.0), &doc).unwrap().body;
+        // (at the middle of the way the ball is square to the rod, seen from the rod's body)
+        let (sin, cos) = scx_num::fmath::sin_cos(half);
+        let at = Point3::new(-10.0 * sin, 10.0 * cos, 0.0);
+        let ball = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        let ball = sphere(&ball, mm(0.05), &doc).unwrap().body;
+        let wall = |b: &Brep| {
+            let round = b
+                .faces()
+                .find(|f| !matches!(f.surface(), Surface::Plane(_)));
+            [round.unwrap().id()]
+        };
+        let truth = 10.0 * cos - 8.0 - 0.05;
+        for (a, b, by) in [(&ball, &rod, 2.0 * half), (&rod, &ball, -2.0 * half)] {
+            let way = Travel::turn(Point3::ORIGIN, Vec3::Z, by).unwrap();
+            let back = way.reversed();
+            let span = Span::new(&way, &back, [0.0, 1.0], 30.0);
+            let (of_a, of_b) = (tops(a, Some(&wall(a))), tops(b, Some(&wall(b))));
+            for a in of_a.unwrap() {
+                for b in of_b.as_ref().unwrap() {
+                    let pair = Pair {
+                        a,
+                        b: *b,
+                        off: 0.0,
+                        via: [None; 2],
+                        line: None,
+                    };
+                    let got = look(&pair, &span, f64::INFINITY, None, By::Bounds);
+                    let Some(Look::Apart(got)) = got else {
+                        panic!("no bound");
+                    };
+                    assert!(got.all <= truth, "{got:?} for {truth}");
+                    assert!(got.mid > 1.9 && got.mid <= 1.95, "{got:?}");
+                }
+            }
+        }
     }
 }

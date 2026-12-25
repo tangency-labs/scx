@@ -306,16 +306,24 @@ impl Pose {
 
     /// The most a line of this body along the unit `d` moves away from where it is at the middle,
     /// near its point `q` there, over the span: nothing where the body slides along the line or
-    /// turns about it. `far` is the most a point of the line there moves.
+    /// turns about it.
     ///
     /// The point goes across the line by its velocity's share there, but for the bend of its path.
-    /// What it goes along the line another point of the line makes up for, whose way there leans by
-    /// the turn of `d`.
-    pub(super) fn slips(&self, q: Point3, d: Vec3, far: f64) -> f64 {
+    /// What it goes along the line, at most [`Self::far`], another point of the line makes up for,
+    /// whose way there leans by the turn of `d`. All of it is convex along the line, so over a
+    /// stretch it is greatest at an end.
+    pub(super) fn slips(&self, q: Point3, d: Vec3) -> f64 {
         let v = self.velocity(q);
         let across = (v - d * v.dot(d)).length();
         let lean = d.cross(self.turn).length() * self.half;
-        across * self.half + self.bend(q) + far * lean + self.rounding()
+        across * self.half + self.bend(q) + self.far(q) * lean + self.rounding()
+    }
+
+    /// The most the point `p` that stands still moves along the unit `d` over half the span, both
+    /// as they are at the middle and `d` a direction of this body, seen from this body. It is
+    /// convex in `p`, so over a box it is greatest at a corner.
+    pub(super) fn runs(&self, p: Point3, d: Vec3) -> f64 {
+        self.velocity(p).dot(d).abs() * self.half + self.bend(p) + self.rounding()
     }
 
     /// The most the path of the point at `q` leaves its tangent there over half the span.
