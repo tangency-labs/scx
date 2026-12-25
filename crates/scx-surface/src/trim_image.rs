@@ -489,7 +489,6 @@ fn sliver_within(
     let Some((ur, vr)) = piece_range(trim, span_t, taylor) else {
         return false;
     };
-    let [ur, vr] = [(ParamAxis::U, ur), (ParamAxis::V, vr)].map(|(a, x)| x - turns_off(net, a, x));
     let Some(jacobian) = jacobian_over(net, ur, vr) else {
         return false;
     };
@@ -511,15 +510,14 @@ fn sliver_within(
 }
 
 /// An upper bound on the surface's Jacobian norm `sqrt(|S_u|^2 + |S_v|^2)` over the (u, v)
-/// box `ur x vr`, on every polynomial piece of `net` the box meets (at most
-/// [`MAX_PATCHES`]), the box clamped to each piece's spans
+/// box `ur x vr`, on every polynomial piece of `net` the box meets on any turn ([`pieces_met`], at
+/// most [`MAX_PATCHES`]), the box clamped to each piece's spans
 /// ([`NurbsSurface::partials_over_piece`], the pin's basis sums and quotient rule). `None`
 /// where the box leaves the knots, a weight's enclosure is not positive, or the bound is not
 /// finite (the pin's `jacobian_over`).
 fn jacobian_over(net: &NurbsSurface<3>, ur: Ivl, vr: Ivl) -> Option<f64> {
-    let met =
-        |axis: ParamAxis, x: Ivl| spans_met(net.knots(axis), net.knot_vector(axis).degree(), x);
-    let (us, vs) = (met(ParamAxis::U, ur)?, met(ParamAxis::V, vr)?);
+    let us = pieces_met(net, ParamAxis::U, ur)?;
+    let vs = pieces_met(net, ParamAxis::V, vr)?;
     if us.len() * vs.len() > MAX_PATCHES {
         return None;
     }
@@ -531,9 +529,12 @@ fn jacobian_over(net: &NurbsSurface<3>, ur: Ivl, vr: Ivl) -> Option<f64> {
     };
     let sq = |d: [Ivl; 3]| d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     let mut worst = 0.0_f64;
-    for &ku in &us {
-        for &kv in &vs {
-            let uv = [clamp(ur, ParamAxis::U, ku)?, clamp(vr, ParamAxis::V, kv)?];
+    for &(ku, du) in &us {
+        for &(kv, dv) in &vs {
+            let uv = [
+                clamp(ur - du, ParamAxis::U, ku)?,
+                clamp(vr - dv, ParamAxis::V, kv)?,
+            ];
             let jet = net
                 .partials_over_piece::<1>([ku, kv], uv, About::Origin)
                 .ok()?;
@@ -707,8 +708,10 @@ fn piece_range(trim: &NurbsCurve<2>, k: usize, taylor: (Ivl, Ivl)) -> Option<(Iv
 
 /// The polynomial pieces of `net` along `axis` that `x` meets, each with the whole periods from the
 /// net's own turn to the one it is met on ([`spans_met`], 0 where the net does not repeat): a range
-/// that holds the seam meets the last piece of one turn and the first of the next. `None` as
-/// [`spans_met`], and where `x` meets more than two turns.
+/// that holds the seam meets the last piece of one turn and the first of the next, and so does one
+/// so near the seam that the turn it lies on is rounding: which of the two a reader of the net takes
+/// there is rounding too. A range within the net's own domain is read there alone. `None` as
+/// [`spans_met`], where `x` may meet more than three turns, and past [`FARTHEST_TURN`].
 fn pieces_met(net: &NurbsSurface<3>, axis: ParamAxis, x: Ivl) -> Option<Vec<(usize, Ivl)>> {
     let vector = net.knot_vector(axis);
     let met = |x: Ivl| spans_met(net.knots(axis), vector.degree(), x);
@@ -716,41 +719,33 @@ fn pieces_met(net: &NurbsSurface<3>, axis: ParamAxis, x: Ivl) -> Option<Vec<(usi
         return Some(met(x)?.into_iter().map(|k| (k, Ivl::from(0.0))).collect());
     };
     let (first, last) = (vector.domain().min(), vector.domain().max());
-    let turn = |t: f64| ((t - first) / p).floor();
-    let (from, to) = (turn(x.lo), turn(x.hi));
+    if first <= x.lo && x.hi <= last {
+        return Some(met(x)?.into_iter().map(|k| (k, Ivl::from(0.0))).collect());
+    }
+    let turns = (x - Ivl::from(first)) / Ivl::from(p);
+    let (from, to) = (turns.lo.floor(), turns.hi.floor());
     // (written to accept: a NaN fails)
-    let few = to - from <= 1.0;
-    if !few {
+    let told = from >= -FARTHEST_TURN && to <= FARTHEST_TURN && to - from <= 2.0;
+    if !told {
         return None;
     }
     let mut out = Vec::new();
-    for j in if from == to {
-        vec![from]
-    } else {
-        vec![from, to]
-    } {
-        let by = Ivl::from(j) * Ivl::from(p);
+    // whole numbers within `FARTHEST_TURN`
+    for j in from as i32..=to as i32 {
+        let by = Ivl::from(f64::from(j)) * Ivl::from(p);
         let y = x - by;
-        // the part of the range on this turn: what is past it is met on the other
-        let on = Ivl::new(y.lo.clamp(first, last), y.hi.clamp(first, last));
-        out.extend(met(on)?.into_iter().map(|k| (k, by)));
+        // the part of the range on this turn: what is past it is met on the others
+        let (lo, hi) = (y.lo.max(first), y.hi.min(last));
+        if lo <= hi {
+            out.extend(met(Ivl::new(lo, hi))?.into_iter().map(|k| (k, by)));
+        }
     }
-    Some(out)
+    (!out.is_empty()).then_some(out)
 }
 
-/// The whole periods from the net's own turn along `axis` to the one `x`'s middle lies on, in
-/// rounded intervals; 0 inside the domain, and where the net does not repeat along `axis`. A trim
-/// that runs on over the net's seam has its pieces past it read there, where the knots are.
-fn turns_off(net: &NurbsSurface<3>, axis: ParamAxis, x: Ivl) -> Ivl {
-    let d = net.knot_vector(axis).domain();
-    let m = 0.5 * (x.lo + x.hi);
-    match net.period(axis) {
-        Some(p) if m < d.min() || m > d.max() => {
-            Ivl::from(((m - d.min()) / p).floor()) * Ivl::from(p)
-        }
-        _ => Ivl::from(0.0),
-    }
-}
+/// The most turns off a net's own one a trim is read on: a shift by so many is exact to about 1e-13
+/// of the period.
+const FARTHEST_TURN: f64 = 1024.0;
 
 /// The non-empty knot spans `k` (`U[k] < U[k+1]`, `p <= k < n`) that `x` meets; `None`
 /// where `x` passes the knots' range by more than [`KNOT_RANGE_SLACK`] or is not finite.
