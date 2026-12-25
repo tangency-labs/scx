@@ -167907,3 +167907,21 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   `apart::tests::a_bound_across_an_axis_holds_while_the_axis_turns` and `strike::tests::faces_left_out_are_not_met_beside_their_edges`.
 - Cost: a pin that goes down through the middle of its own hole takes about 200,000 units for the proof and four times that to narrow the least gap (12 s in a release build), as its end passes the plate's two faces 0.08 from the rim all round. The other ordinary ways of a pin or an arm at a plate take 400 to 8,000.
   A ball at the wall of a countersink takes 12,000 to 67,000 (0.15 to 0.8 s), at a bore 270 to 650: the bound at a cone narrows only with the cells' length along it. Open: a bound that takes a cone's lean into account.
+
+### PF9296 as built (2026-12-25): every nearest place of two bodies, and the rate of their gap (PR #540, maxwxyz)
+
+- `scx_bodyq::nearest_places` lists every place where chosen faces of two bodies are nearest to within a margin of their gap: a pair of points, a run along two curves or an area. `NearestPlaces::rate` gives how fast the gap changes for a
+  small shift and turn, and for the opposite one. A search that ends early gives `SomePlaces`, which has no rate. It stands beside `contact` (`crates/scx-bodyq/src/contact/places/`) and asks its search for the first bracket. The pin has no
+  such query. Nothing calls it yet (D164).
+- Landing it, these were changed:
+  - A vertex took the farther end of a short edge for its own stand-off from that edge where the edge was shorter than a thousandth of the coordinates. Beside a wall 5,000 long two blocks 2 apart had a gap of 2 to 5, places farther off
+    counted as nearest, and a rate was given as 465 where the gap opens by 443 or so. A vertex is read at its own end of the edge only.
+  - The part of a vector square to an axis was what is left once the part along it is taken off, by an axis that is unit to a few ulps. Far along an axis and a hair beside it that is rounding that lies along the axis, and the radius carried
+    it to the foot. The axis's own length is divided out, and the direction of a foot is made square again.
+  - A pair with one point on the boundary of a face was listed without a look at the face beside it, so rims that slide nearer along a cone were on the list. It is tested as a pair of the edge or the vertex there.
+  - Two edges or faces counted as parallel only to 1e-13, whatever their length, so two leaning blocks 2 apart and 5,000 from the origin ended in `Short`. The share is now of the length the pair is read over, and the rate's bracket takes it in.
+  - The hunt's steps invert by `scx_algo::krawczyk` in place of a solver of their own.
+- Where bodies lie parallel but for a tilt or an offset of 1e-10 to 1e-5, the nearest place is one place and the rate is its rate: it holds for motions smaller than that tilt. `within` lists the others.
+- Limits, all told by `Short`: spline walls that follow each other at nearly one distance, a cone that touches a cylinder along a line, and long round bodies all but parallel, which take the whole of 200,000 units. Two plates cost about
+  the square of their holes.
+- Tests: `nearest_places`, `nearest_places_corners`; ours are `a_gap_far_from_the_origin_is_as_narrow`, `rims_that_slide_nearer_along_the_next_face_are_no_place` and `a_foot_far_along_an_axis_is_at_the_height_of_its_point`.

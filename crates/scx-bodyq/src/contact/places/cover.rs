@@ -72,7 +72,7 @@ impl<'a> Rim<'a> {
     /// The least distance from `p` to the edge.
     fn distance(&self, p: Point3, work: &mut Work<'_>) -> Result<f64, BodyqError> {
         let unread = BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-            at: scx_brep::Entity::Edge(self.id),
+            at: Entity::Edge(self.id),
         });
         let over = Extent1d::new(self.from, self.to).ok_or(unread)?;
         let foot = curve_foot(self.curve, &over, p, unread, work.budget, work.stop)?;

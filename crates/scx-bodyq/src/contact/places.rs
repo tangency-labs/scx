@@ -476,7 +476,7 @@ impl Search {
                     // no two points of the pair are farther apart than the two boxes reach
                     let both = p.bx.union(q.bx);
                     self.least = self.least.min((both.max() - both.min()).length());
-                    order.push((!p.is_closed(q, slack, far), apart, i, j));
+                    order.push((!p.is_closed(q, slack), apart, i, j));
                 }
                 ControlFlow::Continue(())
             });

@@ -90,11 +90,28 @@ pub(super) struct Find {
 
 impl Patch<'_> {
     /// Whether the least places of the two have a closed form.
-    pub(super) fn is_closed(&self, other: &Patch<'_>, slack: f64, far: f64) -> bool {
+    pub(super) fn is_closed(&self, other: &Patch<'_>, slack: f64) -> bool {
         let (Some(s), Some(t)) = (self.shape, other.shape) else {
             return false;
         };
-        Shared::of(&s, &t, Reach { slack, far }).is_some()
+        Shared::of(&s, &t, self.reach(other, slack)).is_some()
+    }
+
+    /// How far off a shared direction the two may lie: `slack` over the farthest either is read from
+    /// where its shape starts. (Not over their coordinates: far out these are as large as the
+    /// roundings, and the directions of two short edges are off by more than that share.)
+    fn reach(&self, other: &Patch<'_>, slack: f64) -> Reach {
+        let all = self.bx.union(other.bx);
+        let half = 0.5 * (all.max() - all.min()).length();
+        let starts = [self.shape, other.shape];
+        let far = starts
+            .iter()
+            .flatten()
+            .map(|s| s.origin().distance(all.mid()));
+        Reach {
+            slack,
+            far: half + far.fold(0.0, f64::max),
+        }
     }
 }
 
@@ -383,10 +400,7 @@ impl<'a> Pair<'_, 'a> {
     }
 
     fn reach(&self) -> Reach {
-        Reach {
-            slack: self.sizes.slack,
-            far: self.sizes.far,
-        }
+        self.a.reach(self.b, self.sizes.slack)
     }
 
     fn places(&mut self, work: &mut Work<'_>) -> Result<Vec<Find>, Halt> {
@@ -632,7 +646,7 @@ impl<'a> Pair<'_, 'a> {
         Track {
             way,
             off: self.sizes.slack,
-            skew: SLACK + self.sizes.slack / self.sizes.far.max(f64::MIN_POSITIVE) + turn,
+            skew: SLACK + self.sizes.slack / self.reach().far.max(f64::MIN_POSITIVE) + turn,
         }
     }
 
