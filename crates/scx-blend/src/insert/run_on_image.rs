@@ -306,6 +306,20 @@ mod tests {
         )
     }
 
+    /// The last control point of a use's NURBS image.
+    fn geom_end(geom: &UseGeom) -> Point2 {
+        match geom {
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(n),
+                ..
+            } => {
+                let &[x, y] = n.points().last().unwrap();
+                Point2::new(x, y)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// How far `geom` lies off `curve` at most, at 65 points over its interval.
     fn apart(surface: &Surface, geom: &UseGeom, curve: &Curve) -> f64 {
         let UseGeom::Pcurve {
@@ -527,8 +541,17 @@ mod tests {
                 curve: image,
                 interval: run,
             };
+            // the record is the written image's own distance; reading a point of it rounds `u`
+            // twice, half a step at 1 each, and the first side runs `1024 / h` to the unit
+            let read = f64::EPSILON * 1024.0 / h;
             let gap = apart(&side, &geom, &edge);
-            assert!(gap <= says, "at {at}: {gap:e} over {says:e}");
+            assert!(gap <= says + read, "at {at}: {gap:e} over {says:e}");
+            // its end's distance, exactly: the reduced `u` and the side's length are no rounding
+            if at == 1.0 {
+                let end = geom_end(&geom).x - 1.0;
+                let off = (end * (1024.0 / h) - to[0]).abs();
+                assert!(off > 0.0 && off <= says, "{off:e} over {says:e}");
+            }
             assert!(says < 1e-6, "at {at}: {says:e}");
         }
     }
