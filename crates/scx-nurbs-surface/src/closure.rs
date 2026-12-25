@@ -923,7 +923,9 @@ impl NurbsSurface<3> {
 
     /// [`NurbsSurface::apart_over`] of two nets that may repeat: a bound on how far `other` lies
     /// from this one at any parameter of `region`, each read there as evaluation reads it, its
-    /// copies past a cut and the step at the cut in the bound ([`NurbsSurface::repeated`]).
+    /// copies past a cut and the step at the cut in the bound ([`NurbsSurface::repeated`]). That
+    /// step is taken over all of the region the other way, past the net's ends too, where its end
+    /// piece run on can widen it.
     ///
     /// `None` as there, and for a region more than a period past a net that repeats.
     #[must_use]
@@ -931,6 +933,11 @@ impl NurbsSurface<3> {
         let (mut a, mut b, mut off) = (self.clone(), other.clone(), 0.0);
         let (mut lo, mut hi) = (region.min(), region.max());
         for axis in [ParamAxis::U, ParamAxis::V] {
+            // the region the other way, which this axis leaves as it is
+            let across = match axis {
+                ParamAxis::U => (lo.y, hi.y),
+                ParamAxis::V => (lo.x, hi.x),
+            };
             let (l, h) = match axis {
                 ParamAxis::U => (&mut lo.x, &mut hi.x),
                 ParamAxis::V => (&mut lo.y, &mut hi.y),
@@ -951,8 +958,9 @@ impl NurbsSurface<3> {
                 if from <= *l && *h <= to {
                     *s = s.open_along(axis);
                 } else if from - period <= *l && *h <= to + period {
-                    let copies = s.repeated(axis, -1..=1)?;
-                    off += copies.gap;
+                    let (whole, past) = s.run_on_across(axis, across)?;
+                    let copies = whole.repeated(axis, -1..=1)?;
+                    off += past + copies.gap;
                     *s = copies.surface;
                 } else {
                     return None;
@@ -962,6 +970,28 @@ impl NurbsSurface<3> {
         let region = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y)?;
         let gap = (a.apart_over(&b, region)? + off) * (1.0 + 4.0 * f64::EPSILON);
         gap.is_finite().then_some(gap)
+    }
+
+    /// The net with its lines along `axis` run on over `across` the other way, where it does not
+    /// repeat that way, its period along `axis` kept, and a bound on how far that is from what
+    /// evaluation reads there ([`NurbsSurface::extended_within`]).
+    fn run_on_across(&self, axis: ParamAxis, across: (f64, f64)) -> Option<(Self, f64)> {
+        let other = match axis {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        let ends = self.knot_vector(other).ends();
+        // (one that repeats that way is read on its own domain there, wherever the region is)
+        if self.period(other).is_some() || (ends.0 <= across.0 && across.1 <= ends.1) {
+            return Some((self.clone(), 0.0));
+        }
+        let own = self.knot_vector(axis).ends();
+        let over = match axis {
+            ParamAxis::U => Extent2d::from_bounds(own.0, across.0, own.1, across.1),
+            ParamAxis::V => Extent2d::from_bounds(across.0, own.0, across.1, own.1),
+        };
+        let (longer, past) = self.extended_within(over?).ok()?;
+        Some((longer.with_periods_of(self.periods()), past?))
     }
 
     /// The net without a period along `axis`.

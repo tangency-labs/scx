@@ -133,14 +133,14 @@ pub(crate) fn groups(plan: &Plan) -> Vec<Vec<EdgeId>> {
 }
 
 /// Sets of `0..n`, each named by its least member.
-struct Sets(Vec<usize>);
+pub(crate) struct Sets(Vec<usize>);
 
 impl Sets {
-    fn new(n: usize) -> Self {
+    pub(crate) fn new(n: usize) -> Self {
         Self((0..n).collect())
     }
 
-    fn of(&self, mut i: usize) -> usize {
+    pub(crate) fn of(&self, mut i: usize) -> usize {
         while let Some(&up) = self.0.get(i)
             && up != i
         {
@@ -149,7 +149,7 @@ impl Sets {
         i
     }
 
-    fn join(&mut self, a: usize, b: usize) {
+    pub(crate) fn join(&mut self, a: usize, b: usize) {
         let (a, b) = (self.of(a), self.of(b));
         if let Some(slot) = self.0.get_mut(a.max(b)) {
             *slot = a.min(b);

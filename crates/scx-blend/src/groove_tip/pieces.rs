@@ -15,13 +15,14 @@
 //! length and not a scale of rounding, and what its uses and edges state grows by the bound
 //! ([`OneNet::on`]). Any others stay as they are, and a ring of them is refused ([`parted`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, JoinTolerances, join};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_num::budget::{Budget, Exhausted};
+use scx_num::frame::Sense;
 use scx_num::math::EFF_ZERO;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
@@ -30,6 +31,7 @@ use super::host::{rings, wall_planes};
 use super::{faces_of, groove_on};
 use crate::insert::{Blended, InsertError};
 use crate::made_merge::{OneNet, one_net};
+use crate::mixed_order::Sets;
 use crate::touching_faces::TANGENT;
 
 /// A body whose ring is on one net, and what that net was put together from.
@@ -187,7 +189,7 @@ fn whole_from(
 /// tip. `None` for any other edges.
 ///
 /// The ring is told by its faces together, not by any one of them, which may close one way or not
-/// at all: all that the first asked edge's faces run on into smoothly, bounded by the groove alone,
+/// at all: all that the first asked edge's faces run on into smoothly, whatever else bounds them,
 /// have a handle ([`handled`]), as a ring has and a ball does not. The same faces are found from
 /// every asked edge.
 ///
@@ -235,22 +237,66 @@ pub(super) fn parted(
     Ok(None)
 }
 
-/// Whether the faces of `reach`, bounded by one closed line, are a closed surface with a handle
-/// that a disc is cut out of: Euler's number `V - E + F` is `1 - 2 g` for `g` handles, each face
-/// counted `2 - loops` (a face with more than one loop is no disc). An edge collapsed to a point
-/// is its vertex.
+/// Whether the faces of `reach` have a handle: Euler's number `V - E + F` of a surface with `g`
+/// handles and `b` closed boundary lines is `2 - 2 g - b`, each face counted `2 - loops` (a face
+/// with more than one loop is no disc). The lines are counted, not taken to be the groove's one: a
+/// ball with a groove and two holes has the number of a ring with a groove, and three lines.
+///
+/// Told by the corners of the faces, one at each use's start: those met over an edge that two of
+/// the faces share are one corner of the whole, so two boundary lines through one vertex stay two
+/// corners. An edge collapsed to a point is a corner. `false` where three of the faces' uses are on
+/// one edge, which is no surface.
 fn handled(reach: &Reach<'_>) -> bool {
-    let edges = || reach.edges.iter().filter_map(|&e| reach.body.edge(e));
-    let ends: BTreeSet<VertexId> = edges()
-        .flat_map(|e| [e.start().id(), e.end().id()])
-        .collect();
-    let lines = edges()
-        .filter(|e| !matches!(e.shape(), EdgeShape::Collapsed))
-        .count();
-    let (loops, faces) = (reach.faces.iter())
-        .filter_map(|&f| reach.body.face(f))
-        .fold((0, 0), |(l, n), f| (l + f.loops().count(), n + 1));
-    ends.len() + 2 * faces < lines + loops
+    // each edge's uses there: the corners at its start and at its end
+    let mut uses: BTreeMap<EdgeId, Vec<[usize; 2]>> = BTreeMap::new();
+    let (mut corners, mut loops, mut faces) = (0, 0, 0);
+    for f in reach.faces.iter().filter_map(|&f| reach.body.face(f)) {
+        faces += 1;
+        for l in f.loops() {
+            loops += 1;
+            for (i, u) in l.uses().enumerate() {
+                let next = if i + 1 == l.len() { 0 } else { i + 1 };
+                let (from, to) = (corners + i, corners + next);
+                uses.entry(u.edge().id())
+                    .or_default()
+                    .push(match u.sense() {
+                        Sense::Forward => [from, to],
+                        Sense::Reversed => [to, from],
+                    });
+            }
+            corners += l.len();
+        }
+    }
+    let mut met = Sets::new(corners);
+    let (mut lines, mut open) = (0, Vec::new());
+    for (&e, at) in &uses {
+        let shape = reach.body.edge(e).map(scx_brep::Edge::shape);
+        if matches!(shape, Some(EdgeShape::Collapsed)) {
+            for &[a, b] in at {
+                met.join(a, b);
+            }
+            continue;
+        }
+        lines += 1;
+        match at.as_slice() {
+            [one] => open.push(*one),
+            [[a, b], [c, d]] => {
+                met.join(*a, *c);
+                met.join(*b, *d);
+            }
+            _ => return false,
+        }
+    }
+    let count = |met: &Sets, of: &mut dyn Iterator<Item = usize>| {
+        of.map(|c| met.of(c)).collect::<BTreeSet<_>>().len()
+    };
+    let points = count(&met, &mut (0..corners));
+    // (a corner on the boundary has one boundary edge in and one out, so they close up in lines)
+    for &[a, b] in &open {
+        met.join(a, b);
+    }
+    let bounds = count(&met, &mut open.iter().map(|&[a, _]| a));
+    points + 2 * faces + bounds < lines + loops + 2
 }
 
 /// Whether the faces across `e` are not shown to make a crease there.
@@ -319,5 +365,104 @@ impl Whole {
         let report = Report::new(warnings, Vec::new(), Vec::new(), 0);
         blended.done = blended.done.then(Done::new(body, changes, report));
         blended
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made;
+
+    use super::*;
+
+    fn frame(o: [f64; 3], z: Vec3) -> Frame {
+        Frame::new(Point3::new(o[0], o[1], o[2]), z, Vec3::X).unwrap()
+    }
+
+    /// `body` with bores of radius `r` down z through these places of the plane `z = 0`.
+    fn bored(body: Brep, at: &[[f64; 2]], r: f64) -> Brep {
+        let (doc, mm) = (Document::default(), Length::from_mm);
+        at.iter().fold(body, |body, &[x, y]| {
+            let f = frame([x, y, 0.0], Vec3::Z);
+            let bore = made::cylinder(&f, mm(r), mm(50.0), &doc).unwrap().body;
+            let op = scx_boolean::BooleanOp::Subtract;
+            scx_boolean::boolean(&body, &bore, op, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        })
+    }
+
+    /// Whether the faces of `body` on its sphere or torus have a handle, whole and cut by the
+    /// plane `y = 0` in more faces.
+    fn handle(body: &Brep) -> [bool; 2] {
+        let doc = Document::default();
+        let on = |b: &Brep| -> Vec<FaceId> {
+            let round = |s: &Surface| matches!(s, Surface::Sphere(_) | Surface::Torus(_));
+            (b.faces())
+                .filter(|f| round(f.surface()))
+                .map(scx_brep::Face::id)
+                .collect()
+        };
+        let plane = Surface::Plane(scx_surface::Plane::new(frame([0.0; 3], Vec3::Y)));
+        let tool = scx_boolean::Tool::Surface(&plane);
+        let mut plain = PlainCx::new();
+        let cut = scx_boolean::split_faces(body, &on(body), &[tool], &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        assert!(on(&cut).len() > on(body).len());
+        [body, &cut].map(|b| {
+            let (mut reach, mut budget) = (Reach::new(b), Budget::unlimited());
+            for f in on(b) {
+                reach
+                    .take(f, &mut budget, &PlainCx::new().cx(&doc))
+                    .unwrap();
+            }
+            handled(&reach)
+        })
+    }
+
+    /// A ball has no handle however many holes are in it, and a ring has one, in one face or cut
+    /// in more: with three holes the ball's Euler number is that of a ring with one.
+    #[test]
+    fn a_handle_is_told_with_any_number_of_holes() {
+        let (doc, mm) = (Document::default(), Length::from_mm);
+        let at = frame([0.0; 3], Vec3::Z);
+        let ball = made::sphere(&at, mm(10.0), &doc).unwrap().body;
+        let ring = made::torus(&at, mm(20.0), mm(8.0), &doc).unwrap().body;
+        for n in 0..=3 {
+            let on_ball = &[[5.0, 0.0], [-3.0, 4.0], [-3.0, -4.0]][..n];
+            let on_ring = &[[20.0, 0.0], [-12.0, 16.0], [-12.0, -16.0]][..n];
+            assert_eq!(
+                handle(&bored(ball.clone(), on_ball, 1.5)),
+                [false; 2],
+                "{n}"
+            );
+            assert_eq!(handle(&bored(ring.clone(), on_ring, 1.5)), [true; 2], "{n}");
+        }
+    }
+
+    /// Two holes whose rims meet in one point are two holes.
+    #[test]
+    fn a_vertex_two_holes_share_is_a_corner_of_each() {
+        let (doc, mm) = (Document::default(), Length::from_mm);
+        let block = |o: [f64; 3]| {
+            made::block(&frame(o, Vec3::Z), [mm(3.0), mm(3.0), mm(50.0)], &doc)
+                .unwrap()
+                .body
+        };
+        let sub = |a: &Brep, b: &Brep| {
+            let op = scx_boolean::BooleanOp::Subtract;
+            scx_boolean::boolean(a, b, op, &mut PlainCx::new().cx(&doc))
+        };
+        let at = frame([0.0; 3], Vec3::Z);
+        let ball = made::sphere(&at, mm(10.0), &doc).unwrap().body;
+        let one = sub(&ball, &block([1.0, 1.0, 0.0])).unwrap().body;
+        let two = sub(&one, &block([-2.0, -2.0, 0.0])).unwrap().body;
+        assert_eq!(handle(&two), [false; 2]);
     }
 }

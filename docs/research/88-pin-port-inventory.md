@@ -167943,13 +167943,14 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
     net within a length, a thousandth of the resolution (1e-8 mm), of each piece at every parameter of that piece, certified (`apart_over`). That covers an overlap (a piece is cut a little
     past its face) with other inner knots or weights, and a gap in the parameters, however far out the part is. The pieces' parameters stay: a joint within rounding moves the next piece's
     first knots alone, so the ring's period is the length its ends say. Measured on these rings: 1.1e-11 to 6.8e-11 mm. No piece is read as a torus.
-  - What a face's uses and its edges state grows by that bound when the face goes to the other net; one that states nothing must be shown to have the room (`OneNet::on`, as PF7670), or the
+  - The bound is over the face's region and all of every use, past a closed net's cut and past its ends the other way, where the step at the cut can be wider than on the net's own domain.
+    What a face's uses and its edges state grows by that bound when the face goes to the other net; one that states nothing must be shown to have the room (`OneNet::on`, as PF7670), or the
     face stays where it is.
   - A cut of the ring that ends on a rim is taken out, the uncut ring chamfered, and the cut made again in what is left (`host_seam::uncrossed`). It is an edge between two faces of one surface.
     Only a cut on a circle: on any other curve it is not told which stretch of the old cut a new edge lies along, and the chamfer is refused by name (`GrooveTipError::Seam`).
   - A groove in a ring whose pieces are not shown to be one net is refused by name (`GrooveTipError::RingParted`): there is no one host to follow a wall's whole rim on.
-    The ring is told by all the faces that run on smoothly from the groove's host: bounded by the groove alone, their Euler number is that of a surface with a handle. So a host cut both
-    ways, none of whose faces closes, is one too, from whichever edge is picked first.
+    The ring is told by all the faces that run on smoothly from the groove's host: their Euler number and the number of closed lines that bound them, counted, are those of a surface
+    with a handle. A ball with the groove and two bores has a grooved ring's Euler number, and three lines: it is not one. So a host cut both ways, none of whose faces closes, is one too, from whichever edge is picked first.
 - Tilts 0, 2, 5, 15; s 0.1, 0.3, 0.6, 1, 1.2, 1.42; no cut, one at 0, 45, 88, 90, 135 or 180 degrees round the ring, or two at 0 and 40; torus and nets, both modes: 690 of 768 are built,
   each at the uncut ring's volume to 3e-6 mm3. Refused by name: 48 of 96 cut at 88, which passes beside the slit within the bevels' reach and ends on no rim; 22 of the 48 at 90 on nets; and
   the untilted torus under Prove at s 1, uncut or cut, and at s 0.1 cut at 135. The full check leaves 28 of those built undecided, all on nets cut at 88 or 90.
@@ -167957,4 +167958,6 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - pin-shape: none, the pin takes its general blend here and cuts short of option F (pin-groove-rim-chamfer-short-of-option-f).
 - Tests: `pieces_of_a_cylinder_run_on_into_the_cylinder`, `a_crease_or_a_step_is_not_run_over`, `a_ring_in_pieces_of_one_net_is_chamfered_as_the_uncut_ring`,
   `a_ring_cut_through_its_slit_is_chamfered_as_the_uncut_ring`, `a_ring_in_pieces_not_shown_to_be_one_net_is_refused_by_name`, `a_ring_cut_both_ways_is_refused_from_any_pick`,
-  `a_ring_cut_through_its_slit_on_a_spline_is_refused_by_name`, `an_overlap_with_other_inner_knots_is_another_net`, `a_step_within_the_rounding_scale_is_not_run_over_far_out`; the lab's `groove_tip_in_sphere` has the option `ring`.
+  `a_ring_cut_through_its_slit_on_a_spline_is_refused_by_name`, `an_overlap_with_other_inner_knots_is_another_net`, `a_step_within_the_rounding_scale_is_not_run_over_far_out`,
+  `the_step_at_the_cut_is_bounded_past_the_other_ends`, `a_face_a_little_past_the_cut_is_compared_over_all_its_uses`, `a_handle_is_told_with_any_number_of_holes`,
+  `a_vertex_two_holes_share_is_a_corner_of_each`, `a_grooved_ball_with_two_bores_is_not_taken_for_a_ring`; the lab's `groove_tip_in_sphere` has the option `ring`.

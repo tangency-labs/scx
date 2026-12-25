@@ -2701,6 +2701,47 @@ fn a_ring_cut_both_ways_is_refused_from_any_pick() {
     }
 }
 
+/// A ball on nets, cut in two faces, with the groove and two bores: its Euler number is a grooved
+/// ring's, and it is not refused as one.
+#[test]
+fn a_grooved_ball_with_two_bores_is_not_taken_for_a_ring() {
+    let ball = with_cx(|cx| {
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::sphere(&f, mm(10.0), cx).unwrap().body
+    });
+    let air = [1.0, -1.0].map(|side| wall_block(side, 6.15, 5.0, 30.0));
+    let wedge = boolean_under(&air[0], &air[1], BooleanOp::Intersect, Proofs::Sample);
+    let mut body = boolean_under(&ball, &wedge, BooleanOp::Subtract, Proofs::Sample);
+    for x in [4.0, -4.0] {
+        let f = frame([x, 0.0, -6.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+        let bore = with_cx(|cx| scx_make::cylinder(&f, mm(1.5), mm(20.0), cx).unwrap().body);
+        body = boolean_under(&body, &bore, BooleanOp::Subtract, Proofs::Sample);
+    }
+    let round = |body: &Brep| -> Vec<FaceId> {
+        (body.faces())
+            .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    let level = frame([0.0, 0.0, -3.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let body = cut_by(&body, &round(&body), level);
+    let round = round(&body);
+    assert_eq!(round.len(), 2);
+    let edges: Vec<EdgeId> = (rims(&body).into_iter())
+        .filter(|&e| faces_beside(&body, e).iter().any(|f| round.contains(f)))
+        .collect();
+    assert!(!edges.is_empty());
+    let made = chamfer_under(&on_nets(&body), &edges, 0.6, Proofs::Sample);
+    let ring = matches!(
+        &made,
+        Err(InsertError::GrooveTip {
+            cause: GrooveTipError::RingParted,
+            ..
+        })
+    );
+    assert!(!ring, "{:?}", made.err());
+}
+
 /// A ring in two pieces whose nets are not shown to be one, a knot more across on the one, is
 /// refused by name at every size: the blend's own chamfer is up to 0.5 mm3 off there, and says
 /// nothing of it.

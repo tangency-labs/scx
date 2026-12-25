@@ -1661,3 +1661,44 @@ fn a_net_that_repeats_is_compared_past_its_cut_on_its_copy() {
             .is_none()
     );
 }
+
+/// The bound over the cut holds past the ends the other way too: the step at the cut, 1e-9 wide on
+/// the net's own domain, is widened 20 times by the short end span run on over 1e-6.
+#[test]
+fn the_step_at_the_cut_is_bounded_past_the_other_ends() {
+    let xy = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, 0.0]];
+    let mut rows: Vec<Vec<P>> = (xy.iter())
+        .map(|p| [0.0, 0.999_999_9, 1.0].map(|z| [p[0], p[1], z]).to_vec())
+        .collect();
+    rows[4][2] = [1e-9, 0.0, 1.0];
+    let open = surface(
+        kv(1, &[0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]),
+        kv(1, &[0.0, 0.0, 0.999_999_9, 1.0, 1.0]),
+        &rows,
+        None,
+    );
+    let u = ParamAxis::U;
+    let round = open.with_period(u).unwrap();
+    let long = round.repeated(u, -1..=1).unwrap().surface;
+    let past = 1.000_001_9;
+    let point = |s: &NurbsSurface<3>, at| s.point(at, [Approach::Above; 2]).unwrap();
+    let apart = |a: &NurbsSurface<3>, b: &NurbsSurface<3>, at| {
+        let (p, q) = (point(a, at), point(b, at));
+        (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt()
+    };
+    assert!(apart(&round, &long, [4.0, past]) > 1.98e-8);
+    for (over, least) in [(1.0, 9.9e-10), (past, 1.98e-8)] {
+        let along = scx_num::extent2d::Extent2d::from_bounds(3.9, 0.0, 4.1, over).unwrap();
+        let across = scx_num::extent2d::Extent2d::from_bounds(0.0, 3.9, over, 4.1).unwrap();
+        for bound in [
+            round.apart_repeating(&long, along),
+            long.apart_repeating(&round, along),
+            (round.swapped()).apart_repeating(&long.swapped(), across),
+            (long.swapped()).apart_repeating(&round.swapped(), across),
+        ] {
+            // (the step, and how far the two are apart)
+            let bound = bound.unwrap();
+            assert!(bound > least && bound < 2.1 * least, "{over} {bound:e}");
+        }
+    }
+}

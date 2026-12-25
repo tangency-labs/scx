@@ -60,6 +60,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::round_up;
 use scx_num::units::Length;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use crate::insert::{InsertError, MadeFace};
@@ -359,7 +360,7 @@ impl OneNet {
             let Surface::Nurbs(own) = face.surface() else {
                 return None;
             };
-            let gap = net.apart_repeating(own, face.uv_box()?)?;
+            let gap = net.apart_repeating(own, reached(face)?)?;
             if gap > one_net(zone) || !face.uses().all(|u| has_room(u, gap, zone)) {
                 return None;
             }
@@ -401,6 +402,35 @@ impl OneNet {
         *draft = trial;
         Some(())
     }
+}
+
+/// A box holding the face's region and all of every use's image in uv, whose records state a
+/// distance from the net over the whole use: [`Face::uv_cover`], and on a side of it where a use is
+/// not proved within ([`UseGeom::stays`]), that use's own enclosure.
+// perf: the uses' stored numbers read once a side, an enclosure where they pass it
+fn reached(face: Face<'_>) -> Option<Extent2d> {
+    let cover = face.uv_cover()?;
+    let mut all = cover;
+    for u in face.uses() {
+        let within = |axis, lo, hi| {
+            let g = u.geom();
+            g.stays(axis, lo, true) && g.stays(axis, hi, false)
+        };
+        if within(ParamAxis::U, cover.x_min(), cover.x_max())
+            && within(ParamAxis::V, cover.y_min(), cover.y_max())
+        {
+            continue;
+        }
+        let image = match u.geom() {
+            UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y),
+            UseGeom::Pcurve { curve, interval } => {
+                let p = curve.enclose_over(interval.min(), interval.max());
+                Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
+            }
+        }?;
+        all = all.union(image);
+    }
+    Some(all)
 }
 
 /// A record once a face of its entity has moved by up to `apart`: what it states grows by that; one
@@ -555,7 +585,7 @@ mod tests;
 
 #[cfg(test)]
 mod room_tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use scx_curve::{Line, Line2};
     use scx_num::frame::Frame;
@@ -584,5 +614,41 @@ mod room_tests {
         assert!(!room(9.997e-6, [Some(2e-5), None]));
         assert!(!room(9.997e-6, [Some(1e-6), Some(2e-5)]));
         assert!(room(9.997e-6, [Some(2e-5), Some(2e-5)]));
+    }
+
+    /// A face that passes the cut of its closed net by less than the bar the uv box takes for a
+    /// rounding there, with the knots from `2^34`, is compared with another net past the cut too:
+    /// its uses run there, and what they state grows by the bound.
+    #[test]
+    fn a_face_a_little_past_the_cut_is_compared_over_all_its_uses() {
+        use scx_nurbs_surface::NurbsSurface;
+        let far = scx_num::fmath::powi(2.0, 34);
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for base in [0.0, far, -far] {
+                let passing =
+                    |past, bow| crate::own_plane::tests::passing([8.0; 3], axis, base, past, bow);
+                let past = 1.0 / 128.0;
+                let (flat, id) = passing(past, 0.0);
+                let Surface::Nurbs(n) = flat.face(id).unwrap().surface() else {
+                    panic!("a net")
+                };
+                let [u, v] = [ParamAxis::U, ParamAxis::V].map(|a| n.knot_vector(a).clone());
+                let open = Arc::new(NurbsSurface::new(u, v, n.points().clone(), None).unwrap());
+                let gap = |past, bow, all: bool| {
+                    let (body, id) = passing(past, bow);
+                    let face = body.face(id).unwrap();
+                    let Surface::Nurbs(own) = face.surface() else {
+                        panic!("a net")
+                    };
+                    let over = if all { reached(face) } else { face.uv_box() };
+                    open.apart_repeating(own, over.unwrap()).unwrap()
+                };
+                let what = format!("{axis:?} from {base}");
+                assert!(gap(past, 0.0, true) < 1e-8, "{what}");
+                assert!(gap(past, 1e-3, true) > 1e-4, "{what}, bowed");
+                // (the uv box holds the bow with the knots from 0 alone)
+                assert_eq!(gap(past, 1e-3, false) > 1e-4, base == 0.0, "{what}");
+            }
+        }
     }
 }
