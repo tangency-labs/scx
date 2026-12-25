@@ -167,6 +167,38 @@ fn four_rods_half_a_degree_apart_join_in_turn_whole() {
     }
 }
 
+/// Two of these rods with the seams of both at the top, where their walls run a hair apart either
+/// side of the crossing: the seam of the lower rod dips into the higher one by their distance, and
+/// that of the higher passes over the lower. The solid is the one the rods give with their seams
+/// at the side.
+#[test]
+fn rods_crossing_a_hair_apart_join_wherever_their_seams_are() {
+    // the turn, the higher rod's height, and the union by the integral of the test above
+    for (deg, up, want) in [
+        (0.1_f64, 2.5e-6, 252.043_778_349),
+        (2.0, 1e-7, 265.510_506_611),
+        (2.0, 9e-6, 265.510_506_720),
+        (30.0, 9e-6, 417.321_491_250),
+    ] {
+        let (s, c) = deg.to_radians().sin_cos();
+        for [p, q] in [
+            [0.0_f64, 0.0],
+            [0.0, 90.0],
+            [180.0, 180.0],
+            [0.05, 0.0],
+            [90.0, 90.0],
+        ] {
+            let [(ps, pc), (qs, qc)] = [p, q].map(|x| x.to_radians().sin_cos());
+            let low = rod(&frame([-10.0, 0.0, 0.0], X, [0.0, ps, pc]), 2.0, 20.0);
+            let at = [-10.0 * c, -10.0 * s, up];
+            let high = rod(&frame(at, [c, s, 0.0], [-s * qs, c * qs, qc]), 2.0, 20.0);
+            let what = format!("{deg} {up:e} {p} {q}");
+            holds(&what, &low, &high, Union, (want, 1e-6), 1);
+            holds(&what, &high, &low, Union, (want, 1e-6), 1);
+        }
+    }
+}
+
 /// A block 39 x 37 x 5 turned in the plane and a bar 15 wide across it, all corners typed to
 /// four decimals, so that the bar's end stops within 1e-4 of the far side: the cut leaves the
 /// pieces either side of the bar, 4440, and the common part is 2775.

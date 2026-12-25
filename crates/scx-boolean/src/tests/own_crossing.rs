@@ -161,7 +161,7 @@ fn walls_in_many_faces_are_decided_once_within_the_budget() {
     assert!(wa.len() >= 24 && wb.len() >= 24);
     let pairs = face_pairs(ops, &Stop::new()).unwrap();
     let mut budget = Budget::unlimited();
-    let got = OwnCrossings::of(ops, &pairs, &mut budget, &Stop::new()).unwrap();
+    let got = OwnCrossings::of(ops, &pairs, true, &mut budget, &Stop::new()).unwrap();
     for &f in &wa {
         for &g in &wb {
             assert!(got.lines(Side::A, f, g).is_some());
@@ -174,15 +174,15 @@ fn walls_in_many_faces_are_decided_once_within_the_budget() {
     assert_eq!(used, (1 + 2 * scan + wa.len() * wb.len()) as u64);
     for limit in [0, 1, used / 2, used - 1] {
         assert_eq!(
-            OwnCrossings::of(ops, &pairs, &mut Budget::new(limit), &Stop::new()).unwrap_err(),
+            OwnCrossings::of(ops, &pairs, true, &mut Budget::new(limit), &Stop::new()).unwrap_err(),
             BooleanError::Exhausted { limit }
         );
     }
-    OwnCrossings::of(ops, &pairs, &mut Budget::new(used), &Stop::new()).unwrap();
+    OwnCrossings::of(ops, &pairs, true, &mut Budget::new(used), &Stop::new()).unwrap();
     let stop = Stop::new();
     stop.set();
     assert_eq!(
-        OwnCrossings::of(ops, &pairs, &mut Budget::unlimited(), &stop).unwrap_err(),
+        OwnCrossings::of(ops, &pairs, true, &mut Budget::unlimited(), &stop).unwrap_err(),
         BooleanError::Cancelled
     );
 }
@@ -374,7 +374,7 @@ fn wall_of(body: &Brep) -> FaceId {
 fn decided(a: &Brep, b: &Brep) -> OwnCrossings {
     let ops = Operands { a, b };
     let pairs = face_pairs(ops, &Stop::new()).unwrap();
-    OwnCrossings::of(ops, &pairs, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    OwnCrossings::of(ops, &pairs, true, &mut Budget::unlimited(), &Stop::new()).unwrap()
 }
 
 /// Radii 10 and 9, their axes 1.00003 apart: the crescent between the walls is 3e-5 thick, but its two lines stand at
