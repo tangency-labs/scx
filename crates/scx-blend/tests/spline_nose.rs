@@ -1650,7 +1650,7 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
         (
             "nets, then joined",
             join(&twin_settings(), &twin(&block), &twin(&log)),
-            9,
+            8,
         ),
     ] {
         assert_eq!(b.faces().count(), faces, "{what}");

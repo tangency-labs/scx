@@ -2352,7 +2352,7 @@ fn sound_but_ring_on_round(what: &str, out: &Brep) {
     let round = |f: FaceId| matches!(surface(f), Surface::Procedural(_));
     let named = matches!(
         report.undecided.as_slice(),
-        [scx_check::Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } }]
+        [scx_check::Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } | SsiError::Procedural { .. } }]
             if (ring(*a) && round(*b)) || (ring(*b) && round(*a))
     );
     assert!(

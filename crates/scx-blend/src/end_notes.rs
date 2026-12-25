@@ -783,7 +783,20 @@ mod tests {
         ] {
             let along = Frame::new(origin, Vec3::X, seam).unwrap();
             let log = cylinder(&along, mm(20.0), mm(100.0), &mut cx).unwrap().body;
-            let [a, c] = [&block, &log].map(|b| nurbs_twin(b, &[]).unwrap().body);
+            // nets that do not say they repeat, so that the log keeps its seam in the joined part
+            let [a, c] = [&block, &log].map(|b| {
+                let twin = nurbs_twin(b, &[]).unwrap().body;
+                let mut d = twin.edit();
+                for f in twin.faces() {
+                    let Surface::Nurbs(n) = f.surface() else {
+                        panic!("a face of a twin is a net");
+                    };
+                    let [us, vs] = [ParamAxis::U, ParamAxis::V].map(|a| n.knot_vector(a).clone());
+                    let open = NurbsSurface::new(us, vs, n.points().clone(), n.weights().cloned());
+                    d.face_mut(f.id()).unwrap().surface = open.unwrap().into();
+                }
+                d.finish(&doc).unwrap().0
+            });
             let b = boolean(&a, &c, BooleanOp::Union, &mut cx).unwrap().body;
             let near = |v: VertexId, q: [f64; 3]| {
                 let q = Point3::new(q[0], q[1], q[2]);

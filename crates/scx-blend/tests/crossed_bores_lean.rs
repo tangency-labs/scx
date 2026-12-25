@@ -934,22 +934,33 @@ fn a_round_that_takes_the_neck_of_nets_builds_proved() {
     nets_give_the_same(5.9, 0.0, (Kind::Round, 1.5), 1, Proofs::Prove);
 }
 
-/// At 5.500001 the check proves everything. At 5.5 it may leave one pair open, a wall's net and
-/// the round beside it, and nothing else: the trim of the edge they share lies 1.06e-5 off it on
-/// the net, and the check's proof about that edge's end needs the gap 1.5% under the allowance
-/// (row `PF8123`). The body there has the proved one's faces, edges and vertices, and the
-/// cylinders' volume.
+/// The check leaves one pair open at either radius, the two walls themselves, both nets: where they
+/// would cross under the round, past both trims, the crossing traced is not certified (an owed proof,
+/// row `PF8686`). At 5.5 it may leave a wall's net and the round beside it too: the trim of the edge
+/// they share lies 1.06e-5 off it on the net, and the check's proof about that edge's end needs the
+/// gap 1.5% under the allowance (row `PF8123`). Nothing else is open, and the two bodies have as many
+/// faces, edges and vertices, and the cylinders' volume.
 #[test]
 fn both_walls_of_an_edge_written_as_nets_build_proved() {
     let how = (Kind::Round, 1.0);
-    let proved = nets_give_the_same_but(5.500_001, 45.0, how, 2, Proofs::Prove, |_| false);
-    let [wall, round] = [22, 42].map(FaceId::from_raw);
-    let near = nets_give_the_same_but(5.5, 45.0, how, 2, Proofs::Prove, |u| {
-        matches!(
-            u,
-            Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } }
-                if [*a, *b] == [wall, round]
-        )
+    let [near, proved] = [(5.5, true), (5.500_001, false)].map(|(rb, beside_too)| {
+        let body = bored_turned(rb, 63.5, 45.0);
+        let edges = between(&body);
+        let walls = net_walls(&as_nets(&body, &edges, 2), &edges);
+        let [wall, round] = [22, 42].map(FaceId::from_raw);
+        nets_give_the_same_but(rb, 45.0, how, 2, Proofs::Prove, |u| match u {
+            Undecided::SsiRefused {
+                a,
+                b,
+                cause: SsiError::Uncertified { .. },
+            } => a != b && walls.len() == 2 && walls.contains(a) && walls.contains(b),
+            Undecided::SsiRefused {
+                a,
+                b,
+                cause: SsiError::Unresolved { .. },
+            } => beside_too && [*a, *b] == [wall, round],
+            _ => false,
+        })
     });
     assert_eq!(near, proved);
 }

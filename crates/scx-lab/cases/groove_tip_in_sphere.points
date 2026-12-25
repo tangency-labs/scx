@@ -251,7 +251,7 @@ point chamfer_runs_round
   expect truth 4109.790782016 tol 0.00001 bug pin-closing-groove-chamfer-end-set-by-box
 
 point chamfer_runs_round_nurbs
-  note NURBS twin of chamfer_runs_round: 5 degree walls, zA 6.15, both rims chamfered 1.5, the inputs exact NURBS first. scx refuses blend_overflow where it builds the analytic truth 4109.790782 (each bevel run on round the ball, ruling D95, F). The pin ends the bevels where its box cuts them, 4150.268738 (docs/12 pin-closing-groove-chamfer-end-set-by-box).
+  note NURBS twin of chamfer_runs_round: 5 degree walls, zA 6.15, both rims chamfered 1.5, the inputs exact NURBS first. scx refuses blend_mitre where it builds the analytic truth 4109.790782 (each bevel run on round the ball, ruling D95, F). The pin ends the bevels where its box cuts them, 4150.268738 (docs/12 pin-closing-groove-chamfer-end-set-by-box).
   row PF6004
   mode sample
   param blend chamfer
@@ -267,7 +267,7 @@ point chamfer_runs_round_nurbs
   pin {"area":1310.4249232298334,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":4146.619238347626}
   pin_wrong pin-closing-groove-chamfer-end-set-by-box truth 4109.790782
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
   twin scx PF6004 verdict right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx builds it from the analytic faces (the closing-groove route takes analytic faces only), so a refusal of the images is no answer; the pin's own move is an observation (docs/12)
@@ -469,6 +469,8 @@ point cyl_below_sstar_nurbs
   param zA 6.15
   pin {"area":5713.354611042208,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25096.80366891345}
   expect truth 25064.625573 tol 0.001 bug pin-groove-rim-chamfer-short-of-option-f
+  twin scx PF6548 faces:7/9 right=analytic
+  equivalence required the NURBS twin is the same solid, its volume the truth and its shape the same to the sampled distances; each bevel is two faces, parted where it crosses the start of the rod's net, on the +y side (PF6548)
 
 point cyl_above_sstar
   note Rod, 5 degrees, zA 6.15, chamfer 1.42 just above s* 1.412942: each rail clears x = 0 and closes on itself round the rod; option F truth (zzME, tests/data/chamfer_wrap) 25063.664820. The pin builds 25096.556005 (no wrap).
