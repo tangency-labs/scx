@@ -145,30 +145,10 @@ pub(super) fn option_f(
     let [Some(t0), Some(t1)] = tips else {
         return Ok(None);
     };
-    let [(w0, rim0), (w1, rim1)] = &g.walls;
-    let (Some(&e0), Some(&e1)) = (rim0.first(), rim1.first()) else {
+    let Some(planes) = wall_planes(body, g, zone) else {
         return Ok(None);
     };
-    let (Some(m0), Some(m1)) = (middle(body, e0), middle(body, e1)) else {
-        return Ok(None);
-    };
-    // each wall a plane, its normal into its material, the other wall's rim on its outer
-    // side (the root is concave)
-    let mut planes = [(Point3::ORIGIN, Vec3::ZERO); 2];
-    for (k, (w, other)) in [(*w0, m1), (*w1, m0)].into_iter().enumerate() {
-        let Some(p) = body.face(w).and_then(|f| wall_plane(f.surface(), zone)) else {
-            return Ok(None);
-        };
-        let Some(out) = crate::chain::outward(body, w, Vec3::from(p.frame().z())) else {
-            return Ok(None);
-        };
-        if (other - p.frame().origin()).dot(-out) >= -zone {
-            return Ok(None);
-        }
-        if let Some(a) = planes.get_mut(k) {
-            *a = (p.frame().origin(), -out);
-        }
-    }
+    let [(w0, _), (w1, _)] = &g.walls;
     let [(_, a0), (_, a1)] = planes;
     // the bisector through the root, its normal towards wall 0's side
     let Some(n) = (a0 - a1)
@@ -334,6 +314,32 @@ pub(super) fn option_f(
         made,
         Vec::new(),
     )))
+}
+
+/// The groove's two walls as planes, each by a point and its normal into its material; `None` where
+/// one is not flat, or the root is not concave: the other wall's rim is then on its outer side.
+pub(super) fn wall_planes(body: &Brep, g: &Groove, zone: f64) -> Option<[(Point3, Vec3); 2]> {
+    let [(w0, rim0), (w1, rim1)] = &g.walls;
+    let (Some(&e0), Some(&e1)) = (rim0.first(), rim1.first()) else {
+        return None;
+    };
+    let (Some(m0), Some(m1)) = (middle(body, e0), middle(body, e1)) else {
+        return None;
+    };
+    // each wall a plane, its normal into its material, the other wall's rim on its outer
+    // side (the root is concave)
+    let mut planes = [(Point3::ORIGIN, Vec3::ZERO); 2];
+    for (k, (w, other)) in [(*w0, m1), (*w1, m0)].into_iter().enumerate() {
+        let p = body.face(w).and_then(|f| wall_plane(f.surface(), zone))?;
+        let out = crate::chain::outward(body, w, Vec3::from(p.frame().z()))?;
+        if (other - p.frame().origin()).dot(-out) >= -zone {
+            return None;
+        }
+        if let Some(a) = planes.get_mut(k) {
+            *a = (p.frame().origin(), -out);
+        }
+    }
+    Some(planes)
 }
 
 /// The slit option F is cut on.
@@ -1528,7 +1534,7 @@ fn most_crossings(sides: &[Option<bool>]) -> Option<usize> {
 /// closes both ways, as a torus's image does and a rod's or a ball's does not: exactly, or by the
 /// period it records, which was proved when it was recorded. The ring is the same solid whether or
 /// not its net says that it repeats (row `PF5973`).
-fn rings(s: &Surface) -> bool {
+pub(super) fn rings(s: &Surface) -> bool {
     match s {
         Surface::Torus(_) => true,
         Surface::Nurbs(n) => [ParamAxis::U, ParamAxis::V]

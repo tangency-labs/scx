@@ -36,6 +36,7 @@ use scx_surface::{Surface, Torus};
 
 use super::GrooveTipError;
 use super::host::carried;
+use crate::insert::Blended;
 
 /// A seam of the part's host: its edge, and the curve over the stretch it has there.
 struct Seam {
@@ -203,6 +204,14 @@ fn shared(seam: &Seam, curve: &Curve, interval: &Extent1d, zone: f64) -> f64 {
     })
 }
 
+/// The length in its curve's parameter that is within the `zone` on a seam; 0 where it is no circle.
+fn short(s: &Seam, zone: f64) -> f64 {
+    match &s.curve {
+        Curve::Circle(c) => zone / c.radius().mm(),
+        _ => 0.0,
+    }
+}
+
 /// The stretches of `seam`, a circle, that no edge of `body` on it covers, each longer than `least`
 /// (in the circle's angle).
 fn missing(body: &Brep, seam: &Seam, least: f64) -> Vec<Extent1d> {
@@ -251,18 +260,48 @@ pub(super) fn put_back(
         return Ok(None);
     };
     let own = seams(part, host);
-    let mut done = seated(united, host, t, budget, cx)?;
+    let rounds: Vec<Seam> = seams(part, host)
+        .into_iter()
+        .filter(|s| matches!(s.curve, Curve::Circle(_)))
+        .collect();
+    let done = seated(united, host, t, budget, cx)?;
     if stand_ins(done.as_ref().map_or(united, |d| &d.body), host, &own).is_empty() {
         return Ok(done);
     }
+    let done = imprinted(done, united, host, &rounds, budget, cx)?;
+    let body = done.as_ref().map_or(united, |d| &d.body);
+    let out = taken_out(body, host, &own, budget, cx)?;
+    Ok(Some(after(done, out)))
+}
+
+/// `united`, or `done` of it, with the stretches of `own` that it does not have imprinted on the
+/// faces on `host`; what of them the bevels took stays away.
+///
+/// # Errors
+///
+/// [`GrooveTipError::Boolean`] for an imprint that does not finish.
+fn imprinted(
+    mut done: Option<Done<NoItems>>,
+    united: &Brep,
+    host: &Surface,
+    own: &[Seam],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<NoItems>>, GrooveTipError> {
     let zone = united.resolution().zone();
-    let least = zone.mm() / (t.major().mm() + t.minor().mm());
+    let round = |s: &Seam, g: &Extent1d| {
+        matches!(s.curve, Curve::Circle(_)) && g.length() >= TAU - short(s, zone.mm())
+    };
     // the stretches of one circle that run on from one another are cut together: alone, one that
     // ends where the next begins would end inside the face
-    let mut gaps: Vec<(f64, Vec<Cut>)> = Vec::new();
+    let mut gaps: Vec<(bool, Vec<Cut>)> = Vec::new();
     let mut chains: Vec<Vec<(&Seam, Extent1d)>> = Vec::new();
-    for s in own.iter().filter(|s| matches!(s.curve, Curve::Circle(_))) {
-        for gap in missing(done.as_ref().map_or(united, |d| &d.body), s, least) {
+    for s in own {
+        for gap in missing(
+            done.as_ref().map_or(united, |d| &d.body),
+            s,
+            short(s, zone.mm()),
+        ) {
             // (an end at a vertex the body has needs no other stretch to meet)
             let open = |(s, g): &(&Seam, Extent1d)| {
                 [g.min(), g.max()]
@@ -289,18 +328,18 @@ pub(super) fn put_back(
         }
     }
     for chain in chains {
-        let long = chain.iter().map(|(_, g)| g.length()).sum();
+        let whole = chain.iter().any(|(s, g)| round(s, g));
         let cuts = chain.into_iter().map(|(s, gap)| {
-            if gap.length() >= TAU - least {
+            if round(s, &gap) {
                 Cut::whole(s.curve.clone())
             } else {
                 Cut::over(s.curve.clone(), gap)
             }
         });
-        gaps.push((long, cuts.collect()));
+        gaps.push((whole, cuts.collect()));
     }
     // the circles partly there first: their ends are the face's own vertices
-    gaps.sort_by_key(|g| g.0 >= TAU - least);
+    gaps.sort_by_key(|g| g.0);
     for (_, chain) in gaps {
         let on: Vec<FaceId> = {
             let body = done.as_ref().map_or(united, |d| &d.body);
@@ -328,9 +367,7 @@ pub(super) fn put_back(
             }
         }
     }
-    let body = done.as_ref().map_or(united, |d| &d.body);
-    let out = taken_out(body, host, &own, budget, cx)?;
-    Ok(Some(after(done, out)))
+    Ok(done)
 }
 
 /// `body` without the cuts that stand in for the host's seams, the lines they ended in joined.
@@ -405,6 +442,111 @@ fn taken_out(
     Ok(Done::new(out, changes, report))
 }
 
+/// A part whose host was cut in two through its groove, without those cuts (row `PF9081`): a cut
+/// that ends on a rim is an edge between two faces of one surface, so the chamfer is the uncut
+/// host's, and the cut is made again in what is left of the host.
+pub(super) struct Uncrossed {
+    pub(super) body: Brep,
+    healed: Done<NoItems>,
+    host: Surface,
+    own: Vec<Seam>,
+}
+
+/// `part` without the cuts of the face that `edges` and `host` tell of, where one ends on one of
+/// `edges`; `None` where none does, or none comes out.
+// perf: topology only where no such cut ends on a rim
+pub(super) fn uncrossed(
+    part: &Brep,
+    host: &Surface,
+    edges: &[EdgeId],
+    cx: &Cx<'_>,
+) -> Option<Uncrossed> {
+    let rims: BTreeSet<VertexId> = edges
+        .iter()
+        .filter_map(|&e| part.edge(e))
+        .flat_map(|e| [e.start().id(), e.end().id()])
+        .collect();
+    let crossing: Vec<EdgeId> = cuts(part, host)
+        .filter(|e| {
+            let [a, b] = [0, 1].map(|k| e.fins().nth(k).map(|x| x.face));
+            a != b && (rims.contains(&e.start().id()) || rims.contains(&e.end().id()))
+        })
+        .map(Edge::id)
+        .collect();
+    if crossing.is_empty() {
+        return None;
+    }
+    let ends: BTreeSet<VertexId> = crossing
+        .iter()
+        .filter_map(|&e| part.edge(e))
+        .flat_map(|e| [e.start().id(), e.end().id()])
+        .filter(|v| !rims.contains(v))
+        .collect();
+    let mut draft = part.edit();
+    // (a cut that does not come out stays, as does one that went with another)
+    let took =
+        |d: &mut scx_brep::Draft, e| d.merge_faces_across(e, &BTreeSet::new(), cx.doc).is_ok();
+    if crossing.iter().filter(|&&e| took(&mut draft, e)).count() == 0 {
+        return None;
+    }
+    // the faces may meet along the cut's far side too: that went with it, or is now only the one
+    // face's seam, which the chamfer leaves out where the face no longer closes
+    let sides = |fins: Vec<FaceId>| matches!(fins.as_slice(), [a, b] if a != b);
+    let parted = |b: &Brep, e: EdgeId| {
+        b.edge(e)
+            .is_some_and(|e| sides(e.fins().map(|x| x.face).collect()))
+    };
+    let gone = |d: &scx_brep::Draft, e: EdgeId| {
+        d.edge(e)
+            .is_none_or(|e| !sides(e.fins().map(|x| x.face).collect()))
+    };
+    let own: Vec<Seam> = seams(part, host)
+        .into_iter()
+        .filter(|s| parted(part, s.edge) && gone(&draft, s.edge))
+        .collect();
+    // the host's seam runs on where only a cut ended on it; an asked rim's edges stay as asked
+    for v in ends {
+        // (a vertex that something else ends at too stays)
+        let _joined = draft.join_edges_at(v, &BTreeSet::new(), cx.doc).is_ok();
+    }
+    let (body, changes) = draft.finish_sides_carried(cx.doc, &[part]).ok()?;
+    if own.is_empty() {
+        return None;
+    }
+    let report = Report::new(Vec::new(), Vec::new(), Vec::new(), 0);
+    Some(Uncrossed {
+        healed: Done::new(body.clone(), changes, report),
+        body,
+        host: host.clone(),
+        own,
+    })
+}
+
+impl Uncrossed {
+    /// `blended`, made on the uncut host, with the cuts made again: one edit of `part`.
+    ///
+    /// # Errors
+    ///
+    /// [`GrooveTipError::Boolean`] for a cut that is not made, and [`named`]'s.
+    pub(super) fn back(
+        self,
+        part: &Brep,
+        blended: Blended,
+        cx: &mut Cx<'_>,
+    ) -> Result<Blended, GrooveTipError> {
+        let mut budget = cx.budget();
+        let made: Done<NoItems> = blended.done.kind();
+        let cut = imprinted(None, &made.body, &self.host, &self.own, &mut budget, cx)?;
+        let made = match cut {
+            Some(cut) => after(Some(made), cut),
+            None => made,
+        };
+        let mut done = self.healed.then(made);
+        named(part, &self.own, &mut done)?;
+        Ok(Blended::new(done.kind(), blended.made, blended.corners))
+    }
+}
+
 /// Names the seams put back: each new edge of `done`, against the `part`, on a seam's circle comes
 /// of every seam edge there it lies along, and each new vertex where one of the seams ended comes
 /// of that end. An edge of the part that kept its id and now runs on over another one's stretch
@@ -419,12 +561,17 @@ pub(super) fn name(
     host: &Surface,
     done: &mut Done<NoItems>,
 ) -> Result<(), GrooveTipError> {
-    let own = seams(part, host);
+    named(part, &seams(part, host), done)
+}
+
+/// [`name`] of the seams `own` alone.
+///
+/// # Errors
+///
+/// As [`name`].
+fn named(part: &Brep, own: &[Seam], done: &mut Done<NoItems>) -> Result<(), GrooveTipError> {
     let zone = part.resolution().zone().mm();
-    let least = |s: &Seam| match &s.curve {
-        Curve::Circle(c) => zone / c.radius().mm(),
-        _ => 0.0,
-    };
+    let least = |s: &Seam| short(s, zone);
     let add = |from: &mut Origins, o: Origin| {
         if !from.contains(o) {
             *from = Origins::new(from.iter().copied().chain([o]).collect());

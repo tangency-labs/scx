@@ -67,6 +67,7 @@
 
 mod host;
 mod host_seam;
+mod pieces;
 pub(crate) use host::carried;
 
 use std::sync::Arc;
@@ -133,6 +134,9 @@ pub enum GrooveTipError {
     RunsUnder,
     /// The picked solid does not come apart from the body's others (row `PF7999`).
     OtherSolid,
+    /// The groove is in a face that runs on smoothly into others, on nets that are not shown to be
+    /// pieces of one: there is no one host to follow each wall's whole rim on (row `PF9081`).
+    RingParted,
     /// A wall's whole-rim chamfer keeps one offset where its faces' angle changes along the
     /// rim, so its distance is not held (row `PF1992`).
     NotHeld,
@@ -171,6 +175,7 @@ impl GrooveTipError {
             | Self::WallNet
             | Self::RunsUnder
             | Self::OtherSolid
+            | Self::RingParted
             | Self::NotHeld
             | Self::Seam
             | Self::Broken { .. }
@@ -196,6 +201,10 @@ impl core::fmt::Display for GrooveTipError {
             Self::RimLoop(Some(e)) => write!(f, "the rim's loop is not found: {e}"),
             Self::HostFoot(e) => write!(f, "the host is not read along the rim: {e}"),
             Self::SlabSide => write!(f, "the part runs out beside one wall's whole rim"),
+            Self::RingParted => write!(
+                f,
+                "the grooved face is one of several pieces that are not shown to be one surface"
+            ),
             Self::WallNet => write!(f, "a wall's net does not run on as far as its cut"),
             Self::RunsUnder => write!(f, "a bevel would cut in under what stands on the rod"),
             Self::OtherSolid => write!(
@@ -227,6 +236,7 @@ impl Located for GrooveTipError {
             | Self::WallNet
             | Self::RunsUnder
             | Self::OtherSolid
+            | Self::RingParted
             | Self::NotHeld
             | Self::Seam
             | Self::LeavesNone
@@ -238,7 +248,7 @@ impl Located for GrooveTipError {
 
 /// The groove's faces and edges, read from the topology alone ([`groove`]).
 struct Groove {
-    /// The face both rims lie on.
+    /// A face the rims lie on: the one, or the first of those its surface is cut into.
     ball: FaceId,
     /// The two walls, each with its rim's edges (in the order asked).
     walls: [(FaceId, Vec<EdgeId>); 2],
@@ -370,19 +380,35 @@ fn loop_with(body: &Brep, f: FaceId, e: EdgeId) -> Option<Vec<EdgeId>> {
 /// The closing groove the asked `edges` are both rims of (module docs), from the topology
 /// alone; `None` where they are not.
 fn groove(body: &Brep, edges: &[EdgeId]) -> Option<Groove> {
-    let &first = edges.first()?;
     let pairs: Vec<Vec<FaceId>> = edges.iter().map(|&e| faces_of(body, e)).collect();
     if pairs.iter().any(|p| p.len() != 2) {
         return None;
     }
-    let ball = pairs
-        .first()?
+    // the ball is one surface, in however many faces it is cut (row PF9081)
+    let same = |f: FaceId, s: &Surface| body.face(f).is_some_and(|f| f.surface() == s);
+    pairs.first()?.iter().find_map(|&ball| {
+        let s = body.face(ball)?.surface();
+        groove_on(body, edges, ball, &|f| same(f, s))
+    })
+}
+
+/// [`groove`] whose ball is `ball` and the faces `on` tells of.
+fn groove_on(
+    body: &Brep,
+    edges: &[EdgeId],
+    ball: FaceId,
+    on: &dyn Fn(FaceId) -> bool,
+) -> Option<Groove> {
+    let pairs: Vec<Vec<FaceId>> = edges.iter().map(|&e| faces_of(body, e)).collect();
+    if !pairs
         .iter()
-        .copied()
-        .find(|f| pairs.iter().all(|p| p.contains(f)))?;
+        .all(|p| p.len() == 2 && p.iter().any(|&f| on(f)))
+    {
+        return None;
+    }
     let mut walls: Vec<(FaceId, Vec<EdgeId>)> = Vec::new();
     for (&e, p) in edges.iter().zip(&pairs) {
-        let w = p.iter().copied().find(|&f| f != ball)?;
+        let w = p.iter().copied().find(|&f| !on(f))?;
         match walls.iter_mut().find(|(f, _)| *f == w) {
             Some((_, rim)) => rim.push(e),
             None => walls.push((w, vec![e])),
@@ -410,12 +436,14 @@ fn groove(body: &Brep, edges: &[EdgeId]) -> Option<Groove> {
         }
         root = Some(r);
     }
-    // the ball's loop through the rims holds the two rims and, besides them, only the
-    // ball's own edges (its parameter seam and a pole), which the cut does not see
-    let lp = loop_with(body, ball, first)?;
-    let own = |e: &EdgeId| faces_of(body, *e).iter().all(|&f| f == ball);
-    if !edges.iter().all(|e| lp.contains(e)) || !lp.iter().all(|e| edges.contains(e) || own(e)) {
-        return None;
+    // the ball's loops through the rims hold the two rims and, besides them, only the ball's own
+    // edges (its parameter seam, a pole, a cut between two faces of it), which the cut does not see
+    let own = |e: &EdgeId| faces_of(body, *e).iter().all(|&f| on(f));
+    for (&e, p) in edges.iter().zip(&pairs) {
+        let lp = loop_with(body, p.iter().copied().find(|&f| on(f))?, e)?;
+        if !lp.iter().all(|e| edges.contains(e) || own(e)) {
+            return None;
+        }
     }
     let root = body.edge(root?)?;
     let tips = [root.start().id(), root.end().id()];
@@ -543,7 +571,35 @@ pub(crate) fn chamfer_closing_groove(
     {
         return Ok(None);
     }
-    let Some(g) = groove(body, &edges) else {
+    // a ring in pieces of one net is chamfered on that net, and its faces put back on the pieces
+    // (row PF9081, [`pieces`])
+    if let Some(ring) = pieces::whole(body, &edges, cx) {
+        let made = on_one_surface(&ring.body, asks, &edges, s, opts, cx)?;
+        return Ok(made.map(|made| ring.back(made, cx)));
+    }
+    // the blend carries a bevel on past its wall's own rim as it goes there, on no bound, where the
+    // chamfer follows the wall's whole rim: 0.3 mm off it on a ring's far side
+    if let Some(at) = pieces::parted(body, &edges, cx)? {
+        return Err(refused(GrooveTipError::RingParted, at, cx));
+    }
+    on_one_surface(body, asks, &edges, s, opts, cx)
+}
+
+/// [`chamfer_closing_groove`] of `edges`, every one asked, at `s`, where the ball's faces are all
+/// on one surface.
+///
+/// # Errors
+///
+/// [`chamfer_closing_groove`]'s.
+fn on_one_surface(
+    body: &Brep,
+    asks: &[BlendAsk],
+    edges: &[EdgeId],
+    s: f64,
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let Some(g) = groove(body, edges) else {
         return Ok(None);
     };
     // a torus's or a rod's groove: the same law from the blend's own chamfers of each wall's whole
@@ -553,8 +609,25 @@ pub(crate) fn chamfer_closing_groove(
     // groove's own cut in it): untilted s 0.3 6.14 / 4.41 against the pin's 0.17 / 0.40, s 1.2
     // 1.49 / 2.28 against 1.01 / 1.79; turned 20 degrees, s 1.5, 1.52 / 2.19, which the pin refuses
     let zone = body.resolution().zone().mm();
-    let host = body.face(g.ball);
-    if host.is_some_and(|f| host::takes(f.surface(), zone)) {
+    let host = body.face(g.ball).map(scx_brep::Face::surface);
+    if let Some(ring) = host.filter(|s| host::rings(s)) {
+        // a cut of the ring that runs into the groove is made again after the chamfer (row PF9081)
+        if let Some(open) = host_seam::uncrossed(body, ring, edges, cx) {
+            let Some(g) = groove(&open.body, edges) else {
+                return Ok(None);
+            };
+            let Some(made) = host::option_f(&open.body, asks, &g, opts, cx)? else {
+                return Ok(None);
+            };
+            let back = open.back(body, made, cx);
+            return back.map(Some).map_err(|e| refused(e, g.tips[0], cx));
+        }
+    }
+    // a rod is cut along its one face: with its rims on several, the cut is not made whole
+    let one = |e: &EdgeId| faces_of(body, *e).contains(&g.ball);
+    if host.is_some_and(|s| host::takes(s, zone))
+        && (host.is_some_and(host::rings) || edges.iter().all(one))
+    {
         return host::option_f(body, asks, &g, opts, cx);
     }
     // an isolated grooved ball: the ball and the two walls and no other face, so a bevel run

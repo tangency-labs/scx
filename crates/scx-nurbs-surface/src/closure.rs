@@ -848,6 +848,76 @@ impl NurbsSurface<3> {
         moved.with_period(axis)
     }
 
+    /// Whether `o` has this net's rows, columns and degrees, its points to `scale` and its weights
+    /// to their rounding but for one factor.
+    fn same_net(&self, o: &Self, scale: f64) -> bool {
+        let (p, q) = (self.points(), o.points());
+        let near = |a: &[f64; 3], b: &[f64; 3]| {
+            (Vec3::from_array(*a) - Vec3::from_array(*b)).length() <= scale
+        };
+        let weight = |s: &Self, k: usize| {
+            let w = s.weights().map(|w| w.points());
+            w.map_or(Some(1.0), |w| w.get(k).copied())
+        };
+        let ratio = |k: usize| Some(weight(self, k)? / weight(o, k)?);
+        let Some(first) = ratio(0) else { return false };
+        (p.nrows(), p.ncols()) == (q.nrows(), q.ncols())
+            && [ParamAxis::U, ParamAxis::V].map(|a| self.degree(a))
+                == [ParamAxis::U, ParamAxis::V].map(|a| o.degree(a))
+            && p.points().iter().zip(q.points()).all(|(a, b)| near(a, b))
+            && (0..p.points().len()).all(|k| {
+                ratio(k).is_some_and(|r| (r - first).abs() <= 1000.0 * EFF_ZERO * first.abs())
+            })
+    }
+
+    /// The one net this surface and `next` are two pieces of, `next` running on past this one's
+    /// end along `axis`; `None` where that is not shown (row `PF9081`).
+    ///
+    /// Shown from the control points and knots alone, as a closure is: `next` starts at the
+    /// parameter this one ends at, to the rounding of the domain; this one's last line across and
+    /// `next`'s first are one curve to [`NurbsSurface::with_period`]'s scale, by the certified
+    /// bound of [`NurbsSurface::joined`]; and the partials along `axis` leave that line the same
+    /// way on both sides at every parameter of it ([`NurbsSurface::smooth_at_cut`]'s proof), so
+    /// it is no crease. Pieces of a net cut each a rounding past the cut so make one net again,
+    /// which [`NurbsSurface::continues`] asks bit for bit.
+    ///
+    /// Where `next` starts further back, by more than that rounding, the two overlap: a piece is
+    /// often cut a little past its face. They run on where they are one net over the overlap, by
+    /// its control points and weights to the same scale, and `next` is taken from there on.
+    ///
+    /// The net is each piece over that piece's domain, on its parameters: `next`'s moved by the
+    /// rounding above, of the order every parameter carries.
+    #[must_use]
+    pub fn run_on(&self, next: &Self, axis: ParamAxis) -> Option<Self> {
+        let scale = rounding_scale(self).max(rounding_scale(next));
+        let (to, from) = (self.knot_vector(axis).ends(), next.knot_vector(axis).ends());
+        let size = to.0.abs().max(to.1.abs()).max(from.1.abs());
+        let across = other(axis);
+        if to.1 - from.0 > EFF_ZERO * size && from.0 > to.0 && from.1 > to.1 {
+            let (_, tail) = self.split(axis, from.0).ok()?;
+            let (head, rest) = next.split(axis, to.1).ok()?;
+            return tail
+                .same_net(&head, scale)
+                .then(|| self.run_on(&rest, axis))?;
+        }
+        // (a column of the one is a column of the other)
+        if (to.1 - from.0).abs() > EFF_ZERO * size
+            || [ParamAxis::U, ParamAxis::V].map(|a| self.degree(a))
+                != [ParamAxis::U, ParamAxis::V].map(|a| next.degree(a))
+            || self.knots(across) != next.knots(across)
+        {
+            return None;
+        }
+        let last = match axis {
+            ParamAxis::U => self.points().nrows() - 1,
+            ParamAxis::V => self.points().ncols() - 1,
+        };
+        let (after, before) = (next.legs(axis, 0, 1)?, self.legs(axis, last, last - 1)?);
+        self.leg_factor(&after, &before)?;
+        let joined = self.joined(next, axis, scale).ok()?;
+        (joined.bound <= scale).then_some(joined.surface)
+    }
+
     /// Whether the surface closes across its ends along `axis` as [`NurbsSurface::with_period`]
     /// proves it (clamped knots, the two end iso curves one curve to the rounding scale),
     /// whatever period it records: a net closed there but creased across its cut, which
