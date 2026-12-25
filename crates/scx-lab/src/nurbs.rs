@@ -9,7 +9,7 @@
 //!   its exact NURBS image over the face's uv box, ids kept. It rewrites surfaces only: the
 //!   edge curves stay in their own form (lines, circles), counted in
 //!   [`Converted::curves_left`]. A face it keeps (a sweep with no exact net, no bounded uv
-//!   box, a box past one turn) is listed in [`Converted::inexact`] with why.
+//!   box) is listed in [`Converted::inexact`] with why.
 //! - the pin: `SmApiTurnToNurbs` (`solidcore::topology::api_files::turn_to_nurbs`), surfaces
 //!   and edge curves. Analytic surfaces and lines and conics become their exact NURBS forms;
 //!   a procedural blend or ball patch takes its fitted net, an offset surface and a curve
