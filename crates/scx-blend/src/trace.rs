@@ -11961,7 +11961,7 @@ fn centre_spine(
     // the way along the supports' crossing that is the lap's, kept all round: a tangent read
     // back to front is a turn, not to be taken for the way on
     let sense = if tan.dot(mid.d[0]) < 0.0 { -1.0 } else { 1.0 };
-    tan = tan * sense;
+    tan *= sense;
     // one lap: (arc length, centre, unit tangent)
     let mut lap = vec![(0.0, x0, tan)];
     let mut x = x0;
