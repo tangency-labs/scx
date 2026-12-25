@@ -6211,3 +6211,68 @@ fn a_round_on_a_chamfer_can_support_a_second_chamfer() {
         }
     }
 }
+
+#[test]
+fn heal_posts_at_the_stock_rim_keeps_the_other_posts() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let add = |b: &Brep, x, y, cx: &mut Cx<'_>| {
+        let tool = scx_make::block(&frame(x, y, 10.), [mm(4.), mm(4.), mm(3.)], cx).unwrap();
+        scx_boolean::boolean(b, &tool.body, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    };
+    let base = add(&cube(cx), -8., -6., cx);
+    for (x, y) in [(6., 0.), (8., 0.), (8., 8.)] {
+        let b = add(&base, x, y, cx);
+        for underside in [false, true] {
+            let ids = b
+                .faces()
+                .filter(|f| {
+                    let all = f.uses().all(|u| {
+                        let p = u.start().point();
+                        p.x >= x - 1e-8 && p.y >= y - 1e-8 && p.z >= 10. - 1e-8
+                    });
+                    all && (underside || f.uses().any(|u| u.start().point().z > 10. + 1e-8))
+                })
+                .map(scx_brep::Face::id)
+                .collect::<Vec<_>>();
+            assert!(ids.len() >= 4);
+            // A missing cap must not authorize removing the entire post.
+            if x == 8. && y == 0. && !underside {
+                let walls: Vec<_> = ids
+                    .iter()
+                    .copied()
+                    .filter(|&id| {
+                        b.face(id)
+                            .unwrap()
+                            .uses()
+                            .any(|u| u.start().point().z < 12.)
+                    })
+                    .collect();
+                assert_eq!(walls.len() + 1, ids.len());
+                assert!(direct::delete_faces(&b, &walls, cx).is_err());
+            }
+            let mut draft = b.edit();
+            let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.51).unwrap();
+            draft.transform(&turn, &doc).unwrap();
+            let tilted = draft.finish(&doc).unwrap().0;
+            for target in [&b, &tilted] {
+                let out = direct::delete_faces(target, &ids, cx).unwrap();
+                no_tool(&out.changes);
+                assert!(ids.iter().all(|&id| out.changes.faces.kept(id).is_empty()));
+                for f in b
+                    .faces()
+                    .filter(|f| f.uses().all(|u| u.start().point().x < -1.))
+                {
+                    assert_eq!(out.changes.faces.kept(f.id()), [f.id()]);
+                }
+                assert_eq!(out.body.faces().len(), base.faces().len());
+                assert_eq!(out.body.edges().len(), base.edges().len());
+                assert_eq!(out.body.vertices().len(), base.vertices().len());
+                assert!((valid(&out.body, cx) - 8048.).abs() < 1e-6);
+            }
+        }
+    }
+}

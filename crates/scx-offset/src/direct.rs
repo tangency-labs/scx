@@ -66,6 +66,7 @@ use crate::error::something_left;
 
 mod end;
 mod feature;
+mod heal_post;
 mod lip;
 pub(crate) mod pull;
 mod return_bevel;
@@ -102,7 +103,8 @@ pub fn move_faces(
 
 /// Delete the selected faces and heal the opening. A complete corner
 /// round with both its end patches is removed between the two rims.
-/// Other selections use the ordinary local face deletion.
+/// A raised feature meeting the stock rim can be separated on its
+/// landing plane when the local closure cannot enclose the gap.
 ///
 /// # Errors
 ///
@@ -114,7 +116,7 @@ pub fn delete_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     validate(body, faces, cx)?;
-    evaluate(cx, |cx| crate::blends::heal(body, faces, cx))
+    evaluate(cx, |cx| heal_post::heal(body, faces, cx))
 }
 
 /// Replace supports together. A hinge edit supplies the new plane through
@@ -922,7 +924,7 @@ fn construct(
 
 /// Replacement faces already name their original supports. The tool
 /// is private, including at the new rims.
-fn own(mut made: Done<Moved>) -> Done<Moved> {
+fn own<K>(mut made: Done<K>) -> Done<K> {
     // Recompose after replacing tool origins. A bore can yield two
     // disjoint walls, and the split order follows their final boundaries.
     made.changes = scx_brep::Changes::default().then(
