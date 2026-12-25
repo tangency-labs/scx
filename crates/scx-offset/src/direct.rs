@@ -320,6 +320,53 @@ fn rail_candidates(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeMap<FaceId, 
     rounds
 }
 
+// After a side edit, unequal radii can separate the selected round
+// from the chain on the stationary plane. Collect on that plane too,
+// without moving it. Only use a single uninterrupted run, so unrelated
+// curved features are never pulled into the edit through a common lid.
+fn shared_run(body: &Brep, plane: FaceId, round: FaceId) -> bool {
+    let Some(face) = body.face(plane) else {
+        return false;
+    };
+    let mut loops = face.loops();
+    let Some(ring) = loops.next() else {
+        return false;
+    };
+    if loops.next().is_some() || !matches!(face.surface(), Surface::Plane(_)) {
+        return false;
+    }
+    let (mut selected, mut neighbour) = (false, false);
+    let mut starts = 0;
+    let mut previous = false;
+    let mut first = false;
+    for (i, u) in ring.uses().enumerate() {
+        let edge = u.edge();
+        let Some(peer) = edge
+            .fins()
+            .find(|f| f.face != plane)
+            .and_then(|f| body.face(f.face))
+        else {
+            return false;
+        };
+        let rail = match peer.surface() {
+            Surface::Plane(_) => false,
+            Surface::Cylinder(_) if crate::blends::rules(peer.surface(), edge.shape()) => {
+                selected |= peer.id() == round;
+                neighbour |= peer.id() != round;
+                true
+            }
+            _ => return false,
+        };
+        if i == 0 {
+            first = rail;
+        } else if rail && !previous {
+            starts += 1;
+        }
+        previous = rail;
+    }
+    selected && neighbour && starts + usize::from(first && !previous) <= 1
+}
+
 // A cylinder that is explicitly placed off a support is a different
 // edit. Leave that open-chain trim to ordinary face replacement.
 fn keeps_rails(
@@ -449,6 +496,7 @@ fn replace_chain(
     corner: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    let mut fixed = BTreeSet::new();
     let rails = rail_candidates(body, with);
     if rails.is_empty() && corner.is_empty() {
         return Ok(None);
@@ -473,16 +521,24 @@ fn replace_chain(
         else {
             continue;
         };
-        // A side support may have only one rail on its own loop.
-        // The recognised chain then supplies the link on the other plane.
-        if rail.closed
-            || ((rail.adjacent || chain.faces().len() > 1)
-                && chain
-                    .faces()
-                    .iter()
-                    .zip(chain.supports())
-                    .any(|(round, supports)| round == id && keeps_rails(body, c, supports, with)))
+        let Some((_, supports)) = chain
+            .faces()
+            .iter()
+            .zip(chain.supports())
+            .find(|(f, _)| *f == id)
+        else {
+            continue;
+        };
+        if !rail.closed && !keeps_rails(body, c, supports, with) {
+            continue;
+        }
+        if rail.closed || rail.adjacent || chain.faces().len() > 1 {
+            constrained.insert(*id);
+        } else if let Some(&plane) = supports
+            .iter()
+            .find(|&&p| !with.iter().any(|(target, _)| *target == p) && shared_run(body, p, *id))
         {
+            fixed.insert(plane);
             constrained.insert(*id);
         }
     }
@@ -496,10 +552,12 @@ fn replace_chain(
         .cloned()
         .collect();
     let ids: Vec<_> = remaining.iter().map(|(id, _)| *id).collect();
+    let mut collect = ids.clone();
+    collect.extend(fixed);
     let invalid = |face| crate::blends::unsupported(face, crate::BlendWhy::Supports);
     let mut turn = cx
         .metered(&mut budget, |cx| {
-            crate::blends::prepare_turn(body, &ids, &[], cx)
+            crate::blends::prepare_turn(body, &collect, &[], cx)
         })?
         .ok_or_else(|| invalid(first))?;
     let targets = || with.iter().filter(|(id, _)| constrained.contains(id));

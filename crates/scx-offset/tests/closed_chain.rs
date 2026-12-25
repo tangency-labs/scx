@@ -73,12 +73,8 @@ fn edit_an_end_or_the_middle_of_an_open_fillet_chain() {
     edit(Some(V::Y));
 }
 
-fn edit(omit: Option<V>) {
+fn rounded(omit: Option<V>, radius: f64, cx: &mut Cx<'_>) -> Brep {
     let count = if omit.is_some() { 3 } else { 4 };
-    let doc = Document::default();
-    let stop = Stop::new();
-    let mut scratch = PlainCx::new();
-    let cx = &mut scratch.cx_stopping(&doc, &stop);
     let fr = Frame::new(P::new(-10., -10., -10.), V::Z, V::X).unwrap();
     let cube = scx_make::block(&fr, [Length::from_mm(20.); 3], cx)
         .unwrap()
@@ -102,7 +98,7 @@ fn edit(omit: Option<V>) {
     assert_eq!(edges.len(), count);
     let ask = BlendAsk {
         edges,
-        size: Size::Radius(Length::from_mm(4.)),
+        size: Size::Radius(Length::from_mm(radius)),
         section: Section::Circle,
     };
     let b = scx_blend::blend(&cube, &[ask], cx)
@@ -112,6 +108,16 @@ fn edit(omit: Option<V>) {
         .compact()
         .0;
     assert!(smooth(&b, count));
+    b
+}
+
+fn edit(omit: Option<V>) {
+    let count = if omit.is_some() { 3 } else { 4 };
+    let doc = Document::default();
+    let stop = Stop::new();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx_stopping(&doc, &stop);
+    let b = rounded(omit, 4., cx);
     let plane = b
         .faces()
         .find(|f| {
@@ -272,5 +278,79 @@ fn edit(omit: Option<V>) {
                 assert!((v.point() - pivot).cross(a.apply_vec(V::X)).length() < 1e-6);
             }
         }
+    }
+}
+
+#[test]
+fn a_side_rail_still_meets_its_neighbours_after_a_radius_change() {
+    let omit = Some(V::Y);
+    let count = 3;
+    let doc = Document::default();
+    let stop = Stop::new();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx_stopping(&doc, &stop);
+    let b = rounded(omit, 2., cx);
+    let wall = b
+        .faces()
+        .find(|f| f.uses().all(|u| (u.start().point().y + 10.).abs() < 1e-8))
+        .unwrap();
+    let side = b
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()]
+                .iter()
+                .all(|v| (v.point().y + 10.).abs() < 1e-8 && (v.point().z - 8.).abs() < 1e-8)
+        })
+        .unwrap();
+    let cylinder = side.fins().find(|f| f.face != wall.id()).unwrap().face;
+    let wall = wall.id();
+    // Each target is absolute. Only the side and the cylinder are supplied.
+    // The lid stays put, even on the way back after the radii have split.
+    let mut ids = (wall, cylinder, side.id());
+    let mut body = b.clone();
+    for dy in [-0.73, -1.39, -1.12, -0.66] {
+        let a = Affine::rotation(P::new(0., -10., -10.), V::X, -fmath::atan(dy / 18.)).unwrap();
+        let h = fmath::hypot(18., dy);
+        let r = 2. / (1. - dy / h);
+        let k = r / 2.;
+        let m = Affine::from_axes(
+            V::X * k,
+            V::Y * k,
+            V::Z * k,
+            P::new(0., -10. + dy + r * 18. / h + 8. * k, 10. - r - 8. * k),
+        );
+        let with = [
+            (
+                ids.0,
+                b.face(wall).unwrap().surface().transformed(&a).unwrap().0,
+            ),
+            (
+                ids.1,
+                b.face(cylinder)
+                    .unwrap()
+                    .surface()
+                    .transformed(&m)
+                    .unwrap()
+                    .0,
+            ),
+        ];
+        let done = scx_offset::direct::replace_faces(&body, &with, cx).unwrap();
+        ids = (
+            one(done.changes.faces.kept(ids.0)),
+            one(done.changes.faces.kept(ids.1)),
+            one(done.changes.edges.kept(ids.2)),
+        );
+        check(&done.body, count, cx);
+        for f in done.body.faces() {
+            if let Surface::Cylinder(c) = f.surface() {
+                let want = if f.id() == ids.1 { r } else { 2. };
+                assert!((c.radius().mm() - want).abs() < 1e-8);
+            }
+        }
+        let rail = done.body.edge(ids.2).unwrap();
+        for v in [rail.start(), rail.end()] {
+            assert!((v.point().y + 10. - dy).abs() < 1e-6 && (v.point().z - 8.).abs() < 1e-6);
+        }
+        body = done.body;
     }
 }
