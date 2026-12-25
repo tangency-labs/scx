@@ -14,7 +14,9 @@ use scx_check::{Contacts, Proved};
 use scx_field::{Error, Id, Node, Vec3, charge};
 use scx_num::{
     budget::{Budget, Stop},
+    eft::two_sum,
     frame::Frame,
+    interval::{Ivl, norm3_upper},
     units::Length,
     vector3d::{Point3, Vec3 as Axis},
 };
@@ -194,6 +196,19 @@ impl Solid {
                             lo.is_finite() && hi.is_finite() && lo < mid && mid < hi
                         })
                     {
+                        return Err(Error::Invalid.into());
+                    }
+                    // The far end is constructed as lo + 2h. TwoSum
+                    // retains the residual for each rounded addition.
+                    // The far corner inherits both residuals.
+                    let error = |mid: f64, h: f64| {
+                        let (lo, near) = two_sum(mid, -h);
+                        let (_, step) = two_sum(lo, 2. * h);
+                        near.abs()
+                            .max(Ivl::from(near).add_ulp(Ivl::from(step)).mag())
+                    };
+                    let drift = norm3_upper([error(x, a), error(y, b), error(z, c)]);
+                    if drift > doc.resolution().zone().mm() {
                         return Err(Error::Invalid.into());
                     }
                     let frame = at(corner)?;
