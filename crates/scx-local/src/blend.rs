@@ -296,6 +296,93 @@ pub fn identify(
     face: FaceId,
     cx: &mut Cx<'_>,
 ) -> Result<Recognised<FilletChain>, LocalError> {
+    with_reader(body, face, cx, read_chain)
+}
+
+/// The rounds to select together for a change of radius along a smooth
+/// planar rim, in ascending face order, including the picked face.
+///
+/// Follow a transverse edge in both directions only between constant
+/// circular rounds of the same radius on a common plane. The side walls
+/// must meet tangentially all along their edge at the foot of that join.
+/// This tests the supports of the rolling circle, not the fitted nets
+/// approximating its surface. It makes no claim about the error of a net.
+/// A mitre ends the run even though [`identify`] can follow it.
+///
+/// This is a selection query. It neither changes the body nor extends
+/// the selection of any edit. A recognised face without such a continuation
+/// (including a ball, a sampled round or a non-circular section) selects
+/// just itself. A face that is not a fillet gives [`Recognised::NotRecognised`].
+///
+/// # Errors
+///
+/// As [`identify`]. An undecided join gives [`NotAFillet::TangencyUndecided`]
+/// rather than a partial selection.
+pub fn smooth_rim_run(
+    body: &Brep,
+    face: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<Recognised<Vec<FaceId>>, LocalError> {
+    with_reader(body, face, cx, read_rim)
+}
+
+fn read_rim(
+    r: &mut Reader<'_, '_, '_>,
+    face: FaceId,
+) -> Result<Recognised<Vec<FaceId>>, LocalError> {
+    let mut seen = BTreeSet::from([face]);
+    let mut todo = vec![face];
+    while let Some(f) = todo.pop() {
+        r.cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        let round = match r.local(f)? {
+            Local::Not(why) => return Ok(Recognised::NotRecognised { why }),
+            Local::Ball { .. } => continue,
+            Local::Round(round) => round,
+        };
+        if round.circle.is_none() || round.how == Identified::Sampled || round.supports.len() != 2 {
+            continue;
+        }
+        for &(edge, g) in &round.transverse {
+            if seen.contains(&g) {
+                continue;
+            }
+            let other = match r.local(g)? {
+                Local::Not(why @ NotAFillet::TangencyUndecided { .. }) => {
+                    return Ok(Recognised::NotRecognised { why });
+                }
+                Local::Round(other) => other,
+                _ => continue,
+            };
+            if other.circle != round.circle
+                || other.how == Identified::Sampled
+                || other.supports.len() != 2
+                || !other.transverse.contains(&(edge, f))
+            {
+                continue;
+            }
+            match r.rim_join(&round, &other, edge)? {
+                Join::Joins => {
+                    seen.insert(g);
+                    todo.push(g);
+                }
+                Join::Ends => {}
+                Join::Undecided(edge) => {
+                    return Ok(Recognised::NotRecognised {
+                        why: NotAFillet::TangencyUndecided { edge },
+                    });
+                }
+            }
+        }
+    }
+    Ok(Recognised::Found(seen.into_iter().collect()))
+}
+
+fn with_reader<T>(
+    body: &Brep,
+    face: FaceId,
+    cx: &mut Cx<'_>,
+    read: impl FnOnce(&mut Reader<'_, '_, '_>, FaceId) -> Result<Recognised<T>, LocalError>,
+) -> Result<Recognised<T>, LocalError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(LocalRefusal::OtherDocument.into());
     }
@@ -311,7 +398,7 @@ pub fn identify(
         local: BTreeMap::new(),
         tangent: BTreeMap::new(),
     };
-    let result = read_chain(&mut r, face);
+    let result = read(&mut r, face);
     // Charge proofs even if the chain is incomplete or a proof stopped.
     r.cx.scratch.note_charged(r.budget.used());
     result
@@ -872,6 +959,60 @@ impl Reader<'_, '_, '_> {
             rounds.push(g);
         }
         Ok(Local::Ball { radius, rounds })
+    }
+
+    // Both rounds have two supports. A shared plane and two distinct
+    // side walls fix the edge whose tangency decides this continuation.
+    fn rim_join(&mut self, a: &Round, b: &Round, seam: EdgeId) -> Result<Join, LocalError> {
+        let Some(&cap) = a.supports.intersection(&b.supports).next() else {
+            return Ok(Join::Ends);
+        };
+        if !matches!(
+            self.body.face(cap).map(scx_brep::Face::surface),
+            Some(Surface::Plane(_))
+        ) {
+            return Ok(Join::Ends);
+        }
+        let side = |r: &Round| r.supports.iter().copied().find(|&f| f != cap);
+        let (Some(x), Some(y)) = (side(a), side(b)) else {
+            return Ok(Join::Ends);
+        };
+        if x == y {
+            return Ok(Join::Ends);
+        }
+        let ends = self
+            .body
+            .edge(seam)
+            .ok_or_else(|| absent(seam.into()))?
+            .ends();
+        let wall = self.body.face(x).ok_or_else(|| absent(x.into()))?;
+        // If there are several candidates the seam has no unique foot.
+        let mut sides = wall
+            .uses()
+            .map(scx_brep::Use::edge)
+            .filter(|e| e.ends().iter().any(|v| ends.contains(v)) && e.fins().any(|f| f.face == y));
+        let (Some(e), None) = (sides.next(), sides.next()) else {
+            return Ok(Join::Ends);
+        };
+        // Even on net walls require the strict angle. The looser sampled
+        // fillet-recognition test must not extend a radius selection.
+        Ok(
+            match tangent_all_along(
+                self.body,
+                e.id(),
+                TANGENT_ANGLE,
+                &mut self.budget,
+                self.cx.stop,
+            ) {
+                Ok(Tangency::Tangent { .. }) => Join::Joins,
+                Ok(Tangency::NotTangent { .. }) => Join::Ends,
+                Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+                Ok(_) | Err(BodyqError::Exhausted { .. } | BodyqError::Unsupported(_)) => {
+                    Join::Undecided(e.id())
+                }
+                Err(other) => return Err(LocalDefect::Tangency(other).into()),
+            },
+        )
     }
 
     /// Whether the chain runs on from `round` across its transverse edge `e` into `g`

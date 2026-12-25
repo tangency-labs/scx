@@ -11,7 +11,9 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::LocalError;
-use scx_local::blend::{FilletChain, Identified, Recognised, RoundKind, identify, remove};
+use scx_local::blend::{
+    FilletChain, Identified, Recognised, RoundKind, identify, remove, smooth_rim_run,
+};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -171,6 +173,94 @@ fn removed_back(rounded_body: &Brep, chain: &FilletChain, unrounded: &Brep, volu
     assert_eq!(back.faces().len(), unrounded.faces().len());
 }
 
+fn assert_run(body: &Brep, want: &[FaceId]) {
+    let mut sorted = want.to_vec();
+    sorted.sort_unstable();
+    for &face in want {
+        let got = with_cx(|cx| smooth_rim_run(body, face, cx)).unwrap();
+        assert_eq!(got, Recognised::Found(sorted.clone()));
+    }
+}
+
+#[test]
+fn a_smooth_rim_run_ends_at_a_mitre_and_never_turns_onto_a_support() {
+    for n in [1, 4] {
+        let cube = block();
+        let uprights = [
+            p(0., 0., 5.),
+            p(0., 10., 5.),
+            p(10., 0., 5.),
+            p(10., 10., 5.),
+        ];
+        let edges = uprights[..n].iter().map(|&q| edge_at(&cube, q)).collect();
+        let base = rounded(&cube, edges, 3.).done.body;
+        let lid = base
+            .faces()
+            .find(|f| f.uses().all(|u| u.start().point().z == 10.))
+            .unwrap();
+        let rim = rounded(&base, lid.uses().map(|u| u.edge().id()).collect(), 1.);
+        let b = &rim.done.body;
+        let mut run = Vec::new();
+        for id in faces_of(&rim) {
+            let f = b.face(id).unwrap();
+            // With just the upright at the origin rounded, the two
+            // opposite strips each lie entirely in their far half.
+            if n == 1
+                && (f.uses().all(|u| u.start().point().x > 5.)
+                    || f.uses().all(|u| u.start().point().y > 5.))
+            {
+                assert_run(b, &[id]);
+            } else {
+                run.push(id);
+            }
+        }
+        assert_eq!(run.len(), if n == 1 { 3 } else { 8 });
+        assert_run(b, &run);
+        if n == 1 {
+            use scx_local::blend::NotAFillet;
+            let doc = Document::default();
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let settings = Settings::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let seed = run[0];
+            let want = smooth_rim_run(b, seed, &mut cx).unwrap();
+            let work = cx.scratch.charged();
+            assert!(work > 0);
+            for limit in [0, work - 1, work] {
+                let settings = Settings::new().with_budget(limit);
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = smooth_rim_run(b, seed, &mut cx).unwrap();
+                if limit < work {
+                    assert!(
+                        matches!(
+                            got,
+                            Recognised::NotRecognised {
+                                why: NotAFillet::TangencyUndecided { .. }
+                            }
+                        ),
+                        "{limit} of {work}: {got:?}"
+                    );
+                } else {
+                    assert_eq!(got, want);
+                    assert_eq!(cx.scratch.charged(), work);
+                }
+            }
+            stop.set();
+            assert!(matches!(
+                smooth_rim_run(b, seed, &mut cx),
+                Err(LocalError::Stopped)
+            ));
+        }
+        for f in b.faces() {
+            if matches!(f.surface(), Surface::Cylinder(c) if c.radius() == mm(3.)) {
+                assert_run(b, &[f.id()]);
+            }
+        }
+    }
+}
+
 #[test]
 fn the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns_removed_back_to_the_block() {
     let body = block();
@@ -185,6 +275,9 @@ fn the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns_removed_back_to_
     let out = &got.done.body;
     let chain = one_chain(out, &faces_of(&got));
     assert_eq!(chain.kinds(), &[RoundKind::Cylinder; 4]);
+    for &f in chain.faces() {
+        assert_run(out, &[f]);
+    }
     assert!(chain.closed());
     removed_back(out, &chain, &body, 1000.0);
 }
@@ -308,6 +401,7 @@ fn a_tangent_line_and_arc_round_is_one_chain_of_two_removed_back_to_the_extrusio
     let mut kinds = chain.kinds().to_vec();
     kinds.sort_unstable();
     assert_eq!(kinds, [RoundKind::Cylinder, RoundKind::Torus]);
+    assert_run(out, chain.faces());
     assert!(!chain.closed());
     // Area: the 10 x 5 rectangle plus the quarter disc of radius 5; height 4.
     removed_back(out, &chain, &body, 4.0 * (50.0 + 25.0 * PI / 4.0));
