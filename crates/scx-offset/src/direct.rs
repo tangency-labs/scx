@@ -272,8 +272,14 @@ fn edit(
 /// Consecutive rails can still meet at a mitre after a radius edit
 /// has split an equal-radius chain. Do not group separated rails just
 /// because they occur on the same planar loop.
-fn rail_candidates(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeMap<FaceId, bool> {
-    let mut rounds = BTreeMap::new();
+#[derive(Default)]
+struct Rail {
+    closed: bool,
+    adjacent: bool,
+}
+
+fn rail_candidates(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeMap<FaceId, Rail> {
+    let mut rounds = BTreeMap::<FaceId, Rail>::new();
     if !with.iter().any(|(_, s)| matches!(s, Surface::Cylinder(_))) {
         return rounds;
     }
@@ -296,11 +302,17 @@ fn rail_candidates(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeMap<FaceId, 
                 .collect();
             let closed = peers.iter().all(Option::is_some);
             for (a, b) in peers.iter().zip(peers.iter().cycle().skip(1)) {
-                if let (&Some(a), &Some(b)) = (a, b)
-                    && a != b
-                {
-                    *rounds.entry(a).or_default() |= closed;
-                    *rounds.entry(b).or_default() |= closed;
+                if let Some(a) = *a {
+                    rounds.entry(a).or_default();
+                    if let Some(b) = *b
+                        && a != b
+                    {
+                        for id in [a, b] {
+                            let rail = rounds.entry(id).or_default();
+                            rail.adjacent = true;
+                            rail.closed |= closed;
+                        }
+                    }
                 }
             }
         }
@@ -444,7 +456,7 @@ fn replace_chain(
     let mut budget = cx.budget();
     let mut constrained = BTreeSet::new();
     for (id, new) in with {
-        let (Some(&closed), Surface::Cylinder(c)) = (rails.get(id), new) else {
+        let (Some(rail), Surface::Cylinder(c)) = (rails.get(id), new) else {
             continue;
         };
         if corner.contains(id)
@@ -461,12 +473,15 @@ fn replace_chain(
         else {
             continue;
         };
-        if closed
-            || chain
-                .faces()
-                .iter()
-                .zip(chain.supports())
-                .any(|(round, supports)| round == id && keeps_rails(body, c, supports, with))
+        // A side support may have only one rail on its own loop.
+        // The recognised chain then supplies the link on the other plane.
+        if rail.closed
+            || ((rail.adjacent || chain.faces().len() > 1)
+                && chain
+                    .faces()
+                    .iter()
+                    .zip(chain.supports())
+                    .any(|(round, supports)| round == id && keeps_rails(body, c, supports, with)))
         {
             constrained.insert(*id);
         }

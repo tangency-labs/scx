@@ -142,6 +142,49 @@ fn edit(omit: Option<V>) {
             .filter_map(|s| b.face(s.face))
             .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
             .unwrap();
+        if sign > 0. {
+            // Move the side rail. The mitres belong to the stationary
+            // lid's loop, while the side has just one round.
+            let wall = b
+                .faces()
+                .find(|f| f.uses().all(|u| (u.start().point().y + 10.).abs() < 1e-8))
+                .unwrap();
+            let side = b
+                .edges()
+                .find(|e| {
+                    e.fins().any(|f| f.face == wall.id()) && e.fins().any(|f| f.face == cyl.id())
+                })
+                .unwrap();
+            for dy in [-1., 1.] {
+                let a =
+                    Affine::rotation(P::new(0., -10., -10.), V::X, -fmath::atan(dy / 16.)).unwrap();
+                let h = fmath::hypot(16., dy);
+                let r = 4. / (1. - dy / h);
+                let k = r / 4.;
+                let m = Affine::from_axes(
+                    V::X * k,
+                    V::Y * k,
+                    V::Z * k,
+                    P::new(0., -10. + dy + r * 16. / h + 6. * k, 10. - r - 6. * k),
+                );
+                let with = [
+                    (wall.id(), wall.surface().transformed(&a).unwrap().0),
+                    (cyl.id(), cyl.surface().transformed(&m).unwrap().0),
+                ];
+                let done = scx_offset::direct::replace_faces(&b, &with, cx).unwrap();
+                check(&done.body, count, cx);
+                radii(&done.body, one(done.changes.faces.kept(cyl.id())), r);
+                let target = done
+                    .body
+                    .edge(one(done.changes.edges.kept(side.id())))
+                    .unwrap();
+                for v in [target.start(), target.end()] {
+                    assert!(
+                        (v.point().y + 10. - dy).abs() < 1e-6 && (v.point().z - 6.).abs() < 1e-6
+                    );
+                }
+            }
+        }
         let other: Vec<_> = b
             .faces()
             .filter(|f| f.id() != cyl.id() && matches!(f.surface(), Surface::Cylinder(_)))
@@ -208,12 +251,10 @@ fn edit(omit: Option<V>) {
                 for v in [contact.start(), contact.end()] {
                     assert!((v.point().y - y).abs() < 1e-6 && (v.point().z - 10.).abs() < 1e-6);
                 }
-                if omit.is_none() {
-                    // A cylinder of the right radius translated off the side is incompatible.
-                    let off =
-                        Affine::from_axes(V::X * k, V::Y * k, V::Z * k, m.apply(P::ORIGIN) + V::Y);
-                    assert!(scx_offset::direct::replace_faces(&b, &replace(&a, &off), cx).is_err());
-                }
+                // A cylinder of the right radius translated off the side is incompatible.
+                let off =
+                    Affine::from_axes(V::X * k, V::Y * k, V::Z * k, m.apply(P::ORIGIN) + V::Y);
+                assert!(scx_offset::direct::replace_faces(&b, &replace(&a, &off), cx).is_err());
             }
         }
         // A rigid turn about the rail midpoint leaves the side plane invariant.
