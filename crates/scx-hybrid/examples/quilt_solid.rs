@@ -6,7 +6,7 @@ use scx_field::{
     Node::{Constant, Mul, Sub, X, Y, Z},
 };
 use scx_field_eval::Evaluator;
-use scx_field_mesh::sheet::height_sheet_along;
+use scx_field_mesh::sheet::{height_sheet_along, height_sheet_pair};
 use scx_hybrid::quilt::quilt;
 use scx_num::{
     budget::{Budget, Stop},
@@ -15,11 +15,18 @@ use scx_num::{
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use std::io::Write;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Base {
+    Plane,
+    Offset,
+    Taper,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Part {
     axis: Axis,
     reflected: bool,
-    layer: bool,
+    base: Base,
 }
 
 fn verify(
@@ -68,7 +75,7 @@ fn check_field(
             .cyclic_from_last([x, y, if part.reflected { 5. - z } else { z }])
     };
     let wall = [0.75, 1.5, 1.25];
-    if part.layer {
+    if part.base != Base::Plane {
         // Check the witness independently of the signed query. In local
         // coordinates the entire solid has x >= 1 and the wall spans z=1.25.
         let witness = native.closest_with(model(wall).into(), work, stop)?;
@@ -87,26 +94,31 @@ fn check_field(
     let mut registry = scx_hybrid::Registry::new();
     let source = registry.insert_brep(1, 1, native)?;
     let plan = source.bind(&registry)?;
-    // At the lower saddle the same two probes translate down 0.75 mm
-    // and reverse sign. The closest point stays away from the rim.
-    let floor = if part.layer {
-        [
+    let floor = match part.base {
+        // For z = xy/2 the stationary point satisfies
+        // t - 1.5 + t(t²/2 - z)/2 = 0 with x = y = t.
+        Base::Taper => [
+            ([1.5, 1.5, 1.325], -0.135_495_654_354, 0.000_3),
+            ([1.5, 1.5, 0.925], 0.138_911_488_386, 0.000_3),
+            (wall, 0.25, 1e-8),
+        ],
+        // Translate the top probes down 0.75 mm and reverse sign.
+        Base::Offset => [
             ([1.5, 1.5, 1.70], -0.084_040_428_022, 0.000_3),
             ([1.5, 1.5, 1.30], 0.086_578_862_961, 0.000_3),
             (wall, 0.25, 1e-8),
-        ]
-    } else {
-        [
+        ],
+        Base::Plane => [
             ([1.5, 1.5, -0.25], 0.25, 1e-8),
             ([1.5, 1.5, 0.25], -0.25, 1e-8),
             ([0.75, 1.5, 0.5], 0.25, 1e-8),
-        ]
+        ],
     };
     for (p, expected, tolerance) in floor.into_iter().chain([
         ([1.5, 1.5, 2.45], 0.084_040_428_022, 0.000_266),
         ([1.5, 1.5, 2.05], -0.086_578_862_961, 0.000_266),
     ]) {
-        let is_wall = part.layer && p == wall;
+        let is_wall = part.base != Base::Plane && p == wall;
         let p = model(p);
         let d = match plan.sample_with(p, work, stop) {
             // A competing NURBS foot at the layer wall can leave the global
@@ -129,12 +141,12 @@ fn solid(design: Part) -> Result<String, String> {
     let Part {
         axis,
         reflected,
-        layer,
+        base,
     } = design;
-    let target = if layer {
-        [0.75, 0.000566]
-    } else {
-        [2.25, 0.000266]
+    let target = match base {
+        Base::Plane => [2.25, 0.000266],
+        Base::Offset => [0.75, 0.000566],
+        Base::Taper => [1.125, 0.000566],
     };
     let mut work = Budget::new(10_000_000);
     let stop = Stop::new();
@@ -167,8 +179,46 @@ fn solid(design: Part) -> Result<String, String> {
         min: axis.cyclic_from_last([1., 1., 0.]),
         max: axis.cyclic_from_last([2., 2., 5.]),
     };
-    let sheet = height_sheet_along(&field, domain, axis, 0.16, 16384, &mut work, &stop)
+    let (sheet, second) = if base == Base::Plane {
+        let sheet = height_sheet_along(&field, domain, axis, 0.16, 16384, &mut work, &stop)
+            .map_err(|e| format!("{e:?}"))?;
+        (sheet, None)
+    } else {
+        // For F = height - xy, subtract F from -0.75 or -xy/2.
+        // The second graph uses the same xy product at node 3.
+        let mut lower = graph;
+        let mut rhs = lower.nodes.len() as u32;
+        let mut reference = coefficients;
+        if base == Base::Taper {
+            lower.nodes.extend([Constant(-0.5), Mul(rhs, 3)]);
+            rhs += 1;
+            reference[3] *= 0.5;
+        } else {
+            lower.nodes.push(Constant(-0.75));
+            reference[0] += if reflected { 0.75 } else { -0.75 };
+        }
+        lower.nodes.push(Sub(rhs, lower.root));
+        lower.root = rhs + 1;
+        let other = Evaluator::new(&lower, None).map_err(|e| format!("{e:?}"))?;
+        let [sheet, floor] = height_sheet_pair(
+            [&field, &other],
+            domain,
+            axis,
+            // Tighter root brackets keep the second cap under its 0.0003 mm bound.
+            if base == Base::Taper { 0.125 } else { 0.16 },
+            32768,
+            &mut work,
+            &stop,
+        )
         .map_err(|e| format!("{e:?}"))?;
+        println!(
+            "Shared grid {:?}, {} visits, {} work",
+            sheet.shape(),
+            sheet.mesh().visited_cells + floor.mesh().visited_cells,
+            work.used()
+        );
+        (sheet, Some((floor, reference)))
+    };
     let result = quilt(&sheet, 0.8, &mut work, &stop).map_err(|e| format!("{e:?}"))?;
     let bound = result
         .bilinear_error(coefficients, &mut work, &stop)
@@ -176,21 +226,8 @@ fn solid(design: Part) -> Result<String, String> {
     if bound >= 0.000266 {
         return Err(format!("Saddle error bound too large {bound}"));
     }
-    let panels = if layer {
-        // F = height - xy. The second field is -0.75 - F, so the
-        // intersection of the negative regions spans xy-0.75 through xy.
-        let mut lower = graph;
-        let constant = lower.nodes.len() as u32;
-        lower
-            .nodes
-            .extend([Constant(-0.75), Sub(constant, lower.root)]);
-        lower.root = constant + 1;
-        let field = Evaluator::new(&lower, None).map_err(|e| format!("{e:?}"))?;
-        let other = height_sheet_along(&field, domain, axis, 0.16, 16384, &mut work, &stop)
-            .map_err(|e| format!("{e:?}"))?;
+    let panels = if let Some((other, reference)) = second {
         let bottom = quilt(&other, 0.8, &mut work, &stop).map_err(|e| format!("{e:?}"))?;
-        let mut reference = coefficients;
-        reference[0] += if reflected { 0.75 } else { -0.75 };
         let error = bottom
             .bilinear_error(reference, &mut work, &stop)
             .map_err(|e| format!("{e:?}"))?;
@@ -223,10 +260,10 @@ fn solid(design: Part) -> Result<String, String> {
     }
     let made = joined.done;
     verify(&made.body, target, &mut cx)?;
-    let name = if layer {
-        "Implicit saddle layer"
-    } else {
-        "Implicit saddle solid"
+    let name = match base {
+        Base::Taper => "Implicit tapered saddle",
+        Base::Offset => "Implicit saddle layer",
+        Base::Plane => "Implicit saddle solid",
     };
     let file = write_bodies(
         name,
@@ -264,11 +301,11 @@ fn solid(design: Part) -> Result<String, String> {
 fn saddle_solid_round_trip() -> Result<(), String> {
     for axis in Axis::ALL {
         for reflected in [false, true] {
-            for layer in [false, true] {
+            for base in [Base::Plane, Base::Offset, Base::Taper] {
                 let part = Part {
                     axis,
                     reflected,
-                    layer,
+                    base,
                 };
                 solid(part).map_err(|e| format!("{part:?} {e}"))?;
             }
@@ -290,15 +327,16 @@ fn main() -> Result<(), String> {
         Some("-z") => (Axis::Z, true),
         _ => return Err("Expected x, y, z, -x, -y or -z".into()),
     };
-    let layer = match args.next() {
-        None => false,
-        Some(flag) if flag == "--layer" && args.next().is_none() => true,
-        _ => return Err("Usage: quilt_solid [path [direction [--layer]]]".into()),
+    let base = match (args.next(), args.next()) {
+        (None, None) => Base::Plane,
+        (Some(flag), None) if flag == "--layer" => Base::Offset,
+        (Some(flag), None) if flag == "--taper" => Base::Taper,
+        _ => return Err("Usage: quilt_solid [path [direction [--layer | --taper]]]".into()),
     };
     let text = solid(Part {
         axis,
         reflected,
-        layer,
+        base,
     })?;
     if let Some(path) = path {
         let mut out = std::fs::File::create_new(path).map_err(|e| e.to_string())?;
