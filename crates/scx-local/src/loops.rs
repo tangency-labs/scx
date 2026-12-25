@@ -1934,13 +1934,31 @@ fn uv_scale(face: Face<'_>) -> [f64; 2] {
     s.map(|x| if x.is_finite() && x > 0.0 { x } else { 1.0 })
 }
 
+/// Can the wave meet the horizontal line anywhere but their joint?
+/// `AngleWave`'s u is strictly monotone. Bisect off a neighbourhood of
+/// the joint narrower in u than the zone. Over the entire remainder
+/// the height enclosure must exclude the line, even for a grazing hit.
+fn cut_ends_at(curve: &Curve2, joint: f64, far: f64, rim: Point2, scale: f64, zone: f64) -> bool {
+    let mut t = far;
+    for _ in 0..52 {
+        t = f64::midpoint(t, joint);
+        if (curve.point(t).x - rim.x).abs() * scale <= zone {
+            let height = curve.enclose_over(t.min(far), t.max(far)).y;
+            return height.hi < rim.y || height.lo > rim.y;
+        }
+    }
+    false
+}
+
 /// A cylinder cut at its seam, often the wall between two tilted caps.
 /// Try one box per use before subdividing. With the loop closed in this
 /// chart and the seam present there are no shifted copies to meet. Each
 /// neighbouring pair must advance along a common direction, and the two
 /// pairs of opposite sides must have disjoint padded boxes.
 fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
-    struct Side {
+    struct Side<'a> {
+        curve: &'a Curve2,
+        ts: [f64; 2],
         edge: EdgeId,
         at_min: f64,
         start: Point2,
@@ -1972,6 +1990,8 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
         let [lo, hi] = ab.map(|t| curve.point(t));
         let (start, end) = if rev { (hi, lo) } else { (lo, hi) };
         Some(Side {
+            curve,
+            ts: if rev { [ab[1], ab[0]] } else { ab },
             edge,
             at_min: lo.x,
             start,
@@ -1983,16 +2003,52 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
     let [Some(a), Some(b), Some(c), Some(d)] = &sides else {
         return false;
     };
-    let seam = |p: &Side, q: &Side| {
+    let seam = |p: &Side<'_>, q: &Side<'_>| {
         p.edge == q.edge && ((p.at_min - q.at_min).abs() - period).abs() * sc[0] <= zone
     };
     let apart = |p: Bx, q: Bx| p.x1 < q.x0 || q.x1 < p.x0 || p.y1 < q.y0 || q.y1 < p.y0;
-    (seam(a, c) || seam(b, d))
-        && apart(a.bx, c.bx)
-        && apart(b.bx, d.bx)
-        && [(a, b), (b, c), (c, d), (d, a)].into_iter().all(|(p, q)| {
-            let gap = p.end - q.start;
-            p.mask & q.mask != 0 && gap.x.abs() * sc[0] <= zone && gap.y.abs() * sc[1] <= zone
+    let pairs = [(a, b), (b, c), (c, d), (d, a)];
+    if !pairs.iter().all(|(p, q)| {
+        let gap = p.end - q.start;
+        gap.x.abs() * sc[0] <= zone && gap.y.abs() * sc[1] <= zone
+    }) {
+        return false;
+    }
+    if seam(a, c) || seam(b, d) {
+        return apart(a.bx, c.bx)
+            && apart(b.bx, d.bx)
+            && pairs.iter().all(|(p, q)| p.mask & q.mask != 0);
+    }
+    // A partial turn between level rims and two oblique cuts.
+    // All four are graphs over u. Exclude periodic copies, opposite
+    // sides and each pair of neighbours away from their common end.
+    let lo = |p: &Side<'_>| p.start.x.min(p.end.x);
+    let hi = |p: &Side<'_>| p.start.x.max(p.end.x);
+    let apart_u = |p: &Side<'_>, q: &Side<'_>| (lo(p) - hi(q)).max(lo(q) - hi(p)) * sc[0] > zone;
+    let level = |p: &Side<'_>| {
+        matches!(p.curve, Curve2::AngleLine(l)
+        if l.axis() == scx_curve::AngleAxis::U && l.rate() == 0.0)
+    };
+    let wave = |p: &Side<'_>| matches!(p.curve, Curve2::AngleWave(_));
+    let [r, s, u, v] = if level(a) { [a, c, b, d] } else { [b, d, a, c] };
+    if !(level(r)
+        && level(s)
+        && wave(u)
+        && wave(v)
+        && apart_u(u, v)
+        && (r.start.y - s.start.y).abs() > zone)
+    {
+        return false;
+    }
+    let min = lo(a).min(lo(b)).min(lo(c)).min(lo(d));
+    let max = hi(a).max(hi(b)).max(hi(c)).max(hi(d));
+    (period - (max - min)) * sc[0] > zone
+        && pairs.iter().all(|(p, q)| {
+            if level(p) {
+                cut_ends_at(q.curve, q.ts[0], q.ts[1], p.end, sc[0], zone)
+            } else {
+                cut_ends_at(p.curve, p.ts[1], p.ts[0], q.start, sc[0], zone)
+            }
         })
 }
 
@@ -2340,6 +2396,22 @@ mod tests {
     use super::*;
     use crate::extend::ExtendRefusal;
     use crate::replace::{ReplaceRefusal, Verdict};
+
+    #[test]
+    fn a_level_rim_can_touch_the_cut_but_not_meet_it_again() {
+        use scx_curve::{AngleWave2, arcs::Arcs};
+
+        let wave = Curve2::AngleWave(
+            AngleWave2::new(Arcs::turn(TAU), 0., Sense::Forward, 0., 1., 0.).unwrap(),
+        );
+        let zone = Resolution::DEFAULT.zone().mm();
+        for far in [-1., 1.] {
+            assert!(cut_ends_at(&wave, 0., far, wave.point(0.), 1.1, zone));
+            // cos(t) reaches this rim again at -t, well past the joint.
+            let t = -far * 0.001;
+            assert!(!cut_ends_at(&wave, t, far, wave.point(t), 1.1, zone));
+        }
+    }
 
     /// A sheet face of the plane `z = 0` (its uv the xy) bounded by one loop of straight
     /// edges through `corners` in order, each edge's pcurve its exact line.

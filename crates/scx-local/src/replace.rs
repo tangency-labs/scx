@@ -5064,6 +5064,58 @@ impl Work<'_, '_> {
         Ok(du.min(period - du) <= 1.0e-6 * period)
     }
 
+    /// A replacement cylinder cut by a leaning wall at a fixed end. The wall used
+    /// to touch it along a ruling. Its two crossings now lie on opposite sides
+    /// of that ruling's radial plane. Read the side from the old end arc, but
+    /// measure it from the *new* axis: the axis can move along the wall, too.
+    fn end_arc_side(&self, v: VertexId, touching: &[FaceId]) -> Option<(Point3, Vec3)> {
+        let &[a, b] = touching else { return None };
+        let vx = self.body.vertex(v)?;
+        [(a, b), (b, a)].into_iter().find_map(|(round, wall)| {
+            let (Surface::Cylinder(old), Surface::Cylinder(new)) =
+                (self.body.face(round)?.surface(), self.new.get(&round)?)
+            else {
+                return None;
+            };
+            let (_, before) = flip::plane(self.body.face(wall)?.surface())?;
+            let (_, after) = flip::plane(self.new.get(&wall)?)?;
+            let axis = new.frame().z().as_vec();
+            if axis.cross(old.frame().z().as_vec()).length() > SAME_DIRECTION
+                || axis.dot(after).abs() <= SAME_DIRECTION
+            {
+                return None;
+            }
+            let way = *axis.cross(after).normalized()?;
+            if way.dot(before).abs() > SAME_DIRECTION {
+                return None;
+            }
+            let arc = vx.edges().find(|e| {
+                e.fins().any(|f| f.face == round)
+                    && e.fins().any(|f| !self.new.contains_key(&f.face))
+            })?;
+            let EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                interval,
+            } = arc.shape()
+            else {
+                return None;
+            };
+            let (t, sign) = if arc.start().id() == v {
+                (interval.min(), 1.0)
+            } else {
+                (interval.max(), -1.0)
+            };
+            let tangent = *c.jet::<1>(t, Approach::Above).d[0].normalized()? * sign;
+            if tangent.cross(way).length() > SAME_DIRECTION {
+                return None;
+            }
+            Some((
+                new.frame().origin(),
+                if tangent.dot(way) > 0.0 { way } else { -way },
+            ))
+        })
+    }
+
     /// The new place of `v`, and the cone faces whose apex it lands on.
     fn vertex(
         &mut self,
@@ -5204,7 +5256,8 @@ impl Work<'_, '_> {
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
         let touching = self.touching_at(&faces, old)?;
-        let ways: Vec<Vec3> = into.iter().map(|i| i.way).collect();
+        let end_side = self.end_arc_side(v, &touching);
+        let ways: Vec<_> = into.iter().map(|i| (old, i.way)).chain(end_side).collect();
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
@@ -5579,7 +5632,7 @@ impl Work<'_, '_> {
         c: &Curve,
         s: &Surface,
         (old, run): (Point3, Option<OnRun<'_>>),
-        (prefer, touching, into): (&[Point3], &[FaceId], &[Vec3]),
+        (prefer, touching, into): (&[Point3], &[FaceId], &[(Point3, Vec3)]),
         corners: &[Point3; 8],
     ) -> Result<Option<(f64, Point3, HitContact)>, LocalError> {
         let Some(mut hits) = self.crossings(c, s, old, corners)? else {
@@ -5594,7 +5647,7 @@ impl Work<'_, '_> {
             None => None,
         };
         if !into.is_empty() && hits.len() > 1 {
-            let faces = |p: Point3| into.iter().all(|&d| (p - old).dot(d) > self.tol);
+            let faces = |p: Point3| into.iter().all(|&(at, d)| (p - at).dot(d) > self.tol);
             if hits.iter().any(|&(_, p, _)| faces(p)) {
                 hits.retain(|&(_, p, _)| faces(p));
             }
