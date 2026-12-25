@@ -1906,3 +1906,38 @@ fn a_touch_on_the_tool_s_seam_builds_in_either_order() {
 fn two_rims_touching_in_one_plane_build_in_either_order() {
     rod_and_cone_touching(17.);
 }
+
+/// A plane 2e-5 inside a face of a 60 x 40 x 25 m block takes off a slab there, 1e9 or 2.4e9
+/// mm2 of it: its volume, tens of thousands of mm3, is under the rounding of the whole body's
+/// in its last few digits, but its thickness is over the resolution, so it is a piece (the
+/// pin's #38699). A plane 5e-6 inside is the face.
+#[test]
+fn a_slab_thicker_than_the_resolution_is_taken_off_a_block_of_sixty_metres() {
+    let size = [6e4, 4e4, 2.5e4];
+    let doc = Document::default();
+    for at in [[0.0; 3], [1e5, -2e5, 5e4]] {
+        let hi = [0, 1, 2].map(|i| at[i] + size[i]);
+        let b = cuboid(at, hi, doc);
+        for (k, area) in [(0, 1e9), (2, 2.4e9)] {
+            let mut n = [0.0; 3];
+            n[k] = 1.0;
+            let inside = |depth: f64| {
+                let mut o = at;
+                o[k] = hi[k] - depth;
+                o
+            };
+            let s = by_plane(&b, inside(2e-5), n);
+            assert_eq!((s.front.len(), s.back.len()), (1, 1), "{at:?} {k}");
+            // the height as it rounds at this place, read back from the slab's own corners
+            let body = &s.done.body;
+            let mut heights: Vec<f64> = body.vertices().map(|v| v.point().to_array()[k]).collect();
+            heights.sort_by(f64::total_cmp);
+            heights.dedup();
+            let thick = heights[heights.len() - 1] - heights[heights.len() - 2];
+            assert!((thick - 2e-5).abs() < 1e-10, "{at:?} {k}: {thick:e}");
+            assert!(area * thick > 1.9e4);
+            let s = by_plane(&b, inside(5e-6), n);
+            assert_eq!((s.front.len(), s.back.len()), (0, 1), "{at:?} {k}, a touch");
+        }
+    }
+}
