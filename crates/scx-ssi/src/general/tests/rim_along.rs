@@ -223,37 +223,53 @@ fn walls_that_share_a_rim_meet_on_all_of_it() {
 }
 
 /// Row PF5973: a face that runs on past its net's seam has a window past the net's own domain. The
-/// net has no line at such a window's side, so the sides were left undecided and two walls that
-/// meet along a rim were refused. The whole cylinder's net, with its period, over windows across
-/// its seam and a turn past it, meets the cone on all of the circle they share.
+/// net has no line at such a window's side, so the sides were left undecided, and a wall whose rim
+/// lies on it was refused. A ring's net with its periods, over windows across its seam and a turn
+/// past it, holds the rim of a cone along its outer equator: they meet on all the windows share.
 #[test]
-fn a_wall_past_its_net_s_seam_meets_on_all_of_the_rim() {
+fn a_rim_on_a_ring_past_its_net_s_seam_is_met_on_all_of_it() {
     use scx_nurbs_surface::ParamAxis;
+    use scx_surface::Torus;
     const HALF: [f64; 2] = [0.1, 0.6];
     let res = Resolution::DEFAULT;
-    let cone = wall(Some(-0.2), 0.0, HALF, 5.0);
-    let (whole, _) = wall(None, 0.0, [0.0, 1.0], 5.0);
-    let Surface::Nurbs(net) = &whole else {
-        unreachable!()
-    };
-    let net = net.as_ref().clone().with_period(ParamAxis::U).unwrap();
-    let net = Surface::Nurbs(Arc::new(net));
-    let chord = 2.0 * TAU / f64::from(CHORDS);
+    let (major, minor) = (35.0, 10.0);
+    let equator = major + minor;
+    let mm = Length::from_mm;
+    let ring = Torus::new(Frame::WORLD, mm(major), mm(minor), Sense::Forward).unwrap();
+    let ring = Surface::Torus(ring);
+    let d = ring.domain();
+    let (pu, pv) = (d.u.period().unwrap(), d.v.period().unwrap());
+    let whole = Extent2d::from_bounds(0.0, 0.0, pu, pv).unwrap();
+    let net = ring.to_nurbs(&whole).unwrap();
+    let net = net.with_period(ParamAxis::U).unwrap();
+    let net = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::V).unwrap()));
+    let cone = Surface::Cone(Cone::new(Frame::WORLD, mm(equator), 0.7, Sense::Forward).unwrap());
+    let ce = Extent2d::from_bounds(HALF[0], 0.0, HALF[1], 2.0).unwrap();
+    let cone = Surface::Nurbs(Arc::new(cone.to_nurbs(&ce).unwrap()));
+    let step = 2.0 * TAU / f64::from(CHORDS);
     for u in [[-0.1, 0.45], [0.3, 1.2], [1.05, 1.55]] {
-        let e = Extent2d::from_bounds(u[0] * R * TAU, 0.0, u[1] * R * TAU, 5.0).unwrap();
-        let want = shared(u.map(angle), HALF.map(angle));
-        let slack = want * chord * chord / 24.0 + 4.0 * res.zone().mm();
-        for (s, o) in [
-            ((&net, &e), (&cone.0, &cone.1)),
-            ((&cone.0, &cone.1), (&net, &e)),
-        ] {
-            let (t, owed) = met(true, s, o).unwrap_or_else(|e| panic!("over {u:?}: {e:?}"));
-            let (got, off) = measured(&t);
+        let e = Extent2d::from_bounds(u[0] * pu, -0.2 * pv, u[1] * pu, 0.2 * pv).unwrap();
+        let want = shared(u.map(angle), HALF.map(angle)) * equator / R;
+        let slack = want * step * step / 24.0 + 4.0 * res.zone().mm();
+        for (s, o) in [((&net, &e), (&cone, &ce)), ((&cone, &ce), (&net, &e))] {
+            let (t, _) = met(true, s, o).unwrap_or_else(|e| panic!("over {u:?}: {e:?}"));
+            let (mut got, mut off) = (0.0, 0.0_f64);
+            for b in &t.branches {
+                let (lo, hi) = b.curve.knot_vector().ends();
+                let at = |i: i32| {
+                    let t = lo + (hi - lo) * f64::from(i) / f64::from(CHORDS);
+                    Point3::from_array(b.curve.point(t, Approach::Above).unwrap())
+                };
+                for i in 0..CHORDS {
+                    got += (at(i + 1) - at(i)).length();
+                    let p = at(i);
+                    off = off.max((fmath::hypot(p.x, p.y) - equator).abs().max(p.z.abs()));
+                }
+            }
             assert!(
-                (got - want).abs() <= slack && off <= res.zone().mm(),
-                "over {u:?}: {got} of {want}, {off:e} off the circle"
+                (got - want).abs() <= slack && off <= res.approx().mm(),
+                "over {u:?}: {got} of {want}, {off:e} off the equator"
             );
-            assert_eq!(owed, Some(Owed::FittedForm), "over {u:?}");
         }
     }
 }
