@@ -27,6 +27,45 @@ impl Quilt {
     pub const fn bound(&self) -> f64 {
         self.bound
     }
+    /// Bound the maximum vertical separation from the supplied graph
+    /// z = a + bx + cy + dxy on the entire rectangle. This comparison
+    /// does not establish that a given field represents that graph.
+    ///
+    /// The quilt has unit weights, x depends only on u and y only on v.
+    /// By partition of unity and distributivity, evaluating a bilinear
+    /// function at its XY controls gives the exact tensor coefficients
+    /// of the composed function. The residual is thus a convex combination
+    /// of the coefficient differences. Enclose each with interval arithmetic.
+    ///
+    /// # Errors
+    ///
+    /// Nonfinite input, overflow, exhausted work or cancellation.
+    pub fn bilinear_error(
+        &self,
+        coefficients: [f64; 4],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, Error> {
+        use scx_num::interval::Ivl;
+        if !coefficients.into_iter().all(f64::is_finite) {
+            return Err(Error::Invalid);
+        }
+        let [a, b, c, d] = coefficients.map(Ivl::from);
+        let mut worst = 0_f64;
+        for &point in self.surface.points().points() {
+            charge(budget, stop, 1)?;
+            let [x, y, z] = point.map(Ivl::from);
+            let base = a.add_ulp(b.mul_ulp(x));
+            let slope = c.add_ulp(d.mul_ulp(x));
+            let residual = z.sub_ulp(base.add_ulp(slope.mul_ulp(y)));
+            if !residual.is_finite() {
+                return Err(Error::Unknown);
+            }
+            worst = worst.max(residual.mag());
+        }
+        Ok(worst)
+    }
+
     /// True if the UV cross product points toward positive field values.
     #[must_use]
     pub const fn upward(&self) -> bool {

@@ -30,6 +30,12 @@ fn main() -> Result<(), String> {
     let sheet = height_sheet(&field, domain, 0.16, 16384, &mut work, &stop)
         .map_err(|e| format!("{e:?}"))?;
     let result = quilt(&sheet, 0.8, &mut work, &stop).map_err(|e| format!("{e:?}"))?;
+    let bound = result
+        .bilinear_error([0., 0., 0., 1.], &mut work, &stop)
+        .map_err(|e| format!("{e:?}"))?;
+    if bound >= 0.000266 {
+        return Err(format!("Saddle error bound too large {bound}"));
+    }
     let made = scx_make::nurbs_sheet(result.surface().clone(), None, &mut cx)
         .map_err(|e| format!("{e:?}"))?;
     let name = "Implicit saddle";

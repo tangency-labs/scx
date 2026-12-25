@@ -77,6 +77,15 @@ fn saddle_is_one_disc_and_one_continuous_quilt() -> Result<(), Error> {
         result.bound(),
         budget.used()
     );
+    let saddle = [0., 0., 0., 1.];
+    let bound = result.bilinear_error(saddle, &mut budget, &stop)?;
+    eprintln!("bilinear bound {bound}");
+    assert!(worst <= bound && bound < 0.001);
+    assert!(result.bilinear_error([0., 0., 0., 0.], &mut budget, &stop)? > 3.99);
+    assert_eq!(
+        result.bilinear_error(saddle, &mut Budget::new(323), &stop),
+        Err(Error::Limit)
+    );
     assert!(matches!(
         quilt(&sheet, 1e-6, &mut budget, &stop),
         Err(Error::Unknown)

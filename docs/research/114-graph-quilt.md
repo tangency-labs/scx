@@ -52,6 +52,24 @@ four vertices and zero solids. A 101 by 101 UV grid including the endpoints
 had a maximum absolute vertical residual under 0.000194 mm. A 0.04 mm
 maximum mesh size produced 3,548 surface elements. These are sample checks.
 
+## Sharper check for a bilinear reference
+
+For any z = a + bx + cy + dxy, the fitted surface has a useful extra
+property. Its X controls depend only on the first index and its Y controls
+only on the second. With unit weights the tensor-product coefficients of
+the reference height evaluated on the same parametrization are exactly
+a + bXᵢ + cYⱼ + dXᵢYⱼ. The vertical error is a convex combination of
+coefficient differences. `Quilt::bilinear_error` bounds these with outward
+intervals and charges once per coefficient. The caller supplies the
+reference. Equivalence to the field must be established independently.
+
+**Measured.** At [0, 0, 0, 1] the bound on the saddle is below 0.000266 mm
+for the whole stored spline. A separate check of the STEP decimal controls
+as exact rationals verified clamping, simple knots, ordered separable XY
+controls and all 324 coefficient differences. Their maximum magnitude was
+0.000265121459961 mm. This covers the underlying spline in the file.
+It does not bound error introduced by a reader or a mesher.
+
 ## Limits
 
 This is an open sheet. A closed solid would require chart selection, trim
