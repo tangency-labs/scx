@@ -2440,8 +2440,8 @@ impl<'a> InverseSource<'a> {
     /// a line of the face the face runs smoothly over (a NURBS ball's quadrant line, whose double
     /// knot says corner). The pieces fitted on either side are held to it where the edge passes a
     /// pole ([`PastPole`], row `PF8192`): each on its own leaves the kink at any angle the aim
-    /// allows, a corner. `None` on the domain's own bounds, and where the two sides' directions
-    /// differ by more than the estimate of their rounding, and where that estimate is not finite or
+    /// allows, a corner. `None` on the domain's own bounds but a seam's, and where the two sides'
+    /// directions differ by more than the estimate of their rounding, and where that estimate is not finite or
     /// is past [`HELD_ROUNDING`] (near parallel partials, a tiny span): it would let
     /// any corner pass. The estimate only asks the fit for a common tangent: it proves neither that
     /// the source has one nor that the speeds agree. Never clear a corner finding with it.
@@ -2449,7 +2449,13 @@ impl<'a> InverseSource<'a> {
     fn along(&self, t: f64) -> Result<Option<[f64; 2]>, PcurveFitError> {
         let q = self.curve.point(t);
         let uv = self.foot(t, self.guess(t))?;
-        if !self.inside(uv) {
+        // In a direction with a period the face runs on over its seam and past it: the jets below
+        // read each side of the seam at its own end.
+        let ends = [uv.x, uv.y].into_iter().zip(self.domain).zip(self.period);
+        if ends
+            .into_iter()
+            .any(|((x, d), p)| p.is_none() && !(d.min() < x && x < d.max()))
+        {
             return Ok(None);
         }
         // Where the edge is read on one side of `t`, and the length of its span there. The kinks
