@@ -121,7 +121,6 @@ point body_across_base_nurbs
   param t 0.3
   pin {"area":2342.850077596273,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":3557.263436721953}
   expect match
-  twin scx PF6548 faces:3/4 right=undecided
   equivalence required the same cut of the same cone, so the NURBS twin is the same solid with the same faces to pick; equal merged patch counts, different raw face counts, the twin one more, as the pin has in both forms (PF6548; cause not checked)
 
 point round_1_across_base
@@ -573,7 +572,7 @@ point flat_left_rim_round_4_5_nurbs
   param t 0.3
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":7,"outcome":"blend_via_setback","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_corner","node":7,"outcome":"blend_corner","rank":0,"volume":null}
   twin scx PF7257 verdict right=analytic
   equivalence required the two hold the same faces, so the blend is one solid
 
