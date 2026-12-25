@@ -153,6 +153,10 @@ fn upright(stand: Stand, corners: &[[f64; 3]], mm: f64) -> (Brep, VertexId) {
 }
 
 fn ball(body: &Brep, tip: VertexId) -> Local {
+    ball_with(body, tip, REACH, &mut KeptCorners::default())
+}
+
+fn ball_with(body: &Brep, tip: VertexId, allowed: f64, kept: &mut KeptCorners) -> Local {
     let faces: Vec<Face<'_>> = body.faces().collect();
     let (a, b) = (faces[0], faces[1]);
     let (ba, bb) = (
@@ -160,19 +164,54 @@ fn ball(body: &Brep, tip: VertexId) -> Local {
         crate::cross::bounds(b).unwrap(),
     );
     local(
+        kept,
         body,
         [a, b],
         [a.surface(), b.surface()],
         [&ba, &bb],
         tip,
         0.0,
-        REACH,
+        allowed,
         0.0,
         0.0,
         &Trims::of(body, &[]),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
+}
+
+#[test]
+fn a_corner_graph_keeps_its_own_reach() {
+    for far in [false, true] {
+        let stand = Stand {
+            form: Form::Net,
+            far,
+        };
+        let (body, tip) = upright(
+            stand,
+            &[[SIDE, 0.0, 0.2 * SIDE], [SIDE, 0.0, SIDE], [0.0, 0.0, SIDE]],
+            REACH,
+        );
+        let mut kept = KeptCorners::default();
+        let read = |allowed, memo: &mut KeptCorners| {
+            let Local::Ball { r, inner, .. } = ball_with(&body, tip, allowed, memo) else {
+                panic!("missing ball");
+            };
+            (r.to_bits(), inner.to_bits())
+        };
+        let first = read(REACH, &mut kept);
+        assert_eq!(kept.graphs.len(), 2);
+        let inputs = |m: &KeptCorners| m.graphs.values().map(|g| g.inputs).collect::<Vec<_>>();
+        let original = inputs(&kept);
+        assert_eq!(first, read(REACH, &mut kept));
+        assert_eq!(
+            read(2.0 * REACH, &mut kept),
+            read(2.0 * REACH, &mut KeptCorners::default())
+        );
+        assert_ne!(inputs(&kept), original);
+        assert_eq!(first, read(REACH, &mut kept));
+        assert_eq!(inputs(&kept), original);
+    }
 }
 
 /// The square with its low corner `y` off its plane and `low` under the x axis.
