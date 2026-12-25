@@ -233,15 +233,18 @@ fn marked_with(
         None => combine_with(a, b, &Rule::of(op), across, cx).map_err(operands)?,
     };
     if done.body.faces().next().is_none() {
-        refute_empty(
-            a,
-            b,
-            op,
-            opened_whole(&done),
-            cx.settings.proofs,
-            &mut cx.budget(),
-            cx.stop,
-        )
+        cx.own_budget(|budget, cx| {
+            refute_empty(
+                a,
+                b,
+                op,
+                opened_whole(&done),
+                cx.settings.proofs,
+                budget,
+                cx.stop,
+            )
+        })
+        .inspect_err(|_| cx.scratch.note_unreported(done.report.work))
         .map_err(operands)?;
     }
     Ok(done)

@@ -141,6 +141,31 @@ fn cylinder_oracle_through_stock_and_back() -> Result<(), BodyError> {
 }
 
 #[test]
+fn a_failed_boolean_retains_the_work_spent() -> Result<(), BodyError> {
+    let a = block([1.; 3])?;
+    let b = leaf(Node::Box {
+        center: [2. - Document::default().resolution().zone().mm(), 0., 0.],
+        half: [1.; 3],
+    })?;
+    let design = a.intersection(b)?;
+    let mut budget = Budget::new(100_000);
+    let stopped = design.native_body(
+        &Registry::new(),
+        &Document::default(),
+        &mut budget,
+        &Stop::new(),
+    );
+    assert!(matches!(stopped, Err(BodyError::Boolean(..))));
+    // Merely visiting the three nodes and their instructions costs six.
+    assert!(
+        budget.used() > 6 && budget.used() < budget.limit(),
+        "{}",
+        budget.used()
+    );
+    Ok(())
+}
+
+#[test]
 fn sphere_and_material_operations() -> Result<(), BodyError> {
     let reg = Registry::new();
     let doc = Document::default();

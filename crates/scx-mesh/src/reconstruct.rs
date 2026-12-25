@@ -248,13 +248,7 @@ pub fn reconstruct_with_budget(
         made.warnings.extend(fins_removed(mesh));
         return Ok(made);
     };
-    let mut made = whole(
-        &clean.mesh,
-        &clean.turned,
-        clean.fit(fit, zone),
-        cx,
-        budget,
-    )?;
+    let mut made = whole(&clean.mesh, &clean.turned, clean.fit(fit, zone), cx, budget)?;
     made.warnings.extend(fins_removed(mesh));
     made.proof = clean.proof(made.proof, fit);
     let (body, warning) = clean.noted(made.body, *cx.doc)?;

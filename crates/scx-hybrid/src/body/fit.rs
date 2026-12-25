@@ -8,7 +8,7 @@ use scx_brep::{
 use scx_check::Proved;
 use scx_field::{Aabb, Error, charge};
 use scx_field_mesh::{BoundedMesh, Mesh};
-use scx_mesh::{FaceSource, Fit, Form, Proof, Weld};
+use scx_mesh::{FaceSource, Fit, Form, Proof, TriMesh};
 use scx_num::{
     budget::{Budget, Stop},
     units::Length,
@@ -67,7 +67,7 @@ pub fn fit_preview(
         soup.push([a, b, c].map(Point3::from));
     }
     let import = |e| BodyError::Mesh(Box::new(e));
-    let indexed = scx_mesh::weld(&soup, Weld::Exact, doc).map_err(import)?;
+    let indexed = TriMesh::weld_closed_exact(&soup, budget, stop).map_err(import)?;
     charge(budget, stop, 0)?;
     let mut plain = PlainCx::with_budget(budget.remaining());
     let made =
