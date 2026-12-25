@@ -330,6 +330,20 @@ impl Extent3d {
         self.max.midpoint(self.min)
     }
 
+    /// Outward-rounded radius about a given centre enclosing the entire box.
+    /// The centre need not be inside. Infinity is a valid upper bound when
+    /// no finite radius can be established.
+    #[must_use]
+    pub fn radius_upper(&self, center: Point3) -> f64 {
+        use crate::interval::{Ivl, norm3_upper};
+        let reach = |a: f64, b: f64, c: f64| Ivl::new(a, b).sub_ulp(Ivl::from(c)).mag();
+        norm3_upper([
+            reach(self.min.x, self.max.x, center.x),
+            reach(self.min.y, self.max.y, center.y),
+            reach(self.min.z, self.max.z, center.z),
+        ])
+    }
+
     /// Minimum x (`GetUMin`).
     #[must_use]
     pub const fn x_min(&self) -> f64 {
@@ -1132,6 +1146,16 @@ mod tests {
         assert_eq!(edges[23], p(0.7, 1.9, 0.3));
         let (pts, nrm) = e.planes();
         assert_eq!((pts[4], nrm[4]), (e.max(), v(0.0, -1.0, 0.0)));
+    }
+
+    #[test]
+    fn outward_radius_uses_the_actual_center() {
+        let a = crate::fmath::powi(2., 52);
+        let cell = bx(a, 0., 0., a + 1., 0., 0.);
+        // The mathematical midpoint is not representable.
+        let r = cell.radius_upper(p(a, 0., 0.));
+        assert!((1.0..1.000000000001).contains(&r));
+        assert!(cell.radius_upper(p(a - 2., 4., 0.)) >= 5.);
     }
 
     #[test]
