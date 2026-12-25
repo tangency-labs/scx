@@ -567,7 +567,16 @@ fn replace_chain(
             _ => None,
         })
         .collect();
-    turn.set_radii(body, radii, &mut budget, cx.stop)?;
+    // The tangency queries spend the shared budget directly, outside
+    // Cx::metered. Only their own delta is missing from the scratch.
+    let before = budget.used();
+    let changed = turn.set_radii(body, radii, &mut budget, cx.stop);
+    let work = budget.used() - before;
+    if let Err(error) = changed {
+        cx.scratch.note_unreported(work);
+        return Err(error);
+    }
+    cx.scratch.note_charged(work);
     let mut out = cx.metered(&mut budget, |cx| {
         turn.once(body, cx, |b, cx| {
             bare(b, &ids, Request::Supports(&remaining), cx)
