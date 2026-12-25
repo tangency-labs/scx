@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Certify a single graph z = h(x,y) in a closed box. Opposite signs on
+//! Certify a single graph along a coordinate axis in a closed box. Opposite signs on
 //! the ends of a fibre and axis regularity imply one continuous root.
 //! Inside each cell the extreme heights occur at corners. The triangle
 //! mesh and the zero set project bijectively to the same rectangle.
@@ -8,11 +8,13 @@ use scx_field::{Aabb, Error, Field, charge};
 use scx_num::{
     budget::{Budget, Stop},
     interval::Ivl,
+    vector3d::Axis,
 };
 
 /// A height graph, including its boundary. No closure outside the box is implied.
 #[derive(Debug)]
 pub struct Sheet {
+    axis: Axis,
     mesh: Mesh,
     columns: usize,
     roots: Vec<Ivl>,
@@ -21,13 +23,19 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    /// The indexed graph, with triangles facing the positive side of the field.
+    /// Height axis. The transverse coordinates are YZ for X, ZX for Y and XY for Z.
+    #[must_use]
+    pub const fn height_axis(&self) -> Axis {
+        self.axis
+    }
+
+    /// The indexed graph in model coordinates, with triangles facing the positive side of the field.
     #[must_use]
     pub const fn mesh(&self) -> &Mesh {
         &self.mesh
     }
 
-    /// Number of X and Y samples, both odd. The linear index is x * ny + y.
+    /// Sample counts in transverse order, both odd. The second index varies fastest.
     #[must_use]
     pub fn shape(&self) -> [usize; 2] {
         [self.roots.len() / self.columns, self.columns]
@@ -39,13 +47,13 @@ impl Sheet {
         &self.roots
     }
 
-    /// Maximum vertical separation in either direction, in model units.
+    /// Maximum separation along the height axis in either direction, in model units.
     #[must_use]
     pub const fn bound(&self) -> f64 {
         self.bound
     }
 
-    /// True when positive values are above the sheet.
+    /// True when the field is positive on the increasing-height side.
     #[must_use]
     pub const fn upward(&self) -> bool {
         self.upward
@@ -95,6 +103,7 @@ fn sign(
 
 fn bracket(
     field: &dyn Field,
+    axis: Axis,
     xy: [f64; 2],
     z: Ivl,
     width: f64,
@@ -103,7 +112,12 @@ fn bracket(
 ) -> Result<(Ivl, bool), Error> {
     let mut sample = |h| {
         charge(budget, stop, 1)?;
-        sign(field, [xy[0], xy[1], h], budget, stop)
+        sign(
+            field,
+            axis.cyclic_from_last([xy[0], xy[1], h]),
+            budget,
+            stop,
+        )
     };
     let (mut a, mut b) = (z.lo, z.hi);
     let low = sample(a)?.ok_or(Error::Unknown)?;
@@ -175,14 +189,35 @@ pub fn height_sheet(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Sheet, Error> {
+    height_sheet_along(field, domain, Axis::Z, tolerance, max_cells, budget, stop)
+}
+
+/// Like [`height_sheet`], using the given axis for height. The field, box
+/// and output mesh stay in model coordinates. The transverse order from
+/// [`Axis::cyclic_to_last`] preserves orientation for all three axes.
+///
+/// # Errors
+///
+/// Same refusals as [`height_sheet`]. A graph in one direction need not
+/// admit a graph over the full transverse rectangle in another.
+pub fn height_sheet_along(
+    field: &dyn Field,
+    domain: Aabb,
+    axis: Axis,
+    tolerance: f64,
+    max_cells: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Sheet, Error> {
     domain.validate()?;
     if !(tolerance.is_finite() && tolerance > 0.)
         || domain.min.iter().zip(domain.max).any(|(l, h)| *l >= h)
     {
         return Err(Error::Invalid);
     }
-    let [x0, y0, z0] = domain.min;
-    let [x1, y1, z1] = domain.max;
+    // Local x and y span the transverse plane. Local z is height.
+    let [x0, y0, z0] = axis.cyclic_to_last(domain.min);
+    let [x1, y1, z1] = axis.cyclic_to_last(domain.max);
     let mut xs = vec![x0, x1];
     let mut ys = vec![y0, y1];
     let mut visited = 0usize;
@@ -210,6 +245,7 @@ pub fn height_sheet(
             for &y in &grid_y {
                 let (z, up) = bracket(
                     field,
+                    axis,
                     [x, y],
                     Ivl::new(z0, z1),
                     // Keep sampling noise well below the mesh allowance.
@@ -221,7 +257,8 @@ pub fn height_sheet(
                 if direction.replace(up).is_some_and(|old| old != up) {
                     return Err(Error::Unknown);
                 }
-                mesh.vertices.push([x, y, z.lo.midpoint(z.hi)]);
+                mesh.vertices
+                    .push(axis.cyclic_from_last([x, y, z.lo.midpoint(z.hi)]));
                 roots.push(z);
             }
         }
@@ -239,8 +276,8 @@ pub fn height_sheet(
                     return Err(Error::Defect);
                 };
                 let cell = Aabb {
-                    min: [l, s, z0],
-                    max: [r, t, z1],
+                    min: axis.cyclic_from_last([l, s, z0]),
+                    max: axis.cyclic_from_last([r, t, z1]),
                 };
                 let a = i * ny + j;
                 let [a, b, c, d] = [a, a + ny, a + ny + 1, a + 1];
@@ -268,6 +305,7 @@ pub fn height_sheet(
         if mesh.triangles.len() == cells * 2 {
             charge(budget, stop, 0)?;
             return Ok(Sheet {
+                axis,
                 mesh,
                 columns: ny,
                 roots,

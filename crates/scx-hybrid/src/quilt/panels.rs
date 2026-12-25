@@ -3,9 +3,10 @@ use super::{Budget, Error, KnotVector, Net, NurbsSurface, Quilt, Stop, charge};
 use scx_nurbs_surface::ParamAxis::{self, U, V};
 
 impl Quilt {
-    /// Close this graph to a horizontal plane on the negative-field side.
+    /// Close this graph to a constant height on the negative-field side.
     /// Returns six outward-oriented patches in graph, plane, -X, +X, -Y,
-    /// +Y order. The four walls and plane are an explicit design choice.
+    /// +Y order in the local frame with height last. Output is in model
+    /// coordinates. The four walls and plane are an explicit design choice.
     /// No claim about the field beyond the original chart is implied.
     ///
     /// Clamping exposes the outer control rows. Each wall copies one such
@@ -36,7 +37,10 @@ impl Quilt {
         let net = top.points();
         let (nx, ny) = (net.nrows(), net.ncols());
         let knots = |axis| top.knot_vector(axis).clone();
-        let project = |[x, y, _]: [f64; 3]| [x, y, plane];
+        let project = |p| {
+            let [x, y, _] = self.axis.cyclic_to_last(p);
+            self.axis.cyclic_from_last([x, y, plane])
+        };
         let orient = |s: NurbsSurface<3>, swap: bool| if swap { s.swapped() } else { s };
         charge(budget, stop, (nx * ny) as u64)?;
         let graph = orient(top.clone(), !self.upward);

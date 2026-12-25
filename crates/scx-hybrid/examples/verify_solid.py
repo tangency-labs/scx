@@ -38,7 +38,14 @@ def weights(coords):
     return out
 
 
-def verify(path):
+def local(point, direction):
+    """Undo the chosen cyclic permutation and optional height reflection."""
+    x, y, z = point
+    u, v, h = {"x": (y, z, x), "y": (z, x, y), "z": (x, y, z)}[direction[-1]]
+    return u, v, 5-h if direction.startswith("-") else h
+
+
+def verify(path, direction="z"):
     text = path.read_text(encoding="ascii")
     require("SI_UNIT(.MILLI.,.METRE.)" in text, "Expected mm")
     require(text.count("=MANIFOLD_SOLID_BREP(") == 1, "Expected one solid")
@@ -49,17 +56,22 @@ def verify(path):
     mult = {"2": "(" + ",".join(["3"] + ["1"]*15 + ["3"]) + ")", "1": "(2,2)"}
     knots = {"2": "(" + ",".join(f"{n}." for n in range(17)) + ")", "1": "(0.,1.)"}
     size = {"2": 18, "1": 2}
-    panels = []
+    panels, degrees = [], []
     for u, v, data in surfaces:
         suffix = f",.UNSPECIFIED.,.U.,.U.,.U.,{mult[u]},{mult[v]},{knots[u]},{knots[v]},.UNSPECIFIED."
         require(data.endswith(suffix), "Unexpected knots or multiplicities")
         grid = data[:-len(suffix)]
         rows = re.findall(r"\((#\d+(?:,#\d+)+)\)", grid)
         require(grid == "(" + ",".join(f"({r})" for r in rows) + ")", "Bad net")
-        net = [[pts[k] for k in r.split(",")] for r in rows]
+        net = [[local(pts[k], direction) for k in r.split(",")] for r in rows]
         require(len(net) == size[u] and all(len(r) == size[v] for r in net), "Bad net dimensions")
+        # Reflection swaps parameter directions on every oriented patch.
+        if direction.startswith("-"):
+            net = list(map(list, zip(*net)))
+            u, v = v, u
         panels.append(net)
-    require([(u, v) for u, v, _ in surfaces] ==
+        degrees.append((u, v))
+    require(degrees ==
             list(zip("221221", "222112")), "Unexpected panel order or degree")
     top, base, xm, xp, ym, yp = panels
     xs = [row[0][0] for row in top]
@@ -86,7 +98,7 @@ def verify(path):
     return err, volume
 
 
-def external(path, bound, volume):
+def external(path, bound, volume, direction="z"):
     import gmsh
     gmsh.initialize()
     try:
@@ -101,14 +113,20 @@ def external(path, bound, volume):
         print(f"Gmsh {gmsh.__version__}, {counts}, imported volume {mass:.15g} mm^3")
         for edge in model.getEntities(1):
             require(len(set(model.getAdjacencies(*edge)[0])) == 2, "Bad edge incidence")
-        caps = [e for e in model.getEntities(2) if model.getBoundingBox(*e)[2] > 0.1]
+        k = "xyz".index(direction[-1])
+        def is_graph(face):
+            box = model.getBoundingBox(*face)
+            return box[k+3] < 4.9 if direction.startswith("-") else box[k] > 0.1
+
+        caps = [e for e in model.getEntities(2) if is_graph(e)]
         require(len(caps) == 1, "Expected one graph face")
         lo, hi = model.getParametrizationBounds(*caps[0])
         uv = [q for i in range(101) for j in range(101)
               for q in (lo[0]+(hi[0]-lo[0])*i/100, lo[1]+(hi[1]-lo[1])*j/100)]
         xyz = model.getValue(*caps[0], uv)
         require(len(xyz) == 30603, "Missing samples")
-        err = max(abs(z-x*y) for x,y,z in zip(xyz[0::3], xyz[1::3], xyz[2::3]))
+        samples = zip(xyz[0::3], xyz[1::3], xyz[2::3])
+        err = max(abs(z-x*y) for x, y, z in (local(p, direction) for p in samples))
         require(err <= float(bound), "Import residual exceeded bound")
         gmsh.option.setNumber("Mesh.MeshSizeMax", 0.14)
         model.mesh.generate(3)
@@ -125,7 +143,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", nargs="?", type=Path, default=Path(__file__).with_name("SCX-saddle-solid.step"))
     parser.add_argument("--gmsh", action="store_true", help="Also import the solid and mesh its volume")
+    parser.add_argument("--direction", choices=("x", "y", "z", "-x", "-y", "-z"), default="z")
     args = parser.parse_args()
-    bound, volume = verify(args.path)
+    bound, volume = verify(args.path, args.direction)
     if args.gmsh:
-        external(args.path, bound, volume)
+        external(args.path, bound, volume, args.direction)

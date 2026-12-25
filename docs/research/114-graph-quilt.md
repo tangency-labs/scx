@@ -2,6 +2,18 @@
 
 Prototype for #175 and #172, stacked on the axis-regularity work in #486.
 
+## Coordinate convention
+
+`height_sheet_along` takes a model-space box and a height axis. Read
+x, y, z below as local coordinates. For a height axis of X, Y or Z,
+`Axis::cyclic_to_last` gives YZX, ZXY or XYZ respectively. These are
+even permutations, so triangle winding and cross products retain their
+sense without a sign correction. No coordinate arithmetic is needed.
+The box of every regularity query, every point query, all mesh vertices
+and all surface control points use model coordinates. Brackets, the
+closure plane and the coefficients of the reference graph use the local
+frame. The default `height_sheet` selects Z.
+
 ## What the proof covers
 
 The domain is a closed, axis-aligned box. The field provider must satisfy
@@ -130,6 +142,23 @@ eight vertices, with two faces per edge. It reported 2.2500325994148 mm³.
 The maximum vertical residual over 10,201 graph samples was 0.000193735 mm
 rounded up. A volume mesh had 4,946 tetrahedra with positive Jacobians.
 Sampling and meshing are exchange checks only. Counts can vary with mesher.
+
+## Six solid orientations
+
+**Measured.** Repeated the exchange test with each coordinate as height,
+including a second field (5 − z) − xy with the closure plane at 5.
+Reflection reverses the material side, so every panel swaps its parameter
+directions. Each example passed the manifold contract before and after
+exchange and five signed probes after import. The rational checker
+recovered 2.25003316170639 mm³ for all three original directions and
+2.24996675219801 mm³ for the reflected directions, rounded. The fits are
+computed independently and bisection need not round symmetrically.
+
+Gmsh 5.0.0 found one volume and two faces per edge in each case, with
+positive tetrahedron Jacobians and maximum absolute graph residual below
+0.000196 mm across 61,206 samples. These numbers concern the six files.
+An asymmetric affine test separately checks the assignment of transverse
+coordinates, triangle winding, bracket containment and wall positions.
 
 ## Limits
 

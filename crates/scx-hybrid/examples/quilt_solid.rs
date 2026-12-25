@@ -1,14 +1,17 @@
 // Written for solidcorex. Apache-2.0.
-//! Export a field-defined saddle closed to z=0, checked before and after STEP.
+//! Export a field-defined saddle closed to a plane, checked before and after STEP.
 use scx_brep::{Document, op::PlainCx};
 use scx_field::{
     Aabb, Graph,
-    Node::{Mul, Sub, X, Y, Z},
+    Node::{Constant, Mul, Sub, X, Y, Z},
 };
 use scx_field_eval::Evaluator;
-use scx_field_mesh::sheet::height_sheet;
+use scx_field_mesh::sheet::height_sheet_along;
 use scx_hybrid::quilt::quilt;
-use scx_num::budget::{Budget, Stop};
+use scx_num::{
+    budget::{Budget, Stop},
+    vector3d::Axis,
+};
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use std::io::Write;
 
@@ -39,6 +42,8 @@ fn verify(body: &scx_brep::Brep, cx: &mut scx_brep::op::Cx<'_>) -> Result<(), St
 // Each wall is at least 0.5 away for these two probes.
 fn check_field(
     body: scx_brep::Brep,
+    axis: Axis,
+    reflected: bool,
     work: &mut Budget,
     stop: &Stop,
 ) -> Result<(), scx_field::Error> {
@@ -54,6 +59,8 @@ fn check_field(
         ([1.5, 1.5, 2.45], 0.084_040_428_022, 0.000_266),
         ([1.5, 1.5, 2.05], -0.086_578_862_961, 0.000_266),
     ] {
+        let [x, y, z] = p;
+        let p = axis.cyclic_from_last([x, y, if reflected { 5. - z } else { z }]);
         let d = plan.sample_with(p, work, stop)?;
         if !d.is_finite() || (d - expected).abs() > tolerance {
             return Err(scx_field::Error::Defect);
@@ -63,32 +70,49 @@ fn check_field(
     Ok(())
 }
 
-fn solid() -> Result<String, String> {
+fn solid(axis: Axis, reflected: bool) -> Result<String, String> {
     let mut work = Budget::new(10_000_000);
     let stop = Stop::new();
     let doc = Document::default();
     let mut plain = PlainCx::with_budget(10_000_000);
     let mut cx = plain.cx(&doc);
-    let graph = Graph {
-        nodes: vec![X, Y, Z, Mul(0, 1), Sub(2, 3)],
-        root: 4,
+    let [x, y, z] = axis.cyclic_to_last([X, Y, Z]);
+    // Reflect the entire solid about local height 2.5, including the floor.
+    let (graph, plane, coefficients) = if reflected {
+        (
+            Graph {
+                nodes: vec![x, y, z, Mul(0, 1), Constant(5.), Sub(4, 2), Sub(5, 3)],
+                root: 6,
+            },
+            5.,
+            [5., 0., 0., -1.],
+        )
+    } else {
+        (
+            Graph {
+                nodes: vec![x, y, z, Mul(0, 1), Sub(2, 3)],
+                root: 4,
+            },
+            0.,
+            [0., 0., 0., 1.],
+        )
     };
     let field = Evaluator::new(&graph, None).map_err(|e| format!("{e:?}"))?;
     let domain = Aabb {
-        min: [1., 1., 0.],
-        max: [2., 2., 5.],
+        min: axis.cyclic_from_last([1., 1., 0.]),
+        max: axis.cyclic_from_last([2., 2., 5.]),
     };
-    let sheet = height_sheet(&field, domain, 0.16, 16384, &mut work, &stop)
+    let sheet = height_sheet_along(&field, domain, axis, 0.16, 16384, &mut work, &stop)
         .map_err(|e| format!("{e:?}"))?;
     let result = quilt(&sheet, 0.8, &mut work, &stop).map_err(|e| format!("{e:?}"))?;
     let bound = result
-        .bilinear_error([0., 0., 0., 1.], &mut work, &stop)
+        .bilinear_error(coefficients, &mut work, &stop)
         .map_err(|e| format!("{e:?}"))?;
     if bound >= 0.000266 {
         return Err(format!("Saddle error bound too large {bound}"));
     }
     let panels = result
-        .panels_to(0., &mut work, &stop)
+        .panels_to(plane, &mut work, &stop)
         .map_err(|e| format!("{e:?}"))?;
     let mut sheets = Vec::new();
     for s in panels {
@@ -131,7 +155,8 @@ fn solid() -> Result<String, String> {
         ));
     }
     verify(&part.body, &mut cx)?;
-    check_field(part.body.clone(), &mut work, &stop).map_err(|e| format!("field {e:?}"))?;
+    check_field(part.body.clone(), axis, reflected, &mut work, &stop)
+        .map_err(|e| format!("field {e:?}"))?;
     println!(
         "{} source triangles, six NURBS faces, twelve edges, bound {bound} mm, {} bytes",
         sheet.mesh().triangles.len(),
@@ -142,12 +167,32 @@ fn solid() -> Result<String, String> {
 
 #[test]
 fn saddle_solid_round_trip() -> Result<(), String> {
-    solid().map(drop)
+    for axis in Axis::ALL {
+        for reflected in [false, true] {
+            solid(axis, reflected).map_err(|e| format!("{axis:?}, reflected={reflected}, {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 fn main() -> Result<(), String> {
-    let text = solid()?;
-    if let Some(path) = std::env::args_os().nth(1) {
+    let mut args = std::env::args_os().skip(1);
+    let path = args.next();
+    let direction = args.next().unwrap_or_else(|| "z".into());
+    let (axis, reflected) = match direction.to_str() {
+        Some("x") => (Axis::X, false),
+        Some("y") => (Axis::Y, false),
+        Some("z") => (Axis::Z, false),
+        Some("-x") => (Axis::X, true),
+        Some("-y") => (Axis::Y, true),
+        Some("-z") => (Axis::Z, true),
+        _ => return Err("Expected x, y, z, -x, -y or -z".into()),
+    };
+    if args.next().is_some() {
+        return Err("Usage: quilt_solid [path [direction]]".into());
+    }
+    let text = solid(axis, reflected)?;
+    if let Some(path) = path {
         let mut out = std::fs::File::create_new(path).map_err(|e| e.to_string())?;
         out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     }

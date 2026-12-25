@@ -6,13 +6,17 @@ mod panels;
 
 use scx_field::{Error, charge};
 use scx_field_mesh::sheet::Sheet;
-use scx_num::budget::{Budget, Stop};
+use scx_num::{
+    budget::{Budget, Stop},
+    vector3d::Axis,
+};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 
 /// A spline graph with a two-sided bound to the original zero set inside
 /// the sheet domain. Coordinates and the error are in millimetres.
 pub struct Quilt {
+    axis: Axis,
     surface: NurbsSurface<3>,
     bound: f64,
     upward: bool,
@@ -21,18 +25,26 @@ pub struct Quilt {
 }
 
 impl Quilt {
-    /// The U and V domains run from zero to the corresponding span count.
+    /// Height axis of the source sheet. The transverse order is given by
+    /// [`Axis::cyclic_to_last`].
+    #[must_use]
+    pub const fn height_axis(&self) -> Axis {
+        self.axis
+    }
+
+    /// Surface in model coordinates. The U and V domains run from zero to the corresponding span count.
     #[must_use]
     pub const fn surface(&self) -> &NurbsSurface<3> {
         &self.surface
     }
-    /// Upper bound on vertical separation over the entire XY rectangle.
+    /// Upper bound on height separation over the transverse rectangle.
     #[must_use]
     pub const fn bound(&self) -> f64 {
         self.bound
     }
-    /// Bound the maximum vertical separation from the supplied graph
-    /// z = a + bx + cy + dxy on the entire rectangle. This comparison
+    /// Bound the maximum height separation from the supplied graph
+    /// z = a + bx + cy + dxy in local coordinates [x,y,z] given by
+    /// [`Axis::cyclic_to_last`], over the full rectangle. This comparison
     /// does not establish that a given field represents that graph.
     ///
     /// The quilt has unit weights, x depends only on u and y only on v.
@@ -58,7 +70,7 @@ impl Quilt {
         let mut worst = 0_f64;
         for &point in self.surface.points().points() {
             charge(budget, stop, 1)?;
-            let [x, y, z] = point.map(Ivl::from);
+            let [x, y, z] = self.axis.cyclic_to_last(point).map(Ivl::from);
             let base = a.add_ulp(b.mul_ulp(x));
             let slope = c.add_ulp(d.mul_ulp(x));
             let residual = z.sub_ulp(base.add_ulp(slope.mul_ulp(y)));
@@ -109,7 +121,13 @@ pub fn quilt(
     }
     let [nx, ny] = sheet.shape();
     charge(budget, stop, (nx * ny) as u64)?;
-    let mut points = sheet.mesh().vertices.clone();
+    let axis = sheet.height_axis();
+    let mut points: Vec<_> = sheet
+        .mesh()
+        .vertices
+        .iter()
+        .map(|&p| axis.cyclic_to_last(p))
+        .collect();
     for stride in [1, ny] {
         for i in 0..nx {
             for j in 0..ny {
@@ -164,7 +182,7 @@ pub fn quilt(
         if keep(i, nx) {
             for (j, &p) in row.iter().enumerate() {
                 if keep(j, ny) {
-                    net_points.push(p);
+                    net_points.push(axis.cyclic_from_last(p));
                 }
             }
         }
@@ -174,6 +192,7 @@ pub fn quilt(
         NurbsSurface::new(knots(nx)?, knots(ny)?, net, None).map_err(|_| Error::Unknown)?;
     charge(budget, stop, 0)?;
     Ok(Quilt {
+        axis,
         surface,
         bound,
         upward: sheet.upward(),

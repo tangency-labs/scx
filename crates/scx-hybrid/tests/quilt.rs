@@ -225,3 +225,107 @@ fn close_both_material_directions_only_with_separation() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn principal_graphs_keep_model_coordinates_winding_and_work() -> Result<(), Error> {
+    use scx_field_mesh::sheet::height_sheet_along;
+    use scx_num::vector3d::{Axis, Vec3};
+    // h = u + v/2, u in [1,2], v in [4,6]. Specify all coordinates
+    // independently of the permutation routines used by the implementation.
+    let mut previous = None;
+    for (axis, [u, v, h], min, max, [i, j, k]) in [
+        (Axis::X, [Y, Z, X], [0., 1., 4.], [8., 2., 6.], [1, 2, 0]),
+        (Axis::Y, [Z, X, Y], [4., 0., 1.], [6., 8., 2.], [2, 0, 1]),
+        (Axis::Z, [X, Y, Z], [1., 4., 0.], [2., 6., 8.], [0, 1, 2]),
+    ] {
+        for up in [false, true] {
+            let field = graph(vec![
+                u,
+                v,
+                h,
+                Constant(0.5),
+                Mul(1, 3),
+                Add(0, 4),
+                if up { Sub(2, 5) } else { Sub(5, 2) },
+            ])?;
+            let domain = Aabb { min, max };
+            let stop = Stop::new();
+            let sample = |along, budget: &mut Budget| {
+                height_sheet_along(&field, domain, along, 0.3, 256, budget, &stop)
+            };
+            let mut budget = Budget::unlimited();
+            let sheet = sample(axis, &mut budget)?;
+            assert_eq!(sheet.height_axis(), axis);
+            assert_eq!(sheet.upward(), up);
+            let spent = budget.used();
+            assert!(sample(axis, &mut Budget::new(spent)).is_ok());
+            assert!(matches!(
+                sample(axis, &mut Budget::new(spent - 1)),
+                Err(Error::Limit)
+            ));
+            assert!(matches!(
+                sample(Axis::ALL[i], &mut Budget::unlimited()),
+                Err(Error::Unknown)
+            ));
+            let mesh = sheet.mesh();
+            for (p, b) in mesh.vertices.iter().zip(sheet.brackets()) {
+                let exact = p[i] + 0.5 * p[j];
+                assert!(b.lo <= exact && exact <= b.hi);
+                assert_eq!(p[k], b.lo.midpoint(b.hi));
+            }
+            let mut g = [0.; 3];
+            g[i] = -1.;
+            g[j] = -0.5;
+            g[k] = 1.;
+            let gradient = Vec3::from(g);
+            for tri in &mesh.triangles {
+                let [a, b, c] = tri.map(|n| Vec3::from(mesh.vertices[n as usize]));
+                let dot = (b - a).cross(c - a).dot(gradient);
+                assert!(if up { dot > 0. } else { dot < 0. });
+            }
+            let q = quilt(&sheet, 1.5, &mut budget, &stop)?;
+            assert_eq!(q.height_axis(), axis);
+            let error = q.bilinear_error([0., 1., 0.5, 0.], &mut budget, &stop)?;
+            assert!(error < 0.001);
+            assert!(q.bilinear_error([0., 0.5, 1., 0.], &mut budget, &stop)? > 1.);
+            let p = q
+                .surface()
+                .point([0., 0.], [Above; 2])
+                .map_err(|_| Error::Unknown)?;
+            assert_eq!([p[i], p[j]], [1., 4.]);
+            assert!((p[k] - 3.).abs() <= error);
+            let plane = if up { 0. } else { 8. };
+            let panels = q.panels_to(plane, &mut budget, &stop)?;
+            check_seams(&panels);
+            for (face, dimension, value) in [
+                (1, k, plane),
+                (2, i, 1.),
+                (3, i, 2.),
+                (4, j, 4.),
+                (5, j, 6.),
+            ] {
+                assert!(
+                    panels[face]
+                        .points()
+                        .points()
+                        .iter()
+                        .all(|p| p[dimension] == value)
+                );
+            }
+            let results = (
+                spent,
+                budget.used(),
+                sheet.shape(),
+                sheet.bound(),
+                q.bound(),
+                error,
+            );
+            if let Some(prior) = previous.replace(results) {
+                assert_eq!(prior, results);
+            }
+            stop.set();
+            assert!(matches!(sample(axis, &mut budget), Err(Error::Cancelled)));
+        }
+    }
+    Ok(())
+}

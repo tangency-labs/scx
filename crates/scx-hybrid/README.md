@@ -121,7 +121,10 @@ The prototype field arrays remain available for packed evaluation.
 ## Field to NURBS prototype
 
 Use `scx_field_mesh::sheet::height_sheet` for a certified height graph over
-an XY rectangle. Pass the returned sheet to `scx_hybrid::quilt::quilt`
+an XY rectangle. Use `height_sheet_along` for a choice of height axis.
+The transverse coordinates are YZ for X, ZX for Y and XY for Z.
+The input box and output geometry stay in model coordinates. Pass the
+returned sheet to `scx_hybrid::quilt::quilt`
 with a separate vertical error allowance. Both stages use the caller's
 budget and stop token. The result is an open, C1 biquadratic surface.
 Read [the proof and limits](../../docs/research/114-graph-quilt.md).
@@ -136,3 +139,7 @@ to build the saddle over z = 0, reopen the STEP solid and query it as a
 signed-distance field. Check the exported coefficients and volume with
 `python crates/scx-hybrid/examples/verify_solid.py saddle-solid.step`.
 Add `--gmsh` to check the imported topology and mesh independently.
+The example accepts `x`, `y`, `z` or their negatives after the file path.
+A negative direction reflects the field and closure plane about height 2.5.
+For example, use `quilt_solid -- reflected.step -y` with Cargo and
+`verify_solid.py reflected.step --direction=-y --gmsh` with Python.
