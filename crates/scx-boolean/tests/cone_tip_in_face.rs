@@ -416,6 +416,51 @@ fn an_ellipse_beside_the_axis_is_refused_whichever_way_the_cone_leans() {
     }
 }
 
+/// The slope, the lean, the way the cone leans from its seam and the depth of tips whose ellipse
+/// passes the cone's axis 5.0e-6 to 9e-6 off.
+const LEANING: [(f64, f64, f64, f64); 7] = [
+    (0.766_391_317_110_994_8, 0.5, -0.5 * PI, 1.005e-5),
+    (0.4, 0.9, 0.0, 1.198_801_707_760_320_5e-5),
+    (0.25, 1.1, 0.0, 1.387_667_908_250_647_6e-5),
+    (
+        0.25,
+        1.1,
+        0.441_786_466_911_064_66,
+        1.387_667_908_250_647_6e-5,
+    ),
+    (0.25, 0.8, PI, 1.977_419_614_137_139e-5),
+    (0.1, 1.3, 0.5 * PI, 3e-5),
+    (0.4, 0.9, PI, 1.7e-5),
+];
+
+/// A leaning cone cut so near its apex that the ellipse passes the axis at about the resolution
+/// is cut there, though every edge is long enough for it. Two readings refused it with a defect:
+/// the ellipse's end on the seam, within twice the resolution of the apex, was taken for an end at
+/// the pole, where `u` may not turn (`Build`, the first two); and the seam and the ellipse for a
+/// touch, by the ellipse's curvature alone (`Trace` or `pcurve_loop_winds`, the rest). The met tip
+/// is a third of the ellipse times the depth.
+#[test]
+fn a_leaning_cones_tip_is_cut_where_its_ellipse_passes_just_off_the_axis() {
+    let mut failures = Vec::new();
+    for (k, lean, to, d) in LEANING {
+        let pair = tall_tip_and_block(0.2 * k, 0.2, d, (lean, to));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            match cut_or_refused(&pair, 0.2, d, proofs) {
+                Ok(true) => {}
+                got => failures.push(format!("{k} {lean} {to} {d:e} {proofs:?}: {got:?}")),
+            }
+        }
+        let (sin, cos) = fmath::sin_cos(lean);
+        let e = cos * cos - k * k * sin * sin;
+        let want = PI * k * k * d * d * d / (3.0 * e * e.sqrt());
+        match run(&pair[0], &pair[1], BooleanOp::Intersect) {
+            Ok(([2, 2, 1, 2], v, f)) if f.is_empty() && (v / want - 1.0).abs() <= 1e-6 => {}
+            got => failures.push(format!("{k} {lean} {to} {d:e}: {got:?}, want {want:e}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The block bored through where the tip is: the two are apart, whichever is first, and the
 /// tip's size says nothing. The cone's seam runs by its apex, so the plane's hole is asked too.
 #[test]

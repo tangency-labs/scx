@@ -171112,3 +171112,19 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - A box whose back edge runs 2e-6 to 9.9e-6 inside the foot of a twisted leg, and past both ends of it, crosses the block's slanting edge within 1e-4 of the corner that edge parts from the foot at. The subtraction was refused (`Defect(Piece)`).
 - The merge of PF8764 (aa03359d7e: a crossing beside a corner two bodies share is that corner) cures it: the test is refused on the merge before it (5607a1240e), and builds the right volume on it. No code was added for this row.
 - Tests: scx-make `boolean_a_hair_apart::a_box_a_hair_inside_a_twisted_legs_foot_takes_the_wedge`, both modes, against the integral of the leg's section over its height; scx-boolean `pf983::the_wall_and_ledge_pairs_are_cut_alike_with_their_arcs_as_nets`.
+
+
+## PF9275 and PF9224 as built (2026-12-25): a leaning cone's tip a hair past a face
+
+- **What failed.** A plane cuts a leaning cone 1.0e-5 to 3.8e-5 from its apex in an ellipse that passes the axis 5e-6 to 1.05e-5 off. The section, its
+  edge and its pcurve are all longer and wider than the resolution (nearer cases are refused up front, PF8957); two later readings were wrong.
+- **An end beside the pole (`Build`).** `pole_check` read a use's end within twice the resolution (the use's bound and its edge's reach) of the apex as an end at
+  the pole, where `u` may not turn, and called the ellipse a dog-leg. A use that goes a whole turn round the pole and is proved to stay farther
+  than the resolution from it (`pole_pass`) now is none, as a parallel already was (PF7797). The pin's `within_a_pole` holds every use to the tolerance
+  alone; here a piece of a curve whose vertex is on the pole may stand up to twice the resolution off it, so a piece keeps the old rule.
+- **The turn at the vertex (`Trace`, `pcurve_loop_winds`).** `lens_touch` reads two curves as a touch where their curvatures have them meet again within the
+  resolution, and orders them by curvature. For a seam and an ellipse of about that radius the second meeting is on the cone's far side, where the seam
+  is not. A line meets a conic's plane once, so a line that passes the plane at the vertex and runs on past the resolution has no such lens
+  (`crosses_once`), and the directions order the two. On curved faces only: near a plane face a conic in another plane (a ball's seam along a wall,
+  PF8331) does meet the line again as the face sees them.
+- **Not touched.** The Full check stays undecided (`LoopsCross`) on some such bodies, right by volume. Pin: right in none (docs/12, `leaning-cone-tip-a-hair-past-a-face`).

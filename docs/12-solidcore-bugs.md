@@ -209,6 +209,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`near-tangent-line-cone-crossing-error`](#near-tangent-line-cone-crossing-error): a line that crosses a cone twice, very close together, is reported as an error.
 - [`oblique-section-drops-to-constant-height`](#oblique-section-drops-to-constant-height): an oblique section of a cylinder can be projected onto it as a flat circle.
 - [`plane-cone-touch-off-the-cone`](#plane-cone-touch-off-the-cone): a plane section near a cone's apex reports a touch point that is not on the cone.
+- [`leaning-cone-tip-a-hair-past-a-face`](#leaning-cone-tip-a-hair-past-a-face): a leaning cone whose tip stands a hair past a block's face keeps the tip, loses material or fails.
 - [`coaxial-surfaces-misclassified`](#coaxial-surfaces-misclassified): coaxial surfaces that touch are called crossing, or coincident where they only overlap.
 - [`boundary-range-ratio-drops-shared-edge`](#boundary-range-ratio-drops-shared-edge): a side two NURBS patches share exactly is dropped from their intersection, leaving one touch point.
 - [`flat-contact-misread`](#flat-contact-misread): a NURBS patch touching a plane to fourth order is answered with nothing, or a line of such contact with two touch points.
@@ -8973,3 +8974,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): 9063.464519, valid, 0.307429 more. It rounds the edge that is left, y 4..50, and the tip x 51.6..53, y 0..4 keeps its sharp foot, a step at y 4. Also 2 thick with 6 and 8 moved -1.6 (0.018015), 4 thick with 1 and 5 moved -3.2 and -1.2 (1.464115, 0.001067), and the inside wall of the last moved out by 1.2, past the relief from the other side (-0.005366).
 - scx gives the same bodies. Whether a user wants the tip rounded is open: the edge it would lie on is gone.
 - Row: none yet. Evidence: the size table of PF9490 (docs/research/88).
+### `leaning-cone-tip-a-hair-past-a-face`
+
+**A leaning cone whose tip stands a hair past a block's face keeps its tip with nothing said, is answered with the wrong pieces, or fails.**
+- Input: a cone 0.2 high, its apex 1.0e-5 to 3.8e-5 past the face of a 2 x 2 x 1 block, leaning 0.5 to 1.3 rad about the apex, so that the ellipse the face cuts passes the axis 5e-6 to 1.05e-5 off (a few to 1.54e-5); cut, met and joined, 428 settings.
+- Truth: the face cuts the tip off along an ellipse whose points are all farther than the resolution from the apex. The tip is a third of the ellipse's area times the depth, `pi k^2 d^3 / (3 (cos^2 L - k^2 sin^2 L)^(3/2))` for slope `k`, depth `d` and lean `L`.
+- solidcore (pin d917cbe37f, the application's fixes on, run): no setting has all four of cone less block, block less cone, common and union right. Cone less block is the whole cone, valid, in 191; block less cone comes back as the cone in 126; the union is refused `UnionLostMaterial` in 156; 72 settings are `Status(1001)` throughout. With the tip 1e-3 past the face it is right.
+- scx (PF9275, PF9224): right in all 428, the tip to 5e-11 of its volume; the Full check leaves 46 undecided (`LoopsCross`), the ellipse there within twice the resolution of the seam for much of its length.
+- Row: PF9275, PF9224. Evidence: `crates/scx-boolean/tests/cone_tip_in_face.rs` `a_leaning_cones_tip_is_cut_where_its_ellipse_passes_just_off_the_axis`. Seen: pin d917cbe37f.
