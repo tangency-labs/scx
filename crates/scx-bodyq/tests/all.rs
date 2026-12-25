@@ -35,6 +35,7 @@ mod face_outline;
 mod face_reads;
 mod face_surface;
 mod face_uv;
+mod first_contact;
 mod flush_contact;
 mod interiors;
 mod iso_line;

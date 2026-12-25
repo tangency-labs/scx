@@ -107,6 +107,10 @@ mod trim;
 
 pub use probe::{CurveGap, CurveWitness, curve_contact};
 
+// a search of its own, over a whole motion
+mod first;
+pub use first::{FirstContact, Passing, Travel, first_contact};
+
 /// The points spread over a NURBS edge's interval whose nearest starts the witness's Newton
 /// onto the edge when no piece of it gives a start ([`onto_edge`]).
 const EDGE_STARTS: usize = 8;
