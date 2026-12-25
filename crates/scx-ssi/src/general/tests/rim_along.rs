@@ -221,3 +221,39 @@ fn walls_that_share_a_rim_meet_on_all_of_it() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Row PF5973: a face that runs on past its net's seam has a window past the net's own domain. The
+/// net has no line at such a window's side, so the sides were left undecided and two walls that
+/// meet along a rim were refused. The whole cylinder's net, with its period, over windows across
+/// its seam and a turn past it, meets the cone on all of the circle they share.
+#[test]
+fn a_wall_past_its_net_s_seam_meets_on_all_of_the_rim() {
+    use scx_nurbs_surface::ParamAxis;
+    const HALF: [f64; 2] = [0.1, 0.6];
+    let res = Resolution::DEFAULT;
+    let cone = wall(Some(-0.2), 0.0, HALF, 5.0);
+    let (whole, _) = wall(None, 0.0, [0.0, 1.0], 5.0);
+    let Surface::Nurbs(net) = &whole else {
+        unreachable!()
+    };
+    let net = net.as_ref().clone().with_period(ParamAxis::U).unwrap();
+    let net = Surface::Nurbs(Arc::new(net));
+    let chord = 2.0 * TAU / f64::from(CHORDS);
+    for u in [[-0.1, 0.45], [0.3, 1.2], [1.05, 1.55]] {
+        let e = Extent2d::from_bounds(u[0] * R * TAU, 0.0, u[1] * R * TAU, 5.0).unwrap();
+        let want = shared(u.map(angle), HALF.map(angle));
+        let slack = want * chord * chord / 24.0 + 4.0 * res.zone().mm();
+        for (s, o) in [
+            ((&net, &e), (&cone.0, &cone.1)),
+            ((&cone.0, &cone.1), (&net, &e)),
+        ] {
+            let (t, owed) = met(true, s, o).unwrap_or_else(|e| panic!("over {u:?}: {e:?}"));
+            let (got, off) = measured(&t);
+            assert!(
+                (got - want).abs() <= slack && off <= res.zone().mm(),
+                "over {u:?}: {got} of {want}, {off:e} off the circle"
+            );
+            assert_eq!(owed, Some(Owed::FittedForm), "over {u:?}");
+        }
+    }
+}

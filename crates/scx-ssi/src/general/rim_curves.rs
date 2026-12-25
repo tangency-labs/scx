@@ -366,7 +366,7 @@ enum Found {
 }
 
 impl Sides {
-    /// The closed forms' images of `s` over `e`, with the sides not searched yet.
+    /// The images of `s` over `e` ([`image`]), with the sides not searched yet.
     fn imaged([a, b]: [&Surface; 2], [ae, be]: [&Extent2d; 2]) -> Self {
         Self {
             images: [(a, ae), (b, be)].map(|(s, e)| image(s, e)),
@@ -554,10 +554,25 @@ pub(super) fn rim_stretch(
 /// ([`Surface::to_nurbs`]), with a bound of the distance between the image's point and the
 /// surface's at every uv of `e` (the largest `delta` of [`Net::of`] over the image's spans);
 /// `None` for a NURBS or procedural surface, and where either cannot be had.
+///
+/// A net with a period over an `e` past its own domain, the box of a face that runs on past the
+/// net's seam, has an image too: the net itself has no line at a side there, nor one along a side
+/// that crosses the seam, and the pair would be left undecided for it (row `PF5973`). The bound
+/// is then the shift's rounding, and the net's gap at its ends for each direction, where the
+/// image is one line for the two.
+// perf: a net's image only where `e` is past its domain.
 fn image(s: &Surface, e: &Extent2d) -> Option<(Surface, f64)> {
-    if matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
-        return None;
-    }
+    let ends = match s {
+        Surface::Procedural(_) => return None,
+        Surface::Nurbs(n) => {
+            if e.is_contained_by(&n.domain(), 0.0) {
+                return None;
+            }
+            let gap = |axis| n.period(axis).map_or(Some(0.0), |_| n.cut_gap(axis));
+            up(gap(ParamAxis::U)? + gap(ParamAxis::V)?)
+        }
+        _ => 0.0,
+    };
     let n = s.to_nurbs(e).ok()?;
     let cuts = |axis: ParamAxis| {
         let mut k: Vec<f64> = n.knots(axis).to_vec();
@@ -574,6 +589,9 @@ fn image(s: &Surface, e: &Extent2d) -> Option<(Surface, f64)> {
             let span = Extent2d::from_bounds(u0, v0, u1, v1)?;
             delta = delta.max(Net::of(s, &span)?.delta);
         }
+    }
+    if ends > 0.0 {
+        delta = up(delta + ends);
     }
     Some((Surface::Nurbs(Arc::new(n)), delta))
 }
