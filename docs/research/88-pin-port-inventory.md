@@ -170844,3 +170844,17 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
   ask, and on the filled part each ask keeps its size, section, setbacks, turn rules and corner
   styles (`round_into_wall::carried`). Asks alike are one there; an edge that two sizes would share
   is refused by name. The older routes past an opening still ask for one size.
+- *An added edge by the picks that reach it.* An edge nobody picked that the blend runs on along in a
+  filled opening went to the first ask whose walk saw it, and there to that ask's last pick, whose
+  setback or turn rule it then took. `past_opening/shares.rs` now walks from each found edge apart,
+  stops at the others, and reads every claim before it gives an edge away: it goes with each pick
+  that reaches it, and is refused by name where they do not ask one size, setback and turn rule of it.
+  No body is known that gets there with two picks; the tests are of the assignment itself.
+- *What is asked along one of two pieces.* Two pieces picked across one bore are one edge on the
+  filled part, which ends at the corners of both. A setback or a turn rule asked along the whole of
+  one was carried to that edge and so to the other piece's corner too (rounds of 2 between two inner
+  corners, a mitre along one piece: 120.693377 taken for 120.528785, silently). It is now asked at the
+  piece's own ends (`at_own_ends`). Main refuses the same calls on a plain block.
+- Two neighbouring pieces across one bore in different sizes: measured at one body only (a bore of
+  0.602 leaning 45 degrees, chamfers 2 and 1.5: refused, though each builds alone). Row PF9754 holds
+  the rest.

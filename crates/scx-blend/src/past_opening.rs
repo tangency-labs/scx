@@ -38,8 +38,6 @@
 //! pin-shape: the pin marks the made faces with an attribute carried through the last cut;
 //! here they are followed through the composed [`Changes`].
 
-use std::collections::BTreeMap;
-
 use scx_bodyq::{PointClass, classify_point_under, closest_to_point, face_contains, tight_box};
 use scx_boolean::{BooleanOp, NoItems, Tool, boolean, split};
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, settle};
@@ -72,6 +70,7 @@ use crate::{Bend, BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size};
 pub(crate) mod lone_piece;
 pub(crate) mod past_bevel;
 pub(crate) mod past_face;
+mod shares;
 
 /// How far the column reaches past the floor below and the end face above, and the support
 /// solids past the column, in radii of the round (the pin's `MARGIN`).
@@ -3143,64 +3142,14 @@ fn built(
             }
         }
     }
-    // the asks on the filled part, those alike as one, and which of them each pick is of
+    // the asks on the filled part, those alike as one, and the edges each runs on along there
     let groups = joined_asks(asks);
-    let group_of: BTreeMap<EdgeId, usize> = groups
-        .iter()
-        .enumerate()
-        .flat_map(|(g, a)| a.edges.iter().map(move |e| (*e, g)))
-        .collect();
-    let mut on: Vec<Vec<EdgeId>> = vec![Vec::new(); groups.len()];
-    let mut taken_by: BTreeMap<EdgeId, usize> = BTreeMap::new();
-    for (e, pick) in &found_by {
-        let Some(&g) = group_of.get(pick) else {
-            return Ok(None);
-        };
-        match taken_by.insert(*e, g) {
-            None => on.get_mut(g).into_iter().for_each(|on| on.push(*e)),
-            Some(other) if other == g => {}
-            // one edge there takes one size
-            Some(_) => return Ok(None),
-        }
-    }
-    let angles = scx_bodyq::ChainAngles {
-        join: TURN_OVER_ANGLE,
-        smooth: TURN_OVER_ANGLE,
-        stop_where_creases_close: false,
+    let Some(run_on) = shares::run_on(&filled, &groups, opts, &found_by, &columns, m, cx)? else {
+        return Ok(None);
     };
-    // each edge run on along, with a pick of the ask it goes with
-    let mut run_on: Vec<(EdgeId, EdgeId)> = Vec::new();
-    for (g, on) in groups.iter().zip(&on) {
-        let (Some(&pick), Some(_)) = (g.edges.last(), constant(&g.size)) else {
-            continue;
-        };
-        let read_from = m.budget.used();
-        let chain = scx_bodyq::tangent_edge_chain(&filled, on, &[], angles, &mut m.budget, cx.stop);
-        cx.scratch
-            .note_charged(m.budget.used().saturating_sub(read_from));
-        let chain = match chain {
-            Ok(c) => c.edges,
-            Err(e) => return m.failed(e.kind(), || crate::insert::OverOpeningWhy::Bodyq(e), cx),
-        };
-        for e in chain {
-            if at.contains(&e) {
-                continue;
-            }
-            let Some(mid) = edge_middle(&filled, e) else {
-                continue;
-            };
-            let mut inside = false;
-            for col in &columns {
-                if matches!(m.class(col, mid, cx)?, Some(PointClass::In(r)) if r != RegionId::OUTSIDE)
-                {
-                    inside = true;
-                    break;
-                }
-            }
-            if inside {
-                at.push(e);
-                run_on.push((e, pick));
-            }
+    for (e, _) in &run_on {
+        if !at.contains(e) {
+            at.push(*e);
         }
     }
     // the pieces of one edge an opening parts are one edge on the filled part: a piece nobody
@@ -3244,6 +3193,7 @@ fn built(
                 found.push(found_by.iter().chain(&run_on).filter_map(of).collect());
             }
         }
+        let opts = &shares::at_own_ends(body, &filled, opts, &found_by, zone);
         let Some(on) = carried(body, &filled, &before, &groups, opts, &each, &found, zone) else {
             return Ok(None);
         };
@@ -3785,7 +3735,7 @@ mod tests {
     }
 
     /// Runs `f` under a fresh operation context (Sample).
-    fn in_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    pub(super) fn in_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
         let doc = Document::default();
         let settings = Settings::new().with_proofs(Proofs::Sample);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());

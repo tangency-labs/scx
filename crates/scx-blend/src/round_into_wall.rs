@@ -2653,7 +2653,7 @@ fn picks(asks: &[BlendAsk]) -> Option<Vec<Pick>> {
 }
 
 /// The vertex of `body` at `p`, within `tol`: the nearest.
-fn vertex_near(body: &Brep, p: Point3, tol: f64) -> Option<VertexId> {
+pub(crate) fn vertex_near(body: &Brep, p: Point3, tol: f64) -> Option<VertexId> {
     body.vertices()
         .map(|v| (v.id(), (v.point() - p).length()))
         .filter(|&(_, d)| d <= tol)

@@ -539,6 +539,93 @@ fn a_setback_elsewhere_does_not_change_the_end() {
     }
 }
 
+/// Two pieces across one bore, between two inner corners, are one edge while the bore is filled. A
+/// setback or a turn rule asked along one of them holds at that piece's corner only: it changes
+/// the call by what it changes the piece alone.
+#[test]
+fn what_is_asked_along_one_piece_stays_off_the_other_pieces_corner() {
+    let q = core::f64::consts::FRAC_1_SQRT_2;
+    let back = crate::sc::cylinder([20.0, 38.0, 28.0], [0.0, -q, -q], BORE, 70.0);
+    let arm = |x| block([x, -20.0, 0.0], [20.0, 50.0, 20.0]);
+    let part = union(&union(&plain(), &arm(-20.0)), &arm(60.0));
+    let body = cut(&cut(&part, &opening(45.0, 0.0, 0.3, 0.0)), &back);
+    let e = |p| edge_at(&body, p);
+    // each piece with the edge of the arm it meets
+    let sides = [
+        [e(LEFT), e([0.0, -10.0, 20.0])],
+        [e(RIGHT), e([60.0, -10.0, 20.0])],
+    ];
+    let lone = e([-0.43, 30.0, 20.0]);
+    let plain = BlendOptions::default();
+    let back = |edge, d| scx_blend::SetBack {
+        edge,
+        vertex: None,
+        distance: mm(d),
+    };
+    let turn = |edge, turn| scx_blend::EdgeTurn {
+        edge,
+        vertex: None,
+        group: 1,
+        turn,
+    };
+    let [l, r] = sides.map(|s| s[0]);
+    let (mitre, swept) = (scx_blend::TurnChoice::Mitre, scx_blend::TurnChoice::Swept);
+    for proofs in MODES {
+        let took = |edges: Vec<EdgeId>, opts: &BlendOptions| {
+            vol(&body) - vol(&asked(&body, &[round_ask(edges, 2.0)], opts, proofs))
+        };
+        let all: Vec<EdgeId> = sides.concat().into_iter().chain([lone]).collect();
+        let whole = took(all.clone(), &plain);
+        for (setbacks, edge_turns) in [
+            (vec![back(l, 5.0)], vec![]),
+            (vec![back(r, 4.0)], vec![]),
+            (vec![back(l, 5.0), back(r, 6.0)], vec![]),
+            (vec![], vec![turn(l, mitre)]),
+            (vec![], vec![turn(l, mitre), turn(r, swept)]),
+        ] {
+            let case = format!("{proofs:?} {setbacks:?} {edge_turns:?}");
+            let mut truth = whole;
+            for side in &sides {
+                let own = BlendOptions {
+                    setbacks: setbacks
+                        .iter()
+                        .copied()
+                        .filter(|s| s.edge == side[0])
+                        .collect(),
+                    edge_turns: edge_turns
+                        .iter()
+                        .copied()
+                        .filter(|t| t.edge == side[0])
+                        .collect(),
+                    ..BlendOptions::default()
+                };
+                truth += took(side.to_vec(), &own) - took(side.to_vec(), &plain);
+            }
+            assert!((truth - whole).abs() > 0.1, "{case} changes nothing");
+            let mut opts = BlendOptions {
+                setbacks,
+                edge_turns,
+                ..BlendOptions::default()
+            };
+            for turned in 0..4 {
+                let mut edges = all.clone();
+                if turned & 1 == 1 {
+                    edges.reverse();
+                }
+                if turned == 2 {
+                    opts.setbacks.reverse();
+                    opts.edge_turns.reverse();
+                }
+                let got = took(edges, &opts);
+                assert!(
+                    (got - truth).abs() < 3e-6,
+                    "{case}: {got}, not {truth} ({whole} with nothing asked)"
+                );
+            }
+        }
+    }
+}
+
 /// A bar of radius 5 lying across the foot, its axis 2 under the edge: the edge runs into a hump
 /// of material there, not into an opening, and the ordinary blend answers. Each line of it ends
 /// on the bar, and over the bar's top runs to the middle: the integral over the section of
