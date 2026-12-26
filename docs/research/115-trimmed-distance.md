@@ -38,9 +38,22 @@ The point and first derivatives come from `Surface::jet1_over`.
 `Face::cell_sides` shares trim enclosures within the query.
 
 For a clamped nonperiodic spline the initial cells are all nonempty knot
-span pairs. The trim cover must fit the domain. The proof refuses internal
-knot multiplicity at least the degree, since a crease may minimise distance
-without either one-sided derivative vanishing. The degree limit is three.
+span pairs. The trim cover must fit the domain. Degrees through seven in
+each direction fit the stack tables for interval partials. Reject a copy
+carrying a different surface's formula, and internal multiplicity above
+the degree. A knot of multiplicity equal to the degree keeps the surface
+continuous but may give a crease.
+
+At a retained local minimum on such a knot the one-sided derivatives of
+squared distance in that direction must satisfy D₋ ≤ 0 ≤ D₊. Consequently
+their hull must contain zero even if neither derivative vanishes. This
+applies independently along the two axes at a crossing. To include both
+sides, extend each cell endpoint on a crease one representable number
+across the knot **for the jet alone**. The knot then lies strictly inside
+the jet box, so the enclosure visits both spans. No further knot can lie
+strictly between the endpoint and that neighbour. Test the trim on the
+original cell. Each jet piece costs ⌈((p + 1)(q + 1))² / 256⌉ units, the
+Bernstein pair count in multiples of a bicubic piece, rounded up.
 For a sphere the initial cell is the face's UV cover in a bounded longitude
 window. On a coordinate axis through the centre the only possible interior
 minimum is the nearer pole. Strict exclusion of that latitude by the cover
@@ -257,3 +270,48 @@ ellipse, an oblique wall and planar caps. At (7/4, 0, 1) the rim is
 1/4 mm away. The nearer wall gives signed distance −√2/8 mm. This
 case needs the stationary check when inversion lands near the trim.
 The examples still assume a correct nearest point on each rim edge.
+
+## Full knot multiplicity and higher degrees
+
+The test in `scx-hybrid/tests/rational.rs` changes the two caps of the
+rational saddle to degree one in u, with a knot at 1/2. It reuses the
+nets, weights and perimeter. The signed distance at (1.5, 1.03125, 1.25)
+is still exactly −1/32 mm. The body-query tests also cover a V-shaped
+crease, a crossing of two rational creases and a degree (7, 2) peak, each
+with and without a hole over the closest point.
+
+A separate experiment compared signed queries against 41ae8df60. For
+four more saddle variants take degree (p, 2), m equal clamped spans in u
+with internal multiplicity p, and one span in v. In both caps use rows
+i = 0…mp and columns j = 0…2. Set x = 1 + i/(mp), y = 1 + j/2 and z = xy
+on top, xy − 3/4 below. The weight is 1.5 at (⌊mp/2⌋, 1) and 1 elsewhere.
+The other STEP entities are unchanged.
+
+For each STEP solid take 128 Halton triples (bases 2, 3, 5 from index 1),
+centre each coordinate by subtracting 1/2 and map to two sets of queries.
+Use the solid's field box expanded about its centre by a factor of 1.2.
+Also offset one `span_points` anchor by the centred triple times 0.002
+of the longest original box side. Pick the zero-based anchor by the
+floor of the same index's base-7 value times the number of anchors.
+Allow 50 million units per query. Both runs used the same coordinates.
+
+| Input | Answered before / 256 | Answered after / 256 | Work before | Work after |
+| --- | ---: | ---: | ---: | ---: |
+| Degree one test | 177 | 256 | 117035 | 134693 |
+| p = 2, m = 2 | 182 | 256 | 120687 | 141467 |
+| p = 4, m = 1 | 182 | 256 | 133899 | 163953 |
+| p = 7, m = 1 | 182 | 256 | 151411 | 193479 |
+| p = 7, m = 2 | 182 | 256 | 153711 | 195233 |
+| AP203 moon_buggy | 148 | 166 | 418112 | 454161 |
+| AP203 bull | 237 | 237 | 48159 | 48159 |
+| AP203 filler | 160 | 160 | 143098 | 143098 |
+| AP203 piston | 140 | 140 | 182965 | 182965 |
+
+The last four inputs are from the [STEP Tools AP203 samples](https://www.steptools.com/docs/stpfiles/ap203/index.html),
+each named file with extension `.stp`. These counts apply to this branch's
+reader and acceptance checks. Every previous answer was unchanged. For
+the added answers a separate import with CadQuery 2.6.1 and OCP 7.8.1.1
+used the minimum over the faces for magnitude and solid classification
+for sign. All signs agreed. The largest signed-distance difference was
+below 3.80e−15 mm for the 375 saddle additions and 5.96e−13 mm for the
+18 AP203 additions. These samples give no general accuracy guarantee.

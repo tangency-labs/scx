@@ -26,12 +26,13 @@ const MAX_DEPTH: usize = 16;
 /// strictly farther than `through` from `p`. A true answer leaves the trim
 /// edges to be checked separately. A false answer is inconclusive.
 ///
-/// This checks spheres and clamped nonperiodic C1 splines through degree
-/// three. Apart from the axial sphere shortcut, each closed cell must
-/// lie outside the trim, be too far away or exclude a zero of at least
-/// one first partial of squared distance.
+/// This checks spheres and clamped nonperiodic continuous splines through
+/// degree seven. Apart from the axial sphere shortcut, each closed cell
+/// must lie outside the trim, be too far away or exclude zero from the
+/// range of at least one first partial of squared distance. On a knot
+/// crease this range includes the one-sided slopes from both sides.
 /// Subdivision stops after 16 levels or 8192 cells. Unsupported surfaces,
-/// creases, missing bounds and unresolved cells return false.
+/// discontinuous knots, missing bounds and unresolved cells return false.
 ///
 /// # Errors
 ///
@@ -73,6 +74,8 @@ pub fn excludes_interior_minimum(
         limit,
         uses,
         left: MAX_CELLS,
+        creases: [Vec::new(), Vec::new()],
+        piece_work: 1,
         budget,
         stop,
     };
@@ -85,30 +88,47 @@ pub fn excludes_interior_minimum(
             Ok(missing_pole(s, p, cover) || visit.check(cover, 0)?)
         }
         Surface::Nurbs(n) => {
-            if !cover.is_contained_by(&n.domain(), 0.) {
+            // Copies from periodic charts may carry their parent's
+            // formula. Rounded knot positions need not be exact
+            // joins of the two polynomials read on that formula.
+            if !core::ptr::eq(n.formula(), n.as_ref()) || !cover.is_contained_by(&n.domain(), 0.) {
                 return Ok(false);
             }
-            // An internal knot of multiplicity degree can have a minimum
-            // on the crease with neither one-sided partial zero.
+            // Multiplicity p retains C0, sufficient for the one-sided
+            // test below. At p + 1 even the values can differ.
             let mut axes = [Vec::new(), Vec::new()];
-            for (axis, breaks) in [U, V].into_iter().zip(&mut axes) {
+            let mut controls = 1_u64;
+            for ((axis, breaks), creases) in
+                [U, V].into_iter().zip(&mut axes).zip(&mut visit.creases)
+            {
                 let kv = n.knot_vector(axis);
                 if n.period(axis).is_some()
                     || !kv.is_clamped()
-                    || kv.degree() > 3
+                    // Stay within the degree-seven stack tables for
+                    // interval partials (scx-nurbs-surface::enclose).
+                    || kv.degree() > 7
                     || kv.knots().len() > MAX_CELLS
                 {
                     return Ok(false);
                 }
+                controls *= (kv.degree() + 1) as u64;
                 for (t, mult) in kv.breakpoints() {
                     visit.stop.check()?;
                     visit.budget.charge(1)?;
-                    if t > kv.domain().min() && t < kv.domain().max() && mult >= kv.degree() {
-                        return Ok(false);
+                    if t > kv.domain().min() && t < kv.domain().max() {
+                        if mult > kv.degree() {
+                            return Ok(false);
+                        }
+                        if mult == kv.degree() {
+                            creases.push(t);
+                        }
                     }
                     breaks.push(t);
                 }
             }
+            // Account for the pair products in the tight Bernstein
+            // enclosure in units of a bicubic piece (16 controls).
+            visit.piece_work = (controls * controls).div_ceil(16 * 16);
             let [u, v] = axes;
             if u.len() < 2 || v.len() < 2 || (u.len() - 1) * (v.len() - 1) > MAX_CELLS {
                 return Ok(false);
@@ -153,8 +173,32 @@ struct Search<'a> {
     limit: f64,
     uses: u64,
     left: usize,
+    creases: [Vec<f64>; 2],
+    piece_work: u64,
     budget: &'a mut Budget,
     stop: &'a Stop,
+}
+
+// At a retained interior minimum on a crease the left derivative
+// of squared distance is nonpositive and the right one nonnegative.
+// Neither need vanish. The hull of the two must contain zero. This
+// holds separately in both directions, also where two creases meet.
+//
+// A cell lies within a single knot span. jet1_over cuts at knots
+// *strictly inside* its box, so at each crease endpoint step one
+// representable value into the adjacent span. No other knot can be
+// strictly between the endpoint and that value. Both spans are then
+// enclosed even if the neighbour is only one ulp wide. Use the extra
+// piece only for the jet, never to remove a cell by its trim.
+fn across(lo: f64, hi: f64, creases: &[f64]) -> (f64, f64, u64) {
+    let on = |t| creases.get(creases.partition_point(|x| *x < t)) == Some(&t);
+    let a = on(lo);
+    let b = on(hi);
+    (
+        if a { lo.next_down() } else { lo },
+        if b { hi.next_up() } else { hi },
+        1 + u64::from(a) + u64::from(b),
+    )
 }
 
 impl Search<'_> {
@@ -163,11 +207,16 @@ impl Search<'_> {
         if self.left == 0 {
             return Ok(false);
         }
-        self.budget.charge(1)?;
+        let [u, v] = &self.creases;
+        let (u0, u1, nu) = across(cell.x_min(), cell.x_max(), u);
+        let (v0, v1, nv) = across(cell.y_min(), cell.y_max(), v);
+        self.budget.charge(nu * nv * self.piece_work)?;
         self.left -= 1;
-        // d |S - p|² / dt = 2 (S - p) . S_t. Both partials must
-        // vanish at an interior minimum, even at a singular parameter.
-        if let Some(j) = self.surface.jet1_over(cell) {
+        let Some(enclosure) = Extent2d::from_bounds(u0, v0, u1, v1) else {
+            return Ok(false);
+        };
+        // d |S - p|² / dt = 2 (S - p) . S_t on each smooth piece.
+        if let Some(j) = self.surface.jet1_over(enclosure) {
             let r = j.p - self.p;
             let distance = (r.x.square() + r.y.square() + r.z.square()).sqrt_ulp();
             if (distance.is_finite() && distance.lo > self.limit)

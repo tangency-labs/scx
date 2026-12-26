@@ -189,3 +189,97 @@ fn only_the_missing_pole_in_the_axial_direction_can_be_excluded() {
         Extent2d::from_bounds(0., 0., 1., 1.).unwrap()
     ));
 }
+
+fn prove_cut(s: &NurbsSurface<3>, p: Point3, through: f64) {
+    let test = |body: &Brep, work: &mut Budget, stop: &Stop| {
+        excludes_interior_minimum(
+            body.faces().next().unwrap(),
+            p,
+            Length::from_mm(through),
+            work,
+            stop,
+        )
+    };
+    let stop = Stop::new();
+    let full = sheet(s, None);
+    assert!(!test(&full, &mut Budget::unlimited(), &stop).unwrap());
+    let cut = sheet(s, Extent2d::from_bounds(0.375, 0.375, 0.625, 0.625));
+    let mut work = Budget::unlimited();
+    assert!(test(&cut, &mut work, &stop).unwrap());
+    let cost = work.used();
+    assert!(test(&cut, &mut Budget::new(cost), &stop).unwrap());
+    assert!(matches!(
+        test(&cut, &mut Budget::new(cost - 1), &stop),
+        Err(BodyqError::Exhausted { .. })
+    ));
+    stop.set();
+    assert!(matches!(
+        test(&cut, &mut Budget::unlimited(), &stop),
+        Err(BodyqError::Cancelled)
+    ));
+}
+
+#[test]
+fn a_hole_can_exclude_the_only_minimum_on_a_knot_crease() {
+    // At the bottom of z=|2x-1| both u-slopes are nonzero. The
+    // retained interior after cutting has no local minimum.
+    prove_cut(&trough(true), Point3::new(0.5, 0.5, -0.125), 0.25);
+}
+
+#[test]
+fn a_rational_corner_requires_all_four_incident_spans() {
+    let k = KnotVector::new(1, vec![0., 0., 0.5, 1., 1.]).unwrap();
+    let a = [0_f64, 0.5, 1.];
+    let points = a
+        .into_iter()
+        .flat_map(|x| a.map(|y| [x, y, (x - 0.5).abs() + (y - 0.5).abs()]))
+        .collect();
+    let weights = vec![1., 1., 1., 1., 1.5, 1., 1., 1., 1.];
+    let s = NurbsSurface::new(
+        k.clone(),
+        k,
+        Net::new(3, 3, points).unwrap(),
+        Some(Net::new(3, 3, weights).unwrap()),
+    )
+    .unwrap();
+    // Each quadrant is a rational parametrisation of one planar
+    // ramp. The unique closest point is their common vertex.
+    prove_cut(&s, Point3::new(0.5, 0.5, -0.125), 0.25);
+}
+
+#[test]
+fn seventh_degree_rational_patch_with_a_retained_or_removed_foot() {
+    let u = KnotVector::new(7, [vec![0.; 8], vec![1.; 8]].concat()).unwrap();
+    let v = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+    // A symmetric net. At (1/2,1/2) the paired u,v
+    // products give the exact x,y midpoint by reflection.
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for x in [0_f64, 0.125, 0.25, 0.375, 0.625, 0.75, 0.875, 1.] {
+        for y in [0_f64, 0.5, 1.] {
+            let middle = (x - 0.5).abs() == 0.125 && y == 0.5;
+            points.push([x, y, if middle { 1. } else { 0. }]);
+            weights.push(if middle { 1.5 } else { 1. });
+        }
+    }
+    let s = NurbsSurface::new(
+        u,
+        v,
+        Net::new(8, 3, points).unwrap(),
+        Some(Net::new(8, 3, weights).unwrap()),
+    )
+    .unwrap();
+    // The two raised controls have product-basis mass
+    // 2 * 35/128 * 1/2 = 35/128. Thus z = (3*35)/(256+35).
+    prove_cut(&s, Point3::new(0.5, 0.5, 105. / 291.), 1. / 64.);
+}
+
+#[test]
+fn adjacent_knots_are_enclosed_without_passing_a_second_line() {
+    let lo = 0.5_f64;
+    let hi = lo.next_up();
+    let lines = [lo.next_down(), lo, hi, hi.next_up()];
+    assert_eq!(across(lo, hi, &lines), (lo.next_down(), hi.next_up(), 3));
+    assert_eq!(across(-0., lo, &[0.]), (0_f64.next_down(), lo, 2));
+    assert_eq!(across(lo, hi, &[]), (lo, hi, 1));
+}
