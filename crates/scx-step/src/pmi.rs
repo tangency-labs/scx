@@ -944,6 +944,8 @@ pub(crate) struct Reader<'a> {
     qualifications: BTreeMap<u64, Vec<u64>>,
     /// Tolerance to its `TOLERANCE_ZONE`s, in file order.
     zones: BTreeMap<u64, Vec<u64>>,
+    /// What a `GPS_FILTRATION_SPECIFICATION` is of, a tolerance say, to those, in file order.
+    filters: BTreeMap<u64, Vec<u64>>,
     /// Tolerance zone to its definitions (`PROJECTED_ZONE_DEFINITION`), in file order.
     definitions: BTreeMap<u64, Vec<u64>>,
     /// Tolerance zone or toleranced feature to the shape aspects of its affected planes.
@@ -1001,6 +1003,7 @@ impl<'a> Reader<'a> {
             fits: BTreeMap::new(),
             qualifications: BTreeMap::new(),
             zones: BTreeMap::new(),
+            filters: BTreeMap::new(),
             definitions: BTreeMap::new(),
             planes: BTreeMap::new(),
             names: BTreeMap::new(),
@@ -1133,6 +1136,10 @@ impl<'a> Reader<'a> {
                         }
                     } else if let Some(zone) = losses::defined_zone(e) {
                         r.definitions.entry(zone).or_default().push(id);
+                    } else if let Some(filtration) = e.record(losses::FILTRATION)
+                        && let Some(of) = filtration.first().and_then(Param::as_ref_id)
+                    {
+                        r.filters.entry(of).or_default().push(id);
                     }
                 }
             }

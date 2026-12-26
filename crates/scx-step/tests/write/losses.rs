@@ -156,6 +156,9 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
         ("TOLERANCE_ZONE('',$,#1,.F.,(#43),#44)",
             "DIRECTED_TOLERANCE_ZONE('',$,#1,.F.,(#43),#44,.PARALLEL.)", "",
             lost(43, Loss::Entity(word("DIRECTED_TOLERANCE_ZONE")))),
+        ("TOLERANCE_ZONE('',$,#1,.F.,(#43),#44)",
+            "DIRECTED_TOLERANCE_ZONE('',$,#1,.F.,(#43),#44,.SYMMETRICAL_TO.)", "",
+            lost(43, Loss::Entity(word("DIRECTED_TOLERANCE_ZONE")))),
         // Its datum references (Table 15): a value that is none.
         (datum, "(#60,SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))",
             "#60=DATUM_REFERENCE_MODIFIER_WITH_VALUE(.CIRCULAR_OR_CYLINDRICAL.,$);",
@@ -187,6 +190,162 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
         }
         assert_eq!(parts, whole.parts, "{new} {more}");
     }
+}
+
+/// A filter of the flatness #46, as the records `more`, and what is said of it: its
+/// specification, its word and its values.
+fn filters(more: &str) -> Vec<(u64, String, Vec<Option<f64>>)> {
+    let whole = changed("", "", "");
+    let got = changed("", "", more);
+    assert_eq!(got.skipped, vec![], "{more}");
+    assert_eq!(got.parts, whole.parts, "{more}");
+    let filter = |p: Partial| match (p.entity, p.lost) {
+        (
+            46,
+            Loss::Filter {
+                specification,
+                word,
+                lengths_mm,
+            },
+        ) => (specification, word, lengths_mm),
+        other => panic!("{more}: {other:?}"),
+    };
+    got.partial.into_iter().map(filter).collect()
+}
+
+/// The filters a file states of a tolerance are said at that tolerance, each with its word and
+/// values: a cut-off length of 0.8 mm, one in inches, and a number of undulations, which is no
+/// length. Those of a feature or a property are not the tolerance's.
+#[test]
+fn the_filters_of_a_tolerance_are_said_with_it() {
+    let cut_off = "#63=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.8),#5);";
+    let said = |k, w: &str, v: &[Option<f64>]| (k, w.to_owned(), v.to_vec());
+    let one = format!(
+        "#61=GPS_FILTRATION_SPECIFICATION(#46,(#62));
+#62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#63));{cut_off}"
+    );
+    assert_eq!(filters(&one), [said(61, "GAUSSIAN", &[Some(0.8)])]);
+    // Two filters of one specification, and another specification.
+    let more = format!(
+        "#61=GPS_FILTRATION_SPECIFICATION(#46,(#62,#64));
+#62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.SPLINE.),(#63));{cut_off}
+#64=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_UPR.),(#65,#66));
+#65=(MEASURE_WITH_UNIT(COUNT_MEASURE(50.),#67)RATIO_MEASURE_WITH_UNIT());
+#66=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#68);
+#67=(NAMED_UNIT(*)RATIO_UNIT());
+#68=(CONVERSION_BASED_UNIT('INCH',#69)LENGTH_UNIT()NAMED_UNIT(#70));
+#69=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#5);
+#70=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);
+#71=GPS_FILTRATION_SPECIFICATION(#46,(#72));
+#72=GPS_FILTER(GEOMETRIC_TOLERANCE_MODIFIER(.PEAK_HEIGHT.),(#63));"
+    );
+    let got = filters(&more);
+    let inch = got[1].2[1].unwrap();
+    assert!((inch - 2.54).abs() < 1e-12, "{inch}");
+    let want = [
+        said(61, "SPLINE", &[Some(0.8)]),
+        said(61, "CUTOFF_UPR", &[None, Some(inch)]),
+        said(71, "PEAK_HEIGHT", &[Some(0.8)]),
+    ];
+    assert_eq!(got, want);
+    for of in ["#22", "#1"] {
+        assert_eq!(filters(&one.replace("(#46,", &format!("({of},"))), []);
+    }
+    // A tolerance that is not read has them too.
+    let bare = format!("#60=GEOMETRIC_TOLERANCE('','',#40,#20);{one}").replace("(#46,", "(#60,");
+    let got = changed("", "", &bare);
+    let filter = Loss::Filter {
+        specification: 61,
+        word: "GAUSSIAN".into(),
+        lengths_mm: vec![Some(0.8)],
+    };
+    assert_eq!(got.skipped[0].lost, [filter]);
+}
+
+/// A specification or a filter that is broken, is something else or leads back to itself, to the
+/// tolerance or to its own specification is said without what cannot be read, and the tolerance
+/// stays.
+#[test]
+fn a_filter_that_is_broken_or_leads_back_is_said_and_nothing_more() {
+    let gaussian = "GPS_FILTRATION_ENUMERATION(.GAUSSIAN.)";
+    let long = format!("GPS_FILTRATION_ENUMERATION(.{}.)", "A".repeat(300));
+    let filter = |kind: &str, values: &str| {
+        format!("#61=GPS_FILTRATION_SPECIFICATION(#46,(#62));#62=GPS_FILTER({kind},{values});")
+    };
+    let long_word = "A".repeat(200);
+    let cases: [(String, &str, &[Option<f64>]); 15] = [
+        // No filter, none that is there, and what is none.
+        ("#61=GPS_FILTRATION_SPECIFICATION(#46);".into(), "", &[]),
+        ("#61=GPS_FILTRATION_SPECIFICATION(#46,$);".into(), "", &[]),
+        ("#61=GPS_FILTRATION_SPECIFICATION(#46,());".into(), "", &[]),
+        (
+            "#61=GPS_FILTRATION_SPECIFICATION(#46,(#99));".into(),
+            "",
+            &[],
+        ),
+        (
+            "#61=GPS_FILTRATION_SPECIFICATION(#46,('x'));".into(),
+            "",
+            &[],
+        ),
+        // Itself, and the tolerance.
+        (
+            "#61=GPS_FILTRATION_SPECIFICATION(#46,(#61));".into(),
+            "",
+            &[],
+        ),
+        ("#61=GPS_FILTRATION_SPECIFICATION(#46,#46);".into(), "", &[]),
+        // A filter without a word or values.
+        (filter("$", "$"), "", &[]),
+        (filter("'GAUSSIAN'", "()"), "", &[]),
+        (filter(gaussian, "#40"), "GAUSSIAN", &[Some(0.1)]),
+        (filter(&long, "()"), &long_word, &[]),
+        // Values that lead back, to the filter, to its specification and to the tolerance.
+        (filter(gaussian, "(#62,#61,#46)"), "GAUSSIAN", &[None; 3]),
+        (filter(gaussian, "(#99,$,1.5)"), "GAUSSIAN", &[None; 3]),
+        // A value whose unit is the value, and one whose unit is made of itself.
+        (
+            filter(gaussian, "(#63)") + "#63=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#63);",
+            "GAUSSIAN",
+            &[None],
+        ),
+        (
+            filter(gaussian, "(#63)")
+                + "#63=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#64);
+#64=(CONVERSION_BASED_UNIT('X',#63)LENGTH_UNIT()NAMED_UNIT($));",
+            "GAUSSIAN",
+            &[None],
+        ),
+    ];
+    for (more, word, values) in cases {
+        let want = [(61, word.to_owned(), values.to_vec())];
+        assert_eq!(filters(&more), want, "{more}");
+    }
+    // One of nothing, of itself or of what is not there is no tolerance's.
+    for of in ["$", "#61", "#99", "'x'"] {
+        let more = format!("#61=GPS_FILTRATION_SPECIFICATION({of},(#61));");
+        assert_eq!(filters(&more), [], "{more}");
+    }
+}
+
+/// Thousands of specifications of one tolerance that name one filter of thousands of values: the
+/// record's list ends where every record's does, and the read goes through no more than its room.
+#[test]
+fn the_filters_that_specifications_share_are_within_the_room_of_the_file() {
+    let count = 3_000;
+    let mut more = "#900=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.HULL.),(".to_owned();
+    more += &vec!["#40"; count].join(",");
+    more += "));";
+    for k in 0..count {
+        more += &format!("#{}=GPS_FILTRATION_SPECIFICATION(#46,(#900));\n", 1000 + k);
+    }
+    let got = changed("", "", &more);
+    assert_eq!(got.parts, changed("", "", "").parts);
+    let (last, filters) = got.partial.split_last().unwrap();
+    assert_eq!(last, &lost(46, Loss::More));
+    // 16 members for each entity and for 1024 more, of the 3001 each one asks for.
+    let entities = 32 + count;
+    assert_eq!(filters.len(), 16 * (entities + 1024) / (count + 1));
 }
 
 /// A relationship from the plane to the toleranced feature, against the practice, is not named:

@@ -3,9 +3,12 @@
 //! anchors are now, read again. The truths are the records each test puts into the file of a box and the
 //! places of the box's faces.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use scx_p21::protocol::Ap242Edition;
 use scx_step::nets::{self, Anchor, FileId, Limits, Net, Nets, PartRecord, PmiEntity};
+use scx_step::pmi::{Loss, Partial};
 use scx_step::write::{
     Element, FileNames, KeptNets, NetCause, NetPlace, NewItem, Omitted, plan, plan_files,
     write_files,
@@ -940,6 +943,81 @@ fn a_net_goes_with_its_pmi_record() {
             }
         )]
     );
+}
+
+/// The filter of a flatness, which no record holds, is said at the tolerance and goes along with it
+/// as a net: into the next file, in the edition it needs, or into the list with the tolerance.
+#[test]
+fn the_filter_of_a_tolerance_goes_with_it() {
+    let b = block([0.0; 3], SIZE);
+    let top = on(0, Item::Face(plane(&b, 2, SIZE[2])));
+    let pmi = Pmi {
+        tolerances: vec![Tolerance::new(ToleranceKind::Flatness, 0.1, vec![top])],
+        ..Pmi::default()
+    };
+    let text = export(std::slice::from_ref(&b), pmi)
+        .unwrap()
+        .into_parts()
+        .0
+        .text;
+    let was = Was::new(beside(
+        &text,
+        "#900001=GPS_FILTRATION_SPECIFICATION(@FLATNESS_TOLERANCE,(#900002));
+#900002=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#900003));
+#900003=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.8),@LENGTH_UNIT);",
+    ));
+    let said = |ex: &Exchange| {
+        let read = read_pmi(ex);
+        assert_eq!(read.skipped, []);
+        assert_eq!(read.parts[0].pmi.tolerances.len(), 1);
+        let filter = Loss::Filter {
+            specification: all_of(ex, "GPS_FILTRATION_SPECIFICATION")[0],
+            word: "GAUSSIAN".into(),
+            lengths_mm: vec![Some(0.8)],
+        };
+        let entity = all_of(ex, "FLATNESS_TOLERANCE")[0];
+        assert_eq!(
+            read.partial,
+            [Partial {
+                entity,
+                lost: filter
+            }]
+        );
+    };
+    said(&was.ex);
+    let (w, now) = was.again();
+    assert_eq!(w.omitted, vec![]);
+    let kinds = was.net(0).records().iter().map(|id| {
+        let e = was.ex.get(*id).unwrap();
+        if e.has("LENGTH_UNIT") {
+            "a unit"
+        } else {
+            e.name()
+        }
+    });
+    let kinds: BTreeSet<&str> = kinds.collect();
+    let filter = ["GPS_FILTER", "GPS_FILTRATION_SPECIFICATION"];
+    let value = ["LENGTH_MEASURE_WITH_UNIT", "a unit"];
+    assert_eq!(kinds, filter.into_iter().chain(value).collect());
+    assert_eq!((w.nets.nets.len(), w.nets.records), (1, 4));
+    assert_eq!(w.edition, Ap242Edition::Second);
+    said(&now.ex);
+    assert_eq!(was.forms(), now.forms());
+    // Edition 1 has no filter: it is listed, and the tolerance is written.
+    let first = keeping(was.kept()).in_edition(Ap242Edition::First);
+    let (w, now) = was.with(&first);
+    assert!(matches!(left(&w)[..], [(at, NetCause::Edition { .. })] if at == net(0)));
+    assert_eq!(all_of(&now.ex, "GPS_FILTRATION_SPECIFICATION"), []);
+    assert_eq!(all_of(&now.ex, "FLATNESS_TOLERANCE").len(), 1);
+    // Without its tolerance it is listed too.
+    let mut part = was.part();
+    part.pmi.tolerances[0].value_mm = -1.0;
+    let w = run(|cx| write(&[part], 0, &keeping(was.kept()), cx)).unwrap();
+    let anchor = all_of(&was.ex, "FLATNESS_TOLERANCE")[0];
+    assert!(matches!(
+        left(&w)[..],
+        [(at, NetCause::NotWritten { anchor: a, .. })] if at == net(0) && a == anchor
+    ));
 }
 
 /// The usage of a face names the representation that has the body of the face, a solid's or a
