@@ -1072,7 +1072,7 @@ mod tests {
             Curve::Circle(Circle::new(flat, Length::from_mm(5.0), Sense::Forward).unwrap());
         let arc = Extent1d::new(0.0, 100.0_f64.to_radians()).unwrap();
         let ends = |degrees: f64| {
-            let (y, x) = fmath::sin_cos(degrees.to_radians());
+            let (y, x) = scx_num::fmath::sin_cos(degrees.to_radians());
             let rail = [[3.0 * x, 3.0 * y], [7.0 * x, 7.0 * y]];
             ended(flat, rail, flat, (&circle, arc, true))
         };
