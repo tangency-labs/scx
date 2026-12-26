@@ -843,9 +843,11 @@ fn tree_within<'a>(
         new_bodies.main.append(&mut placed.main);
         new_bodies.others.append(&mut placed.others);
         new_bodies.cut.append(&mut placed.cut);
+        lists.lacks_more(placed);
     }
     // Whether meshes were left out was told by the first walk.
     reach.meshes_cut = meshes_cut;
+    // The shapes of an instance stay in the order they are walked in.
     lists.lacking.sort_by_key(|l| l.instance);
     reach.meshes.sort_by_key(|m| m.instance);
     let Placed {
@@ -1201,6 +1203,28 @@ struct Placed {
 }
 
 impl Placed {
+    /// Adds what the shapes lack by `later`, another walk of the same instances, that this one did
+    /// not come to: one of the two may have met a limit before the other.
+    fn lacks_more(&mut self, later: Self) {
+        let mut known = BTreeMap::new();
+        for (at, l) in self.lacking.iter().enumerate() {
+            known.insert((l.instance, l.alternative), at);
+        }
+        for l in later.lacking {
+            let at = known.get(&(l.instance, l.alternative));
+            if let Some(before) = at.and_then(|at| self.lacking.get_mut(*at)) {
+                before.solid = before.solid.or(l.solid);
+                before.sheet = before.sheet.or(l.sheet);
+            } else {
+                self.lacking.push(l);
+            }
+        }
+        let known: BTreeSet<usize> = self.dangling.iter().map(|d| d.instance).collect();
+        let more = later.dangling.into_iter();
+        self.dangling
+            .extend(more.filter(|d| !known.contains(&d.instance)));
+    }
+
     /// Notes that no representation of `part` is walked for `instance`, as a limit is met: it lacks
     /// the bodies `main` has for the part ([`Bringing::main`]), of the kinds that the walk
     /// `places`.

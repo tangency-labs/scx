@@ -106,3 +106,68 @@ fn neither_kind_takes_the_places_of_the_other() {
         assert_eq!(got.read.report.warnings.iter().filter(left_out).count(), 1);
     }
 }
+
+/// The shell #190 of the one face of [`SHEET`], a surface model of a kind that was always read.
+const SHELL: &str =
+    "#190=SHELL_BASED_SURFACE_MODEL('shell',(#191));\n#191=OPEN_SHELL('',(#202));\n";
+
+/// What a part lacks is told by the walk that places the bodies it has, where an earlier one met its
+/// limit before it came to the part: here a copy of the block #500, whose placement is none, and an
+/// item that is not in the file, both of the part used after one that has more places than there
+/// may be.
+#[test]
+fn what_is_missing_after_a_limit() {
+    let block = "#500=BLOCK('block',#30,1.,2.,3.);\n";
+    let other = "#90=PRODUCT('other','other','',(#3));
+#91=PRODUCT_DEFINITION_FORMATION('','',#90);
+#92=PRODUCT_DEFINITION('design','',#91,#4);
+#93=PRODUCT_DEFINITION_SHAPE('','',#92);
+#94=SHAPE_DEFINITION_REPRESENTATION(#93,#95);
+#95=SHAPE_REPRESENTATION('',(#500,#96,#9999),#14);
+#96=MAPPED_ITEM('',#97,#98);
+#97=REPRESENTATION_MAP(#30,#89);
+#98=AXIS2_PLACEMENT_3D('',#32,#88,$);
+#89=SHAPE_REPRESENTATION('',(#500),#14);
+#88=DIRECTION('',(0.,0.,0.));\n";
+    // The second use is of that part.
+    let of_other = [
+        ("'2','','',#62,#7,", "'2','','',#62,#92,"),
+        (
+            "#82=(REPRESENTATION_RELATIONSHIP('','',#20,",
+            "#82=(REPRESENTATION_RELATIONSHIP('','',#95,",
+        ),
+    ];
+    let uses = of_other.iter().fold(TWICE.to_owned(), |text, (from, to)| {
+        assert!(text.contains(from), "{from}");
+        text.replace(from, to)
+    });
+    let (all, copies) = very_many("#190");
+    for (items, cut) in [("#190", false), (&all[..], true)] {
+        let records = format!(
+            "{}{SHEET}{SHELL}{block}{other}{copies}{uses}",
+            PLAIN.records()
+        );
+        let ex = exchange(&part(Unit::Mm, items, &records));
+        let tree = scx_step::read(&ex, &ReadOptions::default())
+            .unwrap()
+            .products;
+        let blocks: Vec<_> = tree.placed.iter().filter(|p| p.body == 500).collect();
+        let [there] = blocks[..] else {
+            panic!("{blocks:?}");
+        };
+        let of_cut: Vec<_> = tree.bodies_cut.iter().map(|c| c.instance).collect();
+        assert_eq!(of_cut.is_empty(), !cut, "{of_cut:?}");
+        let [lacks] = tree.lacking[..] else {
+            panic!("{:?}", tree.lacking);
+        };
+        assert_eq!((lacks.instance, lacks.item), (there.instance, 96));
+        assert_eq!(
+            (lacks.alternative, lacks.solid, lacks.sheet),
+            (None, Some(96), None)
+        );
+        let [dangling] = tree.dangling[..] else {
+            panic!("{:?}", tree.dangling);
+        };
+        assert_eq!((dangling.instance, dangling.item), (there.instance, 9999));
+    }
+}

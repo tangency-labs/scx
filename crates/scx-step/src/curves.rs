@@ -16,10 +16,12 @@
 //! curve a representation lists by itself is a set of that curve; an edge or a loop listed so is
 //! not read, and the report names it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
+use scx_num::budget::Budget;
+use scx_num::hash::FixedState;
 use scx_num::vector3d::Point3;
 use scx_p21::error::{Counted, EntityCause, Limit};
 use scx_p21::part42::geom::Curve as FileCurve;
@@ -282,6 +284,7 @@ pub(crate) fn make(
         styles: curve_styles(ex),
         readers: BTreeMap::new(),
         followed: 0,
+        budget: None,
     };
     let mut out = Vec::with_capacity(sets.len());
     for set in sets {
@@ -335,6 +338,8 @@ struct Work<'a> {
     styles: BTreeMap<u64, Style>,
     readers: BTreeMap<Key, (Source<'a>, Pieces)>,
     followed: usize,
+    /// What the ends of all the curves are found on. `None`: each on the limit of the settings.
+    budget: Option<Budget>,
 }
 
 /// One thing a set holds.
@@ -588,10 +593,10 @@ impl<'a> Work<'a> {
             }
             return Ok(out);
         }
-        let mut budget = cx.budget();
+        let (mut own, mut all) = (cx.budget(), self.budget);
         let mut feet = Feet {
             near,
-            budget: &mut budget,
+            budget: all.as_mut().unwrap_or(&mut own),
             stop: cx.stop,
         };
         let pieces = if let Some(p) = e.record("EDGE_CURVE") {
@@ -633,6 +638,7 @@ impl<'a> Work<'a> {
             self.follow(weight(bounded::drawn_with(&curve)))?;
             bounded::pieces(&curve, &mut feet)
         };
+        self.budget = all;
         pieces.map_err(|why| {
             Fault::Of(if bounded::stopped(&why) {
                 BuildError::Cancelled
@@ -744,7 +750,7 @@ pub(crate) struct Bound {
 }
 
 /// The pieces of `bounds`, one after another, read in the units of `context`: each made as a free
-/// curve of a set is. At most [`MAX_CURVES`] in all.
+/// curve of a set is, but all on what is left of `budget`. At most [`MAX_CURVES`] in all.
 ///
 /// # Errors
 ///
@@ -754,15 +760,29 @@ pub(crate) fn pieces(
     context: &Resolved,
     bounds: &[Bound],
     cx: &mut Cx<'_>,
+    budget: &mut Budget,
 ) -> Result<Vec<CurvePiece>, BuildError> {
     let mut work = Work {
         ex,
         styles: BTreeMap::new(),
         readers: BTreeMap::new(),
         followed: 0,
+        budget: Some(*budget),
     };
+    let made = bounding(&mut work, context, bounds, cx);
+    // What was done is done, whether they are all made or not.
+    *budget = work.budget.unwrap_or(*budget);
+    made
+}
+
+fn bounding(
+    work: &mut Work<'_>,
+    context: &Resolved,
+    bounds: &[Bound],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<CurvePiece>, BuildError> {
     let mut source = Source {
-        reader: Reader::new(ex, context.units),
+        reader: Reader::new(work.ex, context.units),
         plane: false,
     };
     let (near, mut made, mut out) = (near(context), Pieces::new(), Vec::new());
@@ -788,23 +808,69 @@ pub(crate) fn pieces(
     Ok(out)
 }
 
-/// How many chains `pieces` make, each run on from the one before: one ends where the next piece
-/// starts farther than `near` (mm) from it, or where it is back at its start.
-pub(crate) fn chains(pieces: &[CurvePiece], near: f64) -> usize {
-    let mut count = 0;
-    let mut open: Option<[Point3; 2]> = None;
-    for piece in pieces {
-        let [from, to] = piece.ends();
-        let first = match open {
-            Some([first, last]) if (from - last).length() <= near => first,
-            _ => {
-                count += 1;
-                from
+/// The most loops that `pieces` can make, in whatever order they stand and whichever way each runs,
+/// where ends within `zone` (mm) of one another meet: how many of them close one with those before.
+/// Loops that share no piece are no more than that, those through one point too.
+///
+/// Ends a few zones apart may be told to meet, which gives no fewer loops.
+pub(crate) fn loops(pieces: &[CurvePiece], zone: f64) -> usize {
+    /// The first cell that is joined with `at`.
+    fn first(joined: &mut [usize], mut at: usize) -> usize {
+        while let Some(&next) = joined.get(at)
+            && next != at
+        {
+            let after = joined.get(next).copied().unwrap_or(next);
+            if let Some(cell) = joined.get_mut(at) {
+                *cell = after;
             }
-        };
-        open = ((to - first).length() > near).then_some([first, to]);
+            at = next;
+        }
+        at
     }
-    count
+    /// Joins the cells `a` and `b`: whether they were apart.
+    fn join(joined: &mut [usize], a: usize, b: usize) -> bool {
+        let (a, b) = (first(joined, a), first(joined, b));
+        if let Some(cell) = joined.get_mut(a.max(b)) {
+            *cell = a.min(b);
+        }
+        a != b
+    }
+    // Space in cells of a few zones. An end is in one, and joins that with those less than a zone
+    // from it: the cell of any end it meets is among them.
+    let size = 4.0 * zone;
+    // Without the sign of zero.
+    let cell = |c: f64| ((c / size).floor() + 0.0).to_bits();
+    let mut cells: HashMap<[u64; 3], usize, FixedState> = HashMap::with_hasher(FixedState);
+    let mut joined = Vec::new();
+    let mut place = |p: Point3, joined: &mut Vec<usize>| {
+        let mut at = |c: [u64; 3]| {
+            let new = joined.len();
+            let at = *cells.entry(c).or_insert(new);
+            if at == new {
+                joined.push(new);
+            }
+            at
+        };
+        let own = at([p.x, p.y, p.z].map(cell));
+        let near = [p.x, p.y, p.z].map(|c| [cell(c - zone), cell(c + zone)]);
+        let [x, y, z] = near;
+        let mut others = BTreeSet::new();
+        for x in x {
+            for y in y {
+                others.extend(z.map(|z| at([x, y, z])));
+            }
+        }
+        for other in others {
+            join(joined, own, other);
+        }
+        own
+    };
+    let ends: Vec<_> = pieces
+        .iter()
+        .map(|p| p.ends().map(|end| place(end, &mut joined)))
+        .collect();
+    let closes = ends.iter().filter(|[a, b]| !join(&mut joined, *a, *b));
+    closes.count()
 }
 
 /// The point (entity id) of a `VERTEX_POINT`.

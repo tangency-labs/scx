@@ -2,11 +2,12 @@
 //! The solids of ISO 10303-42 that are swept from a plane area or a face, along a line or round an
 //! axis, each against its formulas.
 
+use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{asinh, cos, hypot, sin};
-
-use scx_step::Note;
+use scx_step::{BuildError, Note};
 
 use super::*;
 
@@ -645,4 +646,143 @@ fn what_is_corrected_is_said() {
             notes => panic!("{short}: {notes:?}"),
         }
     }
+}
+
+/// How far an area reaches is asked of its curves, not of the box they are in. An axis that leans
+/// out of the plane by 5e-7 is 0.00075 mm off it at the arc of a quarter disc of radius 1500 about
+/// its point, which is near enough; the corner of the disc's box is 2121 mm away and no part of
+/// it. A disc of radius 2100 is too large.
+#[test]
+fn an_area_reaches_as_far_as_its_curves() {
+    let quarter = |radius: f64| {
+        let mut d = Draft::new(PLAIN);
+        let circle = d.circle([0.0, 0.0], radius);
+        let arc = d.arc(circle, 0.0, FRAC_PI_2);
+        let sides = d.polyline(&[[0.0, radius], [0.0, 0.0], [radius, 0.0]]);
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &[(arc, true), (sides, true)]);
+        let of = d.area(&[outer]);
+        let text = format!(
+            "{}{}#901=DIRECTION('',(0.,1.,5.E-7));
+#902=AXIS1_PLACEMENT('',#32,#901);
+#40={REVOLVED}('{NAME}',#{of},#902,{TAU:?});",
+            PLAIN.records(),
+            d.text
+        );
+        read(&part(Unit::Mm, "#40", &text))
+    };
+    let got = quarter(1500.0);
+    let [half] = &got.built[..] else {
+        panic!("{:?}", got.unbuilt);
+    };
+    assert!(half.findings.list.is_empty(), "{:?}", half.findings.list);
+    let volume = 2.0 / 3.0 * PI * 1500.0 * 1500.0 * 1500.0;
+    near(measure(&half.body).volume, volume, volume, "half a ball");
+    let [Note::AxisIntoPlane { solid: 40, by }] = half.notes[..] else {
+        panic!("{:?}", half.notes);
+    };
+    // Twice what the axis is off by, and no more than a thousandth above that.
+    assert!((1.499_999e-3..=1.502e-3).contains(&by), "{by}");
+    let got = quarter(2100.0);
+    let [none] = &got.unbuilt[..] else {
+        panic!("{} built", got.built.len());
+    };
+    assert_eq!(none.why.name(), "solid_axis");
+}
+
+/// The sides of an area may stand in any order and run either way, however many there are: they
+/// are one loop. Loops are no fewer for that, nor for one point that all of them are through.
+#[test]
+fn sides_in_no_order() {
+    let at = |r: f64, turn: f64| [r * cos(TAU * turn), r * sin(TAU * turn)];
+    // Side `k` of `count`, 701 after the one before it, which is prime to both counts.
+    let area = |count: usize, side: &dyn Fn(usize) -> [[f64; 2]; 2]| {
+        let mut d = Draft::new(PLAIN);
+        let sides = (0..count).map(|k| k * 701 % count);
+        let sides: Vec<_> = sides.map(|k| (d.polyline(&side(k)), k % 3 != 0)).collect();
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &sides);
+        let of = d.area(&[outer]);
+        let text = PLAIN.records() + &d.extruded(EXTRUDED, of, UP, 3.0);
+        read(&part(Unit::Mm, "#40", &text))
+    };
+    // A star, its corners 100 and 99 from the middle in turn.
+    const SIDES: usize = 2_004;
+    let corner = |k: usize| {
+        let r = if k.is_multiple_of(2) { 100.0 } else { 99.0 };
+        at(r, (k % SIDES) as f64 / SIDES as f64)
+    };
+    let got = area(SIDES, &|k| [corner(k), corner(k + 1)]);
+    let [star] = &got.built[..] else {
+        panic!("{:?}", got.unbuilt);
+    };
+    assert!(star.findings.list.is_empty(), "{:?}", star.findings.list);
+    assert_eq!(star.body.faces().count(), SIDES + 2);
+    let volume = 3.0 * SIDES as f64 / 2.0 * 100.0 * 99.0 * sin(TAU / SIDES as f64);
+    near(measure(&star.body).volume, volume, volume, "a star");
+    // Triangles that all have a corner in the middle.
+    const LEAVES: usize = 2_001;
+    let got = area(3 * LEAVES, &|k| {
+        let corner = |of: usize| match of % 3 {
+            0 => [0.0, 0.0],
+            of => at(100.0, ((k / 3) as f64 + 0.25 * of as f64) / LEAVES as f64),
+        };
+        [corner(k), corner(k + 1)]
+    });
+    let [none] = &got.unbuilt[..] else {
+        panic!("{} built", got.built.len());
+    };
+    assert_eq!(none.why.name(), "too_many_items");
+}
+
+/// The curves round an area are made on one budget with all the rest of the solid: where it ends at
+/// one of them depends on how far it reaches.
+#[test]
+fn curves_on_one_budget() {
+    let mut d = Draft::new(PLAIN);
+    let mut arches = Vec::new();
+    for k in 0..4 {
+        let x = 10.0 * f64::from(k);
+        let points = [[x, 0.0], [x + 5.0, 10.0], [x + 10.0, 0.0]].map(|p| d.point(p));
+        let [from, _, to] = points;
+        let spline = d.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,({}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+            Draft::refs(&points)
+        ));
+        let arch = d.add(&format!(
+            "TRIMMED_CURVE('',#{spline},(#{from}),(#{to}),.T.,.CARTESIAN.)"
+        ));
+        arches.push(arch);
+    }
+    let base = d.polyline(&[[40.0, 0.0], [40.0, -5.0], [0.0, -5.0], [0.0, 0.0]]);
+    let mut round: Vec<_> = arches.iter().map(|a| (*a, true)).collect();
+    round.push((base, true));
+    let outer = d.boundary("OUTER_BOUNDARY_CURVE", &round);
+    let of = d.area(&[outer]);
+    let text = PLAIN.records() + &d.extruded(EXTRUDED, of, UP, 3.0);
+    let ex = exchange(&part(Unit::Mm, "#40", &text));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let build = |budget: u64| {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let settings = Settings::new().with_budget(budget);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_step::build(&ex, &read.bodies[0], &mut cx)
+    };
+    let (mut budget, mut ended) = (1, BTreeSet::new());
+    let built = loop {
+        match build(budget) {
+            Ok(built) => break built,
+            Err(why) => {
+                assert_eq!(why.kind(), ErrorKind::Exhausted, "{budget}: {why}");
+                if let BuildError::Geometry { entity, .. } = why {
+                    assert!(arches.contains(&entity), "{budget}: #{entity}");
+                    ended.insert(entity);
+                }
+                budget *= 2;
+            }
+        }
+    };
+    let volume = 3.0 * (4.0 * 100.0 / 3.0 + 200.0);
+    near(measure(&built.body).volume, volume, volume, "arches");
+    // On a budget for each curve, none but the first would end it.
+    assert!(ended.len() > 1, "{ended:?}");
 }

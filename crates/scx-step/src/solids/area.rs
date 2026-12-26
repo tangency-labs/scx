@@ -13,6 +13,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::hypot;
 use scx_num::frame::Frame;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_p21::error::{Counted, EntityCause, InvalidValue, Limit};
 use scx_p21::part42::geom::{Axis1, Surface, Swept};
@@ -37,6 +38,11 @@ const ALONG: f64 = 1e-9;
 /// rounded directions. How large the area may be for its angle is [`Area::off_plane`]'s to say.
 const LEANING: f64 = 1e-6;
 
+/// How close, relative to it, the distance of a segment's farthest point is told ([`farthest`]).
+const CLOSE: f64 = 1e-3;
+/// How often a segment is halved for that: a whole circle about the origin needs eight.
+const HALVINGS: u32 = 10;
+
 /// An area as the file gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Area {
@@ -57,7 +63,7 @@ pub(crate) struct Area {
 pub(super) struct Reach {
     /// From the axis (mm), at least as far as any point of it.
     pub radius: f64,
-    /// From the axis's point (mm), as well.
+    /// From the axis's point (mm), as well, and no more than a thousandth farther than that.
     pub far: f64,
 }
 
@@ -225,15 +231,12 @@ impl Area {
             far: 0.0,
         };
         let segments = region.region.outer().segments().iter();
-        segments.map(Segment::bounds).fold(none, |most, of| {
-            let (x, y) = of.map_or((f64::INFINITY, f64::INFINITY), |of| {
+        segments.fold(none, |most, s| Reach {
+            radius: most.radius.max(s.bounds().map_or(f64::INFINITY, |of| {
                 let (a, b) = (of.min(), of.max());
-                (a.x.abs().max(b.x.abs()), a.y.abs().max(b.y.abs()))
-            });
-            Reach {
-                radius: most.radius.max(x),
-                far: most.far.max(hypot(x, y)),
-            }
+                a.x.abs().max(b.x.abs())
+            })),
+            far: most.far.max(farthest(s)),
         })
     }
 
@@ -263,10 +266,14 @@ impl Area {
         cx: &mut Cx<'_>,
         work: &mut Budget,
     ) -> Result<CurveRegion, BuildError> {
-        let pieces = curves::pieces(ex, context, &self.bounds, cx)?;
-        let loops = curves::chains(&pieces, curves::near(context));
-        if loops > MAX_LOOPS {
-            return Err(too_many(self.entity, Counted::Bounds, loops, MAX_LOOPS).into());
+        let pieces = curves::pieces(ex, context, &self.bounds, cx, work)?;
+        let zone = cx.doc.resolution().zone().mm();
+        // As the regions join them: in whatever order they stand. No more loops than pieces.
+        if pieces.len() > MAX_LOOPS {
+            let loops = curves::loops(&pieces, zone);
+            if loops > MAX_LOOPS {
+                return Err(too_many(self.entity, Counted::Bounds, loops, MAX_LOOPS).into());
+            }
         }
         let pieces: Vec<(Curve, Extent1d)> =
             pieces.into_iter().map(|p| (p.curve, p.range)).collect();
@@ -287,4 +294,39 @@ impl Area {
             (_, others) => Err(fault(AreaFault::Parts(others + 1))),
         }
     }
+}
+
+/// How far the farthest point of `segment` is from the origin: no less, and more by no more than
+/// [`CLOSE`] of it. Past any where that is not known.
+///
+/// A point is no farther than the box of the part of the segment that it is on, nor than the middle
+/// of that part by more than the distance can change along half of it. The parts are halved until
+/// one of the two is close to a point that is known.
+fn farthest(segment: &Segment) -> f64 {
+    let from_origin = |p: Point2| hypot(p.x, p.y);
+    // The ends of a line, whatever is between them.
+    let mut known = from_origin(segment.start()).max(from_origin(segment.end()));
+    if matches!(segment, Segment::Line { .. }) {
+        return known;
+    }
+    let (mut most, mut parts) = (known, vec![(0.0, 1.0, 0)]);
+    while let Some((from, to, halved)) = parts.pop() {
+        let (p, along) = segment.enclose_over(from, to);
+        let middle = 0.5 * (from + to);
+        let at = from_origin(segment.point_at(middle));
+        known = known.max(at);
+        // The square of the distance changes by twice this along the parameter.
+        let change = (p.x * along.x + p.y * along.y).mag();
+        let by_middle = (at * at + (to - from) * change).sqrt();
+        let bound = by_middle.min(hypot(p.x.mag(), p.y.mag()));
+        if bound.is_nan() {
+            return f64::INFINITY;
+        }
+        if halved == HALVINGS || bound <= known * (1.0 + CLOSE) {
+            most = most.max(bound);
+        } else {
+            parts.extend([(from, middle, halved + 1), (middle, to, halved + 1)]);
+        }
+    }
+    most
 }
