@@ -122,7 +122,8 @@ pub fn move_faces(
 
 /// Delete the selected faces and heal the opening. A complete corner
 /// round with both its end patches is removed between the two rims.
-/// Other selections use the ordinary local face deletion.
+/// A bevel across the end arc of a round takes both of its
+/// triangular ends with it when they close on the tangent walls.
 ///
 /// # Errors
 ///

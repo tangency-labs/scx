@@ -8,6 +8,7 @@ use scx_blend::MixedPatch;
 use scx_curve::Curve;
 use scx_local::Offsetting;
 
+mod end_bevel;
 pub(super) mod mixed;
 mod stop;
 pub(crate) use stop::a_round_stops;
@@ -676,7 +677,8 @@ pub(crate) fn heal(
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     let Some((wall, caps)) = upright(body, faces) else {
-        let faces = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
+        let mut faces = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
+        end_bevel::include(body, &mut faces, cx.stop)?;
         return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);
     };
     let lost = || unsupported(wall, BlendWhy::Supports);
