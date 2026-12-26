@@ -332,6 +332,70 @@ fn a_hair_of_lean_does_not_let_the_order_pick_the_side() {
     }
 }
 
+/// A wall in two faces, parted by two slots, whose cylinders are stored at the two ends of one
+/// leaning axis: which of them comes first, and which wall is named first, does not pick the
+/// side. A point far out that the plane through the axes passes over between the walls' ends is
+/// on neither side, one clear of it is on its side.
+#[test]
+fn the_first_face_of_a_divided_wall_does_not_pick_the_side() {
+    // 2^-34
+    let l = 1.0 / 17_179_869_184.0;
+    let base = union(&plate(), &cylinder([0.0; 3], UP, 15.0, 32.0));
+    let up = cylinder([40.0, 0.0, 0.0], [0.0, l, 1.0], 15.0, 32.0);
+    let down = cylinder([40.0, 32.0 * l, 32.0], [0.0, -l, -1.0], 15.0, 32.0);
+    // the half that faces the other boss, and the one behind it
+    let half = |b: &Brep, x: [f64; 2]| {
+        let slots = [[-16.0, -14.0], [14.0, 16.0]];
+        let half = cut(b, &block([x[0], -20.0, -5.0], [x[1], 20.0, 40.0]));
+        slots.iter().fold(half, |b, y| {
+            cut(&b, &block([39.0, y[0], -5.0], [41.0, y[1], 40.0]))
+        })
+    };
+    let (behind, facing) = ([20.0, 40.0], [40.0, 60.0]);
+    let mut first_stored = Vec::new();
+    for [one, two] in [
+        [half(&up, facing), half(&down, behind)],
+        [half(&down, facing), half(&up, behind)],
+        [half(&up, behind), half(&down, facing)],
+        [half(&down, behind), half(&up, facing)],
+    ] {
+        let b = union(&union(&base, &one), &two);
+        let one_wall: Vec<_> = b
+            .faces()
+            .filter_map(|f| match f.surface() {
+                Surface::Cylinder(c) if c.frame().origin().x > 20.0 => {
+                    Some((f.id(), c.frame().origin().z))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(one_wall.len(), 2);
+        assert_ne!(one_wall[0].1, one_wall[1].1);
+        first_stored.push(one_wall[0].1);
+        let sides = [
+            walls(&b, [0.0, 0.0], 15.0),
+            one_wall.iter().map(|w| w.0).collect(),
+        ];
+        let told = |y: f64| {
+            let near = p3(1_048_576.0, y, 16.0);
+            side_of_ten(&b, &sides, near, Vec3::new(0.0, 1.0, 0.0))
+        };
+        // there the plane runs from y = 0 to 4.88e-5 between the walls' ends
+        for (y, front) in [
+            (1.0 / 65_536.0, None),
+            (1.0 / 16_384.0, Some(true)),
+            (-1.0 / 65_536.0, Some(false)),
+        ] {
+            let got = told(y);
+            let at = p3(1_048_576.0, y, 16.0);
+            let want = front.ok_or(BetweenError::NearBoth { at });
+            assert_eq!(got, [want.clone(), want], "{y}");
+        }
+    }
+    // either end's cylinder came first
+    assert!(first_stored.contains(&0.0) && first_stored.contains(&32.0));
+}
+
 /// Tops within the resolution (1e-5 mm) become one flat face, no farther than it from either;
 /// farther apart each keeps its own height, and the higher boss stands on above the filling.
 #[test]

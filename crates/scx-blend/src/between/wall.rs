@@ -10,7 +10,6 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, FaceSide, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
-use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -202,6 +201,72 @@ impl<'a> Wall<'a> {
         reach_along(body, self.faces, &self.cylinder)
     }
 
+    /// The axes its faces are stored with, each once, the first face's first, with the stretch
+    /// of each the wall stands over.
+    pub(super) fn axes(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Axis>, BetweenError> {
+        let zone = Ivl::from(body.resolution().zone().mm());
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for f in self.faces.iter().filter_map(|&f| body.face(f)) {
+            let Surface::Cylinder(c) = f.surface() else {
+                continue;
+            };
+            let (origin, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
+            if !seen.insert([origin.x, origin.y, origin.z, z.x, z.y, z.z].map(f64::to_bits)) {
+                continue;
+            }
+            let along = enclosed(z);
+            let mut stations = [f64::INFINITY, f64::NEG_INFINITY];
+            // a cylinder's height has no extreme inside a face, only on its edges
+            for p in self.ends_along(body, z, budget, stop)? {
+                let s = ivl_dot(&between(origin, p), &along) / ivl_dot(&along, &along);
+                stations = [
+                    stations[0].min((s - zone).lo),
+                    stations[1].max((s + zone).hi),
+                ];
+            }
+            out.push(Axis {
+                origin,
+                z,
+                stations,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The points of the wall's edges farthest along `z`, both ways.
+    fn ends_along(
+        &self,
+        body: &Brep,
+        z: Vec3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Point3>, BetweenError> {
+        let mut out = Vec::new();
+        for f in self.faces.iter().filter_map(|&f| body.face(f)) {
+            stop.check()?;
+            for edge in f.uses().map(scx_brep::Use::edge) {
+                budget.charge(1).map_err(BetweenError::Exhausted)?;
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    out.push(edge.start().point());
+                    continue;
+                };
+                out.extend(
+                    curve
+                        .ends_along_within(interval.min(), interval.max(), z, budget, stop)
+                        .map_err(BetweenError::curve)?
+                        .ok_or_else(|| BetweenError::WallCut { edge: edge.id() })?,
+                );
+            }
+        }
+        Ok(out)
+    }
+
     /// The wall over `strip` ([`Read`]).
     pub(super) fn over(
         &self,
@@ -366,38 +431,92 @@ pub(super) fn seat(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<(Seat, f64), Be
     Ok((Seat { origin, x, y, z }, apart))
 }
 
-/// Whether `near` is in front of the plane through the axes of two walls with these frames, the
-/// side of `z x (B - A)` with `z` the first one's axis; `None` where it is not proved to lie
-/// farther than `zone` from it.
+/// One axis of a wall: a cylinder's of its faces, and the stretch of it the wall stands over.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Axis {
+    origin: Point3,
+    z: Vec3,
+    /// The wall's lowest and highest station, in lengths of `z` from `origin`, rounded outward
+    /// and out by the zone the wall's edges are held to.
+    stations: [f64; 2],
+}
+
+impl Axis {
+    /// The side of the plane along this axis and across to the axis `other` that `near` is on:
+    /// whether it is that of `z x (other - self)`; `None` unless it is proved to lie farther
+    /// than `zone` from that plane, on one side, at every station of the wall.
+    ///
+    /// For axes that lean the plane turns with the station it is read at, so it is read where
+    /// the wall is, not at the stored origins, which may lie anywhere on their lines. With `D`
+    /// the way from the station at `s` square to the other axis, `n = z x D = z x (B - A) -
+    /// t (z x w)`, where `t` is the other axis's own station there. `t` is linear in `s`, so
+    /// `(near - A) . n` is too, and `zone |n|` is convex: what holds on one side at both ends
+    /// holds between them.
+    fn side(&self, other: &Self, near: Point3, zone: f64) -> Option<bool> {
+        let (z, w) = (enclosed(self.z), enclosed(other.z));
+        let across = between(self.origin, other.origin);
+        let (level, lean) = (ivl_cross(&z, &across), ivl_cross(&z, &w));
+        let to = between(self.origin, near);
+        let at = |s: f64| {
+            let t = (ivl_dot(&across, &w) - Ivl::from(s) * ivl_dot(&z, &w)) / ivl_dot(&w, &w);
+            let ([a, b, c], [i, j, k]) = (level, lean);
+            let n = [a - i * t, b - j * t, c - k * t];
+            let (off, bar) = (ivl_dot(&to, &n), Ivl::from(zone) * ivl_length(&n));
+            (off.mig() > bar.hi).then_some(off.lo > 0.0)
+        };
+        let [low, high] = self.stations.map(at);
+        low.filter(|_| low == high)
+    }
+}
+
+fn enclosed(v: Vec3) -> [Ivl; 3] {
+    [v.x, v.y, v.z].map(Ivl::from)
+}
+
+/// The way from `p` to `q`, enclosed.
+fn between(p: Point3, q: Point3) -> [Ivl; 3] {
+    [
+        Ivl::difference(q.x, p.x),
+        Ivl::difference(q.y, p.y),
+        Ivl::difference(q.z, p.z),
+    ]
+}
+
+/// Whether `near` is in front of the plane through the axes of two walls, the side of
+/// `z x (B - A)` with `z` the first one's axis; `None` where that is not proved
+/// ([`Axis::side`]).
 ///
-/// Read from the stored axes and origins, before anything is normalized, every step enclosed:
-/// `(near - A) . n` against `zone |n|` for `n = z x (B - A)`. It is read from each wall, with
-/// that wall's axis and origin, and both must tell the same side: the two readings are the same
-/// two whichever wall is named first, so the answer is too, also for axes that lean by the
-/// little [`seat`] lets pass.
-pub(super) fn in_front([a, b]: [&Frame; 2], near: Point3, zone: f64) -> Option<bool> {
-    let to = |p: Point3, q: Point3| {
-        [
-            Ivl::difference(q.x, p.x),
-            Ivl::difference(q.y, p.y),
-            Ivl::difference(q.z, p.z),
-        ]
-    };
-    let from = |z: Vec3, own: Point3, other: Point3| {
-        let n = ivl_cross(&[z.x, z.y, z.z].map(Ivl::from), &to(own, other));
-        let (across, bar) = (
-            ivl_dot(&to(own, near), &n),
-            Ivl::from(zone) * ivl_length(&n),
-        );
-        (across.mig() > bar.hi).then_some(across.lo > 0.0)
-    };
-    let (za, zb) = (Vec3::from(a.z()), Vec3::from(b.z()));
-    let first = from(za, a.origin(), b.origin())?;
-    let second = from(zb, b.origin(), a.origin())?;
-    // from the second wall the first lies the other way: with axes that run alike its front is
-    // the first's back
-    let second = second != (za.dot(zb) > 0.0);
-    (first == second).then_some(first)
+/// It is read from each wall and from every axis its faces are stored with, over all its
+/// height, and all must tell the same side. So the answer depends neither on which wall is
+/// named first, nor on which face of a wall comes first, nor on where along its line an axis
+/// is stored, also for axes that lean by the little [`seat`] lets pass.
+pub(super) fn in_front(
+    [a, b]: [&[Axis]; 2],
+    near: Point3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, BetweenError> {
+    let mut told = None;
+    for one in a {
+        for two in b {
+            stop.check()?;
+            budget.charge(1).map_err(BetweenError::Exhausted)?;
+            let along = one.z.dot(two.z) > 0.0;
+            let first = one.side(two, near, zone);
+            // from the second wall the first lies the other way: with axes that run alike its
+            // front is the first's back
+            let second = two.side(one, near, zone).map(|s| s != along);
+            // the front is the first axis's: another of its wall may run the other way
+            let turned = a.first().is_some_and(|lead| lead.z.dot(one.z) < 0.0);
+            let here = first.filter(|_| first == second).map(|s| s != turned);
+            if here.is_none() || told.is_some_and(|t| Some(t) != here) {
+                return Ok(None);
+            }
+            told = here;
+        }
+    }
+    Ok(told)
 }
 
 impl Strip {
@@ -628,4 +747,55 @@ pub(super) fn reach(
         lower: level(lower, false)?,
         upper: level(upper, true)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Walls 40 apart from height 0 to 32 whose axes lean by 2^-34, the second's line being
+    /// `y = z 2^-34`. Where along its line each origin is stored says nothing: a point the
+    /// plane sweeps over between the walls' ends is on neither side, one past both is on its
+    /// side, for either wall first and either way an axis runs.
+    #[test]
+    fn where_an_origin_is_stored_on_its_axis_does_not_pick_the_side() {
+        // 2^-34
+        let l = 1.0 / 17_179_869_184.0;
+        let zone = 1e-5;
+        let axis = |x: f64, lean: f64, h: f64, way: f64| {
+            let ends = [-h * way, (32.0 - h) * way];
+            Axis {
+                origin: Point3::new(x, h * lean, h),
+                z: Vec3::new(0.0, lean, 1.0) * way,
+                stations: [ends[0].min(ends[1]), ends[0].max(ends[1])],
+            }
+        };
+        let told = |a: &[Axis], b: &[Axis], y: f64| {
+            let near = Point3::new(1_048_576.0, y, 16.0);
+            in_front([a, b], near, zone, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        // at the point the plane runs from y = 0 to 2^-34 32 2^20 / 40 = 4.88e-5
+        for (y, front) in [
+            (1.0 / 65_536.0, None),
+            (1.0 / 16_384.0, Some(true)),
+            (-1.0 / 65_536.0, Some(false)),
+        ] {
+            for (h, k) in [(0.0, 0.0), (32.0, 32.0), (0.0, 32.0), (32.0, 0.0)] {
+                for (up, vp) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                    let a = [axis(0.0, 0.0, h, up)];
+                    let b = [axis(40.0, l, k, vp)];
+                    // the front of the pair turns with the first axis and with the order
+                    let what = format!("{y}, origins at {h} and {k}, ways {up} and {vp}");
+                    let of_a = front.map(|f| f == (up > 0.0));
+                    assert_eq!(told(&a, &b, y), of_a, "{what}");
+                    let of_b = front.map(|f| f != (vp > 0.0));
+                    assert_eq!(told(&b, &a, y), of_b, "{what}");
+                    // a wall stored with several axes, whichever comes first
+                    let split = [b[0], axis(40.0, l, 16.0, 1.0), axis(40.0, l, 32.0, -1.0)];
+                    assert_eq!(told(&a, &split, y), of_a, "{what}");
+                    assert_eq!(told(&split, &a, y), of_b, "{what}");
+                }
+            }
+        }
+    }
 }

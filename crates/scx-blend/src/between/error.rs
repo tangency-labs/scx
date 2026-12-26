@@ -52,9 +52,10 @@ pub enum BetweenError {
     },
     /// The point near the wanted round is not finite.
     Near,
-    /// The point near the wanted round lies on the plane through both walls' axes, as near to
-    /// the round in front as to the one behind: within the body's zone of it, or so far out
-    /// that the stored numbers do not tell the side.
+    /// The point near the wanted round does not tell which side of the gap to round: it lies
+    /// within the body's zone of the plane through both walls' axes, or so far out that the
+    /// stored numbers do not tell its side, or that the plane passes over it between the
+    /// walls' ends where the axes lean by the little that passes for parallel.
     NearBoth {
         /// The point.
         at: Point3,
@@ -285,10 +286,9 @@ impl fmt::Display for BetweenError {
                 size.mm()
             ),
             Self::Near => write!(f, "the point near the round is not finite"),
-            Self::NearBoth { .. } => write!(
-                f,
-                "the point is as near to the round in front as to the one behind"
-            ),
+            Self::NearBoth { .. } => {
+                write!(f, "the point does not tell which side of the gap to round")
+            }
             Self::AskedTwice { asks: [a, b] } => {
                 write!(f, "asks {a} and {b} want one round at two sizes")
             }

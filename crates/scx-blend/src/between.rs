@@ -94,7 +94,8 @@ pub struct BetweenAsk {
     /// A point near the wanted round. Without one the ask is for every round of the gap
     /// between the sides that no other ask names by a point. The side it is on does not
     /// depend on which wall is named first, nor on the faces a wall is divided into. It must
-    /// lie farther than the document's resolution from the plane through both axes
+    /// lie farther than the document's resolution from the plane through both axes, at every
+    /// height of the walls where the axes lean by the little that passes for parallel
     /// ([`BetweenError::NearBoth`]).
     pub near: Option<Point3>,
 }
@@ -381,11 +382,21 @@ fn radius(asks: &[BetweenAsk], i: usize) -> f64 {
 
 /// The ask of the round in front and of the one behind.
 fn rounds_asked(
-    frames: [&Frame; 2],
+    body: &Brep,
+    walls: [&Wall<'_>; 2],
     gap: &[(usize, Option<Point3>)],
     asks: &[BetweenAsk],
-    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<[usize; 2], BetweenError> {
+    let zone = body.resolution().zone().mm();
+    // read once, and only where a point asks for a side
+    let axes = if gap.iter().any(|(_, near)| near.is_some()) {
+        let [a, b] = walls;
+        [a.axes(body, budget, stop)?, b.axes(body, budget, stop)?]
+    } else {
+        [Vec::new(), Vec::new()]
+    };
     let same = |a: usize, b: usize| {
         if radius(asks, a).to_bits() == radius(asks, b).to_bits() {
             Ok(())
@@ -398,7 +409,9 @@ fn rounds_asked(
         let slot = match near {
             None => &mut both,
             Some(at) => {
-                if wall::in_front(frames, at, zone).ok_or(BetweenError::NearBoth { at })? {
+                if wall::in_front([&axes[0], &axes[1]], at, zone, budget, stop)?
+                    .ok_or(BetweenError::NearBoth { at })?
+                {
                     &mut front
                 } else {
                     &mut behind
@@ -496,16 +509,11 @@ fn fill_as_asked(
         return Err(BetweenError::TwoSolids);
     }
     let (seat, apart) = wall::seat(body, [&wall_a, &wall_b])?;
-    let asked = rounds_asked(
-        [&wall_a, &wall_b].map(|w| w.cylinder.frame()),
-        gap,
-        asks,
-        zone,
-    )?;
+    let before = budget.used();
+    let asked = rounds_asked(body, [&wall_a, &wall_b], gap, asks, budget, cx.stop)?;
     let radii = [&wall_a, &wall_b].map(|w| w.cylinder.radius().mm());
     let balls = balls(&Pair { radii, apart }, asked, asks, zone)?;
     let [strip_a, strip_b] = strips(radii, apart, &balls);
-    let before = budget.used();
     let read_a = wall_a.over(body, &seat, &strip_a, budget, cx.stop)?;
     let read_b = wall_b.over(body, &seat, &strip_b, budget, cx.stop)?;
     cx.scratch
