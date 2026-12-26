@@ -6,6 +6,11 @@
 //! - **Back on a cap.** A point of another section in an end section's plane, inside that
 //!   section, is a point of the wall on the cap: the wall touches the cap there or goes through
 //!   it.
+//! - **One cap through the other.** A point in both end sections' planes and inside both is a
+//!   point of both caps. The outlines show it only where the one ends inside the other: two
+//!   sections of one width cross from edge to edge, and every point the outlines have in the
+//!   other's plane is on the other's outline (issue #639). So the line the planes share is read
+//!   between those points too ([`caps_cross`]).
 //! - **Back on itself.** Where two of three or more sections share a point that the others do
 //!   not pass through, the skin's line across the sections there leaves the point and returns
 //!   to it, so the wall meets itself. Where all of them share it the line is the point
@@ -15,7 +20,7 @@
 //! The pin builds both, and its own check fails the bodies
 //! (`bug:loft-folds-back-on-its-cap`).
 //!
-//! Both are refused only where they are proved of the sections as stored, at a parameter that is
+//! All are refused only where they are proved of the sections as stored, at a parameter that is
 //! a double: a section may be held by control points far larger than itself, whose rounding no
 //! size of the point read from them bounds, so what decides is an enclosure of that point from
 //! its own control points and weights. A place it leaves open is passed over.
@@ -81,6 +86,8 @@ pub(super) fn lies_back(
         (Some(a), Some(Some(b))) => !a.are_disjoint(b, 0.0),
         _ => true,
     };
+    // Where the end sections' outlines pass through each other's planes.
+    let mut passes: Vec<Point3> = Vec::new();
     let folded = |k: usize, l: usize| folds.get(k.min(l)).is_some_and(|r| r.contains(&k.max(l)));
     for (k, row) in rows.iter().enumerate() {
         stop.check().map_err(LoftError::Stopped)?;
@@ -105,6 +112,9 @@ pub(super) fn lies_back(
                     continue;
                 };
                 let Some(c) = wires.get(k) else { continue };
+                if k.abs_diff(l) + 1 == count && on.near(p, zone) {
+                    passes.push(p);
+                }
                 // The readings lie in the enclosures: one past the zone is not proved within it.
                 if p.distance(q) <= zone {
                     if count > 2
@@ -129,7 +139,46 @@ pub(super) fn lies_back(
             }
         }
     }
+    if let ([Some(a), .., Some(b)], [c, .., d]) = (&planes[..], &wires[..])
+        && caps_cross([(a, c), (b, d)], passes, zone)
+    {
+        return Err(LoftError::Refused(LoftRefusal::BackOnCap {
+            section: count - 1,
+            end: 0,
+        }));
+    }
     Ok(())
+}
+
+/// Whether a point is proved to be in the planes of both `caps` and inside the outlines of both,
+/// farther than `zone` from them. `passes` are the points of the outlines in the other's plane: on
+/// the line the planes share, each cap begins and ends at some of them, so between two
+/// neighbours it is inside all the way or nowhere, and the middle is read. A side both have on
+/// that line is on both outlines, not inside.
+// perf: nothing for ends that do not reach each other's planes; else two windings for each
+// stretch between two places the outlines pass at (issue #639).
+fn caps_cross(
+    [(a, c), (b, d)]: [(&CapPlane, &NurbsCurve<3>); 2],
+    mut passes: Vec<Point3>,
+    zone: f64,
+) -> bool {
+    let along = a.n.cross(b.n);
+    passes.sort_by(|p, q| {
+        let [p, q] = [p, q].map(|&p| (p - a.at).dot(along));
+        p.total_cmp(&q)
+    });
+    let within = |on: &CapPlane, outline: &NurbsCurve<3>, p: Point3| {
+        on.holds(p.to_array().map(Ivl::from), zone)
+            .is_some_and(|(p, off)| inside(outline, p, on.n, zone + off))
+    };
+    passes.windows(2).any(|w| {
+        let &[p, q] = w else { return false };
+        // A place between two nearer than this is within the zone of one of them.
+        p.distance(q) > 2.0 * zone && {
+            let mid = p + (q - p) * 0.5;
+            within(a, c, mid) && within(b, d, mid)
+        }
+    })
 }
 
 /// A section's plane as its own curve holds it: through a point of the curve, not through its
