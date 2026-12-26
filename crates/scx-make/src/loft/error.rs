@@ -519,7 +519,9 @@ pub enum LoftRefusal {
         apart: Option<Apart>,
     },
     /// A section of a solid loft reaches an end section's plane inside that section, so the
-    /// wall would lie on the end face or go through it (PF3287).
+    /// wall would lie on the end face or go through it (PF3287). Or the two end sections' planes
+    /// meet in a line through the inside of both, so the end faces would go through each other
+    /// (issue #639).
     BackOnCap {
         /// The section that reaches the plane.
         section: usize,
