@@ -2666,3 +2666,64 @@ fn a_shallow_bevel_stays_however_the_stationary_top_is_written() {
         }
     }
 }
+
+/// The mouths of a hollow ball separate when the ball leaves the
+/// ridge. Growing it again must recover the interrupted ridge.
+#[test]
+fn split_and_rejoin_the_mouth_of_a_spherical_recess() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_offset::direct::move_faces;
+
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+
+    let block = scx_make::block(&frame(-10., -10., -10.), [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let ball = frame(0., 7., 6.);
+    let recess = |r, cx: &mut Cx<'_>| {
+        let tool = scx_make::sphere(&ball, mm(r), cx).unwrap().body;
+        boolean(&block, &tool, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let mut body = recess(5.5, cx);
+    let mut id = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    for (dr, radius, mouths) in [(1., 4.5, 2), (-1., 5.5, 0), (2., 3.5, 1), (-2., 5.5, 0)] {
+        let done = move_faces(&body, &[id], Motion::Offset(mm(dr)), cx).unwrap();
+        let kept = done.changes.faces.kept(id);
+        assert_eq!(kept.len(), 1);
+        id = kept[0];
+        body = done.body;
+        let Surface::Sphere(s) = body.face(id).unwrap().surface() else {
+            panic!()
+        };
+        assert_eq!(s.radius().mm(), radius);
+        assert_eq!(s.frame().origin(), ball.origin());
+        let holes = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .map(|f| f.loops().len() - 1)
+            .sum::<usize>();
+        assert_eq!(holes, mouths);
+        let reference = recess(radius, cx);
+        assert_eq!(body.edges().len(), reference.edges().len());
+        assert_eq!(body.vertices().len(), reference.vertices().len());
+        for v in reference.vertices() {
+            assert!(
+                body.vertices()
+                    .any(|u| u.point().distance(v.point()) < 1e-8)
+            );
+        }
+        assert!(
+            scx_check::check(&body, cx, scx_check::Scope::Full)
+                .unwrap()
+                .is_clean()
+        );
+    }
+}
