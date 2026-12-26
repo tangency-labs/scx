@@ -167904,6 +167904,9 @@ nothing where the edge's ends are curved (row PF9129) or where a side goes on pa
   What is bounded is how thick, across the edge, the material is that the blend takes from a second stretch of a line; that stretch may be as long as the face.
   At a sharp corner of the outline the corner moves farther than its sides: a piece that lets lines back counts `1 / sin phi` times over where it meets one as near
   square to the edge, their outward normals `phi` apart and more than a quarter turn. An upright bite of 10 whose wall turns back 5e-8 beside the edge keeps it, one that turns back 5e-4 does not.
+- A plane that a curved end face meets along an edge makes no such corner where that edge stands at one place along the sweep. That is told
+  by the numbers the face is written with (`stands`): the poles of the rows the edge runs over, the axis of a cylinder, have nothing at all along
+  the sweep. No width is let by, since an edge that travels 1.6e-7 along it can go 149e-6 across. What leans by a rounding is a corner.
 - A piece's reach is its certified range along the edge as the surface is written, so far from the origin it is never read as less than it is. Where a place along the edge is not read to half the zone (some 7e8 mm out) the route declines.
 - All of a face is read (`Cover`), both to find the faces in the strip's way and to tell where they stand: what its uv box takes off at the cut of a closed net or past
   an open end, and what its edges' and vertices' records allow. The step a net may take at its cut is added to the sum. A face with no such range declines the route.

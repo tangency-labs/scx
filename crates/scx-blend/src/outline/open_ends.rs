@@ -45,13 +45,14 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::trig::Trig;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::{Definition, Surface, SurfaceError};
 
 use super::{DIR_TOL, Hull};
 use crate::InsertError;
@@ -180,24 +181,84 @@ fn reach_over(s: &Surface, r: Extent2d, du: Vec3) -> Option<f64> {
     Some((Ivl::from(range.hi) - Ivl::from(range.lo)).hi)
 }
 
-/// Whether the image `c` over `t` on `s` is proved to stand at one place along `du`, up to the rounding of
-/// that place ([`PLACED`]). A corner on an edge that travels along the sweep at all may run its whole length
-/// across it meanwhile, however short the travel, so no tolerance is let by: not the zone, nor that of a line
-/// fitted to the edge. What is read is the surface along its own trim, not the edge's curve, which the
-/// surface may stand off by the zone.
+/// Whether the image `c` over `t` on `s` is proved to stand at one place along `du`, exactly. A corner on an
+/// edge that travels along the sweep at all may run its whole length across it meanwhile, however short the
+/// travel, and no width of a range tells the one from the other: neither the zone nor the rounding of a
+/// coordinate. So no range is read, but what the surface is written with: along the image it moves by nothing
+/// that has a part along `du`. What is not seen so is a corner, a sweep that leans by a rounding included.
+///
+/// That is the surface along its own trim, not the edge's curve, which the surface may stand off by the zone.
 fn stands(s: &Surface, c: &Curve2, t: Extent1d, du: Vec3) -> bool {
     if !(t.min() < t.max()) {
         return false;
     }
     let at = c.enclose_held_over(t.min(), t.max());
-    let Some(range) = Extent2d::from_bounds(at.x.lo, at.y.lo, at.x.hi, at.y.hi)
-        .and_then(|uv| Some((s.range_along(du, uv)?, s.box_over(uv)?)))
-    else {
-        return false;
+    // the one value of each parameter the image keeps to
+    let [u, v] = [at.x, at.y].map(|x| (x.lo == x.hi).then_some(x.lo));
+    let round = |f: &Frame| v.is_some() && square(du, f.x().as_vec()) && square(du, f.y().as_vec());
+    match s {
+        Surface::Cylinder(c) => {
+            round(c.frame()) || (u.is_some() && square(du, c.frame().z().as_vec()))
+        }
+        Surface::Cone(c) => round(c.frame()),
+        Surface::Sphere(c) => round(c.frame()),
+        Surface::Torus(c) => round(c.frame()),
+        Surface::Nurbs(net) => net_stands(net, [u, v], du),
+        Surface::Procedural(p) => match (p.definition(), p.exact_net()) {
+            (_, Some(net)) => net_stands(net, [u, v], du),
+            (Definition::Extrusion(e), None) => u.is_some() && square(du, e.along()),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether `a` and `b` are square with nothing to round: in each coordinate one of them is zero.
+fn square(a: Vec3, b: Vec3) -> bool {
+    [(a.x, b.x), (a.y, b.y), (a.z, b.z)]
+        .iter()
+        .all(|(a, b)| *a == 0.0 || *b == 0.0)
+}
+
+/// [`stands`] on a net, along a line of it at the one value `at` gives of a parameter: in each row of poles
+/// that has a part in the line every pole lies at one place along `du`, by its own numbers, and has the one
+/// weight, so that the row's sum is that place at any parameter along it. At a clamped end of the net that is
+/// the end row; else every row is asked.
+fn net_stands(net: &NurbsSurface<3>, at: [Option<f64>; 2], du: Vec3) -> bool {
+    // (the numbers a rational net is read from are its weighted poles)
+    let poles = net.weighted_points().unwrap_or_else(|| net.points());
+    let alike = |[i, j]: [usize; 2], [k, l]: [usize; 2]| {
+        let (Some(p), Some(q)) = (poles.get(i, j), poles.get(k, l)) else {
+            return false;
+        };
+        let held = (p.iter().zip(q)).zip([du.x, du.y, du.z]);
+        held.into_iter().all(|((p, q), d)| d == 0.0 || p == q)
+            && net
+                .weights()
+                .is_none_or(|w| w.get(i, j).is_some() && w.get(i, j) == w.get(k, l))
     };
-    let (along, held) = range;
-    let size = largest(held.min()).max(largest(held.max()));
-    (Ivl::from(along.hi) - Ivl::from(along.lo)).hi <= PLACED * size
+    let count = |axis: ParamAxis| net.knots(axis).len().saturating_sub(net.degree(axis) + 1);
+    let (rows, columns) = (count(ParamAxis::U), count(ParamAxis::V));
+    // the rows across `axis` that have a part in the line at `t`
+    let asked = |axis: ParamAxis, t: f64, rows: usize| {
+        let (knots, p) = (net.knots(axis), net.degree(axis));
+        let clamped = |k: Option<&[f64]>| k.is_some_and(|k| k.iter().all(|k| *k == t));
+        if net.period(axis).is_some() {
+            0..rows
+        } else if clamped(knots.get(..=p)) {
+            0..1
+        } else if clamped(knots.get(rows..)) {
+            rows.saturating_sub(1)..rows
+        } else {
+            0..rows
+        }
+    };
+    let [u, v] = at;
+    u.is_some_and(|u| {
+        asked(ParamAxis::U, u, rows).all(|i| (0..columns).all(|j| alike([i, 0], [i, j])))
+    }) || v.is_some_and(|v| {
+        asked(ParamAxis::V, v, columns).all(|j| (0..rows).all(|i| alike([0, j], [i, j])))
+    })
 }
 
 /// The curved faces the sweep meets at one end of an edge along `du`.

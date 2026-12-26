@@ -12,13 +12,13 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Surface};
 
 use super::{Cover, Leaning, Past, Strip, placed, reach_over, stands};
 
@@ -38,6 +38,17 @@ fn net(us: &[f64], vs: &[f64], at: impl Fn(f64, f64) -> [f64; 3]) -> Surface {
 
 fn unit() -> Extent2d {
     Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap()
+}
+
+/// The straight image from `a` to `b` over 0 to 1.
+fn line(a: [f64; 2], b: [f64; 2]) -> Curve2 {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, vec![a, b], None).unwrap()))
+}
+
+/// The side `v = 1` of the unit square, from `a` to `b`.
+fn rim(a: f64, b: f64) -> Curve2 {
+    line([a, 1.0], [b, 1.0])
 }
 
 /// Whether `faces` at an end along +X are shown to lean out by no more than `held` together, and the work.
@@ -157,7 +168,7 @@ fn a_sharp_corner_s_own_travel_is_counted() {
 /// A net beside a plane at a wedge 0.02 wide, their edge at `v = 1` three straight pieces that travel 4, 8 and
 /// 4e-6 along the sweep and 149e-6 across it (t2's 1318Q): each is straight and within a zone of square, and
 /// none stands at one place. The corner is counted, and turns the end down; without it the net alone passes.
-/// The same edge with no travel along the sweep makes no corner, and nor does it on a sweep that leans by a rounding.
+/// The same edge with no travel along the sweep makes no corner; on a sweep that leans by a rounding it may.
 #[test]
 fn an_edge_a_zone_off_square_is_a_corner_and_a_square_one_is_none() {
     let beside: Vec3 = *Vec3::new(0.02, 0.01, -1.0).normalized().unwrap();
@@ -175,11 +186,6 @@ fn an_edge_a_zone_off_square_is_a_corner_and_a_square_one_is_none() {
             [travel * u, y, h - 0.01 * y]
         })
     };
-    let rim = |a: f64, b: f64| {
-        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-        let c = NurbsCurve::new(knots, vec![[a, 1.0], [b, 1.0]], None).unwrap();
-        Curve2::Nurbs(Arc::new(c))
-    };
     let whole = Extent1d::new(0.0, 1.0).unwrap();
     let off = bitten(16e-6);
     assert!(within(&[&off], 5e-6).0);
@@ -192,7 +198,90 @@ fn an_edge_a_zone_off_square_is_a_corner_and_a_square_one_is_none() {
     let square = bitten(0.0);
     assert!(stands(&square, &rim(0.0, 1.0), whole, Vec3::X));
     let leaning = Vec3::new(1.0, 1e-16, 0.0);
-    assert!(stands(&square, &rim(0.0, 1.0), whole, leaning));
+    assert!(!stands(&square, &rim(0.0, 1.0), whole, leaning));
+}
+
+/// The same with an edge that travels 1.6e-7 along the sweep and 149e-6 across it, the wedge 2e-4 wide (t2's
+/// 1320N), as it is and moved 2^25 across the sweep. There a rounding of the largest coordinate is wider than the
+/// travel, which is written with no rounding at all: the edge is a corner in both places.
+#[test]
+fn an_edge_s_travel_is_not_lost_in_another_coordinate() {
+    let beside: Vec3 = *Vec3::new(0.02, 0.0001, -1.0).normalized().unwrap();
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    for far in [0.0, 33_554_432.0] {
+        let bitten = |travel: f64| {
+            net(&[0.25, 0.75], &[], move |u, v| {
+                let h = 1e-8
+                    * if u == 0.25 {
+                        1.8
+                    } else if u == 0.75 {
+                        1.5
+                    } else {
+                        3.3 * u
+                    };
+                let y = (h - 0.02 * 16e-8 * u) / 0.0002 - (1.0 - v);
+                [travel * u, far + y, h - 0.0001 * y]
+            })
+        };
+        let off = bitten(16e-8);
+        assert!(placed(far, 5e-6));
+        assert!(within(&[&off], 5e-6).0, "{far}");
+        for [a, b] in [[0.0, 1.0], [0.0, 0.25], [0.25, 0.75], [0.75, 1.0]] {
+            assert!(!stands(&off, &rim(a, b), whole, Vec3::X), "{far} {a} {b}");
+        }
+        assert!(!within_beside(&[&off], &[beside], 5e-6).0, "{far}");
+        assert!(
+            stands(&bitten(0.0), &rim(0.0, 1.0), whole, Vec3::X),
+            "{far}"
+        );
+    }
+}
+
+/// An upright line of a cylinder stands on a sweep square to its axis, whichever way that points, and its
+/// rims do not; a sweep that leans by a rounding moves along the line. A net's end row is read alone, a line
+/// within it by every row, and a row whose weights differ is not told to stand.
+#[test]
+fn only_what_is_written_square_stands() {
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    let frame = Frame::new(Point3::new(3e7, 0.1, 0.7), Vec3::Z, Vec3::X).unwrap();
+    let wall = Cylinder::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap();
+    let wall = Surface::Cylinder(wall);
+    let upright = line([0.3, 0.0], [0.3, 1.0]);
+    for way in [Vec3::X, Vec3::Y, Vec3::new(0.6, 0.8, 0.0)] {
+        assert!(stands(&wall, &upright, whole, way));
+        assert!(!stands(&wall, &rim(0.0, 1.0), whole, way));
+    }
+    assert!(stands(&wall, &rim(0.0, 1.0), whole, Vec3::Z));
+    assert!(!stands(&wall, &upright, whole, Vec3::new(1.0, 0.0, 1e-17)));
+    assert!(!stands(
+        &wall,
+        &line([0.3, 0.0], [0.3 + 1e-9, 1.0]),
+        whole,
+        Vec3::X
+    ));
+
+    // square to X at u = 0 and at u = 1 only
+    let bent = net(&[0.5], &[], |u, v| [u + u * (1.0 - u) * v, v, 0.0]);
+    let across = |u: f64| line([u, 0.0], [u, 1.0]);
+    let read = [0.0, 0.5, 1.0].map(|u| stands(&bent, &across(u), whole, Vec3::X));
+    assert_eq!(read, [true, false, true]);
+    let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let weighed = |w: [f64; 4]| {
+        let poles = vec![
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ];
+        let poles = Net::new(2, 2, poles).unwrap();
+        let w = Net::new(2, 2, w.to_vec()).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(), knots(), poles, Some(w)).unwrap(),
+        ))
+    };
+    for (w, alike) in [([1.0, 1.0, 0.5, 0.5], true), ([1.0, 0.5, 1.0, 0.5], false)] {
+        assert_eq!(stands(&weighed(w), &across(0.5), whole, Vec3::X), alike);
+    }
 }
 
 /// A side of a block 1 thick laid on a closed net that starts at -2^34, and run 1/128 past the net's cut
@@ -294,9 +383,8 @@ fn a_face_is_not_dropped_for_what_runs_past_a_net_s_cut() {
     let cover = Cover::of(face).unwrap();
     assert!(!cover.boxed && cover.step < 1e-9, "{}", cover.step);
 
-    // of the four planes beside it the one past the upright edge short of the cut meets it at one place along
-    // Y and is left out; past the cut, 2^34 from the net's start, the other edge's place is not read so
-    // finely, and it counts. Along a sweep 5e-7 off the edge travels 2.5e-6, less than a zone, and counts too
+    // of the four planes beside it the two past the upright edges meet it at one place along Y each, and are
+    // left out, past the cut too, 2^34 from the net's start. Along a sweep off by 5e-7 or by a rounding they count
     let beside = |du: Vec3| {
         let strip = Strip {
             corners: strip.corners,
@@ -305,8 +393,10 @@ fn a_face_is_not_dropped_for_what_runs_past_a_net_s_cut() {
         };
         strip.flats(&body, face).unwrap().len()
     };
-    assert_eq!(beside(Vec3::Y), 3);
-    assert_eq!(beside(Vec3::new(0.0, 1.0, 5e-7)), 4);
+    assert_eq!(beside(Vec3::Y), 2);
+    for lean in [5e-7, 1e-17] {
+        assert_eq!(beside(Vec3::new(0.0, 1.0, lean)), 4);
+    }
 
     // and what the records of its edges allow them
     let near = [-1.0, -4e-3];
