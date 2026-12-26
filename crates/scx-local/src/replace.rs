@@ -159,6 +159,7 @@ mod closure_tests;
 mod continued;
 mod ends_short;
 mod flip;
+mod joints;
 mod kept;
 mod nodes;
 mod one_visit;
@@ -176,6 +177,7 @@ mod split;
 mod step;
 mod touch;
 use ends_short::OnRun;
+use joints::{Joints, joined, turn, whole};
 
 use crate::feet::Feet;
 use crate::loops::{
@@ -4405,21 +4407,20 @@ impl Work<'_, '_> {
             return Ok(line.map_or(NewCurve::Coincident, NewCurve::Given));
         }
         // The lines of a cone or cylinder are its rulings: here the one through the edge that
-        // stays at the divider's end. Pinned at both ends it runs from pin to pin, if that is
-        // a ruling within the zone, the distance its pcurves are held to.
+        // stays at the divider's end. Pinned at both ends it runs from pin to pin, if all of
+        // that line is within the zone of the surface, the distance its pcurves are held to.
         match self.pins(e, &s, corners)? {
             [Some(p), Some(q)] => {
-                let zone = self.res.zone().mm();
-                let line = self.chord(&s, [p, p.midpoint(q), q], zone)?;
-                return Ok(line.map_or(NewCurve::Coincident, NewCurve::Given));
+                return self.between_pins(&s, p, q);
             }
             [Some(p), None] | [None, Some(p)] => return self.ruling_at(&s, p, along),
             [None, None] => {}
         }
         // No edge says which ruling: the one through the place where the line through the old
         // ends' feet meets the face that stays at an end, so the end keeps its side of a
-        // corner close beside it as the surface turns; else the middle's. Between two such
-        // ends that line itself, where it lies on the surface.
+        // corner close beside it as the surface turns. Where that line misses that face, the
+        // one through the old end's foot; with no such face, through the old middle's. Between
+        // two such ends that line itself, where it lies on the surface.
         let mut stay = [None; 2];
         for (stay, at) in stay.iter_mut().zip([edge.start(), edge.end()]) {
             for other in at.edges() {
@@ -4442,6 +4443,17 @@ impl Work<'_, '_> {
             };
         }
         self.ruling_at(&s, through, along)
+    }
+
+    /// The line from pin `p` to pin `q` of the cone or cylinder `s`, where no point of it is
+    /// further than the zone from `s` ([`chord_leaves`]); else [`NewCurve::Coincident`].
+    fn between_pins(&mut self, s: &Surface, p: Point3, q: Point3) -> Result<NewCurve, LocalError> {
+        let [p, q] = [s.point(self.foot(s, p)?.0), s.point(self.foot(s, q)?.0)];
+        let near = chord_leaves(s, p, q).is_some_and(|off| off <= self.res.zone().mm());
+        Ok(match Line::through(p, q) {
+            Ok(line) if near => NewCurve::Given(line.into()),
+            _ => NewCurve::Coincident,
+        })
     }
 
     /// The line through the feet on `s` of the first and last of `at`, where the foot of the
@@ -6223,23 +6235,14 @@ impl Work<'_, '_> {
     /// against its root, row PF3146: one piece per turn, the edge running over several). Each
     /// joint is C0 at the shared point; the joined curve's deviation is the largest of its
     /// pieces' where they were sampled. `None` where no such run holds both ends. A stop or
-    /// exhausted budget while locating either end interrupts the whole search.
+    /// exhausted budget ends the whole search, in the walks and joins ([`Joints`]) as in the
+    /// locating of the ends.
     fn across_joint(
         &mut self,
         pieces: &[IntersectionCurve],
         ends: [Point3; 2],
     ) -> Result<Option<(Curve, Option<Taken>)>, LocalError> {
         let tol = self.tol;
-        // A clamped NURBS piece whose span is its whole domain.
-        let whole = |pc: &IntersectionCurve| -> Option<Arc<NurbsCurve<3>>> {
-            let Curve::Nurbs(n) = &pc.curve else {
-                return None;
-            };
-            let d = n.domain();
-            ((d.min() - pc.span.min()).abs() <= f64::EPSILON * (1.0 + d.min().abs())
-                && (d.max() - pc.span.max()).abs() <= f64::EPSILON * (1.0 + d.max().abs()))
-            .then(|| Arc::clone(n))
-        };
         let holds = |w: &mut Self, c: &Curve, p: Point3| -> Result<bool, LocalError> {
             match w.feet.invert(c, p, None, w.budget, w.stop) {
                 Ok(i) => Ok(i.foot().distance <= tol),
@@ -6247,30 +6250,6 @@ impl Work<'_, '_> {
                 // A piece with no foot misses the end.
                 Err(_) => Ok(false),
             }
-        };
-        // Whether piece `x`'s end runs into piece `y`'s start.
-        let runs_into = |x: &IntersectionCurve, y: &IntersectionCurve| {
-            x.curve
-                .point(x.span.max())
-                .distance(y.curve.point(y.span.min()))
-                <= tol
-        };
-        // The run of whole pieces from `i` to `j`, each running into the next, no piece twice.
-        let run = |i: usize, j: usize| -> Option<Vec<usize>> {
-            let mut chain = vec![i];
-            let mut cur = i;
-            while cur != j {
-                let a = pieces.get(cur)?;
-                let next = (0..pieces.len()).find(|&k| {
-                    !chain.contains(&k)
-                        && pieces
-                            .get(k)
-                            .is_some_and(|b| whole(b).is_some() && runs_into(a, b))
-                })?;
-                chain.push(next);
-                cur = next;
-            }
-            Some(chain)
         };
         // The whole pieces holding each end, each foot taken once.
         let mut at: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
@@ -6284,27 +6263,11 @@ impl Work<'_, '_> {
                 }
             }
         }
-        // The whole loop from piece `i` round the others back into `i`, each piece once.
-        let round = |i: usize| -> Option<Vec<usize>> {
-            let first = pieces.get(i)?;
-            let mut chain = vec![i];
-            let mut cur = i;
-            loop {
-                let a = pieces.get(cur)?;
-                if chain.len() >= 2 && runs_into(a, first) {
-                    return Some(chain);
-                }
-                let next = (0..pieces.len()).find(|&k| {
-                    !chain.contains(&k)
-                        && pieces
-                            .get(k)
-                            .is_some_and(|b| whole(b).is_some() && runs_into(a, b))
-                })?;
-                chain.push(next);
-                cur = next;
-            }
-        };
         let [at0, at1] = at;
+        if at0.is_empty() || at1.is_empty() {
+            return Ok(None);
+        }
+        let joints = Joints::new(pieces, tol, self.budget, self.stop)?;
         for &i in &at0 {
             for &j in &at1 {
                 // Both ends on one piece whose run between them is the other arc (the pick
@@ -6314,10 +6277,13 @@ impl Work<'_, '_> {
                 // notch's wall below a half torus's flat face moved out, a loop the torus's
                 // seam splits in two, the edge running over the whole upper piece).
                 let chain = if i == j {
-                    round(i)
+                    joints.round(i, self.budget, self.stop)?
                 } else {
                     // The run from a to b, or from b to a.
-                    run(i, j).or_else(|| run(j, i))
+                    match joints.run(i, j, self.budget, self.stop)? {
+                        None => joints.run(j, i, self.budget, self.stop)?,
+                        run => run,
+                    }
                 };
                 let Some(chain) = chain else {
                     continue;
@@ -6327,44 +6293,39 @@ impl Work<'_, '_> {
                 // arc. On a simple cycle keep both arcs and let the face
                 // normals choose the run, as for an unsplit section.
                 // Keep the open run if the rest cannot be joined.
-                let cycle = (i != j && chain.len() < pieces.len())
-                    .then(|| round(i))
-                    .flatten()
-                    .filter(|path| path.len() > chain.len() && path.contains(&j))
-                    .filter(|path| {
-                        path.iter().all(|&k| {
-                            pieces.get(k).is_some_and(|a| {
-                                pieces.iter().filter(|b| runs_into(a, b)).count() == 1
-                                    && pieces.iter().filter(|b| runs_into(b, a)).count() == 1
-                            })
-                        })
-                    });
+                let mut cycle = None;
+                if i != j
+                    && chain.len() < pieces.len()
+                    && let Some(path) = joints.round(i, self.budget, self.stop)?
+                    && path.len() > chain.len()
+                    && path.contains(&j)
+                    && joints.simple(&path, self.budget, self.stop)?
+                {
+                    cycle = Some(path);
+                }
                 for chain in cycle.iter().chain([&chain]) {
                     let nets: Vec<Arc<NurbsCurve<3>>> = chain
                         .iter()
                         .filter_map(|&k| pieces.get(k).and_then(whole))
                         .collect();
-                    let Some((first, rest)) = nets.split_first() else {
+                    let Some(one) = joined(&nets, tol, self.budget, self.stop)? else {
                         continue;
                     };
-                    let one = rest
-                        .iter()
-                        .try_fold(NurbsCurve::clone(first), |acc, n| acc.joined(n, tol));
-                    let Ok(one) = one else { continue };
                     let joint = Curve::Nurbs(Arc::new(one));
                     if !(holds(self, &joint, ends[0])? && holds(self, &joint, ends[1])?) {
                         continue;
                     }
-                    let dev = self.sampled.as_ref().and_then(|s| {
-                        nets.iter()
-                            .filter_map(|n| {
-                                s.curves
-                                    .iter()
-                                    .find(|(c, _)| Arc::ptr_eq(c, n))
-                                    .map(|&(_, d)| d)
-                            })
-                            .reduce(Taken::join)
-                    });
+                    let mut dev = None;
+                    if let Some(s) = self.sampled.as_ref() {
+                        for n in &nets {
+                            turn(s.curves.len(), self.budget, self.stop)?;
+                            let of = s.curves.iter().find(|(c, _)| Arc::ptr_eq(c, n));
+                            dev = dev
+                                .into_iter()
+                                .chain(of.map(|&(_, d)| d))
+                                .reduce(Taken::join);
+                        }
+                    }
                     return Ok(Some((joint, dev)));
                 }
             }
@@ -7029,6 +6990,38 @@ impl Work<'_, '_> {
         }
         Ok((curve, ivl))
     }
+}
+
+/// A bound on how far the line between the points `p` and `q` of the cone or cylinder `s` leaves
+/// it, over the whole line; `None` for another surface.
+///
+/// Radii `a` and `b` at the ends, `d` the angle between the ends about the axis. At the fraction
+/// `t` the surface's radius is `L = (1 - t) a + t b` and the line's own `R`, with
+/// `L^2 - R^2 = 2 t (1 - t) a b (1 - cos d)`, so it is `L - R` inside, radially, and that times the
+/// cosine of the half-angle from the ruling beside it. Two bounds make it one number: `t (1 - t) / L` is at most
+/// `1 / (sqrt a + sqrt b)^2` (at `sqrt a / (sqrt a + sqrt b)`, halfway on a cylinder alone), and
+/// `R >= L cos(d / 2)`, as `4 t (1 - t) a b <= L^2`. On a ruling, and from the apex, it is 0.
+fn chord_leaves(s: &Surface, p: Point3, q: Point3) -> Option<f64> {
+    let (frame, slope) = match s {
+        Surface::Cone(c) => (c.frame(), c.slope()),
+        Surface::Cylinder(c) => (c.frame(), 0.0),
+        _ => return None,
+    };
+    let axis = frame.z().as_vec();
+    let [u, v] = [p, q].map(|p| {
+        let r = p - frame.origin();
+        r - axis * r.dot(axis)
+    });
+    let (a, b) = (u.length(), v.length());
+    if a == 0.0 || b == 0.0 {
+        return Some(0.0);
+    }
+    // 2 (1 - cos d)
+    let apart = (u * a.recip() - v * b.recip()).length_squared();
+    let half = (1.0 - 0.25 * apart).max(0.0).sqrt();
+    let roots = a.sqrt() + b.sqrt();
+    let radial = apart * a * b / (roots * roots * (1.0 + half));
+    Some(radial / (1.0 + slope * slope).sqrt())
 }
 
 /// The domain ends of `c` when they meet within `tol` and the domain is no period: a curve
@@ -8600,6 +8593,158 @@ mod reach_extent_tests {
         stop.set();
         let err = ask(&mut Budget::unlimited(), &stop).unwrap_err();
         assert!(matches!(err, LocalError::Stopped));
+    }
+
+    /// `n` parabolas round a circle of radius 10, each ending where the next starts.
+    fn round_of(n: u32) -> Vec<IntersectionCurve> {
+        let at = |k: u32, r: f64| {
+            let (y, x) = scx_num::fmath::sincosd(180.0 * f64::from(k % (2 * n)) / f64::from(n));
+            [r * x, r * y, 0.0]
+        };
+        (0..n)
+            .map(|k| {
+                let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+                let points = vec![at(2 * k, 10.0), at(2 * k + 1, 10.1), at(2 * k + 2, 10.0)];
+                IntersectionCurve::new(
+                    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap())),
+                    Extent1d::new(0., 1.).unwrap(),
+                    analytic::Contact::Transversal,
+                )
+            })
+            .collect()
+    }
+
+    /// A loop cut into 200 pieces, the ends on two that touch: the whole loop is the answer, and
+    /// every allowance short of the work is a spent budget, wherever it ends the search.
+    #[test]
+    fn a_long_cycle_with_adjacent_ends_is_whole_or_out_of_budget() {
+        let (profile, at) = tiny_ring(0.0);
+        let r = ringed(profile, at, is_bore, -0.005);
+        let pieces = round_of(200);
+        let ends = [pieces[0].curve.point(0.5), pieces[1].curve.point(0.5)];
+        let stop = Stop::new();
+        let ask = |budget: &mut Budget| {
+            let mut work = beside_open(&r.body, BTreeMap::new(), r.open, budget, &stop);
+            work.across_joint(&pieces, ends)
+        };
+        let mut full = Budget::unlimited();
+        let (joint, _) = ask(&mut full).unwrap().unwrap();
+        assert!(closure(&joint, 1e-9).is_some());
+        for k in 0..=20 {
+            let limit = (full.used() - 1) * k / 20;
+            let err = ask(&mut Budget::new(limit)).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::Exhausted, "{limit}");
+        }
+        assert!(ask(&mut Budget::new(full.used())).unwrap().is_some());
+    }
+
+    /// The walk and the joins by themselves: a loop of 2,000 pieces costs one unit a piece and
+    /// one for each 64 pairs, to find who follows whom, then one a step; a short allowance and
+    /// a stop end each part.
+    #[test]
+    fn the_walk_round_a_long_cycle_is_charged_and_stopped() {
+        let n = 2000_usize;
+        let pieces = round_of(2000);
+        let tol = 1e-7;
+        let (stop, stopped) = (Stop::new(), Stop::new());
+        stopped.set();
+        let mut spent = Budget::unlimited();
+        let joints = Joints::new(&pieces, tol, &mut spent, &stop).unwrap();
+        assert_eq!(spent.used(), (n + n * n.div_ceil(64)) as u64);
+        let mut steps = Budget::unlimited();
+        let path = joints.round(0, &mut steps, &stop).unwrap().unwrap();
+        assert_eq!(path, (0..n).collect::<Vec<_>>());
+        assert_eq!(steps.used(), n as u64);
+        assert!(joints.simple(&path, &mut steps, &stop).unwrap());
+        assert_eq!(
+            joints.run(1, 0, &mut steps, &stop).unwrap().unwrap().len(),
+            n
+        );
+        let nets: Vec<_> = pieces.iter().filter_map(whole).collect();
+        let mut copies = Budget::unlimited();
+        let one = joined(&nets, tol, &mut copies, &stop).unwrap().unwrap();
+        assert_eq!(one.points().len(), 2 * n + 1);
+        let short = |b: &Budget| Budget::new(b.used() / 2);
+        let spent = [
+            Joints::new(&pieces, tol, &mut short(&spent), &stop).err(),
+            joints.round(0, &mut Budget::new(n as u64 / 2), &stop).err(),
+            joints.simple(&path, &mut Budget::new(1), &stop).err(),
+            joined(&nets, tol, &mut short(&copies), &stop).err(),
+        ];
+        assert!(
+            spent
+                .iter()
+                .all(|e| matches!(e, Some(CurveError::Exhausted(_))))
+        );
+        let mut free = Budget::unlimited();
+        let ended = [
+            Joints::new(&pieces, tol, &mut free, &stopped).err(),
+            joints.round(0, &mut free, &stopped).err(),
+            joints.simple(&path, &mut free, &stopped).err(),
+            joined(&nets, tol, &mut free, &stopped).err(),
+        ];
+        assert!(ended.iter().all(|e| matches!(e, Some(CurveError::Stopped))));
+    }
+
+    /// Two pins on the cone `z = hypot(x, y)`, 0.0076 radian apart, one nine times as far out as
+    /// the other: the line between them is within 1e-5 of the cone halfway and not at a quarter,
+    /// so it is refused, whichever pin comes first. Both on one ruling it is taken.
+    #[test]
+    fn a_line_between_two_pins_is_held_to_the_cone_all_the_way() {
+        let (profile, at) = tiny_ring(0.0);
+        let r = ringed(profile, at, is_bore, -0.005);
+        let frame = Frame::new(Point3::new(0., 0., 1.), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let cone =
+            scx_surface::Cone::new(frame, mm(1.0), core::f64::consts::FRAC_PI_4, Sense::Forward)
+                .unwrap();
+        let rod = scx_surface::Cylinder::new(frame, mm(9.0), Sense::Forward).unwrap();
+        let (cone, rod) = (Surface::Cone(cone), Surface::Cylinder(rod));
+        let on = |r: f64, z: f64, a: f64| {
+            let (y, x) = scx_num::fmath::sincosd(a.to_degrees());
+            Point3::new(r * x, r * y, z)
+        };
+        // How far the line leaves the surface at `t` of the way.
+        let off = |s: &Surface, p: Point3, q: Point3, t: f64| {
+            let at = p + (q - p) * t;
+            let r = Vec3::new(at.x, at.y, 0.).length();
+            match s {
+                Surface::Cone(_) => (at.z - r) * core::f64::consts::FRAC_1_SQRT_2,
+                _ => 9.0 - r,
+            }
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = beside_open(&r.body, BTreeMap::new(), r.open, &mut budget, &stop);
+        for (s, a, taken) in [
+            (&cone, 0.0, true),
+            (&cone, 0.004, true),
+            (&cone, 0.0076, false),
+            (&rod, 0.0, true),
+            (&rod, 0.002, true),
+            (&rod, 0.0076, false),
+        ] {
+            let low = if matches!(s, Surface::Cone(_)) {
+                1.0
+            } else {
+                9.0
+            };
+            let (p, q) = (on(low, 1.0, 0.0), on(9.0, 9.0, a));
+            for (p, q) in [(p, q), (q, p)] {
+                let most = (0..=1000)
+                    .map(|k| off(s, p, q, f64::from(k) / 1000.))
+                    .fold(0.0, f64::max);
+                let bound = chord_leaves(s, p, q).unwrap();
+                assert!(
+                    bound >= most - 1e-14 && bound <= most * 1.0001 + 1e-14,
+                    "{bound} {most}"
+                );
+                let new = work.between_pins(s, p, q).unwrap();
+                assert_eq!(matches!(new, NewCurve::Given(_)), taken, "{a}");
+                assert!(taken || matches!(new, NewCurve::Coincident));
+            }
+        }
+        let (p, q) = (on(1.0, 1.0, 0.0), on(9.0, 9.0, 0.0076));
+        assert!(off(&cone, p, q, 0.5) < 1e-5 && off(&cone, p, q, 0.25) > 1.14e-5);
     }
 
     /// A bore of radius 1e-4 under a mouth rounded 0.02, `degrees` off tangent at their ring:

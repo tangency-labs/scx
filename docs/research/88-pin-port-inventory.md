@@ -171115,18 +171115,21 @@ Two patches of one cone or cylinder, their straight divider ending on a face tha
 - PF9929, cause: `ruling` drew the divider through the feet of its old ends. On a moved cone these lie on different rulings, and the line misses the
   fixed seam its end is placed on (`LoopOpen`); on a cylinder moved sideways both feet share a ruling, which misses the seam as well.
 - Built: `Work::pins` reads, at each end, the crossing of the new surface with an edge that stays there. One pin: the ruling through it. Two: the line from
-  pin to pin where it is a ruling within the zone, else refused as `NoCurve`. None: the ruling through the place where the
-  line through the old ends' feet meets the face that stays at an end, else through the middle's foot; between two such ends that line itself where it lies
-  on the surface, as before.
+  pin to pin where all of it is within the zone of the surface (`chord_leaves`, a bound over the whole line: on a cone it leaves most nearer the
+  small end, not halfway), else refused as `NoCurve`. None: the ruling through the place where the line through the old ends' feet
+  meets the face that stays at an end (where it misses that face, through the old end's foot); with no such face, through the middle's foot; between two
+  such ends that line itself where it lies on the surface, as before.
 - PF9947, cause: a section cut by both surfaces' seams was joined only as the first run between the edge's ends, which can be the other arc
   (`EdgeVanishes`). Built: where the pieces close into one simple cycle, `across_joint` keeps it whole, and the faces' normals choose the arc.
   A stop or a spent budget in that search is returned as such, not read as a missing section.
+  The walks from piece to piece and the joins (`replace/joints.rs`) are charged and polled on the same budget: ends compared once, one step a piece, joined in pairs.
 - The pin (e5dbdcde30) builds the bevel divided on the ball's seam at scales 1.0001 to 1.05, and small shifts of the bevel and the counterbore; it refuses the smaller scales.
 - Compared with main 49cd73da8c, against a fresh cut and the Full check: bevel, counterbore, bevel over a ring's groove, bevel between two balls and pit, the
   seams, the divider, the place and the top varied, 193 bodies, 33 moves each. Of 6,369 edits main has 2,986 right, this 4,458, among them all of main's; no
-  wrong body on either; Prove and Sample alike. Moved back, 3,260 of the 4,458 give the first body (main 1,669 of 2,986), the others are refused.
+  wrong body on either; Prove and Sample alike. 15 more builds here, 2 on main, are unverified: the fresh cut they would be held to is itself
+  unclean or missing. Moved back, 3,260 of the 4,458 give the first body (main 1,669 of 2,986), the others are refused.
 - The free divider's place matters beside a seam: the ruling through the moved end's own foot lost a counterbore main builds, its divider 0.006 mm beside the
   ball's seam and the tool turned (`EdgeVanishes`).
 - Left: a vertex on a fixed arc of a curved face prefers a crossing on the arc's old run to a much nearer one just past its end (`OnRun::First`, row PF10042), so a round face
   moved sideways can take the far crossing of the recess's mouth and is refused, divided or not; the pin builds it. Nets: a divider of a net is not followed.
-- Tests: scx-local `round_divider.rs`, and the two of the PRs in `replace.rs`. sampled: none new. retries: none.
+- Tests: scx-local `round_divider.rs`, the PRs' own, and the two-pin line, a long cycle and its walk in `replace.rs`. sampled: none new. retries: none.
