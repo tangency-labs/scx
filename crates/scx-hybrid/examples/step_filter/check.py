@@ -2,15 +2,20 @@
 """Validate the threshold filter on the adapter selected by wgpu."""
 from argparse import ArgumentParser
 from concurrent.futures import CancelledError
+from io import BytesIO
 from pathlib import Path
 from statistics import median
+from struct import pack, unpack
+from subprocess import PIPE, run
 from time import perf_counter
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 from wgpu.utils import get_default_device
 
 from step_filter import (BATCH, ESTIMATE, LIMIT, SCALE, SEPARATED, UNDECIDED, UNSUPPORTED,
-                         _pack, _Screen, _tree, open_step)
+                         BudgetExhausted, Session, _known_cases, _pack, _Screen, _tree, open_step)
 
 
 def reference(boxes, values):
@@ -37,30 +42,39 @@ def reference(boxes, values):
     return result
 
 
+def check_disabled(device):
+    # Simulate an untrusted enclosure and an in-range but wrong driver
+    # response on each pipeline. The only acceptable path is replay.
+    faces, tiles, _, _, _ = _known_cases()
+    metadata = b"".join(t.tobytes() + pack("<d", 1.) for t in tiles)
+    header = pack("<4sI", b"SFP2", 6) + faces.astype("<f8").tobytes() + metadata
+    original = _Screen.dispatch
+    for cause in ("domain", "threshold", "projection"):
+        def corrupt(self, cells, *, planes=False):
+            result = original(self, cells, planes=planes).copy()
+            if planes == (cause == "projection"):
+                result[0] ^= 1
+            return result
+
+        start = pack("<4sI", b"SBN2", 0) if cause == "domain" else header
+        reply = pack("<BQBd", 0, 1, ESTIMATE, 2.)
+        worker = SimpleNamespace(stdin=BytesIO(), stdout=BytesIO(start + 2*reply))
+        with patch.object(_Screen, "dispatch", corrupt):
+            part = Session(device, worker, True)
+        if part._gpu is not None or cause not in part.disabled_reason:
+            raise RuntimeError("failed startup test did not disable screening")
+        for answer in (part.batch([[3., 0., 0., 0.]], budget=1),
+                       part.distance([[3., 0., 0.]], budget=1)):
+            np.testing.assert_array_equal(answer.status, [ESTIMATE])
+            np.testing.assert_array_equal(answer.distance, [2.])
+
+
 def check_edge_cases(device):
-    # Closed cube of six faces. Its centre misses every face by more than
-    # the requested radius, but no ray can escape. Touching is never accepted.
-    box = np.array([[-1., -1., -1.], [1., 1., 1.]])
-    faces = []
-    for axis in range(3):
-        for side in range(2):
-            f = box.copy()
-            f[:, axis] = box[side, axis]
-            faces.append(f)
-    faces = np.array(faces)
-    gpu = _Screen(device, _tree(faces))
-    m = LIMIT / SCALE
-    r = 32767 / SCALE
-    values = np.array([[0, 0, 0, .25], [1, 0, 0, 0], [2, 0, 0, 1],
-                       [2-1/SCALE, 0, 0, 1], [2+1/SCALE, 0, 0, 1],
-                       [1+3/SCALE, 1+4/SCALE, 0, 5/SCALE],
-                       [1+r, 1+r, 1+r, r], [m, -m, m, r],
-                       [m+1, 0, 0, 0], [-m, 0, 0, r+1],
-                       [2, 0, 0, np.nextafter(1., 0.)]])
-    actual = gpu.dispatch(_pack(values))
-    np.testing.assert_array_equal(actual, reference(faces, values))
-    np.testing.assert_array_equal(actual != 0, [0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0])
-    if _tree(faces + 2*m) is not None:
+    faces, tiles, values, masks, slots = _known_cases()
+    np.testing.assert_array_equal(masks, reference(faces, values))
+    from check_planes import reference as plane_reference
+    np.testing.assert_array_equal(slots, plane_reference(faces, tiles, values[:, :3]))
+    if _tree(faces + 2*LIMIT/SCALE) is not None:
         raise RuntimeError("out-of-grid tree accepted")
     # Artificial nonuniform and overlapping boxes test early subtree exits.
     rng = np.random.default_rng(83)
@@ -118,10 +132,57 @@ def timed(fn, repeats):
     return reply, median(times)
 
 
-def compare(session, count, flange, repeats, block):
+def time_cpu_mask(worker, boxes, cells, masks):
+    """Rust times just the packed single-thread tree walk, without pipe I/O."""
+    tree = _tree(boxes)
+    request = pack("<I", len(tree)) + tree.tobytes() + pack("<I", len(cells)) + cells.tobytes()
+    reply = run([worker, "--bench-mask"], input=request, stdout=PIPE, check=True).stdout
+    times = unpack("<11d", reply[:88])
+    np.testing.assert_array_equal(np.frombuffer(reply[88:], dtype="<u4"), masks)
+    print(f"{len(cells)} masks matched Rust tree, prepacked CPU {1000*median(times):.3f} ms")
+
+
+def check_limit(session, values, masks):
+    # Force replay and fail after exactly one successful row. The worker
+    # must drain a full request and keep its framing for the retry.
+    point = values[:1].copy()
+    point[:, 3] = 32.
+    baseline = session.batch(point, budget=2_000_000_000)
+    rows = np.repeat(point, BATCH, axis=0)
+    prefix = int(np.any(masks))
+    if prefix:
+        rows[0] = values[np.flatnonzero(masks)[0]]
+    try:
+        session.batch(rows, budget=baseline.cpu_work)
+    except BudgetExhausted as error:
+        if error.row != 1 + prefix or error.budget != baseline.cpu_work:
+            raise RuntimeError("wrong exhausted row") from error
+    else:
+        raise RuntimeError("missing exhaustion")
+    retry = session.batch(point, budget=baseline.cpu_work)
+    np.testing.assert_array_equal(retry.status, baseline.status)
+    np.testing.assert_array_equal(retry.distance.view("<u8"), baseline.distance.view("<u8"))
+
+
+def compare(session, count, flange, repeats, block, cpu_worker):
     gpu = session._gpu
     if gpu is None:
-        raise ValueError("geometry exceeds fixed-point range")
+        # A hardware mismatch is a failed checker run, even though the
+        # application can keep using native replay in that session.
+        if len(session.boxes) and _tree(session.boxes) is not None:
+            raise RuntimeError(session.disabled_reason)
+        values = _known_cases()[2]
+        points = values[:3, :3]
+        budget = 2_000_000_000
+        native = session.replay(points, budget=budget)
+        replies = [session.batch(values[:3], budget=budget)]
+        if session.planes is not None:
+            replies.append(session.distance(points, budget=budget))
+        for answer in replies:
+            np.testing.assert_array_equal(answer.status, native.status)
+            np.testing.assert_array_equal(answer.distance.view("<u8"), native.distance.view("<u8"))
+        print(f"screening disabled ({session.disabled_reason}), native replay matched")
+        return
     boxes = session.boxes
     values = probes(boxes)
     cells = _pack(values)
@@ -141,6 +202,9 @@ def compare(session, count, flange, repeats, block):
           f"{np.count_nonzero(masks)} separated vs {np.count_nonzero(simple)} root only, "
           f"prepacked GPU {gpu_ms:.3f} ms")
 
+    if cpu_worker is not None:
+        time_cpu_mask(cpu_worker, boxes, cells, masks)
+    check_limit(session, values, masks)
     if flange:
         truth = flange_distance(values[:, :3])
         if np.any((masks != 0) & (truth <= values[:, 3])):
@@ -202,6 +266,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("worker", type=Path)
     parser.add_argument("step", type=Path)
+    parser.add_argument("--cpu-mask", action="store_true", help="also time the Rust mask walk")
     parser.add_argument("--flange", action="store_true", help="only for the field_flange fixture")
     parser.add_argument("--planes", action="store_true", help="also check signed plane projections")
     parser.add_argument("--block", action="store_true", help="check the AP203 block.stp fixture")
@@ -213,9 +278,11 @@ def main():
     device = get_default_device()
     print(device.adapter.info)
     check_edge_cases(device)
-    print("edge cases and randomized hierarchy passed")
+    check_disabled(device)
+    print("startup fallback, edge cases and randomized hierarchy passed")
     with open_step(device, args.worker.resolve(), args.step, planes=args.planes or args.block) as session:
-        compare(session, args.count, args.flange, args.repeats, args.block)
+        compare(session, args.count, args.flange, args.repeats, args.block,
+                args.worker.resolve() if args.cpu_mask else None)
 
 
 if __name__ == "__main__":

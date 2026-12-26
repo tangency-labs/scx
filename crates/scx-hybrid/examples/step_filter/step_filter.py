@@ -83,6 +83,52 @@ def _pack(values):
     return cells
 
 
+class BudgetExhausted(RuntimeError):
+    """No results returned. Row is the zero-based index in the original input."""
+
+    def __init__(self, budget, used, row):
+        self.budget, self.used, self.row = budget, used, row
+        super().__init__(f"STEP replay budget {budget} exhausted at row {row}, charged {used}")
+
+
+class _DeviceMismatch(RuntimeError):
+    pass
+
+
+def _known_cases():
+    # Closed cube of six faces. Its centre misses every face by more than
+    # the requested radius, but no ray can escape. Touching is never accepted.
+    box = np.array([[-1., -1., -1.], [1., 1., 1.]])
+    faces = []
+    tiles = np.zeros((6, 14), dtype="<i4")
+    for axis in range(3):
+        for side in range(2):
+            f = box.copy()
+            f[:, axis] = box[side, axis]
+            t = tiles[len(faces)]
+            t[:6] = [(axis+1)*(2*side-1), (axis+1) % 3, -SCALE, -SCALE, SCALE//8, SCALE//8]
+            # Leave the boundary tiles clear, mark the middle 14 by 14.
+            t[6:] = [0x7ffe0000] + [0x7ffe7ffe]*6 + [0x7ffe]
+            faces.append(f)
+    faces = np.array(faces)
+    m = LIMIT / SCALE
+    r = 32767 / SCALE
+    values = np.array([[0, 0, 0, .25], [1, 0, 0, 0], [2, 0, 0, 1],
+                       [2-1/SCALE, 0, 0, 1], [2+1/SCALE, 0, 0, 1],
+                       [1+3/SCALE, 1+4/SCALE, 0, 5/SCALE],
+                       [1+r, 1+r, 1+r, r], [m, -m, m, r],
+                       [m+1, 0, 0, 0], [-m, 0, 0, r+1],
+                       [2, 0, 0, np.nextafter(1., 0.)],
+                       [-2, 0, 0, 0], [2, 0, 0, 0], [0, -2, 0, 0],
+                       [0, 2, 0, 0], [0, 0, -2, 0], [0, 0, 2, 0],
+                       [.75, 0, .75, 0], [.99, 0, .95, 0],
+                       [-.75, 0, 0, 0], [.75, 0, 0, 0], [0, -.75, 0, 0],
+                       [0, .75, 0, 0], [0, 0, -.75, 0], [0, 0, .75, 0]])
+    masks = [0, 0, 0, 0, 61, 0, 63, 63, 0, 0, 0, 62, 61, 59, 55, 47, 31] + [0]*8
+    slots = [0]*19 + [1, 2, 3, 4, 5, 6]
+    return faces, tiles, values, masks, slots
+
+
 class _Screen:
     def __init__(self, device, tree, tiles=None):
         self.device = device
@@ -99,17 +145,33 @@ class _Screen:
         usage = wgpu.BufferUsage
         if tiles is not None:
             self.projection = compile_entry("distance_slots")
-            self.tiles = device.create_buffer_with_data(
-                data=np.ascontiguousarray(tiles), usage=usage.STORAGE)
         # Bound node visits per dispatch even if no subtree can be skipped.
         self.capacity = min(BATCH, 2**24 // len(tree))
-        self.nodes = device.create_buffer_with_data(data=tree, usage=usage.STORAGE)
         self.points = device.create_buffer(
             size=16*self.capacity, usage=usage.STORAGE | usage.COPY_DST)
         self.masks = device.create_buffer(
             size=4*self.capacity, usage=usage.STORAGE | usage.COPY_SRC)
         self.staging = device.create_buffer(
             size=4*self.capacity, usage=usage.MAP_READ | usage.COPY_DST)
+
+        # Exercise the session's own pipelines and readback buffers before
+        # installing the actual tree. Compare whole masks, not just yes/no.
+        faces, checks, values, masks, slots = _known_cases()
+        self._upload(_tree(faces), checks if tiles is not None else None)
+        if not np.array_equal(self.dispatch(_pack(values)), masks):
+            raise _DeviceMismatch("threshold startup test failed")
+        if tiles is not None:
+            values[:, 3] = 0
+            if not np.array_equal(self.dispatch(_pack(values), planes=True), slots):
+                raise _DeviceMismatch("projection startup test failed")
+        self._upload(tree, tiles)
+
+    def _upload(self, tree, tiles):
+        usage = wgpu.BufferUsage.STORAGE
+        self.nodes = self.device.create_buffer_with_data(data=tree, usage=usage)
+        if tiles is not None:
+            self.tiles = self.device.create_buffer_with_data(
+                data=np.ascontiguousarray(tiles), usage=usage)
 
     def dispatch(self, cells, *, planes=False):
         n = len(cells)
@@ -158,26 +220,46 @@ class Session:
     def __init__(self, device, worker, planes):
         self._worker = worker
         magic, n = unpack("<4sI", _read(worker.stdout, 8))
-        if magic != (b"SFP1" if planes else b"SBF1") or not 1 <= n <= BATCH:
+        if (magic, n) != (b"SBN2", 0) and (
+                magic != (b"SFP2" if planes else b"SBF2") or not 1 <= n <= BATCH):
             raise ValueError("invalid STEP face header")
         self.boxes = np.frombuffer(_read(worker.stdout, 48*n), dtype="<f8").reshape(n, 2, 3)
-        tree = _tree(self.boxes)
+        tree = _tree(self.boxes) if n else None
         self.planes = None
         tiles = None
         if planes:
             self.planes = np.frombuffer(_read(worker.stdout, 64*n),
                                         dtype=[("tiles", "<i4", 14), ("offset", "<f8")])
             tiles = self.planes["tiles"]
-        self._gpu = None if tree is None else _Screen(device, tree, tiles)
+        self._gpu = None
+        self.disabled_reason = None
+        if not n:
+            self.disabled_reason = "face enclosure unavailable or trim outside domain"
+        elif tree is None:
+            self.disabled_reason = "geometry exceeds fixed-point range"
+        else:
+            try:
+                self._gpu = _Screen(device, tree, tiles)
+            except _DeviceMismatch as error:
+                self.disabled_reason = str(error)
 
     def replay(self, xyz, *, budget):
         """Query only the native field at the original binary64 positions."""
         points = np.asarray(xyz, dtype="<f8")
         _check(points, 3)
+        if type(budget) is not int or not 0 <= budget < 2**64:
+            raise ValueError("invalid CPU work budget")
         n = len(points)
         self._worker.stdin.write(pack("<IQ", n, budget) + points.tobytes())
         self._worker.stdin.flush()
-        work, = unpack("<Q", _read(self._worker.stdout, 8))
+        tag, work = unpack("<BQ", _read(self._worker.stdout, 9))
+        if tag == 1:
+            row, = unpack("<I", _read(self._worker.stdout, 4))
+            if row >= n:
+                raise RuntimeError("invalid STEP exhaustion index")
+            raise BudgetExhausted(budget, work, row)
+        if tag != 0:
+            raise RuntimeError("invalid STEP batch status")
         data = np.frombuffer(_read(self._worker.stdout, 9*n), dtype=[("tag", "u1"), ("d", "<f8")])
         if np.any(data["tag"] > UNSUPPORTED) or work > budget:
             raise RuntimeError("invalid STEP worker response")
@@ -206,7 +288,11 @@ class Session:
         work = 0
         pending = hits == 0
         if pending.any():
-            reply = self.replay(values[pending, :3], budget=budget)
+            try:
+                reply = self.replay(values[pending, :3], budget=budget)
+            except BudgetExhausted as error:
+                row = int(np.flatnonzero(pending)[error.row])
+                raise BudgetExhausted(budget, error.used, row) from None
             status[pending] = reply.status
             distances[pending] = reply.distance
             work = reply.cpu_work
@@ -254,7 +340,8 @@ class Session:
 @contextmanager
 def open_step(device, executable, path, *, planes=False):
     """Tie the GPU upload and the fallback worker to one immutable snapshot."""
-    command = [executable, path]
+    # Keep a relative filename distinct from the worker benchmark switch.
+    command = [executable, Path(path).absolute()]
     if planes:
         command.append("--planes")
     with Popen(command, stdin=PIPE, stdout=PIPE) as worker:

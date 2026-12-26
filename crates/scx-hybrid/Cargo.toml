@@ -24,6 +24,8 @@ scx-boolean = { path = "../scx-boolean" }
 scx-check = { path = "../scx-check" }
 
 [dev-dependencies]
+# The STEP screening example checks trim reach on both axes.
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 # Write and reimport the flange example.
 scx-step = { path = "../scx-step" }
 scx-p21 = { path = "../scx-p21" }
